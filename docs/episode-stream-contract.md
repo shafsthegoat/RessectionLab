@@ -527,6 +527,18 @@ last tick determine release velocity. Placement starts at rest. An empty
 hand can exchange, and a second release reports `EMPTY_HAND`. Its instrument
 id is the empty string. A successful input reports `toolStateChanged`.
 
+New worlds report `nativeWorld.failureRevision=2` with Soft archive 18.
+Each rate event and the session summary count `softFallbackTicks`
+since runner start, including across Reset. The summary also counts
+`softFallbacks` by region. Each latency tick gives that tick's count.
+The started event, rates, timings and summary also carry
+`softRejectedSettles`, the current world's count of failed static
+initializations, including before tick one. Reset restores that count.
+A stop holds deformation for the entire step, arrests velocity, lets
+stress relax and counts strain exposure. No failed trial force or tear
+is applied. See [D2](rehearsal-performance.md#thin-stiff-layers-d2-december-20).
+Restoring older archives gives revision 1, including historical errors.
+
 The started event's `nativeWorld.sheetRevision` reports the restored
 soft family's layer law. Revision 1 uses the original mean-dilatation
 elements. [Revision 2](rehearsal-performance.md#thin-stiff-layers-d2-december-20)

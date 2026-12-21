@@ -286,6 +286,10 @@ def test_real_start_brain_settle_submerged_and_dry(package):
           f'({dry["settlePasses"]} passes, {dry["settleMs"]:.1f} ms); idle tick p50 {np.median(idle):.3f} ms; '
           f'load {load0:.2f} -> {os.getloadavg()[0]:.2f}')
     assert 0. < wet['settleMaxMm'] < 1. and dry['settleMaxMm'] > wet['settleMaxMm']
+    assert dry['converged']
+    if dry['rejectedSettles'] > wet['rejectedSettles']:
+        world.tick()
+        assert soft.report('brain')['rounds'] > 0  # proximal guess is not a resting equilibrium
 
 
 # --- stage 2: scalp and dura as deformable layers -----------------------------------------------------------------------
@@ -1493,6 +1497,45 @@ def test_p3c_persistence(monkeypatch):
     runner.post({'command': 'reset'})
     runner.step(1)
     assert runner.frame()['worldTicks'] <= 2  # reset restores the supplied mid-flight baseline
+
+
+def test_p3c_second_half_failure_rolls_back_free_flight(monkeypatch):
+    # Free fall is 0.766 mm at dt/2, 3.065 mm at dt. The second interval
+    # encounters bone. One CG iteration cannot solve the resulting compression.
+    w, scene = p3c_world(monkeypatch, floor='bone', gap=1)
+    w.soft.set_parameters({'maxIterations': 1})
+    start = w.snapshot()
+    w.tick()
+    r = w.soft.report('brain')
+    assert not r['converged'] and r['fallback'] and r['fallbackTicks'] == 1
+    assert r['unconvergedTicks'] > 1 and w.sim_seconds == .025
+    _, u, v = _p3c_nodes(w)
+    assert not np.any(u) and not np.any(v)
+    runner = native.Runner(scene, {}, 40., real_time=False, snapshot=start, prime=False, measure_latency=True)
+    assert runner.failure_revision == 2 and runner.step(1) == 1
+    assert runner.stats()['softFallbackTicks'] == runner.stats()['softFallbacks'] == 1
+    assert runner.take_timings()[0]['softFallbacks'] == 1
+    assert runner.snapshot() == w.snapshot()
+    w.restore(w.snapshot())
+    w.soft.set_parameters({'maxIterations': 1000})
+    w.tick()
+    assert w.soft.report('brain')['converged'] and w.soft.report('brain')['fallbackTicks'] == 1
+    assert _p3c_nodes(w)[1][:, 2].mean() < 0.
+
+
+def test_rejected_static_initialization_leaves_the_region_awake():
+    w, soft = block((4, 4, 8), young=200000., cells_per_element=1)
+    soft.declare('brain', (2., 2., 4.), (3., 3., 5.))
+    soft.set_dirichlet('brain', 1, (2., 2., 0.), (3., 3., .001), (0., 0., 0.))
+    soft.set_parameters({'maxIterations': 1})
+    soft.settle(w, 'brain')
+    r = soft.report('brain')
+    assert not r['converged'] and r['rejectedSettles'] == 1 and r['fallbackTicks'] == 0
+    assert not np.any(soft.nodes('brain')['u']) and w.sim_seconds == 0.
+    soft.set_parameters({'maxIterations': 1000})
+    w.tick()
+    assert soft.report('brain')['converged'] and soft.report('brain')['rejectedSettles'] == 1
+    assert soft.nodes('brain')['u'][:, 2].mean() < 0.
 
 
 def test_p3c_resolution_and_old_archive(monkeypatch):

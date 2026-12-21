@@ -381,10 +381,13 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'sheet-2', 'contact-4'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'sheet-2', 'contact-4'):
         raise ValueError('unknown law override')
-    if override == 'sheet-2':
-        original.soft.set_parameters({'sheetRevision': 2})
+    if override in ('atomic-2', 'sheet-2'):
+        params = {'failureRevision': 2}
+        if override == 'sheet-2':
+            params['sheetRevision'] = 2
+        original.soft.set_parameters(params)
         return None, original.snapshot()
     if override in ('solver-3', 'solver-4'):
         original.set_solver_revision(int(override[-1]))
@@ -488,6 +491,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     if metadata is not None:
         metadata['rateHz'] = rate
         metadata['solverRevision'] = world.soft.parameters['solverRevision'] if world.soft is not None else None
+        metadata['failureRevision'] = world.soft.parameters.get('failureRevision', 1) if world.soft is not None else None
         metadata['sheetRevision'] = world.soft.parameters.get('sheetRevision', 1) if world.soft is not None else None
     by_revision = {}
     for revision, seq, command in meta['log']:
@@ -553,6 +557,9 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                 rep = world.soft.report(name)
                 soft.append({'region': name, 'solved': rep['solved'], 'atRest': rep['rounds'] == 0,
                              'converged': rep['converged'], 'rounds': rep['rounds'],
+                             'fallback': rep.get('fallback', False), 'fallbackTicks': rep.get('fallbackTicks', 0),
+                             'anatomyPenetrationMm': rep['anatomyPenetrationMm'],
+                             'rejectedSettles': rep.get('rejectedSettles', 0),
                              'materialLaw': rep['materialLaw'], 'corrections': rep['rotationIterations'],
                              'invalidTrials': rep['invalidTrials'], 'backtracks': rep['backtracks'],
                              'layerRows': rep['layerRows'],
@@ -621,6 +628,7 @@ def summarize_replay(ticks):
             sum(x['corrections'] for x in r.get('soft', ()) if x['materialLaw'] == 'ogden-1') for r in rows])
         entry['iterationsPerTick']['allCG'] = _stats([
             sum(x['iterations'] + x['trialIterations'] for x in r.get('soft', ())) for r in rows])
+        entry['fallbackTicks'] = sum(any(x.get('fallback') for x in r.get('soft', ())) for r in rows)
         entry['unconvergedTicks'] = sum(any(not x['converged'] for x in r.get('soft', ())) for r in rows)
         # Attribute slow ticks by the largest measured family, then the largest
         # measured soft stage. These are timing observations, not causal claims.
@@ -773,7 +781,7 @@ def main(argv=None):
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'sheet-2', 'contact-4'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'sheet-2', 'contact-4'),
                         help='replay the recorded start (zero ticks except for contact-4, solver-3 and solver-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,

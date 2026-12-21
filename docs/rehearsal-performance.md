@@ -16350,3 +16350,77 @@ stops with either law. Both fail all five P3c probes from 1546.
 Load 8.69→4.96, swap 4194→4194 MiB on the second run. No solver or
 round limit changed. The swept mobile faces and motion of both
 sides of the interface still need work.
+
+**Which difference would matter at the field?** A surgeon needs to
+elevate the attached sheet, cut it and reflect a flap far enough to get
+both tools past the edge. Excess sag can show a corridor where the
+support should obstruct it. Penetration can conceal resistance. These
+are consequences to test, not patient-specific predictions. The source
+geometry is patient-specific. The [tension references](simulator-qualification.md#sandbox-reference-cases-a-to-e-frozen-december-14-2026)
+are population estimates (dura modulus 70 ± 44 MPa, scalp 22.5 ± 5.1).
+They do not establish bending, adhesion or interface pressure in this patient.
+
+| Candidate | Observable and decision | Cheaper substitute and evidence | Tick cost and decision |
+| --- | --- | --- | --- |
+| Attached tension membrane alone | A cut releases tension and permits reflection. The free edge also needs bending resistance during access. | Existing compliant ties already constrain the sheet until release. A tension-only membrane with no pretension has no linear bending stiffness under the frozen end couple. Hard attachment would lose the compliance and addresses only 1.3% of held-cut changes. | Not timed. Fails the couple mechanically, so retain the ties and finite thickness. |
+| Condensed modes and persistent planes | Deflection under a tool affects how much edge clears its shaft. Sliding over a flat face should permit rest. | The original brick gives 35% excess bending at one element. The same nodal solve with local condensation gives about 2% error against beam theory. No independent evidence yet for interface force. | No added global unknowns. Dura step 8.54 ms in the checkpoint test. Worth keeping for comparison only given penetration. |
+| More layers or a shell with bending and through-thickness coupling | More detail in edge curvature and load transfer could alter exposure under retraction. | Two ordinary bricks through thickness already bring the beam error under 4%. Condensation achieves that check without remeshing cuts, grips and fluid boundaries. No independent evidence the extra detail would change access. | Not timed. Two layers double element integrations at fixed in-plane pitch. A separate shell would require new cut and surface mappings. Defer. |
+| New sheet preconditioner or a larger exact factor | Smoother response during a held cut, no intended change to flap mechanics. | [S15](#held-cut-contact-diagnosis-s15-december-20) saved 0.32 s over 282 ticks (1.13 ms/tick) with small factors and failed field equivalence. A larger factor still has to follow changing pressures. | A larger factor is unmeasured. Even free dura solves leave 26.62 ms of brain work per held tick. Defer. |
+
+**Where to spend the next tick budget.** In the uninstrumented bipolar
+stretch, the dura averaged 17.86 ms solving plus 3.85 ms assembling
+anatomy, brain 2.67 ms (load 7.27→5.66, swap 4335→4327 MiB).
+Reusing a verified equilibrium after solving the contact cycle has
+priority. Wake on changed support, loading, fluid, topology or adjacent
+motion. Lack of a tool alone cannot establish equilibrium. In the
+held cut the brain solved 282/282 times (load 6.50→6.60, swap
+4383→4367 MiB). Test a smaller finely resolved zone around **both**
+tools, held and newly cut faces, with adaptive refinement at high
+strain. Carry the distant tissue response by a condensed or reduced
+elastic boundary operator, rebuilding it when load paths change.
+Check reactions, far-field motion, vessel positions and corridor
+clearance before trusting a smaller region. Restrict any expensive
+nonlinear corrections to where strain warrants testing them. Neither a
+fixed outer clamp moved inward nor a fixed global basis is justified
+by these measurements. No model or reference path was retired.
+
+**Atomic failure policy.** A new world uses failure revision 2.
+Soft 18 wraps the model archive and stores the policy and per-region
+`fallbackTicks` and `rejectedSettles`. Revision 1 remains readable
+for historical replay, including accepted failed fields or incomplete
+free-piece steps. Replay the change alone with `--law-override atomic-2`
+or together with the new element with `--law-override sheet-2`.
+Each override has its own expectation. The old `unconvergedTicks`
+also counts rejected substeps, so use `fallback` for actual stops.
+
+* A failed initialization, including a stalled or exhausted fixed-point
+  iteration, discards all passes. Restoring a submerged brain alone
+  left dry sag equal to wet sag (0.059 and 0.027 mm on the two starts).
+  Retry one proximal gravity load from the entering state with the first
+  pass's inertia term M/dt². Only a converged, non-inverted result can
+  replace that starting geometry. Count the rejection either way,
+  advance no time or dose and leave the region awake for dynamics.
+  A guarded impact may still retry on its backing.
+* A dynamic failure after all retries triggers a fully inelastic stop
+  at the entering deformation on the current topology. No velocity or
+  trial pressure survives. An external constraint supplies the stopping
+  impulse, so this loses momentum and kinetic energy. No work is done
+  during the ensuing hold. This is an ASSUMED numerical safety measure,
+  not tissue behavior. Maxwell memories relax for the whole dt with
+  the existing backward Euler law. Strain dose accrues on the held
+  field. No material tear is inferred from the rejected trial.
+* Only a transaction that can commit in stages needs a checkpoint.
+  Both halves of a free-piece step and all partners of a layer solve
+  succeed or roll back together, including history, strain dose,
+  relaxation and cached pairs. A failed region stays awake.
+  [Runner statistics](episode-stream-contract.md) count stops even
+  when intermediate frames are skipped.
+
+With only the failure policy changed, zero dynamic stops in 49,266
+ticks on the eight recordings, also zero in the extra 6,836 bipolar
+recording ticks. Peak archived rejected-initialization counts for dura
+in recording order were 1, 5, 5, 3, 5, 8, 5, 20 and 4. Scalp had one
+in the held cut, brain none. After the bounded retry the two starts
+sagged 1.244 and 0.654 mm dry and remained awake. Forced failures
+covered the last active-set change, an inverted Ogden trial, held
+stress relaxation, a layer pair and the second half of free fall.

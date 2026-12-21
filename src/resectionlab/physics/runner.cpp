@@ -154,7 +154,13 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
         primeMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     bodySoftRevision_ = world_->find<Rigid>()->body_soft_revision();
-    if (const auto* soft = world_->find<Soft>()) sheetRevision_ = soft->parameters().sheetRevision;
+    if (const auto* soft = world_->find<Soft>()) {
+        sheetRevision_ = soft->parameters().sheetRevision;
+        failureRevision_ = soft->parameters().failureRevision;
+        for (std::size_t i=0; i<soft->region_count(); ++i)
+            baselineRejectedSettles_ += soft->rejected_settles(static_cast<int>(i));
+        stats_.softRejectedSettles = baselineRejectedSettles_;
+    }
     baseline_ = world_->snapshot();
     ring_.assign(TICK_MS_RING, 0.);
     start_ = anchor_ = clock::now();
@@ -310,6 +316,10 @@ bool Runner::apply(std::vector<Item>& items) {
                 break;
             case Command::Kind::Reset:
                 world_->restore(baseline_);
+                {
+                    std::lock_guard<std::mutex> lock(log_mu_);
+                    stats_.softRejectedSettles = baselineRejectedSettles_;
+                }
                 reset = true;
                 // The restored fields go out at once (a paused runner publishes them too) and in full.
                 publish_fields(revision_.load(), true);
@@ -365,10 +375,21 @@ void Runner::run_tick() {
     frame->tickEndWall = since_start(t1);
     frame->paused = paused_;
     frame->serial = ++serial_;
+    std::uint64_t fallbacks = 0, rejected = 0;
+    if (const auto* soft = world_->find<Soft>())
+        for (std::size_t i=0; i<soft->region_count(); ++i) {
+            fallbacks += soft->report(static_cast<int>(i)).fallback;
+            rejected += soft->rejected_settles(static_cast<int>(i));
+        }
     {
         std::lock_guard<std::mutex> lock(log_mu_);
+        stats_.softFallbackTicks += fallbacks != 0;
+        stats_.softFallbacks += fallbacks;
+        stats_.softRejectedSettles = rejected;
         if (measure_latency_) {
             timing["revision"] = static_cast<double>(revision);
+            timing["softFallbacks"] = static_cast<double>(fallbacks);
+            timing["softRejectedSettles"] = static_cast<double>(rejected);
             timing["tickMs"] = frame->tickMs;
             timing["endWall"] = frame->tickEndWall;
             timing["publish"] = std::chrono::duration<double, std::milli>(t1 - previous).count();

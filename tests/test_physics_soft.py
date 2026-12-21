@@ -984,6 +984,43 @@ def test_last_round_contact_change_is_counted_as_unconverged():
     report = soft.report('brain')
     assert report['roundIterations'] == [0]  # zero RHS until the row activates
     assert not report['converged'] and report['unconvergedTicks'] == 1
+    assert report['fallback'] and report['fallbackTicks'] == 1
+    assert report['contactForces'] == [0.] and report['activeContacts'] == 0
+
+
+def test_failed_step_arrests_motion_and_relaxes_held_strain_for_the_whole_tick():
+    # Two identical shear holds. Force the second tick's contact set to change
+    # on the last permitted round in just one world. The next shear reaction
+    # must include the same amount of Maxwell relaxation in both.
+    size = (4, 4, 4)
+    forces = []
+    for fail in (False, True):
+        world, soft = coupon(size, prony=PRONY)
+        declare_all(soft, size)
+        soft.sync(world)
+        rows = prescribe(soft, size, lambda x: (.01*x[2], 0., 0.))
+        world.tick()
+        before = soft.nodes('brain')['u'].copy()
+        if fail:
+            soft.set_parameters({'contactRounds': 1})
+            soft.set_contacts('brain', np.array([[2., 2., 4.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+        world.tick()
+        assert world.sim_seconds == .05
+        report = soft.report('brain')
+        assert report['fallback'] == fail
+        if fail:
+            assert not report['dirichlet'] and report['contactForces'] == [0.]
+            assert np.array_equal(soft.nodes('brain')['u'], before)
+            assert not np.any(soft.nodes('brain')['v'])
+            soft.set_parameters({'contactRounds': 24})
+            soft.set_contacts('brain', np.empty((0, 3)), np.empty((0, 3)), [], [])
+        snap = world.snapshot()
+        world.restore(snap)
+        assert world.snapshot() == snap
+        world.tick()
+        assert soft.report('brain')['converged'] and soft.report('brain')['fallbackTicks'] == int(fail)
+        forces.append(top_force(soft, rows, size)[0])
+    assert forces[0] > 0. and forces[1] == pytest.approx(forces[0], rel=1e-8)
 
 
 def test_massless_detached_piece_under_one_contact_keeps_its_free_modes():
@@ -1179,6 +1216,7 @@ def test_ogden_newton_restore_and_invalid_trial():
     tick(world)
     report = soft.report('brain')
     assert not report['converged'] and report['invalidTrials']
+    assert report['fallback'] and not np.any(soft.nodes('brain')['v'])
     assert np.array_equal(soft.nodes('brain')['u'], before)
     with pytest.raises(ValueError):
         coupon(size, alpha=0.)

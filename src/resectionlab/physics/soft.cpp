@@ -153,7 +153,7 @@ struct Soft::Impl {
         std::map<std::int64_t, DirichletRow> dirichlet;
         std::vector<ContactRow> contacts;
         ExposureLedger exposure;
-        std::uint64_t unconverged = 0;
+        std::uint64_t unconverged = 0, fallbackTicks = 0, rejectedSettles = 0;
         std::vector<std::vector<double>> history;   // the last solutions (newest first), 3 per node: the warm start
 
         // --- derived ---
@@ -1250,6 +1250,8 @@ struct Soft::Impl {
         T.contacts = std::move(R.contacts);
         T.exposure = std::move(R.exposure);
         T.unconverged = R.unconverged;
+        T.fallbackTicks = R.fallbackTicks;
+        T.rejectedSettles = R.rejectedSettles;
         T.settleDue = R.settleDue;
         T.atRest = false;
         T.pubPialKeys = std::move(R.pubPialKeys);
@@ -2866,7 +2868,13 @@ struct Soft::Impl {
                 }
             }
         }
-        if (!rep.converged) ++R.unconverged;
+        if (!rep.converged) {
+            ++R.unconverged;
+            if (params.failureRevision == 2) {
+                rep.stepMs = now_ms() - tStep;
+                return;
+            }
+        }
         // Commit: velocity, memories (with the final linearization), displacement.
         for (std::size_t i = 0; i < 3 * N; ++i) {
             if (!keepVelocity[i / 3]) R.v[i] = statics ? 0. : (x[i] - R.u[i]) / dt;
@@ -3014,6 +3022,98 @@ struct Soft::Impl {
 
     static constexpr double REST_MM = 1e-5;
     static constexpr double FLICKER_MM = 1e-4;   // S4: the largest travel of a two-state active-set flicker taken as rest   // a quiet step moving no node farther than this returns the region to rest
+    // Only multi-step transactions need copies. The ordinary step tests
+    // convergence before committing x, v, memories, history and exposure.
+    struct Checkpoint {
+        std::vector<double> u, v;
+        std::vector<std::vector<double>> history, memory;
+        std::map<std::int64_t, Region::Face> pairs;
+        ExposureLedger ledger;
+        Checkpoint(const Region& R, bool dynamic) : u(R.u), v(R.v), history(R.history), pairs(R.pairs) {
+            if (dynamic) {
+                ledger = R.exposure;
+                if (!R.ratios.empty()) for (const auto& piece : R.pieces) memory.push_back(piece.z);
+            }
+        }
+        void undo(Region& R, bool dynamic) {
+            R.u.swap(u);
+            R.v.swap(v);
+            R.history.swap(history);
+            R.pairs.swap(pairs);
+            if (dynamic) {
+                R.exposure = std::move(ledger);
+                for (std::size_t p=0; p<memory.size(); ++p) R.pieces[p].z.swap(memory[p]);
+            }
+        }
+    };
+
+    // Maxwell update at fixed strain. A static settle uses gamma=0 (long hold).
+    void relax_fixed(Region& R, const std::vector<double>& gamma) {
+        pool->run((R.pieces.size() + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+            double local[24];
+            for (std::size_t p = t * PIECE_CHUNK; p < std::min(R.pieces.size(), (t + 1) * PIECE_CHUNK); ++p) {
+                auto& piece = R.pieces[p];
+                gather(R, piece, R.u, local);
+                if (R.in->ogden()) {
+                    hex8::StressField stress;
+                    double f[24];
+                    if (hex8::ogden(R.ref, local, piece.mu, piece.alpha, piece.kappa, {}, stress, f, nullptr))
+                        for (std::size_t b = 0; b < R.ratios.size(); ++b)
+                            hex8::relax(piece.z.data() + b*72, stress, gamma[b]);
+                    continue;
+                }
+                hex8::prony_update(R.ref, hex8::rotation(R.ref, local), local, static_cast<int>(R.ratios.size()),
+                                   gamma.data(), piece.z.data());
+            }
+        });
+    }
+
+    static void reject_trial(Region& R) {
+        R.trialPairs.clear();
+        R.overstretched.clear();
+        R.atRest = R.restHeld = R.restAdopt = false;
+        R.anatomyActive = 0;
+        R.anatomyForceN = R.anatomyPenetrationMm = 0.;
+        for (auto& row : R.contacts) {
+            row.active = false;
+            row.pressure = 0.;
+            row.drag = {};
+            if (row.impact) row.impact->increment = {};
+        }
+        auto& rep = R.report;
+        rep.converged = false;
+        rep.contactForces.assign(R.contacts.size(), 0.);
+        rep.activeContacts = rep.anatomyActive = 0;
+        rep.anatomyForceN = rep.anatomyPenetrationMm = rep.layerForceN = 0.;
+        rep.holds.clear();
+        rep.loads.clear();
+        rep.dirichlet.clear();
+        rep.maxDisplacementMm = 0.;
+        for (std::size_t i=0; i<R.u.size(); i+=3)
+            rep.maxDisplacementMm = std::max(rep.maxDisplacementMm,norm(Vec3{R.u[i],R.u[i+1],R.u[i+2]}));
+    }
+
+    // A fully inelastic numerical stop for dt. The constraint does no work
+    // at the fixed field. Advance passive time even if the last half failed.
+    void fallback(Region& R, double dt) {
+        reject_trial(R);
+        ++R.fallbackTicks;
+        R.report.fallback = true;
+        std::fill(R.v.begin(),R.v.end(),0.);
+        R.rot.resize(R.pieces.size());
+        for (std::size_t p=0; p<R.pieces.size(); ++p) {
+            double u[24];
+            gather(R,R.pieces[p],R.u,u);
+            R.rot[p] = hex8::rotation(R.ref,u);
+        }
+        if (!R.ratios.empty()) {
+            std::vector<double> gamma;
+            for (double tau : R.taus) gamma.push_back(tau/(tau+dt));
+            relax_fixed(R,gamma);
+        }
+        exposure(R,dt,false);
+    }
+
     void settle(Region& R, const SoftParameters& params, Vec3 gravity, double dt, const MaterialGrid* grid = nullptr) {
         const double start = now_ms();
         R.settleDue = false;
@@ -3035,6 +3135,9 @@ struct Soft::Impl {
             holds.swap(R.holds);
             rows.swap(R.contacts);
         }
+        std::unique_ptr<Checkpoint> beforeSettle;
+        if (params.failureRevision == 2) beforeSettle = std::make_unique<Checkpoint>(R,false);
+        bool equilibrium = false;
         for (int pass = 0; pass < SETTLE_PASSES; ++pass) {
             const auto before = R.u;
             const auto external = R.contacts.size();
@@ -3042,12 +3145,16 @@ struct Soft::Impl {
             step(R, dt, params, gravity, true, std::min(1., dt * std::pow(4., pass)));
             finish_anatomy(R, external);
             ++R.settlePasses;
+            if (beforeSettle && !R.report.converged) break;
             double change = 0., peak = 0.;
             for (std::size_t i = 0; i < R.u.size(); ++i) {
                 change = std::max(change, std::fabs(R.u[i] - before[i]));
                 peak = std::max(peak, std::fabs(R.u[i]));
             }
-            if (change <= std::max(1e-6 * peak, SETTLE_FLOOR_MM)) break;
+            if (change <= std::max(1e-6 * peak, SETTLE_FLOOR_MM)) {
+                equilibrium = true;
+                break;
+            }
             // No progress on the last pass (a contact row at zero clearance flickering between two linearisations):
             // stop and report it; the flicker is the size of ``change``.
             if (pass > 1 && change >= .99 * lastChange) {
@@ -3055,6 +3162,29 @@ struct Soft::Impl {
                 break;
             }
             lastChange = change;
+        }
+        if (beforeSettle && !equilibrium) {
+            // Failed static initialization never establishes rest. Discard
+            // every pass and solve a single proximal gravity problem from
+            // the entering geometry. Its inertia term uses one tick, as in
+            // the first pass. This bounds unsupported sag before contact
+            // engages. No physical time, history relaxation or dose here.
+            beforeSettle->undo(R,false);
+            ++R.rejectedSettles;
+            reject_trial(R);
+            const auto external = R.contacts.size();
+            if (grid && bears(R)) anatomy_rows(R,*grid,dt);
+            step(R,dt,params,gravity,true,dt,nullptr,nullptr,true);
+            finish_anatomy(R,external);
+            if (!R.report.converged) reject_trial(R);
+            R.settleMaxMm = R.report.maxDisplacementMm;
+            if (!unrelaxedSettle) {
+                R.loads.swap(loads);
+                R.holds.swap(holds);
+                R.contacts.swap(rows);
+            }
+            R.settleMs = now_ms()-start;
+            return;
         }
         R.settleMaxMm = R.report.maxDisplacementMm;
         if (!unrelaxedSettle) {
@@ -3067,26 +3197,7 @@ struct Soft::Impl {
         // rotations the next step lags). The first dynamic step from the settle is then its equilibrium; before, the
         // memories stayed at zero and that step rebounded (0.043 mm on the PTNT_9458 brain, then a 20 s relaxation).
         // RESECTIONLAB_REFERENCE_PATHS=soft-unrelaxed-settle keeps the memories as they were.
-        if (!unrelaxedSettle && !R.ratios.empty()) {
-            const std::vector<double> zeros(R.ratios.size(), 0.);
-            pool->run((R.pieces.size() + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
-                double local[24];
-                for (std::size_t p = t * PIECE_CHUNK; p < std::min(R.pieces.size(), (t + 1) * PIECE_CHUNK); ++p) {
-                    auto& piece = R.pieces[p];
-                    gather(R, piece, R.u, local);
-                    if (R.in->ogden()) {
-                        hex8::StressField stress;
-                        double f[24];
-                        if (hex8::ogden(R.ref, local, piece.mu, piece.alpha, piece.kappa, {}, stress, f, nullptr))
-                            for (std::size_t b = 0; b < R.ratios.size(); ++b)
-                                hex8::relax(piece.z.data() + b*72, stress, 0.);
-                        continue;
-                    }
-                    hex8::prony_update(R.ref, hex8::rotation(R.ref, local), local, static_cast<int>(R.ratios.size()),
-                                       zeros.data(), piece.z.data());
-                }
-            });
-        }
+        if (!unrelaxedSettle && !R.ratios.empty()) relax_fixed(R,std::vector<double>(R.ratios.size(),0.));
         // The passes' solutions are near-duplicates; the rank-revealing warm start (soft_solver.cpp) drops the
         // directions that are only roundoff. The single Gram-Schmidt reference keeps the settled solution alone.
         if (singleGramSchmidt && !R.history.empty()) R.history.resize(1);
@@ -3349,6 +3460,7 @@ struct Soft::Impl {
     void couple(std::vector<Interface>& faces, const MaterialGrid& grid, double dt,
                 const SoftParameters& params, Vec3 gravity) {
         std::vector<Region*> order;
+        std::vector<std::unique_ptr<Checkpoint>> checkpoints(regions.size());
         std::vector<std::size_t> ext(regions.size()), base(regions.size());
         std::vector<int> trialRotations(regions.size()), trialCG(regions.size()), trialRounds(regions.size());
         std::vector<double> trialMs(regions.size());
@@ -3359,6 +3471,7 @@ struct Soft::Impl {
             order.push_back(&R);
             R.atRest = R.restHeld = R.restAdopt = R.rowsReplaced = false;
             const auto i = &R-regions.data();
+            if (params.failureRevision == 2) checkpoints[i] = std::make_unique<Checkpoint>(R,true);
             ext[i] = R.contacts.size();
             if (norm(gravity) && bears(R) && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(),
                     [](double m){ return m != 0.; })) anatomy_rows(R,grid,dt);
@@ -3421,6 +3534,13 @@ struct Soft::Impl {
             R->report.trialRounds = trialRounds[R-regions.data()];
             R->report.stepMs += trialMs[R-regions.data()];
             if (!ok && R->report.converged) { ++R->unconverged; R->report.converged = false; }
+        }
+        if (params.failureRevision == 2 && !ok) {
+            for (auto* R : order) {
+                checkpoints[R-regions.data()]->undo(*R,true);
+                fallback(*R,dt);
+            }
+            return;
         }
         for (const auto& f : faces) {
             const double hard = physics::dot(f.normal,displacement(*f.hard,embed(*f.hard,f.first)));
@@ -4021,6 +4141,8 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
+    if (p.failureRevision != 2 && (p.failureRevision != 1 || params_.failureRevision != 1))
+        invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
     if (p.sheetRevision == 2 && (p.solverRevision != 1 || nonlinear_)) invalid("sheet 2 requires linear solver 1");
     if (p.sheetRevision == 2)
@@ -4397,7 +4519,12 @@ void Soft::after_hands(World& world, double dt) {
                                  std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
             if (!R.mobile.empty()) {
                 R.friction = world.find<Attach>()->parameters().friction;
+                const double begin = now_ms();
+                std::unique_ptr<Impl::Checkpoint> starting;
+                if (params_.failureRevision == 2) starting = std::make_unique<Impl::Checkpoint>(R,true);
                 impl_->advance_free(R,*grid,dt,g,params_);
+                if (starting && !R.report.converged) starting->undo(R,true);
+                R.report.stepMs = now_ms()-begin;
             } else {
                 if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
                 const auto prior = priorRows[&R-impl_->regions.data()];
@@ -4413,6 +4540,7 @@ void Soft::after_hands(World& world, double dt) {
                     impl_->finish_anatomy(R,prior);
                 } else impl_->finish_anatomy(R,external);
             }
+            if (params_.failureRevision == 2 && !R.report.converged) impl_->fallback(R,dt);
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
             // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
             const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
@@ -4466,7 +4594,8 @@ void Soft::after_hands(World& world, double dt) {
                     t.bodyN = t.bodyN + x*Vec3{metric.metric[0][j],metric.metric[1][j],metric.metric[2][j]};
                 }
             }
-            rigid->reactions(*this,region,dt,R.contacts,priorRows[region],R.report.contactForces);
+            if (R.report.fallback) rigid->reject_impact();
+            else rigid->reactions(*this,region,dt,R.contacts,priorRows[region],R.report.contactForces);
             R.contacts.resize(priorRows[region]);
             R.report.contactForces.resize(priorRows[region]);
             R.atRest = R.restHeld = false;
@@ -4881,6 +5010,8 @@ const ContactTrace& Soft::contact_trace(int region) const { return region_at(imp
 const RegionReport& Soft::report(int region) const { return region_at(impl_->regions, region).report; }
 Pool& Soft::pool() const { return *impl_->pool; }
 const std::vector<double>& Soft::field(int region) const { return region_at(impl_->regions, region).u; }
+std::uint64_t Soft::fallback_ticks(int region) const { return region_at(impl_->regions,region).fallbackTicks; }
+std::uint64_t Soft::rejected_settles(int region) const { return region_at(impl_->regions,region).rejectedSettles; }
 const ExposureLedger& Soft::exposure(int region) const { return region_at(impl_->regions, region).exposure; }
 std::uint64_t Soft::unconverged_ticks(int region) const { return region_at(impl_->regions, region).unconverged; }
 
@@ -5047,11 +5178,15 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
 // ------------------------------------------------------------------------------------------------------ archive
 
 void Soft::save(Writer& w) const {
-    if (version() >= 10) w.u32(params_.lawRevision);
-    if (version() >= 12) w.u32(params_.solverRevision);
-    if (version() >= 13) w.u32(params_.contactRevision);
-    if (version() >= 16) w.u32(freeSoft_ ? 2 : 1);
-    if (version() >= 17) w.u32(params_.sheetRevision);
+    if (params_.failureRevision == 2) {
+        w.u32(params_.failureRevision);
+        w.u32(model_version());
+    }
+    if (model_version() >= 10) w.u32(params_.lawRevision);
+    if (model_version() >= 12) w.u32(params_.solverRevision);
+    if (model_version() >= 13) w.u32(params_.contactRevision);
+    if (model_version() >= 16) w.u32(freeSoft_ ? 2 : 1);
+    if (model_version() >= 17) w.u32(params_.sheetRevision);
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -5106,7 +5241,7 @@ void Soft::save(Writer& w) const {
             for (int i = 0; i < 3; ++i) w.f64(R.u[3 * n + static_cast<std::size_t>(i)]);
             for (int i = 0; i < 3; ++i) w.f64(R.v[3 * n + static_cast<std::size_t>(i)]);
         }
-        if (version() == 14) R.schedule.save(w);
+        if (model_version() == 14) R.schedule.save(w);
         w.u64(R.history.size());
         for (const auto& h : R.history)
             for (double value : h) w.f64(value);
@@ -5151,6 +5286,10 @@ void Soft::save(Writer& w) const {
         w.u64(R.exposure.contused.size());
         for (auto cell : R.exposure.contused) w.i64(cell);
         w.u64(R.unconverged);
+        if (params_.failureRevision == 2) {
+            w.u64(R.fallbackTicks);
+            w.u64(R.rejectedSettles);
+        }
         w.u64(R.pending.due);
         if (R.pending.due) {
             w.vec3(R.pending.centre);
@@ -5164,6 +5303,13 @@ void Soft::save(Writer& w) const {
 void Soft::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
+    params.failureRevision = 1;
+    if (version == 18) {
+        params.failureRevision = r.u32();
+        version = r.u32();
+        if (params.failureRevision != 2 || version < 9 || version > 17)
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
+    }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
     params.lawRevision = version >= 10 ? r.u32() : 1;
     if ((version < 13 && (version == 11) != nonlinear_) ||
@@ -5345,6 +5491,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
         }
         for (auto n = r.count(8); n; --n) R.exposure.contused.push_back(r.i64());
         R.unconverged = r.u64();
+        R.fallbackTicks = params.failureRevision == 2 ? r.u64() : 0;
+        R.rejectedSettles = params.failureRevision == 2 ? r.u64() : 0;
         R.pending = {};
         if (version >= 4 && (R.pending.due = r.u64())) {
             R.pending.centre = r.vec3();

@@ -162,6 +162,18 @@ def test_ogden_brain_and_linear_dura_share_load_and_restore(monkeypatch):
     assert top['converged'] and base['converged'] and top['layerForceN'] > 0
     assert -top['dirichlet'][1][2] == pytest.approx(base['dirichlet'][1][2], rel=1e-5)
 
+    # The hard and soft regions must either both advance or both stop,
+    # including an interface whose hard partner solved successfully.
+    before = {name: world.soft.nodes(name)['u'].copy() for name in ('dura', 'brain')}
+    world.soft.set_parameters({'maxIterations': 1})
+    world.soft.set_dirichlet('dura', 1, (0., 0., 0.), (3., 3., .001), (0., 0., -.04))
+    world.tick()
+    for name, u in before.items():
+        report = world.soft.report(name)
+        assert report['fallback'] and report['fallbackTicks'] == 1 and not report['converged']
+        assert report['layerForceN'] == 0. and not report['dirichlet']
+        assert (world.soft.nodes(name)['u'] == u).all() and not world.soft.nodes(name)['v'].any()
+
 
 def test_ogden_relaxation_and_static_vessel_neighbour(monkeypatch):
     monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-1')

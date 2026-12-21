@@ -1434,6 +1434,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["lawRevision"] = p.lawRevision;
                 d["solverRevision"] = p.solverRevision;
                 d["sheetRevision"] = p.sheetRevision;
+                d["failureRevision"] = p.failureRevision;
                 d["contactRevision"] = p.contactRevision;
                 d["maxElements"] = p.maxElements;
                 d["workers"] = p.workers;
@@ -1450,6 +1451,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "maxIterations") p.maxIterations = item.second.cast<std::int32_t>();
                     else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRevision" && item.second.cast<std::uint32_t>() == p.contactRevision) continue;
+                    else if (key == "failureRevision") p.failureRevision = item.second.cast<std::uint32_t>();
                     else if (key == "sheetRevision") p.sheetRevision = item.second.cast<std::uint32_t>();
                     else if (key == "solverRevision") p.solverRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
@@ -1664,6 +1666,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 ms["prepare"] = r.prepareMs; ms["wait"] = r.waitMs;
                 d["ms"] = ms;
                 d["unconvergedTicks"] = s.unconverged_ticks(region_of(s, region));
+                d["fallback"] = r.fallback;
+                d["fallbackTicks"] = s.fallback_ticks(region_of(s, region));
+                d["rejectedSettles"] = s.rejected_settles(region_of(s, region));
                 return d;
             }, py::arg("region"))
             .def("exposure", [region_of](const Soft& s, py::handle region) {
@@ -2249,6 +2254,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def_property_readonly("prime_ms", &Runner::prime_ms)
         .def_property_readonly("body_soft_revision", &Runner::body_soft_revision)
         .def_property_readonly("sheet_revision", &Runner::sheet_revision)
+        .def_property_readonly("failure_revision", &Runner::failure_revision)
         .def("take_timings", &Runner::take_timings)
         .def("post", [](Runner& r, py::handle command) {
             Command c = parse_command(command);
@@ -2358,6 +2364,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
             d["ticks"] = s.ticks;
             d["primeMs"] = r.prime_ms();
             d["overruns"] = s.overruns;
+            d["softFallbackTicks"] = s.softFallbackTicks;
+            d["softFallbacks"] = s.softFallbacks;
+            d["softRejectedSettles"] = s.softRejectedSettles;
             d["commands"] = s.commands;
             d["resets"] = s.resets;
             d["maxBehindTicks"] = s.maxBehindTicks;

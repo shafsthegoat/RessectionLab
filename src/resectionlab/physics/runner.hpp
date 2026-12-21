@@ -103,6 +103,7 @@ struct Frame {
 };
 
 struct Stats {
+    std::uint64_t softFallbackTicks = 0, softFallbacks = 0, softRejectedSettles = 0;
     std::uint64_t ticks = 0, overruns = 0, commands = 0, resets = 0;
     std::int64_t maxBehindTicks = 0;
     double pausedWallSeconds = 0., wallSeconds = 0., simSeconds = 0.;
@@ -117,6 +118,7 @@ public:
     // before the first paced tick (``prime_ms`` reports their wall time), so tick 1 is an ordinary tick.
     Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true);
     std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
+    std::uint32_t failure_revision() const { return failureRevision_; }
     std::uint32_t sheet_revision() const { return sheetRevision_; }
     double prime_ms() const { return primeMs_; }
     ~Runner();
@@ -192,7 +194,8 @@ private:
     std::unique_ptr<World> world_;
     const bool real_time_;
     double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
-    std::uint32_t bodySoftRevision_ = 1, sheetRevision_ = 1;
+    std::uint64_t baselineRejectedSettles_ = 0;
+    std::uint32_t bodySoftRevision_ = 1, sheetRevision_ = 1, failureRevision_ = 0;
     double primeMs_ = 0.;
     std::string baseline_;
 

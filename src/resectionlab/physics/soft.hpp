@@ -32,8 +32,10 @@
 // from the Galerkin projection on u + h v and the last four solutions (kept in the state). Then v = (u' - u) / h, the Prony memories update, the exposure ledger accumulates.
 // lawRevision 2 checks the resulting polar rotations and re-solves above a 0.001 chord, with a positive
 // geometric tangent on the corrections. The step advances velocity, memory and exposure only once.
-// On the original path an unconverged step is accepted and flagged. With P3c, regions containing free
-// pieces validate the trial and re-solve rejected intervals in halves before updating their histories.
+// Soft 18: a failed dynamic step consumes its whole interval at the entering deformation with
+// velocity arrested, passive relaxation and strain dose, no trial reactions or tear. Coupled
+// partners and split intervals roll back together. A failed settle retries one bounded
+// gravity load from the entering field and leaves the region awake. Older archives retain their original failure policy.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
@@ -134,6 +136,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
+    std::uint32_t failureRevision = 2; // 1: historical archives, 2: atomic steps
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
@@ -229,7 +232,7 @@ struct ContactTrace {
 struct RegionReport {
     std::string region;
     bool solved = false;
-    bool converged = true;
+    bool converged = true, fallback = false;
     std::int32_t iterations = 0;   // PCG iterations of the last round
     std::int32_t totalIterations = 0;
     double residual = 0.;
@@ -286,7 +289,7 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 17;  // 17: declared sheet law, 16: free deformable components
+    static constexpr std::uint32_t VERSION = 18;  // 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
     // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
@@ -294,6 +297,9 @@ public:
 
     std::string name() const override { return "soft"; }
     std::uint32_t version() const override {
+        return params_.failureRevision == 2 ? 18 : model_version();
+    }
+    std::uint32_t model_version() const {
         if (params_.sheetRevision == 2) return 17;
         if (freeSoft_) return 16;
         if (params_.solverRevision == 4) return 15;
@@ -387,6 +393,8 @@ public:
     Pool& pool() const;
     const ExposureLedger& exposure(int region) const;
     std::uint64_t unconverged_ticks(int region) const;
+    std::uint64_t fallback_ticks(int region) const;
+    std::uint64_t rejected_settles(int region) const;
 
     // Node and piece views (tests and diagnostics): rest positions, displacements and velocities of the nodes in
     // canonical order; pieces as (gid, anchor, retained sub-samples, stiffness fraction).

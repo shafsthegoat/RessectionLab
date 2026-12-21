@@ -837,6 +837,8 @@ class NativeEpisodeRunner:
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             started_event['nativeWorld']['sheetRevision'] = runner.sheet_revision
+            started_event['nativeWorld']['failureRevision'] = runner.failure_revision
+            started_event['nativeWorld']['softRejectedSettles'] = runner.stats()['softRejectedSettles']
             timings['runnerMs'] = (self.clock() - started_wall) * 1e3
             if snapshot is None and kept is None and not _rebuild_reset():
                 starts[identity] = {'key': start_key, 'scene': scene, 'hands': hands, 'inputs': inputs,
@@ -1650,10 +1652,13 @@ class _Publication:
             window['t'], window['sim'] = now, frame['simSeconds']
         elif now - window['t'] >= EPISODE_RATE_WINDOW_S:
             seconds = now - window['t']
+            failures = self.runner.stats()
             self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'rate',
                        'revision': frame['revision'], 'ticksPerSecond': window['rows'] / seconds,
                        'simulatedOverWall': (frame['simSeconds'] - window['sim']) / seconds,
                        'behindTicks': frame['behindTicks'], 'tickMs': _percentiles(window['tick']),
+                       'softFallbackTicks': failures['softFallbackTicks'],
+                       'softRejectedSettles': failures['softRejectedSettles'],
                        'publishMs': _percentiles(window['publish']), 'bytesPerSecond': window['bytes'] / seconds,
                        'rateHz': self.rate, **self._latency()})
             window.update(t=now, rows=0, sim=frame['simSeconds'], tick=[], publish=[], bytes=0)
@@ -1676,6 +1681,8 @@ class _Publication:
                    'pausedSeconds': paused, 'simulatedSeconds': stats['simSeconds'],
                    'ticksPerSecond': stats['ticks'] / running, 'simulatedOverWall': stats['simSeconds'] / running,
                    'behindTicksMax': stats['maxBehindTicks'],
+                   'softRejectedSettles': stats['softRejectedSettles'],
+                   'softFallbackTicks': stats['softFallbackTicks'], 'softFallbacks': stats['softFallbacks'],
                    'behindTicksEnd': frame['behindTicks'] if frame is not None else 0, 'overruns': stats['overruns'],
                    'tickMs': tick, 'publishMs': _percentiles(self.stats['publishMs']),
                    'publicationPreparationMs': preparation_ms, 'poses': self.stats['poses'],
