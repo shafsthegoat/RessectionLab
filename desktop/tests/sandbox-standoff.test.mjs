@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
-import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
+import {approachFor,bringLimits,bringWithApproaches,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
   refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
@@ -403,6 +403,20 @@ test('a Bring that did not arrive leaves no working pose behind',()=>{
   forgetWorking(memory,'left');
   assert.equal(memory.last.left,undefined);assert.equal(memory.anchor.left,undefined);
   assert.deepEqual(memory.last.right,{position:[1,1,1]},'the other hand keeps its own');
+});
+
+test('a pointed Bring that ends short at contact keeps the tool in the field, in contact, and says only that; an unpointed one is drawn back out',async()=>{
+  const stand=plan0.standoff.position;
+  const shortBy=(mm)=>{const e=engine({start:{inserted:true}});const send=e.port.send;
+    e.port.send=async g=>{const r=await send(g);if(g.kind==='move')e.state.position=[stand[0],stand[1],stand[2]+mm];return r;};return e;};
+  let e=shortBy(3);
+  assert.equal(plan0.source,'pointer');
+  let result=await bringWithApproaches(e.port,'left',[plan0],()=>{});
+  assert.equal(result.ok,false);assert.match(result.message,/^The left instrument stopped 3 mm short of the working point at contact\. Press F again or steer it the rest of the way\.$/);
+  assert.deepEqual(e.calls.map(c=>c.kind),['move'],'nothing is drawn back out');assert.equal(e.state.inserted,true);
+  e=shortBy(3);
+  result=await bringWithApproaches(e.port,'left',[{...plan0,source:'last-tip'}],()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);assert.match(result.message,/was drawn back out/);
 });
 
 test('a Bring move ends at the first contact the engine reports: short of the stand-off the tissue has moved, at it the way is done',async()=>{

@@ -1237,6 +1237,10 @@ export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, pl
     }
     first ??= result;
     if (result.cause === 'refused' || result.cause === 'short') refused.push(plan);
+    // A POINTED Bring that ends short at contact keeps the tool where it met the tissue, inserted and touching: the user pointed there, and steers the rest of the way or takes a hold
+    // (a retractor is pushed in by the user after it touches). Only a Bring the user did not point is drawn back out, so the hand's remembered place is never one the engine refused.
+    if (result.cause === 'short' && plan.source === 'pointer' && port.hand(slot)?.inserted)
+      return {ok: false, message: result.message, note: null, plan, tried: i + 1, reachedMm: result.reachedMm, refused};
     const last = !result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand' || i + 1 >= limit;
     const noRetry = !result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand';
     // A refused sweep leaves the instrument outside the head or partly in the field: it is drawn back out (before another approach, and after the last
