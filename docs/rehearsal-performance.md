@@ -13740,6 +13740,16 @@ bleeding. Use `--reset-cycles 10` in place of `--mixed-session` for the
 warm-up and ten repeated cut and Reset cycles. Record motion separately
 with `--record` and exclude those runs from timing.
 
+Add `--contact-steps` to the mixed run for the contact clocks (R2,
+December 21). Once a retractor hold forms, the left hand gives 20 held
+steers. The hold-cut step then continues with about 30 s more of deeper
+CUSA strokes beside the retractor. `contactSteps` records each run of
+steers, with `holdKept`, and the loaded cut's strokes and seconds.
+The run also keeps four stills in `contactStills`: the first wet field
+after irrigation, the first loaded cut, the first bleeding step and the
+end. A class counts as sustained or loaded only while the hold was
+actually kept.
+
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick
 ends deduplicated by episode and revision, and GPU completion timestamps.

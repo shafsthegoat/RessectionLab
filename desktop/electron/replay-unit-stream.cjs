@@ -5,7 +5,7 @@
 // Record the first native episode of any hidden Sandbox run (the stream the renderer received, byte for byte):
 //   electron desktop/electron/replay-unit-stream.cjs record STREAM SECONDS -- PACKAGE OUT --sandbox [verify-live-practice args]
 // Replay it into a fresh hidden app on the same prepared start, with no engine episode, and measure the renderer:
-//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] [--snapshots S1,S2] [--band-record] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
+//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] [--snapshots S1,S2] [--band-record] [--end-views VIEWS.json] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
 //
 // Recording wraps SurgicalEpisodeIpc (the main-process owner of the episode lanes) before verify-live-practice.cjs
 // requires main.cjs: each event and frame of the first episode is appended with its main-process receipt time.
@@ -99,6 +99,7 @@ if (mode === 'record') {
   const fromS = Number(rest[0]), toS = Number(rest[1]);
   if (!(toS > fromS && fromS >= 0)) throw Error('replay STREAM FROM_S TO_S');
   const cpuProfile = rest.includes('--cpu-profile'), heap = rest.includes('--heap'), bandRecord = rest.includes('--band-record');
+  const endViews = rest.includes('--end-views') ? JSON.parse(fs.readFileSync(rest[rest.indexOf('--end-views') + 1], 'utf8')) : [];
   // --snapshots S1,S2: a page heap snapshot when the recorded stream reaches each time (retained storage by owner, not allocation).
   const snapshotAt = (rest[rest.indexOf('--snapshots') + 1] ?? '').split(',').map(Number).filter(v => rest.includes('--snapshots') && Number.isFinite(v));
   const report = {stream: path.resolve(streamFile), fromS, toS, cpuProfile, heap, referencePaths: process.env.RESECTIONLAB_REFERENCE_PATHS ?? '',
@@ -239,6 +240,36 @@ if (mode === 'record') {
     const image = await page.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
     fs.writeFileSync(path.join(output, 'replay-end-field.png'), image.toPNG());
     report.lastUnit = await js('window.__episodeHarness.lastDrawnFrame?.poseRevision??null');
+    // --end-views FILE: after the end still, aim the microscope (focus at a hand's tip, 'right' or 'left', or an RAS point)
+    // and photograph each view, with the liquid bodies, wounds and drawn liquid the renderer holds at that moment.
+    if (endViews.length) {
+      const setv = (name, value) => js(`(()=>{const el=document.querySelector('[aria-label=${JSON.stringify(name)}]');if(!el)throw Error('Missing '+${JSON.stringify(name)});
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,String(${JSON.stringify(value)}));el.dispatchEvent(new Event('input',{bubbles:true}));el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      const paint = () => js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+      const settings = await js(`(()=>{const d=[...document.querySelectorAll('summary')].find(e=>e.textContent.includes('Microscope settings'))?.parentElement;if(d&&!d.open){d.open=true;return true;}return false;})()`);
+      report.endViews = [];
+      for (const view of endViews) {
+        const tools = await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
+        const focus = Array.isArray(view.focus) ? view.focus : tools[view.focus ?? 'right']?.position;
+        if (!focus) { report.endViews.push({name: view.name, error: 'no focus'}); continue; }
+        await setv('Viewing angle', 0); await setv('Angle direction', 45); await setv('Working distance', 160); await setv('Field / magnification', view.fieldMm ?? 40);
+        for (const [i, axis] of ['R', 'A', 'S'].entries()) { await setv('Microscope focus ' + axis, focus[i]); await paint(); }
+        await js(`(()=>{const b=[...document.querySelectorAll('button')].find(el=>el.textContent.trim()==='Apply microscope focus'||el.getAttribute('aria-label')==='Apply microscope focus');if(!b)throw Error('Missing focus control');b.click();})()`);
+        await setv('Angle direction', view.azimuth ?? 75); await paint();
+        const angle = view.angle ?? 30;
+        for (let a = 1; a <= Math.abs(angle); a++) { await setv('Viewing angle', a * Math.sign(angle)); await paint(); }
+        await paint(); await delay(1500); await paint();
+        const box = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+        const shot = await page.capturePage({x: Math.ceil(box.x), y: Math.ceil(box.y), width: Math.floor(box.width), height: Math.floor(box.height)}, {stayHidden: true, stayAwake: true});
+        fs.writeFileSync(path.join(output, `view-${view.name}.png`), shot.toPNG());
+        report.endViews.push({name: view.name, focus, tools, file: `view-${view.name}.png`, field: await js(`(()=>{const r=globalThis.__resectionlabEpisode,f=r?.fieldsView??{};
+          const body=f.fluidBodiesV2,w=f.vesselBleedingV1;
+          return {revision:r?.consumer?.revision??null,liquid:body?.bodies?.map(b=>({cells:b.cells.length,mm3:b.volumeMm3,level:b.levelMm,blood:b.bloodShare,settled:b.settled}))??null,
+            wounds:w?Object.values(w.wounds).map(x=>({id:x.id,rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null,
+            drawnLiquid:window.__episodeHarness?.lastDrawnFrame?.liquid??null};})()`)});
+      }
+      if (settings) await js(`(()=>{const d=[...document.querySelectorAll('summary')].find(e=>e.textContent.includes('Microscope settings'))?.parentElement;if(d)d.open=false;})()`);
+    }
     // --band-record (with the harness's --record-band): the material band worker's inputs, every request's full rows
     // as set/drop against the previous one, with the native-front flags, for offline rebuilds of the same walls.
     if (bandRecord) {

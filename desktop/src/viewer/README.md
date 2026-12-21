@@ -2069,7 +2069,10 @@ credits allow before `FROM` and at the recorded times from `FROM` to `TO`.
 with pose-worker compute time and frame CPU. `--snapshots S1,S2` writes page
 heap snapshots when the stream reaches those seconds. `--band-record`, with the
 harness's `--record-band`, writes every material band's worker requests as
-`band-record.json`, for offline rebuilds of the same walls. Optional profiles and the final
+`band-record.json`, for offline rebuilds of the same walls. `--end-views VIEWS.json`
+aims the microscope after the end still, for each `{name, focus, fieldMm, angle, azimuth}`, at
+a hand's tip (`focus: "right"`) or an RAS point. It writes `view-NAME.png` with the liquid
+bodies, wounds and drawn liquid held at that moment. Optional profiles and the final
 field still are written beside it. Launch each renderer or reference path
 separately, because the selectors are fixed at launch. See
 [R1](../../../docs/rehearsal-performance.md#default-renderer-on-recorded-units-r1-december-21).

@@ -2193,6 +2193,11 @@ async function sandboxSession(ctx) {
   // R2: the contact steps of the mixed programme (held steers, loaded cutting), only with the harness's --contact-steps.
   const contactSteps = !!ctx.mixed && process.argv.includes('--contact-steps');
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
+  // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end.
+  const contactStill = async name => {
+    if (!contactSteps || !shot || (out.contactStills ??= {})[name]) return;
+    out.contactStills[name] = {at: await now(), ...await shot('session-' + name).catch(error => ({error: String(error.message ?? error)}))};
+  };
   const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
   const {execFileSync} = require('node:child_process');
   const wanted = id => !stepFilter || id === 'a' || stepFilter.includes(id);
@@ -2834,6 +2839,7 @@ async function sandboxSession(ctx) {
         first.rows.push(...extra.rows); first.gain += extra.gain;
       }
       (out.contactSteps ??= []).push({step: 'loaded cut', cycle: out.cycles.at(-1)?.index, strokes: first.rows.length, seconds: (Date.now() - began) / 1000});
+      await contactStill('loaded-cut');
       return first;
     });
     const p = await pose('left'), still = !!(p?.held || p?.grip);
@@ -2917,6 +2923,7 @@ async function sandboxSession(ctx) {
         // The liquid the world holds after this tool (the ledger the revisit check reads), so a check that read 0 mm³ at both ends can be told from irrigant that
         // was never held: read directly, not as a phase of its own.
         result[key_].ledgerMm3 = await js(`window.__sandboxSession.view(['fluid','nativeWorldV1']).then(v=>v.fluidMm3??null,()=>null)`).catch(() => null);
+        if (key_ === 'irrigation') await contactStill('wet-field');
       }
       if (trial && result.irrigation?.ledgerMm3 > 0 && result.suction?.ledgerMm3 === 0) {
         // Keep real liquid in the field for the original A to B to A persistence measurement.
@@ -3205,6 +3212,7 @@ async function sandboxSession(ctx) {
         note('bleeding exercise', trial.error ?? 'scissors closure and native outflow observed');
       }
     });
+    await contactStill('bleeding');
   };
 
   const stepH = async spec => {
@@ -3589,6 +3597,7 @@ async function sandboxSession(ctx) {
   try {
     await releaseAll();
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
+    await contactStill('end');
     if (ctx.mixed) out.nativeBleeding = await js('window.__sandboxSession.blood');
     await sampleMemory().catch(() => {});
     out.environmentEnd = environment();
