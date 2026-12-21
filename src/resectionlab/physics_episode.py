@@ -44,6 +44,7 @@ from __future__ import annotations
 import bisect
 import collections
 import json
+import math
 import os
 import re
 import sys
@@ -1283,8 +1284,20 @@ class _Publication:
             if 'tissueReactionN' in hand:
                 # What the world pushes back on the tool this tick, 0 out of contact (runner.hpp HandView.tissueReaction).
                 slots[hand['slot']]['reactionN'] = float(hand['tissueReactionN']) if hand.get('contact') else 0.
+            if 'softReactionN' in hand:
+                # Revision 3 (O1): the same, split into the soft reaction and the force a stiff stop balances.
+                slots[hand['slot']].update(softReactionN=float(hand['softReactionN']), stopForceN=float(hand['stopForceN']))
             if hand.get('holding') in ('placed', 'suction', 'jaw'):
                 holds[hand['slot']] = hand['holding']
+        split = all('softReactionN' in hand for hand in frame['hands'])   # a build with the split view: POSE revision 3
+        if split:
+            for slot in slots.values():
+                slot['placedReactionN'] = 0.
+        for tool in frame.get('placed') or ():
+            # POSE revision 3 (O1): the load each hand's placed instruments carry (held by G or left in the field).
+            if split and tool['owner'] in slots and 'reactionN' in tool:
+                slot = slots[tool['owner']]
+                slot['placedReactionN'] = slot.get('placedReactionN', 0.) + math.hypot(*tool['reactionN'])
         for tool in frame.get('placed') or ():
             # An instrument left in the field by this hand (the hand changed tool, or let go of it): the hand's own
             # bit says so; the hold it carries stays a hold of the world, not of the hand that holds another tool now.

@@ -70,8 +70,22 @@ is 0, never absent, when the tool touches nothing. Under a press (`pressN`) the 
 is the measure of whether the tissue holds the tool or gives way: on exposed brain a 1 N press meets 0.013 N.
 Revision 1 wrote those bytes as zero padding and never sets the flag; a decoder reads `reactionN` only under the flag, so
 every recorded unit stream decodes unchanged (`desktop/tests/surgical-state-stream.test.mjs`,
-`tests/test_surgical_state_stream.py`). The hand card says *tissue 0.013 N* whenever the hand touches something, and
-*pressing 1.00 N · tissue 0.013 N* under R.
+`tests/test_surgical_state_stream.py`).
+
+**POSE layout revision 3: the reaction split, and the placed instruments' load (O1, December 21).** The POSE flag `512`
+(`POSE_SPLIT`) declares that each slot's bytes 106–111 are three little-endian IEEE half floats (three significant
+digits; still 112 bytes per slot, no byte added): `softReactionN`, the soft solve's reaction on the tool plus free bodies'
+impulse while it touches anything; `stopForceN`, the hand's force that a stop by stiff anatomy or the other tool
+balances, 0 when nothing stops it; and `placedReactionN`, the load on the instruments this hand placed (a retractor held by
+G, or left in the field when the hand took another tool; grasp's `placed.reaction`), 0 when it has none. A revision 3
+record leaves `POSE_REACTION` clear, so a revision 2 decoder sees no reaction rather than a wrong one; the revision 3
+decoders derive `reactionN` as the stop's force when the tool is stopped, else the soft reaction. Only a build whose hand
+view carries the split (`HandView.softReaction`, `stopForce`) publishes it; older builds stay revision 2. The hand card
+words it: a stop by stiff anatomy says what it is stopped on and the force (*stopped on Vein · 2.50 N*, then *tissue
+0.013 N* if the soft reaction is at least 1 mN); soft contact alone says *tissue 0.013 N*; under R the set force comes
+first (*pressing 1.00 N*). A placed retractor carrying under 5 mN of soft load says *placed, resting on Vein · carrying no
+load*, and above it *holding tissue · 0.80 N*, updated as the tissue relaxes (`placedHoldText`, `handForceText` in
+`desktop/src/sandbox.ts`).
 
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
 

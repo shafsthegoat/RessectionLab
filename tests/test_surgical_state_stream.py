@@ -168,7 +168,20 @@ def test_pose_frame_layout_and_outcome_classes():
     decoded = stream.decode_pose(reacting)
     assert len(reacting) == len(payload) and decoded['flags'] & stream.POSE_REACTION
     assert decoded['slots']['right']['reactionN'] == pytest.approx(.0125, rel=1e-7)
-    assert decoded['slots']['left']['reactionN'] == 0.
+    assert decoded['slots']['left']['reactionN'] == 0. and 'placedReactionN' not in decoded['slots']['left']
+    # Revision 3: three half floats in bytes 106-111 (soft reaction, stop force, placed load); same size, POSE_REACTION
+    # clear, so a revision 2 decoder ignores them; reactionN is derived (the stop's force when stopped, else the soft).
+    Engine.state['slots']['right'].update(softReactionN=.0125, stopForceN=2.5, placedReactionN=.8)
+    split = stream.pose_payload(Engine, {'stateId': state_id})
+    placed = stream.decode_pose(split)
+    assert len(split) == len(payload) and placed['flags'] & stream.POSE_SPLIT and not placed['flags'] & stream.POSE_REACTION
+    right, left = placed['slots']['right'], placed['slots']['left']
+    assert (right['softReactionN'], right['stopForceN'], right['placedReactionN']) == pytest.approx((.0125, 2.5, .8), rel=1e-3)
+    assert (left['softReactionN'], left['stopForceN'], left['placedReactionN']) == (0., 0., 0.)
+    assert right['reactionN'] == 2.5 and right['position'] == [1.5, -2.25, 3.125]
+    for slot in Engine.state['slots'].values():
+        for key in ('softReactionN', 'stopForceN', 'placedReactionN'):
+            slot.pop(key, None)
     for slot in Engine.state['slots'].values():
         del slot['reactionN']
     with pytest.raises(ValueError):

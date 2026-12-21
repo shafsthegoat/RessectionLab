@@ -19,6 +19,17 @@ export const POSE_FINAL=1,POSE_RELEASE_CHECKED=2,POSE_BEHIND=4,POSE_CONTACT=8;
 /** POSE layout revision 2 (O1, December 21): each slot carries reactionN as f32 at slot byte 108 (revision 1's zero padding,
  * same size). A record without the flag is revision 1 and decodes without the field. */
 export const POSE_REACTION=256;
+/** POSE layout revision 3 (O1, December 21): under this flag a slot's bytes 106-111 are three IEEE half floats,
+ * softReactionN, stopForceN and placedReactionN (same 112-byte slot). A revision 3 record leaves POSE_REACTION clear;
+ * reactionN is derived: the stop's force when the tool is stopped, else the soft reaction. */
+export const POSE_SPLIT=512;
+/** An IEEE 754 half float (little-endian u16 bits). */
+export function half(bits:number):number{
+  const sign=bits&0x8000?-1:1,exponent=(bits>>10)&0x1f,fraction=bits&0x3ff;
+  if(exponent===0)return sign*fraction*2**-24;
+  if(exponent===31)return fraction?NaN:sign*Infinity;
+  return sign*(1+fraction/1024)*2**(exponent-15);
+}
 const PIAL='sourcePialBoundaryV1',PIAL_FIELD='positionsByVertexLE';
 
 /** A frame as the main process forwards it (desktop/electron/sidecar.cjs StreamFrameReader). */
@@ -30,7 +41,11 @@ export interface AcceptedSlotPose {instrument:string;position:[number,number,num
   // Gesture streams report state contact. Persistent episodes report the slot's control outcome.
   contact:boolean;contactLimited?:boolean;outcomeClass?:string|null;
   /** POSE revision 2 (native episode): what the world pushes back on the tool this tick, N; 0 when it touches nothing. */
-  reactionN?:number}
+  reactionN?:number;
+  /** POSE revision 3 (native episode), N: the soft solve's reaction plus free bodies' impulse while the tool touches anything;
+   * the hand's force a stop by stiff anatomy or the other tool balances (0 when nothing stops it); the load on this hand's
+   * placed instruments (held by G or left in the field; 0 when none). */
+  softReactionN?:number;stopForceN?:number;placedReactionN?:number}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
 export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;inputSeq:number;stateId:string;simulatedS:number;
   elapsedSeconds:number;lagS:number;committedEpochMs:number;startEpochMs:number;worldTicks:number;status:string|null;operation:string;outcomeClass:string;
@@ -96,14 +111,16 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const p=h.payload,view=new DataView(p.buffer,p.byteOffset,p.byteLength);
   const count=p[47];
   if(p.byteLength!==POSE_BYTES+count*SLOT_BYTES)fail('pose size');
-  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION);
+  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION),split=!!(flags&POSE_SPLIT);
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
     slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
       active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
       contact:episode?!!(bits&16):contact,
       ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{}),
-      ...(reaction?{reactionN:view.getFloat32(o+108,true)}:{})};
+      ...(reaction&&!split?{reactionN:view.getFloat32(o+108,true)}:{}),
+      ...(split?(()=>{const soft=half(view.getUint16(o+106,true)),stop=half(view.getUint16(o+108,true));
+        return {reactionN:stop>0?stop:soft,softReactionN:soft,stopForceN:stop,placedReactionN:half(view.getUint16(o+110,true))};})():{})};
   }
   return {loopId:frame.loopId,poseSeq:h.seq,quantum:h.quantum,inputSeq:h.inputSeq,simulatedS:view.getFloat64(0,true),
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),

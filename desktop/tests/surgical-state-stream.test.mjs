@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
+import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,POSE_SPLIT,half,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
   FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID} from '../src/surgical-state-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from '../src/surgical-view-delta.ts';
 
@@ -59,6 +59,15 @@ test('a POSE record of layout revision 1 decodes unchanged and revision 2 adds e
   assert.equal(bytes.byteLength,frames[2].bytes.byteLength);
   assert.deepEqual(Object.values(pose.slots).map(s=>s.reactionN),Array.from({length:slots},(_,i)=>Math.fround(.0125*(i+1))));
   assert.deepEqual({...pose.slots.right,reactionN:undefined},{...old.slots.right,reactionN:undefined});
+  assert.equal('placedReactionN' in pose.slots.right,false);
+  // Revision 3: under POSE_SPLIT bytes 106-111 of a slot are three half floats (soft reaction, stop force, placed load);
+  // same size, POSE_REACTION clear (a revision 2 decoder ignores them), reactionN derived.
+  view.setUint32(payload+80,(view.getUint32(payload+80,true)|POSE_SPLIT)&~POSE_REACTION,true);
+  view.setUint16(payload+88+106,0x2266,true);view.setUint16(payload+88+108,0x4100,true);view.setUint16(payload+88+110,0x3a66,true);
+  const placed=decodePose({...frames[2],bytes},true),first=Object.values(placed.slots)[0];
+  assert.deepEqual([first.softReactionN,first.stopForceN,first.placedReactionN,first.reactionN],[half(0x2266),2.5,half(0x3a66),2.5]);
+  assert.ok(Math.abs(first.softReactionN-.0125)<1e-5&&Math.abs(first.placedReactionN-.8)<1e-3);
+  assert.equal(half(0x3c00),1);assert.equal(half(0),0);assert.equal(half(0x0001),2**-24);
 });
 
 test('typed field records edit one persistent buffer per field in place, by range and by key',()=>{

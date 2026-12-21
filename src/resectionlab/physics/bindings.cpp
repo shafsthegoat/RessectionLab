@@ -318,6 +318,8 @@ py::dict hand_dict(const HandView& v) {
     d["contact"] = v.contact;
     d["limited"] = v.limited;
     d["tissueReactionN"] = v.tissueReaction;
+    d["softReactionN"] = v.softReaction;
+    d["stopForceN"] = v.stopForce;
     d["removedSubSamples"] = v.removedSubSamples;
     d["removedCells"] = v.removedCells;
     d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));

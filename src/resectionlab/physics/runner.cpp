@@ -94,6 +94,8 @@ HandView view_of(const World& world, int slot) {
             v.contact = c.contact;
             v.limited = c.limited;
             v.tissueReaction = !c.contact ? 0. : (c.stiff || c.tool) ? norm(c.force) : norm(c.softForce + c.rigidReaction);
+            v.softReaction = c.contact ? norm(c.softForce + c.rigidReaction) : 0.;
+            v.stopForce = c.contact && (c.stiff || c.tool) ? norm(c.force) : 0.;
         }
     }
     if (const auto* cutting = world.find<Cutting>()) {

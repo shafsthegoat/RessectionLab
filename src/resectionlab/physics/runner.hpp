@@ -73,6 +73,9 @@ struct HandView {
     // plus free bodies' impulse, or, when stiff anatomy or the other tool stops the tool, the hand's force that stop
     // balances. 0 when the tool touches nothing. Under a press the hand's force is the set force; this is the tissue's.
     double tissueReaction = 0.;
+    // The same, split (O1, POSE revision 3): the soft solve's reaction plus free bodies' impulse while the tool touches
+    // anything, and the hand's force a stop by stiff anatomy or the other tool balances (0 when nothing stops it).
+    double softReaction = 0., stopForce = 0.;
     // Cutting (unit P2b): what the tool removed this tick, the law that acted (or why a driven law removed nothing) and
     // the engaged edge length of a sharp part.
     std::int64_t removedSubSamples = 0, removedCells = 0;

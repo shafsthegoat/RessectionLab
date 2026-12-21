@@ -851,6 +851,21 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     slots = pose_bits([{**hand('left'), 'tissueReactionN': .5}, touching])
     assert slots['left']['reactionN'] == 0. and slots['right']['reactionN'] == pytest.approx(.013, rel=1e-6)
     assert 'reactionN' not in pose_bits([hand('left'), hand('right')])['right']   # a build without the field: revision 1
+    # Revision 3 (O1), on a build with the split view: the soft reaction, the stiff stop's force and the load on each hand's
+    # placed instruments (0 for a hand with none or an unloaded one).
+    split = {'tissueReactionN': 0., 'softReactionN': 0., 'stopForceN': 0.}
+    stopped = {**hand('right'), 'contact': True, 'tissueReactionN': 2.5, 'softReactionN': .013, 'stopForceN': 2.5}
+    slots = pose_bits([{**hand('left', 'placed', 'brain_retractor'), **split}, stopped],
+                      [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])
+    assert slots['left']['placedReactionN'] == 1. and slots['right']['placedReactionN'] == 0.
+    assert slots['right']['stopForceN'] == 2.5 and slots['right']['reactionN'] == 2.5
+    assert slots['right']['softReactionN'] == pytest.approx(.013, rel=1e-3)
+    slots = pose_bits([{**hand('left', 'placed', 'brain_retractor'), **split}, {**hand('right'), **split}],
+                      [{**tool, 'attached': True, 'reactionN': (0., 0., 0.)}])
+    assert slots['left']['placedReactionN'] == 0.
+    # A build without the split view stays revision 2.
+    assert 'placedReactionN' not in pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right')],
+                                              [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])['left']
 
 
 def test_the_irrigators_flow_is_the_native_families_flow_and_nothing_else_is_renamed():

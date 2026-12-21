@@ -1647,6 +1647,20 @@ The normal law remains frictionless. A placed retractor uses the same pressure
 as a held one. Jaw springs, grasp, suction attachment, stiff and tool–tool laws
 retain their own rules. There is no change to the search, region or row budget.
 
+**Placed retractors and fixed stiff labels: a model limit (O1, December 21).** A retractor placed by G keeps loading the
+tissue it displaced: held by the hand it sits at the placed pose and the hand's own soft rows load it; once the hand
+takes another tool it is a kinematic obstacle at that pose, and the contact family still builds soft rows against it
+every tick (`placedId`), with the holding force (5 N, assumed) as the limit at which it yields. It is not a released
+tool: *Released tools do not load tissue* (body-soft revision 1) is about an instrument let go with L. What a placed
+retractor cannot do is displace anything stiff. On PTNT_9458 the vessels and the tumour rim are stiff labels, fixed
+anatomy with no soft rows. A retractor or a hand pressed against them stops after a fraction of a millimetre of cortex,
+and the load it then carries is the stiff stop's, which a placed hold does not keep: on HEAD d4c1ec17 a blade driven in
+with W carried 2.50 N against a vein and the tumour rim with the cortex 0.44 mm in, and the placed retractor afterwards
+carried 2.3 mN, all the soft load there was. Whether the real vessels and rim would move under a retractor is UNKNOWN.
+This is a limit of the model, not a measured property. It bears directly on retraction that changes what can be
+reached: beside these labels the model allows almost none. The hand card says which (*stopped on Vein · 2.50 N*, then
+*placed, resting on Vein · carrying no load*).
+
 Before the first linear round, a forward and reverse sweep of local Newton updates
 predicts pressure on anchored nodes, including dura loaded by anatomy. Each three-axis
 step backtracks against one-sided energy and updates the gaps of incident rows.
