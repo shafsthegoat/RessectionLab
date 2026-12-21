@@ -147,7 +147,7 @@ public:
                       Pool& pool, const std::function<bool()>& restart = {}, bool exactUnloaded = false,
                       const std::vector<double>* milestones = nullptr, bool predictorRound = true,
                       std::vector<double>* residuals = nullptr,
-                      std::vector<std::array<double,3>>* cgSteps = nullptr);
+                      std::vector<std::array<double,3>>* cgSteps = nullptr, bool coldRestart = false);
 
     struct Impl;
 

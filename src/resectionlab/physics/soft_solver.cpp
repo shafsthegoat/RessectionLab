@@ -1074,6 +1074,11 @@ struct Solver::Impl {
         });
     }
 
+    static void conservative_bound(Level& L) {
+        L.hi = 8.;
+        L.lo = L.hi / (HI_FACTOR * LO_RATIO);
+    }
+
     // Each PSD term E (element, projected element, hold, contact or support) acts on at most
     // eight nodes. Writing E = B^T B, ||sum_i B_i x_i||^2 <= 8 sum_i ||B_i x_i||^2.
     // Summing gives A <= 8 blockdiag(A) on every level, also after masking fixed dofs.
@@ -1086,8 +1091,7 @@ struct Solver::Impl {
         // at iteration 0 with the estimate). Detached pieces can also stop coarsening above the
         // dense threshold. On these fragmented meshes the power estimate can make the V-cycle indefinite.
         if (!values.powerBounds && (levels.size() >= 4 || 3 * levels.back().N > COARSEST_DOFS)) {
-            L.hi = 8.;
-            L.lo = L.hi / (HI_FACTOR * LO_RATIO);
+            conservative_bound(L);
             return;
         }
         std::vector<double>& x = L.x;
@@ -1522,7 +1526,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
                           Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
                           const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals,
-                          std::vector<std::array<double,3>>* cgSteps) {
+                          std::vector<std::array<double,3>>* cgSteps, bool coldRestart) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());
@@ -1542,6 +1546,10 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     auto& rb = I.rb;
     const bool separate = projectedBody || I.values.separatePasses || I.values.scalarKernels || I.values.reference;
     const bool fused = !separate && !I.factor && I.levels.size() > 1;
+    // A shallow hierarchy can underestimate the spectral edge too.
+    // Retry with the same safe Chebyshev interval as a deep mesh.
+    if (coldRestart)
+        for (std::size_t l = 0; l + 1 < I.levels.size(); ++l) Impl::conservative_bound(I.levels[l]);
     const double fineTheta = (L0.hi + L0.lo) / 2.;
     // Only r has unwritten entries (fixed degrees of a projected start).
     r.assign(D, 0.);
@@ -1591,6 +1599,9 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
         std::vector<double>& xd = q;
         for (std::size_t i = 0; i < D; ++i) xd[i] = mask.empty() || mask[i] != 0. ? 0. : x[i];
         I.spmv(L0, b.data(), xd, rb, true, pool);
+        // A severed, unloaded component then starts at its exact
+        // solution instead of normalising against a subnormal residual.
+        if (coldRestart) x = xd;
     }
     std::vector<double> normB;
     comp_sums(rb, rb, normB);
@@ -1820,7 +1831,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     }
     // The recurrence can drift near the threshold. Reapply the current
     // operator with fixed values included before accepting a corrected step.
-    if (I.values.stats) {
+    if (I.values.stats || coldRestart) {
         I.spmv(L0,b.data(),x,q,true,pool);
         comp_sums(q,q,rr);
         double worst=0.;
@@ -1828,8 +1839,8 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
             const double rel=std::sqrt(rr[c])/normB[c];
             worst=std::isfinite(rel) ? std::max(worst,rel) : std::numeric_limits<double>::infinity();
         }
-        I.values.stats->trueResidual=worst;
-        if (I.values.schedule || I.values.synchronous) {
+        if (I.values.stats) I.values.stats->trueResidual=worst;
+        if (coldRestart || I.values.schedule || I.values.synchronous) {
             out.residual=worst;
             out.converged=out.converged && worst<=tolerance;
         }

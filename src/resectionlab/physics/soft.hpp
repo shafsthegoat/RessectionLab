@@ -136,7 +136,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 2; // 1: historical archives, 2: atomic steps
+    std::uint32_t failureRevision = 3; // 1: historical, 2: atomic, 3: cold restart before arrest
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
@@ -297,7 +297,7 @@ public:
 
     std::string name() const override { return "soft"; }
     std::uint32_t version() const override {
-        return params_.failureRevision == 2 ? 18 : model_version();
+        return params_.failureRevision >= 2 ? 18 : model_version();
     }
     std::uint32_t model_version() const {
         if (params_.sheetRevision == 2) return 17;

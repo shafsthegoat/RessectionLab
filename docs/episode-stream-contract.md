@@ -527,7 +527,10 @@ last tick determine release velocity. Placement starts at rest. An empty
 hand can exchange, and a second release reports `EMPTY_HAND`. Its instrument
 id is the empty string. A successful input reports `toolStateChanged`.
 
-New worlds report `nativeWorld.failureRevision=2` with Soft archive 18.
+New worlds report `nativeWorld.failureRevision=3` with Soft archive 18.
+Revision 3 retries a failed ordinary solver-1 linear step with a stable
+contact set once from zero free displacement at the original tolerance.
+Revision 2 retains the atomic stop without this retry.
 Each rate event and the session summary count `softFallbackTicks`
 since runner start, including across Reset. The summary also counts
 `softFallbacks` by region. Each latency tick gives that tick's count.

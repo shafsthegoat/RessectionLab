@@ -16418,12 +16418,13 @@ nonlinear corrections to where strain warrants testing them. Neither a
 fixed outer clamp moved inward nor a fixed global basis is justified
 by these measurements. No model or reference path was retired.
 
-**Atomic failure policy.** A new world uses failure revision 2.
+**Atomic failure policy.** A new world uses failure revision 3.
 Soft 18 wraps the model archive and stores the policy and per-region
 `fallbackTicks` and `rejectedSettles`. Revision 1 remains readable
 for historical replay, including accepted failed fields or incomplete
-free-piece steps. Replay the change alone with `--law-override atomic-2`
-or together with the new element with `--law-override sheet-2`.
+free-piece steps. Replay the policy alone with `--law-override atomic-3`
+or together with the new element with `--law-override sheet-2`. The
+first atomic policy remains selectable with `--law-override atomic-2`.
 Each override has its own expectation. The old `unconvergedTicks`
 also counts rejected substeps, so use `fallback` for actual stops.
 
@@ -16447,6 +16448,24 @@ also counts rejected substeps, so use `fallback` for actual stops.
   Both halves of a free-piece step and all partners of a layer solve
   succeed or roll back together, including history, strain dose,
   relaxation and cached pairs. A failed region stays awake.
+* Revision 3 adds one cold restart before arrest, only on a failed
+  ordinary linear solve with solver 1 and an unchanged pressure set.
+  A shallow hierarchy can underestimate the spectral edge. Use the
+  same eight-node upper bound as on deep grids. Start the free DOFs
+  at zero so a severed, unloaded piece starts at its exact solution.
+  Reapply the operator and require the true residual and recurrence
+  to pass the original tolerance. Both attempts count in CG work.
+  The two unchanged [cutting checks](../tests/test_physics_cutting.py)
+  exposed this regression at `2a62a277`. Restoring just the old policy
+  in that build accepted 9 failed indentation and 12 failed B1 steps.
+  At indentation tick 72 the original recurrence stopped at 0.333 in
+  4 iterations. With the retry it took 56 total to reach 9.08e−9.
+  At B1 tick 255 the unloaded component ran 1,000 iterations to
+  1.51e42. With the retry it took 1,047 total to reach 8.05e−9.
+  Nodal motion and cut decisions matched through ticks 71 and 254.
+  All 80 and 489 steps converged. Indentation reached 3.85 mm with
+  no clearing (reaction below 0.00005 N). B1 carried 3.6, 1.8 then
+  0 N. Counts include no relaxed tolerance or accepted failed state.
   [Runner statistics](episode-stream-contract.md) count stops even
   when intermediate frames are skipped.
 

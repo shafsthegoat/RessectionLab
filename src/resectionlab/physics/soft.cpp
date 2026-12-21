@@ -2570,9 +2570,23 @@ struct Soft::Impl {
                     delta.assign(x.size(), 0.);
                     tol = std::max(params.tolerance, std::min(rep.residual, .1));
                 }
-                const auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, *pool, restart,
+                auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, *pool, restart,
                     params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty(), deciding ? &MILESTONES : nullptr,
                     round < predictors, trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr);
+                // A failed linear solve with an unchanged contact set would
+                // end the step here. Never retry an intentional pressure
+                // predictor (update would change the set), or change a
+                // successful step. Keep the same operator and tolerance.
+                if (!result.converged && params.failureRevision >= 3 && params.solverRevision == 1 &&
+                    !ogden && !statics && !trial && !guarded && !sweep && !impact && !reactions && !update(false)) {
+                    const auto failed = result;
+                    result = R.solver->solve(b, x, {}, tol, params.maxIterations, *pool, {}, true, nullptr, false,
+                        trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr, true);
+                    result.iterations += failed.iterations;
+                    result.totalIterations += failed.totalIterations;
+                    result.projectMs += failed.projectMs;
+                    result.cgMs += failed.cgMs;
+                }
                 if (trace) {
                     trace->initial = result.initialResidual;
                     trace->residual = result.residual;
@@ -2870,7 +2884,7 @@ struct Soft::Impl {
         }
         if (!rep.converged) {
             ++R.unconverged;
-            if (params.failureRevision == 2) {
+            if (params.failureRevision >= 2) {
                 rep.stepMs = now_ms() - tStep;
                 return;
             }
@@ -3136,7 +3150,7 @@ struct Soft::Impl {
             rows.swap(R.contacts);
         }
         std::unique_ptr<Checkpoint> beforeSettle;
-        if (params.failureRevision == 2) beforeSettle = std::make_unique<Checkpoint>(R,false);
+        if (params.failureRevision >= 2) beforeSettle = std::make_unique<Checkpoint>(R,false);
         bool equilibrium = false;
         for (int pass = 0; pass < SETTLE_PASSES; ++pass) {
             const auto before = R.u;
@@ -3471,7 +3485,7 @@ struct Soft::Impl {
             order.push_back(&R);
             R.atRest = R.restHeld = R.restAdopt = R.rowsReplaced = false;
             const auto i = &R-regions.data();
-            if (params.failureRevision == 2) checkpoints[i] = std::make_unique<Checkpoint>(R,true);
+            if (params.failureRevision >= 2) checkpoints[i] = std::make_unique<Checkpoint>(R,true);
             ext[i] = R.contacts.size();
             if (norm(gravity) && bears(R) && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(),
                     [](double m){ return m != 0.; })) anatomy_rows(R,grid,dt);
@@ -3535,7 +3549,7 @@ struct Soft::Impl {
             R->report.stepMs += trialMs[R-regions.data()];
             if (!ok && R->report.converged) { ++R->unconverged; R->report.converged = false; }
         }
-        if (params.failureRevision == 2 && !ok) {
+        if (params.failureRevision >= 2 && !ok) {
             for (auto* R : order) {
                 checkpoints[R-regions.data()]->undo(*R,true);
                 fallback(*R,dt);
@@ -4141,7 +4155,7 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
-    if (p.failureRevision != 2 && (p.failureRevision != 1 || params_.failureRevision != 1))
+    if (p.failureRevision != 3 && p.failureRevision != 2 && (p.failureRevision != 1 || params_.failureRevision != 1))
         invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
     if (p.sheetRevision == 2 && (p.solverRevision != 1 || nonlinear_)) invalid("sheet 2 requires linear solver 1");
@@ -4521,7 +4535,7 @@ void Soft::after_hands(World& world, double dt) {
                 R.friction = world.find<Attach>()->parameters().friction;
                 const double begin = now_ms();
                 std::unique_ptr<Impl::Checkpoint> starting;
-                if (params_.failureRevision == 2) starting = std::make_unique<Impl::Checkpoint>(R,true);
+                if (params_.failureRevision >= 2) starting = std::make_unique<Impl::Checkpoint>(R,true);
                 impl_->advance_free(R,*grid,dt,g,params_);
                 if (starting && !R.report.converged) starting->undo(R,true);
                 R.report.stepMs = now_ms()-begin;
@@ -4540,7 +4554,7 @@ void Soft::after_hands(World& world, double dt) {
                     impl_->finish_anatomy(R,prior);
                 } else impl_->finish_anatomy(R,external);
             }
-            if (params_.failureRevision == 2 && !R.report.converged) impl_->fallback(R,dt);
+            if (params_.failureRevision >= 2 && !R.report.converged) impl_->fallback(R,dt);
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
             // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
             const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
@@ -5178,7 +5192,7 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
 // ------------------------------------------------------------------------------------------------------ archive
 
 void Soft::save(Writer& w) const {
-    if (params_.failureRevision == 2) {
+    if (params_.failureRevision >= 2) {
         w.u32(params_.failureRevision);
         w.u32(model_version());
     }
@@ -5286,7 +5300,7 @@ void Soft::save(Writer& w) const {
         w.u64(R.exposure.contused.size());
         for (auto cell : R.exposure.contused) w.i64(cell);
         w.u64(R.unconverged);
-        if (params_.failureRevision == 2) {
+        if (params_.failureRevision >= 2) {
             w.u64(R.fallbackTicks);
             w.u64(R.rejectedSettles);
         }
@@ -5307,7 +5321,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
-        if (params.failureRevision != 2 || version < 9 || version > 17)
+        if ((params.failureRevision != 2 && params.failureRevision != 3) || version < 9 || version > 17)
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
     }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
@@ -5491,8 +5505,8 @@ void Soft::load(Reader& r, std::uint32_t version) {
         }
         for (auto n = r.count(8); n; --n) R.exposure.contused.push_back(r.i64());
         R.unconverged = r.u64();
-        R.fallbackTicks = params.failureRevision == 2 ? r.u64() : 0;
-        R.rejectedSettles = params.failureRevision == 2 ? r.u64() : 0;
+        R.fallbackTicks = params.failureRevision >= 2 ? r.u64() : 0;
+        R.rejectedSettles = params.failureRevision >= 2 ? r.u64() : 0;
         R.pending = {};
         if (version >= 4 && (R.pending.due = r.u64())) {
             R.pending.centre = r.vec3();
