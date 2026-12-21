@@ -2201,7 +2201,8 @@ async function sandboxSession(ctx) {
       return {inspecting:document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')==='true',
         liquid:b?.bodies?.map(x=>({cells:x.cells.length,cellRange:x.cells.length?[Math.min(...x.cells),Math.max(...x.cells)]:null,mm3:x.volumeMm3,level:x.levelMm,blood:x.bloodShare,settled:x.settled}))??null,
         camera:JSON.parse(document.querySelector('[data-optical-camera]')?.dataset.opticalCamera??'null'),tips:JSON.parse(document.querySelector('[data-tool-tips]')?.dataset.toolTips??'null'),
-        wounds:w?Object.values(w.wounds).map(x=>({rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null};})()`).catch(() => null);
+        wounds:w?Object.values(w.wounds).map(x=>({rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):
+          f.woundsV1?Array.from(f.woundsV1.keys,(id,i)=>{const r=f.woundsV1.rows,o=12*i;return {id,at:[r[o],r[o+1],r[o+2]],rate:r[o+3],sealed:r[o+8]>=1};}):null};})()`).catch(() => null);
     const row = out.contactStills[name] = {at: await now(), state: await state(), ...await shot('session-' + name).catch(error => ({error: String(error.message ?? error)}))};
     if (row.state?.inspecting) {
       await js(`document.querySelector('button[aria-label="Inspect cut"]')?.click()`).catch(() => null);

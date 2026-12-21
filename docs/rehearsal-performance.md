@@ -18536,6 +18536,111 @@ The list is `r1/unexplained-s1440.md`.
 
 **Next.** Contact latency below 100 ms p95 needs the engine side too. Its stages alone have a mean of about 81 ms in contact: applying tick 29 ms, credit wait 15, wait for the tick 15, input to goal 12. The renderer's largest stage is the wall rebuild. Its time is spread across the rim surface, lattice sampling, tissue attributes, tile surfaces and head cuts, so making it proportional means rebuilding only the changed part of the rim surface, with a weld proof.
 
+### R2 sessions with contact steps (December 21)
+
+**What a surgeon gets.**
+- **Instruments.** After `0be2a92b` the instrument a user steers is always drawn. Before it, the automatic Inspect cut hid both instruments whenever a tool left a cavity, and nothing brought them back but a second I. The sessions below spent most of their time in that view.
+- **Frames.** They held at least 30 fps in every 10 s window at 1050 × 720 for the first time: worst 43.8.
+- **Latency.** Touching tissue reaches the screen in 91 / 179 ms (p50 / p95) at 1440 and 88 / 204 ms at 1050. Every latency class is still over the 100 ms p95 gate.
+
+**Runs.** Two hidden 600 s mixed sessions with `--contact-steps`:
+- Seed 20261203, recording off, reference paths none, native `f39bf758`.
+- `s1440c` exported `8d169015`. `s1050c` exported `1e29a1c6`, which adds the meter's heat rule and the programme's stills.
+- Both are INDICATIVE: swap held 451–475 MiB, launch loads were 2.72 and 3.78, and the harness called the machine quiet.
+- The budget script is the repository's `8d169015` or later, so it counts `heat`.
+
+| Row | s1440 (R1, `f29a0fc2`) | s1440c | s1050c |
+|---|---|---|---|
+| Programme | all steps | d and g failed | d failed in all 4 cycles; drill never entered |
+| Ticks/s: session / worst 10 s | 39.98 / 29.49 (100 s, bleeding) | 39.89 / 29.15 (140 s, bleeding) | 40.02 / 26.18 (440 s, hold-cut) |
+| Tick ms p50 / p95 / p99 | 6.5 / 29.0 / 53.8 | 3.7 / 22.0 / 46.4 | 6.6 / 32.5 / 53.0 |
+| Owed ticks: mean / p95 / max, slope | 2.4 / 15 / 148, 0.47 per min | 2 / 1 / 151, 0.03 per min | 4.3 / 40 / 142, 1.17 per min (FAIL) |
+| fps: session / worst 10 s | 45.5 / 28.1 | 48.9 / 25.1 (250 s, hold) | 52.6 / 43.8 |
+| Stale geometry | 27 % | 13 % | 24 % |
+| MiB/min after 120 s: renderer / GPU / main / sidecar | +25.0 / −7.1 / +11.1 / −50.8 | +22.7 / +2.3 / +4.5 / −0.8 | −43.6 / −3.1 / +8.2 / −3.9 |
+| Lost inputs | 0 | 0 | 0 |
+
+In the 1050 run's worst window (hold-cut at 440–450 s, liquid already in the field) the tick averaged 25.3 ms: soft 15.0, fluid 6.0 and cutting 1.8. The soft-solve unit corrected one count. The bleeding steps rejected 3 and 4 settles (the per-tick `softSettleRejected`), not the sum of the cumulative counter. The session tools now read it that way.
+
+**Latency by stage, p50 / p95 ms, 1440 / 1050.**
+
+| Clock | 1440 | 1050 | Its largest stage |
+|---|---|---|---|
+| First contact, from the effect tick | 91 / 179 (n = 50) | 88 / 204 (n = 86) | the wall rebuild: 27 / 71 and 29 / 107 |
+| Unloaded cutting | 143 / 463 (n = 9) | 145 / 239 (n = 20) | at 1440 the install-credit hold, 40 / 148 |
+| Tool response, every input | 64 / 192 (n = 431) | 65 / 239 (n = 461) | |
+
+At 1050 the sidecar-to-renderer clock offset shifts about 10 ms from the mailbox stage into IPC, and each clock's total is unchanged. The sustained and loaded classes are NOT MEASURED:
+- `holdKept` was false after every run of held steers, so those 80 steers were mostly free-tool moves.
+- At 1050 the loaded cuts (three of 30–36 s) ran without the hold.
+- Neither class's p95 is a gate result.
+
+**The 426 ms sustained input.** At 530 s a retractor steer removed 11 sub-samples itself. Its unit carried 144 new cut-front rows after about 90 unchanged revisions. The band's box grew, all 86 rim tiles were rebuilt, and the install took 527 ms. It waited on its own change, but the whole wall was rebuilt for it. Whether a retractor should remove material belongs to the physics owner.
+
+**Unexplained inputs.**
+- **Engine-response meter.** At 1440, 4: 3 bipolar applies that delivered heat while moving only passively, now accepted by `30645f31`, and 1 CUSA apply in the bleeding step (the programme's aim). At 1050, 1: a retractor hold with its tip off screen.
+- **Tip-in-view meter (A3).** 30 and 45, nearly all "tip off screen". They were taken while the camera was in the automatic inspection.
+
+**Instruments not drawn: cause and fix.**
+- The programme's stills now save the wet field, the loaded cut, the bleeding step and the end. At every still the engine's hand was inserted, yet no instrument was drawn.
+- Cause: Inspect cut (`4677386a`, December 14) calls `setInstrumentsHidden(true)` by design. It starts on its own when the tool leaves a cavity and steering pauses for 1.2 s, and only a second Inspect request ended it.
+- `0be2a92b`: any hand input ends an inspection and draws the instruments on that frame ([desktop workflow](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)). The automatic entry now follows only the user's own lift, never a Bring's draw-back or a tray change.
+- Proof on R1's recorded stream: on HEAD a W key left the view in inspection with no tool drawn. With the fix the same key returned to the working view with both shafts drawn.
+
+**Live confirmation of the instruments.** On a 250 s hidden mixed session with `--contact-steps`, on `1e29a1c6` plus the fix (`r1/runs/liquid-live`), no still was in an inspection. The instruments are drawn in the working microscope view: the CUSA and retractor at the loaded cut, and the CUSA touching at the end.
+
+**Liquid a user can see: NOT DETERMINED.**
+- In s1050c the world's ledger held 1,789 mm³ at the wet-field still and 100 mm³ had bled by the bleeding still, yet neither still shows liquid. Both were taken in the automatic inspection view.
+- That view does not hide liquid: `setInstrumentsHidden` hides only the instrument group.
+- The default path does run the liquid stages: in s1440c, `liquid-surface-and-floor` ran 21,892 times and did work in 11,856. The meter matched 5 inputs per session to a frame whose drawn liquid changed.
+- Neither later run held enough liquid to decide. R1's recorded stream held 11.7 mm³ in 26 cells, with no blood and no wound. The live run held 0 mm³, because its irrigation and bleeding approaches were refused ("no clear way to the working point"), so it irrigated air.
+- The programme's stills now record the view mode, the fluid bodies (cells, volume, level, blood share) and the wounds, and repeat a still taken in an inspection in the working view.
+- The programme unit's 240 s session on `d4c1ec17` at 1050 × 720 (`p1/runs/s1050-inspect`) answers part of it. Its stills were taken in the working view, irrigation and aspiration both ran, and the wound bled 51.9 mm³ at 72–77 mm³/s, still open at the bleeding still (186.9 s). The session's blood record peaked at 5,425 mm³.
+- At that still the renderer was current: content ready at unit 2460, unit 2461 installed. Its liquid stages did work in 860 of the 868 units around the still, and the fluid, species and wound fields changed in every unit.
+- Yet **no red liquid is drawn**. Only the bipolar forceps and two small dark openings in the cortex show. The banner "previous accepted display retained" referred to a pending tissue request, not to an undrawn liquid unit.
+- Whether that blood lay in the line of sight that run did not record.
+- **A user does not see blood or pooled liquid on the default renderer today**, in any still of any run so far. That is the user-facing answer, but no display defect is proven: a body in view with no drawing has not yet been observed.
+- **The answer: OUT OF SIGHT, no display defect shown.** It comes from the programme unit's 240 s session on `56bc7b6a` at 1050 × 720 (`p1/runs/s1050-final`). Its stills recorded the fluid bodies, both in the working view, and the scissors step bled 46.1 mm³.
+- Method: cell ids map to RAS through the package's 157 × 157 × 189 affine, which reproduces the vessel probe cell to 0.001 mm. The up axis is the posture's −gravity (0.204, −0.232, −0.951 is gravity).
+- At `session-bleeding-field-1050x720.png` (171.4 s) one blood body held 268.6 mm³ in 942 cells, all blood, with its surface at a level of 78.6 mm. The cortex at the working site is at 93.7 mm.
+- At `session-wet-field-field-1050x720.png` (243.1 s) it held 293.1 mm³ (93 % blood), at level 79.2.
+- Its cells lie in the camera's field: 3–7 mm right of the view centre, from 5 mm below to 23 mm above it. They run 25 mm along the grid's first axis, and the vessel probe cell lies in the same space, 9.5 mm below the surface.
+- So the blood ran about 15 mm down into open space under the exposed cortex. From the microscope it is reachable only through the two openings about 3 mm wide that both stills show dark, and their walls hide it.
+- The irrigant bodies at the wet-field still are at most 1.8 mm³ each, over 26 cells, so films about 0.1 mm thick. They are too thin to see.
+- With today's renderer a user sees blood only where a body's surface is in the line of sight: pooled on the exposed cortex, or within a few millimetres of an opening's mouth.
+- A visible-blood test therefore needs a wound at or near the exposed surface, or enough volume to fill the space below to the mouth. The record cannot say how much that is: its id range gives only two cells of each body.
+- The analysis is from files only, so no camera aperture was measured. "In the field" is lateral offset at a working distance of 160 mm.
+
+**The install credit (rule).**
+- The publisher sends a unit only while fewer than `RESECTIONLAB_NATIVE_UNIT_WINDOW` units are outstanding (default 1; 1–3 allowed). Otherwise it coalesces ticks.
+- The renderer returns `episodeAck` when it has installed a unit. The publisher then sends the newest frame as one unit.
+- For a unit carrying a first removal or first contact not to wait, the publisher (`_Publication._unit`, physics_episode.py) would need a priority slot: one more in flight only for such a unit.
+- The renderer would then start that unit's wall rebuild in the band worker while the previous unit installs. The rebuild runs off the main thread, so it overlaps.
+- What it removes is the credit hold: at most 40 / 148 ms (p50 / p95) in unloaded cutting at 1440 and 4.5 / 47 at 1050. The unit's own install still follows the previous one.
+- An A11 variant with two credits for every unit raised the physical-effect p95 to 2,568 ms. The priority slot is the bounded form.
+- It needs a publisher hunk the lead must approve, and one replay to measure it.
+
+**The GPU fence.** The fence is polled first 10 ms after submit, then every few milliseconds. It measures the GPU's own work for the frame: 13–23 ms p50, about 35 p95, at both sizes. A shown window adds 0–1 display refresh of presentation that the hidden harness does not measure.
+
+**The wall rebuild: decision record, not built.**
+- **Route:** (a), a proportional rim rebuild. Route (b), drawing the posed old wall while the new one builds, would show the tip inside removed tissue or a see-through hole while the rebuild runs.
+- **What it removes:** the wall rebuild is the largest first-contact stage. It is 27 / 71 ms at 1440 and 29 / 107 at 1050, and up to 426 ms when the band box grows. Offline, the 813 recorded builds split into:
+  - the rim surface, 24 %;
+  - lattice sampling, 18 %;
+  - tile tissue attributes, 13 %;
+  - tile surfaces, 11 %;
+  - head cuts, 7 %.
+- **Why it is not proportional today:** `NativeFrontTiles.build` rebuilds every opening's whole rim whenever any one of its tiles is dirty. It samples a lattice over the opening's box and marches, clips and walks it end to end.
+- **What it would take:**
+  1. Split each rim into per-tile pieces with shared seam vertices.
+  2. Rebuild only dirty tiles' pieces and their seam neighbours, from a resident lattice per tile. A copied-box lattice saved only 3 %: `r1/band/rim-lattice-incremental.patch`.
+  3. Re-walk only the loops that cross a dirty tile, reusing `RimWalkCache`.
+  4. Give the band a capacity margin, as the cavity clip has, so box growth stops forcing a full fill.
+- **Weld proof required:** on all 813 recorded builds (`band-record-rec-band.json.gz` on the drive, `r1/band/bandreplay.mjs`), the joined rim must equal today's bit for bit, or differ only in vertex order. The test is the same set of welded positions, normals and loops at the same tolerances, with no new boundary edges at a tile seam.
+- **Estimate:** several days. The owner closed development before it began.
+
+**Sparse cavity clip: parked.** It holds the native clip's samples by cut cell. The GPU texture keeps the dense box and half floats, written chunk by chunk. Node tests show the same values, picks and texels as the dense path through growth, deletions, Reset and whole uploads. It is not proven in WebGL, so it is not committed: `r1/sparse-clip.patch`, with `native-cavity-dense` selecting the dense path. Its proof is one replay: sparse against dense on the same units, a pixel difference of the end views, and the renderer's ArrayBuffer growth from snapshots.
+
 ### Coupling made sound (S18, December 21)
 
 **Frozen before the repair.** On the private export of `1e29a1c6`,
