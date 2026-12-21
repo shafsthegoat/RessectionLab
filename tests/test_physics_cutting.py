@@ -1303,3 +1303,50 @@ def test_f6c_d_a_vessel_severed_by_the_scissors_bleeds_by_the_supply_law_from_bo
     print(f'[F6c d] scissor transection: opening {w["openingMm2"]:.4f} mm^2 (lumen {lumen:.4f}), cells {cut_cells}, flow '
           f'{w["flowMm3PerS"]:.4f} mm^3/s against both stumps {ref:.4f} ({err:.3f} %); at {np.round(w["position"], 3).tolist()}')
     assert err <= 1. and np.allclose(w['position'], centre, atol=1e-9)
+
+
+def _press_world():
+    """A blunt probe 3 mm above a 2 mm coupon that nothing cuts (no cutting parameters: a stiff wall)."""
+    probe = dict(id='probe', couplingStiffnessNPerMm=2., couplingForceCapN=10.,
+                 toolShape=dict(profileId='probe', parts=[dict(a0=[0, 0, -8], b0=[0, 0, 0], a1=[0] * 3, b1=[0] * 3,
+                                                               radius=.5, form='shaft', role='working')],
+                                distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
+    scene = coupon_scene({}, tools=[probe])
+    return native.World(scene, hands(right=('probe', (10., 5., 5.5))))
+
+
+def _press(world, n, ticks, velocity=(0., 0., 0.), **direction):
+    params = {'pressN': float(n), **{k: float(v) for k, v in direction.items()}} if n else {}
+    world.set_goal({'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [float(v) for v in velocity], 'parameters': params})
+    rows = []
+    for _ in range(ticks):
+        world.tick()
+        c = world.contact.hand('right')
+        rows.append((c['position'][2], -c['forceN'][2], c['contact']))
+    return rows
+
+
+def test_a_press_rests_the_hand_on_the_tissue_at_the_set_force():
+    """PRESS (O1, contact.cpp): a steer goal with ``pressN`` holds the command pressN / k past the actual tool along the
+    press direction (the goal's, else the shaft): the hand's own spring rests on the wall at the set force, the command
+    follows the tool at no more than the steering cap (15 mm/s), and an over-set offset is released at once."""
+    w = _press_world()
+    rows = _press(w, 3., 60, pressDirZ=-1.)
+    speeds = [(a[0] - b[0]) * w.rate_hz for a, b in zip(rows, rows[1:])]
+    assert max(speeds) <= 15. + 1e-6                       # approach at most the steering cap
+    assert rows[-1][2] and rows[-1][1] == pytest.approx(3., abs=.05)
+    rows = _press(w, 6., 20, pressDirZ=-1.)               # W while R is held: the set force rises
+    assert rows[-1][1] == pytest.approx(6., abs=.05)
+    rows = _press(w, 1.5, 2, pressDirZ=-1.)               # S: released at once, not drawn down at 15 mm/s
+    assert rows[-1][1] == pytest.approx(1.5, abs=.05)
+    rows = _press(w, 1.5, 40, velocity=(5., 0., 0.), pressDirZ=-1.)   # drawn along the wall, still at the set force
+    assert all(f == pytest.approx(1.5, abs=.05) for _, f, _ in rows[5:])
+    # The shaft is the press direction when the goal gives none (the probe points down, -z).
+    assert _press(w, 2., 20)[-1][1] == pytest.approx(2., abs=.05)
+
+
+def test_a_steer_without_a_press_is_unchanged():
+    """The parameter is the only switch: a plain steer goal loads the spring toward its cap as before."""
+    w = _press_world()
+    rows = _press(w, 0., 120, velocity=(0., 0., -5.))
+    assert rows[-1][1] == pytest.approx(10., abs=.05)

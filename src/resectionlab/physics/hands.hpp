@@ -30,6 +30,16 @@ constexpr double WITHDRAW_DISTANCE_MM = 50.;
 constexpr std::size_t GOAL_PARAMETER_LIMIT = 32;
 constexpr const char* TIP_BEYOND_PIVOT = "The tip must stay beyond the pivot point.";
 constexpr const char* NOT_YET_NATIVE = "NOT_YET_NATIVE";
+// PRESS (O1, contact.cpp): a `steer` goal's parameters may carry `pressN` (newtons, > 0; absent or 0: no press, the
+// default) and `pressDirX`, `pressDirY`, `pressDirZ` (a RAS direction into the tissue, any length; absent: the tool's
+// shaft). While that goal is the hand's active goal, the command's offset from the actual tool along the direction is
+// held at min(pressN, cap) / k (the instrument's coupling stiffness k and force cap), so the hand's own spring rests on
+// the tissue at the set force; the command follows toward the tissue at most at STEER_MAX_SPEED_MM_PER_S and an offset
+// above the set force is released at once. The velocity may be zero (a press in place). Example (setGoal):
+//   {kind: "steer", slot: "right", velocityMmPerSecond: [0, 0, 0], parameters: {pressN: 1.5, pressDirX: 0, pressDirY: 0,
+//    pressDirZ: -1}}
+// A Bring or tool change that should end at a light touch sends that goal after its stand-off move instead of a move
+// into the tissue. Goals without `pressN` are unchanged (recordings replay to their digests).
 
 constexpr int LEFT = 0, RIGHT = 1;
 const char* slot_name(int slot);

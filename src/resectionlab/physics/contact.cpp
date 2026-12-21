@@ -1521,6 +1521,31 @@ void Contact::after_hands(World& world, double dt) {
             c.movedTick = tick;
         }
     }
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& h = hands.hand[static_cast<std::size_t>(slot)];
+        const auto& c = hands_[static_cast<std::size_t>(slot)];
+        if (!c.tracking || placed[static_cast<std::size_t>(slot)]) continue;
+        // PRESS (O1, a steer goal's ``pressN``): a light, steady press. The command's offset from the actual tool along
+        // the press direction is held at pressN / k, so the hand's own capped spring rests on the tissue at that force while the
+        // steer's other motion draws the tool; toward the tissue the command advances at most at the hand's steering
+        // cap (15 mm/s), and an offset above the set force is released at once. No new force source: the spring and its
+        // cap are the hand's. A goal without the parameter (every recording before O1) is unchanged.
+        const Coupling k = coupling_of(scene_->instrument(h.instrument));
+        if (h.goal && h.goal->spec.kind == GoalKind::Steer && h.goal->status == GoalStatus::Active) {
+            const double press = std::min(number(h.goal->spec.parameters, "pressN", 0.), k.forceCap);
+            if (press > 0. && k.stiffness > 0.) {
+                // The direction the hand presses: the goal's (``pressDirX/Y/Z``, the operator's view into the field), else
+                // the tool's shaft.
+                const Vec3 given{number(h.goal->spec.parameters, "pressDirX", 0.), number(h.goal->spec.parameters, "pressDirY", 0.),
+                                 number(h.goal->spec.parameters, "pressDirZ", 0.)};
+                const Vec3 axis = norm(given) > 1e-9 ? unit(given) : rotate(unit(h.quaternion), {0., 0., 1.});
+                const double offset = dot(h.position - c.actual.position, axis);
+                double delta = press / k.stiffness - offset;
+                if (delta > 0.) delta = std::min(delta, STEER_MAX_SPEED_MM_PER_S * dt);
+                h.position = h.position + axis * delta;
+            }
+        }
+    }
     // The cutting family's edge law on this tick's commands: the kerf they pay for, and where the tool goes.
     if (auto* cutting = world.find<Cutting>()) cutting->edges(world);
     const double tFollow = now_ms();

@@ -633,6 +633,14 @@ requires a confirmed release after Resume and a subsequent tick.
   duration, ending on a world tick), when it reaches the head of its hand. Its `inputEffects` row and `goal` event are
   those of an exchange (`operation: 'extract'`, revision of the next POSE; `status: 'rejected'` with the engine's reason,
   for example `GRASP_BEFORE_EXTRACTION`, `MOVE_FRAGMENT_THROUGH_EXIT_BEFORE_EXTRACTION`, a null revision).
+- `steer {slot, velocityMmPerSecond, parameters: {pressN, pressDirX, pressDirY, pressDirZ}}` (native, O1, December 21) is
+  a light, steady press: while it is the hand's goal the command's offset from the actual tool along the press direction
+  (the given unit vector, the operator's view into the field; else the tool's shaft) is held at `pressN / k`, so the
+  hand's own capped spring rests on the tissue at `pressN` newtons while the velocity draws the tool. Toward the tissue
+  the command follows at most at the steering cap (15 mm/s); an offset above the set force is released at once. A steer
+  with a press may have zero velocity. A goal without `pressN` is unchanged, so every recording made before it replays
+  to its digest (`physics/contact.cpp` PRESS, `tests/test_physics_cutting.py` press tests). The desktop sends it while
+  **R** is held.
 - Refusals keep the engine's words: a grasp by an instrument without that operation ends `refused` with
   `QUANTUM_CONTROL_REJECTED:<slot>: UNSUPPORTED_OPERATION_FOR_TOOL`; an extraction by one is rejected
   `UNSUPPORTED_EXTRACTION` (or `UNSUPPORTED_OPERATION_FOR_TOOL` when the mechanics revision has no extraction path).

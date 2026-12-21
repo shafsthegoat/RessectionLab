@@ -302,7 +302,9 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
         return control;
     }
     if (kind == GoalKind::Steer) {
-        if (!any_nonzero(spec.velocity) && !spec.apply) {
+        // A press (contact.cpp PRESS) holds the tool on the tissue with no velocity of its own.
+        const bool pressing = [&] { for (const auto& [key, x] : spec.parameters) if (key == "pressN" && x > 0.) return true; return false; }();
+        if (!any_nonzero(spec.velocity) && !spec.apply && !pressing) {
             noEffectReason = "ZERO_STEERING_VELOCITY";
             return std::nullopt;
         }
