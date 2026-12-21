@@ -39,9 +39,11 @@ SWEEP_STEP_MM = 6.
 # was measured at the hand's force cap (the world's contact law stops it there), while the prepared start's own stand-off pose lies 0.35 mm into the
 # grid's samples and is not stopped. The stand-off poses themselves are not tested: the contact law, not the sample count, decides what a tool touches.
 ROUTE_PENETRATION_MM = 0.7
-# What the contact family admits (physics/contact.hpp: stiffToleranceMm .05 with the gate at .1 mm; a tool pose is refused when it comes closer to the other tool than touching,
-# sweep step at most .1 mm, search skin .5 mm): an offered way is one the hand can complete, so the surface query tests a way against these, not against the 0.7 mm above (the
-# stalled stand-off of the prepared start). SOFT_TOUCH_MM is where a tool is said to touch soft material.
+# What the contact family stops at (physics/contact.hpp: stiffToleranceMm .05 with the gate at .1 mm; a tool pose is refused when it comes closer to the other tool than touching,
+# sweep step at most .1 mm, search skin .5 mm). The grid's samples are 0.25 mm layers, so a pose that only touches reads up to about 0.35 mm in (the prepared stand-off), and what the
+# hand once reached with the previous tool a moment before is still admitted: a way is BLOCKED by stiff or (strict pass) soft material only deeper than ``ROUTE_PENETRATION_MM``;
+# an earlier W2 version blocked at the gates below and refused the cranial drill's place in the mixed programme (a vessel sample 0.1 to 0.7 mm in at the stand-off).
+# ``CONTACT_STIFF_MM`` is the gate a finished way's end pose is tested against; ``SOFT_TOUCH_MM`` is where a tool is said to TOUCH soft material (the end of a pointed Bring).
 CONTACT_STIFF_MM = .1
 SOFT_TOUCH_MM = .1
 STIFF_CLASSES = ('bone', 'vessel', 'membrane')
@@ -737,8 +739,8 @@ def _soft_back(scene, geometry, world, instrument, standoff_pose, axis, back_mm,
 
 def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM, soft='block'):
     """``approach_clearance`` and the material of the world: the sweep from ``back_mm`` behind the stand-off to the stand-off, blocked by another tool
-    closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``CONTACT_STIFF_MM``. Soft material (brain, tumour,
-    scalp) deeper than ``SOFT_TOUCH_MM`` blocks with ``soft='block'`` and is only recorded with ``soft='yield'``, together with where the tool first touches it
+    closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``ROUTE_PENETRATION_MM``. Soft material (brain, tumour,
+    scalp) deeper than that blocks with ``soft='block'``; with ``soft='yield'`` what reaches more than ``SOFT_TOUCH_MM`` is only recorded with ``soft='yield'``, together with where the tool first touches it
     (``touchBackMm``, behind the stand-off: the way ends there, a tool is not driven into soft tissue). Same answer shape as ``approach_clearance``; the blocker of the second
     kind is the region's name; ``blockerClass`` is ``tool``, ``stiff`` or ``soft``; ``yields`` names the soft regions met and ``softMm`` totals how far past the touch."""
     position = np.asarray(standoff_pose['position'], float)
@@ -754,9 +756,9 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
                 blocker, at, kind = name, float(back), 'tool'
         if blocker is None:
             (hard, hard_cell), (gentle, gentle_cell) = _penetration_split(world, geometry, rows, np.asarray(pose['position'], float))
-            if hard > CONTACT_STIFF_MM:
+            if hard > ROUTE_PENETRATION_MM:
                 blocker, at, kind = region_name(geometry, hard_cell), float(back), 'stiff'
-            elif gentle > SOFT_TOUCH_MM:
+            elif gentle > (ROUTE_PENETRATION_MM if soft == 'block' else SOFT_TOUCH_MM):
                 if soft == 'block':
                     blocker, at, kind = region_name(geometry, gentle_cell), float(back), 'soft'
                 else:
@@ -773,10 +775,11 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
             'blockerClass': kind, 'yields': yields, 'softMm': soft_mm, 'touchBackMm': touch_back}
 
 
-def surface_axes(normal, outward=None):
+def surface_axes(normal, outward=None, previous=None):
     """The approach axes (toward the tissue) for a surface with outward unit ``normal``, as ``(axis, degrees from the normal axis, base)``, cheapest first:
     the normal axis and cones of ``TILTS_DEG`` about it, then the corridor's own axis (``-outward``, when it is not the normal's) and cones about it. Only
-    axes that face the surface (``FACING_MIN``)."""
+    axes that face the surface (``FACING_MIN``). ``previous`` is the axis the hand's tool last stood along (the previous tool of a tool change: its way to this place was clear by
+    construction): offered as one more rung, exactly, when it faces the surface within ``OPEN_MAX_DEG`` of the normal and no other rung is within half a degree of it."""
     n = _unit(normal)
     bases = [('surface normal', n)]
     if outward is not None and np.linalg.norm(outward) > 1e-9 and float(np.dot(_unit(outward), n)) < math.cos(math.radians(2.)):
@@ -790,6 +793,12 @@ def surface_axes(normal, outward=None):
                 continue
             seen.append(axis)
             out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), name))
+    if previous is not None and np.linalg.norm(previous) > 1e-9:
+        axis = _unit(previous)
+        if float(np.dot(axis, n)) <= -FACING_MIN and float(np.dot(axis, -n)) >= math.cos(math.radians(OPEN_MAX_DEG)) \
+                and not any(float(np.dot(axis, other)) > math.cos(math.radians(.5)) for other in seen):
+            seen.append(axis)
+            out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), 'previous tool axis'))
     # Then every other direction that faces the surface, over the facing hemisphere (a cut leaves a bore that runs along the tool that made it, which need not be
     # near the normal or the corridor axis): the world decides which of them is clear.
     golden = math.pi * (3. - math.sqrt(5.))
@@ -857,7 +866,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     point = np.asarray(surface.get('site', point), float)
     normal = np.asarray(surface['normal'], float)
     tried, blockers, best = [], {}, None
-    for axis, tilt, rule in surface_axes(normal, outward):
+    previous = shaft_axis(roll_quaternion) if roll_quaternion is not None else None
+    for axis, tilt, rule in surface_axes(normal, outward, previous):
         if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
             break
         standoff = point - axis * STANDOFF_MM

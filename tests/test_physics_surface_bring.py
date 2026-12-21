@@ -802,15 +802,33 @@ def test_an_offered_way_is_one_the_contact_family_can_complete_two_shafts_never_
     assert blocked['clear'] is False and blocked['blockerClass'] == 'tool'
 
 
-def test_a_way_that_grazes_stiff_anatomy_deeper_than_the_contact_gate_is_not_offered():
-    # bone close beside the corridor: the nearest bone sample is 0.625 mm from the axis, a shaft 1 mm in radius reaches 0.375 mm into it: the old tolerance (0.7) offered that, the contact law stops it
+def test_the_previous_tools_own_axis_is_offered_exactly_as_one_more_way_when_it_faces_the_surface():
+    """A tool change's place is where the PREVIOUS tool worked, reached along its own axis, which was clear: that axis is one more rung of the ladder, exactly (not the nearest of the open directions)."""
+    previous = np.array([.31, .12, -.94]); previous /= np.linalg.norm(previous)
+    rules = {rule: axis for axis, tilt, rule in pc.surface_axes(UP, None, previous)}
+    assert 'previous tool axis' in rules and np.allclose(rules['previous tool axis'], previous)
+    assert 'previous tool axis' not in {rule for _, _, rule in pc.surface_axes(UP, None, np.array([0., 0., 1.]))}      # facing away from the surface
+    assert 'previous tool axis' not in {rule for _, _, rule in pc.surface_axes(UP, None, np.array([0., 0., -1.]))}     # the normal's own rung already is it
+    assert 'previous tool axis' not in {rule for _, _, rule in pc.surface_axes(UP, None, np.array([1., 0., -.05]))}     # grazing: not facing
+    assert 'previous tool axis' not in {rule for _, _, rule in pc.surface_axes(UP, None, None)}
+
+
+def test_a_way_is_blocked_by_stiff_anatomy_only_deeper_than_the_route_tolerance_which_the_previous_tool_still_passes():
+    # bone close beside the corridor: the nearest bone sample is 0.625 mm from the axis, a shaft 1 mm in radius reaches 0.375 mm into it. That is past the contact family's gate (0.1 mm) but the
+    # grid's samples are 0.25 mm layers and the hand reached such places with the previous tool a moment before (the cranial drill's place in the mixed programme: a vessel sample 0.1 to 0.7 mm
+    # in at the stand-off was refused by an earlier W2 version that blocked at the gate): a way is blocked only deeper than ROUTE_PENETRATION_MM (0.7).
     bone = Lattice(lambda p: np.where((p[:, 2] <= 0.) | ((p[:, 0] >= 1.) & (p[:, 2] <= 30.)), 4, 0))
     scene, world = _world(bone)
     pose = {'position': [0., 0., 2.], 'quaternion': DOWN}
     rows = pc.tool_rows(scene, 'cusa', pose)
     (hard, _), _ = pc._penetration_split(world, bone, rows, np.array([0., 0., 2.]))
     assert pc.CONTACT_STIFF_MM < hard < pc.ROUTE_PENETRATION_MM, hard
-    result = pc.surface_clearance(scene, bone, world, 'cusa', pose, [0., 0., -1.], [])
+    assert pc.surface_clearance(scene, bone, world, 'cusa', pose, [0., 0., -1.], [])['clear'] is True
+    deep = Lattice(lambda p: np.where((p[:, 2] <= 0.) | ((p[:, 0] >= 0.) & (p[:, 2] <= 30.)), 4, 0))
+    scene, world = _world(deep)
+    (hard, _), _ = pc._penetration_split(world, deep, pc.tool_rows(scene, 'cusa', pose), np.array([0., 0., 2.]))
+    assert hard > pc.ROUTE_PENETRATION_MM, hard
+    result = pc.surface_clearance(scene, deep, world, 'cusa', pose, [0., 0., -1.], [])
     assert result['clear'] is False and result['blockerClass'] == 'stiff'
 
 
