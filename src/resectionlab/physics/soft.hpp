@@ -94,6 +94,23 @@
 // predicted travel), solved in the same system with the contact family's penalty. Not covered: a region against itself (a flap
 // folded onto its own layer) and against another region's deformed tissue (taken at rest).
 //
+// COUPLING (S16, ``couplingRevision`` 2, Soft model archive 19; RESECTIONLAB_NATIVE_COUPLING=2 on creation). The regions
+// named brain and dura are each other's partner. A face of a piece whose source cell touches, across the face, a cell of
+// the partner on an intact interface (both cells static anatomy, neither ever edited: current mask = rest mask) carries
+// a persistent compliant spring per area, K = kt I + (kn - kt) n n^T (kn 0.0126, kt 0.0117 N/mm^3: the pia-arachnoid
+// complex, Benko 2021 normal traction modulus and Jin 2011 shear modulus over an assumed 1 mm gap), lumped on the four
+// face nodes by the exact integral of each corner's shape function over the coupled part of the face. It acts as
+// K (u - u_partner): the operator block is fixed (never an active set) and is not scaled by the region's memory; the
+// partner displacement, at the partner sub-sample next to each node across the face, enters the right-hand side
+// (Gauss-Seidel in scene order: brain first with the dura of the tick before, then dura with this tick's brain; zero
+// where the partner holds no active piece). Coupled faces replace the brain's sliding support at dura and the dura's
+// anatomy rows against brain samples (a corner sample of a coupled cell skips partner targets). A cut through either
+// cell, removed material or a moved (owned) flap opens the interface for good: sliding support and anatomy rows
+// return there. A resting region wakes when the partner moved at a coupled corner by more than REST_MM since its last
+// solve (the partner displacements it used are archived) or the coupled set changed. Not represented: CSF volume or
+// flow, tension-only behaviour, dural border cells, traction failure of the tether. Requires linear law 1, solver 1,
+// contact 1 and no free soft (any failure policy).
+//
 // ELEVATION. ``release_ties(region, box)`` releases the tied faces of the region's cells whose centres lie in the box
 // (an elevator lifting a layer off its attachment; archived). A released face no longer ties.
 //
@@ -148,6 +165,12 @@ struct SoftParameters {
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
     std::uint32_t failureRevision = 3; // 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
+    // S16 (Soft model archive 19): 2 couples the regions named brain and dura through the pia-arachnoid complex on
+    // intact interface cells, a persistent compliant bilateral spring per area replacing the dura's unilateral rows
+    // against brain and the brain's normal-only sliding support at dura (see COUPLING in the header comment).
+    std::uint32_t couplingRevision = 1;
+    double couplingNormalNPerMm3 = 0.0126;      // Benko 2021: normal traction modulus 12.6 kPa over the assumed 1 mm gap
+    double couplingTangentialNPerMm3 = 0.0117;  // Jin 2011: bovine PAC shear modulus 11.73 kPa at 0.8/s over an ASSUMED 1 mm
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
@@ -275,6 +298,11 @@ struct RegionReport {
     // next comes to rest). Rounds and totalIterations above include a discarded first attempt.
     std::int32_t coldRestarts = 0;
     bool settleRejected = false, awakeAfterRejectedSettle = false, settleStallAccepted = false;
+    // S16 coupling (revision 2): node-face springs, total spring force (N), largest partner travel since the last
+    // solve (mm), whether that travel woke the region, and the time to evaluate the partner field (ms).
+    std::int32_t couplingNodes = 0;
+    double couplingForceN = 0., couplingTravelMm = 0., couplingMs = 0.;
+    bool couplingWake = false;
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
@@ -304,7 +332,7 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 18;  // 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
+    static constexpr std::uint32_t VERSION = 19;  // 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
     // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
@@ -315,6 +343,7 @@ public:
         return params_.failureRevision >= 2 ? 18 : model_version();
     }
     std::uint32_t model_version() const {
+        if (params_.couplingRevision == 2) return 19;
         if (params_.sheetRevision == 2) return 17;
         if (freeSoft_) return 16;
         if (params_.solverRevision == 4) return 15;

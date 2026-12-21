@@ -49,6 +49,10 @@ struct Piece {
     std::int32_t slot = -1;
     std::vector<std::pair<int, std::int32_t>> links;   // (positive axis, neighbour slot)
     unsigned farFaces = 0, slidingFaces = 0, tiedFaces = 0;
+    // S16 coupling: faces on an intact interface with the partner region, and per face (2 axis + side) the four
+    // face-corner weights (integral of the corner's shape function over the coupled area, mm^2; empty when none).
+    unsigned coupledFaces = 0;
+    std::vector<double> coupleW;
     double alpha = 0.;
     std::vector<double> z;            // branches x (24 corner displacements or 8 x 9 material stresses)
 };
@@ -90,6 +94,8 @@ struct Soft::Impl {
         std::vector<std::int16_t> slot;      // label -> index in in->labels, -1
         std::vector<std::uint8_t> sliding;   // label -> 1 when a sliding label
         std::vector<std::uint8_t> tied;      // label -> 1 when a tied label
+        std::vector<std::uint8_t> coupleLabel;   // S16: label -> 1 when a label of the coupled partner (empty: none)
+        int couplePartner = -1;                  // S16: index of the coupled partner region
         std::vector<double> muFull;          // per slot, N/mm^2
         std::vector<double> ratios, taus;
         std::array<Vec3, 3> normal{};
@@ -192,6 +198,9 @@ struct Soft::Impl {
         std::vector<Vec3> nodeRest;
         std::vector<double> robin;              // per node, N/mm
         std::vector<M3> slide;                  // per node
+        std::vector<M3> couple;                 // S16: per node, the coupling spring (N/mm), not scaled by memory
+        std::vector<double> coupleRhs;          // S16: per node, sum of K u_partner this step (N)
+        std::vector<Vec3> coupleSeen;           // S16 (archived): partner displacements at the last solve, canonical order
         std::vector<double> nodeMassKg, nodeWeightKg;
         std::vector<std::int32_t> component;    // per node
         std::vector<std::uint8_t> componentStatic;   // supported by far field or sliding
@@ -704,6 +713,7 @@ struct Soft::Impl {
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
     double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
+    double coupleKn = 0., coupleKt = 0.;   // S16: coupling stiffness per area (N/mm^3) while revision 2 is declared
 
     // Slots belong to the resident topology, never the archive or floating point reductions. Clearing material
     // cannot join two old pieces or two old nodes. The first surviving child inherits its parent's slot.
@@ -995,7 +1005,8 @@ struct Soft::Impl {
         const auto& labels = scene->labels();
         const auto& sh = scene->shape();
         const auto e = eijk(R, p.gid);
-        p.farFaces = p.slidingFaces = p.tiedFaces = 0;
+        p.farFaces = p.slidingFaces = p.tiedFaces = p.coupledFaces = 0;
+        p.coupleW.clear();
         for (int axis = 0; axis < 3; ++axis)
             for (int side = 0; side < 2; ++side) {
                 const unsigned face = 1u << (2 * axis + side);
@@ -1023,7 +1034,8 @@ struct Soft::Impl {
                         x[axis] = layer; x[o1] = i; x[o2] = j;
                         if (!bit(p.bits, local(R, x[0], x[1], x[2]))) continue;
                         std::int64_t cell[3] = {e[0] * R.s + x[0] / 4, e[1] * R.s + x[1] / 4, e[2] * R.s + x[2] / 4};
-                        const bool released = !R.releasedTies.empty() && R.releasedTies.count(cell_of(cell[0], cell[1], cell[2]));
+                        const auto own = cell_of(cell[0], cell[1], cell[2]);
+                        const bool released = !R.releasedTies.empty() && R.releasedTies.count(own);
                         cell[axis] += side ? 1 : -1;
                         if (cell[axis] < 0 || cell[axis] >= sh[static_cast<std::size_t>(axis)]) continue;
                         const auto across = cell_of(cell[0], cell[1], cell[2]);
@@ -1031,18 +1043,136 @@ struct Soft::Impl {
                         // body (an opened dura flap, a parked bone flap) do not.
                         const auto acrossLabel = labels[static_cast<std::size_t>(across)];
                         if ((R.sliding[acrossLabel] == 1 || R.tied[acrossLabel]) && grid.mask(across) && !grid.owner(across)) {
-                            touch = touch || R.sliding[acrossLabel] == 1;
+                            // S16: an intact interface with the coupled partner is coupled, not sliding.
+                            touch = touch || (R.sliding[acrossLabel] == 1 && !couple_eligible(R, grid, own, across));
                             tie = tie || (R.tied[acrossLabel] && !released);
                         }
                     }
                 if (touch) p.slidingFaces |= face;
                 if (tie) p.tiedFaces |= face;
+                if (!R.coupleLabel.empty()) couple_face(R, grid, p, e, axis, side);
             }
+    }
+
+    // S16. The interface of own cell ``own`` with ``across`` is intact: across holds a label of the coupled partner,
+    // both cells are static anatomy (no body owns them) and neither was ever edited (current mask = rest mask). A cut
+    // through either side, removed material or a reflected (moved) flap opens it for good: edits only clear.
+    bool couple_eligible(const Region& R, const MaterialGrid& grid, std::int64_t own, std::int64_t across) const {
+        if (R.coupleLabel.empty() || !R.coupleLabel[scene->labels()[static_cast<std::size_t>(across)]]) return false;
+        const auto mask = grid.mask(across);
+        return mask && !grid.owner(across) && mask == grid.rest_mask(across) && !grid.owner(own) &&
+               grid.mask(own) == grid.rest_mask(own);
+    }
+
+    // S16. The coupled area of one element face of piece ``p``: per source cell on the face with an intact interface,
+    // the fraction of its 16 facing sub-sample pairs retained on both sides times the integral of each face corner's
+    // bilinear shape function over the cell's square of the face (lumped, exact on partial faces).
+    void couple_face(const Region& R, const MaterialGrid& grid, Piece& p, const std::array<std::int64_t, 3>& e,
+                     int axis, int side) const {
+        const auto& sh = scene->shape();
+        const int o1 = (axis + 1) % 3, o2 = (axis + 2) % 3;
+        double w[4] = {};
+        bool any = false;
+        for (int i = 0; i < R.s; ++i)
+            for (int j = 0; j < R.s; ++j) {
+                std::int64_t own[3], acr[3];
+                own[axis] = e[axis] * R.s + (side ? R.s - 1 : 0);
+                own[o1] = e[o1] * R.s + i;
+                own[o2] = e[o2] * R.s + j;
+                bool inside = true;
+                for (int a = 0; a < 3; ++a) {
+                    acr[a] = own[a] + (a == axis ? (side ? 1 : -1) : 0);
+                    inside = inside && own[a] < sh[a] && acr[a] >= 0 && acr[a] < sh[a];
+                }
+                if (!inside) continue;
+                const auto oc = cell_of(own[0], own[1], own[2]), ac = cell_of(acr[0], acr[1], acr[2]);
+                if (!couple_eligible(R, grid, oc, ac)) continue;
+                const auto am = grid.mask(ac);
+                int pairs = 0;
+                for (int u = 0; u < 4; ++u)
+                    for (int v = 0; v < 4; ++v) {
+                        int q[3], r[3];
+                        q[axis] = side ? R.m - 1 : 0; q[o1] = 4 * i + u; q[o2] = 4 * j + v;
+                        r[axis] = side ? 0 : 3; r[o1] = u; r[o2] = v;
+                        if (bit(p.bits, local(R, q[0], q[1], q[2])) && ((am >> ((r[0] * 4 + r[1]) * 4 + r[2])) & 1u)) ++pairs;
+                    }
+                if (!pairs) continue;
+                any = true;
+                const double a0 = double(i) / R.s, a1 = double(i + 1) / R.s, b0 = double(j) / R.s, b1 = double(j + 1) / R.s;
+                const double I1[2] = {(a1 - a0) - (a1 * a1 - a0 * a0) / 2., (a1 * a1 - a0 * a0) / 2.};
+                const double I2[2] = {(b1 - b0) - (b1 * b1 - b0 * b0) / 2., (b1 * b1 - b0 * b0) / 2.};
+                const double area = R.area[axis] * pairs / 16.;
+                for (int q1 = 0; q1 < 2; ++q1)
+                    for (int q2 = 0; q2 < 2; ++q2) w[2 * q1 + q2] += area * I1[q1] * I2[q2];
+            }
+        if (!any) return;
+        const int f = 2 * axis + side;
+        p.coupledFaces |= 1u << f;
+        if (p.coupleW.empty()) p.coupleW.assign(24, 0.);
+        for (int k = 0; k < 4; ++k) p.coupleW[static_cast<std::size_t>(4 * f + k)] = w[k];
+    }
+
+    // S16. The partner field at each coupled corner: for every (piece, corner, face) in canonical order, the partner's
+    // displacement at the centre of the partner sub-sample next to the node across that face (zero where the partner
+    // holds no active piece: it is at rest there). R.coupleRhs = sum K u_partner per node. Gauss-Seidel in scene order:
+    // a region stepped later this tick sees its partner's new field, an earlier one the partner's field of the tick before.
+    void coupling_targets(Region& R, const Region& P, std::vector<Vec3>* seen) const {
+        R.coupleRhs.assign(3 * R.nodeLattice.size(), 0.);
+        if (seen) seen->clear();
+        for (const auto& p : R.pieces) {
+            if (!p.coupledFaces || R.free_piece(p)) continue;
+            const auto e = eijk(R, p.gid);
+            for (int c = 0; c < 8; ++c)
+                for (int a = 0; a < 3; ++a) {
+                    const double w = couple_weight(p, c, a);
+                    if (!(w > 0.)) continue;
+                    const int side = hex8::CORNER[c][a], o1 = (a + 1) % 3, o2 = (a + 2) % 3;
+                    double v[3];
+                    for (int b = 0; b < 3; ++b) v[b] = double((e[b] + hex8::CORNER[c][b]) * R.s) - .5;
+                    v[a] += side ? .375 : -.375;
+                    v[o1] += hex8::CORNER[c][o1] ? -.125 : .125;
+                    v[o2] += hex8::CORNER[c][o2] ? -.125 : .125;
+                    const auto emb = embed_voxel(P, {v[0], v[1], v[2]});
+                    const Vec3 t = emb.piece >= 0 ? displacement(P, emb) : Vec3{};
+                    if (seen) seen->push_back(t);
+                    const Vec3 nn = R.normal[a];
+                    const double dn = (coupleKn - coupleKt) * w * physics::dot(nn, t);
+                    const auto n = static_cast<std::size_t>(p.nodes[static_cast<std::size_t>(c)]);
+                    R.coupleRhs[3 * n] += coupleKt * w * t.x + dn * nn.x;
+                    R.coupleRhs[3 * n + 1] += coupleKt * w * t.y + dn * nn.y;
+                    R.coupleRhs[3 * n + 2] += coupleKt * w * t.z + dn * nn.z;
+                }
+        }
+    }
+
+    // S16. The coupling's spring force after a solve: sum over nodes of |K u - sum K u_partner| (N).
+    static double coupling_force(const Region& R) {
+        double total = 0.;
+        if (R.coupleRhs.size() != 3 * R.couple.size() || R.u.size() != R.coupleRhs.size()) return 0.;
+        for (std::size_t n = 0; n < R.couple.size(); ++n) {
+            const auto& q = R.couple[n];
+            if (q[0] == 0. && q[4] == 0. && q[8] == 0.) continue;
+            const double a = R.u[3 * n], b = R.u[3 * n + 1], c = R.u[3 * n + 2];
+            const Vec3 f{q[0] * a + q[1] * b + q[2] * c - R.coupleRhs[3 * n], q[3] * a + q[4] * b + q[5] * c - R.coupleRhs[3 * n + 1],
+                         q[6] * a + q[7] * b + q[8] * c - R.coupleRhs[3 * n + 2]};
+            total += norm(f);
+        }
+        return total;
+    }
+
+    // S16. The face-corner weight of corner ``c`` of piece ``p`` on the face normal to ``a`` (0 when not coupled).
+    static double couple_weight(const Piece& p, int c, int a) {
+        const int f = 2 * a + hex8::CORNER[c][a];
+        if (!((p.coupledFaces >> f) & 1u)) return 0.;
+        return p.coupleW[static_cast<std::size_t>(4 * f + 2 * hex8::CORNER[c][(a + 1) % 3] + hex8::CORNER[c][(a + 2) % 3])];
     }
 
     void sum_support(Region& R, std::size_t n) const {
         auto& s = R.slide[n];
         s = {};
+        if (R.couple.size() != R.slide.size()) R.couple.resize(R.slide.size());
+        auto& cpl = R.couple[n];
+        cpl = {};
         double muArea = 0., massKg = 0., weightKg = 0.;
         for (auto [slot, c] : R.incident[R.nodeSlot[n]]) {
             const auto& p = R.pieces[R.pieceIndex[slot]];
@@ -1061,6 +1191,14 @@ struct Soft::Impl {
                 if (p.tiedFaces & face) {
                     const double k = R.in->tiedPenaltyRatio * p.mu * R.area[a] / R.height[a] / 4.;
                     for (int i = 0; i < 3; ++i) s[4 * i] += k;
+                }
+                // S16: K = kt w I + (kn - kt) w n n^T, w the corner's share of the coupled area (mm^2).
+                if (const double w = couple_weight(p, c, a); w > 0.) {
+                    const Vec3 nn = R.normal[a];
+                    const double nv[3] = {nn.x, nn.y, nn.z};
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j)
+                            cpl[3 * i + j] += (coupleKn - coupleKt) * w * nv[i] * nv[j] + (i == j ? coupleKt * w : 0.);
                 }
             }
         }
@@ -1147,7 +1285,9 @@ struct Soft::Impl {
         R.componentStatic.assign(R.compNodes.size(), 0);
         for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) {
             const auto& s = R.slide[n];
-            if (R.robin[n] > 0. || s[0] > 0. || s[4] > 0. || s[8] > 0.) R.componentStatic[static_cast<std::size_t>(R.component[n])] = 1;
+            const bool coupled = !R.coupleLabel.empty() && n < R.couple.size() &&
+                                 (R.couple[n][0] > 0. || R.couple[n][4] > 0. || R.couple[n][8] > 0.);
+            if (R.robin[n] > 0. || s[0] > 0. || s[4] > 0. || s[8] > 0. || coupled) R.componentStatic[static_cast<std::size_t>(R.component[n])] = 1;
         }
     }
 
@@ -1323,6 +1463,8 @@ struct Soft::Impl {
             else R.schedule.invalidate(R.discarded);
             T.discarded = R.discarded;
             transfer(T, R);
+            // S16: the partner field of the last solve, in canonical order (an unchanged install keeps the entries).
+            T.coupleSeen = R.coupleSeen;
             T.atRest = rest;
             T.pendingTopologyChange = !same || pending;
             T.preparedGraph = T.solverTopo;
@@ -1720,6 +1862,12 @@ struct Soft::Impl {
             y[3 * n] += d * a + k * (s[0] * a + s[1] * b + s[2] * c);
             y[3 * n + 1] += d * b + k * (s[3] * a + s[4] * b + s[5] * c);
             y[3 * n + 2] += d * c + k * (s[6] * a + s[7] * b + s[8] * c);
+            if (!R.coupleLabel.empty() && n < R.couple.size()) {
+                const auto& q = R.couple[n];
+                y[3 * n] += q[0] * a + q[1] * b + q[2] * c;
+                y[3 * n + 1] += q[3] * a + q[4] * b + q[5] * c;
+                y[3 * n + 2] += q[6] * a + q[7] * b + q[8] * c;
+            }
         }
         for (std::size_t h = 0; h < holds.size(); ++h) {
             const auto& e = S.holdEmb[h];
@@ -1792,6 +1940,8 @@ struct Soft::Impl {
         }
         for (std::size_t n = 0; n < N; ++n) {
             for (int k = 0; k < 9; ++k) b[n][static_cast<std::size_t>(k)] += S.supportScale * R.slide[n][static_cast<std::size_t>(k)];
+            if (!R.coupleLabel.empty() && n < R.couple.size())
+                for (int k = 0; k < 9; ++k) b[n][static_cast<std::size_t>(k)] += R.couple[n][static_cast<std::size_t>(k)];
             for (int i = 0; i < 3; ++i) b[n][static_cast<std::size_t>(4 * i)] += S.diag[n];
         }
         for (std::size_t h = 0; h < holds.size(); ++h) {
@@ -2070,6 +2220,11 @@ struct Soft::Impl {
                 rhs[3 * n + 2] += R.nodeWeightKg[n] * gravity.z;
             }
         }
+        // S16: the coupling acts as K (u - u_partner); the partner's field enters the right-hand side.
+        if (R.couplePartner >= 0 && !R.coupleLabel.empty()) {
+            coupling_targets(R, regions[static_cast<std::size_t>(R.couplePartner)], nullptr);
+            for (std::size_t i = 0; i < rhs.size() && i < R.coupleRhs.size(); ++i) rhs[i] += R.coupleRhs[i];
+        } else R.coupleRhs.clear();
         // Loads, holds and contacts.
         std::vector<PointLoad> loads;
         for (const auto& [id, load] : R.loads) loads.push_back(load);
@@ -2216,6 +2371,9 @@ struct Soft::Impl {
         std::vector<M3> nodeMatrix(N);
         for (std::size_t n = 0; n < N; ++n)
             for (int k = 0; k < 9; ++k) nodeMatrix[n][static_cast<std::size_t>(k)] = S.supportScale * R.slide[n][static_cast<std::size_t>(k)];
+        if (!R.coupleLabel.empty())
+            for (std::size_t n = 0; n < N && n < R.couple.size(); ++n)
+                for (int k = 0; k < 9; ++k) nodeMatrix[n][static_cast<std::size_t>(k)] += R.couple[n][static_cast<std::size_t>(k)];
         // Every Newton iterate sees the same beginning-of-tick state, loads and memory.
         // A chord of 1e-3 bounds the false axial strain from a frozen rotation by 5e-7.
         constexpr double rotationTolerance = 1e-3;
@@ -3274,14 +3432,16 @@ struct Soft::Impl {
 
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
     bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
-                     ContactRow& row, std::int64_t source, Region::Face& face) const {
+                     ContactRow& row, std::int64_t source, Region::Face& face, bool skipPartner = false) const {
         const auto& sh = scene->shape();
         const auto& labels = scene->labels();
         const auto sp = scene->spacing();
         const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
         const double cellMin = std::min({sp.x, sp.y, sp.z});
+        // S16: a sample of a cell on an intact coupled interface is held to the partner by the coupling, not by rows.
         const auto other = [&](std::int64_t cell) {
             const auto label = labels[static_cast<std::size_t>(cell)];
+            if (skipPartner && R.coupleLabel[label]) return false;
             return label && R.slot[label] < 0 && R.sliding[label] != 2 && !grid.owner(cell) && grid.mask(cell) != 0;
         };
         const Vec3 u = displacement(R, a.emb);
@@ -3457,6 +3617,32 @@ struct Soft::Impl {
         double ratioSum = 0.;
         for (double r : R.ratios) ratioSum += r;
         return 25. * youngMax * (1. + ratioSum) * 1e-6 * s;   // N/mm
+    }
+
+    // S16. Revision 2 couples the regions named brain and dura (each the other's partner). Toggling, or changing the
+    // stiffness, re-derives every region's supports at its next sync and wakes it.
+    static void coupling_labels(std::vector<Region>& all, bool on, bool rederive) {
+        int brain = -1, dura = -1;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            if (all[i].in->name == "brain") brain = static_cast<int>(i);
+            if (all[i].in->name == "dura") dura = static_cast<int>(i);
+        }
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            auto& R = all[i];
+            R.coupleLabel.clear();
+            R.couplePartner = -1;
+            if (on && brain >= 0 && dura >= 0 && (int(i) == brain || int(i) == dura)) {
+                R.couplePartner = int(i) == brain ? dura : brain;
+                R.coupleLabel.assign(R.sliding.size(), 0);
+                for (auto l : all[static_cast<std::size_t>(R.couplePartner)].in->labels) R.coupleLabel[l] = 1;
+            }
+            if (rederive) {
+                R.topoValid = false;
+                R.pending.prepared = {};
+                R.atRest = R.restHeld = R.restAdopt = false;
+                R.coupleSeen.clear();
+            }
+        }
     }
 
     // Revision 4. Label 2 in this lookup denotes another deformable material, never a
@@ -3806,6 +3992,15 @@ struct Soft::Impl {
                         const auto cell = cell_of(c[0], c[1], c[2]);
                         bool near = false;
                         around(c, 1, [&](std::int64_t n) { near = near || other(n); });
+                        bool coupledCell = false;
+                        if (!R.coupleLabel.empty())
+                            for (int axis = 0; axis < 3 && !coupledCell; ++axis)
+                                for (int d : {-1, 1}) {
+                                    auto q = c;
+                                    q[axis] += d;
+                                    if (q[axis] < 0 || q[axis] >= sh[axis]) continue;
+                                    coupledCell = coupledCell || couple_eligible(R, grid, cell, cell_of(q[0], q[1], q[2]));
+                                }
                         // A moved piece may have left its rest neighbourhood: test where it is now as well.
                         for (int corner = 0; corner < 8; ++corner) {
                             const int a = (corner & 4) ? 3 : 0, b = (corner & 2) ? 3 : 0, cc = (corner & 1) ? 3 : 0;
@@ -3824,7 +4019,7 @@ struct Soft::Impl {
                             ContactRow row;
                             const auto source = GRID_SAMPLES*cell+sub;
                             Region::Face face{};
-                            if (anatomy_row(R, grid, sample, travel, k, row, source, face)) {
+                            if (anatomy_row(R, grid, sample, travel, k, row, source, face, coupledCell)) {
                                 rows.push_back(row);
                                 if (R.sheet) R.trialPairs.emplace_back(source,face);
                             }
@@ -4213,6 +4408,14 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
             set_parameters(params);
         } else if (*law && std::string(law) != "1") invalid("sheet revision");
     }
+    if (const char* law = std::getenv("RESECTIONLAB_NATIVE_COUPLING")) {
+        // A scene without both partners has nothing to couple and keeps revision 1.
+        if (std::string(law) == "2" && region_index("brain") >= 0 && region_index("dura") >= 0) {
+            auto params = params_;
+            params.couplingRevision = 2;
+            set_parameters(params);
+        } else if (*law && std::string(law) != "1" && std::string(law) != "2") invalid("coupling revision");
+    }
 }
 
 Soft::~Soft() = default;
@@ -4253,8 +4456,21 @@ void Soft::set_parameters(const SoftParameters& p) {
         for (const auto& R : impl_->regions)
             if ((R.in->name == "dura" || R.in->name == "scalp") && !R.ratios.empty())
                 invalid("sheet 2 requires elastic dura and scalp");
+    if (p.couplingRevision != 1 && p.couplingRevision != 2) invalid("coupling revision");
+    if (p.couplingRevision == 2 && (nonlinear_ || freeSoft_ || p.lawRevision != 1 || p.solverRevision != 1 ||
+                                    p.contactRevision != 1))
+        invalid("coupling 2 requires the linear law 1, solver 1, contact 1 and no free soft");
+    if (!(p.couplingNormalNPerMm3 > 0.) || !(p.couplingTangentialNPerMm3 > 0.) || !std::isfinite(p.couplingNormalNPerMm3) ||
+        !std::isfinite(p.couplingTangentialNPerMm3))
+        invalid("coupling stiffness");
     if (params_.sheetRevision != p.sheetRevision)
         for (auto& R : impl_->regions) Impl::sheet_reference(R,p.sheetRevision);
+    if (p.couplingRevision != params_.couplingRevision ||
+        (p.couplingRevision == 2 && (p.couplingNormalNPerMm3 != params_.couplingNormalNPerMm3 ||
+                                     p.couplingTangentialNPerMm3 != params_.couplingTangentialNPerMm3)))
+        Impl::coupling_labels(impl_->regions, p.couplingRevision == 2, true);
+    impl_->coupleKn = p.couplingRevision == 2 ? p.couplingNormalNPerMm3 : 0.;
+    impl_->coupleKt = p.couplingRevision == 2 ? p.couplingTangentialNPerMm3 : 0.;
     if ((p.lawRevision >= 4) != (params_.lawRevision >= 4)) Impl::layer_labels(impl_->regions, p.lawRevision >= 4);
     // A rest state is a fixed point of either solver revision: changing only the solver keeps it.
     if (p.lawRevision != params_.lawRevision || p.contactRevision != params_.contactRevision)
@@ -4593,7 +4809,24 @@ void Soft::after_hands(World& world, double dt) {
         // S5: a region resting under acting rows stays at rest while exactly those rows come back (a still tool on a
         // resting field): the step from the rest state under the same constraints returns it, as under its weight.
         const bool unloaded = R.loads.empty() && R.holds.empty() && R.dirichlet.empty();
-        const bool quiet = unloaded && (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
+        // S16: the partner's field at the coupled corners against the field the last solve used. A resting region
+        // wakes when the partner moved there by more than the rest travel (REST_MM) or the coupled set changed.
+        std::vector<Vec3> seen;
+        bool coupleWake = false;
+        double coupleTravel = 0., coupleMs = 0.;
+        const bool coupledRegion = R.couplePartner >= 0 && !R.coupleLabel.empty() && !R.pieces.empty();
+        if (coupledRegion) {
+            const double begin = now_ms();
+            impl_->coupling_targets(R, impl_->regions[static_cast<std::size_t>(R.couplePartner)], &seen);
+            if (seen.size() != R.coupleSeen.size()) coupleWake = true;
+            else
+                for (std::size_t i = 0; i < seen.size(); ++i)
+                    coupleTravel = std::max({coupleTravel, std::fabs(seen[i].x - R.coupleSeen[i].x),
+                                             std::fabs(seen[i].y - R.coupleSeen[i].y), std::fabs(seen[i].z - R.coupleSeen[i].z)});
+            coupleWake = coupleWake || coupleTravel > Impl::REST_MM;
+            coupleMs = now_ms() - begin;
+        }
+        const bool quiet = unloaded && !coupleWake && (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
         R.rowsReplaced = false;
         if (solved) {
             // The coupled sweep already committed this region.
@@ -4647,6 +4880,7 @@ void Soft::after_hands(World& world, double dt) {
                 } else impl_->finish_anatomy(R,external);
             }
             if (params_.failureRevision >= 2 && !R.report.converged) impl_->fallback(R,dt,params_.failureRevision >= 4);
+            if (coupledRegion) R.coupleSeen = seen;
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
             // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
             const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
@@ -4676,6 +4910,13 @@ void Soft::after_hands(World& world, double dt) {
         R.report.coldRestarts = R.tickColdRestarts;
         R.report.settleRejected = R.tickSettleRejected;
         R.report.settleStallAccepted = R.tickStallAccepted;
+        if (coupledRegion) {
+            R.report.couplingNodes = static_cast<std::int32_t>(seen.size());
+            R.report.couplingTravelMm = coupleTravel;
+            R.report.couplingWake = coupleWake;
+            R.report.couplingMs = coupleMs;
+            R.report.couplingForceN = Impl::coupling_force(R);
+        }
         R.report.awakeAfterRejectedSettle = R.awakeAfterRejection;
         const auto region = &R-impl_->regions.data();
         if (R.contacts.size() > priorRows[region]) {
@@ -5298,6 +5539,11 @@ void Soft::save(Writer& w) const {
     if (model_version() >= 13) w.u32(params_.contactRevision);
     if (model_version() >= 16) w.u32(freeSoft_ ? 2 : 1);
     if (model_version() >= 17) w.u32(params_.sheetRevision);
+    if (model_version() >= 19) {
+        w.u32(params_.couplingRevision);
+        w.f64(params_.couplingNormalNPerMm3);
+        w.f64(params_.couplingTangentialNPerMm3);
+    }
     w.f64(params_.tolerance);
     w.u32(static_cast<std::uint32_t>(params_.maxIterations));
     w.u32(static_cast<std::uint32_t>(params_.contactRounds));
@@ -5333,6 +5579,10 @@ void Soft::save(Writer& w) const {
             for (const auto& [sample,face] : R.pairs) {
                 w.i64(sample); w.i64(face.target); w.u32(face.side); w.boolean(face.active);
             }
+        }
+        if (model_version() >= 19) {
+            w.u64(R.coupleSeen.size());
+            for (const auto& t : R.coupleSeen) w.vec3(t);
         }
         w.boolean(R.declared);
         w.boolean(R.automatic);
@@ -5418,7 +5668,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
-        if (params.failureRevision < 2 || params.failureRevision > 5 || version < 9 || version > 17)
+        if (params.failureRevision < 2 || params.failureRevision > 5 || version < 9 || (version > 17 && version != 19))
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
     }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
@@ -5435,8 +5685,19 @@ void Soft::load(Reader& r, std::uint32_t version) {
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft contact revision");
     const auto freeRevision = version >= 16 ? r.u32() : 1;
     params.sheetRevision = version >= 17 ? r.u32() : 1;
-    if (version >= 17 && params.sheetRevision != 2)
+    if (version == 17 ? params.sheetRevision != 2 : version == 19 && params.sheetRevision != 1 && params.sheetRevision != 2)
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet revision");
+    params.couplingRevision = 1;
+    if (version == 19) {
+        params.couplingRevision = r.u32();
+        params.couplingNormalNPerMm3 = r.f64();
+        params.couplingTangentialNPerMm3 = r.f64();
+        if (params.couplingRevision != 2 || nonlinear_ || freeRevision != 1 || params.lawRevision != 1 ||
+            params.solverRevision != 1 || params.contactRevision != 1 || !(params.couplingNormalNPerMm3 > 0.) ||
+            !(params.couplingTangentialNPerMm3 > 0.) || !std::isfinite(params.couplingNormalNPerMm3) ||
+            !std::isfinite(params.couplingTangentialNPerMm3))
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft coupling revision");
+    }
     if ((freeRevision != 1 && freeRevision != 2) || (version == 16 && freeRevision != 2) ||
         (freeRevision == 2 && (params.lawRevision != 1 || params.contactRevision != 1)))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: free soft revision");
@@ -5507,6 +5768,11 @@ void Soft::load(Reader& r, std::uint32_t version) {
                     face.side >= 6 || !R.pairs.emplace(sample,face).second)
                     throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet contact");
             }
+        }
+        R.coupleSeen.clear();
+        if (version == 19) {
+            R.coupleSeen.resize(r.count(24));
+            for (auto& t : R.coupleSeen) t = r.vec3();
         }
         R.declared = r.boolean();
         R.automatic = version >= 3 && r.boolean();
@@ -5635,6 +5901,9 @@ void Soft::load(Reader& r, std::uint32_t version) {
         R.solverTopo = false;
     }
     Impl::layer_labels(regions,params.lawRevision >= 4);
+    Impl::coupling_labels(regions, params.couplingRevision == 2, false);
+    impl_->coupleKn = params.couplingRevision == 2 ? params.couplingNormalNPerMm3 : 0.;
+    impl_->coupleKt = params.couplingRevision == 2 ? params.couplingTangentialNPerMm3 : 0.;
     impl_->regions = std::move(regions);
     freeSoft_ = freeRevision == 2;
     params_ = params;

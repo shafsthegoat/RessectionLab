@@ -1774,3 +1774,107 @@ def test_failed_step_keeps_the_held_reaction_and_relaxes_held_strain_under_failu
         assert soft.report('brain')['converged'] and soft.report('brain')['fallbackTicks'] == int(fail)
         forces.append(top_force(soft, rows, size)[0])
     assert forces[0] > 0. and forces[1] == pytest.approx(forces[0], rel=1e-8)
+
+
+
+# --- S16: brain-dura coupling through the pia-arachnoid complex (soft coupling revision 2) ---------------------------
+
+COUPLE_MATERIAL = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
+                   'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
+                   'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
+                   'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
+KN, KT = .0126, .0117   # N/mm^3: Benko 2021 normal traction modulus, Jin 2011 shear modulus, each over a 1 mm gap
+
+
+def coupled_block(cells_per_element=1, young=1e3, nu=0., dura_density=False, gravity=0.):
+    """An 8 x 8 x 4 mm brain block (label 2, z cells 2-5) under a one-cell dura plate (label 1, z cell 6); 1 mm cells,
+    RAS = voxel index. The interface is the plane z = 5.5 with area 64 mm^2."""
+    labels = np.zeros((12, 12, 12), np.uint16)
+    labels[2:10, 2:10, 2:6] = 2
+    labels[2:10, 2:10, 6] = 1
+    table = [{'id': 1, 'material': 'membrane', **({'densityKgPerM3': 1040.} if dura_density else {})},
+             {'id': 2, 'material': 'soft_tissue'}]
+    regions = [dict(name='brain', labels=[2], youngPa=[float(young)], poissonRatio=nu,
+                    cellsPerElement=cells_per_element, slidingLabels=[1]),
+               dict(name='dura', labels=[1], youngPa=[70e6], poissonRatio=.45, cellsPerElement=1)]
+    w = native.World(native.Scene(labels, np.eye(4), table, [], COUPLE_MATERIAL, {'regions': regions},
+                                  [0., 0., -gravity]))
+    w.soft.set_parameters({'couplingRevision': 2})
+    w.soft.declare('brain', [5.5, 5.5, 3.5], [6., 6., 6.])
+    w.soft.declare('dura', [5.5, 5.5, 6.], [6., 6., 1.])
+    return w
+
+
+@pytest.mark.parametrize('cells_per_element', [1, 2])
+def test_coupling_normal_and_tangential_compliance_match_the_series_springs(cells_per_element):
+    # A rigid dura plate (all nodes held) over the block; the block's far face is displaced. Normal: the interface and
+    # the block (nu = 0, uniaxial) in series, reaction = d / (1 / (kn A) + H / (E A)). Tangential, on a rigid block:
+    # reaction = kt A d. Within 1 % at both element sizes, so refinement changes them by less than 5 %.
+    A, H, d = 64., 4., .01
+    for young, components, shift, expected in ((1e3, 4, (0., 0., -d), d / (1. / (KN * A) + H / (1e3 * 1e-6 * A))),
+                                               (1e9, 4, (0., 0., -d), d / (1. / (KN * A) + H / (1e9 * 1e-6 * A))),
+                                               (1e9, 7, (d, 0., 0.), d * KT * A)):
+        w = coupled_block(cells_per_element, young)
+        w.soft.set_dirichlet('dura', 1, [5.5, 5.5, 6.], [6., 6., 1.], (0., 0., 0.), 7, None)
+        w.soft.set_dirichlet('brain', 2, [5.5, 5.5, 1.5], [6., 6., .2], shift, components, None)
+        w.tick()
+        r = w.soft.report('brain')
+        assert r['converged'] and r['couplingNodes'] > 0
+        reaction = math.dist([0., 0., 0.], r['dirichlet'][2])
+        assert reaction == pytest.approx(expected, rel=.01)
+        assert r['couplingForceN'] == pytest.approx(expected, rel=.01)
+        # The dura sees the block's displaced interface through the same springs (Gauss-Seidel, scene order).
+        w.tick()
+        assert w.soft.report('dura')['couplingForceN'] > 0.
+
+
+def test_an_opened_interface_separates_under_tension_and_carries_compression():
+    # Intact: lifting the dura plate 0.02 mm off the held block stretches the coupling, kn A d. A cut in every brain
+    # cell under the plate (one sub-sample each, away from the interface) opens the interface: the same lift then
+    # pulls only the plate's weight, and pressing 0.02 mm into the block engages the anatomy rows (unilateral).
+    A, d = 64., .02
+    w = coupled_block(dura_density=True, gravity=G_COUPLE)
+    w.soft.set_dirichlet('brain', 2, [5.5, 5.5, 3.5], [6., 6., 6.], (0., 0., 0.), 7, None)
+    w.soft.set_dirichlet('dura', 1, [5.5, 5.5, 6.], [6., 6., 1.], (0., 0., d), 7, None)
+    w.tick()
+    r = w.soft.report('dura')
+    weight = 1040. * 64e-9 * G_COUPLE
+    lift = r['dirichlet'][1][2]
+    assert r['converged'] and r['couplingNodes'] > 0 and r['anatomyActive'] == 0
+    assert lift == pytest.approx(KN * A * d + weight, rel=.01)
+    shape = (12, 12, 12)
+    for i in range(2, 10):
+        for j in range(2, 10):
+            w.grid.clear((i * shape[1] + j) * shape[2] + 5, 1)
+    w.tick()
+    r = w.soft.report('dura')
+    assert r['converged'] and r['couplingNodes'] == 0 and r['anatomyActive'] == 0
+    assert r['dirichlet'][1][2] == pytest.approx(weight, rel=.01)
+    assert w.soft.report('brain')['couplingNodes'] == 0
+    w.soft.set_dirichlet('dura', 1, [5.5, 5.5, 6.], [6., 6., 1.], (0., 0., -d), 7, None)
+    w.tick()
+    r = w.soft.report('dura')
+    assert r['converged'] and r['anatomyActive'] > 0 and r['anatomyForceN'] > 100 * KN * A * d
+
+
+G_COUPLE = 9.80665
+
+
+def test_coupling_revision_restores_exactly_and_rejects_other_laws():
+    w = coupled_block(dura_density=True, gravity=G_COUPLE)
+    w.soft.set_dirichlet('brain', 2, [5.5, 5.5, 1.5], [6., 6., .2], (0., 0., .01), 7, None)
+    for _ in range(3):
+        w.tick()
+    snap = w.snapshot()
+    other = coupled_block(dura_density=True, gravity=G_COUPLE)
+    other.restore(snap)
+    assert other.snapshot() == snap and other.soft.parameters['couplingRevision'] == 2
+    for _ in range(4):
+        w.tick()
+        other.tick()
+    assert w.digest() == other.digest()
+    with pytest.raises(ValueError, match='coupling 2 requires'):
+        w.soft.set_parameters({'solverRevision': 3})
+    plain = coupled_block()
+    plain.soft.set_parameters({'couplingRevision': 1})
+    assert plain.soft.parameters['couplingRevision'] == 1

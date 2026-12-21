@@ -1436,6 +1436,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["lawRevision"] = p.lawRevision;
                 d["solverRevision"] = p.solverRevision;
                 d["sheetRevision"] = p.sheetRevision;
+                d["couplingRevision"] = p.couplingRevision;
+                d["couplingNormalNPerMm3"] = p.couplingNormalNPerMm3;
+                d["couplingTangentialNPerMm3"] = p.couplingTangentialNPerMm3;
                 d["failureRevision"] = p.failureRevision;
                 d["contactRevision"] = p.contactRevision;
                 d["maxElements"] = p.maxElements;
@@ -1455,6 +1458,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "contactRevision" && item.second.cast<std::uint32_t>() == p.contactRevision) continue;
                     else if (key == "failureRevision") p.failureRevision = item.second.cast<std::uint32_t>();
                     else if (key == "sheetRevision") p.sheetRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "couplingRevision") p.couplingRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "couplingNormalNPerMm3") p.couplingNormalNPerMm3 = item.second.cast<double>();
+                    else if (key == "couplingTangentialNPerMm3") p.couplingTangentialNPerMm3 = item.second.cast<double>();
                     else if (key == "solverRevision") p.solverRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRounds") p.contactRounds = item.second.cast<std::int32_t>();
                     else if (key == "maxElements") p.maxElements = item.second.cast<std::int64_t>();
@@ -1660,6 +1666,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["anatomyMs"] = r.anatomyMs;
                 d["coldRestarts"] = r.coldRestarts; d["settleRejected"] = r.settleRejected;
                 d["settleStallAccepted"] = r.settleStallAccepted; d["awakeAfterRejectedSettle"] = r.awakeAfterRejectedSettle;
+                d["couplingNodes"] = r.couplingNodes; d["couplingForceN"] = r.couplingForceN;
+                d["couplingTravelMm"] = r.couplingTravelMm; d["couplingWake"] = r.couplingWake; d["couplingMs"] = r.couplingMs;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
                 d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
                 d["pressureNodes"] = r.pressureNodes;

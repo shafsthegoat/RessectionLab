@@ -1756,6 +1756,9 @@ def main(argv=None):
     parser.add_argument('--sheet-revision', type=int, choices=(1, 2),
                         default=int(os.environ.get('RESECTIONLAB_NATIVE_SHEET') or 1),
                         help='elastic dura and scalp, 1 for the original element, 2 for incompatible modes')
+    parser.add_argument('--coupling-revision', type=int, choices=(1, 2),
+                        default=int(os.environ.get('RESECTIONLAB_NATIVE_COUPLING') or 1),
+                        help='S16: 2 couples the brain and dura regions through the pia-arachnoid complex')
     parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4), default=1,
                         help='linear contact reference cases with the recorded solver (1) or factor solvers (3 and 4)')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
@@ -1768,6 +1771,10 @@ def main(argv=None):
         if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
             parser.error('sheet 2 uses the linear constitutive family with solver 1')
         args.out = str(Path(args.out) / 'sheet-2')
+    if args.coupling_revision == 2:
+        if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
+            parser.error('coupling 2 uses the linear constitutive family with solver 1')
+        args.out = str(Path(args.out) / 'coupling-2')
     if SOLVER_REVISION == 3:
         if args.brain_law != 'linear-corotational' or (not args.merge and
                 (not args.cases or set(args.cases.split(',')) - {'A1d', 'A2b', 'A5', 'B1', 'B2', 'IND'})):
@@ -1804,21 +1811,22 @@ def main(argv=None):
         parser.error('these additional checks require --brain-law ogden-1')
     # Several frozen cases call the test fixtures' world constructors.
     # Select the same native law for all of them and restore the caller's environment.
-    env = 'RESECTIONLAB_NATIVE_SHEET'
-    previous = os.environ.get(env)
+    selected = {'RESECTIONLAB_NATIVE_SHEET': args.sheet_revision, 'RESECTIONLAB_NATIVE_COUPLING': args.coupling_revision}
+    previous = {env: os.environ.get(env) for env in selected}
     try:
-        os.environ[env] = str(args.sheet_revision)
+        os.environ.update({env: str(value) for env, value in selected.items()})
         results = run(keys, args.fast)
     finally:
-        if previous is None:
-            os.environ.pop(env, None)
-        else:
-            os.environ[env] = previous
+        for env, value in previous.items():
+            if value is None:
+                os.environ.pop(env, None)
+            else:
+                os.environ[env] = value
     payload = {'schema': 'resectionlab.physics-reference-results.v1', 'manifest': str(MANIFEST_PATH.relative_to(ROOT)),
                'manifestFrozen': MANIFEST['frozen'], 'build': (physics_world.receipt() or {}).get('binarySha256'),
                'staleSources': stale_sources(),
                'brainLaw': BRAIN_LAW, 'probeContactRevision': PROBE_CONTACT_REVISION, 'solverRevision': SOLVER_REVISION,
-               'sheetRevision': args.sheet_revision,
+               'sheetRevision': args.sheet_revision, 'couplingRevision': args.coupling_revision,
                'cuttingContactRevision': 4 if MESH_CONTACT else 1, 'fast': args.fast, 'gates': gates(), 'results': results}
     if BRAIN_LAW == 'linear-corotational' and (args.calibration or (keys is None and not args.fast)):
         payload['a1Calibration'] = a1_calibration()

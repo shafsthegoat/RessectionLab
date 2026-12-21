@@ -938,6 +938,40 @@ load and no demonstrated layer specificity. Those are diagnostic
 outputs. Neither the missing needle data nor the missing stack
 reference is supplied by this experiment.
 
+#### Brain-dura coupling and reduced soft problem (S16)
+
+The [S16 record](rehearsal-performance.md#brain-dura-coupling-and-a-smaller-soft-problem-s16-december-21)
+replaces, on intact interface cells, the dura's unilateral rows against a rigid
+brain proxy and the brain's normal-only sliding support at dura with one
+compliant spring per area of the pia-arachnoid complex. Select
+`soft.couplingRevision=2` (Soft model archive 19, failure policy 2 or 3,
+linear law 1, solver 1, contact 1) or `RESECTIONLAB_NATIVE_COUPLING=2` on
+creation. Replay with `--law-override coupling-2` and its own
+`expected-coupling-2.json`. Reference cases take `--coupling-revision 2`.
+
+| Parameter | Value | Range | Source or status |
+| --- | --- | --- | --- |
+| Normal stiffness per area kn | 0.0126 N/mm³ | 0.0024–0.0225 (Benko, lowest and highest location); 0.0039 (Bennion) | [Benko et al. 2021](https://pubmed.ncbi.nlm.nih.gov/34020233/): human PAC normal traction modulus 12.6 ± 4.8 kPa (fully recruited trabeculae), strain over the 1 mm arachnoid-pia distance the authors ASSUMED. [Bennion et al. 2022](https://pmc.ncbi.nlm.nih.gov/articles/PMC9748497/): 7.7 kPa in vivo over a subarachnoid space of at least 2 mm |
+| Tangential stiffness per area kt | 0.0117 N/mm³ | 0.0117–0.0224 (0.8 to 72 s⁻¹) | [Jin, Yang, King 2011](https://pubmed.ncbi.nlm.nih.gov/21087768/): bovine PAC shear modulus 11.73 kPa at 0.8 s⁻¹ (abstract); thickness 1 mm ASSUMED |
+| Intact interface | both cells static anatomy, neither edited | — | ASSUMED: any cut through either cell, removed material or a moved flap opens it for good |
+| Coupled area | facing sub-sample pairs retained on both sides, per source cell | — | geometry of the source labels |
+| Wake travel | 1e-5 mm (REST_MM) | — | the existing rest law |
+| Dural border cells, CSF, tension-only response, traction failure | not represented | — | NOT MEASURED for this patient |
+
+Checks on the unit's build, before any tuning (`tests/test_physics_soft.py`):
+
+| Check | Result |
+| --- | --- |
+| Normal: a block under a held dura plate, reaction against the series compliance d / (1/(kn A) + H/(E A)), 1 kPa and 1 GPa blocks, ν = 0 | **PASS** within 1e-10 at one and two cells per element (refinement change 0) |
+| Tangential: rigid block, reaction against kt A d | **PASS** −0.016 % |
+| An opened interface (a cut through the brain cells) | **PASS** a 0.02 mm lift pulls only the plate's weight; a 0.02 mm press engages the anatomy rows |
+| Archive round trip, law validation | **PASS** restore continues identically; other solvers rejected |
+| Frozen A rows with `--coupling-revision 2` | NOT RUN (their scenes have no dura, so the coupling is inert there) |
+| Hanging and standing column, retractor hold with coupling | NOT RUN under coupling 2 (pass under the default) |
+
+Coupling 2 stays opt-in: the transection of `830c7a06` still exceeds 25 ms at p95 under it (31.1 ms),
+and its own qualification row set is incomplete.
+
 #### Free deformable pieces (P3c)
 
 Frozen December 20 separately from A–E. Run [gravity](../tests/test_physics_gravity.py)

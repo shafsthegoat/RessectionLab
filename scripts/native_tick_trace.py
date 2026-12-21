@@ -48,7 +48,8 @@ revision 2 (contact rounds decided by inexact solves) on the recorded baseline. 
 pressure over the nodes supporting the recorded surface (1 or 3), including resumed starts.
 ``solver-3`` (S11) preserves resumed starts and declares factor-preconditioned contact.
 ``solver-4`` factors small contact systems synchronously. Both report factor work per pass.
-``atomic-4`` and ``atomic-5`` (S16 item 0) declare failure policy 4 or 5 on the recorded start (any tick).
+``atomic-4`` and ``atomic-5`` (S16 item 0) declare failure policy 4 or 5 on the recorded start (any tick);
+``coupling-2`` (S16) the brain-dura coupling with failure policy 3.
 Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
@@ -379,9 +380,11 @@ def override_start(original, inputs, meta, override):
     Re-prime iff the recording already had active elements. A linear-law history
     cannot be read as Gauss-point stresses. Never modify a recording in place.
     """
-    if override in ('atomic-4', 'atomic-5'):
-        # S16 item 0: failure policy 4 or 5 on the recorded start (any tick).
-        original.soft.set_parameters({'failureRevision': int(override[-1])})
+    if override in ('atomic-4', 'atomic-5', 'coupling-2'):
+        # S16: failure policy 4 or 5, or the brain-dura coupling (soft model archive 19) with failure policy 3, on the
+        # recorded start (any tick).
+        original.soft.set_parameters({'failureRevision': int(override[-1])} if override != 'coupling-2' else
+                                     {'failureRevision': 3, 'couplingRevision': 2})
         return None, original.snapshot()
     import struct
     from resectionlab import physics_world
@@ -798,7 +801,7 @@ def main(argv=None):
     # S16 item 0: failure policy 4 is also selectable (``override_start`` handles it before the other laws).
     for action in parser._actions:
         if action.dest == 'law_override':
-            action.choices = (*action.choices, 'atomic-4', 'atomic-5')
+            action.choices = (*action.choices, 'atomic-4', 'atomic-5', 'coupling-2')
     args = parser.parse_args(argv)
     if args.contact_history and (not args.replay or not 1 <= args.contact_history[0] <= args.contact_history[1]):
         parser.error('--contact-history requires --replay and 1 <= FIRST <= LAST')
