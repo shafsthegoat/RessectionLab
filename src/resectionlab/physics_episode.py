@@ -458,8 +458,12 @@ def _native_world_display(engine, scene):
     position = engine.state.get('patientPosition')
     gravity = None if position is None else np.asarray(describe_position(position)['gravityRasMPerS2'], float)
     norm = None if gravity is None else float(np.linalg.norm(gravity))
+    instruments = scene.instruments
+    aperture = {t['id']: {key: t['numbers'][key] for key in ('apertureRevision', 'gripForceCapN', 'gripStiffnessNPerMm')}
+                for t in instruments if t['numbers'].get('apertureRevision') == 2}
     return {'schema': 'resectionlab.native-world-display.v1',
-            'assembliesV1': [scene.tool_shape(t['id']) for t in scene.instruments],
+            **({'apertureParameters': aperture} if aperture else {}),
+            'assembliesV1': [scene.tool_shape(t['id']) for t in instruments],
             'gravityRasUnit': None if not norm else (gravity / norm).tolist(),
             'fields': [stream.TYPED[f][0] for f in (stream.FLUID_SPECIES, stream.WOUNDS, stream.COAGULATION,
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
@@ -771,7 +775,8 @@ class NativeEpisodeRunner:
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(),
-                     os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'))
+                     os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'))
         kept = None if _rebuild_reset() else starts.get(identity)
         if kept is not None and kept['key'] != start_key:
             kept = None

@@ -555,6 +555,13 @@ command travel alone to an extra 0.25 mm per 40 Hz tick. This is a
 sensitivity interval, with no measured hand recovery rate. Contact 9
 stores the value. Contact 8 retains the implicit 2 mm/s.
 
+With `RESECTIONLAB_NATIVE_APERTURE=2`, the started event's
+`nativeWorld.apertureParameters` lists each participating tool's
+`apertureRevision`, `gripForceCapN` and `gripStiffnessNPerMm`. The hand
+reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
+opening for repeated closure. The last sweep's `apertureForceN` is a
+diagnostic. Earlier scenes keep the commanded opening.
+
 The started event's `nativeWorld.bodySoftRevision` reports the runner's
 actual baseline, including a resumed world. Revision 1 collides with the
 retained material without loading soft tissue. Revision 2 loads and

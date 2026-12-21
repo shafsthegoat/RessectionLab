@@ -7,6 +7,7 @@
 // Tensile failure uses each soft region's own threshold. A zero threshold disables that law.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <set>
 
@@ -76,6 +77,11 @@ public:
     // P3c. Limit jaw travel on captured free material before contact assembles
     // its rows. Grip load includes the same hand's pressure on that component.
     bool seat_jaws(World&, int slot);
+    double prior_opening(int slot, const ToolShape& shape, double fallback) const {
+        return previousShape_[slot] == &shape ? previous_[slot] : fallback;
+    }
+    std::function<double(double)> closing_load(World&, int slot, double opened) const;
+    void set_opening(World&, int slot, double aperture);
     const auto& placed() const { return placed_; }
     const PlacedTool* attached(int slot) const;
     std::uint64_t tears() const { return tears_; }
@@ -99,6 +105,7 @@ private:
     std::vector<PlacedTool> placed_;
     std::map<std::uint16_t, std::uint64_t> extracted_;  // sub-samples by label
     std::array<std::uint32_t, 2> carried_{};
+    std::array<const ToolShape*,2> previousShape_{};
     std::array<double, 2> previous_{};  // scratch for this tick only
 };
 

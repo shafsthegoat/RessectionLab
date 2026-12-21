@@ -105,6 +105,8 @@ struct HandContact {
     Pose actual;
     Vec3 rigidReaction;             // N, tick-average impulse from free bodies on this tool
     Vec3 softForce, softTorque;       // the tissue's reaction on the tool at the last solve (N, N mm about the tip)
+    double unloadedAperture = 0.;   // entering separation before compression, mm
+    double apertureForceN = 0.;     // derived from the accepted sweep on this tick
     double stiffnessEstimate = 0.;    // N/mm along the reaction (secant)
     double lastPush = 0.;             // the reaction magnitude at the last solve
     Vec3 lastPosition;                // the tool's position at the last solve
@@ -128,11 +130,11 @@ struct HandContact {
 class Contact : public Family {
     friend class Rigid;
 public:
-    static constexpr std::uint32_t VERSION = 9;  // 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 10;  // 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
+    std::uint32_t version() const override { return apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -227,6 +229,8 @@ private:
     // Whether no sample lies deeper than ``allowed`` and the other tool is no closer than ``allowedTool`` (early exit).
     bool admissible(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
                     const std::vector<ToolSolid>* other, double allowed, double allowedTool) const;
+    double admit_aperture(World&, int slot, double start, double target, HandContact&,
+                          const std::vector<ToolSolid>* other, std::vector<Sample>& stiff);
     Pose sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target,
                const std::vector<Sample>& stiff, const std::vector<ToolSolid>* other, HandContact& c,
                std::int64_t* substeps, bool* stopped, bool unloading) const;
@@ -236,6 +240,7 @@ private:
     PlaneSet* planes_for(std::uint64_t owner, int region);
 
     std::shared_ptr<const Scene> scene_;
+    bool apertureLaw_ = false;
     bool declaredRecovery_ = true;
     bool factorSolver_ = false, recover_ = true, bodyReaction_ = true, unloadOnly_ = true;
     std::array<bool,2> unloading_{};  // current tick only

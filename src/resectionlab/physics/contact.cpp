@@ -243,6 +243,13 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     factorSolver_ = scene_->soft() && scene_->soft()->solverRevision == 3;
     if (scene_->soft()) params_.lawRevision = scene_->soft()->contactRevision;
     for (const auto& entry : scene_->instruments()) (void)coupling_of(&entry);   // refuse a bad coupling at build
+    for (const auto& entry : scene_->instruments()) {
+        const auto law = number(entry.numbers,"apertureRevision",1.);
+        if (law == 1.) continue;
+        if (law != 2. || !(number(entry.numbers,"gripForceCapN",0.) > 0.) ||
+            !(number(entry.numbers,"gripStiffnessNPerMm",0.) > 0.)) invalid("aperture declaration");
+        apertureLaw_ = true;
+    }
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
@@ -320,6 +327,7 @@ void Contact::save(Writer& w) const {
     if (declaredRecovery_) w.f64(params_.recoveryMmPerS);
     for (const auto& h : hands_) h.save(w);
     if (bodyReaction_) for (const auto& h : hands_) w.vec3(h.rigidReaction);
+    if (apertureLaw_) for (const auto& h : hands_) w.f64(h.unloadedAperture);
     w.boolean(boxDeclared_);
     w.vec3(boxCentre_);
     w.u64(ownsRows_.size());
@@ -381,6 +389,12 @@ void Contact::load(Reader& r, std::uint32_t version) {
     std::array<HandContact, 2> hands;
     for (auto& h : hands) h.load(r);
     if (bodyReaction_) for (auto& h : hands) h.rigidReaction = r.vec3();
+    if (apertureLaw_ != (version == 10)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: aperture law");
+    if (apertureLaw_) for (auto& h : hands) {
+        h.unloadedAperture = r.f64();
+        if (!(h.unloadedAperture >= 0. && std::isfinite(h.unloadedAperture)))
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: unloaded aperture");
+    }
     const bool declared = r.boolean();
     const Vec3 centre = r.vec3();
     std::vector<bool> owns(r.count(1));
@@ -631,6 +645,49 @@ bool Contact::admissible(const std::vector<ToolSolid>& solids, const std::vector
             for (const auto& b : *other)
                 if (segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius < allowedTool - 1e-12) return false;
     return true;
+}
+
+// Pose is admitted at the old aperture first. Next sweep every moving
+// endpoint by less than half a sub-sample, including the two working tips.
+// Stiff obstacles and the other tool obey the ordinary motion thresholds.
+double Contact::admit_aperture(World& world, int slot, double start, double target, HandContact& c,
+                               const std::vector<ToolSolid>* other, std::vector<Sample>& stiff) {
+    const auto& shape = world.tool_shape(slot);
+    const auto& params = scene_->instrument(c.instrument)->numbers;
+    const double ceiling = number(params,"gripForceCapN",0.);
+    const double cap = std::clamp(number(world.hands().hand[slot].parameters,"gripForceN",ceiling),0.,ceiling);
+    const double command = target;
+    target = std::clamp(target,shape.minAperture,shape.maxAperture);
+    const auto sp = scene_->spacing();
+    const auto solids = tool_solids(shape,c.actual,start);
+    const double step = std::min(.25*min_radius(solids),.5*std::min({sp.x,sp.y,sp.z})/GRID_N);
+    double motion = 0.;
+    for (const auto& p : shape.parts) motion = std::max({motion,norm(p.a1),norm(p.b1)});
+    const double travel = motion*std::abs(target-start);
+    stiff = stiff_samples(world,solids,travel);
+    timing_.stiffSamples += static_cast<std::int64_t>(stiff.size());
+    const auto prior = probe(solids,stiff,other);
+    auto* grasp = world.find<Grasp>();
+    const double opened = std::max(c.unloadedAperture,start);
+    const auto load = target < start ? grasp->closing_load(world,slot,opened) : std::function<double(double)>{};
+    const int steps = std::max(1,int(std::ceil(travel/step)));
+    double admitted = start;
+    for (int i=1; i<=steps; ++i) {
+        const double x = i==steps ? target : start+(target-start)*double(i)/steps;
+        ++timing_.substeps;
+        const auto trial = probe(tool_solids(shape,c.actual,x),stiff,other);
+        if (trial.depth > std::max(params_.stiffToleranceMm,prior.depth)) { c.stiff = true; break; }
+        if (trial.toolGap < std::min(0.,prior.toolGap)-1e-12) { c.tool = true; break; }
+        if (load && load(x) > cap) { c.limited = true; break; }
+        admitted = x;
+    }
+    c.unloadedAperture = load ? opened : 0.;
+    c.apertureForceN = load ? std::min(cap,load(admitted)) : 0.;
+    if (admitted != command) {
+        c.limited = true;
+        grasp->set_opening(world,slot,admitted);
+    }
+    return admitted;
 }
 
 Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target,
@@ -1479,11 +1536,19 @@ void Contact::after_hands(World& world, double dt) {
         for (std::size_t r = 0; r < soft->region_count(); ++r) activeGids_.push_back(soft->active(static_cast<int>(r)));
         timing_.syncMs = now_ms() - tSync;
     }
+    std::array<double,2> entering{};
     std::array<std::vector<ToolSolid>, 2> posedSolids;
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         const auto& h = hands.hand[static_cast<std::size_t>(slot)];
         const auto& c = hands_[static_cast<std::size_t>(slot)];
-        if (c.tracking) posedSolids[static_cast<std::size_t>(slot)] = tool_solids(world.tool_shape(slot), c.actual, h.aperture(world.tool_shape(slot)));
+        if (!c.tracking) continue;
+        const auto& shape = world.tool_shape(slot);
+        entering[slot] = h.aperture(shape);
+        if (apertureLaw_ && grasp && number(scene_->instrument(h.instrument)->numbers,"apertureRevision",1.) == 2.) {
+            const auto start = grasp->prior_opening(slot,shape,entering[slot]);
+            entering[slot] = std::clamp(start,shape.minAperture,shape.maxAperture);
+        }
+        posedSolids[slot] = tool_solids(shape,c.actual,entering[slot]);
     }
     const double tStiff = now_ms();
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
@@ -1491,7 +1556,7 @@ void Contact::after_hands(World& world, double dt) {
         auto& c = hands_[static_cast<std::size_t>(slot)];
         if (!c.tracking) continue;
         const auto& shape = world.tool_shape(slot);
-        const double aperture = h.aperture(shape);
+        double aperture = entering[slot];
         const Coupling k = coupling_of(scene_->instrument(h.instrument));
         const Pose command = h.pose();
         // The admittance along the tissue's reaction (the last solve's): where the hand's spring balances it.
@@ -1588,6 +1653,11 @@ void Contact::after_hands(World& world, double dt) {
             if (stopped || same(cur, target) || !progressed) break;
         }
         c.actual = cur;
+        c.apertureForceN = 0.;
+        if (aperture != h.aperture(shape)) {
+            aperture = admit_aperture(world,slot,aperture,h.aperture(shape),c,otherSolids,stiff);
+            if (aperture != entering[slot]) c.movedTick = tick;
+        }
         posedSolids[static_cast<std::size_t>(slot)] = tool_solids(shape, c.actual, aperture);
         const Probe final = probe(posedSolids[static_cast<std::size_t>(slot)], stiff, nullptr);
         c.deepestStiffMm = std::max(0., final.depth);
@@ -1620,7 +1690,7 @@ void Contact::after_hands(World& world, double dt) {
             const Vec3 axis{rel.x, rel.y, rel.z};
             if (any_nonzero(axis)) c.torque = unit(axis) * (k.rotStiffness * angle);
         }
-        c.contact = c.stiff || c.tool;
+        c.contact = c.stiff || c.tool || c.apertureForceN > 0.;
         // The hand's outcome of this tick: the tool's own motion, and the cap when it bit.
         for (auto it = outcomes.rbegin(); it != outcomes.rend(); ++it) {
             if (it->slot != slot_name(slot)) continue;

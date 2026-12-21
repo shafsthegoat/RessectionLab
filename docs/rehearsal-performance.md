@@ -16491,6 +16491,37 @@ sagged 1.244 and 0.654 mm dry and remained awake. Forced failures
 covered the last active-set change, an inverted Ogden trial, held
 stress relaxation, a layer pair and the second half of free fall.
 
+**Blunt aperture check.** A bipolar must stop with tissue between its
+electrodes so the operator can apply power at that opening. Closing
+straight through the bed changes whether the tool can seal a wound.
+Try one squeeze calculation per patch before introducing more
+coupled solves. Repeating the full volume solve per aperture increment
+might predict lateral extrusion, but the moving interface already
+exceeds 25 ms in the held cut and there is no independent jaw force
+curve to justify that cost. The simple check isolates closure and
+sealing. It cannot validate expulsion of fluid or tissue.
+
+Select `RESECTIONLAB_NATIVE_APERTURE=2` on creation. Move the tool at
+its old opening, then sweep the closing parts in steps of at most half
+a sub-sample and a quarter radius. Retained material between their
+inside faces resists closure. For each slice of initial thickness w
+and remaining fraction λ, the ASSUMED squeeze energy is
+`k w² (λ² + 2/λ − 3) / 6` weighted by slice area. The existing whole
+grip defaults are ASSUMED (k = 0.1 N/mm, force cap 1 N). Keep the
+last admitted opening, including at the next command and after restore.
+This local law omits lateral flow and does not solve a second tissue
+field. Cutting edges retain their own law.
+
+On the [clamped bleeding bed](../tests/test_physics_contact.py) with
+tips 0.5 mm deep, closing from 6 mm stopped at 2.85 mm (0.962 N).
+Six 25 ms ticks at 5 W delivered 0.75 J with seal share 1. From 4 mm
+the tips stopped at 1.778 mm (0.905 N), delivered 0.625 J and sealed.
+The smaller patch had no cell below the desiccation threshold on tick
+six. Both matched electrodes held at those distances. Half the force
+cap stopped the same closures at 3.6 and 2.222 mm. Blunt forceps also
+grasped at their admitted opening. This is a fixture, with no measured
+jaw response or patient calibration.
+
 ## First drawn contact (A14, December 20)
 
 For each native cut the first draw already has the registered cortical

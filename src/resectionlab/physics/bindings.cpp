@@ -1811,6 +1811,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["tool"] = h.tool;
                 d["classes"] = h.classes;
                 d["deepestStiffMm"] = h.deepestStiffMm;
+                d["apertureForceN"] = h.apertureForceN;
                 d["rows"] = h.rows; d["mergedRows"] = h.mergedRows; d["budgetHit"] = h.budgetHit;
                 d["movedMm"] = h.movedMm;
                 d["softCandidates"] = h.candidates;

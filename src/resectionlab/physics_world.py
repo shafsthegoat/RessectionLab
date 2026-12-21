@@ -183,6 +183,15 @@ def _instrument_input(engine, name, tool):
                                      innerRadius=flat.inner_radius(engine), outerRadius=flat.outer_radius(engine),
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
+        # ASSUMED existing grasp defaults for the whole patch. No measured
+        # jaw stiffness or clinical force limit is implied by this choice.
+        if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:
+            blunt = {'electrode', 'serrated-jaw', 'gripping-cup', 'fine-jaw', 'clip-seat',
+                     'dressing-jaw', 'needle-jaw'}
+            if sum(part['form'] in blunt for part in shape['parts']) == 2:
+                entry.setdefault('gripForceCapN', 1.)
+                entry.setdefault('gripStiffnessNPerMm', .1)
+                entry['apertureRevision'] = 2
         for part in shape['parts']:
             drive = ROTARY_DRIVES.get(part['form'])
             if drive:

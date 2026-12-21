@@ -1100,6 +1100,81 @@ def test_unloading_an_edge_while_steering_reports_no_force_in_free_flight():
     assert free == 8
 
 
+@pytest.mark.parametrize('opening, energy', [(6., .75), (4., .625)])
+def test_bipolar_admits_closure_on_a_wound_then_seals_at_the_seated_gap(opening, energy):
+    import test_physics_fluid as wet
+
+    def bed(*, cap=1., z=7., law=2, opened=opening):
+        tool = wet.bipolar(gap=0.)
+        tool.update(apertureRevision=law, gripForceCapN=cap, gripStiffnessNPerMm=.1)
+        shape = tool['toolShape']
+        shape.update(maxAperture=6., defaultAperture=opened)
+        for part, side in zip(shape['parts'], [-.5, .5]):
+            part.update(a0=[0., 0., -3.], a1=[side, 0., 0.], b1=[side, 0., 0.])
+        hand = wet.hands(right=('bipolar', (8., 8., z)),
+                         parameters={'right': {'electrodePowerW': 0., 'jawOpeningMm': opened}})
+        soft = {'regions': [dict(name='bed', labels=[1, 2], youngPa=[1000., 1000.],
+                                 poissonRatio=.45, cellsPerElement=2)]}
+        w, dims = wet.vessel_world(tools=[tool], hand=hand, soft=soft)
+        # Clamp the bed to isolate the aperture from translation of the patch.
+        w.contact.set_parameters(dict(autoRegion=False))
+        w.soft.declare('bed', (8., 8., 7.), (6., 6., 5.))
+        w.soft.set_dirichlet('bed', 1, (8., 8., 7.), (12., 12., 12.), (0., 0., 0.))
+        wet.cut(w, dims, bits=1 << 63)
+        w.fluid.set_vessel_pressure(0, 60.)
+        return w
+
+    def command(w, opening):
+        wet.set_parameter(w, 'right', 'jawOpeningMm', opening)
+        w.tick()
+        return w.hands()[1]['jawOpeningMm']
+
+    assert command(bed(z=10.), 0.) == 0.  # free flight
+    assert command(bed(law=1), 0.) == 0.  # historical fixed-aperture sweep
+    w = bed()
+    gap = command(w, 0.)
+    r = w.contact.hand('right')
+    assert r['limited'] and 0. < r['apertureForceN'] <= 1. and 1.5 <= gap <= 3.
+    assert command(bed(cap=.5), 0.) > gap
+    assert w.fluid.wounds()[0]['flowMm3PerS'] > 0.
+    before = w.snapshot()
+    assert command(w, 0.) == gap   # repeated closes cannot ratchet through the patch
+    after = w.snapshot()
+    w.restore(before)
+    assert command(w, 0.) == gap and after == w.snapshot()
+    # Compare with the old fixed tip sweep held at this exact distance.
+    # The narrower patch runs out of cells below the desiccation
+    # threshold on the sixth tick in both worlds.
+    held = bed(law=1, opened=gap)
+    command(held, gap)
+    command(held, gap)
+    for world in (w, held):
+        wet.set_parameter(world, 'right', 'electrodePowerW', 5.)
+    for _ in range(6):
+        w.tick()
+        held.tick()
+        assert w.hands()[1]['jawOpeningMm'] == gap
+        assert w.fluid.ledger()['electricalJ'] == held.fluid.ledger()['electricalJ']
+        assert w.fluid.wounds()[0]['sealShare'] == held.fluid.wounds()[0]['sealShare']
+    dose = w.fluid.ledger()['electricalJ']
+    wound = w.fluid.wounds()[0]
+    print('aperture', gap, r['apertureForceN'], dose, wound['sealShare'])
+    assert dose == pytest.approx(energy) and wound['sealed'] and wound['sealShare'] == pytest.approx(1.)
+    assert w.fluid.hand('right')['electrodeCells'] == (2 if opening == 6. else 0)
+    assert command(w, opening) == opening
+
+
+def test_blunt_jaws_admit_a_grip_at_the_pressure_limited_opening():
+    import test_physics_grasp as grasp
+
+    tool = grasp.jaws(apertureRevision=2, gripForceCapN=1., gripStiffnessNPerMm=.1)
+    w = grasp.block(grasp.coupon(tool), p=grasp.CENTRE-[0., 0., .5])
+    grasp.goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    assert 2. > w.hands()[1]['jawOpeningMm'] > .7
+    assert 0. < w.contact.hand('right')['apertureForceN'] <= 1.
+    assert grasp.grasp(w)['samples'] > 0
+
+
 def test_recovery_speed_is_bounded_and_archived():
     scene = scene_of((8, 8, 8), tools=[dict(id='probe', toolShape=sphere(1.))])
     w = native.World(scene)

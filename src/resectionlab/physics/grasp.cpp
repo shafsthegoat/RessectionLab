@@ -4,6 +4,7 @@
 #include "rigid.hpp"
 #include "soft.hpp"
 
+#include <limits>
 #include <set>
 
 namespace resectionlab::physics {
@@ -126,7 +127,93 @@ void finish(Hand& hand, Outcome& outcome, const std::string& reason) {
 
 void Grasp::before_hands(World& world, double) {
     carried_ = {};
-    for (int slot : {LEFT, RIGHT}) previous_[slot] = world.hands().hand[slot].aperture(world.tool_shape(slot));
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& hand = world.hands().hand[slot];
+        previousShape_[slot] = &world.tool_shape(slot);
+        previous_[slot] = hand.aperture(*previousShape_[slot]);
+    }
+}
+
+void Grasp::set_opening(World& world, int slot, double aperture) {
+    set_aperture(world.hands().hand[slot],aperture);
+}
+
+// The face-to-face gap at each station of a pair of blunt working parts.
+// Intersect the retained, deformed material with the open pair only once.
+// The aperture sweep can then test that same patch at every substep.
+std::function<double(double)> Grasp::closing_load(World& world, int slot, double opened) const {
+    const auto& shape = world.tool_shape(slot);
+    const auto& hand = world.hands().hand[slot];
+    const auto& numbers = scene_.instrument(hand.instrument)->numbers;
+    const double k = number(numbers, "gripStiffnessNPerMm", 0.);
+    const auto pose = world.tool_pose(slot);
+    const ToolPart* part[2]{};
+    int n = 0;
+    for (const auto& p : shape.parts) {
+        const auto flag = tool_flag(p.form);
+        if (flag != ToolFlag::Jaw && flag != ToolFlag::Electrode) continue;
+        if (n == 2) return {};
+        part[n++] = &p;
+    }
+    if (n != 2) return {};
+    const auto& a = *part[0];
+    const auto& b = *part[1];
+    const auto ar = a.a0 + opened*a.a1, br = b.a0 + opened*b.a1;
+    const auto at = a.b0 + opened*a.b1, bt = b.b0 + opened*b.b1;
+    const auto root = .5*(ar+br), tip = .5*(at+bt), mid = .5*(root+tip), span = tip-root;
+    const double radius = std::min(a.radius,b.radius), radii = a.radius+b.radius;
+    const double reach = std::max({norm(ar-mid),norm(br-mid),norm(at-mid),norm(bt-mid)}) + radius;
+    const auto sp = scene_.spacing();
+    const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N;
+    const int count = std::max(1,int(std::ceil(norm(span)/ds)));
+    struct Slice {
+        Vec3 base, slope;
+        double lo = 0., hi = 0., width = 0., area = 0.;
+        int samples = 0;
+    };
+    std::vector<Slice> patch(count+1);
+    for (int i=0; i<=count; ++i) {
+        auto& s = patch[i];
+        const double t = double(i)/count;
+        s.base = (1.-t)*(b.a0-a.a0)+t*(b.b0-a.b0);
+        s.slope = (1.-t)*(b.a1-a.a1)+t*(b.b1-a.b1);
+    }
+    for (const auto& sample : candidates(world,global(pose,mid),reach)) {
+        const auto x = local(pose,sample.position)-root;
+        const double t = any_nonzero(span) ? std::clamp(dot(x,span)/dot(span,span),0.,1.) : 0.;
+        auto& s = patch[std::lround(t*count)];
+        const auto extent = s.base + opened*s.slope;
+        const double w = norm(extent)-radii;
+        if (!(w > 0.)) continue;
+        const auto axis = unit(extent);
+        const auto offset = x-t*span;
+        const double d = dot(offset,axis);
+        if (std::abs(d) > .5*w || norm(offset-d*axis) > radius) continue;
+        s.lo = s.samples ? std::min(s.lo,d) : d;
+        s.hi = s.samples ? std::max(s.hi,d) : d;
+        ++s.samples;
+    }
+    double area = 0.;
+    for (auto& s : patch) if (s.samples) {
+        s.width = std::min(norm(s.base+opened*s.slope)-radii,s.hi-s.lo+ds);
+        s.area = s.samples/s.width;  // retained volume / width, common voxel volume cancels
+        area += s.area;
+    }
+    if (!area) return {};
+    // ASSUMED incompressible uniaxial squeeze. Energy per patch is
+    // k*w^2*(lambda^2 + 2/lambda - 3)/6, so the small-compression
+    // slope of the complete patch is its declared grip stiffness k.
+    return [patch=std::move(patch),k,area,radii](double aperture) {
+        double force = 0.;
+        for (const auto& s : patch) if (s.samples) {
+            const double gap = norm(s.base+aperture*s.slope)-radii;
+            if (gap >= s.width) continue;
+            if (gap <= 0.) return std::numeric_limits<double>::infinity();
+            const double ratio = gap/s.width;
+            force += k*(s.area/area)*s.width*(1./(ratio*ratio)-ratio)/3.;
+        }
+        return force;
+    };
 }
 
 std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnly) {
@@ -230,9 +317,14 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     const auto sp = world.scene().spacing();
     const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N;
     g.thickness = hi-lo+ds;
+    // With pressure admission the hand reports centre-line distance.
+    // Compare the two inside faces, then retain that same seated distance.
+    const bool seated = !g.body && number(params,"apertureRevision",1.) == 2.;
+    if (seated) g.thickness += jaws[0]->radius+jaws[1]->radius;
     if (aperture > g.thickness || lo > .5*ds || hi < -.5*ds) return "NO_MATERIAL_BETWEEN_JAWS";
+    if (seated) g.thickness = aperture;
     if (g.body) rigid.set_gripped(g.body, true);
-    else if (const auto* soft = world.find<Soft>(); soft && soft->free_soft()) {
+    else if (const auto* soft = world.find<Soft>(); !seated && soft && soft->free_soft()) {
         // Aperture drives jaw centre lines. Stop their inside faces at the
         // measured patch, without exceeding the sweep that captured it.
         const auto slope = dot(jaws[1]->b1-jaws[0]->b1,axis);
