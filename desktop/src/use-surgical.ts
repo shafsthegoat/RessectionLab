@@ -1028,7 +1028,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
     const ask=current.current.api?.sandboxWorkingSite,hand=handNow(owner,slot);
     if(!ask||!hand)return null;
-    try{const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});return reply?.status==='touching'?contactText(reply.contacts):null;}catch{return null;}
+    try{const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});return reply?.status==='touching'?(contactText(reply.contacts)??'').replace(/^Stopped on /,'').replace(/\.$/,'')||null:null;}catch{return null;}
   }
   async function nameContact(owner:EpisodeOwner,slot:string){
     const now=performance.now(),at=handNow(owner,slot)?.position;
