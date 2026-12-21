@@ -350,3 +350,43 @@ test('Inspect cut starts on its own only after a stay inside tissue, a way out a
   assert.equal(watchExit(watch,'inside',2400).pending,false,'back in the tissue: not yet');
   assert.deepEqual(watchExit(watch,'unknown',2400),noExit,'withdrawn');
 });
+
+test('the hand card says what the tissue pushes back whenever the tool touches something (POSE revision 2, O1)',async()=>{
+  const {tissueText,newtons}=await import('../src/sandbox.ts');
+  assert.equal(tissueText(undefined,true),null);            // revision 1 stream: no field, nothing said
+  assert.equal(tissueText(0,false),null);                   // touching nothing
+  assert.equal(tissueText(.013,true),'tissue 0.01 N');
+  assert.equal(tissueText(.0057,true),'tissue 0.006 N');
+  assert.equal(tissueText(0,true),'tissue 0.000 N');        // touching, nothing pushing back yet
+  assert.equal(tissueText(4.2,false),'tissue 4.2 N');
+  assert.equal(newtons(.1),'0.10 N');assert.equal(newtons(4),'4.0 N');
+});
+
+test('a placed instrument says what the engine has: its load, or no load and what it rests on (POSE revision 3, O1)',async()=>{
+  const {placedHoldText,PLACED_LOAD_THRESHOLD_N}=await import('../src/sandbox.ts');
+  // The x2 case: a brain retractor placed by G on a vein (stiff, no tissue loaded): placed reaction 2.3 mN.
+  assert.equal(placedHoldText('Brain retractor',.0023,false,'Vein'),'Brain retractor placed, resting on Vein · carrying no load');
+  assert.equal(placedHoldText('Brain retractor',0,true),'Brain retractor left in the field · carrying no load');
+  assert.equal(placedHoldText('Brain retractor',PLACED_LOAD_THRESHOLD_N/2,false),'Brain retractor placed · carrying no load');
+  // Loaded: holding, with the load as the tissue relaxes.
+  assert.equal(placedHoldText('Brain retractor',.8,false),'Holding tissue · 0.80 N');
+  assert.equal(placedHoldText('Brain retractor',.35,true),'Brain retractor stays in the field holding tissue · 0.35 N');
+  // An older stream (no field): the earlier words.
+  assert.equal(placedHoldText('Brain retractor',undefined,true),'Brain retractor stays in the field holding tissue');
+  assert.equal(placedHoldText('Brain retractor',undefined,false),'Holding tissue');
+});
+
+test('the hand card says what stops the tool and what the tissue pushes back, split (POSE revision 3, O1)',async()=>{
+  const {handForceText,stoppedOnName}=await import('../src/sandbox.ts');
+  assert.equal(stoppedOnName('Stopped on Cerebral cortex (0.4 mm in), Vein, Tumour rim.'),'Cerebral cortex');
+  assert.equal(stoppedOnName('Stopped on Vein.'),'Vein');assert.equal(stoppedOnName(null),null);
+  // A stiff stop: what it is stopped on and the force the stop balances; the soft reaction after it when worth saying.
+  assert.equal(handForceText({contact:true,softReactionN:.0004,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N');
+  assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N · tissue 0.01 N');
+  assert.equal(handForceText({contact:true,softReactionN:0,stopForceN:.8},null),'stopped on something stiff · 0.80 N');
+  // Soft contact alone: the tissue's reaction.
+  assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:0},null),'tissue 0.01 N');
+  assert.equal(handForceText({contact:false,softReactionN:0,stopForceN:0},null),null);
+  // A revision 2 stream: its one reaction.
+  assert.equal(handForceText({contact:true,reactionN:.013},null),'tissue 0.01 N');
+});

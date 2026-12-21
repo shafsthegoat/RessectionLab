@@ -3,13 +3,13 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,exitReady,handCardModel,handKeys,heldWhat,holdingText,noExit,noteForBodyHold,sandboxHotkey,toolChangeText,toolGroups,watchExit} from './sandbox';
+import {adjacentTool,exitReady,handCardModel,handKeys,heldWhat,holdingText,newtons,noExit,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,stoppedOnName,sandboxHotkey,toolChangeText,toolGroups,watchExit} from './sandbox';
 import type {ExitWatch} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import {appLift} from './viewer/inspectionExit';
 import type {SurgicalController} from './use-surgical';
-import type {AcceptedPose} from './surgical-state-stream';
+import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
 import {episodeStaleFields} from './surgical-episode';
 import {suctionGripAvailable} from './cusa-research';
@@ -103,12 +103,21 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   // The first native unit can wait for the baseline wall after Reset.
   // Bind to the running episode and seed from its own accepted POSE.
   const nativeId=sandbox.native?c.episode?.episodeId:view?.nativeWorldV1?view.episodeDisplay?.episodeId:undefined;
+  // What the tissue pushes back on each hand's tool (POSE revision 2 reactionN, O1): read on every pose, drawn at most
+  // four times a second and only when its words change.
+  const reactionRef=useRef<{slots:Record<string,AcceptedSlotPose>;key:string;at:number}>({slots:{},key:'',at:0});
   useEffect(()=>{
     if(!nativeId)return;
     let last:AcceptedPose|undefined;
     const take=(event:Event)=>{
       const pose=(event as CustomEvent<AcceptedPose>).detail;
       if(pose.loopId!==nativeId)return;
+      // The forces as the card would word them (to the shown precision): a new pose redraws the card only when they change.
+      const key=Object.entries(pose.slots).map(([name,h])=>[name,h.contact,h.reactionN===undefined?'':newtons(h.reactionN),
+        h.stopForceN?newtons(h.stopForceN):'',h.softReactionN===undefined?'':newtons(h.softReactionN),
+        h.placedReactionN===undefined?'':h.placedReactionN<PLACED_LOAD_THRESHOLD_N?'0':newtons(h.placedReactionN)].join(':')).join('|');
+      const now=performance.now(),held=reactionRef.current;
+      if(key!==held.key&&now-held.at>=250){reactionRef.current={slots:pose.slots,key,at:now};setTick(t=>t+1);}
       if(last&&Object.entries(pose.slots).every(([name,h])=>{
         const prev=last?.slots[name];
         return prev?.instrument===h.instrument&&prev.inserted===h.inserted&&prev.active===h.active&&prev.grip===h.grip;
@@ -279,10 +288,14 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
-      const holdingOwn=live?.grip&&keys.take?.type==='grasp'&&!heldWhat(view,slot)?'Jaws gripping':holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
+      // A placed hold (a retractor held by G, or left in the field) says what the engine has: its load, or no load and what
+      // it rests on (POSE revision 3 placedReactionN; the touching answer the hand's note carries).
+      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,touched=stoppedOnName(sandbox.handNote(slot)?.text);
+      const placedOwn=!!live?.held&&!live.grip&&keys.take?.type!=='grasp'&&!keys.take?.momentary&&(!heldWhat(view,slot)||heldWhat(view,slot)==='tissue');
+      const holdingOwn=live?.grip&&keys.take?.type==='grasp'&&!heldWhat(view,slot)?'Jaws gripping':placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
       // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.
       const leftName=c.sandbox.placedInstrument?.(slot),leftTool=view.catalog.find(t=>t.id===leftName)?.name??null;
-      const holding=live?.placed?[holdingOwn,`${leftTool??'A placed instrument'} stays in the field holding tissue${leftTool?' · choose it in the tray to take it back':''}`].filter(Boolean).join(' · '):holdingOwn;
+      const holding=live?.placed?[holdingOwn,`${placedHoldText(leftTool??'A placed instrument',placedOwn?undefined:placedN,true)}${leftTool?' · choose it in the tray to take it back':''}`].filter(Boolean).join(' · '):holdingOwn;
       const bodyHeld=heldWhat(view,slot),note=noteForBodyHold(sandbox.handNote(slot),bodyHeld&&bodyHeld!=='tissue'?bodyHeld:null),change=sandbox.toolChanges[slot];
       // The planned incision under a selected scalpel: where the tip is and how much of the line the engine says is cut (its own cut-edge count).
       const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=body?{cut:body.cutCount,edges:body.edgeCount}:null;
@@ -295,7 +308,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const shown=card??hand;
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
-        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depth.cue.text:null,effect:note,selected:c.slot===slot});
+        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?[depth.cue.text,forces?handForceText(forces,touched):null].filter(Boolean).join(' · ')||null:null,effect:note,selected:c.slot===slot});
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}

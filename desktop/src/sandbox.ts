@@ -1325,3 +1325,38 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool || 'Empty',
     state: !input.tool ? 'Choose a tool' : input.inserted ? `Inserted · ${input.active ? 'active' : 'inactive'}` : 'Withdrawn', lines};
 }
+
+/** A force as the card says it: two decimals under 1 N, three under 0.01 N, one decimal above. */
+export const newtons=(n:number)=>`${n<.01?n.toFixed(3):n<1?n.toFixed(2):n.toFixed(1)} N`;
+/** A placed instrument (a retractor held by G, or left in the field) whose soft load is below this is said to carry no load:
+ * the engine places it where contact has it, and resting on stiff anatomy (bone, a vessel) it loads no tissue (grasp.cpp). */
+export const PLACED_LOAD_THRESHOLD_N = .005;
+/** A soft reaction below this is not said after a stiff stop (it would read 0.000 N). */
+export const SOFT_DISPLAY_THRESHOLD_N = .001;
+/** What a placed instrument does, as the engine has it (POSE revision 3 placedReactionN): holding tissue with its load, or
+ * placed and resting on what it touches with no load. Without the field (an older stream) the earlier words. `left`: the
+ * hand changed tool and the instrument stays in the field. `touching`: what the hand was stopped on, when the card knows. */
+export function placedHoldText(tool: string, reactionN: number | undefined, left: boolean, touching: string | null = null): string {
+  if (reactionN === undefined) return left ? `${tool} stays in the field holding tissue` : 'Holding tissue';
+  if (reactionN < PLACED_LOAD_THRESHOLD_N) return `${tool} ${left ? 'left in the field' : 'placed'}${touching ? `, resting on ${touching}` : ''} · carrying no load`;
+  return left ? `${tool} stays in the field holding tissue · ${newtons(reactionN)}` : `Holding tissue · ${newtons(reactionN)}`;
+}
+/** The first thing a hand is stopped on, from the touching answer its note carries (`Stopped on Vein, Tumour rim.`). */
+export function stoppedOnName(note: string | null | undefined): string | null {
+  const named = /Stopped on (.+?)\.(?:\s|$)/.exec(note ?? '')?.[1];
+  return named ? named.split(',')[0].replace(/\s*\(.*\)\s*$/, '').trim() || null : null;
+}
+/** What pushes back on a hand's tool (POSE revision 3): a stop by stiff anatomy or the other tool says what it is stopped on
+ * and the force the stop balances, with the soft reaction after it when there is one worth saying; soft contact alone says
+ * the tissue's reaction. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing. */
+export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean}, stoppedOn: string | null): string | null {
+  if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
+  const stop = h.stopForceN ?? 0, soft = h.softReactionN;
+  if (stop > 0) return [`stopped on ${stoppedOn ?? 'something stiff'} · ${newtons(stop)}`, soft >= SOFT_DISPLAY_THRESHOLD_N ? `tissue ${newtons(soft)}` : null].filter(Boolean).join(' · ');
+  return h.contact || soft > 0 ? `tissue ${newtons(soft)}` : null;
+}
+/** What the tissue pushes back on a hand's tool, shown whenever it touches something (POSE revision 2); null otherwise. */
+export function tissueText(reactionN:number|undefined,contact:boolean):string|null {
+  if(reactionN===undefined||(!contact&&!(reactionN>0)))return null;
+  return `tissue ${newtons(reactionN)}`;
+}
