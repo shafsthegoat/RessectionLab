@@ -16723,6 +16723,43 @@ speed. The [second-half free-fall test](../tests/test_physics_gravity.py)
 requires the original rollback and publication checks for both failure
 policies 2 and 3, with 3 required on creation.
 
+**D2, December 21. Released instruments still fail on intact scalp.**
+Replayed the three [P3b2 drops](simulator-qualification.md#released-instruments-and-coupled-impact-p3b)
+from their recorded starts and inputs with the same coupled impact
+law 3, sheet 2, failure policy 3, solver 1 and four workers. Timing
+includes publication preparation. Phase counts are flight / contact
+/ asleep after release, with a positive soft load or a rigid contact
+impulse counting as contact on an awake tool. The end check poses
+every part against retained sample centres, including displaced active
+tissue. A gap or no candidate within reach gives zero overlap.
+The limits are 25 ms p95 per phase and 0.1 mm at the end.
+
+| Tool | Phase counts | Phase p95 ms | End soft / hard mm | 1 min load | Swap MiB |
+| --- | --- | --- | --- | --- | --- |
+| Suction | 1 / 22 / 21 | 1.70 / 28.52 / 29.47 | 0.125 / 0 | 4.13→3.96 | 4,060 |
+| Forceps | 3 / 4 / 0 | 1,112 / 1,496 / — | 0 / 0 | 3.96→3.80 | 4,060 |
+| Drill | 3 / 4 / 0 | 1,157 / 2,122 / — | 0 / 0 | 3.80→4.00 | 4,060→4,012 |
+
+The suction alternated awake and asleep. All three were awake at the
+end. None needed the whole-step stop. The drill rejected two impact
+trials. This short, unpaced check does not show stable support or
+lifting and recovery. The solver 1 held-cut experiment is the 282-tick
+comparison above. Both experiments still fail. Leave the impact law
+and the sheet opt-in. The next contact experiment should distribute
+the load between moving regions and check recoil and penetration
+together, before optimizing one region in isolation.
+
+Verification on the D2 build covered 653 distinct passing cases,
+8 skipped and 11 expected failures across the runs. The first run
+had 650 passes and the two outdated fixtures described above. After
+their repair all 125 rigid, gravity and selected cutting cases
+passed, including both failure policies. Desktop checks on the
+shared tree passed 470 main, 1,110 renderer and 889 viewer tests,
+TypeScript and the production build. Local receipts are under
+`testcases/outputs/sandbox-20261220/d2`. The external data root's
+`qc/sandbox-20261220/d2` holds the large recordings and traces.
+`hdd-manifest.json` lists sizes and verified SHA-256 digests.
+
 ## First drawn contact (A14, December 20)
 
 For each native cut the first draw already has the registered cortical

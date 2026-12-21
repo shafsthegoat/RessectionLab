@@ -1091,6 +1091,12 @@ depth. Load is the one-minute average at start and end, swap 903 MiB.
 | Intact forceps | 3 / 4 / 0 | 1007 / 1280 / — | 0 / 0 | 0.00127 | 16.19–14.78 |
 | Intact drill | 3 / 4 / 0 | 962 / 1889 / — | 0 / 0 | 0.00028 | 12.74–11.62 |
 
+With [sheet 2 on the same intact drops](rehearsal-performance.md#thin-stiff-layers-d2-december-20),
+suction contact p95 fell to 28.52 ms and the overlap stayed at
+0.125 mm. Forceps and drill still took over one second per contact
+tick at p95. All three still **FAIL**. The table above retains the
+original measurements.
+
 Each exposure rejected its pressure trials and slept on fixed support.
 On scalp the suction alternated asleep and awake. The forceps and
 drill slid out of view and were awake at Pause. None demonstrated
