@@ -57,6 +57,22 @@ evidence safeguards stay. It is a research prototype: nothing here is clinical v
 **December 21, mixed session closeout (P1).** Both hidden 240 s runs passed the unpowered bone contact, powered drill and native bleeding checks. Programme acceptance remains open. At 1440 × 900 a vessel blocked the revisit stroke. At 1050 × 720 suction was still mounted for the cutter steps after the fluid step failed.
 Commit `9c60b96e` also contains the accessibility unit's documentation hunks, which entered the shared index at the same time.
 
+**December 21, Contact 10 and 11 not made the default (O1).** The aperture law (Contact 10: paired electrodes and blunt
+jaws stop on tissue while closing) and the projection law (Contact 11: motion driven by the previous reaction is bounded
+before the sweep) stay opt-in (`RESECTIONLAB_NATIVE_APERTURE=2`, `RESECTIONLAB_NATIVE_PROJECTION=2`). They passed:
+- the suites of the files they can touch;
+- the 11 frozen recordings under their recorded law;
+- 9 of the 11 rebaselined under both laws;
+- determinism and restore;
+- the native tick gate.
+
+They failed the added acceptance: the bipolar sealing the mixed session's wound. Measured natively (`testcases/outputs/sandbox-20261220/o1/probe/seal.py`), the wound flows on at 62–77 mm³/s under either law, whatever the user does:
+- **W or R with Space** drives the bipolar 45 mm on through brain, whose reaction to a press is milli-newtons. The 17.9 J goes into brain along that track.
+- **Space alone at the opening** closes the jaws on nothing: the scissors' cut emptied the vessel cells.
+- **Space alone on the rim** seats the jaws at 0.25–0.375 mm under the aperture law (0 without it). That is about one sample pitch, with no retained sample between the tips, so the electrodes deliver no heat.
+
+While the wound stays open the fluid family costs 1.8 ms per tick with the tool still, and 5.8 ms (p95 9.4) after the plunge. The fix is not started. It would be a declared revision giving the electrodes a heated gap of at least one sample pitch, or letting the seal law take the wound's wall cells, with a frozen case that seals at the seated gap on a real wound.
+
 **December 20, native Sandbox.** [Paired app runs and frozen replay](../artifacts/native-sandbox-20261220/RESULT.md)
 still fail the real-time gates on M2 Pro. The six original digests matched with
 solver 1. The combined four-worker run measured 157.33 unpaced native ticks/s,
