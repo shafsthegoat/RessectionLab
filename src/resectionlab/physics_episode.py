@@ -878,7 +878,9 @@ class NativeEpisodeRunner:
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).
             started_event['nativeWorld']['steerPress'] = True
-            started_event['nativeWorld']['stopOnContact'] = True   # a move goal with parameters.stopOnContact ends at the hand's first contact (``contact_stop``)
+            # A move goal with parameters.stopOnContact ends at the hand's first contact (``contact_stop``). OFF by default: the first report is the contact family's skin (0.0009 N), inside
+            # the planner's own 0.7 mm tolerance, so ordinary approaches were refused; ``RESECTIONLAB_REFERENCE_PATHS=bring-first-contact-stop`` declares it.
+            started_event['nativeWorld']['stopOnContact'] = reference_paths.use_reference('bring-first-contact-stop')
             started_event['nativeWorld']['contactParameters'] = runner.contact_parameters
             started_event['nativeWorld']['sheetRevision'] = runner.sheet_revision
             started_event['nativeWorld']['failureRevision'] = runner.failure_revision
