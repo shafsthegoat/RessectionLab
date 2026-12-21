@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,forgetWorking,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -350,6 +350,33 @@ test('a hand stopped at contact names what it is stopped on, nearest first, at m
   assert.equal(contactText([1,2,3,4].map(i=>({what:'r'+i,kind:'soft',depthMm:0}))),'Stopped on r1, r2, r3.');
   assert.equal(contactText([]),null);
   assert.equal(contactText(null),null);
+});
+
+test('a tool change never enters tissue: the new tool is asked for by place, with ways clear of soft tissue, and a refusal leaves it withdrawn with its reason',async()=>{
+  const asked=[];
+  const t=engine({start:{instrument:'cusa',inserted:true}});
+  const refusal='There is no clear way to the working point: no clear approach for the frazier suction to Tumour rim within 80 degrees of its surface normal; in the way: Cerebral cortex (87 of 169 ways). Point at another place, or move what is in the way, then press F.';
+  t.port.working=()=>({position:[1,2,-17],quaternion:[0,0,0,1]});
+  t.port.bring=async(slot,working,progress,options)=>{asked.push({slot,working,options});return {ok:false,message:refusal};};
+  const result=await changeTool(t.port,'left','frazier_suction',()=>{},id=>id);
+  assert.deepEqual(t.calls.map(c=>c.kind),['withdraw','exchange'],'withdrawn, exchanged, and nothing sent into the field');
+  assert.deepEqual(asked.map(a=>a.options),[{noPress:true}],'the question is for the new tool and refuses soft tissue');
+  assert.equal(result.ok,true);assert.ok(result.message.startsWith(refusal),'the refusal and the obstacle it names are the card\'s');
+  assert.match(result.message,/The frazier_suction is in the left hand; press F to try again\./);
+  // a hold left in the field takes the same question
+  const held=engine({start:{instrument:'brain_retractor',inserted:true,held:true}});held.port.keepsPlaced=true;
+  const askedHeld=[];held.port.bring=async(slot,working,progress,options)=>{askedHeld.push(options);return {ok:true,message:null};};
+  await changeTool(held.port,'left','frazier_suction',()=>{},id=>id);
+  assert.deepEqual(askedHeld,[{noPress:true}]);
+  assert.deepEqual(siteQuestion(true,'left',[1,2,3],null,null,true),{pointRasMm:[1,2,3],slot:'left',noPress:true});
+  assert.deepEqual(siteQuestion(true,'left',[1,2,3],null,null),{pointRasMm:[1,2,3],slot:'left'});
+});
+
+test('a Bring that did not arrive leaves no working pose behind',()=>{
+  const memory={last:{left:{position:[0,0,-17]},right:{position:[1,1,1]}},anchor:{left:{point:[0,0,-17]},right:null}};
+  forgetWorking(memory,'left');
+  assert.equal(memory.last.left,undefined);assert.equal(memory.anchor.left,undefined);
+  assert.deepEqual(memory.last.right,{position:[1,1,1]},'the other hand keeps its own');
 });
 
 test('a stopped hand is asked about once per stop, not on every frame it stays stopped',()=>{

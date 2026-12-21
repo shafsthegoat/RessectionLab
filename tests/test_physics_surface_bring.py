@@ -299,7 +299,7 @@ class Recorder:
     def __init__(self, registered, surface):
         self.registered, self.surface, self.calls = registered, surface, []
 
-    def __call__(self, found, point, outward, slot, roll, *, stroke=None, surface=False):
+    def __call__(self, found, point, outward, slot, roll, *, stroke=None, surface=False, touching=False, press=True):
         self.calls.append((len(found), surface))
         return self.surface if surface else self.registered
 
@@ -702,3 +702,33 @@ def test_a_bring_way_presses_no_more_than_a_few_millimetres_of_soft_tissue(rule,
         assert crossed <= LIMIT
     else:
         assert rule == 'bring-soft-yield' and why.code == 'SURFACE_BLOCKED'
+
+
+# --- a tool change never enters tissue (W2) ---------------------------------------------------------------------------------------------------
+
+def test_a_tool_change_asks_for_clear_ways_only_and_a_slot_too_narrow_leaves_the_tool_withdrawn_with_what_is_in_the_way():
+    scene, geometry, world = _slot_world(7)
+    chosen, tried, why = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., -9.8]), UP, Q0, press=False)
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'Cerebral cortex' in why
+    assert not any(t.get('pass') == 'yielding' for t in tried)
+    # through the bridge: noPress is the same question, and a pointed Bring (no noPress) keeps the soft-yield way
+    answer = _ask_surface(scene, geometry, world, noPress=True)
+    assert answer['status'] == 'refused' and answer['code'] == 'SURFACE_BLOCKED'
+    pressed = _ask_surface(scene, geometry, world)
+    assert pressed['status'] == 'site' and pressed['yielding']
+
+
+def _ask_surface(scene, geometry, world, **extra):
+    """sandbox_working_site on a native-clearance stub that answers from this fake world (the surface question only)."""
+    engine = SimpleNamespace(scene=_bridge_scene(registered=False), state={})
+    session = SimpleNamespace(surgical_sessions={'case': (None, engine)})
+
+    def clearance(found, point, outward, slot, roll, *, stroke=None, surface=False, touching=False, press=True):
+        chosen, tried, why = pc.choose_surface(scene, geometry, world, slot, np.asarray(point, float), None if outward is None else np.asarray(outward, float), roll, press=press)
+        if chosen is None:
+            return {'status': 'refused', 'code': why.code, 'reason': str(why), 'clearance': {}}
+        return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'], 'rule': chosen['rule'],
+                'viaExterior': chosen['viaExterior'], 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []),
+                'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], 'checked': len(tried)}}
+    args = dict(caseHash='case', pointRasMm=[0., 0., -9.8], slot='right', **extra)
+    return bridge.sandbox_working_site(session, args, clearance)

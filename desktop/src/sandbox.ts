@@ -607,9 +607,10 @@ export interface ToolChangePort {
   rememberPlaced?(slot: EpisodeSlot, placed: {instrument: string; pose: HandPose} | null): void;
   /** Where the hand's tool was working, remembered before it is withdrawn (null: it was not in the field). */
   working?(slot: EpisodeSlot): HandPose | null;
-  /** Bring the new tool to the working point after the exchange (the same sequence as F): to where the old tool was working when it
-   * was in the field (`working`), else by the rules of F (the hand's last tip, the other hand's tip, the prepared site). */
-  bring?(slot: EpisodeSlot, working: HandPose | null, progress: (stage: BringStage) => void): Promise<{ok: boolean; message: string | null}>;
+  /** Bring the new tool to the PLACE where the old tool was working (`working`: only its position is a place; the old tool's pose is not reused), by the clearance query for
+   * the NEW tool: its own shaft, its own way. A tool change never enters tissue: `options.noPress` asks for ways clear of soft tissue as well, and with none the new tool stays
+   * withdrawn with the refusal and what is in the way. */
+  bring?(slot: EpisodeSlot, working: HandPose | null, progress: (stage: BringStage) => void, options?: {noPress: boolean}): Promise<{ok: boolean; message: string | null}>;
 }
 export type ToolChangeStage = 'deactivating' | 'withdrawing' | 'exchanging' | BringStage;
 const handLabel = (slot: string) => slot === 'left' ? 'left' : 'right';
@@ -640,7 +641,7 @@ export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: st
     if (!swapped.ok) return {ok: false, message: stopped(swapped, 'exchange', 'exchanging', `The ${handLabel(slot)} hand still holds the ${toolName(now.instrument)}.`)};
     if (await port.whenHand(slot, hand => !!hand.placed, 1500)) port.rememberPlaced?.(slot, left);
     if (port.bring) {
-      const brought = await port.bring(slot, working, progress);
+      const brought = await port.bring(slot, working, progress, {noPress: true});
       return {ok: true, message: brought.ok ? null : `${brought.message ?? 'The new tool did not reach the working point.'} The ${toolName(to)} is in the ${handLabel(slot)} hand; press F to try again.`};
     }
     return {ok: true, message: null};
@@ -671,7 +672,7 @@ export async function changeTool(port: ToolChangePort, slot: EpisodeSlot, to: st
     return {ok: true, message: placed.ok ? null : `The ${toolName(to)} is in the ${handLabel(slot)} hand but did not reach the instrument left in the field (${plainReason(placed.reason)}).`};
   }
   if (port.bring) {
-    const brought = await port.bring(slot, working, progress);
+    const brought = await port.bring(slot, working, progress, {noPress: true});
     // The exchange succeeded either way; a failed bring says where the new tool is and that F tries again.
     return {ok: true, message: brought.ok ? null : `${brought.message ?? 'The new tool did not reach the working point.'} The ${toolName(to)} is in the ${handLabel(slot)} hand; press F to try again.`};
   }
@@ -1055,8 +1056,8 @@ export function siteBringPlan(slot: string, site: EngineSite, roll: readonly num
  * registered site from which this hand's tool has a clear approach given every other tool in the field now, so no separation from the other tip is
  * asked and the hand's own roll goes with the question. The Python engine keeps its fixed rule (6 mm from the other tip, leaning away). */
 export function siteQuestion(native: boolean, slot: string, point: readonly number[], other: {inserted: boolean; position: readonly number[]} | null | undefined,
-  roll: readonly number[] | null | undefined): {pointRasMm: number[]; avoidRasMm?: number[]; minSeparationMm?: number; slot?: string; rollQuaternion?: number[]} {
-  if (native) return {pointRasMm: [...point], slot, ...(roll ? {rollQuaternion: [...roll]} : {})};
+  roll: readonly number[] | null | undefined, noPress = false): {pointRasMm: number[]; avoidRasMm?: number[]; minSeparationMm?: number; slot?: string; rollQuaternion?: number[]; noPress?: boolean} {
+  if (native) return {pointRasMm: [...point], slot, ...(roll ? {rollQuaternion: [...roll]} : {}), ...(noPress ? {noPress: true} : {})};
   return {pointRasMm: [...point], ...(other?.inserted ? {avoidRasMm: [...other.position], minSeparationMm: bringLimits.siteSeparationMm} : {})};
 }
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
@@ -1101,6 +1102,11 @@ export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels
   // A way that presses soft tissue aside does not claim a stand-off: the contact law stops the tool where the tissue resists, and the depth cue says how far in.
   if (yielding?.length) return `${where} · pressing aside ${yielding.join(', ')}; the tool stops where the tissue resists${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
   return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+}
+/** What a hand's memory keeps of where it worked, and what a failed Bring leaves of it: nothing a later action (a tool change, F) could reuse. */
+export function forgetWorking(memory: {last: Record<string, unknown>; anchor: Record<string, unknown>}, slot: string): void {
+  delete memory.last[slot];
+  delete memory.anchor[slot];
 }
 /** Whether a stopped hand's contact is asked of the engine: once per stop. The question restores a copy of the world, so it is not repeated while the hand stays where it was asked
  * (moved less than 0.5 mm), and again only after 30 s. */

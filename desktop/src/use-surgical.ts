@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {arrivalText,contactAskNeeded,contactText,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
+import {arrivalText,contactAskNeeded,contactText,forgetWorking,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -1004,7 +1004,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   /** Where the engine says a tool can work: the registered pial site nearest the working point (the pointer's surface point, the hand's last tip, the other
    * hand's tip at least `siteSeparationMm` away), approached parallel to the corridor's own outward axis. Null where the start answers a refusal (the intact
    * head before the dura is open), so the rules of `planBring` apply there. */
-  async function engineSitePlan(owner:EpisodeOwner,slot:string,pointer:HandPose['position']|null,last:HandPose|null):Promise<{plan:BringPlan}|{refused:string}|null>{
+  async function engineSitePlan(owner:EpisodeOwner,slot:string,pointer:HandPose['position']|null,last:HandPose|null,noPress=false):Promise<{plan:BringPlan}|{refused:string}|null>{
     const ask=current.current.api?.sandboxWorkingSite;
     if(!ask)return null;
     const mate=handNow(owner,mateOf(slot)),mine=handNow(owner,slot);
@@ -1014,7 +1014,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // given every other tool in the field now, so no fixed separation from the other tip is asked. The Python engine keeps its rule.
     const roll=mine?.quaternion??handMemory.current.site?.quaternion;
     let reply:Awaited<ReturnType<typeof ask>>|null=null,failure:string|null=null;
-    try{reply=await ask({caseHash:owner.source.caseHash,...siteQuestion(owner.run.log.started?.engine==='native',slot,target.point,mate,roll)});}
+    try{reply=await ask({caseHash:owner.source.caseHash,...siteQuestion(owner.run.log.started?.engine==='native',slot,target.point,mate,roll,noPress)});}
     catch(error){failure=error instanceof Error?error.message:String(error);}
     if(failure!==null){liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,error:failure,at:performance.now()});return siteFailure(slot,failure);}
     if(reply?.status==='stroke'||reply?.status==='touching')return null;
@@ -1080,7 +1080,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       // The planned targets (incision start, burr port, kerf course, seam, grips) are where F goes with no pointer over the field; with one, the pointed place is
       // the working point whatever surface it is on (the engine's answer, `engineSitePlan`), not the nearest point of an authored line.
       const aimed=!grip&&!pointer?openingTarget(current.current.plan,tool,pointer):null;
-      const sited=grip||aimed?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot));
+      // A Bring the user did not point (F with the pointer off the field: the last tip, the other hand's tip) never takes a way through soft tissue.
+      const sited=grip||aimed?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot),pointer===null);
       if(sited&&'refused' in sited){setToolChange(slot,{stage:null,to:'',message:sited.refused});return false;}
       // On the native world a way that stopped at contact is tried once more from outside: the hand is drawn out by the sequence, placed behind the stand-off and
       // brought down the corridor (the stop was against the rim of the opening, or a tool the clearance query could not see; a second stop says so in words).
@@ -1094,6 +1095,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const result=await bringWithApproaches(bringPort(owner,stale),slot,[planned.plan,...planned.alternatives],stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       liveDetail('surgical-bring-result',{slot,ok:result.ok,message:result.message,tried:result.tried,reachedMm:result.reachedMm??null,standoff:(result.plan??planned.plan).standoff,hand:handNow(owner,slot)?.position??null,at:performance.now()});
       for(const p of result.refused)(handMemory.current.refused[slot]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
+      // A Bring that did not arrive leaves no working pose behind for a tool change or a later F to reuse.
+      if(!result.ok)forgetWorking(handMemory.current,slot);
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
       if(result.ok&&result.plan){anchorHand(owner,slot,result.plan.point);handMemory.current.admitted[slot]={axis:shaftAxis(result.plan.standoff),point:result.plan.point};}
       const at=result.plan??planned.plan;
@@ -1137,11 +1140,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       send:goal=>sendGoalAndWait(owner,goal,stale),
       other:name=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;},
       working:name=>{const hand=handNow(owner,name);return hand?.inserted?{position:hand.position,quaternion:hand.quaternion}:null;},
-      bring:async(name,working,progress)=>{
+      bring:async(name,working,progress,options)=>{
         const mate=handNow(owner,mateOf(name)),view=current.current.result?.view;
         // Where the old tool was working; else the rules of F (the hand's last tip, the other hand's tip, the prepared site).
-        const sited=await engineSitePlan(owner,name,null,working??lastWorked(name));
+        // A tool change never enters tissue: the new tool goes to the same PLACE by the engine's clearance query for ITS shaft, with ways clear of soft tissue too (noPress); with no
+        // way (or no answer on the native world) it stays withdrawn and the card says why. The old tool's pose is never reused.
+        const sited=await engineSitePlan(owner,name,null,working??lastWorked(name),!!options?.noPress);
         if(sited&&'refused' in sited)return {ok:false,message:sited.refused};
+        if(!sited&&options?.noPress&&owner.run.log.started?.engine==='native')return {ok:false,message:`The engine could not say where the ${name} tool can work, so it stays withdrawn. Point at the place and press F.`};
         const planned=sited?{ok:true as const,plan:sited.plan,alternatives:[] as Array<()=>BringPlan>}:planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
           otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[name],admitted:handMemory.current.admitted[name],
           site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});

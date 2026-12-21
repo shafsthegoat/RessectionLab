@@ -169,7 +169,7 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
                              or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in roll)):
         raise BridgeError("INVALID_ARGUMENT", "rollQuaternion must be four finite numbers")
     axis = np.asarray(outward, float) if outward is not None else None
-    answer = native_clearance([], point, axis, args["slot"], roll, surface=True)
+    answer = native_clearance([], point, axis, args["slot"], roll, surface=True, press=not bool(args.get("noPress")))
     if answer is None:
         return otherwise
     if answer["status"] == "refused":
@@ -212,7 +212,7 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     """
     from . import reference_paths, surgical_pial_boundary as pial
     from .surgical_exposure_geometry import PROPERTY as EXPOSURE
-    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion", "stroke", "touching"})
+    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion", "stroke", "touching", "noPress"})
     identity = _string(args.get("caseHash"), "caseHash", maximum=128)
     point = _sandbox_point(args.get("pointRasMm"), "pointRasMm")
     avoid = _sandbox_point(args["avoidRasMm"], "avoidRasMm") if args.get("avoidRasMm") is not None else None

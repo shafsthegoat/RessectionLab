@@ -544,7 +544,7 @@ class NativeEpisodeRunner:
         self._epoch_start = time.time()
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
-    def working_site(self, found, point, outward, slot, roll, *, stroke=None, surface=False, touching=False):
+    def working_site(self, found, point, outward, slot, roll, *, stroke=None, surface=False, touching=False, press=True):
         """The clearance answer of the running episode (``_Publication.working_site``), or None before the world exists."""
         publication = self._publication
         if publication is None or publication.scene is None or self._stop is not None:
@@ -573,7 +573,7 @@ class NativeEpisodeRunner:
         if touching:
             return publication.working_touching(slot)
         if surface:
-            return publication.working_surface(point, outward, slot, roll)
+            return publication.working_surface(point, outward, slot, roll, press=press)
         return publication.working_site(found, point, outward, slot, roll)
 
     def post(self, command, **payload):
@@ -1598,7 +1598,7 @@ class _Publication:
         return {'status': 'touching', 'contacts': contacts,
                 'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1)}}
 
-    def working_surface(self, point, outward, slot, roll):
+    def working_surface(self, point, outward, slot, roll, press=True):
         """W1: the pointed place as the ``slot`` hand's working point on whatever surface the world holds there (``physics_clearance.choose_surface``),
         asked of the same copy of the world. Read-only. Returns ``{'status': 'site', ...}`` or ``{'status': 'refused', 'code': 'NO_CLEAR_APPROACH', ...}``."""
         from . import physics_clearance
@@ -1609,7 +1609,7 @@ class _Publication:
             # Exposure bodies moved off rest (flaps) are posed by the engine's state, not held by the world: the query meets them where they are drawn.
             self.engine.scene._displaced_bodies = physics_clearance.displaced_bodies(self.engine)
             chosen, tried, why = physics_clearance.choose_surface(self.scene, self.engine.scene, world, slot, np.asarray(point, float),
-                                                                  None if outward is None else np.asarray(outward, float), roll)
+                                                                  None if outward is None else np.asarray(outward, float), roll, press=press)
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
                  'checked': len(tried)}
         if chosen is None:

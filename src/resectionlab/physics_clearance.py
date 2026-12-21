@@ -810,7 +810,7 @@ def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, po
     return best
 
 
-def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None):
+def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None, *, press=True):
     """The pointed place as the hand's working point, and the way to it.
 
     Returns ``(chosen, tried, why)``: ``chosen`` has ``site`` (the point), ``axis`` (toward the tissue), ``normal``, ``tiltDeg`` (from the surface
@@ -851,7 +851,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
                     'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
                     'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
     # RESECTIONLAB_REFERENCE_PATHS=bring-soft-yield keeps the first version of this query: soft material blocks like any other, and a way through it is refused.
-    if best is None and any(t.get('blockerClass') == 'soft' for t in tried) and not reference_paths.use_reference('bring-soft-yield'):
+    # ``press=False`` (a tool change: the new tool never enters tissue) and the reference path ``bring-soft-yield`` (the first version) take strict ways only.
+    if best is None and press and any(t.get('blockerClass') == 'soft' for t in tried) and not reference_paths.use_reference('bring-soft-yield'):
         best = _yielding_way(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll_quaternion, surface, tried)
     if best is not None:
         return best, tried, None
