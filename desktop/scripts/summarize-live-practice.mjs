@@ -326,7 +326,7 @@ function summarizeSession(dir, run) {
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
     machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToSettledMs: r.settledMs}))},
-    programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
+    bringOutcomes: s.bringOutcomes ?? [], programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
     sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
     total: s.total ?? null, windows: s.windows ?? [], phases: s.phaseMetrics ?? {}, thirds: s.thirds ?? [], backlog: s.backlog ?? null,
     memory: s.memory ?? null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
@@ -353,6 +353,24 @@ function sessionText(row) {
   for (const d of row.pace.deepStrokes) lines.push(`    ${d.label}: touching ${d.reach?.state ?? 'not reached'} in ${f(d.reach?.ms, 0)} ms, +${d.deepenMm} mm, removal ${d.subSamples} sub-samples / ${d.cells} cells`);
   for (const g of row.pace.graspExtracts) lines.push(`    grasp/extract, cycle ${g.cycle}: ${g.held ? `held, extract sent ${g.extractSent}` : `not applicable: ${g.reason}`}`);
   lines.push(`  programme: ${row.cycles} cycles; steps ${Object.entries(row.steps).map(([id, v]) => `${id} ${v.okCount}/${v.count}`).join(' ')}; hold: ${row.holdKind ?? 'none formed'}`);
+  if (row.bringOutcomes.length) {
+    const refused = row.bringOutcomes.filter(b => b.status === 'refused');
+    const held = row.bringOutcomes.filter(b => b.status === 'short and held');
+    const reached = row.bringOutcomes.filter(b => b.status === 'reached').length;
+    const recovered = rows => rows.filter(b => b.recovery?.status.startsWith('recovered')).length;
+    lines.push(`    Bring: ${reached}/${row.bringOutcomes.length} reached, ${held.length} short and held (${recovered(held)} recovered), ${refused.length} refused (${recovered(refused)} recovered)`);
+    for (const b of row.bringOutcomes) {
+      const where = b.pointer ? `pixel ${b.pointer.join(',')}` : 'unpointed';
+      const target = b.target ? `, RAS [${b.target.map(v => f(v, 2)).join(', ')}]` : '';
+      const short = b.shortMm === null ? '' : `, met tissue or stopped ${f(b.shortMm)} mm short`;
+      const recovery = b.recovery ? `, ${b.recovery.status}` : '';
+      lines.push(`      ${b.step} cycle ${b.cycle} ${b.tool ?? ''} ${b.action} (${where}${target}): ${b.status}${short}${recovery}${b.card ? ` · ${b.card}` : ''}`);
+      for (const [label, result] of [['pointing', b.recovery?.pointed], ['steering', b.recovery?.steering]]) {
+        if (result) lines.push(`        ${label}: ${f(result.lateralMm, 2)} mm lateral, ${f(result.axialMm, 2)} mm axial from A${result.card ? ` · ${result.card}` : ''}`);
+      }
+      if (b.recovery?.error) lines.push(`        ${b.recovery.error}`);
+    }
+  }
   for (const h of row.holds) lines.push(`    hold attempt, cycle ${h.cycle}: ${h.retainedFromEarlier ? 'retained from earlier' : (h.tried ?? []).map(t => `${t.tool} contact=${t.reach?.contact} held=${t.held} "${t.holding ?? t.effect ?? ''}"`).join('; ')}`);
   for (const [id, v] of Object.entries(row.steps)) if (v.reasons?.length) lines.push(`    step ${id}: ${v.reasons.join('; ')}`);
   const metric = m => m ? `${f(m.seconds)} s · ${f(m.ticksPerSecond)} ticks/s · ${f(m.simulatedOverWall, 3)}x · owed ${f(m.owedTicks?.mean, 2)}/${f(m.owedTicks?.max, 2)} · tick ms p50 ${f(m.tickMs?.p50, 2)} p95 ${f(m.tickMs?.p95, 2)} max ${f(m.tickMs?.max, 2)} · ${f(m.fps)} fps · inputs ${m.inputs?.n} (${m.inputs?.matched} matched) p50 ${f(m.inputs?.responseMs?.p50)} p95 ${f(m.inputs?.responseMs?.p95)} max ${f(m.inputs?.responseMs?.max)} ms [${Object.entries(m.inputs?.counts ?? {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ')}] · stale ${m.staleFrames} · long tasks ${m.longTasks?.n} (max ${f(m.longTasks?.maxMs)} ms)` : '-';

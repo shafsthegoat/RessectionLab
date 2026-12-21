@@ -2963,13 +2963,44 @@ async function sandboxSession(ctx) {
     out.brings = (out.brings ?? []).concat([row]);
     return {...row, pose: p};
   };
+  // Keep exact card text and planner source: even a pointed Bring can be drawn back out on first contact.
+  const bringOutcome = (step, result, target = null, action = 'Bring') => {
+    const plan = result.plan?.find(event => event.from);
+    const card = result.stopped ?? result.effect ?? null;
+    const short = /(\d+(?:\.\d+)?) mm short/.exec(card ?? '');
+    const shortMm = short ? Number(short[1]) : null;
+    const status = result.pose?.inserted && shortMm !== null ? 'short and held'
+      : result.stopped ? 'refused' : result.ok ? 'reached' : 'unfinished';
+    const row = {step, cycle: out.cycles.at(-1)?.index, action, tool: result.pose?.instrument ?? result.instrument,
+      pointer: result.pointer ?? null, source: plan?.from ?? null, target: plan?.target ?? target,
+      status, card, shortMm, inserted: result.pose?.inserted ?? null, position: result.pose?.position ?? null};
+    (out.bringOutcomes ??= []).push(row);
+    return row;
+  };
+  const cutBring = async (step, px, target, prior = null) => {
+    const result = await bringAt('right', px);
+    if (result.ok && prior?.status === 'refused') {
+      const pointed = result.plan?.some(event => event.from === 'pointer');
+      prior.recovery = {status: pointed ? 'recovered by pointing' : 'recovered by unpointed F'};
+    }
+    return {...result, outcome: ctx.mixed ? bringOutcome(step, result, target) : null};
+  };
   /** After a tool change the app brings the new tool to the working point itself; a hand still outside the field is brought by F. */
-  const enterField = async (slot, budgetMs = 60000) => {
+  const enterField = async (slot, budgetMs = 60000, step = null) => {
     const began = Date.now(), ref = siteState.A0;
     let p = await freshPose(slot, 6000);
     if (!p) return {ok: false, reason: 'no pose'};
     let via = 'tool change';
-    if (!p.inserted) { const r = await bringAt(slot, null, budgetMs); p = r.pose ?? p; via = 'F'; if (!r.ok) return {ok: false, via, stopped: r.stopped, ms: Date.now() - began}; }
+    if (!p.inserted) {
+      const r = await bringAt(slot, null, budgetMs);
+      p = r.pose ?? p;
+      via = 'F';
+      if (!r.ok) {
+        const outcome = ctx.mixed && step ? bringOutcome(step, r, null, 'unpointed F') : null;
+        return {ok: false, via, stopped: r.stopped, ms: Date.now() - began, outcome};
+      }
+      if (ctx.mixed && step) bringOutcome(step, r, null, 'unpointed F');
+    }
     return {ok: !!p.inserted, via, depthMm: slot === 'right' && ref && p.position ? depthOf(p.position, ref) : null, ms: Date.now() - began};
   };
   /** Advance with W held until the hand's depth cue says touching (or inside), as a surgeon would before taking a hold: the key stays down and the cue is
@@ -3253,14 +3284,18 @@ async function sandboxSession(ctx) {
     const r = await phase('cut', 'b', async () => {
       const swapped = await trayExchange('right', cutterId.value);
       await takeHand('right');
-      if (!swapped.skipped) out.cutterEntry = await enterField('right');
+      const exchangeRefusal = ctx.mixed && swapped.stopped
+        ? bringOutcome('b', {...swapped, pose: await pose('right')}, null, 'tray exchange') : null;
+      const entry = swapped.skipped ? null : await enterField('right', undefined, 'b');
+      if (entry) out.cutterEntry = entry;
+      if (entry?.ok && entry.via === 'F' && exchangeRefusal?.status === 'refused') exchangeRefusal.recovery = {status: 'recovered by unpointed F'};
       if (native && siteState.A0 && out.cycles.at(-1)?.index > 0) {
         // A tray change can return to the previous tool's last working point,
         // which need not be the original entry above A.
         const start = await pose('right');
         if (norm3(sub3(start.position, siteState.A0.position)) > 1.) {
           const aim = await aimAt(workSurface(siteState.A0), siteState.A0);
-          const arrival = await bringAt('right', aim.px);
+          const arrival = await cutBring('b', aim.px, workSurface(siteState.A0), entry?.outcome ?? exchangeRefusal);
           if (!arrival.ok) throw new Error(arrival.stopped ?? 'could not return to the entry at A');
         }
       }
@@ -3484,17 +3519,17 @@ async function sandboxSession(ctx) {
     return result;
   };
   // A step that needs the cutter at the standoff first makes sure it is there (it is outside the field after any tool change).
-  const ensureInField = async () => {
+  const ensureInField = async step => {
     await takeHand('right');
     const p = await freshPose('right', 6000);
-    if (p && !p.inserted) return enterField('right');
+    if (p && !p.inserted) return enterField('right', undefined, step);
     return null;
   };
   const stepF = async (spec, ref) => {
     const result = {};
     await phase('cut', 'f', async () => {
       await takeHand('right');
-      result.entry = await ensureInField();
+      result.entry = await ensureInField('f');
       const axis = shaft(ref.quaternion);
       const rad = spec.siteB.azimuthDeg * Math.PI / 180;
       // B is a seeded distance from A in the image plane: F with the pointer over the surface there brings the cutter to its stand-off.
@@ -3513,7 +3548,7 @@ async function sandboxSession(ctx) {
       const siteB3 = ref.position.map((v, i) => v + spec.siteB.distanceMm * radial[i]);
       const aimed = await aimAt(siteB3, ref);
       (out.aims ??= []).push({step: 'f', cycle: out.cycles.at(-1)?.index, target: siteB3, ...aimed});
-      const brought = await bringAt('right', aimed.px);
+      const brought = await cutBring('f', aimed.px, siteB3, result.entry?.outcome);
       const p = (await pose('right')).position;
       result.reachedMm = norm3(lateralOf(sub3(p, ref.position), axis));
       result.requestedMm = spec.siteB.distanceMm;
@@ -3529,18 +3564,72 @@ async function sandboxSession(ctx) {
     out.sites.push({cycle: out.cycles.at(-1)?.index, siteB: result});
     return result;
   };
+  const bringRecoveryTrial = !!ctx.mixed && process.argv.includes('--bring-recovery-trial');
+  // Measure ordinary recovery after a pointed Bring stops short or draws the hand back out.
+  // It runs after the revisit result has been recorded and cannot supply its cut or persistence evidence.
+  const trialReturn = async (ref, from, px, refusal) => {
+    const remaining = mixedBudget(30000);
+    const axis = shaft(ref.quaternion);
+    const measure = p => {
+      const delta = p?.inserted ? sub3(p.position, ref.position) : null;
+      return {lateralMm: delta ? norm3(lateralOf(delta, axis)) : null, axialMm: delta ? dot3(delta, axis) : null};
+    };
+    const reached = m => m.lateralMm !== null && m.lateralMm <= 3 && Math.abs(m.axialMm) <= 5;
+    const trial = refusal.recovery = {status: 'not recovered'};
+    try {
+      let hand = await pose('right');
+      if (!hand?.inserted) {
+        const target = refusal.target ?? workSurface(ref);
+        // A camera flight can change what lies under the old pixel. Point at the same site in the current view.
+        const pick = await surfaceAt(Math.round(px.x), Math.round(px.y));
+        const samePixel = pick && norm3(lateralOf(sub3(pick, target), axis)) <= 1;
+        const aimed = samePixel ? px : (await aimAt(target, ref)).px;
+        const pointed = await bringAt('right', aimed, remaining(12000));
+        const attempt = bringOutcome('g', pointed, target, 'point again');
+        const aimErrorMm = attempt.source === 'pointer' && attempt.target ? norm3(lateralOf(sub3(attempt.target, target), axis)) : null;
+        trial.pointed = {...attempt, aimErrorMm, ...measure(pointed.pose)};
+        if (pointed.ok && aimErrorMm !== null && aimErrorMm <= 1 && reached(trial.pointed)) {
+          trial.status = 'recovered by pointing';
+          return;
+        }
+        hand = pointed.pose;
+      }
+      if (!hand?.inserted) {
+        const refRight = (await camera()).right;
+        const nearby = from?.inserted ? workSurface(from) : workSurface(ref).map((v, i) => v + 6 * refRight[i]);
+        const alternate = await aimAt(nearby, ref);
+        const brought = await bringAt('right', alternate.px, remaining(12000));
+        trial.alternate = bringOutcome('g', brought, nearby, from?.inserted ? 'point at the site just left' : 'point beside A');
+        hand = brought.pose;
+      }
+      if (!hand?.inserted) return;
+      await mixedSteerTo(ref.position, remaining);
+      hand = await freshPose('right', remaining(1200));
+      trial.steering = {...measure(hand), position: hand?.position ?? null, card: await effectText('right')};
+      if (reached(trial.steering)) trial.status = 'recovered by steering';
+    } catch (error) {
+      if (error instanceof SessionOver) throw error;
+      trial.error = String(error.message ?? error).split('\n')[0];
+    } finally {
+      await releaseAll();
+      note('g recovery trial', trial.status, trial.error ?? '');
+    }
+  };
   const stepG = async (spec, ref, views) => {
     const result = {};
     await phase('cut', 'g', async () => {
       await takeHand('right');
-      result.entry = await ensureInField();
+      result.entry = await ensureInField('g');
       // Back to A: F with the pointer over A's own pixel.
       const cam = await camera();
       // A is the tissue the cutter worked, which is the stand-off clear of the tip (the same 4 mm the engine's site answer keeps): the pixel of the tip itself
       // lies along the camera ray 4 mm above that tissue and the surface under it is up to 4 mm tan(angle to the shaft) from A.
       const aimed = await aimAt(workSurface(ref), ref);
       (out.aims ??= []).push({step: 'g', cycle: out.cycles.at(-1)?.index, target: workSurface(ref), ...aimed});
-      const brought = await bringAt('right', aimed.px);
+      const from = await pose('right');
+      const brought = await cutBring('g', aimed.px, workSurface(ref), result.entry?.outcome);
+      if (bringRecoveryTrial && brought.stopped && brought.outcome)
+        result.trial = {from, px: aimed.px, refusal: brought.outcome};
       // A pixel can land on the cavity wall beside A. Correct that lateral
       // miss at the stand-off, before W would carry the face onto a vessel.
       // Use the camera axes and the native held-key speed. Measure the result
@@ -3573,6 +3662,7 @@ async function sandboxSession(ctx) {
       if ((out.cycles.at(-1)?.index ?? 0) === 0) views.after = await viewDigest('after-cut-at-A');
     });
     record('g', !!result.move?.ok, result.move?.ok ? null : 'did not return to A: ' + (result.move?.reason ?? `error ${result.move?.errorMm?.toFixed?.(1)} mm`));
+    if (result.trial) await phase('bring-recovery-trial', null, () => trialReturn(ref, result.trial.from, result.trial.px, result.trial.refusal));
     return result;
   };
   // Grasp and extract (first cycle): the left hand releases its hold, takes the tumor forceps through the tray (the app brings them to the working
