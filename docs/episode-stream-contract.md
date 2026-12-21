@@ -573,6 +573,16 @@ reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
 opening for repeated closure. The last sweep's `apertureForceN` is a
 diagnostic. Earlier scenes keep the commanded opening.
 
+`nativeWorld.contactParameters.projectionRevision` is 1 for the
+original soft-reaction response. With `RESECTIONLAB_NATIVE_PROJECTION=2`,
+Contact 11 bounds the reaction-driven target before the obstacle
+sweep. At excess load the travel budget is the command distance plus
+`recoveryMmPerS` times the step. Below the cap it is at least the
+maximum steering distance for that step. The hand releases its
+offset when that motion carries the tip into air. Placements, free flight
+and cutting edges keep their own motion. Restore takes the revision
+and aperture declaration from the archive.
+
 The started event's `nativeWorld.bodySoftRevision` reports the runner's
 actual baseline, including a resumed world. Revision 1 collides with the
 retained material without loading soft tissue. Revision 2 loads and

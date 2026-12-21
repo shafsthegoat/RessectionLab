@@ -1175,6 +1175,57 @@ def test_blunt_jaws_admit_a_grip_at_the_pressure_limited_opening():
     assert grasp.grasp(w)['samples'] > 0
 
 
+@pytest.mark.parametrize('rate', [40., 80.])
+@pytest.mark.parametrize('young, excess', [(22.5e6, True), (.25e6, False)])
+def test_projection_does_not_eject_a_probe_after_the_first_reaction(monkeypatch, rate, young, excess):
+    # The first reaction has no measured tangent. A half-mm placement
+    # on a clamped 22.5 MPa sheet used to send the probe 64 mm away.
+    tool = dict(id='probe', toolShape=sphere(1.), couplingForceCapN=10.)
+    scene = scene_of((8, 8, 8), tools=[tool], young=young)
+    initial = hands(right=('probe', [4., 4., 7.5]))
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PROJECTION', '2')
+    w = native.World(scene, initial, rate)
+    w.contact.set_parameters({'autoRegion': False})
+    w.soft.declare('brain', (4., 4., 4.), (5., 5., 5.))
+    w.soft.set_dirichlet('brain', 1, (4., 4., 4.), (5., 5., 5.), (0., 0., 0.))
+    w.tick()
+    h = w.contact.hand('right')
+    assert (np.linalg.norm(h['softForceN']) > 10.) == excess
+    assert h['stiffnessEstimateNPerMm'] == 0.
+    before = w.snapshot()
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PROJECTION', '1')
+    clone = native.World(scene, initial, rate)
+    clone.restore(before)
+    assert clone.contact.parameters()['projectionRevision'] == 2
+    for world in (w, clone):
+        world.tick()
+        h = world.contact.hand('right')
+        assert h['limited'] == excess
+        assert h['movedMm'] == pytest.approx((2. if excess else 15.) / rate)
+        assert h['position'][2] > 7.5
+    assert clone.snapshot() == w.snapshot()
+
+    # Clear the tissue as the tool recoils. The old load must neither
+    # leave a force in free air nor send the instrument back on tick 3.
+    w.restore(before)
+    w.grid.clear_solid(dict(kind='capsule', a=[4., 4., 7.], b=[4., 4., 9.], radius=2.), None)
+    w.tick()
+    h = w.contact.hand('right')
+    assert not h['contact'] and h['movedMm'] > 0.
+    np.testing.assert_array_equal(h['forceN'], 0.)
+    np.testing.assert_array_equal(h['offsetMm'], 0.)
+    w.tick()
+    assert w.contact.hand('right')['movedMm'] == pytest.approx(0.)
+
+    clone.restore(before)
+    clone.contact.set_parameters({'projectionRevision': 1})
+    old = clone.snapshot()
+    w.restore(old)
+    assert w.snapshot() == old and w.contact.parameters()['projectionRevision'] == 1
+    w.tick()
+    assert w.contact.hand('right')['movedMm'] > (50. if excess else 3.)
+
+
 def test_recovery_speed_is_bounded_and_archived():
     scene = scene_of((8, 8, 8), tools=[dict(id='probe', toolShape=sphere(1.))])
     w = native.World(scene)

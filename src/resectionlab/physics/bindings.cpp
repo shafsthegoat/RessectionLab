@@ -1766,7 +1766,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["rowBudget"] = p.rowBudget; d["autoRegion"] = p.autoRegion;
                 d["regionHalfMm"] = vec_tuple(p.regionHalfMm); d["recentreMm"] = p.recentreMm;
                 d["planeToleranceMm"] = p.planeToleranceMm;
-                if (c.version() >= 8) d["recoveryMmPerS"] = p.recoveryMmPerS;
+                if (c.version() >= 8) {
+                    d["recoveryMmPerS"] = p.recoveryMmPerS;
+                    d["projectionRevision"] = p.projectionRevision;
+                }
                 return d;
             })
             .def("set_parameters", [vec_of](Contact& c, py::dict d) {
@@ -1783,6 +1786,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "autoRegion") p.autoRegion = item.second.cast<bool>();
                     else if (key == "regionHalfMm") p.regionHalfMm = vec_of(item.second, "region half widths");
                     else if (key == "recentreMm") p.recentreMm = item.second.cast<double>();
+                    else if (key == "projectionRevision") p.projectionRevision = item.second.cast<std::uint32_t>();
                     else if (key == "recoveryMmPerS") p.recoveryMmPerS = item.second.cast<double>();
                     else if (key == "planeToleranceMm") p.planeToleranceMm = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_CONTACT_INVALID: unknown parameter " + key);
@@ -2260,6 +2264,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def_property_readonly("contact_parameters", [](const Runner& r) {
             py::dict d;
             if (r.recovery_speed() >= 0.) {
+                d["projectionRevision"] = r.projection_revision();
                 d["recoveryMmPerS"] = r.recovery_speed();
                 d["recoveryRangeMmPerS"] = py::make_tuple(0., ContactParameters::maxRecoveryMmPerS);
                 d["recoveryProvenance"] = "ASSUMED: research sensitivity range, hand unloading rate not measured";

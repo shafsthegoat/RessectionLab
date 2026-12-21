@@ -250,6 +250,9 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             !(number(entry.numbers,"gripStiffnessNPerMm",0.) > 0.)) invalid("aperture declaration");
         apertureLaw_ = true;
     }
+    if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
+        if (std::string(projection) == "2") params_.projectionRevision = 2;
+    }
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
@@ -287,7 +290,8 @@ void Contact::set_parameters(const ContactParameters& p) {
         invalid("parameters");
     if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
         invalid("recoveryMmPerS must be in [0, 10]");
-    if (p.recoveryMmPerS != params_.recoveryMmPerS) {
+    if (p.projectionRevision != 1 && p.projectionRevision != 2) invalid("projection revision");
+    if (p.projectionRevision == 2 || p.recoveryMmPerS != params_.recoveryMmPerS) {
         if (!unloadOnly_) invalid("recovery parameter requires the unloading law");
         declaredRecovery_ = true;
     }
@@ -327,6 +331,7 @@ void Contact::save(Writer& w) const {
     if (declaredRecovery_) w.f64(params_.recoveryMmPerS);
     for (const auto& h : hands_) h.save(w);
     if (bodyReaction_) for (const auto& h : hands_) w.vec3(h.rigidReaction);
+    if (params_.projectionRevision == 2) w.boolean(apertureLaw_);
     if (apertureLaw_) for (const auto& h : hands_) w.f64(h.unloadedAperture);
     w.boolean(boxDeclared_);
     w.vec3(boxCentre_);
@@ -357,6 +362,7 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
+    p.projectionRevision = version >= 11 ? 2 : 1;
     declaredRecovery_ = version >= 9;
     unloadOnly_ = version >= 8;
     bodyReaction_ = version >= 7;
@@ -389,7 +395,7 @@ void Contact::load(Reader& r, std::uint32_t version) {
     std::array<HandContact, 2> hands;
     for (auto& h : hands) h.load(r);
     if (bodyReaction_) for (auto& h : hands) h.rigidReaction = r.vec3();
-    if (apertureLaw_ != (version == 10)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: aperture law");
+    if (apertureLaw_ != (version >= 11 ? r.boolean() : version == 10)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: aperture law");
     if (apertureLaw_) for (auto& h : hands) {
         h.unloadedAperture = r.f64();
         if (!(h.unloadedAperture >= 0. && std::isfinite(h.unloadedAperture)))
@@ -1564,6 +1570,7 @@ void Contact::after_hands(World& world, double dt) {
         const auto reaction = bodyReaction_ ? c.softForce+c.rigidReaction : c.softForce;
         c.rigidReaction = {};
         const double push = norm(reaction);
+        bool projected = false, overloaded = false;
         auto& edge = targets_[static_cast<std::size_t>(slot)];
         if (grasp && grasp->attached(slot)) target = grasp->attached(slot)->pose;
         else if (edge && !placed[static_cast<std::size_t>(slot)]) target = *edge;   // where the edge law cut to
@@ -1574,6 +1581,25 @@ void Contact::after_hands(World& world, double dt) {
             double a = (k.stiffness * cc + K * a0 - push) / (k.stiffness + K);
             if (k.stiffness * (cc - a) > k.forceCap && K > 0.) a = std::min(a, a0 + (k.forceCap - push) / K);
             target.position = command.position + d * (a - cc);
+            // Contact 11. A stale pressure and an unknown or small
+            // tangent can suggest tens of mm of recoil, before the hand's
+            // force cap is applied. Beyond the force envelope admit
+            // commanded travel plus passive recovery. Below the cap the
+            // responding hand can still yield at its maximum steering
+            // speed. This affects only the soft/body admittance, never
+            // insertion, ordinary free flight or the cutting edge.
+            if (params_.projectionRevision == 2) {
+                projected = true;
+                const Vec3 motion = target.position-c.actual.position;
+                const double travel = norm(command.position-(c.actual.position+c.offset));
+                const double passive = travel + params_.recoveryMmPerS*dt;
+                const bool excess = push > k.forceCap || k.stiffness*std::abs(a-cc) > k.forceCap;
+                const double step = excess ? passive : std::max(passive,STEER_MAX_SPEED_MM_PER_S*dt);
+                if (norm(motion) > step) {
+                    target.position = c.actual.position + step*unit(motion);
+                    overloaded = excess;
+                }
+            }
         }
         const Pose from = c.actual;
         // Contact archive 6. Unload a deflected spring at finite hand speed, even when
@@ -1611,7 +1637,8 @@ void Contact::after_hands(World& world, double dt) {
         }
         c.force = c.torque = c.offset = Vec3{};
         c.offsetAngle = 0.;
-        c.contact = c.limited = c.stiff = c.soft = c.tool = c.budgetHit = false;
+        c.limited = overloaded;
+        c.contact = c.stiff = c.soft = c.tool = c.budgetHit = false;
         c.classes = 0;
         c.deepestStiffMm = 0.;
         c.rows = c.mergedRows = 0;
@@ -1652,6 +1679,10 @@ void Contact::after_hands(World& world, double dt) {
             cur = next;
             if (stopped || same(cur, target) || !progressed) break;
         }
+        // A reaction from the preceding solve can carry the tip clear
+        // of soft tissue, too. Do not store a deflected hand in air.
+        // Mark this after the sweep so its stiff checks remain intact.
+        unloading_[slot] |= projected;
         c.actual = cur;
         c.apertureForceN = 0.;
         if (aperture != h.aperture(shape)) {

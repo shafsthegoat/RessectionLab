@@ -16583,6 +16583,38 @@ original nested rings with `RESECTIONLAB_REFERENCE_PATHS=soft-anatomy-rings`.
 [Both sheet laws](../tests/test_physics_soft.py) compare every digest
 through a sweep out of the image and back past an edited surface.
 
+**The drill jumping on the next command.** D1's unpowered drill can
+leave the head between a touch and the operator stopping. The
+four-worker replay of `cafb93a8` with `--restore-at 7829` reproduced
+`15188e4025e2`. At revision 7829 the solver reported 117.553 N and
+the hand had no stiffness estimate yet. With a 2 N/mm hand spring,
+the next normal equilibrium was 58.78 mm from the command. The 10 N
+hand cap applied only after the sweep. The accepted tip travelled
+57.233 mm to (−13.762, 1.736, 127.738) mm on the stop at revision 7830.
+Applying Contact 8 from the identical state gave the same result.
+It limits the return of an already deflected hand after a stiff stop,
+tool contact or grasp. It does not limit this new soft reaction.
+
+Select `RESECTIONLAB_NATIVE_PROJECTION=2` for the experimental Contact 11
+law. Bound the motion driven by the last soft or body reaction **before**
+the obstacle sweep. At excess load the limit is the commanded travel
+plus the declared recovery distance. Within the force envelope allow
+at least the existing steering speed of 15 mm/s in that bound. This
+uses the hand's kinematic limits as an ASSUMED response to pressure.
+It does not measure recoil or fix the underlying contact pressure.
+The aperture law is independently selectable.
+
+From the identical 7829 state this gave 0.175 mm of travel (0.125 mm
+command plus 0.050 mm passive recovery) and the tip stayed in contact.
+Limiting only the excess load had left 4.43 mm jumps during the
+approach. Keeping a spring offset on loss of contact still caused a
+1.24 mm jump back on the next tick. Contact 11 releases the spring
+when the projected tip leaves the tissue. Replaying the approach
+from 7089 through 7900 with restore at 7829, the largest movement
+was 0.375 mm. The stop itself moved 0.086 mm. Load 2.98 and swap
+2,691 MiB. [Probe tests](../tests/test_physics_contact.py) cover
+40 and 80 Hz, both sides of the cap, restore and release into air.
+
 ## First drawn contact (A14, December 20)
 
 For each native cut the first draw already has the registered cortical
