@@ -463,7 +463,14 @@ export class VolumeRenderer {
       const wall=this.sourceScene?.episodeWallStatus;
       const drawn=!(wall&&wall.episodeId===episodeId&&(wall.pending||wall.fieldRevision>display.revision))&&!this.sourceScene?.episodePialPending&&
         !this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
-      if(drawn&&(this.settledEpisode?.episodeId!==episodeId||this.settledEpisode.revision<display.revision))this.settledEpisode={episodeId,revision:display.revision};
+      if(drawn&&(this.settledEpisode?.episodeId!==episodeId||this.settledEpisode.revision<display.revision)){
+        this.settledEpisode={episodeId,revision:display.revision};
+        // A14's eligibility clock. This is the first fully installed
+        // revision. A decoded successor waiting for its worker cannot
+        // change what an already started frame was obliged to draw.
+        if(this.surgicalInteraction?.view?.nativeWorldV1)
+          measureEpisodeField('native-content-ready',performance.now(),this.settledEpisode);
+      }
     }
     return this.settledEpisode?.episodeId===episodeId?this.settledEpisode.revision:null;
   }
@@ -4293,6 +4300,10 @@ export class VolumeRenderer {
       picking:this.picking?.stats()??null,
       episodeFluidRevision:renderedView?.nativeWorldV1?renderedView.episodeDisplay?.fieldRevisions.fluid:undefined,
       episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,
+      // Keep the legacy settled-state marker intact. A newer geometry
+      // demand may suppress it even when this drawn pair is complete.
+      episodeContent:admittedReady&&main&&renderedView?.nativeWorldV1&&renderedView.episodeDisplay?
+        {episodeId:renderedView.episodeDisplay.episodeId,revision:renderedView.episodeDisplay.revision}:null,
       ...(this.heldPoses?.length||this.poseHoldsReleased?.length?{episodePoseHold:{released:this.poseHoldsReleased.splice(0),
         ...(this.heldPoses.length?{held:{quantum:this.heldPoses.at(-1)!.quantum,geometryRevision:this.heldPoses.at(-1)!.geometryRevision??0,
           drawn:this.posePacket?.quantum??null,settled:this.settledEpisode?.revision??null}}:{})}}:{}),episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));

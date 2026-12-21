@@ -257,6 +257,15 @@ each lookup. `native-full-reductions` selects the former computations.
 [Normal tests](incrementalVertexUpdate.test.mjs), [wet floor tests](wetFloorBounds.test.mjs)
 and [tent tests](nativeRim.test.mjs) compare the arithmetic directly.
 
+The hidden frame trace now includes `native-content-ready` when
+the renderer first settles a native unit, and `contentRevision`
+for the admitted 3D state at draw. These share the renderer's clock.
+The [session budget](../../../scripts/native_session_budget.py) uses
+the last strictly earlier ready unit, even when a successor arrives
+before the fence. It reports missing evidence and [both unmatched
+input classes](../../../tests/test_native_session_budget.py) separately.
+The original geometry demand flag and visibility clocks are unchanged.
+
 The [renderer](VolumeRenderer.ts) checks the previous draw's sync
 between synchronous admission steps on this path. A timed-out check
 leaves the scheduled poll intact. A completed frame cannot start the

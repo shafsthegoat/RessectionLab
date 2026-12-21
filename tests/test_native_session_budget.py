@@ -172,3 +172,44 @@ def test_stale_frames_are_classified_by_the_wall_at_the_drawn_pose():
                       {'geometryStale': True, 'poseRevision': 12, 'wallRevision': 9},
                       {'geometryStale': False, 'poseRevision': 11, 'wallRevision': 11}]}]}}
     assert budget.stale_classes(trace) == {'coherentOlderPair': 1, 'drawnWallOlderThanPose': 1, 'noWallEvidence': 1}
+
+
+def test_content_staleness_uses_admitted_revision_before_start_and_never_fence_or_decode():
+    def stamp(episode, at, revision):
+        return dict(episodeId=episode, at=at, revision=revision, stage='native-content-ready')
+
+    def frame(start, pose, field, wall, **extra):
+        return dict(frameStartedAt=start, poseRevision=pose, contentRevision=field, wallRevision=wall,
+                    fenceAt=start + 50, **extra)
+
+    stages = [stamp('a', 20, 2), stamp('a', 10, 1), stamp('reset', 9, 90),
+              dict(episodeId='a', at=15, revision=3, stage='decode')]
+    draws = [frame(9, 0, 0, 0), frame(18, 1, 1, 4, geometryStale=True),
+             frame(20, 1, 1, 4), frame(21, 1, 1, 4), frame(22, 2, 1, 5),
+             frame(23, 2, 2, 4), frame(24, 2, 2, 5, contentLiquidPending=True),
+             frame(25, 2, 2, None), frame(26, 2, 2, 6), frame(27, 2, 2, 5)]
+    episode = dict(episodeId='a', completed=draws,
+                   native=[dict(frames=[dict(revision=1, wallRevision=4)])],
+                   tail=dict(frames=[dict(revision=2, wallRevision=5)]))
+    trace = dict(latency=dict(episodes=[episode], stages=stages))
+    result = budget.content_staleness(trace)
+    assert [result[k] for k in ('completed', 'eligible', 'beforeFirst', 'ties')] == [10, 9, 1, 1]
+    assert [result[k] for k in ('current', 'stale', 'unknown', 'wallAheadOfPose')] == [3, 4, 2, 1]
+    assert [result[k] for k in ('olderPose', 'olderField', 'olderWall', 'liquidPending')] == [1, 2, 2, 1]
+    assert result['examples']['olderPose']['target'] == 2
+    assert budget.stale_classes(trace)['coherentOlderPair'] == 1
+    assert budget.content_staleness(dict(latency=dict(episodes=[episode])))['unknown'] == 10
+
+
+def test_unmatched_clocks_keep_distinct_reasons_and_first_and_last_power_evidence():
+    inputs = [dict(episode='e', seq=1, kind='apply', firstVisibleClassification='applied',
+                   responseClassification='unexplained', responseEvidence='no directed stroke or field effect')]
+    for seq in (2, 3):
+        inputs.append(dict(episode='e', seq=seq, kind='steer', firstVisibleClassification='unexplained',
+                           firstVisibleEvidence='tip off screen', responseClassification='applied'))
+    result = budget.unmatched_inputs(inputs, {('e', 1): dict(first=dict(electricalJ=.125),
+                                                            last=dict(noEffectReason='NO_ELECTRODE_HEAT_DELIVERED'))})
+    assert len(result['a4']) == 1 and result['a4'][0]['n'] == 2 and result['a4'][0]['seq'] == 2
+    assert len(result['response']) == 1 and result['response'][0]['n'] == 1
+    assert result['response'][0]['first'] == {'electricalJ': .125}
+    assert result['response'][0]['last'] == {'noEffectReason': 'NO_ELECTRODE_HEAT_DELIVERED'}

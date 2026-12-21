@@ -312,7 +312,7 @@ interface CardReading {
   revision:number;inputSeq:number;instrument:string;tool:string;state:string;
   depth?:{revision:number;inputSeq:number;text:string};
 }
-interface MeterFrame {cardOnly?:true;cards?:Record<string,CardReading>;liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
+interface MeterFrame {contentRevision?:number|null;contentLiquidPending?:boolean;cardOnly?:true;cards?:Record<string,CardReading>;liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string;
   /** Some vertex of the drawn tool mesh lies inside the view (A4: the tip may be off screen while the shaft is drawn). */

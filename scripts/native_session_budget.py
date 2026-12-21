@@ -341,6 +341,92 @@ def stale_classes(trace):
     return out
 
 
+def content_staleness(trace):
+    """Compare completed content with what was ready strictly before this frame started.
+
+    Use renderer times throughout. A later decode, or an upload while the GPU
+    was working, cannot make the frame stale retroactively. Older traces lack
+    these stamps. Keep their absence explicit and leave the A4 gate alone.
+    """
+    ready = {}
+    latency = trace.get('latency', {})
+    for row in latency.get('stages', []):
+        if (row.get('stage') == 'native-content-ready' and finite(row.get('at'))
+                and type(row.get('revision')) is int):
+            ready.setdefault(row.get('episodeId'), []).append((row['at'], row['revision']))
+    counts = dict(completed=0, eligible=0, current=0, stale=0, unknown=0, beforeFirst=0, ties=0,
+                  olderPose=0, olderField=0, olderWall=0, liquidPending=0, wallAheadOfPose=0)
+    examples = {}
+    for episode in latency.get('episodes', []):
+        eid = episode.get('episodeId')
+        order = sorted(ready.get(eid, []))
+        times, revisions = [], []
+        for at, revision in order:
+            times.append(at)
+            revisions.append(max(revisions[-1], revision) if revisions else revision)
+        batches = [b for b in (episode.get('native') or []) + [episode.get('tail')] if b]
+        walls = {f['revision']: f['wallRevision'] for b in batches for f in b.get('frames', [])
+                 if not f.get('control') and type(f.get('wallRevision')) is int}
+        for frame in episode.get('completed') or []:
+            counts['completed'] += 1
+            start = frame.get('frameStartedAt')
+            if not times or not finite(start):
+                counts['unknown'] += 1
+                continue
+            idx = bisect_left(times, start)
+            if idx < len(times) and times[idx] == start:
+                counts['ties'] += 1
+            if not idx:
+                counts['beforeFirst'] += 1
+                continue
+            counts['eligible'] += 1
+            target = revisions[idx - 1]
+            pose, field = frame.get('poseRevision'), frame.get('contentRevision')
+            wall, required = frame.get('wallRevision'), walls.get(target)
+            missing = any(type(n) is not int or n < 0 for n in (pose, field, wall, required))
+            reasons = []
+            for name, drawn, needed in (('olderPose', pose, target), ('olderField', field, target),
+                                         ('olderWall', wall, required)):
+                if type(drawn) is int and drawn >= 0 and needed is not None and drawn < needed:
+                    reasons.append(name)
+            if frame.get('contentLiquidPending'):
+                reasons.append('liquidPending')
+            if type(wall) is int and pose in walls and wall > walls[pose]:
+                counts['wallAheadOfPose'] += 1
+                missing = True  # inconsistent, never attest this pair as current
+            counts['stale' if reasons else 'unknown' if missing else 'current'] += 1
+            for key in reasons:
+                counts[key] += 1
+                examples.setdefault(key, dict(episode=eid, serial=frame.get('serial'), target=target,
+                                              pose=pose, content=field, wall=wall, requiredWall=required))
+    return {**counts, 'examples': examples}
+
+
+def unmatched_inputs(inputs, commands):
+    """Reasons and a reproducible example from each meter, without changing its verdict."""
+    groups = {}
+    for meter, prefix in (('a4', 'firstVisible'), ('response', 'response')):
+        classes = {}
+        for row in inputs:
+            if row.get(prefix + 'Classification') != 'unexplained':
+                continue
+            reason = row.get(prefix + 'Evidence') or 'no evidence'
+            key = (reason, row.get('kind'))
+            if key not in classes:
+                eid, seq = row.get('episode'), row.get('seq')
+                cmd = commands.get((eid, seq)) or {}
+                first, last = cmd.get('first') or {}, cmd.get('last') or {}
+                fields = ('status', 'movedMm', 'removedSubSamples', 'electricalJ', 'contactStop',
+                          'noRemovalReason', 'noEffectReason', 'revision')
+                classes[key] = dict(kind=key[1], reason=reason, n=0, episode=eid, seq=seq, slot=row.get('slot'),
+                                    tool=(first.get('acceptedHand') or {}).get('instrument'),
+                                    first={k: first[k] for k in fields if k in first},
+                                    last={k: last[k] for k in fields if k in last})
+            classes[key]['n'] += 1
+        groups[meter] = list(classes.values())
+    return groups
+
+
 PHYSICAL_EFFECTS = frozenset({'removal', 'liquid'})
 PHYSICAL_CLASSES = frozenset({'tool motion, in contact', 'grip'})
 
@@ -379,7 +465,9 @@ def stages(root, summarizer):
                                      if physical_effect_ms(r, cls) is not None and (r['ms'].get('effect') or 0) > 0]
     latency['clock2InContact'] = [r['ms'].get('total') for cls, r in physical
                                   if physical_effect_ms(r, cls) is not None and not (r['ms'].get('effect') or 0) > 0]
-    return {'classes': table, 'latency': {k: {'n': len(v), 'p50': rank(v, .5), 'p95': rank(v, .95), 'p99': rank(v, .99)}
+    return {'classes': table, 'content': content_staleness(trace), 'staleClasses': stale_classes(trace),
+            'unmatched': unmatched_inputs(trace['inputs'], commands),
+            'latency': {k: {'n': len(v), 'p50': rank(v, .5), 'p95': rank(v, .95), 'p99': rank(v, .99)}
                                           for k, v in latency.items()}}
 
 
@@ -394,7 +482,6 @@ def main():
         if args.stages:
             for result, path in zip(results, args.directories):
                 result['stages'] = stages(path, summarizer)
-                result['stages']['staleClasses'] = stale_classes(json.loads((path / 'session-trace.json').read_text()))
         print(json.dumps(results, indent=2, allow_nan=False))
     except (OSError, KeyError, ValueError) as exc:
         parser.error(str(exc))

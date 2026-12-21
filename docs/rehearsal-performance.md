@@ -17440,3 +17440,129 @@ a local index for moving ray tests, an exact incremental weld of a
 source sheet through connected head cuts, and a way to prove that a
 coupled edge cannot reverse before skipping any part of its ordered
 sweep. Keep worker-first as the normal selection.
+
+**Outstanding inputs and completed content.** The following are the
+A13 receipts above, with one episode prefix and sequence per class.
+Re-read the command rows from the checksum-verified A13 archive.
+The two columns of counts are A4 / directed response, respectively.
+A response can have independent hand-card evidence. An unobservable
+action does not become a successful latency observation.
+
+| Evidence and action | 1440×900 | Example | 1050×720 | Example |
+|---|---:|---|---:|---|
+| Hidden mesh, steer | 5/5 | 9f86cc08.6887 | 7/7 | 1feffaac.6540 |
+| Hidden mesh, move | 0/0 | — | 7/7 | 1feffaac.6079 |
+| Hidden mesh, exchange | 2/0 | 9f86cc08.7001 | 5/0 | 1feffaac.6760 |
+| Hidden mesh, withdraw | 0/0 | — | 1/1 | 1feffaac.11103 |
+| Tip off screen, steer | 1/0 | 9f86cc08.4750 | 3/0 | 1feffaac.5222 |
+| Tip off screen, move | 1/0 | 9f86cc08.5426 | 0/0 | — |
+| Effect without matching pose, apply | 4/4 | 9f86cc08.4134 | 3/3 | 1feffaac.4633 |
+| Effect without matching pose, steer | 0/0 | — | 2/2 | fc2fecbe.6858 |
+| No directed stroke or field effect, apply | 0/2 | 9f86cc08.2886 | 0/1 | 1feffaac.8861 |
+| Total | 13/11 | | 28/21 | |
+
+The seven unmatched bipolar applies each delivered about 0.125 J
+on their first tick. They moved by less than 0.0004 mm then. The
+trace has no visible heat-dose acknowledgement for that tick. A
+later `NO_ELECTRODE_HEAT_DELIVERED` cannot excuse a prior pulse.
+Both unmatched CUSA steers first reported
+`NO_TISSUE_IN_CUTTING_REGION` and ended at the force limit.
+The response-only misses first reported no tissue for the CUSA,
+below cutting load for the scissors (9f86cc08.8594), and positive
+energy on the bipolar. A4 has a change in these cases, but a passive
+tip correction cannot satisfy the directed stroke. Off-screen and
+hidden tools need a positive visibility test or a matching hand
+card. Absence of either remains unexplained. A field acknowledging
+the actual delivered energy beside the tool would need a presented
+state keyed by command and revision. Do not infer that display from
+electrical input alone.
+
+The original stale count still includes a newer queued geometry
+demand, a pending wall or pial update, or a later field received more
+than a median frame interval before submission. It can count a fully
+matched earlier pose and wall. The new independent content audit in
+`scripts/native_session_budget.py --stages` compares each completed
+frame with the latest fully installed unit strictly before its start,
+on one renderer clock, within the same episode. The start of a frame
+precedes its submit and fence. A newer upload during that interval
+does not change the target. A late worker or decode alone cannot set
+a target. The audit counts an older pose, an older admitted field,
+an older wall than the publisher required for that unit, or still
+pending liquid. It separately records equal-time stamps, missing
+readings, walls ahead of poses and initial frames before any eligible
+unit. No earlier gate, reason or denominator changed. The first
+and last command rows are included in the new unmatched breakdown.
+
+**item6, 600 s**, load 15.38 → 11.71, swap 7490.50M → 7052.94M.
+Programme PASS, indicative True. Completed
+41.1 fps, worst active 10 s 24.2.
+Tick 40.0 Hz, worst 12.8, tick p95 35.7 ms,
+backlog growing False. Tool/physical p95 309/370 ms,
+first/subsequent 199/380 ms. Lost 0, unexplained 47,
+stale 458 of 24,476. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes -38.8/-1.1/-5.0/+1.0/-2.0 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 439 | 4.9/16.6 |
+| 50–99 | 382 | 13.3/23.1 |
+| 100–149 | 280 | 13.2/28.2 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item6 (21) |
+|---|---:|
+| Input to tick | 13.6/64/184 |
+| Applying tick | 29/74/124 |
+| To effect tick | 0/0/0 |
+| Effect to send | 14.8/79/89 |
+| Of which credit wait | 12.6/75/86 |
+| Later unit drawn | 0/0/0 |
+| IPC | -0.5/2.4/2.6 |
+| Decode | 1.1/1.3/1.5 |
+| Band worker | –/–/– |
+| First surface | 10.8/37/38 |
+| First pose | 11.3/16.7/24 |
+| Install | 11/17.7/28 |
+| Prepared to frame | 1.6/6.7/15.7 |
+| Apply to frame | 37/85/97 |
+| Frame to submit | 3.2/4/32 |
+| Fence | 28/65/76 |
+| Effect to fence | 92/185/208 |
+| Total | 173/255/262 |
+
+**item6.** Of 24,476 completed frames, 24,476
+had an eligible unit, 24,401 showed current content and
+0 were behind (0 pose,
+0 field, 0 wall, 0
+liquid, causes may overlap). 0 preceded the first
+eligible unit, 75 were unproven, 2,853 tied a
+ready stamp and 0 showed a wall ahead of the pose.
+On explicit stale flags the earlier comparison found
+458 matched pairs, 0
+older walls and 0 missing wall readings.
+
+| Meter | Action | Reason | Count | Example |
+|---|---|---|---:|---|
+| A4 | steer | effect without a matching pose change | 1 | 7dbd1603.4147 |
+| A4 | apply | effect without a matching pose change | 3 | 7dbd1603.4274 |
+| A4 | move | hidden mesh | 9 | 7dbd1603.5906 |
+| A4 | steer | hidden mesh | 15 | 7dbd1603.5944 |
+| A4 | exchange | hidden mesh | 11 | 7dbd1603.6158 |
+| A4 | move | tip off screen | 6 | 910d1d0a.5857 |
+| A4 | grasp | tip off screen | 1 | 910d1d0a.5971 |
+| A4 | steer | tip off screen | 1 | 910d1d0a.8125 |
+| response | steer | effect without a matching pose change | 1 | 7dbd1603.4147 |
+| response | apply | effect without a matching pose change | 3 | 7dbd1603.4274 |
+| response | move | hidden mesh | 9 | 7dbd1603.5906 |
+| response | steer | hidden mesh | 15 | 7dbd1603.5944 |
+| response | move | tip off screen | 2 | 910d1d0a.8082 |
+
+Of the 75 unproven frames, 42 lacked the required wall revision in
+the retained publisher batches and 33 lacked an admitted field stamp.
+The number behind is a lower bound. The original accounting gate and
+stale gate both fail. The first and last records are not a transcript
+of every intermediate physics tick. The earlier 13/28 and 11/21
+counts above have not been reclassified. This run uses the same
+binary as item 1. The desktop build, 470 main, 1,111 renderer, 893
+viewer and 16 budget tests passed.

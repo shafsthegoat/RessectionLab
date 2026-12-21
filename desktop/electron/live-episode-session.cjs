@@ -80,6 +80,8 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
     run.meter.frame(d.serial,{episodeId:pose[1],cards:run.meter.native?cards(run.id):undefined,at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
+      contentRevision:d.episodeContent?.episodeId===pose[1]?d.episodeContent.revision:null,
+      contentLiquidPending:!!d.fieldOptics?.liquidPending,
       ...(eng.settledStateId&&d.episodeFluidRevision!=null&&d.fieldOptics&&!d.fieldOptics.liquidPending?
         {liquid:{revision:d.episodeFluidRevision,drawn:JSON.stringify((d.fieldOptics.levelBodies??[])
           .map(b=>[b.id,b.drawn,b.levelMm,b.cells,b.bloodShare]))}}:{}),
