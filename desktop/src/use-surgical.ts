@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {arrivalText,contactAskNeeded,contactText,forgetWorking,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
+import {arrivalText,contactAskNeeded,contactText,forgetWorking,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -996,7 +996,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(hand?.inserted)handMemory.current.anchor[name]={point:[...point] as HandPose['position'],near:hand.position};
   };
   function bringPort(owner:EpisodeOwner,stale:()=>boolean):BringPort{
-    return {send:goal=>sendGoalAndWait(owner,goal,stale),hand:name=>handNow(owner,name)};
+    return {send:goal=>sendGoalAndWait(owner,goal,stale),hand:name=>handNow(owner,name),touchPress:pressOffer(owner.run.log.started as {nativeWorld?:{steerPress?:boolean}}|undefined)};
   }
   /** Whether the lifecycle has moved (pause, reset, end) since a sequence began: it then stops where it is. */
   /** An intact start's planned opening on the displayed scalp: the working point of F while no pointer, tip or other hand defines one. */
@@ -1080,7 +1080,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       // The planned targets (incision start, burr port, kerf course, seam, grips) are where F goes with no pointer over the field; with one, the pointed place is
       // the working point whatever surface it is on (the engine's answer, `engineSitePlan`), not the nearest point of an authored line.
       const aimed=!grip&&!pointer?openingTarget(current.current.plan,tool,pointer):null;
-      // A Bring the user did not point (F with the pointer off the field: the last tip, the other hand's tip) never takes a way through soft tissue.
+      // A Bring the user did not point (F with the pointer off the field: the last tip, the other hand's tip) never takes a way through soft tissue; a pointed one may end at the first touch.
       const sited=grip||aimed?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot),pointer===null);
       if(sited&&'refused' in sited){setToolChange(slot,{stage:null,to:'',message:sited.refused});return false;}
       // On the native world a way that stopped at contact is tried once more from outside: the hand is drawn out by the sequence, placed behind the stand-off and
@@ -1100,7 +1100,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
       if(result.ok&&result.plan){anchorHand(owner,slot,result.plan.point);handMemory.current.admitted[slot]={axis:shaftAxis(result.plan.standoff),point:result.plan.point};}
       const at=result.plan??planned.plan;
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface,at.yielding),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface,at.yielding,at.touchBackMm),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{toolBusy.current.delete(slot);}
   }

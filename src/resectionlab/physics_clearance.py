@@ -31,7 +31,7 @@ from . import reference_paths
 STANDOFF_MM = 4.
 # A tool is clear of another when the surface to surface gap is at least this much (the world's contact law acts below zero; the margin
 # keeps a hand from being brought to a pose that touches).
-CLEARANCE_MARGIN_MM = 1.5
+CLEARANCE_MARGIN_MM = 1.0   # the contact family needs no gap between two tools (touching is admitted) but searches within a .5 mm skin and sweeps by .1 mm; plus .25 mm of grid sampling and the hand spring's lag: 0 + 1 mm allowance (it was 1.5)
 # The straight approach is checked from the stand-off back this far in steps of this (the controls place the tool at 30 to 220 mm).
 SWEEP_BACK_MM = 90.
 SWEEP_STEP_MM = 6.
@@ -39,6 +39,11 @@ SWEEP_STEP_MM = 6.
 # was measured at the hand's force cap (the world's contact law stops it there), while the prepared start's own stand-off pose lies 0.35 mm into the
 # grid's samples and is not stopped. The stand-off poses themselves are not tested: the contact law, not the sample count, decides what a tool touches.
 ROUTE_PENETRATION_MM = 0.7
+# What the contact family admits (physics/contact.hpp: stiffToleranceMm .05 with the gate at .1 mm; a tool pose is refused when it comes closer to the other tool than touching,
+# sweep step at most .1 mm, search skin .5 mm): an offered way is one the hand can complete, so the surface query tests a way against these, not against the 0.7 mm above (the
+# stalled stand-off of the prepared start). SOFT_TOUCH_MM is where a tool is said to touch soft material.
+CONTACT_STIFF_MM = .1
+SOFT_TOUCH_MM = .1
 STIFF_CLASSES = ('bone', 'vessel', 'membrane')
 # Only the part of the instrument near its tip meets the field; the handle lies outside the head.
 DISTAL_MM = 70.
@@ -710,12 +715,32 @@ def _penetration(world, geometry, rows, tip):
     return stiff if stiff[0] >= soft[0] else soft
 
 
+def _soft_back(scene, geometry, world, instrument, standoff_pose, axis, back_mm, step_mm):
+    """Where the tool first touches soft material on its way in: the largest ``back`` (mm behind the stand-off) whose pose reaches more than ``SOFT_TOUCH_MM`` into a soft sample,
+    found on the coarse sweep and refined to 0.5 mm, or ``None``."""
+    position = np.asarray(standoff_pose['position'], float)
+    axis = np.asarray(axis, float)
+
+    def gentle(back):
+        pose = {'position': list(position - axis * back), 'quaternion': list(standoff_pose['quaternion'])}
+        rows = tool_rows(scene, instrument, pose)
+        return _penetration_split(world, geometry, rows, np.asarray(pose['position'], float))[1][0] > SOFT_TOUCH_MM
+    coarse = [float(b) for b in np.arange(0., back_mm + 1e-9, step_mm) if gentle(float(b))]
+    if not coarse:
+        return None
+    outermost = max(coarse)
+    for back in np.arange(min(outermost + step_mm - .5, back_mm), outermost - 1e-9, -.5):
+        if gentle(float(back)):
+            return float(back)
+    return outermost
+
+
 def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM, soft='block'):
     """``approach_clearance`` and the material of the world: the sweep from ``back_mm`` behind the stand-off to the stand-off, blocked by another tool
-    closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``ROUTE_PENETRATION_MM``. Soft material (brain, tumour,
-    scalp) deeper than that blocks with ``soft='block'`` and is only recorded with ``soft='yield'``: the contact law, not a planning rule, decides how far a
-    shaft presses and displaces it. Same answer shape as ``approach_clearance``; the blocker of the second kind is the region's name; ``blockerClass`` is
-    ``tool``, ``stiff`` or ``soft``; ``yields`` names the soft regions pressed and ``softMm`` totals how far past the tolerance, over the poses."""
+    closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``CONTACT_STIFF_MM``. Soft material (brain, tumour,
+    scalp) deeper than ``SOFT_TOUCH_MM`` blocks with ``soft='block'`` and is only recorded with ``soft='yield'``, together with where the tool first touches it
+    (``touchBackMm``, behind the stand-off: the way ends there, a tool is not driven into soft tissue). Same answer shape as ``approach_clearance``; the blocker of the second
+    kind is the region's name; ``blockerClass`` is ``tool``, ``stiff`` or ``soft``; ``yields`` names the soft regions met and ``softMm`` totals how far past the touch."""
     position = np.asarray(standoff_pose['position'], float)
     min_gap, blocker, at, kind = math.inf, None, None, None
     yields, soft_mm = [], 0.
@@ -729,20 +754,23 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
                 blocker, at, kind = name, float(back), 'tool'
         if blocker is None:
             (hard, hard_cell), (gentle, gentle_cell) = _penetration_split(world, geometry, rows, np.asarray(pose['position'], float))
-            if hard > ROUTE_PENETRATION_MM:
+            if hard > CONTACT_STIFF_MM:
                 blocker, at, kind = region_name(geometry, hard_cell), float(back), 'stiff'
-            elif gentle > ROUTE_PENETRATION_MM:
+            elif gentle > SOFT_TOUCH_MM:
                 if soft == 'block':
                     blocker, at, kind = region_name(geometry, gentle_cell), float(back), 'soft'
                 else:
                     name = region_name(geometry, gentle_cell)
                     if name not in yields:
                         yields.append(name)
-                    soft_mm += gentle - ROUTE_PENETRATION_MM
+                    soft_mm += gentle - SOFT_TOUCH_MM
         if blocker is not None:
             break
+    touch_back = None
+    if blocker is None and yields:
+        touch_back = _soft_back(scene, geometry, world, instrument, standoff_pose, axis, back_mm, step_mm)
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at,
-            'blockerClass': kind, 'yields': yields, 'softMm': soft_mm}
+            'blockerClass': kind, 'yields': yields, 'softMm': soft_mm, 'touchBackMm': touch_back}
 
 
 def surface_axes(normal, outward=None):
@@ -806,7 +834,9 @@ def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, po
         if best is None or cost < best['costMm']:
             best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
                     'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
-                    'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False), 'yields': result['yields']}
+                    'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False), 'yields': result['yields'],
+                    # the way ends where the tool first touches soft material; ``bring-soft-cap`` keeps the W1b version, which goes on to the stand-off and presses to the hand's cap
+                    'touchBackMm': 0. if reference_paths.use_reference('bring-soft-cap') else (result['touchBackMm'] or 0.)}
     return best
 
 

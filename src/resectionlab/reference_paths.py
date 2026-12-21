@@ -17,6 +17,8 @@ for a wider capsule. Both answer number for number.
 Sandbox Bring on any surface (``physics_clearance.choose_surface``): ``bring-soft-yield`` keeps the first version, in which soft material (brain, tumour, scalp)
 blocks a way like any other and a pointed place no clear way reaches is refused; the default lets a way press soft material aside and names it (the contact law
 stops the tool where the tissue resists), while bone, dura and vessel still refuse.
+``bring-soft-cap`` keeps the W1b version of a pointed Bring (the way goes on to the 4 mm stand-off and the hand's cap stops it) instead of ending it at the first touch of the soft
+material; a Bring the user did not point never takes a soft way (``press=False``).
 
 Sandbox Bring: ``sandbox-working-sites`` gathers registered sites one anchor at a time
 instead of using the native column index. Both paths run the same live clearance query.

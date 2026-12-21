@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,forgetWorking,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -352,6 +352,32 @@ test('a hand stopped at contact names what it is stopped on, nearest first, at m
   assert.equal(contactText(null),null);
 });
 
+test('a way that first touches soft tissue ends there: the stand-off is the engine\'s, farther back, and the hand does not press unless the engine offers a light press',async()=>{
+  const reply={status:'site',siteRasMm:[0,0,-10],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],surface:'Cerebral cortex',yielding:['Cerebral cortex'],standoffMm:13,touchBackMm:9};
+  const out=siteOutcome('left',reply,null,true).plan;
+  assert.equal(out.touchBackMm,9);assert.ok(Math.abs(dist(out.standoff.position,[0,0,3])-0)<1e-9,'13 mm out along the approach axis, not 4');
+  assert.equal(siteOutcome('left',{...reply,standoffMm:undefined,touchBackMm:undefined,yielding:[]},null,true).plan.standoff.position[2],-6,'a clear way keeps the usual 4 mm');
+  // the end of the sequence: without an offered press nothing is sent after the move
+  let e=engine({start:{inserted:true}});
+  await bringToStandoff(e.port,'left',out,()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move']);
+  // with it, one steer goal rests the tool on the tissue along the approach axis at the declared light force
+  e=engine({start:{inserted:true}});e.port.touchPress=touchPress;
+  await bringToStandoff(e.port,'left',out,()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move','steer']);
+  const press=e.calls[1];
+  assert.deepEqual(press.velocityMmPerSecond,[0,0,0]);assert.equal(press.parameters.pressN,0.02);
+  assert.ok(touchPress.pressN>=touchPress.rangeN[0]&&touchPress.pressN<=touchPress.rangeN[1]);
+  assert.ok(angle([press.parameters.pressDirX,press.parameters.pressDirY,press.parameters.pressDirZ],[0,0,-1])<1e-6,'down the approach');
+  // a clear way never presses
+  e=engine({start:{inserted:true}});e.port.touchPress=touchPress;
+  await bringToStandoff(e.port,'left',{...out,touchBackMm:0},()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move']);
+  // what the engine declares
+  assert.equal(pressOffer({nativeWorld:{steerPress:true}}),touchPress);assert.equal(pressOffer({nativeWorld:{}}),null);assert.equal(pressOffer(undefined),null);
+  assert.deepEqual(touchGoal('left',[0,0,-1]).parameters,{pressN:0.02,pressDirX:0,pressDirY:0,pressDirZ:-1});
+});
+
 test('a tool change never enters tissue: the new tool is asked for by place, with ways clear of soft tissue, and a refusal leaves it withdrawn with its reason',async()=>{
   const asked=[];
   const t=engine({start:{instrument:'cusa',inserted:true}});
@@ -391,7 +417,7 @@ test('a way that presses soft tissue aside is told on arrival, and only then',()
   const reply={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],surface:'Tumour rim',yielding:['Tumour rim','Cerebral cortex']};
   const plan=siteOutcome('left',reply,null,true).plan;
   assert.deepEqual(plan.yielding,['Tumour rim','Cerebral cortex']);
-  assert.equal(arrivalText(plan.source,4,undefined,plan.surface,plan.yielding),'At the working point · pointed surface (Tumour rim) · pressing aside Tumour rim, Cerebral cortex; the tool stops where the tissue resists');
+  assert.equal(arrivalText(plan.source,9,undefined,plan.surface,plan.yielding,plan.touchBackMm),'At the working point · pointed surface (Tumour rim) · stopped at first contact with Tumour rim, Cerebral cortex, 9 mm short of the point: the way in is narrower than the tool');
   assert.equal(siteOutcome('left',{...reply,yielding:[]},null,true).plan.yielding,undefined);
   assert.equal(arrivalText('pointer',4,undefined,'Scalp skin',[]),'At the working point · pointed surface (Scalp skin) · 4 mm clear');
 });

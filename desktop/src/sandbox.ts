@@ -837,6 +837,8 @@ export interface BringPlan {
   surface?: string;
   /** Soft regions (brain, tumour, scalp) the way presses aside because no way is clear of them: the contact law, not the plan, decides how far the tool gets. */
   yielding?: string[];
+  /** How far behind the usual stand-off the way first touches soft tissue (the hand stops at that touch). */
+  touchBackMm?: number;
   /** A hand already in the field whose straight way to the stand-off is blocked by another tool, while the way down the corridor is clear (native world): it is
    * drawn out first and comes in from outside (`bringToStandoff`). */
   viaExterior?: boolean;
@@ -1043,13 +1045,15 @@ export function planBring(slot: string, memory: WorkingPointMemory & {baseline?:
  * own outward axis (leaning away from the other hand's tip when it is in the opening). The tool comes in along that axis (the engine's own approach,
  * tests/test_surgical_episode_tool_matrix.py `_approach`), stops `standoffMm` clear and takes a hold with the short closing stroke along it. No
  * clearance search and no sideways offset: both landed outside what a narrow dural opening admits. */
-export interface EngineSite {siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; surface?: string}
+export interface EngineSite {siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; surface?: string; standoffMm?: number; touchBackMm?: number}
 export function siteBringPlan(slot: string, site: EngineSite, roll: readonly number[] | null | undefined, source: WorkingSource = 'registered-site'): BringPlan | null {
   const axis = unit((site.approachRasUnit ?? site.outwardRasUnit ?? []).map(v => -v));
   if (!axis || site.siteRasMm.length !== 3 || !site.siteRasMm.every(Number.isFinite)) return null;
   const approach: Approach = {axis, quaternion: orientAlong(axis, roll ?? null), source: 'prepared'};
   const point = [...site.siteRasMm] as Vec3;
-  return {source, approach: approach.source, point, standoff: standoffPose(point, approach), clear: null, marginFraction: null, deviationDeg: 0};
+  // The engine's stand-off: 4 mm, and farther back where the way first touches soft tissue (the tool stops there, it is not driven in).
+  const standoffMm = Number.isFinite(site.standoffMm) && (site.standoffMm ?? 0) > 0 ? site.standoffMm! : bringLimits.standoffMm;
+  return {source, approach: approach.source, point, standoff: standoffPose(point, approach, standoffMm), clear: null, marginFraction: null, deviationDeg: 0};
 }
 
 /** The arguments of the engine's working-site question. On the native world the choice of site is the world's own (`physics_clearance`): the nearest
@@ -1063,7 +1067,7 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
  * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
  * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
-export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string; yielding?: string[]}
+export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
   | {status: 'refused'; code: string; reason: string};
 /** The advice that follows a refusal's reason, by code (engine: desktop_bridge.sandbox_working_site, physics_clearance.Refusal). */
 export const refusalAdvice = (code: string, slot: string): string | null => ({
@@ -1091,16 +1095,16 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   // A surface answer (the pointed place on whatever the world holds there) is the pointed surface, not a registered cortex site.
   const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll, reply.surface ? 'pointer' : 'registered-site') : null;
   if (plan && reply?.status === 'site' && reply.surface) plan.surface = reply.surface;
-  if (plan && reply?.status === 'site' && reply.yielding?.length) plan.yielding = reply.yielding;
+  if (plan && reply?.status === 'site' && reply.yielding?.length) { plan.yielding = reply.yielding; plan.touchBackMm = reply.touchBackMm ?? 0; }
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
   return plan ? {plan} : null;
 }
 /** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel under it. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[]): string {
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number): string {
   const where = `At the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
-  // A way that presses soft tissue aside does not claim a stand-off: the contact law stops the tool where the tissue resists, and the depth cue says how far in.
-  if (yielding?.length) return `${where} · pressing aside ${yielding.join(', ')}; the tool stops where the tissue resists${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+  // A way that meets soft tissue ends at the first touch (the way in is narrower than the tool): it says what it touched and how far short of the point it stopped.
+  if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
   return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
 }
 /** What a hand's memory keeps of where it worked, and what a failed Bring leaves of it: nothing a later action (a tool change, F) could reuse. */
@@ -1108,6 +1112,20 @@ export function forgetWorking(memory: {last: Record<string, unknown>; anchor: Re
   delete memory.last[slot];
   delete memory.anchor[slot];
 }
+/** The light press a Bring may end with, from what the engine offers (O1's steer goal parameter `pressN`: the hand rests on the tissue at that force, no more). Null where the engine
+ * does not declare it (`started.nativeWorld.steerPress`); the Bring then ends at the first touch by distance. `pressN` 0.02 N is ASSUMED (range 0.01 to 0.05 N): a rest, not a push.
+ * Measured on the prepared exposure (CUSA on the cortex): the tool does not stop at a set force, it creeps on at about 20 mm/s per newton (0.2 N: 4 mm/s, 0.03 N: 0.6 mm/s, 0.01 N: 0.2 mm/s) with a
+ * reaction of 0.002 to 0.01 N, since the brain gives way to a light spring. So the touch is bounded by the press's own duration: `seconds` 1 at 0.02 N is about 0.4 mm; the Bring has already
+ * stopped at the first contact by distance (stand-off plus `touchBackMm`), the press only holds the contact. No depth constant. */
+export const touchPress = {pressN: 0.02, rangeN: [0.01, 0.05] as const, seconds: 1};
+export function pressOffer(started: {nativeWorld?: {steerPress?: boolean}} | null | undefined): typeof touchPress | null {
+  return started?.nativeWorld?.steerPress === true ? touchPress : null;
+}
+/** The steer goal that rests the tool on the tissue at the touch force along its approach axis. */
+export function touchGoal(slot: EpisodeSlot, axis: readonly number[], offer: typeof touchPress = touchPress): EpisodeGoal {
+  return {kind: 'steer', slot, velocityMmPerSecond: [0, 0, 0], seconds: offer.seconds, parameters: {pressN: offer.pressN, pressDirX: axis[0], pressDirY: axis[1], pressDirZ: axis[2]}};
+}
+
 /** Whether a stopped hand's contact is asked of the engine: once per stop. The question restores a copy of the world, so it is not repeated while the hand stays where it was asked
  * (moved less than 0.5 mm), and again only after 30 s. */
 export function contactAskNeeded(last: {at: number; pos: readonly number[]} | undefined, now: number, pos: readonly number[]): boolean {
@@ -1125,6 +1143,8 @@ export const bringText: Record<BringStage, string> = {'switching-off': 'Switchin
 export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…', ...bringText};
 export interface BringPort {
   send(goal: EpisodeGoal): Promise<GoalResult>;
+  /** The light press the engine offers for the end of a Bring that touches soft tissue (`pressOffer`), or absent. */
+  touchPress?: typeof touchPress | null;
   /** The hand's newest accepted pose (null before the first). */
   hand(slot: EpisodeSlot): (HandNow & HandPose) | null;
 }
@@ -1176,6 +1196,8 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
     return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm from the working point`}.`, reachedMm: gap};
   if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap};
+  // A way that meets soft tissue ends at its first touch: where the engine offers a light press, the hand rests on the tissue at that force; else it stays where the move ended.
+  if (plan.touchBackMm && port.touchPress) await port.send(touchGoal(slot, shaftAxis(plan.standoff), port.touchPress));
   if (gap !== undefined && gap > bringLimits.reachedMm)
     return {ok: false, cause: 'short', message: `The ${name} instrument stopped ${gap.toFixed(0)} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
   return {ok: true, message: null, reachedMm: gap};

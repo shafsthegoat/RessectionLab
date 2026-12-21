@@ -406,7 +406,7 @@ def test_on_the_intact_head_bring_is_offered_on_the_scalp_at_any_place_and_names
                                               runner.working_site)
         assert covered['status'] in ('site', 'refused')
         if covered['status'] == 'refused':
-            assert covered['code'] == 'NO_CLEAR_APPROACH' and ('in the way' in covered['reason'] or 'no tissue surface' in covered['reason'])
+            assert covered['code'] in ('SURFACE_BLOCKED', 'NO_SURFACE') and ('in the way' in covered['reason'] or 'no tissue surface' in covered['reason'])
         open_air = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': [0., 0., 400.], 'slot': 'right'}, runner.working_site)
         assert open_air['status'] == 'refused' and open_air['reason'].startswith('no tissue surface within 6 mm of that place')
     finally:
@@ -674,10 +674,7 @@ def _soft_crossed_mm(geometry, empty, standoff, axis, back_mm=pc.SWEEP_BACK_MM, 
     return float(solid.sum() * step_mm)
 
 
-@pytest.mark.parametrize('rule', [pytest.param('soft-yield', marks=pytest.mark.xfail(strict=True, reason=(
-    'I1 (December 21): the soft-yield Bring (1bacc8c6, default) plans a way through any depth of soft tissue and leaves the contact law to stop the '
-    'tool, which on brain it does not; a tool change then parks the tool deep in the brain and the region solves 150-250 ms a tick (the 60 s '
-    'collapse of the quiet 1440 session at 470-540 s)'))), 'bring-soft-yield'])
+@pytest.mark.parametrize('rule', ['soft-yield', 'bring-soft-yield'])
 def test_a_bring_way_presses_no_more_than_a_few_millimetres_of_soft_tissue(rule, monkeypatch):
     """A pocket whose floor is a tissue surface lies under a 12 mm roof of cortex. A Bring to its floor is either refused or its way crosses at most
     ``LIMIT`` mm of soft tissue. The soft-yield rule (1bacc8c6) lets the tool go and leaves the contact law to stop it; on brain the hand's cap does not
@@ -686,7 +683,9 @@ def test_a_bring_way_presses_no_more_than_a_few_millimetres_of_soft_tissue(rule,
     for 40 s. Work counter: the length of the planned way inside soft material."""
     from resectionlab import reference_paths
     monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({rule}) if rule == 'bring-soft-yield' else frozenset())
-    LIMIT = 3.
+    # The physical bound (W2): a pointed Bring's way ends where the tool first touches soft tissue (``touchBackMm``: the stand-off is that much farther back), so it crosses at most the
+    # touch tolerance and the 0.5 mm of the touch search; the 3 mm of the frozen version was a tolerance on a tool driven in, not a physical depth.
+    LIMIT = pc.SOFT_TOUCH_MM + .5
     def pocket(c):
         return (np.abs(c[:, 0]) < 4.) & (np.abs(c[:, 1]) < 4.) & (c[:, 2] > -20.) & (c[:, 2] < -12.)
     geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., 7, 0))
@@ -696,7 +695,7 @@ def test_a_bring_way_presses_no_more_than_a_few_millimetres_of_soft_tissue(rule,
         pytest.fail(f'the soft-yield rule is expected to offer a way here: {why}')
     if chosen is not None:
         axis = np.asarray(chosen['axis'], float)
-        standoff = np.asarray(chosen['site'], float) - axis * pc.STANDOFF_MM
+        standoff = np.asarray(chosen['site'], float) - axis * (pc.STANDOFF_MM + float(chosen.get('touchBackMm') or 0.))
         crossed = _soft_crossed_mm(geometry, pocket, standoff, axis)
         print(f'[I1 bring] {rule}: way along {np.round(axis, 3)} yields {chosen.get("yields")}, crosses {crossed:.2f} mm of soft tissue')
         assert crossed <= LIMIT
@@ -704,18 +703,62 @@ def test_a_bring_way_presses_no_more_than_a_few_millimetres_of_soft_tissue(rule,
         assert rule == 'bring-soft-yield' and why.code == 'SURFACE_BLOCKED'
 
 
-# --- a tool change never enters tissue (W2) ---------------------------------------------------------------------------------------------------
+# --- a Bring ends at a touch, never at the hand's cap; a tool change never enters tissue (W2) --------------------------------------------------
+#
+# The limits, frozen before the fix. A light touch is an instrument resting on cortex: about 0.1 to 0.3 N (ASSUMED: microsurgical hand forces on tissue are of that order; the hand's
+# own cap is 10 N). The soft law's indentation at that force is the engine's own (a 2 mm tip on brain gives a few tenths of a mm to some mm); the Bring does not compute it, it
+# stops where the tool first reaches the tissue, so what is tested is that the end pose is a touch: no sample of soft tissue deeper than one sample layer (0.25 mm) plus the contact
+# family's tolerance (0.1 mm), i.e. TOUCH_DEPTH_MM, below the first-contact surface; and, in the native world, a hand resting at that pose carries no more than TOUCH_FORCE_N.
+TOUCH_DEPTH_MM = .3
+TOUCH_FORCE_N = .3
+
+
+def _end_pose_depth(scene, geometry, world, chosen, instrument='cusa'):
+    """The deepest soft sample inside the tool at the pose a Bring ends at: the stand-off the engine gave (``4 + touchBackMm`` along the approach)."""
+    axis = np.array(chosen['axis'])
+    stand = np.array(chosen['site']) - axis * (pc.STANDOFF_MM + chosen.get('touchBackMm', 0.))
+    pose = {'position': stand.tolist(), 'quaternion': pc.quaternion_about(axis, Q0).tolist()}
+    rows = pc.tool_rows(scene, instrument, pose)
+    return pc._penetration_split(world, geometry, rows, stand)[1][0]
+
+
+def test_a_way_into_a_slot_too_narrow_for_the_shaft_ends_at_the_first_touch_not_in_the_tissue(monkeypatch):
+    scene, geometry, world = _slot_world(7)
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and chosen['yields'] == ['Cerebral cortex']
+    assert chosen['touchBackMm'] > 0., 'the way meets the soft walls behind the stand-off: the hand stops there'
+    assert _end_pose_depth(scene, geometry, world, chosen) <= TOUCH_DEPTH_MM
+    # the cap-driven version (reference path bring-soft-cap, the first soft-yield Bring) ends at the 4 mm stand-off, which is inside the walls: this is what the limit forbids
+    from resectionlab import reference_paths
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'bring-soft-cap'}))
+    capped, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and capped['touchBackMm'] == 0.
+    assert _end_pose_depth(scene, geometry, world, capped) > TOUCH_DEPTH_MM
+
+
+def test_the_end_of_a_way_to_soft_tissue_is_the_first_touch_wherever_the_walls_are():
+    # a slot whose mouth is narrower than the shaft and widens below: the first touch is at the mouth, however deep the floor
+    geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., 7, 0))
+    mouth = lambda c: (np.abs(c[:, 0]) < .3) & (np.abs(c[:, 1]) < 6.) & (c[:, 2] > -3.)        # noqa: E731
+    cavity = lambda c: (np.abs(c[:, 0]) < 5.) & (np.abs(c[:, 1]) < 6.) & (c[:, 2] <= -3.) & (c[:, 2] > -12.)   # noqa: E731
+    scene, world = _world(geometry, empty=lambda c: mouth(c) | cavity(c), radius=2.)
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., -11.8])
+    assert why is None and chosen['yields']
+    assert 6. <= chosen['touchBackMm'] + pc.STANDOFF_MM <= 20., chosen['touchBackMm']      # the mouth is about 9 mm above the floor, plus the stand-off
+    assert _end_pose_depth(scene, geometry, world, chosen) <= TOUCH_DEPTH_MM
+
 
 def test_a_tool_change_asks_for_clear_ways_only_and_a_slot_too_narrow_leaves_the_tool_withdrawn_with_what_is_in_the_way():
     scene, geometry, world = _slot_world(7)
     chosen, tried, why = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., -9.8]), UP, Q0, press=False)
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'Cerebral cortex' in why
     assert not any(t.get('pass') == 'yielding' for t in tried)
-    # through the bridge: noPress is the same question, and a pointed Bring (no noPress) keeps the soft-yield way
+    # through the bridge: noPress is the same question
     answer = _ask_surface(scene, geometry, world, noPress=True)
     assert answer['status'] == 'refused' and answer['code'] == 'SURFACE_BLOCKED'
     pressed = _ask_surface(scene, geometry, world)
-    assert pressed['status'] == 'site' and pressed['yielding']
+    assert pressed['status'] == 'site' and pressed['touchBackMm'] > 0 and pressed['standoffMm'] == pytest.approx(4. + pressed['touchBackMm'])
+    assert np.allclose(np.array(pressed['standoffRasMm']), np.array(pressed['siteRasMm']) + np.array(pressed['approachRasUnit']) * pressed['standoffMm'])
 
 
 def _ask_surface(scene, geometry, world, **extra):
@@ -729,6 +772,136 @@ def _ask_surface(scene, geometry, world, **extra):
             return {'status': 'refused', 'code': why.code, 'reason': str(why), 'clearance': {}}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'], 'rule': chosen['rule'],
                 'viaExterior': chosen['viaExterior'], 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []),
-                'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], 'checked': len(tried)}}
+                'touchBackMm': chosen.get('touchBackMm', 0.), 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], 'checked': len(tried)}}
     args = dict(caseHash='case', pointRasMm=[0., 0., -9.8], slot='right', **extra)
     return bridge.sandbox_working_site(session, args, clearance)
+
+
+# --- the margin between two shafts, and between a shaft and stiff anatomy: what the contact family admits (W2) -----------------------------
+
+def test_an_offered_way_is_one_the_contact_family_can_complete_two_shafts_never_closer_than_touching_and_stiff_samples_no_deeper_than_its_gate():
+    # contact.hpp: a pose is refused when the tools come closer than touching (toolGap < min(0, start gap)) or reach deeper into stiff samples than stiffToleranceMm (.05, the gate .1 mm)
+    assert pc.CLEARANCE_MARGIN_MM == 1.0 and pc.CONTACT_STIFF_MM == .1
+    geometry = _flat()
+    mate = {'position': [2.6, 0., 3.], 'quaternion': DOWN}        # the other hand's shaft stands 2.6 mm from the working point's axis, 1 mm in radius each
+    scene, world = _world(geometry, mate=mate, right_inserted=False)
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., .2])
+    assert why is None
+    # every pose of the sweep of the chosen way keeps the shafts clear by more than the margin: far more than the contact law needs (>= 0)
+    axis, site = np.array(chosen['axis']), np.array(chosen['site'])
+    mate_rows = np.asarray(world.posed_tool('left')['capsules'], float).reshape(-1, 7)
+    gaps = []
+    for back in np.arange(0., pc.SWEEP_BACK_MM + 1e-9, 1.5):
+        pose = {'position': (site - axis * (pc.STANDOFF_MM + back)).tolist(), 'quaternion': pc.quaternion_about(axis, Q0).tolist()}
+        gaps.append(pc.rows_gap(pc.tool_rows(scene, 'cusa', pose), mate_rows))
+    assert min(gaps) >= pc.CLEARANCE_MARGIN_MM - 1e-9 and min(gaps) >= 0.
+    # a way whose gap is under the margin is refused even though the contact law would admit it (gap 0.8 > 0): the query is the stricter of the two
+    close = {'position': [1.8, 0., 3.], 'quaternion': DOWN}
+    scene, world = _world(geometry, mate=close)
+    blocked = pc.surface_clearance(scene, geometry, world, 'cusa', {'position': [0., 0., 4.2], 'quaternion': DOWN}, [0., 0., -1.], pc.other_tools(scene, world, 'right'))
+    assert blocked['clear'] is False and blocked['blockerClass'] == 'tool'
+
+
+def test_a_way_that_grazes_stiff_anatomy_deeper_than_the_contact_gate_is_not_offered():
+    # bone close beside the corridor: the nearest bone sample is 0.625 mm from the axis, a shaft 1 mm in radius reaches 0.375 mm into it: the old tolerance (0.7) offered that, the contact law stops it
+    bone = Lattice(lambda p: np.where((p[:, 2] <= 0.) | ((p[:, 0] >= 1.) & (p[:, 2] <= 30.)), 4, 0))
+    scene, world = _world(bone)
+    pose = {'position': [0., 0., 2.], 'quaternion': DOWN}
+    rows = pc.tool_rows(scene, 'cusa', pose)
+    (hard, _), _ = pc._penetration_split(world, bone, rows, np.array([0., 0., 2.]))
+    assert pc.CONTACT_STIFF_MM < hard < pc.ROUTE_PENETRATION_MM, hard
+    result = pc.surface_clearance(scene, bone, world, 'cusa', pose, [0., 0., -1.], [])
+    assert result['clear'] is False and result['blockerClass'] == 'stiff'
+
+
+@pytest.mark.skipif(not physics_world.available() or not __import__('sandbox_start').SANDBOX_START.exists(),
+                    reason='native physics world or the prepared exposure absent (optional local data)')
+def test_a_light_press_holds_the_contact_for_its_own_duration_creeps_by_less_than_a_millimetre_and_ends_when_the_next_goal_comes(tmp_path):
+    """The end state of a Bring's touch, natively, on the prepared exposure. The tool does not rest at a set force on the cortex: it creeps on at a speed in proportion to the press (about 20 mm/s per
+    newton, the brain giving way to a light spring) with a reaction under 0.02 N. So the press is bounded by its own duration. Here: 0.02 N for 1 s along the shaft goes in less than 1 mm and the
+    reaction stays under ``TOUCH_FORCE_N``; the next goal without a press releases it."""
+    import time as _time
+    from sandbox_start import SANDBOX_START
+    from resectionlab.desktop_bridge import BridgeSession
+    from test_physics_episode import run_native
+    from test_surgical_episode_bridge import request
+    session = BridgeSession(tmp_path)
+    identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+    reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected', retainBaseline=True)
+    runner, thread, events, out = run_native(session, identity, reply)
+    publication = runner._publication
+
+    def hand():
+        with publication.view_lock:
+            return next(h for h in publication._restored_view_world().hands() if h['slot'] == 'right')
+
+    def goal(**fields):
+        seq = runner.post('setGoal', goal=fields)
+        deadline = _time.monotonic() + 30.
+        while _time.monotonic() < deadline and not any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events):
+            _time.sleep(.02)
+        return next((e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq), None)
+
+    try:
+        h0 = hand()
+        p0, q0 = np.array(h0['position']), h0['quaternion']
+        axis = pc.shaft_axis(q0)
+        press = lambda n, seconds: goal(kind='steer', slot='right', velocityMmPerSecond=[0., 0., 0.], seconds=seconds, parameters={'pressN': n, 'pressDirX': float(axis[0]), 'pressDirY': float(axis[1]), 'pressDirZ': float(axis[2])})
+        travel = lambda: float((np.array(hand()['position']) - p0) @ axis)
+        # Pressed from a distance the tool follows its command toward the tissue at the steering cap until it touches (no stop at a set force from afar): so a Bring ends its move at the
+        # first touch by distance (stand-off plus touchBackMm) and the press only holds it. Here the press itself carries the tool to the touch; what is measured is the creep after it.
+        press(.02, 8.)
+        deadline = _time.monotonic() + 8.
+        while _time.monotonic() < deadline and not hand()['contact']:
+            _time.sleep(.05)
+        assert hand()['contact'], 'the press reached the tissue'
+        _time.sleep(.5)
+        at_touch = travel()
+        _time.sleep(1.5)
+        light = travel() - at_touch
+        assert 0. <= light < 1., light                                        # about 20 mm/s per newton: 0.02 N, 1.5 s
+        assert float(np.linalg.norm(hand()['contactForceN'])) <= TOUCH_FORCE_N
+        # the next goal without a press releases it: the hand holds where it was and carries no push
+        goal(kind='steer', slot='right', velocityMmPerSecond=[0., 0., 0.], seconds=1.)
+        _time.sleep(.5)
+        before = travel()
+        _time.sleep(1.)
+        assert abs(travel() - before) < .3
+        assert float(np.linalg.norm(hand()['contactForceN'])) <= TOUCH_FORCE_N
+    finally:
+        runner.post('stopEpisode')
+        thread.join(60)
+        session.close()
+
+
+@pytest.mark.skipif(not physics_world.available() or not __import__('sandbox_start').SANDBOX_START.exists(),
+                    reason='native physics world or the prepared exposure absent (optional local data)')
+def test_the_tool_change_bring_of_the_quiet_sessions_never_enters_the_scalp(tmp_path):
+    """The recorded quiet session (i1/rec1440, episode b818db51) answered a tool change with a place at [-74, -5, 4] and a move at 15 mm/s to [-55.9, -1.7, 27.4]: soft-yield ways
+    through 'Scalp skin', the CUSA displacing the scalp 25 mm for a minute of 5 to 8 ticks/s. The same two places under the new law: the interior one is no surface and is refused
+    (the tool stays withdrawn, nothing is sent), the one on the scalp is reached from outside at a stand-off that touches nothing, strict or pointed."""
+    from sandbox_start import SANDBOX_START
+    from resectionlab.surgical_exposure_geometry import PROPERTY as EXPOSURE
+    session, identity, runner, thread = _open_native(SANDBOX_START, tmp_path)
+    try:
+        engine = session.surgical_sessions[identity][1]
+        geometry, outward = engine.scene, np.asarray(engine.scene.properties[EXPOSURE]['bodies']['dura']['outward'], float)
+        publication = runner._publication
+        with publication.view_lock:
+            world = publication._restored_view_world()
+            geometry._displaced_bodies = pc.displaced_bodies(engine)
+            for press in (False, True):
+                chosen, tried, why = pc.choose_surface(publication.scene, geometry, world, 'right', np.array([-55.9, -1.7, 27.4]), outward, None, press=press)
+                assert chosen is None and why.code == 'NO_SURFACE', (press, why)
+                chosen, tried, why = pc.choose_surface(publication.scene, geometry, world, 'right', np.array([-74., -5., 4.]), outward, None, press=press)
+                assert why is None and chosen['surface'] == 'Scalp skin' and not chosen.get('yields'), (press, chosen, why)
+                assert not chosen.get('touchBackMm')
+                axis = np.array(chosen['axis'])
+                stand = np.array(chosen['site']) - axis * pc.STANDOFF_MM
+                rows = pc.tool_rows(publication.scene, 'cusa', {'position': stand.tolist(), 'quaternion': pc.quaternion_about(axis, Q0).tolist()})
+                stiff, soft = pc._penetration_split(world, geometry, rows, stand)
+                assert stiff[0] <= pc.CONTACT_STIFF_MM and soft[0] <= pc.SOFT_TOUCH_MM, (stiff, soft)
+    finally:
+        runner.post('stopEpisode')
+        thread.join(60)
+        session.close()
