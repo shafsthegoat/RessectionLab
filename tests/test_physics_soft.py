@@ -1880,3 +1880,199 @@ def test_coupling_revision_restores_exactly_and_rejects_other_laws():
     plain = coupled_block()
     plain.soft.set_parameters({'couplingRevision': 1})
     assert plain.soft.parameters['couplingRevision'] == 1
+
+
+# S18. Freeze these gates independently of the law. RESECTIONLAB_TEST_COUPLING=2 runs the negative control.
+S18_REVISION = int(os.environ.get('RESECTIONLAB_TEST_COUPLING', '3'))
+S18_REGIONS = ('brain', 'dura')
+
+
+def s18_world(*, edge=1, top=4, width=2, bottom=2, partial=False, side=False, rho=(0., 0.), gravity=0.,
+              young=(1e3, 1e6)):
+    """One mm voxels, plane z=top-.5. The optional side wall meets the SAME dural cell as the floor."""
+    labels = np.zeros((8, 8, 8), np.uint16)
+    labels[2:2+width, 2:2+width, bottom:top] = 2
+    labels[2:2+width, 2:2+width, top] = 1
+    if side:
+        labels[1, 2, top] = 2
+    material = dict(COUPLE_MATERIAL)
+    if partial:
+        # Keep only the lower x half of the brain cell. The facing area centroid is at x=1.75.
+        values = np.zeros((1, 64), np.int8)
+        values[0, :32] = 1
+        material.update(piaCells=np.array([np.ravel_multi_index((2, 2, top-1), labels.shape)], np.int64),
+                        piaValues=values)
+    table = [dict(id=2-i, material=kind, densityKgPerM3=rho[i]) for i, kind in enumerate(('soft_tissue', 'membrane'))]
+    regions = [dict(name=name, labels=[2-i], youngPa=[young[i]], poissonRatio=0.,
+                    immersionDensityKgPerM3=0. if i else 1000., cellsPerElement=1 if i else edge, slidingLabels=[] if i else [1])
+               for i, name in enumerate(S18_REGIONS)]
+    if rho[0] == 1040.:  # Sleep fixture only. Anchor the base so the detachment flood keeps this weighted coupon.
+        labels[2:2+width, 2:2+width, bottom-1] = 3
+        table.append(dict(id=3, material="bone"))
+        regions[0]["tiedLabels"] = [3]
+    w = native.World(native.Scene(labels, np.eye(4), table, [], material, {'regions': regions}, [0., 0., -gravity]))
+    w.soft.set_parameters({'couplingRevision': S18_REVISION, 'failureRevision': 5})
+    for name in S18_REGIONS:
+        w.soft.declare(name, [3.5]*3, [5.]*3)
+    w.soft.sync(w)
+    return w
+
+
+def s18_fix(w, name, delta, z=None, mask=7):
+    w.soft.set_dirichlet(name, 1, (3., 3., 3. if z is None else z), (6., 6., 6. if z is None else .01),
+                         delta, mask, None)
+
+
+def s18_forces(w):
+    reports = [w.soft.report(r) for r in S18_REGIONS]
+    assert all(r['converged'] and not r['fallback'] for r in reports)
+    return np.array([r['dirichlet'][1] for r in reports])
+
+
+@pytest.mark.parametrize('axis', [2, 0])
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_balance(axis):
+    w = s18_world(edge=2, top=6)
+    s18_fix(w, 'brain', np.eye(3)[axis]*.01, z=1.5, mask=4 if axis == 2 else 7)
+    s18_fix(w, 'dura', [0.]*3)
+    w.tick()
+    b, d = s18_forces(w)
+    print('signed N', b, d, 'ratio', -d[axis]/b[axis])
+    assert abs(b[axis]) > 1e-7
+    np.testing.assert_allclose(b+d, 0., atol=1e-9)
+
+
+@pytest.mark.parametrize('rotate', [False, True])
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_rigid_motion(rotate):
+    w = s18_world(edge=2)
+    errors = []
+    for a in (.01, .02, .02):
+        t = a if rotate else 0.
+        c, s = math.cos(t), math.sin(t)
+        Q = np.array([[c, 0., s], [0., 1., 0.], [-s, 0., c]])
+        for name in S18_REGIONS:
+            for j, p in enumerate(w.soft.nodes(name)['rest']):
+                u = (Q-np.eye(3)) @ (p-3.) + [a, 0., a]
+                w.soft.set_dirichlet(name, j+1, p, [1e-5]*3, u, 7, None)
+        w.tick()
+        for name in S18_REGIONS:
+            r = w.soft.report(name)
+            assert r['converged'] and r['couplingNodes']
+            errors.append(r['couplingForceN'])
+    print('moving, moving, static N', errors)
+    assert max(errors) < 1e-10
+
+
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_interior_face():
+    w = s18_world(edge=2, top=5)
+    s18_fix(w, 'brain', [0., 0., .01])
+    s18_fix(w, 'dura', [0.]*3)
+    w.tick()
+    f = s18_forces(w)[:, 2]
+    print('interior reactions N', f)
+    np.testing.assert_allclose(f, np.array([1., -1.])*KN*4*.01, atol=1e-10)
+
+
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_partial_centroid():
+    w = s18_world(width=1, bottom=3, partial=True)
+    s18_fix(w, 'brain', [0., 0., .01])
+    nodes = w.soft.nodes('dura')['rest']
+    for j, p in enumerate(nodes):
+        w.soft.set_dirichlet('dura', j+1, p, [1e-5]*3, [0.]*3, 7, None)
+    w.tick()
+    r = w.soft.report('dura')
+    f = np.array([r['dirichlet'][j+1][2] for j in range(len(nodes))])
+    assert r['converged'] and sum(f) == pytest.approx(-.5*KN*.01, abs=1e-10)
+    assert (nodes[:, 0] @ f)/sum(f) == pytest.approx(1.75, abs=1e-9)
+
+
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_unloaded_follows():
+    w = s18_world()
+    s18_fix(w, 'dura', [0., 0., .01])
+    for _ in range(3):
+        w.tick()
+    np.testing.assert_allclose(w.soft.nodes('brain')['u'][:, 2], .01, atol=1e-8)
+
+
+@pytest.mark.parametrize('edit', [False, True])
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_sleep_wake(edit):
+    w = s18_world(edge=2, rho=(1040., 0.), gravity=.1)
+    w.soft.set_submerged('brain', True)
+    s18_fix(w, 'dura', [0.]*3)
+    for _ in range(12):
+        w.tick()
+    assert w.soft.report('brain')['rounds'] == 0
+    before = w.soft.nodes('brain')['u'].copy()
+    if edit:
+        # One of four cells of the partner at a coarse face. All four corner weights remain positive.
+        w.grid.clear(int(np.ravel_multi_index((2, 2, 4), (8,)*3)), 1)
+    else:
+        s18_fix(w, 'dura', [0., 0., .001])
+    w.tick()
+    r = w.soft.report('brain')
+    travel = np.max(np.abs(w.soft.nodes('brain')['u'] - before))
+    print('wake, rounds, travel mm', r['couplingWake'], r['rounds'], travel)
+    assert r['converged'] and r['rounds'] > 0 and travel > (1e-8 if edit else .0009)
+
+
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_open_side_of_coupled_cell():
+    # Hold dura still and move the opened floor onto it, then away. The intact side is also held still.
+    active = []
+    for dz in (.03, -.03):
+        w = s18_world(width=1, bottom=3, side=True, rho=(0., 1040.), gravity=.1)
+        w.grid.clear(int(np.ravel_multi_index((2, 2, 3), (8,)*3)), 1)
+        w.soft.set_dirichlet('brain', 1, [2., 2., 3.], [.51]*3, [0., 0., dz], 7, None)
+        s18_fix(w, 'dura', [0.]*3)
+        for _ in range(2):
+            w.tick()
+        r = w.soft.report('dura')
+        assert r['converged'] and r['couplingNodes'] > 0
+        active.append(r['anatomyForceN'])
+    print('press, withdraw N', active)
+    assert active[0] > 0. and active[1] == 0.
+
+
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_paired_stop():
+    w = s18_world()
+    s18_fix(w, 'brain', [0., 0., .01])
+    w.soft.set_parameters({'contactRounds': 1})
+    w.soft.set_contacts('dura', np.array([[2., 2., 4.5]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+    w.tick()
+    assert w.soft.report('dura')['fallback']
+    assert w.soft.report('brain')['fallback']
+    for name in S18_REGIONS:
+        assert not np.any(w.soft.nodes(name)['u']) and not np.any(w.soft.nodes(name)['v'])
+
+
+@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
+def test_s18_driven_passivity():
+    # Artificial 1 mm cube with mass chosen to put its rigid translation mode at 4 Hz (10 samples/cycle).
+    # Check actuator work against kinetic + spring + uniaxial strain energy and impulse every tick.
+    omega = 2*math.pi*4
+    mass = KN/omega**2  # N s^2/mm
+    w = s18_world(width=1, bottom=3, rho=(mass*1e12, 0.), young=(1e6, 1e6))
+    s18_fix(w, 'brain', [0.]*3, mask=3)
+    previous = work = momentum = imbalance = gain = 0.
+    for i in range(400):
+        z = .01*math.sin(omega*(i+1)*DT)
+        s18_fix(w, 'dura', [0., 0., z])
+        w.tick()
+        force = s18_forces(w)[1, 2]
+        nodes = w.soft.nodes('brain')
+        u, v = nodes['u'][:, 2], nodes['v'][:, 2]
+        top = nodes['rest'][:, 2] > 3.
+        work += force*(z-previous)
+        previous = z
+        imbalance = max(imbalance, abs(force - (mass*v.mean()-momentum)/DT))
+        momentum = mass*v.mean()
+        energy = .5*(mass*np.mean(v*v) + KN*np.mean((z-u[top])**2) + (u[top].mean()-u[~top].mean())**2)
+        gain = max(gain, energy-work)
+    print('max excess energy N mm, impulse residual N', gain, imbalance)
+    assert gain <= 1e-10 and imbalance <= 1e-9

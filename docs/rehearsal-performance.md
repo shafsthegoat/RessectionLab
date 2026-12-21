@@ -18533,3 +18533,20 @@ In the session, the renderer's working set grew +25 MiB/min after 120 s (FAIL ag
 The list is `r1/unexplained-s1440.md`.
 
 **Next.** Contact latency below 100 ms p95 needs the engine side too. Its stages alone have a mean of about 81 ms in contact: applying tick 29 ms, credit wait 15, wait for the tick 15, input to goal 12. The renderer's largest stage is the wall rebuild. Its time is spread across the rim surface, lattice sampling, tissue attributes, tile surfaces and head cuts, so making it proportional means rebuilding only the changed part of the rim surface, with a weld proof.
+
+### Coupling made sound (S18, December 21)
+
+**Frozen before the repair.** On the private export of `1e29a1c6`,
+`RESECTIONLAB_TEST_COUPLING=2 python -m pytest tests/test_physics_soft.py -k s18 -s`
+fails all twelve cases. The new tests are opt-in until revision 3 lands.
+The signed normal reactions were +9.80545 and −56.1362 µN (ratio 5.725),
+tangential +2.13983 and −46.1840 µN (21.583). A common translation
+generated 0.688 mN in motion, a common rotation still gave 0.373 mN at
+rest. An interface inside a two-cell element gave zero against −0.504 mN.
+The half-face centroid was 2.00 instead of 1.75 mm. The unloaded brain
+stayed at zero after a 0.01 mm lift. Both wake cases took zero rounds,
+including the edit that keeps the same corners. The opened side gave zero
+under compression and withdrawal. A failed dura step left brain committed.
+A 4 Hz drive at 40 Hz for 400 ticks produced no measured energy excess
+over actuator work but missed momentum balance by 74.52 µN (limit 1 nN).
+No change to the world or its defaults.
