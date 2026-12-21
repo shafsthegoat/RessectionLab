@@ -74,13 +74,24 @@ def test_forms_flags_and_digest():
 
 
 def test_unshaped_world_preserves_pre_t1_archive():
+    """The T1 archive (December 14) of a world without material, and of one with an unshaped tool, restores to its
+    literal digest and archives byte-identically, before and after a tick. Since d84585fb (December 20, Rigid archive 8)
+    a NEW world names its rigid revision before its first detachment or release, so its archive differs from T1 by
+    exactly that ``family:rigid`` section; the T1 archive is that baseline with the section left out (421 bytes)."""
+    from test_physics_bone import _families, _without
     for scene, digest in [(_scene(), '64de7f878a1cbe52167c8af950bb1398f811354f70bf52f75785568e2cf40b2b'),
                           (_scene({'id': 'unshaped'}), '1d90005864c93fe2058829569282d8334efa67a9d62c162a481053dd407bc697')]:
+        new = native.World(scene).snapshot()
+        families = _families(new)[0]
+        assert [(name, version) for name, version, *_ in families] == [('rigid', 8)]
+        t1 = _without(new, 'rigid')
+        assert len(t1) == 421 and not _families(t1)[0]
         world = native.World(scene)
-        baseline = world.snapshot()
+        world.restore(t1)
+        assert world.digest() == 'sha256:' + digest and world.snapshot() == t1
         world.tick()
-        world.restore(baseline)
-        assert world.digest() == 'sha256:' + digest and world.snapshot() == baseline
+        world.restore(t1)
+        assert world.digest() == 'sha256:' + digest and world.snapshot() == t1
         assert world.posed_tool('left')['capsules'].shape == (0, 7)
         assert np.isinf(world.tool_distance())
 
