@@ -459,8 +459,10 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     const auto solve = number("fluidSolveRevision");
     if (solve != 0. && solve != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: fluid solve revision");
     solveRevision_ = noWarm_ ? 0 : static_cast<int>(solve);
-    // Measurement hook: RESECTIONLAB_FLUID_REVISIONS="solve=1,steady=1" declares the F7 revisions for every world built in
-    // the process (the qualification and test suites run unchanged under them); the reference paths still win.
+    // Measurement hook: RESECTIONLAB_FLUID_REVISIONS="solve=1,steady=1" declares the F7 revisions for every world CREATED NEW in
+    // the process (the qualification and test suites run unchanged under them). A world restored from an archive or a recording
+    // takes the declaration the archive carries (none before fluid version 4: both 0), never the environment's; the reference
+    // paths win over both.
     if (const char* declare = std::getenv("RESECTIONLAB_FLUID_REVISIONS")) {
         const std::string text(declare);
         const auto read = [&](const char* key, int fallback) {
@@ -624,6 +626,15 @@ void Fluid::save(Writer& w) const {
             w.f64(g.flow);
             w.boolean(g.sealed);
         }
+        if (version() >= 5) {   // the entry window and the time held
+            w.u32(heldTicks_);
+            w.i64(windowBled_);
+            w.u64(windowBase_.size());
+            for (const auto& [cell, q] : windowBase_) {
+                w.i64(cell);
+                for (auto x : q) w.i64(x);
+            }
+        }
     }
 }
 
@@ -689,9 +700,16 @@ void Fluid::load(Reader& r, std::uint32_t version) {
         }
         if (intrusion_.empty() && version == 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid intrusion");
     }
+    // The declaration an archive carries is the world's; an archive older than version 4 declares neither revision, whatever the
+    // process or the environment would give a world created new. The carried switches belong to the history of the archived run.
     steadyHold_ = false;
     steadyTicks_ = 0;
+    heldTicks_ = 0;
+    windowBled_ = 0;
     signature_.clear();
+    windowBase_.clear();
+    switchedCells_.clear();
+    solveRevision_ = steadyRevision_ = 0;
     if (version >= 4) {
         const auto solve = r.u32();
         if (solve > 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid solve revision");
@@ -710,6 +728,16 @@ void Fluid::load(Reader& r, std::uint32_t version) {
             g.flow = r.f64();
             g.sealed = r.boolean();
             signature_.push_back(g);
+        }
+        if (version >= 5) {
+            heldTicks_ = r.u32();
+            windowBled_ = r.i64();
+            for (auto n = r.count(32); n; --n) {
+                const auto cell = r.i64();
+                Quanta q{};
+                for (auto& x : q) x = r.i64();
+                windowBase_.push_back({cell, q});
+            }
         }
     }
 }
@@ -1256,14 +1284,16 @@ void Fluid::after_families(World& world, double dt) {
     }
     bool sourcing = handsDrive || flowing;
     if (steadyHold_) {
-        if (!active && !handsDrive && flowing && signature_matches(wound_signature(world))) {
+        if (!active && !handsDrive && flowing && heldTicks_ < HOLD_TICKS_MAX && signature_matches(wound_signature(world))) {
             hold_tick(world, dt, t0);
             return;
         }
         steadyWake_ = (rest_ ? 0 : 1) | (revisionMoved ? 2 : 0) | (displaced.empty() ? 0 : 4) | (handsDrive ? 8 : 0) | (flowing ? 0 : 16) |
-                      (signature_matches(wound_signature(world)) ? 0 : 32);
+                      (signature_matches(wound_signature(world)) ? 0 : 32) | (heldTicks_ < HOLD_TICKS_MAX ? 0 : 64);
         steadyHold_ = false;
         steadyTicks_ = 0;
+        heldTicks_ = 0;
+        windowBase_.clear();
     }
     if (!active && !sourcing) {
         touched_.clear();
@@ -1272,16 +1302,12 @@ void Fluid::after_families(World& world, double dt) {
         annotate(world);
         return;
     }
-    // Steady-hold bookkeeping starts from the cells as this tick finds them.
-    // A tool or body entering or leaving the pool (``solidCount``) is an event; the tissue wall's own intrusion is judged by what
-    // it does to the cells.
+    // The entry window starts from the liquid as the first quiet tick finds it. A tool or body entering or leaving the pool
+    // (``solidCount``) is an event; the tissue wall's own intrusion is judged by what it does to the cells.
     const bool steadyCandidate = steadyRevision_ >= 1 && woundsOpen && !handsDrive && solidCount == 0 && !revisionMoved;
-    std::int64_t heldStart = 0, bledStart = 0;
-    if (steadyCandidate) {
-        tickStart_.clear();
-        for (const auto& [cell, q] : liquid_) tickStart_.push_back({cell, sum(q)});
-        heldStart = sum(held());
-        bledStart = sum(ledger_.bled);
+    if (steadyCandidate && windowBase_.empty()) {
+        start_window();
+        steadyTicks_ = 0;
     }
     int substeps = forcedSubsteps_;
     if (substeps <= 0) {
@@ -1331,33 +1357,25 @@ void Fluid::after_families(World& world, double dt) {
     if (steadyRevision_ >= 1) {
         bool quiet = steadyCandidate && flowingEnd;
         steadyWhy_ = (steadyCandidate ? 0 : 1) | (flowingEnd ? 0 : 2);
-        if (quiet) {   // what the tick changed, against what the wounds bled in
-            const std::int64_t held = sum(this->held());
-            if (std::llabs(held - heldStart) > STEADY_HELD_FRACTION * double(sum(ledger_.bled) - bledStart + 1)) { quiet = false; steadyWhy_ |= 4; }
-            auto at = liquid_.begin();
-            for (const auto& [cell, volume] : tickStart_) {
-                while (at != liquid_.end() && at->first < cell) {   // a cell wetted during the tick
-                    if (sum(at->second) > steadyCellQuanta_) { quiet = false; steadyWhy_ |= 8; }
-                    ++at;
-                }
-                const auto now = at != liquid_.end() && at->first == cell ? sum(at->second) : 0;
-                if (at != liquid_.end() && at->first == cell) ++at;
-                const auto change = std::llabs(now - volume);
-                if (change > steadyCellQuanta_) { quiet = false; steadyWhy_ |= 16; }
-                if (!quiet) break;
-            }
-            for (; quiet && at != liquid_.end(); ++at)
-                if (sum(at->second) > steadyCellQuanta_) { quiet = false; steadyWhy_ |= 8; }
-        }
         auto now = wound_signature(world);
         const bool sameSignature = signature_matches(now);
         if (!sameSignature) steadyWhy_ |= 32;
         quiet = quiet && sameSignature;
         signature_ = std::move(now);
-        steadyTicks_ = quiet ? steadyTicks_ + 1 : 0;
-        if (steadyTicks_ >= STEADY_TICKS) {
-            steadyHold_ = true;
-            rest_ = true;
+        if (!quiet) {
+            steadyTicks_ = 0;
+            windowBase_.clear();
+        } else if (++steadyTicks_ >= STEADY_TICKS) {
+            if (window_steady()) {
+                steadyHold_ = true;
+                heldTicks_ = 0;
+                windowBase_.clear();
+                rest_ = true;
+            } else {   // the next window starts where this one ended
+                steadyWhy_ |= 64;
+                steadyTicks_ = 0;
+                start_window();
+            }
         }
     }
     remember_resting_field(world);
@@ -1366,6 +1384,68 @@ void Fluid::after_families(World& world, double dt) {
     timing_.coupleMs = now_ms() - c0;
     annotate(world);
     timing_.ms = now_ms() - t0;
+}
+
+// The liquid and the blood booked at the start of an entry window.
+void Fluid::start_window() {
+    windowBase_.clear();
+    windowBase_.reserve(liquid_.size());
+    for (const auto& [cell, q] : liquid_) windowBase_.push_back({cell, q});
+    windowBled_ = sum(ledger_.bled);
+}
+
+// The entry window's test: against the liquid at the START of the window, every cell moved by at most WINDOW_CELL_QUANTA in every
+// species, and every connected pool (cells of the union of both states joined across faces) gained or lost at most the larger of
+// WINDOW_POOL_FLOOR_QUANTA and WINDOW_POOL_FRACTION of what bled in during the window, all species together. A trickle into a wide
+// cavity, a pool draining while another fills and blood washing irrigant out of a pool all fail it.
+bool Fluid::window_steady() const {
+    if (windowBase_.empty() && !liquid_.empty()) return false;
+    // the union of the cells of both states, ascending, with the change of each
+    std::vector<std::int64_t> cells;
+    std::vector<std::int64_t> change;
+    cells.reserve(windowBase_.size() + liquid_.size());
+    auto a = windowBase_.begin();
+    auto b = liquid_.begin();
+    while (a != windowBase_.end() || b != liquid_.end()) {
+        const bool takeA = b == liquid_.end() || (a != windowBase_.end() && a->first <= b->first);
+        const bool takeB = a == windowBase_.end() || (b != liquid_.end() && b->first <= a->first);
+        Quanta before{}, after{};
+        std::int64_t cell;
+        if (takeA && takeB) { cell = a->first; before = a->second; after = b->second; ++a; ++b; }
+        else if (takeA) { cell = a->first; before = a->second; ++a; }
+        else { cell = b->first; after = b->second; ++b; }
+        for (int k = 0; k < SPECIES; ++k)
+            if (std::llabs(after[k] - before[k]) > WINDOW_CELL_QUANTA) return false;
+        cells.push_back(cell);
+        change.push_back(sum(after) - sum(before));
+    }
+    // connected pools by union-find over face neighbours present in the union
+    const Geometry& geo = *geo_;
+    std::vector<std::int32_t> parent(cells.size());
+    for (std::size_t i = 0; i < parent.size(); ++i) parent[i] = static_cast<std::int32_t>(i);
+    const auto find = [&](std::int32_t i) {
+        while (parent[static_cast<std::size_t>(i)] != i) {
+            parent[static_cast<std::size_t>(i)] = parent[static_cast<std::size_t>(parent[static_cast<std::size_t>(i)])];
+            i = parent[static_cast<std::size_t>(i)];
+        }
+        return i;
+    };
+    for (std::size_t i = 0; i < cells.size(); ++i)
+        for (int ax = 0; ax < 3; ++ax) {
+            const auto coordinate = (cells[i] / geo.stride[ax]) % geo.shape[ax];
+            if (coordinate + 1 >= geo.shape[ax]) continue;
+            const auto neighbour = std::lower_bound(cells.begin(), cells.end(), cells[i] + geo.stride[ax]);
+            if (neighbour == cells.end() || *neighbour != cells[i] + geo.stride[ax]) continue;
+            parent[static_cast<std::size_t>(find(static_cast<std::int32_t>(i)))] =
+                find(static_cast<std::int32_t>(neighbour - cells.begin()));
+        }
+    std::map<std::int32_t, std::int64_t> pool;
+    for (std::size_t i = 0; i < cells.size(); ++i) pool[find(static_cast<std::int32_t>(i))] += change[i];
+    const double allowed = std::max<double>(double(WINDOW_POOL_FLOOR_QUANTA),
+                                            WINDOW_POOL_FRACTION * double(sum(ledger_.bled) - windowBled_));
+    for (const auto& [root, total] : pool)
+        if (double(std::llabs(total)) > allowed) return false;
+    return true;
 }
 
 // What the steady hold watches of each wound: whether it is sealed, how many cells it has, where its blood enters and its flow.
@@ -1423,6 +1503,7 @@ void Fluid::hold_tick(World& world, double dt, double t0) {
     timing_.substeps = substeps;
     timing_.skipped = true;
     timing_.steady = true;
+    ++heldTicks_;
     restRevision_ = world.find<MaterialGrid>()->revision();
     remember_resting_field(world);
     couple_immersion(world);

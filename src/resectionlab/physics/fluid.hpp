@@ -61,17 +61,23 @@
 //    previous substep's heads, and the cells the last substep switched are switched from the start. A carried switch is kept
 //    only if the solved head of its cell reaches the cell's ceiling (the cell would have filled); otherwise the canonical
 //    sequence from the unswitched system runs. 185 -> 24 iterations a tick on that pool.
-//    STEADY HOLD (``fluidSteadyRevision`` 1, F7; 0 keeps the paragraph above, reference path ``fluid-no-hold``). The state of a
-//    pool that is full and spills what bleeds into it is not a fixed point: integer flux truncation moves 500 to 600 cells by
+//    STEADY HOLD (``fluidSteadyRevision`` 1, F7, opt-in; 0 keeps the paragraph above, reference path ``fluid-no-hold``). The state
+//    of a pool that is full and spills what bleeds into it is not a fixed point: integer flux truncation moves 500 to 600 cells by
 //    0.16 to 0.3 % of a cell every tick (and the source cell, which takes 0.96 of its volume per substep, alternates between two
-//    systems), so rest cannot be detected exactly. After STEADY_TICKS (40) consecutive ticks on which no tool, body or cut
-//    changed, no hand drove liquid, every cell moved by less than 1/128 of a whole cell's volume (the wobble sits at about a
-//    third of that), the held volume changed by less than 1 % of what bled in, and the wounds kept their cells, outlet cell and
-//    flow (0.1 %), the pool is CARRIED: no transport runs, the wounds still bleed (flow, carry and ledger as in an awake tick) and
-//    what bleeds in is booked as spilled in the same substep, so the integer ledger stays exact and the held volume constant.
-//    Any of those conditions failing, or ``rest_`` being cleared by an edit, a tool, a deformation beyond 1/128 of a cell's
-//    volume at a wet face or a cut, ends the hold on that tick, which solves from the carried field. The hold flag, the quiet count
-//    and the wounds' signature are archived (fluid version 4), so a restore continues the hold.
+//    systems), so rest cannot be detected exactly. After an ENTRY WINDOW of STEADY_TICKS (40) consecutive ticks on which no tool,
+//    body or cut changed, no hand drove liquid and every wound kept its cells, outlet cell and flow (0.1 % from tick to tick), the
+//    liquid at the end of the window is compared with the liquid at its START (not tick to tick: a slow fill or drain moves under
+//    any per-tick limit): every cell, in every species, moved by at most 500 quanta (the recorded pool drifts about 150), and every
+//    connected pool gained or lost at most the larger of 2,000 quanta and a thousandth of what bled in during the window. A
+//    trickle into a wide cavity, a pool draining while another fills and blood washing irrigant out of a pool fail it; a failed
+//    window is followed by another that starts where it ended. Then the pool is CARRIED: no transport runs, the wounds still bleed
+//    (flow, carry and ledger as in an awake tick) and what bleeds in is booked as spilled in the same substep, so the integer
+//    ledger stays exact and the held volume constant (per species steadiness makes the spill of the bleeding species exact:
+//    what enters is what leaves). A hold lasts at most HOLD_TICKS_MAX (800 ticks, 20 s) and is re-entered through a window, which
+//    bounds what the entry test cannot see. Any of the conditions failing, or ``rest_`` being cleared by an edit, a tool, a
+//    deformation beyond 1/128 of a cell's volume at a wet face (while held the tissue wall may move into the pool by up to that
+//    much before it wakes it) or a cut, ends the hold on that tick, which solves from the carried field. The hold flag, the quiet
+//    count, the ticks held and the window's liquid are archived (fluid version 5; version 4 archives restore without a hold).
 // 2. SUCTION AND IRRIGATION. A driven hand (active, or an ``apply`` this tick) whose tool has a suction mouth
 //    (``suctionMouth`` or the exact flat tube) and a part with the ``suction`` flag draws liquid at
 //    Q = E3/E2's pressure-flow law dP = R_v Q + R_k Q^2 (R_v = 128 mu L / (pi d^4), R_k = K 8 rho / (pi^2 d^4)) with the
@@ -213,7 +219,7 @@ struct FluidHand {
 
 class Fluid : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 4;   // 4: the steady hold (F7), 3: the tissue intrusion (S8), 2: the soft regions coupled to their liquid (S5)
+    static constexpr std::uint32_t VERSION = 5;   // 5: the hold's entry window (F7), 4: the steady hold and solve revision (F7), 3: the tissue intrusion (S8), 2: the soft regions coupled to their liquid (S5)
     explicit Fluid(std::shared_ptr<const Scene> scene);
     ~Fluid() override;
 
@@ -268,6 +274,7 @@ public:
     void set_solve_revision(int revision);
     bool steady_hold() const { return steadyHold_; }
     std::uint32_t steady_ticks() const { return steadyTicks_; }
+    std::uint32_t held_ticks() const { return heldTicks_; }
     int steady_why() const { return steadyWhy_; }
     int steady_wake() const { return steadyWake_; }
 
@@ -457,16 +464,22 @@ private:
     bool woundsAwake_ = false, noHold_ = false, noWarm_ = false;   // reference paths fluid-wounds-awake, fluid-no-hold, fluid-cold-start
     int solveRevision_ = 0;
     std::vector<std::int64_t> switchedCells_;   // F7 state (archived at version 4): the cells the last substep switched to conduits, ascending
-    // F7 steady hold (``fluidSteadyRevision`` 1). A pool fed by flowing wounds whose cells change by at most
-    // STEADY_CELL_FRACTION of a whole cell's volume per tick, whose held volume stays within STEADY_HELD_FRACTION of what bled in,
-    // whose wounds keep their cells, outlet cell and flow (STEADY_FLOW_TOLERANCE) and which nothing else touches for
-    // STEADY_TICKS ticks is carried: no transport runs, what the wounds bleed in is booked as spilled in the same tick. Any
-    // other event (a tool, tissue, a cut, suction, a wound that changes) ends it the tick it happens and the transport
-    // resumes from the carried field. State (archived at version 4): the hold flag, the quiet count and the signature of
-    // the wounds the hold was entered under.
-    static constexpr std::uint32_t STEADY_TICKS = 40;
-    static constexpr double STEADY_CELL_FRACTION = 1. / 128., STEADY_HELD_FRACTION = .01, STEADY_FLOW_TOLERANCE = 1e-3;
-    std::int64_t steadyCellQuanta_ = 0;   // STEADY_CELL_FRACTION of a whole cell's volume (not of its open capacity), in quanta
+    // F7 steady hold (``fluidSteadyRevision`` 1; opt-in). A pool fed by flowing wounds that nothing touches and whose liquid, per
+    // cell, per species and per connected pool, has not moved beyond the limits below over an entry window is carried: no transport
+    // runs, what the wounds bleed in is booked as spilled in the same tick. Any other event (a tool, tissue, a cut, suction, a
+    // wound that changes) ends it the tick it happens and the transport resumes from the carried field. State (archived at
+    // version 5): the hold flag, the quiet count, the ticks held, the signature of the wounds the hold was entered under and the
+    // window's starting liquid.
+    // The entry window. STEADY_TICKS consecutive ticks on which no tool, body or cut changed, no hand drove liquid and every wound
+    // kept its cells, outlet cell and flow (STEADY_FLOW_TOLERANCE from tick to tick); then the liquid at the end of the window is
+    // compared with the liquid at its START, per cell and per species (at most WINDOW_CELL_QUANTA each way) and per connected pool
+    // (the sum of all species at most WINDOW_POOL_FLOOR_QUANTA or WINDOW_POOL_FRACTION of what bled in during the window). A
+    // failed window starts the next one from where it ended. A hold lasts at most HOLD_TICKS_MAX ticks and is then re-entered
+    // through a window, so what the entry test cannot see is bounded by that time.
+    static constexpr std::uint32_t STEADY_TICKS = 40, HOLD_TICKS_MAX = 800;
+    static constexpr std::int64_t WINDOW_CELL_QUANTA = 500, WINDOW_POOL_FLOOR_QUANTA = 2000;
+    static constexpr double WINDOW_POOL_FRACTION = .001, STEADY_CELL_FRACTION = 1. / 128., STEADY_FLOW_TOLERANCE = 1e-3;
+    std::int64_t steadyCellQuanta_ = 0;   // STEADY_CELL_FRACTION of a whole cell's volume, in quanta: the wall's allowance while held
     int steadyRevision_ = 0, steadyWhy_ = 0, steadyWake_ = 0;   // steadyWhy_: why the last awake tick was not quiet (bits; diagnostics)
     bool steadyHold_ = false;
     std::uint32_t steadyTicks_ = 0;
@@ -477,7 +490,12 @@ private:
     };
     std::vector<WoundSignature> signature_;   // the wounds of the last quiet tick (the hold's, once held)
     bool holding_ = false;                    // transient: this tick's bleeding is booked, not transported
-    std::vector<std::pair<std::int64_t, std::int64_t>> tickStart_;   // derived: cell, volume at the start of an awake tick
+    // State (archived at version 5): the liquid and the blood booked at the start of the entry window, and the ticks held so far.
+    std::vector<std::pair<std::int64_t, Quanta>> windowBase_;
+    std::int64_t windowBled_ = 0;
+    std::uint32_t heldTicks_ = 0;
+    bool window_steady() const;
+    void start_window();
     std::vector<WoundSignature> wound_signature(World& world) const;
     bool signature_matches(const std::vector<WoundSignature>& now) const;
     void hold_tick(World& world, double dt, double t0);
