@@ -977,6 +977,7 @@ def test_real_start_tick_times(half):
 
 def test_last_round_contact_change_is_counted_as_unconverged():
     world, soft = coupon()
+    soft.set_parameters({'failureRevision': 3})   # the law this test checks (new worlds default to 5 since S16)
     declare_all(soft, (8, 8, 8))
     soft.set_parameters({'contactRounds': 1})
     soft.set_contacts('brain', np.array([[4., 4., 8.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
@@ -996,6 +997,7 @@ def test_failed_step_arrests_motion_and_relaxes_held_strain_for_the_whole_tick()
     forces = []
     for fail in (False, True):
         world, soft = coupon(size, prony=PRONY)
+        soft.set_parameters({'failureRevision': 3})   # the law this test checks (new worlds default to 5 since S16)
         declare_all(soft, size)
         soft.sync(world)
         rows = prescribe(soft, size, lambda x: (.01*x[2], 0., 0.))
@@ -1650,16 +1652,16 @@ def _policy_world(failure=None):
 def test_a_new_world_declares_its_failure_policy_and_its_archive_keeps_it(declared, monkeypatch):
     monkeypatch.delenv('RESECTIONLAB_NATIVE_FAILURE', raising=False)
     scene, world = _policy_world(declared)
-    assert world.soft.parameters['failureRevision'] == (declared or 3)
+    assert world.soft.parameters['failureRevision'] == (declared or 5)
     for _ in range(3):
         world.tick()
     # Restoring into a world of the same scene that a different environment would start under another policy.
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '2' if declared != 2 else '3')
     other = native.World(scene)
-    assert other.soft.parameters['failureRevision'] != (declared or 3)
+    assert other.soft.parameters['failureRevision'] != (declared or 5)
     snap = world.snapshot()
     other.restore(snap)
-    assert other.soft.parameters['failureRevision'] == (declared or 3) and other.snapshot() == snap
+    assert other.soft.parameters['failureRevision'] == (declared or 5) and other.snapshot() == snap
     world.tick()
     other.tick()
     assert other.digest() == world.digest()

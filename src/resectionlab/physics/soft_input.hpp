@@ -55,7 +55,7 @@ struct SoftSceneInput {
     // solves, then one solve of the settled set to the tolerance). Absent (1) keeps the scene digest of earlier scenes.
     std::uint32_t solverRevision = 1;
     std::uint32_t contactRevision = 1;   // S10: 4 integrates unilateral pressure on mesh patches
-    // The failure policy a new world starts with. 0 (absent) keeps the default (3) and the digest of earlier scenes.
+    // The failure policy a new world starts with. 0 (absent) keeps the default (5) and the digest of earlier scenes.
     // 1: historical (a stalled settle is rest, a failed step is accepted), 2: atomic, 3: atomic with one cold restart,
     // 4: 3 with a converged flicker settle as rest, 5: 3 with the held reaction after a stop (soft.hpp).
     // RESECTIONLAB_NATIVE_FAILURE=1|2|3|4|5 overrides it on creation.

@@ -18194,6 +18194,36 @@ still for 60 s expects rest; the field there still creeps above the rest
 travel. What would lower this standing cost is a cheaper single-tick creep
 solve (item 3).
 
+**Failure revision 5, the default of new worlds.** Revision 3 with
+revision 4's part (b) alone: after a whole-step stop the rows keep the
+held field's reaction, and stalled settles stay rejected as under 3.
+Old archives keep their law. Revision 4 stays opt-in with its incision
+failure. Acceptance, on HEAD `b8987317` plus the switch (load 2–5.5,
+swap 0):
+
+* PASS the frozen bleeding step (`d5eb65d8`, revisions 1,380–1,450):
+  67 dura solves at 6.6 rounds, 1 fallback, 0 cold restarts. Revision 3
+  gave 39 fallbacks at 19 rounds (97.5 ms a tick); revision 1 gave 0 at
+  7.6 rounds (44.6 ms).
+* PASS 43 of 43 cutting checks, the 120° off-plan scalp incision
+  included.
+* PASS `physics_reference.py --fast` at its frozen statuses (10 PASS,
+  4 FAIL, 2 NOT MEASURED, 1 NOT GATEABLE).
+* PASS all 14 frozen recordings under their recorded law, every family:
+  the six clean ones, `cafb93a8`, `c61b8715`, `830c7a06`, `b818db51`,
+  `d5eb65d8`, `5889ed9f`, `a16cf20e`, `f189ebd3`.
+* PASS determinism of revision 5 on `d5eb65d8`: 1, 4 and 6 workers,
+  each with two workers in reversed order restored at 4,397, all
+  `7920e1acfb1f`.
+* PASS the soft and gravity suites: 157 passed, 3 opt-in skips, 1 expected
+  failure (I1's recorded-law test).
+
+Two frozen tests of revision 3's cleared reaction now declare
+`failureRevision: 3`, with nothing else changed, and have revision-5
+counterparts asserting the held field's reaction. I1's strict
+bleeding-step test keeps its marker: it restores the recording's own
+revision 3, which a new-world default cannot change.
+
 #### Item 1, the brain-dura interface
 
 **Reading before building.** Today the two sides of the

@@ -41,11 +41,11 @@
 // pass or one that used all its passes is still rejected; (b) after a whole-step stop the unilateral rows keep the
 // reaction of the held field (active where the held field violates them, force = stiffness x penetration) instead of
 // none, so a missing reaction does not drive the tool deeper. Revision 4 fails the frozen 120 degree off-plan scalp
-// incision (its accepted stalled dura settles change the trajectory). Failure revision 5 (opt-in) is revision 3 with
+// incision (its accepted stalled dura settles change the trajectory). Failure revision 5 (new worlds) is revision 3 with
 // part (b) alone: stalled settles stay rejected. No unconverged step is committed under any revision.
 // A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
-// A new world takes the scene's soft ``failureRevision`` (1 to 5; absent: 3) or RESECTIONLAB_NATIVE_FAILURE on creation.
+// A new world takes the scene's soft ``failureRevision`` (1 to 5; absent: 5) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
@@ -163,7 +163,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 3; // 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop
+    std::uint32_t failureRevision = 5; // new worlds since S16; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     // S16 (Soft model archive 19): 2 couples the regions named brain and dura through the pia-arachnoid complex on
     // intact interface cells, a persistent compliant bilateral spring per area replacing the dura's unilateral rows
