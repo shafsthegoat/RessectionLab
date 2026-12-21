@@ -687,6 +687,7 @@ struct Soft::Impl {
     }
 
     std::int64_t maxElements = 8000;
+    bool anatomyRings = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
     bool searchSinglePiece = false;
@@ -3271,31 +3272,77 @@ struct Soft::Impl {
         const auto it = R.sheet ? R.pairs.find(source) : R.pairs.end();
         bool incumbent = false;
         Vec3 q;
-        for (std::int64_t ring = 0; ring <= reach; ++ring) {
-            if (ring > 0) {
-                const double bound = (static_cast<double>(ring) - .875) * sigmaMin * (1. - 1e-12);
-                if (best < bound || bound - s >= ANATOMY_MARGIN_MM + travel) break;
-            }
-            for (std::int64_t di = -ring; di <= ring; ++di)
-                for (std::int64_t dj = -ring; dj <= ring; ++dj)
-                    for (std::int64_t dk = -ring; dk <= ring; ++dk) {
-                        if (std::max({std::llabs(di), std::llabs(dj), std::llabs(dk)}) != ring) continue;
-                        const std::int64_t i = at[0] + di, j = at[1] + dj, kk = at[2] + dk;
-                        if (i < 0 || j < 0 || kk < 0 || i >= sh[0] || j >= sh[1] || kk >= sh[2]) continue;
-                        const auto n = cell_of(i, j, kk);
-                        if (!other(n)) continue;
-                        const auto mask = grid.mask(n);
-                        for (int t = 0; t < GRID_SAMPLES; ++t)
-                            if ((mask >> t) & 1u) {
-                                const Vec3 y2 = grid.sample_centre(n, t);
-                                const double d = norm(p - y2);
-                                const std::array<std::int64_t, 4> key{di, dj, dk, t};
-                                const bool previous = it != R.pairs.end() && it->second.target == GRID_SAMPLES*n + t;
-                                if (d < best || (d == best && (previous != incumbent ? previous : key < bestKey))) {
-                                    best = d; q = y2; bestKey = key; incumbent = previous;
-                                }
-                            }
+        const auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t kk) {
+            const auto n = cell_of(i, j, kk);
+            if (!other(n)) return;
+            const auto mask = grid.mask(n);
+            for (int t = 0; t < GRID_SAMPLES; ++t)
+                if ((mask >> t) & 1u) {
+                    const Vec3 y2 = grid.sample_centre(n, t);
+                    const double d = norm(p - y2);
+                    const std::array<std::int64_t, 4> key{i - at[0], j - at[1], kk - at[2], t};
+                    const bool previous = it != R.pairs.end() && it->second.target == GRID_SAMPLES*n + t;
+                    if (d < best || (d == best && (previous != incumbent ? previous : key < bestKey))) {
+                        best = d; q = y2; bestKey = key; incumbent = previous;
                     }
+                }
+        };
+        if (reach > 2 && !anatomyRings) {
+            // A fast-moving or newly unsupported fragment can ask for
+            // hundreds of rings, even outside the grid. Search the same
+            // cube clipped to the image. The distance to any centre in a
+            // voxel box is at least the distance to that box (including
+            // the outermost sub-samples) times the smallest singular value.
+            // Visit the nearer half first. Keep equal distances for the
+            // historical cell order and the sheet's incumbent on a tie.
+            using BoxEnd = std::array<std::int64_t,3>;
+            BoxEnd lo, hi;
+            const double x[3] = {vox.x,vox.y,vox.z};
+            for (int i=0; i<3; ++i) {
+                lo[i] = std::max<std::int64_t>(0,at[i]-reach);
+                hi[i] = std::min<std::int64_t>(sh[i]-1,at[i]+reach);
+                if (lo[i] > hi[i]) return false;
+            }
+            const auto search = [&](auto&& self, BoxEnd a, BoxEnd b) -> void {
+                int axis = 0;
+                double d2 = 0.;
+                for (int i=0; i<3; ++i) {
+                    const auto delta = std::max({0.,a[i]-.375-x[i],x[i]-b[i]-.375});
+                    d2 += delta*delta;
+                    if (b[i]-a[i] > b[axis]-a[axis]) axis = i;
+                }
+                const double lower = std::sqrt(d2)*sigmaMin*(1.-1e-12);
+                if (lower > best || lower-s >= ANATOMY_MARGIN_MM+travel) return;
+                if (b[axis]-a[axis] < 4) {
+                    for (auto i=a[0]; i<=b[0]; ++i)
+                        for (auto j=a[1]; j<=b[1]; ++j)
+                            for (auto k=a[2]; k<=b[2]; ++k) visit(i,j,k);
+                    return;
+                }
+                const auto mid = (a[axis]+b[axis])/2;
+                auto left=b, right=a;
+                left[axis]=mid;
+                right[axis]=mid+1;
+                const bool first = x[axis] <= mid+.5;
+                self(self,first ? a : right, first ? left : b);
+                self(self,first ? right : a, first ? b : left);
+            };
+            search(search,lo,hi);
+        } else {
+            for (std::int64_t ring = 0; ring <= reach; ++ring) {
+                if (ring > 0) {
+                    const double bound = (static_cast<double>(ring) - .875) * sigmaMin * (1. - 1e-12);
+                    if (best < bound || bound - s >= ANATOMY_MARGIN_MM + travel) break;
+                }
+                for (std::int64_t di = -ring; di <= ring; ++di)
+                    for (std::int64_t dj = -ring; dj <= ring; ++dj)
+                        for (std::int64_t dk = -ring; dk <= ring; ++dk) {
+                            if (std::max({std::llabs(di), std::llabs(dj), std::llabs(dk)}) != ring) continue;
+                            const std::int64_t i = at[0] + di, j = at[1] + dj, kk = at[2] + dk;
+                            if (i < 0 || j < 0 || kk < 0 || i >= sh[0] || j >= sh[1] || kk >= sh[2]) continue;
+                            visit(i,j,kk);
+                        }
+            }
         }
         if (!(best - s < ANATOMY_MARGIN_MM + travel)) return false;
         if (R.sheet) {
@@ -4019,6 +4066,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->immediate = names.find(",soft-immediate-region,") != std::string::npos;
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
+        impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;

@@ -1549,6 +1549,36 @@ def test_sheet_revision_reproduces_cantilever_and_affine_patch(layer):
     np.testing.assert_allclose(s.nodes(layer)['u'], rest @ grad.T, atol=1e-9)
 
 
+@pytest.mark.parametrize('sheet', [1, 2])
+def test_anatomy_box_search_matches_full_rings_outside_the_image(monkeypatch, sheet):
+    # Shift the entire fixed sheet past a trimmed bone surface and beyond
+    # the image. The second tick after a shift searches with the entering
+    # velocity. Include a tie between samples and a cell erased in flight.
+    def floor(labels):
+        labels[:, :, 3] = 2
+
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_SHEET', str(sheet))
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w, s = coupon((4, 4, 1), cells_per_element=1, young=70e6, nu=.45, region_name='dura',
+                      extra_labels=floor, gravity=(0., 0., -9.81))
+        s.declare('dura', (2., 2., .5), (4., 4., 1.))
+        s.set_density('dura', [1040.])
+        out = []
+        for j, dx in enumerate((0., 10., 9.5, -10., -9.5, 0., 0.)):
+            s.set_dirichlet('dura', 1, (2., 2., .5), (3., 3., 1.), (dx, 0., 0.))
+            if j == 4:
+                w.grid.clear_solid(dict(kind='box', centre=[-3.5, 1., -.5], half=[.7]*3, axes=EYE), ['bone'])
+            w.tick()
+            r = s.report('dura')
+            assert r['converged']
+            out.append((w.digest(), r['anatomyRows'], r['anatomyActive'], r['anatomyForceN']))
+        assert out[2][1] > 0 and out[4][1] > 0
+        return out
+
+    assert run('') == run('soft-anatomy-rings')
+
+
 def test_sheet_pairs_restore_on_load_and_are_released_on_separation(monkeypatch):
     def floor(labels):
         labels[:, :, 3] = 2

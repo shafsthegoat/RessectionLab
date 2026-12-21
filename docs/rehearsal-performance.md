@@ -16562,6 +16562,27 @@ a cut. It reports the accepted prefix and the stopped runs and
 fails the case. For sheet 2, dura h/2 stopped after tearing on step
 111 with relative residual 0.00814.
 
+**Anatomy search repair.** The recorded off-plan scalpel pass now
+runs at 40.0 ticks/s over every modelled 10 s window inside ticks
+17,500–17,999. Four workers, load 2.94–3.21, swap 3,909 MiB.
+Over the 105 slow ticks, mean/p95/max are 20.04/21.45/33.15 ms,
+two over 25 ms. Anatomy averages 17.15 ms. The entire 29,454-tick
+opening has p95 18.29 ms and still has a 35.7 ticks/s window elsewhere.
+The original digest `f2ea3dab` is unchanged, including the unrealistic
+displacement. This performance change is independent of sheet revision.
+
+For radii greater than two voxels, intersect the original query cube
+with the image and bisect its longest side, visiting the nearer half
+first. A lower bound on the distance to any retained sample is the
+distance in voxels to the box of possible centres times the smallest
+singular value of the affine's linear part. Prune boxes beyond the row
+margin plus travel and sample radius, or strictly farther than the best
+sample. The same eligibility and tie tests still decide every row.
+The traversal uses logarithmic stack space and no cache. Select the
+original nested rings with `RESECTIONLAB_REFERENCE_PATHS=soft-anatomy-rings`.
+[Both sheet laws](../tests/test_physics_soft.py) compare every digest
+through a sweep out of the image and back past an edited surface.
+
 ## First drawn contact (A14, December 20)
 
 For each native cut the first draw already has the registered cortical
