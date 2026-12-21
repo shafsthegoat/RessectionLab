@@ -59,6 +59,8 @@ machines with at least six performance cores. Unpaced worlds and explicit replay
 Earlier controls include ``soft-scalar-kernels``,
 ``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
 ``cutting-per-row-puncture``, ``cutting-scan-heat`` and ``fluid-damage-lookup`` for the previous paths.
+F7 (``fluid-wounds-awake``, ``fluid-no-hold``, ``fluid-cold-start``): any unsealed wound keeps the fluid field awake; the pool is never
+carried (``fluidSteadyRevision`` 0); the pressure solve starts without the carried conduit set (``fluidSolveRevision`` 0).
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.

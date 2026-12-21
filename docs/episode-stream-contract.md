@@ -143,6 +143,15 @@ and CSF mm³, residual mm³ (always 0), electrical J, coagulated cells) and `coa
 cell; Ω ≥ 1 is coagulated, also bit 64 of `injuryV1`). Input effects of a hand whose suction or irrigation changed
 the liquid carry `aspiratedMm3` and `liquidChanged`.
 
+**Changed rows only (F7).** `woundsV1` is written when its content changed, not on every tick of a moving wound or a
+flowing one whose reports did not change. `coagulationV1` rows are written again when the dose moved by a thousandth
+since the row was last written, or crossed 1. `temperatureV1` is keyed upserts and deletions (FULL on the first tick and
+after a restore): a warm cell's row is written again when its temperature moved by 0.05 K, its degree-seconds by 1/64
+(floor 0.05 K s) or its seconds at or above 47 °C by 0.5 s since it was last written, and a cell that cooled out of the
+field is deleted, so a reader's copy lags the world by less than one quantum of each. A tick on which nothing moved that
+far publishes none of these fields. The state and its digest are not affected, and a pool the fluid family carries
+(`fluidSteadyRevision` 1) publishes no `fluid` rows.
+
 **On the stream (unit D2).** The native families the renderer draws travel as typed keyed FIELD records under
 their native names and row layouts: `fluidSpeciesV1` (id 8, F64 × 3), `woundsV1` (id 9, F64 × 12), `coagulationV1`
 (id 10, F64 × 1), `rigidBodies` (id 11, F64 × 13: body id → centre of mass RAS mm, unit quaternion x, y, z, w,
