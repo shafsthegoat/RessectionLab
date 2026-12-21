@@ -1100,6 +1100,28 @@ def test_unloading_an_edge_while_steering_reports_no_force_in_free_flight():
     assert free == 8
 
 
+def test_recovery_speed_is_bounded_and_archived():
+    scene = scene_of((8, 8, 8), tools=[dict(id='probe', toolShape=sphere(1.))])
+    w = native.World(scene)
+    assert w.contact.parameters()['recoveryMmPerS'] == 2.
+    contact = native.Runner(scene, {}, real_time=False, prime=False).contact_parameters
+    assert contact['recoveryMmPerS'] == 2. and tuple(contact['recoveryRangeMmPerS']) == (0., 10.)
+    assert contact['recoveryProvenance'].startswith('ASSUMED')
+    start = w.snapshot()
+    for speed in (-.1, 10.1, np.nan, np.inf):
+        with pytest.raises(ValueError, match='recoveryMmPerS'):
+            w.contact.set_parameters({'recoveryMmPerS': speed})
+        assert w.snapshot() == start
+    w.contact.set_parameters({'recoveryMmPerS': 0.})
+    unloaded = w.snapshot()
+    w.contact.set_parameters({'recoveryMmPerS': 10.})
+    assert w.snapshot() != unloaded != start
+    w.restore(unloaded)
+    assert w.contact.parameters()['recoveryMmPerS'] == 0.
+    w.restore(start)
+    assert w.contact.parameters()['recoveryMmPerS'] == 2.
+
+
 def test_contact_archives_reject_invalid_law_and_surface():
     import struct
     w, _ = bone_world(rate=40)

@@ -349,6 +349,40 @@ def test_paced_run_and_replayed_command_log_give_the_same_state():
 
 
 # --- pacing, pause, and no Python in the tick ----------------------------------------------------------------------
+def test_boundary_reads_measure_only_the_time_owed_by_the_next_tick():
+    def read(runner):
+        runner.stroke_query('right', 'dissector', [6., 0., -5.], IDENTITY, [0., 0., 1.], None, None,
+                            np.empty((0, 3)), np.empty((0, 4)), np.empty(0))
+
+    with native.Runner(_scene(), _hands(), RATE, real_time=True, measure_latency=True) as runner:
+        runner.post({'command': 'pause'})
+        deadline = time.monotonic() + 2.
+        while not runner.paused:
+            assert time.monotonic() < deadline
+            time.sleep(.001)
+        before = runner.snapshot()
+        read(runner)
+        assert runner.snapshot() == before
+        paused = runner.stats()
+        assert paused['worldReads'] == 1 and paused['readLateMs'] == 0.
+        runner.post({'command': 'resume'})
+        for _ in range(20):
+            read(runner)
+        runner.wait_frame(runner.revision, 2.)
+        runner.stop()
+        rows = runner.take_timings()
+        stats = runner.stats()
+        assert stats['worldReads'] == 21 and stats['readMs'] >= stats['readMaxMs'] > 0.
+        assert sum(r['readMs'] for r in rows) == pytest.approx(stats['readMs'] - paused['readMs'])
+        assert sum(r['readLateMs'] for r in rows) == pytest.approx(stats['readLateMs'])
+        assert stats['readDelayedTicks'] == sum(r['readLateMs'] > 0. for r in rows)
+        for row in rows:
+            assert 0. <= row['readLateMs'] <= row['readMs']
+            assert row['tickMs'] == row['workMs'] + row['readLateMs']
+        assert stats['overruns'] == sum(r['tickMs'] > stats['overrunMs'] for r in rows)
+        assert stats['recentTickMs'] == [r['tickMs'] for r in rows]
+
+
 def test_pause_flag_never_precedes_the_published_control_frame():
     """A Reset after observing Pause must not see the earlier pause frame as its own reply."""
     with native.Runner(_scene(), _hands(), RATE, real_time=True) as runner:

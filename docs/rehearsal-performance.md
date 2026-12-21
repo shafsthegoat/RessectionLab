@@ -15043,6 +15043,19 @@ query (2.5 ms) and the per-row stiff gathers (about 12 ms). A native
 `choose_stroke`, or a batch of owner, centre and capsule-penetration reads,
 is the next step.
 
+**D2 timing correction for Q1b.** The session summary's stats report
+`worldReads`, total `readMs`, `readMaxMs`, `readDelayedTicks` and total
+`readLateMs`. A read may fit entirely before the next tick is due.
+Only its portion past that deadline delays the tick. The latency trace
+adds only `readLateMs` to tick time, percentiles and overruns.
+`nativeLatency.reads` lists affected revisions with `readMs`, `workMs`
+and `readLateMs` so the family times remain additive. Paused reads count
+in the summary and add no delay on resume. Tick start and completion
+timestamps and throughput still measure wall time. Neither the readings
+nor the stiff-cell cache enter world state. The cache holds just the
+current scene and class mask, with in-flight readers retaining their
+references through replacement. See [runner checks](../tests/test_physics_world.py).
+
 **Q1b (December 20): the native query, on the tick thread.** `stroke_query.cpp`
 ports `choose_stroke_reference` operation by operation: no fused multiply-add,
 NumPy's einsum order for a sample's depth along an axis (the second product
@@ -16436,18 +16449,6 @@ also counts rejected substeps, so use `fallback` for actual stops.
   replace that starting geometry. Count the rejection either way,
   advance no time or dose and leave the region awake for dynamics.
   A guarded impact may still retry on its backing.
-* A dynamic failure after all retries triggers a fully inelastic stop
-  at the entering deformation on the current topology. No velocity or
-  trial pressure survives. An external constraint supplies the stopping
-  impulse, so this loses momentum and kinetic energy. No work is done
-  during the ensuing hold. This is an ASSUMED numerical safety measure,
-  not tissue behavior. Maxwell memories relax for the whole dt with
-  the existing backward Euler law. Strain dose accrues on the held
-  field. No material tear is inferred from the rejected trial.
-* Only a transaction that can commit in stages needs a checkpoint.
-  Both halves of a free-piece step and all partners of a layer solve
-  succeed or roll back together, including history, strain dose,
-  relaxation and cached pairs. A failed region stays awake.
 * Revision 3 adds one cold restart before arrest, only on a failed
   ordinary linear solve with solver 1 and an unchanged pressure set.
   A shallow hierarchy can underestimate the spectral edge. Use the
@@ -16466,6 +16467,18 @@ also counts rejected substeps, so use `fallback` for actual stops.
   All 80 and 489 steps converged. Indentation reached 3.85 mm with
   no clearing (reaction below 0.00005 N). B1 carried 3.6, 1.8 then
   0 N. Counts include no relaxed tolerance or accepted failed state.
+* A dynamic failure after all retries triggers a fully inelastic stop
+  at the entering deformation on the current topology. No velocity or
+  trial pressure survives. An external constraint supplies the stopping
+  impulse, so this loses momentum and kinetic energy. No work is done
+  during the ensuing hold. This is an ASSUMED numerical safety measure,
+  not tissue behavior. Maxwell memories relax for the whole dt with
+  the existing backward Euler law. Strain dose accrues on the held
+  field. No material tear is inferred from the rejected trial.
+* Only a transaction that can commit in stages needs a checkpoint.
+  Both halves of a free-piece step and all partners of a layer solve
+  succeed or roll back together, including history, strain dose,
+  relaxation and cached pairs. A failed region stays awake.
   [Runner statistics](episode-stream-contract.md) count stops even
   when intermediate frames are skipped.
 

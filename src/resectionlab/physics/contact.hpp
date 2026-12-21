@@ -81,6 +81,10 @@ struct ContactParameters {
     // this of the solid's true clearance (``RESECTIONLAB_REFERENCE_PATHS=contact-p2a-rows``: a fresh plane per tick and
     // P2a's merge above 1024 rows).
     double planeToleranceMm = .01;
+    // ASSUMED research range 0–10 mm/s for unloading a blocked or held tool.
+    // Zero permits only commanded travel. No measured hand recovery data.
+    static constexpr double maxRecoveryMmPerS = 10.;
+    double recoveryMmPerS = 2.;
 };
 
 // One solid of a posed tool: a capsule or a flat-ended cylinder (closed, or open with an inner radius; tool_solids
@@ -124,11 +128,11 @@ struct HandContact {
 class Contact : public Family {
     friend class Rigid;
 public:
-    static constexpr std::uint32_t VERSION = 8;  // 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 9;  // 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
+    std::uint32_t version() const override { return declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -232,6 +236,7 @@ private:
     PlaneSet* planes_for(std::uint64_t owner, int region);
 
     std::shared_ptr<const Scene> scene_;
+    bool declaredRecovery_ = true;
     bool factorSolver_ = false, recover_ = true, bodyReaction_ = true, unloadOnly_ = true;
     std::array<bool,2> unloading_{};  // current tick only
     ContactParameters params_;

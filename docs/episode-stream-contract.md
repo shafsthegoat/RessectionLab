@@ -548,6 +548,13 @@ elements. [Revision 2](rehearsal-performance.md#thin-stiff-layers-d2-december-20
 also records the last converged anatomical contact pairs and their active
 flags in Soft archive 17. The optional free-piece law is independent.
 
+The started event's `nativeWorld.contactParameters` reports
+`recoveryMmPerS`, `recoveryRangeMmPerS` and `recoveryProvenance` on
+worlds with the unloading law. The ASSUMED range is 0–10 mm/s, from
+command travel alone to an extra 0.25 mm per 40 Hz tick. This is a
+sensitivity interval, with no measured hand recovery rate. Contact 9
+stores the value. Contact 8 retains the implicit 2 mm/s.
+
 The started event's `nativeWorld.bodySoftRevision` reports the runner's
 actual baseline, including a resumed world. Revision 1 collides with the
 retained material without loading soft tissue. Revision 2 loads and
@@ -556,8 +563,9 @@ linear patch with swept collision behind it. Detached islands, Ogden
 and layered solves, hand sweeps admitted before the soft solve and
 rejected impact trials use retained support. The experimental indicator
 does not mean the tool is currently loading tissue.
-Rigid archive 8 stores this value
-even in an empty world. Versions 6 and 7 imply 2. Older archives imply 1.
+Rigid archive 8 stores this value even in an empty world. It also
+admits motion against rigid bodies before tissue rows and clips cutting
+edges against bodies under one-way support. Versions 6 and 7 imply 2. Older archives imply 1.
 A fresh Sandbox selects 1 unless `RESECTIONLAB_NATIVE_BODY_SOFT` is 2 or 3.
 For a transitional recording with no initial Rigid section, Contact 7
 identifies Rigid 7. Contact 6 ran with Rigid 4, 5 and 6. Replay reads

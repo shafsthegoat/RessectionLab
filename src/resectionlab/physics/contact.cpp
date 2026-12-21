@@ -278,6 +278,12 @@ void Contact::set_parameters(const ContactParameters& p) {
         !std::isfinite(p.rowMarginMm + p.searchMarginMm + p.penaltyCoefficient + p.recentreMm + p.regionHalfMm.x +
                        p.regionHalfMm.y + p.regionHalfMm.z + p.planeToleranceMm))
         invalid("parameters");
+    if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
+        invalid("recoveryMmPerS must be in [0, 10]");
+    if (p.recoveryMmPerS != params_.recoveryMmPerS) {
+        if (!unloadOnly_) invalid("recovery parameter requires the unloading law");
+        declaredRecovery_ = true;
+    }
     if (p.lawRevision != params_.lawRevision || p.surfaceRevision != params_.surfaceRevision) {
         scans_.clear();
         rowCache_.clear();
@@ -311,6 +317,7 @@ void Contact::save(Writer& w) const {
     w.vec3(params_.regionHalfMm);
     w.f64(params_.recentreMm);
     w.f64(params_.planeToleranceMm);
+    if (declaredRecovery_) w.f64(params_.recoveryMmPerS);
     for (const auto& h : hands_) h.save(w);
     if (bodyReaction_) for (const auto& h : hands_) w.vec3(h.rigidReaction);
     w.boolean(boxDeclared_);
@@ -342,6 +349,7 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
+    declaredRecovery_ = version >= 9;
     unloadOnly_ = version >= 8;
     bodyReaction_ = version >= 7;
     recover_ = version >= 6;
@@ -365,6 +373,11 @@ void Contact::load(Reader& r, std::uint32_t version) {
     if (version >= 2) p.planeToleranceMm = r.f64();
     // A version-1 archive's budget (P2a: 1024) is the retired merge threshold; S5's is the default.
     else p.rowBudget = ContactParameters{}.rowBudget;
+    if (declaredRecovery_) {
+        p.recoveryMmPerS = r.f64();
+        if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
+            throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: recoveryMmPerS");
+    }
     std::array<HandContact, 2> hands;
     for (auto& h : hands) h.load(r);
     if (bodyReaction_) for (auto& h : hands) h.rigidReaction = r.vec3();
@@ -1507,9 +1520,8 @@ void Contact::after_hands(World& world, double dt) {
         if (unloadOnly_) {
             // Archive 8. Only limit the return of a spring deflected by an
             // obstacle. The ordinary tissue admittance keeps its own response.
-            // Recovery in addition to hand travel is ASSUMED 2 mm/s.
             if (!edge && c.contact && (c.stiff || c.tool || holding)) {
-                const double step = norm(command.position - (from.position + c.offset)) + 2.*dt;
+                const double step = norm(command.position - (from.position + c.offset)) + params_.recoveryMmPerS*dt;
                 const Vec3 travel = target.position - from.position;
                 if (dot(travel,c.offset) > 0. && norm(travel) > step) {
                     target.position = from.position + step*unit(travel);

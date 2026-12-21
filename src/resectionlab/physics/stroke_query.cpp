@@ -145,20 +145,25 @@ std::vector<double> linspace_tail(double start, double stop, long num) {
     return y;
 }
 
-// The stiff cells of the scene by block of BLOCK voxels a side, found when first asked for and remembered for the life of the scene (keyed by
+// The stiff cells of the scene by block of BLOCK voxels a side, found when first asked for and remembered for the current scene (keyed by
 // its digest): a function of the scene's labels alone, so it holds no state of the world. Only the tick thread of a world asks (an
 // unpaced runner's caller thread otherwise), and the lock covers the odd second thread.
 constexpr std::int64_t BLOCK = 8;
 
 class StiffBlocks {
 public:
-    static StiffBlocks& of(const Scene& scene, std::uint32_t classes) {
+    // A concurrent query keeps its own reference across an eviction.
+    static std::shared_ptr<StiffBlocks> of(const Scene& scene, std::uint32_t classes) {
         static std::mutex guard;
-        static std::map<std::pair<std::string, std::uint32_t>, std::unique_ptr<StiffBlocks>> all;
+        static std::string digest;
+        static std::shared_ptr<StiffBlocks> current;
         std::lock_guard<std::mutex> lock(guard);
-        auto& slot = all[{scene.digest(), classes}];
-        if (!slot) slot.reset(new StiffBlocks(scene, classes));
-        return *slot;
+        if (!current || digest != scene.digest() || classes != current->classes_) {
+            auto replacement = std::shared_ptr<StiffBlocks>(new StiffBlocks(scene, classes));
+            digest = scene.digest();
+            current = std::move(replacement);
+        }
+        return current;
     }
 
     // The stiff cells of block (bi, bj, bk).
@@ -278,8 +283,8 @@ private:
                 vmax[i] = std::max(vmax[i], c[i]);
             }
         }
-        auto& blocks = StiffBlocks::of(scene, classes_);
-        const auto nb = blocks.blocks();
+        const auto blocks = StiffBlocks::of(scene, classes_);
+        const auto nb = blocks->blocks();
         std::int64_t from[3], to[3];
         for (int i = 0; i < 3; ++i) {
             from[i] = std::max<std::int64_t>(0, static_cast<std::int64_t>(std::floor(vmin[i] - 1)) / BLOCK);
@@ -292,7 +297,7 @@ private:
                     const Vec3 middle = scene.to_ras({(bi + .5) * BLOCK - .5, (bj + .5) * BLOCK - .5, (bk + .5) * BLOCK - .5});
                     const double tm = span < 1e-12 ? 0. : clip(dot3(middle - a, ab) / span, 0., 1.);
                     if (seq_norm(middle - (a + ab * tm)) > block_reach) continue;
-                    for (const std::int64_t cell : blocks.cells(scene, *grid_, bi, bj, bk)) {
+                    for (const std::int64_t cell : blocks->cells(scene, *grid_, bi, bj, bk)) {
                         const auto ijk = grid_->index(cell);
                         const Vec3 centre = scene.to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])});
                         const double t = span < 1e-12 ? 0. : clip(dot3(centre - a, ab) / span, 0., 1.);

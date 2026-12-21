@@ -105,6 +105,7 @@ def test_started_carries_every_key_the_python_episode_sends_but_the_material_wal
                                                        'continuesWorld', 'keptStart', 'startTimings'}
     world = native_started['nativeWorld']
     assert world['bodySoftRevision'] == 1
+    assert world['contactParameters'] == {}  # thermal fixture has no material grid
     assert world['sheetRevision'] == 1
     assert world['schema'] == 'resectionlab.native-world-display.v1' and 'rigidBodies' in world['fields']
     assert world['gravityRasUnit'] is None or abs(np.linalg.norm(world['gravityRasUnit']) - 1) < 1e-12

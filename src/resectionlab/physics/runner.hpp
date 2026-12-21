@@ -105,6 +105,8 @@ struct Frame {
 struct Stats {
     std::uint64_t softFallbackTicks = 0, softFallbacks = 0, softRejectedSettles = 0;
     std::uint64_t ticks = 0, overruns = 0, commands = 0, resets = 0;
+    std::uint64_t worldReads = 0, readDelayedTicks = 0;
+    double readMs = 0., readMaxMs = 0., readLateMs = 0.;
     std::int64_t maxBehindTicks = 0;
     double pausedWallSeconds = 0., wallSeconds = 0., simSeconds = 0.;
     double tickMsP50 = 0., tickMsP95 = 0., tickMsMax = 0., tickMsMean = 0.;
@@ -117,6 +119,7 @@ public:
     // ``prime`` (S4 START-UP): the world's first activation and settle run here, before the baseline is taken and
     // before the first paced tick (``prime_ms`` reports their wall time), so tick 1 is an ordinary tick.
     Runner(std::unique_ptr<World> world, bool real_time, bool measure_latency = false, bool prime = true);
+    double recovery_speed() const { return recoverySpeed_; }
     std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
     std::uint32_t failure_revision() const { return failureRevision_; }
     std::uint32_t sheet_revision() const { return sheetRevision_; }
@@ -186,6 +189,8 @@ private:
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
     void answer_read(Item& item);
+    void timed_read(const std::function<void(const World&)>& read, bool paced);
+    clock::time_point due() const;
     void publish(std::shared_ptr<Frame> frame);
     void publish_control();
     void publish_fields(std::uint64_t revision, bool full);
@@ -195,6 +200,7 @@ private:
     const bool real_time_;
     double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
     std::uint64_t baselineRejectedSettles_ = 0;
+    double recoverySpeed_ = -1.;    // absent before Contact 8
     std::uint32_t bodySoftRevision_ = 1, sheetRevision_ = 1, failureRevision_ = 0;
     double primeMs_ = 0.;
     std::string baseline_;
@@ -225,6 +231,8 @@ private:
     // Tick-thread state (or caller-thread state in unpaced mode).
     clock::time_point start_, anchor_, pause_start_;
     std::uint64_t anchor_revision_ = 0;
+    double pendingReadMs_ = 0., pendingReadLateMs_ = 0.;
+    std::mutex offline_mu_;   // unpaced reads and stepping share the caller-owned world
     std::int64_t last_applied_ = 0;
     std::uint64_t serial_ = 0;   // the tick thread's (or the stepping caller's) publication count
 

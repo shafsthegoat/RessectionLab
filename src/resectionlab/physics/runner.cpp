@@ -154,6 +154,8 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
         primeMs_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     }
     bodySoftRevision_ = world_->find<Rigid>()->body_soft_revision();
+    if (const auto* c = world_->find<Contact>(); c && c->version() >= 8)
+        recoverySpeed_ = c->parameters().recoveryMmPerS;
     if (const auto* soft = world_->find<Soft>()) {
         sheetRevision_ = soft->parameters().sheetRevision;
         failureRevision_ = soft->parameters().failureRevision;
@@ -210,6 +212,7 @@ void Runner::stop() {
 
 std::uint64_t Runner::step(std::uint64_t n) {
     if (real_time_) throw std::logic_error("PHYSICS_RUNNER_PACED: step() is for unpaced runners");
+    std::lock_guard<std::mutex> single(offline_mu_);
     std::uint64_t ran = 0;
     for (std::uint64_t i = 0; i < n; ++i) {
         std::vector<Item> items;
@@ -224,9 +227,13 @@ std::uint64_t Runner::step(std::uint64_t n) {
     return ran;
 }
 
+Runner::clock::time_point Runner::due() const {
+    const double owed = static_cast<double>(revision_.load() - anchor_revision_) / rate_;
+    return anchor_ + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(owed));
+}
+
 void Runner::loop() {
     thread_id_ = os_thread_id();
-    const double rate = rate_;
     for (;;) {
         std::vector<Item> items;
         {
@@ -241,10 +248,9 @@ void Runner::loop() {
                     continue;
                 }
                 // Tick n is due at anchor + n / rate (n counted from the anchor): owed ticks run back to back.
-                const double owed = static_cast<double>(revision_.load() - anchor_revision_) / rate;
-                const auto due = anchor_ + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(owed));
-                if (clock::now() >= due) break;
-                mail_cv_.wait_until(lock, due);
+                const auto next = due();
+                if (clock::now() >= next) break;
+                mail_cv_.wait_until(lock, next);
             }
         }
         if (!items.empty()) {
@@ -270,9 +276,31 @@ void Runner::loop() {
     frame_cv_.notify_all();
 }
 
+void Runner::timed_read(const std::function<void(const World&)>& read, bool paced) {
+    const auto start = clock::now();
+    std::exception_ptr failure;
+    try { read(*world_); } catch (...) { failure = std::current_exception(); }
+    const auto end = clock::now();
+    using Ms = std::chrono::duration<double, std::milli>;
+    const double elapsed = Ms(end-start).count();
+    if (paced && !paused_) {
+        // Count only the part past the due time. Separate reads do not
+        // overlap, and lateness already owed by a previous tick is excluded.
+        pendingReadMs_ += elapsed;
+        pendingReadLateMs_ += std::max(0., Ms(end - std::max(start,due())).count());
+    }
+    {
+        std::lock_guard<std::mutex> lock(log_mu_);
+        ++stats_.worldReads;
+        stats_.readMs += elapsed;
+        stats_.readMaxMs = std::max(stats_.readMaxMs,elapsed);
+    }
+    if (failure) std::rethrow_exception(failure);
+}
+
 void Runner::answer_read(Item& item) {
     try {
-        item.read(*world_);
+        timed_read(item.read, real_time_ && running_);
         item.read_done->set_value();
     } catch (...) {
         item.read_done->set_exception(std::current_exception());
@@ -313,6 +341,7 @@ bool Runner::apply(std::vector<Item>& items) {
                 // Re-anchor: the next tick is due now; neither the pause nor any earlier lag is owed.
                 anchor_ = now;
                 anchor_revision_ = revision_.load();
+                pendingReadMs_ = pendingReadLateMs_ = 0.;
                 break;
             case Command::Kind::Reset:
                 world_->restore(baseline_);
@@ -365,7 +394,8 @@ void Runner::run_tick() {
     frame->events = std::move(result.events);
     frame->holdEnds = std::move(result.holdEnds);
     frame->lastAppliedInputSeq = last_applied_;
-    frame->tickMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double workMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    frame->tickMs = workMs + pendingReadLateMs_;
     if (real_time_) {
         const double wall = std::chrono::duration<double>(t1 - anchor_).count();
         const double sim = static_cast<double>(revision - anchor_revision_) / rate;
@@ -391,6 +421,9 @@ void Runner::run_tick() {
             timing["softFallbacks"] = static_cast<double>(fallbacks);
             timing["softRejectedSettles"] = static_cast<double>(rejected);
             timing["tickMs"] = frame->tickMs;
+            timing["workMs"] = workMs;
+            timing["readMs"] = pendingReadMs_;
+            timing["readLateMs"] = pendingReadLateMs_;
             timing["endWall"] = frame->tickEndWall;
             timing["publish"] = std::chrono::duration<double, std::milli>(t1 - previous).count();
             // Diagnostic counts, sampled after the timed tick. A stall without
@@ -413,6 +446,9 @@ void Runner::run_tick() {
             timings_.push_back(std::move(timing));
         }
         stats_.ticks = revision;
+        stats_.readLateMs += pendingReadLateMs_;
+        stats_.readDelayedTicks += pendingReadLateMs_ > 0.;
+        pendingReadMs_ = pendingReadLateMs_ = 0.;
         stats_.overruns += frame->tickMs > OVERRUN_MS;
         stats_.maxBehindTicks = std::max(stats_.maxBehindTicks, frame->behindTicks);
         ring_[ring_next_ % TICK_MS_RING] = frame->tickMs;
@@ -511,10 +547,14 @@ std::shared_ptr<const Frame> Runner::wait_serial(std::uint64_t after_serial, dou
 }
 
 std::string Runner::snapshot() {
+    if (!real_time_) {
+        std::lock_guard<std::mutex> single(offline_mu_);
+        return world_->snapshot();
+    }
     std::future<std::string> answer;
     {
         std::lock_guard<std::mutex> lock(mail_mu_);
-        if (!real_time_ || !running_) return world_->snapshot();
+        if (!running_) return world_->snapshot();
         Item item;
         item.snapshot = std::make_shared<std::promise<std::string>>();
         answer = item.snapshot->get_future();
@@ -525,11 +565,16 @@ std::string Runner::snapshot() {
 }
 
 void Runner::read_world(const std::function<void(const World&)>& read) {
+    if (!real_time_) {
+        std::lock_guard<std::mutex> single(offline_mu_);
+        timed_read(read,false);
+        return;
+    }
     std::future<void> done;
     {
         std::lock_guard<std::mutex> lock(mail_mu_);
-        if (!real_time_ || !running_) {
-            read(*world_);
+        if (!running_) {
+            timed_read(read,false);
             return;
         }
         Item item;

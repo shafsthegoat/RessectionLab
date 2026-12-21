@@ -836,6 +836,7 @@ class NativeEpisodeRunner:
                 baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine))
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
+            started_event['nativeWorld']['contactParameters'] = runner.contact_parameters
             started_event['nativeWorld']['sheetRevision'] = runner.sheet_revision
             started_event['nativeWorld']['failureRevision'] = runner.failure_revision
             started_event['nativeWorld']['softRejectedSettles'] = runner.stats()['softRejectedSettles']
@@ -998,7 +999,17 @@ class _Publication:
             return {}
         frames, self.timings = self.timings, []
         credits, self.credits = self.credits, []
-        return {'nativeLatency': {'epochMs': self.owner._epoch_start * 1000., 'ticks': self.runner.take_timings(),
+        ticks = self.runner.take_timings()
+        # Keep each published tick additive. Only the part past the deadline
+        # contributes to tickMs. Full read cost is separate by revision.
+        reads = []
+        for tick in ticks:
+            cost = tick.pop('readMs', 0.)
+            work = tick.pop('workMs', None)
+            if cost:
+                reads.append({'revision': tick['revision'], 'workMs': work, 'readMs': cost,
+                              'readLateMs': tick['readLateMs']})
+        return {'nativeLatency': {'epochMs': self.owner._epoch_start * 1000., 'ticks': ticks, 'reads': reads,
                                   'frames': frames, 'credits': credits, 'retained': self._retained_fields()}}
 
     # -- loop -------------------------------------------------------------------------------------------------------
@@ -1699,7 +1710,8 @@ class _Publication:
                    'startPosition': self.start_actions, 'installedStateId': None,
                    'stats': {key: stats[key] for key in ('ticks', 'overruns', 'commands', 'resets', 'maxBehindTicks',
                                                          'pausedWallSeconds', 'wallSeconds', 'simSeconds',
-                                                         'pythonEntries', 'tickMs')}}
+                                                         'pythonEntries', 'tickMs', 'worldReads', 'readMs',
+                                                         'readMaxMs', 'readDelayedTicks', 'readLateMs')}}
         if failure is not None:
             summary['failure'] = {'code': getattr(failure, 'code', 'EPISODE_TICK_FAILED'),
                                   'message': str(failure)[:500], 'lastCommittedStateId': self.state_id,

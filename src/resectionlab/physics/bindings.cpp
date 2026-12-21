@@ -1766,6 +1766,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["rowBudget"] = p.rowBudget; d["autoRegion"] = p.autoRegion;
                 d["regionHalfMm"] = vec_tuple(p.regionHalfMm); d["recentreMm"] = p.recentreMm;
                 d["planeToleranceMm"] = p.planeToleranceMm;
+                if (c.version() >= 8) d["recoveryMmPerS"] = p.recoveryMmPerS;
                 return d;
             })
             .def("set_parameters", [vec_of](Contact& c, py::dict d) {
@@ -1782,6 +1783,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "autoRegion") p.autoRegion = item.second.cast<bool>();
                     else if (key == "regionHalfMm") p.regionHalfMm = vec_of(item.second, "region half widths");
                     else if (key == "recentreMm") p.recentreMm = item.second.cast<double>();
+                    else if (key == "recoveryMmPerS") p.recoveryMmPerS = item.second.cast<double>();
                     else if (key == "planeToleranceMm") p.planeToleranceMm = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_CONTACT_INVALID: unknown parameter " + key);
                 }
@@ -2254,6 +2256,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
              py::arg("prime") = true)
         .def_property_readonly("prime_ms", &Runner::prime_ms)
         .def_property_readonly("body_soft_revision", &Runner::body_soft_revision)
+        .def_property_readonly("contact_parameters", [](const Runner& r) {
+            py::dict d;
+            if (r.recovery_speed() >= 0.) {
+                d["recoveryMmPerS"] = r.recovery_speed();
+                d["recoveryRangeMmPerS"] = py::make_tuple(0., ContactParameters::maxRecoveryMmPerS);
+                d["recoveryProvenance"] = "ASSUMED: research sensitivity range, hand unloading rate not measured";
+            }
+            return d;
+        })
         .def_property_readonly("sheet_revision", &Runner::sheet_revision)
         .def_property_readonly("failure_revision", &Runner::failure_revision)
         .def("take_timings", &Runner::take_timings)
@@ -2365,6 +2376,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
             d["ticks"] = s.ticks;
             d["primeMs"] = r.prime_ms();
             d["overruns"] = s.overruns;
+            d["worldReads"] = s.worldReads;
+            d["readMs"] = s.readMs;
+            d["readMaxMs"] = s.readMaxMs;
+            d["readDelayedTicks"] = s.readDelayedTicks;
+            d["readLateMs"] = s.readLateMs;
             d["softFallbackTicks"] = s.softFallbackTicks;
             d["softFallbacks"] = s.softFallbacks;
             d["softRejectedSettles"] = s.softRejectedSettles;
