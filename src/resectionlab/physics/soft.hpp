@@ -36,6 +36,13 @@
 // velocity arrested, passive relaxation and strain dose, no trial reactions or tear. Coupled
 // partners and split intervals roll back together. A failed settle retries one bounded
 // gravity load from the entering field and leaves the region awake. Older archives retain their original failure policy.
+// Failure revision 4 (S16 item 0, opt-in): as 3, except (a) a settle whose every pass converged but which stopped on no
+// progress with a last change of at most FLICKER_MM (1e-4 mm) is rest, as under revision 1; a settle with an unconverged
+// pass or one that used all its passes is still rejected; (b) after a whole-step stop the unilateral rows keep the
+// reaction of the held field (active where the held field violates them, force = stiffness x penetration) instead of
+// none, so a missing reaction does not drive the tool deeper. No unconverged step is committed under any revision.
+// A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
+// converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
 // A new world takes the scene's soft ``failureRevision`` (1, 2 or 3; absent: 3) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
@@ -137,7 +144,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 3; // 1: historical, 2: atomic, 3: cold restart before arrest
+    std::uint32_t failureRevision = 3; // 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
@@ -265,7 +272,7 @@ struct RegionReport {
     // whether a settle was rejected, and whether the region is awake because a rejected settle left it so (until it
     // next comes to rest). Rounds and totalIterations above include a discarded first attempt.
     std::int32_t coldRestarts = 0;
-    bool settleRejected = false, awakeAfterRejectedSettle = false;
+    bool settleRejected = false, awakeAfterRejectedSettle = false, settleStallAccepted = false;
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;

@@ -48,6 +48,7 @@ revision 2 (contact rounds decided by inexact solves) on the recorded baseline. 
 pressure over the nodes supporting the recorded surface (1 or 3), including resumed starts.
 ``solver-3`` (S11) preserves resumed starts and declares factor-preconditioned contact.
 ``solver-4`` factors small contact systems synchronously. Both report factor work per pass.
+``atomic-4`` (S16 item 0) declares failure policy 4 on the recorded start (any tick).
 Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
@@ -378,6 +379,10 @@ def override_start(original, inputs, meta, override):
     Re-prime iff the recording already had active elements. A linear-law history
     cannot be read as Gauss-point stresses. Never modify a recording in place.
     """
+    if override == 'atomic-4':
+        # S16 item 0: failure policy 4 on the recorded start (any tick).
+        original.soft.set_parameters({'failureRevision': 4})
+        return None, original.snapshot()
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
@@ -569,7 +574,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'factorWaitMs': rep.get('factorWaitMs', 0.), 'factorWaits': rep.get('factorWaits', 0),
                              **{k: rep.get(k, 0) for k in ('workingRows', 'constraintSolves', 'pgsSweeps',
                                                            'freeIterations', 'complianceMs', 'trueResidual', 'complementarityMm',
-                                                           'coldRestarts', 'settleRejected', 'awakeAfterRejectedSettle')},
+                                                           'coldRestarts', 'settleRejected', 'awakeAfterRejectedSettle',
+                                                           'settleStallAccepted')},
                              'factorDiscarded': rep.get('factorDiscarded', 0),
                              'factorLaunches': rep.get('factorLaunches', 0),
                              'factorMs': rep.get('factorMs', 0.), 'factorBytes': rep.get('factorBytes', 0),
@@ -789,6 +795,10 @@ def main(argv=None):
                         help='--replay: a declared change of the physics changed the session; append the replayed final '
                              'state (digest, sections, commit id, reason) to RECORDING/expected.json beside the recorded '
                              'one, and require it from then on')
+    # S16 item 0: failure policy 4 is also selectable (``override_start`` handles it before the other laws).
+    for action in parser._actions:
+        if action.dest == 'law_override':
+            action.choices = (*action.choices, 'atomic-4')
     args = parser.parse_args(argv)
     if args.contact_history and (not args.replay or not 1 <= args.contact_history[0] <= args.contact_history[1]):
         parser.error('--contact-history requires --replay and 1 <= FIRST <= LAST')

@@ -1659,7 +1659,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["anatomyPenetrationMm"] = r.anatomyPenetrationMm; d["anatomyForceN"] = r.anatomyForceN;
                 d["anatomyMs"] = r.anatomyMs;
                 d["coldRestarts"] = r.coldRestarts; d["settleRejected"] = r.settleRejected;
-                d["awakeAfterRejectedSettle"] = r.awakeAfterRejectedSettle;
+                d["settleStallAccepted"] = r.settleStallAccepted; d["awakeAfterRejectedSettle"] = r.awakeAfterRejectedSettle;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
                 d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
                 d["pressureNodes"] = r.pressureNodes;

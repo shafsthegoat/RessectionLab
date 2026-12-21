@@ -1736,3 +1736,119 @@ def test_a_rejected_settle_is_reported_until_the_region_rests():
         if soft.report('brain')['rounds'] == 0:
             break
     assert soft.report('brain')['rounds'] == 0 and not soft.report('brain')['awakeAfterRejectedSettle']
+
+
+
+
+
+# --- failure revision 4 (S16 item 0c, 0d) ------------------------------------------------------
+
+def _pressed_block(revision):
+    w, soft = block((4, 4, 4), young=2e5, gravity=(0., 0., 0.), density=None)
+    soft.set_parameters({'failureRevision': revision})
+    soft.declare('brain', (2., 2., 2.), (3., 3., 3.))
+    soft.set_dirichlet('brain', 1, (2., 2., 0.), (3., 3., .001), (0., 0., 0.))
+    soft.set_contacts('brain', np.array([[2., 2., 4.]]), np.array([[0., 0., -1.]]), [-.05], [.05])
+    w.tick()
+    return w, soft
+
+
+@pytest.mark.parametrize('revision', [3, 4])
+def test_revision_4_keeps_the_held_reaction_after_a_stopped_step(revision):
+    # A converged press, then a deeper one that one CG iteration cannot solve: the step stops (whole-step fallback).
+    w, soft = _pressed_block(revision)
+    r = soft.report('brain')
+    assert r['converged'] and r['coldRestarts'] == 0 and r['contactForces'][0] > 0.
+    held = soft.nodes('brain')['u'].copy()
+    soft.set_parameters({'maxIterations': 1})
+    soft.set_contacts('brain', np.array([[2., 2., 4.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+    w.tick()
+    r = soft.report('brain')
+    assert not r['converged'] and r['fallback'] and np.array_equal(soft.nodes('brain')['u'], held)
+    # Revision 3 and 4 retry a failed ordinary linear solve once from zero; the rescue is now counted.
+    assert (r['coldRestarts'] > 0) == (revision >= 3)
+    if revision >= 4:
+        # The row's reaction at the held field: stiffness x penetration, with the row active.
+        uz = float(soft.displacement_at('brain', np.array([[2., 2., 4.]]))[0][2])
+        assert r['activeContacts'] == 1 and r['contactForces'][0] == pytest.approx(.05 * (.1 + uz), rel=1e-9)
+    else:
+        assert r['activeContacts'] == 0 and r['contactForces'][0] == 0.
+
+
+@pytest.mark.parametrize('package', _starts())
+def test_failure_revision_4_rests_a_converged_flicker_settle_within_a_bounded_number_of_ticks(package, monkeypatch):
+    """At the registered site, the three layers declared with nothing acting: under revision 4 every region with
+    weight is at rest within 80 ticks and nothing unconverged is committed; revision 3 is reported beside it."""
+    engine, scene, _ = _real(package)
+    centre = _site()
+    out = {}
+    for revision in (3, 4):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', str(revision))
+        world = native.World(scene, physics_world.hands_from_engine(engine))
+        for owner, cells in physics_world.moved_body_cells(engine).items():
+            for cell in cells:
+                world.grid.set_owner(int(cell), owner)
+        world.contact.set_parameters({'autoRegion': False})
+        soft = world.soft
+        assert soft.parameters['failureRevision'] == revision
+        for name in ('scalp', 'dura', 'brain'):
+            soft.declare(name, centre, (12., 12., 12.))
+        rested, rejected, stalls, accepted = None, 0, [], 0
+        for tick in range(80):
+            world.tick()
+            reports = {n: soft.report(n) for n in ('scalp', 'dura', 'brain')}
+            for r in reports.values():
+                assert r['converged'] or r['fallback']   # nothing unconverged is ever committed
+                rejected += r['settleRejected']
+                accepted += r['settleStallAccepted']
+                if r['settleStalledMm'] > 0.:
+                    stalls.append(r['settleStalledMm'])
+            awake = [n for n, r in reports.items() if r['rounds'] > 0 and r['elements']]
+            if not awake and rested is None:
+                rested = tick
+            elif awake:
+                rested = None
+        out[revision] = (rested, rejected, accepted, max(stalls, default=0.))
+    print(f'[S16 0d {Path(package).name}] revision: (first tick from which all rest, rejected settles, '
+          f'accepted stalls, largest stalled change mm) {out}')
+    assert out[4][0] is not None and out[4][1] <= out[3][1]
+
+
+I1_BLEEDING = (ROOT / 'testcases/outputs/sandbox-20261220/i1/rec1440/rec/'
+               '20261221T044710-surgical-d5eb65d8-30e1-414b-ae88-b8bf5d84abcd')
+
+
+@pytest.mark.parametrize('revision', [4])
+def test_the_recorded_bleeding_step_does_not_fall_back_tick_after_tick_under_failure_revision_4(revision):
+    """Twin of test_physics_soft's strict expected failure with failure revision 4 (frozen local recording, optional)."""
+    import pickle
+    if not I1_BLEEDING.exists():
+        pytest.skip(f'frozen recording absent: {I1_BLEEDING}')
+    meta = json.loads((I1_BLEEDING / 'recording.json').read_text())
+    scene = native.Scene(*pickle.loads((I1_BLEEDING / 'scene.pkl').read_bytes()))
+    world = native.World(scene, meta['hands'], float(meta['rateHz']))
+    if scene.digest != meta['sceneDigest']:
+        pytest.skip('scene digest differs')
+    world.restore((I1_BLEEDING / 'baseline.bin').read_bytes())
+    world.soft.set_parameters({'failureRevision': revision})
+    log = {}
+    for rev, seq, command in meta['log']:
+        log.setdefault(int(rev), []).append((int(seq), command))
+    fallbacks = solves = rounds = cold = 0
+    for rev in range(1450):
+        for seq, command in log.get(rev, ()):
+            if command['command'] == 'setGoal':
+                world.set_goal(command['goal'], seq)
+            elif command['command'] == 'cancelGoal':
+                world.cancel_goal(command['slot'], seq, command.get('reason', ''))
+        world.tick()
+        if rev + 1 >= 1380:
+            report = world.soft.report('dura')
+            solves += bool(report['rounds'])
+            rounds += report['rounds']
+            fallbacks += bool(report.get('fallback'))
+            cold += report['coldRestarts']
+    print(f'[S16 bleeding dura] failure revision {revision}: {solves} solves, {rounds / max(solves, 1):.1f} rounds each, '
+          f'{fallbacks} fallbacks, {cold} cold restarts')
+    assert solves > 30
+    assert fallbacks <= 3

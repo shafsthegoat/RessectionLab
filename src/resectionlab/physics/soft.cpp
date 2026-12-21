@@ -156,7 +156,7 @@ struct Soft::Impl {
         std::uint64_t unconverged = 0, fallbackTicks = 0, rejectedSettles = 0;
         // Diagnostics of this tick's failure policy (derived, never archived).
         std::int32_t tickColdRestarts = 0;
-        bool tickSettleRejected = false, awakeAfterRejection = false;
+        bool tickSettleRejected = false, tickStallAccepted = false, awakeAfterRejection = false;
         std::vector<std::vector<double>> history;   // the last solutions (newest first), 3 per node: the warm start
 
         // --- derived ---
@@ -3114,8 +3114,26 @@ struct Soft::Impl {
 
     // A fully inelastic numerical stop for dt. The constraint does no work
     // at the fixed field. Advance passive time even if the last half failed.
-    void fallback(Region& R, double dt) {
+    void fallback(Region& R, double dt, bool heldReaction = false) {
         reject_trial(R);
+        // Failure revision 4: the rows keep the reaction of the held (entering) field, a deterministic function of the
+        // archived state, instead of none. Body impact rows keep revision 3's cleared increment.
+        if (heldReaction) {
+            auto& rep = R.report;
+            rep.contactForces.assign(R.contacts.size(), 0.);
+            for (std::size_t c = 0; c < R.contacts.size(); ++c) {
+                auto& row = R.contacts[c];
+                if (row.impact) continue;
+                const auto e = witness(R, row.rest, row.source);
+                if (e.piece < 0) continue;
+                const double clearance = row.gap + physics::dot(row.normal, displacement(R, e)) - opposite(R, row, R.u);
+                row.active = clearance < 0.;
+                if (row.active) {
+                    rep.contactForces[c] = -row.stiffness * clearance;
+                    ++rep.activeContacts;
+                }
+            }
+        }
         ++R.fallbackTicks;
         R.report.fallback = true;
         std::fill(R.v.begin(),R.v.end(),0.);
@@ -3182,7 +3200,12 @@ struct Soft::Impl {
             }
             lastChange = change;
         }
-        if (beforeSettle && !equilibrium) {
+        // Failure revision 4: every pass converged and the last moved the field by at most FLICKER_MM without progress
+        // (a row at zero clearance alternating between linearisations): rest, as revision 1 had it.
+        const bool flicker = params.failureRevision >= 4 && R.report.converged && R.settleStalledMm > 0. &&
+                             R.settleStalledMm <= FLICKER_MM;
+        R.tickStallAccepted = R.tickStallAccepted || flicker;
+        if (beforeSettle && !equilibrium && !flicker) {
             // Failed static initialization never establishes rest. Discard
             // every pass and solve a single proximal gravity problem from
             // the entering geometry. Its inertia term uses one tick, as in
@@ -3604,7 +3627,7 @@ struct Soft::Impl {
         if (params.failureRevision >= 2 && !ok) {
             for (auto* R : order) {
                 checkpoints[R-regions.data()]->undo(*R,true);
-                fallback(*R,dt);
+                fallback(*R,dt,params.failureRevision >= 4);
             }
             return;
         }
@@ -3941,7 +3964,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
     (void)labels;
     if (soft.contactRevision != 1 && soft.contactRevision != 4) invalid("contact revision");
     if (soft.solverRevision < 1 || soft.solverRevision > 4) invalid("solver revision");
-    if (soft.failureRevision > 3) invalid("failure revision");
+    if (soft.failureRevision > 4) invalid("failure revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
         invalid("solver revisions 2 to 4 require the linear law");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
@@ -4106,7 +4129,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     if (input->failureRevision) params_.failureRevision = input->failureRevision;
     if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
         const std::string value(policy);
-        if (value != "1" && value != "2" && value != "3") invalid("failure revision");
+        if (value != "1" && value != "2" && value != "3" && value != "4") invalid("failure revision");
         params_.failureRevision = static_cast<std::uint32_t>(value[0] - '0');
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
@@ -4221,7 +4244,8 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
-    if (p.failureRevision != 3 && p.failureRevision != 2 && (p.failureRevision != 1 || params_.failureRevision != 1))
+    if (p.failureRevision != 4 && p.failureRevision != 3 && p.failureRevision != 2 &&
+        (p.failureRevision != 1 || params_.failureRevision != 1))
         invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
     if (p.sheetRevision == 2 && (p.solverRevision != 1 || nonlinear_)) invalid("sheet 2 requires linear solver 1");
@@ -4520,7 +4544,7 @@ void Soft::after_hands(World& world, double dt) {
     std::vector<std::size_t> priorRows(impl_->regions.size());
     auto prepare = [&](Impl::Region& R) {
         R.tickColdRestarts = 0;
-        R.tickSettleRejected = false;
+        R.tickSettleRejected = R.tickStallAccepted = false;
         R.overstretched.clear();
         bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
         // Pieces that came into the simulation (activation, growth, an edit) and have no support become fragments first.
@@ -4622,7 +4646,7 @@ void Soft::after_hands(World& world, double dt) {
                     impl_->finish_anatomy(R,prior);
                 } else impl_->finish_anatomy(R,external);
             }
-            if (params_.failureRevision >= 2 && !R.report.converged) impl_->fallback(R,dt);
+            if (params_.failureRevision >= 2 && !R.report.converged) impl_->fallback(R,dt,params_.failureRevision >= 4);
             // Back at rest: a converged step with nothing external acting that moved no node by more than REST_MM; S5:
             // or with contact rows acting, which then hold it as long as they come back unchanged (``restHeld``).
             const bool rowsAct = impl_->rowsAct ? unloaded : quiet;
@@ -4651,6 +4675,7 @@ void Soft::after_hands(World& world, double dt) {
         if (R.atRest) R.awakeAfterRejection = false;
         R.report.coldRestarts = R.tickColdRestarts;
         R.report.settleRejected = R.tickSettleRejected;
+        R.report.settleStallAccepted = R.tickStallAccepted;
         R.report.awakeAfterRejectedSettle = R.awakeAfterRejection;
         const auto region = &R-impl_->regions.data();
         if (R.contacts.size() > priorRows[region]) {
@@ -5393,7 +5418,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
-        if ((params.failureRevision != 2 && params.failureRevision != 3) || version < 9 || version > 17)
+        if (params.failureRevision < 2 || params.failureRevision > 4 || version < 9 || version > 17)
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
     }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
