@@ -996,7 +996,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(hand?.inserted)handMemory.current.anchor[name]={point:[...point] as HandPose['position'],near:hand.position};
   };
   function bringPort(owner:EpisodeOwner,stale:()=>boolean):BringPort{
-    return {send:goal=>sendGoalAndWait(owner,goal,stale),hand:name=>handNow(owner,name),touchPress:pressOffer(owner.run.log.started as {nativeWorld?:{steerPress?:boolean}}|undefined)};
+    return {send:goal=>sendGoalAndWait(owner,goal,stale),hand:name=>handNow(owner,name),touchPress:pressOffer(owner.run.log.started as {nativeWorld?:{steerPress?:boolean}}|undefined),
+      stopOnContact:(owner.run.log.started as {nativeWorld?:{stopOnContact?:boolean}}|undefined)?.nativeWorld?.stopOnContact===true,
+      contactName:slot=>touchingText(owner,slot)};
   }
   /** Whether the lifecycle has moved (pause, reset, end) since a sequence began: it then stops where it is. */
   /** An intact start's planned opening on the displayed scalp: the working point of F while no pointer, tip or other hand defines one. */
@@ -1022,6 +1024,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
   }
   /** A hand the engine stopped at contact says what it is stopped on (the world's contact report has flags, not materials): the touching query on a copy of the world. */
+  /** What the hand is touching now (the engine's `touching` answer), as the card words it; null when the engine names nothing. */
+  async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
+    const ask=current.current.api?.sandboxWorkingSite,hand=handNow(owner,slot);
+    if(!ask||!hand)return null;
+    try{const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});return reply?.status==='touching'?contactText(reply.contacts):null;}catch{return null;}
+  }
   async function nameContact(owner:EpisodeOwner,slot:string){
     const now=performance.now(),at=handNow(owner,slot)?.position;
     if(!at||!contactAskNeeded(contactAsked.current[slot],now,at))return;

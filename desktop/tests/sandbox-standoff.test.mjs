@@ -405,6 +405,31 @@ test('a Bring that did not arrive leaves no working pose behind',()=>{
   assert.deepEqual(memory.last.right,{position:[1,1,1]},'the other hand keeps its own');
 });
 
+test('a Bring move ends at the first contact the engine reports: short of the stand-off the tissue has moved, at it the way is done',async()=>{
+  const stand=plan0.standoff.position;
+  const stoppedAt=(e,mm)=>()=>{e.state.position=[stand[0],stand[1],stand[2]+mm];return {ok:false,status:'cancelled',reason:'FIRST_CONTACT'};};
+  // without the engine's flag the move goal is the ordinary one
+  let e=engine({start:{inserted:true}});
+  await bringToStandoff(e.port,'left',plan0,()=>{});
+  assert.equal(e.calls.at(-1).parameters,undefined);
+  // short of the stand-off, an unpointed Bring says what it met and that the tissue has moved, and the sequence draws the hand back (cause 'short')
+  e=engine({start:{inserted:true},results:{move:()=>stoppedAt(e,9)()}});e.port.stopOnContact=true;e.port.contactName=async()=>'Cerebral cortex (1.2 mm in)';
+  let result=await bringToStandoff(e.port,'left',plan0,()=>{});
+  assert.deepEqual(e.calls.at(-1).parameters,{stopOnContact:1});
+  assert.equal(result.ok,false);assert.equal(result.cause,'short');assert.ok(Math.abs(result.reachedMm-9)<.5,String(result.reachedMm));
+  assert.match(result.message,/met Cerebral cortex \(1\.2 mm in\), 9 mm short of the working point: the tissue has moved since this place was clear/);
+  assert.deepEqual(e.calls.map(c=>c.kind),['move'],'nothing is driven on');
+  // at the stand-off (within the reached tolerance) the contact is the arrival
+  e=engine({start:{inserted:true},results:{move:()=>stoppedAt(e,.3)()}});e.port.stopOnContact=true;
+  result=await bringToStandoff(e.port,'left',plan0,()=>{});
+  assert.equal(result.ok,true);assert.deepEqual(e.calls.map(c=>c.kind),['move']);
+  // a way that ends at a touch holds wherever it first touched, with the light press
+  const touch={...plan0,touchBackMm:6};
+  e=engine({start:{inserted:true},results:{move:()=>stoppedAt(e,5)()}});e.port.stopOnContact=true;e.port.touchPress=touchPress;
+  result=await bringToStandoff(e.port,'left',touch,()=>{});
+  assert.equal(result.ok,true);assert.deepEqual(e.calls.map(c=>c.kind),['move','steer']);assert.equal(e.calls[1].parameters.pressN,touchPress.pressN);
+});
+
 test('a stopped hand is asked about once per stop, not on every frame it stays stopped',()=>{
   assert.equal(contactAskNeeded(undefined,0,[1,2,3]),true);
   assert.equal(contactAskNeeded({at:0,pos:[1,2,3]},1500,[1.1,2,3]),false,'pinned in the same place: no new question');

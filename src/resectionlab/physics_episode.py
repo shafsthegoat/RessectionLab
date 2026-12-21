@@ -532,6 +532,7 @@ class NativeEpisodeRunner:
         self._pymail = collections.deque()  # commands the publisher thread serves: (seq, command, payload, arrived)
         self._pending_controls = []         # (native seq, 'paused'|'resumed', python seq)
         self._pending_cancels = {}          # native seq of a cancelGoal -> (python seq, slot)
+        self._contact_stops = {}            # slot -> {'armed': bool}: a move goal that ends at the hand's first contact (parameters.stopOnContact)
         self._view_seq = None
         self._mailbox_threads = set()
         self.finished = threading.Event()
@@ -609,6 +610,16 @@ class NativeEpisodeRunner:
             self._mailbox_threads.add(threading.get_ident())
             self._seq += 1
             seq = self._seq
+            if command == 'setGoal':
+                goal = payload['goal']
+                if goal.get('kind') == 'move' and (goal.get('parameters') or {}).get('stopOnContact'):
+                    self._contact_stops[goal.get('slot')] = {'armed': False}
+                else:
+                    self._contact_stops.pop(goal.get('slot'), None)
+            elif command == 'cancelGoal':
+                self._contact_stops.pop(payload.get('slot'), None)
+            elif command in ('pauseEpisode', 'stopEpisode'):
+                self._contact_stops.clear()
             if command == 'stopEpisode':
                 self._begin_stop(str(payload.get('reason') or 'Stopped.')[:200], seq)
                 return seq
@@ -653,6 +664,27 @@ class NativeEpisodeRunner:
             return [{'command': 'cancelGoal', 'slot': slot, 'reason': 'EPISODE_PAUSED', 'internal': True}
                     for slot in ('left', 'right')] + [{'command': 'pause'}]
         return [{'command': 'resume'}]
+
+    def contact_stop(self, hands):
+        """Called with every published frame's hands: a move goal that carries ``parameters.stopOnContact`` (a Bring's last move) ends on the tick the hand's own contact
+        report first turns on, not when the hand's spring has loaded to its cap. Armed once the hand has been seen clear of contact since the goal was posted, so a hand that
+        starts in contact is not stopped at once. The cancel is a command like any other (it reaches the native mailbox after one frame, a tick or two late); the goal ends
+        ``cancelled`` with reason ``FIRST_CONTACT`` and the hand stays where it is."""
+        stops = self._contact_stops
+        if not stops:
+            return
+        for hand in hands:
+            state = stops.get(hand['slot'])
+            if state is None:
+                continue
+            if not hand.get('contact'):
+                state['armed'] = True
+            elif state['armed']:
+                with self._lock:
+                    if self._contact_stops.pop(hand['slot'], None) is None or self._stop is not None or self._runner is None:
+                        continue
+                    self._seq += 1
+                    self._post_native(self._seq, [{'command': 'cancelGoal', 'slot': hand['slot'], 'reason': 'FIRST_CONTACT', 'internal': True}], None)
 
     def _post_native(self, seq, commands, arrived):
         """Post ``commands`` (one mailbox command's native commands) under the lock: sequences stay in order."""
@@ -846,6 +878,7 @@ class NativeEpisodeRunner:
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).
             started_event['nativeWorld']['steerPress'] = True
+            started_event['nativeWorld']['stopOnContact'] = True   # a move goal with parameters.stopOnContact ends at the hand's first contact (``contact_stop``)
             started_event['nativeWorld']['contactParameters'] = runner.contact_parameters
             started_event['nativeWorld']['sheetRevision'] = runner.sheet_revision
             started_event['nativeWorld']['failureRevision'] = runner.failure_revision
@@ -1141,6 +1174,8 @@ class _Publication:
                                                    len(self.publisher.sent.keys() - {self.publisher.base[0]})),
                                  'wakeupMs': (time.time() - owner._epoch_start - frame['tickEndWall']) * 1000.,
                                  'tickQueue': int(self.runner.revision > revision)})
+        if not frame['control']:
+            owner.contact_stop(frame['hands'])
         fields_changed = self._take_fields(revision) if rows is None else self.ingest(rows, revision)
         if owner._measure_latency:
             self.timings[-1]['fieldChanged'] = fields_changed

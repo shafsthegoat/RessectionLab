@@ -894,6 +894,71 @@ def test_a_light_press_holds_the_contact_for_its_own_duration_creeps_by_less_tha
 
 @pytest.mark.skipif(not physics_world.available() or not __import__('sandbox_start').SANDBOX_START.exists(),
                     reason='native physics world or the prepared exposure absent (optional local data)')
+def test_a_bring_move_ends_on_the_tick_the_hand_first_touches_not_at_the_hands_cap(tmp_path):
+    """A move goal with ``parameters.stopOnContact`` (a Bring's last move: the way was planned on the undeformed grid, the tissue may have moved since) is cancelled with reason
+    ``FIRST_CONTACT`` by the publication on the frame whose hand report first shows contact. Natively, on the prepared exposure, the CUSA driven 40 mm at Bring speed: the goal ends
+    cancelled, the hand stays within one frame's travel (and the publication's one-frame lag) of where it first touched, the reaction is far under the hand's 10 N cap, and the ticks over
+    the next two seconds stay cheap (the soft family's own counters are not on the frame: the tick's wall time is the bound here); without the flag the same move goes on."""
+    import time as _time
+    from sandbox_start import SANDBOX_START
+    from resectionlab.desktop_bridge import BridgeSession
+    from test_physics_episode import run_native
+    from test_surgical_episode_bridge import request
+    session = BridgeSession(tmp_path)
+    identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+    reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected', retainBaseline=True)
+    runner, thread, events, out = run_native(session, identity, reply)
+    publication = runner._publication
+
+    def hand():
+        with publication.view_lock:
+            return next(h for h in publication._restored_view_world().hands() if h['slot'] == 'right')
+
+    try:
+        h0 = hand()
+        p0, q0 = np.array(h0['position']), h0['quaternion']
+        axis = pc.shaft_axis(q0)
+        travel = lambda h: float((np.array(h['position']) - p0) @ axis)
+        seq = runner.post('setGoal', goal=dict(kind='move', slot='right', pose={'position': (p0 + axis * 40.).tolist(), 'quaternion': list(q0)}, speedMmPerSecond=15., parameters={'stopOnContact': 1}))
+        first, deadline = None, _time.monotonic() + 15.
+        while _time.monotonic() < deadline:
+            h = hand()
+            if h['contact'] and first is None:
+                first = travel(h)
+            if h['goal'] is None and first is not None:
+                break
+            _time.sleep(.01)
+        assert first is not None, 'the hand never touched'
+        _time.sleep(.5)
+        end = hand()
+        ended = next((e for e in events if e['kind'] == 'goal' and e.get('setSeq') == seq), None)
+        assert ended is not None and ended['status'] == 'cancelled' and ended['reason'] == 'FIRST_CONTACT', ended
+        assert -.01 <= travel(end) - first <= 15. * 6 / 40. + .05, (first, travel(end))   # measured: the same tick (0.0002 mm); the bound is six ticks of travel at Bring speed past the first report
+        assert float(np.linalg.norm(end['contactForceN'])) < 1., end['contactForceN']      # nowhere near the hand's cap of 10 N
+        assert end['goal'] is None
+        # the following two seconds: the soft family does not work hard (mean tick under 5 ms; the Python-side frame carries the wall time of every tick)
+        ticks = []
+        deadline = _time.monotonic() + 2.
+        while _time.monotonic() < deadline:
+            frame = publication.frame
+            if frame is not None and not frame['control']:
+                ticks.append((frame['revision'], frame['tickMs']))
+            _time.sleep(.02)
+        by_revision = dict(ticks)
+        assert len(by_revision) >= 40 and sum(by_revision.values()) / len(by_revision) < 5., (len(by_revision), sum(by_revision.values()) / max(1, len(by_revision)))
+        # a move without the flag goes on past the first touch
+        seq2 = runner.post('setGoal', goal=dict(kind='move', slot='right', pose={'position': (p0 + axis * 40.).tolist(), 'quaternion': list(q0)}, speedMmPerSecond=15.))
+        _time.sleep(2.)
+        assert travel(hand()) > travel(end) + 5.
+        assert not any(e['kind'] == 'goal' and e.get('setSeq') == seq2 and e.get('reason') == 'FIRST_CONTACT' for e in events)
+    finally:
+        runner.post('stopEpisode')
+        thread.join(60)
+        session.close()
+
+
+@pytest.mark.skipif(not physics_world.available() or not __import__('sandbox_start').SANDBOX_START.exists(),
+                    reason='native physics world or the prepared exposure absent (optional local data)')
 def test_the_tool_change_bring_of_the_quiet_sessions_never_enters_the_scalp(tmp_path):
     """The recorded quiet session (i1/rec1440, episode b818db51) answered a tool change with a place at [-74, -5, 4] and a move at 15 mm/s to [-55.9, -1.7, 27.4]: soft-yield ways
     through 'Scalp skin', the CUSA displacing the scalp 25 mm for a minute of 5 to 8 ticks/s. The same two places under the new law: the interior one is no surface and is refused

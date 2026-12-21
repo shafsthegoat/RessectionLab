@@ -1145,6 +1145,10 @@ export interface BringPort {
   send(goal: EpisodeGoal): Promise<GoalResult>;
   /** The light press the engine offers for the end of a Bring that touches soft tissue (`pressOffer`), or absent. */
   touchPress?: typeof touchPress | null;
+  /** The engine ends a move goal that carries `parameters.stopOnContact` on the tick the hand's own contact report first turns on (`started.nativeWorld.stopOnContact`). */
+  stopOnContact?: boolean;
+  /** What the hand is touching now, in words (the engine's `touching` answer), or null. */
+  contactName?(slot: EpisodeSlot): Promise<string | null>;
   /** The hand's newest accepted pose (null before the first). */
   hand(slot: EpisodeSlot): (HandNow & HandPose) | null;
 }
@@ -1191,8 +1195,20 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
     where = 'outside the head';
   }
   progress('moving');
-  const moved = await port.send({kind: 'move', slot, pose: plan.standoff, speedMmPerSecond: bringLimits.speedMmPerSecond});
+  // The way was planned on the undeformed material; the tissue may have moved since (a hold, a neighbour's retraction). Where the engine can, the move ends on the tick the hand
+  // first touches anything, never at the hand's cap: arriving at the stand-off of a way that ends at a touch is that contact; any earlier one is the tissue having moved.
+  const moved = await port.send({kind: 'move', slot, pose: plan.standoff, speedMmPerSecond: bringLimits.speedMmPerSecond, ...(port.stopOnContact ? {parameters: {stopOnContact: 1}} : {})});
   const end = port.hand(slot), gap = end ? standoffGap(end.position, plan.standoff) : undefined;
+  if (moved.reason === 'FIRST_CONTACT') {
+    const arrived = gap !== undefined && gap <= bringLimits.reachedMm;
+    if (!arrived && !(plan.touchBackMm && port.touchPress)) {
+      const met = await port.contactName?.(slot).catch(() => null);
+      return {ok: false, cause: 'short', reachedMm: gap, message: `The ${name} instrument met ${met ?? 'tissue'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short of the working point`}: the tissue has moved since this place was clear. Press F again or point at another place.`};
+    }
+    // a way that ends at a touch holds there with the light press; the card's arrival text says what it touched
+    if (plan.touchBackMm && port.touchPress) await port.send(touchGoal(slot, shaftAxis(plan.standoff), port.touchPress));
+    return {ok: true, message: null, reachedMm: gap};
+  }
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
     return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm from the working point`}.`, reachedMm: gap};
   if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap};
