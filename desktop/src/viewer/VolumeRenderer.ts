@@ -388,9 +388,11 @@ export class VolumeRenderer {
   private pendingFit: "anatomy" | "instruments" | null = null;
   private readonly pickRay = new THREE.Raycaster();
   private sliceRevision=0;
+  private sceneRevision=0;
   private readonly sliceCaches=new Map<SlicePlane,SliceFrameCache>();
   private paneBounds: {root:DOMRect;panes:Map<HTMLElement,DOMRect>} | null=null;
   private gpuSync:WebGLSync|null=null;
+  private checkNativeFence?:()=>void;
   private gpuPoll=0;
   private refineTimer:ReturnType<typeof setTimeout>|undefined;
   private needsFrame=false;
@@ -484,7 +486,9 @@ export class VolumeRenderer {
     const {display,sceneId,view,queued,ordered}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView;queued?:boolean;ordered?:boolean}>).detail;
     if(this.surgicalInteraction?.view?.scene.sceneId!==sceneId)return;
     this.episodeGeometryDemand=display;
+    this.checkNativeFence?.();
     if((!queued||ordered)&&display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view,ordered);
+    this.checkNativeFence?.();
   };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{
@@ -548,7 +552,7 @@ export class VolumeRenderer {
     event.preventDefault();
     this.anatomyExport?.abort(new Error('The graphics context was lost during the 3D export.'));
     this.graphicsLost=true;cancelAnimationFrame(this.frame);this.frame=0;cancelAnimationFrame(this.gpuPoll);this.gpuPoll=0;clearTimeout(this.refineTimer);
-    this.gpuSync=null;this.needsFrame=false;this.lastSubmittedSurgicalView=null;
+    this.gpuSync=null;this.checkNativeFence=undefined;this.needsFrame=false;this.lastSubmittedSurgicalView=null;
     const requested=this.requestedSourceMotion?.interaction??this.modelStage?.interaction??this.initialSurgicalInteraction??this.pendingSurgicalPublication??this.surgicalInteraction;
     this.stopSourceMotion(true);
     this.pendingSurgicalPublication=null;
@@ -1168,7 +1172,21 @@ export class VolumeRenderer {
     const target=interaction.preview??interaction.view;
     if(target===this.publishedSurgicalView&&target===this.lastSubmittedSurgicalView&&!this.pendingSurgicalPublication&&!this.graphicsLost&&
       (!interaction.requireSettledGeometry||this.publishedSettledGeometry)){this.publishedSurgicalInteraction=interaction;interaction.onDisplayReady?.(target);return;}
-    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestRender();
+    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestSurgicalRender(target);
+    this.checkNativeFence?.();
+    // A just-completed fence can leave a refresh queued while a new unit
+    // is already fully resident. Consume that same request after the
+    // install stack has unwound. Keep one frame and one fence in flight.
+    if(this.frame&&!this.gpuSync&&target?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview&&
+      target!==this.lastSubmittedSurgicalView&&nativeFirstSurface()&&!useReference('native-timer-only')){
+      const scheduled=this.frame;
+      queueMicrotask(()=>{
+        if(this.frame!==scheduled||this.pendingSurgicalPublication!==interaction||this.gpuSync||this.rendering||
+          this.disposed||this.graphicsLost||this.anatomyExport||this.deferredPending||this.modelStage||this.requestedSourceMotion)return;
+        cancelAnimationFrame(scheduled);this.frame=0;
+        this.controls.update();this.render();
+      });
+    }
   }
   /** Only a successfully fenced submission may publish its captured request.
    * Never certify a newer pending view with an older frame's completion. */
@@ -1381,12 +1399,13 @@ export class VolumeRenderer {
       const sourceChange=!!this.sourceScene&&this.sourceScene.asset!==this.sourceAsset;
       this.pendingCorticalState=null;
       if(episode&&target&&(episode.corticalRevision||materialBoundaryOf(target)?.nativeCutFront)&&interaction&&this.sourceScene&&!sourceChange&&
-        !this.sourceScene.prepareCorticalBand(target)){
+        !this.sourceScene.prepareCorticalBand(target,this.checkNativeFence)){
         this.stopSourceMotion();
         this.pendingCorticalState={next,interaction,sourceOnly:allowSourceOnly};
         this.requestRender();
         return true;
       }
+      this.checkNativeFence?.();
       const staged=this.modelStage;
       const sameStage=staged?.next===next&&staged.smoothing===smoothing&&staged.sourceAsset===this.sourceAsset&&staged.sourceOnly===sourceOnly;
       const stagedView=staged?.interaction?.preview??staged?.interaction?.view??null;
@@ -2283,7 +2302,7 @@ export class VolumeRenderer {
     // layers drawn on the cavity floor (pool, wet coat).
     let warmedWall=false;
     scene.onMaterialBandError = message => this.onError(message);
-    scene.onLightChange=()=>{if(this.sourceScene===scene)this.requestRender();};
+    scene.onLightChange=()=>{if(this.sourceScene===scene)this.requestSurgicalRender(this.surgicalInteraction?.view);};
     scene.onAsyncChange=()=>{
       if(this.sourceScene!==scene)return;
       const cortical=this.pendingCorticalState;
@@ -2651,7 +2670,7 @@ export class VolumeRenderer {
       this.surgicalInteraction=interaction;this.displayWork.ghostOnlyUpdates++;
       this.presentParkedTools();
       this.updateSurgicalGhost(interaction!,view,cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA);
-      this.requestRender();return;
+      this.requestSurgicalRender(view);return;
     }
     const incomingView=interaction?.preview??interaction?.view;
     const fieldDisplay=incomingView?.episodeDisplay;
@@ -2880,7 +2899,7 @@ export class VolumeRenderer {
     if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs,sourceMs};
     if(view.episodeDisplay)measureEpisodeField('viewer-install',startedAt,{episodeId:view.episodeDisplay.episodeId,revision:view.episodeDisplay.revision});
     if(!interaction.preview){this.admitDeferred(view.stateId);if(interaction.practiceHud)this.extendContinuous();}
-    this.requestRender();
+    this.requestSurgicalRender(view);
   }
   private instrumentFor(view:SurgicalView,id:string){
     const navigationInstrument=view.navigationV1?.instrument;
@@ -4081,10 +4100,17 @@ export class VolumeRenderer {
   }
 
 
-  private requestRender(slicesChanged=true): void {
+  private requestSurgicalRender(view?:SurgicalView|null){
+    // Surgical overlays, pose and field lighting live in the 3D scene.
+    // Raster commits, cursor, layers, framing, layout and fusion have
+    // independent slice invalidations even in the same installation.
+    this.requestRender(!(view?.nativeWorldV1&&view.episodeDisplay&&!useReference('native-full-redraw')));
+  }
+  private requestRender(slicesChanged=true,continuousRefresh=false): void {
     this.scanVolume?.invalidate?.();
     clearTimeout(this.refineTimer);this.refineTimer=undefined;
     if(slicesChanged)this.sliceRevision++;
+    if(!continuousRefresh)this.sceneRevision++;
     if(this.disposed||this.graphicsLost)return;
     if(this.anatomyExport){
       this.anatomyExport.abort(new Error('The 3D view changed during export. Export again when it settles.'));
@@ -4188,7 +4214,10 @@ export class VolumeRenderer {
         // Settled surgeon view: illustrative depth of field about the focus plane and field falloff.
         surfaceQuality=this.microscopeOptics.render(this.renderer,this.scene,this.camera,main.w,main.h,
           {focusDistanceMm:this.camera.position.distanceTo(this.controls.target),fieldMm:microscope.fieldMm,opening:this.microscopeOpening(renderedView)},()=>{viewport(this.panes.anatomy);},
-          slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay));
+          slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
+          renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
+          !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
+          !this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.sceneRevision:undefined);
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,this.interacting,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,this.interacting,()=>{viewport(this.panes.anatomy);},
@@ -4303,15 +4332,19 @@ export class VolumeRenderer {
     const pollEpisodeFence=this.posePacket?.pollEpisodeFence===true;
     const pollFenceSoon=pace==='fast'||pace==='motion'||pollEpisodeFence;
     if(pace==='motion'){this.motionSerials.add(serial);if(this.motionSerials.size>16)this.motionSerials.delete(this.motionSerials.values().next().value!);}
-    const poll=(time?:number)=>{
-      this.gpuPoll=0;
+    const poll=(time?:number,duringInstall=false)=>{
       if(this.disposed||this.graphicsLost||this.gpuSync!==sync)return;
+      if(!duringInstall)this.gpuPoll=0;
       if(pace==='motion'&&time!==undefined)this.motionBudget.frame(time);
       let status:number;try{status=gl.clientWaitSync(sync,0,0);}catch{status=gl.WAIT_FAILED;}
       if(status===gl.TIMEOUT_EXPIRED){
+        // A checkpoint shares the ordinary poll. It never schedules a second one.
+        if(duringInstall)return;
         if(pace==='fast'&&this.restFence.eager(performance.now()-frameStarted))nextTask(poll);
         else if(pollFenceSoon)pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
         return;}
+      if(duringInstall&&this.gpuPoll){cancelAnimationFrame(this.gpuPoll);this.gpuPoll=0;}
+      this.checkNativeFence=undefined;
       gl.deleteSync(sync);this.gpuSync=null;
       const completionAt=performance.now(),elapsed=completionAt-frameStarted;
       if(pace==='fast')this.restFence.completed(elapsed);else if(interactive)this.restFence.reset();
@@ -4336,9 +4369,12 @@ export class VolumeRenderer {
         this.canvas.dispatchEvent(new CustomEvent('anatomy-refined',{bubbles:true,detail:{completed,milliseconds:performance.now()-refinement,volume:this.scanVolume.active}}));
       }
       if(this.needsFrame||this.continuousActive()){this.needsFrame=false;if(!this.frame){
+        // Do not re-enter render in the middle of an install. The next
+        // frame can read the new buffers only after the whole swap.
+        if(duringInstall){this.requestRender(false);return;}
         const newerAccepted=this.posePacket?.quantum!==engineFrame?.poseRevision||this.surgicalInteraction?.view!==renderedView;
         const refreshIntervalMs=1000/60;
-        if(pollEpisodeFence&&!newerAccepted&&elapsed<refreshIntervalMs){this.requestRender(false);return;}
+        if(pollEpisodeFence&&!newerAccepted&&elapsed<refreshIntervalMs){this.requestRender(false,true);return;}
         if(pace==='paced'&&this.scanVolume.cinematicPace==='paced')this.refineTimer=setTimeout(()=>{
           this.refineTimer=undefined;
           if(!this.disposed&&!this.graphicsLost&&!this.frame&&!this.rendering&&!this.gpuSync){this.controls.update();this.render();}
@@ -4347,6 +4383,8 @@ export class VolumeRenderer {
       }}
     };
     this.rendering=false;
+    if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&nativeFirstSurface()&&!useReference('native-timer-only'))
+      this.checkNativeFence=()=>poll(undefined,true);
     // Avoid message-task polling throughout the busiest part of a
     // native frame. The actual clientWaitSync success still timestamps
     // completion, with the same 1 ms follow-up for a late fence.
@@ -4385,6 +4423,7 @@ export class VolumeRenderer {
     if(this.admissionSliceTimer!==null){clearTimeout(this.admissionSliceTimer);this.admissionSliceTimer=null;}this.admissionSlices?.clear();
     if(this.gpuSync)(this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.gpuSync);
     this.gpuSync=null;
+    this.checkNativeFence=undefined;
     this.interaction.dispose();
     this.sliceCaches.forEach(cache=>cache.dispose());this.sliceCaches.clear();
     window.removeEventListener('scroll',this.onScroll,true);

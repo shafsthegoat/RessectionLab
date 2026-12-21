@@ -145,6 +145,7 @@ export class OperativeScenarioScene {
   setWoundSnap(snap?:(p:Pt)=>Pt){this.woundSnap=snap;}
   constructor(){this.group.name='scenario:operative';this.sites.name='scenario:mapping-sites';this.wounds.name='scenario:wound-emitters';this.contours.name='scenario:target-contours';this.group.add(this.sites,this.wounds,this.contours);}
 
+  get hasArterialPulse(){return this.arterial.length>0;}
   /** Pulse arterial emitters; returns the delay to the next frame while one is open, else null. */
   tick(now:number,visible:boolean):number|null{
     if(!this.arterial.length||!visible)return null;

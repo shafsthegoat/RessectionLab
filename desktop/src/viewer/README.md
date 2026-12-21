@@ -226,6 +226,21 @@ compare a new opening with a fresh build. [Colour tests](cavityTissue.test.mjs)
 check the refined values against the full calculation. For the timings
 and paired images see [A14](../../../docs/rehearsal-performance.md#first-drawn-contact-a14-december-20).
 
+The [renderer](VolumeRenderer.ts) checks the previous draw's sync
+between synchronous admission steps on this path. A timed-out check
+leaves the scheduled poll intact. A completed frame cannot start the
+next draw halfway through a buffer swap. Select `native-timer-only`
+to compare the prior schedule.
+
+Both native paths keep [slice textures](sliceFrameCache.ts) through
+3D-only changes. A volume commit, cursor, fusion, layout, framing
+or appearance change still invalidates them. The [microscope](microscopeOptics.ts)
+can reuse its full-size colour and depth when a stationary scene is
+asked for another refresh without any change. Scene revision, view
+and projection matrices and both dimensions must agree. The optics
+composite always runs. Select `native-full-redraw` to turn off both
+reuse rules. See [the pixel checks](../../../docs/rehearsal-performance.md#first-drawn-contact-a14-december-20).
+
 The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
 retains the installation credit through a second worker reply ([NativeBandPose](nativeBandPose.ts)). It keeps
 the ordered rest blocks, filters the V5 field and applies the coupled

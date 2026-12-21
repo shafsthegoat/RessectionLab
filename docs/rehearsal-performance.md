@@ -16843,3 +16843,134 @@ submission and pose check and carries the earlier two-credit cost.
 Checks passed on this change (470 main, 1,110 renderer, 883 viewer,
 TypeScript, Vite and 14 session-budget tests, plus 62 episode and
 budget tests on the pinned build for item 1).
+
+**Cut frames and redraw.** At 1440 in item 2, 802 first draws of a
+changed wall took more than 25 ms after submission credit. 790 of
+those overlapped at least 3 ms of synchronous preparation or install
+of the next unit. Its receipt was 5.2/13.2 ms after credit in these
+late frames. They overlapped 25/73.5 ms of measured work (sum of
+first surface, pose, viewer install and liquid record intersections).
+This is a different workload from A13's isolated timer experiment.
+
+The direct surface can now check the outstanding sync at admission
+boundaries. A timeout leaves the original poll in charge. Only a
+successful client wait publishes a completion, and the previous draw
+retains its exact captured identity. The next view cannot draw midway
+through an install. A waiting refresh for a fully installed unit can
+run as soon as the stack unwinds, still with one frame in flight.
+Select `native-timer-only` to use the previous schedule.
+
+The slice texture changes on label raster, cursor, display, framing,
+layout and fusion updates. A 3D surgical redraw alone leaves it valid.
+A stationary microscope with the same camera, viewport, projection and
+scene revision can reuse the original full-size four-sample colour and
+depth result, including the shadowed anatomy. Each display change
+invalidates it, including a new light probe. Poses, arterial pulses,
+animation or pending installation cannot silently reuse old data. The
+optics pass, guide and three slice copies still composite normally.
+`native-full-redraw` selects the previous invalidations. Native
+measurements below use the same binary as item 1.
+
+The hidden diagnostic (160 s per size and configuration) ran successive
+`EXT_disjoint_timer_query_webgl2` elapsed queries at setup, the lamp
+shadow draw, anatomy, depth-of-field composite, guide and slice views.
+Each row covers only recorded cut and held-cut phases. The anatomy query
+includes MSAA resolution. Both before and after, queries for adjacent
+operations on the same render target can include the same GPU work.
+For example, the 1440 before medians for optics and guide were both
+about 8 ms while the median fence was 17 ms. Do **not** sum these
+intervals or interpret the guide query as incremental cost. Fence
+polling still supplies the response time. All diagnostic timings are
+indicative. Pixel checks ran separately with readbacks.
+
+| Run | Load | Swap |
+|---|---|---|
+| beforeGPU1440 | 3.20 → 8.94 | 3329.69M → 3528.94M |
+| beforeGPU1050 | 8.38 → 11.24 | 3528.94M → 3949.00M |
+| afterGPU1440 | 7.44 → 4.68 | 3925.00M → 3917.00M |
+| afterGPU1050 | 4.55 → 5.01 | 3917.00M → 3917.00M |
+| proofGPU1440 | 6.47 → 4.69 | 3917.00M → 3917.00M |
+| proofGPU1050 | 4.69 → 4.32 | 3917.00M → 3917.00M |
+
+| Cut frame, ms p50/p95/p99 | beforeGPU1440 | beforeGPU1050 | afterGPU1440 | afterGPU1050 |
+|---|---:|---:|---:|---:|
+| setup | 0.169/0.375/0.811 | 0.096/0.282/1.127 | 0.168/0.449/0.79 | 0.095/0.242/0.87 |
+| anatomy-setup | 0.178/0.321/0.675 | 0.111/0.206/0.524 | 0.151/0.344/0.517 | 0.085/0.226/0.355 |
+| shadow | 1.112/2.54/3.103 | 1.674/2.278/2.761 | 1.08/2.363/2.491 | 1.671/2.413/2.505 |
+| anatomy | 11.358/17.183/18.438 | 11.477/13.493/14.602 | 6.87/16.217/16.907 | 9.856/13.487/14.783 |
+| optics | 8.166/12.491/13.78 | 6.948/8.146/9.047 | 4.584/11.035/11.218 | 5.204/7.845/8.742 |
+| composite | 0.382/3.817/4.31 | 0.252/3.745/3.903 | 0.273/3.485/3.926 | 0.201/3.872/4.2 |
+| guide | 8.033/12.472/13.689 | 6.928/8.171/9.068 | 4.539/11.041/11.238 | 4.989/7.862/8.754 |
+| slices | 8.464/18.12/19.818 | 8.063/13.521/14.511 | 4.583/11.07/14.644 | 5.289/7.966/11.109 |
+| fence | 16.9/31.4/59.7 | 15.8/29.6/55.2 | 11.8/30.9/50.9 | 13.3/27.9/48.2 |
+| slice refresh | 1619/2019 | 1431/1804 | 66/2021 | 50/1659 |
+| anatomy pass | 2019/2019 | 1804/1804 | 1899/2021 | 1458/1659 |
+
+**item3, 600 s**, load 5.91 → 6.99, swap 3949.00M → 3925.00M.
+Programme PASS, indicative True. Completed
+38.1 fps, worst active 10 s 5.3.
+Tick 39.9 Hz, worst 23.8, tick p95 32.0 ms,
+backlog growing True. Tool/physical p95 304/372 ms,
+first/subsequent 179/373 ms. Lost 0, unexplained 21,
+stale 722 of 23,950. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes +23.9/+4.0/-3.3/+7.4/+10.1 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 465 | 3.6/14.4 |
+| 50–99 | 527 | 6.2/14.9 |
+| 100–149 | 633 | 7.8/17.6 |
+| 150–199 | 219 | 14.2/156.4 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item3 (38) |
+|---|---:|
+| Input to tick | 32/116/230 |
+| Applying tick | 19.8/79/85 |
+| To effect tick | 0/0/0 |
+| Effect to send | 11.7/91/147 |
+| Of which credit wait | 8.7/90/143 |
+| Later unit drawn | 0/0/0 |
+| IPC | -13.1/0.2/0.2 |
+| Decode | 0.9/1.2/5.8 |
+| Band worker | –/–/– |
+| First surface | 8.1/61/99 |
+| First pose | 10.1/30/30 |
+| Install | 6.5/32/48 |
+| Prepared to frame | 0.6/4.1/5.6 |
+| Apply to frame | 41/118/189 |
+| Frame to submit | 2.6/17.9/31 |
+| Fence | 23/58/74 |
+| Effect to fence | 85/243/282 |
+| Total | 136/372/397 |
+
+Use the uninstrumented 600 s run for the decision. For cuts in contact
+4.1 ms p95 from preparation to frame start meets the 8 ms target.
+Fence 57.8 ms p95 still misses 25. All 1,843 changed walls were drawn,
+23,879 paired frames matched, 71 were unpaired. Ten sent units had no
+completion. Negative IPC estimates are retained from the cross-process
+clock alignment. The longest stalls included bipolar work late in the
+session. In the 150–199 tile bin the head builder reached 86/232.7 ms
+p50/p95 on units that invoked it. The CPU also blocked on preparation of
+later samples. Session length 633 s with a growing backlog. The changes
+cannot yet qualify the direct path as the default.
+
+**Pixel proof.** On a separate hidden 160 s mixed run per size, every
+23rd cache hit (including the first) was read from the composited
+viewport, then immediately rebuilt from scratch and read again in the
+same render. Compare all four RGBA bytes per pixel, before overlays
+outside that viewport. No page screenshots were used in this test.
+
+| Size | Viewport | Hits | Checked | During cuts | Pixels | Different channels | Maximum |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1440 | slices | 19,800 | 861 | 234 | 64,359,750 | 0 | 0 |
+| 1440 | microscope | 477 | 21 | 5 | 11,632,656 | 0 | 0 |
+| 1050 | slices | 20,409 | 888 | 179 | 31,701,600 | 0 | 0 |
+| 1050 | microscope | 652 | 29 | 4 | 8,306,818 | 0 | 0 |
+
+These measurements cover a sample of repeated displays. They cannot
+establish equivalence on all possible scenes. The viewer test changes
+the camera, projection, target dimensions, scene revision and native
+selector separately. TypeScript and Vite passed, with 470 Electron,
+1,110 renderer and 887 viewer tests.

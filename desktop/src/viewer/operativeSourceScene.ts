@@ -3416,7 +3416,7 @@ export class OperativeSourceScene {
     }catch{stop();return true;}
   }
   /** Prepare the unposed band while every visible cortical part still belongs to the installed sample. */
-  prepareCorticalBand(view: SurgicalView) {
+  prepareCorticalBand(view: SurgicalView,checkFence?:()=>void) {
     const material=materialBoundaryOf(view),owner=this.owner;
     if(!owner||!material||!hasBandRows(material)||!materialBoundaryEnabled())return true;
     if(this.failedBand?.owner===owner&&this.failedBand.digest===material.bandDigest)
@@ -3429,6 +3429,7 @@ export class OperativeSourceScene {
       mb.ahead=[material.bandDigest];
       this.sendMaterialBand(material,view,true);
       if(mb.direct){
+        checkFence?.();
         if(mb.held?.result.digest!==material.bandDigest)throw Error('Native first surface does not match its unit');
         return this.prepareNativePose(mb,view,mb.held.result);
       }

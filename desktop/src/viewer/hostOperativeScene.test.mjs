@@ -286,3 +286,21 @@ test('native scan insertion, overlap, removal and reset agree with a complete ca
     previous=edit.next;
   }
 });
+
+test('native microscope resolves a fixed view once, always composites and invalidates on motion or resize',async()=>{
+  const {MicroscopeOpticsPass}=await import('./microscopeOptics.ts');
+  const pass=new MicroscopeOpticsPass(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();
+  let clears=0,anatomy=0,optics=0;
+  const renderer={getPixelRatio:()=>1,setRenderTarget(){},setScissorTest(){},setViewport(){},clear(){clears++;},
+    render:s=>{if(s===scene)anatomy++;else optics++;},compileAsync:async()=>{}};
+  const draw=(rev,w=400,native=true)=>pass.render(renderer,scene,camera,w,300,{focusDistanceMm:160,fieldMm:30},()=>{},undefined,native,rev);
+  draw(1);draw(1);
+  assert.deepEqual([anatomy,clears,optics],[1,1,2]);
+  camera.position.x=2;draw(1);
+  camera.fov=35;camera.updateProjectionMatrix();draw(1);
+  draw(2);draw(2,300);draw(2,300);
+  assert.deepEqual([anatomy,clears,optics],[5,5,7]);
+  draw(undefined,300);draw(2,300);draw(2,300,false);draw(2,300);
+  assert.deepEqual([anatomy,clears,optics],[9,9,11]);
+  pass.dispose();
+});

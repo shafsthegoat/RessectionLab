@@ -1318,3 +1318,67 @@ test('the 3D PNG export draws the standard image in cinematic mode and says so',
     assert.ok(!draws.slice(before).some(draw=>draw.material?.defines?.CINEMATIC_PASS!==undefined));
   }finally{targets.dispose();scan.dispose();}
 });
+
+test('native checkpoints observe a successful fence once and never render inside an install',()=>fencedFrame(async f=>{
+  window.resectionApi={viewerReferencePaths:['native-first-surface']};
+  const request=(stateId,revision)=>{
+    const interaction=f.request(stateId);
+    Object.assign(interaction.view,{nativeWorldV1:{},episodeDisplay:{episodeId:'cut',revision,fieldRevisions:{}}});
+    return interaction;
+  };
+  request('first',1);f.tick();
+  const sync=f.r.gpuSync,poll=f.r.checkNativeFence;
+  assert.equal(f.live.size,1);
+  poll();poll();
+  assert.equal(f.live.size,1);
+  assert.equal(f.callbacks.size,1);
+  const second=request('second',2),credited=[];
+  second.onUnitInstalled=view=>credited.push(view.stateId);
+  f.status.set(sync,f.gl.ALREADY_SIGNALED);
+  f.r.queueSurgicalPublication(second);
+  assert.equal(f.live.size,0);
+  assert.equal(f.r.renderSerial,1);
+  assert.equal(f.callbacks.size,1);
+  assert.deepEqual(credited,[]);
+  assert.deepEqual(f.ready,[]);
+  await Promise.resolve();
+  assert.equal(f.r.renderSerial,2);
+  assert.equal(f.live.size,1);
+  assert.deepEqual(credited,['second']);
+  poll();
+  assert.equal(f.live.size,1);
+  assert.equal(f.callbacks.size,1);
+  f.complete();
+  assert.deepEqual(f.ready,['second']);
+  assert.equal(f.events.filter(e=>e.type==='anatomy-gpu').length,2);
+  assert.equal(f.r.checkNativeFence,undefined);
+}));
+
+test('failed checkpoint cannot advertise a completed frame',()=>fencedFrame(f=>{
+  window.resectionApi={viewerReferencePaths:['native-first-surface']};
+  const request=f.request('broken');
+  Object.assign(request.view,{nativeWorldV1:{},episodeDisplay:{episodeId:'cut',revision:1,fieldRevisions:{}}});
+  f.tick();
+  f.status.set(f.r.gpuSync,f.gl.WAIT_FAILED);
+  f.r.checkNativeFence();
+  assert.deepEqual(f.ready,[]);
+  assert.equal(f.errors.length,1);
+  assert.equal(f.live.size,0);
+  assert.equal(f.callbacks.size,0);
+  assert.equal(f.events.find(e=>e.type==='anatomy-gpu').detail.completed,false);
+}));
+
+test('native 3D changes leave slice contents intact and invalidate the microscope target',()=>fencedFrame(f=>{
+  const v={nativeWorldV1:{},episodeDisplay:{episodeId:'cut',revision:1}};
+  f.r.sceneRevision=0;
+  f.r.requestSurgicalRender(v);
+  assert.deepEqual([f.r.sliceRevision,f.r.sceneRevision],[0,1]);
+  f.r.requestRender();
+  f.r.requestSurgicalRender(v);
+  assert.deepEqual([f.r.sliceRevision,f.r.sceneRevision],[1,3]);
+  window.resectionApi={viewerReferencePaths:['native-full-redraw']};
+  f.r.requestSurgicalRender(v);
+  window.resectionApi.viewerReferencePaths=[];
+  f.r.requestSurgicalRender({episodeDisplay:v.episodeDisplay});
+  assert.deepEqual([f.r.sliceRevision,f.r.sceneRevision],[3,5]);
+}));
