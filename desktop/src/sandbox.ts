@@ -424,6 +424,7 @@ const reasonWords: Record<string, string> = {
   MOVE_HELD_TOOL: 'steer the tool while holding tissue', JAWS_OPENED: 'the jaws opened', SUCTION_OFF: 'suction stopped',
   EPISODE_PAUSED: 'the session is paused', NO_TISSUE_IN_CUTTING_REGION: 'no tissue in the cutting region',
   BELOW_CUTTING_LOAD: 'the tool did not press hard enough to cut this tissue',
+  BLADE_FLAT_ACROSS_CUT: 'the flat of the blade is across the cut: turn the blade into the line with Q or E',
   CUTTING_CAPACITY_BELOW_SUB_SAMPLE: 'the cut was below the smallest removable amount',
   NO_RETAINED_MATERIAL_OR_LIQUID_CHANGE: 'nothing was removed or aspirated', TOOL_STATE_ALREADY_SET: 'the instrument was already in that state',
   NO_GOAL_TO_CANCEL: 'nothing to stop', GRASP_BEFORE_EXTRACTION: 'nothing is held that can be extracted (a held flap is released with G)',
@@ -503,6 +504,8 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
   if ((effect.aspiratedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'a' : 'A'}spirated ${effect.aspiratedMm3!.toFixed(2)} mm³`);
   if ((effect.irrigatedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'i' : 'I'}rrigated ${effect.irrigatedMm3!.toFixed(2)} mm³`);
   if (parts.length) return {text: sentence(parts.join(' · ')), tone: 'effect'};
+  // Cutting v10 (O1): a blade drawn with its flat across the cut is told so on a steer too (not only an apply).
+  if (effect.noRemovalReason === 'BLADE_FLAT_ACROSS_CUT') return {text: sentence('Nothing cut: ' + plainReason('BLADE_FLAT_ACROSS_CUT')), tone: 'none'};
   if (effect.contactStop) return {text: 'Stopped at contact.', tone: 'effect'};
   if (effect.operation === 'apply' || effect.operation === 'activate') {
     // A suction tool's own state ("Suction on · nothing gripped", "Holding tissue") is the card's hold line; "Activated" adds nothing.
@@ -1098,6 +1101,12 @@ export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels
   // A way that presses soft tissue aside does not claim a stand-off: the contact law stops the tool where the tissue resists, and the depth cue says how far in.
   if (yielding?.length) return `${where} · pressing aside ${yielding.join(', ')}; the tool stops where the tissue resists${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
   return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+}
+/** Whether a stopped hand's contact is asked of the engine: once per stop. The question restores a copy of the world, so it is not repeated while the hand stays where it was asked
+ * (moved less than 0.5 mm), and again only after 30 s. */
+export function contactAskNeeded(last: {at: number; pos: readonly number[]} | undefined, now: number, pos: readonly number[]): boolean {
+  if (!last) return true;
+  return Math.hypot(pos[0] - last.pos[0], pos[1] - last.pos[1], pos[2] - last.pos[2]) > 0.5 || now - last.at > 30000;
 }
 /** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, nearest first
  * (at most three; a reach into material is given in mm). Null when the answer names nothing. */

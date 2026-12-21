@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -350,6 +350,14 @@ test('a hand stopped at contact names what it is stopped on, nearest first, at m
   assert.equal(contactText([1,2,3,4].map(i=>({what:'r'+i,kind:'soft',depthMm:0}))),'Stopped on r1, r2, r3.');
   assert.equal(contactText([]),null);
   assert.equal(contactText(null),null);
+});
+
+test('a stopped hand is asked about once per stop, not on every frame it stays stopped',()=>{
+  assert.equal(contactAskNeeded(undefined,0,[1,2,3]),true);
+  assert.equal(contactAskNeeded({at:0,pos:[1,2,3]},1500,[1.1,2,3]),false,'pinned in the same place: no new question');
+  assert.equal(contactAskNeeded({at:0,pos:[1,2,3]},20000,[1,2,3.3]),false);
+  assert.equal(contactAskNeeded({at:0,pos:[1,2,3]},2000,[1,2,3.8]),true,'moved on and stopped somewhere else');
+  assert.equal(contactAskNeeded({at:0,pos:[1,2,3]},31000,[1,2,3]),true,'a stop that lasts half a minute is looked at again');
 });
 
 test('a way that presses soft tissue aside is told on arrival, and only then',()=>{
