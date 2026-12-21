@@ -453,7 +453,7 @@ const codeWords: Record<string, string> = {
   NO_TISSUE_WITHIN_REACH: 'no tissue within reach',
   NO_LIQUID_AT_MOUTH: 'no liquid at the suction mouth',
   NO_ELECTRODE_HEAT_DELIVERED: 'the electrodes delivered no heat',
-  NO_MATERIAL_BETWEEN_JAWS: 'no material between jaws',
+  NO_MATERIAL_BETWEEN_JAWS: 'no material between the jaws: closed jaws act as one solid probe. Rest the open jaws on the tissue, then close them (G)',
   TOOL_NOT_INSERTED: 'the instrument is withdrawn. Bring it to the working point first (F)',
   OPERATIVE_EXTERIOR_REQUIRED: 'the whole instrument must be clear above the entry surface',
   OPERATIVE_EXTERIOR_OCCUPIED: 'something is in the way outside the head',
