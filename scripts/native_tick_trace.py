@@ -389,7 +389,7 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'aperture-2', 'contact-10-11'):
         raise ValueError('unknown law override')
     if override in ('atomic-2', 'atomic-3', 'sheet-2'):
         params = {'failureRevision': 2 if override == 'atomic-2' else 3}
@@ -406,21 +406,50 @@ def override_start(original, inputs, meta, override):
         params = original.contact.parameters()
         original.set_contact_revision(4, params.get('surfaceRevision', params['lawRevision']))
         return None, original.snapshot()
+    if override == 'projection-2':
+        # Contact 11 (O1): bound the motion driven by the previous tissue or body reaction before the sweep. A world
+        # parameter; the recorded start keeps everything else.
+        original.contact.set_parameters({**original.contact.parameters(), 'projectionRevision': 2})
+        return None, original.snapshot()
     if original.ticks:
         raise ValueError('law override requires a zero-tick recording')
-    if override == 'solver-2':
+    if override in ('aperture-2', 'contact-10-11'):
+        # Contact 10 (O1): paired electrodes and blunt jaws sweep tissue while closing. A declaration of the instrument
+        # entries (physics_world._instrument_input under RESECTIONLAB_NATIVE_APERTURE=2), so the scene is rebuilt and only
+        # the contact family of the fresh world replaces the recorded one; every other family keeps the recorded start.
+        blunt = {'electrode', 'serrated-jaw', 'gripping-cup', 'fine-jaw', 'clip-seat', 'dressing-jaw', 'needle-jaw'}
+        for entry in inputs[3]:
+            shape = entry.get('toolShape') or {}
+            if shape.get('maxAperture', 0) > 0 and sum(part['form'] in blunt for part in shape['parts']) == 2:
+                entry.setdefault('gripForceCapN', 1.)
+                entry.setdefault('gripStiffnessNPerMm', .1)
+                entry['apertureRevision'] = 2
+        scene = native.Scene(*inputs)
+        world = native.World(scene, meta['hands'], float(meta['rateHz']))
+        if override == 'contact-10-11':
+            world.contact.set_parameters({**world.contact.parameters(), 'projectionRevision': 2})
+        keep = 'contact'
+    else:
+        keep = 'soft'
+    if keep == 'contact':
+        pass
+    elif override == 'solver-2':
         original.soft.set_parameters({'solverRevision': 2})
         return None, original.snapshot()
     if override == 'rotation':
         original.soft.set_parameters({'lawRevision': 2})
         return None, original.snapshot()
     primed = any(len(original.soft.nodes(name)['u']) for name in original.soft.regions)
-    regions = inputs[5]['regions']
-    index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
-    regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
-    scene = native.Scene(*inputs)
-    world = native.World(scene, meta['hands'], float(meta['rateHz']))
-    world.soft.set_parameters({**original.soft.parameters, 'lawRevision': 4 if override == 'ogden-1-layers' else 2})
+    if keep == 'contact':
+        regions = None
+    else:
+        regions = inputs[5]['regions']
+    if keep == 'soft':
+        index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
+        regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
+        scene = native.Scene(*inputs)
+        world = native.World(scene, meta['hands'], float(meta['rateHz']))
+        world.soft.set_parameters({**original.soft.parameters, 'lawRevision': 4 if override == 'ogden-1-layers' else 2})
 
     # Parse only the tagged envelope (world.cpp). The binding validates
     # original before this operation and validates the new archive on restore.
@@ -447,9 +476,9 @@ def override_start(original, inputs, meta, override):
 
     prefix, _, _, new = split(world.snapshot())
     _, middle, count, old = split(original.snapshot())
-    if 'soft' not in old:
-        raise ValueError('recording has no soft region')
-    old['soft'] = new['soft']
+    if keep not in old:
+        raise ValueError(f'recording has no {keep} family')
+    old[keep] = new[keep]
     body = count + b''.join(old.values())
     world.restore(prefix + middle + struct.pack('<Q', len(body)) + body)
     if primed:
@@ -791,7 +820,7 @@ def main(argv=None):
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'aperture-2', 'contact-10-11'),
                         help='replay the recorded start (zero ticks except for contact-4, solver-3 and solver-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
