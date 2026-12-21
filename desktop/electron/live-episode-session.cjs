@@ -3870,28 +3870,94 @@ async function sandboxSession(ctx) {
     })`);
     try {
       await phase('bone-approach', null, async () => {
-        await trayExchange('right', 'cranial_drill', remaining);
+        const exchange = await trayExchange('right', 'cranial_drill', remaining);
         await takeHand('right');
         let p = await freshPose('right', remaining(3000));
-        if (!p?.inserted) {
-          attempt.entry = await bringAt('right', null, remaining(8000));
-          p = attempt.entry.pose;
+        const exchangeRefusal = exchange.stopped ? bringOutcome('bone', {...exchange, pose: p}, null, 'tray exchange') : null;
+        const visibleBone = async () => {
+          const cam = await camera(), near = workSurface(siteState.A0);
+          const [left, top, right, bottom] = cam.rect;
+          const centre = [(left + right) / 2, (top + bottom) / 2];
+          const scale = Math.tan(cam.fov * Math.PI / 360) / ((bottom - top) / 2);
+          // Each ray comes from a pixel the user can point at. Sample the whole pane so a narrow view does
+          // not clip the search around the operative site. Choose the closest visible bone to A in RAS.
+          const rays = [];
+          for (let y = Math.ceil(top) + 12; y < bottom - 12; y += 16) {
+            for (let x = Math.ceil(left) + 12; x < right - 12; x += 16) {
+              const direction = cam.forward.map((v, j) => v + (x - centre[0]) * scale * cam.right[j] - (y - centre[1]) * scale * cam.up[j]);
+              const length = norm3(direction);
+              rays.push({x, y, direction: direction.map(v => v / length)});
+            }
+          }
+          const found = await js(`(() => {
+            const origin = ${q(cam.position)}, near = ${q(near)}, isBone = ${isBoneSurface};
+            const field = document.querySelector('[data-accepted-tools][data-steer-projection]');
+            const materials = {};
+            let best = null;
+            for (const {x, y, direction} of ${q(rays)}) {
+              const under = document.elementFromPoint(x, y);
+              if (!under || !field?.contains(under) || under.closest('button')) continue;
+              let hit = null;
+              document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin,direction,reply:value=>{hit=value}}}));
+              if (!hit) continue;
+              const material = hit.material ?? hit.object ?? 'unlabelled';
+              materials[material] = (materials[material] ?? 0) + 1;
+              if (!isBone(hit)) continue;
+              const position = origin.map((v, i) => v + direction[i] * hit.distance);
+              const distance = Math.hypot(...position.map((v, i) => v - near[i]));
+              if (!best || distance < best.distance) best = {x, y, position, distance, material: hit.material, object: hit.object};
+            }
+            return {bone:best,materials};
+          })()`);
+          return {...found, near, camera: cam, rays: rays.length};
+        };
+        const pointAtBone = async () => {
+          const views = [await visibleBone()];
+          if (!views[0].bone) {
+            // Look across the rim with the same Shift + right drag a user has in Operate mode.
+            const {x, y} = await field(), endX = x + 105, endY = y - 55;
+            const orbit = (type, x, y, buttons) => send('dispatchMouseEvent',
+              {type, x, y, button: type === 'mouseMoved' ? 'none' : 'right', buttons, modifiers: 8, clickCount: type === 'mouseMoved' ? 0 : 1});
+            await orbit('mousePressed', x, y, 2);
+            try { await orbit('mouseMoved', endX, endY, 2); }
+            finally { await orbit('mouseReleased', endX, endY, 0); }
+            await delay_(remaining(700));
+            views.push(await visibleBone());
+          }
+          const bone = views.at(-1).bone;
+          attempt.pointed = {bone, views};
+          if (!bone) throw Error('No exposed bone could be pointed at in the working view or after looking across the rim');
+          const brought = await bringAt('right', bone, remaining(12000));
+          attempt.pointed.bring = bringOutcome('bone', brought, bone.position, 'point at exposed bone');
+          if (!brought.pose?.inserted || brought.pose.instrument !== 'cranial_drill' ||
+              (!brought.ok && attempt.pointed.bring.status !== 'short and held'))
+            throw Error(brought.stopped ?? 'The pointed drill did not enter the field');
+          return brought.pose;
+        };
+        if (!p?.inserted) p = await pointAtBone();
+        const shaftLine = async () => {
+          // Back out along the drill's own shaft before moving across the exposed opening.
+          await holdKey('KeyS', remaining(attempt.pointed ? 1000 : 3500));
+          p = await freshPose('right', remaining(3000));
+          if (!p?.inserted || p.active || p.contact) throw Error('The unpowered drill could not retract into clear space');
+          const axis = shaft(p.quaternion), cam = await camera();
+          const origins = [0, 3, 6, 12, 18, 24, 30, 36].flatMap(radius => (radius ? [0, 1, 2, 3, 4, 5, 6, 7] : [0]).map(i => {
+            const offset = cam.right.map((x, a) => radius * (x * Math.cos(i * Math.PI / 4) + cam.up[a] * Math.sin(i * Math.PI / 4)));
+            const across = lateralOf(offset, axis);
+            return p.position.map((x, a) => x + across[a]);
+          }));
+          const hits = await probe(origins, axis);
+          const i = hits.findIndex(hit => isBoneSurface(hit) && hit.distance >= 2 && hit.distance <= 30);
+          return {axis, cam, target: origins[i], hit: hits[i]};
+        };
+        let line = await shaftLine();
+        if (!line.target && !attempt.pointed) {
+          p = await pointAtBone();
+          line = await shaftLine();
         }
-        if (!p?.inserted || p.instrument !== 'cranial_drill') throw Error('The drill did not enter the field');
-        // Back out along the drill's own shaft before moving across the exposed opening.
-        await holdKey('KeyS', remaining(3500));
-        p = await freshPose('right', remaining(3000));
-        if (!p?.inserted || p.active || p.contact) throw Error('The unpowered drill could not retract into clear space');
-        const axis = shaft(p.quaternion), cam = await camera();
-        const origins = [0, 6, 12, 18, 24, 30, 36].flatMap(radius => (radius ? [0, 1, 2, 3, 4, 5, 6, 7] : [0]).map(i => {
-          const offset = cam.right.map((x, a) => radius * (x * Math.cos(i * Math.PI / 4) + cam.up[a] * Math.sin(i * Math.PI / 4)));
-          const across = lateralOf(offset, axis);
-          return p.position.map((x, a) => x + across[a]);
-        }));
-        const hits = await probe(origins, axis);
-        const target = origins.find((_, index) => isBoneSurface(hits[index]) && hits[index].distance >= 2 && hits[index].distance <= 30);
+        const {axis, cam, target, hit: targetHit} = line;
         if (!target) throw Error('No exposed bone was visible on a reachable shaft line');
-        attempt.target = {origin: target, axis, hit: hits[origins.indexOf(target)]};
+        attempt.target = {origin: target, axis, hit: targetHit};
         // Read back the engine's accepted motion after each pair of trusted arrow presses.
         for (let i = 0; i < 4; i++) {
           const delta = lateralOf(sub3(target, p.position), axis);
@@ -3908,6 +3974,7 @@ async function sandboxSession(ctx) {
         const [hit] = await probe([hand.position], ray);
         if (!isBoneSurface(hit) || !(hit.distance >= 1 && hit.distance <= 30)) throw Error('The accepted drill shaft did not point at exposed bone');
         attempt.aligned = {position: hand.position, ray, revision: at.newest.revision, hit};
+        if (exchangeRefusal && attempt.pointed?.bring) exchangeRefusal.recovery = {status: 'recovered by pointing'};
       });
       await phase('hard-impact', null, async () => {
         const aligned = attempt.aligned;
