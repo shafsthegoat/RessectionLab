@@ -42,6 +42,13 @@ struct Thermal {
     bool packed_step(const Scene&, const MaterialGrid&, const double inv[3], double step, double cap,
                      const std::vector<std::pair<Vec3, double>>& irrigation);
     void publish(const Scene& scene, Publication& out, std::uint64_t revision) const;
+    // F7 item 5. The same field as changed rows: a warm cell's row (temperature, degree-seconds, seconds at 47 C) is written again
+    // only when one of its values moved since the row was last written by more than TEMPERATURE_QUANTUM_K, DOSE_QUANTUM (relative,
+    // with a floor of DOSE_FLOOR degree-seconds) or SECONDS47_QUANTUM; a cell that cooled out of the field is erased. A ``full``
+    // call writes every row. The rows written are the exact current values; the reader's copy lags by less than a quantum. State and
+    // digest are untouched. Nothing is written for a tick on which no row moved that far.
+    static constexpr double TEMPERATURE_QUANTUM_K = .05, DOSE_QUANTUM = 1. / 64., DOSE_FLOOR = .05, SECONDS47_QUANTUM = .5;
+    void publish_changes(const Scene& scene, Publication& out, std::uint64_t revision, bool full);
     void save(Writer& w) const;
     void load(Reader& r);
     // Derived scratch for a compact warm field. Not saved. The map owns all dose and energy.
@@ -58,6 +65,9 @@ struct Thermal {
     bool mapHeat = false;
     bool scanFaces = false;
     std::uint64_t gridRevision = 0;
+    // Derived publication record (not state): the rows last written, ascending by cell.
+    struct PublishedHeat { std::int64_t cell; double row[3]; };
+    std::vector<PublishedHeat> published, scratch;
     std::vector<std::pair<std::int64_t, double>> streams[7];
 };
 

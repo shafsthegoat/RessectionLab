@@ -2010,6 +2010,7 @@ def test_a_wound_held_at_zero_flow_by_tamponade_lets_the_field_rest():
 def f7_run(monkeypatch, awake, build, ticks, at=None):
     """One world of ``build()`` run for ``ticks`` ticks, with the old rule (reference path ``fluid-wounds-awake``) or the
     default; ``at`` maps tick numbers to a function of the world (an event). Returns per-tick bytes and work counters."""
+    monkeypatch.delenv('RESECTIONLAB_FLUID_REVISIONS', raising=False)   # item 3 is exact under the revisions of item 2: compared as default
     base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p != 'fluid-wounds-awake']
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + (['fluid-wounds-awake'] if awake else [])))
     world = build()
@@ -2054,3 +2055,254 @@ def test_f7_a_wound_that_flows_nothing_is_not_a_source_and_every_byte_is_the_sam
             assert sum(n for _, n, _ in old_work[-100:]) > 0 and not any(s for s, _, _ in old_work[-100:])
             assert all(s for s, _, _ in new_work[-100:]) and sum(n for _, n, _ in new_work[-100:]) == 0
             assert new.fluid.at_rest and not old.fluid.at_rest
+
+
+
+# --- F7: a pool that is not changing costs nothing (fluidSolveRevision 1, fluidSteadyRevision 1) -------------------------
+@pytest.fixture(autouse=True)
+def _f7_revisions_are_the_scenes_own(request, monkeypatch):
+    """The F7 tests compare revisions: the measurement hook that declares them for every world must not decide them."""
+    if request.node.name.startswith('test_f7'):
+        monkeypatch.delenv('RESECTIONLAB_FLUID_REVISIONS', raising=False)
+
+
+
+F7_NONE = dict(SUPPLY, solidDisplacementRevision=1.)   # the real starts declare it: a tool in the pool displaces its liquid
+F7_BOTH = dict(F7_NONE, fluidSolveRevision=1., fluidSteadyRevision=1.)
+POOL_BOX = [1, 28, 1, 7, 0, 11]
+
+
+def f7_pool(*, numbers=F7_BOTH, mmhg=70., hand=None, tools=(), fill=None):
+    """The supply world's cavity (28 x 7 x 4 mm, 785 mm^3, open at the top where liquid spills) fed by a 1 mm vessel cut
+    at its middle: about 76 mm^3/s at 70 mmHg, so it fills in 11 s and then spills at the inflow."""
+    world, shape = supply_world([row(0, 28)], numbers=numbers, calibre=1., hand=hand, tools=tools)
+    cut(world, shape, at=(14, 4, 7))
+    world.fluid.set_vessel_pressure(0, mmhg)
+    if fill is not None:
+        world.fluid.fill_below(world, POOL_BOX, fill, 'blood')
+    return world
+
+
+def f7_ticks(world, n, record=None):
+    out = []
+    for _ in range(n):
+        world.tick()
+        t = world.fluid.timing()
+        led = world.fluid.ledger()
+        out.append((t['steady'], t['iterations'], t['ms'], led['heldQuanta'], led['spilledQuanta'], led['addedQuanta'],
+                    led['residualQuanta']))
+    return out
+
+
+def test_f7_a_full_pool_spilling_at_a_constant_rate_is_carried_and_balances_exactly():
+    """Item 2. Once the pool is full and spills what bleeds in, the fluid family stops solving: no CG iteration, held volume
+    constant, every quantum that bleeds in booked as spilled in the same tick, the ledger residual zero at every tick, and
+    the pool within the 0.1 % mass gate of the same world under the present law (revision 0)."""
+    world, reference = f7_pool(), f7_pool(numbers=F7_NONE)
+    ticks = 1300
+    rows, ref_rows = f7_ticks(world, ticks), f7_ticks(reference, ticks)
+    entered = next(i for i, r in enumerate(rows) if r[0])
+    assert 400 < entered < 700                       # about when it spills (11 s of 76 mm^3/s into 785 mm^3)
+    held = rows[entered:]
+    assert all(r[0] and r[1] == 0 for r in held)     # carried to the end: no spurious wake, no iteration
+    assert all(r[6] == 0 for r in rows)              # integer ledger exact at every tick, held or not
+    assert len({r[3] for r in held}) == 1            # the pool is not touched
+    assert all(b[4] - a[4] == b[5] - a[5] for a, b in zip(held, held[1:]))   # spilled == bled in
+    assert max(r[2] for r in held) < .5 * max(r[2] for r in ref_rows[entered:])
+    ref_led, led = reference.fluid.ledger(), world.fluid.ledger()
+    assert abs(led['heldMm3'] - ref_led['heldMm3']) <= 1e-3 * ref_led['addedMm3']
+    assert abs(led['spilledMm3'] - ref_led['spilledMm3']) <= 1e-3 * ref_led['addedMm3']
+    wound = world.fluid.wounds()[0]
+    assert wound['flowMm3PerS'] > 70.                # the wound keeps bleeding at its supply while carried
+
+
+def test_f7_a_pool_still_filling_at_a_low_rate_keeps_solving_until_it_spills():
+    """The held-volume criterion: a pool whose cells each move by less than the wobble but which is filling (held volume
+    growing by about what bleeds in) is not carried until it is full and spilling."""
+    world = f7_pool(mmhg=5., fill=7.5 + 3.35)
+    rows, steady_before_spill = [], []
+    for _ in range(1500):
+        world.tick()
+        led = world.fluid.ledger()
+        rows.append((world.fluid.timing()['steady'], led['spilledQuanta'], led['heldMm3']))
+    first_spill = next(i for i, r in enumerate(rows) if r[1] > 0)
+    assert first_spill > 100
+    assert not any(r[0] for r in rows[:first_spill])
+    assert any(r[0] for r in rows[first_spill:])      # and then it is carried
+    assert rows[-1][2] > 780.
+
+
+def test_f7_every_event_wakes_a_carried_pool_and_it_resumes_without_a_jump():
+    """The wake list. At tick 700 a pool carried since about 460 meets, in turn: its supply changing, a second cut, liquid
+    added by hand, a tool entering the field and a driven suction. Each ends the hold on the tick it happens (that tick
+    solves), and the cells and heads move on that first awake tick by no more than a tenth of a cell's volume and 0.05 mm."""
+    def after(world, act):
+        f7_ticks(world, 700)
+        assert world.fluid.steady_hold
+        before = {c: sum(q) for c, q in world.fluid.quanta().items()}
+        heads = {c: world.fluid.head(world, c) for c in before}
+        act(world)
+        world.tick()
+        t = world.fluid.timing()
+        woke = not t['steady'] and t['iterations'] > 0
+        now = {c: sum(q) for c, q in world.fluid.quanta().items()}
+        dv = max((abs(now.get(c, 0) - before.get(c, 0)) for c in set(now) | set(before)), default=0)
+        dh = max((abs(world.fluid.head(world, c) - heads[c]) for c in before), default=0.)
+        return woke, dv, dh
+
+    hand = hands(right=('sucker', (20., 4., 9.5)), parameters={'right': {'aspiration': 0.}}, active=False)
+    events = {
+        'supply': lambda w: w.fluid.set_vessel_pressure(0, 40.),
+        'second cut': lambda w: cut(w, SUPPLY_SHAPE, at=(20, 4, 7)),
+        'liquid added': lambda w: w.fluid.add(w, [cell_of(SUPPLY_SHAPE, 14, 4, 8)], [2000], 'irrigant'),
+        'suction on': lambda w: set_parameter(w, 'right', 'aspiration', 1.),
+        'tool moves': lambda w: w.set_goal(dict(kind='move', slot='right', pose=dict(position=[20., 4., 9.], quaternion=DOWN),
+                                                 speedMmPerSecond=15.)),
+    }
+    for name, act in events.items():
+        world = f7_pool(hand=hand, tools=[sucker(bore=1.5)])
+        woke, dv, dh = after(world, act)
+        print(f'[F7 wake] {name}: woke {woke}, largest cell change {dv} quanta, largest head change {dh:.4f} mm')
+        assert woke, name
+        if name not in ('second cut', 'suction on'):   # these act on the liquid themselves (new space, a mouth drawing)
+            assert dv <= 6400 and dh <= .05, name
+
+
+def test_f7_a_driven_suction_in_the_field_never_lets_the_pool_be_carried():
+    hand = hands(right=('sucker', (20., 4., 9.5)), parameters={'right': {'aspiration': 1.}})
+    world = f7_pool(hand=hand, tools=[sucker(bore=1.5)])
+    assert not any(r[0] for r in f7_ticks(world, 1000))
+
+
+def test_f7_a_carried_pool_restores_and_continues_to_the_same_digest():
+    """The hold, and the quiet count that leads to it, are state: a world restored mid-hold, or 20 quiet ticks before it,
+    continues as the uninterrupted one does, in the same world and in a fresh one."""
+    world = f7_pool()
+    f7_ticks(world, 440)
+    assert not world.fluid.steady_hold and world.fluid.steady_ticks > 0
+    early = world.snapshot()
+    f7_ticks(world, 120)
+    assert world.fluid.steady_hold
+    held = world.snapshot()
+    f7_ticks(world, 200)
+    digest = world.digest()
+    for snap, ticks in ((early, 320), (held, 200)):
+        for other in (world, f7_pool()):
+            other.restore(snap)
+            f7_ticks(other, ticks)
+            assert other.digest() == digest
+
+
+def test_f7_old_scenes_and_reference_paths_keep_the_present_law(monkeypatch):
+    """A scene without the declarations is revision 0 in both, carries no steady record in its archive and never holds; the
+    reference paths ``fluid-no-hold`` and ``fluid-cold-start`` select the present law of a scene that declares both."""
+    old = f7_pool(numbers=F7_NONE)
+    assert old.fluid.steady_revision == 0 and old.fluid.solve_revision == 0
+    assert not any(r[0] for r in f7_ticks(old, 700))
+    base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p]
+    monkeypatch.delenv('RESECTIONLAB_FLUID_REVISIONS', raising=False)
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + ['fluid-no-hold', 'fluid-cold-start']))
+    forced = f7_pool()
+    assert forced.fluid.steady_revision == 0 and forced.fluid.solve_revision == 0
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base))
+    declared = f7_pool()
+    assert declared.fluid.steady_revision == 1 and declared.fluid.solve_revision == 1
+    # same bytes as a scene that declares nothing, tick for tick (the reference path is the old law)
+    plain = f7_pool(numbers=F7_NONE)
+    for _ in range(200):
+        forced.tick()
+        plain.tick()
+    assert forced.fluid.ledger()['heldQuanta'] == plain.fluid.ledger()['heldQuanta']
+    assert forced.fluid.quanta() == plain.fluid.quanta()
+
+
+def test_f7_the_solve_revision_solves_the_same_system_to_the_same_tolerance():
+    """``fluidSolveRevision`` 1 starts each pass from the previous heads and the previous switches, so the same systems are
+    solved to the same residual tolerance in fewer iterations: on the pool that spills what bleeds in (the hold off), the
+    cells differ from the present law's by at most the quantisation wobble (1/128 of a cell's volume), the ledger balances
+    exactly and the work drops to a quarter."""
+    old, new = f7_pool(numbers=F7_NONE), f7_pool(numbers=dict(F7_NONE, fluidSolveRevision=1.))
+    work = [0, 0]
+    worst = 0
+    for t in range(1000):
+        old.tick(), new.tick()
+        if t >= 480:
+            work[0] += old.fluid.timing()['iterations']
+            work[1] += new.fluid.timing()['iterations']
+        a, b = old.fluid.quanta(), new.fluid.quanta()
+        worst = max(worst, max((abs(sum(a.get(c, (0, 0, 0))) - sum(b.get(c, (0, 0, 0)))) for c in set(a) | set(b)), default=0))
+        assert new.fluid.ledger()['residualQuanta'] == 0 and no_negative(new.fluid)
+    print(f'[F7 solve] CG iterations {work[0]} -> {work[1]}, worst cell difference {worst} quanta of 64000')
+    assert work[1] < .5 * work[0]
+    assert worst <= 64000 // 128
+
+
+def f7_apply(state, deltas, name, width):
+    """A reader's copy of a keyed field: a full delta replaces it, the others upsert and delete."""
+    for d in deltas:
+        if d['name'] != name:
+            continue
+        if d['full']:
+            state.clear()
+        rows = np.asarray(d['rows'], float).reshape(-1, width)
+        for key, row in zip(d['keys'], rows):
+            state[int(key)] = row.copy()
+        for key in d['deleted']:
+            state.pop(int(key), None)
+
+
+def test_f7_heat_and_dose_rows_are_written_only_when_they_moved_by_a_quantum():
+    """Item 5. Two identical bipolar runs (30 ticks of heating, then 870 of cooling, 35 s): one publishes full fields every tick (the
+    reference), the other changed rows only. A reader that applies the changed rows holds, at every tick, a heat field whose
+    rows are within the declared quanta of the full one (0.05 K, 1/64 of the dose with a floor of 0.05 K s, 0.5 s) and the same set
+    of cells, and a coagulation field within 0.1 % (and the same side of the threshold 1) of the full one; the cooling tail
+    writes under a quarter of the rows in the last 200 ticks."""
+    mono, full = bipolar_world(power=5.)[0], bipolar_world(power=5.)[0]
+    mono_pub, full_pub = native.Publication(), native.Publication()
+    heat, heat_full, dose, dose_full = {}, {}, {}, {}
+    written, warm = [], []
+    worst = [0., 0., 0.]
+    for t in range(900):
+        if t == 30:
+            for w in (mono, full):
+                set_parameter(w, 'right', 'electrodePowerW', 0.)
+        mono.tick_timed(mono_pub, t + 1, t == 0)
+        full.tick_timed(full_pub, t + 1, True)
+        a, b = mono_pub.take(), full_pub.take()
+        f7_apply(heat, a, 'temperatureV1', 3)
+        f7_apply(heat_full, b, 'temperatureV1', 3)
+        f7_apply(dose, a, 'coagulationV1', 1)
+        f7_apply(dose_full, b, 'coagulationV1', 1)
+        assert set(heat) == set(heat_full), t
+        for k in heat:
+            for i, quantum in enumerate((.05, max(abs(heat_full[k][1]), .05) / 64., .5)):
+                worst[i] = max(worst[i], abs(heat[k][i] - heat_full[k][i]) / quantum)
+        for k, v in dose_full.items():
+            assert (dose[k][0] >= 1.) == (v[0] >= 1.) and abs(dose[k][0] - v[0]) <= 1e-3 * max(v[0], 1e-3), (t, k)
+        written.append(sum(len(d['keys']) for d in a if d['name'] == 'temperatureV1'))
+        warm.append(len(heat_full))
+    print(f'[F7 publication] warm cells at the end {warm[-1]}; temperatureV1 rows written in the last 200 ticks {sum(written[-200:])} '
+          f'of {sum(warm[-200:])}; worst lag {worst[0]:.2f} / {worst[1]:.2f} / {worst[2]:.2f} quanta')
+    assert max(worst) < 1.0001
+    assert sum(written[-200:]) < .25 * sum(warm[-200:])
+
+
+def test_f7_wounds_are_written_only_when_their_content_changed():
+    world = f7_pool(numbers=F7_NONE)
+    pub = native.Publication()
+    sizes = []
+    for t in range(1200):
+        world.tick_timed(pub, t + 1, t == 0)
+        sizes.append(sum(len(d['keys']) for d in pub.take() if d['name'] == 'woundsV1'))
+    print(f'[F7 publication] woundsV1 written on {sum(1 for s in sizes if s)} of 1200 ticks (the flow changes while the pool fills)')
+    assert sizes[0] == 1
+    # a sealed or idle wound writes nothing: the zero-flow tamponade world after its first tick
+    world, shape = vessel_world(kind=2, numbers={'heartToSiteZMm': 115.})
+    cut(world, shape)
+    world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 7.5 + 20., 'irrigant')
+    pub = native.Publication()
+    later = []
+    for t in range(300):
+        world.tick_timed(pub, t + 1, t == 0)
+        later.append(sum(len(d['keys']) for d in pub.take() if d['name'] == 'woundsV1'))
+    assert sum(later[2:]) == 0

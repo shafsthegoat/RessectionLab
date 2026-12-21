@@ -50,10 +50,25 @@
 //    drained surface comes to rest instead of creeping for ever.
 //    A face to an open cell outside the region (the region boundary, or liquid running off the head) is a sink at
 //    that cell's floor: what crosses it is SPILLED. Rest is detected exactly: a substep that moves no quantum with no
-//    source, sink, edit or deformation is a fixed point, and the family skips ticks until one of those changes. A wound is a
-//    source only while it flows (F7): an open wound whose flow is zero (tamponaded, exhausted, its supply cut) does not keep
-//    the field awake. The tick still evaluates every wound's pressures and flow (a zero step of the bleeding pass), so what a
-//    sleeping wound reports is what it reported when the field ran; reference path ``fluid-wounds-awake`` is the old rule.
+//    source, sink, edit or deformation is a fixed point, and the family skips ticks until one of those changes.
+//    SOLVE REVISION (``fluidSolveRevision`` 1, F7; 0 keeps the paragraph above, reference path ``fluid-cold-start``). The pass that
+//    finds the cells a substep fills past their capacity (below) switches them to conduits, which takes three solves (27, 32
+//    and 33 CG iterations on the 2,862-node pool of the recorded session) and costs 185 iterations a tick. The same systems are
+//    solved to the same residual tolerance in fewer iterations: the first pass starts from the better of the level and the
+//    previous substep's heads, and the cells the last substep switched are switched from the start. A carried switch is kept
+//    only if the solved head of its cell reaches the cell's ceiling (the cell would have filled); otherwise the canonical
+//    sequence from the unswitched system runs. 185 -> 24 iterations a tick on that pool.
+//    STEADY HOLD (``fluidSteadyRevision`` 1, F7; 0 keeps the paragraph above, reference path ``fluid-no-hold``). The state of a
+//    pool that is full and spills what bleeds into it is not a fixed point: integer flux truncation moves 500 to 600 cells by
+//    0.16 to 0.3 % of a cell every tick (and the source cell, which takes 0.96 of its volume per substep, alternates between two
+//    systems), so rest cannot be detected exactly. After STEADY_TICKS (40) consecutive ticks on which no tool, body or cut
+//    changed, no hand drove liquid, every cell moved by less than 1/128 of a whole cell's volume (the wobble sits at about a
+//    third of that), the held volume changed by less than 1 % of what bled in, and the wounds kept their cells, outlet cell and
+//    flow (0.1 %), the pool is CARRIED: no transport runs, the wounds still bleed (flow, carry and ledger as in an awake tick) and
+//    what bleeds in is booked as spilled in the same substep, so the integer ledger stays exact and the held volume constant.
+//    Any of those conditions failing, or ``rest_`` being cleared by an edit, a tool, a deformation beyond 1/128 of a cell's
+//    volume at a wet face or a cut, ends the hold on that tick, which solves from the carried field. The hold flag, the quiet count
+//    and the wounds' signature are archived (fluid version 4), so a restore continues the hold.
 // 2. SUCTION AND IRRIGATION. A driven hand (active, or an ``apply`` this tick) whose tool has a suction mouth
 //    (``suctionMouth`` or the exact flat tube) and a part with the ``suction`` flag draws liquid at
 //    Q = E3/E2's pressure-flow law dP = R_v Q + R_k Q^2 (R_v = 128 mu L / (pi d^4), R_k = K 8 rho / (pi^2 d^4)) with the
@@ -113,8 +128,9 @@
 //
 // LEDGER (state): per species, quanta added (by source: declared, irrigation, bleeding), aspirated and spilled; held =
 // added - aspirated - spilled exactly. Publication (tick thread, changed rows): ``fluid`` keyed by cell (F64 width 1,
-// mm^3), ``fluidSpeciesV1`` (F64 width 3, mm^3 blood, irrigant, CSF), ``woundsV1`` keyed by wound id (F64 width 12),
-// ``fluidLedgerV1`` keyed 0 (F64 width 12) and ``coagulationV1`` keyed by cell (F64 width 1, Omega).
+// mm^3), ``fluidSpeciesV1`` (F64 width 3, mm^3 blood, irrigant, CSF), ``woundsV1`` keyed by wound id (F64 width 12; written
+// when its content changed, F7), ``fluidLedgerV1`` keyed 0 (F64 width 12) and ``coagulationV1`` keyed by cell (F64 width 1,
+// Omega; a row is written again when its dose moved by 1/1000 since it was last written, or crossed 1, F7).
 //
 // No rule names an instrument or a material: part flags, tube geometry, labels' declared classes and numbers.
 #pragma once
@@ -194,14 +210,15 @@ struct FluidHand {
 
 class Fluid : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 3;   // 3: the tissue intrusion (S8), 2: the soft regions coupled to their liquid (S5)
+    static constexpr std::uint32_t VERSION = 4;   // 4: the steady hold (F7), 3: the tissue intrusion (S8), 2: the soft regions coupled to their liquid (S5)
     explicit Fluid(std::shared_ptr<const Scene> scene);
     ~Fluid() override;
 
     std::string name() const override { return "fluid"; }
     // S8: an archive whose tissue intrusion is empty keeps version 2 (and its bytes); a restore then starts the next
     // tick from the intrusion the uninterrupted run carries, so it changes nothing that tick would not change.
-    std::uint32_t version() const override { return intrusion_.empty() ? 2 : VERSION; }
+    // F7: a world that declares ``fluidSteadyRevision`` 1 archives its steady record (version 4); every other world keeps its bytes.
+    std::uint32_t version() const override { return steadyRevision_ >= 1 || solveRevision_ >= 1 ? VERSION : intrusion_.empty() ? 2 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -241,18 +258,45 @@ public:
     double submerged_fraction(World& world, int soft_region) const;
     double electrical_joules() const { return electricalJ_; }
     bool at_rest() const { return rest_; }
+    // F7: ``fluidSteadyRevision`` (scene number; 0 the transport solves every tick a wound flows) and the steady record.
+    int steady_revision() const { return steadyRevision_; }
+    void set_steady_revision(int revision);   // 0 or 1; leaves the hold
+    int solve_revision() const { return solveRevision_; }   // F7: ``fluidSolveRevision`` 1 starts the solve from the previous heads of every node
+    void set_solve_revision(int revision);
+    bool steady_hold() const { return steadyHold_; }
+    std::uint32_t steady_ticks() const { return steadyTicks_; }
+    int steady_why() const { return steadyWhy_; }
+    int steady_wake() const { return steadyWake_; }
 
     struct Timing {
         double ms = 0., solveMs = 0., limiterMs = 0., sourcesMs = 0., assemblyMs = 0., fallMs = 0., deformMs = 0.;
         // assemblyMs includes fallMs; solveMs includes factorMs and cgMs. Publication follows ms.
         double graphMs = 0., factorMs = 0., cgMs = 0., displacementMs = 0., publishMs = 0.;
         double coupleMs = 0.;   // S5: the soft regions' immersion from their liquid
+        double openWoundsMs = 0., coagulationMs = 0., positionsMs = 0.;   // F7 item 4: the tick's head, before any transport
         std::int64_t nodes = 0, substeps = 0, iterations = 0, movedQuanta = 0, limiterPasses = 0, wet = 0;
         std::int64_t coupled = 0, fallSweeps = 0, fallQuanta = 0;
         std::int64_t supplyVisits = 0;   // F6f: cells the bleeding supply network's labels settled or tested this tick
         bool skipped = false;
+        bool steady = false;   // F7: the pool was carried (no transport) while its wounds' supply kept flowing
     };
     const Timing& timing() const { return timing_; }
+
+    // F7 diagnostics (tests and measurements only; off by default, no effect on the state): one record per substep of the tick.
+    struct StepTrace {
+        std::int32_t substep = 0, nodes = 0, coupled = 0, saturated = 0, picards = 0, iterations = 0, iterationsAllWarm = 0;
+        std::int32_t faces = 0, activeFaces = 0, nodesChanged = 0, nodesSolutionMoved = 0;
+        double toleranceMmS = 0., initialResidual = 0., initialResidualAllWarm = 0., solutionMovedMax = 0.;
+        std::int64_t sourceQuanta = 0, movedQuanta = 0, spilledQuanta = 0;
+        std::int32_t facesChanged = 0, facesNew = 0, facesFlipped = 0, saturationFlips = 0, volumeChanged = 0;
+        double kfRelMax = 0.;
+        std::int32_t passIterations[4] = {0, 0, 0, 0}, passSwitched[4] = {0, 0, 0, 0};
+        double passResidual[4] = {0., 0., 0., 0.};
+        struct Worst { std::int64_t cell = -1; std::int32_t saturated = 0; std::int64_t vol = 0, cap = 0; double phi0 = 0., warm = 0., x = 0., residual = 0., diag = 0., rhs = 0.; };
+        std::vector<Worst> worst;   // the five nodes of largest residual from the all-warm start
+    };
+    void set_trace(bool on) { traceOn_ = on; trace_.clear(); }
+    const std::vector<StepTrace>& step_trace() const { return trace_; }
 
     // Tests: force a substep count (0: the adaptive rule), or refine the adaptive rule by an integer factor.
     void set_substeps(int n) { forcedSubsteps_ = n; }
@@ -394,6 +438,10 @@ private:
     std::uint64_t liquidEpoch_ = 0;       // counts changes of the liquid (the deformation pass's input)
     std::uint64_t coupledEpoch_ = ~std::uint64_t(0), coupledRevision_ = ~std::uint64_t(0);   // the last coupling's inputs
     void couple_immersion(World& world);
+    bool traceOn_ = false;
+    std::vector<StepTrace> trace_;
+    std::map<std::pair<std::int64_t, std::int64_t>, std::pair<double, std::int32_t>> traceKf_;   // face (cells) -> kf, upwind side
+    std::map<std::int64_t, std::pair<std::int64_t, std::uint8_t>> traceNode_;                   // cell -> volume, saturated
     bool deformValid_ = false;            // ``intrusion_`` is the deformation of the current inputs
     std::uint64_t deformRevision_ = 0, deformEpoch_ = 0;
     std::map<std::int64_t, std::int64_t> intrusion_;   // capacity taken (quanta, < 0 gives room) by displaced tissue
@@ -401,8 +449,36 @@ private:
     std::uint64_t seenRevision_ = 0;
     bool regionValid_ = false;
     bool rest_ = false;
-    bool woundsAwake_ = false;   // reference path fluid-wounds-awake: any unsealed wound keeps the field awake (before F7)
     std::uint64_t restRevision_ = ~std::uint64_t(0);
+    // F7 item 3: reference path ``fluid-wounds-awake`` keeps the old rule (any unsealed wound keeps the field awake).
+    bool woundsAwake_ = false, noHold_ = false, noWarm_ = false;   // reference paths fluid-wounds-awake, fluid-no-hold, fluid-cold-start
+    int solveRevision_ = 0;
+    std::vector<std::int64_t> switchedCells_;   // F7 state (archived at version 4): the cells the last substep switched to conduits, ascending
+    // F7 steady hold (``fluidSteadyRevision`` 1). A pool fed by flowing wounds whose cells change by at most
+    // STEADY_CELL_FRACTION of a whole cell's volume per tick, whose held volume stays within STEADY_HELD_FRACTION of what bled in,
+    // whose wounds keep their cells, outlet cell and flow (STEADY_FLOW_TOLERANCE) and which nothing else touches for
+    // STEADY_TICKS ticks is carried: no transport runs, what the wounds bleed in is booked as spilled in the same tick. Any
+    // other event (a tool, tissue, a cut, suction, a wound that changes) ends it the tick it happens and the transport
+    // resumes from the carried field. State (archived at version 4): the hold flag, the quiet count and the signature of
+    // the wounds the hold was entered under.
+    static constexpr std::uint32_t STEADY_TICKS = 40;
+    static constexpr double STEADY_CELL_FRACTION = 1. / 128., STEADY_HELD_FRACTION = .01, STEADY_FLOW_TOLERANCE = 1e-3;
+    std::int64_t steadyCellQuanta_ = 0;   // STEADY_CELL_FRACTION of a whole cell's volume (not of its open capacity), in quanta
+    int steadyRevision_ = 0, steadyWhy_ = 0, steadyWake_ = 0;   // steadyWhy_: why the last awake tick was not quiet (bits; diagnostics)
+    bool steadyHold_ = false;
+    std::uint32_t steadyTicks_ = 0;
+    struct WoundSignature {
+        std::int64_t outlet = -1, cells = 0;
+        double flow = 0.;
+        bool sealed = false;
+    };
+    std::vector<WoundSignature> signature_;   // the wounds of the last quiet tick (the hold's, once held)
+    bool holding_ = false;                    // transient: this tick's bleeding is booked, not transported
+    std::vector<std::pair<std::int64_t, std::int64_t>> tickStart_;   // derived: cell, volume at the start of an awake tick
+    std::vector<WoundSignature> wound_signature(World& world) const;
+    bool signature_matches(const std::vector<WoundSignature>& now) const;
+    void hold_tick(World& world, double dt, double t0);
+    void remember_resting_field(World& world);
     int forcedSubsteps_ = 0, refinement_ = 1;
     Timing timing_;
     // publication (not state)
@@ -411,6 +487,9 @@ private:
     std::map<std::int64_t, double> publishedDamage_;
     bool damageLookup_ = false;
     bool woundsDirty_ = true;
+    std::vector<std::int64_t> publishedWoundKeys_;
+    std::vector<double> publishedWoundRows_;
+    static constexpr double COAGULATION_QUANTUM = 1e-3;   // relative; see publish
     std::array<double, LEDGER_WIDTH> publishedLedger_{};
 };
 

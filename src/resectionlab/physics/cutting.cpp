@@ -377,7 +377,7 @@ void Cutting::restored(World&) {
 }
 
 void Cutting::publish(World&, Publication& out, std::uint64_t revision, bool full) {
-    if (full || !published_ || !thermal_.cells.empty()) thermal_.publish(*scene_, out, revision);
+    thermal_.publish_changes(*scene_, out, revision, full || !published_);   // F7: changed rows only
     auto row_of = [&](std::int64_t cell, std::uint32_t* row) {
         const auto it = lacerated_.find(cell);
         row[0] = it == lacerated_.end() ? 0u : it->second;

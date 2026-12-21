@@ -1659,7 +1659,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["anatomyPenetrationMm"] = r.anatomyPenetrationMm; d["anatomyForceN"] = r.anatomyForceN;
                 d["anatomyMs"] = r.anatomyMs;
                 d["coldRestarts"] = r.coldRestarts; d["settleRejected"] = r.settleRejected;
-                d["settleStallAccepted"] = r.settleStallAccepted; d["awakeAfterRejectedSettle"] = r.awakeAfterRejectedSettle;
+                d["awakeAfterRejectedSettle"] = r.awakeAfterRejectedSettle;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
                 d["contactForces"] = r.contactForces; d["activeContacts"] = r.activeContacts;
                 d["pressureNodes"] = r.pressureNodes;
@@ -2127,16 +2127,54 @@ PYBIND11_MODULE(_physics_cpp, m) {
             })
             .def("submerged_fraction", [](const Fluid& f, World& w, int region) { return f.submerged_fraction(w, region); })
             .def_property_readonly("at_rest", &Fluid::at_rest)
+            .def("set_trace", &Fluid::set_trace)
+            .def("set_steady_revision", &Fluid::set_steady_revision)
+            .def("set_solve_revision", &Fluid::set_solve_revision)
+            .def_property_readonly("solve_revision", &Fluid::solve_revision)
+            .def_property_readonly("steady_revision", &Fluid::steady_revision)
+            .def_property_readonly("steady_hold", &Fluid::steady_hold)
+            .def_property_readonly("steady_ticks", &Fluid::steady_ticks)
+            .def_property_readonly("steady_why", &Fluid::steady_why)
+            .def_property_readonly("steady_wake", &Fluid::steady_wake)
+            .def("step_trace", [](const Fluid& f) {
+                py::list out;
+                for (const auto& t : f.step_trace()) {
+                    py::dict d;
+                    d["substep"] = t.substep; d["nodes"] = t.nodes; d["coupled"] = t.coupled; d["saturated"] = t.saturated;
+                    d["picards"] = t.picards; d["iterations"] = t.iterations; d["iterationsAllWarm"] = t.iterationsAllWarm;
+                    d["faces"] = t.faces; d["activeFaces"] = t.activeFaces; d["nodesChanged"] = t.nodesChanged;
+                    d["nodesSolutionMoved"] = t.nodesSolutionMoved; d["toleranceMmS"] = t.toleranceMmS;
+                    d["initialResidual"] = t.initialResidual; d["initialResidualAllWarm"] = t.initialResidualAllWarm;
+                    d["solutionMovedMax"] = t.solutionMovedMax; d["sourceQuanta"] = t.sourceQuanta;
+                    d["movedQuanta"] = t.movedQuanta; d["spilledQuanta"] = t.spilledQuanta;
+                    d["facesChanged"] = t.facesChanged; d["facesNew"] = t.facesNew; d["facesFlipped"] = t.facesFlipped;
+                    d["saturationFlips"] = t.saturationFlips; d["volumeChanged"] = t.volumeChanged; d["kfRelMax"] = t.kfRelMax;
+                    d["passIterations"] = std::vector<int>(t.passIterations, t.passIterations + 4);
+                    d["passSwitched"] = std::vector<int>(t.passSwitched, t.passSwitched + 4);
+                    d["passResidual"] = std::vector<double>(t.passResidual, t.passResidual + 4);
+                    py::list worst;
+                    for (const auto& w : t.worst) {
+                        py::dict e;
+                        e["cell"] = w.cell; e["saturated"] = w.saturated; e["vol"] = w.vol; e["cap"] = w.cap; e["phi0"] = w.phi0;
+                        e["warm"] = w.warm; e["x"] = w.x; e["residual"] = w.residual; e["diag"] = w.diag; e["rhs"] = w.rhs;
+                        worst.append(e);
+                    }
+                    d["worst"] = worst;
+                    out.append(d);
+                }
+                return out;
+            })
             .def("timing", [](const Fluid& f) {
                 const auto& t = f.timing();
                 py::dict d;
                 d["ms"] = t.ms; d["solveMs"] = t.solveMs; d["limiterMs"] = t.limiterMs; d["sourcesMs"] = t.sourcesMs;
                 d["nodes"] = t.nodes; d["substeps"] = t.substeps; d["iterations"] = t.iterations;
-                d["movedQuanta"] = t.movedQuanta; d["skipped"] = t.skipped;
+                d["movedQuanta"] = t.movedQuanta; d["skipped"] = t.skipped; d["steady"] = t.steady;
                 d["limiterPasses"] = t.limiterPasses; d["assemblyMs"] = t.assemblyMs; d["wet"] = t.wet;
                 d["coupled"] = t.coupled; d["fallSweeps"] = t.fallSweeps; d["fallQuanta"] = t.fallQuanta;
                 d["fallMs"] = t.fallMs; d["deformMs"] = t.deformMs; d["coupleMs"] = t.coupleMs;
                 d["supplyVisits"] = t.supplyVisits;
+                d["openWoundsMs"] = t.openWoundsMs; d["coagulationMs"] = t.coagulationMs; d["positionsMs"] = t.positionsMs;
                 d["factorMs"] = t.factorMs; d["cgMs"] = t.cgMs; d["graphMs"] = t.graphMs;
                 d["displacementMs"] = t.displacementMs; d["publishMs"] = t.publishMs;
                 return d;

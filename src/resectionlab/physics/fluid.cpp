@@ -44,6 +44,8 @@ const NumericMap& defaults() {
         {"arrheniusFrequencyPerS", 7.39e39},
         {"arterialPressureMmHg", 90.},
         {"bleedingSupplyRevision", 0.},
+        {"fluidSolveRevision", 0.},
+        {"fluidSteadyRevision", 0.},
         {"supplyPathRevision", 0.},
         {"bloodDensityKgPerM3", 1060.},
         {"bloodViscosityPaS", .0035},
@@ -434,8 +436,11 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
         damageLookup_ = names.find(",fluid-damage-lookup,") != std::string::npos;
         supplyRebuild_ = names.find(",fluid-supply-rebuild,") != std::string::npos;
         woundsAwake_ = names.find(",fluid-wounds-awake,") != std::string::npos;
+        noHold_ = names.find(",fluid-no-hold,") != std::string::npos;
+        noWarm_ = names.find(",fluid-cold-start,") != std::string::npos;
     }
     quantum_mm3_ = geo_->cellMm3 / (64. * QUANTA_PER_SAMPLE);
+    steadyCellQuanta_ = static_cast<std::int64_t>(std::floor(STEADY_CELL_FRACTION * geo_->cellMm3 / quantum_mm3_));
     const auto sp = scene_->spacing();
     pad_ = static_cast<std::int64_t>(std::ceil(number("regionMarginMm") / std::min({sp.x, sp.y, sp.z})));
     const auto revision = number("solidDisplacementRevision");
@@ -448,6 +453,23 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     const auto pathRevision = number("supplyPathRevision");
     if (pathRevision != 0. && pathRevision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: supply path revision");
     supplyPathRevision_ = static_cast<int>(pathRevision);
+    const auto steady = number("fluidSteadyRevision");
+    if (steady != 0. && steady != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: fluid steady revision");
+    steadyRevision_ = noHold_ ? 0 : static_cast<int>(steady);
+    const auto solve = number("fluidSolveRevision");
+    if (solve != 0. && solve != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: fluid solve revision");
+    solveRevision_ = noWarm_ ? 0 : static_cast<int>(solve);
+    // Measurement hook: RESECTIONLAB_FLUID_REVISIONS="solve=1,steady=1" declares the F7 revisions for every world built in
+    // the process (the qualification and test suites run unchanged under them); the reference paths still win.
+    if (const char* declare = std::getenv("RESECTIONLAB_FLUID_REVISIONS")) {
+        const std::string text(declare);
+        const auto read = [&](const char* key, int fallback) {
+            const auto at = text.find(std::string(key) + "=");
+            return at == std::string::npos ? fallback : std::atoi(text.c_str() + at + std::strlen(key) + 1);
+        };
+        solveRevision_ = noWarm_ ? 0 : std::clamp(read("solve", solveRevision_), 0, 1);
+        steadyRevision_ = noHold_ ? 0 : std::clamp(read("steady", steadyRevision_), 0, 1);
+    }
     if (supplyRevision_ == 2 && !(number("supplyRetrogradeFraction") >= 0. && number("supplyRetrogradeFraction") <= 1. &&
                                   number("floorCalibreLowFraction") > 0. && number("floorCalibreLowFraction") <= 1. &&
                                   number("floorCalibreHighFraction") >= 1.))
@@ -466,6 +488,24 @@ double Fluid::number(const char* key) const {
             if (k == key) return v;
     }
     return lookup(defaults(), key, std::numeric_limits<double>::quiet_NaN());
+}
+
+void Fluid::set_solve_revision(int revision) {
+    if (revision != 0 && revision != 1) throw std::invalid_argument("PHYSICS_FLUID_INVALID: solve revision");
+    solveRevision_ = noWarm_ ? 0 : revision;
+    steadyHold_ = false;   // a carried pool was solved under the old start; the next tick solves it again
+    steadyTicks_ = 0;
+    switchedCells_.clear();
+    rest_ = false;
+}
+
+void Fluid::set_steady_revision(int revision) {
+    if (revision != 0 && revision != 1) throw std::invalid_argument("PHYSICS_FLUID_INVALID: steady revision");
+    steadyRevision_ = noHold_ ? 0 : revision;
+    steadyHold_ = false;
+    steadyTicks_ = 0;
+    signature_.clear();
+    rest_ = false;
 }
 
 void Fluid::build_segments() {
@@ -570,6 +610,21 @@ void Fluid::save(Writer& w) const {
             w.i64(q);
         }
     }
+    if (version() >= 4) {   // F7: the steady record and the solve revision
+        w.u32(static_cast<std::uint32_t>(solveRevision_));
+        w.u64(switchedCells_.size());
+        for (auto c : switchedCells_) w.i64(c);
+        w.u32(static_cast<std::uint32_t>(steadyRevision_));
+        w.boolean(steadyHold_);
+        w.u32(steadyTicks_);
+        w.u64(signature_.size());
+        for (const auto& g : signature_) {
+            w.i64(g.outlet);
+            w.i64(g.cells);
+            w.f64(g.flow);
+            w.boolean(g.sealed);
+        }
+    }
 }
 
 void Fluid::load(Reader& r, std::uint32_t version) {
@@ -632,14 +687,39 @@ void Fluid::load(Reader& r, std::uint32_t version) {
             const auto cell = r.i64();
             intrusion_[cell] = r.i64();
         }
-        if (intrusion_.empty()) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid intrusion");
+        if (intrusion_.empty() && version == 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid intrusion");
+    }
+    steadyHold_ = false;
+    steadyTicks_ = 0;
+    signature_.clear();
+    if (version >= 4) {
+        const auto solve = r.u32();
+        if (solve > 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid solve revision");
+        solveRevision_ = noWarm_ ? 0 : static_cast<int>(solve);
+        switchedCells_.clear();
+        for (auto n = r.count(8); n; --n) switchedCells_.push_back(r.i64());
+        const auto revision = r.u32();
+        if (revision > 1) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid steady revision");
+        steadyRevision_ = noHold_ ? 0 : static_cast<int>(revision);
+        steadyHold_ = r.boolean() && steadyRevision_ >= 1;
+        steadyTicks_ = r.u32();
+        for (auto n = r.count(25); n; --n) {
+            WoundSignature g;
+            g.outlet = r.i64();
+            g.cells = r.i64();
+            g.flow = r.f64();
+            g.sealed = r.boolean();
+            signature_.push_back(g);
+        }
     }
 }
 
 void Fluid::restored(World& world) {
     coupledEpoch_ = coupledRevision_ = ~std::uint64_t(0);
     regionValid_ = false;
-    rest_ = false;
+    // F7: a restored hold stays a hold: the uninterrupted run carries the pool on, so a restore must not wake and solve it.
+    rest_ = steadyHold_;
+    if (steadyHold_ && world.find<MaterialGrid>()) restRevision_ = world.find<MaterialGrid>()->revision();
     published_ = false;
     dirty_.clear();
     publishedDamage_.clear();
@@ -1116,11 +1196,16 @@ void Fluid::after_hands(World& world, double dt) { electrodes(world, dt); }
 void Fluid::after_families(World& world, double dt) {
     const double t0 = now_ms();
     timing_ = Timing();
+    trace_.clear();
     if (!world.find<MaterialGrid>()) return;
     for (auto& h : hands_) h.aspiratedMm3 = h.irrigatedMm3 = h.suctionFlowMm3PerS = h.submergedShare = h.vacuumPa = 0.;
     update_region(world);
+    const double w0 = now_ms();
     open_wounds(world);
+    timing_.openWoundsMs = now_ms() - w0;
+    const double c0x = now_ms();
     coagulation(world, dt);
+    timing_.coagulationMs = now_ms() - c0x;
     std::vector<std::int64_t> displaced;
     const double d0 = now_ms();
     solids(world, &displaced);
@@ -1136,6 +1221,7 @@ void Fluid::after_families(World& world, double dt) {
     sys_->previous.clear();
     timing_.displacementMs = now_ms() - d0;
     // Wound positions follow the tissue (the soft family's displacement of the rest point).
+    const double p0 = now_ms();
     if (const auto* soft = world.find<Soft>()) {
         for (auto& w : wounds_) {
             Vec3 u{};
@@ -1150,6 +1236,7 @@ void Fluid::after_families(World& world, double dt) {
     }
     for (auto& w : wounds_)
         if (!w.sealed) w.openedSeconds += dt;
+    timing_.positionsMs = now_ms() - p0;
     const bool revisionMoved = world.find<MaterialGrid>()->revision() != restRevision_;
     const Geometry& geo = *geo_;
     bool active = !rest_ || revisionMoved || !displaced.empty();
@@ -1168,12 +1255,33 @@ void Fluid::after_families(World& world, double dt) {
         flowing = std::any_of(wounds_.begin(), wounds_.end(), [](const Wound& w) { return !w.sealed && w.flowMm3PerS > 0.; });
     }
     bool sourcing = handsDrive || flowing;
+    if (steadyHold_) {
+        if (!active && !handsDrive && flowing && signature_matches(wound_signature(world))) {
+            hold_tick(world, dt, t0);
+            return;
+        }
+        steadyWake_ = (rest_ ? 0 : 1) | (revisionMoved ? 2 : 0) | (displaced.empty() ? 0 : 4) | (handsDrive ? 8 : 0) | (flowing ? 0 : 16) |
+                      (signature_matches(wound_signature(world)) ? 0 : 32);
+        steadyHold_ = false;
+        steadyTicks_ = 0;
+    }
     if (!active && !sourcing) {
         touched_.clear();
         timing_.skipped = true;
         timing_.ms = now_ms() - t0;
         annotate(world);
         return;
+    }
+    // Steady-hold bookkeeping starts from the cells as this tick finds them.
+    // A tool or body entering or leaving the pool (``solidCount``) is an event; the tissue wall's own intrusion is judged by what
+    // it does to the cells.
+    const bool steadyCandidate = steadyRevision_ >= 1 && woundsOpen && !handsDrive && solidCount == 0 && !revisionMoved;
+    std::int64_t heldStart = 0, bledStart = 0;
+    if (steadyCandidate) {
+        tickStart_.clear();
+        for (const auto& [cell, q] : liquid_) tickStart_.push_back({cell, sum(q)});
+        heldStart = sum(held());
+        bledStart = sum(ledger_.bled);
     }
     int substeps = forcedSubsteps_;
     if (substeps <= 0) {
@@ -1214,21 +1322,110 @@ void Fluid::after_families(World& world, double dt) {
     timing_.substeps = substeps;
     velocity_ = vmax;
     // The last evaluation of each wound says whether it still flows (the old rule: any unsealed wound does).
-    sourcing = handsDrive || (woundsOpen && (woundsAwake_ || std::any_of(wounds_.begin(), wounds_.end(), [](const Wound& w) {
-                                                return !w.sealed && w.flowMm3PerS > 0.;
-                                            })));
+    const bool flowingEnd = woundsOpen && (woundsAwake_ || std::any_of(wounds_.begin(), wounds_.end(), [](const Wound& w) {
+                                               return !w.sealed && w.flowMm3PerS > 0.;
+                                           }));
+    sourcing = handsDrive || flowingEnd;
     rest_ = !moved && !sourcing;
-    if (rest_ && deformEpoch_ == liquidEpoch_) {
-        if (const auto* soft = world.find<Soft>()) {
-            sys_->restingField.resize(sys_->contactAt.size());
-            for (std::size_t r = 0; r < sys_->contactAt.size(); ++r)
-                if (!sys_->contactAt[r].empty()) sys_->restingField[r] = soft->field(static_cast<int>(r));
+    restRevision_ = world.find<MaterialGrid>()->revision();
+    if (steadyRevision_ >= 1) {
+        bool quiet = steadyCandidate && flowingEnd;
+        steadyWhy_ = (steadyCandidate ? 0 : 1) | (flowingEnd ? 0 : 2);
+        if (quiet) {   // what the tick changed, against what the wounds bled in
+            const std::int64_t held = sum(this->held());
+            if (std::llabs(held - heldStart) > STEADY_HELD_FRACTION * double(sum(ledger_.bled) - bledStart + 1)) { quiet = false; steadyWhy_ |= 4; }
+            auto at = liquid_.begin();
+            for (const auto& [cell, volume] : tickStart_) {
+                while (at != liquid_.end() && at->first < cell) {   // a cell wetted during the tick
+                    if (sum(at->second) > steadyCellQuanta_) { quiet = false; steadyWhy_ |= 8; }
+                    ++at;
+                }
+                const auto now = at != liquid_.end() && at->first == cell ? sum(at->second) : 0;
+                if (at != liquid_.end() && at->first == cell) ++at;
+                const auto change = std::llabs(now - volume);
+                if (change > steadyCellQuanta_) { quiet = false; steadyWhy_ |= 16; }
+                if (!quiet) break;
+            }
+            for (; quiet && at != liquid_.end(); ++at)
+                if (sum(at->second) > steadyCellQuanta_) { quiet = false; steadyWhy_ |= 8; }
+        }
+        auto now = wound_signature(world);
+        const bool sameSignature = signature_matches(now);
+        if (!sameSignature) steadyWhy_ |= 32;
+        quiet = quiet && sameSignature;
+        signature_ = std::move(now);
+        steadyTicks_ = quiet ? steadyTicks_ + 1 : 0;
+        if (steadyTicks_ >= STEADY_TICKS) {
+            steadyHold_ = true;
+            rest_ = true;
         }
     }
-    restRevision_ = world.find<MaterialGrid>()->revision();
+    remember_resting_field(world);
     const double c0 = now_ms();
     couple_immersion(world);
     timing_.coupleMs = now_ms() - c0;
+    annotate(world);
+    timing_.ms = now_ms() - t0;
+}
+
+// What the steady hold watches of each wound: whether it is sealed, how many cells it has, where its blood enters and its flow.
+std::vector<Fluid::WoundSignature> Fluid::wound_signature(World& world) const {
+    std::vector<WoundSignature> out;
+    out.reserve(wounds_.size());
+    for (const auto& w : wounds_) {
+        WoundSignature g;
+        g.sealed = w.sealed;
+        g.cells = static_cast<std::int64_t>(w.cells.size());
+        g.flow = w.flowMm3PerS;
+        g.outlet = w.sealed ? -1 : open_cell_near(world, w.position);
+        out.push_back(g);
+    }
+    return out;
+}
+
+bool Fluid::signature_matches(const std::vector<WoundSignature>& now) const {
+    if (now.size() != signature_.size()) return false;
+    for (std::size_t i = 0; i < now.size(); ++i) {
+        const auto& a = now[i];
+        const auto& b = signature_[i];
+        if (a.sealed != b.sealed || a.cells != b.cells || a.outlet != b.outlet) return false;
+        if (std::fabs(a.flow - b.flow) > STEADY_FLOW_TOLERANCE * std::fabs(b.flow)) return false;
+    }
+    return true;
+}
+
+// The soft family's field the resting deformation pass compares against (the same bytes decide the next tick's skip).
+void Fluid::remember_resting_field(World& world) {
+    if (!rest_ || deformEpoch_ != liquidEpoch_) return;
+    if (const auto* soft = world.find<Soft>()) {
+        sys_->restingField.resize(sys_->contactAt.size());
+        for (std::size_t r = 0; r < sys_->contactAt.size(); ++r)
+            if (!sys_->contactAt[r].empty()) sys_->restingField[r] = soft->field(static_cast<int>(r));
+    }
+}
+
+// A tick of the steady hold: the wounds bleed (flow, carry and the ledger as in an awake tick), the pool is carried and what
+// entered it is booked as spilled in the same substep (``bleeding`` does it while ``holding_``); no transport runs.
+void Fluid::hold_tick(World& world, double dt, double t0) {
+    int substeps = forcedSubsteps_;
+    if (substeps <= 0) {
+        const auto sp = scene_->spacing();
+        const double cell = std::min({sp.x, sp.y, sp.z});
+        substeps = velocity_ > 0. ? static_cast<int>(std::ceil(dt * velocity_ / (number("frontCfl") * cell))) : 1;
+        substeps = std::clamp(substeps, 1, static_cast<int>(number("maxSubsteps"))) * refinement_;
+    }
+    const double h = dt / substeps;
+    holding_ = true;
+    bool changed = false;
+    for (int i = 0; i < substeps; ++i) bleeding(world, h, &changed);
+    holding_ = false;
+    touched_.clear();
+    timing_.substeps = substeps;
+    timing_.skipped = true;
+    timing_.steady = true;
+    restRevision_ = world.find<MaterialGrid>()->revision();
+    remember_resting_field(world);
+    couple_immersion(world);
     annotate(world);
     timing_.ms = now_ms() - t0;
 }
@@ -2354,7 +2551,8 @@ void Fluid::bleeding(World& world, double h, bool* changed) {
             add[BLOOD] = n;
             ledger_.bled[BLOOD] += n;
             w.outflowQuanta += n;
-            deposit(world, outlet[index], add);
+            if (holding_) ledger_.spilled[BLOOD] += n;   // F7: the carried pool passes it on
+            else deposit(world, outlet[index], add);
             woundsDirty_ = true;
             *changed = true;
             continue;
@@ -2411,7 +2609,8 @@ void Fluid::bleeding(World& world, double h, bool* changed) {
         add[BLOOD] = n;
         ledger_.bled[BLOOD] += n;
         w.outflowQuanta += n;
-        deposit(world, cell, add);
+        if (holding_) ledger_.spilled[BLOOD] += n;
+        else deposit(world, cell, add);
         woundsDirty_ = true;
         *changed = true;
     }
@@ -3040,10 +3239,49 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
     if (packed) z[m] = -0.;
     for (std::size_t i = 0; i < n; ++i)   // warm start: the last solved head of a cell that stays under liquid
         if (s.saturated[i] && std::isfinite(s.warm[i])) x[i] = s.warm[i];
+    // F7, ``fluidSolveRevision`` 1: the previous substep's heads of EVERY node that has one are the second candidate start;
+    // the first pass takes whichever leaves the smaller residual (the same system, solved to the same tolerance).
+    std::vector<double> xalt;
+    if (solveRevision_ >= 1) {
+        xalt = x;
+        for (std::size_t i = 0; i < n; ++i)
+            if (std::isfinite(s.warm[i])) xalt[i] = s.warm[i];
+    }
     const double tolerance = .1 / (h * qpm);   // residual (mm^3/s) whose flux over h is under 0.1 quanta
     int it = 0;
+    double traceInitial = -1.;
+    int tracePicards = 0;
+    std::array<int, 4> passIterations{}, passSwitched{};
+    std::array<double, 4> passResidual{};
+    // F7 (``fluidSolveRevision`` 1): the cells the last substep had to switch (below) are switched from the start, which
+    // spares the passes that find them again; a carried switch the solution does not need (its head under the cell's
+    // ceiling) discards the attempt and the canonical sequence from the unswitched system runs instead.
+    std::vector<std::size_t> switchedNodes, preNodes;
+    std::vector<double> diag0, rhs0, store0, x0;
+    std::vector<std::uint8_t> fixed0;
+    const auto make_conduit = [&](std::size_t i) {
+        // It takes exactly its remaining room over the substep, then passes the rest on.
+        s.diag[i] -= s.store[i] / h;
+        s.rhs[i] -= s.store[i] / h * s.phi0[i];
+        s.rhs[i] -= double(s.cap[i] - s.vol[i]) * quantum_mm3_ / h;
+        s.store[i] = 0.;
+        if (!(s.diag[i] > 0.)) { s.fixed[i] = 1; s.diag[i] = 1.; s.rhs[i] = s.phi0[i]; }
+    };
+    if (solveRevision_ >= 1 && !switchedCells_.empty()) {
+        diag0 = s.diag; rhs0 = s.rhs; store0 = s.store; fixed0 = s.fixed; x0 = x;
+        for (auto cell : switchedCells_) {
+            const auto found = s.index.find(cell);
+            if (found == s.index.end()) continue;
+            const auto i = static_cast<std::size_t>(found->second);
+            if (!(s.store[i] > 0.)) continue;
+            make_conduit(i);
+            preNodes.push_back(i);
+            switchedNodes.push_back(i);
+        }
+    }
     // A free-surface cell the solve would fill past its capacity fills and becomes a conduit (no storage): re-solve
     // (at most three times), so the linear storage law never asks a full cell to store.
+    const auto passes = [&]() -> bool {
     for (int picard = 0; picard < 4; ++picard) {
         for (std::size_t i = 0; i < n; ++i)
             if (s.cidx[i] < 0) x[i] = s.rhs[i] / s.diag[i];
@@ -3062,6 +3300,25 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             r[c] = s.rhs[static_cast<std::size_t>(s.act[c])] - ap[c];
             worst = std::max(worst, std::fabs(r[c]));
         }
+        if (picard == 0 && solveRevision_ >= 1) {
+            std::vector<double> xa(m + (packed ? 1 : 0), 0.), apa(m, 0.);
+            for (std::size_t c = 0; c < m; ++c) xa[c] = xalt[static_cast<std::size_t>(s.act[c])];
+            apply(xa, apa);
+            double worstAlt = 0.;
+            for (std::size_t c = 0; c < m; ++c) worstAlt = std::max(worstAlt, std::fabs(s.rhs[static_cast<std::size_t>(s.act[c])] - apa[c]));
+            if (worstAlt < worst) {
+                for (std::size_t c = 0; c < m; ++c) {
+                    xc[c] = xa[c];
+                    ap[c] = apa[c];
+                    r[c] = s.rhs[static_cast<std::size_t>(s.act[c])] - ap[c];
+                }
+                worst = worstAlt;
+            }
+        }
+        if (picard == 0) traceInitial = worst;
+        tracePicards = picard + 1;
+        passResidual[static_cast<std::size_t>(picard)] = worst;
+        const int itBefore = it;
         if (worst > tolerance) {
             precondition(r, z);
             double rz = 0.;
@@ -3092,6 +3349,7 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             }
         }
         timing_.cgMs += now_ms() - cgStart;
+        passIterations[static_cast<std::size_t>(picard)] = it - itBefore;
         for (std::size_t c = 0; c < m; ++c) x[static_cast<std::size_t>(s.act[c])] = xc[c];
         if (picard == 3) break;
         auto& net = s.p;   // net inflow over the substep (quanta), reusing the scratch
@@ -3105,19 +3363,139 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
             net[i] -= q;
             net[j] += q;
         }
+        if (!preNodes.empty()) {   // a carried switch is needed only if the cell's head reaches its ceiling
+            for (auto i : preNodes)
+                if (x[i] < s.ceil[i] - 1e-4) return false;
+            preNodes.clear();
+        }
         bool switched = false;
         for (std::size_t i = 0; i < n; ++i) {
             if (s.store[i] > 0. && double(s.vol[i]) + net[i] - double(s.sinkq[i]) > double(s.cap[i]) + .5) {
-                // It takes exactly its remaining room over the substep, then passes the rest on.
-                s.diag[i] -= s.store[i] / h;
-                s.rhs[i] -= s.store[i] / h * s.phi0[i];
-                s.rhs[i] -= double(s.cap[i] - s.vol[i]) * quantum_mm3_ / h;
-                s.store[i] = 0.;
-                if (!(s.diag[i] > 0.)) { s.fixed[i] = 1; s.diag[i] = 1.; s.rhs[i] = s.phi0[i]; }
+                make_conduit(i);
+                if (solveRevision_ >= 1) switchedNodes.push_back(i);
                 switched = true;
+                ++passSwitched[static_cast<std::size_t>(picard)];
             }
         }
         if (!switched) break;
+    }
+    return true;
+    };
+    if (!passes()) {   // the carried switches did not hold: start again from the unswitched system and the same heads
+        s.diag = diag0; s.rhs = rhs0; s.store = store0; s.fixed = fixed0; x = x0;
+        preNodes.clear();
+        switchedNodes.clear();
+        passIterations = {};
+        passSwitched = {};
+        passes();
+    }
+    if (solveRevision_ >= 1) {
+        switchedCells_.clear();
+        for (auto i : switchedNodes) switchedCells_.push_back(s.cell[i]);
+        std::sort(switchedCells_.begin(), switchedCells_.end());
+        switchedCells_.erase(std::unique(switchedCells_.begin(), switchedCells_.end()), switchedCells_.end());
+    }
+    if (traceOn_) {
+        StepTrace t;
+        t.substep = static_cast<std::int32_t>(trace_.size());
+        t.nodes = static_cast<std::int32_t>(n);
+        t.coupled = static_cast<std::int32_t>(m);
+        t.saturated = static_cast<std::int32_t>(std::count(s.saturated.begin(), s.saturated.end(), 1));
+        t.picards = tracePicards;
+        for (int k = 0; k < 4; ++k) { t.passIterations[k] = passIterations[k]; t.passSwitched[k] = passSwitched[k]; t.passResidual[k] = passResidual[k]; }
+        t.iterations = it;
+        t.faces = static_cast<std::int32_t>(nf);
+        t.toleranceMmS = tolerance;
+        t.initialResidual = traceInitial;
+        for (std::size_t f = 0; f < nf; ++f) t.activeFaces += s.kf[f] > 0.;
+        for (std::size_t i = 0; i < n; ++i)
+            if (std::isfinite(s.warm[i])) {
+                const double d = std::fabs(x[i] - s.warm[i]);
+                t.solutionMovedMax = std::max(t.solutionMovedMax, d);
+                t.nodesSolutionMoved += d > 1e-6;
+            }
+        // The same final system solved from the previous substep's heads for EVERY node (not only the saturated ones).
+        std::vector<double> xd(m + 1, 0.), rd(m, 0.), zd(m + 1, 0.), pd(m + 1, 0.), apd(m, 0.);
+        zd[m] = -0.;
+        for (std::size_t c = 0; c < m; ++c) {
+            const auto i = static_cast<std::size_t>(s.act[c]);
+            xd[c] = std::isfinite(s.warm[i]) ? s.warm[i] : s.phi0[i];
+        }
+        apply(xd, apd);
+        double w2 = 0.;
+        for (std::size_t c = 0; c < m; ++c) {
+            rd[c] = s.rhs[static_cast<std::size_t>(s.act[c])] - apd[c];
+            w2 = std::max(w2, std::fabs(rd[c]));
+        }
+        t.initialResidualAllWarm = w2;
+        {   // the nodes of largest residual (all-warm start), and what changed in the system since the last traced substep
+            std::vector<std::pair<double, std::size_t>> order2;
+            for (std::size_t c = 0; c < m; ++c) order2.push_back({std::fabs(rd[c]), c});
+            std::sort(order2.begin(), order2.end(), std::greater<>());
+            for (std::size_t k = 0; k < std::min<std::size_t>(5, order2.size()); ++k) {
+                const auto c = order2[k].second;
+                const auto i = static_cast<std::size_t>(s.act[c]);
+                StepTrace::Worst wst;
+                wst.cell = s.cell[i]; wst.saturated = s.saturated[i]; wst.vol = s.vol[i]; wst.cap = s.cap[i];
+                wst.phi0 = s.phi0[i]; wst.warm = s.warm[i]; wst.x = x[i]; wst.residual = rd[c]; wst.diag = s.diag[i]; wst.rhs = s.rhs[i];
+                t.worst.push_back(wst);
+            }
+            std::map<std::pair<std::int64_t, std::int64_t>, std::pair<double, std::int32_t>> now;
+            for (std::size_t f = 0; f < nf; ++f) {
+                if (!(s.kf[f] > 0.)) continue;
+                const auto a = s.cell[static_cast<std::size_t>(s.fi[f])];
+                const auto b = s.fj[f] >= 0 ? s.cell[static_cast<std::size_t>(s.fj[f])] : -1 - s.cell[static_cast<std::size_t>(s.fi[f])];
+                const std::int32_t upwind = s.fj[f] < 0 ? 0 : (s.phi0[static_cast<std::size_t>(s.fi[f])] >= s.phi0[static_cast<std::size_t>(s.fj[f])] ? 0 : 1);
+                now[{a, b}] = {s.kf[f], upwind};
+                const auto old = traceKf_.find({a, b});
+                if (old == traceKf_.end()) { ++t.facesNew; continue; }
+                const double rel = std::fabs(old->second.first - s.kf[f]) / std::max(1e-300, s.kf[f]);
+                t.kfRelMax = std::max(t.kfRelMax, rel);
+                t.facesChanged += rel > 1e-9;
+                t.facesFlipped += old->second.second != upwind;
+            }
+            traceKf_ = std::move(now);
+            std::map<std::int64_t, std::pair<std::int64_t, std::uint8_t>> nowNode;
+            for (std::size_t i = 0; i < n; ++i) {
+                nowNode[s.cell[i]] = {s.vol[i], s.saturated[i]};
+                const auto old = traceNode_.find(s.cell[i]);
+                if (old == traceNode_.end()) continue;
+                t.saturationFlips += old->second.second != s.saturated[i];
+                t.volumeChanged += old->second.first != s.vol[i];
+            }
+            traceNode_ = std::move(nowNode);
+        }
+        int it2 = 0;
+        if (w2 > tolerance) {
+            precondition(rd, zd);
+            double rz = 0.;
+            for (std::size_t c = 0; c < m; ++c) { pd[c] = zd[c]; rz += rd[c] * zd[c]; }
+            for (int k = 0; k < 400; ++k) {
+                ++it2;
+                apply(pd, apd);
+                double pap = 0.;
+                for (std::size_t c = 0; c < m; ++c) pap += pd[c] * apd[c];
+                if (!(pap > 0.)) break;
+                const double alpha = rz / pap;
+                w2 = 0.;
+                for (std::size_t c = 0; c < m; ++c) {
+                    xd[c] += alpha * pd[c];
+                    rd[c] -= alpha * apd[c];
+                    w2 = std::max(w2, std::fabs(rd[c]));
+                }
+                if (w2 <= tolerance) break;
+                precondition(rd, zd);
+                double rz1 = 0.;
+                for (std::size_t c = 0; c < m; ++c) rz1 += rd[c] * zd[c];
+                const double beta = rz1 / rz;
+                rz = rz1;
+                for (std::size_t c = 0; c < m; ++c) pd[c] = zd[c] + beta * pd[c];
+            }
+        }
+        t.iterationsAllWarm = it2;
+        t.sourceQuanta = ledger_.bled[BLOOD] + ledger_.irrigated[IRRIGANT] + ledger_.declared[BLOOD];   // cumulative; differenced by the reader
+        t.spilledQuanta = ledger_.spilled[0] + ledger_.spilled[1] + ledger_.spilled[2];
+        trace_.push_back(t);
     }
     timing_.solveMs += now_ms() - s0;
     timing_.iterations += it;
@@ -3350,6 +3728,12 @@ bool Fluid::step(World& world, double h, double* velocity, std::vector<Sink>* si
         moved |= got > 0;
     }
     if (velocity) *velocity = vmax;
+    if (traceOn_ && !trace_.empty()) {
+        auto& t = trace_.back();
+        t.nodesChanged = static_cast<std::int32_t>(std::count(s.nodeChanged.begin(), s.nodeChanged.end(), 1));
+        t.movedQuanta = timing_.movedQuanta;   // cumulative over the tick; differenced by the reader
+        t.spilledQuanta = ledger_.spilled[0] + ledger_.spilled[1] + ledger_.spilled[2];
+    }
     timing_.limiterMs += now_ms() - l0;
     return moved;
 }
@@ -3552,7 +3936,22 @@ void Fluid::deformation(World& world, std::vector<std::int64_t>* displaced) {
     deformValid_ = grid != nullptr;
     deformRevision_ = grid ? grid->revision() : 0;
     deformEpoch_ = liquidEpoch_;
-    if (next != intrusion_) {
+    // F7: a carried pool keeps its intrusion while the tissue wall has moved less than STEADY_CELL_FRACTION of a cell's volume at
+    // every wet face (a wall cannot be told from the quantisation wobble below that); beyond it the pool wakes.
+    bool unmoved = false;
+    if (steadyHold_ && steadyRevision_ >= 1) {
+        unmoved = true;
+        auto a = next.begin();
+        auto b = intrusion_.begin();
+        while (unmoved && (a != next.end() || b != intrusion_.end())) {
+            std::int64_t d;
+            if (b == intrusion_.end() || (a != next.end() && a->first < b->first)) d = (a++)->second;
+            else if (a == next.end() || b->first < a->first) d = (b++)->second;
+            else d = (a++)->second - (b++)->second;
+            unmoved = std::llabs(d) <= steadyCellQuanta_;
+        }
+    }
+    if (!unmoved && next != intrusion_) {
         rest_ = false;
         intrusion_ = std::move(next);
         for (const auto& [cell, q] : liquid_)
@@ -3819,7 +4218,14 @@ void Fluid::publish(World&, Publication& out, std::uint64_t revision, bool full)
                                      w.vesselPa / MMHG_PA, w.backPa / MMHG_PA, w.contactPa / MMHG_PA,
                                      w.sealed ? 1. : 0., w.sealShare, w.burstPa / MMHG_PA, kind});
         }
-        out.replace(FIELD_WOUNDS, RowType::F64, WOUND_WIDTH, keys.data(), rows.data(), keys.size(), revision);
+        // F7 item 5: the field is written when its content changed (a dirty flag also rises when a wound moved by nothing).
+        const bool same = !full && published_ && keys == publishedWoundKeys_ && rows.size() == publishedWoundRows_.size() &&
+                          std::memcmp(rows.data(), publishedWoundRows_.data(), rows.size() * sizeof(double)) == 0;
+        if (!same) {
+            out.replace(FIELD_WOUNDS, RowType::F64, WOUND_WIDTH, keys.data(), rows.data(), keys.size(), revision);
+            publishedWoundKeys_ = std::move(keys);
+            publishedWoundRows_ = std::move(rows);
+        }
         woundsDirty_ = false;
     }
     {
@@ -3849,7 +4255,12 @@ void Fluid::publish(World&, Publication& out, std::uint64_t revision, bool full)
             if (damageLookup_) it = publishedDamage_.find(cell);
             else while (it != publishedDamage_.end() && it->first < cell) ++it;
             const bool present = it != publishedDamage_.end() && it->first == cell;
-            if (present && it->second == omega) continue;
+            // F7 item 5: a row is written again when its dose moved by a thousandth (the coagulation threshold, 1, always) since it
+            // was last written; the dose of a warm cell creeps by far less than that every tick.
+            if (present && (it->second == omega ||
+                            (std::fabs(omega - it->second) < COAGULATION_QUANTUM * std::max(it->second, 1e-3) &&
+                             !(omega >= 1. && it->second < 1.))))
+                continue;
             keys.push_back(cell);
             rows.push_back(omega);
             if (damageLookup_) publishedDamage_[cell] = omega;

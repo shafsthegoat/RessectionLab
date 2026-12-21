@@ -240,6 +240,50 @@ void Thermal::publish(const Scene& scene, Publication& out, std::uint64_t revisi
     out.replace(FIELD_THERMAL, RowType::F64, 3, keys.data(), rows.data(), keys.size(), revision);
 }
 
+void Thermal::publish_changes(const Scene& scene, Publication& out, std::uint64_t revision, bool full) {
+    const double cap = capacity(scene);
+    if (full) {
+        std::vector<std::int64_t> keys;
+        std::vector<double> rows;
+        published.clear();
+        for (const auto& [cell, c] : cells)
+            if (c.joules > 0.) {
+                const double row[3] = {AMBIENT + c.joules / cap, c.degreeSeconds, c.seconds47};
+                keys.push_back(cell);
+                rows.insert(rows.end(), row, row + 3);
+                published.push_back({cell, {row[0], row[1], row[2]}});
+            }
+        out.replace(FIELD_THERMAL, RowType::F64, 3, keys.data(), rows.data(), keys.size(), revision);
+        return;
+    }
+    if (cells.empty() && published.empty()) return;
+    std::vector<std::int64_t> keys, gone;
+    std::vector<double> rows;
+    scratch.clear();
+    auto at = published.begin();
+    for (const auto& [cell, c] : cells) {
+        if (!(c.joules > 0.)) continue;
+        while (at != published.end() && at->cell < cell) gone.push_back((at++)->cell);
+        const double row[3] = {AMBIENT + c.joules / cap, c.degreeSeconds, c.seconds47};
+        const bool known = at != published.end() && at->cell == cell;
+        const bool moved = !known || std::fabs(row[0] - at->row[0]) >= TEMPERATURE_QUANTUM_K ||
+                           std::fabs(row[1] - at->row[1]) >= DOSE_QUANTUM * std::max(std::fabs(at->row[1]), DOSE_FLOOR) ||
+                           std::fabs(row[2] - at->row[2]) >= SECONDS47_QUANTUM;
+        if (moved) {
+            keys.push_back(cell);
+            rows.insert(rows.end(), row, row + 3);
+            scratch.push_back({cell, {row[0], row[1], row[2]}});
+        } else {
+            scratch.push_back(*at);
+        }
+        if (known) ++at;
+    }
+    while (at != published.end()) gone.push_back((at++)->cell);
+    published.swap(scratch);
+    out.upsert(FIELD_THERMAL, RowType::F64, 3, keys.data(), rows.data(), keys.size(), revision);
+    out.erase(FIELD_THERMAL, RowType::F64, 3, gone.data(), gone.size(), revision);
+}
+
 void Thermal::save(Writer& w) const {
     for (double x : {work, chips, outflow, cooled, peak, peakDose, peakSeconds47}) w.f64(x);
     w.u64(cells.size());
@@ -254,6 +298,7 @@ void Thermal::save(Writer& w) const {
 void Thermal::load(Reader& r) {
     for (auto* x : {&work, &chips, &outflow, &cooled, &peak, &peakDose, &peakSeconds47}) *x = r.f64();
     cells.clear();
+    published.clear();
     box = {};
     for (auto n = r.count(32); n; --n) {
         const auto cell = r.i64();
