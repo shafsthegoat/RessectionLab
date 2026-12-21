@@ -1625,3 +1625,55 @@ def test_sheet_revision_requires_constant_bulk_to_shear_ratio():
     with pytest.raises(ValueError, match='elastic'):
         s.set_parameters({'sheetRevision': 2})
     assert w.snapshot() == before
+
+
+# --- the failure policy of a new world (S16 item 0a) -----------------------------------------------------------------
+
+def _policy_world(failure=None):
+    labels = np.zeros((10, 10, 10), np.uint16)
+    labels[2:8, 2:8, 2:6] = 1
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
+                'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
+                'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
+                'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
+    soft = {'regions': [dict(name='brain', labels=[1], youngPa=[E_GREY], poissonRatio=.45, cellsPerElement=1)]}
+    if failure is not None:
+        soft['failureRevision'] = failure
+    scene = native.Scene(labels, np.eye(4), [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': 1040.}], [],
+                         material, soft, [0., 0., -9.80665])
+    world = native.World(scene)
+    world.soft.declare('brain', [4.5, 4.5, 3.5], [4., 4., 4.])
+    return scene, world
+
+
+@pytest.mark.parametrize('declared', [None, 1, 2, 3])
+def test_a_new_world_declares_its_failure_policy_and_its_archive_keeps_it(declared, monkeypatch):
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_FAILURE', raising=False)
+    scene, world = _policy_world(declared)
+    assert world.soft.parameters['failureRevision'] == (declared or 3)
+    for _ in range(3):
+        world.tick()
+    # Restoring into a world of the same scene that a different environment would start under another policy.
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '2' if declared != 2 else '3')
+    other = native.World(scene)
+    assert other.soft.parameters['failureRevision'] != (declared or 3)
+    snap = world.snapshot()
+    other.restore(snap)
+    assert other.soft.parameters['failureRevision'] == (declared or 3) and other.snapshot() == snap
+    world.tick()
+    other.tick()
+    assert other.digest() == world.digest()
+
+
+def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_validated(monkeypatch):
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_FAILURE', raising=False)
+    plain, _ = _policy_world()
+    assert plain.digest != _policy_world(3)[0].digest
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '1')
+    scene, world = _policy_world(3)
+    assert world.soft.parameters['failureRevision'] == 1   # the environment overrides the scene on creation
+    with pytest.raises(ValueError, match='failure revision'):
+        _policy_world(5)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '7')
+    with pytest.raises(ValueError, match='failure revision'):
+        native.World(scene)

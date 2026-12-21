@@ -3936,6 +3936,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
     (void)labels;
     if (soft.contactRevision != 1 && soft.contactRevision != 4) invalid("contact revision");
     if (soft.solverRevision < 1 || soft.solverRevision > 4) invalid("solver revision");
+    if (soft.failureRevision > 3) invalid("failure revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
         invalid("solver revisions 2 to 4 require the linear law");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
@@ -4039,6 +4040,10 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
         w.str("solverRevision");
         w.u32(soft.solverRevision);
     }
+    if (soft.failureRevision != 0) {   // likewise a declared failure policy
+        w.str("failureRevision");
+        w.u32(soft.failureRevision);
+    }
     w.end(mark);
 }
 
@@ -4091,6 +4096,14 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     }
     params_.solverRevision = input->solverRevision;
     params_.contactRevision = input->contactRevision;
+    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1, 2 or 3). Revision 1
+    // writes the model archive unwrapped, so its archives load as revision 1 like those of earlier worlds.
+    if (input->failureRevision) params_.failureRevision = input->failureRevision;
+    if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
+        const std::string value(policy);
+        if (value != "1" && value != "2" && value != "3") invalid("failure revision");
+        params_.failureRevision = static_cast<std::uint32_t>(value[0] - '0');
+    }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
         impl_->delayMs = std::clamp(std::atoi(delay), 0, 10000);
     const auto& affine = scene_->affine();

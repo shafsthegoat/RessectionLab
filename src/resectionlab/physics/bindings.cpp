@@ -574,6 +574,7 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
     }
     if (d.contains("contactRevision")) soft.contactRevision = d["contactRevision"].cast<std::uint32_t>();
     if (d.contains("solverRevision")) soft.solverRevision = d["solverRevision"].cast<std::uint32_t>();
+    if (d.contains("failureRevision")) soft.failureRevision = d["failureRevision"].cast<std::uint32_t>();
     if (d.contains("pialVertices") && !d["pialVertices"].is_none()) {
         auto v = py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast>::ensure(d["pialVertices"]);
         auto x = py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(d["pialIjk"]);

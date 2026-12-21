@@ -36,6 +36,7 @@
 // velocity arrested, passive relaxation and strain dose, no trial reactions or tear. Coupled
 // partners and split intervals roll back together. A failed settle retries one bounded
 // gravity load from the entering field and leaves the region awake. Older archives retain their original failure policy.
+// A new world takes the scene's soft ``failureRevision`` (1, 2 or 3; absent: 3) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
