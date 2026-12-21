@@ -641,6 +641,9 @@ requires a confirmed release after Resume and a subsequent tick.
   with a press may have zero velocity. A goal without `pressN` is unchanged, so every recording made before it replays
   to its digest (`physics/contact.cpp` PRESS, `tests/test_physics_cutting.py` press tests). The desktop sends it while
   **R** is held.
+- Effect rows of a blade driven mostly along its own normal carry `noRemovalReason: BLADE_FLAT_ACROSS_CUT` (cutting
+  family version 10, new worlds; archives of version 9 or earlier keep `BELOW_CUTTING_LOAD`): the card says the flat of
+  the blade is across the cut and which keys turn it.
 - Refusals keep the engine's words: a grasp by an instrument without that operation ends `refused` with
   `QUANTUM_CONTROL_REJECTED:<slot>: UNSUPPORTED_OPERATION_FOR_TOOL`; an extraction by one is rejected
   `UNSUPPORTED_EXTRACTION` (or `UNSUPPORTED_OPERATION_FOR_TOOL` when the mechanics revision has no extraction path).

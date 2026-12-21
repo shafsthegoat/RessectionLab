@@ -1350,3 +1350,23 @@ def test_a_steer_without_a_press_is_unchanged():
     w = _press_world()
     rows = _press(w, 0., 120, velocity=(0., 0., -5.))
     assert rows[-1][1] == pytest.approx(10., abs=.05)
+
+
+def test_the_blade_driven_across_its_own_plane_is_told_so():
+    """Cutting v10 (O1): a blade in the tissue driven mostly along its normal (the flat leading) cuts nothing, and the
+    reason is the orientation (BLADE_FLAT_ACROSS_CUT: turn it with Q or E), not a load below the material's."""
+    numbers = {'cuttingToughnessNPerMm': 1., 'wedgeResistanceMPa': 0.}
+    scene = coupon_scene(numbers, size=(12., 8., 6.), tools=[blade(edge=4., cap=10., stiffness=2.)])
+    world = native.World(scene, hands(right=('blade', (6., 4., 6.5))))
+    steer(world, 'right', (0., 0., -2.))                  # in the blade's plane: the edge cuts down 2 mm
+    for _ in range(50):
+        world.tick()
+    assert world.cutting.ledger()['removedByLabel']
+    before = sum(world.cutting.ledger()['removedByLabel'].values())
+    steer(world, 'right', (0., -3., 0.))                  # along the blade's normal (local Y is RAS -y here)
+    reasons = []
+    for _ in range(40):
+        world.tick()
+        reasons.append(world.cutting.hand('right')['reason'])
+    assert sum(world.cutting.ledger()['removedByLabel'].values()) == before
+    assert reasons[-1] == 'BLADE_FLAT_ACROSS_CUT'

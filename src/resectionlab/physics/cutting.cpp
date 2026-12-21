@@ -927,7 +927,15 @@ void Cutting::sharp_edges(World& world, int slot) {
         return G3{k.stiffness * dot(D, P.e1), k.stiffness * dot(D, P.e2), k.rotStiffness * dot(W, P.nb)};
     };
     G3 f0 = drive(T);
-    if (std::hypot(f0[0], f0[1]) < 1e-9 && std::fabs(f0[2]) < 1e-9) return;   // no drive in the blade plane
+    // v10: the hand drives the blade mostly across its own plane (the flat leads): what stops it is the orientation, not
+    // the load, and the reason says so. Translation only: the in-plane part against the part along the blade's normal.
+    const Vec3 offset = command.position - T.position;
+    const bool flatLeads = revision_ >= 10 && std::fabs(dot(offset, P.nb)) > std::hypot(dot(offset, P.e1), dot(offset, P.e2)) &&
+                           norm(offset) > 1e-6;
+    if (std::hypot(f0[0], f0[1]) < 1e-9 && std::fabs(f0[2]) < 1e-9) {   // no drive in the blade plane
+        if (flatLeads && c.contact) h.reason = BLADE_FLAT_ACROSS_CUT;
+        return;
+    }
     auto caps = posed(shape, T, aperture);
     std::vector<std::pair<Vec3, Vec3>> segments;
     double radius = 0.;
@@ -1110,7 +1118,7 @@ void Cutting::sharp_edges(World& world, int slot) {
     h.areaTotalMm2 += area;
     h.workTotalNmm += work;
     if (taken.empty()) {
-        if (h.law.empty() && std::isfinite(least)) h.reason = BELOW_CUTTING_LOAD;
+        if (h.law.empty() && std::isfinite(least)) h.reason = flatLeads ? BLADE_FLAT_ACROSS_CUT : BELOW_CUTTING_LOAD;
         return;
     }
     h.law = "sharpEdge";

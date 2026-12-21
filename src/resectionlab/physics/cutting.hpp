@@ -89,6 +89,8 @@ constexpr std::uint32_t CAUSE_EDGE = 1, CAUSE_FRAGMENTATION = 2, CAUSE_PUNCTURE 
                         CAUSE_ROTARY = 16, CAUSE_BREAK = 32, CAUSE_SEPARATION = 128;
 constexpr const char* NO_TISSUE_IN_CUTTING_REGION = "NO_TISSUE_IN_CUTTING_REGION";
 constexpr const char* BELOW_CUTTING_LOAD = "BELOW_CUTTING_LOAD";
+// Cutting v10 (O1): a sharp edge on tissue driven mostly across its own plane (the flat of the blade leads): turn it (Q, E).
+constexpr const char* BLADE_FLAT_ACROSS_CUT = "BLADE_FLAT_ACROSS_CUT";
 
 struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
@@ -133,7 +135,7 @@ struct HandCut {
 
 class Cutting : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 9;
+    static constexpr std::uint32_t VERSION = 10;
     explicit Cutting(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "cutting"; }
@@ -179,7 +181,8 @@ public:
     const Timing& timing() const { return timing_; }
 
 private:
-    std::uint32_t revision_ = VERSION;  // v6: local tension; v7: interface work; v8: grip gauge; v9: blunt split
+    std::uint32_t revision_ = VERSION;  // v6: local tension; v7: interface work; v8: grip gauge; v9: blunt split;
+                                        // v10 (O1): the blade's flat across the cut is said (BLADE_FLAT_ACROSS_CUT)
     // One directed bond per retained sample and outward face. Fraction of its fracture work already supplied.
     std::map<std::int64_t, double> peeled_;
     std::map<std::pair<std::uint16_t, std::uint16_t>, double> interfaces_;

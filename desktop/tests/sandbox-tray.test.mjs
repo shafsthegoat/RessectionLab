@@ -100,6 +100,9 @@ test('a hand that holds something says so, from the engine pose flags',()=>{
 test('the last effect of a hand reads what physically happened, from the engine rows',()=>{
   const row=over=>({inputSeq:1,slot:'right',revision:5,status:'accepted',operation:'apply',...over});
   assert.equal(effectNote(row({removedSubSamples:12,removedCells:0}),{effect:'remove'}).text,'Removed tissue.');
+  // O1: the flat of a blade across the cut is told on a steer (move) row, ahead of the contact stop, with the keys that turn it.
+  assert.equal(effectNote({...row({}),operation:'move',noRemovalReason:'BLADE_FLAT_ACROSS_CUT',contactStop:'CONTACT_FORCE_LIMIT'},{effect:'cut'}).text,
+    'Nothing cut: the flat of the blade is across the cut: turn the blade into the line with Q or E.');
   assert.equal(effectNote(row({removedCells:3,aspiratedMm3:.4567}),{effect:'remove'}).text,'Removed tissue · aspirated 0.46 mm³.');
   assert.equal(effectNote(row({aspiratedMm3:1.2}),{effect:'suction'}).text,'Aspirated 1.20 mm³.');
   assert.deepEqual(effectNote(row({noEffectReason:'No compatible structure intersected by the working tip'}),{effect:'coagulate'}),
