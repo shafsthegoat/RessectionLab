@@ -1358,8 +1358,8 @@ def test_the_blade_driven_across_its_own_plane_is_told_so():
     numbers = {'cuttingToughnessNPerMm': 1., 'wedgeResistanceMPa': 0.}
     scene = coupon_scene(numbers, size=(12., 8., 6.), tools=[blade(edge=4., cap=10., stiffness=2.)])
     world = native.World(scene, hands(right=('blade', (6., 4., 6.5))))
-    steer(world, 'right', (0., 0., -2.))                  # in the blade's plane: the edge cuts down 2 mm
-    for _ in range(50):
+    steer(world, 'right', (0., 0., -2.))                  # in the blade's plane: the edge cuts down (Gc L ~ 4.5 N, the
+    for _ in range(160):                                 # hand's 2 N/mm spring reaches it after about 2.3 mm of lead)
         world.tick()
     assert world.cutting.ledger()['removedByLabel']
     before = sum(world.cutting.ledger()['removedByLabel'].values())
