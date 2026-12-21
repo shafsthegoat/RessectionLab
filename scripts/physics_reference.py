@@ -479,7 +479,7 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
     soft.set_dirichlet(layer, 1, *fixed, (0., 0., 0.))
     gauge = np.array([[dims[0] / 4, centre[1], centre[2]], [3 * dims[0] / 4, centre[1], centre[2]]])
     rows, bad, onset, corrections, bending = [], 0, None, 0, 0.
-    first = None
+    first = stop = None
     for i in range(1, steps + 1):
         u = stretch * dims[0] * i / steps
         soft.set_dirichlet(layer, 2, *moving, (u, 0., 0.))
@@ -487,6 +487,13 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
         r = soft.report(layer)
         bad += not r['converged']
         corrections += r['rotationIterations']
+        if r.get('fallback'):
+            # The held state has no accepted reaction for this trial.
+            # Keep the measured prefix and fail the run, never record
+            # a zero force here as evidence of mechanical separation.
+            stop = {'tick': i, 'residual': r['residual'], 'rounds': r['rounds'],
+                    'rotationIterations': r['rotationIterations'], 'afterTear': first is not None}
+            break
         d = soft.displacement_at(layer, gauge)
         dic = float((d[1][0] - d[0][0]) / (gauge[1][0] - gauge[0][0]))
         rows.append((u / dims[0], dic, r['dirichlet'][2][0] / (dims[1] * dims[2])))
@@ -505,7 +512,7 @@ def strip_test(layer, *, h, rate=40., thickness, width=4., length=10., stretch):
     ledger = world.cutting.ledger()
     return {'rows': np.array(rows), 'dims': dims, 'elements': int(np.prod(n)), 'unconvergedTicks': bad,
             'lacerated': len(ledger['lacerated']), 'region': region, 'numbers': numbers, 'steps': len(rows), 'first': first,
-            'outOfPlaneOnsetStrain': onset, 'rotationIterations': corrections, 'maxMidplaneMm': bending}
+            'outOfPlaneOnsetStrain': onset, 'rotationIterations': corrections, 'maxMidplaneMm': bending, 'stop': stop}
 
 
 def tensile_case(key, layer, fast=False):
@@ -520,22 +527,31 @@ def tensile_case(key, layer, fast=False):
     base_h = thickness / 2
     t0 = time.time()
 
-    def measure(h, rate=40.):
+    stopped = {}
+
+    def measure(name, h, rate=40.):
         r = strip_test(layer, h=h, rate=rate, thickness=thickness, stretch=2 * eps_ref)
+        if r['stop']:
+            stopped[name] = r['stop']
         rows = r['rows']
+        if len(rows) < 2 or np.count_nonzero((rows[:, 1] >= .01) & (rows[:, 1] <= .05)) < 2:
+            return r, None
         intact = rows[:r['first']['tick']] if r['first'] else rows
         lin = (intact[:, 1] >= .01) & (intact[:, 1] <= .05)
         modulus = float(np.polyfit(intact[lin, 1], intact[lin, 2], 1)[0])
         _, strain, strength = rows[np.argmax(rows[:, 2])]
         return r, {'modulusMPa': modulus, 'strengthMPa': float(strength), 'strainAtPeak': float(strain)}
 
-    r, metrics = measure(base_h)
+    r, metrics = measure('baseline', base_h)
     runs = {'baseline': metrics}
     valid = not r['unconvergedTicks'] and r['first'] is not None and r['outOfPlaneOnsetStrain'] is None
     if not fast:
         for name, (hh, rate) in {'dt/2': (base_h, 80.), 'h/2': (base_h / 2, 40.), 'both': (base_h / 2, 80.)}.items():
-            rr, runs[name] = measure(hh, rate)
+            rr, runs[name] = measure(name, hh, rate)
             valid &= not rr['unconvergedTicks'] and rr['first'] is not None and rr['outOfPlaneOnsetStrain'] is None
+    if any(m is None for m in runs.values()):
+        return record(key, status=FAIL, reason='Insufficient converged strip data for the modulus.',
+                      response={'stopped': stopped, 'runs': runs}, converged=False)
     studies = {k: refinement(k, {name: m[k] for name, m in runs.items()}) for k in metrics}
     worst = {name: max(v['changePercent'][name] for v in studies.values()) for name in runs if name != 'baseline'}
     refined = all(v <= g['refine'] for v in worst.values())
@@ -546,11 +562,13 @@ def tensile_case(key, layer, fast=False):
               f'peak stress {metrics["strengthMPa"]:.3f} MPa vs {S_ref} ({errors["strengthMPa"]:+.2f} %), '
               f'DIC strain at peak {metrics["strainAtPeak"]:.2%} vs {eps_ref:.2%}. '
               f'First tear {r["first"]}. Converged intact gauge and subsequent tear in each run: {valid}.')
+    if stopped:
+        reason += f' Incomplete curves (metrics on accepted prefix only): {stopped}.'
     rows = r['rows']
     return record(key, metric='maximum absolute error in modulus, peak stress and DIC strain at peak (%)',
                   value=round(max(map(abs, errors.values())), 3),
                   gate=f'<= {g["peak"]} %, refinement <= {g["refine"]} %', status=status, reason=reason,
-                  response={**metrics, 'errorPercent': errors, 'firstTear': r['first'],
+                  response={**metrics, 'errorPercent': errors, 'firstTear': r['first'], 'stopped': stopped,
                             'failed': r['first'] is not None, 'laceratedCells': r['lacerated'],
                             'finalStressMPa': float(rows[-1, 2]),
                             'curve': {'nominalStrain': rows[::max(1, len(rows) // 20), 0].round(4).tolist(),
@@ -572,7 +590,7 @@ def tensile_case(key, layer, fast=False):
                                                                                       'tensileTearStrain')],
                   dispersion=f'modulus SD {ref["elasticModulus_MPa"][1]} MPa, strength SD {ref[S_key][1]} MPa '
                              f'({case["tolerance"].get("applies_to", "")})',
-                  seconds=round(time.time() - t0, 1), converged=r['unconvergedTicks'] == 0,
+                  seconds=round(time.time() - t0, 1), converged=not stopped and r['unconvergedTicks'] == 0,
                   diagnosis=None)
 
 

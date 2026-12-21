@@ -16522,6 +16522,46 @@ cap stopped the same closures at 3.6 and 2.222 mm. Blunt forceps also
 grasped at their admitted opening. This is a fixture, with no measured
 jaw response or patient calibration.
 
+**D2 addendum, the intact opening.** The long pause during the
+off-plan scalpel pass is a search for anatomy around one isolated
+scalp cell. Four workers, 1-minute load 4.69 → 3.71, swap 3,362 MiB.
+In B1's checksummed `a16cf20e` (recorded digest `f2ea3dab`), ticks
+17,561–17,665 take 386.76 ms mean, including 383.82 ms in scalp
+anatomy and 2.09 ms in the solve. The first slow tick still has the
+same 589 elements and 2,203 anatomical rows. At 17,560, eight nodes
+of the brick containing cell 2887432 (label 2, the other seven cells
+are label 4) move as much as 136.63 mm in one step. The only tool row
+belongs to cell 3214785 and has zero force. The peak displacement
+then reaches 138.88 mm. The linear residual passes (9.75e−9).
+This is a nonphysical motion, even if the search can be made fast.
+
+By 17,562 all eight nodes are held fixed for lack of support. The
+existing massive-piece rule retains their velocity. At 17,562–17,565
+the displacements are bitwise stationary, but eight interpolated
+velocities still demand search radii of 60–101 voxels/tick, centred
+around voxel (172, 8, 182) in a 157 × 157 × 189 grid. For each radius
+the ring loop scans the entire cube to find its shell. Without early
+termination those eight queries visit 908 million loop positions.
+The stale velocity persists through 17,665. The scene's declared
+scalp ties to labels 4 and 5 do not guarantee a surviving tie on this
+piece. On switching to sheet 2 at tick 17,543 the same commands to
+17,561 instead peak at 11.20 mm displacement. This local comparison
+does not establish stability on a whole opening.
+
+The drill probe with scalp cleared over the flap (B1's
+`prof_drill.py`, 160 ticks, sheet 1 then 2, four workers) hit
+2,342 dura anatomy rows on step 60. Sheet 1 soft p50/p95/max was
+3.76/39.22/68.69 ms. Sheet 2 gave 5.10/7.83/63.16 ms. Whole ticks
+went from 8.08/42.43/84.57 to 8.80/12.89/79.04 ms. A short spike
+remains when the drill reaches the inner table. Load 3.6–3.7,
+swap 3,362 MiB. This fixture does not time the desktop.
+
+The [strip runner](../scripts/physics_reference.py) stops on a
+rejected step. An absent reaction cannot count as zero load after
+a cut. It reports the accepted prefix and the stopped runs and
+fails the case. For sheet 2, dura h/2 stopped after tearing on step
+111 with relative residual 0.00814.
+
 ## First drawn contact (A14, December 20)
 
 For each native cut the first draw already has the registered cortical
