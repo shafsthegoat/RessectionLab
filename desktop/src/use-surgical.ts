@@ -16,6 +16,7 @@ import type {ViewerVolume} from './viewer/contracts';
 import type {Point3} from './viewer/coordinates';
 import {SurgicalRequestQueue} from './surgical-request-queue.ts';
 import {sameNativeControls,SurgicalDisplayAdmission} from './surgical-display-admission.ts';
+import {nativeFirstSurface} from './viewer/referencePaths.ts';
 import {FullCaseComputation} from './full-case-computation.ts';
 import {boundFullCaseReadiness,fullCaseScenarioAvailable} from './full-case-readiness.ts';
 import {checkedPrefixResponse,checkedPrefixWireResponse,checkedPrefixStartMode,frameCommand,prefixCommand,reconstructedPrefix,replayAuthorityKey,surgicalAuthorityIssue} from './surgical-authority.ts';
@@ -757,13 +758,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     document.dispatchEvent(new CustomEvent('surgical-accepted-field',{detail:{loopId:owner.run.id,quantum:episodeDisplay?.revision??0,
       stateId:view.stateId,view,receivedAt:handedAt,handedAt,queuedUnit:ordered&&queuedAt!==undefined}}));
     const displayed=current.current.result?.view.episodeDisplay;
-    // A resident motion update can finish before the next refresh in the
-    // IPC task. Do not force React work for changed topology, liquid or
-    // successors dequeued inside an install callback.
-    if(ordered&&motionOnly&&queuedAt===undefined){
-      if(!motion.current?.(next))flushSync(()=>setDesiredResult(next));
-    }else if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);
-    else startTransition(()=>setDesiredResult(next));
+    // Reuse the bound renderer only under the same case, controls and
+    // raster checks as a motion update. A successor dequeued from inside
+    // submission always goes through normal React admission.
+    const resident=ordered&&queuedAt===undefined;
+    const installed=resident&&(motionOnly||nativeFirstSurface())&&motion.current?.(next);
+    if(!installed){
+      if(resident&&motionOnly)flushSync(()=>setDesiredResult(next));
+      else if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);
+      else startTransition(()=>setDesiredResult(next));
+    }
     measureEpisodeField('view-handoff',handedAt,{episodeId:owner.run.id,revision:episodeDisplay?.revision});
   }
   /** A held LiveManipulation gesture as episode goals: resolves when the gesture ends (its release goal sent). */

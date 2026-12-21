@@ -208,6 +208,10 @@ function deliveryStages(trace, meter = 'matches') {
         ? Math.max(0, s.frameStartedAt - credited) : null;
       const publication = frames.get(field ? fieldRevision : poseRevision);
       const install = field && installs.find(i => i.revision === fieldRevision && i.at >= s.field?.rendererAt && i.at <= s.submittedAt);
+      // Draw credit can follow submission. Measure readiness independently
+      // of it. A view installed inside this frame has no intervening wait.
+      const preparedToFrame = install && s.frameStartedAt != null && install.at + install.ms <= s.submittedAt
+        ? Math.max(0, s.frameStartedAt - install.at - install.ms) : null;
       const band = field && latency.bands.find(b => b.kind === 'band' && b.outcome === 'applied' &&
         b.stateId?.startsWith(`episode:${e.episodeId}:${fieldRevision}:`) && b.doneAt <= s.submittedAt);
       const command = e.commands.find(c => c.seq === match.seq);
@@ -240,7 +244,7 @@ function deliveryStages(trace, meter = 'matches') {
         pipe: h.publishToMain, relay: h.mainToRenderer, decode: field ? h.fieldToApply : h.poseToAdmission,
         worker: band?.workerMs, firstSurface: band?.firstSurfaceMs,
         firstPose: directPoses.find(i => i.revision === (field ? fieldRevision : poseRevision) && i.at <= s.submittedAt)?.ms,
-        install: install?.ms, readyToFrame: h.readyToFrameStart, installedToFrame,
+        install: install?.ms, readyToFrame: h.readyToFrameStart, installedToFrame, preparedToFrame,
         submit: h.frameCpu, fence: h.submitToFence,
         effectToFence: effectEnd != null && latency.clock?.valid && s.fenceAt != null
           ? s.fenceAt + latency.clock.offset - effectEnd : null, total: match.ms,

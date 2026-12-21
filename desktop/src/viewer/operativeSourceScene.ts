@@ -4,7 +4,7 @@ import {siteLimit} from './cavityWallFinish.ts';
 import {liquidJob,installLiquid} from './nativeLiquidJob.ts';
 import {fluidRows,vectorRows} from './nativeFieldRows.ts';
 import {NativeBandPose,type PoseInit,type PoseInput,type PoseReply,type GuardWall} from './nativeBandPose.ts';
-import {useReference} from './referencePaths.ts';
+import {nativeFirstSurface,useReference} from './referencePaths.ts';
 import type {SourcePalette} from './operativeMaterial.ts';
 import {episodeFieldTimingEnabled, measureEpisodeField} from './episodeFieldTiming.ts';
 /** Source-resolution surfaces of a host rehearsal, drawn under the engine's state.
@@ -3277,7 +3277,7 @@ export class OperativeSourceScene {
     const head = this.needsHeadBand(view, material);
     const prior=this.materialBand;
     const direct=!!(prior?.direct&&nativeResetBands.has(material)||view.nativeWorldV1&&view.episodeDisplay&&
-      material.nativeCutFront&&material.subSamplesPerAxis===4&&useReference('native-first-surface')&&!useReference('native-worker-first')&&
+      material.nativeCutFront&&material.subSamplesPerAxis===4&&nativeFirstSurface()&&
       !useReference('native-display-cpu')&&!materialBandReference());
     if(head&&direct&&prior?.direct&&!prior.head&&prior.owner===owner&&!prior.inFlight&&prior.sentRows&&
       prior.target?.material.nativeBaselineRemoved===material.nativeBaselineRemoved&&prior.target?.view.episodeDisplay?.episodeId===view.episodeDisplay?.episodeId){

@@ -269,6 +269,7 @@ STAGES = (
     ('first surface', ('firstSurface',)),
     ('first pose', ('firstPose',)),
     ('install', ('install',)),
+    ('prepared geometry to frame start', ('preparedToFrame',)),
     ('apply to frame start', ('readyToFrame',)),
     ('frame CPU to submit', ('submit',)),
     ('GPU fence', ('fence',)),

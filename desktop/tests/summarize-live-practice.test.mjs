@@ -166,6 +166,7 @@ test('session delivery follows the winning command, first covering FIELD and sam
   assert.equal(delivery.rows[0].seq,2);
   assert.equal(firstDelivery.rows[0].ms.readyToFrame,32);
   assert.equal(firstDelivery.rows[0].ms.installedToFrame,7);
+  assert.equal(firstDelivery.rows[0].ms.preparedToFrame,24);
   const {total, publication, laterField, encode, install, worker} = delivery.classes.hold;
   assert.deepEqual([total.n,total.p95,publication.p95,laterField.p95,encode.p95,install.p95,worker.p95],[1,120,5,40,1,3,7]);
 });

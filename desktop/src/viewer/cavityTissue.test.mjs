@@ -72,3 +72,51 @@ test('native first surface uses the full colour at a gap and on vessels, deep li
   }
   assert.deepEqual(first,ref);
 });
+
+test('a late wall probe cannot paint a reused buffer, dropped block or reset episode',async()=>{
+  const {BufferAttribute,BufferGeometry}=await import('three');
+  const {NativeWallLight}=await import('./nativeWallLight.ts');
+  const prior=globalThis.Worker,workers=[];
+  globalThis.Worker=class{
+    constructor(){workers.push(this);}
+    postMessage(){}
+    terminate(){}
+    reply(seq,v){
+      this.onmessage({data:{seq,key:5,tint:new Float32Array(3).fill(v),tissue:new Float32Array(4).fill(v)}});
+    }
+  };
+  let draws=0;
+  const init={labels:new Uint16Array(8),shape:[2,2,2],regions};
+  const create=()=>new NativeWallLight(init,()=>draws++);
+  const geometry=new BufferGeometry();
+  for(const [name,n] of [['wallTint',3],['wallTissue',4],['position',3]])
+    geometry.setAttribute(name,new BufferAttribute(new Float32Array(n),n));
+  const probes={indices:Uint32Array.of(0),samples:new Float64Array(8),count:1};
+  try{
+    const first=create();
+    first.replace(5,1,geometry,probes);
+    first.replace(5,2,geometry,probes);
+    workers[0].reply(1,3);
+    assert.equal(draws,0);
+    workers[0].reply(2,4);
+    first.replace(5,3,geometry,probes);
+    first.replace(5,4);
+    workers[0].reply(3,8);
+    assert.equal(draws,1);
+    assert.equal(geometry.getAttribute('wallTissue').getX(0),4);
+    first.replace(5,5,geometry,probes);
+    first.dispose();
+    const second=create();
+    second.replace(5,5,geometry,probes);
+    workers[0].reply(5,16);
+    workers[1].reply(5,32);
+    workers[1].reply(5,64);
+    assert.equal(draws,2);
+    assert.equal(geometry.getAttribute('wallTint').getX(0),32);
+    assert.equal(geometry.getAttribute('position').getX(0),0);
+    second.dispose();
+  }finally{
+    if(prior===undefined)delete globalThis.Worker;else globalThis.Worker=prior;
+    geometry.dispose();
+  }
+});

@@ -565,7 +565,7 @@ export class EpisodeRun {
   private fieldConsumed(frame:StreamFrame){
     void this.api.episodeFieldConsumed?.({episodeId:this.id,revision:frame.seq}).catch(cause=>this.protocolError(cause));
   }
-  /** Called only after the viewer installed this exact view, including a cut's worker result. */
+  /** The exact view is installed. On the direct path its draw has also been submitted. */
   unitInstalled(view:SurgicalView){
     const display=view.episodeDisplay;
     if(!this.orderedUnits||this.finished||this.discarded||display?.episodeId!==this.id)return false;

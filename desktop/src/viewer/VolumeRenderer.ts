@@ -105,7 +105,7 @@ import type { CheckedDiagnosticLayer, LoadedDiagnosticLayer } from "./diagnostic
 import { physicalBounds, placeInSourceFrame } from "./sceneGeometry";
 import { surfaceCameraDistance } from './surfaceCameraFit';
 import {acceptedRayGeometry,acceptedRayRanges,AcceptedResidualAtlas,acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
-import {useReference} from './referencePaths';
+import {nativeFirstSurface,useReference} from './referencePaths';
 import {deformOperativeVessel} from './operativeVesselSurface';
 import {installCorticalSignal,type CorticalSignal} from './cranialDepth';
 import { ScanVolumeRenderer } from './ScanVolumeRenderer';
@@ -1149,10 +1149,16 @@ export class VolumeRenderer {
     const interaction=this.initialSurgicalInteraction;this.initialSurgicalInteraction=null;
     this.setSurgical(interaction);this.queueSurgicalPublication(interaction);
   }
-  private creditInstalledUnit(){
+  private creditInstalledUnit(submitted?:SurgicalInteraction|null){
     const interaction=this.pendingSurgicalPublication,view=interaction?.view,display=view?.episodeDisplay;
     if(!interaction?.onUnitInstalled||!view||!display||interaction.preview||this.surgicalInteraction?.view!==view||
       (this.settledEpisodeRevision(display.episodeId)??-1)<display.revision)return;
+    // On the direct path installation can precede the next frame by a
+    // whole refresh. Keep this slot through the upload and draw. A
+    // synchronous listener can change the pending view during submission.
+    if(view.nativeWorldV1&&nativeFirstSurface()){
+      if(!submitted||submitted!==interaction||this.lastSubmittedSurgicalView!==view)return;
+    }else if(submitted!==undefined)return;
     // Install the corresponding hands in the same turn, before accepting a successor.
     this.releaseHeldPoses();
     interaction.onUnitInstalled(view);
@@ -4346,6 +4352,10 @@ export class VolumeRenderer {
     // completion, with the same 1 ms follow-up for a late fence.
     if(pollEpisodeFence)setTimeout(poll,renderedView?.nativeWorldV1?10:4);
     else if(pace==='fast')pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
+    // Commands and their fence have now been flushed. Completion and
+    // display publication still require a successful clientWaitSync.
+    if(publication&&publication.view===renderedView&&ready&&!wallStatus?.pending&&!this.sourceScene?.episodePialPending)
+      this.creditInstalledUnit(publication);
   }
 
   dispose(): void {

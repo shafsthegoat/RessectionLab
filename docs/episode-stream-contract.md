@@ -329,6 +329,17 @@ native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (defaul
   `episodeAck` naming the installed revision, once its geometry and hands
   are together. The completed GPU fence is still required for evidence of
   first visible response and for display publication.
+* With the [direct native surface](../desktop/src/viewer/README.md)
+  selected, return this same credit after WebGL flushes the exact
+  unit's first draw and its fence. This prevents an installed unit from
+  being replaced between CPU admission and the draw. The same pending
+  publication must still own the installed view, with the wall and
+  registered sheet settled. A newer demand cannot release that slot.
+  The existing ordered credit map still rejects unknown, duplicate or
+  out-of-order acknowledgements. A failed submission cannot release it.
+  A failed completion is a display error and supplies no response evidence.
+  Lighting refinements own no credit. Only an unchanged block of the
+  same topology generation can receive them, across poses of that block.
 * The publisher holds at most the declared number of uncredited revisions.
   With no slot it continues ingesting native edits and reporting every
   input effect. The next send differences the newest buffers against the

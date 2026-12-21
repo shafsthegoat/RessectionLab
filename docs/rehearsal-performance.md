@@ -16723,3 +16723,83 @@ o1440d names the stall at the end of the incision: for 105 consecutive ticks the
 All of it is the scalp region's anatomy stage (`anatomyMs` 389.7, 589 elements); the solve itself takes about 3 ms.
 Over the whole replay, ticks are p95 17.6 ms and 263 exceed 25 ms. The recordings, runs, stills and replay reports are
 on the HDD under `qc/sandbox-20261220/b1/`.
+
+**Submission order.** The direct path credits the exact requested
+publication after its hand and geometry commands and a fence have
+been flushed. The engine can then supply the next admitted sample
+while the GPU completes this one. Receipt, decode and admission do
+not release credit, and submission alone never certifies visibility.
+See [stream rule](episode-stream-contract.md#ordered-native-tick-units-a6).
+A unit with unchanged controls, source and raster inputs can now go
+straight to the bound viewer on receipt, including for liquid and
+signed wall rows. Otherwise React admits it as before. The separate
+prepared-to-frame interval starts at the end of viewer installation,
+before Three's uploads on draw. It is zero when that install finishes
+inside the frame. The frame submission interval still includes GPU
+buffer and texture transfers. Tests exercised a replacement before
+submission, an outstanding sheet or wall, the worker-first selector
+and late lighting after reuse, deletion, reordering and Reset.
+
+**item2, 600 s**, load 5.07 → 4.58, swap 2900.75M → 3369.69M.
+Programme PASS, indicative True. Completed
+35.9 fps, worst active 10 s 8.6.
+Tick 39.5 Hz, worst 19.0, tick p95 35.3 ms,
+backlog growing False. Tool/physical p95 393/509 ms,
+first/subsequent 303/531 ms. Lost 0, unexplained 20,
+stale 743 of 21,282. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes +103.1/+4.5/-3.9/+13.7/+14.5 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 353 | 3.8/13.4 |
+| 50–99 | 396 | 6.4/14.8 |
+| 100–149 | 296 | 8.4/33.1 |
+| 150–199 | 335 | 9.0/38.0 |
+| 200–299 | 198 | 10.2/30.5 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item2 (46) |
+|---|---:|
+| Input to tick | 26/51/121 |
+| Applying tick | 17.6/59/208 |
+| To effect tick | 0/0/0 |
+| Effect to send | 14.2/96/137 |
+| Of which credit wait | 12.7/91/133 |
+| Later unit drawn | 0/0/0 |
+| IPC | -2.2/2.8/4.5 |
+| Decode | 1.1/1.4/1.8 |
+| Band worker | –/–/– |
+| First surface | 6.8/32/51 |
+| First pose | 14.9/31/124 |
+| Install | 7.1/18/30 |
+| Prepared to frame | 0.7/3.4/7.9 |
+| Apply to frame | 33/98/140 |
+| Frame to submit | 2.7/18/22 |
+| Fence | 30/121/158 |
+| Effect to fence | 78/296/424 |
+| Total | 132/376/685 |
+
+On the same pinned binary and settings as item 1, every one of
+1,578 changed walls had its own completed frame, including all 1,438
+material row changes and 135 removed-cell revisions. No later unit
+was needed for any measured cut. Wall and pose matched in all 21,175
+paired completed frames. There were 107 frames without a comparable
+unit. Of 17,583 sent units 17,570 had matching completion records.
+The 13 gaps are the last 4, 3 and 6 units of the first three episodes,
+ten with submission credit. They include ten deformation and four
+fluid changes. No claim of completion for those tails. No reversed
+credit or late admission. All wall changes took 0.8/5.0 ms from
+prepared geometry to frame start, 4.6/9.4 to credit, 71/209 from
+receipt to fence. The negative IPC median is clock alignment error,
+left visible in the table. The bleeding step timed out on this pin.
+One ping failed on teardown after the live report was written.
+
+Credit no longer depends on a wall worker, but a busy CPU and a
+single uncredited unit still delay publication. The renderer cannot
+meet the latency or frame-rate gates in this configuration. Keeping
+a second physical unit in flight would still require the ordered
+submission and pose check and carries the earlier two-credit cost.
+Checks passed on this change (470 main, 1,110 renderer, 883 viewer,
+TypeScript, Vite and 14 session-budget tests, plus 62 episode and
+budget tests on the pinned build for item 1).

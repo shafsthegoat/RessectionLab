@@ -4,3 +4,7 @@ export function useReference(name: string): boolean {
   const node = globalThis as { process?: { env?: Record<string, string | undefined> } };
   return !!node.process?.env?.RESECTIONLAB_REFERENCE_PATHS?.split(',').some(path => path.trim() === name);
 }
+
+export function nativeFirstSurface(): boolean {
+  return useReference('native-first-surface') && !useReference('native-worker-first');
+}

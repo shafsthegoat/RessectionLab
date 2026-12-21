@@ -1390,3 +1390,47 @@ test('late React effect for an installed native unit leaves its successor and cr
   assert(r.installSurgicalState(source,reset));assert(r.installSurgicalState(source,preview));
   assert.deepEqual(admissions,[successor,reset,preview]);
 });
+
+test('direct native credit needs the submitted hands and geometry of that exact publication',()=>{
+  const {r}=modeledFixture(),refs=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  const receipts=[],request=revision=>({
+    view:{nativeWorldV1:{},episodeDisplay:{episodeId:'L',revision}},
+    onUnitInstalled:view=>receipts.push(view.episodeDisplay.revision)
+  });
+  try{
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-first-surface';
+    const first=request(8),later=request(9);
+    r.surgicalInteraction=first;
+    r.queueSurgicalPublication(first);
+    r.creditInstalledUnit();
+    r.creditInstalledUnit(first);
+    assert.deepEqual(receipts,[]);
+    r.lastSubmittedSurgicalView=first.view;
+    r.creditInstalledUnit(later);
+    assert.deepEqual(receipts,[]);
+    r.creditInstalledUnit(first);
+    assert.deepEqual(receipts,[8]);
+    assert.equal(r.pendingSurgicalPublication,first);
+    r.surgicalInteraction=later;
+    r.sourceScene={episodeWallStatus:{episodeId:'L',fieldRevision:9,pending:true}};
+    r.queueSurgicalPublication(later);
+    r.lastSubmittedSurgicalView=later.view;
+    r.creditInstalledUnit(first);
+    r.creditInstalledUnit(later);
+    assert.deepEqual(receipts,[8]);
+    r.sourceScene.episodeWallStatus.pending=false;
+    r.creditInstalledUnit(first);
+    assert.deepEqual(receipts,[8]);
+    r.creditInstalledUnit(later);
+    assert.deepEqual(receipts,[8,9]);
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-first-surface,native-worker-first';
+    const worker=request(10);
+    r.surgicalInteraction=worker;
+    r.queueSurgicalPublication(worker);
+    r.creditInstalledUnit(worker);
+    assert.deepEqual(receipts,[8,9,10]);
+  }finally{
+    if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
+  }
+});
