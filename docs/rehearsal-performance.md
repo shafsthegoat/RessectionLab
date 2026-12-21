@@ -16615,6 +16615,114 @@ was 0.375 mm. The stop itself moved 0.086 mm. Load 2.98 and swap
 2,691 MiB. [Probe tests](../tests/test_physics_contact.py) cover
 40 and 80 Hz, both sides of the cap, restore and release into air.
 
+**D2 promotion gates.** The operator can finish the bipolar stretch
+and the off-plan incision inside the replay timing budget. Cutting
+beside a loaded retractor still stalls. The experimental sheet also
+worsens the scalp strength error on the [frozen checks](simulator-qualification.md#thin-stiff-layers-d2-december-20).
+Keep sheet 1 for new worlds.
+
+The following are four-worker unpaced replays. Each pair is whole-run
+tick p95 in ms / minimum modelled ticks per second over all 10 s windows.
+The gates require ≤25 ms and ≥39.6. The [native replay budget](#native-replay-budget-december-20)
+uses the full sequence of measured ticks. All ten original SHA-256 digests
+match after the anatomy search change. The third column uses the
+unchanged log with `--law-override sheet-2`, solver 1 and failure policy 3,
+with its own separate expected digest. Digest prefixes are hexadecimal.
+
+| Recording | Recorded | Sheet 2 | Recorded / sheet 2 digest | Sheet 2 timing |
+| --- | --- | --- | --- | --- |
+| `4c1647b9` | 30.84 / 11.6 | 20.32 / 34.6 | `93f1938e8ba7` / `01c031fba01b` | FAIL |
+| `cea67453` | 12.33 / 39.7 | 12.24 / 39.8 | `1f0512dce9a7` / `0a239893f718` | PASS |
+| `02d3d177` | 12.87 / 39.8 | 12.80 / 39.8 | `1e624a95ac47` / `51b652a06080` | PASS |
+| `94347450` | 4.78 / 39.9 | 4.80 / 39.9 | `c7b0d883a4bf` / `57be79f278c1` | PASS |
+| `bda8d72f` | 12.16 / 39.7 | 12.11 / 39.7 | `3b1edce23661` / `09932cd376f2` | PASS |
+| `afa3872c` | 13.17 / 39.7 | 10.02 / 39.8 | `c2a73c18a9fb` / `5d2bbdeeb948` | PASS |
+| `cafb93a8` | 12.16 / 39.0 | 15.85 / 29.4 | `15188e4025e2` / `8e91a31bbf0e` | FAIL |
+| `c61b8715` | 17.12 / 22.8 | 16.20 / 34.7 | `f9872c3cdfcc` / `6014ae6dfbba` | FAIL |
+| `830c7a06` | 33.79 / 29.1 | 13.26 / 37.5 | `96225e068fb3` / `519e0edc9e19` | FAIL |
+| `a16cf20e` | 18.29 / 35.7 | 19.83 / 39.1 | `f2ea3dab5c80` / `600c94c3e32a` | FAIL |
+
+Load and swap in MiB at run boundaries for rows 1–9 were 3.86–7.26
+and 3,909 recorded, 2.56–4.02 and 2,917–2,925 sheet 2. Row 10 had
+load 2.92–3.21 and swap 3,909 for both. Rows 1–9 on sheet 2 preceded
+the anatomy search speed change. The recorded and sheet 2 runs were
+separate, so small timing differences are inconclusive. The large
+regression on `cafb93a8` fails the no-slowdown gate.
+
+* **Held cut FAIL.** For 4583–4864, mean/p95 59.46/129.47 →
+  27.25/57.96 ms. Dura consumed 42.7% of the new mean (8.47 ms step
+  and 3.17 ms anatomy), still comparable to brain (8.47 ms step).
+  Dura took 1,069 rounds and 26,340 CG iterations in 240 solves.
+  Peak penetration of the stationary proxy was 1.191 mm. Faster
+  convergence alone does not establish a credible interface.
+* **Bipolar stretch PASS.** Ticks 2737–4124 went from p95 36.75 to
+  13.21 ms, worst 29.1 to 39.8 ticks/s. Dura dropped from 1,041 solves
+  to 18 (35 rounds, 2,380 CG iterations). Its step plus anatomy fell
+  from 20.04 to 0.171 ms per tick, 76.8% to 2.3%. No dynamic stops.
+* **Off-plan incision PASS on p95 and rate.** Ticks 17,561–17,665
+  under sheet 2 had mean/p95/max 16.90/20.46/27.35 ms. Two were over
+  budget. Scalp anatomy averaged 10.34 ms and the step 5.61 ms.
+  The enclosing 500 ticks modelled at least 40.0 ticks/s. Peak scalp
+  penetration was 0.250 mm there and 2.056 mm across the opening.
+  The [burr probe](#thin-stiff-layers-d2-december-20) also met the
+  p95 target, with an isolated 79.04 ms tick remaining.
+
+**Hidden mixed sessions, FAIL.** Hidden Electron harness, native 40 Hz,
+seed 20261203, `--mixed-session`. All four sessions completed. The tick
+traces cover every revision and the session clocks align to ≤0.25 ms.
+The full active time omits the harness's pause and Reset intervals.
+The slowest windows below remain the slowest when the held cuts are
+also excluded. Column 5 gives their start in seconds since session
+start. Dynamic stops are ticks that used the whole-step fallback.
+The load is the one-minute average and swap is in MiB, at launch
+and exit. These are measurements of different interactions.
+
+| Sheet 2 session | Tick p50/p95/p99 ms | Stops | Worst 10 s, ticks/s | Start and activity | Load | Swap |
+| --- | --- | --- | --- | --- | --- | --- |
+| Free-soft 2, 120 s, 1440×900 | 12.28/50.10/251.90 | 128 | 2.6 | 69.00, cutting and probing | 10.91→5.60 | 3,901 |
+| Free-soft 2, 120 s, 1050×720 | 9.90/65.32/119.89 | 1 | 9.9 | 49.55, exchange and fluid | 5.60→9.09 | 3,901→3,893 |
+| Sheet only, 240 s, 1440×900 | 3.50/19.03/40.38 | 0 | 37.0 | 210.37, exchange and bleeding | 9.09→3.18 | 3,893→2,851 |
+| Sheet only, 240 s, 1050×720 | 4.16/22.33/46.07 | 0 | 36.6 | 147.52, bone approach, impact and drilling | 3.18→4.43 | 2,851 |
+
+The two sheet-only runs averaged 40.00 and 40.01 ticks/s but reached
+28 and 49 ticks behind. P3c reached 1,391 and 690 behind. The latter
+runs fail both the zero-fallback and the outside-hold rate gates.
+The 33 stroke reads across four runs delayed 10 ticks by 18.84 ms
+in total. The longest single read took 9.24 ms. Boundary reads cannot
+account for the sustained stalls.
+
+**Determinism and tick boundary PASS.** Each sheet digest above
+matched at 1, 2, 4 and 6 workers. Two workers reversed task order
+and restored halfway. The one- and six-worker runs restored at other
+revisions, including 4587/4810 in the held cut, 3299/2833 in the
+bipolar stretch and 10223/24010 during the opening. Six workers
+reversed task order too. These are sampled restores. The
+[fixture](../tests/test_physics_soft.py) checks pair release on
+separation. Solver 1 used zero factor bytes. Persistent contact
+holds at most eight pairs per cell, rebuilt on successful steps.
+The stroke cache retains one scene. The native trace with sheet 2
+counted zero tick-thread Python calls in 243 ticks, zero Python
+symbols in the physics objects (`f9a4dd40` build).
+
+**Failure handling.** With only `--law-override atomic-3`, zero dynamic
+stops in the eight frozen recordings and `830c7a06`. Rejected initial
+settles were the same as reported above. Both free-soft episodes with
+stops replayed exactly on four workers. Every stop was in the dura.
+At 1440×900, revisions 2840–2967 of `ce23417f` needed 76–83 rounds
+and 2,565–2,945 CG iterations per tick across retries, final linear
+residuals below 1e−10. At 1050×720, revision 1192 of `95f18c32` took
+71 rounds and 1,567 iterations. Neither the linear tolerance nor the
+round limit was relaxed. These failures still point to the swept
+contact of mobile material. They persist with the new element and
+an accurate linear solve. Check an implicit two-sided interface
+under a moving tool before spending more on linear preconditioning.
+
+The [omitted-section test](../tests/test_physics_rigid.py) now constructs
+the Contact 7 byte layout explicitly, omitting Contact 9's recovery
+speed. The [second-half free-fall test](../tests/test_physics_gravity.py)
+requires the original rollback and publication checks for both failure
+policies 2 and 3, with 3 required on creation.
+
 ## First drawn contact (A14, December 20)
 
 For each native cut the first draw already has the registered cortical

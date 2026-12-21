@@ -892,6 +892,34 @@ After Q3 (`2ac20e7a`, before Q2) these counts were 10, 8, 5 and 1. Q1 had 10, 9 
 E4b classified as FAIL. Q2 changes the B1 result. Dura strength can now be measured, but fails
 the spatial refinement gate. The scalp strength fails the material gate.
 
+#### Thin stiff layers (D2, December 20)
+
+A reflected scalp flap still hangs under gravity and a scalpel drawn
+along its plane still divides the scalp control while leaving bone
+intact. The [experimental sheet](rehearsal-performance.md#thin-stiff-layers-d2-december-20)
+does **not** qualify for new worlds. Use
+`scripts/physics_reference.py --sheet-revision 2 --cases A2a,A3,B1,B2`
+and the unchanged frozen manifest. The reference and experimental
+layers both use solver 1. The table covers calibration and fixture checks.
+
+| Check | Original → sheet 2 | Result |
+| --- | --- | --- |
+| One-element cantilever, transverse load and couple | 1.345/1.347 → 0.980/0.986 times beam theory | **PASS** new element, both within 5% |
+| A2a dura | 68.94 MPa modulus, 7.096 MPa peak, 10.28% gauge strain. Spatial change 9.19 → 7.72%, both refinements 10.09 → 8.35% | **FAIL** above 5%. The h/2 curve stops after tear at step 111, relative residual 0.00814. Metrics use only accepted steps. |
+| A3 scalp | 22.15 MPa modulus, 4.050 MPa peak, 18.24% gauge strain. Peak error +23.27 → +26.56%. Spatial change 1.77 → 0.285%, both refinements 0.531% | **FAIL** worse strength error, limit 20% |
+| B1 load path | 3.6 N intact, 1.8 N retained, transmission 6.1e−11% from step 3 | **PASS** within 1% |
+| B2 (a) drawn blade and (b) transverse wedge | Bone blocks both through 5 N. At 5 N only the drawn blade passes through the scalp control at 30° and 45°. | **PASS** drawn, **FAIL** non-gating wedge, unchanged |
+| Scalp flap and hinge | Along-flap stretch ≤ 8.78e−5 mm, torque error 0.0001% | **PASS** [gravity checks](../tests/test_physics_gravity.py) |
+
+The two non-gating probes (`--cases A2b,A5`) stay **NOT MEASURED**.
+The 27G surrogate peak went from 2.857 to 3.124 N. Halving the step
+changed it by 79.11%. The 25G and h/2 runs had 19 and 36 rejected
+ticks. The A5 probe reached 6.60 mm in the 9 mm stroke but 324 of 380
+baseline ticks failed (previously 166), with zero peak interface
+load and no demonstrated layer specificity. Those are diagnostic
+outputs. Neither the missing needle data nor the missing stack
+reference is supplied by this experiment.
+
 #### Free deformable pieces (P3c)
 
 Frozen December 20 separately from A–E. Run [gravity](../tests/test_physics_gravity.py)

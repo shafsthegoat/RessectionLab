@@ -1499,11 +1499,13 @@ def test_p3c_persistence(monkeypatch):
     assert runner.frame()['worldTicks'] <= 2  # reset restores the supplied mid-flight baseline
 
 
-def test_p3c_second_half_failure_rolls_back_free_flight(monkeypatch):
+@pytest.mark.parametrize('revision', [2, 3])
+def test_p3c_second_half_failure_rolls_back_free_flight(monkeypatch, revision):
     # Free fall is 0.766 mm at dt/2, 3.065 mm at dt. The second interval
     # encounters bone. One CG iteration cannot solve the resulting compression.
     w, scene = p3c_world(monkeypatch, floor='bone', gap=1)
-    w.soft.set_parameters({'maxIterations': 1})
+    assert w.soft.parameters['failureRevision'] == 3
+    w.soft.set_parameters({'maxIterations': 1, 'failureRevision': revision})
     start = w.snapshot()
     w.tick()
     r = w.soft.report('brain')
@@ -1512,7 +1514,7 @@ def test_p3c_second_half_failure_rolls_back_free_flight(monkeypatch):
     _, u, v = _p3c_nodes(w)
     assert not np.any(u) and not np.any(v)
     runner = native.Runner(scene, {}, 40., real_time=False, snapshot=start, prime=False, measure_latency=True)
-    assert runner.failure_revision == 2 and runner.step(1) == 1
+    assert runner.failure_revision == revision and runner.step(1) == 1
     assert runner.stats()['softFallbackTicks'] == runner.stats()['softFallbacks'] == 1
     assert runner.take_timings()[0]['softFallbacks'] == 1
     assert runner.snapshot() == w.snapshot()

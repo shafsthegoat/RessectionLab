@@ -977,11 +977,22 @@ def test_p3b_transitional_omitted_rigid_section_uses_recorded_revision(revision)
     import struct
     from test_physics_contact import bone_world
     w = bone_world()[0] if revision == 7 else world()
-    raw = bytearray(w.snapshot())
     if revision == 7:
-        struct.pack_into('<I', raw, raw.index(b'contact') + len(b'contact'), 7)
+        w.contact.set_parameters({'projectionRevision': 1})
+    raw = bytearray(w.snapshot())
     length_at = raw.index(b'families') + len(b'families') + 4
     size, count = struct.unpack_from('<QQ', raw, length_at)
+    if revision == 7:
+        # Contact 7 predates the explicit recovery speed. Remove that
+        # field from Contact 9, retaining both rigid-reaction vectors.
+        offset = raw.index(b'contact') + len(b'contact')
+        version, n = struct.unpack_from('<IQ', raw, offset)
+        assert version == 9
+        speed = offset + struct.calcsize('<IQBII4dq?5d')
+        assert struct.unpack_from('<d', raw, speed) == (2.,)
+        del raw[speed:speed+8]
+        struct.pack_into('<IQ', raw, offset, 7, n-8)
+        size -= 8
     section = raw.index(b'rigid')-8
     removed = 8+len(b'rigid')+12+struct.unpack_from('<Q', raw, section+8+len(b'rigid')+4)[0]
     del raw[section:section+removed]
