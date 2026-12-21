@@ -427,7 +427,7 @@ def unmatched_inputs(inputs, commands):
     return groups
 
 
-PHYSICAL_EFFECTS = frozenset({'removal', 'liquid'})
+PHYSICAL_EFFECTS = frozenset({'removal', 'liquid', 'heat'})  # 'heat': a delivered bipolar dose drawn without travel (465e4d01)
 PHYSICAL_CLASSES = frozenset({'tool motion, in contact', 'grip'})
 
 

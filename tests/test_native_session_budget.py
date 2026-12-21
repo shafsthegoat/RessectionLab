@@ -161,6 +161,8 @@ def test_physical_effect_clock_starts_at_the_input_in_contact_and_at_the_effect_
     assert budget.physical_effect_ms(approach, 'cut, approaching') == 60.0
     assert budget.physical_effect_ms(free, 'tool motion, in view') is None
     assert budget.physical_effect_ms(free, 'tool motion, in contact') == 50.0
+    heat = {'effect': 'heat', 'ms': {'effect': 0.0, 'effectToFence': 35.0, 'total': 70.0}}
+    assert budget.physical_effect_ms(heat, 'tool motion, in view') == 70.0
 
 
 def test_stale_frames_are_classified_by_the_wall_at_the_drawn_pose():
