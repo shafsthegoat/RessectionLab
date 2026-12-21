@@ -1434,3 +1434,28 @@ test('direct native credit needs the submitted hands and geometry of that exact 
     else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
   }
 });
+
+test('R1: the depth ray is answered again only when the installed scene, the ray or the clip changed', () => {
+  const r = Object.create(VolumeRenderer.prototype);
+  let rays = 0, distance = 12;
+  const region = {name: 'cortex', material: 'brain'};
+  Object.assign(r, {pickRay: new THREE.Ray(), sceneRevision: 4, clipPlane: null, extraClipPlanes: [],
+    surgicalInteraction: {view: {scene: {regions: [region]}}},
+    firstSurfaceHit() { rays++; return {distance, object: {name: 'wall', userData: {compartment: 'cortex'}}}; }});
+  const origin = [1, 2, 3], axis = [0, 0, 1];
+  const first = r.surfaceAlong(origin, axis);
+  assert.deepEqual(first, {distance: 12, material: 'brain', object: 'wall'});
+  first.distance = -1;                                   // a caller's edit never reaches the held answer
+  assert.deepEqual(r.surfaceAlong(origin, axis), {distance: 12, material: 'brain', object: 'wall'});
+  assert.equal(rays, 1);
+  distance = 9; r.sceneRevision++;                       // an installation, pose or camera change
+  assert.equal(r.surfaceAlong(origin, axis).distance, 9);
+  assert.equal(r.surfaceAlong([1, 2, 3.5], axis).distance, 9);   // the tip moved
+  assert.equal(rays, 3);
+  r.clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 2);  // a clip change recomputes even at one revision
+  r.surfaceAlong([1, 2, 3.5], axis);
+  assert.equal(rays, 4);
+  r.requestedSourceMotion = {};                          // moving source geometry: always recomputed
+  r.surfaceAlong([1, 2, 3.5], axis); r.surfaceAlong([1, 2, 3.5], axis);
+  assert.equal(rays, 6);
+});

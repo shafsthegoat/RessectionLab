@@ -2234,7 +2234,12 @@ and [rest](acceptedSurfaceMotion.test.mjs) tests compare against fresh
 computations and include returns to earlier fields.
 
 The depth cue still samples at 140 ms and on the first accepted
-off-screen motion. [Native rays](sourcePickingBvh.ts) use the same
+off-screen motion. `VolumeRenderer.surfaceAlong` answers the same ray against the same installed scene from
+the previous answer (R1): the origin, direction, clip planes and `sceneRevision` must agree, and no source
+motion or model stage may be in progress. Every installation, pose, pending admission, clip and camera change
+bumps that revision; only the fence poll does not, and it changes no geometry. The readout therefore shows
+the value a fresh ray would give at that moment. `native-depth-ray-every-call` recomputes every call
+([test](surgicalRenderer.test.mjs)). [Native rays](sourcePickingBvh.ts) use the same
 broad phase for the cursor and the tool. A resident sheet marks
 the union of affected 96-triangle runs across pose updates using
 its existing vertex-to-face adjacency. Hidden faces collapse in

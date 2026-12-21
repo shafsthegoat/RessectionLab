@@ -3883,13 +3883,27 @@ export class VolumeRenderer {
   /** Sandbox, read-only: the first displayed operative surface along a ray from `origin` (RAS mm, unit `direction`): its distance and
    * the material of the region it belongs to, or null. The caller decides what a distance means. */
   surfaceAlong(origin: Point3, direction: Point3): {distance: number; material: string | null; object: string} | null {
+    // R1: the same ray against the same installed scene has the same answer. Every installation, pose,
+    // pending admission, clip and camera change bumps `sceneRevision` (requestRender); only the fence poll
+    // does not, and it changes no geometry. A source motion or model stage in progress always recomputes.
+    // `native-depth-ray-every-call` recomputes every call.
+    const planes = [...(this.extraClipPlanes ?? []), ...(this.clipPlane ? [this.clipPlane] : [])];
+    const key = [...origin, ...direction, ...planes.flatMap(p => [p.normal.x, p.normal.y, p.normal.z, p.constant])].join(',');
+    const held = this.surfaceAlongHeld;
+    const reusable = !this.requestedSourceMotion && !this.modelStage && !useReference('native-depth-ray-every-call');
+    if (reusable && held && held.key === key && held.revision === this.sceneRevision) return held.hit && {...held.hit};
     this.pickRay.set(new THREE.Vector3(...origin), new THREE.Vector3(...direction).normalize());
     const hit = this.firstSurfaceHit();
-    if (!hit) return null;
-    const name = hit.object?.userData?.compartment;
-    const material = typeof name === 'string' ? this.surgicalInteraction?.view?.scene?.regions?.find(region => region.name === name)?.material ?? null : null;
-    return {distance: hit.distance, material, object: hit.object.name};
+    let answer: {distance: number; material: string | null; object: string} | null = null;
+    if (hit) {
+      const name = hit.object?.userData?.compartment;
+      const material = typeof name === 'string' ? this.surgicalInteraction?.view?.scene?.regions?.find(region => region.name === name)?.material ?? null : null;
+      answer = {distance: hit.distance, material, object: hit.object.name};
+    }
+    this.surfaceAlongHeld = reusable ? {key, revision: this.sceneRevision, hit: answer && {...answer}} : undefined;
+    return answer;
   }
+  private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
   /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
   inspectionGeometry() { return this.sourceScene?.inspectionGeometry() ?? null; }
   /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
