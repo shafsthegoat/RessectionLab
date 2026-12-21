@@ -271,6 +271,12 @@ the last strictly earlier ready unit, even when a successor arrives
 before the fence. It reports missing evidence and [both unmatched
 input classes](../../../tests/test_native_session_budget.py) separately.
 The original geometry demand flag and visibility clocks are unchanged.
+On the worker-first path a successor is almost always waiting for its wall or pose, so the stricter admission
+check left most frames without `contentRevision` (6,276 of 27,042 unproven in R1's session). A frame now also
+reports the drawn view's revision when its own band digest, displacement, removal and cut transport are the
+ones drawn (`OperativeSourceScene.drawnBandIs`) and no liquid, admission slice, source motion or pial worker of
+it is outstanding. The audit then measures whether a ready successor should have been drawn instead.
+`native-content-admitted-only` keeps the stricter rule. See the [test](incrementalAdmission.test.mjs).
 
 The [renderer](VolumeRenderer.ts) checks the previous draw's sync
 between synchronous admission steps on this path. A timed-out check
@@ -2060,7 +2066,10 @@ is sent no earlier than its recorded offset and only within the recorded
 `unitWindow` of outstanding `episodeAck` credits. The stream is fed as fast as
 credits allow before `FROM` and at the recorded times from `FROM` to `TO`.
 `replay.json` gives completed frames, 10 s windows, `episode-field` stages
-with pose-worker compute time and frame CPU. Optional profiles and the final
+with pose-worker compute time and frame CPU. `--snapshots S1,S2` writes page
+heap snapshots when the stream reaches those seconds. `--band-record`, with the
+harness's `--record-band`, writes every material band's worker requests as
+`band-record.json`, for offline rebuilds of the same walls. Optional profiles and the final
 field still are written beside it. Launch each renderer or reference path
 separately, because the selectors are fixed at launch. See
 [R1](../../../docs/rehearsal-performance.md#default-renderer-on-recorded-units-r1-december-21).

@@ -5,7 +5,7 @@
 // Record the first native episode of any hidden Sandbox run (the stream the renderer received, byte for byte):
 //   electron desktop/electron/replay-unit-stream.cjs record STREAM SECONDS -- PACKAGE OUT --sandbox [verify-live-practice args]
 // Replay it into a fresh hidden app on the same prepared start, with no engine episode, and measure the renderer:
-//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
+//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] [--snapshots S1,S2] [--band-record] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
 //
 // Recording wraps SurgicalEpisodeIpc (the main-process owner of the episode lanes) before verify-live-practice.cjs
 // requires main.cjs: each event and frame of the first episode is appended with its main-process receipt time.
@@ -98,7 +98,9 @@ if (mode === 'record') {
 } else if (mode === 'replay') {
   const fromS = Number(rest[0]), toS = Number(rest[1]);
   if (!(toS > fromS && fromS >= 0)) throw Error('replay STREAM FROM_S TO_S');
-  const cpuProfile = rest.includes('--cpu-profile'), heap = rest.includes('--heap');
+  const cpuProfile = rest.includes('--cpu-profile'), heap = rest.includes('--heap'), bandRecord = rest.includes('--band-record');
+  // --snapshots S1,S2: a page heap snapshot when the recorded stream reaches each time (retained storage by owner, not allocation).
+  const snapshotAt = (rest[rest.indexOf('--snapshots') + 1] ?? '').split(',').map(Number).filter(v => rest.includes('--snapshots') && Number.isFinite(v));
   const report = {stream: path.resolve(streamFile), fromS, toS, cpuProfile, heap, referencePaths: process.env.RESECTIONLAB_REFERENCE_PATHS ?? '',
     units: 0, creditWaits: 0, creditWaitMs: 0, lateUnits: 0, lateMs: 0, timeouts: 0, events: 0};
   let page = null, started = null;
@@ -162,6 +164,12 @@ if (mode === 'record') {
         await startMeasure();
         // The measured stretch keeps the recorded spacing from here on.
         begun = performance.now() - rec.ms; pacing = true;
+      }
+      while (snapshotAt.length && recordedS >= snapshotAt[0]) {
+        const at = snapshotAt.shift(), file = path.join(output, `snap-${at}.heapsnapshot`), began = performance.now();
+        await page.takeHeapSnapshot(file);
+        (report.snapshots ??= []).push({recordedS: at, file: path.basename(file), ms: performance.now() - began});
+        if (pacing) begun += performance.now() - began;   // the snapshot's pause does not count as lateness
       }
       if (pacing) {
         const late = offset() - rec.ms;
@@ -231,6 +239,21 @@ if (mode === 'record') {
     const image = await page.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
     fs.writeFileSync(path.join(output, 'replay-end-field.png'), image.toPNG());
     report.lastUnit = await js('window.__episodeHarness.lastDrawnFrame?.poseRevision??null');
+    // --band-record (with the harness's --record-band): the material band worker's inputs, every request's full rows
+    // as set/drop against the previous one, with the native-front flags, for offline rebuilds of the same walls.
+    if (bandRecord) {
+      const text = await js(`(()=>{const all=window.__rlMaterialBandRecords??(window.__rlMaterialBandRecord?[window.__rlMaterialBandRecord]:[]);if(!all.length)return null;
+        const b64=a=>{const u=new Uint8Array(a.buffer,a.byteOffset,a.byteLength);let s='';for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s);};
+        return JSON.stringify(all.map(r=>{
+        const i=r.init;let held=new Map();
+        const requests=r.requests.map(q=>{const next=new Map(q.rows.map(row=>[row[0],JSON.stringify(row)]));
+          const set=q.rows.filter(row=>held.get(row[0])!==next.get(row[0])),drop=[...held.keys()].filter(c=>!next.has(c));held=next;
+          return {digest:q.digest,quantumMm:q.quantumMm,uncutQuantumMm:q.uncutQuantumMm,law:q.law,nativeFront:q.nativeFront,nativeGapRows:q.nativeGapRows,stateId:q.stateId,at:q.at,rows:q.rows.length,set,drop};});
+        return {schema:'resectionlab.material-band-record.v2',init:{...i,labels:b64(i.labels),
+          pial:i.pial&&{positions:b64(i.pial.positions),normals:b64(i.pial.normals),triangles:b64(i.pial.triangles)}},requests};}));})()`);
+      if (text) fs.writeFileSync(path.join(output, 'band-record.json'), text);
+      report.bandRecord = text ? {bytes: text.length} : {missing: true};
+    }
     fs.writeFileSync(path.join(output, 'replay.json'), JSON.stringify(report, null, 1));
     console.log('replay done', JSON.stringify({fps: report.page.fps, units: report.units, timeouts: report.timeouts}));
     app.exit(0);

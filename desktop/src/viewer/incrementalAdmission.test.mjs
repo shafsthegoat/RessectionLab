@@ -405,3 +405,19 @@ test('native clip patches never mutate borrowed values or dispose borrowed textu
     borrowed.dispose();
   }
 });
+
+test('R2: the drawn native band is attested only for the exact view drawn, never past a pial worker', () => {
+  const scene = Object.create(OperativeSourceScene.prototype);
+  const deformation = {}, removed = [], packet = {};
+  const material = {schema: 'resectionlab.material-boundary-view.v2', materialBoundary: 'pia-clipped-v2', wordBits: 32, rows: [], nativeCutFront: 1, bandDigest: 'd1'};
+  const view = {materialBoundaryV1: material, deformation, removed, cutBoundaryTransportV1: packet};
+  scene.materialBand = {drawn: {result: {digest: 'd1'}, deformation, removed, packet}};
+  assert.equal(scene.drawnBandIs(view), true);
+  // A successor with any other band, displacement, removal or transport is not what is drawn.
+  assert.equal(scene.drawnBandIs({...view, materialBoundaryV1: {...material, bandDigest: 'd2'}}), false);
+  assert.equal(scene.drawnBandIs({...view, deformation: {}}), false);
+  assert.equal(scene.drawnBandIs({...view, removed: []}), false);
+  assert.equal(scene.drawnBandIs({...view, cutBoundaryTransportV1: {}}), false);
+  scene.pialWorker = {requested: {}};
+  assert.equal(scene.drawnBandIs(view), false);
+});

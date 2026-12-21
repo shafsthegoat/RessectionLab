@@ -1068,6 +1068,8 @@ function materialBandRecorder(init: MaterialBandInit): MaterialBandRecord | unde
   try { if (globalThis.localStorage?.getItem('rl.materialBandRecord') !== 'on') return undefined; } catch { return undefined; }
   const record: MaterialBandRecord = {init, requests: []};
   (globalThis as {__rlMaterialBandRecord?: MaterialBandRecord}).__rlMaterialBandRecord = record;
+  // Every band of the session, in creation order (a head band replaces the first one mid-episode).
+  ((globalThis as {__rlMaterialBandRecords?: MaterialBandRecord[]}).__rlMaterialBandRecords ??= []).push(record);
   return record;
 }
 type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean; wallRevision?:number; cortical?:boolean};
@@ -3068,6 +3070,14 @@ export class OperativeSourceScene {
       ageTicks:wallRevision===null?null:Math.max(0,display.revision-wallRevision),
       pending:this.episodePialPending||!!mb.poseWorker?.requested||mb.target.material.bandDigest!==mb.drawn?.result.digest};
   }
+  /** R2: whether the drawn native band is exactly `view`'s: its band digest, displacement, removal and cut transport, with
+   * no pial worker outstanding. True while a newer successor still waits for its wall or pose, because what is on
+   * screen is then wholly this view's (the hidden audit's ready-content evidence on the worker-first path). */
+  drawnBandIs(view: SurgicalView) {
+    const drawn = this.materialBand?.drawn, material = materialBoundaryOf(view);
+    return !!drawn && !!material?.nativeCutFront && !this.episodePialPending && drawn.result.digest === material.bandDigest &&
+      drawn.deformation === view.deformation && drawn.removed === view.removed && drawn.packet === view.cutBoundaryTransportV1;
+  }
   /** The material band's drawn parts (audits): the wall mesh, the pial patch and the hidden source triangles. */
   get materialBandParts() {
     const mb = this.materialBand;
@@ -3537,7 +3547,7 @@ export class OperativeSourceScene {
       reference,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0,
       cortical:view?.episodeDisplay?.corticalRevision!==undefined||!!(nativeFront&&view?.episodeDisplay)});
     mb.backend.build({seq: mb.seq, request, edit, reference});
-    mb.record?.requests.push({rows:material.rows, nativeFront, nativeGapRows:!!material.nativeGapRows, quantumMm: pialDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
+    mb.record?.requests.push({rows:material.rows, nativeFront, nativeGapRows:!!material.nativeGapRows, quantumMm: pialDistanceQuantumMm, uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
   }
   /** A live state's band, sent to the worker when the state is received, before it is installed (the install waits for
    * the view merge, the React transition and a frame: 50-440 ms on scenario-11). Its result is held until that state

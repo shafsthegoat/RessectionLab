@@ -4271,6 +4271,12 @@ export class VolumeRenderer {
     const settledGeometry=!episodeWaiting&&ready;
     const admittedReady=ready&&!!renderedView?.episodeDisplay&&!!materialBoundaryOf(renderedView)?.nativeCutFront&&
       !wallStatus?.pending&&!this.sourceScene?.episodePialPending;
+    // R2: on the worker-first path a successor is nearly always pending. The drawn view's own content is complete
+    // when its band, displacement, removal and transport are the ones drawn and no liquid, slice or source motion of it
+    // is outstanding (`native-content-admitted-only`: only the stricter admission above).
+    const drawnReady=!admittedReady&&!useReference('native-content-admitted-only')&&!this.modelStage&&!this.requestedSourceMotion&&
+      !this.surgicalFieldResources?.pending&&!this.admissionSlices?.size&&!!renderedView?.episodeDisplay&&
+      !!renderedView.nativeWorldV1&&renderedView===this.surgicalInteraction?.view&&!!this.sourceScene?.drawnBandIs(renderedView);
     const engineFrame=this.surgicalInteraction?.view&&!this.surgicalInteraction.preview?this.engineTrace.take(settledGeometry):null;
     if(engineFrame?.poseStateId?.startsWith('episode:')&&engineFrame.slots){
       const tip=new THREE.Vector3();
@@ -4316,7 +4322,7 @@ export class VolumeRenderer {
       episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,
       // Keep the legacy settled-state marker intact. A newer geometry
       // demand may suppress it even when this drawn pair is complete.
-      episodeContent:admittedReady&&main&&renderedView?.nativeWorldV1&&renderedView.episodeDisplay?
+      episodeContent:(admittedReady||drawnReady)&&main&&renderedView?.nativeWorldV1&&renderedView.episodeDisplay?
         {episodeId:renderedView.episodeDisplay.episodeId,revision:renderedView.episodeDisplay.revision}:null,
       ...(this.heldPoses?.length||this.poseHoldsReleased?.length?{episodePoseHold:{released:this.poseHoldsReleased.splice(0),
         ...(this.heldPoses.length?{held:{quantum:this.heldPoses.at(-1)!.quantum,geometryRevision:this.heldPoses.at(-1)!.geometryRevision??0,
