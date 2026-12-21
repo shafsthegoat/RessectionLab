@@ -135,3 +135,47 @@ test('worker rejection covers the inverse affine, rounding, clamp and a wet ledg
   assert.equal(buffer.outsideWetLedger(bounds,ledger([[17,4,5],1]),shape,field.motionBound(new Float64Array(),12)),false);
   assert.equal(buffer.outsideWetLedger(bounds,ledger([[17,4,5],1]),shape,NaN),false);
 });
+
+test('wet block extrema and shared seam fills follow only their inputs, in exact face order',async()=>{
+  const {WetBlocks}=await import('./surgicalFieldOptics.ts');
+  const floor=new WetFloorBuffer(),blocks=new WetBlocks();
+  const a=new BufferGeometry(),b=new BufferGeometry();
+  const values={1:.123456789,2:.42,3:1.2};
+  const point=x=>[Math.fround(x),1,2,0,0,0,1,0,0];
+  const triangles=[[point(1),point(1.0001),point(-.0002)],[point(1),point(0),point(.0625)],[point(-.0002),point(0),point(1)]];
+  const check=(order,down,rebuilt)=>{
+    floor.reset();
+    const sums=new Map(),addresses=[];
+    let lo=Infinity,hi=-Infinity;
+    for(const id of order){
+      const start=floor.triangles.length;
+      for(const i of id===a?[0,1]:[2]){
+        floor.triangles.push(triangles[i]);
+        floor.cells[floor.triangles.length-1]=i+1;
+        for(const v of triangles[i]){
+          const key=v.slice(0,3).map(x=>x.toFixed(3)).join(',');
+          let sum=sums.get(key);if(!sum)sums.set(key,sum=[0,0]);
+          sum[0]+=Math.min(1,values[i+1]);sum[1]++;addresses.push(sum);
+          if(down){
+            const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];
+            lo=Math.min(lo,h);hi=Math.max(hi,h);
+          }
+        }
+      }
+      floor.adoptions.push({token:id,start,end:floor.triangles.length});
+    }
+    assert.ok(blocks.resolve(floor,values,1,down));
+    assert.equal(blocks.rebuilt,rebuilt);
+    assert.equal(blocks.low,lo);assert.equal(blocks.high,hi);
+    addresses.forEach(([sum,n],i)=>assert.equal(blocks.seams.fill(i),sum/n));
+  };
+  const d=[1,.333,-.75];
+  check([a,b],d,2);check([a,b],d.slice(),0);
+  values[3]=.123;check([a,b],d,0);
+  triangles[0][0][0]=Math.fround(1.0002);check([a,b],d,1);
+  triangles[0][0][0]=Math.fround(-.0002);check([a,b],d,1);
+  check([b,a],d,0);check([b],d,0);check([b,a],null,2);
+  values[3]=0;
+  assert.equal(blocks.resolve(floor,values,1,null),false);
+  values[3]=.876;check([a,b],d,2);
+});

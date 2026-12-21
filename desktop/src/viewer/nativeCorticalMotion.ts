@@ -1,3 +1,4 @@
+import {useReference} from './referencePaths.ts';
 import {vectorRows,type VectorRows} from './nativeFieldRows.ts';
 import {Matrix3,Vector3} from 'three';
 import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
@@ -201,17 +202,44 @@ export class NativeCorticalMotion {
   private packed?:VectorRows;
   private readonly readRow:[number,number,number]=[0,0,0];
   constructor(shape:readonly number[],affine:readonly (readonly number[])[],rows:Record<string,readonly number[]>,
-    retained:(cell:number)=>boolean){
+    retained:(cell:number)=>boolean,fullReductions=useReference('native-full-reductions')){
+    if(!fullReductions)this.pages=[];
     this.shape=shape;this.rows=rows;this.packed=vectorRows(rows);this.retained=retained;
     const [a,b,c]=affine;
     this.inverse=new Matrix3().set(a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2]).invert();
   }
   // Membership and integer tent weights depend only on retained topology.
   // Refresh the live vectors in place so cubes and binding lists stay valid.
+  // Up to 27 tent centres read the same displacement. Index each
+  // present row once. A prior address may survive a dropped key, a
+  // permutation or Reset. Match the current key before reading it.
+  private readonly pages?:(Int32Array|undefined)[];
   private readonly stencils:{value:Vector3;weights:number[];total:number}[]=[];
   update(rows:Record<string,readonly number[]>){
     this.pass=++nextPass;
     this.rows=rows;this.packed=vectorRows(rows);
+    if(this.packed&&this.pages){
+      const {keys,values}=this.packed,pages=this.pages,limit=this.shape[0]*this.shape[1]*this.shape[2];
+      for(let row=0;row<keys.length;row++){
+        const id=keys[row];
+        if(id<0||id>=limit)continue;
+        (pages[id>>>8]??=new Int32Array(256))[id&255]=row;
+      }
+      for(const {value,weights,total} of this.stencils){
+        let x=0,y=0,z=0;
+        for(let i=0;i<weights.length;i+=2){
+          const id=weights[i],page=pages[id>>>8];
+          if(!page)continue;
+          const row=page[id&255];
+          if(keys[row]!==id)continue;
+          const w=weights[i+1],k=3*row;
+          x+=w*values[k];y+=w*values[k+1];z+=w*values[k+2];
+        }
+        value.set(x,y,z);
+        if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
+      }
+      return this;
+    }
     for(const {value,weights,total} of this.stencils){
       value.set(0,0,0);
       for(let i=0;i<weights.length;i+=2){

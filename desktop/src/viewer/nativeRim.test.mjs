@@ -901,3 +901,23 @@ test('persistent native rims retire the prepared box and alternate distances onl
   }
   assert.equal(retired.size,2);
 });
+
+test('a retained tent checks cell identity through page holes, permutations, removal and Reset',async()=>{
+  const {VectorRows}=await import('./nativeFieldRows.ts');
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const affine=[[0,-2,0],[.5,0,0],[0,0,.75]],removed=new Set();
+  const kept=new NativeCorticalMotion(shape,affine,{},id=>!removed.has(id));
+  const read=field=>[0,1,2,7,8,10,14].flatMap(x=>[0,3,8,14].flatMap(y=>
+    field.cube(x,y,y).flatMap(v=>v.toArray())));
+  read(kept);
+  const ids=[0,1,256,257,id(7,8,9),id(8,8,8),id(9,8,8),id(14,14,14)];
+  for(const list of [ids,[...ids].reverse(),ids.slice(2,4),[],[0,256],ids]){
+    const values=Float64Array.from({length:list.length*3},(_,i)=>Math.sin(3*i+list.length));
+    const cols=new VectorRows(Int32Array.from(list),values);
+    const c=id(8,8,8);
+    if(removed.has(c))removed.delete(c);else removed.add(c);
+    kept.retain(i=>!removed.has(i),[c]).update(cols.record());
+    const raw=Object.fromEntries(list.map((k,i)=>[k,values.subarray(3*i,3*i+3)]));
+    assert.deepEqual(read(kept),read(new NativeCorticalMotion(shape,affine,raw,i=>!removed.has(i))));
+  }
+});

@@ -3343,7 +3343,7 @@ export class OperativeSourceScene {
     try{
       if(!mb.guard){
         const init:PoseInit={labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],rest,triangles,
-          persistent:!useReference('native-temporary-buffers')};
+          persistent:!useReference('native-temporary-buffers'),fullReductions:useReference('native-full-reductions')};
         if(mb.direct)mb.guard={direct:new NativeBandPose(init),seq:0};
         else{
           const worker=new Worker(new URL('./nativeBandPose.worker.ts',import.meta.url),{type:'module'});

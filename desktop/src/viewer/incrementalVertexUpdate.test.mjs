@@ -81,3 +81,20 @@ test('native atlas normals retain face order and reuse the visited set across mo
   }
   assert.equal(g.userData.nativePoseVersion,4);
 });
+
+test('native face cross scratch handles collisions and a collapsed display index in successive poses',()=>{
+  const {points,indices}=grid(135),g=new THREE.BufferGeometry(),next=points.slice();
+  const expected=new Float32Array(points.length);
+  updateIndexedVertexNormals(points,indices,expected);
+  g.setAttribute('position',new THREE.BufferAttribute(points.slice(),3));
+  g.setAttribute('normal',new THREE.BufferAttribute(expected.slice(),3));
+  g.setAttribute('nativeLookup',new THREE.BufferAttribute(new Float32Array(points.length),3));
+  g.setIndex(new THREE.BufferAttribute(new Uint32Array(indices.length),1));
+  const adjacency=vertexFaceAdjacency(indices,points.length/3);
+  for(const scale of [.2,-.007,0]){
+    for(let i=2;i<points.length;i+=3)next[i]=points[i]+Math.sin(i)*scale;
+    applyMovedVertices(g,next,null,adjacency,indices);
+    updateIndexedVertexNormals(next,indices,expected);
+    assert.deepEqual(g.attributes.normal.array,expected);
+  }
+});

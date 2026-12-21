@@ -242,6 +242,21 @@ cells. [Volume tests](../../tests/modeled-volume.test.mjs) also read the
 snapshots after eviction. Select `native-temporary-buffers` to compare
 the previous storage and union path.
 
+For the native sheet each moved vertex already identifies the affected
+faces. [Normal admission](incrementalVertexUpdate.ts) shares each
+unrounded triangle cross across those vertices within one pose. A
+direct-mapped conflict recomputes it. Accumulation order and Float32
+rounding stay unchanged. A [wet block](surgicalFieldOptics.ts) keeps
+its last displayed corners and gravity vector. Only changed corners
+need new decimal seam keys. A moved block or changed gravity needs
+new extrema. The cross-block sum is valid while keys, block order and
+fills match. Otherwise it replays every contribution in face order,
+including stationary neighbours. The pose field indexes present
+displacements in 256-cell pages and validates the current key before
+each lookup. `native-full-reductions` selects the former computations.
+[Normal tests](incrementalVertexUpdate.test.mjs), [wet floor tests](wetFloorBounds.test.mjs)
+and [tent tests](nativeRim.test.mjs) compare the arithmetic directly.
+
 The [renderer](VolumeRenderer.ts) checks the previous draw's sync
 between synchronous admission steps on this path. A timed-out check
 leaves the scheduled poll intact. A completed frame cannot start the

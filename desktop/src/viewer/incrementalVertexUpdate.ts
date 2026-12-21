@@ -7,6 +7,7 @@
  * The normals are bit-identical to the full recompute: each affected vertex sums its faces' unnormalised normals
  * in ascending face order with the same float32 rounding per addition, then normalises the same way. */
 import * as THREE from 'three';
+import {useReference} from './referencePaths.ts';
 
 export interface VertexAdjacency {offsets: Uint32Array; faces: Uint32Array}
 
@@ -54,6 +55,32 @@ function addRuns(attribute: THREE.BufferAttribute, runs: Array<[number, number]>
 // consumes vertex ids in any order, unlike sorted GL attribute ranges.
 const normalFlags=new WeakMap<VertexAdjacency,Uint8Array>();
 
+// Cache one unrounded cross for each face reached by this admission.
+// A direct-mapped collision just recomputes a cross. A new stamp makes
+// previous poses inaccessible, even if the geometry was edited in place.
+class FaceSums {
+  private stamp=0;
+  private tags=new Uint32Array(16384);
+  private faces=new Uint32Array(16384);
+  private normals=new Float64Array(3*16384);
+  begin(){
+    if(++this.stamp===0xffffffff){this.stamp=1;this.tags.fill(0);}
+  }
+  add(face:number,indices:Uint32Array,p:Float32Array,sum:Float32Array){
+    const slot=face&16383,k=3*slot,n=this.normals;
+    if(this.tags[slot]!==this.stamp||this.faces[slot]!==face){
+      this.tags[slot]=this.stamp;
+      this.faces[slot]=face;
+      const i=3*face,a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2];
+      const x=p[c]-p[b],y=p[c+1]-p[b+1],z=p[c+2]-p[b+2];
+      const u=p[a]-p[b],v=p[a+1]-p[b+1],w=p[a+2]-p[b+2];
+      n[k]=y*w-z*v;n[k+1]=z*u-x*w;n[k+2]=x*v-y*u;
+    }
+    sum[0]+=n[k];sum[1]+=n[k+1];sum[2]+=n[k+2];
+  }
+}
+let scratch:FaceSums|undefined;
+
 /** Write `next` into the resident position attribute at `candidates` (vertex indices that may have moved) and
  * update the normals of the affected faces. Returns the changed and renormalised vertex counts, or null when the
  * inputs do not match (the caller then does the full update). */
@@ -90,11 +117,14 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
     }
   }
   if(affected){for(const v of affected)vertices.push(v);vertices.sort((a,b)=>a-b);}
+  const faces=native&&!useReference('native-full-reductions')?(scratch??=new FaceSums()):undefined;
+  faces?.begin();
   const sum=new Float32Array(3);
   for (const v of vertices) {
     if(flags)flags[v]=0;
     sum[0] = sum[1] = sum[2] = 0;
     for (let k = adjacency.offsets[v]; k < adjacency.offsets[v + 1]; k++) {
+      if(faces){faces.add(adjacency.faces[k],indices,points,sum);continue;}
       const f = 3 * adjacency.faces[k];
       const a = 3 * indices[f], b = 3 * indices[f + 1], c = 3 * indices[f + 2];
       const cbX = points[c] - points[b], cbY = points[c + 1] - points[b + 1], cbZ = points[c + 2] - points[b + 2];

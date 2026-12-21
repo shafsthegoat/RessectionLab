@@ -17325,3 +17325,118 @@ Cuts in contact, p50/p95/p99 ms.
 | Fence | 23/46/80 |
 | Effect to fence | 75/290/401 |
 | Total | 115/351/433 |
+
+**Install as the cavity grows.** In item 4 a cut cost 3.9/19.3 ms
+with fewer than 50 tiles and 12.0/33.3 at 150–199. The corresponding
+native pia steps were already local to changed vertices and cost
+0.8/1.2 and 1.3/1.9. Preparation of the guard, weld and floor before
+the install was a larger term at 1.9/5.1 and 16.9/23.8. In the latter
+bin, 117 measured surface rays cost 6.1/20.3 ms. The stage measurements
+overlap and cannot be added.
+
+A14 now shares face normals within an admission and reuses unchanged
+wet block keys, extrema and the joined means. A change of address, order
+or fill requires the same ordered sum across neighbouring blocks.
+Each present deformation row is indexed once, with the current cell
+checked even after removal or Reset. The full calculations are
+available via `native-full-reductions`. See the
+[viewer](../desktop/src/viewer/README.md) for cache lifetimes and
+differential tests. The build and 470 main, 1,111 renderer and 893
+viewer tests passed.
+
+The first run tests the wet and normal changes. The second adds the
+displacement index. Both used the development binary of item 1.
+Both were severely loaded, and the programme check only counts the
+recorded phases. For instance, the second logged a refused approach
+and a hold that could not be formed. Treat these as diagnostics.
+
+**item5, 600 s**, load 50.43 → 11.62, swap 4780.00M → 5871.88M.
+Programme PASS, indicative True. Completed
+45.2 fps, worst active 10 s 27.1.
+Tick 39.9 Hz, worst 19.9, tick p95 28.9 ms,
+backlog growing False. Tool/physical p95 520/310 ms,
+first/subsequent 151/412 ms. Lost 0, unexplained 105,
+stale 485 of 26,715. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes -33.2/-4.9/-7.7/-3.5/+1.1 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 548 | 4.4/18.8 |
+| 50–99 | 455 | 5.8/17.6 |
+| 100–149 | 179 | 6.9/26.9 |
+| 150–199 | 69 | 13.7/38.7 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item5 (30) |
+|---|---:|
+| Input to tick | 21/75/357 |
+| Applying tick | 16.2/134/149 |
+| To effect tick | 0/0/0 |
+| Effect to send | 4.7/57/79 |
+| Of which credit wait | 2.0/55/75 |
+| Later unit drawn | 0/0/0 |
+| IPC | -0.0/5.1/8.5 |
+| Decode | 1/1.5/2.6 |
+| Band worker | –/–/– |
+| First surface | 5.7/28/30 |
+| First pose | 4.9/15.5/15.5 |
+| Install | 5.5/18.6/28 |
+| Prepared to frame | 0.6/2.7/3.7 |
+| Apply to frame | 17.1/81/97 |
+| Frame to submit | 2.6/18.1/32 |
+| Fence | 18/49/63 |
+| Effect to fence | 57/152/219 |
+| Total | 120/284/520 |
+
+**item5d, 600 s**, load 10.95 → 12.63, swap 5815.88M → 7047.94M.
+Programme PASS, indicative True. Completed
+41.2 fps, worst active 10 s 7.5.
+Tick 39.6 Hz, worst 6.3, tick p95 38.1 ms,
+backlog growing True. Tool/physical p95 492/347 ms,
+first/subsequent 174/407 ms. Lost 0, unexplained 59,
+stale 684 of 24,331. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes +0.7/+0.6/-3.2/+2.1/+8.8 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 410 | 5.1/19.6 |
+| 50–99 | 595 | 9.0/21.9 |
+| 100–149 | 449 | 10.2/25.5 |
+| 150–199 | 220 | 14.5/65.0 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item5d (33) |
+|---|---:|
+| Input to tick | 24/338/340 |
+| Applying tick | 25/125/132 |
+| To effect tick | 0/0/1077 |
+| Effect to send | 14.8/64/98 |
+| Of which credit wait | 11.9/60/91 |
+| Later unit drawn | 0/0/0 |
+| IPC | -9.4/5.0/12.1 |
+| Decode | 1.1/1.6/2.1 |
+| Band worker | –/–/– |
+| First surface | 5.4/51/66 |
+| First pose | 10.1/17.5/20 |
+| Install | 7.2/23/26 |
+| Prepared to frame | 0.9/4.4/9.1 |
+| Apply to frame | 23/110/117 |
+| Frame to submit | 2.9/28/30 |
+| Fence | 24/63/70 |
+| Effect to fence | 59/202/229 |
+| Total | 151/507/1180 |
+
+**Still fails.** In the 150–199 bin the first pose was 16.2/24.9
+and 11.6/20.2 ms, respectively. The second run's native pia took
+1.7/2.2 ms and tile writes 1.2/5.8 over 142 samples. The 151 measured
+surface rays took 8.9/16.0. The first surface took 25.3/187.2, of
+which head geometry could take 197.8 ms at p95 on units with head
+work. The measured install still grows with the cut and no speedup
+can be inferred at these loads. The two changes above address redundant
+work within the posed surface. Reducing the remaining cost needs
+a local index for moving ray tests, an exact incremental weld of a
+source sheet through connected head cuts, and a way to prove that a
+coupled edge cannot reverse before skipping any part of its ordered
+sweep. Keep worker-first as the normal selection.

@@ -385,6 +385,8 @@ function sameFloorShape(a:Point3|undefined,b:Point3|undefined){
 }
 
 export class WetFloorBuffer {
+  readonly adoptions:WetRange[]=[];
+  private readonly tokens=new WeakMap<THREE.BufferGeometry,object>();
   readonly triangles:FluidFloorTriangle[]=[];
   readonly cells:number[]=[];
   private readonly pool:FluidFloorTriangle[]=[];
@@ -425,6 +427,7 @@ export class WetFloorBuffer {
   }
   constructor(rejectDisjoint=!useReference('wet-floor-bounds')){this.rejectDisjoint=rejectDisjoint;}
   reset(){
+    this.adoptions.length=0;
     this.atlas=undefined;this.lookup=undefined;
     const faces=this.triangles.length;
     // Discard the unused tail after a large contraction. The face pool
@@ -557,6 +560,9 @@ export class WetFloorBuffer {
   /** Renderer side. Rejoin worker face offsets to the current immutable
    * index and attribute slots. Leave positions on the GPU at rest. */
   adoptBlock(geometry:THREE.BufferGeometry,rows:Int32Array){
+    let token=this.tokens.get(geometry);
+    if(!token)this.tokens.set(geometry,token={});
+    this.adoptions.push({token,start:this.triangles.length,end:this.triangles.length+rows.length/11});
     this.first=this.count;
     this.atlas=nativeTileAtlas(geometry);
     this.lookup=this.atlas?geometry.getAttribute('nativeLookup'):undefined;
@@ -620,6 +626,9 @@ class WetSeams {
   }
   add(corner:number,v:FluidFloorVertex,fill:number){
     const x=seamCoordinate(v[0]),y=seamCoordinate(v[1]),z=seamCoordinate(v[2]);
+    this.accumulate(corner,x,y,z,fill);
+  }
+  accumulate(corner:number,x:number,y:number,z:number,fill:number){
     const {counts,keys,totals}=this,mask=counts.length-1;
     let i=(Math.imul(x,73856093)^Math.imul(y,19349663)^Math.imul(z,83492791))&mask;
     while(counts[i]&&(keys[3*i]!==x||keys[3*i+1]!==y||keys[3*i+2]!==z))i=(i+1)&mask;
@@ -636,12 +645,90 @@ class WetSeams {
   }
 }
 
+type WetRange={token:object;start:number;end:number};
+type WetSummary={
+  xyz:Float32Array;keys:Float64Array;fill:Float64Array;gravity:number[]|null;low:number;high:number;
+};
+
+/** A wet triangle has exactly one winning cell. Its seam contribution is
+ * ordered by draw row, including at a shared edge between two blocks.
+ * Keep a private comparison image, since a later pose may reuse the same
+ * row and vertex objects. No reference to a retired geometry is held. */
+export class WetBlocks {
+  private blocks=new WeakMap<object,WetSummary>();
+  private previous:WetSummary[]=[];
+  readonly seams=new WetSeams();
+  low=Infinity;
+  high=-Infinity;
+  rebuilt=0;
+  resolve(floor:WetFloorBuffer,fluid:Record<string,number>|undefined,capacity:number,down:number[]|null){
+    const ranges=floor.adoptions;
+    if(!ranges.length||ranges[0].start!==0||ranges[ranges.length-1].end!==floor.triangles.length)return false;
+    this.low=Infinity;this.high=-Infinity;this.rebuilt=0;
+    let remap=this.previous.length!==ranges.length;
+    for(let i=0;i<ranges.length;i++){
+      const {token,start,end}=ranges[i],length=end-start;
+      if(i&&ranges[i-1].end!==start){this.previous.length=0;return false;}
+      let block=this.blocks.get(token);
+      if(!block||block.fill.length!==length){
+        block={xyz:new Float32Array(9*length).fill(NaN),keys:new Float64Array(9*length),
+          fill:new Float64Array(length),gravity:null,low:Infinity,high:-Infinity};
+        this.blocks.set(token,block);
+      }
+      const {keys,xyz,fill,gravity}=block;
+      let moved=!!gravity!==!!down||!!down&&!!gravity&&
+        (gravity[0]!==down[0]||gravity[1]!==down[1]||gravity[2]!==down[2]);
+      if(this.previous[i]!==block)remap=true;
+      this.previous[i]=block;
+      for(let r=start;r<end;r++){
+        const best=fluid?.[floor.cells[r]];
+        if(!best){this.blocks.delete(token);this.previous.length=0;return false;}
+        const value=Math.min(1,best/capacity);
+        if(value!==fill[r-start]){fill[r-start]=value;remap=true;}
+        const tri=floor.triangles[r];
+        for(let j=0;j<3;j++){
+          const v=tri[j],at=9*(r-start)+3*j;
+          if(v[0]===xyz[at]&&v[1]===xyz[at+1]&&v[2]===xyz[at+2])continue;
+          moved=true;
+          for(let a=0;a<3;a++){
+            xyz[at+a]=v[a];
+            const key=seamCoordinate(v[a]);
+            if(keys[at+a]!==key){keys[at+a]=key;remap=true;}
+          }
+        }
+      }
+      if(moved){
+        this.rebuilt++;
+        block.gravity=down&&down.slice();
+        let low=Infinity,high=-Infinity;
+        if(down)for(let k=0;k<xyz.length;k+=3){
+          const h=xyz[k]*down[0]+xyz[k+1]*down[1]+xyz[k+2]*down[2];
+          low=Math.min(low,h);high=Math.max(high,h);
+        }
+        block.low=low;block.high=high;
+      }
+      this.low=Math.min(this.low,block.low);this.high=Math.max(this.high,block.high);
+    }
+    this.previous.length=ranges.length;
+    // A changed mean can affect a stationary neighbour. Replay all terms
+    // in face order only when an address, order or contribution changed.
+    if(remap){
+      this.seams.reset(3*floor.triangles.length);
+      let count=0;
+      for(const {keys,fill} of this.previous)for(let r=0;r<fill.length;r++)
+        for(let k=9*r;k<9*r+9;k+=3)this.seams.accumulate(count++,keys[k],keys[k+1],keys[k+2],fill[r]);
+    }
+    return true;
+  }
+}
+
 // The native floor is already filtered to potentially wet triangles. Use
 // scalar probes and one resident non-indexed draw buffer. Keep draw order
 // and the original decimal seam keys, also for coincident tile vertices.
 class NativeCoat {
   readonly floor=new WetFloorBuffer();
   private readonly seams=new WetSeams();
+  private readonly blocks=useReference('native-full-reductions')?undefined:new WetBlocks();
   private mesh?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
   private triangles:FluidFloorTriangle[]=[];
   private shared=new Map<string,[number,number]>();
@@ -662,7 +749,9 @@ class NativeCoat {
     attached.clear();indexed.clear();shared.clear();
     let low=Infinity,high=-Infinity,count=0;
     const sampled=floor.triangles===this.floor.triangles;
-    if(sampled)this.seams.reset(3*floor.triangles.length);
+    const resolved=sampled&&this.blocks?.resolve(this.floor,fluid,capacity,down)?this.blocks:undefined;
+    if(resolved){low=resolved.low;high=resolved.high;}
+    else if(sampled)this.seams.reset(3*floor.triangles.length);
     for(let row=0;row<floor.triangles.length;row++){
       const tri=floor.triangles[row];
       let cell=sampled?this.floor.cells[row]:-1,best=cell>=0?fluid?.[cell]??0:0;
@@ -681,6 +770,7 @@ class NativeCoat {
       if(!best)continue;
       attached.add(cell);
       triangles[count++]=tri;
+      if(resolved)continue;
       const fill=Math.min(1,best/capacity);
       for(let j=0;j<3;j++){
         const v=tri[j];
@@ -741,7 +831,7 @@ class NativeCoat {
     for(let i=0;i<count;i++)for(let j=0;j<3;j++){
       const v=triangles[i][j],entry=sampled?undefined:indexed.get(v);
       const k=3*i+j,o=8*k;
-      const fill=entry?entry[0]/entry[1]:this.seams.fill(k);
+      const fill=entry?entry[0]/entry[1]:(resolved?.seams??this.seams).fill(k);
       const lowPoint=!resolveLevel?-1:down&&high>low?(v[0]*down[0]+v[1]*down[1]+v[2]*down[2]-low)/(high-low):0;
       if(atlas&&lookup&&bounds){
         const slot=this.floor.bindings.get(v)!;

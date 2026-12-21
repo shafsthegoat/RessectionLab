@@ -14,7 +14,7 @@ import type {MaterialBandResult} from './materialBoundaryCore.ts';
 export type GuardWall=Pick<MaterialBandResult,'positions'|'wall'>&{normals?:Float32Array};
 type Sheet={indices:Uint32Array;positions:Float32Array};
 export type PoseInit={
-  persistent?:boolean;
+  persistent?:boolean; fullReductions?:boolean;
   shape:readonly number[]; affine:readonly (readonly number[])[];
   labels:Uint16Array; regions:number[]; rest:Float32Array; triangles:Uint32Array;
 };
@@ -46,7 +46,7 @@ export class NativeBandPose {
     this.init=init;
     const regions=new Set(init.regions);
     this.field=new NativeCorticalMotion(init.shape,init.affine,{},
-      id=>regions.has(init.labels[id])&&!this.removed.has(id));
+      id=>regions.has(init.labels[id])&&!this.removed.has(id),init.fullReductions);
   }
   private readonly probes=new WetFloorBuffer();
   private readonly floorBlocks=new WeakMap<GuardWall,{g:BufferGeometry;inward:Float32Array;motion:Float32Array;box:ReturnType<typeof posedFloorBounds>}>();
