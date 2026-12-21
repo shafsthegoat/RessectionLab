@@ -1789,7 +1789,7 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay(1500);
     await begin();
-    const stages = {census: accessCensus, layers: accessLayers, ghost: accessGhost, reach: accessReach, progress: accessProgress, retract: accessRetract, both: accessBoth, bone: accessBone, dura: accessDura, access: accessAccess};
+    const stages = {census: accessCensus, layers: accessLayers, ghost: accessGhost, reach: accessReach, progress: accessProgress, retract: accessRetract, both: accessBoth, bone: accessBone, dura: accessDura, access: accessAccess, toolchange: accessToolChange};
     if (!stages[stage]) throw Error('Unknown access-check stage ' + stage);
     await stages[stage](api);
   } catch (error) {
@@ -1957,6 +1957,27 @@ async function accessProgress(a) {
   }
 }
 
+
+/** Stage toolchange (W2): the CUSA cuts three plunges (a bore narrower than the suction), then the right hand's tray changes it to the Frazier suction: the new tool is asked for by
+ * place with strict ways only and, with none, stays withdrawn with the refusal on the card. Cards, hand poses and the episode's tick windows at the change, +30 s and +60 s. */
+async function accessToolChange(a) {
+  const {js, press, wait} = a;
+  await a.selectHand('right');
+  for (let stage = 1; stage <= 3; stage++) {
+    await a.keyTo('Space', true); await delay(250); await a.keyTo('KeyW', true); await delay(a.options.plungeMs ?? 2600); await a.keyTo('KeyW', false); await a.keyTo('Space', false);
+    await delay(900);
+  }
+  await a.begin();
+  await a.step('cusa in the bore', {}, 'w2-cusa-in-bore');
+  await a.begin();
+  const t0 = await a.now();
+  await press('Frazier suction');
+  await wait(async () => (await a.pose('right'))?.instrument === 'frazier_suction' || !!(await a.text(a.cap('right') + ' tool change stopped')), 'suction exchanged or stopped', 120000);
+  await wait(() => js(`!document.querySelector('[aria-label="Right hand progress"]')`), 'right change finished', 120000);
+  await delay(1000);
+  await a.step('after the tool change', {changeMs: (await a.now()) - t0, stopped: await a.text(a.cap('right') + ' tool change stopped'), effect: await a.text(a.cap('right') + ' last effect')}, 'w2-toolchange-no-strict-way');
+  for (const s of [30, 60]) { await delay(30000); await a.step('+' + s + ' s', {stopped: await a.text(a.cap('right') + ' tool change stopped')}, s === 60 ? 'w2-toolchange-plus60' : null); }
+}
 
 /** The soft tissue's displacement field as the app holds it (the FIELD stream's deformation rows: a displacement in mm for each moved cell), trimmed to the cells that moved. */
 const deformationDump = js => js(`(()=>{const b=globalThis.__resectionlabEpisode?.consumer?.buffers?.get(4);if(!b||!b.keys)return null;const keys=[...b.keys],rows=b.rows,out={keys:[],rows:[]};
