@@ -1,4 +1,5 @@
 import {inspectionSite} from './cutInspection';
+import {endsInspectionKey,HAND_INPUT_EVENT} from './inspectionExit';
 import {inspectCutMicroscope,microscopeCamera,microscopeFov} from './microscope';
 import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
@@ -302,17 +303,30 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     let worker:Worker|undefined, generation=0, disposed=false;
     // Never start a late flight over a new gesture, a Reset or a different viewer.
     const cancel=()=>{generation++;};
+    // The camera back to the working view the user left, with the instruments drawn again on the next frame.
+    const returnToWork=(renderer:NonNullable<typeof engine.current>,by:string)=>{
+      const previous=inspectReturn.current;
+      if(!previous)return;
+      inspectReturn.current=null;renderer.setInstrumentsHidden(false);
+      renderer.flyCamera(previous.camera,microscopeFov(previous.microscope),600,()=>changeSettings({...latestSettings.current,microscope:previous.microscope,camera:previous.camera}));
+      report('returned',{by});
+    };
+    // R2: any hand input ends an inspection, whether it was entered by I, the button or on its own: a user who moves a hand sees the tool
+    // it moves. A pending flight is abandoned too. Camera-only input (orbit, wheel, pan) keeps the inspection; I and the button still toggle.
+    const handInput=(by:string)=>{
+      cancel();
+      const renderer=engine.current;
+      if(renderer&&inspectReturn.current)returnToWork(renderer,by);
+    };
+    const handKey=(event:globalThis.KeyboardEvent)=>{if(endsInspectionKey(event))handInput('key '+event.code);};
+    const handGoal=()=>handInput('hand goal');
     const handle=(event:Event)=>{
       const id=++generation;
       const action=((event as CustomEvent).detail?.action??'toggle') as 'toggle'|'enter'|'return';
       const renderer=engine.current,current=latestSettings.current,view=latestSurgicalView.current;
       if(!renderer||!current.microscope||current.operativeView!=='surgeon'||!view){report('skipped',{renderer:!!renderer,microscope:!!current.microscope,view:current.operativeView,surgical:!!view});return;}
       const previous=inspectReturn.current;
-      if(previous&&action!=='enter'){
-        inspectReturn.current=null;renderer.setInstrumentsHidden(false);
-        renderer.flyCamera(previous.camera,microscopeFov(previous.microscope),600,()=>changeSettings({...latestSettings.current,microscope:previous.microscope,camera:previous.camera}));
-        report('returned');return;
-      }
+      if(previous&&action!=='enter'){returnToWork(renderer,'request');return;}
       if(action==='return')return;
       // The view flies only over a settled display: while the accepted state is still being prepared the near-axis frame is blank.
       const episode=view.nativeWorldV1&&view.episodeDisplay?.episodeId;
@@ -356,12 +370,16 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       },200);
     };
     document.addEventListener('operative-inspect-cut',handle);
+    document.addEventListener(HAND_INPUT_EVENT,handGoal);
+    window.addEventListener('keydown',handKey,true);
     window.addEventListener('pointerdown',cancel,true);
     window.addEventListener('keydown',cancel,true);
     window.addEventListener('wheel',cancel,true);
     return ()=>{
       disposed=true;worker?.terminate();
       document.removeEventListener('operative-inspect-cut',handle);
+      document.removeEventListener(HAND_INPUT_EVENT,handGoal);
+      window.removeEventListener('keydown',handKey,true);
       window.removeEventListener('pointerdown',cancel,true);
       window.removeEventListener('keydown',cancel,true);
       window.removeEventListener('wheel',cancel,true);

@@ -1738,7 +1738,16 @@ wall tiles, patch and pia to [the inspection worker](cutInspection.worker.ts).
 Never transfer a live geometry buffer. The worker reconstructs world
 positions and normals and runs the same floor-visibility search as the
 synchronous viewer. A new gesture, episode or viewer cancels a pending
-camera flight. See the [CPU profiles](../../../docs/rehearsal-performance.md#native-renderer-tasks-and-first-response-a8-december-16)
+camera flight. Any hand input ends an inspection, however it began (R2,
+[`inspectionExit.ts`](inspectionExit.ts)). A hand key (`endsInspectionKey`)
+ends it at keydown. Every hand goal or release that `EpisodeGoalSender`
+posts dispatches `operative-hand-input`, which covers Bring, tray changes,
+Let go and Withdraw. The camera returns to the working view, and
+`setInstrumentsHidden(false)` draws the instruments on the next frame.
+Orbit, wheel and pan keep the inspection. Each frame of a native episode
+writes `data-tool-tips` on the pane: every tool tip's projection and
+whether its mesh is drawn. The stream replay's `--inspect-check` uses it
+to require the view's return and tool pixels at the tip after a W steer. See the [CPU profiles](../../../docs/rehearsal-performance.md#native-renderer-tasks-and-first-response-a8-december-16)
 and [geometry comparison](cutInspection.test.mjs).
 
 ### Opt-in operative scenarios

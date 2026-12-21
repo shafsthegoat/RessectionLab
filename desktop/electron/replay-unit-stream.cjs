@@ -5,7 +5,7 @@
 // Record the first native episode of any hidden Sandbox run (the stream the renderer received, byte for byte):
 //   electron desktop/electron/replay-unit-stream.cjs record STREAM SECONDS -- PACKAGE OUT --sandbox [verify-live-practice args]
 // Replay it into a fresh hidden app on the same prepared start, with no engine episode, and measure the renderer:
-//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] [--snapshots S1,S2] [--band-record] [--end-views VIEWS.json] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
+//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] [--snapshots S1,S2] [--band-record] [--end-views VIEWS.json] [--inspect-check] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
 //
 // Recording wraps SurgicalEpisodeIpc (the main-process owner of the episode lanes) before verify-live-practice.cjs
 // requires main.cjs: each event and frame of the first episode is appended with its main-process receipt time.
@@ -99,6 +99,7 @@ if (mode === 'record') {
   const fromS = Number(rest[0]), toS = Number(rest[1]);
   if (!(toS > fromS && fromS >= 0)) throw Error('replay STREAM FROM_S TO_S');
   const cpuProfile = rest.includes('--cpu-profile'), heap = rest.includes('--heap'), bandRecord = rest.includes('--band-record');
+  const inspectCheck = rest.includes('--inspect-check');
   const endViews = rest.includes('--end-views') ? JSON.parse(fs.readFileSync(rest[rest.indexOf('--end-views') + 1], 'utf8')) : [];
   // --snapshots S1,S2: a page heap snapshot when the recorded stream reaches each time (retained storage by owner, not allocation).
   const snapshotAt = (rest[rest.indexOf('--snapshots') + 1] ?? '').split(',').map(Number).filter(v => rest.includes('--snapshots') && Number.isFinite(v));
@@ -240,6 +241,53 @@ if (mode === 'record') {
     const image = await page.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
     fs.writeFileSync(path.join(output, 'replay-end-field.png'), image.toPNG());
     report.lastUnit = await js('window.__episodeHarness.lastDrawnFrame?.poseRevision??null');
+    report.endInspecting = await js(`document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')??null`);
+    report.endSlots = await js('window.__episodeHarness.lastDrawnFrame?.slots??null');
+    // --inspect-check (R2): a cut inspection (the one the stream's withdrawal started on its own, else entered with the button) hides the
+    // instruments; a steer (W, as a real key event) must end it on its own and draw the tool again. Records the renderer's own slot record
+    // (visible, hidden, the tip's projection) before and after, and counts tool pixels (grey, unlike tissue) around the projected tip.
+    if (inspectCheck) {
+      const paint = () => js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+      // The renderer's own per-frame record of each tool tip (normalised device coordinates of its pane) and whether its mesh is drawn.
+      const state = () => js(`(()=>{const pane=document.querySelector('[data-tool-tips]'),field=document.querySelector('[data-accepted-tools]');
+        const p=pane?.getBoundingClientRect(),f=field?.getBoundingClientRect();
+        return {inspecting:document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')==='true',
+          right:pane?JSON.parse(pane.dataset.toolTips).right??null:null,pane:p&&f?{x:p.x-f.x,y:p.y-f.y,width:p.width,height:p.height,fieldWidth:f.width}:null};})()`);
+      const field = async file => {
+        await paint(); await delay(300); await paint();
+        const box = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+        const image = await page.capturePage({x: Math.ceil(box.x), y: Math.ceil(box.y), width: Math.floor(box.width), height: Math.floor(box.height)}, {stayHidden: true, stayAwake: true});
+        fs.writeFileSync(path.join(output, file), image.toPNG());
+        return image;
+      };
+      // Grey pixels (instrument metal) within 10 px of the projected tip; tissue, skin and blood are strongly red.
+      const toolPixels = (image, ndc, pane) => {
+        if (!ndc || !pane) return null;
+        const {width, height} = image.getSize(), bgra = image.toBitmap(), scale = width / Math.floor(pane.fieldWidth);
+        const cx = Math.round((pane.x + (ndc[0] + 1) / 2 * pane.width) * scale), cy = Math.round((pane.y + (1 - ndc[1]) / 2 * pane.height) * scale);
+        let grey = 0, seen = 0;
+        for (let y = cy - 10; y <= cy + 10; y++) for (let x = cx - 10; x <= cx + 10; x++) {
+          if (x < 0 || y < 0 || x >= width || y >= height) continue;
+          const i = 4 * (y * width + x), b = bgra[i], g = bgra[i + 1], r = bgra[i + 2];
+          seen++; if (Math.max(r, g, b) - Math.min(r, g, b) < 28 && Math.max(r, g, b) > 45) grey++;
+        }
+        return {at: [cx, cy], grey, seen};
+      };
+      const key = async (type, code, key, vk) => page.debugger.sendCommand('Input.dispatchKeyEvent', {type, code, key, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk});
+      if (!page.debugger.isAttached()) page.debugger.attach('1.3');
+      const check = report.inspectCheck = {auto: null};
+      let before = await state();
+      check.auto = before.inspecting;
+      if (!before.inspecting) { await js(`document.querySelector('button[aria-label="Inspect cut"]')?.click()`); await delay(2500); before = await state(); }
+      const hiddenImage = await field('inspect-before.png');
+      check.before = {...before, pixels: toolPixels(hiddenImage, before.right?.ndc, before.pane)};
+      await key('keyDown', 'KeyW', 'w', 87); await delay(300); await key('keyUp', 'KeyW', 'w', 87);
+      await delay(1500);
+      const after = await state(), shownImage = await field('inspect-after.png');
+      check.after = {...after, pixels: toolPixels(shownImage, after.right?.ndc, after.pane)};
+      check.pass = check.before.inspecting && before.right?.drawn === false && !after.inspecting && after.right?.drawn === true && (check.after.pixels?.grey ?? 0) >= 12;
+      console.log('inspect check', JSON.stringify(check));
+    }
     // --end-views FILE: after the end still, aim the microscope (focus at a hand's tip, 'right' or 'left', or an RAS point)
     // and photograph each view, with the liquid bodies, wounds and drawn liquid the renderer holds at that moment.
     if (endViews.length) {
@@ -249,6 +297,10 @@ if (mode === 'record') {
       const settings = await js(`(()=>{const d=[...document.querySelectorAll('summary')].find(e=>e.textContent.includes('Microscope settings'))?.parentElement;if(d&&!d.open){d.open=true;return true;}return false;})()`);
       report.endViews = [];
       for (const view of endViews) {
+        // The Sandbox's Inspect cut state (the camera at the cut floor, instruments hidden): `return: true` leaves it first, as I does.
+        const inspecting = () => js(`document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')==='true'`);
+        const wasInspecting = await inspecting();
+        if (view.return && wasInspecting) { await js(`document.querySelector('button[aria-label="Inspect cut"]').click()`); await delay(1200); await paint(); }
         const tools = await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
         const focus = Array.isArray(view.focus) ? view.focus : tools[view.focus ?? 'right']?.position;
         if (!focus) { report.endViews.push({name: view.name, error: 'no focus'}); continue; }
@@ -262,11 +314,12 @@ if (mode === 'record') {
         const box = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
         const shot = await page.capturePage({x: Math.ceil(box.x), y: Math.ceil(box.y), width: Math.floor(box.width), height: Math.floor(box.height)}, {stayHidden: true, stayAwake: true});
         fs.writeFileSync(path.join(output, `view-${view.name}.png`), shot.toPNG());
-        report.endViews.push({name: view.name, focus, tools, file: `view-${view.name}.png`, field: await js(`(()=>{const r=globalThis.__resectionlabEpisode,f=r?.fieldsView??{};
+        report.endViews.push({name: view.name, focus, tools, wasInspecting, inspecting: await inspecting(), file: `view-${view.name}.png`, field: await js(`(()=>{const r=globalThis.__resectionlabEpisode,f=r?.fieldsView??{};
           const body=f.fluidBodiesV2,w=f.vesselBleedingV1;
           return {revision:r?.consumer?.revision??null,liquid:body?.bodies?.map(b=>({cells:b.cells.length,mm3:b.volumeMm3,level:b.levelMm,blood:b.bloodShare,settled:b.settled}))??null,
             wounds:w?Object.values(w.wounds).map(x=>({id:x.id,rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null,
-            drawnLiquid:window.__episodeHarness?.lastDrawnFrame?.liquid??null};})()`)});
+            drawnLiquid:window.__episodeHarness?.lastDrawnFrame?.liquid??null,drawnSlots:window.__episodeHarness?.lastDrawnFrame?.slots??null,
+            renderedToolSlots:document.querySelector('[data-rendered-tool-slots]')?.dataset.renderedToolSlots??null};})()`)});
       }
       if (settings) await js(`(()=>{const d=[...document.querySelectorAll('summary')].find(e=>e.textContent.includes('Microscope settings'))?.parentElement;if(d)d.open=false;})()`);
     }

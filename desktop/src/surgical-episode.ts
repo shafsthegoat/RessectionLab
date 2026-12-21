@@ -14,6 +14,7 @@
 // - EpisodeResponseMeter measures, per input, goal sent -> the GPU fence of the first frame whose drawn state includes a
 //   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
 //   (frames drawn while a received FIELD message newer than the drawn geometry waited).
+import {announceHandInput,endsInspectionCommand} from './viewer/inspectionExit.ts';
 import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
@@ -214,6 +215,8 @@ export class EpisodeGoalSender {
     const entry:SentCommand={seq:null,at,inputAt:inputAt??at,command:command.command,...extra};
     if(!this.post(command,entry))return null;
     this.sent.push(entry);
+    // R2: a hand's goal or its release ends a cut inspection, so the user sees the tool it moves (viewer/inspectionExit.ts).
+    if(endsInspectionCommand(command.command))announceHandInput(entry.slot);
     return entry;
   }
   /** One display frame: the goal each hand's input asks for now (null: none). A hand whose goal is unchanged sends

@@ -4289,6 +4289,17 @@ export class VolumeRenderer {
         return [name,{...slot,visible:!hidden,...(renderedView?.nativeWorldV1&&hidden?{hidden}:{}),...(inView===undefined?{}:{inView})}];
       }));
     }
+    // R2: each drawn tool's tip on screen (normalised device coordinates) and whether its mesh is drawn, for the hidden app's tool-pixel
+    // check; written to the pane only when it changes.
+    if(main&&this.surgicalSlots?.size&&this.panes?.anatomy&&this.surgicalInteraction?.view?.nativeWorldV1){
+      const tips:Record<string,{ndc:[number,number];drawn:boolean}>={},at=new THREE.Vector3();
+      for(const [name,{group}] of this.surgicalSlots){
+        group.getWorldPosition(at).project(this.camera);
+        tips[name]={ndc:[+at.x.toFixed(3),+at.y.toFixed(3)],drawn:group.visible&&!!this.surgicalGroup?.visible&&Math.abs(at.z)<=1};
+      }
+      const text=JSON.stringify(tips);
+      if(this.panes.anatomy.dataset.toolTips!==text)this.panes.anatomy.dataset.toolTips=text;
+    }
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
     if(this.surgicalInteraction?.view){
       const data=this.panes.anatomy.dataset;
