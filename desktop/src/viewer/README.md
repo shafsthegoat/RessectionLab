@@ -244,6 +244,9 @@ the previous storage and union path. The same switch restores three per-unit
 allocations that R1 removed: the accepted residual cells and slots, which
 now persist across units with a per-unit stamp; the atlas's set of corrected
 texels, now a stamped list; and the dirty row span records, now reused.
+The atlas reads corrected points through `eachCorrectionAt`, which passes the point vector rather than three
+loose doubles. The pia's incremental normals return their moved and renormalised vertices as views of
+reused scratch on the native sheet; callers read them before the next update.
 
 For the native sheet each moved vertex already identifies the affected
 faces. [Normal admission](incrementalVertexUpdate.ts) shares each
@@ -804,6 +807,15 @@ memoised per cell until the labels, the removal ledger or the regions change. Sh
 support bins, and the prior and current supports are visited without mutating either. The arithmetic, its order and
 the Float32 writes are unchanged. `native-head-pose-maps` selects the map lookups and per-sheet bins; the
 [R1 test](nativeWorld.test.mjs) compares both bit for bit through changing rows, support and a cloned patch.
+A moved vertex's six gradient samples (x ± ½ cell) read only the 3 × 3 × 3 cells from floor(x − ½). They are
+gathered once (`gatherNear`) and each sample runs the same corner loop on that block (`atNear`), falling back to
+`at` if rounding takes a corner outside it. The unit normal's length uses `hypot3`, V8's own `Math.hypot`
+algorithm written out, so the loop no longer boxes three doubles into the builtin for each vertex. It matched
+`Math.hypot` exactly on 20 million random and edge triples under Node 22's and Electron 44's V8, and a test keeps
+comparing them. `native-math-hypot` calls the builtin. On a 19,881-vertex sheet with every vertex moving, the
+pose costs about 1 µs a vertex, dominated by the sampling arithmetic itself. At the 530 s fluid window of R1's
+session, 18,767 head vertices moved per unit (18 ms). Posing these sheets in the vertex stage, as the cortex
+already is, is the remaining step.
 
 #### Native wet floor bounds and texture ownership
 

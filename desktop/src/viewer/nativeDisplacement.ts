@@ -252,7 +252,7 @@ export class NativeDisplacement {
       material.dispose();
     });
   }
-  sheetRows(g:THREE.BufferGeometry,changed?:readonly number[]){
+  sheetRows(g:THREE.BufferGeometry,changed?:ArrayLike<number>){
     const p=g.getAttribute('position'),n=g.getAttribute('normal'),rest=g.getAttribute('nativeBase'),lookup=g.getAttribute('nativeLookup');
     for(let j=0;j<(changed?.length??p.count);j++){
       const i=changed?changed[j]:j,at=lookup.getZ(i)-1;
@@ -466,7 +466,8 @@ export class NativeDisplacement {
     }else if(this.stampedCorrections){
       const pass=++this.correctionPass;
       let count=0;
-      field?.eachCorrection((x,y,z,d)=>{
+      field?.eachCorrectionAt((point,d)=>{
+        const x=point.x,y=point.y,z=point.z;
         extent=Math.max(extent,Math.abs(d.x),Math.abs(d.y),Math.abs(d.z));
         const cube=this.cubes.get(this.cubeKey(Math.floor(x),Math.floor(y),Math.floor(z)));
         if(!cube)return;

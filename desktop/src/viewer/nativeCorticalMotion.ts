@@ -370,6 +370,13 @@ export class NativeCorticalMotion {
     }
   }
   /** Every correction of the current pass (one per rest position), for publishing only what protection changed. */
+  /** `eachCorrection` passing the corrected point itself: three doubles per call to a closure
+   * that is not inlined are boxed (R1). Same rows, same order. */
+  eachCorrectionAt(visit:(p:Vector3,d:Vector3)=>void){
+    if(!this.adjusted.size)return;
+    for(const entries of this.adjusted.values())for(const row of entries)
+      if(row.pass===this.pass)visit(row.p,row.d);
+  }
   eachCorrection(visit:(x:number,y:number,z:number,d:Vector3)=>void){
     if(!this.adjusted.size)return;
     for(const entries of this.adjusted.values())for(const row of entries)

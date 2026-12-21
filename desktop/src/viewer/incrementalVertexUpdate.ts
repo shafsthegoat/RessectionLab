@@ -80,6 +80,7 @@ class FaceSums {
   }
 }
 let scratch:FaceSums|undefined;
+let movedScratch=new Int32Array(0),normalScratch=new Int32Array(0);
 
 /** Write `next` into the resident position attribute at `candidates` (vertex indices that may have moved) and
  * update the normals of the affected faces. Returns the changed and renormalised vertex counts, or null when the
@@ -91,32 +92,40 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
   const indices = triangles ?? geometry.index?.array;
   if (!(position.array instanceof Float32Array) || !(normal.array instanceof Float32Array) || !(indices instanceof Uint32Array) ||
     position.array.length !== next.length || normal.array.length !== next.length) return null;
-  const points = position.array, normals = normal.array, changed: number[] = [];
+  const native=geometry.hasAttribute('nativeLookup');
+  // R1: the native sheet's lists live in reused scratch and are returned as views. Callers read them
+  // before the next call. Same values and ascending order (`native-temporary-buffers`: arrays).
+  const reuse=native&&!useReference('native-temporary-buffers');
+  const points = position.array, normals = normal.array, list: number[] = [];
+  let count=0;
+  if(reuse&&movedScratch.length<position.count)movedScratch=new Int32Array(position.count);
   const visit = (v: number) => {
     const i = 3 * v;
     if (points[i] !== next[i] || points[i + 1] !== next[i + 1] || points[i + 2] !== next[i + 2]) {
       points[i] = next[i]; points[i + 1] = next[i + 1]; points[i + 2] = next[i + 2];
-      changed.push(v);
+      if(reuse)movedScratch[count++]=v;else list.push(v);
     }
   };
   if (candidates) for (const v of candidates) visit(v);
   else for (let v = 0, n = next.length / 3; v < n; v++) visit(v);
+  const changed:ArrayLike<number>&Iterable<number>=reuse?movedScratch.subarray(0,count).sort():list.sort((a, b) => a - b);
   if (!changed.length) return {changed: 0, renormalised: 0, changedVertices: changed};
-  changed.sort((a, b) => a - b);
-  const native=geometry.hasAttribute('nativeLookup');
   let flags=native?normalFlags.get(adjacency):undefined;
   if(native&&!flags)normalFlags.set(adjacency,flags=new Uint8Array(position.count));
   const affected=native?undefined:new Set<number>();
-  const vertices:number[]=[];
+  const pushed:number[]=[];
+  let normalCount=0;
+  if(reuse&&normalScratch.length<position.count)normalScratch=new Int32Array(position.count);
   for(const v of changed)for(let k=adjacency.offsets[v];k<adjacency.offsets[v+1];k++){
     const f=3*adjacency.faces[k];
     for(let j=f;j<f+3;j++){
       const id=indices[j];
       if(!flags)affected!.add(id);
-      else if(!flags[id]){vertices.push(id);flags[id]=1;}
+      else if(!flags[id]){if(reuse)normalScratch[normalCount++]=id;else pushed.push(id);flags[id]=1;}
     }
   }
-  if(affected){for(const v of affected)vertices.push(v);vertices.sort((a,b)=>a-b);}
+  if(affected){for(const v of affected)pushed.push(v);pushed.sort((a,b)=>a-b);}
+  const vertices:ArrayLike<number>&Iterable<number>=reuse?normalScratch.subarray(0,normalCount):pushed;
   const faces=native&&!useReference('native-full-reductions')?(scratch??=new FaceSums()):undefined;
   faces?.begin();
   const sum=new Float32Array(3);

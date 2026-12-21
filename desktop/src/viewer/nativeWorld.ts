@@ -1,4 +1,5 @@
 import {fluidRows,vectorRows,type FieldColumns} from './nativeFieldRows.ts';
+import {useReference} from './referencePaths.ts';
 /** Drawing what the native world does (unit D2): pure conversions from the native families' rows (FIELD ids 4, 5 and 8
  * to 13, docs/episode-stream-contract.md) into the records the renderer already draws, and the per-cell motions the
  * source surfaces follow. Nothing here is drawn for a Python episode: every input is a native row.
@@ -359,6 +360,54 @@ export class NativeDeformation {
     if(tissue&&total>0&&total<1){out[0]/=total;out[1]/=total;out[2]/=total;}
     return out;
   }
+  // R1: the six gradient samples of one moved vertex (x ± h on each axis) read only the 3 × 3 × 3 cells from
+  // floor(x - h). Gather their membership and rows once; each sample then runs `at`'s loop on the block, in the
+  // same order with the same weights. A sample whose corners leave the block (rounding) uses `at` itself.
+  private readonly nearFlag=new Uint8Array(27);
+  private readonly nearValue=new Float64Array(81);
+  private readonly nearBase=[0,0,0];
+  /** Fill the block for gradient samples around x (rows through the index only). False when it cannot be used. */
+  gatherNear(x:readonly number[],h:number,tissue?:(cell:number)=>boolean){
+    const index=this.index;
+    if(!index||!this.cells.size)return false;
+    const shape=this.shape,nx=shape[0],ny=shape[1],nz=shape[2],base=this.nearBase,flag=this.nearFlag,value=this.nearValue;
+    for(let c=0;c<3;c++){
+      base[c]=Math.floor(x[c]-h);
+      if(Math.floor(x[c]+h)+1-base[c]>2)return false;
+    }
+    let at=0;
+    for(let a=0;a<3;a++)for(let b=0;b<3;b++)for(let c=0;c<3;c++,at++){
+      const i=base[0]+a,j=base[1]+b,k=base[2]+c;
+      if(i<0||j<0||k<0||i>=nx||j>=ny||k>=nz){flag[at]=0;continue;}
+      const cell=(i*ny+j)*nz+k;
+      if(tissue&&!tissue(cell)){flag[at]=0;continue;}
+      const row=index.row(cell);
+      if(row<0){flag[at]=1;continue;}
+      const v=index.values,r=3*row;
+      flag[at]=2;value[3*at]=v[r];value[3*at+1]=v[r+1];value[3*at+2]=v[r+2];
+    }
+    return true;
+  }
+  /** `at(p, out, tissue)` from the gathered block: the same floors, weights, skips, order and renormalisation. */
+  atNear(p:readonly number[],out:Vec3,tissue:boolean):Vec3|null{
+    out[0]=out[1]=out[2]=0;
+    const base=this.nearBase,flag=this.nearFlag,value=this.nearValue;
+    const f0=Math.floor(p[0]),f1=Math.floor(p[1]),f2=Math.floor(p[2]);
+    const l0=f0-base[0],l1=f1-base[1],l2=f2-base[2];
+    if(l0<0||l1<0||l2<0||l0>1||l1>1||l2>1)return null;
+    const t0=p[0]-f0,t1=p[1]-f1,t2=p[2]-f2;
+    let total=0;
+    for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
+      const at=((l0+a)*3+l1+b)*3+l2+c,state=flag[at];
+      if(!state)continue;
+      const w=(a?t0:1-t0)*(b?t1:1-t1)*(c?t2:1-t2);total+=w;
+      if(state===1)continue;
+      const r=3*at;
+      out[0]+=w*value[r];out[1]+=w*value[r+1];out[2]+=w*value[r+2];
+    }
+    if(tissue&&total>0&&total<1){out[0]/=total;out[1]/=total;out[2]/=total;}
+    return out;
+  }
   /** Whether any displaced cell lies within one cell of the voxel box [lo, hi] (a sheet there must be posed). */
   touches(lo:readonly number[],hi:readonly number[]){
     const [,ny,nz]=this.shape;
@@ -417,6 +466,24 @@ export function bindingCell(x:readonly number[],n:readonly number[],shape:readon
   const p0=Math.round(x[0]-BIND_INSET*n[0]/l),p1=Math.round(x[1]-BIND_INSET*n[1]/l),p2=Math.round(x[2]-BIND_INSET*n[2]/l);
   return p0>=0&&p0<shape[0]&&p1>=0&&p1<shape[1]&&p2>=0&&p2<shape[2]?(p0*shape[1]+p1)*shape[2]+p2:-1;
 }
+/** Math.hypot of three numbers by V8's own algorithm (largest magnitude, Kahan-summed squares of the ratios),
+ * written out so the hot pose loop does not box three doubles into the builtin each call (R1). Identical results
+ * to Math.hypot on Node 22's and Electron 44's V8 over 20 million random and edge triples (`hypot3` test).
+ * `native-math-hypot` calls the builtin. */
+const builtinHypot=useReference('native-math-hypot');
+export function hypot3(a:number,b:number,c:number){
+  if(builtinHypot)return Math.hypot(a,b,c);
+  const x=Math.abs(a),y=Math.abs(b),z=Math.abs(c);
+  if(x===Infinity||y===Infinity||z===Infinity)return Infinity;
+  if(x!==x||y!==y||z!==z)return NaN;
+  let max=x;if(y>max)max=y;if(z>max)max=z;
+  if(max===0)return 0;
+  let sum=0,comp=0,n=x/max,s=n*n-comp,p=sum+s;
+  comp=(p-sum)-s;sum=p;
+  n=y/max;s=n*n-comp;p=sum+s;comp=(p-sum)-s;sum=p;
+  n=z/max;s=n*n-comp;p=sum+s;comp=(p-sum)-s;sum=p;
+  return Math.sqrt(sum)*max;
+}
 const scratch={d:[0,0,0] as Vec3,a:[0,0,0] as Vec3,b:[0,0,0] as Vec3,p:[0,0,0],J:[1,0,0,0,1,0,0,0,1] as M3,Ji:[0,0,0,0,0,0,0,0,0] as M3};
 /** A tissue that never deforms (bone: it moves only with a body). */
 export const NO_TISSUE=(_cell:number)=>false;
@@ -427,7 +494,7 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
     const id=pose.cellBody.get(bindingCell(x,n,pose.shape)),b=id===undefined?undefined:pose.bodies.get(id);
     if(b){const m=b.linear,q=b.normal;
       for(let r=0;r<3;r++){out[r]=m[3*r]*x[0]+m[3*r+1]*x[1]+m[3*r+2]*x[2]+b.t[r];outN[r]=q[3*r]*n[0]+q[3*r+1]*n[1]+q[3*r+2]*n[2];}
-      const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;return true;}
+      const l=hypot3(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;return true;}
   }
   if(!inBox(pose.deformBox,x[0],x[1],x[2])||tissue===NO_TISSUE)return false;
   // Scratch arrays instead of a dozen small arrays per vertex (A12); every value is computed as before.
@@ -438,13 +505,15 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
   // Normals follow the deformation: n' = J^-T n with J = I + grad u (central differences over half a cell).
   const h=.5,J=scratch.J,p=scratch.p;
   J[0]=1;J[1]=0;J[2]=0;J[3]=0;J[4]=1;J[5]=0;J[6]=0;J[7]=0;J[8]=1;p[0]=x[0];p[1]=x[1];p[2]=x[2];
+  const field=pose.deformation,near=field.gatherNear(x,h,tissue),member=!!tissue;
   for(let c=0;c<3;c++){
-    p[c]=x[c]+h;const a=pose.deformation.at(p,scratch.a,tissue);p[c]=x[c]-h;const b=pose.deformation.at(p,scratch.b,tissue);p[c]=x[c];
+    p[c]=x[c]+h;const a=(near&&field.atNear(p,scratch.a,member))||field.at(p,scratch.a,tissue);
+    p[c]=x[c]-h;const b=(near&&field.atNear(p,scratch.b,member))||field.at(p,scratch.b,tissue);p[c]=x[c];
     for(let r=0;r<3;r++)J[3*r+c]+=(Li[3*r]*(a[0]-b[0])+Li[3*r+1]*(a[1]-b[1])+Li[3*r+2]*(a[2]-b[2]))/(2*h);
   }
   const Ji=inv3Into(J,scratch.Ji);
   for(let r=0;r<3;r++)outN[r]=Ji[r]*n[0]+Ji[3+r]*n[1]+Ji[6+r]*n[2];
-  const l=Math.hypot(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;
+  const l=hypot3(outN[0],outN[1],outN[2])||1;outN[0]/=l;outN[1]/=l;outN[2]/=l;
   return true;
 }
 // Bucket rest vertices once, including the seam vertices of newly clipped patches. A body can reach .75

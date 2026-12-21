@@ -465,3 +465,13 @@ test('R1: the row index and shared bins pose sheets bit for bit as the maps, thr
     if (x === 12) { maps = maps.map(g => g.clone()); dense = dense.map(g => g.clone()); }
   }
 });
+
+import {hypot3} from './nativeWorld.ts';
+test('R1: hypot3 returns exactly Math.hypot of three numbers, edge cases included', () => {
+  let seed = 7;
+  const rand = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = () => { const k = rand(); return k < .3 ? (rand() - .5) * 2 : k < .6 ? (rand() - .5) * 1e-3 : k < .8 ? (rand() - .5) * 1e6 : k < .9 ? Math.fround(rand() - .5) : 0; };
+  for (let i = 0; i < 200000; i++) { const a = pick(), b = pick(), c = pick(); assert.ok(Object.is(hypot3(a, b, c), Math.hypot(a, b, c)), `${a} ${b} ${c}`); }
+  for (const t of [[0, 0, 0], [-0, 0, -0], [NaN, 1, 2], [Infinity, NaN, 1], [-Infinity, 0, 0], [1e-320, 1e-320, 0], [1e308, 1e308, 1e308], [-3, 4, 0], [5e-324, 0, 0]])
+    assert.ok(Object.is(hypot3(...t), Math.hypot(...t)), String(t));
+});

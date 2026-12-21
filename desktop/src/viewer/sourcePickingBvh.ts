@@ -203,7 +203,7 @@ const probeBoxes=new WeakMap<THREE.BufferGeometry,ProbeBoxes>();
  * collapsed in place. Thus a moved vertex can only affect the runs of
  * its original faces. Mark the union across installs until the next ray.
  * A full write, skipped version or index edit still reboxes everything. */
-export function markSheetProbeEdits(geometry:Geometry,adjacency:VertexAdjacency,changed:readonly number[]){
+export function markSheetProbeEdits(geometry:Geometry,adjacency:VertexAdjacency,changed:ArrayLike<number>&Iterable<number>){
   if(restBounds.has(geometry))return;
   const prior=probeBoxes.get(geometry);
   if(!prior||!changed.length||!prior.index||prior.index!==geometry.index||prior.indexVersion!==prior.index.version||
