@@ -132,6 +132,8 @@ const mixedSession = argv.includes('--mixed-session');
 const usabilityMode = argv.includes('--usability');
 // --sandbox --bring-check intact|exposed: F (Bring) to places that are not registered cortex sites, timed, with stills (live-episode-session.cjs sandboxBring).
 const bringCheck = option('--bring-check');
+// --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (live-episode-session.cjs sandboxAccess).
+const accessCheck = option('--access-check');
 const sessionRecord = argv.includes('--record');
 const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
 const cutRevisit = argv.includes('--cut-revisit');
@@ -2055,6 +2057,9 @@ app.on('browser-window-created', (_, win) => {
             persist();
           }
           report.sandboxStillsEpisode = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?{engine:r.log.started?.engine,meter:r.meter?.summary?.()??null}:null})()`);
+        } else if (accessCheck) {
+          report.sandboxAccess = await require('./live-episode-session.cjs').sandboxAccess({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], stage: accessCheck,
+            options: option('--access-options') ? JSON.parse(option('--access-options').startsWith('@') ? fs.readFileSync(option('--access-options').slice(1), 'utf8') : option('--access-options')) : {}});
         } else if (bringCheck) {
           report.sandboxBring = await require('./live-episode-session.cjs').sandboxBring({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], world: bringCheck});
         } else if (usabilityMode) {
@@ -2530,6 +2535,9 @@ app.on('browser-window-created', (_, win) => {
         report.manipulationChecks = {stillsTaken: (report.sandboxStills ?? []).length === stillsPlan.length,
           nativeEngine: report.sandboxStills?.every(r => r.native?.engine === 'native') ?? false};
         report.passed &&= report.manipulationChecks.stillsTaken;
+      } else if (sandboxMode && accessCheck) {
+        report.manipulationChecks = {accessCheckCompleted: !report.sandboxAccess.error};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
       } else if (sandboxMode && bringCheck) {
         report.manipulationChecks = {bringCheckCompleted: !report.sandboxBring.error};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
