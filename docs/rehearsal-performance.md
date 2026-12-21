@@ -15484,6 +15484,15 @@ slices and overlays are unchanged.
 
 ### Install proportional to change (A13, December 20)
 
+An operator can keep moving the tools and see the cavity develop
+through late cuts with fewer long frame gaps. Both hidden ten-minute
+runs stayed above 30 completed frames per second in every active
+ten-second window. Contact still feels late. At the 95th percentile
+the first change appeared about a quarter second after the engine
+produced it, and a further input in contact took over a third of a
+second. These runs were indicative. The confirmation table below gives
+the loads, swap and both clocks.
+
 Hidden native Sandbox on PTNT_9458, seed 20261203. One ordered installation
 credit. The initial export was `d4f2601b`, built in a private source export
 as `_physics_cpp` SHA-256 `9803d9ba`. Measurements below use this build and
@@ -15846,6 +15855,269 @@ completion and task dispatch with a renderer task trace, especially
 during preparation of a changed model. Split ownership, material
 binding and seam preparation by spatial block before the synchronous
 swap. Keep the one credit and measure actual fence success throughout.
+
+**Confirmation on a fresh export.** At lock acquisition HEAD was
+`061703328725a17e8ae626584276b0e9a0fcb58b`, including the native
+stroke query and pointed-site controls. Built from that Git archive,
+`_physics_cpp` SHA-256
+`47c1ea0aa10d27f386451e206f62e698f0ca722fbf7253e72bae052bbdeacd5d`.
+Gravity and rigid tests passed (116, load 3.18 → 3.96, swap 887).
+The checked desktop and the export produced the same renderer bundle.
+TypeScript, Vite, 469 main-process, 1108 renderer and 876 viewer tests
+passed. Each measurement below uses this export. The two 600 s mixed
+sessions were hidden, recording off, native, at the original resolution.
+Neither is a quiet-machine qualification.
+
+Times are p50/p95/p99 ms (matched count). The first physical contact
+clock starts at the first tick that produces the effect. An input made in
+contact starts its clock at input. The response meter and the original
+A4 first-visible meter retain their own classifications. Rates use
+complete active 10 s windows from `native_session_budget.py`. Slope
+order is renderer / GPU process / main / sidecar in MiB/min. The
+post-warm-up fits use 98 and 97 samples over 8.1 and 8.0 min. Protocol
+slopes use the existing meter's interval.
+
+| Measure | 1440 × 900 | 1050 × 720 |
+|---|---:|---:|
+| Load | 4.98 → 5.02 | 4.84 → 3.93 |
+| Swap used, MiB | 887 → 887 | 887 → 887 |
+| Hidden, recording off | PASS | PASS |
+| Programme / Resets | PASS / 3 | PASS / 3 |
+| Active seconds | 589.7 | 587.0 |
+| Completed fps, session / worst 10 s | 47.6 / 33.5 PASS | 53.1 / 40.9 PASS |
+| Tick p95 ms | 23.5 PASS | 21.0 PASS |
+| Ticks/s, session / worst 10 s | 40.0 / 29.8 FAIL | 40.0 / 29.9 FAIL |
+| Backlog slope ticks/min | -0.06 PASS | -0.07 PASS |
+| Tool response | 68/329/1846 (431) FAIL | 58/235/572 (377) FAIL |
+| Physical effect | 134/303/664 (125) FAIL | 120/338/389 (103) FAIL |
+| First contact | 106/261/664 (50) FAIL | 93/274/338 (37) FAIL |
+| Already in contact | 144/378/1846 (75) FAIL | 125/350/698 (66) FAIL |
+| A4 first visible | 81/1266/3401 (424) FAIL | 83/1559/3079 (369) FAIL |
+| Tool motion | 84/1218/3417 (408) | 82/1674/3773 (346) |
+| Field or card | 74/938/3393 (432) | 64/727/1842 (378) |
+| A4 lost / unexplained | 0 / 13 of 586 FAIL | 0 / 28 of 521 FAIL |
+| Response lost / unexplained | 0 / 11 of 586 FAIL | 0 / 21 of 521 FAIL |
+| Flagged stale / metered | 6,630 / 28,415 FAIL | 10,302 / 31,519 FAIL |
+| Older pair / older wall / missing evidence | 6597 / 0 / 33 | 10270 / 0 / 32 |
+| Peak sampled total MiB | 4431 PASS | 4835 PASS |
+| Protocol slope span s / gate | 575 FAIL | 570 FAIL |
+| Protocol slopes | +83.8 / +2.1 / +3.8 / -10.8 | +100.9 / +4.9 / +12.8 / -9.4 |
+| After 120 s, slopes | +70.5 / +0.8 / -1.3 / +8.6 FAIL | +81.5 / +4.8 / +2.5 / +21.8 FAIL |
+| After 120 s, V8 used | +3.8 | +5.9 |
+| Removal / hold / liquid / growth / Reset | PASS / PASS / PASS / PASS / PASS | PASS / PASS / PASS / PASS / PASS |
+| Impact / drill / liquid / bleeding | PASS / PASS / PASS / FAIL | PASS / PASS / PASS / FAIL |
+| Overall | FAIL (indicative) | FAIL (indicative) |
+
+**Install p50/p95 ms (number of applied cut units).** Each unit goes
+in the bin of the actual drawn tile count. The 0–60 and 300–360 s
+rows below that comparison group units by time and show the **maximum**
+tile count, as in A12. These are independent live trajectories.
+
+| Drawn tiles | 1440 × 900 | 1050 × 720 |
+|---|---:|---:|
+| 0–49 | 4.2/14.2 (438) | 4.3/12.4 (614) |
+| 50–99 | 6.8/16.8 (555) | 6.6/15.1 (457) |
+| 100–149 | 12.9/21.9 (248) | 12.1/30.3 (107) |
+| 150–199 | 12.6/26.0 (303) | 10.4/23.9 (374) |
+| 200–299 | 13.8/22.3 (60) | no units |
+
+| Minute | 1440, ms (max tiles) | 1050, ms (max tiles) |
+|---|---:|---:|
+| A12, 0–60 s | 9.3/24.6 (57) | 9.4/24.2 (49) |
+| A13, 0–60 s | 4.2/12.4 (57) | 4.3/12.2 (52) |
+| A12, 300–360 s | 77.3/82.9 (165) | 25.6/48.0 (176) |
+| A13, 300–360 s | 5.0/24.3 (170) | 7.6/26.5 (189) |
+
+At 150–199 drawn tiles, 1440 / 1050 respectively, median/p95 ms
+to the pose worker reply rose to 16.6/29.4 and 21.8/33.5, from
+2.9/6.6 and 3.1/6.5 below 50 tiles. This wait precedes the synchronous
+install. The main thread spent 6.8/9.2 and 6.6/9.3 on the 154 and 177
+surface rays, 0.1/6.4 and 0.0/5.5 on films, 1.7/2.0 on both flushes
+and 0.0/0.1 on both liquid records. Texture preparation took 0.4/0.7
+and 0.4/0.6. No older admissions or order reversals were recorded.
+
+**Cuts in contact.** Same stage definitions as A12. The earlier runs
+use the loads and binary at the top of this record. Credit wait is part
+of effect to send. Apply to frame includes preparation after FIELD
+application. Stage percentiles cannot be added. Negative IPC estimates
+retain the measured cross-process clock offset.
+
+| Stage in ms | A12 1440 (9) | A12 1050 (28) | A13 1440 (30) | A13 1050 (33) |
+|---|---:|---:|---:|---:|
+| Input to tick | 25/288/288 | 25/143/161 | 17.2/39/41 | 26/57/264 |
+| Applying tick | 14.1/275/275 | 21/57/60 | 15.3/80/84 | 16.6/61/92 |
+| To effect tick | 0/250/250 | 0/0/219 | 0/0/0 | 0/0/0 |
+| Effect to send | 8.0/69/69 | 7.9/37/45 | 3.5/49/64 | 11.2/38/63 |
+| Of which credit wait | 0/66/66 | 6.2/36/41 | 0/44/60 | 8.7/35/60 |
+| Later unit drawn | 0/0/0 | 0/0/32 | 0/66/86 | 0/181/215 |
+| IPC | 1.7/12.0/12.0 | 0.9/9.8/9.8 | -2.4/5.1/9.0 | -0.9/3.8/9.6 |
+| Decode | 1.8/23/23 | 2/2.5/2.5 | 1/1.4/1.8 | 1/1.2/1.3 |
+| Band worker | 5.4/65/65 | 7/80/98 | 10.5/52/71 | 6.4/40/64 |
+| Install | 21/37/37 | 22/40/42 | 8.3/15.7/18.7 | 6.5/23/24 |
+| Apply to frame | 26/89/89 | 32/106/129 | 36/85/104 | 37/76/95 |
+| Frame to submit | 3.1/28/28 | 2.8/35/41 | 2.6/15.3/23 | 2.5/27/29 |
+| Fence | 17.9/26/26 | 18.3/51/62 | 21/38/40 | 19.3/42/44 |
+| Effect to fence | 91/196/196 | 73/155/157 | 91/169/174 | 88/283/297 |
+| Total | 184/655/655 | 151/313/317 | 127/210/217 | 133/339/370 |
+
+**Accounting.** In the larger run A4 found seven hidden tools (five
+steering inputs and two exchanges), two off-screen tips and four bipolar
+activations without a matching pose change. In the smaller run A4 found
+20 hidden tools (seven moves, seven steering inputs, five exchanges and
+one withdrawal), three off-screen steering inputs and five effects with
+no matching pose (three bipolar activations and two steering inputs).
+The response meter explains the exchanges and off-screen inputs.
+It also lacks a directed stroke or field effect for right-hand apply
+commands 2886 (CUSA) and 8594 (scissors) in episode `9f86cc08` and
+8861 (bipolar) in `1feffaac`. Each first row was accepted with zero
+removal. A4 matched a later physical change in each case. The separate
+receipts retain both outcomes. No revisions reversed. The older pairs
+and missing evidence remain in the original stale count. Neither run
+had a measured wall older than the drawn pose.
+
+The programme checks steps across repeated attempts. Eight attempts
+failed at 1440 and eleven at 1050, including blocked strokes and missed
+returns. Each required step succeeded at least once. Both logs include
+a failed research ping after the harness wrote the result. The drill removed
+5,532 and 4,492 sub-samples respectively. Neither mixed run matched
+a new wound to a closure of the scissors. Opened the app and field
+captures of `final1050/stills/session-c-error-brain_retractor`. At
+125.4 simulated seconds the left retractor is withdrawn. The hand card
+reports no tissue surface within 6 mm and truncates the explanation.
+There are angular light and dark patches on two cut rims. This live
+frame has no paired reference to identify their origin.
+
+**Images inspected.** Under `a13/stills/` each of `finalcut1440`,
+`finalcut1050`, `same1440`, `same1050`, `wound1440` and `wound1050`
+has a `stills/` subdirectory. Opened both `NAME-cpu-field-SIZE.png`
+and `NAME-gpu-field-SIZE.png` for all of the following views. The
+private diagnostic switched the material band and individual vs batched
+vessel draws on a paused native world. Each pair has the same state ID
+and wall digest. The GPU path uses six opaque batches, the CPU path
+uses the original paths. The accepted-surface switch is tested separately
+on launch. No such switch, pause for comparison or reinstall ran during
+the timed sessions.
+
+- `contact`, `above`, `profile`. The shaft enters the opening, the
+  withdrawn overhead view shows the pink base, and the oblique view
+  shows the irregular inner wall. Overhead and profile fields are
+  pixel-identical at both sizes. With the tool in, the largest absolute
+  channel differences were 9 and 1 on the 0–255 scale. Two pixels at
+  1440 differed by more than eight (0.00009%). Full app views differ
+  on up to 2.51% of pixels by more than eight. The time-limited
+  “Removed tissue” and “Withdrawn” messages cleared between captures,
+  moving the controls in the left column.
+- `pool`, `pool-oblique`, `vessel`, `island`, `flap`, `overview`
+  on the D2 edited start. The two bores show a clear pool (79.9 mm³
+  at both sizes) and a red, reflective body at the vessel. Its liquid
+  record showed inflow and blood shares of 97.8% and 97.7% in 158.4
+  and 157.9 mm³. The square island and kerf agree. The dark triangular
+  gap under the turned scalp edge is visible on both paths. All paired
+  fields match exactly except one level maximum in the 1440 overview.
+- `wound` and the original `f6-02-bleeding` view after free steering
+  with the F6 scissors approach. The engine recorded one wound and
+  36.59 / 19.21 mm³ bled. Flow had fallen to zero by the pause. The
+  flap obscures the site, with no visible stream. The paused wound
+  pairs match exactly, including the full app. This isolated exercise
+  cannot substitute for the failed mixed-session bleeding step.
+
+Separate launches on the same fresh export, with
+`native-display-cpu,accepted-surface-cpu-pose,native-vessel-paths`
+versus all defaults, exercised the D2 views again. Opened both sets
+in `finalcpu1440` / `finalgpu1440` and `finalcpu1050` / `finalgpu1050`.
+At 1440 at most 0.02% of field pixels differed by more than eight
+levels in any channel. Away from the upper and lower status bands,
+only 73 flap pixels crossed eight. At 1050 it was 1.34% on the flap,
+0.14% in the overview and at most 0.01% elsewhere including the clock.
+The fold moved. The two flap captures show 26 and 23 simulated seconds.
+The paused flap comparisons above remove this timing difference.
+
+| Capture | Load | Swap used MiB |
+|---|---:|---:|
+| finalcut1440 | 3.77 → 3.75 | 887 → 887 |
+| same1440 | 5.58 → 4.95 | 1874 → 1874 |
+| wound1440 | 3.33 → 6.27 | 1842 → 3343 |
+| finalcpu1440 | 6.59 → 7.47 | 3247 → 3653 |
+| finalgpu1440 | 6.27 → 7.54 | 3397 → 4342 |
+| finalcut1050 | 10.02 → 9.42 | 4334 → 4359 |
+| same1050 | 7.62 → 6.46 | 4351 → 4383 |
+| wound1050 | 5.66 → 7.83 | 4327 → 4319 |
+| finalcpu1050 | 6.91 → 7.93 | 4303 → 4279 |
+| finalgpu1050 | 3.80 → 6.64 | 4250 → 4250 |
+
+**Reference paths and wound evidence.** On launch
+`RESECTIONLAB_REFERENCE_PATHS=native-display-cpu,accepted-surface-cpu-pose,native-vessel-paths`
+selects the serial guard and full-wall film calculation, CPU accepted
+motion and individual vessel meshes. All three paths remain available.
+
+The later network law exposes `flowLowMm3PerS`, `flowHighMm3PerS` and
+`calibreUnknown` on the [inspection query](../src/resectionlab/physics/bindings.cpp).
+The [tick publisher](../src/resectionlab/physics/fluid.cpp) still sends
+[12 doubles](episode-stream-contract.md#native-wet-field-fields-p5a).
+A query after publication could describe a different tick. The renderer
+cannot recover the range from those 12 values. No range is shown.
+A versioned companion keyed by wound ID could publish the three values
+on the same revision, preserving the existing row and the two bleeding
+checks. Its absence must mean UNKNOWN. Verify publication on changes
+to the bounds themselves, including zero deposition, and define whether
+the range includes clot decay. With the optional half-time enabled,
+the network scales only the central rate after solving. It defaults off.
+
+**Frozen replay.** All six recordings reproduced their expected SHA-256
+on this native export with six workers, without a law override or a
+rebaseline. The logs identify the same binary as the sessions.
+
+| Replay | Expected and observed digest | Load | Swap MiB |
+|---|---|---:|---:|
+| `94347450` | `sha256:c7b0d883a4bf9c6ab773213d186faa3ec995c1bc68013d6a167bb1a1224002e8` | 5.40 → 5.40 | 4194 → 4194 |
+| `02d3d177` | `sha256:1e624a95ac47c8861fa4b5c9fb29a65f08460eea793c8ba786b2c793e9085378` | 5.40 → 7.19 | 4194 → 4194 |
+| `4c1647b9` | `sha256:93f1938e8ba7f29100bd2dc36eb643122e5591ac7ebc584576947ababc235756` | 7.19 → 7.04 | 4194 → 4194 |
+| `cea67453` | `sha256:1f0512dce9a7129230459a45dd807380621756152739d4c4cffa65adbcc1543e` | 7.04 → 6.09 | 4194 → 4194 |
+| `afa3872c` | `sha256:c2a73c18a9fb9a969cb0e1b8a33b47bd771122146cc57bb9eb091d148cf68481` | 6.09 → 8.22 | 4194 → 4194 |
+| `bda8d72f` | `sha256:3b1edce23661638714451bc9cb2b27ffb26bb2c97d065be03fb48d444c14452e` | 8.22 → 7.47 | 4194 → 4194 |
+
+**Cut allocation.** A separate hidden 1440 run requested 160 s
+(load 10.46 → 5.57, swap 4162, indicative). The diagnostic export
+sampled V8 at a 32 KiB interval in the page and attached workers,
+including objects collected by minor and major GC. The harness read
+the running profile before and after each cut and held-cut step.
+Rates use differences of sampled self bytes divided by summed time
+between read midpoints within each isolate. This includes preparation
+and withdrawal within a step and profiler overhead. It excludes backing
+stores outside V8. A Reset created new workers. Only paired reads in
+the same worker contribute. These are allocation estimates, separate
+from the retained memory measurements above.
+
+| Isolate | Pairs | Seconds | MiB/min | Selected self sites, MiB/min |
+|---|---:|---:|---:|---|
+| Page | 5 | 46.64 | 6680 | modeled volume 414, accepted install 412, overrides 185, slot residuals 185, moved vertices 134 |
+| Material boundary | 5 | 46.97 | 6518 | lattice vertex 803, add vertex 688, linear lookup 682 |
+| Band pose | 5 | 47.17 | 1157 | sliver stencils 286, corner construction 192, sheet loop 81 |
+| Cut inspection | 2 | 21.36 | 339 | cut-site test 153 |
+
+The page averaged 4178 MiB/min over the full 172 s profile. The cut
+goal of 1024 fails. Collection operations alone accounted for 696
+(`set`), 597 (`next`) and 482 (`add`) MiB/min across page callers
+during the five steps. Page backing stores after warm-up in the
+unprofiled sessions fell by 4.9 and 0.7 MiB/min. The RSS increase
+remains unattributed.
+
+**What remains.** Only the completed-frame goal cleared both indicative
+runs among the owner's frame, latency, input and growth gates. Install
+still scales with drawn tiles. Neither deformation-only texture updates
+nor changed-block-only installs are complete. The next experiments
+are to retain a typed lattice vertex table across boundary jobs, publish
+modeled-volume and mask ownership deltas, and move the remaining wet
+seam reductions and indexed sheet normals to the pose worker. To shorten
+its sweeps, prove which projections read shared edges across blocks
+before reusing any result. Trace task dispatch and later-unit selection
+alongside actual GPU completion. The smaller session waited
+181 ms at p95 for a later drawn unit during cuts already in contact.
+
+Receipts and the inspected pairs stay under
+`testcases/outputs/sandbox-20261220/a13/`. See the
+[storage ledger](local-storage-ledger.md) for the verified compressed
+traces, allocation profiles, source maps and replay reports.
 
 ### Free deformable pieces (P3c, December 20)
 
