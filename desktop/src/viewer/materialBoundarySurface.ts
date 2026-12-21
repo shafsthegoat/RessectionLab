@@ -125,7 +125,7 @@ export const TETRAHEDRA = [[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7
 // The four signs select the same edges in the same order for every
 // native crossing. Keep the original diagonal and orient by the actual
 // interpolated points below, including exact-zero endpoints.
-const nativeSections=Array.from({length:256},(_,signs)=>TETRAHEDRA.flatMap(tet=>{
+export const nativeSections=Array.from({length:256},(_,signs)=>TETRAHEDRA.flatMap(tet=>{
   const inside=tet.filter(c=>signs&(1<<c)),outside=tet.filter(c=>!(signs&(1<<c)));
   if(!inside.length||!outside.length)return [];
   const [a,b,c]=inside,[x,y,z]=outside;
@@ -305,7 +305,7 @@ export class Lattice {
  * at their intersection. A chord across that crease cuts into the retained
  * ridge. Continue the two one-sided tangents up to their intersection.
  * Only interpolate on supported edges, never across a saturated endpoint. */
-function creaseHeight(values:Float32Array,a:number,b:number,t:number,half:number){
+export function creaseHeight(values:Float32Array,a:number,b:number,t:number,half:number){
   const i=a-(b-a),j=b+(b-a);
   const A=values[a],B=values[b],left=values[i],right=values[j];
   if(!(Math.max(Math.abs(A),Math.abs(B),Math.abs(left),Math.abs(right))<half))return 0;
@@ -346,9 +346,40 @@ function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: 
   return value;
 }
 
+/** Native fronts have known=1 throughout the padded lattice. Same stable
+ * Kuhn walk as linearAt, including ties and the six crease terms, without
+ * sorting or constructing arrays at every bisection of an opened edge. */
+function nativeUncutAt(L:BandLattice,X:number,Y:number,Z:number){
+  const {lattice:{size,g0,n},uncut:v,half}=L;
+  const u=(X+.5)*n-.5-g0[0],w=(Y+.5)*n-.5-g0[1],d=(Z+.5)*n-.5-g0[2];
+  const x=Math.floor(u),y=Math.floor(w),z=Math.floor(d),sx=size[0],sy=size[1],sz=size[2];
+  if(x<0||y<0||z<0||x+1>=sx||y+1>=sy||z+1>=sz)return half;
+  let a=u-x,b=w-y,c=d-z,da=sy*sz,db=sz,dc=1;
+  if(a<b){const f=a,s=da;a=b;da=db;b=f;db=s;}
+  if(b<c){const f=b,s=db;b=c;db=dc;c=f;dc=s;}
+  if(a<b){const f=a,s=da;a=b;da=db;b=f;db=s;}
+  const i=(x*sy+y)*sz+z,j=i+da,k=j+db,l=k+dc;
+  let value=v[i];
+  if(L.crease&&x>0&&y>0&&z>0&&x+2<sx&&y+2<sy&&z+2<sz){
+    const p=1-a,q=a-b,r=b-c;
+    value+=edgeContribution(v,i,j,p,q,half);
+    value+=edgeContribution(v,i,k,p,r,half);
+    value+=edgeContribution(v,i,l,p,c,half);
+    value+=edgeContribution(v,j,k,q,r,half);
+    value+=edgeContribution(v,j,l,q,c,half);
+    value+=edgeContribution(v,k,l,r,c,half);
+  }
+  return value+a*(v[j]-v[i])+b*(v[k]-v[j])+c*(v[l]-v[k]);
+}
+function edgeContribution(v:Float32Array,i:number,j:number,a:number,b:number,half:number){
+  const sum=a+b;
+  return sum>0?sum*sum*creaseHeight(v,i,j,b/sum,half):0;
+}
+
 /** The lattice fields of the band box that the surface stages read. */
 export interface BandLattice {
   /** Native tiles have known samples throughout the halo and reusable scratch. */
+  directSamples?:boolean;
   tileGradient?: (index:number,out:number[])=>number[];
   lattice: Lattice; rowOf: ReadonlyMap<number, MaterialBoundaryRow>; half: number;
   pia: Float32Array; uncut: Float32Array; known: Uint8Array; carved: Float32Array; material: Uint8Array; nodeOwner: Int32Array; shade: Float32Array;
@@ -1568,7 +1599,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       if(labelBoundaryRow(row)&&row[2])return pia[i]>0?uncut[i]:-half;
       return (L.carriers?labels[L.carriers[i]]:labels[nodeOwner[i]])===0?half:uncut[i];
     } : (i: number) => uncut[i];
-    const uncutAt = (x: number, y: number, z: number) => linearAt(lattice, uncut, known, lattice.local([x, y, z], local), half, cutUncut,L.crease);
+    const uncutAt = L.directSamples&&!strict ? (x:number,y:number,z:number)=>nativeUncutAt(L,x,y,z) :
+      (x: number, y: number, z: number) => linearAt(lattice, uncut, known, lattice.local([x, y, z], local), half, cutUncut,L.crease);
     // Source pial vertices in the band against the lattice pia (the engine's collision term), unclamped samples only.
     const vertexInBox = (v: number) => {
       lattice.local([P[3 * v], P[3 * v + 1], P[3 * v + 2]], local);

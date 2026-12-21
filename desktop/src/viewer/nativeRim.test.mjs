@@ -844,3 +844,28 @@ test('ordered motion worker returns the serial clamp and tapered sheet across a 
   }
   assert.ok(fixes>0);
 });
+
+for(const nativeGapRows of [true,false])test('direct first frame equals every refined crossing, ownership and weld under progressive edits, gaps '+nativeGapRows,t=>{
+  const labels=init.labels.map((_,c)=>nativeGapRows&&c%16>=7+((c>>4)&1)?0:7);
+  const direct=new MaterialBandCore({...init,labels},false,true),worker=new MaterialBandCore({...init,labels});
+  let prior=[],vertices=0,updates=0;
+  for(const radius of [1.42,1.63,1.84,2.14,0]){
+    const rows=radius?removal(1.66,radius,nativeGapRows).flatMap(row=>
+      labels[row[0]]===7?[row]:row[4]?[[-1-row[0],7,null,null,row[4]]]:[]):[];
+    const run=core=>prior.length?core.apply({...request([]),set:rows,drop:prior.map(row=>row[0])}):
+      core.build({...request(rows),nativeGapRows});
+    const first=run(direct),refined=run(worker);
+    assert.deepEqual(first.nativeUpdate.clip,refined.nativeUpdate.clip);
+    assert.deepEqual([...first.nativeUpdate.tiles.keys()],[...refined.nativeUpdate.tiles.keys()]);
+    for(const [key,part] of [[-1,first],...first.nativeUpdate.tiles]){
+      const final=key===-1?refined:refined.nativeUpdate.tiles.get(key);
+      if(!part){assert.equal(final,null);continue;}
+      for(const name of ['wall','positions','normals','owners','nodes','vertexNodes','vertexWeights','tissue','tint','depthMm','patch','hidden','pialFace','pialBary'])
+        assert.deepEqual(part[name],final[name],name+' in block '+key);
+      vertices+=part.positions.length/3;updates++;
+    }
+    prior=rows;
+  }
+  assert.ok(vertices>10000);
+  t.diagnostic(JSON.stringify({vertices,updates}));
+});

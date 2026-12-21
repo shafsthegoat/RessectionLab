@@ -1,6 +1,7 @@
 /** Persistent native cut. A cube belongs to the tile containing its low sample.
  * Only cubes meeting the pia participate in the pial clip and weld. Keeping
  * these together lets a rim cross a tile seam without splitting its loops. */
+import {NativeSampleSurface} from './nativeSampleSurface.ts';
 import {NativeCrossings, bandSurface, decodeBase64, emptyBand, openingSteps, Lattice, type BandBase, type BandLattice, type BandSurface, type RimWalkCache, type RimWalk,
   type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import type {MaterialBandEdit, MaterialBandResult} from './materialBoundaryCore.ts';
@@ -66,6 +67,7 @@ export class NativeFrontTiles {
   // Every tile is marched synchronously with a full cell of padding.
   // Keep the scratch local to this builder and bound it to one tile.
   private normals=new TileNormals();
+  private direct?:NativeSampleSurface;
   // Fixed-size interior tiles are consumed synchronously. Only the two
   // distance fields are retained by crossings and the gradient stencil.
   private readonly tile:Pick<Required<BandLattice>,'uncut'|'pia'|'nodeOwner'|'known'|'sampled'>={
@@ -92,7 +94,8 @@ export class NativeFrontTiles {
   private index?:PialDepthIndex;
   private q:number;
   private readonly reference:boolean;
-  constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false,reference=false){
+  constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false,reference=false,direct=false){
+    if(direct&&!reference&&base.pial)this.direct=new NativeSampleSurface();
     this.gapRows=gapRows;
     this.reference=reference;
     this.base=base;this.index=index;this.q=q;
@@ -332,6 +335,11 @@ export class NativeFrontTiles {
       carved:new Float32Array(0),depthQueries:0,carvedSamples,shellCells:0};
   }
   private surface(L:BandLattice,cubes:number[],rim:boolean,walks?:RimWalkCache){
+    if(this.direct&&!rim){
+      L.tileGradient=this.normals.begin(L.shade);
+      return this.direct.build(L,cubes,this.base.shape[1],this.base.shape[2]);
+    }
+    L.directSamples=!!this.direct;
     L.cubes=Int32Array.from(cubes);
     if(this.reference)L.nativeCrossings=undefined;
     if(!rim)L.tileGradient=this.normals.begin(L.shade);
@@ -394,9 +402,11 @@ export class NativeFrontTiles {
         const prior=this.live.get(key);
         if(prior?.matches(L,cubes))continue;
         this.live.set(key,new TileStencil(L,cubes));
-        let block=this.crossings.get(key);
-        if(!block)this.crossings.set(key,block=new NativeCrossings());
-        L.nativeCrossings=block;
+        if(!this.direct){
+          let block=this.crossings.get(key);
+          if(!block)this.crossings.set(key,block=new NativeCrossings());
+          L.nativeCrossings=block;
+        }
         tiles.set(key,finish(this.surface(L,cubes,false),key));
         // Marching has replaced this tile's old crossing fields. The
         // emitted mesh owns separate buffers, so recycle the old pair.

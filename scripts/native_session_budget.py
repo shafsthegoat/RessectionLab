@@ -266,6 +266,8 @@ STAGES = (
     ('IPC', ('pipe', 'relay')),
     ('decode', ('decode',)),
     ('worker', ('worker',)),
+    ('first surface', ('firstSurface',)),
+    ('first pose', ('firstPose',)),
     ('install', ('install',)),
     ('apply to frame start', ('readyToFrame',)),
     ('frame CPU to submit', ('submit',)),

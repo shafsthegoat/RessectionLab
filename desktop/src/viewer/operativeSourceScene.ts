@@ -1,8 +1,9 @@
+import {NativeWallLight} from './nativeWallLight.ts';
 import {rimBlock} from './nativeFilmBlocks.ts';
 import {siteLimit} from './cavityWallFinish.ts';
 import {liquidJob,installLiquid} from './nativeLiquidJob.ts';
 import {fluidRows,vectorRows} from './nativeFieldRows.ts';
-import type {PoseInit,PoseInput,PoseReply,GuardWall} from './nativeBandPose.ts';
+import {NativeBandPose,type PoseInit,type PoseInput,type PoseReply,type GuardWall} from './nativeBandPose.ts';
 import {useReference} from './referencePaths.ts';
 import type {SourcePalette} from './operativeMaterial.ts';
 import {episodeFieldTimingEnabled, measureEpisodeField} from './episodeFieldTiming.ts';
@@ -921,7 +922,7 @@ type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalView['sce
 type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
 /** One entry of `OperativeSourceScene.asyncLog` (times are `performance.now()` of the renderer). */
 export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: 'applied' | 'stale' | 'failed'; seq?: number; stateId?: string;
-  sentAt?: number; doneAt: number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
+  sentAt?: number; doneAt: number; firstSurfaceMs?:number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
   rebuilt?: 'mesh' | 'ranges'; cause?: string; phases?: Record<string, number>; latticePoints?: number; shellCells?: number; depthQueries?: number;
   superseded?: boolean; digest?: string; edited?: number | null; build?: string;
   nativeCache?: MaterialBandResult['stats']['nativeCache'];
@@ -989,7 +990,8 @@ export function materialBoundaryEnabled() {
 type MaterialBandJob = {seq: number; request: MaterialBandRequest; edit?: MaterialBandEdit; reference?: boolean};
 /** The worker's account of a result: the edits built together in it and the oldest one's wait in the worker. */
 type MaterialBandMerge = {edits: number; oldestWaitMs: number};
-type MaterialBandBackend = {build(job: MaterialBandJob): void; dispose(): void};
+type MaterialBandBackend = {build(job: MaterialBandJob): void; dispose(): void;
+  attachHead?:(...args:Parameters<MaterialBandCore['attachHead']>)=>boolean};
 /** Hidden A/B switch: `localStorage['rl.materialBandBuild'] = 'reference'` builds every band whole with the reference
  * build and drops a result whose band is no longer the target's (the protocol before the incremental build). Read at
  * each request. */
@@ -998,7 +1000,7 @@ export function materialBandReference() {
 }
 /** One request at a time. If the worker becomes unavailable, finish the outstanding job with the same core (from
  * its full request, which also gives that core the rows the next edits are made against). */
-function materialBandBackend(init: MaterialBandInit,
+function materialBandBackend(init: MaterialBandInit, direct:boolean,
   onResult: (seq: number, result: MaterialBandResult, build: MaterialBandCore['lastBuild'], merge?: MaterialBandMerge) => void,
   onFailure: (seq: number, cause: unknown) => void): MaterialBandBackend {
   let worker: Worker | undefined, inline: MaterialBandCore | undefined;
@@ -1009,7 +1011,7 @@ function materialBandBackend(init: MaterialBandInit,
   let pending: MaterialBandJob | undefined;
   const runInline = (job: MaterialBandJob) => {
     let result: MaterialBandResult;
-    const core = inline ??= new MaterialBandCore(init);
+    const core = inline ??= new MaterialBandCore(init,false,direct,direct&&typeof Worker!=='undefined');
     try { result = job.edit && core.lastBuild ? core.apply(job.edit) : core.build(job.request, {reference: job.reference}); }
     catch (cause) { onFailure(job.seq, cause); return; }
     onResult(job.seq, result, core.lastBuild);
@@ -1022,7 +1024,7 @@ function materialBandBackend(init: MaterialBandInit,
     // The inline core holds no rows yet: the full request, never the edits.
     if (job) runInline({...job, edit: undefined});
   };
-  if (typeof Worker !== 'undefined' && typeof window !== 'undefined') {
+  if (!direct && typeof Worker !== 'undefined' && typeof window !== 'undefined') {
     try {
       worker = new Worker(new URL('./materialBoundary.worker.ts', import.meta.url), {type: 'module'});
       worker.onerror = worker.onmessageerror = recover;
@@ -1040,7 +1042,7 @@ function materialBandBackend(init: MaterialBandInit,
       worker.postMessage({type: 'init', init});
     } catch { stopWorker(); }
   }
-  return {build(job) {
+  return {attachHead:(...args)=>inline?.attachHead(...args)??false,build(job) {
     if (!worker) { runInline(job); return; }
     pending = job; outstanding.set(job.seq, job.request.digest);
     try {
@@ -1080,7 +1082,7 @@ type MaterialBandState = {
   tiles?:Map<number,{piece:Piece;result:MaterialBandResult}>;
   pendingNative?:MaterialBandResult;
   mouth?:number;
-  head: boolean; backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
+  light?:NativeWallLight; direct:boolean; head: boolean; backend: MaterialBandBackend; owner: Uint16Array; seq: number; inFlight: number;
   /** The newest job whose result was applied (results of older jobs are dropped). */
   appliedSeq: number; record?: MaterialBandRecord;
   /** Band digests sent ahead of their state's install, oldest first (`prefetchMaterialBand`), and the newest result
@@ -1095,7 +1097,7 @@ type MaterialBandState = {
   poseWorker?: {worker:Worker; seq:number; sentAt?:number; viewRevision?:number; requested?:BandPoseTarget};
   poseWorkerFailed?: boolean;
   guardFailed?:boolean;
-  guard?:{worker:Worker;seq:number;digest?:string;removed?:number[];deformation?:SurgicalView['deformation'];
+  guard?:{worker?:Worker;direct?:NativeBandPose;seq:number;digest?:string;removed?:number[];deformation?:SurgicalView['deformation'];
     fluid?:SurgicalView['fluid'];sheetBoxes?:Float32Array;wounds?:SurgicalView['woundsV1'];coag?:SurgicalView['coagulationV1'];
     packet?:EpisodePialPacket;reply?:PoseReply};
   resultWallRevision?:number; resultSeq?:number; resultBaseSeq?:number; drawnClipSeq?:number;
@@ -2207,6 +2209,9 @@ export class OperativeSourceScene {
 
   /** Plan a large motion update against the installed source, without mutating scene or pick objects. */
   prepareVesselMotion(view:SurgicalView,owner:Uint16Array|undefined,ordinary:boolean) {
+    // In the first-frame path admit any lumen edit with its cut. The
+    // synchronous planner uses the very same source paths and ownership.
+    if(view.nativeWorldV1&&view.episodeDisplay&&this.materialBand?.direct)return undefined;
     if(!owner||owner!==this.owner||ordinary!==this.ordinaryVesselExterior)return undefined;
     if(this.admitted?.lumen===view.vesselLumenV1&&
       (view.episodeDisplay?this.admitted?.removed===view.removed:unchangedFields(view,['vesselLumenV1','removed'])))return undefined;
@@ -3239,7 +3244,8 @@ export class OperativeSourceScene {
     if (pial && index && mb.hidden?.length) hidePialTriangles(index, pial.triangles, mb.hidden, new Uint32Array(0));
     if (this.pialMesh) this.cavity.gate(this.pialMesh.material as THREE.Material, true);
     if (this.arachnoidMesh) this.arachnoidMesh.castShadow = !STATIC_SHADOWLESS.has('arachnoid');
-    mb.guard?.worker.terminate();
+    mb.light?.dispose();
+    mb.guard?.worker?.terminate();
     if(!keepWorker)mb.backend.dispose();
     mb.poseWorker?.worker.terminate();
     this.bandSentAt.clear();
@@ -3270,12 +3276,21 @@ export class OperativeSourceScene {
   private ensureMaterialBand(view: SurgicalView, material: MaterialBoundaryView, owner: Uint16Array) {
     const head = this.needsHeadBand(view, material);
     const prior=this.materialBand;
-    if(prior&&(prior.head!==head||this.displacement&&!(view.nativeWorldV1&&view.episodeDisplay&&material.nativeCutFront))){
+    const direct=!!(prior?.direct&&nativeResetBands.has(material)||view.nativeWorldV1&&view.episodeDisplay&&
+      material.nativeCutFront&&material.subSamplesPerAxis===4&&useReference('native-first-surface')&&!useReference('native-worker-first')&&
+      !useReference('native-display-cpu')&&!materialBandReference());
+    if(head&&direct&&prior?.direct&&!prior.head&&prior.owner===owner&&!prior.inFlight&&prior.sentRows&&
+      prior.target?.material.nativeBaselineRemoved===material.nativeBaselineRemoved&&prior.target?.view.episodeDisplay?.episodeId===view.episodeDisplay?.episodeId){
+      const source={...this.headSource(material.nativeBaselineRemoved!),bandMm:material.bandMm};
+      if(prior.backend.attachHead?.(source,[...prior.sentRows.values()],material.uncutDistanceQuantumMm??material.pialDistanceQuantumMm,
+        !!material.nativeGapRows))prior.head=true;
+    }
+    if(prior&&(prior.direct!==direct||prior.head!==head||this.displacement&&!(view.nativeWorldV1&&view.episodeDisplay&&material.nativeCutFront))){
       // An idle worker can keep its registered pial index across a native
       // Reset. Forget all display data and row bases. The next request is
       // whole and must finish before any native successor can be installed.
       const old=prior.target;
-      const keep=!!(nativeResetBands.has(material)&&prior.nativeFront&&!head&&!prior.head&&!prior.inFlight&&
+      const keep=!!(nativeResetBands.has(material)&&prior.direct===direct&&prior.nativeFront&&!head&&!prior.head&&!prior.inFlight&&
         prior.owner===owner&&old?.view.nativeWorldV1&&old.material.subSamplesPerAxis===material.subSamplesPerAxis&&
         JSON.stringify(old.view.scene.regions)===JSON.stringify(view.scene.regions));
       // A native cut front gaining head cuts (the first scalp, bone or dura edit) needs a whole new band. Keep the
@@ -3285,14 +3300,15 @@ export class OperativeSourceScene {
         !!material.nativeCutFront&&!!view.nativeWorldV1&&!!view.episodeDisplay;
       if(handover){
         this.retiringBand=prior;
-        prior.guard?.worker.terminate();
+        prior.light?.dispose();
+        prior.guard?.worker?.terminate();
         prior.backend.dispose();
         prior.poseWorker?.worker.terminate();
         this.bandSentAt.clear();
         this.bandHeld.clear();
         this.materialBand=undefined;
       }else this.dropMaterialBand(keep);
-      if(keep)this.materialBand={head,backend:prior.backend,owner,seq:prior.seq,inFlight:0,appliedSeq:prior.seq,
+      if(keep)this.materialBand={head,direct,backend:prior.backend,owner,seq:prior.seq,inFlight:0,appliedSeq:prior.seq,
         ahead:[],target:null,sentDigest:null,record:prior.record};
     }
     if (!this.materialBand) {
@@ -3301,10 +3317,10 @@ export class OperativeSourceScene {
         labels: owner, pialRegions: [...this.brainRegions], regions: view.scene.regions.map(r => ({id: r.id, name: r.name, material: r.material})),
         outward: [...this.outwardVoxel] as [number, number, number], pial: pia && triangles ? {positions: pia.positions, normals: pia.normals, triangles} : null};
       if (head) init.head = {...this.headSource(material.nativeBaselineRemoved!), bandMm:material.bandMm};
-      const backend = materialBandBackend(init,
+      const backend = materialBandBackend(init,direct,
         (seq, result, build, merge) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build, merge); },
         (seq, cause) => { if (this.materialBand?.backend === backend) this.failMaterialBand(seq, cause); });
-      this.materialBand = {head, backend, owner, seq: 0, inFlight: 0, appliedSeq: 0, ahead: [], target: null, sentDigest: null, record: materialBandRecorder(init)};
+      this.materialBand = {head, direct, backend, owner, seq: 0, inFlight: 0, appliedSeq: 0, ahead: [], target: null, sentDigest: null, record: materialBandRecorder(init)};
     }
     return this.materialBand;
   }
@@ -3315,25 +3331,28 @@ export class OperativeSourceScene {
     const update=result.nativeUpdate,rows=view.deformation,packet=view.sourcePialBoundaryV1;
     const rest=this.voxel.get('pial')?.positions,triangles=this.surfaces.get('pial')?.triangles;
     if(!view.nativeWorldV1||!update||!rest||!triangles||!rows||mb.guardFailed||
-      typeof Worker==='undefined'||typeof window==='undefined'||useReference('native-display-cpu'))return true;
+      (!mb.direct&&(typeof Worker==='undefined'||typeof window==='undefined'))||useReference('native-display-cpu'))return true;
     const keys=displacementKeys(rows);
     if(!keys.length)return true;
     const previous=mb.guard;
     if(previous?.digest===result.digest&&previous.deformation===rows&&previous.removed===view.removed&&
       previous.packet===packet&&previous.fluid===view.fluid&&previous.wounds===view.woundsV1&&previous.coag===view.coagulationV1)return !!previous.reply;
     const stop=()=>{
-      mb.guard?.worker.terminate();mb.guard=undefined;mb.guardFailed=true;
+      mb.guard?.worker?.terminate();mb.guard=undefined;mb.guardFailed=true;
     };
     try{
       if(!mb.guard){
-        const worker=new Worker(new URL('./nativeBandPose.worker.ts',import.meta.url),{type:'module'});
-        mb.guard={worker,seq:0};
-        worker.onerror=worker.onmessageerror=()=>{
-          if(this.materialBand!==mb||mb.guard?.worker!==worker)return;
-          stop();this.onAsyncChange?.();
-        };
-        worker.postMessage({labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],
-          rest,triangles} satisfies PoseInit);
+        const init:PoseInit={labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],rest,triangles};
+        if(mb.direct)mb.guard={direct:new NativeBandPose(init),seq:0};
+        else{
+          const worker=new Worker(new URL('./nativeBandPose.worker.ts',import.meta.url),{type:'module'});
+          mb.guard={worker,seq:0};
+          worker.onerror=worker.onmessageerror=()=>{
+            if(this.materialBand!==mb||mb.guard?.worker!==worker)return;
+            stop();this.onAsyncChange?.();
+          };
+          worker.postMessage(init);
+        }
       }
       const guard=mb.guard,started=performance.now(),packed=vectorRows(rows);
       const input:PoseInput={seq:++guard.seq,keys:keys instanceof Int32Array?keys:Int32Array.from(keys),
@@ -3375,16 +3394,24 @@ export class OperativeSourceScene {
       guard.digest=result.digest;guard.removed=view.removed;guard.deformation=rows;guard.packet=packet;
       guard.reply=undefined;
       const episode=view.episodeDisplay;
-      guard.worker.onmessage=({data}:MessageEvent<PoseReply>)=>{
+      const install=(data:PoseReply)=>{
         if(this.materialBand!==mb||guard!==mb.guard||data.seq!==guard.seq)return;
         if(record&&data.liquid)installLiquid(record,data.liquid);
         if(data.sheetBoxes)guard.sheetBoxes=data.sheetBoxes;
         guard.reply=data;
         measureEpisodeField('native-pose-ready',started,{episodeId:episode?.episodeId,revision:episode?.revision,
-          workerMs:data.ms,rows:data.vertices,bytes:data.corrections.byteLength});
+          ...(guard.direct?{family:'direct'}:{workerMs:data.ms}),rows:data.vertices,bytes:data.corrections.byteLength});
+      };
+      if(guard.direct){
+        install(guard.direct.prepare(input,packed));
+        return true;
+      }
+      guard.worker!.onmessage=({data}:MessageEvent<PoseReply>)=>{
+        if(this.materialBand!==mb||guard!==mb.guard||data.seq!==guard.seq)return;
+        install(data);
         this.onAsyncChange?.();
       };
-      guard.worker.postMessage(input,packed?[]:[input.values.buffer as ArrayBuffer]);
+      guard.worker!.postMessage(input,packed?[]:[input.values.buffer as ArrayBuffer]);
       return false;
     }catch{stop();return true;}
   }
@@ -3401,6 +3428,10 @@ export class OperativeSourceScene {
       mb.target??={view,material};
       mb.ahead=[material.bandDigest];
       this.sendMaterialBand(material,view,true);
+      if(mb.direct){
+        if(mb.held?.result.digest!==material.bandDigest)throw Error('Native first surface does not match its unit');
+        return this.prepareNativePose(mb,view,mb.held.result);
+      }
     }
     return false;
   }
@@ -3576,7 +3607,7 @@ export class OperativeSourceScene {
       mb.held = {seq, result, build, merge, at: performance.now()};
       this.bandHeld.clear();
       this.bandHeld.set(seq, {sent, firstSentAt, baseSeq});
-      if(sent?.cortical)this.onAsyncChange?.();
+      if(sent?.cortical&&!mb.direct)this.onAsyncChange?.();
       return;
     }
     if (superseded && mb.target.material.nativeCutFront) {
@@ -3607,14 +3638,25 @@ export class OperativeSourceScene {
     mb.resultSeq=seq;
     mb.resultBaseSeq=timing?.baseSeq;
     this.poseMaterialBand();
+    if(mb.direct&&result.nativeUpdate){
+      const schedule=(key:number,part?:MaterialBandResult|null,g?:THREE.BufferGeometry)=>{
+        if(part?.probes){
+          mb.light??=new NativeWallLight({shape:this.shape,labels:mb.owner,regions:mb.target!.view.scene.regions},()=>this.onLightChange?.());
+        }
+        mb.light?.replace(key,seq,g,part?.probes);
+        if(part)part.probes=undefined;
+      };
+      if(result.nativeUpdate.rim)schedule(-1,result,mb.wall?.mesh.geometry);
+      for(const [key,part] of result.nativeUpdate.tiles)schedule(key,part,mb.tiles?.get(key)?.piece.mesh.geometry);
+    }
     const {stats} = result;
     this.materialBandStats = {rows: stats.rows, shellCells: stats.shellCells, vertices: stats.vertices, wallTriangles: stats.wallTriangles,
       patchTriangles: stats.patchTriangles, hiddenTriangles: stats.hiddenTriangles, weldTriangles: stats.weldTriangles, pialLoops: stats.pialLoops,
       rimVertices: stats.rimVertices ?? 0, rimFallbacks: stats.rimFallbacks ?? 0, rimEstimatedNormals: stats.rimEstimatedNormals ?? 0,
       wallLoops: stats.wallLoops, weldedLoops: stats.weldedLoops, flippedLoops: stats.flippedLoops, carvedSamples: stats.carvedSamples,
       depthQueries: stats.depthQueries, piaVsFieldN: stats.piaVsField.n, piaVsFieldP95Mm: stats.piaVsField.p95 ?? NaN, piaVsFieldMaxMm: stats.piaVsField.max ?? NaN,
-      workerMs: stats.ms.total, mainApplyMs: performance.now() - started, updates: (this.materialBandStats?.updates ?? 0) + 1};
-    const entry: SourceAsyncEntry = {kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), workerMs: stats.ms.total, phases: {...stats.ms},
+      workerMs: mb.direct?0:stats.ms.total, mainApplyMs: performance.now() - started, updates: (this.materialBandStats?.updates ?? 0) + 1};
+    const entry: SourceAsyncEntry = {kind: 'band', outcome: 'applied', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now(), ...(mb.direct?{firstSurfaceMs:stats.ms.total}:{workerMs:stats.ms.total}), phases: {...stats.ms},
       mainMs: performance.now() - started, vertices: stats.vertices, triangles: stats.wallTriangles, cells: stats.rows, rebuilt: 'mesh',
       latticePoints: stats.latticePoints, shellCells: stats.shellCells, depthQueries: stats.depthQueries, superseded, digest: result.digest,
       ...(stats.nativeCache ? {nativeCache: stats.nativeCache} : {}),
@@ -3630,7 +3672,7 @@ export class OperativeSourceScene {
     this.sendMaterialBand();
     // The renderer's follow-up (layers on the cavity floor, field appearance): timed for the gate, after `doneAt`.
     const followed = performance.now();
-    this.onAsyncChange?.();
+    if(!mb.direct)this.onAsyncChange?.();
     entry.followMs = performance.now() - followed;
   }
   private queueMaterialWallPose(mb: MaterialBandState, target: BandPoseTarget, view: SurgicalView, pial?:PialSource) {
@@ -3751,7 +3793,7 @@ export class OperativeSourceScene {
     if(field&&resolved){
       field.adopt(resolved.corrections,this.voxel.get('pial')!.positions,this.surfaces.get('pial')!.triangles);
       measureEpisodeField('native-protect',stageAt,{...trace,rows:resolved.vertices,bytes:resolved.corrections.byteLength,
-        workerMs:resolved.ms});
+        ...(guard?.direct?{family:'direct'}:{workerMs:resolved.ms})});
     }else if(field){
       const pieces=[result.nativeUpdate?.rim?result:drawn?.result??result];
       const incoming=result!==drawn?.result?result.nativeUpdate?.tiles:undefined;
@@ -3931,7 +3973,9 @@ export class OperativeSourceScene {
         if(old){this.removePiece(old.piece,true);held.delete(key);}
         continue;
       }
-      const {wall,top}=materialWallGeometry(tile,transport,grid,[...this.outwardVoxel],spacing,this.shape,undefined,undefined,field?.pose(tile));
+      const {wall,top}=materialWallGeometry(tile,transport,grid,[...this.outwardVoxel],spacing,this.shape,undefined,undefined,mb.direct&&this.displacement?.lazyRim?
+        {current:new Float32Array(0),motion:new Float32Array(4*tile.owners.length),posedNormal:new Float32Array(tile.normals.length),
+          bound:tile.owners.length,boundNodes:0}:field?.pose(tile));
       const depth=wall.getAttribute('cavityDepth');
       if(!tile.depthMm&&Number.isFinite(top)&&mb.mouth!==undefined)for(let i=0;i<depth.count;i++)depth.setX(i,depth.getX(i)+(mb.mouth-top)*spacing);
       if(old){
@@ -3972,6 +4016,7 @@ export class OperativeSourceScene {
   /** Measurements of the last applied field update (cells changed, chunks, worker and main-thread ms, bytes). */
   fieldWallStats: Record<string, number> | null = null;
   /** Called when an asynchronous field-wall update has been applied (the renderer redraws and re-syncs). */
+  onLightChange?:()=>void;
   onAsyncChange?: () => void;
   private dropFieldWall() {
     const fw = this.fieldWall!;

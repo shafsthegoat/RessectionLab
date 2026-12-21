@@ -16458,3 +16458,99 @@ in the held cut, brain none. After the bounded retry the two starts
 sagged 1.244 and 0.654 mm dry and remained awake. Forced failures
 covered the last active-set change, an inverted Ogden trial, held
 stress relaxation, a layer pair and the second half of free fall.
+
+## First drawn contact (A14, December 20)
+
+For each native cut the first draw already has the registered cortical
+rim, signed interior crossings, head openings, liquid and grip, and
+the geometry of the wet film and coat. Only a secondary wall colour
+probe can follow. [Construction and comparisons](../desktop/src/viewer/README.md)
+cover the same physical snapshot with no prediction. All prior CPU
+and worker paths remain selectable. A4 still requires a matching
+physical change in a completed frame. The two additional delivery
+columns time the synchronous first surface and pose. As with the
+worker and install, these overlap the apply-to-frame interval.
+
+**First frame.** Export `fff1274b`, native SHA-256
+`89e7c568516bfb44bc97c508289d43abdb588e8ad22420fd4db71b89c9b6deed`,
+120 gravity and rigid checks, build load 10.69 → 5.91, swap 2125 MiB.
+Hidden mixed, no recording, one credit. The first probe ran the earlier
+complete builder and ordered pose locally. At 1440 × 900 over 160 s
+with CPU profiling, load 5.91 → 6.80, swap 2125 → 2125 MiB, indicative,
+45.5 fps, worst active 10 s 33.8. Over 46.5 s of cut and hold-cut
+phases the page spent 703 ms/s busy, including 104 in building,
+119 in the pose solver (59 guard), 132 in scene install and 175
+submitting frames. The trace field named worker in that probe was
+the synchronous build. The 725 changed-wall installs took 5.3/15.5 ms
+p50/p95. Counting synchronous build and pose as well gives 19/50 ms.
+From completing the build to starting the pose took another 5.1/33.9 ms.
+A wall revision had no completed frame of its own 23 times. In 7,256
+comparable completed frames the wall matched the pose. Contact
+cut effect to fence was 89/176 ms (14 inputs), first contact p95
+655 ms (13). The scissors step timed out waiting for outflow.
+
+The second build uses a fixed-size edge and node table inside each
+changed block, a scalar Kuhn walk for the registered clip, exact
+shared zeros and normals and a background second illumination probe.
+The worker has no position or index output. The first wall at the
+previous probe's resolution and the reference have identical geometry
+at 40,376 vertices across 192 updates in two progressive fixtures.
+The new head layer can reuse the cortical row base. Low coverage and
+vessel-labelled probes finish directly. With all worker replies
+withheld, a native opening, another cut and a re-pose still install
+synchronously. The earlier worker route is `native-worker-first`.
+
+**item1, 600 s**, load 6.65 → 4.27, swap 2125.12M → 2125.12M.
+Programme PASS, indicative True. Completed
+37.2 fps, worst active 10 s 15.8.
+Tick 40.0 Hz, worst 23.0, tick p95 26.3 ms,
+backlog growing False. Tool/physical p95 408/475 ms,
+first/subsequent 228/596 ms. Lost 0, unexplained 10,
+stale 1,383 of 22,371. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes +87.7/+6.8/-14.8/+11.5/+9.8 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 537 | 3.8/13.9 |
+| 50–99 | 508 | 5.9/14.9 |
+| 100–149 | 395 | 7.4/19.3 |
+| 150–199 | 191 | 9.1/42.2 |
+| 200–299 | 43 | 17.0/39.9 |
+| 300–99999 | 262 | 6.1/24.0 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item1 (52) |
+|---|---:|
+| Input to tick | 18.9/62/112 |
+| Applying tick | 21/61/92 |
+| To effect tick | 0/0/0 |
+| Effect to send | 15.5/92/399 |
+| Of which credit wait | 14.4/86/397 |
+| Later unit drawn | 0/0/133 |
+| IPC | 5.4/19.1/25 |
+| Decode | 1/1.9/6 |
+| Band worker | –/–/– |
+| First surface | 9/57/261 |
+| First pose | 12.5/34/50 |
+| Install | 7.4/28/36 |
+| Apply to frame | 47/113/330 |
+| Frame to submit | 3.3/23/34 |
+| Fence | 34/76/316 |
+| Effect to fence | 117/397/687 |
+| Total | 165/447/777 |
+
+At 300 or more tiles the pose alone took 27/40.8 ms p50/p95.
+First surface plus pose and install grew from 11.8/33.2 at under
+50 tiles to 40.9/104.3 ms. The session reached 460 tiles, the A13
+comparison 201, so the trials differ in work. Backing storage grew
+90.5 MiB/min. Of 22,371 completed frames, all 22,336 paired frames
+agreed on wall and pose, 35 had no pair. Of 1,936 wall changes,
+23 had no completed draw at their own revision. These two attempts
+leave the frame and delay gates **FAIL**. Keep the fast A13 route
+as default and the measured direct route opt-in with
+`RESECTIONLAB_REFERENCE_PATHS=native-first-surface`. The measurements
+preceded the selector change. Options include moving the coupled
+edge projection to persistent storage, or drawing crossing cubes
+as instanced tetrahedra with the registered rim still supplied exactly.
+The latter needs a second proof for clipping, creases and seams.

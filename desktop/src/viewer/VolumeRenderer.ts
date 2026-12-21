@@ -2277,6 +2277,7 @@ export class VolumeRenderer {
     // layers drawn on the cavity floor (pool, wet coat).
     let warmedWall=false;
     scene.onMaterialBandError = message => this.onError(message);
+    scene.onLightChange=()=>{if(this.sourceScene===scene)this.requestRender();};
     scene.onAsyncChange=()=>{
       if(this.sourceScene!==scene)return;
       const cortical=this.pendingCorticalState;

@@ -187,8 +187,47 @@ uses the far end of the same atlas for the accepted residuals. Its base
 moves when the texture grows. The registered UNKNOWN flag depends only on
 the mask and the active support. It stays resident through residual changes.
 
-For a tiled native cut, the band retains the installation credit through
-a second worker reply ([NativeBandPose](nativeBandPose.ts)). It keeps
+**Ordered native first frame (A14).** Opt in with
+`RESECTIONLAB_REFERENCE_PATHS=native-first-surface`. The default stays
+on A13 because the synchronous guard can stall a late cut.
+The source scene prepares a complete
+unit before admission. [The clip](nativeFrontTiles.ts) and the
+[interior surface](nativeSampleSurface.ts) read the same signed 4³ samples
+per cell. Texture clipping alone would leave a hole without a floor.
+The direct path visits the same six tetrahedra in each crossing cube,
+deduplicates exact zeros, bisects each supported crease and winds faces
+using double-precision rest positions. A cube meeting the pia goes
+through the full registered restriction, loop walk and weld. The first
+scalp, skull or dura edit can attach [head cuts](nativeHeadBand.ts)
+to the existing cortical row base within the same episode and baseline.
+
+The [pose solver](nativeBandPose.ts) runs locally for that unit, including
+the coupled edge guard, wet faces, clot blocks and ordered liquid slabs.
+The hands, grip, registered surfaces and displacement texture all use
+that same snapshot. No contact is predicted and no intermediate frame
+is interpolated between ticks. The full geometry of the film and coat
+follows the floor from the first draw. Only a small secondary wall
+colour contribution can arrive later. The first tissue probe is the
+ordinary trilinear sample 0.35 cells into retained tissue. With less
+than 99% label support or a nonzero vessel weight both probes are
+immediate. Otherwise the [lighting worker](nativeWallLight.worker.ts)
+can finish the coverage-weighted one-cell probe. Its result can write
+only tint and tissue weights. The current block generation owns those
+writes. A pose change reuses the block. A replacement, removal or Reset
+invalidates the old address, even on identical coordinates.
+
+For a fixed pose the displacement between the first and refined surfaces
+is therefore **zero everywhere**, including triangle interiors. The
+[index and vertex checks](nativeRim.test.mjs) compare every position,
+index, weight, owner, normal, patch and clip row with the earlier builder
+under advancing and receding cuts. The [first-frame test](materialBoundarySurface.test.mjs)
+withholds every worker reply. [Head tests](nativeHeadBand.test.mjs)
+compare a new opening with a fresh build. [Colour tests](cavityTissue.test.mjs)
+check the refined values against the full calculation. For the timings
+and paired images see [A14](../../../docs/rehearsal-performance.md#first-drawn-contact-a14-december-20).
+
+The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
+retains the installation credit through a second worker reply ([NativeBandPose](nativeBandPose.ts)). It keeps
 the ordered rest blocks, filters the V5 field and applies the coupled
 edge guard. Each corrected rest point carries the foot, bend and length
 limit of its last projection. The shader applies that limit at every
@@ -222,7 +261,7 @@ to compare with serial guard, patch, film, coat and accepted motion.
 [Guard and weld tests](nativeRim.test.mjs), [film tests](cavityWallFinish.test.mjs)
 and [shared texture tests](acceptedSurfaceMotion.test.mjs) exercise these paths.
 
-A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
+On the worker-first path a native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
 bone or dura edit beyond the baseline. That needs a whole new band. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result
 draws. `dropRetiringBand` then removes it in the same task. Dropping it first left the

@@ -1384,3 +1384,45 @@ test('same-sized native wall buffers survive replacement, including pending subr
   assert.equal(c.index.count,6);
   assert.equal(c.getAttribute('position').getX(1),3);
 });
+
+test('ordered native cut, re-pose and liquid admit the complete sample without a worker reply',()=>{
+  const previousRefs=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  process.env.RESECTIONLAB_REFERENCE_PATHS='native-first-surface';
+  const scene=materialScene(),base=materialView('native'),worker=globalThis.Worker;
+  const requests=[];
+  globalThis.Worker=class {
+    constructor(url){requests.push(url.pathname);}
+    postMessage(){}
+    terminate(){}
+  };
+  const sample=(revision,radius,offset)=>({...base,stateId:'episode:direct:'+revision+':state',
+    nativeWorldV1:{},episodeDisplay:{episodeId:'direct',revision,corticalRevision:revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1,bandDigest:'r'+radius,
+      rows:carveRows({centre:[7,7,7],radius,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})},
+    deformation:{[id(7,7,6)]:[offset,0,0]},fluid:{[id(7,7,7)]:.5}});
+  try{
+    let clip,old;
+    for(const view of [sample(1,1.5,.1),sample(2,1.8,.15),sample(3,1.8,.2)]){
+      assert.equal(scene.prepareCorticalBand(view),true);
+      if(old)assert.equal(scene.materialBandParts.result,old);
+      scene.update(view);
+      const result=scene.materialBandParts.result;
+      assert.equal(result.digest,view.materialBoundaryV1.bandDigest);
+      assert.equal(scene.episodeWallStatus.wallRevision,view.episodeDisplay.revision);
+      assert.ok(scene.materialBand.guard.reply);
+      assert.equal(scene.materialBand.guard.deformation,view.deformation);
+      assert.equal(scene.materialBand.guard.fluid,view.fluid);
+      assert.ok(scene.materialBand.tiles.size>0);
+      const pixels=scene.cavity.uniforms.uCavity.value.image.data.slice();
+      if(view.episodeDisplay.revision===2)assert.notDeepEqual(pixels,clip);
+      if(view.episodeDisplay.revision===3){assert.equal(result,old);assert.deepEqual(pixels,clip);}
+      clip=pixels;old=result;
+    }
+    assert.ok(requests.every(url=>url.endsWith('nativeWallLight.worker.ts')));
+  }finally{
+    scene.dispose();
+    if(previousRefs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    else process.env.RESECTIONLAB_REFERENCE_PATHS=previousRefs;
+    if(worker===undefined)delete globalThis.Worker;else globalThis.Worker=worker;
+  }
+});

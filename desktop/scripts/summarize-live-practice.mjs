@@ -190,6 +190,7 @@ function deliveryStages(trace, meter = 'matches') {
       }
     }
     const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
+    const directPoses = latency.stages.filter(s => s.stage === 'native-pose-ready' && s.family === 'direct' && s.episodeId === e.episodeId);
     const installed = new Map(latency.stages.filter(s => s.stage === 'unit-install' && s.episodeId === e.episodeId)
       .map(s => [s.revision, s.at + s.ms]));
     for (const input of inputs.filter(i => i.episode === e.episodeId && i[key('classification')] === 'applied')) {
@@ -237,7 +238,9 @@ function deliveryStages(trace, meter = 'matches') {
         priorCredit: blocked, afterCredit: blocked != null ? waitForUnit - blocked : null, laterField,
         laterPose: field ? null : h.effectToDrawnPosePublish ?? laterUnit, encode: field ? publication?.fieldMs : publication?.poseMs,
         pipe: h.publishToMain, relay: h.mainToRenderer, decode: field ? h.fieldToApply : h.poseToAdmission,
-        worker: band?.workerMs, install: install?.ms, readyToFrame: h.readyToFrameStart, installedToFrame,
+        worker: band?.workerMs, firstSurface: band?.firstSurfaceMs,
+        firstPose: directPoses.find(i => i.revision === (field ? fieldRevision : poseRevision) && i.at <= s.submittedAt)?.ms,
+        install: install?.ms, readyToFrame: h.readyToFrameStart, installedToFrame,
         submit: h.frameCpu, fence: h.submitToFence,
         effectToFence: effectEnd != null && latency.clock?.valid && s.fenceAt != null
           ? s.fenceAt + latency.clock.offset - effectEnd : null, total: match.ms,

@@ -50,3 +50,25 @@ test('per-vertex attributes: ivory white matter is lighter than the cortical rib
   assert.ok(lum(1) > 1.6 * lum(0), 'white matter clearly lighter');
   for (let v = 0; v < 2; v++) assert.ok(Math.abs(tissue[4 * v] + tissue[4 * v + 1] + tissue[4 * v + 2] + tissue[4 * v + 3] - 1) < 1e-3);
 });
+
+test('native first surface uses the full colour at a gap and on vessels, deep lighting finishes at reference precision',async()=>{
+  const {DeepProbes,finishProbes}=await import('./cavityTissue.ts');
+  const shape=[16,16,16],labels=Uint16Array.from({length:4096},(_,i)=>i%16<3?0:i%16===14?21:(i>>8)<8?7:19);
+  const field=new TissueClassField(labels,shape,regions),positions=[],normals=[];
+  for(let z=1;z<14;z+=.125){
+    positions.push(7.6,8,z);normals.push(1,0,.1);
+  }
+  const p=Float32Array.from(positions),n=Float32Array.from(normals),probes=new DeepProbes(p.length/3);
+  const first=wallTissueAttributes(field,p,n,undefined,undefined,true,probes);
+  const ref=wallTissueAttributes(field,p,n,undefined,undefined,true);
+  assert.ok(probes.count>0);
+  const reply=finishProbes(field,probes.samples,probes.count);
+  for(let i=0;i<probes.count;i++){
+    const v=probes.indices[i];
+    assert.ok(p[3*v+2]>3&&p[3*v+2]<11);
+    for(let c=0;c<4;c++)assert.ok(Math.abs(first.tissue[4*v+c]-ref.tissue[4*v+c])<.01001);
+    first.tint.set(reply.tint.subarray(3*i,3*i+3),3*v);
+    first.tissue.set(reply.tissue.subarray(4*i,4*i+4),4*v);
+  }
+  assert.deepEqual(first,ref);
+});

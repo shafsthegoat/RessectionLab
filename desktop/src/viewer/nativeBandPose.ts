@@ -70,7 +70,7 @@ export class NativeBandPose {
     this.tiles.forEach(visit);
     return floor;
   }
-  prepare(input:PoseInput):PoseReply{
+  prepare(input:PoseInput,packed?:VectorRows):PoseReply{
     const start=performance.now();
     const {seq,keys,values,tiles,removed,packet}=input;
     if(input.reset)this.tiles.clear();
@@ -81,7 +81,7 @@ export class NativeBandPose {
       if(wall)this.tiles.set(id,wall);
     }
     if(!this.rim)throw Error('Native motion missing rim');
-    this.packed=new VectorRows(keys,values,this.packed);
+    this.packed=packed??new VectorRows(keys,values,this.packed);
     const field=this.field;
     if(removed){
       const before=this.removed,after=this.removed=new Set(removed),changed:number[]=[];

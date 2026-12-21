@@ -123,20 +123,29 @@ export class TissueClassField {
     }
     return out;
   }
+  /** Finish a supported, full-resolution surface sample with the usual
+   * coverage-weighted probe one cell into the material. */
+  finishNative(x:number,y:number,z:number,out:Float32Array,sum:number){
+    const deeper=this.sample(x,y,z,this.deeper,true);
+    const gain=1-sum/this.mass;
+    for(let c=0;c<K;c++){out[c]+=gain*deeper[c];sum+=gain*deeper[c];}
+    const grey=Math.max(0,.05*this.mass-sum);
+    out[TISSUE_CLASSES.indexOf('grey')]+=grey;
+    return sum+grey;
+  }
   /** Sharpened, normalised class weights at the wall point `p` with tissue-side unit normal `q` (voxel units);
    * false where no tissue label is near (the caller keeps its fallback). */
-  weights(px: number, py: number, pz: number, qx: number, qy: number, qz: number, out: Float32Array, nativeFront = false) {
+  weights(px: number, py: number, pz: number, qx: number, qy: number, qz: number, out: Float32Array, nativeFront = false, pending?:DeepProbes) {
     if (nativeFront) {
       // Keep the label field continuous even where the retained side has little support.
       // A second, deeper probe fades in as the first loses coverage.
       this.sample(px + TISSUE_PROBE_CELLS*qx, py + TISSUE_PROBE_CELLS*qy, pz + TISSUE_PROBE_CELLS*qz, out, true);
       let sum = out.reduce((s, w) => s + w, 0);
       if (sum < this.mass) {
-        const deeper = this.sample(px + qx, py + qy, pz + qz, this.deeper, true);
-        const gain = 1 - sum / this.mass;
-        for (let c = 0; c < K; c++) { out[c] += gain * deeper[c]; sum += gain * deeper[c]; }
-        const grey = Math.max(0, .05 * this.mass - sum);
-        out[TISSUE_CLASSES.indexOf('grey')] += grey; sum += grey;
+        // Only a small illumination correction may lag. At gaps or
+        // weak label support always do both probes on the first frame.
+        if(pending&&sum>=.99*this.mass&&out[4]===0)pending.add(px+qx,py+qy,pz+qz,out);
+        else sum=this.finishNative(px+qx,py+qy,pz+qz,out,sum);
       }
       for (let c = 0; c < K; c++) out[c] /= sum;
       return true;
@@ -166,15 +175,52 @@ export const WALL_TISSUE_LINEAR = TISSUE_CLASSES.map(c => linearOf(WALL_TISSUE_S
 /** Per-vertex tint (linear RGB, 3 per vertex) and tissue weights (white, grey, rim, core: 4 per vertex; vessel
  * is the remainder) of wall vertices; `normals` point into the retained tissue. */
 export function wallTissueAttributes(field: TissueClassField, positions: Float32Array, normals: Float32Array,
-  tint = new Float32Array(positions.length), tissue = new Float32Array(positions.length / 3 * 4), nativeFront = false) {
+  tint = new Float32Array(positions.length), tissue = new Float32Array(positions.length / 3 * 4), nativeFront = false, pending?:DeepProbes) {
   const w = new Float32Array(K), count = positions.length / 3, fallback = TISSUE_CLASSES.indexOf('grey');
   for (let v = 0; v < count; v++) {
     const qx = normals[3 * v], qy = normals[3 * v + 1], qz = normals[3 * v + 2], l = Math.hypot(qx, qy, qz) || 1;
-    if (!field.weights(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2], qx / l, qy / l, qz / l, w, nativeFront)) { w.fill(0); w[fallback] = 1; }
+    if(pending)pending.vertex=v;
+    if (!field.weights(positions[3 * v], positions[3 * v + 1], positions[3 * v + 2], qx / l, qy / l, qz / l, w, nativeFront,pending)) { w.fill(0); w[fallback] = 1; }
+    writeTissue(w,v,tint,tissue);
+  }
+  return {tint, tissue};
+}
+
+function writeTissue(w:Float32Array,v:number,tint:Float32Array,tissue:Float32Array){
     let r = 0, g = 0, b = 0;
     for (let c = 0; c < K; c++) { const col = WALL_TISSUE_LINEAR[c]; r += w[c] * col[0]; g += w[c] * col[1]; b += w[c] * col[2]; }
     tint[3 * v] = r; tint[3 * v + 1] = g; tint[3 * v + 2] = b;
     for (let c = 0; c < 4; c++) tissue[4 * v + c] = w[c];
+}
+
+/** The only deferred part of the native first surface. The worker sees
+ * rest-space lighting probes. It cannot change any physical attribute. */
+export class DeepProbes {
+  vertex=0;
+  count=0;
+  readonly indices:Uint32Array;
+  readonly samples:Float64Array;
+  constructor(size:number){
+    this.indices=new Uint32Array(size);
+    this.samples=new Float64Array(8*size);
   }
-  return {tint, tissue};
+  add(x:number,y:number,z:number,w:Float32Array){
+    const i=this.count++,at=8*i;
+    this.indices[i]=this.vertex;
+    this.samples[at]=x;this.samples[at+1]=y;this.samples[at+2]=z;
+    this.samples.set(w,at+3);
+  }
+}
+
+export function finishProbes(field:TissueClassField,samples:Float64Array,count:number){
+  const tint=new Float32Array(3*count),tissue=new Float32Array(4*count),w=new Float32Array(K);
+  for(let i=0;i<count;i++){
+    const k=8*i;
+    let sum=0;
+    for(let j=0;j<K;j++){w[j]=samples[k+3+j];sum+=w[j];}
+    sum=field.finishNative(samples[k],samples[k+1],samples[k+2],w,sum);
+    for(let j=0;j<K;j++)w[j]/=sum;
+    writeTissue(w,i,tint,tissue);
+  }
+  return {tint,tissue};
 }

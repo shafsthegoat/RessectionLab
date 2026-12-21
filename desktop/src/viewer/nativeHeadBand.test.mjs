@@ -372,3 +372,20 @@ test('a native band that gains head cuts keeps its drawn band until the new band
     assert.deepEqual(drawn(live),drawn(fresh));
   } finally {live.dispose();fresh.dispose();}
 });
+
+test('first head edit with the same baseline reuses the direct cortex and matches every fresh head column',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const init={...base,pialRegions:[],regions,pial:null},head={...source,bandMm:2};
+  const core=new MaterialBandCore(init,false,true);
+  const start=rows.filter(r=>!r[2]);
+  const request={nativeFront:true,quantumMm:quantum,rows:start,digest:'start'};
+  core.build(request);
+  const before=core.native;
+  assert.equal(core.attachHead(head,start,quantum,false),true);
+  assert.equal(init.head,undefined);
+  const result=core.apply({set:rows.filter(r=>r[2]),drop:[],quantumMm:quantum,digest:'cut'});
+  assert.equal(core.native,before);
+  const fresh=new MaterialBandCore({...init,head}).build({...request,rows,digest:'cut'});
+  assert.ok(result.nativeUpdate.head.size>=3);
+  assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
+});

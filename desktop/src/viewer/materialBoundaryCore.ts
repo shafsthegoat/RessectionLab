@@ -1,6 +1,6 @@
 /** The material-boundary cut (wall, pial patch, weld) with the wall's per-vertex tissue attributes, for a worker. */
 import {buildMaterialBand,labelBoundaryRow, MaterialBandBuilder, type BandBase, type BandEdit, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
-import {TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
+import {DeepProbes,TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
 import {NativeHeadCuts, buildHeadCuts, corticalRows, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeFrontTiles, type NativeUpdate} from './nativeFrontTiles.ts';
@@ -19,7 +19,7 @@ export interface MaterialBandInit {
 export interface MaterialBandRequest {nativeFront?:boolean; nativeGapRows?:boolean; uncutQuantumMm?: number; rows: MaterialBoundaryRow[]; quantumMm: number; digest: string; law?: string}
 /** Row edits against the rows of the core's last request (`MaterialBandBuilder`), for the band of `digest`. */
 export type MaterialBandEdit = BandEdit & {digest: string};
-export type MaterialBandResult = BandSurface & {depthMm?:Float32Array; nativeUpdate?:NativeUpdate; headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
+export type MaterialBandResult = BandSurface & {probes?:DeepProbes;depthMm?:Float32Array; nativeUpdate?:NativeUpdate; headCuts?: HeadCut[]; digest: string; tint: Float32Array; tissue: Float32Array};
 
 /** Labels the band surface draws: brain parenchyma, tumour and vessels. Scalp, bone and the dura have their own
  * layers (and the craniotomy removed them whole), so inside the band they are outside the drawn material. */
@@ -35,12 +35,26 @@ export class MaterialBandCore {
   private depthIndex?: PialDepthIndex;
   private tissueField?: TissueClassField;
   private readonly compactNativeRim:boolean;
-  constructor(init: MaterialBandInit, compactNativeRim=false) {
+  private readonly direct:boolean;
+  private readonly refine:boolean;
+  constructor(init: MaterialBandInit, compactNativeRim=false, direct=false, refine=false) {
+    this.refine=refine;
+    this.direct=direct;
     this.compactNativeRim=compactNativeRim;
-    this.init = init; this.regions = new Set(init.pialRegions); this.brain = brainLabelsOf(init.regions); }
+    this.init = direct?{...init}:init; this.regions = new Set(init.pialRegions); this.brain = brainLabelsOf(init.regions); }
   private builder?: MaterialBandBuilder;
   private native?: NativeFrontTiles;
   private head?:NativeHeadCuts;
+  /** A native scalp, skull or dura edit can arrive after cortical
+   * cutting. Index the existing row base once, including companion
+   * distances. The next edit is relative to that exact same base. */
+  attachHead(source:NonNullable<MaterialBandInit['head']>,rows:MaterialBoundaryRow[],quantum:number,gaps:boolean){
+    if(!this.direct||!this.native||this.head||this.stagedNative)return false;
+    this.init.head=source;
+    this.head=new NativeHeadCuts(this.base(),source,this.init.regions,quantum,gaps);
+    this.head.stage({set:rows,drop:[]});
+    return true;
+  }
   private stagedNative=false;
   private nativeBuild?:MaterialBandBuilder['last'];
   private nativeTissue=new Map<number,MaterialBandCore['tissueHeld']>();
@@ -84,7 +98,7 @@ export class MaterialBandCore {
     this.head=undefined;
     if(request.nativeFront){
       const base=this.base();
-      this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows,options.reference);
+      this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows,options.reference,this.direct);
       if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows);
       this.stage({set:request.rows,drop:[],quantumMm:request.quantumMm,digest:request.digest});
       return this.finishNative(request.digest);
@@ -158,10 +172,21 @@ export class MaterialBandCore {
       }
       missing.push(v);
     }
+    let probes:DeepProbes|undefined;
     if (missing.length) {
       const m = missing.length, mp = new Float32Array(3 * m), mn = new Float32Array(3 * m);
       for (let j = 0; j < m; j++) for (let k = 0; k < 3; k++) { mp[3 * j + k] = positions[3 * missing[j] + k]; mn[3 * j + k] = -normals[3 * missing[j] + k]; }
-      const out = wallTissueAttributes(this.tissueField, mp, mn, undefined, undefined, surface.nativeFront);
+      if(this.refine&&surface.nativeFront)probes=new DeepProbes(m);
+      const out = wallTissueAttributes(this.tissueField, mp, mn, undefined, undefined, surface.nativeFront,probes);
+      if(probes?.count){
+        // Until refined, do not reuse a provisional tint on a later edit.
+        for(let i=0;i<probes.count;i++){
+          const v=probes.indices[i]=missing[probes.indices[i]];
+          let h=0;
+          for(let k=0;k<3;k++){h=Math.imul(h^P[3*v+k],0x9e3779b1);h=Math.imul(h^N[3*v+k],0x85ebca6b);}
+          slot.delete(h>>>1);
+        }
+      }else probes=undefined;
       for (let j = 0; j < m; j++) {
         const v = missing[j];
         for (let k = 0; k < 3; k++) tint[3 * v + k] = out.tint[3 * j + k];
@@ -175,6 +200,6 @@ export class MaterialBandCore {
     this.tissueHeld = {slot, keys, values};
     surface.stats.ms.tissue = performance.now() - t0;
     surface.stats.reuse && (surface.stats.reuse.tissue = [count - missing.length, missing.length]);
-    return {...surface, digest, tint, tissue};
+    return {...surface, digest, tint, tissue, ...(probes?{probes}:{})};
   }
 }
