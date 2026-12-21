@@ -2202,6 +2202,17 @@ def test_f7_a_carried_pool_restores_and_continues_to_the_same_digest():
             other.restore(snap)
             f7_ticks(other, ticks)
             assert other.digest() == digest
+    # inside the entry window a restore must continue the quiet count (it once restarted it: the restored first tick looked like a
+    # changed grid), tick by tick
+    twin, again = f7_pool(), f7_pool()
+    f7_ticks(twin, 20)
+    f7_ticks(again, 20)
+    other = f7_pool()
+    other.restore(again.snapshot())
+    for _ in range(25):
+        twin.tick()
+        other.tick()
+        assert twin.fluid.steady_ticks == other.fluid.steady_ticks and twin.digest() == other.digest()
 
 
 def test_f7_old_scenes_and_reference_paths_keep_the_present_law(monkeypatch):

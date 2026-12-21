@@ -747,7 +747,9 @@ void Fluid::restored(World& world) {
     regionValid_ = false;
     // F7: a restored hold stays a hold: the uninterrupted run carries the pool on, so a restore must not wake and solve it.
     rest_ = steadyHold_;
-    if (steadyHold_ && world.find<MaterialGrid>()) restRevision_ = world.find<MaterialGrid>()->revision();
+    // A world that declares the steady revision counts its entry window across a restore: the grid is the one the archive carried, so
+    // the restored first tick is not "a changed grid" (revision 0 keeps its old rule, bit for bit).
+    if ((steadyHold_ || steadyRevision_ >= 1) && world.find<MaterialGrid>()) restRevision_ = world.find<MaterialGrid>()->revision();
     published_ = false;
     dirty_.clear();
     publishedDamage_.clear();
