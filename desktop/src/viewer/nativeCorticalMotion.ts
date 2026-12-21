@@ -34,6 +34,10 @@ let nextPass=0;
 class Corner extends Vector3 {
   pass=0;
   delta=new Vector3();
+  cube?:Vector3[];
+  clampDelta?:Vector3;
+  pins=0;
+  next?:Corner;
   // The same rest position as an array: sampling and correction lookups read it inside the callee, because doubles
   // passed as arguments to a call that is not inlined are boxed (A12).
   readonly at=new Float64Array(3);
@@ -41,16 +45,79 @@ class Corner extends Vector3 {
 }
 type Sliver={a:Corner;b:Corner;c:Corner;t:number;limit:number;normal?:Vector3};
 const constraints=new WeakMap<Float32Array,Sliver[]>();
+
+/** One rest point for every exact XYZ, including across block seams.
+ * Cube entries are the stable tent vectors refreshed by update/retain.
+ * Only the addresses are cached. Each pass samples fresh displacements
+ * and applies the same ordered clamps as the independent tile path. */
+class GuardBlocks {
+  private points=new Map<number,Corner>();
+  private blocks=new Map<Float32Array,{list:Sliver[];stamp:number}>();
+  private spare:Corner[]=[];
+  private stamp=0;
+  private key(p:Vector3){
+    return Math.imul(Math.floor(p.x*65536),73856093)^Math.imul(Math.floor(p.y*65536),19349663)^
+      Math.imul(Math.floor(p.z*65536),83492791);
+  }
+  pin(p:Vector3,field:NativeCorticalMotion){
+    const key=this.key(p),head=this.points.get(key);
+    for(let q=head;q;q=q.next)if(q.equals(p)){q.pins++;return q;}
+    const c=(this.spare.pop()??new Corner()).place(p);
+    c.cube=field.cube(Math.floor(p.x),Math.floor(p.y),Math.floor(p.z));
+    c.pins=1;c.next=head;c.pass=0;c.clampDelta=undefined;
+    this.points.set(key,c);
+    return c;
+  }
+  private release(p:Corner){
+    if(--p.pins)return;
+    const key=this.key(p);
+    let prev:Corner|undefined;
+    for(let q=this.points.get(key);q;q=q.next){
+      if(q===p){
+        if(prev)prev.next=q.next;
+        else if(q.next)this.points.set(key,q.next);
+        else this.points.delete(key);
+        q.next=undefined;q.clampDelta=undefined;q.cube=undefined;
+        if(this.spare.length<4096)this.spare.push(q);
+        return;
+      }
+      prev=q;
+    }
+  }
+  bind(parts:Wall[],edges:Sliver[],field:NativeCorticalMotion){
+    const stamp=++this.stamp;
+    for(const part of parts){
+      const block=this.blocks.get(part.positions);
+      if(block)block.stamp=stamp;
+    }
+    for(const [p,block] of this.blocks){
+      if(block.stamp===stamp)continue;
+      for(const {a,b,c} of block.list){this.release(a);this.release(b);this.release(c);}
+      this.blocks.delete(p);
+    }
+    let n=0;
+    for(const part of parts){
+      let block=this.blocks.get(part.positions);
+      if(!block){
+        block={list:slivers(part,this,field),stamp};
+        this.blocks.set(part.positions,block);
+      }
+      for(const edge of block.list)edges[n++]=edge;
+    }
+    edges.length=n;
+  }
+}
 /** A nearly collinear triangle can reverse under an arbitrarily small
  * curvature. Record the short altitude and its foot on the long edge. */
-function slivers({positions:p,wall}:Wall){
-  const prior=constraints.get(p);
+function slivers({positions:p,wall}:Wall,blocks?:GuardBlocks,field?:NativeCorticalMotion){
+  const prior=!blocks&&constraints.get(p);
   if(prior)return prior;
   const list:Sliver[]=[],points=[new Vector3(),new Vector3(),new Vector3()];
   // Adjacent slivers often use the same corner. Intern by vertex within
   // this immutable tile so protect() samples its displacement just once.
   const corners=new Map<number,Corner>();
   const corner=(index:number,point:Vector3)=>{
+    if(blocks)return blocks.pin(point,field!);
     let value=corners.get(index);
     if(!value){value=new Corner().place(point);corners.set(index,value);}
     return value;
@@ -73,7 +140,7 @@ function slivers({positions:p,wall}:Wall){
     if(h*h<=longest/64)list.push({a:corner(wall[i+start],a),b:corner(wall[i+(start+1)%3],b),
       c:corner(wall[i+(start+2)%3],c),t,limit:h*.45,normal:h*h<.0025*longest?undefined:e.clone().cross(f)});
   }
-  constraints.set(p,list);
+  if(!blocks)constraints.set(p,list);
   return list;
 }
 
@@ -227,13 +294,13 @@ export class NativeCorticalMotion {
     this.sampleIn(point,0,offset,J);
   }
   /** `sample` at the position a[at..at+2]. */
-  private sampleIn(a:ArrayLike<number>,at:number,offset:Vector3,J?:Matrix3){
+  private sampleIn(a:ArrayLike<number>,at:number,offset:Vector3,J?:Matrix3,bound?:Vector3[]){
     const x=a[at],y=a[at+1],z=a[at+2];
     const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z);
     const u=x-i,v=y-j,w=z-k;
     // Accumulate in locals and store once: the same sums as addScaledVector, without a boxed store per corner (A12).
     let ox=0,oy=0,oz=0;
-    const m=J?.identity().elements,corners=this.cube(i,j,k);
+    const m=J?.identity().elements,corners=bound??this.cube(i,j,k);
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
       const d=corners[a*4+b*2+c],p=a?u:1-u,q=b?v:1-v,r=c?w:1-w,s=p*q*r;
       ox+=d.x*s;oy+=d.y*s;oz+=d.z*s;
@@ -281,6 +348,13 @@ export class NativeCorticalMotion {
       if(row.pass===this.pass)visit(row.p.x,row.p.y,row.p.z,row.d);
   }
   private read(p:Corner){
+    if(p.cube){
+      if(p.pass!==this.pass){
+        p.pass=this.pass;p.clampDelta=undefined;
+        this.sampleIn(p.at,0,p.delta,undefined,p.cube);
+      }
+      return p.clampDelta??p.delta;
+    }
     const known=this.correctionIn(p.at,0);
     if(known)return known;
     if(p.pass!==this.pass){
@@ -298,7 +372,7 @@ export class NativeCorticalMotion {
       return row.d;
     }
     const d=new Vector3();
-    entries.push({p:p.clone(),d,pass:this.pass});
+    entries.push({p:new Vector3().copy(p),d,pass:this.pass});
     return d;
   }
   /** Restore the ordered worker pass. Keep the three exact rest coordinates,
@@ -317,15 +391,18 @@ export class NativeCorticalMotion {
   }
   /** Limit transverse motion relative to the long edge only on slivers.
    * Key by rest position, so copies on different tiles cannot separate. */
-  protect(parts:Wall[],project=false){
+  private guardBlocks?:GuardBlocks;
+  protect(parts:Wall[],project=false,persistent=false){
     this.pass=++nextPass;
-    if(this.topology.length!==parts.length||parts.some((p,i)=>p.positions!==this.topology[i])){
+    if(persistent!==!!this.guardBlocks||this.topology.length!==parts.length||parts.some((p,i)=>p.positions!==this.topology[i])){
       this.topology=parts.map(p=>p.positions);
-      this.edges=parts.flatMap(slivers);
+      if(persistent)(this.guardBlocks??=new GuardBlocks()).bind(parts,this.edges,this);
+      else{this.guardBlocks=undefined;this.edges=parts.flatMap(part=>slivers(part));}
       // Rows of an earlier pass are never read (`correction` matches the pass), so a new tile keeps the index (A12);
       // it is emptied only when stale rows outnumber the live slivers.
       if(this.adjusted.size>4*this.edges.length+1024)this.adjusted.clear();
-      this.retry=[];
+      if(!persistent)this.retry=[];
+      else this.retry.length=0;
     }
     const {retry}=this;
     let edges=this.edges;
@@ -353,6 +430,7 @@ export class NativeCorticalMotion {
         }
         const scale=1/(Math.sqrt(bx*bx+by*by+bz*bz)||1),length=limit*.95;
         const d=this.adjust(c);
+        if(persistent)c.clampDelta=d;
         if(project){
           const row=this.projectionRow(d);
           row[0]=fx;row[1]=fy;row[2]=fz;row[3]=bx;row[4]=by;row[5]=bz;row[6]=length;
@@ -366,7 +444,8 @@ export class NativeCorticalMotion {
         let n=0;
         for(const item of edges){
           const {a,b,c}=item;
-          if(this.correctionIn(a.at,0)||this.correctionIn(b.at,0)||this.correctionIn(c.at,0))retry[n++]=item;
+          if(persistent?(a.clampDelta||b.clampDelta||c.clampDelta):
+            (this.correctionIn(a.at,0)||this.correctionIn(b.at,0)||this.correctionIn(c.at,0)))retry[n++]=item;
         }
         retry.length=n;
         edges=retry;

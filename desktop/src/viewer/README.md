@@ -226,6 +226,22 @@ compare a new opening with a fresh build. [Colour tests](cavityTissue.test.mjs)
 check the refined values against the full calculation. For the timings
 and paired images see [A14](../../../docs/rehearsal-performance.md#first-drawn-contact-a14-december-20).
 
+The active A14 surface and the ordinary native wall worker both keep
+the signed lattice scratch and a per-block [tissue table](cavityTissue.ts)
+across revisions. Exact position and normal bits determine a hit.
+Unresolved deep probes stay out of the reusable rows. The direct path
+sends only uncertain second samples, keeps local recovery input, and
+reuses the transfer after copying the returned colours. The guard
+indexes corners across blocks but executes every clamp in the original
+order. A native episode updates the packed labels from [mask rows](nativeMaskRows.ts).
+Each row compares an immutable owner grid plus that unit's complete
+overrides. Consumers requesting a mask still see the full private
+raster. Only the exact predecessor token permits a short patch, so
+skips and seeks compare the complete old and new sets of changed
+cells. [Volume tests](../../tests/modeled-volume.test.mjs) also read the
+snapshots after eviction. Select `native-temporary-buffers` to compare
+the previous storage and union path.
+
 The [renderer](VolumeRenderer.ts) checks the previous draw's sync
 between synchronous admission steps on this path. A timed-out check
 leaves the scheduled poll intact. A completed frame cannot start the

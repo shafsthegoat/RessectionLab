@@ -1,6 +1,6 @@
 /** The material-boundary cut (wall, pial patch, weld) with the wall's per-vertex tissue attributes, for a worker. */
 import {buildMaterialBand,labelBoundaryRow, MaterialBandBuilder, type BandBase, type BandEdit, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
-import {DeepProbes,TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
+import {DeepProbes,NativeTissueTable,TissueClassField, wallTissueAttributes} from './cavityTissue.ts';
 import {PialDepthIndex} from './pialDepthIndex.ts';
 import {NativeHeadCuts, buildHeadCuts, corticalRows, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeFrontTiles, type NativeUpdate} from './nativeFrontTiles.ts';
@@ -37,7 +37,9 @@ export class MaterialBandCore {
   private readonly compactNativeRim:boolean;
   private readonly direct:boolean;
   private readonly refine:boolean;
-  constructor(init: MaterialBandInit, compactNativeRim=false, direct=false, refine=false) {
+  private readonly persistent:boolean;
+  constructor(init: MaterialBandInit, compactNativeRim=false, direct=false, refine=false, persistent=false) {
+    this.persistent=persistent;
     this.refine=refine;
     this.direct=direct;
     this.compactNativeRim=compactNativeRim;
@@ -58,13 +60,24 @@ export class MaterialBandCore {
   private stagedNative=false;
   private nativeBuild?:MaterialBandBuilder['last'];
   private nativeTissue=new Map<number,MaterialBandCore['tissueHeld']>();
+  private nativeTables=new Map<number,NativeTissueTable>();
+  private finishTile(surface:BandSurface,key:number,digest:string):MaterialBandResult{
+    const t0=performance.now();
+    this.tissueField??=new TissueClassField(this.init.labels,this.init.shape,this.init.regions);
+    let table=this.nativeTables.get(key);
+    if(!table)this.nativeTables.set(key,table=new NativeTissueTable());
+    const {tint,tissue,hits,probes}=table.update(this.tissueField,surface.positions,surface.normals,this.refine);
+    surface.stats.ms.tissue=performance.now()-t0;
+    if(surface.stats.reuse)surface.stats.reuse.tissue=[hits,surface.positions.length/3-hits];
+    return {...surface,digest,tint,tissue,...(probes?{probes}:{})};
+  }
   private finishNative(digest:string){
     this.stagedNative=false;
     const result=this.native!.build((s,key)=>{
       this.tissueHeld=this.nativeTissue.get(key)??null;
-      const part=this.finish(s,digest,true);
+      const part=this.persistent&&s.nativeFront&&s.positions.length?this.finishTile(s,key,digest):this.finish(s,digest,true);
       if(this.depthIndex)part.depthMm=this.native!.depths(s.positions);
-      if(s.positions.length)this.nativeTissue.set(key,this.tissueHeld);
+      if(s.positions.length&&this.tissueHeld)this.nativeTissue.set(key,this.tissueHeld);
       this.tissueHeld=null;
       return part;
     },this.compactNativeRim);
@@ -74,12 +87,13 @@ export class MaterialBandCore {
       result.stats.ms.head=performance.now()-start;
       result.stats.ms.total+=result.stats.ms.head;
     }
-    for(const [key,tile] of result.nativeUpdate!.tiles)if(!tile)this.nativeTissue.delete(key);
-    if(result.nativeUpdate!.rim&&!result.positions.length)this.nativeTissue.delete(-1);
+    for(const [key,tile] of result.nativeUpdate!.tiles)if(!tile){this.nativeTissue.delete(key);this.nativeTables.delete(key);}
+    if(result.nativeUpdate!.rim&&!result.positions.length){this.nativeTissue.delete(-1);this.nativeTables.delete(-1);}
     // Count the worker's tissue columns, excluding the arrays transferred to the renderer.
     let tissueBytes=0;
     for(const held of this.nativeTissue.values())if(held)tissueBytes+=held.keys.byteLength+held.values.byteLength;
-    result.stats.nativeCache={...this.native!.retained(),tissueTiles:this.nativeTissue.size,tissueBytes};
+    for(const table of this.nativeTables.values())tissueBytes+=table.bytes;
+    result.stats.nativeCache={...this.native!.retained(),tissueTiles:this.nativeTissue.size+this.nativeTables.size,tissueBytes};
     this.nativeBuild={mode:result.nativeUpdate!.reset?'full':'local',cells:result.stats.rows,regionPoints:result.stats.latticePoints};
     return result;
   }
@@ -93,12 +107,15 @@ export class MaterialBandCore {
   /** Build the band of all `request.rows`. `reference`: the full build (`buildMaterialBand`); otherwise the incremental
    * builder takes these rows as its new state. */
   build(request: MaterialBandRequest, options: {reference?: boolean} = {}): MaterialBandResult {
-    this.native=undefined;this.nativeTissue.clear();
+    this.native=undefined;this.nativeTissue.clear();this.nativeTables.clear();
     this.stagedNative=false;
     this.head=undefined;
     if(request.nativeFront){
+      // A verified Reset can draw the prepared (non-native) box on
+      // this same backend. Its edits cannot be a base for native rows.
+      if(this.persistent)this.builder=undefined;
       const base=this.base();
-      this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows,options.reference,this.direct);
+      this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows,options.reference,this.direct||this.persistent,this.persistent);
       if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows);
       this.stage({set:request.rows,drop:[],quantumMm:request.quantumMm,digest:request.digest});
       return this.finishNative(request.digest);
@@ -176,7 +193,7 @@ export class MaterialBandCore {
     if (missing.length) {
       const m = missing.length, mp = new Float32Array(3 * m), mn = new Float32Array(3 * m);
       for (let j = 0; j < m; j++) for (let k = 0; k < 3; k++) { mp[3 * j + k] = positions[3 * missing[j] + k]; mn[3 * j + k] = -normals[3 * missing[j] + k]; }
-      if(this.refine&&surface.nativeFront)probes=new DeepProbes(m);
+      if(this.refine&&surface.nativeFront)probes=new DeepProbes(m,this.persistent);
       const out = wallTissueAttributes(this.tissueField, mp, mn, undefined, undefined, surface.nativeFront,probes);
       if(probes?.count){
         // Until refined, do not reuse a provisional tint on a later edit.

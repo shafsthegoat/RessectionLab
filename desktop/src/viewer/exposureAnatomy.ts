@@ -2,6 +2,7 @@ import type {OperativeExposure, OperativeExposureBody, ExposureBodyName} from '.
 import type {SurgicalView} from '../surgical-types';
 import type {ViewerVolume} from './contracts';
 import type {Affine, Point3, Shape3} from './coordinates';
+import {maskCell,withLayerFields} from './nativeMaskRows.ts';
 import {transformPoint} from './coordinates.ts';
 
 export const bodyNames: ExposureBodyName[] = ['scalp', 'bone', 'dura'];
@@ -58,18 +59,18 @@ export function partitionExposureSurfaces(
   volume.compartments = volume.compartments.map((layer, i) => {
     const region = view.scene.regions[i]?.id,
       sites = bodySites.get(region);
-    if (!sites?.size) return layer.surfaceMask ? {...layer, surfaceMask: undefined} : layer;
+    if (!sites?.size) return layer.surfaceMask ? withLayerFields(layer, {surfaceMask: undefined}) : layer;
     const different: number[] = [];
     for (const id of candidates)
-      if (Boolean(owner[id] === region) !== Boolean(layer.mask[id] && !sites.has(id))) different.push(id);
+      if (Boolean(owner[id] === region) !== Boolean(maskCell(layer,id) && !sites.has(id))) different.push(id);
     different.sort((a, b) => a - b);
     const key = different.join(','),
       old = cache!.get(region);
-    if (old?.key === key) return {...layer, surfaceMask: old.mask};
+    if (old?.key === key) return withLayerFields(layer, {surfaceMask: old.mask});
     const mask = layer.mask.slice();
     for (const id of sites) mask[id] = 0;
     cache!.set(region, {key, mask});
-    return {...layer, surfaceMask: mask};
+    return withLayerFields(layer, {surfaceMask: mask});
   });
 }
 

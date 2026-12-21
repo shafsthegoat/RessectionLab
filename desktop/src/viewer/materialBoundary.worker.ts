@@ -4,7 +4,7 @@ import {MaterialBandScheduler, type MaterialBandPost} from './materialBandSchedu
 // full request (the reference build when asked), built at once; `apply` takes row edits against the rows of the edits
 // before it, merged by `MaterialBandScheduler` (one outstanding build; edits arriving during it are built together next).
 let scheduler: MaterialBandScheduler | null = null;
-type Message = {type: 'init'; init: MaterialBandInit} | {type: 'build'; seq: number; request: MaterialBandRequest; reference?: boolean}
+type Message = {type: 'init'; init: MaterialBandInit; persistent?:boolean} | {type: 'build'; seq: number; request: MaterialBandRequest; reference?: boolean}
   | {type: 'apply'; seq: number; edit: MaterialBandEdit};
 const channel = new MessageChannel();
 const waiting: Array<() => void> = [];
@@ -35,7 +35,7 @@ const fail = (seq: number, cause: unknown) => (self as unknown as Worker).postMe
 self.onmessage = (event: MessageEvent<Message>) => {
   const message = event.data;
   try {
-    if (message.type === 'init') { scheduler = new MaterialBandScheduler({core: new MaterialBandCore(message.init,true), post, fail, yieldTask}); return; }
+    if (message.type === 'init') { scheduler = new MaterialBandScheduler({core: new MaterialBandCore(message.init,true,false,false,message.persistent), post, fail, yieldTask}); return; }
     if (message.type === 'apply') scheduler!.apply(message.seq, message.edit);
     else scheduler!.build(message.seq, message.request, !!message.reference);
   } catch (cause) { fail((message as {seq?: number}).seq ?? -1, cause); }

@@ -9,6 +9,7 @@ self.onmessage=({data}:MessageEvent<Pick<MaterialBandInit,'shape'|'labels'|'regi
     return;
   }
   const start=performance.now(),{key,seq,samples,count}=data;
-  const {tint,tissue}=finishProbes(field,samples,count);
-  self.postMessage({key,seq,tint,tissue,ms:performance.now()-start},{transfer:[tint.buffer,tissue.buffer]});
+  const {tint,tissue}=finishProbes(field,samples,count,data.pooled);
+  self.postMessage({key,seq,tint,tissue,ms:performance.now()-start},
+    {transfer:data.pooled?[tint.buffer]:[tint.buffer,tissue.buffer]});
 };

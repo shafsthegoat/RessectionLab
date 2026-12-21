@@ -144,3 +144,35 @@ test('cavity display support follows accepted removals and locally yields to mov
   assert.equal(small.compartments[0].cavity,undefined);
   assert.equal(small.compartments[0].mask[34],0);
 });
+
+test('native snapshots patch only changed owners, preserve masks on late reads and fall back on backseeks', async()=>{
+  const {modeledAnatomy,modeledCandidates}=await import('../src/viewer/modeledAnatomy.ts');
+  const {maskCell,withLayerFields}=await import('../src/viewer/nativeMaskRows.ts');
+  for (const categorical of [true,false]) {
+    const s=source(150),requests=[],volumes=[];
+    for(const [i,layer] of s.compartments.entries())for(let j=i;j<s.mri.length;j+=3)layer.mask[j]=1;
+    if(categorical){
+      s.labelSets=[{id:'atlas',data:Uint16Array.from(s.mri,(_,i)=>i%3+1)}];
+      Object.assign(s.compartments[1],{labelSet:'atlas',labelValue:2});
+    }
+    for(const removed of [[],[0,1,3],[0,1,3,6],[0,1,3],[0,1,3,7],[2,4,8],[]]){
+      const request=view(s,{removed,moved:removed.includes(7)?[[10,14],[3,12]]:[],nativeWorldV1:{},episodeDisplay:{}},true);
+      requests.push(request);
+      const current=modeledVolume(s,request),expected=referenceModeledVolume(s,request);
+      volumes.push(current);
+      if(removed.length)assert.equal(modeledVolumeWork(current).copiedMaskBytes,0);
+      current.compartments.forEach((layer,r)=>{
+        const copy=withLayerFields(layer,{generatedFinish:true});
+        for(let j=0;j<s.mri.length;j++)assert.equal(maskCell(copy,j),expected.compartments[r].mask[j]);
+      });
+    }
+    const ids=volumes.map(modeledAnatomy);
+    assert.deepEqual(modeledCandidates(ids[1],ids[2]),[6]);
+    assert.deepEqual(modeledCandidates(ids[2],ids[3]),[0,1,3,6]);
+    assert.deepEqual(modeledCandidates(ids[0],ids[2]),[0,1,3,6]);
+    for(let i=volumes.length-1;i>=0;i--){
+      compare(volumes[i],referenceModeledVolume(s,requests[i]));
+      for(const layer of volumes[i].compartments)assert.equal(layer.mask,layer.mask);
+    }
+  }
+});

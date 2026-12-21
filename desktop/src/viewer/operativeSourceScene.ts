@@ -1011,7 +1011,7 @@ function materialBandBackend(init: MaterialBandInit, direct:boolean,
   let pending: MaterialBandJob | undefined;
   const runInline = (job: MaterialBandJob) => {
     let result: MaterialBandResult;
-    const core = inline ??= new MaterialBandCore(init,false,direct,direct&&typeof Worker!=='undefined');
+    const core = inline ??= new MaterialBandCore(init,false,direct,direct&&typeof Worker!=='undefined',direct&&!useReference('native-temporary-buffers'));
     try { result = job.edit && core.lastBuild ? core.apply(job.edit) : core.build(job.request, {reference: job.reference}); }
     catch (cause) { onFailure(job.seq, cause); return; }
     onResult(job.seq, result, core.lastBuild);
@@ -1039,7 +1039,7 @@ function materialBandBackend(init: MaterialBandInit, direct:boolean,
         if (pending?.seq === event.data.seq) pending = undefined;
         onResult(event.data.seq, event.data.result, event.data.build ?? null, event.data.merge);
       };
-      worker.postMessage({type: 'init', init});
+      worker.postMessage({type: 'init', init, persistent:!useReference('native-temporary-buffers')});
     } catch { stopWorker(); }
   }
   return {attachHead:(...args)=>inline?.attachHead(...args)??false,build(job) {
@@ -3342,7 +3342,8 @@ export class OperativeSourceScene {
     };
     try{
       if(!mb.guard){
-        const init:PoseInit={labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],rest,triangles};
+        const init:PoseInit={labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],rest,triangles,
+          persistent:!useReference('native-temporary-buffers')};
         if(mb.direct)mb.guard={direct:new NativeBandPose(init),seq:0};
         else{
           const worker=new Worker(new URL('./nativeBandPose.worker.ts',import.meta.url),{type:'module'});
@@ -3642,7 +3643,8 @@ export class OperativeSourceScene {
     if(mb.direct&&result.nativeUpdate){
       const schedule=(key:number,part?:MaterialBandResult|null,g?:THREE.BufferGeometry)=>{
         if(part?.probes){
-          mb.light??=new NativeWallLight({shape:this.shape,labels:mb.owner,regions:mb.target!.view.scene.regions},()=>this.onLightChange?.());
+          mb.light??=new NativeWallLight({shape:this.shape,labels:mb.owner,regions:mb.target!.view.scene.regions},
+            ()=>this.onLightChange?.(),!useReference('native-temporary-buffers'));
         }
         mb.light?.replace(key,seq,g,part?.probes);
         if(part)part.probes=undefined;

@@ -198,13 +198,20 @@ function writeTissue(w:Float32Array,v:number,tint:Float32Array,tissue:Float32Arr
 export class DeepProbes {
   vertex=0;
   count=0;
-  readonly indices:Uint32Array;
-  readonly samples:Float64Array;
-  constructor(size:number){
-    this.indices=new Uint32Array(size);
-    this.samples=new Float64Array(8*size);
+  indices:Uint32Array;
+  samples:Float64Array;
+  constructor(size:number,sparse=false){
+    const capacity=sparse?0:size;
+    this.indices=new Uint32Array(capacity);
+    this.samples=new Float64Array(8*capacity);
   }
   add(x:number,y:number,z:number,w:Float32Array){
+    if(this.count===this.indices.length){
+      const n=Math.max(16,2*this.count);
+      const ids=new Uint32Array(n),values=new Float64Array(8*n);
+      ids.set(this.indices);values.set(this.samples);
+      this.indices=ids;this.samples=values;
+    }
     const i=this.count++,at=8*i;
     this.indices[i]=this.vertex;
     this.samples[at]=x;this.samples[at+1]=y;this.samples[at+2]=z;
@@ -212,8 +219,10 @@ export class DeepProbes {
   }
 }
 
-export function finishProbes(field:TissueClassField,samples:Float64Array,count:number){
-  const tint=new Float32Array(3*count),tissue=new Float32Array(4*count),w=new Float32Array(K);
+export function finishProbes(field:TissueClassField,samples:Float64Array,count:number,shared=false){
+  const tint=shared?new Float32Array(samples.buffer,64*count,3*count):new Float32Array(3*count);
+  const tissue=shared?new Float32Array(samples.buffer,76*count,4*count):new Float32Array(4*count);
+  const w=new Float32Array(K);
   for(let i=0;i<count;i++){
     const k=8*i;
     let sum=0;
@@ -223,4 +232,69 @@ export function finishProbes(field:TissueClassField,samples:Float64Array,count:n
     writeTissue(w,i,tint,tissue);
   }
   return {tint,tissue};
+}
+
+/** Resident per-block cache, independent of transferred mesh buffers.
+ * Integer views compare all six float bit patterns. The hash is only a
+ * starting slot. Probe the old table before writing any new address. */
+export class NativeTissueTable {
+  private slots=new Uint32Array(0);
+  private keys=new Int32Array(0);
+  private values=new Float32Array(0);
+  private w=new Float32Array(K);
+  get bytes(){return this.keys.byteLength+this.values.byteLength+this.slots.byteLength+this.w.byteLength;}
+  update(field:TissueClassField,positions:Float32Array,normals:Float32Array,refine:boolean){
+    const count=positions.length/3,tint=new Float32Array(3*count),tissue=new Float32Array(4*count);
+    const P=new Int32Array(positions.buffer,positions.byteOffset,positions.length);
+    const N=new Int32Array(normals.buffer,normals.byteOffset,normals.length);
+    const pending=refine?new DeepProbes(count,true):undefined;
+    const hash=(i:number)=>{
+      let h=0;
+      for(let k=0;k<3;k++){h=Math.imul(h^P[i+k],0x9e3779b1);h=Math.imul(h^N[i+k],0x85ebca6b);}
+      return (h^(h>>>16))&(this.slots.length-1);
+    };
+    let hits=0;
+    for(let v=0;v<count;v++){
+      const i=3*v;
+      let found=-1;
+      if(this.slots.length){
+        for(let j=hash(i);this.slots[j];j=(j+1)&(this.slots.length-1)){
+          const row=this.slots[j]-1;
+          let k=0;
+          while(k<3&&this.keys[6*row+k]===P[i+k]&&this.keys[6*row+3+k]===N[i+k])k++;
+          if(k===3){found=7*row;break;}
+        }
+      }
+      if(found>=0){
+        hits++;
+        for(let k=0;k<3;k++)tint[i+k]=this.values[found+k];
+        for(let k=0;k<4;k++)tissue[4*v+k]=this.values[found+3+k];
+      }else{
+        if(pending)pending.vertex=v;
+        const x=-normals[i],y=-normals[i+1],z=-normals[i+2],l=Math.hypot(x,y,z)||1;
+        field.weights(positions[i],positions[i+1],positions[i+2],x/l,y/l,z/l,this.w,true,pending);
+        writeTissue(this.w,v,tint,tissue);
+      }
+    }
+    const capacity=2**Math.ceil(Math.log2(Math.max(count,8)));
+    if(this.slots.length<2*count||this.slots.length>4*capacity){
+      this.slots=new Uint32Array(2*capacity);
+      this.keys=new Int32Array(6*capacity);
+      this.values=new Float32Array(7*capacity);
+    }else this.slots.fill(0);
+    let next=0;
+    for(let v=0;v<count;v++){
+      if(pending&&next<pending.count&&pending.indices[next]===v){next++;continue;}
+      const i=v*3;
+      let j=hash(i);
+      while(this.slots[j])j=(j+1)&(this.slots.length-1);
+      this.slots[j]=v+1;
+      for(let k=0;k<3;k++){
+        this.keys[6*v+k]=P[i+k];this.keys[6*v+3+k]=N[i+k];
+        this.values[7*v+k]=tint[i+k];
+      }
+      for(let k=0;k<4;k++)this.values[7*v+3+k]=tissue[4*v+k];
+    }
+    return {tint,tissue,hits,...(pending?.count?{probes:pending}:{})};
+  }
 }

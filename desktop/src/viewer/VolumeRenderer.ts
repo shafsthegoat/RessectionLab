@@ -42,7 +42,8 @@ import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
 import {installCropSection,presentFaintTool,presentParkedTool} from './hostSceneDisplay';
 import {occludesWorkingPoint} from '../sandbox.ts';
 import {SectionCap} from './sectionCap';
-import {modeledAnatomy} from './modeledAnatomy';
+import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
+import {maskCell} from './nativeMaskRows';
 import {maskSurface} from './surface';
 import {nativeProbeHits, SourcePickingBvh} from './sourcePickingBvh';
 import {prepareOperativeVessel,type PreparedSurface} from './prepareSurface';
@@ -1431,18 +1432,7 @@ export class VolumeRenderer {
       const sameLayout=!!a&&!!b&&a.mappingKey===b.mappingKey&&!next.labelSets&&!this.volume.labelSets&&this.labelTexture.image.data?.length===next.mri.length*4&&
         this.labelCodes.slice(0,next.compartments.length).every(([,code])=>code<0)&&
         next.compartments.length===this.volume.compartments.length&&next.compartments.every((l,i)=>l.name===this.volume.compartments[i].name&&l.kind===this.volume.compartments[i].kind);
-      // Registration stores sorted unique indices. Merge once without a
-      // hash entry per previously occupied cell on every field unit.
-      const candidates=sameLayout?[] as number[]:null;
-      if(candidates){
-        const before=a!.modifiedIndices,after=b!.modifiedIndices;
-        for(let i=0,j=0;i<before.length||j<after.length;){
-          const id=Math.min(before[i]??Infinity,after[j]??Infinity);
-          candidates.push(id);
-          if(before[i]===id)i++;
-          if(after[j]===id)j++;
-        }
-      }
+      const candidates=sameLayout?modeledCandidates(a!,b!):null;
       const omitted=new Set<string>();
       const stage:ModelStage={generation:++this.modelGeneration,next,interaction,sourceMotion,prepared:new Map(),jobs:[],pack:!sameLayout,changedLayers:0,changedIndices:0,
         initialMapping:!a&&!!b&&!b.modifiedIndices.length,smoothing,requestedAt,sourceAsset:this.sourceAsset,sourceOnly,omitted};
@@ -1495,7 +1485,7 @@ export class VolumeRenderer {
           for(let i=0;i<next.compartments.length;i++){
             const [channel,flag]=this.labelCodes[i];
             if(flag>=0)throw Error('Modeled label layout requires independent source masks');
-            if(next.compartments[i].mask[index])row[channel]|=-flag;
+            if(maskCell(next.compartments[i],index))row[channel]|=-flag;
           }
           const offset=index*4;
           if(row[0]!==current[offset]||row[1]!==current[offset+1]||row[2]!==current[offset+2]||row[3]!==current[offset+3]){

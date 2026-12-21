@@ -805,6 +805,7 @@ test('ordered motion worker returns the serial clamp and tapered sheet across a 
   const {vertexFaceAdjacency}=await import('./incrementalVertexUpdate.ts');
   const affine=[[0,-1,0,2],[1,0,0,0],[0,0,1,0],[0,0,0,1]];
   const lane=new NativeBandPose({shape,affine,rest:pial.positions,triangles:pial.triangles,labels:init.labels,regions:[7]});
+  const resident=new NativeBandPose({shape,affine,rest:pial.positions,triangles:pial.triangles,labels:init.labels,regions:[7],persistent:true});
   const adjacency=vertexFaceAdjacency(pial.triangles,pial.positions.length/3);
   const core=new MaterialBandCore(init),tiles=new Map();
   let rim,removed=new Set(),fixes=0;
@@ -826,6 +827,8 @@ test('ordered motion worker returns the serial clamp and tapered sheet across a 
       removed=new Set(input.removed);
     }
     const result=lane.prepare(structuredClone(input));
+    const fast=resident.prepare(structuredClone(input));
+    assert.deepEqual({...fast,ms:0},{...result,ms:0});
     const make=()=>new NativeCorticalMotion(shape,affine,rows,id=>!removed.has(id));
     const fresh=make(),admitted=make(),parts=[rim,...tiles.values()];
     fresh.protect(parts);
@@ -868,4 +871,33 @@ for(const nativeGapRows of [true,false])test('direct first frame equals every re
   }
   assert.ok(vertices>10000);
   t.diagnostic(JSON.stringify({vertices,updates}));
+});
+
+test('persistent native rims retire the prepared box and alternate distances only after comparing both fields',()=>{
+  const core=new MaterialBandCore(init,false,true,false,true);
+  core.build({...request([]),nativeFront:false});
+  assert.ok(core.builder);
+  let held=core.build(request(removal(0,1.4)));
+  assert.equal(core.builder,undefined);
+  const scratch=core.native.rimScratch;
+  assert.ok(scratch);
+  const retired=new Set();
+  for(const radius of [1.401,1.41,1.42,1.41,1.42,1.41]){
+    const rows=removal(0,radius);
+    const delta=core.apply({...request([]),set:rows,drop:[]});
+    if(delta.nativeUpdate.rim)held=delta;
+    const full=new MaterialBandCore(init).build(request(rows),{reference:true});
+    for(const key of ['positions','wall','normals','patch','hidden','pialFace','pialBary','tissue','tint'])
+      assert.deepEqual(held[key],full[key],key);
+    assert.equal(core.native.rimScratch,scratch);
+    const spare=core.native.spare;
+    if(!spare)continue;
+    for(const part of core.native.rims.values()){
+      const live=core.native.clips.get(part);
+      assert.notEqual(live.uncut,spare.uncut);
+      assert.notEqual(live.pia,spare.pia);
+    }
+    retired.add(spare.uncut);
+  }
+  assert.equal(retired.size,2);
 });

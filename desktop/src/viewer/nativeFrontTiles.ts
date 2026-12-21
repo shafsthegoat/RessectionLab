@@ -85,7 +85,7 @@ export class NativeFrontTiles {
   private clip=new Map<number,Int8Array|null>();
   private boundary=new Map<number,number[]>();
   private rims=new Map<string,BandSurface>();
-  private clips=new WeakMap<BandSurface,Pick<BandLattice,'lattice'|'uncut'|'pialClip'|'nativeCrossings'>>();
+  private clips=new WeakMap<BandSurface,Pick<BandLattice,'lattice'|'uncut'|'pialClip'|'nativeCrossings'>&{pia?:Float32Array}>();
   private walks=new WeakMap<BandSurface,RimWalk[]>();
   private crossings=new Map<number,NativeCrossings>();
   private live=new Map<number,TileStencil>();
@@ -94,7 +94,13 @@ export class NativeFrontTiles {
   private index?:PialDepthIndex;
   private q:number;
   private readonly reference:boolean;
-  constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false,reference=false,direct=false){
+  private readonly persistent:boolean;
+  // Rim extraction is synchronous. The crossing table needs both signed
+  // arrays through the next comparison. The other three never escape.
+  private rimScratch?:ArrayBuffer;
+  private spare?:{uncut:Float32Array;pia:Float32Array};
+  constructor(base:BandBase,q:number,index?:PialDepthIndex,gapRows=false,reference=false,direct=false,persistent=false){
+    this.persistent=persistent&&!reference;
     if(direct&&!reference&&base.pial)this.direct=new NativeSampleSurface();
     this.gapRows=gapRows;
     this.reference=reference;
@@ -307,6 +313,16 @@ export class NativeFrontTiles {
     const g0=lo.map(v=>(v-1)*N),size=hi.map((v,a)=>(v-lo[a]+2)*N) as Point;
     const lattice=new Lattice(g0,size,N),count=size[0]*size[1]*size[2];
     const half=this.q*127;
+    if(!tile&&this.persistent&&count<=2**20){
+      // At most 6 MiB of scratch plus one retired pair (8 MiB). Very
+      // large openings take the original unbounded path without caching.
+      if(!this.rimScratch||this.rimScratch.byteLength<6*count)this.rimScratch=new ArrayBuffer(6*count);
+      const b=this.rimScratch;
+      const pair=this.spare?.uncut.length===count?this.spare:undefined;
+      if(pair)this.spare=undefined;
+      tile={uncut:pair?.uncut??new Float32Array(count),pia:pair?.pia??new Float32Array(count),
+        nodeOwner:new Int32Array(b,0,count),known:new Uint8Array(b,4*count,count).fill(1),sampled:new Uint8Array(b,5*count,count)};
+    }
     const uncut=(tile?.uncut??new Float32Array(count)).fill(half),pia=(tile?.pia??new Float32Array(count)).fill(-half);
     const nodeOwner=(tile?.nodeOwner??new Int32Array(count)).fill(-1);
     const known=tile?.known??new Uint8Array(count).fill(1),sampled=tile?tile.sampled.fill(0):new Uint8Array(count);
@@ -446,7 +462,10 @@ export class NativeFrontTiles {
         const walks:RimWalkCache={previous:held?this.walks.get(held)??[]:previous!,next:[],hits:0};
         this.prepareClip(L,held);
         const part=this.surface(L,cubes,true,walks);
-        const clip={lattice,uncut:L.uncut,pialClip:L.pialClip,nativeCrossings:L.nativeCrossings};
+        const prior=held&&this.clips.get(held);
+        if(this.persistent&&prior?.pia&&prior.uncut.length<=2**20)
+          this.spare={uncut:prior.uncut,pia:prior.pia};
+        const clip={lattice,uncut:L.uncut,pia:this.persistent?L.pia:undefined,pialClip:L.pialClip,nativeCrossings:L.nativeCrossings};
         this.walks.set(part,walks.next);
         reusedWalks+=walks.hits;
         reusedSteps+=walks.steps??0;

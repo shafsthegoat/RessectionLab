@@ -17135,3 +17135,156 @@ establish equivalence on all possible scenes. The viewer test changes
 the camera, projection, target dimensions, scene revision and native
 selector separately. TypeScript and Vite passed, with 470 Electron,
 1,110 renderer and 887 viewer tests.
+
+**Storage through a cut.** A14 replaces the high-rate wall worker
+with a local sample builder and a small lighting worker on topology
+changes. Its lattice, tissue table and shared sliver stencils stay
+resident. Transfers for the second colour probe recycle by size
+class, one per size, below 4 MiB in total. A failed worker still has
+the exact input for synchronous recovery. The normal worker path
+also uses the sample builder and persistent tissue table. For the
+linked tests and `native-temporary-buffers` comparison see the
+[viewer](../desktop/src/viewer/README.md). The page can now patch
+packed labels from consecutive owner changes without cloning a
+full mask on every edit. A seek without an exact predecessor uses
+the complete old/new union. Dense readers still get an independent
+raster on demand. The tests compare evicted and reverse-order reads
+with fresh reconstructions.
+
+The largest jump in backing storage came from changing representation
+at Reset. A prepared, non-native draw on a preserved backend allocates
+a dense box. The first native request is always whole, so keeping the
+prepared builder on the same object retained an unreachable edit base.
+A native rebuild now forgets it. The rim also shares owner and sampling
+scratch between synchronous regions (up to 6 MiB) and can swap in a
+retired distance pair (up to 8 MiB) **after** both old fields have been
+compared. Bigger regions take the same full calculation with fresh
+storage. [Rim tests](../desktop/src/viewer/nativeRim.test.mjs) check
+that live clips never alias a spare and compare the bits at each step.
+
+The following separate direct-path profiles at 1440×900 use the
+same PTNT_9458 start and binary as item 1. The 160 s V8 runs include
+collected objects, with 32 KiB sampling and the first source file
+on the allocation stack. Rates are differences of cumulative samples
+bracketing the cut and hold-cut phases only. Each worker contributes
+only over its complete start/end pairs. These are estimates of heap
+traffic, separate from the large backing stores below. The old
+prepared start's bleeding timeout and different completed work limit
+the comparison. No GC was requested.
+
+| Run | Load | Swap |
+|---|---|---|
+| before4alloc | 4.53 → 4.61 | 3901.00M → 3901.00M |
+| after4alloc | 6.80 → 5.92 | 4408.12M → 4067.75M |
+| before4infra | 4.27 → 4.75 | 3909.00M → 3901.00M |
+| after4infra | 4.88 → 6.87 | 4696.12M → 4408.12M |
+| before4typed | 3.40 → 4.18 | 2698.81M → 2690.81M |
+| after4typed | 5.92 → 4.46 | 4067.75M → 4059.75M |
+
+| Allocation, MiB/min unless marked | before4alloc | after4alloc |
+|---|---:|---:|
+| Page seconds | 55.83 | 69.86 |
+| Page total | 8232.0 | 7946.9 |
+| materialBoundarySurface.ts | 1679.5 | 2056.7 |
+| nativeCorticalMotion.ts | 731.3 | 531.1 |
+| modeled-volume.ts | 718.4 | 796.9 |
+| VolumeRenderer.ts | 449.2 | 201.1 |
+| operativeSourceScene.ts | 405.8 | 489.1 |
+| acceptedSurfaceMotion.ts | 379.9 | 412.9 |
+| exposureAnatomy.ts | 282.5 | 249.2 |
+| materialBoundaryCore.ts | 225.5 | 15.9 |
+| nativeFrontTiles.ts | 210.1 | 131.4 |
+| nativeSampleSurface.ts | 169.5 | 182.5 |
+| cavityTissue.ts | 188.4 | 338.8 |
+| nativeMaskRows.ts | – | 41.6 |
+| Lighting seconds | 36 | 50 |
+| Lighting | 16.7 | 16.6 |
+| Inspection seconds | 39.2 | 44.5 |
+| Inspection | 490.8 | 416.7 |
+
+A separate 180 s diagnostic recorded large buffers in the page bundle
+by wrapping typed constructors and slice, map and filter. The threshold
+was 64 KiB. Every 15 s it read weak references, with no collection or
+teardown. Each cell gives cumulative newly seen / peak seen live /
+end minus start live. The start includes the opening. The census can
+miss transfers, native or library allocations. A weakly live buffer
+may simply await collection. These figures do not add to V8 or RSS.
+
+| Large page buffers, MiB | before4typed | after4typed |
+|---|---:|---:|
+| All | 3631/975/608 | 2371/898/222 |
+| Stream | 804/87/70 | 611/92/18 |
+| Mask raster | 355/98/31 | 275/111/22 |
+| Rim and tiles | 822/85/85 | 106/19/7 |
+| Prepared box | 252/252/252 | 505/252/0 |
+| Vessel batches | 290/97/97 | 290/193/97 |
+| Elapsed seconds | 197 | 192 |
+
+Chromium memory-infra at 121 and 229 s in the two 240 s runs,
+changes in MiB. Rows overlap, particularly PartitionAlloc with
+backing storage and V8 with the page and worker heaps.
+
+| Owner | before4infra | after4infra |
+|---|---:|---:|
+| Renderer private footprint | +132 | +136 |
+| PartitionAlloc total / allocated objects | +121.6/+178.1 | +22.0/+47.1 |
+| Page backing storage | +212.7 | +27.6 |
+| Page heap used | +16.9 | +55.7 |
+| Main V8 / workers | −29.0/+13.1 | +74.0/+27.1 |
+| Blink objects | +56.9 | +25.2 |
+| WebGL | −27.4 | −23.8 |
+| malloc | +18.9 | +19.7 |
+
+The light worker held 10.8 MiB of backing store before the first
+Reset and was gone at the second sample. After the change it held
+9.1 and 9.3 MiB. Inspection backing grew by 15.7 and 18.3 MiB.
+The prepared box was still live at the end of the first census.
+The second saw two such builds and neither survived to the end.
+This addresses a specific retained owner and the high churn of the
+rim, but the page still allocates far above 1 GiB/min. V8, Blink and
+malloc all vary appreciably. Collection timing and the different work
+in each run preclude assigning the whole RSS slope to any single
+owner. Next candidates are the registered weld's temporary crossing
+objects and the repeated construction of exposure ownership maps.
+TypeScript, production build and 470 main, 1,111 renderer and 890
+viewer tests passed.
+
+**item4, 600 s**, load 2.98 → 6.18, swap 4936.12M → 4696.12M.
+Programme PASS, indicative True. Completed
+39.2 fps, worst active 10 s 21.3.
+Tick 39.9 Hz, worst 28.4, tick p95 23.4 ms,
+backlog growing False. Tool/physical p95 327/356 ms,
+first/subsequent 184/382 ms. Lost 0, unexplained 21,
+stale 670 of 23,382. After 120 s, renderer/GPU/main/sidecar/V8
+used slopes +54.7/+3.2/-4.1/+6.3/+13.8 MiB/min.
+
+| Drawn tiles | Units | Install p50/p95 ms |
+|---|---:|---:|
+| 0–49 | 482 | 3.9/19.3 |
+| 50–99 | 749 | 6.7/20.2 |
+| 100–149 | 460 | 6.9/22.1 |
+| 150–199 | 215 | 12.0/33.3 |
+| 200–299 | 40 | 8.4/21.3 |
+
+Cuts in contact, p50/p95/p99 ms.
+
+| Stage in ms | item4 (37) |
+|---|---:|
+| Input to tick | 25/51/52 |
+| Applying tick | 17.1/35/85 |
+| To effect tick | 0/0/0 |
+| Effect to send | 12.1/97/147 |
+| Of which credit wait | 10.6/90/142 |
+| Later unit drawn | 0/0/0 |
+| IPC | -2.5/6.0/6.3 |
+| Decode | 1/1.6/1.9 |
+| Band worker | –/–/– |
+| First surface | 7.9/83/84 |
+| First pose | 7.4/19.7/23 |
+| Install | 6.8/22/28 |
+| Prepared to frame | 0.8/5.5/7.3 |
+| Apply to frame | 27/121/181 |
+| Frame to submit | 2.5/25/32 |
+| Fence | 23/46/80 |
+| Effect to fence | 75/290/401 |
+| Total | 115/351/433 |

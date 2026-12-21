@@ -2,7 +2,7 @@ import {finishProbes,TissueClassField,type DeepProbes} from './cavityTissue.ts';
 import type {MaterialBandInit} from './materialBoundaryCore.ts';
 import type {BufferGeometry,BufferAttribute} from 'three';
 
-export type LightJob={key:number;seq:number;samples:Float64Array;count:number};
+export type LightJob={key:number;seq:number;samples:Float64Array;count:number;pooled?:boolean};
 type LightReply=Pick<LightJob,'key'|'seq'>&ReturnType<typeof finishProbes>&{ms:number};
 
 /** One current topology generation per block, shared by all later poses
@@ -13,14 +13,25 @@ export class NativeWallLight {
   private fallback?:TissueClassField;
   private init:Pick<MaterialBandInit,'shape'|'labels'|'regions'>;
   private redraw:()=>void;
-  constructor(init:Pick<MaterialBandInit,'labels'|'regions'|'shape'>,redraw:()=>void){
+  private readonly pooled:boolean;
+  private buffers=new Map<number,ArrayBuffer>();
+  constructor(init:Pick<MaterialBandInit,'labels'|'regions'|'shape'>,redraw:()=>void,pooled=false){
+    this.pooled=pooled;
     const {labels,regions,shape}=init;
     this.init={labels,regions,shape};
     this.redraw=redraw;
     if(typeof Worker==='undefined')return;
     try{
       const worker=this.worker=new Worker(new URL('./nativeWallLight.worker.ts',import.meta.url),{type:'module'});
-      worker.onmessage=({data}:MessageEvent<LightReply>)=>{if(this.worker===worker&&this.apply(data))this.redraw();};
+      worker.onmessage=({data}:MessageEvent<LightReply>)=>{
+        if(this.worker!==worker)return;
+        if(this.apply(data))this.redraw();
+        // Recycle even superseded jobs, only after any live range was
+        // copied to the geometry. One buffer per power of two, <4 MiB.
+        const buffer=data.tint.buffer;
+        if(this.pooled&&buffer instanceof ArrayBuffer&&buffer.byteLength<=2**21)
+          this.buffers.set(buffer.byteLength,buffer);
+      };
       worker.onerror=worker.onmessageerror=()=>this.recover();
       worker.postMessage(this.init);
     }catch{this.recover();}
@@ -41,7 +52,18 @@ export class NativeWallLight {
     if(!this.worker){this.recover();return;}
     try{
       const {samples,count}=probes;
-      this.worker.postMessage({key,seq,count,samples:samples.slice(0,8*count)} satisfies LightJob);
+      if(!this.pooled){
+        this.worker.postMessage({key,seq,count,samples:samples.slice(0,8*count)} satisfies LightJob);
+        return;
+      }
+      // Eight doubles in, seven floats out per vertex. Retain the sparse
+      // input for local recovery if a worker terminates during transfer.
+      const bytes=2**Math.ceil(Math.log2(92*count));
+      const buffer=this.buffers.get(bytes)??new ArrayBuffer(bytes);
+      this.buffers.delete(bytes);
+      const input=new Float64Array(buffer,0,8*count);
+      input.set(samples.subarray(0,input.length));
+      this.worker.postMessage({key,seq,count,samples:input,pooled:true} satisfies LightJob,[buffer]);
     }catch{this.recover();}
   }
   private apply({key,seq,tissue,tint}:LightReply){
@@ -63,5 +85,5 @@ export class NativeWallLight {
     const changed=update('wallTint',tint);
     return update('wallTissue',tissue)||changed;
   }
-  dispose(){this.pending.clear();this.worker?.terminate();this.worker=undefined;}
+  dispose(){this.pending.clear();this.buffers.clear();this.worker?.terminate();this.worker=undefined;}
 }
