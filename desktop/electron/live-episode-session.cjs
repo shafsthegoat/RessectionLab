@@ -1100,7 +1100,7 @@ function sessionAccounting(rows) {
 
 const SESSION_TOOLS = {cusa: 'CUSA / ultrasonic aspirator', brain_retractor: 'Brain retractor', frazier_suction: 'Frazier suction',
   irrigation: 'Irrigation', micro_scissors: 'Micro scissors', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps', cranial_drill: 'Cranial drill',
-  craniotome: 'Craniotome', bone_flap_holder: 'Bone flap holder', dural_scissors: 'Dural scissors', periosteal_elevator: 'Periosteal elevator'};
+  craniotome: 'Craniotome', bone_flap_holder: 'Bone flap holder', dural_scissors: 'Dural scissors', periosteal_elevator: 'Periosteal elevator', scalpel: 'Scalpel'};
 const arrowFor = deg => { const a = ((deg % 360) + 360) % 360; return a < 45 || a >= 315 ? 'ArrowRight' : a < 135 ? 'ArrowUp' : a < 225 ? 'ArrowLeft' : 'ArrowDown'; };
 const sub3 = (a, b) => a.map((v, i) => v - b[i]);
 const dot3 = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
@@ -2822,6 +2822,8 @@ async function sandboxSession(ctx) {
         } finally { drill.end = await now(); await releaseAll(); }
       });
       await holdKey('KeyS', remaining(1200));
+      // The drilled bore as drawn (B1: the margins of the opening), outside the timed feed.
+      if (shot) { const row = await shot('mixed-drill-bore').catch(() => null); attempt.boreStill = row?.field ?? null; }
     } catch (error) {
       attempt.error = String(error.message ?? error).split('\n')[0];
       if (error instanceof SessionOver) throw error;
