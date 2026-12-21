@@ -961,17 +961,14 @@ FLUID_PARAMETERS = {
                                'labels are kept between updates and repaired from the cells a wound removes (reference path '
                                'fluid-supply-rebuild: the same bytes). 0, the scene default: F6e\'s paths in floating point '
                                'rebuilt for the whole segment on every change (kept for its recordings)'),
-    # F7 (fluid.hpp section 1): the transport of a pool that does not change. Both are numerical declarations of the same law:
-    # their error is stated against the present law in docs/rehearsal-performance.md (F7). 0 on a scene without them, so every
-    # earlier recording and archive replays on the law it was made under (reference paths fluid-cold-start, fluid-no-hold).
+    # F7 (fluid.hpp section 1): the solve revision is a numerical declaration of the same law: its error is stated against the present
+    # law in docs/rehearsal-performance.md (F7). 0 on a scene without it, so every earlier recording and archive replays on the law it
+    # was made under (reference path fluid-cold-start). ``fluidSteadyRevision`` (the carried pool) is NOT declared here: it is opt-in
+    # (scene number, ``set_steady_revision`` or RESECTIONLAB_FLUID_REVISIONS) until its entry test is accepted as a default.
     'fluidSolveRevision': (1., 'F7: each pass of the pressure solve starts from the better of the level and the previous '
                                'substep\'s heads, and the cells the last substep had to switch to conduits are switched '
                                'from the start (kept only if the solved head reaches their ceiling): the same systems solved '
                                'to the same residual tolerance in fewer iterations'),
-    'fluidSteadyRevision': (1., 'F7: a pool that spills what bleeds into it, whose cells moved by less than 1/128 of a cell '
-                                'per tick and whose held volume changed by less than 1 % of the inflow for 40 ticks is '
-                                'carried: no transport runs and what bleeds in is booked as spilled in the same tick; any '
-                                'tool, tissue, cut, suction, irrigation or change of a wound ends it that tick'),
     'supplyReferenceFlowMlPerMin': (35., 'veins and UNKNOWN vessels take this ARTERIAL reference tree too (ASSUMED: no '
                                          'venous cut-flow source opened); verified (paper): median cut flow of the superficial temporal artery, distal '
                                          'end cut, measured "with no resistance" by a microvascular flow meter: 35.0 '

@@ -50,7 +50,10 @@
 //    drained surface comes to rest instead of creeping for ever.
 //    A face to an open cell outside the region (the region boundary, or liquid running off the head) is a sink at
 //    that cell's floor: what crosses it is SPILLED. Rest is detected exactly: a substep that moves no quantum with no
-//    source, sink, edit or deformation is a fixed point, and the family skips ticks until one of those changes.
+//    source, sink, edit or deformation is a fixed point, and the family skips ticks until one of those changes. A wound is a
+//    source only while it flows (F7): an open wound whose flow is zero (tamponaded, exhausted, its supply cut) does not keep
+//    the field awake. The tick still evaluates every wound's pressures and flow (a zero step of the bleeding pass), so what a
+//    sleeping wound reports is what it reported when the field ran; reference path ``fluid-wounds-awake`` is the old rule.
 //    SOLVE REVISION (``fluidSolveRevision`` 1, F7; 0 keeps the paragraph above, reference path ``fluid-cold-start``). The pass that
 //    finds the cells a substep fills past their capacity (below) switches them to conduits, which takes three solves (27, 32
 //    and 33 CG iterations on the 2,862-node pool of the recorded session) and costs 185 iterations a tick. The same systems are

@@ -18307,7 +18307,7 @@ record. The transection is a different cut under the two laws (141 against
 - The CG starts from the level of each cell and from the stored head only for the 1,341 saturated cells: initial residual 3,702.7 mm³/s against a tolerance of 1.25e-4. From the previous substep's head for every node: 108 to 258 mm³/s, and 10 to 14 iterations for the final system. But a substep is three solves, not one: 127 cells that would fill past their capacity are switched to conduits (27 iterations), the system changes, 54 more switch (32 iterations), a third pass finds none (33 iterations). Passes two and three do start from the previous pass's solution (residuals 232 and 89 mm³/s). Starting every node warm alone changes nothing (185.1 → 185.3 iterations a tick).
 - Cost of the 7.4 ms: CG 3.7, graph build 1.15, deformation 0.88, assembly 0.7, publication 0.36, fall routing 0.34, limiter 0.32, sources 0.13.
 
-**Declared revisions (scene numbers; 0 on every earlier scene and archive; new scenes declare both; fluid archive version 4 only for a world that declares one; reference paths `fluid-cold-start` and `fluid-no-hold` select the present law; `RESECTIONLAB_FLUID_REVISIONS="solve=1,steady=1"` declares them for every world of a process).**
+**Declared revisions (scene numbers; 0 on every earlier scene and archive; new scenes declare the solve revision only, the steady revision is opt-in; fluid archive version 4 only for a world that declares one; reference paths `fluid-cold-start` and `fluid-no-hold` select the present law; `RESECTIONLAB_FLUID_REVISIONS="solve=1,steady=1"` declares them for every world of a process).**
 
 | | Present law | `fluidSolveRevision` 1 | `fluidSteadyRevision` 1 (and 1) |
 | --- | ---: | ---: | ---: |
