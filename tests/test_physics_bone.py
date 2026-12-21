@@ -740,3 +740,41 @@ def test_liquid_in_contact_cools_a_declared_label_only():
         print('[B1 liquid cooling] declared, liquid', key, {k: round(h[k], 6) for k in ('storedJ', 'cooledJ', 'peakC')})
     assert out[False, True]['storedJ'] == out[False, False]['storedJ'] == out[True, False]['storedJ']
     assert out[True, True]['storedJ'] < .9 * out[True, False]['storedJ']
+
+
+def _wide_plate(revision, radius=35.):
+    """A 3 mm bone plate across a 110 x 110 mm scene (it continues beyond the scene: supported) with a disc of ``radius``
+    cut all the way round by a 1 mm kerf; the world's attach support revision set before the cut."""
+    import test_physics_gravity as tg
+    n = 110
+    labels = np.zeros((n, n, 12), np.uint16)
+    labels[:, :, 5:8] = 2
+    regions = [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}]
+    scene = native.Scene(labels, np.eye(4), regions, [], tg.MATERIAL, None, [0., 0., -9.80665])
+    w = native.World(scene)
+    w.attach.set_parameters({'supportRevision': revision})
+    w.tick()
+    for deg in np.arange(0., 360., 1.5):
+        t = math.radians(deg)
+        p = [55. + radius * math.cos(t), 55. + radius * math.sin(t)]
+        w.grid.clear_solid({'kind': 'capsule', 'a': [*p, 3.], 'b': [*p, 9.], 'radius': .9}, ['bone'])
+    w.tick()
+    return w
+
+
+def test_a_flap_cut_all_the_way_round_is_free_however_wide_it_is():
+    """Attach support revision 2 (O1, new worlds): a bone component is supported when its flood passes half of its start
+    component or reaches the scene's boundary, not when a sample lies 60 mm from the seed. A 70 mm disc cut all the way
+    round comes free as one rigid body with its mass; under revision 1 (archives before attach v4) the same cut leaves it
+    in place (its flood reaches 60 mm)."""
+    t0 = time.perf_counter()
+    w = _wide_plate(2)
+    ms = (time.perf_counter() - t0) * 1e3
+    flaps = [d for d in w.attach.detachments() if not d['soft']]
+    assert len(flaps) == 1
+    expected = 1920. * 1e-9 * flaps[0]['samples'] / 64.
+    print(f'[O1 wide flap] revision 2: {flaps[0]["cells"]} cells, {flaps[0]["massKg"] * 1e3:.2f} g (density x volume '
+          f'{expected * 1e3:.2f} g); world build, cut and checks {ms:.0f} ms; report {w.attach.report()}')
+    assert flaps[0]['massKg'] == pytest.approx(expected, rel=1e-9) and flaps[0]['cells'] > math.pi * 33 ** 2 * 3 * .9
+    assert not [d for d in _wide_plate(1).attach.detachments() if not d['soft']]
+    assert w.attach.parameters['supportRevision'] == 2

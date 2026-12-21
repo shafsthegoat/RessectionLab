@@ -578,6 +578,21 @@ assumed rate. Scenes without the number keep the earlier law bit for bit.
 0.0058 J after 1 s against 0.0196 J dry. An undeclared label, or a dry pocket, gives exactly the dry value. Bone dust
 and the kerf's temperature tint are illustrative.
 
+**A flap of any size comes free (O1, December 21).** Attach v4 declares `supportRevision` (archived; new worlds 2,
+archives before v4 1, selectable through the attach parameters). Under revision 2 a bone (rigid-class) component is
+supported when its flood passes half of the samples of the start component it belongs to, or reaches the scene's
+boundary, instead of when a sample lies 60 mm from the flood's seed or the flood passes 1,048,576 samples. Under the old
+rule a flap wider than about 60 mm never came free, whatever was cut. The start components are found once per world in
+one pass over the scene. A global flood of a bone component is bounded by half its start component and runs only when an
+edit leaves two local components. `test_a_flap_cut_all_the_way_round_is_free_however_wide_it_is`: a 70 mm disc cut all
+the way round in a 3 mm plate that continues beyond the scene comes free as one rigid body of 11,283 cells, 21.09 g
+(density times its retained volume). The attach check of that tick took 32.5 ms over 704,517 flooded samples; under
+revision 1 the same cut leaves the disc in place. The cheaper option offered for the fragments in a burr hole (a free
+soft piece smaller than one Hex8 element becomes debris) was not adopted. On PTNT_9458 one element is one cell (64
+samples), which the existing debris threshold already clears, and the flecks that stopped the craniotome are 1–5 cells.
+The other option (a tool pushing a body of negligible mass) needs a declared revision of the tool–body admittance in
+`rigid.cpp` and is not done.
+
 **E, fluid.** Conservation is exact but cannot qualify bleeding. Pressure-flow and
 suction are analytic references; a measured Frazier flow-versus-vacuum curve, cortical
 bleeding rate and neurosurgical sealing data were not found. The sealing references

@@ -1158,7 +1158,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def_property_readonly("parameters", [](const Attach& a) {
                 const auto& p = a.parameters();
                 py::dict d;
-                d["farSamples"] = p.farSamples; d["farMm"] = p.farMm; d["debrisSamples"] = p.debrisSamples;
+                d["farSamples"] = p.farSamples; d["farMm"] = p.farMm; d["debrisSamples"] = p.debrisSamples; d["supportRevision"] = p.supportRevision;
                 d["friction"] = p.friction;
                 return d;
             })
@@ -1169,6 +1169,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     if (key == "farSamples") p.farSamples = item.second.cast<std::int64_t>();
                     else if (key == "farMm") p.farMm = item.second.cast<double>();
                     else if (key == "debrisSamples") p.debrisSamples = item.second.cast<std::int64_t>();
+                    else if (key == "supportRevision") p.supportRevision = item.second.cast<std::uint32_t>();
                     else if (key == "friction") p.friction = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_ATTACH_INVALID: unknown parameter " + key);
                 }

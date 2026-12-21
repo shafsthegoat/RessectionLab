@@ -43,7 +43,7 @@ inline Step step(int sub, int axis, int dir) {
 Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
     for (const auto& tool : scene_->instruments())
         for (const auto& [key, value] : tool.numbers)
-            if ((key == "plateStrengthN" || key == "threadStrengthN") && value > 0.) revision_ = 3;
+            (void)key, (void)value;   // v4 writes the bond section whatever the catalogue (v3 did so only with closure devices)
     // Read once per world, outside the tick (an execution choice, never archived).
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
@@ -67,7 +67,8 @@ Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
 }
 
 void Attach::set_parameters(const AttachParameters& p) {
-    if (p.farSamples < 1 || !(p.farMm > 0.) || p.debrisSamples < 0 || !(p.friction >= 0.) || !std::isfinite(p.friction))
+    if (p.farSamples < 1 || !(p.farMm > 0.) || p.debrisSamples < 0 || !(p.friction >= 0.) || !std::isfinite(p.friction) ||
+        (p.supportRevision != 1 && p.supportRevision != 2))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: parameters");
     params_ = p;
 }
@@ -194,6 +195,49 @@ std::set<std::pair<std::int64_t, int>> Attach::held_samples(World& world) const 
     return held;
 }
 
+std::int64_t Attach::support_limit(const MaterialGrid& grid, std::int64_t cell) const {
+    if (!startComponentsBuilt_) {
+        // Face-connected cells of one rigid bond group with retained samples in the start's material; one pass over the
+        // scene, once per world (a breadth-first flood per component; samples counted from the start masks).
+        startComponentsBuilt_ = true;
+        const auto& shape = scene_->shape();
+        const auto start_mask = [&](std::int64_t c) -> std::uint64_t {
+            if (startEmptied_.count(c)) return 0;
+            const auto it = startMasks_.find(c);
+            return it != startMasks_.end() ? it->second : grid.rest_mask(c);
+        };
+        const std::int64_t n = static_cast<std::int64_t>(shape[0]) * shape[1] * shape[2];
+        std::vector<std::int64_t> queue;
+        for (std::int64_t c0 = 0; c0 < n; ++c0) {
+            const auto g = group(c0, grid);
+            if (g >= 0 || g == std::numeric_limits<std::int32_t>::min() || startComponent_.count(c0) || !start_mask(c0)) continue;
+            const auto id = static_cast<std::int32_t>(startComponentSamples_.size());
+            std::int64_t samples = 0;
+            queue.assign(1, c0);
+            startComponent_[c0] = id;
+            for (std::size_t i = 0; i < queue.size(); ++i) {
+                const auto c = queue[i];
+                samples += __builtin_popcountll(start_mask(c));
+                const auto ijk = grid.index(c);
+                for (int a = 0; a < 3; ++a)
+                    for (int dir : {-1, 1}) {
+                        auto q = ijk;
+                        q[static_cast<std::size_t>(a)] += dir;
+                        if (q[static_cast<std::size_t>(a)] < 0 || q[static_cast<std::size_t>(a)] >= shape[static_cast<std::size_t>(a)]) continue;
+                        const auto o = grid.cell_of(q[0], q[1], q[2]);
+                        if (startComponent_.count(o) || group(o, grid) != g || !start_mask(o)) continue;
+                        startComponent_[o] = id;
+                        queue.push_back(o);
+                    }
+            }
+            startComponentSamples_.push_back(samples);
+        }
+    }
+    const auto it = startComponent_.find(cell);
+    if (it == startComponent_.end()) return params_.farSamples;   // material the start did not have here
+    return std::max<std::int64_t>(1, startComponentSamples_[static_cast<std::size_t>(it->second)] / 2);
+}
+
 Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int64_t cell0, int sub0,
                                 const std::unordered_set<std::int64_t>* local, bool atStart,
                                 const std::set<std::pair<std::int64_t, int>>& held,
@@ -216,6 +260,9 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
     };
     Component C;
     C.group = group(cell0, grid);
+    // SUPPORT REVISION 2 for a rigid (bone) group: no distance rule; the sample limit is half the start component's.
+    const bool connectivity = params_.supportRevision >= 2 && C.group < 0;
+    const std::int64_t farLimit = connectivity ? support_limit(grid, cell0) : params_.farSamples;
     const auto* softIn = scene_->soft();
     const SoftRegionInput* region = C.group >= 0 && softIn ? &softIn->regions[static_cast<std::size_t>(C.group)] : nullptr;
     const Vec3 origin = scene_->to_ras(Vec3{double(grid.index(cell0)[0]), double(grid.index(cell0)[1]), double(grid.index(cell0)[2])});
@@ -260,13 +307,13 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
             todo.pop_back();
             if (!I->bits) {
                 const auto ijk = grid.index(I->cell);
-                if (norm(scene_->to_ras(Vec3{double(ijk[0]), double(ijk[1]), double(ijk[2])}) - origin) > params_.farMm) C.far = true;
+                if (!connectivity && norm(scene_->to_ras(Vec3{double(ijk[0]), double(ijk[1]), double(ijk[2])}) - origin) > params_.farMm) C.far = true;
                 for (int a = 0; a < 3; ++a)
                     if (ijk[static_cast<std::size_t>(a)] == 0 || ijk[static_cast<std::size_t>(a)] == shape[static_cast<std::size_t>(a)] - 1) C.far = true;
             }
             I->bits |= std::uint64_t(1) << sub;
             ++C.samples;
-            if (C.samples > params_.farSamples) C.far = true;
+            if (C.samples > farLimit) C.far = true;
             if (C.far) break;
             if ((I->held >> sub) & 1u) C.holds = true;
             for (int axis = 0; axis < 3; ++axis)
@@ -318,14 +365,14 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
         auto& mine = C.bits[cell];
         if (!mine && !restrict) {
             const auto ijk = grid.index(cell);
-            if (norm(scene_->to_ras(Vec3{double(ijk[0]), double(ijk[1]), double(ijk[2])}) - origin) > params_.farMm) C.far = true;
+            if (!connectivity && norm(scene_->to_ras(Vec3{double(ijk[0]), double(ijk[1]), double(ijk[2])}) - origin) > params_.farMm) C.far = true;
             // Material on the scene's boundary continues beyond it.
             for (int a = 0; a < 3; ++a)
                 if (ijk[static_cast<std::size_t>(a)] == 0 || ijk[static_cast<std::size_t>(a)] == shape[static_cast<std::size_t>(a)] - 1) C.far = true;
         }
         mine |= std::uint64_t(1) << sub;
         ++C.samples;
-        if (!restrict && C.samples > params_.farSamples) C.far = true;
+        if (!restrict && C.samples > farLimit) C.far = true;
         if (C.far) break;
         if (held.count({cell, sub})) C.holds = true;
         for (int axis = 0; axis < 3; ++axis)
@@ -723,6 +770,7 @@ void Attach::save(Writer& w) const {
         w.vec3(d.velocity);
         w.boolean(d.entered);
     }
+    if (revision_ >= 4) w.u32(params_.supportRevision);
     if (revision_ >= 3) {
         w.u32(nextBond_); w.u64(bonds_.size());
         for (const auto& b : bonds_) {
@@ -733,7 +781,7 @@ void Attach::save(Writer& w) const {
 }
 
 void Attach::load(Reader& r, std::uint32_t version) {
-    if (version < 1 || version > 3) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
+    if (version < 1 || version > 4) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
     revision_ = std::max(2u, version);
     bonds_.clear();
     nextId_ = r.u32();
@@ -752,6 +800,10 @@ void Attach::load(Reader& r, std::uint32_t version) {
         d.velocity = r.vec3();
         d.entered = version >= 2 ? r.boolean() : false;
     }
+    // v4 (O1): the support revision; an archive before it keeps the distance and sample rules (support revision 1).
+    params_.supportRevision = version >= 4 ? r.u32() : 1u;
+    if (params_.supportRevision != 1 && params_.supportRevision != 2)
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach support revision");
     if (version >= 3) {
         nextBond_ = r.u32(); bonds_.resize(r.count(80));
         for (auto& b : bonds_) {

@@ -71,6 +71,12 @@ struct AttachParameters {
     double farMm = 60.;                  // ... or a sample this far from its seed
     std::int64_t debrisSamples = 64;     // a free component of at most one cell's samples is debris
     double friction = .5;                // assumed-research Coulomb coefficient of a detached body on anatomy
+    // SUPPORT REVISION (O1, attach v4; new worlds 2, archives before v4 1). 2: a bone (rigid-class) component is supported
+    // when its flood passes half of the samples of the start component it belongs to, or reaches the scene's boundary (no
+    // ``farMm``, no fixed ``farSamples``: a flap cut all the way round is free however wide it is). Cost: a global flood
+    // of a bone component visits at most half its start component's samples (the start components are found once per
+    // world, one pass over the scene) and runs only when an edit leaves two local components. 1: the rules above.
+    std::uint32_t supportRevision = 2;
 };
 
 struct Detachment {
@@ -136,7 +142,12 @@ public:
     bool adopt(World& world, std::int32_t group, const std::map<std::int64_t, std::uint64_t>& bits, bool& mobile);
 
 private:
-    std::uint32_t revision_ = 2, nextBond_ = 0x40000000;
+    std::uint32_t revision_ = 4, nextBond_ = 0x40000000;   // v4 (O1): bonds always written, then the support revision
+    // SUPPORT REVISION 2: the start's bone components (cell-level, face-connected cells of one rigid bond group), built once.
+    mutable bool startComponentsBuilt_ = false;
+    mutable std::unordered_map<std::int64_t, std::int32_t> startComponent_;
+    mutable std::vector<std::int64_t> startComponentSamples_;
+    std::int64_t support_limit(const MaterialGrid& grid, std::int64_t cell) const;
     std::vector<Bond> bonds_;
     void tension(World&, Bond&);
     struct Component {
