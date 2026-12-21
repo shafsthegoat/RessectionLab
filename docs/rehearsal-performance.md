@@ -18102,3 +18102,191 @@ The default renderer did not regress. The quiet sessions' frame numbers are the 
 5. Publication (the publication owner). Republish temperature and coagulation only where a row changed by more than its published quantum: exact for the state, publication only.
 
 **W2 (December 21): what the light press does on brain.** O1's `steer` goal parameter `pressN` is the hand's own admittance law, not a force set-point reached on soft tissue. Measured on the prepared exposure with the CUSA: from a distance the tool follows its command toward the tissue at the steering cap until contact, and in contact it creeps in proportion to the press, about 20 mm/s per newton (0.2 N: 4 mm/s; 0.03 N: 0.6 mm/s; 0.01 N: 0.2 mm/s) with a reaction of only 0.002 to 0.01 N, because a light spring on brain gives way. Nothing stops at the set force. A Bring therefore ends its move at the first touch by distance (stand-off plus `touchBackMm`, the way to the first soft sample found on the 6 mm sweep and refined to 0.5 mm) and sends `pressN` 0.02 N for 1 s, which holds the contact and creeps about 0.4 mm (0.5 mm measured in 1.5 s on the corridor start). The force is ASSUMED, range 0.01 to 0.05 N (`sandbox.ts touchPress`); no depth constant is tuned. For the press control: a key held at the default 4 N over exposed brain would drive the tool in at an extrapolated 80 mm/s (not measured; the hand's 15 mm/s steering cap may be what limits it). Test: `test_a_light_press_holds_the_contact_for_its_own_duration_creeps_by_less_than_a_millimetre_and_ends_when_the_next_goal_comes`.
+
+### Brain-dura coupling and a smaller soft problem (S16, December 21)
+
+**What a surgeon notices.** A bleeding step with suction beside the
+dura no longer stalls tick after tick when its solve fails (opt-in failure
+revision 4). A tool left still in the cortex keeps the brain solving because
+the tissue really is still creeping under it (the 20 s relaxation branch),
+not because the simulation fails to notice it is still. Opt-in coupling 2 ties brain and dura through the pia-arachnoid complex where the interface is intact: the bipolar stretch beside the dura no longer stalls (worst 10 s window 28.9 → 39.8 ticks/s), and the cut beside a loaded retractor's p95 falls from 81.5 to 33.5 ms.
+
+#### Item 0, the failure policy and a tool held still
+
+Ordered by the lead after the quiet sessions of December 21
+(diagnosis I1). Load and swap are beside each number; all runs one at a
+time in the job lock.
+
+* **Selection (`070c6739`).** A new world takes the scene's soft
+  `failureRevision` (1, 2, 3 or, since `14353c7e`, 4; absent keeps 3 and
+  the digest of earlier scenes) or `RESECTIONLAB_NATIVE_FAILURE` on
+  creation. Revision 1 writes the unwrapped model archive, which reloads
+  as revision 1. Soft and gravity suites on that build: 149 passed,
+  3 opt-in skips (load 5.5–8.5).
+* **Counters (`a1697666`).** Per region and tick: `coldRestarts`,
+  `settleRejected`, `awakeAfterRejectedSettle` (and, with revision 4,
+  `settleStallAccepted`). The runner's tick timing sums them with
+  `softRounds` and `softIterations`, which include a discarded first
+  attempt, so a tick a retry rescued no longer looks clean. Not state.
+* **Failure revision 4 (`14353c7e`, opt-in).** (a) A settle whose every
+  pass converged but which stopped without progress within `FLICKER_MM`
+  (1e-4 mm) is rest, as under revision 1. An unconverged or exhausted
+  settle is still rejected. (b) After a whole-step stop the rows keep the
+  reaction of the held field (stiffness times penetration, active where
+  violated) instead of none. On I1's frozen bleeding step (`d5eb65d8`,
+  revisions 1,380–1,450) the dura makes 67 solves at 6.7 rounds with
+  1 fallback and 0 cold restarts (load 13). Revision 3 gave 39 fallbacks
+  at 19 rounds, 97.5 ms a tick; revision 1 gave 0 at 7.6 rounds, 44.6 ms.
+  The 120° off-plan scalp incision fails under it (the other 39 cutting
+  checks pass): the accepted stalled dura settles (last changes 4e-7 to
+  2.2e-5 mm) change the trajectory. Revision 3 stays the default.
+* **An early stop of the discarded first attempt: dropped.** Under
+  revision 3 it cannot be exact, because `update(false)` on the first
+  attempt's final iterate decides whether the cold retry runs at all.
+  Inside revision 4 a stop at relative residual 1e6 was tried: in the
+  frozen B1 check the first attempts of ticks 215–217 pass 1e6 and still
+  converge with no retry, and stopping them raised the severed
+  transmission to 0.677 N of 3.6 N (18.8 %, limit 1 %).
+
+**A tool held still (0f): creep, not a missed rest.** Prepared PTNT_9458
+start, the tool brought in at 5 or 15 mm/s and then left still.
+
+| Tool, depth | Still ticks | Brain solves | Iterations | ms | Travel per tick mm | Tool move per tick mm |
+| --- | --- | --- | --- | --- | --- | --- |
+| CUSA 2 mm | 200 | 200 | 3.1 | 2.0 | — | 2.4e-7 |
+| CUSA 6 mm | 1,800–2,000 | 200 | 4 | 3.0 | 1.1e-5 | 5.5e-8 |
+| CUSA 18 mm | 200 | 200 | 28.9 | 5.7 | — | 7.4e-7 |
+| Frazier 18 mm | 0–200 | 200 | 47 (max 332, 9 rounds) | 9.9 | 6.3e-3 | 6.9e-7 |
+| Frazier 18 mm | 1,800–2,000 | 200 | 16 | 7.6 | 5.5e-5 | 8.5e-8 |
+
+Load 4.2–6.0 (18–19 in one Frazier run), swap 0. Over the 50 s hold at
+18 mm the reaction relaxed from 4.48 to 3.52 mN (−21 %) and no row came or
+went after the first seconds. The field still moved 5.5 times the rest
+travel (1e-5 mm) a tick: the brain's 20 s Prony branch. Contact planes were
+never reused, because the tool's admittance moves it 1e-7 mm a tick, but
+that noise is two to three orders below the creep. The approach inside the
+tissue cost a median 9 rounds and 239 iterations a tick (56–95 ms) at
+2,453–2,788 rows on 1,961 elements.
+
+A declared coarser cadence was built and measured against every-tick
+stepping in lockstep, then **rejected**. A creeping region whose rows (same
+samples, clearance within 1e-4 mm), holds (targets within 1e-4 mm) and
+loads (1e-6 N) were unchanged held its field for three ticks and then
+stepped once over the elapsed 0.1 s. It was slower: Frazier at 18 mm
+11.0–11.9 ms mean against 6.6–7.0 (p95 18.7–21.5 against 7.7–8.3), CUSA at
+6 mm 4.1–4.4 against 3.3–3.8. Its interval steps cost about three single
+steps each (the inertia term falls sixteenfold), and rows left the
+tolerance on about half the cycles. Its error was within the 5 % gate
+(field 8.1e-3 mm of a 4.0 mm peak, reaction 1.7 %; per-update jumps
+7.6e-3 mm and 7.7e-5 N). A rate tolerance on rest is not justified either:
+the reaction changes 21 % over the hold. With the brain retractor of the
+grasp tests placed 1.5 mm into the cortex and left still, the brain rests
+after 54 ticks under revision 1. In I1's session the brain was awake on all
+2,300 'hold/still' ticks (1.04 rounds, 17.7 iterations, 4.5 ms, about 790
+rows), but those windows are short gaps between actions (the first are 70,
+9, 9 and 22 ticks), often with a second tool still in tissue: settling
+after the previous stroke or cut. I1's strict test of a 3 mm press left
+still for 60 s expects rest; the field there still creeps above the rest
+travel. What would lower this standing cost is a cheaper single-tick creep
+solve (item 3).
+
+#### Item 1, the brain-dura interface
+
+**Reading before building.** Today the two sides of the
+brain-dura interface disagree. The brain region (submerged, no anatomy
+rows) declares the dura label sliding: each brain face touching static
+dura gets a bilateral normal-only spring of 100 μ/h per area, at rest.
+With μ = 290 Pa and h = 2 mm that is 14.5 kPa/mm. The dura region
+(in air, so it bears) treats every retained brain sample within 0.5 mm
+of its corner samples as a rigid unilateral row of 25 E s = 437.5 N/mm,
+also at rest. Neither side sees the other move. D2 counted 615 such rows
+per held-cut tick, 137,240 of 167,842 changes on the same sample pair.
+
+Anatomically the cortex is not a separate body pressing on the dura.
+Dura, arachnoid, a CSF space crossed by trabeculae, and pia form one
+tethered layer where the leptomeninges are intact. A free surface exists
+only where the arachnoid is opened, the dura cut or reflected, or the
+tissue removed. Measurements of that tether:
+
+| Quantity | Value | Source and status |
+| --- | --- | --- |
+| PAC normal traction modulus, human, in situ | 12.6 ± 4.8 kPa fully recruited trabeculae; 10.7 ± 5.1 kPa all 88 locations (2.39–22.5) | [Benko et al. 2021](https://pubmed.ncbi.nlm.nih.gov/34020233/), JMBBM 120:104579, five post-mortem heads, OCT under 10–30 mmHg, linear; full text read. Strain = membrane displacement / an **assumed** 1 mm arachnoid-pia distance |
+| PAC shear modulus, bovine | 11.73, 20.04, 22.37 kPa at 0.8, 7.3, 72 s⁻¹ | [Jin, Yang, King 2011](https://pubmed.ncbi.nlm.nih.gov/21087768/), J Biomech 44:467, abstract only; specimen thickness not read |
+| PAC out-of-plane stiffness identified in vivo (the owner's reference) | 7.7 kPa (springs 8.0 N/m, per-subject 5.5–14.0) over a subarachnoid space of at least 2 mm | [Bennion et al. 2022](https://pmc.ncbi.nlm.nih.gov/articles/PMC9748497/), J R Soc Interface 19:20220557, FEBio, Ogden brain μ 670 Pa, α −19, k 148 kPa. Tension-only pia-to-dura springs, CSF by fluid-structure interaction, **dura rigid and fixed to the skull**. Full text partly read |
+
+As stiffness per area: normal kn = 12.6 kPa / 1 mm = 0.0126 N/mm³
+(Benko range 0.0024–0.0225; Bennion 7.7 kPa / 2 mm = 0.0039). Tangential
+kt = 11.73 kPa / 1 mm = 0.0117 N/mm³ at the slowest rate, over an
+ASSUMED 1 mm thickness (rate range 0.0117–0.0224). The brain's present
+normal support (0.0145 N/mm³) lies inside the measured normal range.
+The dura's present row stiffness per corner sample is about 7,000 N/mm³.
+
+The owner's five questions for a compliant bilateral coupling:
+
+1. Observable behaviour: the cortex under intact dura moves with its
+   coverings and stays covered. Where a cut or a removed or moved
+   flap opened the interface, it falls away. A retractor beside the
+   bone edge loads the cortex beyond it through the tether.
+2. Decisions it can change: how far the cortex beyond the craniotomy
+   rim moves under retraction, and whether a dura edge lifts into the
+   working view. Both affect exposure and the corridor.
+3. Cheaper than today: yes. A fixed sparse spring block that never
+   changes its active set replaces about 600 flickering unilateral rows.
+4. Independent evidence: Benko 2021 and Jin 2011 measure the tether.
+   Bennion 2022 identifies it in vivo. No evidence supports a rigid brain
+   proxy under the dura.
+5. Cost: the dura's rows and their search go away. The dura's solve
+   keeps only tool, bone and vessel rows.
+
+What it does not represent: no CSF volume or flow and no tension-only
+asymmetry. Compression uses the same spring, where Bennion uses fluid.
+The dural border cell layer between dura and arachnoid has no measured
+stiffness or strength, so the chain is taken as the PAC alone (ASSUMED).
+No traction failure: only a cut, removed material or a moved cell opens
+the interface.
+
+**First measurements, before qualification.** The coupling as built in the
+unit's export: `soft.couplingRevision=2` couples the regions named brain and
+dura on every cell face where both cells are static and unedited. The
+coupling is a spring per area (kn 0.0126, kt 0.0117 N/mm³) lumped on the
+face nodes by the exact integral of each corner's shape function. Its
+operator block is fixed (no active set) and not scaled by memory. The
+partner's displacement enters the right-hand side, Gauss–Seidel in scene
+order. Coupled dura cells skip brain targets in their anatomy rows, and
+coupled brain faces replace the sliding support at dura. A cut, removed
+material or a moved flap opens the interface for good, and the existing
+rows and supports return there. A resting region wakes when the partner
+moved more than the rest travel at a coupled corner. Unit checks on a brain
+block under a held dura plate: normal reaction against the series
+compliance d / (1/(kn A) + H/(E A)) within 1e-10 at one and two cells per
+element; tangential on a rigid block −0.016 %; an opened interface
+separates under tension (weight only) and carries compression through the
+rows.
+
+Unpaced replays, four workers, one run each, load 2.4–3.9, swap 0. The
+held cut starts from a snapshot after tick 4582 of `4c1647b9`; `830c7a06`
+(F6d's rec-d1050, a checksum-verified local copy) runs from its start. The
+recorded law reproduced the recorded digest `96225e06`. Tick ms
+mean / p95 / max:
+
+| Workload | Law | Tick ms | Dura rounds / CG iterations | Dura step + row search ms | Dura anatomy rows per tick |
+| --- | --- | --- | --- | --- | --- |
+| Held cut 4583–4864 | recorded (sheet 1, failure 1) | 22.1 / 81.5 / 125 | 443 / 18,744 | 1,718 + 291 | 941 |
+| Held cut | failure 3 | 22.1 / 81.1 / 124 | 443 / 18,744 | 1,695 + 294 | 941 |
+| Held cut | sheet 2 | 22.8 / 56.7 / 97 | 312 / 13,668 | 1,324 + 502 | 946 |
+| Held cut | coupling 2 | 20.8 / 33.5 / 63 | 343 / 20,026 | 1,275 + 362 | 235 |
+| `830c7a06` whole, 6,836 ticks | recorded | 10.3 / 34.1 / 118, worst 10 s 28.9 ticks/s | 5,757 / 325,026 | 26,582 + 6,683 | 953 |
+| `830c7a06` whole | coupling 2 | 6.6 / 19.2 / 65, worst 10 s 38.9 ticks/s | 1,928 / 97,744 | 7,168 + 2,673 | 224 |
+| Bipolar, 1,388 ticks | recorded | 26.2 / 37.1 / 59, worst 10 s 28.9 | 4,684 / 268,605 | 22,077 + 5,852 | 1,097 |
+| Bipolar | coupling 2 | 8.3 / 19.0 / 42, worst 10 s 39.8 | 488 / 21,079 | 1,597 + 714 | 237 |
+| Transection (scissors ticks that removed material) | recorded, 116 ticks | 19.9 / 71.1 / 116 | 143 / 6,390 | 685 + 83 | 1,299 |
+| Transection | coupling 2, 141 ticks | 23.4 / 31.1 / 46 | 154 / 14,183 | 1,071 + 258 | 306 |
+
+The brain is unchanged (2,206 against 2,224 ms of step over the held cut).
+What remains under the coupling: on the held cut the dura's CG iterations
+rose, because a 0.0126 N/mm³ tether stiffens its weak modes far less than
+the 437.5 N/mm rows did. In the transection the moving brain wakes the
+coupled dura on every tick (141 of 141). The brain's cut ticks are 38 % of
+the held cut. The coupling stays opt-in until its qualification in this
+record. The transection is a different cut under the two laws (141 against
+116 removing ticks), so it is not the same work.
