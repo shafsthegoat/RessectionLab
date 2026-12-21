@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {arrivalText,contactAskNeeded,contactText,forgetWorking,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
+import {arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -1100,7 +1100,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
       liveDetail('surgical-bring-plan',{slot,pointer,hand:mine?{position:mine.position,inserted:mine.inserted,instrument:mine.instrument}:null,mate:mate?{position:mate.position,inserted:mate.inserted,instrument:mate.instrument,placed:!!mate.placed}:null,
         source:planned.plan.source,point:planned.plan.point,standoff:planned.plan.standoff,surface:planned.plan.surface??null,alternatives:planned.alternatives.length,at:performance.now()});
-      const result=await bringWithApproaches(bringPort(owner,stale),slot,[planned.plan,...planned.alternatives],stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+      const result=await bringWithApproaches(bringPort(owner,stale),slot,markPointed(pointer!==null,[planned.plan,...planned.alternatives]),stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       liveDetail('surgical-bring-result',{slot,ok:result.ok,message:result.message,tried:result.tried,reachedMm:result.reachedMm??null,standoff:(result.plan??planned.plan).standoff,hand:handNow(owner,slot)?.position??null,at:performance.now()});
       for(const p of result.refused)(handMemory.current.refused[slot]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
       // A Bring that did not arrive leaves no working pose behind for a tool change or a later F to reuse.

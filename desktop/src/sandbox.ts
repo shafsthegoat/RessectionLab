@@ -820,6 +820,8 @@ export const standoffGap = (accepted: readonly number[], standoff: HandPose) => 
 
 export interface BringPlan {
   source: WorkingSource;
+  /** The user pointed at this place for this Bring (the pointer was used), whichever kind of site answered: a pointed Bring that stops at contact stays where it met the tissue. */
+  pointed?: boolean;
   approach: Approach['source'];
   point: Vec3;
   standoff: HandPose;
@@ -1157,7 +1159,7 @@ export interface BringPort {
  * the steering speed cap. Every sweep is admitted or refused by the engine's own guards; a refusal says in words what it was and
  * where the hand was left. */
 export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: BringPlan, progress: (stage: BringStage) => void,
-  other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number; cause?: 'no-hand' | 'held' | 'stopped' | 'refused' | 'short'}> {
+  other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number; cause?: 'no-hand' | 'held' | 'stopped' | 'refused' | 'short'; contactStop?: boolean}> {
   const name = handWord(slot), now = port.hand(slot);
   if (!now) return {ok: false, message: 'The hand state is not available yet.', cause: 'no-hand'};
   if (now.grip || now.held) return {ok: false, message: `The ${name} hand still holds tissue. Release it (press G) first, then press F.`, cause: 'held'};
@@ -1211,12 +1213,17 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   }
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
     return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm from the working point`}.`, reachedMm: gap};
-  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap};
+  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap, contactStop: moved.reason === 'CONTACT_FORCE_LIMIT'};
   // A way that meets soft tissue ends at its first touch: where the engine offers a light press, the hand rests on the tissue at that force; else it stays where the move ended.
   if (plan.touchBackMm && port.touchPress) await port.send(touchGoal(slot, shaftAxis(plan.standoff), port.touchPress));
   if (gap !== undefined && gap > bringLimits.reachedMm)
     return {ok: false, cause: 'short', message: `The ${name} instrument stopped ${gap.toFixed(0)} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
   return {ok: true, message: null, reachedMm: gap};
+}
+
+/** The plans of a Bring the user pointed, marked so (whichever kind of site answered, `BringPlan.pointed`). */
+export function markPointed(pointed: boolean, plans: ReadonlyArray<BringPlan | (() => BringPlan)>): Array<BringPlan | (() => BringPlan)> {
+  return pointed ? plans.map(p => typeof p === 'function' ? () => ({...p(), pointed: true}) : {...p, pointed: true}) : [...plans];
 }
 
 /** Bring the hand along the first of `plans` the engine admits (G1): a refused sweep leaves the hand outside or partly in; it is withdrawn and
@@ -1239,7 +1246,8 @@ export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, pl
     if (result.cause === 'refused' || result.cause === 'short') refused.push(plan);
     // A POINTED Bring that ends short at contact keeps the tool where it met the tissue, inserted and touching: the user pointed there, and steers the rest of the way or takes a hold
     // (a retractor is pushed in by the user after it touches). Only a Bring the user did not point is drawn back out, so the hand's remembered place is never one the engine refused.
-    if (result.cause === 'short' && plan.source === 'pointer' && port.hand(slot)?.inserted)
+    // The same when the tool was stopped against something (the other instrument, the tissue: the hand's cap held it): the user pointed there and can see what it met.
+    if ((result.cause === 'short' || result.contactStop) && (plan.pointed ?? plan.source === 'pointer') && port.hand(slot)?.inserted)
       return {ok: false, message: result.message, note: null, plan, tried: i + 1, reachedMm: result.reachedMm, refused};
     const last = !result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand' || i + 1 >= limit;
     const noRetry = !result.cause || result.cause === 'held' || result.cause === 'stopped' || result.cause === 'no-hand';

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
-import {approachFor,bringLimits,bringWithApproaches,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
+import {approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
   refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
@@ -417,6 +417,28 @@ test('a pointed Bring that ends short at contact keeps the tool in the field, in
   e=shortBy(3);
   result=await bringWithApproaches(e.port,'left',[{...plan0,source:'last-tip'}],()=>{});
   assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);assert.match(result.message,/was drawn back out/);
+});
+
+test('a pointed Bring answered by a registered site, or stopped by the other instrument, keeps the tool where it met something',async()=>{
+  const stand=plan0.standoff.position;
+  const shortBy=(mm)=>{const e=engine({start:{inserted:true}});const send=e.port.send;
+    e.port.send=async g=>{const r=await send(g);if(g.kind==='move')e.state.position=[stand[0],stand[1],stand[2]+mm];return r;};return e;};
+  const registered={...plan0,source:'registered-site'};
+  // answered by a registered cortex site but pointed: marked so, it stays; unmarked, it is drawn back out
+  let e=shortBy(3);
+  let result=await bringWithApproaches(e.port,'left',markPointed(true,[registered]),()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move']);assert.match(result.message,/^The left instrument stopped 3 mm short of the working point at contact\. Press F again or steer it the rest of the way\.$/);
+  e=shortBy(3);
+  await bringWithApproaches(e.port,'left',markPointed(false,[registered]),()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);
+  assert.equal(markPointed(true,[()=>registered])[0]().pointed,true);
+  // stopped against the other instrument (the hand's cap held it): the same
+  e=engine({start:{inserted:true},results:{move:()=>({ok:false,status:'partial',reason:'CONTACT_FORCE_LIMIT'})}});
+  result=await bringWithApproaches(e.port,'left',markPointed(true,[registered]),()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move']);assert.match(result.message,/stopped against something in its way/);assert.doesNotMatch(result.message,/drawn back out/);
+  e=engine({start:{inserted:true},results:{move:()=>({ok:false,status:'partial',reason:'CONTACT_FORCE_LIMIT'})}});
+  await bringWithApproaches(e.port,'left',[{...registered}],()=>{});
+  assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);
 });
 
 test('a Bring move ends at the first contact the engine reports: short of the stand-off the tissue has moved, at it the way is done',async()=>{
