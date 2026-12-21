@@ -2062,7 +2062,8 @@ credits allow before `FROM` and at the recorded times from `FROM` to `TO`.
 `replay.json` gives completed frames, 10 s windows, `episode-field` stages
 with pose-worker compute time and frame CPU. Optional profiles and the final
 field still are written beside it. Launch each renderer or reference path
-separately, because the selectors are fixed at launch.
+separately, because the selectors are fixed at launch. See
+[R1](../../../docs/rehearsal-performance.md#default-renderer-on-recorded-units-r1-december-21).
 
 The native episode with a registered pia and tiled front binds
 `NativeDisplacement` once. Its RGBA32F texture holds the eight filtered V5

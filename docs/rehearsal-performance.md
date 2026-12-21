@@ -18341,3 +18341,81 @@ Whole tick p50 / p95 / p99: 23.1 / 44.6 / 61.0 ms before, 14.7 / 40.1 / 63.7 aft
 **Item 5: what is published (`woundsV1`, `fluid`, `coagulationV1`, `temperatureV1`).** State and digests are untouched. `woundsV1` is written when its content changed (419 of 1,200 ticks while the test pool fills, none for an idle wound). `fluid` rows were already changed rows only; a carried pool changes none. `coagulationV1` rows are written again when the dose moved by a thousandth since the row was last written, or crossed the threshold 1. `temperatureV1` is published as changed rows (keyed upserts and deletions, a full field on the first tick and after a restore) by `Thermal::publish_changes`: a row is written again when its temperature moved by 0.05 K, its dose by 1/64 (floor 0.05 K s) or its seconds at or above 47 °C by 0.5 s since it was last written; a cell that cooled out of the field is deleted. The reader's copy lags the state by less than a quantum, checked at every tick of a heating and cooling run (worst lag 1.00 quanta of 0.05 K, 1.00 of the dose quantum, 0.05 of 0.5 s). In the cooling tail (ticks 700 to 900 of a 5 W bipolar, 2,304 warm cells) 18.6 % of the rows were written against all of them. The stream contract's consequence is in [episode-stream-contract.md](episode-stream-contract.md#native-wet-field-fields-p5a); the receiving side already merges keyed upserts and drops deleted keys, and re-installs the heat only when the field object changed (`operativeSourceScene`), so a tick that writes nothing installs nothing. `sourcePialBoundaryV1` and `deformation` belong to other families and were not touched: in the idle hold windows of the quiet session every tick publishes both because the soft family is awake (I1 above).
 
 **What still costs time.** The pool while it is still filling (11 ms of the d5eb65d8 replay at the end, mostly the transport graph, assembly and deformation of 2,000 to 3,000 wet cells and 160 CG iterations), the Arrhenius pass over the warm field, and the tissue wall pass. Declared choices are in the record above; nothing was capped or loosened beyond the stated tolerance.
+
+### Default renderer on recorded units (R1, December 21)
+
+**What a surgeon would see.** On the units the engine sent during the first five minutes of a mixed session, the default renderer drew 45 to 46 completed frames a second while the tissue kept moving on every tick and liquid stood in the cavity. Every active ten-second stretch stayed at 30 frames or more, except one. In that stretch the engine itself stalled to 17–22 ticks a second and sent only about 19 units a second. The renderer drew 27–31 frames a second from them. The slow figures in A14's quiet sessions belonged to the opt-in direct path, not to the default.
+
+**Method.** [replay-unit-stream.cjs](../desktop/electron/replay-unit-stream.cjs) recorded the first episode of a hidden mixed 1440 × 900 session on the default renderer, seed 20261203, on a private export of `9406144f` (native `5b849714…`, load 4.26 at launch, swap 0). That session was cut at about nine minutes and gave no gate result. The recording runs to 312 s: 10,913 units, 2.48 GB kept to 301 s. A replay opens the same prepared start in a fresh hidden app with no engine episode. It answers the renderer's own episode request from the file and sends each unit no earlier than its recorded time, within the recorded one-unit credit window. The same units therefore reach every renderer, at the same pace, with the same credits. Frames are completed GPU fences. Windows start at the engine's `started`, because its eight-second preparation sends nothing. Each arm is one hidden launch, launched below a one-minute load of 4, swap 0 throughout. Loads below are start → end. The machine was shared and loads rose to 5–7 during runs, so every row is indicative.
+
+**Three renderers on the same units** (240–300 s, the fluid phase after a hold-cut, displacement on every unit, 2,050 units, no wall rebuild; instrumented with a 1 ms CPU profile and 512 KiB heap sampling on every arm):
+
+| Arm | Load | fps mean / worst 10 s | Page busy ms/s | Pose solve on the page ms/s | Pose worker ms/s | Viewer install ms/s | Frame CPU ms/s | Page allocation MiB/min | Late units / credit wait |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---|
+| HEAD default (worker-first) | 5.0 → 6.1 | 40.8 / 26.9 | 618 | 0 | 246 | 226 | 104 | 3,036 | 35 / 6.0 s |
+| `06170332` renderer | 3.2 → 2.6 | 34.1 / 28.7 | 604 | 0 | 503 | 210 | 84 | 3,192 | 1,373 / 41.5 s |
+| Direct path (`native-first-surface`) | 3.9 → 3.6 | 34.7 / 21.1 | 949 | 353 | 0 | 222 | 99 | 4,828 | 1,908 / 54.3 s |
+
+HEAD's default is not slower than `06170332`'s renderer on the same units. A14's shared normals and lookups halved the pose worker's compute, so it kept pace with the stream. The direct path costs about 330 ms/s more page time and 1.6–1.8 GiB/min more allocation. Its 353 ms/s is `NativeBandPose.prepare`, run on the page from `prepareNativePose` (4806357b). The direct path stays opt-in, unchanged.
+
+**What the worker reply does.** On the default path a unit waits for its pose (`pendingCorticalState`). The reply then runs that unit's own installation (`installAcceptedSurgicalState` → `setSurgical`, 229 ms/s). It is not an extra refresh, and nothing on it is redundant as a whole. Inside it, the head sheets, the depth readout and per-unit storage were the measured costs.
+
+**Changes, each measured uninstrumented over the whole stream at 1440 × 900:**
+
+| Build | Load | fps mean | Worst active 10 s | Windows below 30 | Late units / credit wait |
+|---|---|---:|---:|---:|---|
+| HEAD default `9406144f` | 4.8 → 4.8 | 45.1 | 27.0 (stall) | 1 | 60 / 3.1 s |
+| + head sheets by row index (2db524f9) | 4.3 → 5.3 | 45.3 | 28.7 (stall) | 1 | 59 / 3.8 s |
+| + depth ray held per scene revision (03f46014) | 4.3 → 4.3 | 45.7 | 29.8 (stall) | 1 | 50 / 2.2 s |
+| + persistent residual, texel and span storage (f29a0fc2) | 3.8 → 4.1 | 45.6 | 30.5 (stall) | 0 | 68 / 2.9 s |
+| + gathered gradient block, exact `hypot3`, unboxed lists (a03832ac) | 5.3 → 4.5 | 46.4 | 31.8 (stall) | 0 | 107 / 3.3 s |
+| f29a0fc2 at 1050 × 720 | 3.9 → 3.3 | 52.2 | 37.4 (stall) | 0 | 38 / 2.5 s |
+
+The first two rows start their windows at the request, so their first window includes the engine's preparation (13.5 and 15.0 fps). It is excluded above. The frame differences between builds are within run-to-run variation. The changes are bit-for-bit tested reductions of work and storage, not a measured frame gain.
+- **Head sheets.** The scalp and dura stencil reads rows through a persistent cell-to-row page index (`DeformationIndex`). It memoises tissue membership per topology and shares support bins between sheets of one tissue. `native-head-pose-maps` restores the maps.
+- **Depth readout.** The same ray against the same installed scene returns the previous answer. Revision, origin, direction and clip must agree, and no source motion may be in progress. While tissue moves every unit the scene revision changes on every unit, so this stretch saw no saving (42–44 ms/s). It saves rays only while the field rests. `native-depth-ray-every-call` restores the previous behaviour.
+- **Storage.** Accepted residual cells and slots persist across units with a stamp; the displacement atlas keeps a stamped list of corrected texels and reuses its dirty spans. `native-temporary-buffers` restores the per-unit allocation.
+
+**Allocation and memory.** The instrumented 240–300 s pass on a03832ac (load 2.9 → 3.0) allocated 2,386 MiB/min, against 2,646 on f29a0fc2 (load 7.7 → 17.5) and 3,036 on HEAD. The incremental normals' lists and most of `Math.hypot`'s boxing are gone. Top sites on a03832ac, MiB/min: head-sheet `poseVertex` 196, cortical atlas `publish` 172, accepted-surface sampling 92, `Math.hypot` 56. The page was busy 581 ms/s against 618. The f29a0fc2 figures follow. The accepted residual site (195 MiB/min plus its map and pool) is gone. Remaining top sites, MiB/min:
+- head-sheet `poseVertex`, 264, with `Math.hypot`, 88;
+- the cortical atlas `publish`, 207;
+- the pia's incremental normals, 150.
+
+The page was busy 582 ms/s against 618. Over the whole replays, working sets after the first 60 s, MiB/min:
+- renderer +1.4, −3.2 and −53.6 at 1440 (b), 1440 (d) and 1050 (d);
+- GPU −1.3, −0.0 and −6.3;
+- main +7.0, −14.7 and −4.9.
+
+Live V8 heap moved between 190 and 420 MiB with collection, fitting +23 to +32 MiB/min without a monotone rise. That is not proof of bounded storage. The renderer working set swings by up to 600 MiB within minutes on every build; a03832ac's replay fitted +124.9 MiB/min. A five-minute replay cannot measure retained growth; the session row below is the memory evidence.
+
+**Stills.** Each replay captures the field at its last unit. Two runs of identical HEAD code differ by 14.6 % of pixels (more than 8 levels) because the camera settles slightly differently. The difference maps are thin outlines of every edge, including static anatomy. HEAD against f29a0fc2 at the same unit differs by 4.3 % of pixels, mean 1.4 levels, with the same outlines. I opened the HEAD, `06170332`, f29a0fc2 (1440 and 1050) and difference images. All show the same two cavities, the same cut walls and the same stained margins, and the 06170332 still also shows the same overlay readout ("9.6 mm inside tissue · contact limit reached"). Pixel comparison here only confirms the same scene. The viewer tests compare geometry bit for bit.
+
+**Launchers.** `i1/app.sh`, `a14/app.sh`, `a14/cusa.sh` and `a14/stills.sh` default to `native-first-surface`. R1's launcher defaults to no reference paths and prints the active paths first in each receipt.
+
+**First hidden session of the default renderer with the stall fixed.** The session ran on a fresh export of pushed `f29a0fc2`, which contains the Bring fix `1f6d36e7` and the quiet wound `ec0b8614`. It used native `c7e3c143…` (126 gravity and rigid tests passed) and the 600 s mixed programme, seed 20261203, at 1440 × 900. Recording was off. The receipt's first line was `reference paths: none (app defaults)`. Launch load was 3.99 (five-minute 10.2), swap 0 at both ends and end load 4.46. The harness marked it quiet.
+
+| | R1 default, `f29a0fc2` | A14 final1440, direct path, `b1d75607` |
+|---|---|---|
+| Programme | PASS, 587.5 s active | PASS, 588.6 s |
+| Ticks/s overall / worst 10 s | 39.96 / 25.0 (harness 29.5 at 100 s, bleeding) | 36.48 / 3.7 |
+| Tick p50 / p95 / p99 ms | 6.5 / 29.2 / 53.8 | – / 31.8 / – |
+| Backlog | PASS, +0.47 ticks/min | FAIL, +60.69 |
+| Completed fps mean / worst 10 s | 45.5 / 27.8 (harness 28.1 at 530 s, fluid, 40.3 ticks/s) | 36.6 / 6.0 |
+| Tool response from input, p50 / p95 ms | 73.7 / 471.0 (420) | 71.7 / 505.4 (346) |
+| First contact from the engine change | 99.5 / 406.7 (50) | 91.3 / 258.0 (24) |
+| In contact from input | 163.1 / 321.6 (98) | 158.0 / 646.4 (77) |
+| Lost / unexplained tool / unexplained A4 | 0 / 9 / 19 of 604 | 0 / 5 / 12 of 478 |
+| Stale flag; content audit stale / unproven | 7,283 of 27,042; 0 / 6,276 | 645 of 21,857; 0 / 36 |
+| Memory after 120 s, renderer / GPU / main / sidecar MiB/min | +25.0 / −7.1 / +11.1 / −50.8 (V8 used +2.5, backing +9.8) | −22.2 / +8.8 / −23.5 / −5.2 |
+
+**What the session showed.**
+- **Tool changes at 470–540 s.** The engine kept 40.0 ticks a second there (mean 16.1 ms a tick, p95 43.8; soft 11.8, contact 2.6, cutting 0.8 ms). A tool change that met something stopped and withdrew with a reason on the card, for example "The right instrument stopped against something in its way … 25 mm short … drawn back out; point at another place and press F". None was driven into tissue.
+- **New engine slowdown.** At 100–110 s, in the bleeding step, ticks ran at 29.5 a second with p95 201 ms, in the soft family (two fallbacks). It was not chased here.
+- **Renderer's worst window.** At 530–540 s, a wet cavity under irrigation, the engine was healthy and frames fell to 28.1. Per unit, head-sheet posing moved 18,767 vertices across 5,246 displaced scalp and dura cells (18 ms). Viewer installation took 372 ms/s, the depth ray 160 ms/s and head sheets 277 ms/s. The liquid floor was not among the costs.
+- **Stale flags.** The 7,283 flags and 6,276 unproven frames belong to the worker-first path. It keeps drawing the previous unit while the next waits for its pose, and it does not emit the ready-content evidence the audit uses. The audit found no stale content. The direct path's ordered draw gives that evidence (A14) at its frame cost.
+- **First contact.** p95 rose to 407 ms against 258 on the direct path. In contact it fell to 322 against 646.
+- **Stills.** The programme takes one still, `mixed-drill-bore` (2:37). I opened it: two cortical openings with pink tissue exposed, no visible liquid, the tip 13.9 mm above the surface. No wet or end still exists for this run.
+
+**Next.** Head sheets in the vertex stage, read like the cortical atlas, with CPU mirrors for rays only. Ready-content evidence on the worker-first path. The first-contact round trip. Renderer growth of +25 MiB/min after warm-up fails the memory gate. The engine's bleeding slowdown belongs to the soft owner.
+
+The local receipts are under `testcases/outputs/sandbox-20261220/r1/` (`runs/`, `streams/head1440.rlus` with its checksum).
