@@ -2440,3 +2440,109 @@ def test_f7_a_tamponaded_wound_bleeds_again_once_suction_lowers_the_liquid_over_
         if bled > 0.:
             break
     assert bled > 0. and world.fluid.ledger()['residualQuanta'] == 0
+
+
+def test_f7_a_rigid_body_entering_a_carried_pool_wakes_it_and_raises_the_level():
+    world = f7_pool()
+    f7_ticks(world, 700)
+    assert world.fluid.steady_hold
+    held = world.fluid.ledger()['heldQuanta']
+    world.rigid.add(1, 1., np.eye(3), [dict(kind='sphere', centre=[0., 0., 0.], radius=1.)], position=[20., 4., 9.5], motion='static')
+    world.tick()
+    t = world.fluid.timing()
+    assert not t['steady'] and not world.fluid.steady_hold and t['iterations'] > 0
+    f7_ticks(world, 200)
+    assert world.fluid.ledger()['residualQuanta'] == 0 and no_negative(world.fluid)
+    # the body took room: the pool holds less than the full cavity it held before
+    assert world.fluid.ledger()['heldQuanta'] < held
+
+
+def test_f7_one_pool_filling_while_another_drains_is_not_carried():
+    """Review finding 1, the cancelling case: B takes about 0.7 mm^3/s while a pre-filled basin D drains through a thin shaft at a
+    similar rate. The field's total held volume is steady, each pool's is not. It must not be carried."""
+    shape = (40, 13, 14)
+    labels = np.ones(shape, np.uint16)
+    labels[1:9, 3:6, 8:12] = 0
+    labels[7:9, 3:6, 0:8] = 0
+    labels[14:38, 1:5, 8:12] = 0      # basin B, filling
+    labels[14:38, 8:12, 8:12] = 0     # basin D, draining
+    rows = []
+    for n, (cells, kind) in enumerate((([(i, 4, 7) for i in range(0, 13)], 1), ([(i, 3, 7) for i in range(14, 40)], 1))):
+        for v in cells:
+            labels[v] = 2
+        rows.append({'id': f'segment-{n}', 'kind': kind, 'calibreMm': 1., 'lengthMm': float(len(cells)),
+                     'cells': np.asarray(sorted(cell_of(shape, *v) for v in cells), np.int64)})
+    fluid = {'segments': rows, 'numbers': dict(F7_BOTH)}
+    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'vessel', 'vesselWall': 1.}]
+    world = native.World(box_scene(labels, fluid=fluid, regions=regions), None)
+    world.fluid.declare(whole(shape))
+    world.external_cut([cell_of(shape, 6, 4, 7)], [(1 << 64) - 1])
+    world.external_cut([cell_of(shape, 26, 3, 7)], [(1 << 64) - 1])
+    world.fluid.set_vessel_pressure(0, 70.)
+    world.fluid.set_vessel_pressure(1, .65)
+    # basin D: pre-filled, drained by a vertical shaft of one sub-sample column in every cell below its floor
+    world.fluid.fill_below(world, [14, 37, 8, 11, 0, 13], 7.5 + 2., 'irrigant')
+    shaft = [cell_of(shape, 25, 10, k) for k in range(8)]
+    world.external_cut(shaft, [0xF] * len(shaft))
+    d_cells = lambda q: sum(sum(v) for cell, v in q.items() if (cell // shape[2]) % shape[1] >= 8)
+    before = d_cells(world.fluid.quanta())
+    states = []
+    for _ in range(1600):
+        world.tick()
+        states.append(world.fluid.timing()['steady'])
+    after = d_cells(world.fluid.quanta())
+    print(f'[F7 fill and drain] basin D {before} -> {after} quanta; carried ticks {sum(states)} of 1600')
+    assert before - after > 1000                 # D really drains (the cancelling case exists)
+    assert not any(states)
+    assert world.fluid.ledger()['residualQuanta'] == 0 and no_negative(world.fluid)
+
+
+def f7_soft_pool():
+    """``f7_pool`` with the tissue around the cavity as an active soft region, clamped at its floor, so that a prescribed
+    displacement of its +y wall moves it into the pool."""
+    shape = SUPPLY_SHAPE
+    labels = np.ones(shape, np.uint16)
+    labels[1:shape[0] - 1, 1:shape[1] - 1, 8:12] = 0
+    cells = row(0, 28)
+    for v in cells:
+        labels[v] = 2
+    rows = [{'id': 'segment-0', 'kind': 1, 'calibreMm': 1., 'lengthMm': 29.,
+             'cells': np.asarray(sorted(cell_of(shape, *v) for v in cells), np.int64)}]
+    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'vessel', 'vesselWall': 1.}]
+    soft = {'regions': [{'name': 'tissue', 'labels': [1, 2], 'youngPa': [2000., 2000.], 'poissonRatio': .45, 'cellsPerElement': 1}]}
+    world = native.World(box_scene(labels, fluid={'segments': rows, 'numbers': dict(F7_BOTH)}, regions=regions, soft=soft), None)
+    world.fluid.declare(whole(shape))
+    cut(world, shape, at=(14, 4, 7))
+    world.fluid.set_vessel_pressure(0, 70.)
+    world.soft.declare('tissue', (15., 4., 4.), (14., 4., 4.))
+    world.soft.set_dirichlet('tissue', 1, (15., 4., .5), (14., 4., .5), (0., 0., 0.))
+    return world
+
+
+def test_f7_a_soft_wall_pushed_into_a_carried_pool_wakes_it_beyond_its_allowance_and_not_below():
+    """The wall's allowance while carried is 1/128 of a cell's volume at a wet face (0.0078 mm). A wall pushed 0.2 mm into the pool
+    wakes it on the tick the intrusion changes and the pool gives up the liquid the wall displaced; one pushed 0.003 mm does not."""
+    world = f7_soft_pool()
+    f7_ticks(world, 700)
+    assert world.fluid.steady_hold
+    held = world.fluid.ledger()['heldMm3']
+    world.soft.set_dirichlet('tissue', 2, (15., 8., 9.), (13., .5, 1.5), (0., -.2, 0.))
+    woke = None
+    for t in range(40):
+        world.tick()
+        if not world.fluid.timing()['steady']:
+            woke = t
+            break
+    assert woke is not None and woke <= 2
+    f7_ticks(world, 200)
+    led = world.fluid.ledger()
+    print(f'[F7 soft wall] woke on tick {woke} after a 0.2 mm push; held {held:.2f} -> {led["heldMm3"]:.2f} mm^3; carried again {world.fluid.steady_hold}')
+    assert led['heldMm3'] < held - 1. and led['residualQuanta'] == 0 and no_negative(world.fluid)
+    assert world.fluid.steady_hold                  # and it is carried again once it has stood still for a window
+
+    still = f7_soft_pool()
+    f7_ticks(still, 700)
+    assert still.fluid.steady_hold
+    still.soft.set_dirichlet('tissue', 2, (15., 8., 9.), (13., .5, 1.5), (0., -.003, 0.))
+    rows = f7_ticks(still, 120)
+    assert all(r[0] for r in rows) and still.fluid.ledger()['residualQuanta'] == 0

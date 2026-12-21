@@ -77,7 +77,7 @@
 //    bounds what the entry test cannot see. Any of the conditions failing, or ``rest_`` being cleared by an edit, a tool, a
 //    deformation beyond 1/128 of a cell's volume at a wet face (while held the tissue wall may move into the pool by up to that
 //    much before it wakes it) or a cut, ends the hold on that tick, which solves from the carried field. The hold flag, the quiet
-//    count, the ticks held and the window's liquid are archived (fluid version 5; version 4 archives restore without a hold).
+//    count, the ticks held and the window's liquid are archived (fluid version 5; a version 4 archive restores with the hold it carried, counting its 800 ticks from the restore).
 // 2. SUCTION AND IRRIGATION. A driven hand (active, or an ``apply`` this tick) whose tool has a suction mouth
 //    (``suctionMouth`` or the exact flat tube) and a part with the ``suction`` flag draws liquid at
 //    Q = E3/E2's pressure-flow law dP = R_v Q + R_k Q^2 (R_v = 128 mu L / (pi d^4), R_k = K 8 rho / (pi^2 d^4)) with the
