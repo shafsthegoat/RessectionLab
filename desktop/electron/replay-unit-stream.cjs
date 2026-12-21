@@ -1,0 +1,227 @@
+'use strict';
+// Hidden renderer replay of a recorded native Sandbox unit stream (R1, docs/rehearsal-performance.md,
+// "Renderer on the combined build (R1, December 21)"). Harness only: nothing here is loaded by the app.
+//
+// Record the first native episode of any hidden Sandbox run (the stream the renderer received, byte for byte):
+//   electron desktop/electron/replay-unit-stream.cjs record STREAM SECONDS -- PACKAGE OUT --sandbox [verify-live-practice args]
+// Replay it into a fresh hidden app on the same prepared start, with no engine episode, and measure the renderer:
+//   electron desktop/electron/replay-unit-stream.cjs replay STREAM FROM_S TO_S [--cpu-profile] [--heap] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH
+//
+// Recording wraps SurgicalEpisodeIpc (the main-process owner of the episode lanes) before verify-live-practice.cjs
+// requires main.cjs: each event and frame of the first episode is appended with its main-process receipt time.
+// Replay answers the renderer's own surgicalEpisode request from the file: events and frames go through the same
+// SurgicalEpisodeIpc.event/frame delivery, with the recorded episode id rewritten to the new request id. A UNIT is
+// sent no earlier than its recorded offset and only while the renderer holds fewer uncredited units than the
+// recorded unitWindow (its episodeAck credits, as the publisher would). Before FROM_S the stream is fed as fast as
+// credits allow; FROM_S..TO_S is paced at the recorded times and measured: completed frames (GPU fences), the hidden
+// harness's episode-field stages, anatomy-frame CPU time, and optionally a CPU profile and a sampling heap profile
+// (512 KiB sampling interval, collected objects included). The field is then captured once the last unit is drawn, and the app exits.
+// The engine still opens the case (the sidecar loads the study); no engine episode is started.
+const fs = require('node:fs');
+const path = require('node:path');
+const {app} = require('electron');
+const {SurgicalEpisodeIpc} = require('./surgical-episode-ipc.cjs');
+
+const args = process.argv.slice(2);
+const split = args.indexOf('--');
+if (split < 0) throw Error('usage: replay-unit-stream.cjs record|replay ... -- PACKAGE OUT [verify-live-practice args]');
+const [mode, streamFile, ...rest] = args.slice(0, split);
+const harnessArgs = args.slice(split + 1);
+const output = path.resolve(harnessArgs[1]);
+const wall = () => performance.timeOrigin + performance.now();
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// --- file format: 'RLUS1\n', then records [u8 type][f64 msFromStart][u32 jsonBytes][u32 dataBytes][json][data] ---
+const EVENT = 1, FRAME = 2, INPUT = 3, RUN = 4;
+function writer(file) {
+  const fd = fs.openSync(file, 'wx');
+  fs.writeSync(fd, 'RLUS1\n');
+  const head = Buffer.alloc(17);
+  return {fd, write(type, ms, json, data) {
+    const text = Buffer.from(JSON.stringify(json));
+    head.writeUInt8(type, 0); head.writeDoubleLE(ms, 1); head.writeUInt32LE(text.length, 9); head.writeUInt32LE(data?.byteLength ?? 0, 13);
+    fs.writeSync(fd, head); fs.writeSync(fd, text);
+    if (data) fs.writeSync(fd, data);
+  }, close() { fs.closeSync(fd); }};
+}
+function* records(file) {
+  const fd = fs.openSync(file, 'r'), magic = Buffer.alloc(6), head = Buffer.alloc(17);
+  fs.readSync(fd, magic, 0, 6, 0);
+  if (magic.toString() !== 'RLUS1\n') throw Error('Not a unit stream recording');
+  let at = 6;
+  for (;;) {
+    if (fs.readSync(fd, head, 0, 17, at) < 17) break;
+    const type = head.readUInt8(0), ms = head.readDoubleLE(1), n = head.readUInt32LE(9), m = head.readUInt32LE(13);
+    const body = Buffer.allocUnsafe(n + m);
+    if (fs.readSync(fd, body, 0, n + m, at + 17) < n + m) break;
+    at += 17 + n + m;
+    yield {type, ms, json: JSON.parse(body.subarray(0, n).toString()), data: m ? body.subarray(n) : null};
+  }
+  fs.closeSync(fd);
+}
+const replaceAll = (bytes, from, to) => {
+  for (let i = bytes.indexOf(from); i >= 0; i = bytes.indexOf(from, i + to.length)) to.copy(bytes, i);
+  return bytes;
+};
+
+if (mode === 'record') {
+  const seconds = Number(rest[0]);
+  if (!(seconds > 0)) throw Error('record STREAM SECONDS');
+  const out = writer(path.resolve(streamFile));
+  let episode = null, t0 = 0, closed = false;
+  const close = why => { if (!closed && episode) { closed = true; out.write(RUN, performance.now() - t0, {closed: why}); out.close(); console.log('unit stream recorded:', why); } };
+  const live = () => episode && !closed && (performance.now() - t0 <= seconds * 1000 || (close('duration'), false));
+  const {run, event, frame, input} = SurgicalEpisodeIpc.prototype;
+  SurgicalEpisodeIpc.prototype.run = function (owner, runArgs) {
+    if (!episode) { episode = runArgs.requestId; t0 = performance.now(); out.write(RUN, 0, {args: runArgs, epochMs: wall()}); }
+    const done = run.call(this, owner, runArgs);
+    if (runArgs.requestId === episode) done.then(result => { if (live()) out.write(RUN, performance.now() - t0, {result}); close('end'); },
+      error => { if (live()) out.write(RUN, performance.now() - t0, {error: String(error)}); close('error'); });
+    return done;
+  };
+  SurgicalEpisodeIpc.prototype.event = function (payload) {
+    if (payload?.op === 'surgicalEpisode' && payload.id === episode && live()) out.write(EVENT, performance.now() - t0, payload);
+    return event.call(this, payload);
+  };
+  SurgicalEpisodeIpc.prototype.frame = function (f, copied) {
+    if (f.loopId === episode && live()) {
+      const {bytes, ...meta} = f;
+      out.write(FRAME, performance.now() - t0, meta, bytes);   // synchronous: a reused receive buffer is copied before delivery
+    }
+    return frame.call(this, f, copied);
+  };
+  SurgicalEpisodeIpc.prototype.input = function (owner, inputArgs) {
+    if (inputArgs?.episodeId === episode && live()) out.write(INPUT, performance.now() - t0, {command: inputArgs.command, revision: inputArgs.revision ?? null});
+    return input.call(this, owner, inputArgs);
+  };
+  app.on('will-quit', () => close('quit'));
+} else if (mode === 'replay') {
+  const fromS = Number(rest[0]), toS = Number(rest[1]);
+  if (!(toS > fromS && fromS >= 0)) throw Error('replay STREAM FROM_S TO_S');
+  const cpuProfile = rest.includes('--cpu-profile'), heap = rest.includes('--heap');
+  const report = {stream: path.resolve(streamFile), fromS, toS, cpuProfile, heap, referencePaths: process.env.RESECTIONLAB_REFERENCE_PATHS ?? '',
+    units: 0, creditWaits: 0, creditWaitMs: 0, lateUnits: 0, lateMs: 0, timeouts: 0, events: 0};
+  let page = null, started = null;
+  app.on('browser-window-created', (_, win) => { page ??= win.webContents; });
+  const {run, input} = SurgicalEpisodeIpc.prototype;
+  let replaying = null;
+  SurgicalEpisodeIpc.prototype.input = function (owner, inputArgs) {
+    if (!replaying || inputArgs?.episodeId !== replaying.id) return input.call(this, owner, inputArgs);
+    if (inputArgs.command === 'episodeAck') replaying.credit(inputArgs.revision);
+    return Promise.resolve({episodeId: inputArgs.episodeId, accepted: true, inputSeq: ++replaying.inputSeq});
+  };
+  SurgicalEpisodeIpc.prototype.run = function (owner, runArgs) {
+    if (replaying) throw Error('The replay plays one episode');
+    const ipc = this, request = this.request;
+    replaying = {id: runArgs.requestId, inputSeq: 1e6, outstanding: new Set(), waiters: []};
+    replaying.credit = revision => { replaying.outstanding.delete(revision); for (const w of replaying.waiters.splice(0)) w(); };
+    this.request = (op, a, ms) => op === 'surgicalEpisode' && a.requestId === replaying.id ? play(ipc, a) : request(op, a, ms);
+    try { return run.call(this, owner, runArgs); } finally { this.request = request; }
+  };
+  const js = code => page.executeJavaScript(code, true);
+  async function play(ipc, runArgs) {
+    const all = records(path.resolve(streamFile));
+    const first = all.next().value;
+    if (first?.type !== RUN || !first.json.args) throw Error('The recording does not start with its episode');
+    const oldId = Buffer.from(first.json.args.requestId), newId = Buffer.from(runArgs.requestId);
+    if (oldId.length !== newId.length) throw Error('Episode ids differ in length');
+    const recordedEpoch = first.json.epochMs, oldText = first.json.args.requestId;
+    let window = 1, begun = performance.now(), measuring = null;
+    const offset = () => performance.now() - begun;
+    const startMeasure = async () => {
+      const at = await js(`(()=>{const m=window.__r1={frames:[],fences:[]};
+        document.addEventListener('anatomy-frame',e=>{const d=e.detail;m.frames.push([d.at,d.cpuMs??null,d.engineFrame?.poseRevision??null,d.renderStages??null]);});
+        document.addEventListener('anatomy-gpu',e=>{if(e.detail.completed!==false)m.fences.push([e.detail.completionAt,e.detail.serial]);});
+        return performance.now();})()`);
+      if (cpuProfile) {
+        await page.debugger.sendCommand('Profiler.enable');
+        await page.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 1000});
+        await page.debugger.sendCommand('Profiler.start');
+      }
+      if (heap) {
+        await page.debugger.sendCommand('HeapProfiler.enable');
+        await page.debugger.sendCommand('HeapProfiler.startSampling', {samplingInterval: 524288, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true});
+      }
+      measuring = {startedRenderer: at, startedWall: wall(), startedOffsetMs: offset(), load: require('node:os').loadavg()};
+      console.log('replay measuring from', fromS, 's at replay offset', (offset() / 1000).toFixed(1), 's');
+    };
+    let pacing = false;
+    for (const rec of all) {
+      const recordedS = rec.ms / 1000;
+      if (recordedS >= toS) break;
+      if (!measuring && recordedS >= fromS) {
+        await startMeasure();
+        // The measured stretch keeps the recorded spacing from here on.
+        begun = performance.now() - rec.ms; pacing = true;
+      }
+      if (pacing) {
+        const late = offset() - rec.ms;
+        if (late < 0) await delay(-late); else if (rec.type === FRAME && late > 2) { report.lateUnits++; report.lateMs += late; }
+      }
+      if (rec.type === EVENT) {
+        const payload = JSON.parse(JSON.stringify(rec.json).split(oldText).join(runArgs.requestId));
+        if (payload.live?.kind === 'started' && payload.live.unitWindow) window = Number(payload.live.unitWindow);
+        ipc.event(payload); report.events++;
+      } else if (rec.type === FRAME) {
+        if (rec.json.kind === 'unit') {
+          const waited = performance.now();
+          let waitedOnce = false;
+          while (replaying.outstanding.size >= window) {
+            waitedOnce = true;
+            const ok = await Promise.race([new Promise(resolve => replaying.waiters.push(() => resolve(true))), delay(10000).then(() => false)]);
+            if (!ok) { report.timeouts++; replaying.outstanding.clear(); }
+          }
+          if (waitedOnce && measuring) { report.creditWaits++; report.creditWaitMs += performance.now() - waited; }
+          replaying.outstanding.add(rec.json.seq);
+        }
+        const bytes = replaceAll(Buffer.from(rec.data), oldId, newId);
+        const shift = wall() - (recordedEpoch + rec.ms);
+        const baseHeader = (32 + bytes.readUInt16LE(20) + 7) & ~7;
+        if (bytes.readUInt16LE(6) === baseHeader + 8) bytes.writeDoubleLE(bytes.readDoubleLE(baseHeader) + shift, baseHeader);
+        const frame = {...rec.json, loopId: runArgs.requestId, bytes: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length),
+          ...(rec.json.publishedEpochMs !== undefined ? {publishedEpochMs: rec.json.publishedEpochMs + shift} : {}), mainReceivedEpochMs: wall()};
+        if (rec.json.kind === 'unit' && measuring) report.units++;
+        ipc.frame(frame);
+      }
+    }
+    if (!measuring) throw Error('The recording ended before FROM_S');
+    const stoppedRenderer = await js('performance.now()');
+    Object.assign(measuring, {stoppedRenderer, stoppedWall: wall(), load2: require('node:os').loadavg()});
+    if (cpuProfile) {
+      const {profile} = await page.debugger.sendCommand('Profiler.stop');
+      fs.writeFileSync(path.join(output, 'replay.cpuprofile'), JSON.stringify(profile));
+    }
+    if (heap) {
+      const {profile} = await page.debugger.sendCommand('HeapProfiler.stopSampling');
+      fs.writeFileSync(path.join(output, 'replay.heapprofile'), JSON.stringify(profile));
+    }
+    const t0 = measuring.startedRenderer, t1 = stoppedRenderer;
+    report.measured = measuring;
+    report.page = await js(`(()=>{const m=window.__r1,h=window.__episodeHarness,t0=${t0},t1=${t1};
+      const stages={};for(const s of h.fieldStages)if(s.at>=t0&&s.at<t1){const r=stages[s.stage]??={n:0,ms:0,all:[]};r.n++;r.ms+=s.ms;r.all.push(s.ms);if(Number.isFinite(s.workerMs))r.workerMs=(r.workerMs??0)+s.workerMs;}
+      for(const r of Object.values(stages)){r.all.sort((a,b)=>a-b);r.p50=r.all[Math.floor(r.all.length*.5)];r.p95=r.all[Math.min(r.all.length-1,Math.ceil(r.all.length*.95)-1)];delete r.all;}
+      const fences=m.fences.filter(f=>f[0]>=t0&&f[0]<t1),frames=m.frames.filter(f=>f[0]>=t0&&f[0]<t1);
+      const cpu=frames.map(f=>f[1]).filter(Number.isFinite);
+      const windows=[];for(let a=t0;a+10000<=t1+1;a+=10000)windows.push(fences.filter(f=>f[0]>=a&&f[0]<a+10000).length/10);
+      const poses=new Set(frames.map(f=>f[2]).filter(v=>v!==null));
+      return {seconds:(t1-t0)/1000,completed:fences.length,fps:fences.length/((t1-t0)/1000),windows,submitted:frames.length,distinctPoses:poses.size,
+        frameCpuMsPerS:cpu.reduce((a,b)=>a+b,0)/((t1-t0)/1000),stages,longTasks:h.longTasks.filter(t=>t.at>=t0&&t.at<t1).reduce((a,t)=>a+t.ms,0)/((t1-t0)/1000)};})()`);
+    report.unitsPerS = report.units / report.page.seconds;
+    // The still: the last replayed unit, drawn and settled.
+    const settleBegun = performance.now();
+    while (replaying.outstanding.size && performance.now() - settleBegun < 20000) await delay(50);
+    await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))'); await delay(1500);
+    await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
+    const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+    const image = await page.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
+    fs.writeFileSync(path.join(output, 'replay-end-field.png'), image.toPNG());
+    report.lastUnit = await js('window.__episodeHarness.lastDrawnFrame?.poseRevision??null');
+    fs.writeFileSync(path.join(output, 'replay.json'), JSON.stringify(report, null, 1));
+    console.log('replay done', JSON.stringify({fps: report.page.fps, units: report.units, timeouts: report.timeouts}));
+    app.exit(0);
+    return new Promise(() => {});
+  }
+} else throw Error('mode must be record or replay');
+
+process.argv = [process.argv[0], path.join(__dirname, 'verify-live-practice.cjs'), ...harnessArgs];
+require('./verify-live-practice.cjs');

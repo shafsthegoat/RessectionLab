@@ -2027,6 +2027,20 @@ replies report transferred correction bytes and compute time.
 unchanged band, a tile edit and a rim replacement, with the prior tile
 count, changed keys including erasures, rim position bytes and patch size.
 
+To compare renderers on the same units, [replay-unit-stream.cjs](../../electron/replay-unit-stream.cjs)
+(harness only) records the first native episode of any hidden Sandbox run
+(`record STREAM SECONDS -- PACKAGE OUT --sandbox ...`, every event and frame
+as main received it) and replays it into a fresh hidden app on the same
+prepared start, with no engine episode (`replay STREAM FROM TO [--cpu-profile]
+[--heap] -- PACKAGE OUT --sandbox --stills-plan WAIT.json --size WxH`). A unit
+is sent no earlier than its recorded offset and only within the recorded
+`unitWindow` of outstanding `episodeAck` credits. The stream is fed as fast as
+credits allow before `FROM` and at the recorded times from `FROM` to `TO`.
+`replay.json` gives completed frames, 10 s windows, `episode-field` stages
+with pose-worker compute time and frame CPU. Optional profiles and the final
+field still are written beside it. Launch each renderer or reference path
+separately, because the selectors are fixed at launch.
+
 The native episode with a registered pia and tiled front binds
 `NativeDisplacement` once. Its RGBA32F texture holds the eight filtered V5
 corners per occupied voxel, protected sliver offsets, and each registered
