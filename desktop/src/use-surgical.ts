@@ -1005,7 +1005,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     catch(error){failure=error instanceof Error?error.message:String(error);}
     if(failure!==null){liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,error:failure,at:performance.now()});return siteFailure(slot,failure);}
     if(reply?.status==='stroke')return null;
-    liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
+    liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,yielding:reply.yielding??null,snappedMm:reply.snappedMm??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
   }
   async function cuttingStroke(slot:EpisodeSlot,parameters:Record<string,number>,signal:AbortSignal){
@@ -1070,7 +1070,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
       if(result.ok&&result.plan){anchorHand(owner,slot,result.plan.point);handMemory.current.admitted[slot]={axis:shaftAxis(result.plan.standoff),point:result.plan.point};}
       const at=result.plan??planned.plan;
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface,at.yielding),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{toolBusy.current.delete(slot);}
   }

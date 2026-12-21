@@ -344,6 +344,15 @@ test('a surface answer is the pointed place: the pointed surface on the card wit
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
 });
 
+test('a way that presses soft tissue aside is told on arrival, and only then',()=>{
+  const reply={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],surface:'Tumour rim',yielding:['Tumour rim','Cerebral cortex']};
+  const plan=siteOutcome('left',reply,null,true).plan;
+  assert.deepEqual(plan.yielding,['Tumour rim','Cerebral cortex']);
+  assert.equal(arrivalText(plan.source,4,undefined,plan.surface,plan.yielding),'At the working point · pointed surface (Tumour rim) · pressing aside Tumour rim, Cerebral cortex; the tool stops where the tissue resists');
+  assert.equal(siteOutcome('left',{...reply,yielding:[]},null,true).plan.yielding,undefined);
+  assert.equal(arrivalText('pointer',4,undefined,'Scalp skin',[]),'At the working point · pointed surface (Scalp skin) · 4 mm clear');
+});
+
 test('every refusal reaches the card with the engine\'s own reason, and the advice after it is chosen by the CODE, not by reading the sentence',()=>{
   const sentence='no clear approach for the cusa to Scalp skin within 80 degrees of its surface normal; in the way: Skull cortical bone (162 of 162 ways)';
   const advice={

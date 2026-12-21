@@ -350,12 +350,66 @@ OPEN_MAX_DEG = 80.
 OPEN_SEPARATION_DEG = 6.
 
 
+class DisplacedBodies:
+    """Exposure bodies (a folded scalp or dura flap, a parked bone flap) moved off their rest pose, as the engine's state poses them: the native grid keeps their
+    cells where they lay, owned by the body, so contact does not meet them, and the world holds no pose for them. Each cell is a 1 mm cube at its posed centre
+    (the cube's orientation is not followed), taken as the grid's 4 x 4 x 4 samples; ``cells`` are the source cells, which name the region and class."""
+
+    def __init__(self, centres, cells):
+        from scipy.spatial import cKDTree
+        self.centres, self.cells = np.asarray(centres, float), np.asarray(cells, np.int64)
+        self.tree = cKDTree(self.centres) if len(self.centres) else None
+
+    def samples_inside(self, geometry, solid):
+        if self.tree is None:
+            return np.zeros((0, 3)), np.zeros(0, dtype=np.int64)
+        a, b, radius = np.asarray(solid['a'], float), np.asarray(solid['b'], float), float(solid['radius'])
+        along = np.linspace(a, b, max(2, int(math.ceil(float(np.linalg.norm(b - a))))+ 1))
+        near = sorted({i for hits in self.tree.query_ball_point(along, radius + 1.) for i in hits})
+        if not near:
+            return np.zeros((0, 3)), np.zeros(0, dtype=np.int64)
+        affine = np.asarray(geometry.affine, float)
+        sub = np.arange(64)
+        offset = (np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / SUB_SAMPLES - .5
+        points = (self.centres[near][:, None, :] + (affine[:3, :3] @ offset.T).T[None, :, :]).reshape(-1, 3)
+        cells = np.repeat(self.cells[near], 64)
+        ab = b - a
+        span = float(ab @ ab)
+        t = np.zeros(len(points)) if span < 1e-12 else np.clip((points - a) @ ab / span, 0., 1.)
+        inside = np.linalg.norm(points - (a + ab[None, :] * t[:, None]), axis=1) <= radius
+        return points[inside], cells[inside]
+
+
+def displaced_bodies(engine):
+    """The ``DisplacedBodies`` of the exposure bodies the engine's state has moved off rest (None when none): their posed cell centres
+    (``surgical_exposure_geometry.centers``). Cached on the scene for the transforms of the state."""
+    from . import surgical_exposure_geometry as exposure
+    scene = engine.scene
+    bodies = (engine.state.get(exposure.PROPERTY) or {}).get('bodies')
+    if not bodies or exposure.PROPERTY not in scene.properties:
+        return None
+    key = tuple((name, exposure.transform_key(bodies[name])) for name in exposure.BODIES if name in bodies)
+    held = getattr(scene, '_displaced_bodies_cache', None)
+    if held is not None and held[0] == key:
+        return held[1]
+    centres, cells = [], []
+    for name in exposure.BODIES:
+        if name in bodies and not exposure._at_rest(bodies[name]):
+            centres.append(exposure.centers(engine, name))
+            cells.append(np.asarray(exposure.rest(engine, name)[0], np.int64))
+    found = DisplacedBodies(np.concatenate(centres), np.concatenate(cells)) if centres else None
+    scene._displaced_bodies_cache = (key, found)
+    return found
+
+
 def _occupied_centres(grid, geometry, solid):
-    """RAS centres of the occupied samples of the material grid inside ``solid``, and the cell of each (resting samples of a displaced flap are
-    not in the opening and are left out, as in ``anatomy_penetration``)."""
+    """RAS centres of the occupied samples of the material grid inside ``solid``, and the cell of each. The resting samples of a displaced body are left out of the
+    grid's (as in ``anatomy_penetration``) and its posed cells, when the scene carries them (``geometry._displaced_bodies``), are added."""
+    flaps = getattr(geometry, '_displaced_bodies', None)
+    extra = flaps.samples_inside(geometry, solid) if flaps is not None else None
     cells, masks = grid.samples_inside(solid, None)
     if len(cells) == 0:
-        return np.zeros((0, 3)), np.zeros(0, dtype=np.int64)
+        return extra if extra is not None else (np.zeros((0, 3)), np.zeros(0, dtype=np.int64))
     cells = np.asarray(cells, dtype=np.int64)
     masks = np.asarray(masks, dtype=np.uint64)
     if hasattr(grid, 'owner'):
@@ -367,7 +421,10 @@ def _occupied_centres(grid, geometry, solid):
     # A sample's index is 16 x + 4 y + z in the cell's sub-lattice (verified against ``MaterialGrid.sample_centre``).
     offset = (np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / SUB_SAMPLES - .5
     affine = np.asarray(geometry.affine, float)
-    return (affine[:3, :3] @ (ijk + offset).T).T + affine[:3, 3], cells[row]
+    points, source = (affine[:3, :3] @ (ijk + offset).T).T + affine[:3, 3], cells[row]
+    if extra is not None and len(extra[0]):
+        points, source = np.concatenate([points, extra[0]]), np.concatenate([source, extra[1]])
+    return points, source
 
 
 def region_name(geometry, cell):
@@ -558,13 +615,17 @@ def surface_at(scene_geometry, world, slot, point, others, outward=None):
 
 
 
-def _penetration(world, geometry, rows, tip):
-    """The deepest an occupied sample of the world (any class) lies inside a posed tool's capsules, mm (the capsule's radius less the sample's distance
-    from its axis), and the cell of that sample: ``(0., None)`` when none. Only capsules whose segment passes within ``DISTAL_MM`` of ``tip``."""
+def _penetration_split(world, geometry, rows, tip):
+    """``((depth, cell) into stiff material, (depth, cell) into soft material)``: the deepest an occupied sample of the world lies inside a posed tool's
+    capsules, mm (the capsule's radius less the sample's distance from its axis), by class of the sample's cell: ``STIFF_CLASSES`` (bone, dura and
+    membrane, vessel) against everything else (brain, tumour, scalp), which the contact law lets a tool press and displace under its force cap. ``(0., None)``
+    when none. Only capsules whose segment passes within ``DISTAL_MM`` of ``tip``. A grid that names no classes counts every sample as stiff."""
     grid = getattr(world, 'grid', None)
+    stiff, soft = (0., None), (0., None)
     if grid is None:
-        return 0., None
-    worst, cell_at = 0., None
+        return stiff, soft
+    names = list(getattr(grid, 'material_classes', ()))
+    classify = getattr(grid, 'material_class', None)
     for row in rows:
         if row[6] <= 0.:
             continue
@@ -580,18 +641,38 @@ def _penetration(world, geometry, rows, tip):
             continue
         t = np.zeros(len(centres)) if span < 1e-12 else np.clip((centres - a) @ ab / span, 0., 1.)
         depth = float(row[6]) - np.linalg.norm(centres - (a + ab[None, :] * t[:, None]), axis=1)
-        i = int(np.argmax(depth))
-        if depth[i] > worst:
-            worst, cell_at = float(depth[i]), int(cells[i])
-    return worst, cell_at
+        if classify is None or not names:
+            stiff_mask = np.ones(len(cells), bool)
+        else:
+            by_cell = {int(c): names[int(classify(int(c)))] in STIFF_CLASSES for c in np.unique(cells)}
+            stiff_mask = np.fromiter((by_cell[int(c)] for c in cells), bool, len(cells))
+        for mask, current in ((stiff_mask, 'stiff'), (~stiff_mask, 'soft')):
+            if not mask.any():
+                continue
+            masked = np.where(mask, depth, -np.inf)
+            i = int(np.argmax(masked))
+            if current == 'stiff' and masked[i] > stiff[0]:
+                stiff = (float(masked[i]), int(cells[i]))
+            elif current == 'soft' and masked[i] > soft[0]:
+                soft = (float(masked[i]), int(cells[i]))
+    return stiff, soft
 
 
-def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM):
+def _penetration(world, geometry, rows, tip):
+    """The deepest an occupied sample of any class lies inside a posed tool's capsules, mm, and its cell: ``(0., None)`` when none."""
+    stiff, soft = _penetration_split(world, geometry, rows, tip)
+    return stiff if stiff[0] >= soft[0] else soft
+
+
+def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM, soft='block'):
     """``approach_clearance`` and the material of the world: the sweep from ``back_mm`` behind the stand-off to the stand-off, blocked by another tool
-    closer than ``CLEARANCE_MARGIN_MM`` or by any occupied sample reached deeper than ``ROUTE_PENETRATION_MM``. Same answer shape; the blocker of
-    the second kind is the region's name."""
+    closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``ROUTE_PENETRATION_MM``. Soft material (brain, tumour,
+    scalp) deeper than that blocks with ``soft='block'`` and is only recorded with ``soft='yield'``: the contact law, not a planning rule, decides how far a
+    shaft presses and displaces it. Same answer shape as ``approach_clearance``; the blocker of the second kind is the region's name; ``blockerClass`` is
+    ``tool``, ``stiff`` or ``soft``; ``yields`` names the soft regions pressed and ``softMm`` totals how far past the tolerance, over the poses."""
     position = np.asarray(standoff_pose['position'], float)
-    min_gap, blocker, at = math.inf, None, None
+    min_gap, blocker, at, kind = math.inf, None, None, None
+    yields, soft_mm = [], 0.
     for back in np.arange(0., back_mm + 1e-9, step_mm):
         pose = {'position': list(position - np.asarray(axis, float) * back), 'quaternion': list(standoff_pose['quaternion'])}
         rows = tool_rows(scene, instrument, pose)
@@ -599,14 +680,23 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
             gap = rows_gap(rows, other)
             min_gap = min(min_gap, gap)
             if gap < CLEARANCE_MARGIN_MM and blocker is None:
-                blocker, at = name, float(back)
+                blocker, at, kind = name, float(back), 'tool'
         if blocker is None:
-            depth, cell = _penetration(world, geometry, rows, np.asarray(pose['position'], float))
-            if depth > ROUTE_PENETRATION_MM:
-                blocker, at = region_name(geometry, cell), float(back)
+            (hard, hard_cell), (gentle, gentle_cell) = _penetration_split(world, geometry, rows, np.asarray(pose['position'], float))
+            if hard > ROUTE_PENETRATION_MM:
+                blocker, at, kind = region_name(geometry, hard_cell), float(back), 'stiff'
+            elif gentle > ROUTE_PENETRATION_MM:
+                if soft == 'block':
+                    blocker, at, kind = region_name(geometry, gentle_cell), float(back), 'soft'
+                else:
+                    name = region_name(geometry, gentle_cell)
+                    if name not in yields:
+                        yields.append(name)
+                    soft_mm += gentle - ROUTE_PENETRATION_MM
         if blocker is not None:
             break
-    return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
+    return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at,
+            'blockerClass': kind, 'yields': yields, 'softMm': soft_mm}
 
 
 def surface_axes(normal, outward=None):
@@ -641,6 +731,37 @@ def surface_axes(normal, outward=None):
         seen.append(axis)
         out.append((axis, math.degrees(math.acos(max(-1., min(1., float(np.dot(axis, -n)))))), 'open direction'))
     return sorted(out, key=lambda item: item[1])
+
+
+# What pressing a way through soft material costs, mm per mm (past the tolerance) per pose of the sweep: the way that displaces least wins, then the lean.
+SOFT_COST_MM = 1.
+
+
+def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll, surface, tried):
+    """The second pass of ``choose_surface``, when every way is blocked and some of them only by soft material (brain, tumour, scalp): the same ways with soft
+    material yielding, the cost of a lean plus ``SOFT_COST_MM`` for what it presses aside. Stiff anatomy and other tools still block. The tool is let go and the
+    contact law stops it where the tissue resists; the answer names what it presses (``yields``)."""
+    best = None
+    for axis, tilt, rule in surface_axes(normal, outward):
+        if rule == 'open direction':
+            continue   # a shaft is let press soft material only along the ways a surgeon steers (the normal, the corridor and their cones), not through it from the side
+        if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
+            break
+        pose = {'position': (point - axis * STANDOFF_MM).tolist(), 'quaternion': quaternion_about(axis, roll).tolist()}
+        result = surface_clearance(scene, geometry, world, instrument, pose, axis, others, soft='yield')
+        tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, 'pass': 'yielding', **result})
+        if not result['clear']:
+            continue
+        via_exterior, gap = False, result['minGapMm']
+        if inserted:
+            direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
+            via_exterior = not direct['clear']
+        cost = TILT_COST_MM_PER_DEG * tilt + SOFT_COST_MM * result['softMm'] + (EXTERIOR_COST_MM if via_exterior else 0.)
+        if best is None or cost < best['costMm']:
+            best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
+                    'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
+                    'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False), 'yields': result['yields']}
+    return best
 
 
 def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None):
@@ -683,14 +804,20 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
             best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
                     'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
                     'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
+    # RESECTIONLAB_REFERENCE_PATHS=bring-soft-yield keeps the first version of this query: soft material blocks like any other, and a way through it is refused.
+    if best is None and any(t.get('blockerClass') == 'soft' for t in tried) and not reference_paths.use_reference('bring-soft-yield'):
+        best = _yielding_way(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll_quaternion, surface, tried)
     if best is not None:
         return best, tried, None
     reach = max(t['tiltDeg'] for t in tried)
     named = ', '.join(f'{name} ({count} of {len(tried)} ways)' for name, count in sorted(blockers.items(), key=lambda kv: -kv[1]) if name)
     if not tried:
         return None, tried, Refusal(f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it', 'NO_FACING_WAY')
+    # The way that got nearest (blocked farthest from the stand-off) is the one the surgeon would change: say what stops it and where, then what stops every way.
+    nearest = max((t for t in tried if t.get('blocker')), key=lambda t: (t['at'] if t['at'] is not None else -1., -t['tiltDeg']), default=None)
+    closest = f'the way that gets nearest ({nearest["tiltDeg"]:.0f} degrees) is stopped by {nearest["blocker"]} {nearest["at"]:.0f} mm behind the stand-off; ' if nearest else ''
     return None, tried, Refusal(f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
-                                f'in the way: {named or "something"}', 'SURFACE_BLOCKED')
+                                f'{closest}in the way: {named or "something"}', 'SURFACE_BLOCKED')
 
 
 # A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.

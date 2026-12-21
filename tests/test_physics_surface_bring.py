@@ -32,12 +32,24 @@ class Lattice:
         self.labels = label_at(ijk + self.affine[:3, 3]).astype(np.uint16).reshape(self.shape)
 
 
+class WideScene(FakeScene):
+    """A tool whose capsule is ``radius`` mm across (the suction's shaft is 1.5 mm in radius)."""
+
+    def __init__(self, radius):
+        self.radius = radius
+
+    def posed_tool(self, name, pose, aperture):
+        rows = super().posed_tool(name, pose, aperture)['capsules'].copy()
+        rows[:, 6] = self.radius
+        return {'capsules': rows}
+
+
 class AnalyticGrid:
     """Occupied samples of every labelled cell, with the real grid's sub-sample index (16 x + 4 y + z) and its ``samples_inside``."""
     material_classes = ['bone', 'membrane', 'soft_tissue', 'tumor', 'vessel']
 
-    def __init__(self, geometry, empty=None):
-        self.geometry, self.empty = geometry, empty
+    def __init__(self, geometry, empty=None, owned=()):
+        self.geometry, self.empty, self.owned = geometry, empty, set(int(c) for c in owned)
 
     def samples_inside(self, solid, names=None):
         a, b, radius = np.asarray(solid['a'], float), np.asarray(solid['b'], float), float(solid['radius'])
@@ -64,13 +76,18 @@ class AnalyticGrid:
         return np.array(cells, dtype=np.int64), np.array(masks, dtype=np.uint64)
 
     def owner(self, cell):
-        return 0
+        return 1 if int(cell) in self.owned else 0
+
+    def material_class(self, cell):
+        """The class index of the cell's label, as the native grid reports it: bone, dura (membrane) and vessel are stiff, brain and scalp soft."""
+        label = int(self.geometry.labels.ravel()[int(cell)])
+        return self.material_classes.index({4: 'bone', 6: 'membrane'}.get(label, 'soft_tissue'))
 
 
-def _world(geometry, mate=None, placed=(), empty=None, right_inserted=False):
-    scene = FakeScene()
+def _world(geometry, mate=None, placed=(), empty=None, right_inserted=False, owned=(), radius=1.):
+    scene = FakeScene() if radius == 1. else WideScene(radius)
     world = FakeWorld(scene, mate or {'position': [40., 40., 40.], 'quaternion': DOWN}, placed=placed, right_inserted=right_inserted)
-    world.grid = AnalyticGrid(geometry, empty)
+    world.grid = AnalyticGrid(geometry, empty, owned)
     return scene, world
 
 
@@ -188,8 +205,10 @@ def test_a_tool_is_not_offered_a_way_through_the_material_of_the_world_and_the_r
     cap = Lattice(lambda p: np.where((p[:, 2] <= -10.) & (p[:, 2] > -10.5), 6, np.where((p[:, 2] <= 0.) & (p[:, 2] > -6.), 4, 0)))
     scene, world = _world(cap)
     chosen, tried, why = _choose(scene, cap, world, [0., 0., -10.2])
-    assert chosen is None and why.code == 'SURFACE_BLOCKED' and str(why).startswith('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; in the way: Skull cortical bone (')
-    assert str(why).endswith(f'({len(tried)} of {len(tried)} ways)')
+    n = len(tried)
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and n >= 100
+    assert str(why) == ('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; the way that gets nearest (0 degrees) is stopped by '
+                        f'Skull cortical bone 0 mm behind the stand-off; in the way: Skull cortical bone ({n} of {n} ways)')
     assert all(t['blocker'] == 'Skull cortical bone' for t in tried) and len(tried) >= 100
 
 
@@ -201,11 +220,12 @@ def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_ref
     assert why is None and tried[0]['clear'] is False and tried[0]['blocker'].startswith('left instrument (brain retractor)')
     assert aimed['tiltDeg'] > 0. and aimed['minGapMm'] >= pc.CLEARANCE_MARGIN_MM
     # a retractor lying across the mouth of a narrow slot whose floor is the point: every way down the slot passes through it, every other way through the walls
-    slot = Lattice(lambda p: np.where(p[:, 2] <= 0., 7, 0))
+    slot = Lattice(lambda p: np.where(p[:, 2] <= 0., 4, 0))     # bone: a soft wall would be pressed aside by a way round the retractor (finding 4c)
     scene, across = _world(slot, empty=lambda c: (np.abs(c[:, 0]) < 1.6) & (np.abs(c[:, 1]) < 4.) & (c[:, 2] > -8.))
     across.posed_tool = lambda slot: {'capsules': np.array([[-50., 0., 2.5, 50., 0., 2.5, 3.]])}
     chosen, tried, why = _choose(scene, slot, across, [0., 0., -7.9])
-    assert chosen is None and 'left instrument (brain retractor)' in why and 'Cerebral cortex' in why and why.startswith('no clear approach for the cusa to Cerebral cortex')
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'left instrument (brain retractor)' in why and 'Skull cortical bone' in why
+    assert why.startswith('no clear approach for the cusa to Skull cortical bone')
 
 
 def test_a_retractor_left_in_the_field_is_a_surface_and_the_hands_own_tool_is_not():
@@ -491,3 +511,120 @@ def test_a_drawn_surface_ahead_of_or_behind_the_grid_is_brought_onto_the_grids_s
         assert abs(chosen['site'][2] - top) < .15, (z, chosen['site'])      # every one lands on the same place of the same surface
         assert chosen['wasInside'] is (z < .6) and abs(chosen['snappedMm'] - abs(chosen['site'][2] - z)) < 1e-6
     assert .3 < top < .8 and abs(_choose(scene, geometry, world, [1., 2., top])[0]['snappedMm']) < .01
+
+
+# --- soft material is a plan the contact law may overrule; stiff anatomy is not (W1b, finding 4c) ---------------------------------------------
+
+def _slot_world(label=7, half_width=.3):
+    """Material of ``label`` with a slot |x| < ``half_width``, |y| < 6, 10 mm deep, and a tool 2 mm in radius that does not fit it (the wall's samples at 0.375 mm are
+    1.6 mm inside its capsule)."""
+    geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., label, 0))
+    scene, world = _world(geometry, empty=lambda c: (np.abs(c[:, 0]) < half_width) & (np.abs(c[:, 1]) < 6.) & (c[:, 2] > -10.), radius=2.)
+    return scene, geometry, world
+
+
+def test_a_slot_too_narrow_for_the_shaft_is_pressed_through_when_its_walls_are_soft_and_refused_when_they_are_stiff():
+    scene, geometry, world = _slot_world(7)
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and chosen['yields'] == ['Cerebral cortex'] and float(np.dot(chosen['axis'], -UP)) > .9
+    # the strict pass came first and found nothing: every strict way was blocked, those along the slot by the soft wall
+    strict = [t for t in tried if t.get('pass') != 'yielding']
+    assert strict and all(not t['clear'] for t in strict) and any(t['blockerClass'] == 'soft' for t in strict)
+    assert any(t.get('pass') == 'yielding' and t['clear'] for t in tried)
+    # the same slot in bone: stiff anatomy still refuses, and the sentence names it
+    scene, geometry, world = _slot_world(4)
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'Skull cortical bone' in why
+    assert not any(t.get('pass') == 'yielding' for t in tried)
+
+
+def test_a_way_that_is_clear_of_soft_material_is_never_a_pressing_way():
+    scene, geometry, world = _slot_world(7, half_width=3.)     # 6 mm wide: the 4 mm shaft fits with room
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and not chosen.get('yields') and not any(t.get('pass') == 'yielding' for t in tried)
+
+
+# --- exposure bodies moved off rest are surfaces where they are drawn (W1b, finding 4d) ------------------------------------------------------
+
+def test_a_flap_moved_off_its_bed_is_a_surface_at_its_posed_place_and_its_resting_cells_are_not():
+    geometry = _flat()
+    flap_cells = np.array([int(np.ravel_multi_index((30 + i, 30 + j, 30), geometry.shape)) for i in range(-3, 4) for j in range(-3, 4)])
+    # the flap lies 10 mm above its bed, its cells 1 mm cubes at z = 10; the bed's own samples at z = 0 are owned by the flap and not material
+    posed = np.array([[i, j, 10.] for i in range(-3, 4) for j in range(-3, 4)], float)
+    geometry._displaced_bodies = pc.DisplacedBodies(posed, flap_cells)
+    scene, world = _world(geometry, owned=flap_cells)
+    top = pc.surface_at(geometry, world, 'right', [0.2, 0.1, 10.9], pc.other_tools(scene, world, 'right'), UP)
+    assert top['kind'] == 'tissue' and np.allclose(top['normal'], UP, atol=.2) and 10.3 < top['site'][2] < 11.2, top
+    chosen, _, why = _choose(scene, geometry, world, [0.2, 0.1, 10.9])
+    assert why is None and np.allclose(chosen['axis'], -UP, atol=.1)
+    # without the posed cells the same point is nowhere near material: the answer before this change
+    geometry._displaced_bodies = None
+    chosen, tried, why = _choose(scene, geometry, world, [0.2, 0.1, 10.9])
+    assert chosen is None and why.code == 'NO_SURFACE'
+
+
+@pytest.mark.skipif(not physics_world.available() or not __import__('sandbox_start').SANDBOX_START.exists(),
+                    reason='native physics world or the prepared exposure absent (optional local data)')
+def test_on_the_exposed_start_the_scalp_bone_and_dura_flaps_are_surfaces_where_they_lie(tmp_path):
+    """The prepared exposure has its scalp and dural flaps folded and its bone flap parked: the grid holds their cells where they lay, owned by the body, and the
+    engine's state poses them. A pointer on any of them is a Bring target at the posed place (before, 'no tissue surface within 6 mm')."""
+    from sandbox_start import SANDBOX_START
+    from resectionlab import surgical_exposure_geometry as exposure
+    session, identity, runner, thread = _open_native(SANDBOX_START, tmp_path)
+    try:
+        engine = session.surgical_sessions[identity][1]
+        moved = [name for name in exposure.BODIES if not exposure._at_rest(engine.state[exposure.PROPERTY]['bodies'][name])]
+        assert set(moved) == {'scalp', 'bone', 'dura'}
+        named = {'scalp': {'Scalp skin', 'Subcutaneous tissue and galea'}, 'bone': {'Skull cortical bone', 'Diploe'}, 'dura': {'Dura (assumed)'}}
+        for name in moved:
+            posed = exposure.centers(engine, name)
+            top = posed[int(np.argmax(posed[:, 2]))] + [0., 0., .4]
+            answer = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': top.tolist(), 'slot': 'right'}, runner.working_site)
+            assert answer['status'] == 'site' and answer['surface'] in named[name], (name, answer)
+            assert answer['distanceFromPointMm'] < 1.5
+            # the site is on the posed flap, far from where its cells rest
+            rest = exposure.rest(engine, name)[1]
+            assert np.min(np.linalg.norm(rest - np.array(answer['siteRasMm']), axis=1)) > 5.
+    finally:
+        runner.post('stopEpisode')
+        thread.join(60)
+        session.close()
+
+
+# --- a place refused with its obstacle named becomes reachable when the surgeon removes the obstacle (owner priorities, Dec 20) --------------
+
+def test_a_cavity_floor_is_refused_naming_the_other_instrument_until_it_is_withdrawn():
+    geometry, inside = _cavity()
+    point = [0., 0., -7.9]
+    # the left hand's retractor stands in the middle of the 8 mm wide cavity, 3.2 mm in radius: no room beside it for the 4 mm shaft and its margin
+    scene, blocked = _world(geometry, empty=inside)
+    blocked.posed_tool = lambda slot: {'capsules': np.array([[0., 0., -3., 0., 0., 60., 3.2]])}
+    chosen, tried, why = _choose(scene, geometry, blocked, point)
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'left instrument (brain retractor)' in why
+    # withdrawn (it is far from the field): the same point is offered, with the same call
+    scene, free = _world(geometry, empty=inside)
+    chosen, tried, why = _choose(scene, geometry, free, point)
+    assert why is None and not chosen.get('yields') and chosen['tiltDeg'] < 5.
+
+
+def test_a_cavity_floor_under_a_bone_lip_is_refused_naming_the_bone_until_the_opening_is_enlarged():
+    # a 6 mm deep brain with a 8 x 8 mm cavity, and a bone plate 2 mm thick across its mouth with only a 2 mm slot: the shaft cannot pass the plate's edge
+    def plate(p):
+        return np.where((p[:, 2] <= 0.) & (p[:, 2] > -2.), 4, np.where(p[:, 2] <= -2., 7, 0))
+    geometry = Lattice(plate)
+    cavity = lambda c: (np.abs(c[:, 0]) < 4.) & (np.abs(c[:, 1]) < 4.) & (c[:, 2] > -9.) & (c[:, 2] < -2.)      # under the plate  # noqa: E731
+    slot = lambda c: (np.abs(c[:, 0]) < .6) & (np.abs(c[:, 1]) < 4.) & (c[:, 2] >= -2.)                         # noqa: E731
+    narrow = lambda c: cavity(c) | slot(c)                                                                         # noqa: E731
+    scene, world = _world(geometry, empty=narrow, radius=2.)
+    point = [0., 0., -8.9]
+    chosen, tried, why = _choose(scene, geometry, world, point)
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'Skull cortical bone' in why
+    # the pressing pass was run (soft walls were among the blockers) and the bone plate stopped every way of it: stiff anatomy is never pressed aside
+    pressing = [t for t in tried if t.get('pass') == 'yielding']
+    assert pressing and all(not t['clear'] and t['blockerClass'] in ('stiff', 'tool') for t in pressing)
+    assert sum(t['blockerClass'] == 'stiff' for t in pressing) > len(pressing) * .9
+    # the surgeon enlarges the opening (a rongeur or the drill: the mouth is now 8 mm wide): the same point is offered
+    wider = lambda c: cavity(c) | ((np.abs(c[:, 0]) < 4.) & (np.abs(c[:, 1]) < 4.) & (c[:, 2] >= -2.))           # noqa: E731
+    scene, world = _world(geometry, empty=wider, radius=2.)
+    chosen, tried, why = _choose(scene, geometry, world, point)
+    assert why is None and float(np.dot(chosen['axis'], -UP)) > .95

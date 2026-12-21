@@ -1586,28 +1586,100 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
         const row = await bring('right', picked[i].px, 'scalpel to the scalp, place ' + (i + 1));
         step('F-scalpel-' + (i + 1), row);
         await delay(800);
-        await still('w1-intact-scalpel-' + (i + 1));
+        await still('w1b-intact-scalpel-' + (i + 1));
       }
     } else {
       // The CUSA at its stand-off cuts a short cavity (Space applies, W feeds), is withdrawn, and the left hand's suction goes to the floor.
       await selectHand('right');
       const before = await pose('right');
-      // A bore the width of the CUSA does not admit the suction (the world says so), so the cutter feeds 7 mm and then rasters a pocket about 10 x 6 mm.
-      await keyTo('Space', true); await delay(300);
-      await holdKey('KeyW', 2000);
-      for (let row = 0; row < 3; row++) {
-        await holdKey(row % 2 ? 'ArrowLeft' : 'ArrowRight', 2200); await holdKey('ArrowUp', 700);
+      // 'exposed': one pass of the cutter and a raster of three rows (a narrow pocket). 'wide': the same strokes repeated at two depths in six rows 280 ms of ArrowUp
+      // apart, a pocket wide enough for the suction's shaft; the extent is measured from the tip's own accepted poses, 5 mm of cutter tube more than they span.
+      const trace = [];
+      const sample = async () => { const p = await pose('right'); if (p?.position) trace.push(p.position); };
+      const rowsOf = 3, passes = 1, up = 700;
+      const plunges = [];   // the tip's accepted pose at the bottom of each plunge of the wide pocket
+      if (world === 'wide') {
+        // ordinary CUSA strokes: 3 x 3 plunges 1.6 mm apart (the tube is about 2.4 mm across, so neighbours overlap): Space and W for 4 s, S back out (Space off), then an arrow key
+        // until the tip has moved 1.6 mm across the corridor, serpentine, so the openings run together into one pocket.
+        const hold = async (code, ms) => { await keyTo(code, true); await delay(ms); await keyTo(code, false); };
+        const stepAcross = async code => {
+          const from = (await pose('right'))?.position;
+          await keyTo(code, true);
+          for (let i = 0; i < 40; i++) { await delay(100); const p = (await pose('right'))?.position; if (p && from && dist(p, from) >= 1.6) break; }
+          await keyTo(code, false); await delay(200);
+        };
+        for (let row = 0; row < 3; row++) {
+          for (let col = 0; col < 3; col++) {
+            await keyTo('Space', true); await delay(250); await keyTo('KeyW', true); await delay(4000); await keyTo('KeyW', false); await keyTo('Space', false);
+            await delay(300);
+            const bottom = (await pose('right'))?.position; if (bottom) { plunges.push(bottom); trace.push(bottom); }
+            await hold('KeyS', 4400); await delay(200);
+            if (col < 2) await stepAcross(row % 2 ? 'ArrowLeft' : 'ArrowRight');
+          }
+          if (row < 2) await stepAcross('ArrowUp');
+        }
+      } else {
+        await keyTo('Space', true); await delay(300);
+        for (let pass = 0; pass < passes; pass++) {
+          await holdKey('KeyW', 2000); await sample();
+          for (let row = 0; row < rowsOf; row++) {
+            const code = (row + pass) % 2 ? 'ArrowLeft' : 'ArrowRight';
+            await keyTo(code, true);
+            for (let t = 0; t < 2200; t += 300) { await delay(300); await sample(); }
+            await keyTo(code, false);
+            await holdKey('ArrowUp', up); await sample();
+          }
+        }
+        await keyTo('Space', false);
       }
-      await keyTo('Space', false);
       await delay(800);
       const after = await pose('right');
-      step('cut', {before: before?.position, after: after?.position, feedMm: before?.position && after?.position ? dist(before.position, after.position) : null, effect: await effect('right')});
+      const axis0 = [-0.20436, 0.23227, 0.95094], mean = trace.reduce((m, p) => m.map((v, i) => v + p[i] / trace.length), [0, 0, 0]);
+      const rel = trace.map(p => p.map((v, i) => v - mean[i])), depthAxis = rel.map(p => p.reduce((s2, v, i) => s2 + v * axis0[i], 0));
+      const lateral = rel.map((p, k) => p.map((v, i) => v - depthAxis[k] * axis0[i]));
+      // two lateral axes: the principal directions of the tip's travel across the corridor
+      const dot = (a2, b2) => a2.reduce((s2, v, i) => s2 + v * b2[i], 0);
+      const e1 = (() => { const c = [0, 0, 1]; const n = dot(c, axis0); const v = c.map((x, i) => x - n * axis0[i]); const l = Math.hypot(...v); return v.map(x => x / l); })();
+      const e2 = [axis0[1] * e1[2] - axis0[2] * e1[1], axis0[2] * e1[0] - axis0[0] * e1[2], axis0[0] * e1[1] - axis0[1] * e1[0]];
+      const span = e => { const v = lateral.map(p => dot(p, e)); return Math.max(...v) - Math.min(...v); };
+      step('cut', {before: before?.position, after: after?.position, feedMm: before?.position && after?.position ? dist(before.position, after.position) : null, effect: await effect('right'),
+        tipSpanMm: [span(e1), span(e2)], depthSpanMm: Math.max(...depthAxis) - Math.min(...depthAxis), samples: trace.length,
+        approximateOpeningMm: [span(e1) + 2.4, span(e2) + 2.4]});
+      // The pocket's own floor and wall (wide): the app's pick nearest the middle plunge's bottom, and nearest a point beside the corner plunge's bottom 2 mm up the wall.
+      const near = async target => {
+        const cam2 = await camera(), c0 = pixelOf(cam2, target);
+        const got = await js(`(()=>{const c=${q(c0)},t=${q(target)};let best=null;
+          for(let dx=-60;dx<=60;dx+=6)for(let dy=-60;dy<=60;dy+=6){const x=Math.round(c.x+dx),y=Math.round(c.y+dy);let p=null;
+            document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));
+            if(p){const d=Math.hypot(p[0]-t[0],p[1]-t[1],p[2]-t[2]);if(!best||d<best.d)best={d,x,y,p};}}
+          return best})()`);
+        return got;
+      };
+      let wide = null;
+      if (world === 'wide' && plunges.length >= 5) {
+        const middle = plunges[4], corner = plunges[0], aim = [-0.20436, 0.23227, 0.95094];
+        const outwardFromMiddle = corner.map((v, i) => v - middle[i]), len = Math.hypot(...outwardFromMiddle);
+        const wallTarget = corner.map((v, i) => v + outwardFromMiddle[i] / len * 1.4 + aim[i] * 2.5);
+        wide = {floor: await near(middle.map((v, i) => v + aim[i] * .6)), wall: await near(wallTarget), middle, corner, wallTarget};
+      }
+      // wide only: first with the CUSA still in the bore (the other instrument is the obstacle), then with it withdrawn by the ordinary Withdraw button.
+      let blocked = null;
+      if (wide && wide.floor) {
+        await selectHand('left');
+        blocked = await bring('left', {x: wide.floor.x, y: wide.floor.y}, 'suction to the cavity floor with the CUSA still in the bore');
+        step('F-suction-floor-cusa-in-bore', blocked);
+        await delay(600);
+        await still('w1b-' + world + '-blocked-by-cusa');
+        await selectHand('right');
+      }
       await press('Withdraw right hand');
       await wait(async () => (await pose('right'))?.inserted === false, 'right withdrawn', 60000);
       await delay(1000);
-      await still('w1-exposed-cavity');
-      // The cavity floor: of 48 x 48 places in the pane, the one whose displayed surface (the app's own pick) lies deepest below the surface 60 px around it.
-      const deepest = await js(`(()=>{const f=${q(f)},up=[-0.20436,0.23227,0.95094],N=48,grid=[];
+      await still('w1b-' + world + '-cavity');
+      // The cavity floor: of 48 x 48 places in the pane, the one whose displayed surface (the app's own pick) lies deepest below the surface 60 px around it; the wall:
+      // the place in the pane, within 14 mm of that floor, whose height lies nearest half way between the floor and the rim around it.
+      const deepest = wide ? {depth: null, x: wide.floor?.x, y: wide.floor?.y, p: wide.floor?.p, floorErrMm: wide.floor?.d, wall: wide.wall ? {x: wide.wall.x, y: wide.wall.y, p: wide.wall.p, errMm: wide.wall.d} : null, plunges: plunges.length}
+        : await js(`(()=>{const f=${q(f)},up=[-0.20436,0.23227,0.95094],N=48,grid=[];
         const probe=(x,y)=>{let p=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));return p};
         for(let i=0;i<N;i++){grid.push([]);for(let j=0;j<N;j++){const x=Math.round(f.left+f.w*(i+.5)/N),y=Math.round(f.top+f.h*(j+.5)/N),p=probe(x,y);
           grid[i].push(p?{x,y,p,h:p[0]*up[0]+p[1]*up[1]+p[2]*up[2]}:null);}}
@@ -1615,15 +1687,26 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
         for(let i=R;i<N-R;i++)for(let j=R;j<N-R;j++){const c=grid[i][j];if(!c)continue;
           const ring=[grid[i-R][j],grid[i+R][j],grid[i][j-R],grid[i][j+R]];if(ring.some(r=>!r))continue;
           const depth=ring.reduce((m,r)=>Math.max(m,r.h),-1e9)-c.h;
-          if(!best||depth>best.depth)best={depth,x:c.x,y:c.y,p:c.p};}
-        return best})()`);
+          if(!best||depth>best.depth)best={depth,x:c.x,y:c.y,p:c.p,h:c.h,i,j};}
+        let wall=null;
+        if(best){const rim=best.h+best.depth,mid=best.h+best.depth/2;
+          for(let i=0;i<N;i++)for(let j=0;j<N;j++){const c=grid[i][j];if(!c)continue;
+            const d=Math.hypot(c.p[0]-best.p[0],c.p[1]-best.p[1],c.p[2]-best.p[2]);if(d>14||d<2.5)continue;
+            const err=Math.abs(c.h-mid);if(c.h>=best.h+.5&&c.h<=rim-.5&&(!wall||err<wall.err))wall={err,x:c.x,y:c.y,p:c.p,h:c.h};}}
+        return {...best,wall}})()`);
       step('floor', {deepest});
       const px = {x: deepest.x, y: deepest.y};
       await selectHand('left');
       const row = await bring('left', px, 'suction to the cavity floor');
       step('F-suction-floor', row);
       await delay(800);
-      await still('w1-exposed-suction-floor');
+      await still('w1b-' + world + '-suction-floor');
+      if (deepest.wall) {
+        const wallRow = await bring('left', {x: deepest.wall.x, y: deepest.wall.y}, 'suction to the cavity wall');
+        step('F-suction-wall', wallRow);
+        await delay(800);
+        await still('w1b-' + world + '-suction-wall');
+      }
     }
   } catch (error) {
     out.error = String(error.stack ?? error); log('bring-check', 'FAILED', out.error);

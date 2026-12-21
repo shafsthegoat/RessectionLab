@@ -183,7 +183,7 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
             "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
             "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
             "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
-            "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")),
+            "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
             "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
 
 

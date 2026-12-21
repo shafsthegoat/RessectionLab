@@ -831,6 +831,8 @@ export interface BringPlan {
   /** The region or instrument the native world found under the pointed place when no registered site was offered (W1): scalp, bone, dura, cortex, the wall
    * or floor of a cut, an instrument left in the field. */
   surface?: string;
+  /** Soft regions (brain, tumour, scalp) the way presses aside because no way is clear of them: the contact law, not the plan, decides how far the tool gets. */
+  yielding?: string[];
   /** A hand already in the field whose straight way to the stand-off is blocked by another tool, while the way down the corridor is clear (native world): it is
    * drawn out first and comes in from outside (`bringToStandoff`). */
   viaExterior?: boolean;
@@ -1057,7 +1059,7 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
  * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
  * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
-export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string}
+export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string; yielding?: string[]}
   | {status: 'refused'; code: string; reason: string};
 /** The advice that follows a refusal's reason, by code (engine: desktop_bridge.sandbox_working_site, physics_clearance.Refusal). */
 export const refusalAdvice = (code: string, slot: string): string | null => ({
@@ -1085,15 +1087,18 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   // A surface answer (the pointed place on whatever the world holds there) is the pointed surface, not a registered cortex site.
   const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll, reply.surface ? 'pointer' : 'registered-site') : null;
   if (plan && reply?.status === 'site' && reply.surface) plan.surface = reply.surface;
+  if (plan && reply?.status === 'site' && reply.yielding?.length) plan.yielding = reply.yielding;
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
   return plan ? {plan} : null;
 }
 /** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel under it. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string): string {
-  return `At the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[]): string {
+  const where = `At the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
+  // A way that presses soft tissue aside does not claim a stand-off: the contact law stops the tool where the tissue resists, and the depth cue says how far in.
+  if (yielding?.length) return `${where} · pressing aside ${yielding.join(', ')}; the tool stops where the tissue resists${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+  return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
 }
-
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
 export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…', ...bringText};
