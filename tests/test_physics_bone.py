@@ -631,3 +631,112 @@ def test_intact_head_off_plan_opening(wet, closed):
     lift = np.dot(world.rigid.state(body)['position']-rest, frame[:, 2])
     print('lift', lift, flush=True)
     assert lift > 10.
+
+
+# --- B1 fracture checks (December 20). Bone class bending strength (physics_world: 98 MPa, the model's value; the
+# quasi-static human calvarial tables are 92 MPa outer and 90 MPa inner, composite 67 MPa, Zwirner 2021 PMC7881109). The
+# model's bone label is one homogeneous cortical layer (an explicit diploe label is one fifth as strong): the three-layer
+# calvarium enters only where the source labels diploe. A bridge is a cantilever root: a 7 x 7 x 3 mm island held by a
+# 2 mm wide, 3 mm thick bridge across a 1 mm kerf, pressed by a blunt unpowered tool at lever arm L from the section.
+# Beam theory: F = sigma b t^2 / (6 L). Frozen tolerance: within 20 %; change under h/2 at most 5 % (FAIL above).
+def _lever_world(h):
+    n = round(24 / h)
+    labels = np.zeros((n, n, n), np.uint16)
+    labels[:, :, round(11 / h):round(14 / h)] = 2
+    affine = np.diag([h, h, h, 1.])
+    affine[:3, 3] = .5 * h
+    bit = tool(1., motorPowerW=0., couplingForceCapN=1000., couplingStiffnessNPerMm=20.)
+    regions = [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}]
+    import test_physics_gravity as tg
+    scene = native.Scene(labels, affine, regions, [bit], tg.MATERIAL, None, [0., 0., -9.80665])
+    hands = cut.hands(right=('cutter', [10.5, 12., 14. + 1. + .05]))
+    hands['right']['active'] = False
+    w = native.World(scene, hands)
+    for centre, half in [((8.5, 12.5, 12.5), (.5, 4.5, 2.)), ((12.5, 8.5, 12.5), (4.5, .5, 2.)), ((12.5, 16.5, 12.5), (4.5, .5, 2.)),
+                         ((16.5, 9.5, 12.5), (.5, 1.5, 2.)), ((16.5, 15., 12.5), (.5, 2., 2.))]:
+        w.grid.clear_solid({'kind': 'box', 'centre': list(centre), 'axes': AXES3, 'half': list(half)}, ['bone'])
+    return w
+
+
+AXES3 = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+
+
+def _lever_break(h):
+    w = _lever_world(h)
+    w.tick()
+    assert not w.attach.detachments()
+    cut.steer(w, 'right', (0., 0., -.25))
+    for _ in range(4000):
+        w.tick()
+        force = -w.contact.hand('right')['forceN'][2]
+        if w.attach.detachments():
+            return force, w.contact.hand('right')['position']
+        last = force
+    return None, last
+
+
+def test_lever_breaks_a_bridge_at_the_beam_load():
+    sigma, b, t = cut.params('bone')['bendingStrengthMPa'], 2., 3.
+    out = {}
+    for h in (1., .5):
+        force, tip = _lever_break(h)
+        assert force is not None, f'no break up to {tip} N at h = {h}'
+        arm = 16.5 - tip[0]          # the section plane through the middle of the 1 mm long bridge (x 16..17 mm)
+        beam = sigma * b * t * t / (6. * arm)
+        out[h] = force
+        print(f'[B1 lever] h {h} mm: break at {force:.2f} N, arm {arm:.2f} mm, beam theory {beam:.2f} N ({(force / beam - 1) * 100:+.1f} %)')
+        assert force == pytest.approx(beam, rel=.2)
+    change = abs(out[.5] / out[1.] - 1) * 100
+    print(f'[B1 lever] change under h/2 {change:.2f} %', 'PASS' if change <= 5. else 'FAIL')
+    assert change <= 5.
+
+
+def test_a_dropped_instrument_at_one_metre_per_second_does_not_fracture_intact_bone():
+    """A 30 g blunt body (a released instrument's order of mass) striking an intact 3 mm plate at 1 m/s carries 15 mJ;
+    no bone is edited and nothing detaches (the bridge law acts only on a section whose loss isolates an island). The hands
+    cannot throw at 1 m/s (steering is capped at 15 mm/s), so the body is set moving directly."""
+    n = 24
+    labels = np.zeros((n, n, n), np.uint16)
+    labels[:, :, 11:14] = 2
+    import test_physics_gravity as tg
+    scene = native.Scene(labels, np.diag([1., 1., 1., 1.]), [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}],
+                         [], tg.MATERIAL, None, [0., 0., -9.80665])
+    w = native.World(scene)
+    mass, r = .03, 3.
+    inertia = [[.4 * mass * r * r, 0, 0], [0, .4 * mass * r * r, 0], [0, 0, .4 * mass * r * r]]
+    w.rigid.add(7, mass, inertia, [{'kind': 'sphere', 'centre': [0., 0., 0.], 'radius': r}], position=[12., 12., 14. + r + 2.],
+                velocity=[0., 0., -1000.], omega=[0., 0., 0.], restitution=0., friction=.4, motion='dynamic')
+    for _ in range(40):
+        w.tick()
+    energy_j = .5 * mass * 1.0 ** 2
+    print(f'[B1 impact] {energy_j * 1e3:.1f} mJ at 1 m/s; edits {w.cutting.ledger()["removedByLabel"]}, detachments {len(w.attach.detachments())}, '
+          f'body at {np.round(w.rigid.state(7)["position"], 3)}')
+    assert not w.cutting.ledger()['removedByLabel'] and not w.cutting.ledger().get('lacerated') and not w.attach.detachments()
+    assert w.rigid.state(7)['position'][2] > 13.5 + r - .2    # resting on the plate's top face (z 13.5)
+
+
+def test_liquid_in_contact_cools_a_declared_label_only():
+    """LIQUID COOLING (thermal.hpp, B1): a heated cortical cell beside a pocket of irrigant loses heat faster when its label
+    declares ``liquidCoolingPerS``; the same pocket dry, or an undeclared label, keeps the earlier law exactly."""
+    out = {}
+    for declared in (False, True):
+        for liquid in (False, True):
+            material = {**SYNTH, **({'liquidCoolingPerS': 2.} if declared else {})}
+            scene = specimen(tool(), [(6., material)], spacing=1.)
+            w = start(scene, [0., 0., 30.], on=False)
+            w.grid.clear_solid(dict(kind='capsule', a=[0., 0., -1.], b=[0., 0., 1.], radius=1.6))
+            shape = (10, 10, 6)
+            # z = -0.5 - k: the capsule opens cells k = 0, 1 under x, y = 0 (i, j = 4, 5); the wall cell below is k = 2.
+            pocket = [(i * shape[1] + j) * shape[2] + k for i in (4, 5) for j in (4, 5) for k in (0, 1)]
+            wall = (5 * shape[1] + 5) * shape[2] + 2
+            w.fluid.declare([0, shape[0] - 1, 0, shape[1] - 1, 0, shape[2] - 1])
+            w.heat_pulse(wall, .02)
+            if liquid:
+                w.fluid.add(w, pocket, [.5] * len(pocket), 'irrigant')
+            for _ in range(40):
+                w.tick()
+            out[declared, liquid] = w.cutting.heat()
+    for key, h in out.items():
+        print('[B1 liquid cooling] declared, liquid', key, {k: round(h[k], 6) for k in ('storedJ', 'cooledJ', 'peakC')})
+    assert out[False, True]['storedJ'] == out[False, False]['storedJ'] == out[True, False]['storedJ']
+    assert out[True, True]['storedJ'] < .9 * out[True, False]['storedJ']

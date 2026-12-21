@@ -168,7 +168,7 @@ assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= 1800), 'Use --duration between 30 and 1800 seconds');
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
-assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxm'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract) or m (free moves, a development aid)');
+assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmo'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid) or o (the skull opening on the intact head, --opening SPEC.json)');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
@@ -1976,6 +1976,7 @@ app.on('browser-window-created', (_, win) => {
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
+            opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
             // The bleeding step's vessel candidates from the scene (read only, before the session clock starts).
             sceneVessels: mixedSession ? (() => { try { return JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
               ['-m', 'resectionlab.physics_vessel_targets', source], {encoding: 'utf8', timeout: 120000})); } catch { return []; } })() : [],

@@ -1,7 +1,15 @@
 // Sparse cell heat and dose live with the cutting ledger. No independent tick or copy of the material grid.
+//
+// LIQUID COOLING (B1, opt-in per label, December 20). A label that declares ``liquidCoolingPerS`` (> 0) loses heat at that
+// added first-order rate in every cell whose own retained samples or a face neighbour hold liquid of the fluid family
+// (any species: irrigant, blood, CSF), in addition to the irrigating tool's 5 mm field (``irrigation`` hand parameter,
+// WET). A scene without the number (every recorded scene before December 20) keeps the law it had: the wet set is not
+// even built. The rate is assumed-research (the irrigating tool's WET, 2 /s); the coupling, not the number, is the change.
 #pragma once
 
 #include "grid.hpp"
+
+#include <unordered_set>
 
 namespace resectionlab::physics {
 
@@ -21,6 +29,10 @@ struct Thermal {
     std::map<std::int64_t, HeatCell> cells;
     double work = 0., chips = 0., outflow = 0., cooled = 0.;
     double peak = AMBIENT, peakDose = 0., peakSeconds47 = 0.;
+    // Liquid cooling: per label rate (/s; empty when no label declares one) and this advance's wet cells (derived).
+    std::vector<double> wetRate;
+    std::unordered_set<std::int64_t> wet;
+    double liquid_rate(const Scene& scene, const MaterialGrid& grid, std::int64_t cell) const;
     static double capacity(const Scene& scene);
     void pulse(std::int64_t cell, double joules);
     void deposit(const Scene& scene, const MaterialGrid& grid, std::int64_t cell, double workJ, double fraction);

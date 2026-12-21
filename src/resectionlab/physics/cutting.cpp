@@ -215,6 +215,11 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         m.exponent = number(p, "chipExponent", 1.);
         m.bendingMPa = number(p, "bendingStrengthMPa", 0.);
         m.pointMPa = number(p, "indentationHardnessMPa", 0.);   // rotary revision 2: a drill point's indentation
+        if (const double wetRate = number(p, "liquidCoolingPerS", 0.); wetRate != 0.) {   // thermal.hpp, LIQUID COOLING
+            if (!(wetRate > 0.) || !std::isfinite(wetRate)) invalid("liquid cooling rate of label " + std::to_string(entry.label));
+            if (thermal_.wetRate.size() <= entry.label) thermal_.wetRate.resize(std::size_t(entry.label) + 1, 0.);
+            thermal_.wetRate[entry.label] = wetRate;
+        }
         if (m.energy < 0. || m.feedMPa < 0. || m.exponent <= 0. || m.exponent > 1. || m.bendingMPa < 0. ||
             m.pointMPa < 0.)
             invalid("rotary parameters of label " + std::to_string(entry.label));
@@ -354,6 +359,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
     thermal.streamHeat = thermal_.streamHeat;
     thermal.mapHeat = thermal_.mapHeat;   // an execution choice of this world, not archived
     thermal.scanFaces = thermal_.scanFaces;
+    thermal.wetRate = thermal_.wetRate;   // scene-derived (LIQUID COOLING), not archived
     thermal_ = std::move(thermal);
     hands_ = hands;
     lacerated_ = std::move(lacerated);

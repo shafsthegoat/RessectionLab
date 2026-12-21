@@ -338,6 +338,9 @@ CUTTING_PARAMETERS['bone'].update({
                                       '77 y (Wang 2022, as wedgeResistanceMPa); the drill point\'s indentation pressure '
                                       '(revision 2); used for bovine D2 as a stand-in, only H x area is identified there'),
     'bendingStrengthMPa': (98., ASSUMED + ': A4b median at 2.5 m/s, extrapolated to quasi-static failure'),
+    # B1 (December 20), thermal.hpp LIQUID COOLING: bone in contact with liquid of the fluid family (irrigant, blood, CSF)
+    # loses heat at the irrigating tool's own assumed rate (Thermal::WET, 2 /s). The coupling is the change, not the number.
+    'liquidCoolingPerS': (2., ASSUMED + ': the irrigating tool\'s cooling rate (thermal WET) applied to bone wetted by liquid'),
 })
 # P4a's rotary revision 1 (D2 least squares of F = R z 0.05 Kf (f_z / 0.05)^p, RMS 71 N, -55 to +117 % by reading,
 # the diameter trend reversed). Not used by any scene this builder makes; a recorded scene keeps its own numbers.

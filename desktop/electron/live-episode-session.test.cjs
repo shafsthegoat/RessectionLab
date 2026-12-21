@@ -74,6 +74,24 @@ test('mixed coverage binds the unpowered native stop to the powered drill on the
   assert.equal(coverage(trial, stop, {...rotary, removalLaw: undefined}).drill.status, 'FAIL');
 });
 
+test('mixed powered feed is judged after the unpowered bone contact even when its stop row is not the matched force limit (B1)', () => {
+  const hand = {instrument: 'cranial_drill', inserted: true, active: false, position: [0, 0, 8]};
+  const touch = {revision: 80, position: [0, 0, 8], distanceMm: 2, travelMm: 8};
+  const trial = {episodeId: 'active', aligned: {position: [0, 0, 0], ray: [0, 0, 1], revision: 70, hit: {material: 'bone', distance: 10}},
+    impact: {start: 30, end: 40, touch, stopError: 'Timed out waiting for the unpowered drill force limit on the probed bone approach'}, drill: {start: 41, end: 50}};
+  // The engine's stop row put the hand far from the bone (the impact row fails on it); the feed after the touch still removed bone.
+  const stop = {revision: 81, operation: 'move', contactStop: 'CONTACT_FORCE_LIMIT', acceptedHand: {...hand, position: [-14, 2, 128]}};
+  const rotary = {revision: 82, operation: 'apply', removalLaw: 'rotaryCutter', removedSubSamples: 16};
+  const coverage = (exercise, drill = rotary) => mixedSessionCoverage(exercise, [{episodeId: 'active', meter: {commandEvidence: [
+    {slot: 'right', inputAt: 31, seq: 2, effects: [stop]}, {slot: 'right', inputAt: 42, seq: 3, effects: [drill]}]}}]);
+  const rows = coverage(trial);
+  assert.equal(rows.hardImpact.status, 'FAIL');
+  assert.equal(rows.drill.status, 'PASS');
+  assert.equal(rows.drill.contactFrom, 'bone touch');
+  assert.equal(coverage(trial, {...rotary, revision: 79}).drill.status, 'FAIL');   // removal before the contact does not count
+  assert.equal(coverage({...trial, impact: {start: 30, end: 40}}).drill.status, 'FAIL');   // no contact at all
+});
+
 test('mixed liquid needs irrigation and Frazier aspiration in one paired tool exercise', () => {
   const trial = {episodeId: 'active', cycle: 1, irrigation: {start: 10, end: 20}, suction: {start: 30, end: 40}};
   const irrigate = {slot: 'right', inputAt: 14, seq: 1, effects: [{operation: 'apply', instrument: 'irrigation', irrigatedMm3: 1.5}]};

@@ -113,7 +113,7 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
                     if (present) at->second.joules = 0.;
                     continue;
                 }
-                double rate = COOL;
+                double rate = COOL + liquid_rate(scene, grid, cell);
                 if (!irrigation.empty()) {
                     const Vec3 p = scene.to_ras({double(x), double(y), double(z)});
                     for (const auto& [tip, flow] : irrigation)

@@ -1,4 +1,5 @@
 #include "thermal.hpp"
+#include "fluid.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -44,9 +45,27 @@ void Thermal::deposit(const Scene& scene, const MaterialGrid& grid, std::int64_t
     for (int i = 0; i < count; ++i) cells[wall[i]].joules += fraction * workJ / count;
 }
 
+double Thermal::liquid_rate(const Scene& scene, const MaterialGrid& grid, std::int64_t cell) const {
+    if (wet.empty()) return 0.;
+    const auto label = grid.label(cell);
+    const double rate = label < wetRate.size() ? wetRate[label] : 0.;
+    if (!(rate > 0.)) return 0.;
+    bool touched = wet.count(cell) > 0;
+    if (!touched) neighbours(scene, grid, cell, [&](std::int64_t other, int) { touched = touched || wet.count(other) > 0; });
+    return touched ? rate : 0.;
+}
+
 void Thermal::advance(World& world, const Scene& scene, double dt) {
     if (cells.empty()) return;
     const auto& grid = *world.find<MaterialGrid>();
+    wet.clear();
+    if (!wetRate.empty())
+        if (const auto* fluid = world.find<Fluid>())
+            for (const auto& [cell, quanta] : fluid->liquid()) {
+                std::int64_t total = 0;
+                for (auto q : quanta) total += q;
+                if (total > 0) wet.insert(cell);
+            }
     const auto h = scene.spacing();
     const double inv[] = {1./(h.x*h.x), 1./(h.y*h.y), 1./(h.z*h.z)};
     // Explicit conservative six-face exchange. Subdivide to keep the central weight >= 0.1.
@@ -108,7 +127,7 @@ void Thermal::advance(World& world, const Scene& scene, double dt) {
                 if (it != cells.end()) it->second.joules = 0.;
                 continue;
             }
-            double rate = COOL;
+            double rate = COOL + liquid_rate(scene, grid, cell);
             if (!irrigation.empty()) {
                 const auto ijk = grid.index(cell);
                 const Vec3 p = scene.to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])});
@@ -188,7 +207,7 @@ void Thermal::indexed_step(World& world, const Scene& scene, const MaterialGrid&
             if (present) at->second.joules = 0.;
             continue;
         }
-        double rate = COOL;
+        double rate = COOL + liquid_rate(scene, grid, cell);
         if (!irrigation.empty()) {
             const auto ijk = grid.index(cell);
             const Vec3 p = scene.to_ras({double(ijk[0]), double(ijk[1]), double(ijk[2])});

@@ -17,7 +17,8 @@ const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
-  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], Tab: ['Tab', 9], KeyX: ['x', 88], ShiftLeft: ['Shift', 16], KeyF: ['f', 70], KeyK: ['k', 75]};
+  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], Tab: ['Tab', 9], KeyX: ['x', 88], ShiftLeft: ['Shift', 16], KeyF: ['f', 70], KeyK: ['k', 75],
+  KeyL: ['l', 76], KeyQ: ['q', 81], KeyE: ['e', 69], KeyI: ['i', 73]};
 
 // Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
 const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
@@ -1098,7 +1099,8 @@ function sessionAccounting(rows) {
 }
 
 const SESSION_TOOLS = {cusa: 'CUSA / ultrasonic aspirator', brain_retractor: 'Brain retractor', frazier_suction: 'Frazier suction',
-  irrigation: 'Irrigation', micro_scissors: 'Micro scissors', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps', cranial_drill: 'Cranial drill'};
+  irrigation: 'Irrigation', micro_scissors: 'Micro scissors', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps', cranial_drill: 'Cranial drill',
+  craniotome: 'Craniotome', bone_flap_holder: 'Bone flap holder', dural_scissors: 'Dural scissors', periosteal_elevator: 'Periosteal elevator'};
 const arrowFor = deg => { const a = ((deg % 360) + 360) % 360; return a < 45 || a >= 315 ? 'ArrowRight' : a < 135 ? 'ArrowUp' : a < 225 ? 'ArrowLeft' : 'ArrowDown'; };
 const sub3 = (a, b) => a.map((v, i) => v - b[i]);
 const dot3 = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
@@ -1209,8 +1211,12 @@ function mixedSessionCoverage(attempt, episodes, fluidTrials = [], bleedTrials =
     (!e.instrument || e.instrument === 'cranial_drill'));
   const rotary = powered.filter(e => e.removalLaw === 'rotaryCutter' && (e.removedSubSamples > 0 || e.removedCells > 0));
   const counts = rotary.reduce((a, e) => ({subSamples: a.subSamples + (e.removedSubSamples ?? 0), cells: a.cells + (e.removedCells ?? 0)}), {subSamples: 0, cells: 0});
-  const drill = result(matchedStop && rotary.some(e => e.revision > matchedStop.revision) ? 'PASS' : episode && attempt?.drill?.end != null ? 'FAIL' : 'NOT MEASURED',
-    {...counts, rotaryRows: rotary.length, firstRotary: rotary[0] ?? null, applyRows: powered.length,
+  // The powered feed is judged on its own target: rotary removal after the unpowered bone contact, whether that contact is the matched
+  // force-limit stop or the recorded touch of the probed bone (the impact row judges the force limit itself).
+  const contactRevision = matchedStop?.revision ?? attempt?.impact?.touch?.revision ?? null;
+  const drill = result(contactRevision !== null && rotary.some(e => e.revision > contactRevision) ? 'PASS' : episode && attempt?.drill?.end != null ? 'FAIL' : 'NOT MEASURED',
+    {...counts, rotaryRows: rotary.length, firstRotary: rotary[0] ?? null, applyRows: powered.length, contactRevision,
+      contactFrom: matchedStop ? 'force-limit stop' : attempt?.impact?.touch ? 'bone touch' : null,
       noRemovalReasons: [...new Set(powered.map(e => e.noRemovalReason ?? e.noEffectReason).filter(Boolean))],
       materialEvidence: 'The drill drove on a probed bone line. The rotary counts describe all material removed by the tool.'});
   const sum = (evidence, instrument, field) => evidence.filter(e => e.operation === 'apply' && (!e.instrument || e.instrument === instrument))
@@ -2956,6 +2962,10 @@ async function sandboxSession(ctx) {
         await run('a', () => stepA(spec));
         // --steps m (development aid, never part of the programme): free moves of the right hand away from tissue, for the fixed path of a move.
         if (stepFilter?.includes('m')) await run('m', () => stepM());
+        // --steps o (unit B1): the skull opening on the intact head with the ordinary controls (sandbox-opening.cjs), once.
+        if (stepFilter?.includes('o') && c === 0) await run('o', () => require('./sandbox-opening.cjs').opening({js, q, key, holdKey, releaseAll, mouse, now, pose,
+          freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot}, ctx.opening));
+        if (stepFilter?.includes('o')) break;   // the opening is one programme: the session ends after it
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         let ref = siteState.A0;
         // No Reset between b and f: what a, b, c, d and e did at A is what the revisit reads back (removal, hold, liquid), and a Reset taken there

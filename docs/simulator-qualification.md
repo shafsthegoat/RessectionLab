@@ -206,8 +206,8 @@ more than the 20 % gate, so errors are reported beside the experimental dispersi
 | C1–C4 | free fall (49.03325 mm, 0.980665 m/s at 0.1 s), hinged-plate torque, 1-D collision (e 0, 0.5, 1), tunnelling at 0.1/1/5 m/s | analytic | none |
 | D1 parietal drilling | [Hollensteiner 2017/2018](https://doi.org/10.1016/j.jmbbm.2017.04.021): 2 mm head, 1 mm/s, 40,000 rpm, mean maximum axial insertion force 1.8 ± 0.5 N (target 1.44–2.16 N) | verified | held out |
 | D2 cortical drilling | bovine bone thrust and temperature ([Ein-Afshar 2020](https://doi.org/10.22038/abjs.2020.45014.2233)), Figures 3–4; bits 2.5 mm (point 70°, helix 25°) and 3.2 mm (80°, 35°) | approximate graph readings, P4a, Q3 | calibration (thrust) |
-| D3 cortical drilling (fresh, B1, frozen December 20 before its run; not in the v1 manifest) | bovine tibial cortex, new 3.2 mm twist drill, point 118°, helix 30°, 2 flutes, 100–500 rpm at imposed 30 and 60 mm/min, no irrigation; first-use thrust, Table 2 ([Tsiagadigui 2022](https://doi.org/10.1016/j.heliyon.2022.e08927), PMC8861400, full text). Chisel area not reported: assumed 0.025 mm² (D2's 3.2 mm bit). Tolerance: each of 8 readings within 20 %, peak thrust change ≤ 5 % under dt/2 and h/2 (`RESECTIONLAB_B1_D3=1`, `test_d3_frozen_reference`) | verified, tabulated | fresh, evaluated once |
-| D3T drilling temperature (fresh, B1, frozen December 20 before its run) | the same source and conditions as D3: maximum rise of a T thermocouple 0.5 mm from the hole wall, 2 mm deep, no irrigation, first use (Table 2, TMM − TMI). Model probe: the cell nearest (2.1, 0, −2) mm, maximum published temperature over a 6 mm plunge. Tolerance: each of 8 readings within 20 %, change ≤ 5 % under dt/2 and h/2 (`RESECTIONLAB_B1_D3T=1`, `test_d3t_frozen_reference`) | verified, tabulated | fresh, evaluated once |
+| D3 cortical drilling (fresh, B1, frozen December 20 before its run; not in the v1 manifest) | bovine tibial cortex, new 3.2 mm twist drill, point 118°, helix 30°, 2 flutes, 100–500 rpm at imposed 30 and 60 mm/min, no irrigation; first-use thrust, Table 2 ([Tsiagadigui 2022](https://doi.org/10.1016/j.heliyon.2022.e08927), PMC8861400, full text). Chisel area not reported: assumed 0.025 mm² (D2's 3.2 mm bit). Tolerance: each of 8 readings within 20 %, peak thrust change ≤ 5 % under dt/2 and h/2 (`RESECTIONLAB_B1_D3=1`, `test_d3_frozen_reference`) | verified, tabulated | fresh, evaluated once: **FAIL** (+62 to +148 %) |
+| D3T drilling temperature (fresh, B1, frozen December 20 before its run) | the same source and conditions as D3: maximum rise of a T thermocouple 0.5 mm from the hole wall, 2 mm deep, no irrigation, first use (Table 2, TMM − TMI). Model probe: the cell nearest (2.1, 0, −2) mm, maximum published temperature over a 6 mm plunge. Tolerance: each of 8 readings within 20 %, change ≤ 5 % under dt/2 and h/2 (`RESECTIONLAB_B1_D3T=1`, `test_d3t_frozen_reference`) | verified, tabulated | fresh, evaluated once: **FAIL** (1 of 8; h/2 7.8 %) |
 | E1 fluid balance | 10 mL in, 3 aspirated, 2 spilled leaves 5 mL; residual ≤ 0.015 mL of 15 mL handled | analytic | none |
 | E2, E3 flow | Hagen–Poiseuille plus entrance kinetic term for a vessel stump (bleeding) and a suction bore (Frazier) | analytic; measured response NOT MEASURED | none |
 | E4a, E4b sealing | burst pressure by calibre: [Kirschbaum 2016](https://doi.org/10.1016/j.jss.2015.09.031) (1–6 mm, 290.5 ± 77.1 mbar at 35 N) and [Harold 2003](https://doi.org/10.1007/s00464-002-8833-7) (128, 601, 442 mmHg at 2–3, 4–5, 6–7 mm) | verified (abstracts) | E4a calibration; E4b held out |
@@ -520,6 +520,63 @@ were 5,025 wall rows, 1,804 removed cells (including exposure), 307 injury rows,
 cells, one rigid body, 270 deformation rows and 9,439 dry or 2,605 irrigated temperature rows.
 Tool exchange took 2.81–2.82 s wall time, the next settling tick 6.00–6.02 s. The dry kerf p95
 exceeds the 25 ms budget. This session fails real-time qualification. No display test was run.
+
+**B1, December 20. D3, fresh, evaluated once: FAIL.** Rotary revision 2 was run unchanged on the frozen case. Bone class numbers, the
+D3 bit's geometry, and the D2 3.2 mm bit's chisel area (assumed, 10.3 N at H). Peak thrust through the world against
+Tsiagadigui 2022 Table 2 (first use), with error by reading:
+
+| rpm | 30 mm/min | 60 mm/min |
+| --- | --- | --- |
+| 100 | 490.9 against 262.5 N (+87.0 %) | 971.4 against 547.3 N (+77.5 %) |
+| 200 | 250.6 against 154.6 N (+62.1 %) | 490.9 against 226.2 N (+117.0 %) |
+| 300 | 170.5 against 94.7 N (+80.1 %) | 330.7 against 170.7 N (+93.7 %) |
+| 500 | 106.4 against 60.6 N (+75.7 %) | 202.5 against 81.5 N (+148.4 %) |
+
+0 of 8 readings are within 20 %. Resolution is within its gate: dt/2 changes the peak by 0.0 % and h/2 by 0.62 %. The
+law is linear in feed per revolution (p = 1, Kf 1169 MPa fitted on D2). D3 lies along a line about 1.8 times lower at
+overlapping chip loads (0.03–0.3 mm per tooth). A slope from D3's own readings would give Kf ≈ 690 MPa. That was not
+fitted, because an evaluated case is not used for tuning. D3 and D2 are both bovine and both use two-flute
+twist drills at an imposed feed, so the gap is the scatter between sources (tibia against femur, bit wear, reading
+error), not a missing term. The test was run a second time only to read its printed rows; the law is deterministic and the
+numbers were identical.
+
+**D3T, fresh, evaluated once: FAIL.** The model's temperature rise at the thermocouple position is the same at every
+spindle speed and feed: 13.96 K at 30 mm/min and 14.00 K at 60 mm/min. The measured rise is 17.3 to 49.1 K and grows
+with speed. Errors run from −19.0 % (100 rpm, 60 mm/min, the one reading within 20 %) to −71.6 % (500 rpm). Change
+under dt/2 is 0.21 %; under h/2 it is 7.77 %, above the 5 % gate. The law deposits `heatFraction` of the cutting work
+per removed volume. That work does not depend on rpm, so the model has no heat that grows with speed. The source
+attributes the rise to friction of the margins and flanks, which grows with speed. A rubbing term (margin normal load
+times a cutting-friction coefficient, Zawadzki 2022 measures 0.5–0.95, times surface speed) would be a new
+`rotaryRevision`. It needs a fresh case to evaluate, because D3T is now spent.
+
+**Fracture of a bridge by a lever: PASS.** `test_lever_breaks_a_bridge_at_the_beam_load` uses a 7 × 7 × 3 mm cortical
+island held by a 2 mm wide, 3 mm thick bridge across a 1 mm kerf. A blunt unpowered tool presses it 6 mm from the
+section; the bridge breaks within 20 % of σ b t² / (6 L) at the bone class's 98 MPa. Results: 46.12 N against 49.00 N
+(−5.9 %) at h = 1 mm and 45.75 N (−6.6 %) at h = 0.5 mm, a 0.81 % change under h/2. The section law is the bridge
+family's: the weakest of four sub-cell planes, Euler–Bernoulli moments about the section centroid, and a shear check.
+Three-layer assumption: the source labels the calvarium as one cortical label, plus diploë only where diploë is
+segmented (2,440 of 188,826 bone voxels on PTNT_9458). A bridge therefore fails at the cortical value. The tables'
+quasi-static means are 92 MPa outer and 90 MPa inner, and 67 MPa for the composite (Zwirner 2021, PMC7881109, Table 2).
+The model keeps 98 MPa, the A4b dynamic median; it was not re-chosen on this check.
+
+**Blunt impact on intact bone: no fracture, as required.**
+`test_a_dropped_instrument_at_one_metre_per_second_does_not_fracture_intact_bone` drops a 30 g blunt body, a released
+instrument's order of mass, onto an intact 3 mm plate at 1 m/s (15 mJ). No bone is edited, nothing detaches, and the
+body rests on the plate. This is structural, not a validation of impact tolerance. The bridge law acts only on a
+section whose loss isolates an island, so the model has no fracture of intact calvarium at any energy. The hands
+cannot throw at 1 m/s (steering is capped at 15 mm/s), so the body was set moving directly.
+
+**B2 unchanged.** `test_physics_cutting.py` passes as before; the edge law was not touched. The scalpel at its cap
+does not cut a 2 mm cortical coupon. One case fails, the known one recorded with the thin-layer contact work: the
+third 120° scalp incision at 2.79 N/mm loses 0.57 mm of depth.
+
+**Liquid cooling (thermal, opt-in): built and checked, not calibrated.** A label declaring `liquidCoolingPerS`
+cools at that rate in every cell where its own retained samples, or a face neighbour, hold liquid of the fluid
+family. This adds to the irrigating tool's 5 mm field. The bone class declares 2 /s, the irrigating tool's own
+assumed rate. Scenes without the number keep the earlier law bit for bit.
+`test_liquid_in_contact_cools_a_declared_label_only`: a heated cortical cell beside a pocket of irrigant keeps
+0.0058 J after 1 s against 0.0196 J dry. An undeclared label, or a dry pocket, gives exactly the dry value. Bone dust
+and the kerf's temperature tint are illustrative.
 
 **E, fluid.** Conservation is exact but cannot qualify bleeding. Pressure-flow and
 suction are analytic references; a measured Frazier flow-versus-vacuum curve, cortical

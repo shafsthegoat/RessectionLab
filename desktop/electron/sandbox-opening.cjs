@@ -1,0 +1,316 @@
+'use strict';
+// The skull opening of the hidden Sandbox session (`--sandbox --session --steps o`, unit B1): on the intact head, with the
+// ordinary controls only (F with the pointer on the field, W and S, the arrows, Q and E, Space, G, L and the tool tray), a
+// scalpel arc through the scalp, the scalp flap pulled back with forceps, two burr holes with the cranial drill, a craniotome
+// kerf between and around them leaving one bridge, the bridge cut, the flap lifted with the bone flap holder and let go, and
+// the dura incised. Nothing is authored in the engine: the arc, the holes and the kerf are places this driver chooses on the
+// displayed surface (the app's own pick) and steers the hands to through the keys. Each step records what the cards said,
+// how long it took, the engine's effect rows in its window and a still; a step that fails is recorded and the next one runs.
+const sub3 = (a, b) => a.map((v, i) => v - b[i]);
+const add3 = (a, b) => a.map((v, i) => v + b[i]);
+const mul3 = (a, s) => a.map(v => v * s);
+const dot3 = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
+const norm3 = a => Math.hypot(...a);
+const unit3 = a => mul3(a, 1 / norm3(a));
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
+/** Key times (s) a, b, c with a*e1 + b*e2 + c*e3 = delta, or null when the three directions do not span space. */
+function solve3([e1, e2, e3], delta) {
+  const det = (a, b, c) => dot3(a, cross3(b, c));
+  const d = det(e1, e2, e3), scale = norm3(e1) * norm3(e2) * norm3(e3);
+  if (!(scale > 0) || Math.abs(d) < 1e-3 * scale) return null;
+  return [det(delta, e2, e3) / d, det(e1, delta, e3) / d, det(e1, e2, delta) / d];
+}
+
+async function opening(h, spec) {
+  const {js, q, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
+    card, note, phase, sleep, out, shaft} = h;
+  const report = out.opening = {spec, steps: [], stills: []};
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const probeAlong = (origin, direction) => js(`(()=>{let hit=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${q(origin)},direction:${q(direction)},reply:v=>{hit=v}}}));return hit})()`);
+  const evidence = (from, to) => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r)return null;const rows=(r.meter?.summary?.().commandEvidence??[]).filter(c=>c.inputAt>=${from}&&c.inputAt<=${to});
+    const fx=rows.flatMap(c=>(c.engineEffects??[]).map(e=>({...e,slot:c.slot})));const sum=f=>fx.reduce((a,e)=>a+(e[f]??0),0);
+    const laws={};for(const e of fx)if(e.removalLaw)laws[e.removalLaw]=(laws[e.removalLaw]??0)+(e.removedSubSamples??0);
+    const reasons={};for(const e of fx){const k=e.noRemovalReason??e.noEffectReason??e.contactStop;if(k)reasons[k]=(reasons[k]??0)+1;}
+    return {inputs:rows.length,effects:fx.length,removedSubSamples:sum('removedSubSamples'),removedCells:sum('removedCells'),laws,reasons}})()`);
+  const native = () => js(`(()=>{const v=window.__episodeHarness.lastView;if(!v)return null;const b=v.rigidBodies,d=v.detachedCells;
+    return {bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)).map(x=>Math.round(x*100)/100)})):[],detachedCells:d?d.keys.length:0,
+      hot:v.temperatureV1?v.temperatureV1.keys.length:0,maxC:v.temperatureV1?Math.max(0,...Array.from(v.temperatureV1.rows).filter((_,i)=>i%(v.temperatureV1.width??1)===0)):null}})()`);
+  const cardsOf = async slot => { const s = slot[0].toUpperCase() + slot.slice(1); return {effect: await card(s, 'last effect'), stopped: await card(s, 'tool change stopped'),
+    holding: await card(s, 'holding'), progress: await card(s, 'progress'), depth: await card(s, 'depth')}; };
+  const still = async name => { if (!h.shot) return null; const row = await h.shot(name); report.stills.push(row); return row; };
+  const step = async (name, fn) => {
+    const t0 = await now(), row = {name, start: t0, ok: false};
+    report.steps.push(row);
+    try {
+      await phase('opening-' + name, 'o', async () => { Object.assign(row, await fn(row) ?? {}); });
+      row.ok = row.ok ?? true;
+    } catch (error) {
+      row.error = String(error.message ?? error).split('\n')[0];
+      if (error?.constructor?.name === 'SessionOver') throw error;
+    } finally {
+      await releaseAll();
+      row.end = await now(); row.seconds = (row.end - t0) / 1000;
+      row.evidence = await evidence(t0, row.end).catch(() => null);
+      row.cards = {right: await cardsOf('right').catch(() => null), left: await cardsOf('left').catch(() => null)};
+      row.native = await native().catch(() => null);
+      row.pose = {right: await pose('right'), left: await pose('left')};
+      await delay(600);
+      row.still = (await still('o-' + name).catch(() => null))?.field ?? null;
+      note('opening', name, row.ok ? 'ok' : 'FAILED', row.error ?? '', JSON.stringify(row.evidence ?? {}).slice(0, 300));
+    }
+    return row;
+  };
+  /** Steer the selected hand's tip to `target` with the arrows (camera plane) and W/S (along its shaft), from the poses the engine accepted. Works with
+   * Space held (an active tool). Speeds are the production control's 5 mm/s; each press is at most `chunk` ms and the loop reads the pose back. */
+  const steerTo = async (slot, target, {tries = 4, tolMm = .8, chunk = 1600} = {}) => {
+    let p = null;
+    for (let i = 0; i < tries; i++) {
+      p = await freshPose(slot, 3000);
+      if (!p?.inserted) return {ok: false, reason: 'not in the field', p};
+      const delta = sub3(target, p.position);
+      if (norm3(delta) <= tolMm) return {ok: true, errMm: norm3(delta), p};
+      const cam = await camera();
+      const t = solve3([cam.right, cam.up, shaft(p.quaternion)], delta);
+      if (!t) return {ok: false, reason: 'camera axes and shaft do not span space', p};
+      const moves = [[t[0], 'ArrowLeft', 'ArrowRight'], [t[1], 'ArrowDown', 'ArrowUp']], axial = [t[2], 'KeyS', 'KeyW'];
+      if (t[2] < 0) moves.unshift(axial); else moves.push(axial);
+      for (const [mm, negative, positive] of moves) if (Math.abs(mm) >= .2) await holdKey(mm < 0 ? negative : positive, Math.min(chunk, Math.abs(mm) / 5 * 1000));
+    }
+    p = await freshPose(slot, 3000);
+    return {ok: p?.inserted && norm3(sub3(target, p.position)) <= tolMm * 2, errMm: p?.position ? norm3(sub3(target, p.position)) : null, p};
+  };
+  /** Steer only across the shaft (the arrows) toward `target`, with whatever keys the caller holds (W, Space) kept down. */
+  const steerAcross = async (slot, target, {tries = 3, tolMm = .8, chunk = 1500} = {}) => {
+    let p = null;
+    for (let i = 0; i < tries; i++) {
+      p = await pose(slot);
+      if (!p?.inserted) return {ok: false, reason: 'not in the field', p};
+      const axis = shaft(p.quaternion), d = sub3(target, p.position), delta = sub3(d, mul3(axis, dot3(d, axis)));
+      if (norm3(delta) <= tolMm) return {ok: true, errMm: norm3(delta), p};
+      const cam = await camera(), across = v => sub3(v, mul3(axis, dot3(v, axis)));
+      const t = solve3([across(cam.right), across(cam.up), axis], delta);
+      if (!t) return {ok: false, reason: 'camera axes and shaft do not span space', p};
+      for (const [mm, negative, positive] of [[t[0], 'ArrowLeft', 'ArrowRight'], [t[1], 'ArrowDown', 'ArrowUp']])
+        if (Math.abs(mm) >= .2) await holdKey(mm < 0 ? negative : positive, Math.min(chunk, Math.abs(mm) / 5 * 1000));
+    }
+    p = await pose(slot);
+    const axis = shaft(p.quaternion), d = sub3(target, p.position), delta = sub3(d, mul3(axis, dot3(d, axis)));
+    return {ok: norm3(delta) <= tolMm * 2, errMm: norm3(delta), p};
+  };
+  /** The blade's in-plane direction across the shaft (local X: the sharp parts' plane is local X/Z). */
+  const localX = ([x, y, z, w]) => [1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)];
+  const rollCal = {};
+  const rollAngle = (p, dir, exact = false) => {
+    const axis = shaft(p.quaternion), across = v => { const u = sub3(v, mul3(axis, dot3(v, axis))); return mul3(u, 1 / (norm3(u) || 1)); };
+    const a = across(localX(p.quaternion)), b = across(dir);
+    let t = Math.atan2(dot3(cross3(a, b), axis), dot3(a, b));
+    if (!exact) { if (t > Math.PI / 2) t -= Math.PI; else if (t < -Math.PI / 2) t += Math.PI; }   // a blade cuts on both in-plane sides
+    return t;
+  };
+  /** Roll the selected hand's tool (Q, E) until its blade plane holds `dir` (within 6 degrees). E's sense and rate are measured once. */
+  const rollTo = async (slot, dir, exact = false) => {
+    if (!rollCal.rate) {
+      const p0 = await freshPose(slot, 3000), ref = localX(p0.quaternion);
+      await holdKey('KeyE', 400);
+      const p1 = await freshPose(slot, 3000);
+      const t = rollAngle(p1, ref);   // the angle from the new X back to the old one
+      rollCal.rate = Math.abs(t) / .4 || 30 * Math.PI / 180;
+      rollCal.eTurnsPositive = t < 0;   // E turned X by -t
+    }
+    for (let i = 0; i < 3; i++) {
+      const p = await pose(slot), t = rollAngle(p, dir, exact);
+      if (Math.abs(t) <= 6 * Math.PI / 180) return t;
+      const code = (t > 0) === rollCal.eTurnsPositive ? 'KeyE' : 'KeyQ';
+      await holdKey(code, Math.min(3000, Math.abs(t) / rollCal.rate * 1000));
+    }
+    return rollAngle(await pose(slot), dir, exact);
+  };
+  /** Hold W (with Space when `power`) until the tip has gone `depthMm` past where it started along its shaft, or `limitMs`. */
+  const feed = async (slot, depthMm, limitMs, power) => {
+    const p0 = await freshPose(slot, 3000), axis = shaft(p0.quaternion), t0 = Date.now(), trace = [];
+    if (power) await key('Space', true);
+    await key('KeyW', true);
+    let travel = 0;
+    try {
+      while (Date.now() - t0 < limitMs) {
+        await sleep(250);
+        const p = await pose(slot);
+        travel = dot3(sub3(p.position, p0.position), axis);
+        trace.push([Date.now() - t0, Math.round(travel * 100) / 100, p.contact ? 1 : 0]);
+        if (travel >= depthMm) break;
+      }
+    } finally { await key('KeyW', false); if (power) await key('Space', false); }
+    return {travelMm: travel, ms: Date.now() - t0, reached: travel >= depthMm, trace: trace.filter((_, i) => i % 4 === 0)};
+  };
+  // ---- the places: chosen on the displayed surface about the centre this driver picked (off the planned line) ----
+  const centre = spec.scalpCentreRasMm, outward = unit3(spec.outwardRas);
+  const e1 = unit3(cross3(outward, [0, 0, 1])), e2 = cross3(outward, e1);
+  const onSurface = async (r, angle) => {
+    const p = add3(centre, add3(mul3(e1, r * Math.cos(angle)), mul3(e2, r * Math.sin(angle))));
+    const origin = add3(p, mul3(outward, 40)), hit = await probeAlong(origin, mul3(outward, -1));
+    return Number.isFinite(hit?.distance) ? add3(origin, mul3(outward, -hit.distance)) : null;
+  };
+  const deg = Math.PI / 180;
+  const arc = [];
+  for (let a = spec.arcFromDeg; a <= spec.arcToDeg; a += spec.arcStepDeg) arc.push({deg: a, p: await onSurface(spec.incisionRadiusMm, a * deg)});
+  report.arc = arc;
+  report.camera = await camera();
+  const bringTo = async (slot, point) => { const px = pixelOf(await camera(), point); return bringAt(slot, px, 60000); };
+  /** A tray change brings the new tool to the surface under the pointer: point at the next place first, as a user would. */
+  const exchangeAt = async (instrument, point) => {
+    if (point) { const px = pixelOf(await camera(), point); await mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(200); }
+    return trayExchange('right', instrument);
+  };
+
+  // 1. Scalpel arc through the scalp to the bone (the right hand starts with the scalpel on the intact head).
+  await step('incision', async row => {
+    await takeHand('right');
+    const first = arc.find(x => x.p);
+    if (!first) throw Error('no displayed surface along the chosen arc');
+    row.bring = await bringTo('right', first.p);
+    if (!row.bring.ok) throw Error('Bring to the arc start stopped: ' + row.bring.stopped);
+    await key('Space', true);
+    row.plunge = await feed('right', spec.scalpDepthMm, 8000, false);
+    // A light press, not the hand's cap: W is tapped (about 1.2 mm of command, 2.5 N at the scalpel's 2 N/mm), then the blade is drawn
+    // in its own plane with the arrows (Space held). Holding W saturates the 10 N cap along the shaft and leaves the draw no force.
+    const track = [], points = arc.filter(x => x.p);
+    // Passes along the arc and back, the blade turned into the line of the cut at each point (Q, E).
+    for (let pass = 0; pass < spec.incisionPasses; pass++) {
+      const order = pass % 2 ? [...points].reverse() : points;
+      for (let i = 1; i < order.length; i++) {
+        const dir = sub3(order[i].p, order[i - 1].p);
+        const roll = await rollTo('right', dir);
+        if (i % 3 === 1) await holdKey('KeyW', 250);
+        const r = await steerAcross('right', order[i].p, {tries: 2, tolMm: 1, chunk: 1500});
+        const p = r.p ?? await pose('right');
+        track.push({pass, deg: order[i].deg, rollDeg: Math.round(roll * 180 / Math.PI), errMm: r.errMm && Math.round(r.errMm * 100) / 100,
+          contact: p?.contact ?? null, depthMm: p?.position ? Math.round(dot3(sub3(order[i].p, p.position), outward) * 100) / 100 : null});
+      }
+    }
+    await key('Space', false);
+    row.track = track;
+    row.ok = track.length > 0;
+  });
+  await holdKey('KeyS', 2500);
+  // 2. The scalp flap: forceps at the flap's free edge inside the arc, G, pull back toward the open side, release.
+  await step('scalp-flap', async row => {
+    const edge = await onSurface(spec.incisionRadiusMm - 3, (spec.arcFromDeg + spec.arcToDeg) / 2 * deg);
+    row.exchange = await exchangeAt('tumor_forceps', edge);
+    row.bring = await bringTo('right', edge);
+    row.advance = await feed('right', 4.5, 3000, false);
+    await holdKey('KeyG', 80); await delay(1800);
+    row.afterGrasp = await pose('right');
+    const back = mul3(unit3(add3(mul3(outward, 1), mul3(unit3(sub3(centre, edge)), 1))), 18);
+    row.pull = await steerTo('right', add3(row.afterGrasp.position, back), {tries: 3, tolMm: 1.5});
+    row.held = (await pose('right'))?.held ?? null;
+    await delay(1500);
+    row.ok = !!(row.afterGrasp?.held || row.afterGrasp?.grip);
+  });
+  // 3. Two burr holes with the cranial drill, on the bone under the scalp flap.
+  for (const [i, hole] of spec.holes.entries()) {
+    await step('burr-' + (i + 1), async row => {
+      const at = await onSurface(hole.r, hole.deg * deg);
+      row.exchange = await exchangeAt('cranial_drill', at);
+      row.target = at;
+      row.bring = await bringTo('right', at);
+      if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      row.feed = await feed('right', spec.drillDepthMm, spec.drillLimitMs, true);
+      await holdKey('KeyS', 2500);
+      // Inspect cut (I): the near-axis view of the bore, for the margins of the opening; I again returns.
+      await delay(1500); await holdKey('KeyI', 80); await delay(3000);
+      row.inspect = (await still('o-burr-' + (i + 1) + '-inspect').catch(() => null))?.field ?? null;
+      await holdKey('KeyI', 80); await delay(1500);
+      row.ok = row.feed.reached;
+    });
+  }
+  // 4. The craniotome: into the first hole, below the inner table, round the long way to the second hole and on, leaving a bridge before the first.
+  const kerf = [];
+  await step('kerf', async row => {
+    const h0 = spec.holes[0];
+    const at = await onSurface(h0.r, h0.deg * deg);
+    row.exchange = await exchangeAt('craniotome', at);
+    row.bring = await bringTo('right', at);
+    if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+    row.enter = await feed('right', spec.craniotomeDepthMm, 8000, false);
+    const p0 = await pose('right'), axis = shaft(p0.quaternion), depth = dot3(sub3(p0.position, at), axis);
+    await key('Space', true);
+    const end = h0.deg + 360 - spec.bridgeDeg;
+    for (let a = h0.deg + spec.kerfStepDeg; a <= end; a += spec.kerfStepDeg) {
+      const s = await onSurface(spec.flapRadiusMm, a * deg);
+      if (!s) continue;
+      const here = (await pose('right')).position;
+      const roll = await rollTo('right', sub3(here, s), true);   // the guard post (local +X, 1.55 mm off the cutter) trails the cut
+      const r = await steerAcross('right', s, {tries: 2, tolMm: 1, chunk: 1500});
+      kerf.push({deg: a, rollDeg: Math.round(roll * 180 / Math.PI), errMm: r.errMm && Math.round(r.errMm * 100) / 100, contact: r.p?.contact ?? null});
+      if (kerf.length > 4 && kerf.slice(-4).every(k => k.errMm > 3)) { row.stalled = a; break; }
+    }
+    await key('Space', false);
+    row.kerf = kerf;
+    row.ok = !row.stalled;
+  });
+  // 5. The bridge.
+  await step('bridge', async row => {
+    const p0 = await pose('right'), axis = shaft(p0.quaternion), h0 = spec.holes[0];
+    const at = await onSurface(spec.flapRadiusMm, h0.deg * deg);
+    const depth = at ? dot3(sub3(p0.position, at), axis) : 0;
+    await key('Space', true);
+    const track = [];
+    for (let a = h0.deg + 360 - spec.bridgeDeg + spec.kerfStepDeg; a <= h0.deg + 360 + spec.kerfStepDeg; a += spec.kerfStepDeg) {
+      const s = await onSurface(spec.flapRadiusMm, a * deg);
+      if (!s) continue;
+      const here = (await pose('right')).position;
+      await rollTo('right', sub3(here, s), true);
+      const r = await steerAcross('right', s, {tries: 2, tolMm: 1, chunk: 1500});
+      track.push({deg: a, errMm: r.errMm && Math.round(r.errMm * 100) / 100});
+    }
+    await key('Space', false);
+    await holdKey('KeyS', 3000);
+    row.track = track;
+    row.ok = ((await native())?.bodies ?? []).length > 0;
+  });
+  // 6. The flap holder: at the flap's centre, close, lift.
+  await step('lift', async row => {
+    const mid = await onSurface(spec.flapRadiusMm * .5, (spec.holes[0].deg + 180) * deg);
+    row.exchange = await exchangeAt('bone_flap_holder', mid);
+    row.bring = await bringTo('right', mid);
+    row.advance = await feed('right', 4, 3000, false);
+    await holdKey('KeyG', 80); await delay(1500);
+    row.afterGrasp = await pose('right');
+    const before = await native();
+    await holdKey('KeyS', 2500); await delay(800);
+    const after = await native();
+    row.bodiesBefore = before?.bodies; row.bodiesAfter = after?.bodies;
+    row.ok = !!(row.afterGrasp?.held || row.afterGrasp?.grip);
+  });
+  // 7. Let go (L) and the flap as a body.
+  await step('let-go', async row => {
+    await holdKey('ArrowLeft', 1500);
+    await holdKey('KeyL', 80); await delay(2500);
+    row.after = await native();
+    row.ok = true;
+  });
+  // 8. The dura: the scalpel's point through it at the floor of the opening, then a short draw in the blade's plane (dural scissors have
+  //    no native law yet: NOT_YET_NATIVE).
+  await step('dura', async row => {
+    const mid = await onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + 90) * deg);
+    row.exchange = await exchangeAt('scalpel', mid);
+    row.bring = await bringTo('right', mid);
+    await key('Space', true);
+    row.advance = await feed('right', 4.5, 4000, false);
+    const next = await onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + 120) * deg);
+    if (next) { await rollTo('right', sub3(next, mid)); await holdKey('KeyW', 250); row.draw = await steerAcross('right', next, {tries: 2, tolMm: 1}); }
+    await key('Space', false);
+    row.ok = true;
+  });
+  // 9. Reach: the CUSA brought to the middle of the opening: what the engine says about the way there (the card), and a still.
+  await step('reach', async row => {
+    const mid = await onSurface(0, 0);
+    row.exchange = await exchangeAt('cusa', mid);
+    row.bring = await bringTo('right', mid);
+    row.ok = !!row.bring?.ok;
+  });
+  return report;
+}
+
+module.exports = {opening, solve3};
