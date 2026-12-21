@@ -158,9 +158,16 @@ export class NativeDisplacement {
     a[i]=x;a[i+1]=y;a[i+2]=z;a[i+3]=w;
     if(!this.first)this.markDirty(i,4);
   }
+  // R1: span records return here at each flush instead of being dropped (`native-temporary-buffers`: drop).
+  private readonly spans:{start:number;count:number}[]=[];
+  private readonly reuseSpans=!useReference('native-temporary-buffers');
   private markDirty(start:number,count:number){
     const row=Math.floor(start/(4*width)),range=this.dirty.get(row);
-    if(!range)this.dirty.set(row,{start,count});
+    if(!range){
+      const span=this.reuseSpans?this.spans.pop():undefined;
+      if(span){span.start=start;span.count=count;this.dirty.set(row,span);}
+      else this.dirty.set(row,{start,count});
+    }
     else{
       const end=Math.max(start+count,range.start+range.count);
       range.start=Math.min(range.start,start);
@@ -343,6 +350,22 @@ export class NativeDisplacement {
   // A12: override texels by exact rest position, and the texels holding a correction now. A publication writes the
   // corrections of the current protection pass and clears the ones it no longer has, instead of asking every vertex.
   private written=new Set<number>();
+  // R1: the texels holding a correction, as a stamped list instead of a new set per publication
+  // (`native-temporary-buffers` selects the set). `member` drops a texel whose binding was released.
+  private readonly stampedCorrections=!useReference('native-temporary-buffers');
+  private correctionMark=new Uint32Array(0);
+  private correctionMember=new Uint8Array(0);
+  private correctionList=new Int32Array(0);
+  private correctionPrior=new Int32Array(0);
+  private correctionCount=0;
+  private correctionPass=0;
+  private ensureCorrection(at:number){
+    if(at<this.correctionMark.length)return;
+    const size=Math.max(at+1,2*this.correctionMark.length,1024);
+    const mark=new Uint32Array(size),member=new Uint8Array(size);
+    mark.set(this.correctionMark);member.set(this.correctionMember);
+    this.correctionMark=mark;this.correctionMember=member;
+  }
   private readonly perVertexOverrides=useReference('native-override-per-vertex');
   wall(mesh:THREE.Mesh,tile?:MaterialBandResult){
     const g=mesh.geometry;
@@ -399,6 +422,7 @@ export class NativeDisplacement {
       }
       for(let i=1;i<lookup.length;i+=3){
         const at=lookup[i];this.slots.push(at);this.written.delete(at);
+        if(at<this.correctionMember.length)this.correctionMember[at]=0;
       }
       readers.delete(g);tileAtlases.delete(g);
       this.bindings.delete(g);
@@ -439,6 +463,39 @@ export class NativeDisplacement {
           this.write(lookup[3*i+1],d?.x??0,d?.y??0,d?.z??0,d?1:0);
         }
       }
+    }else if(this.stampedCorrections){
+      const pass=++this.correctionPass;
+      let count=0;
+      field?.eachCorrection((x,y,z,d)=>{
+        extent=Math.max(extent,Math.abs(d.x),Math.abs(d.y),Math.abs(d.z));
+        const cube=this.cubes.get(this.cubeKey(Math.floor(x),Math.floor(y),Math.floor(z)));
+        if(!cube)return;
+        for(const {head,next,rest,lookup} of cube.runs)
+          for(let i=head;i>=0;i=next[i]){
+            if(rest[3*i]!==x||rest[3*i+1]!==y||rest[3*i+2]!==z)continue;
+            const at=lookup[3*i+1];
+            const q=field.projection(d);
+            if(q&&q[6]>0&&q[3]*q[3]+q[4]*q[4]+q[5]*q[5]>1e-30){
+              this.write(at,q[0],q[1],q[2],-q[6]);
+              this.write(at+1,q[3],q[4],q[5],0);
+            }else this.write(at,d.x,d.y,d.z,1);
+            this.ensureCorrection(at);
+            if(this.correctionMark[at]!==pass){
+              this.correctionMark[at]=pass;
+              if(count===this.correctionList.length){
+                const grown=new Int32Array(Math.max(1024,2*count));grown.set(this.correctionList);this.correctionList=grown;
+              }
+              this.correctionList[count++]=at;
+            }
+          }
+      });
+      const prior=this.correctionPrior,mark=this.correctionMark,member=this.correctionMember;
+      for(let k=0;k<this.correctionCount;k++){
+        const at=prior[k];
+        if(member[at]&&mark[at]!==pass){this.write(at,0,0,0,0);member[at]=0;}
+      }
+      for(let k=0;k<count;k++)member[this.correctionList[k]]=1;
+      this.correctionPrior=this.correctionList;this.correctionList=prior;this.correctionCount=count;
     }else{
       const now=new Set<number>();
       field?.eachCorrection((x,y,z,d)=>{
@@ -476,6 +533,7 @@ export class NativeDisplacement {
       for(const range of this.dirty.values())tex.addUpdateRange(range.start,range.count);
       tex.needsUpdate=true;
     }
+    if(this.reuseSpans)for(const range of this.dirty.values())this.spans.push(range);
     this.dirty.clear();
     return bytes;
   }

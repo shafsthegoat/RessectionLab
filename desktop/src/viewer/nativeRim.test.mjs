@@ -770,7 +770,7 @@ test('publishing only the current corrections writes the same atlas as asking ev
       fast.wall(fastTiles[1]);slow.wall(slowTiles[1]);
     }
     fast.publish(motion);slow.publish(motion);
-    if(step===0)assert.ok(fast.written.size>0,'corrections to publish');
+    if(step===0)assert.ok(fast.written.size+fast.correctionCount>0,'corrections to publish');
     assert.deepEqual(fast.uniform.value.image.data,slow.uniform.value.image.data,'step '+step);
   }
   fast.publish();slow.publish();

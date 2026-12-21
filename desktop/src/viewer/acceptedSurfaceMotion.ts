@@ -4,6 +4,7 @@ import {vectorRows} from './nativeFieldRows.ts';
 import type {NativeDisplacement} from './nativeDisplacement.ts';
 import * as THREE from 'three';
 import {displacementKeys,movedDestinations} from './nativeWorld.ts';
+import {useReference} from './referencePaths.ts';
 import type {SurgicalView} from '../surgical-types';
 import type {Point3,Shape3} from './coordinates';
 import {sameArray,sameFieldEntries,sameSurgicalGrid} from './surgicalDisplayInputs.ts';
@@ -14,7 +15,7 @@ const coordinates=(i:number,[,ny,nz]:Shape3):Point3=>[Math.floor(i/(ny*nz)),Math
 const index=(x:number,y:number,z:number,[,ny,nz]:Shape3)=>(x*ny+y)*nz+z;
 const bucket=(x:number,y:number,z:number,shape:Shape3)=>
   (Math.floor(x/bucketSize)*(Math.ceil(shape[1]/bucketSize)+2)+Math.floor(y/bucketSize))*(Math.ceil(shape[2]/bucketSize)+2)+Math.floor(z/bucketSize);
-type Cell={shift:Point3;residual:Point3;ambiguous:boolean;vesselRegion?:number};
+type Cell={shift:Point3;residual:Point3;ambiguous:boolean;vesselRegion?:number;stamp?:number};
 
 // One reusable residual workspace per source. The identity token never
 // points back to a view. Sampling an older field after a newer one simply
@@ -33,6 +34,12 @@ class RestWorkspace {
   readonly cells=new Map<number,Cell>();
   readonly pool:Cell[]=[];
   readonly resolved:Array<Cell|undefined>=[];
+  /** R1: the current unit's stamp. Cells and slots resolved under an older stamp are recomputed in place,
+   * so a unit no longer clears and refills the map, the pool and the slot list (`native-temporary-buffers`: clear). */
+  stamp=0;
+  /** The stamp under which each slot of `resolved` was resolved: a slot belongs to an id of one layout. */
+  readonly slotStamp:number[]=[];
+  readonly persistent=!useReference('native-temporary-buffers');
 }
 const workspaces=new WeakMap<Uint16Array,RestWorkspace>();
 const guards=new WeakMap<Uint16Array,{shape:string;labels:string;fixed:Map<number,number[]|null>}>();
@@ -87,6 +94,9 @@ export class AcceptedSurfaceMotion {
   private fresh?:RestLayout;
   private resolved?:Array<Cell|undefined>;
   private activate?:()=>void;
+  /** Whether a slot was resolved in the current unit; otherwise marks it resolved now (R1). The cleared
+   * reference keeps `??=`: a defined slot is current. */
+  private slotCurrent:(slot:number)=>boolean=slot=>this.resolved?.[slot]!==undefined;
   get rowCount(){return this.resolveRest?this.restRows:this.cells.size;}
   get nativeRest(){return !!this.resolveRest;}
   private cell(id:number){return this.resolveRest?this.resolveRest(id):this.cells.get(id);}
@@ -153,21 +163,38 @@ export class AcceptedSurfaceMotion {
         };
         const activate=this.activate=()=>{
           if(workspace.token===token)return;
+          workspace.token=token;
+          if(workspace.persistent){
+            workspace.stamp++;
+            // Bound the resident map by the cells near the moving field, not by the whole session.
+            if(workspace.cells.size>65536)workspace.cells.clear();
+            return;
+          }
           workspace.cells.clear();
           workspace.resolved.length=0;
-          workspace.token=token;
         };
         this.resolveRest=id=>{
           const {cells,pool}=workspace;
           activate();
           const hit=cells.get(id);
-          if(hit)return hit;
+          if(hit&&(!workspace.persistent||hit.stamp===workspace.stamp))return hit;
           const delta=packed?packed.read(id,scratch):rows?.[id];
-          if(!delta||!owner[id]||cleared.has(id)||!(delta[0]||delta[1]||delta[2]))return;
-          const cell=pool[cells.size]??={shift:zero,residual:[0,0,0],ambiguous:false};
+          if(!delta||!owner[id]||cleared.has(id)||!(delta[0]||delta[1]||delta[2])){
+            if(hit)cells.delete(id);
+            return;
+          }
+          // residualAt writes every component of the residual: a reused cell carries nothing over.
+          const cell=hit??(workspace.persistent?{shift:zero,residual:[0,0,0],ambiguous:false}:pool[cells.size]??={shift:zero,residual:[0,0,0],ambiguous:false});
           residualAt(id,Math.floor(id/(ny*nz)),Math.floor(id/nz)%ny,id%nz,delta,cell);
-          cells.set(id,cell);
+          cell.stamp=workspace.stamp;
+          if(!hit)cells.set(id,cell);
           return cell;
+        };
+        this.slotCurrent=slot=>{
+          if(!workspace.persistent)return workspace.resolved[slot]!==undefined;
+          if(workspace.slotStamp[slot]===workspace.stamp)return true;
+          workspace.slotStamp[slot]=workspace.stamp;
+          return false;
         };
         const keys=displacementKeys(rows),prior=workspace.layout;
         // Filter first. A deletion, a guarded-out owner, a zero row or a
@@ -314,7 +341,7 @@ export class AcceptedSurfaceMotion {
       }
       if(onlyUnknown&&affected)continue;
       const slot=corners?corners[start+4*a+2*b+c]-1:-1;
-      const cell=corners?(slot<0?undefined:this.resolved![slot]??=this.cell(id)):this.cell(id);
+      const cell=corners?(slot<0?undefined:this.resolvedSlot(slot,id)):this.cell(id);
       if(!cell)continue;
       affected=true;
       if(onlyUnknown)continue;
@@ -338,6 +365,10 @@ export class AcceptedSurfaceMotion {
     return false;
   }
   get identityRaster(){return !this.hasRasterTransport;}
+  private resolvedSlot(slot:number,id:number){
+    const resolved=this.resolved!;
+    return this.slotCurrent(slot)?resolved[slot]:resolved[slot]=this.cell(id);
+  }
   /** The active native cells in slot order (slot i+1 is `layout.ids[i]`, the order of `restCorners`). Their guarded
    * residuals are what `sampleRest` interpolates; the GPU path uploads exactly these values (A12). */
   get layoutToken():object|undefined{return this.layout??this.fresh;}
@@ -348,7 +379,7 @@ export class AcceptedSurfaceMotion {
     const resolved=this.resolved!;
     for(const slot of slots??layout.ids.keys()){
       const i=slots?slot-1:slot as number;
-      const cell=resolved[i]??=this.cell(layout.ids[i]);
+      const cell=this.slotCurrent(i)?resolved[i]:resolved[i]=this.cell(layout.ids[i]);
       const r=cell?.residual??zero;
       write(i+1,r);
     }

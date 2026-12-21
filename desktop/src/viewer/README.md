@@ -240,7 +240,10 @@ raster. Only the exact predecessor token permits a short patch, so
 skips and seeks compare the complete old and new sets of changed
 cells. [Volume tests](../../tests/modeled-volume.test.mjs) also read the
 snapshots after eviction. Select `native-temporary-buffers` to compare
-the previous storage and union path.
+the previous storage and union path. The same switch restores three per-unit
+allocations that R1 removed: the accepted residual cells and slots, which
+now persist across units with a per-unit stamp; the atlas's set of corrected
+texels, now a stamped list; and the dirty row span records, now reused.
 
 For the native sheet each moved vertex already identifies the affected
 faces. [Normal admission](incrementalVertexUpdate.ts) shares each

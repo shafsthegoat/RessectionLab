@@ -484,11 +484,6 @@ function sheetBinsOf(pose:NativePose|null,tissue?: (cell:number)=>boolean){
   return bins;
 }
 
-function* unionKeys(next:Set<number>,prior:Set<number>){
-  yield* next;
-  for(const key of prior)if(!next.has(key))yield key;
-}
-
 /** Pose a geometry in place from its rest attributes (created from its current positions on first use).
  * Evaluate all current support and restore prior support that left it, in the same installation. */
 export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:NativePose|null,make:(array:Float32Array)=>import('three').BufferAttribute,
@@ -520,15 +515,12 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
   // Visit the union of the prior and current support. A shared current set is read only (R1); the
   // per-vertex result does not depend on the visiting order.
   const prior=index.active,shared=!!pose?.shareBins;
-  let visit:Iterable<number>;
-  if(shared)visit=unionKeys(next,prior);
-  else{const own=prior;for(const key of next)own.add(key);visit=own;}
   index.active=next;
   const x=[0,0,0],n=[0,0,1],o=[0,0,0],on=[0,0,0];
   let moved=0,lo=P.length,hi=0;
-  for(const key of visit){
+  const visitKey=(key:number)=>{
     const list=index.bins.get(key);
-    if(!list)continue;
+    if(!list)return;
     for(const i of list){
       x[0]=R[i];x[1]=R[i+1];x[2]=R[i+2];
       if(RN){n[0]=RN[i];n[1]=RN[i+1];n[2]=RN[i+2];}
@@ -542,6 +534,13 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
         lo=Math.min(lo,i);hi=Math.max(hi,i+3);
       }
     }
+  };
+  if(shared){
+    for(const key of next)visitKey(key);
+    for(const key of prior)if(!next.has(key))visitKey(key);
+  }else{
+    for(const key of next)prior.add(key);
+    for(const key of prior)visitKey(key);
   }
   if(hi>lo){
     // Include pending writes on an invisible sheet until Three uploads it.

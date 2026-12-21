@@ -12,9 +12,9 @@
 // Replay answers the renderer's own surgicalEpisode request from the file: events and frames go through the same
 // SurgicalEpisodeIpc.event/frame delivery, with the recorded episode id rewritten to the new request id. A UNIT is
 // sent no earlier than its recorded offset and only while the renderer holds fewer uncredited units than the
-// recorded unitWindow (its episodeAck credits, as the publisher would). Before FROM_S the stream is fed as fast as
-// credits allow; FROM_S..TO_S is paced at the recorded times and measured: completed frames (GPU fences), the hidden
-// harness's episode-field stages, anatomy-frame CPU time, and optionally a CPU profile and a sampling heap profile
+// recorded unitWindow (its episodeAck credits, as the publisher would). Before FROM_S (and before the engine's `started`,
+// its preparation) the stream is fed as fast as credits allow; FROM_S..TO_S is paced at the recorded times and measured: completed frames (GPU fences), the hidden
+// harness's episode-field stages, anatomy-frame CPU time, process working sets every 10 s, and optionally a CPU profile and a sampling heap profile
 // (512 KiB sampling interval, collected objects included). The field is then captured once the last unit is drawn, and the app exits.
 // The engine still opens the case (the sidecar loads the study); no engine episode is started.
 const fs = require('node:fs');
@@ -142,14 +142,23 @@ if (mode === 'record') {
         await page.debugger.sendCommand('HeapProfiler.enable');
         await page.debugger.sendCommand('HeapProfiler.startSampling', {samplingInterval: 524288, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true});
       }
-      measuring = {startedRenderer: at, startedWall: wall(), startedOffsetMs: offset(), load: require('node:os').loadavg()};
+      measuring = {startedRenderer: at, startedWall: wall(), startedOffsetMs: offset(), load: require('node:os').loadavg(), memory: []};
+      // Working sets (MiB) of the page, GPU and main processes, and the page's live V8 heap, every 10 s.
+      const sample = async () => {
+        const metrics = app.getAppMetrics(), mib = type => metrics.filter(m => m.type === type).reduce((a, m) => a + (m.memory?.workingSetSize ?? 0), 0) / 1024;
+        const heap = await page.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null);
+        measuring.memory.push({s: (wall() - measuring.startedWall) / 1000, renderer: mib('Tab'), gpu: mib('GPU'), main: mib('Browser'),
+          v8: heap ? heap.usedSize / 1048576 : null});
+      };
+      void sample(); memoryTimer = setInterval(() => void sample(), 10000);
       console.log('replay measuring from', fromS, 's at replay offset', (offset() / 1000).toFixed(1), 's');
     };
-    let pacing = false;
+    let pacing = false, started = false, memoryTimer = null;
     for (const rec of all) {
       const recordedS = rec.ms / 1000;
       if (recordedS >= toS) break;
-      if (!measuring && recordedS >= fromS) {
+      // Nothing is active before the engine's `started` (its preparation): the measured stretch begins after it.
+      if (!measuring && started && recordedS >= fromS) {
         await startMeasure();
         // The measured stretch keeps the recorded spacing from here on.
         begun = performance.now() - rec.ms; pacing = true;
@@ -160,7 +169,7 @@ if (mode === 'record') {
       }
       if (rec.type === EVENT) {
         const payload = JSON.parse(JSON.stringify(rec.json).split(oldText).join(runArgs.requestId));
-        if (payload.live?.kind === 'started' && payload.live.unitWindow) window = Number(payload.live.unitWindow);
+        if (payload.live?.kind === 'started') { started = true; if (payload.live.unitWindow) window = Number(payload.live.unitWindow); }
         ipc.event(payload); report.events++;
       } else if (rec.type === FRAME) {
         if (rec.json.kind === 'unit') {
@@ -185,6 +194,7 @@ if (mode === 'record') {
       }
     }
     if (!measuring) throw Error('The recording ended before FROM_S');
+    clearInterval(memoryTimer);
     const stoppedRenderer = await js('performance.now()');
     Object.assign(measuring, {stoppedRenderer, stoppedWall: wall(), load2: require('node:os').loadavg()});
     if (cpuProfile) {
@@ -207,6 +217,11 @@ if (mode === 'record') {
       return {seconds:(t1-t0)/1000,completed:fences.length,fps:fences.length/((t1-t0)/1000),windows,submitted:frames.length,distinctPoses:poses.size,
         frameCpuMsPerS:cpu.reduce((a,b)=>a+b,0)/((t1-t0)/1000),stages,longTasks:h.longTasks.filter(t=>t.at>=t0&&t.at<t1).reduce((a,t)=>a+t.ms,0)/((t1-t0)/1000)};})()`);
     report.unitsPerS = report.units / report.page.seconds;
+    // Least-squares MiB/min after the first 60 s of the measured stretch (warm-up), per series.
+    const slope = key => { const rows = measuring.memory.filter(r => r.s >= 60 && Number.isFinite(r[key])); if (rows.length < 3) return null;
+      const n = rows.length, mx = rows.reduce((a, r) => a + r.s, 0) / n, my = rows.reduce((a, r) => a + r[key], 0) / n;
+      const b = rows.reduce((a, r) => a + (r.s - mx) * (r[key] - my), 0) / rows.reduce((a, r) => a + (r.s - mx) ** 2, 0); return b * 60; };
+    report.memorySlopes = {renderer: slope('renderer'), gpu: slope('gpu'), main: slope('main'), v8: slope('v8')};
     // The still: the last replayed unit, drawn and settled.
     const settleBegun = performance.now();
     while (replaying.outstanding.size && performance.now() - settleBegun < 20000) await delay(50);
