@@ -15378,6 +15378,40 @@ is now a module function with index loops, in the same cell and height order.
 The body walk uses a constant neighbour table. The wall mask is compared in
 place and copied only for a rebuilt slab. One record went from 3.5 MB and
 8.4 ms to 0.26 MB and 1.2 ms. The 16 liquid tests, including the drawn volume
+**F6f, a cut drawn along a large vessel no longer stalls the tick (December 20).** Before F6f, a wound on
+`vessel-angiography-6` (12,295 cells, calibre at the 1 mm floor) cost the fluid family 27.3 ms mean and 43.0 ms max per
+tick, with four or six workers, while it grew by one cell per tick. That puts every tick of such a stroke over the
+25 ms budget. The cause was that every change rebuilt the whole segment's supply network: each wound's shortest paths
+to every inlet.
+
+Under `supplyPathRevision` 1, which `physics_world` declares:
+- Paths are counted in integer nanometres per step. A tie between inlets goes to the lower inlet group, so every cell's
+  (path, inlet) label is unique.
+- Each segment keeps one base label field (its cells less those of transected or sealed wounds), and each open nick
+  keeps its own copy less its own cells.
+- A change repairs only the cells whose label actually changes, searched outward from the removed cells.
+- A load, a restore or a cell returning to the graph (a nick's seal bursting) rebuilds the segment.
+
+Measured on the same 30-tick growth, single runs at load 4–7: 0.71 / 11.62 ms mean / max with four workers and
+0.67 / 11.20 ms with six. The fluid family is single-threaded, so the worker count does not change it. The maximum is
+tick 0, the segment's first build, once per load or restore. Every later growth tick took at most 0.55 ms, against
+0.37 ms once the wound stops growing.
+
+[F6f checks](../tests/test_physics_fluid.py), on work counters (`supplyVisits`) and exact equality with the full
+rebuild (reference path `fluid-supply-rebuild`) at every tick:
+- A nick and a transection growing along a 3 × 3 mm vessel fed at both faces visit 2 cells per added cell, the same at
+  40 and 80 mm. The full rebuild visits every reachable cell of the segment per wound.
+- On the real segment the repair visits at most 209 cells per added cell (four wounds), against 12,294–49,072 for the
+  full rebuild.
+- A new nick costs one copy of its segment's labels.
+
+`supplyPathRevision` 0, the scene default, keeps F6e's floating-point rebuild for any recording that declares revision
+2 without it. The nine recordings (six frozen, D1's two and F6d's) reproduce their digests, and the tick gate passes:
+482 ticks, 0 Python calls on the tick thread.
+
+What a surgeon gets: cutting along a large vessel keeps the field responsive while the wound grows. The flows, and so
+the pooling the surgeon sees, are the same bytes as the full rebuild.
+
 at the level, pass unchanged.
 
 **Main-thread cost during cuts, item by item.** These are 160 s hidden

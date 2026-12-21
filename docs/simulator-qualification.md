@@ -834,9 +834,10 @@ The review's other findings:
   of a 1 mm sheet at 2 N and none at 1 N. No frozen reference row uses scissors; the B rows use blades.
 - **Labels.** A vessel label with no segment takes d = h (UNKNOWN). A label mixing calibres is priced at its
   cell-weighted mean.
-- **Rebuild cost (not bounded yet).** While a wound grows by one cell per tick on the 12,295-cell
-  `vessel-angiography-6`, the network rebuild costs 29.0 ms mean and 47.1 ms max per tick, against 0.31 ms once it stops
-  growing. The fix is to reuse the unblocked inlet-distance field per segment and search outward from the wound.
+- **Rebuild cost (bounded by F6f).** While a wound grew by one cell per tick on the 12,295-cell
+  `vessel-angiography-6`, the network rebuild cost 29.0 ms mean and 47.1 ms max per tick. Under `supplyPathRevision` 1
+  the labels are kept and repaired from the removed cells: 0.71 ms mean, at most 0.55 ms after the segment's first build,
+  with the same bytes as the full rebuild ([record](rehearsal-performance.md#bleeding-supply-and-steady-flow-f6-december-20)).
 - **F6 check e** passed without measuring its graph clause. It is now e1, a bounded work check that passes, and e2,
   a strict expected failure until a `graphBuilds` counter and the reuse exist.
 
