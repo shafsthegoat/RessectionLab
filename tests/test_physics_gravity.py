@@ -1696,3 +1696,43 @@ def test_sheet_pressure_survives_tangential_sliding_and_uses_both_declared_compl
         assert r['converged'] and r['anatomyActive'] == 16
         assert r['anatomyPenetrationMm'] == pytest.approx(.01)
         assert r['anatomyForceN'] == pytest.approx(16 * stiffness * .01)
+
+
+# --- failure policy diagnostics (S16 item 0b) ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('revision', [2, 3])
+def test_a_stopped_step_reports_whether_a_cold_restart_tried_to_rescue_it(revision):
+    # A converged press, then a deeper one that one CG iteration cannot solve: the step stops (whole-step fallback).
+    w, soft = block((4, 4, 4), young=2e5, gravity=(0., 0., 0.), density=None)
+    soft.set_parameters({'failureRevision': revision})
+    soft.declare('brain', (2., 2., 2.), (3., 3., 3.))
+    soft.set_dirichlet('brain', 1, (2., 2., 0.), (3., 3., .001), (0., 0., 0.))
+    soft.set_contacts('brain', np.array([[2., 2., 4.]]), np.array([[0., 0., -1.]]), [-.05], [.05])
+    w.tick()
+    r = soft.report('brain')
+    assert r['converged'] and r['coldRestarts'] == 0 and r['contactForces'][0] > 0.
+    soft.set_parameters({'maxIterations': 1})
+    soft.set_contacts('brain', np.array([[2., 2., 4.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+    w.tick()
+    r = soft.report('brain')
+    assert not r['converged'] and r['fallback']
+    # Revision 3 retries a failed ordinary linear solve once from zero; the attempt is now counted.
+    assert (r['coldRestarts'] > 0) == (revision >= 3)
+
+
+def test_a_rejected_settle_is_reported_until_the_region_rests():
+    # An inner block with far-field support (no Dirichlet row, so it can rest); one CG iteration fails the settle.
+    w, soft = block((4, 4, 4), young=2e5, outer=2)
+    soft.declare('brain', (2., 2., 2.), (2., 2., 2.))
+    soft.set_parameters({'maxIterations': 1})
+    soft.settle(w, 'brain')
+    assert soft.report('brain')['rejectedSettles'] == 1
+    soft.set_parameters({'maxIterations': 1000})
+    w.tick()
+    r = soft.report('brain')
+    assert r['converged'] and r['awakeAfterRejectedSettle'] and not r['settleRejected']
+    for _ in range(400):
+        w.tick()
+        if soft.report('brain')['rounds'] == 0:
+            break
+    assert soft.report('brain')['rounds'] == 0 and not soft.report('brain')['awakeAfterRejectedSettle']

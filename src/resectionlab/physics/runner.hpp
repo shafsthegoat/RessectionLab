@@ -103,7 +103,7 @@ struct Frame {
 };
 
 struct Stats {
-    std::uint64_t softFallbackTicks = 0, softFallbacks = 0, softRejectedSettles = 0;
+    std::uint64_t softFallbackTicks = 0, softFallbacks = 0, softRejectedSettles = 0, softColdRestarts = 0;
     std::uint64_t ticks = 0, overruns = 0, commands = 0, resets = 0;
     std::uint64_t worldReads = 0, readDelayedTicks = 0;
     double readMs = 0., readMaxMs = 0., readLateMs = 0.;

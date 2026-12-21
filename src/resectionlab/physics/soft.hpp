@@ -261,6 +261,11 @@ struct RegionReport {
     // solved displacement (mm), total force (N) and build time (ms). The contact rows above exclude them.
     std::int32_t anatomyRows = 0, anatomyActive = 0;
     double anatomyPenetrationMm = 0., anatomyForceN = 0., anatomyMs = 0.;
+    // The failure policy this tick (diagnostic, not archived): linear solves restarted cold (failure revision 3),
+    // whether a settle was rejected, and whether the region is awake because a rejected settle left it so (until it
+    // next comes to rest). Rounds and totalIterations above include a discarded first attempt.
+    std::int32_t coldRestarts = 0;
+    bool settleRejected = false, awakeAfterRejectedSettle = false;
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;

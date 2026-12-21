@@ -407,21 +407,34 @@ void Runner::run_tick() {
     frame->tickEndWall = since_start(t1);
     frame->paused = paused_;
     frame->serial = ++serial_;
-    std::uint64_t fallbacks = 0, rejected = 0;
+    std::uint64_t fallbacks = 0, rejected = 0, cold = 0, rounds = 0, iterations = 0, settleRejected = 0, awake = 0;
     if (const auto* soft = world_->find<Soft>())
         for (std::size_t i=0; i<soft->region_count(); ++i) {
-            fallbacks += soft->report(static_cast<int>(i)).fallback;
+            const auto& report = soft->report(static_cast<int>(i));
+            fallbacks += report.fallback;
             rejected += soft->rejected_settles(static_cast<int>(i));
+            cold += static_cast<std::uint64_t>(report.coldRestarts);
+            rounds += static_cast<std::uint64_t>(report.rounds);
+            iterations += static_cast<std::uint64_t>(report.totalIterations);
+            settleRejected += report.settleRejected;
+            awake += report.awakeAfterRejectedSettle;
         }
     {
         std::lock_guard<std::mutex> lock(log_mu_);
         stats_.softFallbackTicks += fallbacks != 0;
         stats_.softFallbacks += fallbacks;
         stats_.softRejectedSettles = rejected;
+        stats_.softColdRestarts += cold;
         if (measure_latency_) {
             timing["revision"] = static_cast<double>(revision);
             timing["softFallbacks"] = static_cast<double>(fallbacks);
             timing["softRejectedSettles"] = static_cast<double>(rejected);
+            // Diagnostics of the failure policy this tick, summed over regions (not state).
+            timing["softColdRestarts"] = static_cast<double>(cold);
+            timing["softRounds"] = static_cast<double>(rounds);
+            timing["softIterations"] = static_cast<double>(iterations);
+            timing["softSettleRejected"] = static_cast<double>(settleRejected);
+            timing["softAwakeAfterRejectedSettle"] = static_cast<double>(awake);
             timing["tickMs"] = frame->tickMs;
             timing["workMs"] = workMs;
             timing["readMs"] = pendingReadMs_;

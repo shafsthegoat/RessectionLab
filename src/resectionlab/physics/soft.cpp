@@ -154,6 +154,9 @@ struct Soft::Impl {
         std::vector<ContactRow> contacts;
         ExposureLedger exposure;
         std::uint64_t unconverged = 0, fallbackTicks = 0, rejectedSettles = 0;
+        // Diagnostics of this tick's failure policy (derived, never archived).
+        std::int32_t tickColdRestarts = 0;
+        bool tickSettleRejected = false, awakeAfterRejection = false;
         std::vector<std::vector<double>> history;   // the last solutions (newest first), 3 per node: the warm start
 
         // --- derived ---
@@ -2581,6 +2584,7 @@ struct Soft::Impl {
                 if (!result.converged && params.failureRevision >= 3 && params.solverRevision == 1 &&
                     !ogden && !statics && !trial && !guarded && !sweep && !impact && !reactions && !update(false)) {
                     const auto failed = result;
+                    ++R.tickColdRestarts;
                     result = R.solver->solve(b, x, {}, tol, params.maxIterations, *pool, {}, true, nullptr, false,
                         trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr, true);
                     result.iterations += failed.iterations;
@@ -3186,6 +3190,7 @@ struct Soft::Impl {
             // engages. No physical time, history relaxation or dose here.
             beforeSettle->undo(R,false);
             ++R.rejectedSettles;
+            R.tickSettleRejected = R.awakeAfterRejection = true;
             reject_trial(R);
             const auto external = R.contacts.size();
             if (grid && bears(R)) anatomy_rows(R,*grid,dt);
@@ -4514,6 +4519,8 @@ void Soft::after_hands(World& world, double dt) {
     auto* rigid = world.find<Rigid>();
     std::vector<std::size_t> priorRows(impl_->regions.size());
     auto prepare = [&](Impl::Region& R) {
+        R.tickColdRestarts = 0;
+        R.tickSettleRejected = false;
         R.overstretched.clear();
         bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
         // Pieces that came into the simulation (activation, growth, an edit) and have no support become fragments first.
@@ -4641,6 +4648,10 @@ void Soft::after_hands(World& world, double dt) {
                 }
             }
         }
+        if (R.atRest) R.awakeAfterRejection = false;
+        R.report.coldRestarts = R.tickColdRestarts;
+        R.report.settleRejected = R.tickSettleRejected;
+        R.report.awakeAfterRejectedSettle = R.awakeAfterRejection;
         const auto region = &R-impl_->regions.data();
         if (R.contacts.size() > priorRows[region]) {
             if (impl_->traceContacts) for (std::size_t i=priorRows[region]; i<R.contacts.size(); ++i) {
