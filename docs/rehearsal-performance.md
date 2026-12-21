@@ -13747,8 +13747,10 @@ CUSA strokes beside the retractor. `contactSteps` records each run of
 steers, with `holdKept`, and the loaded cut's strokes and seconds.
 The run also keeps four stills in `contactStills`: the first wet field
 after irrigation, the first loaded cut, the first bleeding step and the
-end. A class counts as sustained or loaded only while the hold was
-actually kept.
+end. Each still records the view mode, the camera, the tool tips' projections,
+the fluid bodies (cells and their id range, volume, level, blood share) and
+the wounds. A still taken in a cut inspection is repeated in the working view.
+A class counts as sustained or loaded only while the hold was actually kept.
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick

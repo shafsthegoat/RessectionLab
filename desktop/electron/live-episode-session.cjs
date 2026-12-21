@@ -2194,9 +2194,20 @@ async function sandboxSession(ctx) {
   const contactSteps = !!ctx.mixed && process.argv.includes('--contact-steps');
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end.
+  // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
   const contactStill = async name => {
     if (!contactSteps || !shot || (out.contactStills ??= {})[name]) return;
-    out.contactStills[name] = {at: await now(), ...await shot('session-' + name).catch(error => ({error: String(error.message ?? error)}))};
+    const state = () => js(`(()=>{const f=globalThis.__resectionlabEpisode?.fieldsView??{},b=f.fluidBodiesV2,w=f.vesselBleedingV1;
+      return {inspecting:document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')==='true',
+        liquid:b?.bodies?.map(x=>({cells:x.cells.length,cellRange:x.cells.length?[Math.min(...x.cells),Math.max(...x.cells)]:null,mm3:x.volumeMm3,level:x.levelMm,blood:x.bloodShare,settled:x.settled}))??null,
+        camera:JSON.parse(document.querySelector('[data-optical-camera]')?.dataset.opticalCamera??'null'),tips:JSON.parse(document.querySelector('[data-tool-tips]')?.dataset.toolTips??'null'),
+        wounds:w?Object.values(w.wounds).map(x=>({rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null};})()`).catch(() => null);
+    const row = out.contactStills[name] = {at: await now(), state: await state(), ...await shot('session-' + name).catch(error => ({error: String(error.message ?? error)}))};
+    if (row.state?.inspecting) {
+      await js(`document.querySelector('button[aria-label="Inspect cut"]')?.click()`).catch(() => null);
+      await delay_(1200);
+      row.working = {state: await state(), ...await shot('session-' + name + '-working').catch(error => ({error: String(error.message ?? error)}))};
+    }
   };
   const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
   const {execFileSync} = require('node:child_process');
