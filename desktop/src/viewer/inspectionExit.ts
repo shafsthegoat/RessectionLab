@@ -29,3 +29,9 @@ export function announceHandInput(slot: string | undefined) {
   if (typeof document === 'undefined' || typeof CustomEvent === 'undefined') return;
   document.dispatchEvent(new CustomEvent(HAND_INPUT_EVENT, {detail: {slot}}));
 }
+
+/** The automatic inspection starts only after the USER's own lift: while the app moves a hand (a Bring's approach or its draw-back out
+ * of a refused place, a tray change), the watch is reset (`none`) instead of advanced (`next`), and it is reset again when that ends. */
+export function appLift<W>(appMoving: boolean, next: () => W, none: W): W {
+  return appMoving ? none : next();
+}

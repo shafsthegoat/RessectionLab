@@ -7,6 +7,7 @@ import {adjacentTool,exitReady,handCardModel,handKeys,heldWhat,holdingText,noExi
 import type {ExitWatch} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
+import {appLift} from './viewer/inspectionExit';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
@@ -120,14 +121,19 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   },[nativeId]);
   // Inspect cut: the viewer flies to the near-axis view of the latest cut that sees its floor (the same request again returns).
   const inspectCut=(action:'toggle'|'enter')=>document.dispatchEvent(new CustomEvent('operative-inspect-cut',{detail:{action}}));
+  const appMoving=useRef(0),appChanging=useRef(false);
   const bringTo=(slot:string)=>{
     const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     const over=pointer.current.inside&&!!field&&document.elementFromPoint(pointer.current.x,pointer.current.y)!==null&&field.contains(document.elementFromPoint(pointer.current.x,pointer.current.y));
-    void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null);
+    // R2: while the app moves the hand (approach, draw-back), its lifts out of the cavity never start an inspection.
+    appMoving.current++;
+    void Promise.resolve(sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null))
+      .finally(()=>{appMoving.current--;exit.current=noExit;});
     focusPad();
   };
   const mounted=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.instrument:undefined)??view?.slots[c.slot]?.instrument;
   const changing=!!view&&Object.values(sandbox.toolChanges).some(change=>change.stage!==null);
+  appChanging.current=changing;
   const trayBlock=paused||sandbox.pausing?'Resume to change tools.':!running?'Not running.':changing?'A tool change is in progress.':null;
   const hotkey=useRef<(event:KeyboardEvent)=>void>(()=>{});
   useEffect(()=>{
@@ -212,12 +218,14 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   // user has stopped steering; the view never moves while a steering key or the pointer is down.
   const exit=useRef<ExitWatch>(noExit),lastInput=useRef(0),depthState=useRef(depth.cue.state);
   depthState.current=depth.cue.state;
-  useEffect(()=>{exit.current=watchExit(exit.current,depth.cue.state,performance.now());},[depth.cue.state]);
+  // Only the user's own lift counts: a Bring or a tray change moving the hand resets the watch (inspectionExit.ts appLift).
+  useEffect(()=>{exit.current=appLift(appMoving.current>0||appChanging.current,()=>watchExit(exit.current,depth.cue.state,performance.now()),noExit);},[depth.cue.state]);
   useEffect(()=>{
     const mark=()=>{lastInput.current=performance.now();};
     const keys=(event:KeyboardEvent)=>{if(/^(Arrow|Key[WSQEGXP]|Space)/.test(event.code))mark();};
     window.addEventListener('keydown',keys,true);window.addEventListener('keyup',keys,true);window.addEventListener('pointerdown',mark,true);
     const timer=setInterval(()=>{
+      if(appMoving.current>0||appChanging.current){exit.current=noExit;return;}
       if(!exitReady(exit.current,performance.now(),lastInput.current))return;
       exit.current=noExit;
       if(depthState.current==='above')inspectCut('enter');

@@ -1744,7 +1744,7 @@ ends it at keydown. Every hand goal or release that `EpisodeGoalSender`
 posts dispatches `operative-hand-input`, which covers Bring, tray changes,
 Let go and Withdraw. The camera returns to the working view, and
 `setInstrumentsHidden(false)` draws the instruments on the next frame.
-Orbit, wheel and pan keep the inspection. Each frame of a native episode
+Orbit, wheel and pan keep the inspection. The automatic entry follows only the user's own lift. SandboxControls resets its exit watch while a Bring or a tray change moves the hand (`appLift`), and again when it ends. Each frame of a native episode
 writes `data-tool-tips` on the pane: every tool tip's projection and
 whether its mesh is drawn. The stream replay's `--inspect-check` uses it
 to require the view's return and tool pixels at the tip after a W steer. See the [CPU profiles](../../../docs/rehearsal-performance.md#native-renderer-tasks-and-first-response-a8-december-16)
