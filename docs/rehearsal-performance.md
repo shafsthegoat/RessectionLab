@@ -18423,3 +18423,73 @@ Live V8 heap moved between 190 and 420 MiB with collection, fitting +23 to +32 M
 **Next.** Head sheets in the vertex stage, read like the cortical atlas, with CPU mirrors for rays only. Ready-content evidence on the worker-first path. The first-contact round trip. Renderer growth of +25 MiB/min after warm-up fails the memory gate. The engine's bleeding slowdown belongs to the soft owner.
 
 The local receipts are under `testcases/outputs/sandbox-20261220/r1/` (`runs/`, `streams/head1440.rlus` with its checksum).
+
+### Contact round trip on the default renderer (R2, December 21)
+
+**What a surgeon would feel.** When the CUSA is already in tissue and the hand moves, the change appears about 160 ms later at the median and about 320 ms at the 95th percentile. Roughly half of that is the engine's: queueing the command, waiting for the tick that applies it, the tick itself, and holding the unit until the previous one is installed. The other half is the renderer rebuilding the cut wall in its worker, posing it, installing it and drawing it.
+
+**Where the time goes.** The source is R1's quiet session (`f29a0fc2`, 1440 × 900). The summarizer's own matching of each input to the frame that drew it is joined, by unit revision, to the renderer's stages, the band worker's tasks, ticks over 50 ms and long tasks (`r1/stagesplit.py`, `r1/stagecut.mjs`). Values are ms, p50 / p95. In-contact means add up to the clock's mean exactly.
+
+| Stage | First contact, from the effect tick (n=59): 104 / 407 | Sustained: held tool, hold step (n=12): 74 / 155 | Loaded cutting: CUSA in contact, hold-cut step (n=8): 159 / 305 | Unloaded cutting: CUSA in contact, cut step (n=37): 158 / 299 | All in contact (n=89): 161 / 322 | Tool response, every input (n=420): 74 / 471 |
+|---|---|---|---|---|---|---|
+| input event to goal sent (renderer) | – | 0.3 / 0 | 7.8 / 201 | 6.8 / 76 | 0.3 / 49 | 0.2 / 20 |
+| goal to command accepted (engine mailbox) | – | 3.7 / 6 | 5.1 / 5 | 4.2 / 6 | 3.5 / 6 | 3.2 / 6 |
+| wait for the tick that applies it | – | 16.0 / 29 | 10.2 / 58 | 9.1 / 23 | 11.0 / 45 | 10.4 / 30 |
+| that tick itself | – | 9.5 / 34 | 30.4 / 79 | 19.8 / 35 | 23.2 / 91 | 6.8 / 37 |
+| applied to effect tick (approach) | – | – | – | 0.0 / 0 | 0.0 / 0 | 0.0 / 44 |
+| publish: held for the install credit | – | 0.0 / 27 | 0.0 / 8 | 9.7 / 70 | 5.8 / 70 | 0.0 / 30 |
+| publish: encode and send | 2.4 / 6 | 2.3 / 5 | 3.6 / 4 | 2.8 / 6 | 3.0 / 6 | 2.1 / 5 |
+| a later unit was the one drawn | 0.0 / 142 | – | 0.0 / 43 | 0.0 / 73 | 0.0 / 43 | 0.0 / 0 |
+| sidecar hand-off and IPC to renderer | -0.6 / 6 | -2.7 / 1 | -3.2 / 1 | -0.6 / 7 | -0.7 / 8 | -1.1 / 4 |
+| decode and admission | 0.9 / 2 | 10.5 / 90 | 1.4 / 2 | 1.1 / 2 | 1.3 / 14 | 9.3 / 49 |
+| wall rebuild (band worker, cuts) | 22.2 / 131 | 0.0 / 21 | 4.4 / 28 | 20.9 / 66 | 15.9 / 115 | 0.0 / 32 |
+| pose worker queue and transfer | 0.4 / 10 | 0.2 / 4 | 0.4 / 8 | 0.5 / 11 | 0.5 / 7 | 0.2 / 4 |
+| pose worker compute | 8.3 / 41 | 3.7 / 15 | 13.6 / 15 | 7.5 / 21 | 10.5 / 36 | 3.4 / 18 |
+| install (main thread) | 8.2 / 49 | 4.7 / 14 | 7.3 / 15 | 8.9 / 29 | 10.2 / 44 | 4.2 / 23 |
+| install end to frame start | 0.5 / 5 | -4.1 / 5 | 0.9 / 29 | 0.4 / 13 | 0.4 / 8 | 0.0 / 10 |
+| frame CPU to submit | 2.8 / 30 | 2.3 / 4 | 3.6 / 18 | 3.4 / 35 | 3.4 / 35 | 2.3 / 6 |
+| GPU fence (frame drawn) | 21.7 / 28 | 20.1 / 29 | 22.8 / 28 | 17.9 / 41 | 22.4 / 35 | 20.9 / 32 |
+| mean of stages / mean clock | 128 / 141 | 86 / 86 | 178 / 178 | 158 / 158 | 173 / 173 | 172 / 174 |
+
+The tables use the summarizer's matching of each input to the frame that drew it. Header cells give the clock's p50 / p95 and its count. For first contact the clock starts at the end of the effect tick, so the stages before it read "–". A dash elsewhere means the stage did not occur. Stage means add up to each clock's mean.
+
+What carries the slowest inputs:
+- **First contact (6 inputs at 245 ms or more):** in 3 the effect's own unit was coalesced into a later one; the wall rebuild carries 2.
+- **Sustained manipulation:** decode and admission carries the tail. The pose waits up to 90 ms for its wall, because the hold rule keeps the pose with the drawn geometry.
+- **Loaded cutting:** the engine's tick (30–79 ms) and the wait for it dominate. The renderer's share is about 45–65 ms, fence included. Only 8 inputs fell in hold-cut steps, too few for a p95. The next programme needs about 30 s of CUSA strokes beside a holding retractor in each cycle, and about 20 steers of a held grasp.
+- **Unloaded cutting:** the wall rebuild (21 / 66 ms) and the credit wait (10 / 70 ms) are the largest stages.
+
+The worker-first install of one in-contact cut (rev 9008, 188 ms): wall build sent at +12 ms, computed for 105 ms, unit re-admitted and pose requested at +124, pose back at +155 (31 ms), install 33 ms (head sheets 13), content ready at +188, then the frame.
+
+**The wall rebuild.** The band worker's inputs were recorded during a replay of R1's stream (`replay-unit-stream.cjs --band-record`) and the 813 builds rebuilt offline through the same worker code (`r1/band/bandreplay.mjs`). Offline, without contention, the builds take p50 3.6 ms, p95 27 ms, 8.6 s in all. Live they take p95 47 ms and up to 231 ms.
+
+| Build stage, 813 builds | s | Share |
+|---|---:|---:|
+| Rim surface: marching, face clipping, restriction crossings, nearest wall | 2.07 | 24 % |
+| Lattice sampling: the rim's whole box each rebuild | 1.55 | 18 % |
+| Tile tissue attributes | 1.08 | 13 % |
+| Tile surfaces | 0.95 | 11 % |
+| Head cuts: each changed region's whole layer | 0.58 | 7 % |
+| Depths, projection, rim order, clip diff | about 1.0 | 12 % |
+
+A resident rim lattice was tried: copy the previous box and resample only dirty tiles, edited rows and their halo. It reproduced all 813 builds bit for bit and saved 3 %, because copying the stash costs nearly what sampling did. It was not kept; the patch is `r1/band/rim-lattice-incremental.patch`.
+
+**Ready-content evidence.** On the worker-first path a successor is almost always waiting for its wall or pose, so the stricter admission left most frames without a content revision: 6,276 of 27,042 frames unproven. A frame now also reports the drawn view's revision when its own band, displacement, removal and transport are the ones drawn. A pending successor no longer hides that. The stale row is measured in the next session.
+
+**Renderer memory.** Heap snapshots of the replay at 120 s and 290 s, with no recorder:
+- **Total:** self size grew from 1,075 to 1,386 MiB.
+- **ArrayBuffer backing:** +231 MiB. Of this, +203 MiB is two buffers that grew in place, the native cavity clip of `CavityClip.patchNative` (Float32 values, now 144 MiB, and their Uint16 texture copy, now 72 MiB). The clip is one dense volume over the bounding box of every cut cell plus a 12-cell margin, at four samples per cell. With cuts at sites A and B it spans both: 36 million samples. It reallocates when a cut leaves the box and is freed only at Reset. That is growth with the extent of the cuts, not a leak. A bricked or sparse clip would bound it by the cut cells.
+- **Surface tables:** about 45 MiB is new entries (positions, normals, triangles) in number-keyed `Map` tables.
+- **Harness:** strings and plain objects (+41 MiB) are mostly the hidden harness's own stage log.
+
+In the session, the renderer's working set grew +25 MiB/min after 120 s (FAIL against 10).
+
+**Unexplained inputs** (session: 9 by the tool meter, 19 by A4):
+- **Hidden mesh (6):** irrigation, suction or bipolar steers and exchanges while the tool mesh was not drawn. Owner: the renderer.
+- **Tip off screen (8):** scissors in the bleeding step and drill steers. Owner: the programme's aim.
+- **Bipolar apply (3):** heat with 0.0003–0.0011 mm of motion, but the meter requires a pose change. Owner: the meter's bipolar rule.
+- **CUSA below cutting load (1):** no fenced pose in its command window. Owner: renderer delivery.
+
+The list is `r1/unexplained-s1440.md`.
+
+**Next.** Contact latency below 100 ms p95 needs the engine side too. Its stages alone have a mean of about 81 ms in contact: applying tick 29 ms, credit wait 15, wait for the tick 15, input to goal 12. The renderer's largest stage is the wall rebuild. Its time is spread across the rim surface, lattice sampling, tissue attributes, tile surfaces and head cuts, so making it proportional means rebuilding only the changed part of the rim surface, with a weld proof.
