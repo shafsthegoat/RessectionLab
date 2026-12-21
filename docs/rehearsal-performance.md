@@ -18639,7 +18639,16 @@ At 1050 the sidecar-to-renderer clock offset shifts about 10 ms from the mailbox
 - **Weld proof required:** on all 813 recorded builds (`band-record-rec-band.json.gz` on the drive, `r1/band/bandreplay.mjs`), the joined rim must equal today's bit for bit, or differ only in vertex order. The test is the same set of welded positions, normals and loops at the same tolerances, with no new boundary edges at a tile seam.
 - **Estimate:** several days. The owner closed development before it began.
 
-**Sparse cavity clip: parked.** It holds the native clip's samples by cut cell. The GPU texture keeps the dense box and half floats, written chunk by chunk. Node tests show the same values, picks and texels as the dense path through growth, deletions, Reset and whole uploads. It is not proven in WebGL, so it is not committed: `r1/sparse-clip.patch`, with `native-cavity-dense` selecting the dense path. Its proof is one replay: sparse against dense on the same units, a pixel difference of the end views, and the renderer's ArrayBuffer growth from snapshots.
+**Sparse cavity clip: parked.** It holds the native clip's samples by cut cell. The GPU texture keeps the dense box and half floats, written chunk by chunk. Node tests show the same values, picks and texels as the dense path through growth, deletions, Reset and whole uploads. It is not proven in WebGL, so it is not committed: `r1/sparse-clip.patch`, with `native-cavity-dense` selecting the dense path. The one-replay WebGL proof ran: R1's stream to 150 s, sparse against `native-cavity-dense`, same export and same units.
+- Three views aimed into the field after the end were bit-identical: 0 of 553,936 pixels differ.
+- The end still taken 1.5 s after the last unit was not: 17,436 pixels differ, 940 by more than 2 and 33 by more than 20, a mean of 0.04, around the cavity edges. This is the region the clip acts on, so it stays parked.
+- Next step: capture both arms at one fenced frame of the same unit, and compare the clip texture's texels by readback. That separates a timing difference from a value difference.
+- Then measure retained growth with a snapshot pair.
+
+**Pixel check of the inspection fix: not verified.**
+- In the same replays W ended the inspection (`inspecting` true → false).
+- But at the stream's end the right tool was off screen after the return (normalised x = 1.19) and not drawn, so no tool pixels could be counted. The earlier replay's still (`r1/runs/fix-irrig/inspect-after.png`) and the live session's stills show the instruments drawn.
+- Next step: run `--inspect-check` on a stream that ends with the selected tool inserted and in view.
 
 ### Coupling made sound (S18, December 21)
 
