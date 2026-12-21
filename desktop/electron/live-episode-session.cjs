@@ -3433,10 +3433,10 @@ async function sandboxSession(ctx) {
       }) : []};
   });
   // Correct a short move from the poses the engine accepted. Native arrows use the camera's axes and W/S use the shaft.
-  const mixedSteerTo = async (target, remaining) => {
+  const mixedSteerTo = async (target, remaining, {iterations = 3, pressMs = 1800} = {}) => {
     const speed = 5; // mm/s from the production manipulation control
     let p;
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < iterations; i++) {
       p = await freshPose('right', remaining(1000));
       if (!p?.inserted || !p.settled || p.active) break;
       const delta = sub3(target, p.position);
@@ -3448,7 +3448,7 @@ async function sandboxSession(ctx) {
       const axial = [t[2], 'KeyS', 'KeyW'];
       if (t[2] < 0) moves.unshift(axial); else moves.push(axial);
       for (const [mm, negative, positive] of moves) {
-        if (Math.abs(mm) >= .3) await holdKey(mm < 0 ? negative : positive, remaining(Math.min(1800, Math.abs(mm) / speed * 1000)));
+        if (Math.abs(mm) >= .3) await holdKey(mm < 0 ? negative : positive, remaining(Math.min(pressMs, Math.abs(mm) / speed * 1000)));
       }
     }
     return p;
@@ -3768,13 +3768,24 @@ async function sandboxSession(ctx) {
         if (!trial.target) throw Error('No registered vessel was reachable near the displayed surface');
         await trayExchange('right', 'micro_scissors', remaining);
         if (trial.target.scene) {
-          trial.entry = await enterField('right', remaining(8000));
+          trial.entry = await enterField('right', remaining(12000));
+          if (!trial.entry.ok) throw Error(trial.entry.stopped ?? 'The scissors did not enter the field');
           trial.before = await mixedNativeEvidence();
-          let p = await freshPose('right', remaining(1200));
+          const p = await freshPose('right', remaining(1200));
           const axis = shaft(p.quaternion);
-          for (let k = 0; k < 3; k++) p = await mixedSteerTo(trial.target.position.map((v, i) => v - axis[i] * 13.5), remaining);
-          for (let k = 0; k < 3; k++) p = await mixedSteerTo(trial.target.position.map((v, i) => v + axis[i] * 1.5), remaining);
-          trial.reached = p?.position ?? null;
+          // Take the long lateral leg in clear space, then advance along the shaft. On a compact pane
+          // the old three-by-three loop spent the whole exercise reissuing short moves on the same leg.
+          for (const [stage, depth] of [['stand-off', -13.5], ['vessel', 1.5]]) {
+            const target = trial.target.position.map((v, i) => v + axis[i] * depth);
+            trial.approachStage = stage;
+            await mixedSteerTo(target, remaining, {iterations: 5, pressMs: 4000});
+            const accepted = await freshPose('right', remaining(1200));
+            const position = accepted?.position ?? null;
+            (trial.approach ??= []).push({stage, target, position, errorMm: position ? norm3(sub3(target, position)) : null,
+              effect: await effectText('right')});
+            if (!accepted?.inserted || !accepted.settled) throw Error('The scissors did not settle at the ' + stage);
+            trial.reached = position;
+          }
         } else {
           // 12 s: a Bring from outside the field takes 8 to 10 s (it travels at the hand's 15 mm/s), and 7.5 s timed out before it arrived (W1).
           const brought = await bringAt('right', trial.target, remaining(12000));

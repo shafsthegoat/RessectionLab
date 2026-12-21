@@ -54,6 +54,9 @@ Sandbox also uses when explicitly selected or when the build is unavailable.
 two-patient and approach-comparison deliverables of [December 12](patient-to-surgery-gates.md); their replay and
 evidence safeguards stay. It is a research prototype: nothing here is clinical validation.
 
+**December 21, mixed session closeout (P1).** Both hidden 240 s runs passed the unpowered bone contact, powered drill and native bleeding checks. Programme acceptance remains open. At 1440 × 900 a vessel blocked the revisit stroke. At 1050 × 720 suction was still mounted for the cutter steps after the fluid step failed.
+Commit `9c60b96e` also contains the accessibility unit's documentation hunks, which entered the shared index at the same time.
+
 **December 20, native Sandbox.** [Paired app runs and frozen replay](../artifacts/native-sandbox-20261220/RESULT.md)
 still fail the real-time gates on M2 Pro. The six original digests matched with
 solver 1. The combined four-worker run measured 157.33 unpaced native ticks/s,
