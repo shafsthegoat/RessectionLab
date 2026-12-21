@@ -65,7 +65,7 @@ import {nativeResetBands,nativeBandEdits,hasBandRows,labelBoundaryRow,materialBo
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
-import {movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
+import {movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, DeformationIndex, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {RimReader} from './nativeRimSlots.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, reuseNativeWallBuffers, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
@@ -1934,10 +1934,12 @@ export class OperativeSourceScene {
     const owner = this.owner;
     // Cortex displacements cannot contribute to the scalp or dura stencil. Cells at rest still count
     // in its denominator through the tissue predicate below.
+    // R1: a persistent row index and tissue rules memoised per topology (`native-head-pose-maps`: the maps of A12).
+    const dense = !useReference('native-head-pose-maps');
     const deformation = new NativeDeformation(view.deformation, this.shape, cell => {
       const kind = owner && kinds.get(owner[cell]);
       return !!kind && kind !== 'bone' && !removed.has(cell);
-    });
+    }, dense ? this.headDeformationIndex ??= new DeformationIndex() : undefined);
     const trace = {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision};
     measureEpisodeField('native-deformation', started, {...trace,rows:deformation.cells.size});
     const bodyStart = performance.now();
@@ -1956,9 +1958,11 @@ export class OperativeSourceScene {
       rest.set(id, held.centre);
     }
     const pose: NativePose | null = deformation.empty && !cells.size ? null : nativePose(this.shape, this.affine, deformation, poses, cells, rest);
+    if (pose && dense) pose.shareBins = true;
     // Each sheet deforms with its own tissue's cells (scalp or dura; bone only moves with a body), never across a
     // removed cell. The sheet edge and the wall rim of one tissue use the same rule, so they stay welded.
     const tissue = (kind: string | undefined) => kind === 'bone' || !kind || !owner ? NO_TISSUE
+      : dense ? this.headTissueRule(kind, owner, view.removed, view.scene.regions, kinds, removed)
       : (cell: number) => kinds.get(owner[cell]) === kind && !removed.has(cell);
     const sheetKind = (name: string) => name.endsWith(':skin') ? 'scalp' : name.endsWith(':dura') ? 'dura' : 'bone';
     const meshKind = new Map<THREE.Mesh, string | undefined>([...sheets.map(m => [m, sheetKind(m.name)] as const),
@@ -1977,6 +1981,26 @@ export class OperativeSourceScene {
     }
     measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
     this.nativePoseStats = {posedVertices: moved, bodies: poses.size, deformedCells: deformation.rowCount, poseMs: performance.now() - started};
+  }
+  private headDeformationIndex?: DeformationIndex;
+  private headTissue = new Map<string, {owner: Uint16Array; removed: unknown; regions: unknown; pages: (Uint8Array | undefined)[];
+    rule: (cell: number) => boolean}>();
+  /** Membership of a head tissue (scalp or dura, not removed), memoised per cell until the labels, removal or regions
+   * change (R1). The same rule object is returned for the same topology, so the sheets of a kind share their bins. */
+  private headTissueRule(kind: string, owner: Uint16Array, removedRows: unknown, regions: unknown,
+    kinds: Map<number, string | undefined>, removed: ReadonlySet<number>) {
+    const held = this.headTissue.get(kind);
+    if (held && held.owner === owner && held.removed === removedRows && held.regions === regions) return held.rule;
+    const pages: (Uint8Array | undefined)[] = [];
+    const rule = (cell: number) => {
+      const page = pages[cell >>> 12] ??= new Uint8Array(4096), at = cell & 4095, known = page[at];
+      if (known) return known === 2;
+      const member = kinds.get(owner[cell]) === kind && !removed.has(cell);
+      page[at] = member ? 2 : 1;
+      return member;
+    };
+    this.headTissue.set(kind, {owner, removed: removedRows, regions, pages, rule});
+    return rule;
   }
   private heat = new NativeHeatFinish();
   private heatInputs?: {temperature: SurgicalView['temperatureV1']; damage: SurgicalView['coagulationV1']; owner?: Uint16Array};

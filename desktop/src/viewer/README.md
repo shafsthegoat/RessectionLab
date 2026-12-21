@@ -794,6 +794,14 @@ and the cut walls whose vertices belong to a body's cells move rigidly with its 
 hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
 vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
 
+The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement
+changed (R1). The sheet stencil reads present rows through a persistent [cell-to-row page index](nativeWorld.ts)
+(`DeformationIndex`, validated against each row's key, so no clearing between units). Scalp and dura membership is
+memoised per cell until the labels, the removal ledger or the regions change. Sheets of one tissue share that pose's
+support bins, and the prior and current supports are visited without mutating either. The arithmetic, its order and
+the Float32 writes are unchanged. `native-head-pose-maps` selects the map lookups and per-sheet bins; the
+[R1 test](nativeWorld.test.mjs) compares both bit for bit through changing rows, support and a cloned patch.
+
 #### Native wet floor bounds and texture ownership
 
 Before probing a tiled floor, `WetFloorBuffer` in [surgicalFieldOptics.ts](surgicalFieldOptics.ts) caches the positive wet-cell bounding box per immutable ledger and grid shape, padded by `max(WET_COAT_REACH) + 0.5 + 16 * Number.EPSILON * max(nx, ny, nz)` when owner normals are `Float32Array` to avoid subnormal drift. Invalid shapes or positive entries keyed by `NaN` disable rejection. Disjoint tiles skip probe-vector building and clear `sampled`. On posed-floor rebuilds with an unchanged native level, grid, contact state, and raw `view.fluid` entries, `SurgicalFieldResources` retains `nativeWet` instead of rebuilding its `THREE.Data3DTexture`.

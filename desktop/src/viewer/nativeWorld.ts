@@ -282,12 +282,38 @@ export function displacementKeys(rows:object|undefined){
   return rows ? vectorRows(rows)?.keys??rowKeys.get(rows)??Object.keys(rows).map(Number) : [];
 }
 
+/** Persistent cell -> row pages for `NativeDeformation` (R1). A stale entry is harmless: each lookup checks the row's
+ * own key against the cell and the row against this unit's count, so nothing is cleared between units. */
+export class DeformationIndex {
+  pages:(Int32Array|undefined)[]=[];
+  keys=new Int32Array(0);
+  values=new Float64Array(0);
+  count=0;
+  reserve(n:number){
+    if(this.keys.length<n){const size=Math.max(n,2*this.keys.length,256);this.keys=new Int32Array(size);this.values=new Float64Array(3*size);}
+    this.count=0;
+  }
+  add(cell:number,x:number,y:number,z:number){
+    const row=this.count++,k=3*row;
+    this.keys[row]=cell;this.values[k]=x;this.values[k+1]=y;this.values[k+2]=z;
+    (this.pages[cell>>>8]??=new Int32Array(256).fill(-1))[cell&255]=row;
+  }
+  /** The row of `cell` in this unit, or -1. */
+  row(cell:number){
+    const page=this.pages[cell>>>8];if(!page)return -1;
+    const row=page[cell&255];
+    return row>=0&&row<this.count&&this.keys[row]===cell?row:-1;
+  }
+}
+
 /** The deformation field: cell -> RAS displacement of its centre (cells without a row are at rest). */
 export class NativeDeformation {
   readonly cells:Map<number,Vec3>;
   private readonly shape:readonly number[];
   readonly rowCount:number;
-  constructor(rows:Record<string,readonly number[]>|undefined,shape:readonly number[],include?:(cell:number)=>boolean){
+  /** With an index, `at` reads rows through typed pages instead of the map (same values and order). */
+  private readonly index?:DeformationIndex;
+  constructor(rows:Record<string,readonly number[]>|undefined,shape:readonly number[],include?:(cell:number)=>boolean,index?:DeformationIndex){
     this.shape=shape;
     this.cells=new Map();
     const keys=displacementKeys(rows),packed=vectorRows(rows);
@@ -300,6 +326,11 @@ export class NativeDeformation {
         this.cells.set(cell,[v[0],v[1],v[2]]);
       }
     }
+    if(index){
+      index.reserve(this.cells.size);
+      for(const [cell,d] of this.cells)index.add(cell,d[0],d[1],d[2]);
+      this.index=index;
+    }
   }
   get empty(){return this.cells.size===0;}
   /** The displacement at continuous voxel index p (cell centres at integers): trilinear over the eight centres. With
@@ -310,6 +341,7 @@ export class NativeDeformation {
     out[0]=out[1]=out[2]=0;if(!this.cells.size)return out;
     // Locals instead of small arrays per call (A12): the same floors, fractions and weights.
     const shape=this.shape,nx=shape[0],ny=shape[1],nz=shape[2],f0=Math.floor(p[0]),f1=Math.floor(p[1]),f2=Math.floor(p[2]);
+    const index=this.index;
     const t0=p[0]-f0,t1=p[1]-f1,t2=p[2]-f2;
     let total=0;
     for(let a=0;a<2;a++)for(let b=0;b<2;b++)for(let c=0;c<2;c++){
@@ -317,6 +349,11 @@ export class NativeDeformation {
       const cell=(i*ny+j)*nz+k;
       if(tissue&&!tissue(cell))continue;
       const w=(a?t0:1-t0)*(b?t1:1-t1)*(c?t2:1-t2);total+=w;
+      if(index){
+        const row=index.row(cell);if(row<0)continue;
+        const v=index.values,r=3*row;
+        out[0]+=w*v[r];out[1]+=w*v[r+1];out[2]+=w*v[r+2];continue;
+      }
       const d=this.cells.get(cell);if(!d)continue;
       out[0]+=w*d[0];out[1]+=w*d[1];out[2]+=w*d[2];}
     if(tissue&&total>0&&total<1){out[0]/=total;out[1]/=total;out[2]/=total;}
@@ -350,7 +387,9 @@ function inv3Into(m:M3,out:M3):M3{
 export interface NativePose {shape:readonly number[];L:M3;Linv:M3;deformation:NativeDeformation;
   bodies:Map<number,{linear:M3;normal:M3;t:Vec3}>;cellBody:Map<number,number>;
   /** Voxel boxes (inclusive, grown by one cell) outside which nothing moves. */
-  deformBox:[Vec3,Vec3]|null;bodyBox:[Vec3,Vec3]|null}
+  deformBox:[Vec3,Vec3]|null;bodyBox:[Vec3,Vec3]|null;
+  /** Sheets of one tissue rule share this pose's support bins (R1). */
+  shareBins?:boolean}
 export function nativePose(shape:readonly number[],affine:readonly (readonly number[])[],deformation:NativeDeformation,
   poses:Map<number,{position:Vec3;quaternion:[number,number,number,number]}>,cells:Map<number,number[]>,rest:Map<number,Vec3>):NativePose{
   const L=[affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]],Linv=inv3(L);
@@ -419,7 +458,18 @@ interface SheetIndex {
   active:Set<number>;
 }
 const sheetIndices=new WeakMap<import('three').BufferGeometry,SheetIndex>();
+const sharedBins=new WeakMap<NativePose,Map<((cell:number)=>boolean)|undefined,Set<number>>>();
+/** The bins of one pose and tissue rule are the same for every sheet of that rule: build them once per pose (R1).
+ * The returned set is never mutated by its readers. */
 function sheetBins(pose:NativePose|null,tissue?: (cell:number)=>boolean){
+  if(!pose||!pose.shareBins)return sheetBinsOf(pose,tissue);
+  let byRule=sharedBins.get(pose);
+  if(!byRule)sharedBins.set(pose,byRule=new Map());
+  let bins=byRule.get(tissue);
+  if(!bins)byRule.set(tissue,bins=sheetBinsOf(pose,tissue));
+  return bins;
+}
+function sheetBinsOf(pose:NativePose|null,tissue?: (cell:number)=>boolean){
   const bins=new Set<number>();
   if(!pose)return bins;
   const [,ny,nz]=pose.shape;
@@ -432,6 +482,11 @@ function sheetBins(pose:NativePose|null,tissue?: (cell:number)=>boolean){
   for(const cell of pose.cellBody.keys())add(cell);
   if(tissue!==NO_TISSUE)for(const cell of pose.deformation.cells.keys())if(!tissue||tissue(cell))add(cell);
   return bins;
+}
+
+function* unionKeys(next:Set<number>,prior:Set<number>){
+  yield* next;
+  for(const key of prior)if(!next.has(key))yield key;
 }
 
 /** Pose a geometry in place from its rest attributes (created from its current positions on first use).
@@ -462,8 +517,12 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
     index={rest:R,normal:RN,bins,active:new Set(inherited?bins.keys():[])};
     sheetIndices.set(geometry,index);
   }
-  const visit=index.active;
-  for(const key of next)visit.add(key);
+  // Visit the union of the prior and current support. A shared current set is read only (R1); the
+  // per-vertex result does not depend on the visiting order.
+  const prior=index.active,shared=!!pose?.shareBins;
+  let visit:Iterable<number>;
+  if(shared)visit=unionKeys(next,prior);
+  else{const own=prior;for(const key of next)own.add(key);visit=own;}
   index.active=next;
   const x=[0,0,0],n=[0,0,1],o=[0,0,0],on=[0,0,0];
   let moved=0,lo=P.length,hi=0;

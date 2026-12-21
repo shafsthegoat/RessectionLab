@@ -432,3 +432,36 @@ test('worker liquid sees just the wet masks, including absent and full, after th
   assert.deepEqual(sync,reference);
   assert.equal(liquidJob(pending),undefined);
 });
+
+import {DeformationIndex} from './nativeWorld.ts';
+
+test('R1: the row index and shared bins pose sheets bit for bit as the maps, through changing support and rows', () => {
+  const points = [];
+  for (let x = -.25; x < 16; x += .5) for (let y = .5; y < 16; y += .5) points.push([x, y, 4.125]);
+  const normal = [0, 0, 1], index = new DeformationIndex();
+  let maps = [sheet(points, normal), sheet(points, normal)], dense = [sheet(points, normal), sheet(points, normal)];
+  const eligible = id => Math.floor(id / N) % N !== 5;
+  let units = 0;
+  for (const x of [3, 4, 4, 12, 0, null, 7, 7, 2]) {
+    const rows = {};
+    // Rows change every unit (a region that keeps moving), and some cells at rest drop their row.
+    if (x !== null) for (let y = 2; y <= 7; y++) if ((y + units) % 4) rows[(x * N + y) * N + 4] = [.25 + units / 64, y / 100 - units / 97, x / 5];
+    units++;
+    const a = new NativeDeformation(rows, shape, eligible), b = new NativeDeformation(rows, shape, eligible, index);
+    const pa = a.empty ? null : nativePose(shape, affine, a, new Map(), new Map(), new Map());
+    const pb = b.empty ? null : nativePose(shape, affine, b, new Map(), new Map(), new Map());
+    if (pb) pb.shareBins = true;
+    for (let i = 0; i < 2; i++) {
+      assert.equal(poseNativeGeometry(dense[i], pb, attribute, eligible), poseNativeGeometry(maps[i], pa, attribute, eligible));
+      for (const name of ['position', 'normal']) {
+        const p = maps[i].attributes[name].array, q = dense[i].attributes[name].array;
+        for (let k = 0; k < p.length; k++) assert.ok(Object.is(p[k], q[k]), `${name} ${k} unit ${units}`);
+      }
+    }
+    for (const p of [[4.3, 4.6, 4.1], [3.5, 3.5, 4.5], [12.2, 5.9, 3.8]]) {
+      const u = a.at(p, [0, 0, 0], eligible), v = b.at(p, [0, 0, 0], eligible);
+      for (let k = 0; k < 3; k++) assert.ok(Object.is(u[k], v[k]));
+    }
+    if (x === 12) { maps = maps.map(g => g.clone()); dense = dense.map(g => g.clone()); }
+  }
+});
