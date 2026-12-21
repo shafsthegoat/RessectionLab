@@ -550,6 +550,8 @@ export class EpisodeResponseMeter {
       let ms:number|null=null,firstMs:number|null=null;
       let card:ResponseMatch|undefined;
       let response:typeof engineResponse[number]|undefined;
+      // R2: the drawn heat of a delivered bipolar dose, the engine response of an apply whose only matched frame is a passive pose change.
+      let heatResponse:typeof engineResponse[number]|undefined;
       const fieldOrCardStart=fieldOrCard.length;
       const fieldStart=firstVisible.length;
       // A placement, withdrawal or exchange whose accepted POSE and installed hand agree and that the viewer itself says lies outside the frame ('tip off
@@ -713,12 +715,16 @@ export class EpisodeResponseMeter {
         // whose installed field (and content, when reported) includes the tick that delivered the energy.
         const heat=this.native&&!firstCut&&!liquid&&engineEffects.find(e=>(e.electricalJ??0)>0&&e.revision!=null&&
           (e.status==='accepted'||e.status==='partial'));
-        if(heat&&ms===null){
+        if(heat){
           const revision=heat.revision!;
-          miss='heat effect without a completed frame of its tick';
           const drawn=fenced.find(f=>f.at>=s.at&&f.fieldRevision!=null&&f.fieldRevision>=revision&&
             (f.contentRevision==null||f.contentRevision>=revision));
-          if(drawn){add(drawn,'heat',revision);addFirst(drawn,'heat',revision);}
+          if(ms===null){
+            miss='heat effect without a completed frame of its tick';
+            if(drawn){add(drawn,'heat',revision);addFirst(drawn,'heat',revision);}
+          }
+          if(drawn)heatResponse={episodeId,inputAt:s.inputAt,slot,seq,kind,effect:'heat',ms:drawn.fenceAt-s.inputAt,frameSerial:drawn.serial,
+            revision,timing:this.latency(s,firstIntentAt.get(input)!,drawn,'heat',revision),via:'heat',sourceRevision:revision,effectRevision:revision};
         }
         if(this.native){
           // A8. The card can precede admission of the field. Its own
@@ -836,10 +842,12 @@ export class EpisodeResponseMeter {
       // borrow a passive pose correction from another action.
       for(let i=fieldOrCardStart;i<fieldOrCard.length;i++){
         const match=fieldOrCard[i];
-        if(cuttingGoal(s)&&match.effect!=='removal'&&match.effect!=='liquid')continue;
+        if(cuttingGoal(s)&&match.effect!=='removal'&&match.effect!=='liquid'&&match.effect!=='heat')continue;
         if(!response||match.ms<response.ms)response={...match,via:earlier?'card':match.effect,
           sourceRevision:match.revision,effectRevision:firstCut?.revision??match.revision};
       }
+      // An apply that delivered heat and moved the tool only passively answers with its drawn heat (R2).
+      if(!response&&heatResponse&&cuttingGoal(s))response=heatResponse;
       if(this.native&&response)engineResponse.push(response);
       const responseEvidence=response?{classification:'applied',reason:'first presented engine change: '+response.via}:
         fieldOrCardEvidence.classification==='applied'?{classification:'unexplained',reason:'no directed stroke or field effect'}:fieldOrCardEvidence;

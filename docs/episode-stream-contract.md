@@ -437,6 +437,9 @@ and keeps its own misses. Earlier traces retain their original gate.
   content revision when stated, reaches the effect's revision. The
   meter's kind is `heat`. It is a revision test: the thermal and
   coagulation fields of that tick are installed, not a pixel change.
+  The first engine-response meter accepts that drawn heat as the
+  response of an apply. Otherwise an apply needs removal or liquid
+  there, and a passive pose correction never answers it.
 * A change of tool or insertion state can be read on the card even
   if a shaft was visible at input. Check the old and new committed
   text and require the new instrument and state in the stamped pose.

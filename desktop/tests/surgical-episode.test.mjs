@@ -858,6 +858,21 @@ function nativeMeter(kind,params={}){
   return {sender,meter,effect,draw};
 }
 
+test('R2: a bipolar apply that moved only passively answers the engine-response meter with its drawn heat',()=>{
+  const {meter,effect,draw}=nativeMeter('apply');
+  const acceptedHand={instrument:'cusa',position:[0,0,.017],quaternion:[0,0,0,1],active:true,inserted:true};
+  effect({electricalJ:.125,movedMm:.017,acceptedHand});
+  draw(1,1,{position:[0,0,.017],active:true,inserted:true},{visible:true,inView:true});
+  const result=meter.summary(),evidence=result.commandEvidence[0];
+  assert.equal(evidence.responseEvidence.classification,'applied');
+  assert.deepEqual(result.engineResponse.map(m=>[m.seq,m.via,m.revision]),[[1,'heat',1]]);
+  // Without delivered energy the passive motion alone still answers nothing for an apply.
+  const quiet=nativeMeter('apply');
+  quiet.effect({electricalJ:0,movedMm:.017,acceptedHand});
+  quiet.draw(1,1,{position:[0,0,.017],active:true,inserted:true},{visible:true,inView:true});
+  assert.deepEqual(quiet.meter.summary().engineResponse,[]);
+});
+
 test('R2: a steer of a parked tool that the surgeon view does not draw is outside the view, an inserted one stays a display miss',()=>{
   const classOf=meter=>meter.summary().commandEvidence[0].classificationEvidence.classification;
   for(const inserted of [false,true]){
