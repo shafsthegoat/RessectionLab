@@ -2169,6 +2169,8 @@ async function accessAccess(a) {
 }
 
 async function sandboxSession(ctx) {
+  // R2: the contact steps of the mixed programme (held steers, loaded cutting), only with the harness's --contact-steps.
+  const contactSteps = !!ctx.mixed && process.argv.includes('--contact-steps');
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
   const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
   const {execFileSync} = require('node:child_process');
@@ -2785,11 +2787,34 @@ async function sandboxSession(ctx) {
     });
     out.holds.push({cycle: out.cycles.at(-1)?.index, tried, formed: formed?.tool ?? null});
     if (formed) out.holdKind = formed.tool;
+    // --contact-steps (R2): sustained manipulation, about 20 small steers of the holding hand, back and forth, so the clock of a held tool
+    // moved under load has enough matched inputs. Off by default: the seed-comparable programme is unchanged.
+    if (formed && contactSteps) await phase('hold', 'c', async () => {
+      await takeHand('left');
+      const codes = ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'];
+      for (let k = 0; k < 20; k++) { guard(); await holdKeyWith(codes[(k % 2) + 2 * ((k >> 3) % 2)], 140); await delay_(260); }
+      await releaseAll();
+      const p = await pose('left');
+      (out.contactSteps ??= []).push({step: 'held steers', cycle: out.cycles.at(-1)?.index, steers: 20, holdKept: !!(p?.held || p?.grip)});
+    });
     record('c', !!formed, formed ? null : 'no hold formed: ' + tried.map(t => `${t.tool} ${t.error ?? t.holding ?? t.effect ?? 'nothing held'}`).join('; '));
     return formed;
   };
   const stepD = async (spec, formed) => {
-    const r = await phase('hold-cut', 'd', async () => { await takeHand('right'); return deepStrokes(spec.holdCut, 'cut deeper with the hold'); });
+    const r = await phase('hold-cut', 'd', async () => {
+      await takeHand('right');
+      const first = await deepStrokes(spec.holdCut, 'cut deeper with the hold');
+      // --contact-steps (R2): loaded cutting, about 30 s more of deeper CUSA strokes beside the holding retractor, seeded from this cycle's stroke.
+      if (!contactSteps) return first;
+      const began = Date.now();
+      for (let k = 1; Date.now() - began < 30000; k++) {
+        guard();
+        const extra = await deepStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, 'loaded cut ' + k);
+        first.rows.push(...extra.rows); first.gain += extra.gain;
+      }
+      (out.contactSteps ??= []).push({step: 'loaded cut', cycle: out.cycles.at(-1)?.index, strokes: first.rows.length, seconds: (Date.now() - began) / 1000});
+      return first;
+    });
     const p = await pose('left'), still = !!(p?.held || p?.grip);
     record('d', !!formed && still, !formed ? 'there was no retained hold' : !still ? 'the hold was lost during the cut' : null);
     return {...r, holdKept: still};
