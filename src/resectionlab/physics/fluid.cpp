@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <queue>
+#include <tuple>
 #include <limits>
 #include <cstdio>
 #include <cstdlib>
@@ -42,6 +44,7 @@ const NumericMap& defaults() {
         {"arrheniusFrequencyPerS", 7.39e39},
         {"arterialPressureMmHg", 90.},
         {"bleedingSupplyRevision", 0.},
+        {"supplyPathRevision", 0.},
         {"bloodDensityKgPerM3", 1060.},
         {"bloodViscosityPaS", .0035},
         {"clotHalfTimeS", 0.},
@@ -429,6 +432,7 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
         sys_->scalarPressure = names.find(",fluid-scalar-pressure,") != std::string::npos;
         sys_->cacheSources = names.find(",fluid-source-bfs,") == std::string::npos;
         damageLookup_ = names.find(",fluid-damage-lookup,") != std::string::npos;
+        supplyRebuild_ = names.find(",fluid-supply-rebuild,") != std::string::npos;
     }
     quantum_mm3_ = geo_->cellMm3 / (64. * QUANTA_PER_SAMPLE);
     const auto sp = scene_->spacing();
@@ -440,6 +444,9 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     if (supplyRevision != 0. && supplyRevision != 1. && supplyRevision != 2.)
         throw std::invalid_argument("PHYSICS_SCENE_INVALID: bleeding supply");
     supplyRevision_ = static_cast<int>(supplyRevision);
+    const auto pathRevision = number("supplyPathRevision");
+    if (pathRevision != 0. && pathRevision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: supply path revision");
+    supplyPathRevision_ = static_cast<int>(pathRevision);
     if (supplyRevision_ == 2 && !(number("supplyRetrogradeFraction") >= 0. && number("supplyRetrogradeFraction") <= 1. &&
                                   number("floorCalibreLowFraction") > 0. && number("floorCalibreLowFraction") <= 1. &&
                                   number("floorCalibreHighFraction") >= 1.))
@@ -566,6 +573,7 @@ void Fluid::save(Writer& w) const {
 
 void Fluid::load(Reader& r, std::uint32_t version) {
     supplyValid_ = false;
+    forestValid_ = false;
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid version");
     for (auto& v : declared_) v = r.i64();
     liquid_.clear();
@@ -647,6 +655,7 @@ void Fluid::restored(World& world) {
     }
     timing_ = Timing();
     supplyValid_ = false;
+    forestValid_ = false;
 }
 
 // --- region -------------------------------------------------------------------------------------------------------------
@@ -1588,7 +1597,17 @@ double Fluid::supplied_flow(const Wound& w, std::size_t index, double dp_pa) con
 // wound's sides reach the inlets along the shortest centreline path through the segment's cells, less the cells of the
 // segment's transected or sealed wounds (a nick leaves its vessel open to the others) and its own cells. A transection
 // has one lumen orifice per fed side; a nick one orifice of its opening fed by its sides. Rebuilt when a wound's cells
-// or its transection state change, not per tick.
+// or its transection state change, not per tick. F6f: the paths are counted in integer nanometres per step and each cell's
+// label is (path, group), ties to the lower group, so the labels are unique; network_repair keeps them between updates and
+// repairs them from the removed cells, network_rebuild (reference path ``fluid-supply-rebuild``) recomputes them.
+namespace {
+constexpr std::int64_t UNREACHED = std::numeric_limits<std::int64_t>::max() / 4;
+constexpr std::int32_t OFF = -2;
+constexpr double UNITS_PER_MM = 1e9;
+using LabelItem = std::tuple<std::int64_t, std::int32_t, std::int64_t>;   // (path, group, cell index)
+using LabelHeap = std::priority_queue<LabelItem, std::vector<LabelItem>, std::greater<LabelItem>>;
+}   // namespace
+
 void Fluid::network(World& world) {
     const auto sp = scene_->spacing();
     const double h = std::min({sp.x, sp.y, sp.z});
@@ -1606,6 +1625,426 @@ void Fluid::network(World& world) {
     (void)world;
     supplyValid_ = true;
     transected_ = state;
+    if (supplyPathRevision_ == 0) network_float(transected);
+    else if (supplyRebuild_) network_rebuild(transected);
+    else network_repair(transected);
+}
+
+const std::vector<Fluid::Step>& Fluid::steps() {
+    if (!steps_.empty()) return steps_;
+    const auto shape = scene_->shape();
+    const std::int64_t stride[3] = {shape[1] * shape[2], shape[2], 1};
+    const auto& a = scene_->affine();
+    const Vec3 col[3] = {{a[0], a[4], a[8]}, {a[1], a[5], a[9]}, {a[2], a[6], a[10]}};
+    for (int di = -1; di <= 1; ++di)
+        for (int dj = -1; dj <= 1; ++dj)
+            for (int dk = -1; dk <= 1; ++dk)
+                if (di || dj || dk)
+                    steps_.push_back({di, dj, dk, di * stride[0] + dj * stride[1] + dk * stride[2],
+                                      std::llround(norm(col[0] * double(di) + col[1] * double(dj) + col[2] * double(dk)) *
+                                                   UNITS_PER_MM)});
+    return steps_;
+}
+
+// A wound's fed sides from the labels of its segment (its own cells and the blocked ones off): each side is the component
+// touching the wound fed at its nearest inlet; a wound with a cell on a face has a side at path 0 there.
+template <class Neighbours>
+void Fluid::add_net_wound(Net& net, std::size_t i, bool transection, const std::vector<std::size_t>& own,
+                          const std::vector<std::int32_t>& group, const std::vector<Label>& L, Neighbours&& neighbours) const {
+    std::map<std::int32_t, std::int64_t> sides;   // by the group feeding it: the shortest path, nm
+    bool direct = false;
+    std::int32_t directGroup = -1;
+    for (auto v : own) {
+        if (group[v] >= 0) { direct = true; directGroup = group[v]; }
+        neighbours(v, [&](std::size_t u, std::int64_t units) {
+            if (L[u].s < 0) return;
+            const std::int64_t path = L[u].d + units;
+            auto it = sides.find(L[u].s);
+            if (it == sides.end()) sides.emplace(L[u].s, path);
+            else it->second = std::min(it->second, path);
+        });
+    }
+    NetWound nw{i, {}, transection};
+    if (direct) nw.sides.push_back({directGroup, 0.});
+    for (const auto& [g, path] : sides)
+        if (!direct || g != directGroup) nw.sides.push_back({g, double(path) / UNITS_PER_MM});
+    net.wounds.push_back(std::move(nw));
+}
+
+// The proximal feeder: the group of the shortest side of the segment's first wound with a fed side.
+void Fluid::finish_net(Net& net, std::int32_t groups) const {
+    std::int32_t proximal = 0;
+    for (const auto& nw : net.wounds)
+        if (!nw.sides.empty()) {
+            proximal = std::min_element(nw.sides.begin(), nw.sides.end(),
+                                        [](const Side& x, const Side& y) { return x.pathMm < y.pathMm; })->group;
+            break;
+        }
+    net.treeFraction.assign(static_cast<std::size_t>(groups), number("supplyRetrogradeFraction"));
+    net.treeFraction[static_cast<std::size_t>(proximal)] = 1.;
+}
+
+// A fragment (or cells outside any segment): one unseen feeder, every wound on it at path 0.
+void Fluid::fragment_net(Net& net, const std::vector<std::size_t>& list, const std::vector<std::uint8_t>& transected) const {
+    net.treeFraction = {1.};
+    for (auto i : list) {
+        if (wounds_[i].sealed) continue;
+        net.wounds.push_back({i, {{0, 0.}}, transected[i] != 0});
+    }
+}
+
+// The full rebuild (reference path ``fluid-supply-rebuild``): every wound's labels from a search over its segment.
+void Fluid::network_rebuild(const std::vector<std::uint8_t>& transected) {
+    nets_.clear();
+    const auto shape = scene_->shape();
+    const std::int64_t stride[3] = {shape[1] * shape[2], shape[2], 1};
+    const auto& st = steps();
+    auto ijk_of = [&](std::int64_t c) { return std::array<std::int64_t, 3>{c / stride[0], (c / stride[1]) % shape[1], c % shape[2]}; };
+    auto on_face = [&](std::int64_t c) {
+        const auto q = ijk_of(c);
+        for (int ax = 0; ax < 3; ++ax)
+            if (q[ax] == 0 || q[ax] == shape[ax] - 1) return true;
+        return false;
+    };
+    std::map<std::int32_t, std::vector<std::size_t>> bySegment;
+    for (std::size_t i = 0; i < wounds_.size(); ++i) bySegment[wounds_[i].segment].push_back(i);
+    for (const auto& [segment, list] : bySegment) {
+        Net net;
+        net.segment = segment;
+        const bool known = segment >= 0 && segment < std::int32_t(segmentCells_.size());
+        static const std::vector<std::int64_t> none;
+        const auto& cells = known ? segmentCells_[static_cast<std::size_t>(segment)] : none;
+        const auto n = cells.size();
+        auto find = [&](std::int64_t c) -> std::int64_t {
+            const auto it = std::lower_bound(cells.begin(), cells.end(), c);
+            return it != cells.end() && *it == c ? std::int64_t(it - cells.begin()) : -1;
+        };
+        auto neighbours = [&](std::size_t v, auto&& visit) {
+            const auto q = ijk_of(cells[v]);
+            for (const auto& s : st) {
+                const std::int64_t r[3] = {q[0] + s.di, q[1] + s.dj, q[2] + s.dk};
+                if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[0] >= shape[0] || r[1] >= shape[1] || r[2] >= shape[2]) continue;
+                const auto u = find(cells[v] + s.offset);
+                if (u >= 0) visit(static_cast<std::size_t>(u), s.units);
+            }
+        };
+        // inlet groups: connected components of the face cells
+        std::vector<std::int32_t> group(n, -1);
+        std::int32_t groups = 0;
+        for (std::size_t v0 = 0; v0 < n; ++v0) {
+            if (group[v0] >= 0 || !on_face(cells[v0])) continue;
+            std::vector<std::size_t> stack{v0};
+            group[v0] = groups;
+            while (!stack.empty()) {
+                const auto v = stack.back();
+                stack.pop_back();
+                neighbours(v, [&](std::size_t u, std::int64_t) {
+                    if (group[u] >= 0 || !on_face(cells[u])) return;
+                    group[u] = groups;
+                    stack.push_back(u);
+                });
+            }
+            ++groups;
+        }
+        if (groups == 0) {
+            fragment_net(net, list, transected);
+            nets_.push_back(std::move(net));
+            continue;
+        }
+        std::vector<std::uint8_t> blocked(n, 0);
+        for (auto i : list)
+            if (transected[i])
+                for (auto c : wounds_[i].cells) {
+                    const auto v = find(c);
+                    if (v >= 0) blocked[static_cast<std::size_t>(v)] = 1;
+                }
+        for (auto i : list) {
+            if (wounds_[i].sealed) continue;
+            std::vector<Label> L(n, Label{UNREACHED, -1});
+            std::vector<std::size_t> own;
+            for (std::size_t v = 0; v < n; ++v)
+                if (blocked[v]) L[v].s = OFF;
+            for (auto c : wounds_[i].cells) {
+                const auto v = find(c);
+                if (v >= 0) { L[static_cast<std::size_t>(v)].s = OFF; own.push_back(static_cast<std::size_t>(v)); }
+            }
+            // search from every unblocked face cell, carrying its inlet group; (path, group) ordered
+            LabelHeap heap;
+            for (std::size_t v = 0; v < n; ++v)
+                if (group[v] >= 0 && L[v].s != OFF) { L[v] = {0, group[v]}; heap.push({0, group[v], std::int64_t(v)}); }
+            while (!heap.empty()) {
+                const auto [dv, sv, vi] = heap.top();
+                heap.pop();
+                const auto v = static_cast<std::size_t>(vi);
+                if (dv != L[v].d || sv != L[v].s) continue;
+                ++timing_.supplyVisits;
+                neighbours(v, [&](std::size_t u, std::int64_t units) {
+                    if (L[u].s == OFF || !(std::make_pair(dv + units, sv) < std::make_pair(L[u].d, L[u].s))) return;
+                    L[u] = {dv + units, sv};
+                    heap.push({L[u].d, sv, std::int64_t(u)});
+                });
+            }
+            add_net_wound(net, i, transected[i] != 0, own, group, L, neighbours);
+        }
+        finish_net(net, groups);
+        nets_.push_back(std::move(net));
+    }
+}
+
+// A segment's immutable graph: its cells' 26-neighbourhood (with each step's length in nm) and inlet groups.
+Fluid::SegmentGraph& Fluid::segment_graph(std::int32_t segment) {
+    auto found = graphs_.find(segment);
+    if (found != graphs_.end()) return found->second;
+    SegmentGraph& g = graphs_[segment];
+    const auto& cells = segmentCells_[static_cast<std::size_t>(segment)];
+    const auto n = cells.size();
+    const auto shape = scene_->shape();
+    const std::int64_t stride[3] = {shape[1] * shape[2], shape[2], 1};
+    const auto& st = steps();
+    g.start.assign(n + 1, 0);
+    std::vector<std::uint8_t> face(n, 0);
+    for (std::size_t v = 0; v < n; ++v) {
+        const std::int64_t q[3] = {cells[v] / stride[0], (cells[v] / stride[1]) % shape[1], cells[v] % shape[2]};
+        for (int ax = 0; ax < 3; ++ax)
+            if (q[ax] == 0 || q[ax] == shape[ax] - 1) face[v] = 1;
+        for (const auto& s : st) {
+            const std::int64_t r[3] = {q[0] + s.di, q[1] + s.dj, q[2] + s.dk};
+            if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[0] >= shape[0] || r[1] >= shape[1] || r[2] >= shape[2]) continue;
+            const auto it = std::lower_bound(cells.begin(), cells.end(), cells[v] + s.offset);
+            if (it == cells.end() || *it != cells[v] + s.offset) continue;
+            g.adj.push_back(static_cast<std::int32_t>(it - cells.begin()));
+            g.units.push_back(s.units);
+        }
+        g.start[v + 1] = static_cast<std::int32_t>(g.adj.size());
+    }
+    g.group.assign(n, -1);
+    for (std::size_t v0 = 0; v0 < n; ++v0) {
+        if (g.group[v0] >= 0 || !face[v0]) continue;
+        std::vector<std::int32_t> stack{std::int32_t(v0)};
+        g.group[v0] = g.groups;
+        while (!stack.empty()) {
+            const auto v = stack.back();
+            stack.pop_back();
+            for (auto e = g.start[v]; e < g.start[v + 1]; ++e) {
+                const auto u = g.adj[e];
+                if (g.group[u] >= 0 || !face[u]) continue;
+                g.group[u] = g.groups;
+                stack.push_back(u);
+            }
+        }
+        ++g.groups;
+    }
+    g.mark.assign(n, 0);
+    return g;
+}
+
+// The labels of the cells not off in L, searched from every face cell not off.
+std::int64_t Fluid::label_field(const SegmentGraph& g, std::vector<Label>& L) {
+    std::int64_t visits = 0;
+    LabelHeap heap;
+    for (std::size_t v = 0; v < L.size(); ++v) {
+        if (L[v].s == OFF) continue;
+        L[v] = {UNREACHED, -1};
+        if (g.group[v] >= 0) { L[v] = {0, g.group[v]}; heap.push({0, g.group[v], std::int64_t(v)}); }
+    }
+    while (!heap.empty()) {
+        const auto [dv, sv, v] = heap.top();
+        heap.pop();
+        if (dv != L[v].d || sv != L[v].s) continue;
+        ++visits;
+        for (auto e = g.start[v]; e < g.start[v + 1]; ++e) {
+            const auto u = g.adj[e];
+            if (L[u].s == OFF || !(std::make_pair(dv + g.units[e], sv) < std::make_pair(L[u].d, L[u].s))) continue;
+            L[u] = {dv + g.units[e], sv};
+            heap.push({L[u].d, sv, u});
+        }
+    }
+    return visits;
+}
+
+// Removes cells from the graph of L and repairs the labels: a cell is affected when no neighbour outside the affected set
+// still gives it its label (decided in increasing label order, so every possible supporter is decided first); only the
+// affected cells are searched again, from their unaffected neighbours. Labels can only grow, so every other label stays.
+std::int64_t Fluid::repair(SegmentGraph& g, std::vector<Label>& L, const std::vector<std::int32_t>& removed) {
+    constexpr std::uint8_t DECIDED = 1, AFFECTED = 2;
+    std::int64_t visits = 0;
+    LabelHeap candidates;
+    auto supported_by = [&](std::int32_t from, std::int64_t d, std::int32_t s) {
+        for (auto e = g.start[from]; e < g.start[from + 1]; ++e) {
+            const auto w = g.adj[e];
+            if (L[w].s >= 0 && !(g.mark[w] & AFFECTED) && L[w].d == d + g.units[e] && L[w].s == s)
+                candidates.push({L[w].d, L[w].s, w});
+        }
+    };
+    for (auto r : removed) {
+        if (L[r].s == OFF) continue;
+        const Label old = L[r];
+        L[r] = {UNREACHED, OFF};
+        ++visits;
+        if (old.s >= 0) supported_by(r, old.d, old.s);
+    }
+    std::vector<std::int32_t> touched, affected;
+    while (!candidates.empty()) {
+        const auto [dv, sv, vi] = candidates.top();
+        candidates.pop();
+        const auto v = static_cast<std::int32_t>(vi);
+        if ((g.mark[v] & DECIDED) || L[v].s == OFF) continue;
+        g.mark[v] |= DECIDED;
+        touched.push_back(v);
+        ++visits;
+        bool supported = false;
+        for (auto e = g.start[v]; e < g.start[v + 1] && !supported; ++e) {
+            const auto u = g.adj[e];
+            supported = L[u].s >= 0 && !(g.mark[u] & AFFECTED) && L[u].d + g.units[e] == dv && L[u].s == sv;
+        }
+        if (supported) continue;
+        g.mark[v] |= AFFECTED;
+        affected.push_back(v);
+        supported_by(v, dv, sv);
+    }
+    LabelHeap heap;
+    for (auto v : affected) {
+        Label best{UNREACHED, -1};
+        for (auto e = g.start[v]; e < g.start[v + 1]; ++e) {
+            const auto u = g.adj[e];
+            if (L[u].s < 0 || (g.mark[u] & AFFECTED)) continue;
+            if (std::make_pair(L[u].d + g.units[e], L[u].s) < std::make_pair(best.d, best.s)) best = {L[u].d + g.units[e], L[u].s};
+        }
+        L[v] = best;
+        if (best.s >= 0) heap.push({best.d, best.s, v});
+    }
+    while (!heap.empty()) {
+        const auto [dv, sv, vi] = heap.top();
+        heap.pop();
+        const auto v = static_cast<std::int32_t>(vi);
+        if (dv != L[v].d || sv != L[v].s) continue;
+        ++visits;
+        for (auto e = g.start[v]; e < g.start[v + 1]; ++e) {
+            const auto u = g.adj[e];
+            if (!(g.mark[u] & AFFECTED) || L[u].s == OFF ||
+                !(std::make_pair(dv + g.units[e], sv) < std::make_pair(L[u].d, L[u].s)))
+                continue;
+            L[u] = {dv + g.units[e], sv};
+            heap.push({L[u].d, sv, u});
+        }
+    }
+    for (auto v : touched) g.mark[v] = 0;
+    return visits;
+}
+
+// The kept labels (default). Per segment: the base labels over its cells less the blocked wounds' cells (a transected or
+// sealed wound reads its sides there, its own cells being blocked) and, per open nick, the base less its own cells. Cells
+// only ever leave these graphs while wounds grow, transect or seal; each change repairs from the cells it removes. A cell
+// returning to the graph (a seal bursting on a nick) and every load or restore rebuild the segment's labels from scratch.
+void Fluid::network_repair(const std::vector<std::uint8_t>& transected) {
+    if (!forestValid_) { forests_.clear(); forestValid_ = true; }
+    nets_.clear();
+    std::map<std::int32_t, std::vector<std::size_t>> bySegment;
+    for (std::size_t i = 0; i < wounds_.size(); ++i) bySegment[wounds_[i].segment].push_back(i);
+    for (const auto& [segment, list] : bySegment) {
+        Net net;
+        net.segment = segment;
+        const bool known = segment >= 0 && segment < std::int32_t(segmentCells_.size());
+        if (!known || segment_graph(segment).groups == 0) {
+            fragment_net(net, list, transected);
+            nets_.push_back(std::move(net));
+            continue;
+        }
+        auto& g = segment_graph(segment);
+        const auto& cells = segmentCells_[static_cast<std::size_t>(segment)];
+        auto index = [&](std::int64_t c) -> std::int32_t {
+            const auto it = std::lower_bound(cells.begin(), cells.end(), c);
+            return it != cells.end() && *it == c ? std::int32_t(it - cells.begin()) : -1;
+        };
+        auto indices = [&](const std::vector<std::int64_t>& cs, std::vector<std::int32_t>* out) {
+            for (auto c : cs) {
+                const auto v = index(c);
+                if (v >= 0) out->push_back(v);
+            }
+        };
+        auto& F = forests_[segment];
+        bool rebuild = F.base.empty() || F.state.size() > list.size();
+        for (auto i : list) {
+            const auto was = F.state.find(i);
+            if (was == F.state.end()) continue;
+            const auto& had = F.cells[i];
+            if (((was->second & 1) && !transected[i]) || had.size() > wounds_[i].cells.size()) rebuild = true;
+        }
+        if (rebuild) {
+            F = Forest();
+            F.base.assign(cells.size(), Label{UNREACHED, -1});
+            for (auto i : list)
+                if (transected[i]) {
+                    std::vector<std::int32_t> own;
+                    indices(wounds_[i].cells, &own);
+                    for (auto v : own) F.base[static_cast<std::size_t>(v)].s = OFF;
+                }
+            timing_.supplyVisits += label_field(g, F.base);
+            for (auto i : list) {
+                F.cells[i] = wounds_[i].cells;
+                F.state[i] = std::uint8_t(transected[i] | (wounds_[i].sealed ? 2 : 0));
+                if (transected[i]) continue;
+                std::vector<std::int32_t> own;
+                indices(wounds_[i].cells, &own);
+                F.nick[i] = F.base;
+                timing_.supplyVisits += repair(g, F.nick[i], own);
+            }
+        } else {
+            // cells leaving the base: those a blocked wound gained, or all of a newly blocked wound's
+            std::vector<std::int32_t> leaving;
+            std::map<std::size_t, std::vector<std::int32_t>> gained;
+            for (auto i : list) {
+                const auto was = F.state.find(i);
+                const bool seen = was != F.state.end();
+                std::vector<std::int64_t> added;
+                const auto& had = F.cells[i];
+                std::set_difference(wounds_[i].cells.begin(), wounds_[i].cells.end(), had.begin(), had.end(),
+                                    std::back_inserter(added));
+                if (transected[i]) {
+                    indices(seen && (was->second & 1) ? added : wounds_[i].cells, &leaving);
+                    F.nick.erase(i);
+                } else {
+                    indices(added, &gained[i]);
+                }
+            }
+            if (!leaving.empty()) timing_.supplyVisits += repair(g, F.base, leaving);
+            for (auto i : list) {
+                if (transected[i]) continue;
+                auto it = F.nick.find(i);
+                if (it == F.nick.end()) {   // a new nick: the base less its own cells
+                    std::vector<std::int32_t> own;
+                    indices(wounds_[i].cells, &own);
+                    F.nick[i] = F.base;
+                    timing_.supplyVisits += repair(g, F.nick[i], own);
+                    continue;
+                }
+                std::vector<std::int32_t> removed = leaving;
+                removed.insert(removed.end(), gained[i].begin(), gained[i].end());
+                if (!removed.empty()) timing_.supplyVisits += repair(g, it->second, removed);
+            }
+            for (auto i : list) {
+                F.cells[i] = wounds_[i].cells;
+                F.state[i] = std::uint8_t(transected[i] | (wounds_[i].sealed ? 2 : 0));
+            }
+        }
+        auto neighbours = [&](std::size_t v, auto&& visit) {
+            for (auto e = g.start[v]; e < g.start[v + 1]; ++e) visit(static_cast<std::size_t>(g.adj[e]), g.units[e]);
+        };
+        for (auto i : list) {
+            if (wounds_[i].sealed) continue;
+            std::vector<std::int32_t> own32;
+            indices(wounds_[i].cells, &own32);
+            const std::vector<std::size_t> own(own32.begin(), own32.end());
+            add_net_wound(net, i, transected[i] != 0, own, g.group, transected[i] ? F.base : F.nick[i], neighbours);
+        }
+        finish_net(net, g.groups);
+        nets_.push_back(std::move(net));
+    }
+}
+
+// bleedingSupplyRevision 2 with supplyPathRevision 0 (the scene default; F6e as committed at 871823fb, kept for its
+// recordings): every wound's paths rebuilt per change in floating point, ties to the cell settled first.
+void Fluid::network_float(const std::vector<std::uint8_t>& transected) {
     nets_.clear();
     const auto shape = scene_->shape();
     const std::int64_t stride[3] = {shape[1] * shape[2], shape[2], 1};
@@ -1701,6 +2140,7 @@ void Fluid::network(World& world) {
                 const auto [dv, v] = heap.top();
                 heap.pop();
                 if (dv > dist[v]) continue;
+                ++timing_.supplyVisits;
                 neighbours(v, [&](std::size_t u, double len) {
                     if (off[u] || !(dv + len < dist[u])) return;
                     dist[u] = dv + len;

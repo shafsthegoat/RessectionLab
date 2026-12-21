@@ -947,6 +947,11 @@ FLUID_PARAMETERS = {
                                    'the E2 orifice; a fragment with no cell on the face of the scene (connectivity '
                                    'UNKNOWN) is fed through that tree alone; an unfed stump bleeds nothing (ASSUMED no '
                                    'collateral)'),
+    'supplyPathRevision': (1., 'F6f: the network\'s centreline paths counted in integer nanometres per step, a tie between '
+                               'inlets going to the lower inlet group, so each cell\'s (path, inlet) label is unique; the '
+                               'labels are kept between updates and repaired from the cells a wound removes (reference path '
+                               'fluid-supply-rebuild: the same bytes). 0, the scene default: F6e\'s paths in floating point '
+                               'rebuilt for the whole segment on every change (kept for its recordings)'),
     'supplyReferenceFlowMlPerMin': (35., 'veins and UNKNOWN vessels take this ARTERIAL reference tree too (ASSUMED: no '
                                          'venous cut-flow source opened); verified (paper): median cut flow of the superficial temporal artery, distal '
                                          'end cut, measured "with no resistance" by a microvascular flow meter: 35.0 '

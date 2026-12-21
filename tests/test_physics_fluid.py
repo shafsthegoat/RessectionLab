@@ -1910,9 +1910,6 @@ def f6f_grow(length, bits, calibre, monkeypatch, cells=12):
     return visits, rebuild
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'F6f: the supply network is rebuilt for the whole segment whenever a wound gains a cell; there is no supplyVisits '
-    'counter and no fluid-supply-rebuild reference path.'))
 def test_f6f_a_cut_growing_along_a_vessel_repairs_its_supply_locally_and_equals_the_full_rebuild(monkeypatch):
     """F6f check a, on work counters and equality. A nick (one sub-sample per cell, calibre 3 mm: it stays a nick) and a
     transection (whole cells, calibre 0.5 mm: transected from its first cell) grow along a vessel fed at both faces, 40
@@ -1934,9 +1931,6 @@ def test_f6f_a_cut_growing_along_a_vessel_repairs_its_supply_locally_and_equals_
         assert min(rebuild) >= 9 * length - 12
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'F6f: the supply network is rebuilt for the whole segment whenever a wound gains a cell; there is no supplyVisits '
-    'counter and no fluid-supply-rebuild reference path.'))
 def test_f6f_a_cut_growing_on_the_largest_real_vessel_stays_local_and_equals_the_full_rebuild(monkeypatch):
     """F6f check b, on the PTNT_9458 start (skipped without it). On its largest vessel segment (vessel-angiography-6,
     12,295 cells, calibre at the 1 mm floor) a cut grows by one whole cell per tick for 30 ticks outward from the

@@ -246,6 +246,7 @@ public:
         double coupleMs = 0.;   // S5: the soft regions' immersion from their liquid
         std::int64_t nodes = 0, substeps = 0, iterations = 0, movedQuanta = 0, limiterPasses = 0, wet = 0;
         std::int64_t coupled = 0, fallSweeps = 0, fallQuanta = 0;
+        std::int64_t supplyVisits = 0;   // F6f: cells the bleeding supply network's labels settled or tested this tick
         bool skipped = false;
     };
     const Timing& timing() const { return timing_; }
@@ -325,6 +326,44 @@ private:
     struct NetWound { std::size_t wound = 0; std::vector<Side> sides; bool transection = false; };
     struct Net { std::int32_t segment = -1; std::vector<double> treeFraction; std::vector<NetWound> wounds; };
     std::vector<Net> nets_;
+    // F6f. A wound's sides are read from inlet labels over its segment's cells: per cell the shortest centreline path to an
+    // inlet in integer nanometres and the inlet group it starts from, ordered as (path, group) so that every cell's label is
+    // unique (ties go to the lower group). The labels are kept between updates and repaired outward from the cells a change
+    // removes (network_repair); the full rebuild (network_rebuild, reference path ``fluid-supply-rebuild``) recomputes
+    // every wound's labels; both give the same labels, hence the same bytes.
+    struct Label { std::int64_t d; std::int32_t s; };   // s: inlet group; -1 unreached; -2 off the graph
+    struct Step { int di, dj, dk; std::int64_t offset, units; };
+    struct SegmentGraph {   // immutable per segment: adjacency (26-neighbourhood) and inlet groups
+        std::vector<std::int32_t> start, adj;
+        std::vector<std::int64_t> units;
+        std::vector<std::int32_t> group;
+        std::int32_t groups = 0;
+        std::vector<std::uint8_t> mark;   // scratch of the repair, all zero between calls
+    };
+    struct Forest {   // per segment, derived (never state): rebuilt after a load or restore
+        std::vector<Label> base;                            // the cells less those of blocked (transected or sealed) wounds
+        std::map<std::size_t, std::vector<Label>> nick;     // per open nick: the base less its own cells
+        std::map<std::size_t, std::vector<std::int64_t>> cells;   // per wound, the cells applied
+        std::map<std::size_t, std::uint8_t> state;          // per wound, the transection | seal << 1 state applied
+    };
+    const std::vector<Step>& steps();
+    SegmentGraph& segment_graph(std::int32_t segment);
+    void network_float(const std::vector<std::uint8_t>& transected);     // supplyPathRevision 0 (F6e)
+    void network_rebuild(const std::vector<std::uint8_t>& transected);
+    void network_repair(const std::vector<std::uint8_t>& transected);
+    std::int64_t label_field(const SegmentGraph& g, std::vector<Label>& L);
+    std::int64_t repair(SegmentGraph& g, std::vector<Label>& L, const std::vector<std::int32_t>& removed);
+    template <class Neighbours>
+    void add_net_wound(Net& net, std::size_t i, bool transection, const std::vector<std::size_t>& own,
+                       const std::vector<std::int32_t>& group, const std::vector<Label>& L, Neighbours&& neighbours) const;
+    void finish_net(Net& net, std::int32_t groups) const;
+    void fragment_net(Net& net, const std::vector<std::size_t>& list, const std::vector<std::uint8_t>& transected) const;
+    int supplyPathRevision_ = 0;                     // scene declaration (F6f): 0 float paths rebuilt (F6e), 1 exact labels
+    bool supplyRebuild_ = false;                     // reference path fluid-supply-rebuild (F6f)
+    std::vector<Step> steps_;
+    std::map<std::int32_t, SegmentGraph> graphs_;    // immutable, built on a segment's first wound
+    std::map<std::int32_t, Forest> forests_;
+    bool forestValid_ = false;                       // reset by load and restore
     std::vector<std::uint8_t> transected_;   // per wound, the transection (1) and seal (2) state the networks were built for
     std::vector<Supply> supply_;
     bool supplyValid_ = false;
