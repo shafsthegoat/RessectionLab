@@ -3202,7 +3202,7 @@ struct Soft::Impl {
         }
         // Failure revision 4: every pass converged and the last moved the field by at most FLICKER_MM without progress
         // (a row at zero clearance alternating between linearisations): rest, as revision 1 had it.
-        const bool flicker = params.failureRevision >= 4 && R.report.converged && R.settleStalledMm > 0. &&
+        const bool flicker = params.failureRevision == 4 && R.report.converged && R.settleStalledMm > 0. &&
                              R.settleStalledMm <= FLICKER_MM;
         R.tickStallAccepted = R.tickStallAccepted || flicker;
         if (beforeSettle && !equilibrium && !flicker) {
@@ -3964,7 +3964,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
     (void)labels;
     if (soft.contactRevision != 1 && soft.contactRevision != 4) invalid("contact revision");
     if (soft.solverRevision < 1 || soft.solverRevision > 4) invalid("solver revision");
-    if (soft.failureRevision > 4) invalid("failure revision");
+    if (soft.failureRevision > 5) invalid("failure revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
         invalid("solver revisions 2 to 4 require the linear law");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
@@ -4129,7 +4129,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     if (input->failureRevision) params_.failureRevision = input->failureRevision;
     if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
         const std::string value(policy);
-        if (value != "1" && value != "2" && value != "3" && value != "4") invalid("failure revision");
+        if (value != "1" && value != "2" && value != "3" && value != "4" && value != "5") invalid("failure revision");
         params_.failureRevision = static_cast<std::uint32_t>(value[0] - '0');
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
@@ -4244,7 +4244,7 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
-    if (p.failureRevision != 4 && p.failureRevision != 3 && p.failureRevision != 2 &&
+    if (p.failureRevision != 5 && p.failureRevision != 4 && p.failureRevision != 3 && p.failureRevision != 2 &&
         (p.failureRevision != 1 || params_.failureRevision != 1))
         invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
@@ -5418,7 +5418,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
-        if (params.failureRevision < 2 || params.failureRevision > 4 || version < 9 || version > 17)
+        if (params.failureRevision < 2 || params.failureRevision > 5 || version < 9 || version > 17)
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
     }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)

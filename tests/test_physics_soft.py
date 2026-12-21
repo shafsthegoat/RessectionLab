@@ -1673,7 +1673,7 @@ def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_
     scene, world = _policy_world(3)
     assert world.soft.parameters['failureRevision'] == 1   # the environment overrides the scene on creation
     with pytest.raises(ValueError, match='failure revision'):
-        _policy_world(5)
+        _policy_world(6)
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '7')
     with pytest.raises(ValueError, match='failure revision'):
         native.World(scene)
@@ -1726,3 +1726,51 @@ def test_the_recorded_bleeding_step_does_not_fall_back_tick_after_tick():
           f'{rounds / max(solves, 1):.1f} rounds each, {fallbacks} fallbacks')
     assert solves > 30
     assert fallbacks <= 3
+
+
+# --- failure revision 5 counterparts of the failure-policy tests (S16) ----------------------------------------------
+
+def test_last_round_contact_change_stops_and_keeps_the_held_reaction_under_failure_revision_5():
+    # As test_last_round_contact_change_is_counted_as_unconverged (revision 3: the reaction is cleared), under 5 the
+    # stopped step's row keeps the reaction of the held field: stiffness x penetration at the entering displacement.
+    world, soft = coupon()
+    declare_all(soft, (8, 8, 8))
+    soft.set_parameters({'contactRounds': 1, 'failureRevision': 5})
+    soft.set_contacts('brain', np.array([[4., 4., 8.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+    world.tick()
+    report = soft.report('brain')
+    assert not report['converged'] and report['fallback'] and report['fallbackTicks'] == 1
+    uz = float(soft.displacement_at('brain', np.array([[4., 4., 8.]]))[0][2])
+    assert report['activeContacts'] == 1
+    assert report['contactForces'][0] == pytest.approx(.05 * (.1 + uz), rel=1e-12) and report['contactForces'][0] > 0.
+
+
+def test_failed_step_keeps_the_held_reaction_and_relaxes_held_strain_under_failure_revision_5():
+    # As test_failed_step_arrests_motion_and_relaxes_held_strain_for_the_whole_tick, under 5: the arrested step keeps
+    # the held field (no motion), its row carries the held field's reaction, and the Maxwell relaxation matches.
+    size = (4, 4, 4)
+    forces = []
+    for fail in (False, True):
+        world, soft = coupon(size, prony=PRONY)
+        soft.set_parameters({'failureRevision': 5})
+        declare_all(soft, size)
+        soft.sync(world)
+        rows = prescribe(soft, size, lambda x: (.01*x[2], 0., 0.))
+        world.tick()
+        before = soft.nodes('brain')['u'].copy()
+        if fail:
+            soft.set_parameters({'contactRounds': 1})
+            soft.set_contacts('brain', np.array([[2., 2., 4.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
+        world.tick()
+        report = soft.report('brain')
+        assert report['fallback'] == fail
+        if fail:
+            assert np.array_equal(soft.nodes('brain')['u'], before) and not np.any(soft.nodes('brain')['v'])
+            uz = float(soft.displacement_at('brain', np.array([[2., 2., 4.]]))[0][2])
+            assert report['contactForces'][0] == pytest.approx(.05 * (.1 + uz), rel=1e-12)
+            soft.set_parameters({'contactRounds': 24})
+            soft.set_contacts('brain', np.empty((0, 3)), np.empty((0, 3)), [], [])
+        world.tick()
+        assert soft.report('brain')['converged'] and soft.report('brain')['fallbackTicks'] == int(fail)
+        forces.append(top_force(soft, rows, size)[0])
+    assert forces[0] > 0. and forces[1] == pytest.approx(forces[0], rel=1e-8)

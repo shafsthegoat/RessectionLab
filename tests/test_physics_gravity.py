@@ -1753,7 +1753,7 @@ def _pressed_block(revision):
     return w, soft
 
 
-@pytest.mark.parametrize('revision', [3, 4])
+@pytest.mark.parametrize('revision', [3, 4, 5])
 def test_revision_4_keeps_the_held_reaction_after_a_stopped_step(revision):
     # A converged press, then a deeper one that one CG iteration cannot solve: the step stops (whole-step fallback).
     w, soft = _pressed_block(revision)
@@ -1818,7 +1818,7 @@ I1_BLEEDING = (ROOT / 'testcases/outputs/sandbox-20261220/i1/rec1440/rec/'
                '20261221T044710-surgical-d5eb65d8-30e1-414b-ae88-b8bf5d84abcd')
 
 
-@pytest.mark.parametrize('revision', [4])
+@pytest.mark.parametrize('revision', [4, 5])
 def test_the_recorded_bleeding_step_does_not_fall_back_tick_after_tick_under_failure_revision_4(revision):
     """Twin of test_physics_soft's strict expected failure with failure revision 4 (frozen local recording, optional)."""
     import pickle
