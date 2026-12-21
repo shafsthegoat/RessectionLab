@@ -1987,10 +1987,6 @@ def test_f6f_a_cut_growing_on_the_largest_real_vessel_stays_local_and_equals_the
     assert max(visits[1:]) <= 256 and visits[0] <= len(cells)
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    'I1 (December 21): an unsealed wound keeps the field awake (fluid.cpp after_families: `sourcing` is any unsealed wound) '
-    'even when its flow is zero; in the quiet 1440 session a tamponaded or exhausted wound kept the fluid family solving '
-    'every tick (0.5 to 2 ms) for the rest of the episode with nothing moving'))
 def test_a_wound_held_at_zero_flow_by_tamponade_lets_the_field_rest():
     """A venous wound under 20 mm of irrigant bleeds nothing (the back pressure exceeds the vessel's, as in the test above).
     With nothing else acting, the field comes to rest and skips its ticks. Work counters: substeps and CG iterations."""
@@ -2009,3 +2005,52 @@ def test_a_wound_held_at_zero_flow_by_tamponade_lets_the_field_rest():
           f'{sum(i for _, _, i in tail)}, at rest {world.fluid.at_rest}')
     assert max(flows[-200:]) == 0.
     assert world.fluid.at_rest and all(s for s, _, _ in tail)
+
+
+def f7_run(monkeypatch, awake, build, ticks, at=None):
+    """One world of ``build()`` run for ``ticks`` ticks, with the old rule (reference path ``fluid-wounds-awake``) or the
+    default; ``at`` maps tick numbers to a function of the world (an event). Returns per-tick bytes and work counters."""
+    base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p != 'fluid-wounds-awake']
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base + (['fluid-wounds-awake'] if awake else [])))
+    world = build()
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(base))
+    out, work = [], []
+    for t in range(ticks):
+        if at and t in at:
+            at[t](world)
+        world.tick()
+        timing = world.fluid.timing()
+        out.append(world.snapshot() if t % 8 == 0 else None)
+        work.append((timing['skipped'], timing['substeps'], timing['iterations']))
+    return world, out, work
+
+
+def test_f7_a_wound_that_flows_nothing_is_not_a_source_and_every_byte_is_the_same(monkeypatch):
+    """F7 item 3 (exact). A venous wound under irrigant bleeds nothing; an arterial wound is then cut off from its supply
+    (vessel pressure set to zero) in the middle of a pool and in a draining stream. With the old rule (any unsealed wound
+    keeps the field awake, reference path ``fluid-wounds-awake``) and the new one (only a wound that flows does) the whole
+    world archive is identical every 8 ticks and at the end (the wound's reports included); only the work differs: the
+    old rule runs a substep every tick, the new one none once the field rests."""
+    def tamponade():
+        world, shape = vessel_world(kind=2, numbers={'heartToSiteZMm': 115.})
+        cut(world, shape)
+        world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 7.5 + 20., 'irrigant')
+        return world
+
+    def stream():
+        world, shape = stream_world(mmhg=70.)
+        return world
+
+    for build, ticks, at, rests in ((tamponade, 300, None, True),
+                                    (stream, 700, {300: lambda w: w.fluid.set_vessel_pressure(0, 0.)}, False)):
+        old, old_bytes, old_work = f7_run(monkeypatch, True, build, ticks, at)
+        new, new_bytes, new_work = f7_run(monkeypatch, False, build, ticks, at)
+        assert old_bytes == new_bytes
+        assert old.digest() == new.digest() and old.snapshot() == new.snapshot()
+        assert [w['flowMm3PerS'] for w in old.fluid.wounds()] == [w['flowMm3PerS'] for w in new.fluid.wounds()]
+        # the stream's film is still draining 400 ticks after its supply stops: it is not at rest, both rules solve it
+        assert sum(n for _, n, _ in new_work) <= sum(n for _, n, _ in old_work)
+        if rests:
+            assert sum(n for _, n, _ in old_work[-100:]) > 0 and not any(s for s, _, _ in old_work[-100:])
+            assert all(s for s, _, _ in new_work[-100:]) and sum(n for _, n, _ in new_work[-100:]) == 0
+            assert new.fluid.at_rest and not old.fluid.at_rest

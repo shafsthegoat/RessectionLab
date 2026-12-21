@@ -433,6 +433,7 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
         sys_->cacheSources = names.find(",fluid-source-bfs,") == std::string::npos;
         damageLookup_ = names.find(",fluid-damage-lookup,") != std::string::npos;
         supplyRebuild_ = names.find(",fluid-supply-rebuild,") != std::string::npos;
+        woundsAwake_ = names.find(",fluid-wounds-awake,") != std::string::npos;
     }
     quantum_mm3_ = geo_->cellMm3 / (64. * QUANTA_PER_SAMPLE);
     const auto sp = scene_->spacing();
@@ -1152,9 +1153,21 @@ void Fluid::after_families(World& world, double dt) {
     const bool revisionMoved = world.find<MaterialGrid>()->revision() != restRevision_;
     const Geometry& geo = *geo_;
     bool active = !rest_ || revisionMoved || !displaced.empty();
-    // Sources and sinks this tick (a driven hand with a flow or a vacuum, an open wound) keep the field awake.
-    bool sourcing = std::any_of(wounds_.begin(), wounds_.end(), [](const Wound& w) { return !w.sealed; });
-    for (int slot = LEFT; slot <= RIGHT; ++slot) sourcing |= drives_liquid(world, slot);
+    // Sources and sinks this tick (a driven hand with a flow or a vacuum, a wound that flows) keep the field awake.
+    bool handsDrive = false;
+    for (int slot = LEFT; slot <= RIGHT; ++slot) handsDrive |= drives_liquid(world, slot);
+    const bool woundsOpen = std::any_of(wounds_.begin(), wounds_.end(), [](const Wound& w) { return !w.sealed; });
+    // F7 item 3. A wound that flows nothing is not a source: only a flowing wound keeps a field that would otherwise rest
+    // awake (reference path ``fluid-wounds-awake`` keeps the old rule, any unsealed wound). A zero step of the bleeding
+    // pass writes the reports (pressures, flow) exactly as the substep of an awake tick would, and books nothing, so a
+    // wound that sleeps reports the same bytes it reported when the field ran.
+    bool flowing = woundsOpen;
+    if (woundsOpen && !woundsAwake_ && !handsDrive && !active) {
+        bool ignored = false;
+        bleeding(world, 0., &ignored);
+        flowing = std::any_of(wounds_.begin(), wounds_.end(), [](const Wound& w) { return !w.sealed && w.flowMm3PerS > 0.; });
+    }
+    bool sourcing = handsDrive || flowing;
     if (!active && !sourcing) {
         touched_.clear();
         timing_.skipped = true;
@@ -1200,6 +1213,10 @@ void Fluid::after_families(World& world, double dt) {
     if (transport) end_system();
     timing_.substeps = substeps;
     velocity_ = vmax;
+    // The last evaluation of each wound says whether it still flows (the old rule: any unsealed wound does).
+    sourcing = handsDrive || (woundsOpen && (woundsAwake_ || std::any_of(wounds_.begin(), wounds_.end(), [](const Wound& w) {
+                                                return !w.sealed && w.flowMm3PerS > 0.;
+                                            })));
     rest_ = !moved && !sourcing;
     if (rest_ && deformEpoch_ == liquidEpoch_) {
         if (const auto* soft = world.find<Soft>()) {
