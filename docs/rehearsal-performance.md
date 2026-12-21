@@ -18020,3 +18020,83 @@ The local receipts are in `testcases/outputs/sandbox-20261220/a14/`
 under `final1440`, `final1050`, `pair1440`, `stills`, `alloc1440`,
 `alloc1050` and `replays`. Compression, checksum verification and
 external archiving remain pending.
+
+### Combined build on a quiet machine (I1, December 21)
+
+**What a surgeon would have met.** On the build of December 21 (`b1d75607`), the 10-minute mixed session had three interruptions.
+- A tool change sometimes drove the new instrument deep into the brain, or through the scalp from the side of the head, and left it there. The field then stuttered for up to a minute, at 5 to 20 ticks a second.
+- When a vessel bled beside the dura, the dura's solve failed and was thrown away on most ticks for several seconds.
+- Once a wound had been opened, it was never sealed, and the blood kept the liquid model busy until the next Reset.
+
+None of these is physics the rehearsal needs. The first is how far a Bring pushes. The second repeats a failed solve. The third is an unsealed wound and a full pool re-solved on every tick.
+
+**Receipts and conditions.**
+- **Explained sessions.** A14's two sessions of 03:44 and 03:55 EST (`a14/final1440`, `a14/final1050`). Export of `b1d75607`, native `f9a4dd40`. Start load 3.07 and 2.92, swap 0. Not marked indicative.
+- **Their renderer.** Both ran with `RESECTIONLAB_REFERENCE_PATHS=native-first-surface`, the renderer's opt-in direct path, which A14's launch script set. Their tick, tick-rate and per-family numbers do not depend on the renderer and stand. Their frame and latency numbers are the direct path's. The default worker-first renderer on a quiet machine with today's engine is NOT MEASURED.
+- **Per-family times.** These sessions' `session-trace.json` carries every tick's family times and soft counters under `latency.episodes[].native` (21,752 and 24,726 timed ticks). The attribution below reads those first.
+- **New recording.** I1 recorded the same 600 s 1440 × 900 session, seed 20261203, on a private export of `b1d75607` whose binary matches `f9a4dd40`. It also ran with `native-first-surface`. Programme PASS, indicative: load 4.29 → 5.74, swap 0. Worst 10 s window 9.5 ticks/s; worst frames 1 fps (direct path).
+- **Frozen workloads.** The four recorded episodes are in `testcases/outputs/sandbox-20261220/i1/rec1440/rec/`:
+  - `b818db51`: 12,524 ticks, final `sha256:6fb55de2…`
+  - `d5eb65d8`: 8,794 ticks, final `sha256:5e432823…`
+  - `35cf2665`: 1,537 ticks
+  - `98213f0d`: 15 ticks
+- **Replays.** Unpaced with per-family and per-region rows (`i1/tools/attrib.py` over `native_tick_trace.replay_once`). Both long replays reproduce their recorded digests.
+- **Comparison.** A13's sessions on `06170332` were restored from the external drive; all four files verified against `archive.sha256`.
+
+**Gates on the quiet sessions** (engine rows; frames on the direct path):
+
+| | 1440 × 900 | 1050 × 720 | A13 on `06170332` (load about 5) |
+|---|---:|---:|---:|
+| tick p95 | 31.8 ms | 36.9 ms | 23.5 / 21.0 ms |
+| mean tick rate | 36.5 /s | 38.6 /s | 39.6+ /s |
+| worst 10 s tick rate | 3.7 /s | 18.8 /s | 29.8 / 29.9 /s |
+| backlog | growing (+61 ticks/min) | not growing | not growing |
+| fallbacks, all ticks | 0 | 0 | (no counter) |
+| stroke and world-read lateness charged to ticks | 10 ms in total | 11 ms in total | (not charged) |
+
+The stroke-read charge of `19255f6e` is negligible. No soft fallback fired in either quiet session.
+
+**Attribution.** Family times are means per tick from the live trace. Region counters come from the replays of the I1 recording.
+
+| Stretch | What the hands were doing | Family, region and counters | Code condition | Physics or redundant | Commit | Measured with it on → off |
+|---|---|---|---|---|---|---|
+| (a) 1440, 470–540 s; I1 245–305 s | A refused irrigation Bring, then tool changes to the frazier suction and the CUSA. Each entered "via tool change", 17.85 mm inside the brain (A14). In I1 the CUSA was placed at the low lateral head and moved 27 s at 15 mm/s toward a stand-off at (−55.9, −1.7, 27.4) | soft 80.5 ms mean, 234 p95 (A14); contact 9 ms. I1: the scalp region solves 945 of 1,682 ticks at 4.8 rounds, 70 CG iterations and 1,368 anatomy rows, displaced 25.45 mm. 1 fallback | `physics_clearance.choose_surface` → `_yielding_way` (soft material yields along any length of way; `softMm` is counted but not bounded), used by the tool change's bring (`use-surgical.ts` `bring` → `engineSitePlan`) | redundant: a placement the user never asked for; the contact law does not stop a shaft in brain (`test_deep_cusa_on_prepared_start` reaches 25 mm) | `1bacc8c6` | Same command log without the 10 Bring commands (revisions 9,918–11,600): tick mean 33.5 → 5.6 ms, p95 92.0 → 6.1 ms, ticks over 25 ms 891 → 0, scalp solves 945 → 0, CG iterations 145,572 → 7,485. Failure revision 1 instead of 3: unchanged (native probe identical tick for tick) |
+| (b) 1050, 220–243 s and 248–259 s | Bipolar forceps, then the drill, brought by tool change into the field (bipolar 3.6 mm deep) | soft 29–50 ms a tick while the tool is in the field, 0.0 the tick after its withdrawal; each stretch starts with a rejected settle (#11, #12) | as (a): a tool left inside tissue. A tool at a 4 mm stand-off rests under revisions 1 and 3 (native probe: 0 solving ticks of 200) | redundant (placement) | `1bacc8c6` (A14's session was not recorded; inferred from the live trace and the probes) | not switched on this session |
+| (b) I1 bleeding step, 373–383 s | Frazier suction steering beside the vessel target, deep in a sulcus | DURA: 24-round contact cap; 39 fallbacks in 67 solves; 19 rounds and 734 iterations a tick; tick 97.5 ms | `soft.cpp` failure revision ≥ 2: a failed step is rolled back and `reject_trial` clears every row's active flag and pressure, so the next tick starts the same problem cold (review finding 4) | redundant repetition of a failed solve | `2a62a277`, `2a02a83f` | Failure revision 1 (070c6739's selection, transplanted into the recorded start): 44.6 ms, 7.6 rounds, 313 iterations, 64 of 67 converged, 0 fallbacks |
+| (b) 1050, 260–350 s | The opened wound bleeds; the pool grows | fluid 13–18 ms. I1 `d5eb65d8`: wound 1 at 77.2 mm³/s, never sealed. Fluid 0.55 → 7.5 ms as wet cells grow 155 → 2,118 and pressure nodes 341 → 2,862, at 2 substeps. With the pool full (held 1,722 mm³, the rest spilling) every tick still runs 185 CG iterations over 2,862 nodes (3.7 ms in the solve) | `fluid.cpp` `after_families`: the field is awake while any wound is unsealed, and the pressure solve starts afresh each substep | physics while the wound bleeds; re-solving an unchanged steady field is redundant | `be321e0f` (the step really opens a vessel), with the bipolar's "no heat delivered" leaving it unsealed | not switched |
+| (c) 1440, 170–300 s, idle hold windows | Grasp hold or placed retractor; CUSA resting | 7.2 ms a tick: soft 2.3 (brain awake every tick), fluid 1.9, cutting 1.4, publish 0.8, contact 0.6. Every tick publishes deformation (about 12,000 rows), temperature and coagulation (12,000–18,500 rows each, from the first bipolar heat to the end of the episode), pia rows and wounds | `soft.cpp` rest rule: `unloaded` requires no holds, loads or prescribed displacements, so a region under a grasp hold is solved every tick; fluid as above (an unsealed wound at zero flow keeps the field awake); the heat field republished in full | the hold: redundant once still; the heat field: pre-existing | Not between `fff1274b` and `b1d75607`: A14's `item1` on `fff1274b` has the same 7.1–7.7 ms split and 23–27 fps. A13 on `06170332`: soft at rest (0.0 ms), fluid 0.5 ms, tick 3.2 ms, 40–60 fps | not switched |
+| (d) 1440, idle and exchange p95 219–264 ms | The cranial drill (hard impact, drill, then idle) | soft median 60 ms, max 225, at revisions 5,914–6,009, 0–200 ticks after rejected settles #8 and #9; the exchange p95 is (a)'s frazier | rejected settle (failure revision ≥ 2) followed by an awake region, by timing only | not decided: I1's recording did not reproduce the drill stretch, and a drill at a stand-off rests under both revisions | `2a62a277` (candidate) | not switched |
+
+**A still tool keeps its region awake.** Native probes on the prepared start, outside the session:
+- The CUSA pressed 3 mm into the brain and left still for 60 s keeps the brain solving on every tick (1 round, 5 CG iterations, 2.85 ms).
+- The frazier suction 18 mm in solves every tick (36 iterations, 7.4 ms).
+- A bipolar or drill at a 4 mm stand-off rests.
+
+This is review finding 3: the contact rows come back with bitwise different poses, so S5's rest under unchanged rows never applies. It is pre-existing, and it is the brain's 2.3 ms in (c).
+
+**Renderer's share of (c).** In the hold windows the tick is healthy (40 ticks/s, p95 about 9 ms) but the direct-path sessions drew 23–27 frames a second.
+
+Engine side: an awake brain republishes about 12,000 deformation rows a tick, and the heat and coagulation fields about 15,000 rows each, on every tick. At `06170332` the same windows published no deformation and drew at 40–60 fps.
+
+Renderer side: the renderer unit replayed 2,050 recorded units of I1's 240–300 s through three renderers on one engine (`037e6fee`; `r1/runs/rp-{head,old,direct}`; instrumented, one run each). Mean and worst 10 s fps:
+
+| renderer | mean fps | worst 10 s fps | main thread | late units | load |
+|---|---:|---:|---:|---:|---:|
+| default worker-first (HEAD) | 40.8 | 26.9 | 618 ms/s | 35 | 5.0–6.1 |
+| `06170332`'s renderer | 34.1 | 28.7 | 604 ms/s | 1,373 | 3.2–2.6 |
+| opt-in direct path | 34.7 | 21.1 | 949 ms/s, 353 ms/s of it synchronous pose preparation | 1,908 | |
+
+The default renderer did not regress. The quiet sessions' frame numbers are the direct path's.
+
+**Reproducing tests** (strict expected failures on today's defaults; work counters, not time):
+- `tests/test_physics_surface_bring.py::test_a_bring_way_presses_no_more_than_a_few_millimetres_of_soft_tissue`: a pocket floor under 12 mm of cortex. The default rule's way crosses 12.50 mm of soft tissue (limit 3 mm): XFAIL. Under `bring-soft-yield` the Bring is refused: PASS.
+- `tests/test_physics_soft.py::test_the_recorded_bleeding_step_does_not_fall_back_tick_after_tick`: the frozen `d5eb65d8` recording (optional local data; skips without it). Dura fallbacks over revisions 1,380–1,450 must be at most 3: XFAIL with 39 fallbacks in 67 solves at 19 rounds.
+- `tests/test_physics_contact.py::test_real_start_a_still_pressed_tool_lets_the_brain_rest`: the CUSA pressed 3 mm into the brain of the prepared start and left still for 2,400 ticks (60 s, three times the slowest declared relaxation time). The brain must not solve in the last 400: XFAIL. The I1 probe of the same press solved on all of its last 1,200 still ticks, 1 round and 5 CG iterations, 2.85 ms each.
+- `tests/test_physics_fluid.py::test_a_wound_held_at_zero_flow_by_tamponade_lets_the_field_rest`: a venous wound under 20 mm of irrigant bleeds nothing; the field must come to rest and skip its ticks: XFAIL; 0 flow, yet 200 of the last 200 ticks run a substep and the field never rests.
+
+**Proposed fixes** (none made here; nothing existing deleted):
+1. Bring (`physics_clearance._yielding_way` and the tool change's `bring`; W1 and the control owner). A declared revision: a yielding way ends at the first soft contact with the light press of `cbbd69bd` (`steer` with `pressN`) instead of a move to a stand-off inside the tissue, or the way is refused past a stated `softMm`. `bring-soft-yield` and today's rule stay selectable.
+2. Failure revision 4 (`soft.cpp` `fallback`/`reject_trial`; S16). Keep the previous active set and reaction through a fallback, so a failed step is not repeated cold every tick. Accept a stalled settle whose passes converged as rest. Declared, opt-in, with revisions 1–3 selectable.
+3. Fluid (`fluid.cpp` `after_families`; the fluid owner). (i) Count as a source only wounds whose flow is above zero (to be shown byte-exact against today's path, or declared). (ii) Reuse the last pressure field as the start of a steady pool's solve: fewer iterations; a declared revision unless the bytes match.
+4. Rest under unchanged holds (`soft.cpp` prepare, `unloaded`; S16). Let a region rest under holds and loads that come back unchanged, as S5 lets it rest under unchanged contact rows. A declared revision.
+5. Publication (the publication owner). Republish temperature and coagulation only where a row changed by more than its published quantum: exact for the state, publication only.

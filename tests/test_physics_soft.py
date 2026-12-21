@@ -1677,3 +1677,52 @@ def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '7')
     with pytest.raises(ValueError, match='failure revision'):
         native.World(scene)
+
+
+# --- I1 (December 21): the bleeding step's dura on the frozen 1440 recording ------------------------------------------
+
+I1_BLEEDING = (ROOT / 'testcases/outputs/sandbox-20261220/i1/rec1440/rec/'
+               '20261221T044710-surgical-d5eb65d8-30e1-414b-ae88-b8bf5d84abcd')
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'I1 (December 21): under failure revision 3 (2a62a277, 2a02a83f) a failed regional solve is rolled back and its '
+    'contact state cleared (reject_trial), so the next tick starts the same problem cold and fails again: in the quiet '
+    '1440 recording the dura fell back on 39 of 67 solves at the 24-round cap (19 rounds, 734 CG iterations, 97.5 ms a '
+    'tick) while the frazier steered beside it; revision 1 converged 64 of 67 at 7.6 rounds, 44.6 ms'))
+def test_the_recorded_bleeding_step_does_not_fall_back_tick_after_tick():
+    """Frozen workload (optional local data): episode d5eb65d8 of the I1 session, replayed unpaced from its recorded start
+    and command log to revision 1,450. Work counters over revisions 1,380 to 1,450 (the frazier suction steering beside the
+    vessel target): dura fallbacks and contact rounds."""
+    import pickle
+    if not I1_BLEEDING.exists():
+        pytest.skip(f'frozen recording absent: {I1_BLEEDING}')
+    meta = json.loads((I1_BLEEDING / 'recording.json').read_text())
+    scene = native.Scene(*pickle.loads((I1_BLEEDING / 'scene.pkl').read_bytes()))
+    world = native.World(scene, meta['hands'], float(meta['rateHz']))
+    try:
+        if scene.digest != meta['sceneDigest']:
+            raise ValueError('scene digest differs')
+        world.restore((I1_BLEEDING / 'baseline.bin').read_bytes())
+    except (ValueError, RuntimeError) as error:   # a later scene or archive format: the frozen workload no longer applies as recorded
+        pytest.skip(f'the frozen recording does not restore on this build: {error}')
+    log = {}
+    for revision, seq, command in meta['log']:
+        log.setdefault(int(revision), []).append((int(seq), command))
+    fallbacks = solves = rounds = 0
+    for revision in range(1450):
+        for seq, command in log.get(revision, ()):
+            if command['command'] == 'setGoal':
+                world.set_goal(command['goal'], seq)
+            elif command['command'] == 'cancelGoal':
+                world.cancel_goal(command['slot'], seq, command.get('reason', ''))
+        world.tick()
+        if revision + 1 >= 1380:
+            report = world.soft.report('dura')
+            solves += bool(report['rounds'])
+            rounds += report['rounds']
+            fallbacks += bool(report.get('fallback'))
+    print(f'[I1 bleeding dura] failure revision {world.soft.parameters.get("failureRevision")}: {solves} solves, '
+          f'{rounds / max(solves, 1):.1f} rounds each, {fallbacks} fallbacks')
+    assert solves > 30
+    assert fallbacks <= 3

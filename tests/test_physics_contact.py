@@ -1261,3 +1261,25 @@ def test_contact_archives_reject_invalid_law_and_surface():
             with pytest.raises(ValueError, match='contact law revision'):
                 w.restore(bytes(data))
             assert w.snapshot() == baseline
+
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'I1 (December 21): a still tool resting in contact keeps its region solving every tick: the contact rows come back '
+    'with bitwise different poses (review finding 3), so the S5 rest under unchanged rows never applies; a CUSA pressed '
+    '3 mm into the brain and left still for 60 s solved on every one of the last 1,200 ticks (1 round, 5 CG iterations)'))
+def test_real_start_a_still_pressed_tool_lets_the_brain_rest():
+    """Work counter: brain regional solves (rounds) over the last 400 of 2,400 still ticks after a 3 mm press. The slowest
+    declared relaxation branch is 20 s (800 ticks); 2,000 ticks later the field must be at rest."""
+    engine, scene = _start('prepared')
+    point, outward = _site()
+    world = _world(engine, scene)
+    _press(world, point, outward, 3., 64)
+    solving = 0
+    for i in range(2400):
+        world.tick()
+        if i >= 2000:
+            solving += bool(world.soft.report('brain')['rounds'])
+    print(f'[I1 still press] brain solved on {solving} of the last 400 still ticks; load {os.getloadavg()[0]:.2f}')
+    assert solving == 0
+

@@ -1985,3 +1985,27 @@ def test_f6f_a_cut_growing_on_the_largest_real_vessel_stays_local_and_equals_the
         rebuild.append(ref.fluid.timing()['supplyVisits'])
     print(f'[F6f b] vessel-angiography-6, {len(fast.fluid.wounds())} wounds: visits per tick {visits}; full rebuild {rebuild}')
     assert max(visits[1:]) <= 256 and visits[0] <= len(cells)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    'I1 (December 21): an unsealed wound keeps the field awake (fluid.cpp after_families: `sourcing` is any unsealed wound) '
+    'even when its flow is zero; in the quiet 1440 session a tamponaded or exhausted wound kept the fluid family solving '
+    'every tick (0.5 to 2 ms) for the rest of the episode with nothing moving'))
+def test_a_wound_held_at_zero_flow_by_tamponade_lets_the_field_rest():
+    """A venous wound under 20 mm of irrigant bleeds nothing (the back pressure exceeds the vessel's, as in the test above).
+    With nothing else acting, the field comes to rest and skips its ticks. Work counters: substeps and CG iterations."""
+    world, shape = vessel_world(kind=2, numbers={'heartToSiteZMm': 115.})
+    cut(world, shape)
+    world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 7.5 + 20., 'irrigant')
+    flows, work = [], []
+    for _ in range(800):
+        world.tick()
+        flows.append(max((w['flowMm3PerS'] for w in world.fluid.wounds() if not w['sealed']), default=0.))
+        t = world.fluid.timing()
+        work.append((t['skipped'], t['substeps'], t['iterations']))
+    tail = work[-200:]
+    print(f'[I1 tamponade] open wounds {sum(not w["sealed"] for w in world.fluid.wounds())}, last flow {flows[-1]:.4f} mm^3/s, '
+          f'last 200 ticks: skipped {sum(s for s, _, _ in tail)}, substeps {sum(n for _, n, _ in tail)}, CG iterations '
+          f'{sum(i for _, _, i in tail)}, at rest {world.fluid.at_rest}')
+    assert max(flows[-200:]) == 0.
+    assert world.fluid.at_rest and all(s for s, _, _ in tail)

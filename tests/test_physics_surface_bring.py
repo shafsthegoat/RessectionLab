@@ -657,3 +657,48 @@ def test_a_tool_touching_bone_and_the_other_tool_names_both_and_a_tool_in_the_op
     both.posed_tool = lambda slot: deeper if slot == 'right' else mate_rows
     kinds = {c['kind']: c for c in pc.tool_contacts(scene2, geometry, both, 'right')}
     assert set(kinds) == {'stiff', 'tool'} and kinds['tool']['what'].startswith('left instrument') and kinds['tool']['depthMm'] <= 0.
+
+
+# --- I1 (December 21): how far a yielding way presses through soft tissue ------------------------------------------------------------------
+
+def _soft_crossed_mm(geometry, empty, standoff, axis, back_mm=pc.SWEEP_BACK_MM, step_mm=.25):
+    """Millimetres of the straight way from ``back_mm`` behind the stand-off to the stand-off whose axis point lies in material (an exact count on the
+    analytic lattice, not the planner's own ``softMm`` sum)."""
+    t = np.arange(0., back_mm + 1e-9, step_mm)
+    points = np.asarray(standoff, float) - np.outer(t, axis)
+    ijk = np.round(points - geometry.affine[:3, 3]).astype(int)
+    inside = np.all((ijk >= 0) & (ijk < np.array(geometry.shape)), axis=1)
+    labels = np.zeros(len(t), int)
+    labels[inside] = geometry.labels[tuple(ijk[inside].T)]
+    solid = (labels > 0) & ~empty(points)
+    return float(solid.sum() * step_mm)
+
+
+@pytest.mark.parametrize('rule', [pytest.param('soft-yield', marks=pytest.mark.xfail(strict=True, reason=(
+    'I1 (December 21): the soft-yield Bring (1bacc8c6, default) plans a way through any depth of soft tissue and leaves the contact law to stop the '
+    'tool, which on brain it does not; a tool change then parks the tool deep in the brain and the region solves 150-250 ms a tick (the 60 s '
+    'collapse of the quiet 1440 session at 470-540 s)'))), 'bring-soft-yield'])
+def test_a_bring_way_presses_no_more_than_a_few_millimetres_of_soft_tissue(rule, monkeypatch):
+    """A pocket whose floor is a tissue surface lies under a 12 mm roof of cortex. A Bring to its floor is either refused or its way crosses at most
+    ``LIMIT`` mm of soft tissue. The soft-yield rule (1bacc8c6) lets the tool go and leaves the contact law to stop it; on brain the hand's cap does not
+    stop a shaft before the stand-off (``test_deep_cusa_on_prepared_start`` reaches 25 mm). In the I1 session of December 21 a tool change brought the
+    suction 17.85 mm into the brain this way (and a CUSA through the scalp from the side of the head), and the brain then solved for 150 to 250 ms a tick
+    for 40 s. Work counter: the length of the planned way inside soft material."""
+    from resectionlab import reference_paths
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({rule}) if rule == 'bring-soft-yield' else frozenset())
+    LIMIT = 3.
+    def pocket(c):
+        return (np.abs(c[:, 0]) < 4.) & (np.abs(c[:, 1]) < 4.) & (c[:, 2] > -20.) & (c[:, 2] < -12.)
+    geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., 7, 0))
+    scene, world = _world(geometry, empty=pocket, radius=1.5)
+    chosen, tried, why = _choose(scene, geometry, world, [0., 0., -19.8])
+    if rule == 'soft-yield' and chosen is None:
+        pytest.fail(f'the soft-yield rule is expected to offer a way here: {why}')
+    if chosen is not None:
+        axis = np.asarray(chosen['axis'], float)
+        standoff = np.asarray(chosen['site'], float) - axis * pc.STANDOFF_MM
+        crossed = _soft_crossed_mm(geometry, pocket, standoff, axis)
+        print(f'[I1 bring] {rule}: way along {np.round(axis, 3)} yields {chosen.get("yields")}, crosses {crossed:.2f} mm of soft tissue')
+        assert crossed <= LIMIT
+    else:
+        assert rule == 'bring-soft-yield' and why.code == 'SURFACE_BLOCKED'
