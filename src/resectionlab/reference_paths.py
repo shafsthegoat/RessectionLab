@@ -19,8 +19,10 @@ blocks a way like any other and a pointed place no clear way reaches is refused;
 stops the tool where the tissue resists), while bone, dura and vessel still refuse.
 ``bring-soft-cap`` keeps the W1b version of a pointed Bring (the way goes on to the 4 mm stand-off and the hand's cap stops it) instead of ending it at the first touch of the soft
 material; a Bring the user did not point never takes a soft way (``press=False``).
-``bring-first-contact-stop`` (off by default) makes a Bring's last move end on the tick the hand's first contact report turns on (``NativeEpisodeRunner.contact_stop``): that report is the
-contact family's skin, inside the planner's own 0.7 mm tolerance, so with it on ordinary approaches were refused.
+With ``bring-first-contact-stop`` a Bring's move ends (``NativeEpisodeRunner.contact_stop``) when the hand's first contact is more than a graze: the tool is deeper than the planner's own 0.7 mm in the tissue as it is now,
+or in the grid at rest, or another tool is within the 1 mm margin (the contact family's own report is its skin, 0.0009 N, inside that tolerance, and refused ordinary approaches).
+``bring-first-contact-stop`` (off by default) declares the stop to the renderer, ``bring-first-contact-skin`` ends the move on that first report instead, and ``bring-clearance-python`` plans a Bring's
+way on the undeformed grid only, without the native way query (``way_query.cpp``) against the tissue as it is now.
 
 Sandbox Bring: ``sandbox-working-sites`` gathers registered sites one anchor at a time
 instead of using the native column index. Both paths run the same live clearance query.

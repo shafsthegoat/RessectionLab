@@ -737,7 +737,51 @@ def _soft_back(scene, geometry, world, instrument, standoff_pose, axis, back_mm,
     return outermost
 
 
-def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM, soft='block'):
+def label_name(geometry, label):
+    """The name of the scene region with this label."""
+    for region in geometry.regions:
+        if int(region['id']) == int(label):
+            return str(region.get('name', label))
+    return f'label {int(label)}'
+
+
+class NativeWay:
+    """The Bring's way checked against the tissue as it is now (W3, ``way_query.cpp``): one read-only sweep per rung on the tick thread at a tick boundary (a mailbox
+    request, like the stroke query; each sweep is its own request, so a Bring never holds a tick: the ticks between them run). At most ``MAX_SWEEPS`` sweeps a question;
+    past that the undeformed grid's answer stands. ``query(start, axis, quaternion, length, soft_yields)`` returns the native answer dict. The Python-only query stays
+    selectable (``RESECTIONLAB_REFERENCE_PATHS=bring-clearance-python``)."""
+    MAX_SWEEPS = 24
+
+    def __init__(self, query, budget=None):
+        self.query, self.budget = query, self.MAX_SWEEPS if budget is None else budget
+        self.sweeps, self.ms, self.confirmed, self.rejected, self.opened = 0, 0., 0, 0, 0
+
+    def sweep(self, standoff_pose, axis, back_mm):
+        if self.budget <= 0:
+            return None
+        self.budget -= 1
+        axis = np.asarray(axis, float)
+        position = np.asarray(standoff_pose['position'], float)
+        try:
+            answer = self.query(tuple(position - axis * back_mm), tuple(axis), tuple(standoff_pose['quaternion']), float(back_mm), False)
+        except Exception:   # the runner is stopping: the undeformed answer stands
+            return None
+        self.sweeps += 1
+        self.ms += float(answer.get('ms') or 0.)
+        return answer if answer.get('status') == 'ok' else None
+
+
+def _tissue_now(geometry, result, answer, back_mm):
+    """``result`` (the undeformed grid's) replaced by the native sweep's answer on the tissue as it is now."""
+    if answer['clear']:
+        return {**result, 'clear': True, 'blocker': None, 'at': None, 'blockerClass': None, 'minGapMm': answer['minGapMm'], 'deformed': True}
+    kind = answer['blockKind']
+    name = answer['name'] if kind == 'tool' else label_name(geometry, answer['label'])
+    return {**result, 'clear': False, 'blocker': name, 'at': float(back_mm) - float(answer['blockedAtMm']), 'blockerClass': kind,
+            'minGapMm': answer['minGapMm'], 'deformed': True}
+
+
+def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM, soft='block', native=None):
     """``approach_clearance`` and the material of the world: the sweep from ``back_mm`` behind the stand-off to the stand-off, blocked by another tool
     closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``ROUTE_PENETRATION_MM``. Soft material (brain, tumour,
     scalp) deeper than that blocks with ``soft='block'``; with ``soft='yield'`` what reaches more than ``SOFT_TOUCH_MM`` is only recorded with ``soft='yield'``, together with where the tool first touches it
@@ -771,8 +815,21 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
     touch_back = None
     if blocker is None and yields:
         touch_back = _soft_back(scene, geometry, world, instrument, standoff_pose, axis, back_mm, step_mm)
-    return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at,
-            'blockerClass': kind, 'yields': yields, 'softMm': soft_mm, 'touchBackMm': touch_back}
+    result = {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at,
+              'blockerClass': kind, 'yields': yields, 'softMm': soft_mm, 'touchBackMm': touch_back}
+    # The tissue as it is now (W3): a way the undeformed grid calls clear is confirmed, and one it blocks only by soft material is offered, to the native sweep.
+    if native is not None and soft == 'block' and (result['clear'] or result['blockerClass'] == 'soft'):
+        answer = native.sweep(standoff_pose, axis, back_mm)
+        if answer is not None:
+            now = _tissue_now(geometry, result, answer, back_mm)
+            if result['clear'] and not now['clear']:
+                native.rejected += 1
+            elif not result['clear'] and now['clear']:
+                native.opened += 1
+            else:
+                native.confirmed += 1
+            result = now
+    return result
 
 
 def surface_axes(normal, outward=None, previous=None):
@@ -849,7 +906,7 @@ def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, po
     return best
 
 
-def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None, *, press=True):
+def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None, *, press=True, native_way=None):
     """The pointed place as the hand's working point, and the way to it.
 
     Returns ``(chosen, tried, why)``: ``chosen`` has ``site`` (the point), ``axis`` (toward the tissue), ``normal``, ``tiltDeg`` (from the surface
@@ -872,7 +929,7 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
             break
         standoff = point - axis * STANDOFF_MM
         pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
-        result = surface_clearance(scene, geometry, world, instrument, pose, axis, others)
+        result = surface_clearance(scene, geometry, world, instrument, pose, axis, others, native=native_way)
         tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, **result})
         if not result['clear']:
             blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1

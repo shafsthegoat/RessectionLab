@@ -680,12 +680,34 @@ class NativeEpisodeRunner:
                 continue
             if not hand.get('contact'):
                 state['armed'] = True
-            elif state['armed']:
+            elif state['armed'] and self._beyond_graze(hand):
                 with self._lock:
                     if self._contact_stops.pop(hand['slot'], None) is None or self._stop is not None or self._runner is None:
                         continue
                     self._seq += 1
                     self._post_native(self._seq, [{'command': 'cancelGoal', 'slot': hand['slot'], 'reason': 'FIRST_CONTACT', 'internal': True}], None)
+
+    def _beyond_graze(self, hand):
+        """Whether a hand's first contact is more than a graze: the contact family reports contact at its skin (about 0.5 mm clear) and at a tenth of a millimetre of soft
+        penetration, but the surface query admits a way that reaches up to ``ROUTE_PENETRATION_MM`` into the grid's samples, so a tool sliding past a wall is not stopped by the
+        planner's own tolerance. The same geometry test as the planner, on the tissue as it is now: the way query at the hand's pose (length 0) blocks when stiff or soft material
+        lies deeper than that tolerance, or another tool is nearer than the clearance margin. A brain gives way to a tool at a few hundredths of a newton, so no force threshold can
+        say a tool has met it; the depth can. ``RESECTIONLAB_REFERENCE_PATHS=bring-first-contact-skin`` stops on the first report, as the first version did."""
+        runner = self._runner
+        if runner is None or not hasattr(runner, 'way_query') or reference_paths.use_reference('bring-first-contact-skin'):
+            return True
+        from . import physics_clearance as clearance
+        try:
+            # On the tissue as it is now (displaced since planning: a hold, a neighbour's retraction) and on the grid at rest (the planner's own geometry): a brain gives way to a tool
+            # at a few hundredths of a newton, so a tool ploughing through it is never deep in the DISPLACED samples; it is deep in the rest ones.
+            for deformed in (True, False):
+                answer = runner.way_query(hand['slot'], tuple(hand['position']), tuple(clearance.shaft_axis(hand['quaternion'])), tuple(hand['quaternion']), 0., .5,
+                                          clearance.CLEARANCE_MARGIN_MM, clearance.ROUTE_PENETRATION_MM, clearance.SOFT_TOUCH_MM, False, deformed)
+                if answer['status'] != 'ok' or not answer['clear']:
+                    return True
+        except Exception:   # the runner is stopping
+            return True
+        return False
 
     def _post_native(self, seq, commands, arrived):
         """Post ``commands`` (one mailbox command's native commands) under the lock: sequences stay in order."""
@@ -879,8 +901,9 @@ class NativeEpisodeRunner:
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).
             started_event['nativeWorld']['steerPress'] = True
-            # A move goal with parameters.stopOnContact ends at the hand's first contact (``contact_stop``). OFF by default: the first report is the contact family's skin (0.0009 N), inside
-            # the planner's own 0.7 mm tolerance, so ordinary approaches were refused; ``RESECTIONLAB_REFERENCE_PATHS=bring-first-contact-stop`` declares it.
+            # A move goal with parameters.stopOnContact ends when the hand's first contact is more than a graze (``contact_stop``, ``_beyond_graze``: the planner's own 0.7 mm test on the
+            # tissue as it is now and on the grid at rest). OFF by default (a session with it on collapsed in the retractor's hold; W3): ``bring-first-contact-stop`` declares it,
+            # ``bring-first-contact-skin`` then ends the move on the contact family's first report instead.
             started_event['nativeWorld']['stopOnContact'] = reference_paths.use_reference('bring-first-contact-stop')
             started_event['nativeWorld']['contactParameters'] = runner.contact_parameters
             started_event['nativeWorld']['sheetRevision'] = runner.sheet_revision
@@ -1663,10 +1686,17 @@ class _Publication:
             restored = time.perf_counter()
             # Exposure bodies moved off rest (flaps) are posed by the engine's state, not held by the world: the query meets them where they are drawn.
             self.engine.scene._displaced_bodies = physics_clearance.displaced_bodies(self.engine)
+            # The tissue as it is now: the ladder proposes on the undeformed grid, the native sweep (way_query.cpp, one mailbox request a rung) decides.
+            native_way = None
+            if hasattr(self.runner, 'way_query') and not reference_paths.use_reference('bring-clearance-python'):
+                native_way = physics_clearance.NativeWay(lambda start, axis, quaternion, length, yields: self.runner.way_query(
+                    slot, start, axis, quaternion, length, .5, physics_clearance.CLEARANCE_MARGIN_MM, physics_clearance.ROUTE_PENETRATION_MM,
+                    physics_clearance.SOFT_TOUCH_MM, yields))
             chosen, tried, why = physics_clearance.choose_surface(self.scene, self.engine.scene, world, slot, np.asarray(point, float),
-                                                                  None if outward is None else np.asarray(outward, float), roll, press=press)
+                                                                  None if outward is None else np.asarray(outward, float), roll, press=press, native_way=native_way)
+            self.way_stats = None if native_way is None else {'sweeps': native_way.sweeps, 'ms': round(native_way.ms, 1), 'rejected': native_way.rejected, 'opened': native_way.opened, 'confirmed': native_way.confirmed}
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
-                 'checked': len(tried)}
+                 'checked': len(tried), **({'tissueNow': self.way_stats} if getattr(self, 'way_stats', None) else {})}
         if chosen is None:
             return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],

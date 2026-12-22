@@ -896,9 +896,10 @@ def test_a_light_press_holds_the_contact_for_its_own_duration_creeps_by_less_tha
                     reason='native physics world or the prepared exposure absent (optional local data)')
 def test_a_bring_move_ends_on_the_tick_the_hand_first_touches_not_at_the_hands_cap(tmp_path):
     """A move goal with ``parameters.stopOnContact`` (a Bring's last move: the way was planned on the undeformed grid, the tissue may have moved since) is cancelled with reason
-    ``FIRST_CONTACT`` by the publication on the frame whose hand report first shows contact. Natively, on the prepared exposure, the CUSA driven 40 mm at Bring speed: the goal ends
-    cancelled, the hand stays within one frame's travel (and the publication's one-frame lag) of where it first touched, the reaction is far under the hand's 10 N cap, and the ticks over
-    the next two seconds stay cheap (the soft family's own counters are not on the frame: the tick's wall time is the bound here); without the flag the same move goes on."""
+    ``FIRST_CONTACT`` by the publication once the hand's contact is more than a graze: the tool is more than the planner's own 0.7 mm into the tissue as it is now (the contact
+    family reports contact at its skin, inside that tolerance, which refused ordinary approaches). Natively, on the prepared exposure, the CUSA driven 40 mm at Bring speed: the goal
+    ends cancelled past the first report, the penetration at the end is the tolerance plus the cancel's lag, the reaction is far under the hand's 10 N cap, and the ticks over the next
+    two seconds stay cheap (the soft family's own counters are not on the frame: the tick's wall time is the bound here); without the flag the same move goes on."""
     import time as _time
     from sandbox_start import SANDBOX_START
     from resectionlab.desktop_bridge import BridgeSession
@@ -933,7 +934,15 @@ def test_a_bring_move_ends_on_the_tick_the_hand_first_touches_not_at_the_hands_c
         end = hand()
         ended = next((e for e in events if e['kind'] == 'goal' and e.get('setSeq') == seq), None)
         assert ended is not None and ended['status'] == 'cancelled' and ended['reason'] == 'FIRST_CONTACT', ended
-        assert -.01 <= travel(end) - first <= 15. * 6 / 40. + .05, (first, travel(end))   # measured: the same tick (0.0002 mm); the bound is six ticks of travel at Bring speed past the first report
+        # the stop waits for more than a graze (the planner's own tolerance on the tissue as it is now), so it lands past the first report, within the depth plus the cancel's lag
+        assert 0. <= travel(end) - first <= 4., (first, travel(end))
+        # a brain gives way to a tool at a few hundredths of a newton: the tool is never deep in the DISPLACED samples, it is deep in the rest ones (the planner's own geometry)
+        shaft = tuple(pc.shaft_axis(end['quaternion']))
+        at_rest = runner._runner.way_query('right', tuple(end['position']), shaft, tuple(end['quaternion']), 0., .5, 1., .7, .1, False, False)
+        now = runner._runner.way_query('right', tuple(end['position']), shaft, tuple(end['quaternion']), 0.)
+        # the stop fires when the rest-state depth passes the tolerance; half a second later the released tool has eased back a little
+        assert at_rest['status'] == 'ok' and pc.ROUTE_PENETRATION_MM - .3 <= at_rest['maxSoftMm'] <= pc.ROUTE_PENETRATION_MM + 2., at_rest['maxSoftMm']
+        assert now['maxSoftMm'] < pc.ROUTE_PENETRATION_MM, now['maxSoftMm']
         assert float(np.linalg.norm(end['contactForceN'])) < 1., end['contactForceN']      # nowhere near the hand's cap of 10 N
         assert end['goal'] is None
         # the following two seconds: the soft family does not work hard (mean tick under 5 ms; the Python-side frame carries the wall time of every tick)
