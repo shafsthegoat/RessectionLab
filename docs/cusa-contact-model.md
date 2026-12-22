@@ -444,7 +444,7 @@ or the `removed` list directly, rather than capsule contact, still see a partly
 taken cell as whole until it is emptied (up to 1 mm of phantom tissue at a
 carved wall for them).
 
-With [cut-boundary transport revision 1](surgical-physics-v2.md#cut-boundary-transport-revision-1),
+With [cut-boundary transport revision 1](surgical-physics-v2/02-tube-wall-indentation-tubecontactrevision-1-hex8.md#cut-boundary-transport-revision-1),
 CUSA queries the retained V3 source owners from the first cut in the domain.
 The corner motion defines six tetrahedra per retained sub-cube. The midpoint
 of their common diagonal supplies the carving sample in RAS mm, and the
@@ -554,7 +554,7 @@ Each repeat compared 563,322,248 identical bytes across 255 changed chunk
 instances and 3,178 reused instances. These runs isolate extraction on recorded
 rows without opening projection. The live worker adds opening setup and
 projection, wall attributes, films and transfer to the renderer. Its pending-window
-measurements are in the [rehearsal performance guide](rehearsal-performance.md#tiered-renderer-admission-november-30-later).
+measurements are in the [rehearsal performance guide](rehearsal-performance/03-live-step-fixed-cost.md#tiered-renderer-admission-november-30-later).
 
 The [optional HDD](local-storage-ledger.md) contains `qc/renderer-wall-speed-20261201/`
 with `bench.mjs`, `bench-blur-nets.log`, `bench-current-gpu.log`, the baseline source
@@ -1697,7 +1697,7 @@ material ends in flat faces at voxel resolution that never meet the pia), and, b
 31 cortex and assumed-dura cells partly outside the drawn registered pia. Both are contactable material
 of the engine, not drawing faults, and neither is acceptable as a surface. The switch to v3 waits for a
 smooth boundary of material towards unlabelled space and for a rule covering the edge of the registered
-pia; see the [viewer guide](../desktop/src/viewer/README.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
+pia; see the [viewer guide](../desktop/src/viewer/docs/04-material-band-under-pia-clipped-v3-the-lamp-shad.md#material-band-under-pia-clipped-v3-the-lamp-shadow-and-wall-normals-december-11).
 A lateral move that brings the tube's outer wall onto a corridor wall stops with nothing to carve; under v3
 it now reports `TUBE_SIDE_CONTACT` instead of an aspiration in progress.
 

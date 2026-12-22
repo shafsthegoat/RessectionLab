@@ -4,7 +4,7 @@ What the persistent episode (stepping revision 3) publishes to the desktop, as i
 `src/resectionlab/surgical_live_loop.py`, `surgical_state_stream.py` and `surgical_material_boundary.py`, and decoded
 in `desktop/src/surgical-episode.ts`, `surgical-episode-run.ts` and `desktop/src/viewer/materialBoundarySurface.ts`.
 The base message contract (commands, POSE and FIELD framing, acknowledgement) is in
-[rehearsal performance](rehearsal-performance.md#the-episode-through-the-sidecar-message-contract-stable-pial-rows-and-measurements-december-11).
+[rehearsal performance](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#the-episode-through-the-sidecar-message-contract-stable-pial-rows-and-measurements-december-11).
 This page holds the additions of December 12 in three parts: the stream records, the cavity-wall rows under the
 label boundary as the renderer reads them, and the engine functions that produce the wall and its change journal.
 
@@ -194,7 +194,7 @@ cause bits, vessel cut 0/1). These are available to the view without a drawing o
 `started` adds `nativeWorld` (`schema: resectionlab.native-world-display.v1`, the world's one `gravityRasUnit` or
 null without a posture, and the carried `fields`). The desktop derives from these rows the records it already
 draws: `fluidBodiesV2` (level liquid, revision-4 container) and `vesselBleedingV1` (wound emitters at the wound's
-current position); see the [viewer contract](../desktop/src/viewer/README.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2).
+current position); see the [viewer contract](../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2).
 
 ### Latency stamps
 
@@ -323,7 +323,7 @@ receive columns, since that object is a proxy. The
 words for wet cells before the wall buffer can return to the decoder.
 The binary format and credit boundary are unchanged.
 The [episode tests](../desktop/tests/surgical-episode.test.mjs)
-check both lifetimes. [Storage measurements](rehearsal-performance.md#ordered-native-stream-storage-m2-december-15).
+check both lifetimes. [Storage measurements](rehearsal-performance/21-native-renderer-allocations-and-warmed-resets-m2.md#ordered-native-stream-storage-m2-december-15).
 
 For `label-wall-v1`, word 0 has the original label in bits 0–15, vacant in bit 16, and null markers at bits 17 (f), 18 (g), and 19 (carrier). Next come `S/4` words each of signed int8 f, g and carrier values. Null f and g bytes are +127 and null carrier bytes are −1. Width at n = 4 is 49 words. The decoded row is `[cell, label, vacant, f|null, g|null, carrier|null]`, with base64 byte arrays. Vacant rows, including those for displaced bodies, are in the same record. Carrier values are −1 for not carried, −2 for no carrier, or the fine-lattice offset index. Decode all packed bytes in little-endian order.
 
@@ -396,7 +396,7 @@ native lanes. `RESECTIONLAB_NATIVE_UNIT_WINDOW` selects the credit count (defaul
 * Native pipe timing rows are collected only with
   `RESSECTIONLAB_EPISODE_LATENCY=1`. END still reports every traced write.
   Untraced native writes keep no per-frame timing history. See the
-  [writer measurement](rehearsal-performance.md#native-session-memory-m1-december-15).
+  [writer measurement](rehearsal-performance/20-the-first-cut-and-the-install-credit.md#native-session-memory-m1-december-15).
 
 **Native UNIT buffer ownership.** The ordinary desktop sidecar may keep
 one receive buffer of at most 1 MiB. A subsequent UNIT of exactly the same
@@ -476,7 +476,7 @@ and keeps its own misses. Earlier traces retain their original gate.
   remain eligible. A goal event, cosmetic animation, progress
   message or locally predicted target never constitutes a response.
 
-See the [clean-session audit and per-class results](rehearsal-performance.md#native-renderer-tasks-and-first-response-a8-december-16).
+See the [clean-session audit and per-class results](rehearsal-performance/22-native-renderer-tasks-and-first-response-a8.md#native-renderer-tasks-and-first-response-a8-december-16).
 
 #### Separate lanes (native reference and earlier writers)
 
@@ -598,12 +598,12 @@ The started event, rates, timings and summary also carry
 initializations, including before tick one. Reset restores that count.
 A stop holds deformation for the entire step, arrests velocity, lets
 stress relax and counts strain exposure. No failed trial force or tear
-is applied. See [D2](rehearsal-performance.md#thin-stiff-layers-d2-december-20).
+is applied. See [D2](rehearsal-performance/28-free-deformable-pieces-p3c.md#thin-stiff-layers-d2-december-20).
 Restoring older archives gives revision 1, including historical errors.
 
 The started event's `nativeWorld.sheetRevision` reports the restored
 soft family's layer law. Revision 1 uses the original mean-dilatation
-elements. [Revision 2](rehearsal-performance.md#thin-stiff-layers-d2-december-20)
+elements. [Revision 2](rehearsal-performance/28-free-deformable-pieces-p3c.md#thin-stiff-layers-d2-december-20)
 also records the last converged anatomical contact pairs and their active
 flags in Soft archive 17. The optional free-piece law is independent.
 

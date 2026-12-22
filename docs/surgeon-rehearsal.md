@@ -33,7 +33,7 @@ Ranked work, highest first:
 7. Instruments that work at operative rates with two hands (N4).
 8. Interaction speed, which supports every item above.
 
-The gap ledger in [current status](current-status.md#operative-realism-gap-ledger)
+The gap ledger in [current status](current-status/02-real-time-engine-work.md#operative-realism-gap-ledger)
 records which of these are closed.
 
 The latest visibly excavating, active-suction example and precise local evidence
@@ -87,7 +87,7 @@ the lip. The recorded revision-3 instrument at #350 has its open end at the
 endpoint of the working capsule. The nearest corners of the two held
 cortical cells lie 0.65 and 1.05 mm beyond that plane after tissue
 displacement. No adjacent cell intersects the rendered bore or metal rim.
-The spring force and release describe a modeled hold across this gap. [Gap ledger](current-status.md#solid-tissue-and-vessel-wall-inspection)
+The spring force and release describe a modeled hold across this gap. [Gap ledger](current-status/03-solid-tissue-and-vessel-wall-inspection.md#solid-tissue-and-vessel-wall-inspection)
 
 The recovered V2 procedure cuts the scalp full thickness with a 22 mm blade along a horseshoe seam,
 stepping finely beside bone and re-cutting any attached column, gripped 4 mm

@@ -350,7 +350,7 @@ newtons, with its magnitude, witness count and preceding modeled penetration
 in millimeters. An unresolved contact tangent or numerically limited
 increment gives `passiveContactStatus` instead of a reaction. Held patches
 retain their independent spring estimates. See the matched registered
-indentation and release record in [Surgical physics V2](surgical-physics-v2.md#passive-dissector-indentation-on-registered-pia).
+indentation and release record in [Surgical physics V2](surgical-physics-v2/03-one-material-boundary-and-one-transport-removal.md#passive-dissector-indentation-on-registered-pia).
 
 ## Every instrument through the live episode (December 13)
 

@@ -39,7 +39,7 @@ contents and collaborator access limits; maintain that ledger when assets change
   relevant check. Name any inputs that check requires.
 - Keep the [feature and test map](docs/developer-guide.md#find-a-feature-and-its-tests)
   current when a workflow or its representative check changes. Update the
-  [topic index](AGENTS.md#documentation-by-topic) when adding, renaming or retiring
+  [topic index](docs/agent-index.md#documentation-by-topic) when adding, renaming or retiring
   a maintained guide. Check affected paths, heading links and commands.
 - Keep one home for each procedure. Link to it from the index, replace stale
   instructions in place and remove obsolete pointers. Put results and evidence

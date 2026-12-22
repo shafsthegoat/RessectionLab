@@ -1,0 +1,620 @@
+# Rehearsal performance · Sandbox mixed-tool performance (S12, December 19)
+
+Part of [Rehearsal performance](../rehearsal-performance.md).
+
+### Sandbox mixed-tool performance (S12, December 19)
+
+The target remains 40 Hz within 1% in every active 10 s, tick p95
+≤25 ms, ≥30 completed frames/s, and p95 below 100 ms from input to a
+visible physical response. Count outstanding debt, unexplained inputs,
+stale frames, pose and field disagreements, per-process growth, total
+footprint and warmed Reset separately. Run the same prepared start with
+the default native world and solver 1. No law override or rebaseline.
+
+**Implementation.** On arm64, each pair of independent rows of a
+double-precision block shares its loads. Each component keeps its
+original product and sum order. The terminal triangular solve uses
+disjoint slices of the existing smoother scratch and processes one
+node's three coordinates together. The worker pool acknowledges
+completed chunks once per worker, separates contended counters and
+parks between bursts. Neither the contact rounds nor the CG stopping
+criteria change. The single-piece embedding shortcut only applies
+when a nonempty element has exactly one possible owner. Split elements
+still search the retained samples.
+
+Contact transforms samples directly into the destination, walks saved
+planes in cell and sample order and sizes the face vectors before
+appending. Consecutive puncture rows for a cell and tool reuse the
+same sample distances until the next change of cell or tool. Heat
+stores six neighbour bits and a validity bit on existing thermal
+entries. A grid edit invalidates its centre and neighbours. Overflow,
+large edits and restore take the cold path. Damage updates merge the
+ordered maps. The heat, dose, injury and removal calculations keep the
+original order.
+
+The publisher retains one static view, keeps a sequence anchor and
+pending mail, and releases translated goal bookkeeping after emitting
+the complete frame. It joins typed columns into each section and
+combines the pose and field in the final packet allocation. The ordered
+consumer can adopt detached FULL columns. Later keyed merges allocate
+their own columns. This leaves the install credit, geometry dependency
+and GPU fence contracts intact.
+
+Compare to the original kernels by setting
+`RESECTIONLAB_REFERENCE_PATHS` to
+`soft-scalar-kernels,soft-search-single-piece,pool-per-task-completion,pool-yield,contact-copy-samples,cutting-per-row-puncture,cutting-scan-heat,fluid-damage-lookup`.
+The Python controls are `episode-copy-fields,episode-retain-mail`.
+Use `scripts/native_tick_trace.py RECORDING --replay --workers 4 --out REPORT.json`
+on each of the six S11 inputs, and `--native` on the prepared package
+for the independent thread trace. Keep all heavy jobs serial through
+`scripts/dev_job.py`.
+
+**App protocol.** With the built desktop, a warmed prepared package
+in `PACKAGE`, and a fresh `OUT` per run, use the following command at
+each size. Set `SIZE` to `1440x900` and `1050x720` in turn.
+
+```sh
+export RESSECTIONLAB_REQUIRE_WARM_OPEN=1 RESSECTIONLAB_REHEARSAL_TIMING=1
+export RESSECTIONLAB_STATE_STREAM=1 RESSECTIONLAB_EPISODE_LATENCY=1
+export RESSECTIONLAB_SOURCE_SURFACE_DIRS="$(dirname "$PACKAGE")"
+desktop/node_modules/.bin/electron desktop/electron/verify-live-practice.cjs \
+  "$PACKAGE" "$OUT" --sandbox --session --stepping r3-40 --size "$SIZE" \
+  --duration 600 --seed 20261203 --mixed-session
+node desktop/scripts/summarize-live-practice.mjs --text "$OUT"
+```
+
+The mixed run keeps the existing programme and deferred Resets. After
+the first pause and resume it selects the cranial drill through the tray,
+probes the accepted shaft line, presses W unpowered, and powers the
+feed at the observed limit. One further approach is allowed after the
+next cycle if the first did not reach the drive step. Check the evidence
+for a force stop, rotary removal and both liquid operations. A ray
+through a bone surface identifies the approach. The removal counts
+do not label the removed material. Irrigation alone cannot establish
+bleeding. Use `--reset-cycles 10` in place of `--mixed-session` for the
+warm-up and ten repeated cut and Reset cycles. Record motion separately
+with `--record` and exclude those runs from timing.
+
+Add `--contact-steps` to the mixed run for the contact clocks (R2,
+December 21). Once a retractor hold forms, the left hand gives 20 held
+steers. The hold-cut step then continues with about 30 s more of deeper
+CUSA strokes beside the retractor. `contactSteps` records each run of
+steers, with `holdKept`, and the loaded cut's strokes and seconds.
+The run also keeps four stills in `contactStills`: the first wet field
+after irrigation, the first loaded cut, the first bleeding step and the
+end. Each still records the view mode, the camera, the tool tips' projections,
+the fluid bodies (cells and their id range, volume, level, blood share) and
+the wounds. A still taken in a cut inspection is repeated in the working view.
+A class counts as sustained or loaded only while the hold was actually kept.
+
+The offline summary also sweeps both endpoints of every fully active
+10 s interval, including view probes. It uses clock-aligned native tick
+ends deduplicated by episode and revision, and GPU completion timestamps.
+It reports the nearest-rank tick p95 over the active samples. Check
+coverage against terminal tick counts and retain the original gate table.
+A missing clock correlation leaves the native window rate unmeasured.
+Use the first-visible physical meter and report unmatched inputs separately.
+The broader engine-response meter allows card changes.
+
+**Integrated results.** FAIL on the M2 Pro with 16 GB. S12 build
+`24577ea9` at base `d97f2a0f`, default native Sandbox, prepared
+PTNT_9458, recording off. The two runs were serial. The harness marked
+both indicative. One-minute load and swap in MiB were 3.15 → 5.85
+and 2865 → 2833, then 5.75 → 3.22 and 2833 → 2810. The start, end,
+paused and Reset intervals explain the difference between episode
+totals and active samples. Both stops were clean. A ping reached the
+stopped sidecar at teardown.
+
+| Measure | 1440 × 900 | 1050 × 720 |
+|---|---:|---:|
+| Elapsed seconds | 603.70 | 606.57 |
+| Active ticks / all episode ticks | 23,643 / 23,774 | 23,703 / 23,832 |
+| Session rate, ticks/s | 39.95 | 39.99 |
+| Active rolling 10 s range, ticks/s | FAIL 34.6–47.9 | FAIL 33.2–46.8 |
+| Active tick median / p95 / max, ms | FAIL 4.82 / 25.51 / 190.96 | FAIL 4.73 / 25.57 / 214.40 |
+| Fenced fps, session / minimum rolling 10 s | FAIL 40.41 / 29.7 | FAIL 44.02 / 25.8 |
+| First physical response matched / all inputs | 361 / 459 | 371 / 475 |
+| Physical p50 / p95 / max, ms | FAIL 106.4 / 1552.3 / 2093.1 | FAIL 101.5 / 1758.2 / 3603.0 |
+| First engine response including cards, p95 ms | FAIL 316.8 | FAIL 265.0 |
+| Lost / unexplained on physical meter | FAIL 0 / 9 | FAIL 0 / 12 |
+| Owed ticks, maximum / end of each episode | PASS 78 / 0 | PASS 65 / 0 |
+| Stale / metered frames | FAIL 1854 / 24196 (7.66%) | FAIL 2117 / 26406 (8.02%) |
+| Native tick Python entries, terminal reports | PASS 0 | PASS 0 |
+| Highest sampled total physical footprint, MiB | PASS 4501.1 | PASS 4438.1 |
+| Renderer / GPU / main / sidecar working-set growth, MiB/min | FAIL +44.47 / +0.51 / −0.80 / +7.76 | PASS +5.68 / −2.27 / −1.17 / −0.57 |
+| Pause and resume cycles | PASS 4/4 | PASS 5/5 |
+| Scheduled Resets, maximum settled ms | PASS 3/3, 888 | PASS 3/3, 1050 |
+
+The minimum at 1440 falls between fixed buckets. The fixed-window
+30.4 fps result alone would pass. Debt cleared, but bursts reached
+47.9 and 46.8 Hz while catching up. The stale meter also counts waits
+for newer geometry. Compare the actual wall revision with the
+publisher at the drawn pose separately.
+
+Both runs formed a brain retractor hold, cut beside it, left and
+revisited the damaged tissue, and passed the removal, hold, liquid,
+further cutting and Reset persistence checks. Some later strokes
+were blocked by the retractor. The first large-window lateral drill
+approach met an obstruction. The next reached the bone line. At
+1050 the first reached it. The observed unpowered stops were 3.65
+and 2.88 mm from the probed surface. Rotary removal followed in
+86 and 84 engine rows (4,130 and 4,495 sub-samples respectively).
+Neither receipt matched an explicit CONTACT_FORCE_LIMIT move row
+in the impact interval. Both strict mixed impact and drill checks
+therefore **FAIL**. The fluid phase delivered 127.0 and 103.5 mm³
+of irrigation. Neither recorded aspiration during that phase, so
+the dedicated liquid check **FAILS** even though later views show
+aspiration. All sampled liquid balances had zero residual quanta.
+Bleeding in these app sessions is **NOT MEASURED**.
+
+Physical p95 in ms by class was 1500 / 1359 for motion, 982 / 1078
+for cutting, 2080 / 2454 for exchange and 1766 / 1990 for placement.
+An exchange can update the instrument card long before its mesh
+is back in view. Hidden or off-screen tools and missing physical
+changes remain in the unexplained counts. No credit is given here
+for a card update. At 1440, matched first-visible inputs had p95
+worker time 69.4 ms and a 1600 ms p95 delay from the effect to a
+later pose used for visibility. These intervals can overlap.
+
+The independent event-boundary sweep found the slowest rate windows
+starting at 570.14 s during a held cut and 272.76 s during a hold.
+The slowest frame windows both fell during cutting. The native trace
+covered every episode tick and the maximum clock alignment errors were
+0.20 and 0.22 ms. Wall content matched at 23,833 and 26,121 drawn poses
+with publisher data. There were 363 and 285 frames without both sides
+of this comparison. For the field revision, 22,297 and 24,089 matched
+the pose revision exactly. The other 6 and 130 comparable pairs had
+no intervening content changes. Unsettled or missing samples prevent
+a universal zero-mismatch claim (**NOT MEASURED**). At 1050 the
+publisher also sent nonempty wound rows. A wound record alone gives
+no proof of nonzero blood flow.
+
+**Warmed Resets.** PASS on the Reset-specific measurements at
+1440 × 900. One warm-up plus ten cuts and Resets finished in 144.77 s.
+All eleven returned the original baseline digest, 600 previously
+removed cells, zero new removed sub-samples and no holds. Subsequent
+ticking gives each running state its own digest. The slowest warmed
+Reset settled in 838 ms. Post-warm-up footprint was 4076.3 MiB and
+the tenth ended at 4059.1 MiB (−17.2 MiB). No forced collection.
+The fixed-cycle process exited 2 on its general evidence check. It
+ended before the 600 s programme and also failed latency, stale
+geometry and working-set growth. Its measurements do not qualify
+a full session.
+
+**Publication and display.** The same 31,263-row temperature record
+encoded to 875,416 identical bytes by both paths. On this machine
+nine batches of 100 calls gave median 55.20 → 15.95 µs per record.
+Single-call peak allocations measured separately with tracemalloc
+were 2,627,028 → 876,473 bytes including the result. These figures
+cover record packing only. A 242-tick independent native call trace
+reported zero tick thread Python calls. The build reported zero
+Python symbols in physics objects.
+
+A recorded 1050 × 720 diagnostic showed the CUSA contacting tissue and
+a visible change in the cut. During the drill sequence the shaft went
+out of view and black patches appeared around the opening briefly.
+A proposed lazy CPU pose for atlas tiles was removed before both
+timed sessions. The patches recurred in the subsequent diagnostic
+with the original viewer path. The cause and visual fidelity of this
+sequence remain unresolved.
+
+**Frozen replay.** PASS for exact state. All six recordings used
+their original expectations. Each reports an exact digest and empty
+differing and extra sections. A permuted four-worker run restoring
+`94347450` at tick 500 matched again. This is unpaced tick cost.
+The last column uses the S9 model of a 25 ms release period, carrying
+all elapsed work forward. It does not measure completed app frames.
+
+| Recording | Load | Ticks | Tick p95 ms | Over 25 ms | Slowest modeled 10 s, ticks/s |
+|---|---:|---:|---:|---:|---:|
+| 4c1647b9 | 6.25 | 6313 | 38.74 | 692 | 9.2 |
+| 02d3d177 | 4.65 | 4546 | 20.21 | 101 | 39.6 |
+| cea67453 | 4.34 | 4469 | 18.99 | 72 | 39.6 |
+| afa3872c | 3.60 | 8227 | 18.47 | 195 | 37.8 |
+| bda8d72f | 3.44 | 7194 | 18.00 | 98 | 39.6 |
+| 94347450 | 3.44 | 937 | 6.40 | 0 | 40.0 |
+
+In total 1,158 of 31,686 ticks exceeded budget. The fresh HEAD
+build `9ec37d3c` on `4c1647b9` had p95 54.85 ms and 982 over
+budget (load 3.81, briefly sampled for profiling). The preferred
+comparison is two uninstrumented passes of the rebuilt extension
+with and without the reference selectors. These were single runs
+at differing load (7.64 → 6.25). The sample maximum increased.
+
+| 4c1647b9, four workers | Reference | Optimized |
+|---|---:|---:|
+| Total native tick time, s | 87.67 | 67.25 |
+| Tick p50 / p95 / max, ms | 4.10 / 51.69 / 259.17 | 3.80 / 38.74 / 296.29 |
+| Ticks over 25 ms / total excess ms | 941 / 28,249 | 692 / 20,533 |
+| Hold stationary, 707 ticks, p95 ms | 24.29 | 9.56 |
+| Hold with indentation, 598 ticks, p95 ms | 120.10 | 107.42 |
+| Hold with cutting, 545 ticks, p95 ms | 153.46 | 138.32 |
+| Mean cutting family / fluid / publication, ms | 2.72 / 0.46 / 1.27 | 0.67 / 0.21 / 0.75 |
+| Mean contact / soft solve, ms | 2.62 / 6.74 | 2.51 / 6.45 |
+| Hold with cutting, mean contact / soft solve, ms | 7.26 / 34.68 | 7.33 / 33.70 |
+
+Most of this gain came from cutting, heat and publication. Contact
+during held cuts was slightly slower in this comparison. The mean
+soft cost alone exceeded budget during these cuts. Changing contact
+sampling, changing the smoother or recycling a different initial
+iterate could change the recorded trajectory. None was used.
+
+The separate 1440 recording showed the loaded retractor, cutter
+advancing into the opening, and the remaining cavity after withdrawal.
+Both recordings were inspected locally and excluded from timing.
+The desktop type check, production build, and all 460 main, 1096
+renderer and 838 viewer tests passed.
+
+**Regression and coverage.** The full `tests/test_physics_*.py` and
+`tests/test_surgical_state_stream.py` run passed 471 tests and skipped
+seven. Six timing tests passed separately with
+`RESECTIONLAB_SOFT_PERF=1 RESECTIONLAB_CONTACT_PERF=1 RESECTIONLAB_CUTTING_PERF=1`.
+D1 stayed held out. The fast reference status checks preserved the
+recorded mix of passing, failing and unmeasured cases. This run did
+not requalify the slow reference set. The regression suite covers
+bleeding, interrupted contact, Pause and Resume, Reset, ordered
+publication and restore at each recorded tick in the cut, app and
+hold windows. The standalone soft checks reproduced the same bytes
+under different worker counts and order.
+
+With four workers, moving hold p95 was 7.9, 21.2 and 50.8 ms at
+1,223, 4,112 and 8,569 elements. The next tick after a cut took
+10.6, 24.6 and 58.3 ms. Standalone indentation, rest and bone
+sliding came in at 19.00, 12.48 and 4.70 ms p95. The separate
+79-tick prepared insertion measured 148.93 ms p95 with 139.34 ms
+in soft, 124.26 ms in CG and 2.23 ms in topology at their respective
+p95s. The four install ticks measured 128.08 ms wall p95. CUSA
+cortex cutting and scalpel scalp cutting measured 12.01 and 14.10 ms
+p95 in isolation. The isolated timings do not qualify the loaded
+mixed runs.
+
+The first completed non-stale GPU fence with matching pose, field
+and publisher wall in each warmed Reset was at revision one. The
+largest elapsed time from the **start of the Reset phase** to this
+fence was 916.3 ms, an upper bound since the phase starts before
+the click. In each mixed run the first of the consecutive Resets
+was replaced again before a comparable frame was recorded. Its
+settled interval is known, its visible interval **NOT MEASURED**.
+
+Local receipts are under `testcases/outputs/sandbox-20261214/s12/`.
+The two session directories are `full1440` and `full1050`. See
+`resets`, `fence-verify.log`, `pose2.log`, `trace.json`,
+`replay-table.log`, `regression.log` and `perf.log`. Compression with
+a digest check reduced this evidence from 963 to 113 MiB. The
+per-tick reports and session traces are gzip files. Restore a trace
+with `gzip -dk session-trace.json.gz` in its directory before running
+the offline summarizer again.
+
+After timing, the shared checkout acquired further changes to the
+ordered field consumer and displacement texture updates. Type checking
+and 93 affected desktop tests passed on the combined sources. The
+timings above apply to the earlier measured desktop bundle.
+
+### Sandbox solver and cut processing (S13, December 19)
+
+Follow the [S12 app protocol](#sandbox-mixed-tool-performance-s12-december-19)
+at both sizes with solver 1 and no law override. The opt-in mixed session
+now checks the unpowered drill's own steering sequence for a native
+force limit. A contact flag on an accepted pose also occurs on an ordinary
+touch. It cannot establish that the cap was reached. Rotary counts cover
+all material removed on the approach. The liquid check pairs the actual
+irrigation and Frazier application intervals in the same episode and
+cycle. The scissors approach uses a displayed vessel or a retained
+vessel sample projected onto the displayed field. It requires a cut,
+new native vessel damage, a new open wound with positive flow near the
+target and an increase in cumulative blood volume supplied. The field
+observer separately records a rise in the blood ledger with an open
+flowing wound from any tool. Failed approaches and missing evidence
+remain in the receipt. These exercises use ordinary tray and steering
+inputs. The programme still measures persistence on revisiting site A.
+
+**Native changes.** Each first Chebyshev increment can be written when
+the fine residual or restricted coarse right side is available. The last
+fine smoother writes one dot product per node. Component sums still visit
+nodes in order. The first orthogonalization candidate has no predecessors,
+so its operator product and energy are already available. The reductions
+reuse the direction buffer before its first use and the right side after
+the warm start and unloaded-component check. The sparse product assigns
+whole rows by block count on intermediate levels. The thread pool counts
+unclaimed tasks down. A worker acquires a task before reading the callback
+and publishes completion after its last access. The publisher only signals
+workers that may be asleep.
+
+The cutting family samples independent rows of the distance field against
+the same pre-edit deformation. Each task has room for one cell of points.
+Fragmentation retains all the points for the ordered stroke reduction.
+Tear distances already come from strain slabs. The grid edit stays on
+the tick thread after completion of all rows.
+
+For the previous passes, row scheduling, worker rendezvous and cut sampling,
+use `RESECTIONLAB_REFERENCE_PATHS=soft-cycle-passes,pool-locked-dispatch,cutting-serial-front`.
+For the earlier kernels include the S12 controls too. The new differential
+tests are in `tests/test_physics_soft.py` and `tests/test_physics_cutting.py`.
+The latter compares every tick through puncture, restore and reversed task
+order on four workers with serial sampling on one worker.
+
+**Loaded diagnostic.** In recording `4c1647b9` restore the state after tick
+4660 and replay the next 180 ticks. Retain every goal and publication.
+The uninterrupted replay and restored runs agreed on the final digest
+and the full sequence of initial and final residuals, iteration counts by
+round, convergence and active contact counts. All times below are ms.
+This slice isolates work during the cut and is separate from acceptance.
+
+| Same build, four workers | Mean tick | Tick p95 | Mean cutting | Mean soft | Mean CG |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S12 controls for the S13 changes | 78.38 | 145.65 | 6.09 | 60.57 | 47.57 |
+| S13 | 70.15 | 130.71 | 2.65 | 55.84 | 43.12 |
+
+Counting component activity over 2,565 solves showed 2.1% inactive fine
+block visits. No inactive-component skipping was added. Balancing sparse
+products only above 4,096 blocks took 76.23 ms against 75.34 ms with the
+original row schedule. Lowering the parallel threshold to 1,920 blocks
+gave 73.36 ms, then 73.60 and 73.64 ms bracketing a 76.36 ms control.
+A separate ThreadSanitizer run covered 105,000 pool dispatches, including
+sleep, changing worker counts and reversed order.
+
+**Geometry worker.** Fixed-size interior tiles reuse one 16³ work area.
+The stencil shares retained distance arrays with the edge cache. One
+16-bit mask per row records needed samples and another records which
+have owners. A sample at a fixed local coordinate in the same tile can
+only have its own grid cell as owner. Variable-size rim regions keep
+independent storage. The two trial runs and the integrated build matched
+all 223 A9 fresh-build hashes, including normals, tissue, depth and patch
+columns. Worker p95 on the 222 updates was 20.01 and 19.71 ms on the
+bracketing controls, 18.49 and 18.84 ms in the trial and 17.59 ms after
+integration. These are offline worker times.
+
+**Frozen workloads.** The S13 native build `4c00b9b4` at base
+`d97f2a0f` reproduced all six original digests. Of 31,686 ticks,
+665 exceeded 25 ms, down from 1,158 for S12. The permuted run with
+restore at 500 on `94347450` matched again. The standalone thread
+trace counted zero Python entries in 242 ticks.
+
+| Recording | Ticks | p95 ms | Over 25 ms | Slowest modeled 10 s, ticks/s |
+|---|---:|---:|---:|---:|
+| 4c1647b9 | 6313 | 29.28 | 474 | 10.8 |
+| 02d3d177 | 4546 | 15.98 | 24 | 39.8 |
+| cea67453 | 4469 | 15.34 | 32 | 39.8 |
+| afa3872c | 8227 | 15.21 | 102 | 39.8 |
+| bda8d72f | 7194 | 14.40 | 33 | 39.8 |
+| 94347450 | 937 | 5.97 | 0 | 40.0 |
+
+The separate four-worker run of `4c1647b9` with all three S13 reference
+selectors took 59.11 s of native time at load 2.97, against 55.23 s
+at load 3.31 enabled. Tick p95 was 31.21 and 29.28 ms respectively,
+with 560 and 474 ticks over budget. The earlier profiled HEAD result
+was 54.85 ms. Run load differed across these single passes.
+
+**Integrated results.** FAIL on M2 Pro, 16 GB, prepared PTNT_9458.
+The serial 600 s runs used seed 20261203, recording off, solver 1
+and the standard 40 Hz clock. Each row uses the same run at that size.
+The window sweep includes view probes and every fully active interval.
+The two trajectories diverged during drilling. Size alone cannot
+explain the timing difference.
+
+| Measure | 1440 × 900 | 1050 × 720 |
+|---|---:|---:|
+| Elapsed seconds | 611.11 | 600.08 |
+| Active ticks / all episode ticks | 6,915 / 6,999 | 23,541 / 23,673 |
+| Session rate, ticks/s | 11.37 | 40.00 |
+| Active rolling 10 s range, ticks/s | FAIL 2.0–40.4 | FAIL 36.5–43.5 |
+| Active tick median / p95 / max, ms | FAIL 3.48 / 465.14 / 492.89 | PASS 3.61 / 20.71 / 89.73 |
+| GPU-fenced fps, session / rolling minimum | FAIL 43.57 / 22.7 | FAIL 44.35 / 23.9 |
+| First physical response timed / all inputs | 134 / 178 | 383 / 503 |
+| Physical p50 / p95 / max, ms | FAIL 110.3 / 4272.5 / 30926.6 | FAIL 89.8 / 868.2 / 4207.4 |
+| Physical meter lost / unexplained | FAIL 0 / 2 | FAIL 0 / 11 |
+| Maximum owed ticks / trend, ticks per minute | FAIL 17,438 / +1918.99 | PASS 33 / +0.07 |
+| Stale / metered frames, 5% gate | PASS 1124 / 26671 (4.21%) | FAIL 1716 / 26380 (6.51%) |
+| Python calls on the native tick thread | PASS 0 | PASS 0 |
+| Highest sampled physical footprint, MiB | PASS 4545.2 | PASS 4338.1 |
+| Renderer / GPU / main / sidecar working-set growth, MiB/min | FAIL +27.86 / +1.77 / +2.98 / −30.75 | PASS −1.87 / −15.90 / +7.63 / −45.83 |
+| Pause and resume | PASS 1 | PASS 4 |
+| Scheduled Resets / maximum settled ms | NOT MEASURED 0/3 | PASS 3/3, 869 |
+
+The physical footprint samples, taken every 30 s, also warrant a
+per-process check. The post-initial renderer slopes were −10.32 and
++48.46 MiB/min. The remaining process slopes were at most +1.60.
+The 1050 renderer therefore fails the physical growth target even
+though the harness working-set trend passes. A fitted slope alone
+cannot establish a leak. The original harness still flags *any* stale
+frame, which fails in both runs. Few poses changed in the long stalls.
+
+In 26,612 and 26,162 comparable frames the installed wall matched
+the wall at the presented pose. The 3 and 29 field revision lags
+crossed only unchanged publications. There were 59 and 218 frames
+without a comparable wall and 1,154 and 1,751 unsettled field samples.
+Zero mismatches across *all* frames remains **NOT MEASURED**.
+The physical meter leaves two unexplained inputs at 1440, one
+hidden release and one off-screen steer. At 1050 it leaves four
+hidden, four off-screen and three applications without the requested
+physical change. Hand cards receive no credit.
+
+During the 1440 run the first rotary removal was at revision 5608.
+The field at 5609 showed an open flowing wound and 37.965 mm³ of
+new blood. The cumulative increase reached 27,884.351 mm³. On the
+1,527 ticks over budget, the fluid family alone took 457.29 s.
+The next tool exchanges and hold attempt stalled. The programme
+never reached a Reset boundary. At 1050 the blood ledger stayed
+at zero. Of 547 over-budget ticks, 309 were in cutting and 88
+in cutting with a hold. Soft and contact accounted for 10.66 and
+5.16 s respectively on over-budget ticks.
+
+Both sessions saw an unpowered force stop but neither matched it
+to the probed bone location. The paired impact and drill check
+**failed** at both sizes. The larger run removed 6,577 samples
+by rotary action, the smaller run zero. The first paired liquid
+exercise at 1440 irrigated 31.000 mm³ and aspirated 21.916 mm³.
+At 1050 irrigation was positive, aspiration zero. Neither session
+established a scissors-induced bleed. At both sizes the removed
+cells, hold and liquid persisted on leaving and returning to A.
+The vessel blocked further cutting there at 1440. Further removal
+after return was confirmed at 1050.
+
+At 1050 the cut worker and install times reached 76.5 and 53.1 ms
+p95, and waiting on prior credit reached 92.9 ms p95. These intervals
+can overlap. Off-screen travel is also material. One placement in the
+1440 run took 29.5 s to show the inserted tool. There were 1,131
+completed frames with the tip outside the view between the accepted
+placement and first visibility. The slow native clock amplified the
+time taken to travel the approach. The harness keeps these inputs.
+
+**Reset and visual checks.** Independent warm-up plus ten cut/Reset
+cycles per size reproduced the baseline every time. Maximum warmed
+settled times were 667.4 and 695.7 ms. From phase start to a non-stale
+GPU completion with matching pose, field and wall the maxima were
+706.9 and 725.6 ms. Footprint changed by −246.1 and −276.2 MiB
+from warm-up to cycle ten. In the smaller mixed run the second
+consecutive Reset replaced the first before a comparable fence,
+so the first visible interval is unknown. The other two were at
+most 934.5 ms. Separate recorded motion checks showed approach,
+removal and withdrawal at both sizes, including long periods with
+the tool out of view and close views of the openings. The short
+checks reached both matched impact and rotary removal. They do
+not qualify the timed sessions or resolve the S12 occlusion concern.
+
+S13 evidence is local under `testcases/outputs/sandbox-20261214/s13/`.
+See `table.log`, `compare-ref.log`, `audit.log`, `pose.log`,
+`full-phases.log`, `visible.log`, `fence.log`, `full1440`, `full1050`,
+`motion1440`, `motion1050`, `reset1440` and `reset1050`.
+
+**Regressions before the bleeding optimization.** The two Python
+runs passed 167 and 377 checks respectively. Two were skipped and ten
+were expected failures. This includes the six opt-in native timing
+checks. D1 remained held out. The checks on the fast physics reference
+cases require their recorded outcomes, including known failures. The
+slow cases were not requalified. The production desktop built and
+type checked. The final desktop counts were 465 Electron, 1,097
+renderer and 839 viewer tests passed.
+
+**Sustained bleeding follow-up.** A diagnostic uses the same prepared
+scene as `4c1647b9`. From its initial snapshot the existing external cut
+test API removes all remaining samples in vessel cells 3129168, 3128979
+and 3158652, then adds 0.5 mm³ of irrigant per cell. Run the default
+40 Hz physics unpaced, retaining all adaptive substeps. Restore after
+250 ticks and time ticks 251–276. This is a separate pressure workload.
+It cannot reproduce the interactive drill path or its wall time.
+Earlier probes of nearby venous cells opened wounds at negative
+effective pressure and supplied no blood. A prefilled arterial box
+supplied blood but did no iterative pressure work in the sampled ticks.
+
+The hot solve repeats two triangular sweeps and a matrix product. A
+pressure row now packs the six possible neighbours and their coefficients
+once per substep when at least 32 rows are coupled. Grouping by depth
+of the lower-triangular dependencies makes independent divisions
+available together. Every neighbour still contributes in face order,
+and reductions still visit the original node numbers in order. Zero
+padding reads a signed zero chosen separately for each operation.
+The factor, right sides, stopping rules and limiters stay unchanged.
+In the separate source search, the final geometry stays constant
+through the substeps. Up to four source cells reuse the ordered
+prefix of their breadth-first searches for this tick. Each deposit
+checks the current room again. The old search still handles extra
+roots and swept-solid displacement. The per-root depth limit is
+unchanged.
+
+| Same 26 ticks, mean ms | Whole tick | Fluid | Pressure CG | Sources |
+|---|---:|---:|---:|---:|
+| Pre-change build | 114.92 | 110.86 | 87.86 | 6.25 |
+| Source routing only | 107.86 | 103.73 | 86.24 | 0.81 |
+| Packed rows, original order | 116.65 | 112.66 | 89.92 | 6.03 |
+| Packed rows by depth | 71.02 | 66.91 | 43.40 | 6.15 |
+| Final build, both reference selectors | 106.41 | 102.38 | 79.63 | 6.08 |
+| Final build, both enabled | 63.81 | 59.75 | 41.81 | 0.78 |
+
+Use `RESECTIONLAB_REFERENCE_PATHS=fluid-scalar-pressure,fluid-source-bfs`
+to repeat the control. All variants reproduced the same final digest
+and the same per-tick counts. The final build also matched the control
+at each of 36 ticks including restore halfway through. There were
+52,416 iterations, 504 adaptive substeps and zero missing quanta.
+The checked-in differential test is
+`tests/test_physics_fluid.py::test_arterial_overflow_matches_reference_through_restore`.
+The independent native trace counted zero tick-thread Python calls
+in 242 ticks. Local diagnostic receipts include `artery.log`,
+`press-control.log`, `press-integrated.log` and `blood-exact.log`.
+
+**Final integrated rerun with the pressure and source changes.**
+Build `78fc8f7a` still **fails** acceptance. All six recording digests
+and the permuted restore matched again. Of 31,686 ticks, 655 exceeded
+25 ms. The loaded `4c1647b9` recording took 54.72 s of native time,
+with p95 29.06 ms and 467 over budget. The other five p95s ranged
+from 6.08 to 15.93 ms. All 71 fluid and fast reference checks passed.
+This last regression pass focused on the changed family. The broader
+suite above ran before the fluid edits.
+
+The two new full sessions used the same desktop, seed and measurement
+protocol. There was no blood increase in any of the eight episodes.
+These runs leave active bleeding under integrated load **NOT MEASURED**
+on the final build. The improvement on the controlled arterial workload
+cannot be inferred from the live session differences.
+
+| Final gate | 1440 × 900 | 1050 × 720 |
+|---|---:|---:|
+| Elapsed seconds | 601.85 | 600.69 |
+| Active ticks / all episode ticks | 23,615 / 23,744 | 23,489 / 23,625 |
+| Session ticks/s | 40.01 | 39.87 |
+| Rolling active 10 s range, ticks/s | FAIL 11.1–73.5 | FAIL 18.4–61.7 |
+| Active tick median / p95 / max, ms | FAIL 3.88 / 27.74 / 211.82 | PASS 4.41 / 20.90 / 279.75 |
+| Completed fps, session / minimum rolling 10 s | FAIL 40.84 / 20.7 | FAIL 42.87 / 29.2 |
+| Visible physical response timed / all inputs | 323 / 528 | 312 / 419 |
+| Physical p50 / p95 / max, ms | FAIL 125.0 / 1487.4 / 16355.8 | FAIL 94.3 / 1024.6 / 4208.2 |
+| Field meter lost / unexplained | FAIL 0 / 69 | FAIL 0 / 10 |
+| Maximum owed ticks / slope per minute / final | PASS 336 / −0.94 / 0 | PASS 216 / −0.37 / 0 |
+| Stale / metered frames | FAIL 2672 / 24390 (10.96%) | FAIL 1579 / 25541 (6.18%) |
+| Python entries in native ticks | PASS 0 | PASS 0 |
+| Peak sampled physical footprint, MiB | PASS 4468.1 | PASS 4440.1 |
+| Renderer / GPU / main / sidecar physical growth, MiB/min | FAIL +41.39 / +9.21 / +2.71 / −14.08 | FAIL +61.72 / +6.01 / +1.52 / +1.64 |
+| Renderer / GPU / main / sidecar working-set growth, MiB/min | FAIL +96.99 / +1.01 / +22.63 / −8.38 | PASS −33.72 / −13.51 / +2.44 / −43.21 |
+| Pause and Resume | PASS 4 | PASS 4 |
+| Mixed Resets, maximum settled ms | PASS 3/3, 810.5 | PASS 3/3, 872.1 |
+| Persistent removal, hold, liquid and further cutting | PASS | PASS |
+
+Neither run accumulated debt across the session. Both had large
+transient queues and caught up outside the 1% band. At 1050 the
+fixed-window minimum was 30.2 fps. Sweeping all windows caught a
+29.2 fps interval. On over-budget ticks soft mechanics consumed
+47.12 and 22.23 s, contact 8.21 and 4.61 s. The 1440 drill phase
+took 20 ticks, all over budget. The 1050 approach recorded 117
+over-budget ticks. The engine reported rotary removal of 476 and
+3,923 samples respectively. Neither force limit was matched to the
+probed bone surface. Paired irrigation and aspiration passed at
+both sizes. The scissors attempt at 1440 did not establish outflow,
+and the 1050 approach did not establish a closure on a vessel.
+
+Over 24,146 and 25,234 comparable GPU completions no wall differed
+from the published wall at the displayed pose. The 66 and 12 known
+field revision lags crossed only unchanged fields. There were 244
+and 307 unknown walls and 2,705 and 1,616 unknown field comparisons.
+The all-frame zero-mismatch gate remains **NOT MEASURED**. Among the
+1050 unexplained inputs a cancellation 0.9 ms before the Reset phase
+lacked an effect row. It remains unexplained. Off-screen and hidden
+tools account for all 40 preserved examples at 1440. For cuts the
+worker took 91.4 and 65.8 ms p95, installation 63.4 and 50.0 ms,
+and the prior-credit wait 106.4 and 96.3 ms. The p95 time from
+physical effect to GPU completion was 299.7 and 235.4 ms.
+
+Local receipts include `flow-table.log`, `flow-tests.log`,
+`trace-flow.json`, `flowrun1440`, `flowrun1050`, `flow-audit.log`,
+`flow-pose.log`, `flow-phase.log` and `flow-visible.log`. For a
+compressed trace use the S12 decompression command above.
+
+**Final warmed Resets and motion.** After one warm-up, ten repeated
+cut/Reset cycles restored the baseline every time at each size. The
+maximum times to settle were 676.7 and 701.8 ms. The first matching
+GPU completion at revision one came within 725.7 and 730.3 ms from
+phase start respectively. Total physical footprint changed from
+4,478.3 to 4,301.2 MiB and from 4,203.3 to 3,767.2 MiB. Both the
+time and retention gates **pass** on these dedicated runs. Each
+mixed run replaced its first Reset before a comparable frame. The
+other mixed Reset fences arrived within 975 ms. See `flow-fence.log`,
+`flowwarm1440` and `flowwarm1050`.
+
+Separate recordings of the final build at both sizes showed tool
+travel, changes to the cut and long periods with the working tool
+out of view. Black gaps appeared around the opening during the
+drill sequence in both recordings and persisted into later frames
+at 1050. The cause is unresolved. Frozen worker array hashes do
+not establish end-to-end visual fidelity. No cosmetic changes
+were made. See `flowmotion1440` and `flowmotion1050` for the
+diagnostic videos and sampled frames. These short runs are excluded
+from the performance table. The S13 reports and traces were
+compressed after verifying the uncompressed digest of each file.
