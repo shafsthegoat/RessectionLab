@@ -190,7 +190,7 @@ function summarizeLiveRender(trace, {start, end, slot = 'right', toRenderer = ep
   const simulation = {loops: loops.length, worldTicks: ticks, wallSeconds: round(wall), simulatedSeconds: round(simulated),
     worldTicksPerWallSecond: wall > 0 ? round(ticks / wall) : null, simulatedPerWallSecond: wall > 0 ? round(simulated / wall) : null,
     lagSeconds: stats(states.map(s => s.lagS))};
-  return {label, definitions: 'docs/rehearsal-performance.md#live-render-metrics-definitions', continuousRender, stateDelivery,
+  return {label, definitions: 'docs/rehearsal-performance/04-registered-cusa-after-source-covered-mesh-omissi.md#live-render-metrics-definitions', continuousRender, stateDelivery,
     visibleChange, inputToVisible, simulation, memory};
 }
 

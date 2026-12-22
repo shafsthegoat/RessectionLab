@@ -118,21 +118,21 @@ const trialSeed = Number(option('--seed') ?? 20261203);
 const scenario = argv.includes('--scenario');
 // --episode: one persistent stepping revision-3 episode through the production controls (live-episode-session.cjs).
 const episodeMode = argv.includes('--episode');
-// --sandbox: the Sandbox mode of Rehearse on a prepared start, driven through its production controls (live-episode-session.cjs sandbox()).
+// --sandbox: the Sandbox mode of Rehearse on a prepared start, driven through its production controls (live-sandbox-check.cjs sandbox()).
 const sandboxMode = argv.includes('--sandbox');
 // --sandbox --session --duration S [--seed N] [--record] [--steps b,c,...]: a free Sandbox session of minutes on the production controls,
-// measured with the episode meter and judged against the owner's gates (live-episode-session.cjs sandboxSession, live-scenario.cjs
+// measured with the episode meter and judged against the owner's gates (live-sandbox-session.cjs sandboxSession, live-scenario.cjs
 // evaluateSessionGates). --record writes one normal-speed MP4 of the window and is never a timed run. --steps runs only the named
 // programme steps of each cycle (a development aid: the gates then say what was not run).
 const sessionMode = argv.includes('--session');
 // --mixed-session adds a bounded unpowered bone impact and powered drill feed to the full Sandbox programme.
 const mixedSession = argv.includes('--mixed-session');
 // --sandbox --usability: bring to the working point (F), the depth cue and the two-hand sentences on the production controls
-// (live-episode-session.cjs sandboxUsability); a short run with stills, not a gate block.
+// (live-sandbox-bring.cjs sandboxUsability); a short run with stills, not a gate block.
 const usabilityMode = argv.includes('--usability');
-// --sandbox --bring-check intact|exposed: F (Bring) to places that are not registered cortex sites, timed, with stills (live-episode-session.cjs sandboxBring).
+// --sandbox --bring-check intact|exposed: F (Bring) to places that are not registered cortex sites, timed, with stills (live-sandbox-bring.cjs sandboxBring).
 const bringCheck = option('--bring-check');
-// --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (live-episode-session.cjs sandboxAccess).
+// --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (live-sandbox-access.cjs sandboxAccess).
 const accessCheck = option('--access-check');
 const sessionRecord = argv.includes('--record');
 const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
@@ -231,7 +231,9 @@ const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, conti
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   harnessSha256: hashFile(__filename),
-  ...(episodeMode ? {episodeHarnessSha256: hashFile(path.join(__dirname,'live-episode-session.cjs'))} : {}),
+  ...(episodeMode ? {episodeHarnessSha256: hashFile(path.join(__dirname,'live-episode-session.cjs')),
+    episodeHarnessParts: Object.fromEntries(fs.readdirSync(__dirname).filter(name => /^live-(session|sandbox)-.*\.cjs$/.test(name) && !name.endsWith('.test.cjs'))
+      .map(name => [name, hashFile(path.join(__dirname, name))]))} : {}),
   engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
