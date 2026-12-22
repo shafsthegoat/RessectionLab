@@ -24,6 +24,7 @@
 #include "soft.hpp"
 #include "runner.hpp"
 #include "stroke_query.hpp"
+#include "way_query.hpp"
 
 namespace py = pybind11;
 using namespace pybind11::literals;
@@ -619,6 +620,33 @@ ToolShape parse_tool(const py::dict& d) {
 
 py::tuple xyz(Vec3 v) { return py::make_tuple(v.x, v.y, v.z); }
 
+// The way query (way_query.hpp): the request from Python's arguments, and the answer as a dict.
+WayRequest way_request(const std::string& slot, std::array<double, 3> start, std::array<double, 3> axis, std::array<double, 4> quaternion,
+                       double length, double step, double tool_margin, double block, double touch, bool soft_yields, bool deformed) {
+    WayRequest q;
+    q.slot = parse_slot(slot);
+    q.start = {start[0], start[1], start[2]};
+    q.axis = {axis[0], axis[1], axis[2]};
+    q.quaternion = {quaternion[0], quaternion[1], quaternion[2], quaternion[3]};
+    q.lengthMm = length; q.stepMm = step; q.toolMarginMm = tool_margin; q.blockMm = block; q.touchMm = touch; q.softYields = soft_yields; q.deformed = deformed;
+    return q;
+}
+py::dict way_dict(const WayAnswer& a) {
+    py::dict d;
+    d["status"] = a.status == WayAnswer::Status::Ok ? "ok" : "refused";
+    d["reason"] = a.reason;
+    d["clear"] = a.clear;
+    d["blockKind"] = a.blockKind.empty() ? py::object(py::none()) : py::object(py::str(a.blockKind));
+    d["name"] = a.name; d["label"] = a.label; d["blockedAtMm"] = a.blockedAtMm;
+    d["firstSoftMm"] = a.firstSoftMm; d["firstSoftLabel"] = a.firstSoftLabel;
+    d["firstStiffMm"] = a.firstStiffMm; d["firstStiffLabel"] = a.firstStiffLabel;
+    d["maxSoftMm"] = a.maxSoftMm; d["maxStiffMm"] = a.maxStiffMm;
+    d["minGapMm"] = std::isinf(a.minGapMm) ? py::object(py::none()) : py::object(py::float_(a.minGapMm));
+    d["cells"] = a.cells; d["samples"] = a.samples; d["softSamples"] = a.softSamples; d["steps"] = a.steps; d["ms"] = a.ms;
+    d["phaseMs"] = std::vector<double>(a.phaseMs, a.phaseMs + 3);
+    return d;
+}
+
 void exact_solids(py::dict& d, const ToolShape& shape, const Pose& pose) {
     auto put = [&](const char* key, const Tube& t) {
         py::dict item;
@@ -989,6 +1017,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("tool_shape", [](const World& w, const std::string& slot) {
             return shape_dict(w.tool_shape(parse_slot(slot)));
         })
+        .def("way_query", [](const World& w, const std::string& slot, std::array<double, 3> start, std::array<double, 3> axis, std::array<double, 4> quaternion,
+                             double length, double step, double tool_margin, double block, double touch, bool soft_yields, bool deformed) {
+            return way_dict(way_query(w, way_request(slot, start, axis, quaternion, length, step, tool_margin, block, touch, soft_yields, deformed)));
+        }, py::arg("slot"), py::arg("start"), py::arg("axis"), py::arg("quaternion"), py::arg("length"), py::arg("step") = .5, py::arg("tool_margin") = 1.,
+           py::arg("block") = .7, py::arg("touch") = .1, py::arg("soft_yields") = false, py::arg("deformed") = true)
         .def("posed_tool", [](const World& w, const std::string& slot) {
             const auto i = parse_slot(slot);
             const auto pose = w.tool_pose(i);
@@ -2427,6 +2460,18 @@ PYBIND11_MODULE(_physics_cpp, m) {
             d["phaseMs"] = std::vector<double>(a.phaseMs, a.phaseMs + 5);
             return d;
         })
+        // The way query (way_query.hpp) on the tick thread at a tick boundary.
+        .def("way_query", [](Runner& r, const std::string& slot, std::array<double, 3> start, std::array<double, 3> axis, std::array<double, 4> quaternion,
+                             double length, double step, double tool_margin, double block, double touch, bool soft_yields, bool deformed) {
+            const WayRequest q = way_request(slot, start, axis, quaternion, length, step, tool_margin, block, touch, soft_yields, deformed);
+            WayAnswer a;
+            {
+                py::gil_scoped_release release;
+                r.read_world([&](const World& w) { a = way_query(w, q); });
+            }
+            return way_dict(a);
+        }, py::arg("slot"), py::arg("start"), py::arg("axis"), py::arg("quaternion"), py::arg("length"), py::arg("step") = .5, py::arg("tool_margin") = 1.,
+           py::arg("block") = .7, py::arg("touch") = .1, py::arg("soft_yields") = false, py::arg("deformed") = true)
         .def("digest", &Runner::digest, py::call_guard<py::gil_scoped_release>())
         .def("baseline", [](const Runner& r) { return py::bytes(r.baseline()); })
         .def("command_log", [](const Runner& r) {
