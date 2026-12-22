@@ -80,8 +80,8 @@ are recorded in the [cleanup execution record](cleanup-execution-20261116.md).
 These six original images provide compact examples from the newest presentation
 and native UI checks in the archived collection (3,978,011 bytes total):
 
-- [MRI segmentation presentation](../artifacts/desktop-renderer/medivis-fidelity-v2/mri-final/segmentation.png)
-- [CTA default presentation](../artifacts/desktop-renderer/medivis-fidelity-v2/cta-final/cta-polished-default.png)
+- [MRI segmentation presentation](https://github.com/shafsthegoat/RessectionLab/blob/d899102aefcbdb87c92b0fa25546f24b9b31949b/artifacts/desktop-renderer/medivis-fidelity-v2/mri-final/segmentation.png)
+- [CTA default presentation](https://github.com/shafsthegoat/RessectionLab/blob/d899102aefcbdb87c92b0fa25546f24b9b31949b/artifacts/desktop-renderer/medivis-fidelity-v2/cta-final/cta-polished-default.png)
 - [Selected routes, wide layout](../artifacts/electron-route-empty-state-v1/ucsf-selected-routes-wide.jpg)
 - [Selected routes, minimum layout](../artifacts/electron-route-empty-state-v1/ucsf-selected-routes-minimum.jpg)
 - [Population priors ready](../artifacts/electron-priors-v1/final-prior-ready.jpg)

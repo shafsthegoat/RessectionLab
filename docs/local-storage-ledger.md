@@ -399,3 +399,27 @@ With the HDD disconnected, retrieve a tracked file from the commit immediately
 before the cleanup with
 `git show '9b766cce5316b1da407e29c138f3819f465d837d:artifacts/<original-path>'`,
 or browse the [pre-cleanup artifact tree](https://github.com/shafsthegoat/RessectionLab/tree/9b766cce5316b1da407e29c138f3819f465d837d/artifacts).
+
+### December 22 cleanup
+
+The December 22 cleanup archived 182 more groups (2,728 files, 87.8 MB; 21.7 MB compressed): completed learning and
+mechanics runs, their repeated source snapshots, raw logs and superseded reviews that no code, test, manifest or
+maintained guide names. 181 were then removed from the tree; `dependency-notices-license-followup-v1` stays tracked. A
+full restore matched every file to its Git blob before the removal. `groups.txt` beside the archive lists the groups.
+
+```sh
+archive_dir='/Volumes/shafrir/old coding projects/RessectionLabData/archive/closed-evidence/tracked-research-artifacts-20261222-v1'
+python3 scripts/archive_historical_evidence.py restore \
+  --archive "$archive_dir/archive.tar.gz" \
+  --manifest "$archive_dir/manifest.json" \
+  --destination testcases/restored-tracked-research-artifacts-20261222
+```
+
+The archive SHA-256 is
+`5c05514fdc15b87490079523bfbe2239f907013e5a2155963fce2cf26dcca96d`.
+The manifest SHA-256 is
+`40b3ed5a401648614913593e484db83f7e1e79a9b9a175c8aa6effdabda9e6a9`.
+With the HDD disconnected, use
+`git show 'd899102aefcbdb87c92b0fa25546f24b9b31949b:artifacts/<original-path>'`, or browse the
+[artifact tree before this cleanup](https://github.com/shafsthegoat/RessectionLab/tree/d899102aefcbdb87c92b0fa25546f24b9b31949b/artifacts).
+Paths under `artifacts/` in the [experiment log](../EXPERIMENT_LOG.md) that are missing from the tree are in one of these archives.
