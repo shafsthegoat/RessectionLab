@@ -140,6 +140,8 @@ public:
     void setup(const Values& values, Pool& pool, bool ranksOnly = false, PatchInput* patch = nullptr);
     // y = A x (all dofs, fixed ones included as given).
     void apply(const std::vector<double>& x, std::vector<double>& y, Pool& pool) const;
+    // One independent V-cycle for the S18 coupled block preconditioner.
+    void precondition(std::vector<double>& r, std::vector<double>& z, Pool& pool, bool cold);
     // Solve A x = b on the free dofs, x holding the initial guess and the fixed values; ``history`` holds recent
     // solutions (same numbering), newest first.
     SolveReport solve(const std::vector<double>& b, std::vector<double>& x,

@@ -896,6 +896,7 @@ def test_real_start_hold_pulled_two_millimetres_at_the_registered_site():
 def test_real_start_bone_and_dura_faces_only_slide():
     engine, scene, point, outward, held, k = _start()
     world = _start_world(engine, scene)
+    world.soft.set_parameters({'couplingRevision': 1})
     soft = world.soft
     soft.declare('brain', point - outward * 6., (12., 12., 12.))
     soft.set_hold('brain', 1, held - outward * 4., held - outward * 4. + 2. * outward, 10 * k)
@@ -1930,7 +1931,6 @@ def s18_forces(w):
 
 
 @pytest.mark.parametrize('axis', [2, 0])
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_balance(axis):
     w = s18_world(edge=2, top=6)
     s18_fix(w, 'brain', np.eye(3)[axis]*.01, z=1.5, mask=4 if axis == 2 else 7)
@@ -1943,7 +1943,6 @@ def test_s18_balance(axis):
 
 
 @pytest.mark.parametrize('rotate', [False, True])
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_rigid_motion(rotate):
     w = s18_world(edge=2)
     errors = []
@@ -1964,7 +1963,6 @@ def test_s18_rigid_motion(rotate):
     assert max(errors) < 1e-10
 
 
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_interior_face():
     w = s18_world(edge=2, top=5)
     s18_fix(w, 'brain', [0., 0., .01])
@@ -1975,7 +1973,6 @@ def test_s18_interior_face():
     np.testing.assert_allclose(f, np.array([1., -1.])*KN*4*.01, atol=1e-10)
 
 
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_partial_centroid():
     w = s18_world(width=1, bottom=3, partial=True)
     s18_fix(w, 'brain', [0., 0., .01])
@@ -1989,7 +1986,6 @@ def test_s18_partial_centroid():
     assert (nodes[:, 0] @ f)/sum(f) == pytest.approx(1.75, abs=1e-9)
 
 
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_unloaded_follows():
     w = s18_world()
     s18_fix(w, 'dura', [0., 0., .01])
@@ -1999,7 +1995,6 @@ def test_s18_unloaded_follows():
 
 
 @pytest.mark.parametrize('edit', [False, True])
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_sleep_wake(edit):
     w = s18_world(edge=2, rho=(1040., 0.), gravity=.1)
     w.soft.set_submerged('brain', True)
@@ -2020,7 +2015,6 @@ def test_s18_sleep_wake(edit):
     assert r['converged'] and r['rounds'] > 0 and travel > (1e-8 if edit else .0009)
 
 
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_open_side_of_coupled_cell():
     # Hold dura still and move the opened floor onto it, then away. The intact side is also held still.
     active = []
@@ -2038,7 +2032,6 @@ def test_s18_open_side_of_coupled_cell():
     assert active[0] > 0. and active[1] == 0.
 
 
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_paired_stop():
     w = s18_world()
     s18_fix(w, 'brain', [0., 0., .01])
@@ -2051,7 +2044,6 @@ def test_s18_paired_stop():
         assert not np.any(w.soft.nodes(name)['u']) and not np.any(w.soft.nodes(name)['v'])
 
 
-@pytest.mark.skipif("RESECTIONLAB_TEST_COUPLING" not in os.environ, reason="opt-in until coupling 3 lands")
 def test_s18_driven_passivity():
     # Artificial 1 mm cube with mass chosen to put its rigid translation mode at 4 Hz (10 samples/cycle).
     # Check actuator work against kinetic + spring + uniaxial strain energy and impulse every tick.
@@ -2076,3 +2068,93 @@ def test_s18_driven_passivity():
         gain = max(gain, energy-work)
     print('max excess energy N mm, impulse residual N', gain, imbalance)
     assert gain <= 1e-10 and imbalance <= 1e-9
+
+
+def test_s18_tensile_release_is_irreversible_and_keeps_unilateral_contact():
+    # A displacement-controlled retractor draws a single cortical cell away from fixed dura.
+    w = s18_world(width=1, bottom=3, rho=(0., 1040.), gravity=.1)
+    s18_fix(w, 'dura', [0.]*3)
+    s18_fix(w, 'brain', [0., 0., -.34])
+    w.tick()
+    assert w.soft.report('dura')['couplingForceN'] == pytest.approx(.34*KN)
+    intact = w.snapshot()
+    s18_fix(w, 'brain', [0., 0., -.36])
+    w.tick()
+    assert w.soft.report('dura')['converged']
+    assert not w.soft.report('dura')['couplingNodes']
+    assert w.soft.report('dura')['couplingForceN'] == 0.
+    opened = w.snapshot()
+    for snap, attached in ((intact, True), (opened, False)):
+        w.restore(snap)
+        assert w.snapshot() == snap
+        s18_fix(w, 'brain', [0., 0., -.1])
+        w.tick()
+        assert bool(w.soft.report('dura')['couplingNodes']) == attached
+    s18_fix(w, 'brain', [0., 0., .03])
+    for _ in range(2):
+        w.tick()
+    r = w.soft.report('dura')
+    assert r['converged'] and not r['couplingNodes'] and r['anatomyForceN'] > 0.
+
+
+def test_s18_puncture_uses_only_held_pressure_on_a_whole_step_stop():
+    from test_physics_cutting import hands, probe, soft_block, steer
+
+    # Synthetic thresholds in MPa. With contact 1 each row represents (1 mm / 4)^2.
+    area = .25**2
+    threshold = 5e-5
+
+    def press(policy, strength=threshold):
+        scene = soft_block({'punctureStrengthMPa': strength}, tools=[probe()], tear=0.)
+        w = native.World(scene, hands(right=('probe', (8., 8., 10.6))))
+        w.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+        assert w.contact.parameters()['lawRevision'] == 1
+        w.soft.set_parameters({'contactRounds': 1, 'maxIterations': 1, 'failureRevision': policy})
+        steer(w, 'right', (0., 0., -3.))
+        for _ in range(60):
+            w.tick()
+            r = w.soft.report('brain')
+            damage = sum(bool(flags & 4) for flags in w.cutting.ledger()['lacerated'].values())
+            if r['fallback']:
+                assert r['solved'] and not r['converged']
+                assert not np.any(w.soft.nodes('brain')['u'])
+                return max(r['contactForces'], default=0.), damage
+            assert not damage
+        pytest.fail('probe never forced a whole-step stop')
+
+    assert press(3) == (0., 0)
+    force, cells = press(5)
+    print('held pressure row N, punctured cells', force, cells)
+    assert force/area > threshold and cells == 4
+    # Raising just the threshold must suppress puncture without changing the held force.
+    high_force, cells = press(5, 1e-3)
+    assert high_force == force and high_force/area < 1e-3 and cells == 0
+
+
+def test_s18_coupling_scene_declaration_and_archive_precedence(monkeypatch):
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_COUPLING', raising=False)
+    labels = np.zeros((3, 3, 3), np.uint16)
+    labels[1, 1, 1:3] = [1, 2]
+    regions = [dict(name=name, labels=[i+1], youngPa=[1e3], poissonRatio=.4, cellsPerElement=1)
+               for i, name in enumerate(S18_REGIONS)]
+
+    def scene(**declaration):
+        return native.Scene(labels, np.eye(4), [dict(id=i, material='soft_tissue') for i in (1, 2)], [],
+                            COUPLE_MATERIAL, dict(regions=regions, **declaration), [0., 0., 0.])
+
+    plain = scene()
+    declared = scene(couplingRevision=3, couplingNormalNPerMm3=.0039, couplingTangentialNPerMm3=.0224)
+    assert plain.digest != scene(couplingRevision=1).digest
+    assert declared.digest != scene(couplingRevision=3).digest
+    first = native.World(declared).soft.parameters
+    assert first['couplingRevision'] == 3 and first['couplingNormalNPerMm3'] == .0039
+    assert first['couplingTangentialNPerMm3'] == .0224
+    with pytest.raises(ValueError, match='coupling'):
+        scene(couplingRevision=4)
+    for old in (1, 2):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_COUPLING', str(old))
+        snap = native.World(declared).snapshot()
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_COUPLING', '3')
+        new = native.World(declared)
+        new.restore(snap)
+        assert new.soft.parameters['couplingRevision'] == old and new.snapshot() == snap

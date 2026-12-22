@@ -43,6 +43,9 @@
 // none, so a missing reaction does not drive the tool deeper. Revision 4 fails the frozen 120 degree off-plan scalp
 // incision (its accepted stalled dura settles change the trajectory). Failure revision 5 (new worlds) is revision 3 with
 // part (b) alone: stalled settles stay rejected. No unconverged step is committed under any revision.
+// The retained reaction can puncture under cutting.cpp's pressure and proximity tests. In the S18
+// synthetic probe, 56.90 microN over 0.0625 mm^2 is 910 Pa against an ASSUMED 50 Pa threshold.
+// Failure 3 cleared the same held reaction. No rejected trial force is used.
 // A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
 // A new world takes the scene's soft ``failureRevision`` (1 to 5; absent: 5) or RESECTIONLAB_NATIVE_FAILURE on creation.
@@ -110,6 +113,24 @@
 // solve (the partner displacements it used are archived) or the coupled set changed. Not represented: CSF volume or
 // flow, tension-only behaviour, dural border cells, traction failure of the tether. Requires linear law 1, solver 1,
 // contact 1 and no free soft (any failure policy).
+//
+// COUPLING 3 (S18, opt-in, model 20). Same region names, eligibility and solver restrictions as 2.
+// Both active pieces see one spring at each retained facing sub-square centre, even inside a coarse
+// element. Four equal weights reproduce the 16-centre products on full faces. Interpolate both fields
+// at the same physical point and scatter K times the difference with opposite signs and the transpose
+// weights. Use the entering dural polar rotation for n, frozen for the linear step like the Hex8 frame.
+// Solve both fields by PCG (one regional multigrid cycle per block, cross terms in the fine product).
+// With a projected rigid impact or a resting partner, alternate trial fields to a summed point-force
+// discrepancy <= 1e-10 N (ASSUMED numerical tolerance, 0 to 1e-10 N). Both commit or both stop.
+// As in 2, kn = 0.0126 N/mm^3 (human normal, Benko 2021, PMID 34020233), kt = 0.0117 N/mm^3
+// (bovine low-rate shear, Jin 2011, PMID 21087768). Comparison ranges 0.0039–0.061 and
+// 0.0117–0.0224 N/mm^3. ASSUMED effective thickness 1 mm (compare 1–2 mm), not a visible gap.
+// Jin 2007 (PMID 18278593), bovine normal traction, ultimate strain 0.35–0.93 as tabulated in
+// Bennion 2020, Table 3-3. ASSUMED transfer of the low end to this interface. Pulling cortex more
+// than 0.35 mm off intact dura at a point (0.35 times 1 mm) irreversibly opens that cell face to
+// unilateral contact. Re-solve before committing. Archive the released pairs. Human failure UNKNOWN.
+// Open rows sample the entering deformed partner once per step under the existing bearing/weight law.
+// No joint contact solve across open surfaces, fluid pressure, shear rupture, vessel or injury inference.
 //
 // ELEVATION. ``release_ties(region, box)`` releases the tied faces of the region's cells whose centres lie in the box
 // (an elevator lifting a layer off its attachment; archived). A released face no longer ties.
@@ -300,8 +321,10 @@ struct RegionReport {
     bool settleRejected = false, awakeAfterRejectedSettle = false, settleStallAccepted = false;
     // S16 coupling (revision 2): node-face springs, total spring force (N), largest partner travel since the last
     // solve (mm), whether that travel woke the region, and the time to evaluate the partner field (ms).
-    std::int32_t couplingNodes = 0;
-    double couplingForceN = 0., couplingTravelMm = 0., couplingMs = 0.;
+    // Revision 3 reports quadrature points, represented cell faces and joint PCG rounds.
+    // Joint iterations, CG milliseconds and inclusive coupling time occur on BOTH sides. Count once.
+    std::int32_t couplingNodes = 0, couplingFaces = 0, jointRounds = 0;
+    double couplingResidualN = 0., couplingForceN = 0., couplingTravelMm = 0., couplingMs = 0.;
     bool couplingWake = false;
     std::vector<Reaction> holds, loads, dirichlet;
     std::vector<double> contactForces;   // N along the normal, per contact row
@@ -332,7 +355,7 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 19;  // 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
+    static constexpr std::uint32_t VERSION = 20;  // 20: S18 joint coupling, 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
     // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
@@ -343,6 +366,7 @@ public:
         return params_.failureRevision >= 2 ? 18 : model_version();
     }
     std::uint32_t model_version() const {
+        if (params_.couplingRevision == 3) return 20;
         if (params_.couplingRevision == 2) return 19;
         if (params_.sheetRevision == 2) return 17;
         if (freeSoft_) return 16;

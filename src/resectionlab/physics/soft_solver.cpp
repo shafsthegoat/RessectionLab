@@ -1460,6 +1460,19 @@ void Solver::apply(const std::vector<double>& x, std::vector<double>& y, Pool& p
     impl_->spmv(impl_->levels[0], nullptr, x, y, false, pool);
 }
 
+void Solver::precondition(std::vector<double>& r, std::vector<double>& z, Pool& pool, bool cold) {
+    auto& I=*impl_;
+    auto& L=I.levels[0];
+    if (cold)
+        for (std::size_t l=0;l+1<I.levels.size();++l) Impl::conservative_bound(I.levels[l]);
+    r.swap(L.b);
+    I.inCycle=true;
+    I.vcycle(0,pool,false);
+    I.inCycle=false;
+    r.swap(L.b);
+    z=L.x;
+}
+
 // A small detached, massless fragment may have only one contact normal supporting six rigid modes.
 // Solve its actual rows by rank-revealing QR of A^T, choosing the solution nearest the previous
 // displacement in the unconstrained directions. No spring is added. Check every original row below,

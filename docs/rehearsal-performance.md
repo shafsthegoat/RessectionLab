@@ -18662,7 +18662,7 @@ At 1050 the sidecar-to-renderer clock offset shifts about 10 ms from the mailbox
 
 **Frozen before the repair.** On the private export of `1e29a1c6`,
 `RESECTIONLAB_TEST_COUPLING=2 python -m pytest tests/test_physics_soft.py -k s18 -s`
-fails all twelve cases. The new tests are opt-in until revision 3 lands.
+fails all twelve cases. The twelve cases now run by default against revision 3.
 The signed normal reactions were +9.80545 and −56.1362 µN (ratio 5.725),
 tangential +2.13983 and −46.1840 µN (21.583). A common translation
 generated 0.688 mN in motion, a common rotation still gave 0.373 mN at
@@ -18673,7 +18673,207 @@ including the edit that keeps the same corners. The opened side gave zero
 under compression and withdrawal. A failed dura step left brain committed.
 A 4 Hz drive at 40 Hz for 400 ticks produced no measured energy excess
 over actuator work but missed momentum balance by 74.52 µN (limit 1 nN).
-No change to the world or its defaults.
+
+**Revision 3 remains opt-in.** New worlds keep coupling 1 and failure 5.
+Use `soft.couplingRevision=3` in a scene, `world.soft.set_parameters` or
+`RESECTIONLAB_NATIVE_COUPLING=3` on creation. The scene can declare
+`couplingNormalNPerMm3` and `couplingTangentialNPerMm3`. Only explicit
+keys enter its digest. Model 20 records the two stiffnesses, partner
+samples and permanently released cell pairs inside the failure-policy
+wrapper. Restore follows the archive. Older models keep unilateral
+support or model 19's staggered coupling. As for 2, use linear law 1,
+solver 1, contact 1 and no free soft. Replay the same baseline with
+`--law-override coupling-1-atomic-5`, `coupling-2-atomic-5` or
+`coupling-3-atomic-5`. The earlier `coupling-2` still means failure 3.
+For frozen reference cases use `--coupling-revision 3 --fast`.
+
+**Spatial law.** For each neighbouring brain and dura cell, require
+static anatomy, both masks unchanged and both pieces active. For each
+retained facing sub-square, evaluate both elements at its centre, even
+if the face is inside one element. Scatter by the transpose shape
+weights. With relative displacement d, face area A and the entering
+dural polar rotation applied to the scan normal n, the energy is
+A [kt d·d + (kn − kt)(n·d)²] / 2. Forces at that same point cancel,
+including in the first moving tick. On full faces four points at
+±√5/8 of the voxel pitch reproduce the first three moments of the
+four-centre rule on each axis. This integrates the same bilinear trace
+products. Partial faces keep each retained centre. A cut, removal or
+ownership change breaks eligibility. A mixed cell excludes only the
+represented neighbour from contact. Open rows use the existing
+weight-bearing anatomy rule against retained samples of the entering
+deformed partner, with static proxies outside the active cover.
+They do not solve two-body collision jointly or continuously through
+the tick. This law adds no CSF pressure, fluid transport or visible gap.
+
+**Bound on traction.** Use the [human normal modulus](https://pubmed.ncbi.nlm.nih.gov/34020233/)
+of 12.6 kPa and the lowest-rate [bovine shear modulus](https://pubmed.ncbi.nlm.nih.gov/21087768/)
+of 11.73 kPa over an ASSUMED 1 mm, as in S16. Human normal data and
+the slower shear test are the basis for the choice. Transfer between
+species and large-strain extrapolation are ASSUMED. [Bovine normal
+traction](https://pubmed.ncbi.nlm.nih.gov/18278593/) was approximately
+linear to failure and rate dependent. [Bennion 2020, table 3-3](https://orca.cardiff.ac.uk/id/eprint/133632/1/2020BennionNJPhD.pdf#page=74)
+reports out-of-plane ultimate strain 0.35–0.93. The low end and the
+1 mm effective thickness are ASSUMED. Pulling cortex more than 0.35 mm
+off intact dura at any integration point opens that cell face
+irreversibly to unilateral contact. At the chosen kn that is 4.41 kPa
+just before release. The pair is solved again before acceptance. An
+arrest discards tentative releases. This is a simulator bound. Human
+failure and patient-specific thresholds remain UNKNOWN. There is no
+shear rupture law, bridging-vein prediction or injury diagnosis.
+
+**Time step.** Solve the two regions in one PCG recurrence with the
+existing relative tolerance (default 1e-8). The block-diagonal
+preconditioner applies each region's own multigrid V-cycle, including
+its spring self terms. The fine product applies both cross terms.
+For a projected rigid impact or resting partner, alternate trial fields
+until the sum of point force discrepancies is at most 1e-10 N (ASSUMED
+numerical gate). No history, velocity, strain dose or release advances
+from a discarded trial. Accept both regions or stop both. Joint settles
+use the same proximal passes and bounded retry as regional settles.
+Only failure 4 permits its existing converged flicker exception.
+
+**Forced stop and puncture.** `test_s18_puncture_uses_only_held_pressure_on_a_whole_step_stop`
+forces one contact round and one CG iteration. Failure 5 reports
+k times the positive penetration at the retained zero field.
+`Cutting::failure` compares pressure, then checks proximity to retained
+samples and the actual tool. Contact 1's 1 mm voxel and four samples
+per axis give (1/4)² = 0.0625 mm² per row. The largest row,
+56.89963 µN, gives 0.000910394 MPa or 910.394 Pa, 18.21 times the
+fixture's ASSUMED 50 Pa threshold (3.125 µN per row). One probe
+overlap lacerated four cells. Raising only the threshold to 1,000 Pa
+gave the same force and zero puncture. Failure 3 cleared the reaction
+and suppressed puncture on the same held overlap. A convergence gate
+would suppress real retained overlap too. Cutting stays unchanged.
+This synthetic threshold says nothing about clinical puncture strength.
+
+**Qualification.** Private export of `f683a2ac` plus the repair.
+[Gate table](simulator-qualification.md#joint-brain-dura-interface-s18-december-21).
+Soft 100 passed, gravity 76, cutting 43, four existing skips and one
+existing expected failure in total. The two fixtures checking the
+original sliding and pressure laws declare 1. No tolerance or expected
+result changed. The fast reference counts stayed 10 PASS, 4 FAIL,
+2 NOT MEASURED, 1 NOT GATEABLE. Zero Python calls on the native tick
+thread in 243 ticks. Fourteen original recordings reproduced every
+family and the full final digest (prefixes below). Longer runs were
+split at tick boundaries with exact archive checks on resume.
+
+| Recording | SHA-256 prefix | Recording | SHA-256 prefix |
+| --- | --- | --- | --- |
+| 02d3d177 | 1e624a95ac47 | 4c1647b9 | 93f1938e8ba7 |
+| 5889ed9f | d00381c7f2bc | 830c7a06 | 96225e068fb3 |
+| 94347450 | c7b0d883a4bf | a16cf20e | f2ea3dab5c80 |
+| afa3872c | c2a73c18a9fb | b818db51 | 6fb55de2c8c8 |
+| bda8d72f | 3b1edce23661 | c61b8715 | f9872c3cdfcc |
+| cafb93a8 | 15188e4025e2 | cea67453 | 1f0512dce9a7 |
+| d5eb65d8 | 5e4328235165 | f189ebd3 | 644a01a0fb83 |
+
+`7a77209e`, revision 3 with failure 5 from baseline, gave
+`5872ed0255c931723c786e83082ff2318b9b4bd09ba9424a3eb70f94d9eb940d`
+at tick 7,227 with 1, 2 (reversed, restore at 3,613), 4 and 6 workers.
+Each run counted ten numerical stops for brain and ten for dura.
+
+**Stretches.** Four workers, failure 5, no pacing. Held =
+`4c1647b9` 4,583–4,864, scissors = `7a77209e` 5,298–5,697.
+These switch laws on the same entering snapshot. Bipolar and
+transection select bipolar instrument ticks and scissors ticks with
+material removal in the whole `830c7a06` replay. The latter selection
+changes with the trajectory. Revision 3 resumed at 5,413 with exact
+snapshot equality. Linear p95 and worst sliding 10 s rate as in
+`native_replay_budget.py`, dash for a shorter paced segment.
+Load is the starting one-minute average and swap is used MB.
+
+| Stretch | Coupling | Ticks | Mean / p95 ms | Worst ticks/s | Load / swap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Held | 1 | 282 | 22.02 / 81.22 | — | 2.11 / 2520 |
+| Held | 2 | 282 | 20.84 / 35.98 | — | 2.24 / 2520 |
+| Held | 3 | 282 | 109.91 / 304.21 | 6.7 | 2.38 / 2520 |
+| Scissors | 1 | 400 | 45.38 / 131.13 | 10.5 | 2.88 / 2520 |
+| Scissors | 2 | 400 | 35.59 / 69.92 | 22.8 | 2.94 / 2520 |
+| Scissors | 3 | 400 | 70.39 / 208.12 | 5.4 | 3.24 / 2520 |
+| Bipolar | 1 | 1388 | 26.61 / 37.67 | 28.5 | 1.69 / 2520 |
+| Bipolar | 2 | 1388 | 8.10 / 18.72 | 39.8 | 3.09 / 2520 |
+| Bipolar | 3 | 1388 | 78.87 / 127.03 | 8.5 | 5.44 / 1659, 3.17 / 1651 |
+| Transection | 1 | 116 | 19.94 / 71.90 | — | 1.69 / 2520 |
+| Transection | 2 | 141 | 22.42 / 27.43 | — | 3.09 / 2520 |
+| Transection | 3 | 136 | 88.85 / 152.36 | 10.5 | 5.44 / 1659, 3.17 / 1651 |
+
+Mean counters per tick, including rest. B/D = brain/dura. Coupling 2
+counts separate corner targets (B/D), 3 counts common cell faces and
+quadrature points (faces/points). Anatomy rows are the remaining
+unilateral rows, separate from tool rows. Regional entries give
+rounds, CG iterations and CG iterations per round. Joint CG appears
+on both sides, so do not add the counts. In a release retry the
+counters describe the final trial, wall time includes discarded work.
+
+| Stretch / law | Elements B/D | Coupled | Anatomy rows B/D | Brain | Dura | Scalp rounds / CG / rows |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Held 1 | 1913/229 | — | 0/941 | 1.77, 27.76, 15.65 | 1.57, 66.47, 42.31 | 0.13/0.81/103 |
+| Held 2 | 1913/230 | 389/951 | 0/235 | 1.80, 27.68, 15.40 | 1.22, 71.01, 58.38 | 0.13/0.81/103 |
+| Held 3 | 1913/231 | 231/1232 | 0/818 | 4.85, 170.62, 35.15 | 4.86, 285.84, 58.79 | 0.14/0.89/103 |
+| Scissors 1 | 791/495 | — | 0/1590 | 1.02, 25.20, 24.70 | 4.94, 213.78, 43.28 | 2.23/12.29/905 |
+| Scissors 2 | 786/487 | 576/1571 | 0/510 | 1.14, 30.05, 26.42 | 2.81, 140.13, 49.78 | 2.17/11.87/931 |
+| Scissors 3 | 651/447 | 352/2083 | 0/1328 | 3.21, 96.88, 30.13 | 3.44, 148.46, 43.12 | 1.75/9.06/781 |
+| Bipolar 1 | 1485/331 | — | 0/1097 | 0.83, 6.63, 8.02 | 3.38, 193.61, 57.25 | 0/0/0 |
+| Bipolar 2 | 1389/310 | 439/1035 | 0/237 | 0.89, 8.59, 9.63 | 0.35, 15.19, 43.19 | 0/0/0 |
+| Bipolar 3 | 1389/310 | 250/1560 | 0/859 | 6.78, 50.25, 7.42 | 6.81, 291.09, 42.77 | 0/0/0 |
+| Transection 1 | 1191/396 | — | 0/1299 | 2.38, 31.63, 13.29 | 1.23, 55.09, 44.69 | 0.01/0.01/0 |
+| Transection 2 | 1237/392 | 515/1282 | 0/306 | 2.28, 29.46, 12.94 | 1.09, 100.59, 92.10 | 0.01/0.01/0 |
+| Transection 3 | 1212/393 | 308/1896 | 0/1088 | 2.96, 131.04, 44.33 | 2.91, 160.64, 55.17 | 0.02/0.02/0 |
+
+**Next step — the brain re-solved on every dural contact round.**
+The combined system used the regional multigrid hierarchies from the
+start. On the first eight held ticks alternating trials alone averaged
+232 ms (load 11.32, swap 3038 MB), the initial block solve 104.96 ms
+(2.67, 3728 MB). On the first eight scissors ticks those probes gave
+74.91 and 39.50 ms (15.75/3014 and 2.44/3728). Treat the comparison
+as indicative given the different loads. In the final full held stretch
+the joint branch took 962 rounds on 258 ticks, 39.32 CG iterations per
+round, across both regions. On scissors, 549 rounds on 281 ticks at
+34.09 iterations per round. The other ticks can use alternating solves
+or have no active seam. All three laws use the regional hierarchies.
+No condition estimate was measured. Investigate reusing the brain
+block and its response to interface loads while updating dural contact,
+checking the full coupled residual before accepting each step.
+
+The largest accepted point-force discrepancy summed over the interface
+was below 1e-10 N in all four selections. On held ticks 4,828, 4,834
+and 4,837 the alternating path exhausted 24 rounds at 4.24, 1.60 and
+1.29 times that limit. Both fields stopped. There were no paired stops
+on the other three selections. No partner breakdown of the remaining
+anatomy rows was attempted.
+
+**Sensitivity.** Four workers, first eight held and scissors ticks,
+same snapshots. Peak nodal brain displacement (mm) and peak sum of
+point-force magnitudes (mN), no stops. The stiffnesses are N/mm³.
+The normal low comparator follows the [S16 table](simulator-qualification.md#brain-dura-coupling-and-reduced-soft-problem-s16).
+The high comparator uses the [bovine quasi-static 61 kPa modulus](https://doi.org/10.1089/neu.2020.7288)
+over the same assumed thickness. The spread, particularly on held cut,
+is model uncertainty.
+
+| kn / kt | Held mm / mN | Scissors mm / mN |
+| --- | ---: | ---: |
+| 0.0039 / 0.0117 | 3.07938 / 32.118 | 0.01131 / 0.192 |
+| 0.0039 / 0.0224 | 1.25637 / 50.484 | 0.01122 / 0.232 |
+| 0.0126 / 0.0117 | 1.28324 / 38.261 | 0.01117 / 0.209 |
+| 0.0126 / 0.0224 | 1.31449 / 53.965 | 0.01110 / 0.239 |
+| 0.061 / 0.0117 | 1.62881 / 76.117 | 0.01097 / 0.314 |
+| 0.061 / 0.0224 | 2.03466 / 84.367 | 0.01093 / 0.321 |
+
+**What moves.** On the prepared start with dura opened, declare all
+three regions within 12 mm on each axis of the registered site. Use
+the nearest retained soft samples to points 0.3 mm below the site and
+4 and 8 mm sideways (sample offsets 0.19, 1.03, 2.01 mm). After 40
+idle ticks, place the grasp fixture's retractor 1.5 mm into cortex
+and hold 200 ticks. Sag is the inward projection before retraction.
+Motion is the norm of the change from that settled position.
+
+| Coupling | Inward sag at the three points, mm | Additional motion, mm | Retractor reaction, mN |
+| --- | --- | --- | ---: |
+| 1 | 0.04098, 0.03791, 0.03224 | 0.06660, 0.01528, 0.00639 | 0.2203 |
+| 3 | 0.04073, 0.03765, 0.03203 | 0.06739, 0.01522, 0.00624 | 0.2102 |
+
+Neither run stopped. This small difference on an already opened site
+does not validate large separations on intact dura.
 
 ### Accessibility demonstrated physically (X2, December 21)
 

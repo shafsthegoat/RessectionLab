@@ -1756,9 +1756,9 @@ def main(argv=None):
     parser.add_argument('--sheet-revision', type=int, choices=(1, 2),
                         default=int(os.environ.get('RESECTIONLAB_NATIVE_SHEET') or 1),
                         help='elastic dura and scalp, 1 for the original element, 2 for incompatible modes')
-    parser.add_argument('--coupling-revision', type=int, choices=(1, 2),
+    parser.add_argument('--coupling-revision', type=int, choices=(1, 2, 3),
                         default=int(os.environ.get('RESECTIONLAB_NATIVE_COUPLING') or 1),
-                        help='S16: 2 couples the brain and dura regions through the pia-arachnoid complex')
+                        help='brain and dura interface, 1 unilateral, 2 staggered, 3 joint with tensile release')
     parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4), default=1,
                         help='linear contact reference cases with the recorded solver (1) or factor solvers (3 and 4)')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
@@ -1771,10 +1771,10 @@ def main(argv=None):
         if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
             parser.error('sheet 2 uses the linear constitutive family with solver 1')
         args.out = str(Path(args.out) / 'sheet-2')
-    if args.coupling_revision == 2:
+    if args.coupling_revision >= 2:
         if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
-            parser.error('coupling 2 uses the linear constitutive family with solver 1')
-        args.out = str(Path(args.out) / 'coupling-2')
+            parser.error(f'coupling {args.coupling_revision} uses the linear constitutive family with solver 1')
+        args.out = str(Path(args.out) / f'coupling-{args.coupling_revision}')
     if SOLVER_REVISION == 3:
         if args.brain_law != 'linear-corotational' or (not args.merge and
                 (not args.cases or set(args.cases.split(',')) - {'A1d', 'A2b', 'A5', 'B1', 'B2', 'IND'})):

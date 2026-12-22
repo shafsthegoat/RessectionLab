@@ -972,6 +972,32 @@ Checks on the unit's build, before any tuning (`tests/test_physics_soft.py`):
 Coupling 2 stays opt-in: the transection of `830c7a06` still exceeds 25 ms at p95 under it (31.1 ms),
 and its own qualification row set is incomplete.
 
+#### Joint brain-dura interface (S18, December 21)
+
+[Model, measurements and limits](rehearsal-performance.md#coupling-made-sound-s18-december-21).
+**Opt-in** with `soft.couplingRevision=3` or `RESECTIONLAB_NATIVE_COUPLING=3`.
+New worlds keep coupling 1 and failure 5. Model 20 records the joint
+law and irreversible releases. The earlier `coupling-2` replay override
+retains failure 3. For failure 5 use `--law-override coupling-3-atomic-5`
+or the corresponding `coupling-1-atomic-5` and `coupling-2-atomic-5`.
+
+| Check on the private build of `f683a2ac` with S18 | Result |
+| --- | --- |
+| Frozen mechanics (`tests/test_physics_soft.py -k s18`) | **PASS** all 12 negative controls now pass. Signed normal and tangential ratios 1 within 1e-15. Common translation and rotation at most 1.60e-19 N. Interior reaction ±0.504 mN, partial centroid 1.75 mm. |
+| Wake, mixed contact and arrest | **PASS** sleeping brain moved 0.0009624 mm on lift, 0.000002195 mm on edit. Open side press/withdrawal 0.75/0 N. Neither field advanced on rejection. |
+| Passivity on driven coupon | **PASS** no measured excess energy over 400 ticks at 40 Hz, 4 Hz drive. Peak impulse discrepancy expressed as force 5.81e-18 N or less. |
+| Tensile bound | **PASS** attached at 0.34 mm, released at 0.36 mm, stays open after restore, carries compression. ASSUMED transfer of 0.35 strain from [bovine normal traction, range 0.35–0.93, table 3-3](https://orca.cardiff.ac.uk/id/eprint/133632/1/2020BennionNJPhD.pdf#page=74) times an ASSUMED 1 mm. Human failure UNKNOWN. |
+| Failure 5 and puncture | **PASS** 910.394 Pa on held geometry lacerated four cells at 50 Pa and none at 1,000 Pa (synthetic thresholds). Failure 3 cleared this reaction. |
+| Scene and archive | **PASS** declared keys enter the digest. Restore follows the archived law, including models preceding 20. |
+| Soft, gravity, cutting | **PASS** 100, 76 and 43 passed under coupling 3 where applicable. Four existing skips and one existing expected failure. Original sliding and pressure fixtures explicitly select 1. Columns within 0.38% of analytic, retractor hold passed. |
+| `scripts/physics_reference.py --coupling-revision 3 --fast` | **PASS** unchanged frozen counts of 10 PASS, 4 FAIL, 2 NOT MEASURED, 1 NOT GATEABLE. These cases do not validate the interface. |
+| Recorded laws | **PASS** 14/14 exact final digests, all families. |
+| `7a77209e` with coupling 3 and failure 5 | **PASS** 1, 2 reversed with restore at 3,613, 4 and 6 workers gave `5872ed0255c9` at 7,227. Ten stops per partner. |
+| Native tick gate | **PASS** zero Python calls on the tick thread and zero runner entries in 243 ticks. |
+| Stiffness sweep and opened-dura comparison | **PASS** measured all six stiffness combinations and three cortical samples. No clinical accuracy claim. |
+| 25 ms p95 and 39.6 ticks/s in every 10 s | **FAIL** held cut 304.21 ms and 6.7 ticks/s, scissors 208.12 ms and 5.4 ticks/s (load 2.38 and 3.24, swap 2520 MB). See the record for bipolar and transection. |
+| Residual row breakdown by opposing material | **NOT RUN** excluded at closeout. |
+
 #### Free deformable pieces (P3c)
 
 Frozen December 20 separately from A–E. Run [gravity](../tests/test_physics_gravity.py)

@@ -1685,7 +1685,7 @@ def test_sheet_pressure_survives_tangential_sliding_and_uses_both_declared_compl
     if soft_floor:
         regions.append(dict(name='brain', labels=[2], youngPa=[1e3], poissonRatio=.45, cellsPerElement=1))
     w = native.World(native.Scene(labels, np.eye(4), table, [], MATERIAL, {'regions': regions}, [0., 0., -G]))
-    w.soft.set_parameters({'sheetRevision': 2})
+    w.soft.set_parameters({'sheetRevision': 2, 'couplingRevision': 1})
     centre, half = [3.5, 3.5, 4.], [1.5] * 3
     w.soft.declare('dura', centre, half)
     stiffness = 25 * .25 / (1./70 + (1./.001 if soft_floor else 0.))

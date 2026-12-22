@@ -50,6 +50,7 @@ pressure over the nodes supporting the recorded surface (1 or 3), including resu
 ``solver-4`` factors small contact systems synchronously. Both report factor work per pass.
 ``atomic-4`` and ``atomic-5`` (S16 item 0) declare failure policy 4 or 5 on the recorded start (any tick);
 ``coupling-2`` (S16) the brain-dura coupling with failure policy 3.
+Use coupling-{1,2,3}-atomic-5 for each interface under failure policy 5.
 Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
@@ -380,6 +381,9 @@ def override_start(original, inputs, meta, override):
     Re-prime iff the recording already had active elements. A linear-law history
     cannot be read as Gauss-point stresses. Never modify a recording in place.
     """
+    if override in ('coupling-1-atomic-5', 'coupling-2-atomic-5', 'coupling-3-atomic-5'):
+        original.soft.set_parameters({'failureRevision': 5, 'couplingRevision': int(override.split('-')[1])})
+        return None, original.snapshot()
     if override in ('atomic-4', 'atomic-5', 'coupling-2'):
         # S16: failure policy 4 or 5, or the brain-dura coupling (soft model archive 19) with failure policy 3, on the
         # recorded start (any tick).
@@ -529,6 +533,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         metadata['rateHz'] = rate
         metadata['solverRevision'] = world.soft.parameters['solverRevision'] if world.soft is not None else None
         metadata['failureRevision'] = world.soft.parameters.get('failureRevision', 1) if world.soft is not None else None
+        metadata['couplingRevision'] = world.soft.parameters.get('couplingRevision', 1) if world.soft is not None else None
         metadata['sheetRevision'] = world.soft.parameters.get('sheetRevision', 1) if world.soft is not None else None
     by_revision = {}
     for revision, seq, command in meta['log']:
@@ -830,7 +835,8 @@ def main(argv=None):
     # S16 item 0: failure policy 4 is also selectable (``override_start`` handles it before the other laws).
     for action in parser._actions:
         if action.dest == 'law_override':
-            action.choices = (*action.choices, 'atomic-4', 'atomic-5', 'coupling-2')
+            action.choices = (*action.choices, 'atomic-4', 'atomic-5', 'coupling-2',
+                              'coupling-1-atomic-5', 'coupling-2-atomic-5', 'coupling-3-atomic-5')
     args = parser.parse_args(argv)
     if args.contact_history and (not args.replay or not 1 <= args.contact_history[0] <= args.contact_history[1]):
         parser.error('--contact-history requires --replay and 1 <= FIRST <= LAST')

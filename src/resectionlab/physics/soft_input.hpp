@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,6 +61,9 @@ struct SoftSceneInput {
     // 4: 3 with a converged flicker settle as rest, 5: 3 with the held reaction after a stop (soft.hpp).
     // RESECTIONLAB_NATIVE_FAILURE=1|2|3|4|5 overrides it on creation.
     std::uint32_t failureRevision = 0;
+    // Absent keys contribute no bytes to a legacy scene. See COUPLING in soft.hpp.
+    std::optional<std::uint32_t> couplingRevision;
+    std::optional<double> couplingNormalNPerMm3, couplingTangentialNPerMm3;
 };
 
 // Validation (throws std::invalid_argument) and the scene digest's bytes of the soft inputs (defined in soft.cpp).

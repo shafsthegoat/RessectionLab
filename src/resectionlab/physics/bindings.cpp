@@ -577,6 +577,9 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
     }
     if (d.contains("contactRevision")) soft.contactRevision = d["contactRevision"].cast<std::uint32_t>();
     if (d.contains("solverRevision")) soft.solverRevision = d["solverRevision"].cast<std::uint32_t>();
+    if (d.contains("couplingRevision")) soft.couplingRevision = d["couplingRevision"].cast<std::uint32_t>();
+    if (d.contains("couplingNormalNPerMm3")) soft.couplingNormalNPerMm3 = d["couplingNormalNPerMm3"].cast<double>();
+    if (d.contains("couplingTangentialNPerMm3")) soft.couplingTangentialNPerMm3 = d["couplingTangentialNPerMm3"].cast<double>();
     if (d.contains("failureRevision")) soft.failureRevision = d["failureRevision"].cast<std::uint32_t>();
     if (d.contains("pialVertices") && !d["pialVertices"].is_none()) {
         auto v = py::array_t<std::uint32_t, py::array::c_style | py::array::forcecast>::ensure(d["pialVertices"]);
@@ -1669,6 +1672,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["anatomyMs"] = r.anatomyMs;
                 d["coldRestarts"] = r.coldRestarts; d["settleRejected"] = r.settleRejected;
                 d["settleStallAccepted"] = r.settleStallAccepted; d["awakeAfterRejectedSettle"] = r.awakeAfterRejectedSettle;
+                d["couplingResidualN"] = r.couplingResidualN;
+                d["couplingFaces"] = r.couplingFaces;
+                d["jointRounds"] = r.jointRounds;
                 d["couplingNodes"] = r.couplingNodes; d["couplingForceN"] = r.couplingForceN;
                 d["couplingTravelMm"] = r.couplingTravelMm; d["couplingWake"] = r.couplingWake; d["couplingMs"] = r.couplingMs;
                 d["holds"] = reactions(r.holds); d["loads"] = reactions(r.loads); d["dirichlet"] = reactions(r.dirichlet);
