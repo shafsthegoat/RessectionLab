@@ -424,3 +424,13 @@ test('tissue loaded past what it bears is counted from injuryV1 and told to the 
   const card=handCardModel({slot:'left',tool:'t',inserted:true,active:false,holding:null,progress:null,stopped:'s',depth:null,injury:both[0].text,effect:null,selected:false});
   assert.deepEqual(card.lines.map(l=>l.kind),['stopped','injury'],'shown on the unselected hand too');
 });
+
+test('the depth tag beside the tip stays whole inside the field, however near the edge the tip is',async()=>{
+  const {depthChipPosition,depthChipBox}=await import('../src/sandbox.ts');
+  const field={left:300,right:780,top:90,bottom:690};
+  for(const tip of [[310,95],[775,685],[900,900],[0,0],[500,300]]){
+    const {x,y}=depthChipPosition(field,tip);
+    assert.ok(x>=field.left&&x+depthChipBox.width<=field.right&&y>=field.top&&y+depthChipBox.height<=field.bottom,String(tip));
+  }
+  assert.deepEqual(depthChipPosition(field,[400,300]),{x:446,y:330},'down and to the right of the tip where there is room');
+});

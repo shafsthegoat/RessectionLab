@@ -1343,6 +1343,13 @@ export function overloadNotes(hands: Record<string, {inserted: boolean; contact:
   return (to.length ? to : all).map(([slot]) => ({slot, text}));
 }
 
+/** The tag beside the tip wraps within this box, so its whole sentence stays inside the field at either window size. */
+export const depthChipBox = {width: 180, height: 44};
+export function depthChipPosition(field: {left: number; right: number; top: number; bottom: number}, tip: readonly [number, number]): {x: number; y: number} {
+  return {x: Math.max(field.left + 6, Math.min(field.right - depthChipBox.width - 6, tip[0] + 46)),
+    y: Math.max(field.top + 6, Math.min(field.bottom - depthChipBox.height, tip[1] + 30))};
+}
+
 // --- what a hand holds, and what its grip took ---------------------------------------------------------------------------
 const bodyWords: Record<string, string> = {dura: 'the dural flap', bone: 'the bone flap', scalp: 'the scalp flap'};
 const objectWords: Record<string, string> = {'raney-clip': 'a Raney clip', 'retaining-stay': 'a retaining stay', cottonoid: 'a cottonoid', hemostat: 'a hemostat',

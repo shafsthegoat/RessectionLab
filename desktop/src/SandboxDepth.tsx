@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
-import {depthCue,shaftAxis} from './sandbox';
+import {depthChipBox,depthChipPosition,depthCue,shaftAxis} from './sandbox';
 import type {DepthCue} from './sandbox';
 import {depthRayBackMm,surfaceAlong} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
@@ -70,8 +70,7 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
 export function DepthChip({cue,tip}:{cue:DepthCue;tip:[number,number]|null}) {
   const field=fieldElement();
   if(!cue.text||!tip||!field)return null;
-  const rect=field.getBoundingClientRect();
-  const x=Math.min(rect.right-150,Math.max(rect.left+6,tip[0]+46)),y=Math.min(rect.bottom-26,Math.max(rect.top+6,tip[1]+30));
+  const {x,y}=depthChipPosition(field.getBoundingClientRect(),tip);
   return createPortal(<div className="sandbox-depth-chip" role="status" aria-label="Tip depth" data-depth-state={cue.state}
-    style={{left:x,top:y}}>{cue.text}</div>,document.body);
+    style={{left:x,top:y,maxWidth:depthChipBox.width}}>{cue.text}</div>,document.body);
 }
