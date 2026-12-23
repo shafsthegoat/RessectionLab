@@ -477,7 +477,10 @@ void Hands::run_between_ticks(int slot, World& world, HandsOutput& out) {
         goal.finish(GoalStatus::Done);
         o.status = "accepted";
     } else if (goal.spec.kind == GoalKind::LetGo && world.find<Rigid>()) {
-        o.reasonCode = world.find<Rigid>()->let_go(slot);
+        bool handBack = false;
+        for (const auto& [key, x] : goal.spec.parameters) handBack |= key == "handBack" && x > 0.;
+        auto* grasp = handBack ? world.find<Grasp>() : nullptr;
+        if (!grasp || !grasp->leave(world, slot, o.reasonCode)) o.reasonCode = world.find<Rigid>()->let_go(slot);
         o.status = o.reasonCode.empty() ? "accepted" : "refused";
         goal.finish(o.reasonCode.empty() ? GoalStatus::Done : GoalStatus::Refused, o.reasonCode);
     } else if (goal.spec.kind == GoalKind::Extract && world.find<Grasp>()) {

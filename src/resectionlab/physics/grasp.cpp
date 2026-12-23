@@ -458,6 +458,26 @@ void Grasp::let_go(World& world, int slot) {
     }
 }
 
+// Letting go of a mounted instrument leaves it on its arm, as a change of instrument does. A dropped tool does not load
+// tissue, so one that still holds tissue aside (over 5 mN) is not dropped: the hand draws it back first.
+bool Grasp::leave(World& world, int slot, std::string& reason) {
+    for (auto& p : placed_) if (p.attached && p.owner == slot) {
+        auto& h = world.hands().hand[slot];
+        world.pending().holdEnds.push_back({slot_name(slot), "placed", p.instrument, "INSTRUMENT_RELEASED"});
+        p.attached = false;
+        h.position = p.pose.position;
+        h.quaternion = p.pose.quaternion;
+        h.instrument.clear();
+        h.parameters.clear();
+        h.inserted = h.active = false;
+        return true;
+    }
+    const auto* contact = world.find<Contact>();
+    if (!contact || !world.hands().hand[slot].inserted || norm(contact->hand(slot).softForce) <= .005) return false;
+    reason = "HOLDS_TISSUE_ASIDE";
+    return true;
+}
+
 // Exchange runs between ticks, including when the runner next publishes a paused control frame.
 void Grasp::exchanged(World& world, int slot) {
     auto& h = world.hands().hand[slot];
@@ -496,7 +516,19 @@ void Grasp::prepare_contact(World& world, double dt) {
             continue;
         }
         if (o && o->operation == "release") {
-            if (it->attached) h.inserted = h.active = false;
+            // A goal that declares ``handBack`` gives the instrument back to the hand where it stands, still loaded, and the
+            // hand draws it away: taken out of the world in this tick, a loaded blade let the tissue spring back 3 mm at
+            // once. One left on its arm, with another instrument in the hand, stays while it carries load. A goal without
+            // the parameter (every earlier recording) is unchanged.
+            const bool handBack = h.goal && number(h.goal->spec.parameters, "handBack", 0.) > 0.;
+            if (handBack && !it->attached && norm(it->reaction) > 1e-3) {
+                finish(h, *o, "ON_ITS_ARM");
+                continue;
+            }
+            if (it->attached && handBack) {
+                h.position = it->pose.position;
+                h.quaternion = it->pose.quaternion;
+            } else if (it->attached) h.inserted = h.active = false;
             world.pending().holdEnds.push_back({slot_name(slot), "placed", it->instrument,
                                                 "RELEASED"});
             placed_.erase(it);

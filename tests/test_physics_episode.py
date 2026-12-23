@@ -938,6 +938,8 @@ def test_a_live_goal_names_the_irrigators_flow_and_the_release_of_a_lean():
         assert _native_goal(other) is other
     for kind in ('steer', 'move', 'withdraw'):
         assert _native_goal({'kind': kind, 'slot': 'left'}) == {'kind': kind, 'slot': 'left', 'parameters': {'releasePush': 1.}}
+    for kind in ('release', 'letGo'):
+        assert _native_goal({'kind': kind, 'slot': 'left'}) == {'kind': kind, 'slot': 'left', 'parameters': {'handBack': 1.}}
     from resectionlab import physics_world
     physics_world.module().validate_goal(mapped)     # the native world takes the mapped goal
 

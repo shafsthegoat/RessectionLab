@@ -357,6 +357,36 @@ def test_arm_yields_along_reaction():
     assert np.dot(np.subtract(b['position'], a['position']), a['reactionN']) > 0.
 
 
+@pytest.mark.parametrize('kind', ['release', 'letGo'])
+def test_a_held_blade_never_vanishes_from_loaded_tissue(kind):
+    """Without ``handBack`` (every earlier recording) the blade is gone in the goal's tick and the tissue springs back at once. With it a release
+    leaves the blade in the hand and a letGo on its arm: nothing moves in that tick, and the tissue follows the blade the hand draws away."""
+    def reach(w):
+        return float(w.soft.displacement_at('block', np.array([[7., 12., 12.]]))[0, 0])
+    old, new = loaded(), loaded()
+    before = reach(new)
+    assert before > .3 and reach(old) == before
+    goal(old, kind)
+    assert before - reach(old) > .5 * before and not old.hands()[1]['inserted']
+    result = goal(new, kind, parameters=dict(handBack=1.))
+    assert abs(reach(new) - before) < .02 and result['holdEnds'][0]['hold'] == 'placed'
+    if kind == 'letGo':
+        assert new.hands()[1]['instrument'] == '' and not new.grasp.placed()[0]['attached']
+        goal(new, 'exchange', instrument='probe')
+        assert goal(new, 'release', parameters=dict(handBack=1.))['outcomes'][0]['reasonCode'] == 'ON_ITS_ARM'
+        assert abs(reach(new) - before) < .03 and len(new.grasp.placed()) == 1
+        return
+    assert new.hands()[1]['inserted'] and not new.grasp.placed()
+    assert goal(new, 'letGo', parameters=dict(handBack=1.))['outcomes'][0]['reasonCode'] == 'HOLDS_TISSUE_ASIDE'
+    last, steps = reach(new), []
+    new.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=[-5., 0., 0.]))
+    for _ in range(60):
+        new.tick()
+        steps.append(abs(last - reach(new)))
+        last = reach(new)
+    assert abs(last) < .05 and max(steps) < 5. / 40. + .02, 'the tissue comes back no faster than the blade'
+
+
 def nozzle():
     from resectionlab import surgical_tool_profiles as profiles
     return dict(id='tube', toolShape=physics_world.tool_shape_input(profiles.PROFILE_INDEX['frazier_suction']),

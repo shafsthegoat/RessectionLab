@@ -713,6 +713,14 @@ requires a confirmed release after Resume and a subsequent tick.
   withdrawal, 1 s for a pull-back at 5 mm/s). A held or attached load keeps its pull. The bridge adds it to every live goal
   without `pressN` (`physics_episode.py _native_goal`). A goal without it is unchanged, so earlier recordings replay to
   their digest (`physics/contact.cpp` RELEASE, `tests/test_physics_contact.py`).
+- `handBack: 1` on a `release` or `letGo` goal (native): an instrument never vanishes from tissue it holds aside. A release
+  gives a mounted blade back to the hand where it stands, still loaded, and the tissue follows as the hand draws it away
+  (`withdraw`, `steer`, `move`); a `letGo` leaves a mounted one on its arm. A release by a hand that now carries another
+  instrument is refused `ON_ITS_ARM` while the parked one carries load, and a `letGo` of a tool that is not mounted but
+  holds more than 5 mN of tissue aside is refused `HOLDS_TISSUE_ASIDE`. Without the parameter the blade left the world in
+  the goal's tick and tissue drawn 6 mm aside sprang back up to 4.4 mm in that tick. The bridge adds it to every live
+  goal; a goal without it is unchanged, so earlier recordings replay to their digest (`physics/grasp.cpp`,
+  `tests/test_physics_grasp.py`).
 - Effect rows of a blade driven mostly along its own normal carry `noRemovalReason: BLADE_FLAT_ACROSS_CUT` (cutting
   family version 10, new worlds; archives of version 9 or earlier keep `BELOW_CUTTING_LOAD`): the card says the flat of
   the blade is across the cut and which keys turn it.

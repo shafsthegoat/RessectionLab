@@ -72,6 +72,9 @@ public:
     const auto& extracted() const { return extracted_; }
     void let_go(World&, int slot);
     void exchanged(World&, int slot);
+    // The hand opens (``letGo`` with ``handBack``): a mounted instrument stays on its arm, one that holds tissue aside stays in
+    // the hand (``reason``). False: neither, the tool is dropped as before.
+    bool leave(World&, int slot, std::string& reason);
     void prepare_carry(World&, double dt);
     void prepare_contact(World&, double dt);
     // P3c. Limit jaw travel on captured free material before contact assembles
