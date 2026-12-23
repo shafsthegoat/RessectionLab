@@ -2451,18 +2451,14 @@ class BridgeRuntime:
                         raise BridgeError("NOT_FOUND", "No debrief is held for this live loop")
                     self.emit({"id": request_id, "event": "result", "result": {"loopId": loop_id, "debrief": debrief}})
                     return
-                if self._live_loop is not None:
-                    # Any other request stops the live loop first; it runs on the numerical worker after the loop's
-                    # current quantum and the loop's job have finished, so the engine never has two writers.
-                    self._live_loop.stop("Superseded by " + operation)
-                if self._episode is not None:
-                    # The same for a persistent episode: it commits what ran and returns before this request runs.
-                    # A reset of the practice endpoint names its own reason (and saves nothing).
-                    resets = operation == "surgicalRehearsal" and args.get("command") == "resetPractice"
-                    self._episode.stop("reset" if resets else "Superseded by " + operation)
                 if operation == "cancel":
                     _keys(args, {"requestId"})
                     target_id = _string(args.get("requestId"), "requestId", maximum=128)
+                    # The desktop cancels whatever outlives its budget: only the loop's or episode's own id ends it.
+                    if self._live_loop is not None and self._live_loop.loop_id == target_id:
+                        self._live_loop.stop("Superseded by cancel")
+                    if self._episode is not None and self._episode.episode_id == target_id:
+                        self._episode.stop("Superseded by cancel")
                     target = self._requests.get(target_id)
                     active = target is not None and not target.terminal
                     if active:
@@ -2473,6 +2469,10 @@ class BridgeRuntime:
                     return
                 if operation == "shutdown":
                     _keys(args, set())
+                    if self._live_loop is not None:
+                        self._live_loop.stop("Superseded by shutdown")
+                    if self._episode is not None:
+                        self._episode.stop("Superseded by shutdown")
                     for target in self._requests.values():
                         if not target.terminal:
                             if target.cancel():
@@ -2531,6 +2531,14 @@ class BridgeRuntime:
                             max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
                     except ValueError as exc:
                         raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
+                # Admitted (a refusal above leaves them running). This job needs the numerical worker they hold, so the
+                # live loop stops first and the episode commits what ran: the engine never has two writers.
+                if self._live_loop is not None:
+                    self._live_loop.stop("Superseded by " + operation)
+                if self._episode is not None:
+                    # A reset of the practice endpoint names its own reason (and saves nothing).
+                    resets = operation == "surgicalRehearsal" and args.get("command") == "resetPractice"
+                    self._episode.stop("reset" if resets else "Superseded by " + operation)
                 self._requests[request_id] = request
                 if replay_admission:
                     # Replay admission: timeoutMs is a stall window renewed by progress.

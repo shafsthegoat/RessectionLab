@@ -610,6 +610,50 @@ def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_reques
         sidecar.close()
 
 
+def test_a_cancelled_or_refused_request_leaves_the_running_episode_and_its_goal_alone(thermal, tmp_path):
+    """The desktop sends ``cancel`` for a request that outlives its budget (sidecar.cjs ``expire``). Cancelling any
+    request but the episode's own, or refusing one at admission, never ends the episode."""
+    package = tmp_path / 'parent.ressectionlab'
+    sidecar = Sidecar(tmp_path)
+    try:
+        identity = sidecar.call('loadCase', path=str(package))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected',
+                             steppingRevision=3, worldClockHz=40)
+        start = {'caseHash': identity, 'expectedEpisodeId': reply['branchId'], 'expectedStateId': reply['view']['stateId'],
+                 'practiceHistory': 'selected', 'stateStream': True}
+        episode = sidecar.send('surgicalEpisode', **start)
+        sidecar.episode = episode
+        sidecar.wait(episode, ('started',))
+
+        def goals(name):
+            return [e for e in sidecar.live(episode) if e.get('kind') == 'goal' and e['goal'] == name]
+        sidecar.call('episodeInput', episodeId=episode, command='setGoal', goal={
+            'kind': 'place', 'slot': 'right', 'pose': {'position': [11., 10., -5.], 'quaternion': Q}, 'parameters': HEAT})
+        wait_for(lambda: goals('place'))
+        sidecar.call('episodeInput', episodeId=episode, command='setGoal',
+                     goal={'kind': 'apply', 'slot': 'right', 'parameters': HEAT})
+        # A slow read given up on, an unknown request, a second episode refused at admission and a malformed cancel.
+        query = sidecar.send('sandboxWorkingSite', caseHash=identity, pointRasMm=[0., 0., 0.])
+        assert sidecar.call('cancel', requestId=query) == {'requestId': query, 'cancelled': False}
+        assert sidecar.call('cancel', requestId='gone') == {'requestId': 'gone', 'cancelled': False}
+        for refused in (sidecar.send('surgicalEpisode', **start, sandbox=1), sidecar.send('cancel')):
+            assert sidecar.wait(refused)['error']['code'] == 'INVALID_ARGUMENT'
+        # Still running, the open-ended apply still held: it ends only when its own cancelGoal says so.
+        seen = len(sidecar.live(episode))
+        wait_for(lambda: any(e.get('kind') == 'rate' for e in sidecar.live(episode)[seen:]))
+        assert not goals('apply') and not any(m.get('id') == episode and m['event'] != 'live' and m['event'] != 'started'
+                                              for m in sidecar.messages)
+        cancel = sidecar.call('episodeInput', episodeId=episode, command='cancelGoal', slot='right')
+        assert cancel['accepted'] is True
+        wait_for(lambda: goals('apply'))
+        assert [(g['status'], g['inputSeq']) for g in goals('apply')] == [('cancelled', cancel['inputSeq'])]
+        # The episode's own request is still its to cancel.
+        assert sidecar.call('cancel', requestId=episode) == {'requestId': episode, 'cancelled': True}
+        assert sidecar.wait(episode)['event'] == 'cancelled'
+    finally:
+        sidecar.close()
+
+
 def test_the_sandbox_working_site_query_answers_while_an_episode_runs_and_names_its_refusals(thermal, tmp_path):
     from resectionlab.desktop_bridge import choose_working_site
     # The choice: nearest to the point, a site clear of vessel estimates first, at least `separation` from the other tip.
