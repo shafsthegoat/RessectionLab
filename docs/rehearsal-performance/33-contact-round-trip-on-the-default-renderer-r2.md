@@ -4,42 +4,49 @@ Part of [Rehearsal performance](../rehearsal-performance.md).
 
 ### Contact round trip on the default renderer (R2, December 21)
 
-**What a surgeon would feel.** When the CUSA is already in tissue and the hand moves, the change appears about 160 ms later at the median and about 320 ms at the 95th percentile. Roughly half of that is the engine's: queueing the command, waiting for the tick that applies it, the tick itself, and holding the unit until the previous one is installed. The other half is the renderer rebuilding the cut wall in its worker, posing it, installing it and drawing it.
+**Where it stands (December 23, `3c50315c`).** A moved tool is drawn 58 ms after the hand at the median and 121 ms at the 95th percentile. A cut in tissue already touched is drawn after 92 ms at the median. The 100 ms p95 gate still fails on both clocks.
 
-**Where the time goes.** The source is R1's quiet session (`f29a0fc2`, 1440 × 900). The summarizer's own matching of each input to the frame that drew it is joined, by unit revision, to the renderer's stages, the band worker's tasks, ticks over 50 ms and long tasks (`r1/stagesplit.py`, `r1/stagecut.mjs`). Values are ms, p50 / p95. In-contact means add up to the clock's mean exactly.
+One hidden 240 s mixed session at 1050 × 720 (seed 20261203, `--contact-steps`, native module `ddfcf555`, load 4.2 to 3.7, 4.2 GB of swap in use and not growing). It is INDICATIVE, and its programme failed: a vessel blocked the cutter at the second site, so the drill, the irrigation volume and the return to the first site were not reached. Values are ms.
 
-| Stage | First contact, from the effect tick (n=59): 104 / 407 | Sustained: held tool, hold step (n=12): 74 / 155 | Loaded cutting: CUSA in contact, hold-cut step (n=8): 159 / 305 | Unloaded cutting: CUSA in contact, cut step (n=37): 158 / 299 | All in contact (n=89): 161 / 322 | Tool response, every input (n=420): 74 / 471 |
-|---|---|---|---|---|---|---|
-| input event to goal sent (renderer) | – | 0.3 / 0 | 7.8 / 201 | 6.8 / 76 | 0.3 / 49 | 0.2 / 20 |
-| goal to command accepted (engine mailbox) | – | 3.7 / 6 | 5.1 / 5 | 4.2 / 6 | 3.5 / 6 | 3.2 / 6 |
-| wait for the tick that applies it | – | 16.0 / 29 | 10.2 / 58 | 9.1 / 23 | 11.0 / 45 | 10.4 / 30 |
-| that tick itself | – | 9.5 / 34 | 30.4 / 79 | 19.8 / 35 | 23.2 / 91 | 6.8 / 37 |
-| applied to effect tick (approach) | – | – | – | 0.0 / 0 | 0.0 / 0 | 0.0 / 44 |
-| publish: held for the install credit | – | 0.0 / 27 | 0.0 / 8 | 9.7 / 70 | 5.8 / 70 | 0.0 / 30 |
-| publish: encode and send | 2.4 / 6 | 2.3 / 5 | 3.6 / 4 | 2.8 / 6 | 3.0 / 6 | 2.1 / 5 |
-| a later unit was the one drawn | 0.0 / 142 | – | 0.0 / 43 | 0.0 / 73 | 0.0 / 43 | 0.0 / 0 |
-| sidecar hand-off and IPC to renderer | -0.6 / 6 | -2.7 / 1 | -3.2 / 1 | -0.6 / 7 | -0.7 / 8 | -1.1 / 4 |
-| decode and admission | 0.9 / 2 | 10.5 / 90 | 1.4 / 2 | 1.1 / 2 | 1.3 / 14 | 9.3 / 49 |
-| wall rebuild (band worker, cuts) | 22.2 / 131 | 0.0 / 21 | 4.4 / 28 | 20.9 / 66 | 15.9 / 115 | 0.0 / 32 |
-| pose worker queue and transfer | 0.4 / 10 | 0.2 / 4 | 0.4 / 8 | 0.5 / 11 | 0.5 / 7 | 0.2 / 4 |
-| pose worker compute | 8.3 / 41 | 3.7 / 15 | 13.6 / 15 | 7.5 / 21 | 10.5 / 36 | 3.4 / 18 |
-| install (main thread) | 8.2 / 49 | 4.7 / 14 | 7.3 / 15 | 8.9 / 29 | 10.2 / 44 | 4.2 / 23 |
-| install end to frame start | 0.5 / 5 | -4.1 / 5 | 0.9 / 29 | 0.4 / 13 | 0.4 / 8 | 0.0 / 10 |
-| frame CPU to submit | 2.8 / 30 | 2.3 / 4 | 3.6 / 18 | 3.4 / 35 | 3.4 / 35 | 2.3 / 6 |
-| GPU fence (frame drawn) | 21.7 / 28 | 20.1 / 29 | 22.8 / 28 | 17.9 / 41 | 22.4 / 35 | 20.9 / 32 |
-| mean of stages / mean clock | 128 / 141 | 86 / 86 | 178 / 178 | 158 / 158 | 173 / 173 | 172 / 174 |
+| Clock | n | p50 | p95 | At 100 ms or more |
+|---|---:|---:|---:|---:|
+| Input to the drawn tool | 203 | 58 | 121 | 19 |
+| Input or first effect tick to the drawn physical change | 37 | 79 | 1,098 | 11 |
+| – tissue already in contact, from the input | 23 | 92 | 161 | 8 |
+| – first contact, from the effect tick | 14 | 46 | 1,114 | 3 |
 
-The tables use the summarizer's matching of each input to the frame that drew it. Header cells give the clock's p50 / p95 and its count. For first contact the clock starts at the end of the effect tick, so the stages before it read "–". A dash elsewhere means the stage did not occur. Stage means add up to each clock's mean.
+| Stage, p50 / p95 ms | Every tool response | Physical change |
+|---|---|---|
+| wait for the tick that applies the input | 12 / 26 | 18 / 28 |
+| that tick | 4 / 21 | 9 / 26 |
+| publish, relay and decode | 11 / 26 | 4 / 41 |
+| wall rebuild in the worker | – | 4 / 56 |
+| install on the main thread | – | 9 / 16 |
+| frame CPU to submit | 1 / 2 | 2 / 20 |
+| GPU fence | 19 / 26 | 20 / 30 |
 
-What carries the slowest inputs:
-- **First contact (6 inputs at 245 ms or more):** in 3 the effect's own unit was coalesced into a later one; the wall rebuild carries 2.
-- **Sustained manipulation:** decode and admission carries the tail. The pose waits up to 90 ms for its wall, because the hold rule keeps the pose with the drawn geometry.
-- **Loaded cutting:** the engine's tick (30–79 ms) and the wait for it dominate. The renderer's share is about 45–65 ms, fence included. Only 8 inputs fell in hold-cut steps, too few for a p95. The next programme needs about 30 s of CUSA strokes beside a holding retractor in each cycle, and about 20 steers of a held grasp.
-- **Unloaded cutting:** the wall rebuild (21 / 66 ms) and the credit wait (10 / 70 ms) are the largest stages.
+- **The two slowest effects are one stall.** The first cut at a new place built nine shader programs inside its frame (514 ms), and the next cut waited behind it. In an earlier session the same moment built six in 83 ms.
+- **Rates.** 44.7 completed frames per second, worst 10 s window 37.8; 39.99 ticks per second, worst window 32.4.
+- **Accounting.** Of 329 inputs none was lost or unexplained. A press holds the engine for its reach check: 14.9 ms at most over 14 presses, below one 25 ms tick, and 20.2 ms at most with its wait (`heldMs`, `mailboxMs`).
+- **Resolution.** Only a moving view draws at reduced resolution: 0 of 10,647 frames in the programme, and 52 while the harness then dragged the view on purpose. The session summary's RESOLUTION line counts them.
+- **Stale frames** (1,992 of 10,943) show the hand and the wall of the same older tick, never a new hand in front of an old wall. In an earlier recording 94.5 % were one tick behind and about 0.9 % four or more, 410 ms at worst.
 
-The worker-first install of one in-contact cut (rev 9008, 188 ms): wall build sent at +12 ms, computed for 105 ms, unit re-admitted and pose requested at +124, pose back at +155 (31 ms), install 33 ms (head sheets 13), content ready at +188, then the frame.
+`native_session_budget.py --clocks RUN_DIR` prints both clocks and every input's outcome.
 
-**The wall rebuild.** The band worker's inputs were recorded during a replay of R1's stream (`replay-unit-stream.cjs --band-record`) and the 813 builds rebuilt offline through the same worker code (`r1/band/bandreplay.mjs`). Offline, without contention, the builds take p50 3.6 ms, p95 27 ms, 8.6 s in all. Live they take p95 47 ms and up to 231 ms.
+**What produced this.**
+- The page reads only newly removed cells, draws a unit or a pose as soon as it is installed, and repeats an unchanged picture every 28 ms. `native-timer-only` keeps the old frame schedule.
+- The wall worker keeps its depth queries between small cuts. Reset keeps the prepared wall, and `native-reset-rebuild` restores the rebuild. Both leave every wall identical (942 recorded inputs, same output hash).
+- A press of the CUSA is one command, checked and powered in one tick. A live pull-back leaves the tissue at once (`releasePush`). A release that moves nothing is answered on the hand card.
+- Inspect cut opens only from its button or I. The picture is sharp 1.2 to 1.5 s after the click. The "preparing tissue" notice appears only when no current state has been drawn for 250 ms.
+
+**Reset.** Ten in a row after one to warm up, one cut before each: the baseline is visible again after 799 to 891 ms (`visibleMs`). The harness's `runningMs` (611 to 676 ms) stops before that picture.
+
+**Memory** (builds before `3c50315c`). Retained growth is the slope of the lowest physical footprint in each 30 s window, the first 30 s left out. The gate is 10 MiB/min per process.
+- **Ten Resets:** main −7, GPU +74, renderer +32, sidecar −106 MiB in all. The GPU process stops growing after the third.
+- **Long session** (390 s): renderer −1.7, GPU +0.2, main +9.2, sidecar +16.7 MiB/min, 4,482 MiB at the peak. The sidecar fails. Its live allocations grew about 3 MiB/min; the rest was freed memory the allocator still held.
+- NOT MEASURED on the present build.
+
+**The wall rebuild** (December 21). The band worker's inputs were recorded during a replay of R1's stream (`replay-unit-stream.cjs --band-record`) and the 813 builds rebuilt offline through the same worker code (`r1/band/bandreplay.mjs`). Offline, without contention, the builds take p50 3.6 ms, p95 27 ms, 8.6 s in all. Live they take p95 47 ms and up to 231 ms.
 
 | Build stage, 813 builds | s | Share |
 |---|---:|---:|
@@ -52,73 +59,11 @@ The worker-first install of one in-contact cut (rev 9008, 188 ms): wall build se
 
 A resident rim lattice was tried: copy the previous box and resample only dirty tiles, edited rows and their halo. It reproduced all 813 builds bit for bit and saved 3 %, because copying the stash costs nearly what sampling did. It was not kept; the patch is `r1/band/rim-lattice-incremental.patch`.
 
-**Ready-content evidence.** On the worker-first path a successor is almost always waiting for its wall or pose, so the stricter admission left most frames without a content revision: 6,276 of 27,042 frames unproven. A frame now also reports the drawn view's revision when its own band, displacement, removal and transport are the ones drawn. A pending successor no longer hides that. The stale row is measured in the next session.
-
-**Renderer memory.** Heap snapshots of the replay at 120 s and 290 s, with no recorder:
+**What the renderer's heap holds** (December 21, snapshots of a replay at 120 s and 290 s):
 - **Total:** self size grew from 1,075 to 1,386 MiB.
 - **ArrayBuffer backing:** +231 MiB. Of this, +203 MiB is two buffers that grew in place, the native cavity clip of `CavityClip.patchNative` (Float32 values, now 144 MiB, and their Uint16 texture copy, now 72 MiB). The clip is one dense volume over the bounding box of every cut cell plus a 12-cell margin, at four samples per cell. With cuts at sites A and B it spans both: 36 million samples. It reallocates when a cut leaves the box and is freed only at Reset. That is growth with the extent of the cuts, not a leak. A bricked or sparse clip would bound it by the cut cells.
 - **Surface tables:** about 45 MiB is new entries (positions, normals, triangles) in number-keyed `Map` tables.
 - **Harness:** strings and plain objects (+41 MiB) are mostly the hidden harness's own stage log.
-
-In the session, the renderer's working set grew +25 MiB/min after 120 s (FAIL against 10).
-
-**Unexplained inputs** (session: 9 by the tool meter, 19 by A4):
-- **Hidden mesh (6):** irrigation, suction or bipolar steers and exchanges while the tool mesh was not drawn. Owner: the renderer.
-- **Tip off screen (8):** scissors in the bleeding step and drill steers. Owner: the programme's aim.
-- **Bipolar apply (3):** heat with 0.0003–0.0011 mm of motion, but the meter requires a pose change. Owner: the meter's bipolar rule.
-- **CUSA below cutting load (1):** no fenced pose in its command window. Owner: renderer delivery.
-
-The list is `r1/unexplained-s1440.md`.
-
-**The page's share, December 22.** The surgeon sees a cut sooner, and the 100 ms gate still fails.
-- **Cause.** Each cut that removed whole cells made the page derive its display anatomy from every moved and removed cell again: about 26 ms on the main thread. The finished wall waited for it, so a 3 ms wall was drawn 60 ms after its unit arrived.
-- **Changes.** The page now reads only the newly removed cells. It draws a unit or a pose as soon as it is installed, and it repeats an unchanged picture every 28 ms, so a new unit rarely waits for a repeat.
-- **Replay** of the same recorded units (31 s, first cuts, load 2 to 5): unit received to drawn 22.2 / 44.7 / 81.1 ms (p50 / p95 / p99) before, 19.3 / 40.4 / 53.0 after. With `native-timer-only`, which keeps the old frame schedule, it was 22.1 / 44.9 / 57.1.
-
-Three hidden 240 s mixed sessions at 1050 × 720, seed 20261203, `--contact-steps`, native module of `dfb3b23d`. All are INDICATIVE: other units worked in the checkout, load was 1.3 to 4.2, and swap did not grow. Values are ms, p50 / p95 / p99, with inputs at 100 ms or more.
-
-| Row | Before | After, session 1 (irrigation and drill did not run) | After, session 2 |
-|---|---|---|---|
-| Input to tool | 65 / 157 / 240, 35 of 198 | 65 / 154 / 233, 22 of 133 | 61 / 148 / 557, 27 of 195 |
-| Input to drawn physical effect | 96 / 227 / 528, 29 of 61 | 82 / 160 / 233, 13 of 51 | 83 / 213 / 561, 19 of 60 |
-| Units with a new wall, received to drawn (p50 / p95) | 46 / 98 | – | 43 / 79 |
-| Before the first Reset only, input to tool (p50 / p95) | 61 / 149 | 65 / 147 | 56 / 140 |
-| Before the first Reset only, input to drawn effect (p50 / p95) | 93 / 179 | 73 / 154 | 78 / 148 |
-| Worst 10 s window, fps | 42.2 | 42.0 | 36.5 |
-| Worst 10 s window, ticks/s | 39.7 | 26.5 (bleeding) | 28.4 |
-| Unexplained inputs | 1 | 0 | 0 |
-
-**What is left.** Without any page work between receipt and submit, session 2 would still read 118 ms p95 on both clocks. These stages carry it:
-- **Engine ticks.** The tick that applies an input takes 28 to 41 ms under bipolar and cutting load, and 67 to 107 ms when fluid work begins.
-- **Late first motion** is rare: 25 of 526 answered inputs in three sessions.
-  - 3 were withdrawals or pull-backs from a tool pressed against tissue. The hand may stand 5 mm beyond a stopped tool, and it unwound that distance first: 13 to 41 ticks, 0.35 to 1 s. A live pull-back now leaves at once (`releasePush`, `3c4e39a1`).
-  - 14 moved in the applying tick, and the page drew a later unit (18 to 59 ms).
-  - 8 moved at once in free air, where the depth card reads "More than 25 mm" and so did not change.
-- **CUSA activation.** Space waited 29 to 58 ms for the engine's cutting query before the press was sent. A press is now one command, checked and powered in one tick.
-- **Page.** The first cut of an episode takes the wall worker about 49 ms, against 3 ms at the median. While bone is cut, jobs that rebuild the head patch take up to 44 ms.
-
-**Reset and small cuts, December 23.** Both fixes leave every wall identical (942 recorded worker inputs, same output hash).
-- **Reset.** The page rebuilt the unchanged prepared wall after each Reset, and the new episode's first wall waited for it. It now keeps the drawn one; `native-reset-rebuild` restores the rebuild.
-- **Small cuts.** The worker emptied its depth cache after every job while a cut was small, so each stroke repeated about 3,400 depth queries. The cache now has a floor. The recorded jobs fell from about 100 ms to 20–35 ms (offline, background priority).
-
-| Two Resets in a row | Before | After |
-|---|---|---|
-| First unit received to its wall sent | 545 and 701 ms | 7 and 6 ms |
-| First unit received to the first complete frame | 776 and 908 ms | 206 and 175 ms |
-
-The harness's `runningMs` (528 to 745 ms) stops when the episode runs, before that first frame, so it did not show the wait or its removal. The session recorder now keeps `firstComplete`: the GPU fence of each episode's first complete frame and the removal it draws.
-
-**Ten warmed Resets** (`6090727f` plus the changes since landed as `3c4e39a1`, `17c8aa23` and `e4a33c00`; hidden, 1050 × 720, one cut before each, load 2.7 to 2.9, swap flat, normal collection):
-- **Visible baseline:** 794 to 845 ms, median 828 (warm-up 933). All ten draw the baseline; after the last one 0.01 % of the field's pixels differ from the first picture.
-- **Memory:** the four processes together went from 4,382 to 4,190 MiB, but only because the sidecar fell by 417. The renderer ended 173 higher at a high point of its collection cycle; its low points stayed at 1,714 to 1,764. The GPU process rose by 41, about 4 per Reset, and the main process by 10. Whether the GPU process levels off is NOT MEASURED.
-
-One hidden 240 s session with both fixes (same seed and size, `373e9ee6` plus these changes, load 3.6 to 5.0, swap flat) read 58 / 132 / 518 ms from input to tool (20 of 194 at 100 ms or more) and 75 / 163 / 483 ms from input to drawn effect (10 of 44). It is INDICATIVE. It also carries the engine's blunt-pressure change `946ab772`, which the sessions above do not, so the difference is not these fixes alone.
-
-A later session adds the release push and the one-command press (`e4a33c00`, load 2.3 to 3.2, 3.3 GB of swap in use but not growing, INDICATIVE). Only its harness differs from the commit. Input to tool read 52 / 96 / 165 ms (8 of 190 at 100 ms or more) and input to drawn effect 75 / 164 / 617 ms (4 of 37). Activation toggles read 87 / 398 ms and 78 / 126 ms (p50 / p95, 8 each; before, 96 / 292 and 92 / 131). All nine Space presses were one input with one outcome: eight powered, one refused with its sentence. The eight answered in 37 to 155 ms, one above 100; the engine's check and its wait took 4 to 18 ms. The engine also gained `b045aaa1` and `7f9c7705` in between, so the difference is not these changes alone.
-
-The slow simulation windows of the later sessions are the engine's soft solve (33 of 36 ms per tick in the worst stretch), after the first Reset.
-
-`native_session_budget.py --clocks RUN_DIR` prints both clocks and every input's outcome.
 
 ### R2 sessions with contact steps (December 21)
 
@@ -168,7 +113,7 @@ At 1050 the sidecar-to-renderer clock offset shifts about 10 ms from the mailbox
 **Instruments not drawn: cause and fix.**
 - The programme's stills now save the wet field, the loaded cut, the bleeding step and the end. At every still the engine's hand was inserted, yet no instrument was drawn.
 - Cause: Inspect cut (`4677386a`, December 14) calls `setInstrumentsHidden(true)` by design. It starts on its own when the tool leaves a cavity and steering pauses for 1.2 s, and only a second Inspect request ended it.
-- `0be2a92b`: any hand input ends an inspection and draws the instruments on that frame ([desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)). The automatic entry now follows only the user's own lift, never a Bring's draw-back or a tray change.
+- `0be2a92b`: any hand input ends an inspection and draws the instruments on that frame ([desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)). `25df73a8` later removed the automatic entry: Inspect cut opens only from its button or the I key.
 - Proof on R1's recorded stream: on HEAD a W key left the view in inspection with no tool drawn. With the fix the same key returned to the working view with both shafts drawn.
 
 **Live confirmation of the instruments.** On a 250 s hidden mixed session with `--contact-steps`, on `1e29a1c6` plus the fix (`r1/runs/liquid-live`), no still was in an inspection. The instruments are drawn in the working microscope view: the CUSA and retractor at the loaded cut, and the CUSA touching at the end.
