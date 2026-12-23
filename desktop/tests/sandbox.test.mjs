@@ -369,7 +369,8 @@ test('a placed instrument says what the engine has: its load, or no load and wha
   assert.equal(placedHoldText('Brain retractor',0,true),'Brain retractor left in the field · carrying no load');
   assert.equal(placedHoldText('Brain retractor',PLACED_LOAD_THRESHOLD_N/2,false),'Brain retractor placed · carrying no load');
   // Loaded: holding, with the load as the tissue relaxes.
-  assert.equal(placedHoldText('Brain retractor',.8,false),'Holding tissue · 0.80 N');
+  assert.equal(placedHoldText('Brain retractor',.8,false),'Holding tissue · 0.80 N · moving this hand takes it back');
+  assert.equal(placedHoldText('Brain retractor',PLACED_LOAD_THRESHOLD_N,false),'Holding tissue · 0.005 N · moving this hand takes it back','from 5 mN the user is told before moving it');
   assert.equal(placedHoldText('Brain retractor',.35,true),'Brain retractor stays in the field holding tissue · 0.35 N');
   // An older stream (no field): the earlier words.
   assert.equal(placedHoldText('Brain retractor',undefined,true),'Brain retractor stays in the field holding tissue');
@@ -389,9 +390,37 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   // Soft contact alone: the tissue's reaction.
   assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:0},null),'tissue 0.01 N');
   assert.equal(handForceText({contact:false,softReactionN:0,stopForceN:0},null),null);
+  assert.equal(handForceText({contact:true,softReactionN:.0002,stopForceN:0},null),null,'a grazing touch says no force');
   // A stop force too small to show is never worded as 0.000 N: the name alone at the contact limit, else the tissue's reaction.
   assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0002,stopForceN:0},'Vein against the shaft'),'stopped on Vein against the shaft');
   assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0007,stopForceN:.0002},null),'tissue 0.001 N');
   // A revision 2 stream: its one reaction.
   assert.equal(handForceText({contact:true,reactionN:.013},null),'tissue 0.01 N');
+});
+
+test('the depth words defer to the engine forces: nothing is inside tissue on a stiff stop, and a soft touch is not a limit',async()=>{
+  const {depthWords}=await import('../src/sandbox.ts');
+  const cue={state:'inside',mm:7.4,text:'7.4 mm past the drawn surface along the shaft · contact limit reached'};
+  assert.deepEqual(depthWords(cue,{stopForceN:10,softReactionN:.02},true),{text:'Touching · contact limit reached',limited:true});
+  const touch={state:'touching',mm:0,text:'Touching · contact limit reached'};
+  assert.deepEqual(depthWords(touch,{stopForceN:0,softReactionN:.004},false),{text:'Touching',limited:false});
+  assert.deepEqual(depthWords(touch,{stopForceN:0,softReactionN:.004},true),{text:touch.text,limited:true},'a turn held by something stiff is a limit');
+  assert.deepEqual(depthWords(touch,{stopForceN:0,softReactionN:0},false),{text:touch.text,limited:true},'nothing soft pushes back: the flag stands');
+  assert.equal(depthWords(cue,{stopForceN:0,softReactionN:.02},false).text,'7.4 mm past the drawn surface along the shaft');
+  assert.equal(depthWords(touch,undefined,false).text,touch.text,'without forces the flag stands');
+});
+
+test('tissue loaded past what it bears is counted from injuryV1 and told to the hand that can have done it',async()=>{
+  const {overloadCells,overloadNotes,handCardModel}=await import('../src/sandbox.ts');
+  assert.equal(overloadCells(undefined),0);
+  assert.equal(overloadCells({rows:Uint32Array.of(256,0, 16,0, 272,1),width:2}),2,'cause 256 alone or with others');
+  const hand=(o)=>({inserted:true,contact:true,active:false,...o});
+  assert.deepEqual(overloadNotes({left:hand({contact:false}),right:hand({})}),[{slot:'right',text:'Pressed past what the tissue is modelled to bear · injury recorded, nothing removed'}]);
+  assert.deepEqual(overloadNotes({left:hand({inserted:false,contact:false,placed:true}),right:hand({active:true})}).map(n=>n.slot),['left']);
+  const both=overloadNotes({left:hand({}),right:hand({})});
+  assert.deepEqual(both.map(n=>n.slot),['left','right']);
+  assert.match(both[0].text,/^A tool pressed past/,'the stream does not say which');
+  assert.deepEqual(overloadNotes({left:hand({inserted:false,contact:false}),right:hand({active:true})}).map(n=>n.slot),['right']);
+  const card=handCardModel({slot:'left',tool:'t',inserted:true,active:false,holding:null,progress:null,stopped:'s',depth:null,injury:both[0].text,effect:null,selected:false});
+  assert.deepEqual(card.lines.map(l=>l.kind),['stopped','injury'],'shown on the unselected hand too');
 });

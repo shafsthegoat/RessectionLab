@@ -176,7 +176,8 @@
 /* Sandbox: Rehearse's panel with the one-shot procedure controls out of the way. */
 .sandbox-controls{display:grid;gap:7px;min-width:0}
 .sandbox-top{position:sticky;top:46px;z-index:2;display:grid;gap:6px;padding:4px 0 6px;background:var(--panel,#0e1517)}
-.sandbox-status{font-size:11px;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+/* Four lines are kept: the clock and "slower than real time" rewrap it, and the tray below must not move. */
+.sandbox-status{min-height:4lh;font-size:11px;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .sandbox-actions{display:flex;gap:5px}
 .sandbox-actions button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;min-width:0}
 .sandbox-actions kbd{font:inherit;font-size:10px;color:#9ab0bc;border:1px solid #35505b;border-radius:3px;padding:0 4px}
@@ -186,7 +187,10 @@
 .sandbox-fault{display:grid;gap:5px;padding:6px 8px;border-left:3px solid #d98b86;background:#3a2626;color:#f3d6d3}
 .sandbox-fault p{margin:0}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
-.sandbox-hands{display:flex;flex-direction:column;gap:4px}
+/* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
+.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:clamp(270px,36vh,330px);overflow-y:auto;scrollbar-width:thin}
+.sandbox-hands>*{flex:none}
+.sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35}
 .sandbox-hand{min-width:0;display:grid;gap:2px;padding:4px 6px 5px;border:1px solid #27414a;border-radius:6px}
 .sandbox-hand.is-selected{border-color:#76d4bd}
 .sandbox-hand>.sandbox-hand-pick{display:flex;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:none;white-space:nowrap;font-size:11.5px}
@@ -194,7 +198,6 @@
 .sandbox-hand>.sandbox-hand-pick span{min-width:0;overflow:hidden;text-overflow:ellipsis;color:#9ab0bc;font-size:10.5px}
 .sandbox-hand-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 4px;min-width:0}
 .sandbox-hand-state{font-size:10px;color:#9ab0bc;white-space:nowrap}
-.sandbox-hand small[role]{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .sandbox-reason{color:#e6c488;font-size:10px;line-height:1.35}
 /* A refusal's reason is read in full (the engine names what is in the way): it wraps instead of being cut at two lines, and scrolls past eight. */
 .sandbox-hand small.sandbox-reason[role]{display:block;-webkit-line-clamp:unset;overflow-y:auto;max-height:10.8em;overflow-wrap:anywhere}

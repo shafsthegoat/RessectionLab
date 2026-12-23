@@ -229,7 +229,7 @@ test('the depth cue says above, touching and inside from the engine contact flag
   assert.equal(cue({aboveMm:.2}).state,'touching','within half a millimetre of the displayed surface');
   assert.equal(cue({aboveMm:5,contact:true}).state,'touching','the engine\'s contact flag wins');
   assert.equal(cue({aboveMm:5,contact:true}).text,'Touching');
-  assert.deepEqual(cue({aboveMm:-2.26,trustInside:true,contact:true}),{state:'inside',mm:2.26,text:'2.3 mm inside tissue'});
+  assert.deepEqual(cue({aboveMm:-2.26,trustInside:true,contact:true}),{state:'inside',mm:2.26,text:'2.3 mm past the drawn surface along the shaft'});
   assert.equal(cue({aboveMm:-2.26,trustInside:false}).state,'unknown','without a trustworthy surface, inside is never invented');
   assert.equal(cue({aboveMm:-8.3,trustInside:true}).text,null,'the engine says nothing is touched: no depth inside tissue is claimed');
   assert.equal(cue({aboveMm:-2.26,trustInside:false,contact:true}).text,'Touching','the flag alone says touching, no depth number');
@@ -237,7 +237,7 @@ test('the depth cue says above, touching and inside from the engine contact flag
   assert.equal(cue({}).state,'unknown');assert.equal(cue({}).text,null);
   assert.equal(cue({contact:true}).text,'Touching');assert.equal(cue({contact:true}).mm,null,'no number without a measure');
   assert.equal(cue({contact:true,contactLimited:true}).text,'Touching · contact limit reached');
-  assert.equal(cue({aboveMm:40}).text,'More than 25 mm above the surface');
+  assert.equal(cue({aboveMm:40.3}).text,'40.3 mm above the surface','a far tool still shows that it moves');
   assert.deepEqual(depthCue({inserted:false,contact:true,aboveMm:3}),{state:'unknown',text:null,mm:null},'a withdrawn hand has no depth');
 });
 

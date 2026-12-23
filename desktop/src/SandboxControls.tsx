@@ -3,7 +3,7 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,exitReady,handCardModel,handKeys,heldWhat,holdingText,newtons,noExit,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,stoppedOnName,sandboxHotkey,toolChangeText,toolGroups,watchExit} from './sandbox';
+import {adjacentTool,exitReady,handCardModel,handKeys,heldWhat,holdingText,newtons,noExit,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,stoppedOnName,depthWords,sandboxHotkey,toolChangeText,toolGroups,watchExit} from './sandbox';
 import type {ExitWatch} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
@@ -254,6 +254,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const params=carrying?{...trayParams,jawOpeningMm:0}:trayParams;
   const freeContact=view.nativeWorldV1?.bodySoftRevision;
   const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2||freeContact===3?'Experimental tissue loading.':null;
+  // The selected hand's depth words, corrected by the engine's forces: the card and the chip beside the tip say the same.
+  const words=depthWords(depth.cue,reactionRef.current.slots[c.slot],!!sandbox.stoppedOn(c.slot)?.stiff);
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
@@ -284,13 +286,14 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       title={inspecting?'Return to the working view (I)':'Move the view to the latest cut so its floor shows (I); again to return'}>
       <ScanSearch size={14} aria-hidden="true"/><span>Inspect cut</span><kbd>I</kbd></button>
     </div>
+    <div className="surgical-slots sandbox-hands">
     {inspectHidden&&<p role="status" className="surgical-note" aria-label="Inspect cut">{inspectHidden==='none'?'No cut to inspect yet.':'The cut\'s floor is hidden by the narrow opening from every near-axis view. Look from another side.'}</p>}
-    <div className="surgical-slots sandbox-hands">{slots.map(slot=>{
+    {slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
       // A placed hold (a retractor held by G, or left in the field) says what the engine has: its load, or no load and what
       // it rests on (POSE revision 3 placedReactionN; the touching answer, from the hand's note or kept while the hand stays there).
-      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,touched=stoppedOnName(sandbox.handNote(slot)?.text)??stoppedOnName(sandbox.stoppedOn(slot));
+      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,found=sandbox.stoppedOn(slot),touched=stoppedOnName(sandbox.handNote(slot)?.text)??stoppedOnName(found?.text);
       const placedOwn=!!live?.held&&!live.grip&&keys.take?.type!=='grasp'&&!keys.take?.momentary&&(!heldWhat(view,slot)||heldWhat(view,slot)==='tissue');
       const holdingOwn=live?.grip&&keys.take?.type==='grasp'&&!heldWhat(view,slot)?'Jaws gripping':placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
       // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.
@@ -308,7 +311,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const shown=card??hand;
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
-        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?[depth.cue.text,forces?handForceText(forces,touched):null].filter(Boolean).join(' · ')||null:null,effect:note,selected:c.slot===slot});
+        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?[words.text,forces?handForceText(words.limited?forces:{...forces,contactLimited:false},touched):null].filter(Boolean).join(' · ')||null:null,
+        injury:sandbox.handNote(slot+':injury')?.text??null,effect:note,selected:c.slot===slot});
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
@@ -336,6 +340,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
           :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
             data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
+          :line.kind==='injury'?<small key="injury" className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}
       </div>;
     })}</div>
@@ -348,7 +353,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     </div>
     <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
-    {mounted?<><DepthChip cue={depth.cue} tip={depth.tip}/>
+    {mounted?<><DepthChip cue={{...depth.cue,text:words.text}} tip={depth.tip}/>
       <LiveManipulation key={c.slot+':'+(view.slots[c.slot]?.instrument??'')} c={c} blocked={blocked} params={params} armed={steering}/></>
       :<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">
