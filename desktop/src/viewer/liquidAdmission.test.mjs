@@ -227,11 +227,31 @@ test('under fluid law 2 a body is its level surface: a level change is a uniform
   assert.equal(mesh.material.uniforms.uMask.value, mask);
   for (const h of height(mesh, mesh.material.uniforms)) assert.ok(Math.abs(h - 5.7) < 1e-4, String(h));
   assert.equal(mesh.material.uniforms.uShare.value, .14);
-  // A new cell set: the mask and that body's quad are rebuilt.
+  // A new cell set: the mask and that body's quad are rebuilt, under the same material (its shader program stays linked).
+  let disposed = 0;
+  const kept = mesh.material;
+  kept.addEventListener('dispose', () => disposed++);
   level.update(lawTwo(5.7, cells.slice(4)), fluidBodiesV2(lawTwo(5.7, cells.slice(4))), null);
   assert.equal(level.remeshed, true);
   assert.equal(level.covered.size, cells.length - 4 + 1);
+  const rebuilt = level.group.children.find(o => o.name === 'field:level-surface');
+  assert.equal(rebuilt.material, kept);
+  assert.notEqual(kept.uniforms.uMask.value, mask);
+  // A pool that dries and comes back takes it too, with the position and mask a first build gives.
+  level.update(lawTwo(5.7, []), fluidBodiesV2(lawTwo(5.7, [])), null);
+  assert.equal(level.drawn, false);
+  level.update(lawTwo(4.2, cells), fluidBodiesV2(lawTwo(4.2, cells)), null);
+  const again = level.group.children.find(o => o.name === 'field:level-surface'), first = new LevelLiquid();
+  first.update(view, record, null);
+  const fresh = first.group.children.find(o => o.name === 'field:level-surface');
+  assert.equal(again.material, kept);
+  assert.equal(disposed, 0);
+  assert.deepEqual(again.geometry.getAttribute('position').array, fresh.geometry.getAttribute('position').array);
+  for (const name of ['uShift', 'uSubShift', 'uShare', 'uMaskOrigin', 'uMaskSize']) assert.deepEqual(kept.uniforms[name].value, fresh.material.uniforms[name].value, name);
+  assert.deepEqual(kept.uniforms.uMask.value.image.data, fresh.material.uniforms.uMask.value.image.data);
+  first.dispose();
   level.dispose();
+  assert.equal(disposed, 1);
   assert.equal(level.group.children.length, 0);
 });
 

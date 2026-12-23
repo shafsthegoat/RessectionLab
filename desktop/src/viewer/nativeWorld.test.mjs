@@ -386,7 +386,9 @@ test('native pool edits update only the affected texels and survive two units be
   surface.onBeforeRender(renderer,scene,camera);
   assert.equal(copies,1);
   update([...cells,cells[0]-N]);
-  assert.notEqual(liquid.group.children[0],mesh);
+  const grown=mesh.material.uniforms.uMask.value;
+  assert.notEqual(grown,mask);
+  assert.deepEqual(grown.image.data,levelDomain([...cells,cells[0]-N],[],shape,()=>0,null,0,0).data);
   liquid.dispose();
 });
 

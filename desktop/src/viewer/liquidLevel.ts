@@ -111,7 +111,7 @@ export function nativeLevelFinish(share:number) {
 }
 
 type Surface={mesh:THREE.Mesh;surface:THREE.Mesh};
-type BodyMesh={nativeMask?:NativePoolMask;id:number;quads:Surface[];mask:THREE.Data3DTexture;
+type BodyMesh={nativeMask?:NativePoolMask;id:number;native:boolean;quads:Surface[];mask:THREE.Data3DTexture;
   uniforms:{uNativeMirror:{value:THREE.Color};uNativeFloor:{value:THREE.Color};uDepthLoss:{value:number};uShift:{value:number};uSubShift:{value:number};uShare:{value:number};uMask:{value:THREE.Data3DTexture};uMaskOrigin:{value:THREE.Vector3};uMaskSize:{value:THREE.Vector3}};
   key:string;hasSub:boolean;lower:number};
 export type LevelDomain={data:Uint8Array;size:[number,number,number];origin:[number,number,number];lower:number};
@@ -228,6 +228,9 @@ export class LevelLiquid {
   remeshed=false;
   stats:Array<{id:number;cells:number;levelMm:number;bloodShare:number|null;inflowCells:number;settled:boolean|null;drawn:'level'|'film';lowerBasinCells?:number}>=[];
   private bodies=new Map<number,BodyMesh>();
+  // The last body dropped, off the scene. The next one takes its materials: a pool that spreads is rebuilt every few
+  // units, and disposing the only user of a WebGL program makes the next frame link it again (about 5 ms each).
+  private spare?:BodyMesh;
   private readonly unshifted=brainShiftUniforms();
   private readonly shared={uCamIndex:{value:new THREE.Vector3()},uViewIndex:{value:new THREE.Vector3(0,0,-1)},uOrtho:{value:0},uSpacing:{value:1},uUpIndex:{value:new THREE.Vector3(0,0,1)},
     uCavityOn:{value:false},uCavity:{value:null as THREE.Data3DTexture|null},uCavityOrigin:{value:new THREE.Vector3()},uCavityStep:{value:.5},uCavityLevel:{value:.5}};
@@ -325,13 +328,24 @@ export class LevelLiquid {
     geometry.boundingSphere=null;
   }
   private buildBody(id:number,cells:readonly number[],domain:LevelDomain,key:string,nUnit:THREE.Vector3,shape:readonly number[],affine:number[][],native:boolean):BodyMesh{
+    const mask=new THREE.Data3DTexture(domain.data,domain.size[2],domain.size[1],domain.size[0]);
+    mask.format=THREE.RGBAFormat;mask.unpackAlignment=1;mask.minFilter=mask.magFilter=THREE.LinearFilter;
+    mask.wrapS=mask.wrapT=mask.wrapR=THREE.ClampToEdgeWrapping;mask.needsUpdate=true;
+    const kept=this.spare;
+    if(kept&&kept.native===native&&kept.quads.length===(domain.lower?2:1)){
+      this.spare=undefined;
+      const {uniforms}=kept;
+      uniforms.uMask.value=mask;uniforms.uMaskOrigin.value.fromArray(domain.origin);uniforms.uMaskSize.value.fromArray(domain.size);
+      Object.assign(kept,{id,mask,key,hasSub:domain.lower>0,lower:domain.lower,nativeMask:undefined});
+      this.updateQuad(kept.quads[0].mesh.geometry,cells,nUnit,shape);
+      for(const {mesh,surface} of kept.quads){placeInSourceFrame(mesh,affine);placeInSourceFrame(surface,affine);this.group.add(mesh,surface);}
+      this.bodies.set(id,kept);
+      return kept;
+    }
     const geometry=new THREE.BufferGeometry();
     geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(12),3));
     this.updateQuad(geometry,cells,nUnit,shape);
     geometry.setIndex([0,1,2,0,2,3]);
-    const mask=new THREE.Data3DTexture(domain.data,domain.size[2],domain.size[1],domain.size[0]);
-    mask.format=THREE.RGBAFormat;mask.unpackAlignment=1;mask.minFilter=mask.magFilter=THREE.LinearFilter;
-    mask.wrapS=mask.wrapT=mask.wrapR=THREE.ClampToEdgeWrapping;mask.needsUpdate=true;
     const uniforms={uNativeMirror:{value:new THREE.Color()},uNativeFloor:{value:new THREE.Color()},uDepthLoss:{value:0},
       uShift:{value:0},uSubShift:{value:0},uShare:{value:0},uMask:{value:mask},uMaskOrigin:{value:new THREE.Vector3(...domain.origin)},uMaskSize:{value:new THREE.Vector3(...domain.size)}};
     const quads:Surface[]=[];
@@ -354,11 +368,11 @@ export class LevelLiquid {
       this.shared.uOrtho.value=(camera as THREE.OrthographicCamera).isOrthographicCamera?1:0;
       camera.getWorldDirection(this.shared.uViewIndex.value).transformDirection(inverse);
     };
-    const entry:BodyMesh={id,quads,mask,uniforms,key,hasSub:domain.lower>0,lower:domain.lower};
+    const entry:BodyMesh={id,native,quads,mask,uniforms,key,hasSub:domain.lower>0,lower:domain.lower};
     for(const {mesh,surface} of quads){
-      mesh.onBeforeRender=(_r,scene,camera)=>{entry.nativeMask?.upload(_r,mask);place(mesh,camera);this.bindCavity(scene,mesh.material as THREE.ShaderMaterial);};
+      mesh.onBeforeRender=(_r,scene,camera)=>{entry.nativeMask?.upload(_r,entry.mask);place(mesh,camera);this.bindCavity(scene,mesh.material as THREE.ShaderMaterial);};
       surface.onBeforeRender=(_r,scene,camera)=>{
-        entry.nativeMask?.upload(_r,mask);
+        entry.nativeMask?.upload(_r,entry.mask);
         place(surface,camera);
         const material=surface.material as THREE.ShaderMaterial,wall=this.bindCavity(scene,material);
         const u=material.uniforms;
@@ -377,12 +391,21 @@ export class LevelLiquid {
   }
   private dropBody(id:number){
     const e=this.bodies.get(id);if(!e)return;
-    for(const {mesh,surface} of e.quads){mesh.removeFromParent();surface.removeFromParent();(mesh.material as THREE.Material).dispose();(surface.material as THREE.Material).dispose();}
-    e.quads[0]?.mesh.geometry.dispose();e.mask.dispose();
+    for(const {mesh,surface} of e.quads){mesh.removeFromParent();surface.removeFromParent();}
+    e.mask.dispose();
     this.bodies.delete(id);
+    this.dropSpare();
+    this.spare=e;
+  }
+  private dropSpare(){
+    if(!this.spare)return;
+    for(const {mesh,surface} of this.spare.quads){(mesh.material as THREE.Material).dispose();(surface.material as THREE.Material).dispose();}
+    this.spare.quads[0].mesh.geometry.dispose();
+    this.spare=undefined;
   }
   dispose(){
     for(const id of [...this.bodies.keys()])this.dropBody(id);
+    this.dropSpare();
     this.covered=new Set();this.filmCells=[];this.inflowCells=[];this.group.removeFromParent();
   }
 }

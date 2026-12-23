@@ -188,7 +188,8 @@ body’s level in the original cell and bit order. A level or blood
 fraction change updates uniforms. For a native revision-4 pool with
 the same mask extent, [LevelLiquid](../liquidLevel.ts) changes only the
 membership and inflow texels and uploads their enclosing box at the
-next draw. A new extent or lower basin creates a new domain.
+next draw. A new extent or lower basin creates a new domain, drawn by the
+materials of the body it replaces so their shader programs stay linked.
 
 The [wet floor](../surgicalFieldOptics.ts) retains the winning probe of
 each wet face per wall geometry, including dependencies on dry cells.
