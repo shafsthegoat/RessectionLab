@@ -485,7 +485,7 @@ export interface Note {
   /** Why nothing happened or nothing was cut, in words; `idle`: said as "Nothing happened", which a press still running words "Nothing removed yet". */
   nothing?: string; idle?: boolean; pending?: boolean; /** The cutter found no tissue ahead of it. */ pastIt?: boolean;
   /** What an effect did besides removing tissue. */ also?: string;
-  /** The sentence of what this press has cut. */ cut?: string;
+  /** The sentence of what this press has cut, aspirated or irrigated. */ cut?: string;
   /** A stop or a touch: it follows a cut in the same sentence. */ stop?: boolean;
   took?: 'grasp' | 'hold'; /** The hand's own flags showed no purchase. */ missed?: 'grasp' | 'hold';
 }
@@ -569,14 +569,14 @@ export class HandNotes {
   /** A stroke's last ticks and its goal's end still arrive this long after the key is released. */
   static readonly tailMs = 1500;
   private readonly notes = new Map<string, HandNote>();
-  /** What each hand's present press of a tool has removed so far. The engine reports a press tick by tick, and the ticks after the cutter has passed
-   * what it took say that nothing was cut: the card says what the whole press did. */
-  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number}>();
+  /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
+   * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
+  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; aspiratedMm3: number; irrigatedMm3: number}>();
   /** `applying`: the hand's tool is being applied. A press opens when it starts and closes when it ends. */
   press(slot: string, applying: boolean, now: number) {
     const press = this.presses.get(slot);
     if (applying) {
-      if (!press || press.closedAt !== null) this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0});
+      if (!press || press.closedAt !== null) this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0, aspiratedMm3: 0, irrigatedMm3: 0});
       return false;
     }
     if (!press || press.closedAt !== null) return false;
@@ -595,21 +595,33 @@ export class HandNotes {
       press.removed = true;
       press.subSamples += effect.removedSubSamples ?? 0;
     }
+    const own = !!(effect.aspiratedMm3 || effect.irrigatedMm3);
+    press.aspiratedMm3 += effect.aspiratedMm3 ?? 0;
+    press.irrigatedMm3 += effect.irrigatedMm3 ?? 0;
+    // A row that moved liquid says the press's total, not its own tick's.
+    if (own && note) note = effectNote({...effect, aspiratedMm3: press.aspiratedMm3, irrigatedMm3: press.irrigatedMm3});
     if (!note) return false;
-    if (!press.removed)
+    const liquid = [press.aspiratedMm3 && `aspirated ${press.aspiratedMm3.toFixed(2)} mm³`, press.irrigatedMm3 && `irrigated ${press.irrigatedMm3.toFixed(2)} mm³`]
+      .filter(Boolean).join(' · ');
+    if (!press.removed && !liquid)
       return this.take(slot, press.closedAt === null && note.idle ? {...note, pending: true, text: sentence('Nothing removed yet: ' + note.nothing)} : note, now);
+    if (!press.removed && (own || note.tone === 'effect' && !note.stop)) {
+      const text = own ? note.text : sentence(liquid);
+      return this.take(slot, {...note, text, cut: text}, now);
+    }
     const mm3 = subSampleMm3 ? press.subSamples * subSampleMm3 : 0;
-    const removed = mm3 ? `Removed ${mm3 < .1 ? 'under 0.1' : `about ${mm3 < 10 ? mm3.toFixed(1) : Math.round(mm3)}`} mm³ of tissue.` : 'Removed tissue.';
+    const removed = !press.removed ? '' : mm3 ? `Removed ${mm3 < .1 ? 'under 0.1' : `about ${mm3 < 10 ? mm3.toFixed(1) : Math.round(mm3)}`} mm³ of tissue.` : 'Removed tissue.';
+    const done = [removed, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
     const rest = (note.nothing ?? note.also ?? note.text).replace(/\.$/, '');
     const then = note.pastIt ? 'The cutter is now past it.' : !rest ? ''
-      : effect.aspiratedMm3 && !effect.electricalJ ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
-    return this.take(slot, {text: then ? `${removed} ${then}` : removed, tone: 'effect', cut: removed}, now);
+      : own && !effect.electricalJ ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
+    return this.take(slot, {text: then ? `${done} ${then}` : done, tone: 'effect', cut: done}, now);
   }
   take(slot: string, note: Note | null, now: number) {
     if (!note) return false;
     const before = this.notes.get(slot), press = this.presses.get(slot);
-    // A stop reported for the press that has just cut keeps the cut in front of it.
-    if (press?.removed && before?.cut && note.stop && (press.closedAt === null || now - press.closedAt < HandNotes.tailMs))
+    // A stop reported for the press that has just cut or moved liquid keeps that in front of it.
+    if ((press?.removed || press?.aspiratedMm3 || press?.irrigatedMm3) && before?.cut && note.stop && (press.closedAt === null || now - press.closedAt < HandNotes.tailMs))
       note = {text: `${before.cut} Then ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`, tone: 'effect', cut: before.cut, stop: true};
     this.notes.set(slot, {...note, at: now});
     return before?.text !== note.text || before?.tone !== note.tone || now - before.at >= HandNotes.fadeMs;

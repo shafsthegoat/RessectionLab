@@ -360,6 +360,22 @@ test('the card says what a whole press did: a stroke whose earlier ticks cut nev
   assert.equal(say(row({operation: 'move', contactStop: 'CONTACT_FORCE_LIMIT'}), 8000), 'Stopped at contact.');
 });
 
+test('the card says what a whole suction press drew, not one tick of it',()=>{
+  const notes=new HandNotes();
+  const row=more=>({inputSeq:9,slot:'right',revision:1,status:'accepted',operation:'apply',...more});
+  const say=(effect,now)=>{notes.takeEffect('right',effect,effectNote(effect,{effect:'suction'}),now);return notes.get('right',now).text;};
+  notes.press('right',true,0);
+  assert.equal(say(row({aspiratedMm3:10.63,liquidChanged:true}),10),'Aspirated 10.63 mm³.');
+  assert.equal(say(row({aspiratedMm3:2.13,liquidChanged:true}),20),'Aspirated 12.76 mm³.');
+  assert.equal(say(row({liquidChanged:true}),25),'Aspirated 12.76 mm³.','a tick that drew nothing leaves the total');
+  assert.equal(say(row({noEffectReason:'NO_LIQUID_AT_MOUTH'}),30),'Aspirated 12.76 mm³. Then no liquid at the suction mouth.');
+  notes.press('right',false,40);
+  notes.take('right',goalNote({goal:'move',status:'partial',outcomeClass:'contact-stop'}),50);
+  assert.equal(notes.get('right',50).text,'Aspirated 12.76 mm³. Then stopped at contact.');
+  notes.press('right',true,5000);
+  assert.equal(say(row({aspiratedMm3:1,liquidChanged:true}),5010),'Aspirated 1.00 mm³.','the next press starts from nothing');
+});
+
 test('releasing and letting go of a loaded retractor are said truthfully',()=>{
   assert.match(goalNote({goal:'release',status:'done',outcomeClass:'accepted'},false,'retract').text,/^Hold released\. The retractor is still in this hand/);
   assert.equal(goalNote({goal:'release',status:'done',outcomeClass:'accepted'},false,'grasp').text,'Released.');
