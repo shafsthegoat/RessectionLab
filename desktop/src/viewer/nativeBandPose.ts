@@ -2,7 +2,7 @@ import {BufferGeometry} from 'three';
 import {WetFloorBuffer,posedFloorBounds} from './surgicalFieldOptics.ts';
 import {rimBlock} from './nativeFilmBlocks.ts';
 import type {FieldColumns} from './nativeFieldRows.ts';
-import {nativeRayBlocks} from './nativeRayBlocks.ts';
+import {nativeRayBlocks,runSize} from './nativeRayBlocks.ts';
 import {NativeFilmBlocks,type DenseFilm} from './nativeFilmBlocks.ts';
 import {resolveLiquid,type LiquidInput,type LiquidOutput} from './nativeLiquidJob.ts';
 import {NativeFluidSlabs} from './nativeWorld.ts';
@@ -24,7 +24,7 @@ export type PoseInput={
   rim?:GuardWall; hidden?:Uint32Array; reset?:boolean;
   tiles?:Map<number,GuardWall|null>;
 };
-export type PoseReply={floor?:Map<number,Int32Array>;sheetBoxes?:Float32Array;sheetMargin?:number;clots?:Map<number,Float32Array>;liquid?:LiquidOutput;seq:number;corrections:Float64Array;sheet?:Sheet;ms:number;vertices:number};
+export type PoseReply={floor?:Map<number,Int32Array>;sheetBoxes?:Float32Array;sheetMargins?:Float64Array;clots?:Map<number,Float32Array>;liquid?:LiquidOutput;seq:number;corrections:Float64Array;sheet?:Sheet;ms:number;vertices:number};
 
 /** Private to one ordered native band. The sequential guard can read a
  * correction made on a different tile earlier in the same sweep. Retain
@@ -108,16 +108,24 @@ export class NativeBandPose {
       const posed=field.sheet(rest,triangles,this.adjacency,this.hidden,packet);
       sheet={indices:posed.indices.slice(),positions:posed.positions};
     }
-    let sheetBoxes:Float32Array|undefined,sheetMargin=0;
+    let sheetBoxes:Float32Array|undefined,sheetMargins:Float64Array|undefined;
     if(sheet){
       const {rest,triangles}=this.init;
       if(!this.sentBounds||input.reset){
         sheetBoxes=nativeRayBlocks(rest,triangles);
         this.sentBounds=true;
       }
+      // Each run of faces by its own largest motion: one retracted fold does not widen the ray test of the whole sheet.
+      sheetMargins=new Float64Array(Math.ceil(triangles.length/runSize));
+      const {offsets,faces}=this.adjacency!;
       for(let i=0;i<sheet.indices.length;i++){
-        const k=3*sheet.indices[i];
-        for(let a=0;a<3;a++)sheetMargin=Math.max(sheetMargin,Math.abs(sheet.positions[3*i+a]-rest[k+a]));
+        const v=sheet.indices[i];
+        let moved=0;
+        for(let a=0;a<3;a++)moved=Math.max(moved,Math.abs(sheet.positions[3*i+a]-rest[3*v+a]));
+        for(let j=offsets[v];j<offsets[v+1];j++){
+          const run=Math.floor(3*faces[j]/runSize);
+          if(moved>sheetMargins[run])sheetMargins[run]=moved;
+        }
       }
     }
     const prior=this.activeFilm;
@@ -130,7 +138,7 @@ export class NativeBandPose {
     const liquid=input.liquid?resolveLiquid(input.liquid,this.slabs):undefined;
     const wet=input.wet??input.liquid?.columns;
     const floor=wet?.keys.length?this.sampleFloor(wet,field.motionBound(values,clamped)):undefined;
-    return {seq,floor,sheetBoxes,sheetMargin,clots,liquid,corrections:Float64Array.from(fixes),sheet,ms:performance.now()-start,
+    return {seq,floor,sheetBoxes,sheetMargins,clots,liquid,corrections:Float64Array.from(fixes),sheet,ms:performance.now()-start,
       vertices:pieces.reduce((n,w)=>n+w.positions.length/3,0)};
   }
 }

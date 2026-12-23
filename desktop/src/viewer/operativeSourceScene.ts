@@ -2900,7 +2900,7 @@ export class OperativeSourceScene {
       if(prior?.result!==result||prior.deformation!==deformation||prior.removed!==removed||prior.pia!==view.sourcePialBoundaryV1)
         this.updateSharedPia(view.sourcePialBoundaryV1,true,field,result.nativeUpdate?.rim?result.hidden:prior?.result.hidden,resolved);
     }
-    if(native&&this.pialMesh)bindProbeBounds(this.pialMesh.geometry,resolved?.sheet?guard?.sheetBoxes:undefined,resolved?.sheetMargin??0);
+    if(native&&this.pialMesh)bindProbeBounds(this.pialMesh.geometry,resolved?.sheet?guard?.sheetBoxes:undefined,resolved?.sheetMargins??0);
     const packet = view.cutBoundaryTransportV1, grid = this.cutWallShift?.grid, pia = this.pialBoundaryPacket;
     const moved=result.labelSamplesPerAxis?view.moved:undefined;
     const drawn = mb.drawn;

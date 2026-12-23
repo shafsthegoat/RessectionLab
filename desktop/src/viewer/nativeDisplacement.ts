@@ -68,7 +68,7 @@ export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){return 
 // A sheet inside the tissue (white matter, arachnoid, tumour outline) that takes the walls' own displacement.
 const followBlock=4;
 type Follower={mesh:THREE.Mesh;rest:THREE.BufferAttribute;lookup:THREE.BufferAttribute;cubes:Map<number,Cube>;
-  head:Int32Array;next:Int32Array;lo:number;hi:number;boxes?:Float32Array;drawn?:Float32Array;posed?:THREE.BufferGeometry;seen?:Uint32Array;stamp:number;
+  head:Int32Array;next:Int32Array;lo:number;hi:number;boxes?:Float32Array;drawn?:Float32Array;posed?:THREE.BufferGeometry;seen?:Uint32Array;placed?:Uint32Array;stamp:number;
   revision:number;release:()=>void};
 type Point=THREE.Vector3;
 const zero=new THREE.Vector3();
@@ -384,13 +384,14 @@ export class NativeDisplacement {
       f.boxes=nativeRayBlocks(f.rest.array as Float32Array,ids??null);
       f.drawn=new Float32Array(f.boxes.length);
       f.seen=new Uint32Array(f.boxes.length/6);
+      f.placed=new Uint32Array(f.rest.count);
       f.posed=new THREE.BufferGeometry();
       for(const name of Object.keys(source.attributes))if(name!=='position')f.posed.setAttribute(name,source.getAttribute(name));
       f.posed.setIndex(index);
       f.posed.setAttribute('position',f.rest.clone());
       f.posed.boundingSphere=new THREE.Sphere(new THREE.Vector3(),Infinity);
     }
-    const {posed,boxes,drawn,seen}=f as Required<Follower>,to=posed.getAttribute('position') as THREE.BufferAttribute;
+    const {posed,boxes,drawn,seen,placed}=f as Required<Follower>,to=posed.getAttribute('position') as THREE.BufferAttribute;
     if(f.revision!==this.revision){f.revision=this.revision;f.stamp++;bindProbeBounds(posed,boxes,this.margin);}
     const ray=new THREE.Ray().copy(caster.ray).applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
     const {start,count}=source.drawRange,total=ids?.length??f.rest.count,end=Math.min(start+count,total),point=new THREE.Vector3(),box=new THREE.Box3();
@@ -402,8 +403,9 @@ export class NativeDisplacement {
         box.makeEmpty();
         for(let k=i,last=Math.min(i+runSize,total);k<last;k++){
           const v=ids?ids[k]:k;
-          this.followed(f,v,point);to.setXYZ(v,point.x,point.y,point.z);
-          box.expandByPoint(point);
+          // About six faces share a vertex.
+          if(placed[v]!==f.stamp){placed[v]=f.stamp;this.followed(f,v,point);to.setXYZ(v,point.x,point.y,point.z);}
+          box.expandByPoint(point.fromBufferAttribute(to,v));
         }
         box.min.toArray(drawn,b);box.max.toArray(drawn,b+3);
       }

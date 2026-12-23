@@ -898,7 +898,8 @@ test('ordered motion worker returns the serial clamp and tapered sheet across a 
   const resident=new NativeBandPose({shape,affine,rest:pial.positions,triangles:pial.triangles,labels:init.labels,regions:[7],persistent:true});
   const adjacency=vertexFaceAdjacency(pial.triangles,pial.positions.length/3);
   const core=new MaterialBandCore(init),tiles=new Map();
-  let rim,removed=new Set(),fixes=0;
+  const {runSize}=await import('./nativeRayBlocks.ts');
+  let rim,removed=new Set(),fixes=0,boxes;
   for(const [seq,radius] of [1.31,0,1.64,0,1.31].entries()){
     const keys=Int32Array.from({length:seq===1?4:24*16*16},(_,i)=>i);
     const values=Float64Array.from({length:keys.length*3},(_,i)=>Math.sin(i*7+seq)*3);
@@ -934,6 +935,15 @@ test('ordered motion worker returns the serial clamp and tapered sheet across a 
     });
     for(const part of parts)assert.deepEqual(admitted.pose(part),fresh.pose(part));
     assert.deepEqual(result.sheet,fresh.sheet(pial.positions,pial.triangles,adjacency,rim.hidden,packet));
+    // Each run of the sheet is bounded by its own motion: no drawn vertex lies outside, and still runs are not widened.
+    boxes=result.sheetBoxes??boxes;
+    const drawn=pial.positions.slice(),{indices,positions}=result.sheet;
+    indices.forEach((v,i)=>drawn.set(positions.subarray(3*i,3*i+3),3*v));
+    for(let i=0;i<pial.triangles.length;i++)for(let a=0;a<3;a++){
+      const run=Math.floor(i/runSize),x=drawn[3*pial.triangles[i]+a],pad=result.sheetMargins[run]+1e-5;
+      assert.ok(x>=boxes[6*run+a]-pad&&x<=boxes[6*run+3+a]+pad);
+    }
+    if(seq===1)assert.ok(Math.min(...result.sheetMargins)<.5*Math.max(...result.sheetMargins));
   }
   assert.ok(fixes>0);
 });

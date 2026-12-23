@@ -216,8 +216,9 @@ tests compare the two paths.
 
 The [probe broad phase](../nativeRayBlocks.ts) groups consecutive triangle
 runs on the rest sheet. The worker builds bounds once. The renderer
-expands them by the maximum measured displacement on each reply and
-tests candidates in original order. Accepted surfaces use their own
+expands each run by the farthest its own vertices are drawn from rest
+in each reply, so tissue moved under a retractor does not slow a probe
+elsewhere, and tests candidates in original order. Accepted surfaces use their own
 worker and the interpolation bound. Until bounds arrive, probes retain
 the full search. Picking uses the exact posed triangles in either case.
 Set `RESECTIONLAB_REFERENCE_PATHS=native-display-cpu,accepted-surface-cpu-pose`

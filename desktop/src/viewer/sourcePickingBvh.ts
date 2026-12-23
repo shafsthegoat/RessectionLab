@@ -187,8 +187,9 @@ export class SourcePickingBvh {
 /** Native depth probes must query the displayed triangles, including surfaces posed too frequently
  * for an asynchronous BVH. Reject runs of faces only when the ray misses their entire local box.
  * Keep the original face order, side, normals, UVs, distance limits and clip filtering in Three. */
-const restBounds=new WeakMap<Geometry,{boxes:Float32Array;margin:number;version:number;index:Geometry['index']}>();
-export function bindProbeBounds(geometry:Geometry,boxes:Float32Array|undefined,margin:number){
+const restBounds=new WeakMap<Geometry,{boxes:Float32Array;margin:number|Float64Array;version:number;index:Geometry['index']}>();
+/** `margin`: how far the drawn faces can lie outside the rest boxes, for all runs or for each. */
+export function bindProbeBounds(geometry:Geometry,boxes:Float32Array|undefined,margin:number|Float64Array){
   if(!boxes){restBounds.delete(geometry);return;}
   const version=(geometry.getAttribute('position') as THREE.BufferAttribute).version+(geometry.userData.nativePoseVersion??0);
   restBounds.set(geometry,{boxes,margin,version,index:geometry.index});
@@ -286,7 +287,7 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     const held=restBounds.get(geometry);
     const fixed=held?.index===geometry.index&&held.version===position.version+(geometry.userData.nativePoseVersion??0);
     const boxes=fixed?held.boxes:probeBounds(geometry,position,count);
-    const pad=fixed?held.margin+1e-5:1e-5;
+    const margin=fixed?held.margin:0;
     local.copy(raycaster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
     let first=-1;
     // As in cursor picking, restrict the synchronous query only. Restore the original draw range
@@ -294,7 +295,7 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     try{
       for(let b=0,i=0;b<=boxes.length;b+=6,i+=probeRun){
         if(b<boxes.length){
-          if(rayMeetsBox(local,boxes,b,pad)){if(first<0)first=i;continue;}
+          if(rayMeetsBox(local,boxes,b,(typeof margin==='number'?margin:margin[b/6])+1e-5)){if(first<0)first=i;continue;}
         }
         if(first<0)continue;
         const lo=Math.max(first,start),hi=Math.min(i,count,start+limit);
