@@ -15,20 +15,22 @@ async function sandboxSession(ctx) {
   // One continuous operation instead of the cycles (`operation` below), without a Reset, a scene-chosen vessel or bone.
   const operation = process.argv.includes('--operation');
   if (operation && (ctx.mixed || ctx.steps || ctx.resetCycles > 0)) throw Error('--operation is a programme of its own: not with --mixed-session, --steps or --reset-cycles');
-  // The two ways of running it, with the same steps and inputs. The film and verification run looks for its places in the drawn view (`visiblePlace`), keeps
-  // stills and checks: seconds of ray picks and captures on the page, so none of its times count. `--timed-from FILE` (that run's live.json) points at the
-  // same places again and leaves all of that out: while its clock runs the page does the operator's work and the driver's reads of the hand cards and poses.
-  const timedFrom = operation && process.argv.includes('--timed-from') ? process.argv[process.argv.indexOf('--timed-from') + 1] : null;
-  if (!timedFrom && process.argv.includes('--timed-from')) throw Error('--timed-from FILE goes with --operation');
-  if (timedFrom && (process.env.RESECTIONLAB_NATIVE_RECORD_DIR || process.argv.includes('--record'))) throw Error('a timed run records nothing: no --record and no RESECTIONLAB_NATIVE_RECORD_DIR');
-  const knownPlaces = timedFrom ? JSON.parse(require('node:fs').readFileSync(timedFrom, 'utf8')).sandboxSession.places : null;
-  if (timedFrom && !knownPlaces?.length) throw Error('no places in ' + timedFrom + ': it is not a film and verification run');
+  // Three kinds of run with the same steps and inputs, named in the summary (`runKind`). `verification` looks for its places in the drawn view
+  // (`visiblePlace`), keeps stills and checks: seconds of ray picks and captures on the page, during which the picture stands still. `--places-from FILE`
+  // (that run's live.json) points at the same places again and leaves all of that out, so the page does only the operator's work and the driver's reads of
+  // the hand cards and poses: `film` with --record or RESECTIONLAB_NATIVE_RECORD_DIR, otherwise `timed`, the only one whose times count.
+  const placesFrom = operation && process.argv.includes('--places-from') ? process.argv[process.argv.indexOf('--places-from') + 1] : null;
+  if (!placesFrom && process.argv.includes('--places-from')) throw Error('--places-from FILE goes with --operation');
+  if (operation && !placesFrom && process.argv.includes('--record')) throw Error('film the operation with --places-from VERIFICATION_RUN/live.json: the checks of a verification run stop the picture');
+  const knownPlaces = placesFrom ? JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession.places : null;
+  if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
+  const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
   const contactStill = async name => {
-    if (!(contactSteps || operation) || timedFrom || !shot || (out.contactStills ??= {})[name]) return;
+    if (!(contactSteps || operation) || placesFrom || !shot || (out.contactStills ??= {})[name]) return;
     const state = () => js(`(()=>{const f=globalThis.__resectionlabEpisode?.fieldsView??{},b=f.fluidBodiesV2,w=f.vesselBleedingV1;
       return {inspecting:document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')==='true',
         liquid:b?.bodies?.map(x=>({cells:x.cells.length,cellRange:x.cells.length?[Math.min(...x.cells),Math.max(...x.cells)]:null,mm3:x.volumeMm3,level:x.levelMm,blood:x.bloodShare,settled:x.settled}))??null,
@@ -53,7 +55,7 @@ async function sandboxSession(ctx) {
   const {execFileSync} = require('node:child_process');
   const wanted = id => operation ? id !== 'j' : !stepFilter || id === 'a' || stepFilter.includes(id);
   const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record,
-    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind: timedFrom ? 'timed' : 'film and verification', ...(timedFrom ? {timedFrom} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
+    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind, ...(placesFrom ? {placesFrom} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     exchanges: [], hands: [], persistenceViews: [], resets: [], holds: [], sites: [], timings: {launchToRunningS: launch?.toRunningS ?? null}, log: [], error: null, completed: false};
   const note = (...a) => { const line = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); out.log.push(line.length > 400 ? line.slice(0, 400) : line); log('session', ...a); };
   const delay_ = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -296,7 +298,14 @@ async function sandboxSession(ctx) {
     return row;
   };
   const cutBring = async (step, px, target, prior = null) => {
-    const result = await bringAt('right', px);
+    let result = await bringAt('right', px);
+    // Stopped on the way: the card says to clear the tool by hand and press F again, so it is withdrawn and the same place pointed at once more.
+    if (operation && !result.ok && /stopped against something/.test(result.stopped ?? '')) {
+      const first = result.stopped;
+      await clearHand('right');
+      result = {...await bringAt('right', px), first};
+      note('step ' + step + ' brought the cutter again after: ' + first);
+    }
     if (result.ok && prior?.status === 'refused') {
       const pointed = result.plan?.some(event => event.from === 'pointer');
       prior.recovery = {status: pointed ? 'recovered by pointing' : 'recovered by unpointed F'};
@@ -521,7 +530,7 @@ async function sandboxSession(ctx) {
     if (!native) await key('KeyW', true);
     const feedMs = Math.max(spec.deepenMs, await startCut());
     try {
-      for (; tries < 2; tries++) {
+      for (; tries < (operation ? 4 : 2); tries++) {   // in an opened cavity the tip can have 4 to 8 mm to go before it meets tissue
         await delay_(tries ? spec.deepenMs : feedMs);
         removed = await js(`window.__sandboxSession.removedSince(${began},'right')`);
         if (operation ? await drawn() > seenBefore : removed.subSamples > 0 || removed.cells > 0) { tries++; break; }
@@ -667,7 +676,7 @@ async function sandboxSession(ctx) {
   // ---- the engine's view (requestView) ----
   const capturedHeaps = new Set();
   const viewDigest = async (label, fields = ['removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1']) => {
-    if (timedFrom && out.startedAt) return null;   // a whole-state read no operator causes; the film and verification run has these rows
+    if (placesFrom && out.startedAt) return null;   // a whole-state read no operator causes; the verification run has these rows
     const view = await phase('probe', null, () => js(`window.__sandboxSession.view(${q(fields)})`));
     const row = {label, at: await now(), ms: view.ms ?? null, error: view.error ?? null, stateId: view.stateId ?? null, revision: view.revision ?? null,
       removedCells: view.removed?.length ?? null, removedSubSamples: view.removedSubSamples ?? null, fluidMm3: view.fluidMm3 ?? null, fluidCells: view.fluidCells ?? null,
@@ -917,7 +926,7 @@ async function sandboxSession(ctx) {
     if (formed) await contactStill('under-load');
     // Pointed at the cut: F without a pointer aims at the withdrawn tip, in the open.
     if (native && siteState.A0) await phase('hold', 'c', async () => {
-      const at = workSurface(siteState.A0), opening = operation ? await middleOfOpening('cutter beside the blade') : null;
+      const at = workSurface(siteState.A0), opening = operation ? siteState.chosen : null;   // the cutter goes back to the place it was first pointed at, now on the opening's bed
       const aim = opening ? {px: opening} : await aimAt(at, siteState.A0), {ok, stopped, ms} = await cutBring('c', aim.px, at);
       tried.at(-1).cutterBack = {ok, stopped, ms, opening};
     });
@@ -946,7 +955,7 @@ async function sandboxSession(ctx) {
       loads.push(await load());
       // Loaded cutting: deeper CUSA strokes beside the holding retractor for 30 s (--contact-steps, R2) or 60 s (--operation) from the first one, seeded from this cycle's stroke.
       if (!loadedMs) return first;
-      for (let k = 1; Date.now() - began < loadedMs - (operation ? 6000 : 0) && loads.every(row => row.held); k++) {   // a stroke takes 8 to 12 s
+      for (let k = 1; Date.now() - began < loadedMs && loads.every(row => row.held); k++) {   // a stroke takes 8 to 12 s
         guard();
         const extra = await tryStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, 'loaded cut ' + k);
         first.rows.push(...extra.rows); first.gain += extra.gain;
@@ -1227,7 +1236,7 @@ async function sandboxSession(ctx) {
     await phase('hold', 'r', async () => {
       await takeHand('left');
       const at = await pose('left'), px = at?.position ? pixelOf(await camera(), at.position) : null, t0 = await now();
-      const read = async when => { if (px && !timedFrom) result.surface.push({when, ms: (await now()) - t0, ras: await surfaceAt(Math.round(px.x), Math.round(px.y))}); };
+      const read = async when => { if (px && !placesFrom) result.surface.push({when, ms: (await now()) - t0, ras: await surfaceAt(Math.round(px.x), Math.round(px.y))}); };
       await read('held');
       await holdKey('KeyG', 120);
       await wait(async () => (await goalEnds(t0)).some(g => g.slot === 'left' && g.goal === 'release'), 'release goal ended', 20000);
@@ -1252,7 +1261,7 @@ async function sandboxSession(ctx) {
   const stepT = async spec => {
     const result = {};
     await phase('fluid', 't', async () => {
-      const cavity = async () => timedFrom ? (await removal())?.cells ?? null : (await viewDigest('tool exchange'))?.removedSubSamples ?? null;
+      const cavity = async () => placesFrom ? (await removal())?.cells ?? null : (await viewDigest('tool exchange'))?.removedSubSamples ?? null;
       // The tool change brings the tool to the hand's last tip, which can hang in the open: then point at the cavity and press F.
       const enter = async () => {
         const entry = await enterField('right');
@@ -1273,7 +1282,7 @@ async function sandboxSession(ctx) {
     out.exchangeInHand = result;
     record('t', result.entry?.ok && result.back?.ok && result.before !== null && result.after >= result.before,
       !result.entry?.ok || !result.back?.ok ? 'a tool did not reach the field: ' + (result.entry?.stopped ?? result.back?.stopped ?? 'no reason given')
-        : `the cavity was ${result.before} ${timedFrom ? 'drawn cells' : 'sub-samples'} before and ${result.after} after`);
+        : `the cavity was ${result.before} ${placesFrom ? 'drawn cells' : 'sub-samples'} before and ${result.after} after`);
   };
   /** --operation: one continuous run on one field, in the order an operator would work. Late cavity work goes on until the duration ends. Every place is
    * a pixel of the working view beside where the operator's own tool worked, and every decision is the hand card's words or the drawn cut. */

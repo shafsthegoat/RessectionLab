@@ -118,7 +118,7 @@ drawn vein and dura as the view shows and with 7 mm of cortex above it that
 does not fall away over the edge of the gyrus, and cuts a cavity there with side-to-side sweeps (site A); the
 retractor's tip goes 7 mm into that cavity, the hand draws the wall 6 mm aside
 with an arrow key, leans the handle 25° the same way (Shift and the arrow) and
-holds with G; about 60 s of CUSA cuts in the opening beside the loaded hold; the hold
+holds with G; at least 60 s of CUSA cuts in the opening beside the loaded hold; the hold
 released, the blade eased back 6 mm with the arrow key and withdrawn, and the
 tissue watched for 6 s; CUSA, suction and CUSA again in the right hand; site B
 (5 to 16 mm away, further down the strip); the return to A and a deeper
@@ -129,17 +129,18 @@ load, under it, after the release, on the return and at the end; each waits for
 a current full-resolution frame and says whether it got one. `release.surface`
 follows the displayed surface where the blade pressed. Every place is a pixel
 of the working view (`visiblePlace`), and only the hand card's words and
-the drawn cut decide what happens next.
+the drawn cut decide what happens next. A cutter stopped against something on its
+way is withdrawn and pointed at the same place once more, as its card says.
 
-It runs in two ways, and `runKind` in the summary says which. The **film and
-verification** run, as above, looks for its places with ray picks, keeps the
-stills, compares the drawn surface on a pixel grid (about 4 s a still, with
-`RESECTIONLAB_NATIVE_RECORD_DIR`, whose recording can be replayed) and can film
-with `--record`. That work blocks the page, so its rate, backlog, frame,
-latency and memory rows are NOT MEASURED. The **timed** run adds
-`--timed-from FILM_RUN/live.json`: the same steps and inputs, pointing at the
-pixels the film run chose, without ray picks, stills, whole-state reads or a
-recording while its clock runs.
+It runs in three ways with the same steps and inputs, and `runKind` in the
+summary says which. The **verification** run, as above, looks for its places
+with ray picks, keeps the stills and compares the drawn surface on a pixel grid
+(about 4 s a still, with `RESECTIONLAB_NATIVE_RECORD_DIR`, whose recording can
+be replayed); the picture stands still meanwhile. The other two add
+`--places-from VERIFICATION_RUN/live.json`: they point at the pixels that run
+chose, without ray picks, stills or whole-state reads. With `--record` or the
+native recording that is a **film** run; with neither it is the **timed** run,
+and only its rate, backlog, frame, latency and memory rows count.
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick
