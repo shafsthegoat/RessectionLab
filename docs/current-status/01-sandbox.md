@@ -20,7 +20,10 @@ Commit `9c60b96e` also contains the accessibility unit's documentation hunks, wh
 
 **December 21, Contact 10 and 11 not made the default (O1).** The aperture law (Contact 10: paired electrodes and blunt
 jaws stop on tissue while closing) and the projection law (Contact 11: motion driven by the previous reaction is bounded
-before the sweep) stay opt-in (`RESECTIONLAB_NATIVE_APERTURE=2`, `RESECTIONLAB_NATIVE_PROJECTION=2`). They passed:
+before the sweep) stayed opt-in at this closeout (`RESECTIONLAB_NATIVE_APERTURE=2`, `RESECTIONLAB_NATIVE_PROJECTION=2`).
+Since December 23 new worlds take contact projection 3 (Contact 12, which includes that bound;
+[the rules](../episode-stream-contract.md)); `RESECTIONLAB_NATIVE_PROJECTION=1` or `2` selects an earlier law, and
+recordings keep their own. The aperture law is still opt-in. Contact 10 and 11 passed:
 - the suites of the files they can touch;
 - the 11 frozen recordings under their recorded law;
 - 9 of the 11 rebaselined under both laws;
