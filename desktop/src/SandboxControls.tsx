@@ -3,7 +3,7 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,depthWords,notMeasuredText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,cardDepthText,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,depthWords,notMeasuredText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
@@ -287,7 +287,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const shown=card??hand;
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
-        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?[words.text,forces?handForceText(words.limited?forces:{...forces,contactLimited:false},touched):null].filter(Boolean).join(' · ')||null:null,
+        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?cardDepthText(words.text,forces?handForceText(words.limited?forces:{...forces,contactLimited:false},touched):null):null,
         space:found?.space??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
         spaceAsk:!!found&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage)&&(!found.space||found.space.startsWith(notMeasuredText)),

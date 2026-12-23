@@ -191,12 +191,13 @@
 .sandbox-fault p{margin:0;overflow-wrap:anywhere}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
 /* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
-.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:clamp(270px,36vh,330px);overflow-y:auto;scrollbar-width:thin}
+.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:330px;overflow-y:auto;scrollbar-width:thin}
 .sandbox-hands>*{flex:none}
 .sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35}
 .sandbox-hand{min-width:0;display:grid;gap:2px;padding:4px 6px 5px;border:1px solid #27414a;border-radius:6px}
 .sandbox-hand.is-selected{border-color:#76d4bd}
-.sandbox-hand>.sandbox-hand-pick{display:flex;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:none;white-space:nowrap;font-size:11.5px}
+/* The sidebar's stacked buttons cost the fixed region of the two cards a line each: the card's own are one row. */
+.sandbox-hand>.sandbox-hand-pick{display:flex;flex-direction:row;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:none;white-space:nowrap;font-size:11.5px}
 .sandbox-hand>.sandbox-hand-pick strong{text-transform:capitalize;flex:none}
 .sandbox-hand>.sandbox-hand-pick span{min-width:0;overflow:hidden;text-overflow:ellipsis;color:#9ab0bc;font-size:10.5px}
 .sandbox-hand-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 4px;min-width:0}
@@ -212,7 +213,7 @@
 .sandbox-holding{color:#b4e6da;font-size:10px;line-height:1.35}
 .sandbox-progress{color:#9ad9c9;font-size:10px;line-height:1.35}
 .sandbox-space{color:#9ab0bc;font-size:10px;line-height:1.35}
-.sandbox-space-ask{justify-self:start;padding:1px 6px;font-size:10px;line-height:1.35}
+.sandbox-hand>.sandbox-space-ask{justify-self:start;min-height:0;padding:1px 6px;font-size:10px;line-height:1.35}
 .sandbox-effect{font-size:10px;line-height:1.35;color:#c6e4df;border-left:2px solid #76d4bd;padding-left:5px}
 .sandbox-effect.is-none{color:#e6c488;border-left-color:#dcb77f}
 .sandbox-effect.is-refused{color:#f2b3a0;border-left-color:#d98b72}
@@ -229,7 +230,7 @@
 
 /* Bring to the working point (F), the depth cue and the chip beside the tip (docs/desktop-workflow.md, "Sandbox"). */
 .sandbox-hand-actions{display:flex;gap:4px;flex:none}
-.sandbox-hand-actions>button{min-width:max-content;text-align:center;padding:2px 5px;font-size:10.5px;line-height:1.3;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:4px;height:auto}
+.sandbox-hand-actions>button{flex-direction:row;min-height:0;min-width:max-content;text-align:center;padding:2px 5px;font-size:10.5px;line-height:1.3;white-space:nowrap;display:flex;align-items:center;justify-content:center;gap:4px;height:auto}
 .sandbox-hand-actions kbd{font-size:9px;opacity:.7}
 .sandbox-line{font-size:10px;line-height:1.35;color:#9fd4a4}
 .sandbox-line[data-on-line="on"]{color:#b8f0b0;font-weight:600}

@@ -1465,7 +1465,7 @@ export function overloadCells(rows: {rows: ArrayLike<number>; width: number} | n
 export function overloadNotes(hands: Record<string, {inserted: boolean; contact: boolean; active: boolean; placed?: boolean}>): {slot: string; text: string}[] {
   const all = Object.entries(hands), blunt = all.filter(([, h]) => h.placed || (h.inserted && h.contact && !h.active));
   const to = blunt.length ? blunt : all.filter(([, h]) => h.inserted);
-  const text = `${blunt.length === 1 ? 'Pressed' : 'A tool pressed'} past what the tissue is modelled to bear · injury recorded, nothing removed`;
+  const text = `${blunt.length === 1 ? 'Pressed' : 'A tool pressed'} past what tissue bears · injury recorded, nothing removed`;
   return (to.length ? to : all).map(([slot]) => ({slot, text}));
 }
 
@@ -1501,7 +1501,7 @@ export interface HandCardModel {
   tool: string;
   /** "Inserted · inactive", "Withdrawn". */
   state: string;
-  /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the depth cue, the working space there, the last effect. */
+  /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the last effect, the depth cue, the working space there. */
   lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
@@ -1510,12 +1510,13 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   if (input.holding) lines.push({kind: 'holding', text: input.holding});
   if (input.progress) lines.push({kind: 'progress', text: input.progress});
   else if (input.stopped) lines.push({kind: 'stopped', text: input.stopped});
+  // What the last action did comes before what is said of the pose: it is the line that must not be lost below the card's edge.
+  if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
   if (input.selected && input.space && !input.progress) lines.push({kind: 'space', text: input.space});
   if (input.selected && input.spaceAsk && !input.progress) lines.push({kind: 'spaceAsk', text: 'Measure working space'});
   if (input.injury) lines.push({kind: 'injury', text: input.injury});
-  if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool || 'Empty',
     state: !input.tool ? 'Choose a tool' : input.inserted ? `Inserted · ${input.active ? 'active' : 'inactive'}` : 'Withdrawn', lines};
 }
@@ -1539,6 +1540,10 @@ export function placedHoldText(tool: string, reactionN: number | undefined, left
  * and the force the stop balances, with the soft reaction after it when there is one worth saying; soft contact alone says
  * the tissue's reaction. A stop force too small to show (a lean held by its turning, not by a push) names what the hand is stopped on with no
  * force, or is left unsaid. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing. */
+/** The card's one sentence of where the tip is and what pushes back: the depth words, then the forces. A named stop says the contact limit itself. */
+export function cardDepthText(words: string | null, forces: string | null): string | null {
+  return [forces?.startsWith('stopped on') ? words?.replace(' · contact limit reached', '') : words, forces].filter(Boolean).join(' · ') || null;
+}
 export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
   const stop = h.stopForceN ?? 0, soft = h.softReactionN;

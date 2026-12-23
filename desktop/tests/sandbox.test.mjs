@@ -378,6 +378,10 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space at the tip 400 mm³, none without leaning on tissue');
   assert.equal(workingSpaceText({defined:false,blockedBy:[{what:'Vein',part:'tip'}]},{defined:false,blockedBy:[]}),'No working space at the tip: Vein at the tip');
   assert.equal(workingSpaceText(undefined,undefined),null);
+  const {cardDepthText}=await import('../src/sandbox.ts');
+  assert.equal(cardDepthText('Touching · contact limit reached','stopped on Vein at the tip · 10.0 N'),'Touching · stopped on Vein at the tip · 10.0 N');
+  assert.equal(cardDepthText('Touching · contact limit reached','tissue 0.07 N'),'Touching · contact limit reached · tissue 0.07 N');
+  assert.equal(cardDepthText(null,null),null);
   const unmeasured=why=>({defined:false,notMeasured:why});
   assert.equal(workingSpaceText(unmeasured('budget'),unmeasured('budget')),'Working space not measured: it took too long here.');
   assert.equal(workingSpaceText(unmeasured('input'),unmeasured('input')),'Working space not measured: a tool was used.');
@@ -414,7 +418,7 @@ test('tissue loaded past what it bears is counted from injuryV1 and told to the 
   assert.equal(overloadCells(undefined),0);
   assert.equal(overloadCells({rows:Uint32Array.of(256,0, 16,0, 272,1),width:2}),2,'cause 256 alone or with others');
   const hand=(o)=>({inserted:true,contact:true,active:false,...o});
-  assert.deepEqual(overloadNotes({left:hand({contact:false}),right:hand({})}),[{slot:'right',text:'Pressed past what the tissue is modelled to bear · injury recorded, nothing removed'}]);
+  assert.deepEqual(overloadNotes({left:hand({contact:false}),right:hand({})}),[{slot:'right',text:'Pressed past what tissue bears · injury recorded, nothing removed'}]);
   assert.deepEqual(overloadNotes({left:hand({inserted:false,contact:false,placed:true}),right:hand({active:true})}).map(n=>n.slot),['left']);
   const both=overloadNotes({left:hand({}),right:hand({})});
   assert.deepEqual(both.map(n=>n.slot),['left','right']);

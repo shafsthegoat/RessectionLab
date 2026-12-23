@@ -189,7 +189,7 @@ test('a hand card keeps its name, tool, state, cue, the working space at a resti
   const full=handCardModel({slot:'left',tool:'Brain retractor',inserted:true,active:false,holding:'Holding the dural flap',progress:null,stopped:null,depth:'Touching',
     effect:{text:'Hold taken.',tone:'effect'},selected:true});
   assert.equal(full.title,'Left hand');assert.equal(full.tool,'Brain retractor');assert.equal(full.state,'Inserted · inactive');
-  assert.deepEqual(full.lines.map(l=>l.kind),['holding','depth','effect']);
+  assert.deepEqual(full.lines.map(l=>l.kind),['holding','effect','depth']);
   const resting={slot:'right',tool:'CUSA',inserted:true,active:false,holding:null,progress:null,stopped:null,depth:'Touching',space:'Working space at the tip 728 mm³',effect:null,selected:true};
   assert.deepEqual(handCardModel(resting).lines.map(l=>l.kind),['depth','space']);
   assert.deepEqual(handCardModel({...resting,selected:false}).lines,[],'said of the selected hand, like its depth');
