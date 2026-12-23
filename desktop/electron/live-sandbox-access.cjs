@@ -83,7 +83,7 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
     await delay(1500);
     await begin();
     const stages = {census: accessCensus, layers: accessLayers, ghost: accessGhost, reach: accessReach, progress: accessProgress, retract: accessRetract, both: accessBoth, bone: accessBone, dura: accessDura, access: accessAccess, toolchange: accessToolChange,
-      physical: accessPhysical, point: accessPoint, tilt: accessTilt, retain: accessRetain, bimanual: accessBimanual, holdprobe: accessHoldProbe, demo: accessDemo};
+      physical: accessPhysical, point: accessPoint, tilt: accessTilt, retain: accessRetain, bimanual: accessBimanual, holdprobe: accessHoldProbe, demo: accessDemo, angles: accessAngles};
     if (!stages[stage]) throw Error('Unknown access-check stage ' + stage);
     await stages[stage](api);
   } catch (error) {
@@ -146,7 +146,7 @@ async function accessGhost(a) {
 const axisOfPose = p => { const [x, y, z, w] = p.quaternion; return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]; };
 /** Steer a hand's tool by hand toward a RAS point with the steering keys only (arrows across the shaft, W along it), from the accepted poses: calibrate the arrows, line the
  * shaft up with the target, advance until the tool stops (contact flag, no progress) or arrives. Returns the trace and the end state. */
-async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2} = {}) {
+async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, alignMm = tolMm} = {}) {
   const {keyTo, holdKey, pose, dist} = a;
   await a.selectHand(slot);
   const sub = (u, v) => u.map((x, i) => x - v[i]), dot = (u, v) => u.reduce((s, x, i) => s + x * v[i], 0);
@@ -164,7 +164,7 @@ async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2} 
     const p = await pose(slot), axis = axisOfPose(p), delta = lateralOf(sub(target, p.position), axis);
     const err = Math.hypot(...delta);
     trace.push({phase: 'align', i, tip: p.position, lateralErrMm: err, dist: dist(p.position, target), contact: !!p.contact});
-    if (err <= tolMm) break;
+    if (err <= alignMm) break;
     const t = arrowSolve(cal.right, cal.up, delta);
     if (!t) break;
     for (const [code, seconds] of [[t.right >= 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(t.right)], [t.up >= 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(t.up)]]) {
@@ -510,7 +510,8 @@ async function drawnPlaces(a, material, {n = 40, spacingMm = 2.5, max = 40} = {}
 
 /** The engine's requested view (removed cells, holds, placed instruments with their load): engine state at a tick boundary. */
 const engineView = (a, fields = ['removed', 'holds', 'nativeWorldV1']) => a.js(`window.__sandboxSession.view(${a.q(fields)}).then(v=>({ms:v.ms,error:v.error??null,stateId:v.stateId??null,
-  removed:v.removed??null,removedSubSamples:v.removedSubSamples??null,holds:v.holds??null,placed:(v.native?.placed??[]).map(p=>({id:p.id,instrument:p.instrument,owner:p.owner,attached:p.attached,holdingForceN:p.holdingForceN,reactionN:p.reactionN})),digest:v.native?.digest??null}))`);
+  removed:v.removed??null,removedSubSamples:v.removedSubSamples??null,holds:v.holds??null,placed:(v.native?.placed??[]).map(p=>({id:p.id,instrument:p.instrument,owner:p.owner,attached:p.attached,holdingForceN:p.holdingForceN,reactionN:p.reactionN})),digest:v.native?.digest??null,
+  baselineDigest:v.native?.baselineDigest??null}))`);
 
 /** What a hand's posed tool touches now (the touching query on a copy of the world): region, class, reach into it (mm). */
 const touching = (a, slot, point) => a.js(`window.resectionApi.sandboxWorkingSite({caseHash:${a.q(a.options.caseHash)},pointRasMm:${a.q(point)},slot:${a.q(slot)},touching:true})`).catch(e => ({error: String(e)}));
@@ -560,9 +561,12 @@ async function advanceTo(a, slot, target, {tolMm = 2, maxMs = 15000, stepMs = 30
 async function handFacts(a, slot, target) {
   const p = await a.pose(slot);
   const touch = await touching(a, slot, target);
-  return {tip: p?.position ?? null, reactionN: p?.reactionN ?? null, axis: p ? axisOfPose(p) : null, distMm: p ? a.dist(p.position, target) : null, contact: !!p?.contact, contactLimited: !!p?.contactLimited,
+  return {tip: p?.position ?? null, quaternion: p?.quaternion ?? null, reactionN: p?.reactionN ?? null, axis: p ? axisOfPose(p) : null, distMm: p ? a.dist(p.position, target) : null, contact: !!p?.contact, contactLimited: !!p?.contactLimited,
     inserted: p?.inserted ?? null, instrument: p?.instrument ?? null, held: !!p?.held, grip: !!p?.grip, placed: !!p?.placed,
-    touches: Array.isArray(touch?.contacts) ? touch.contacts : (touch?.contacts ?? touch), card: await a.cardText(slot), effect: await a.effect(slot), depth: await a.depth(slot)};
+    touches: Array.isArray(touch?.contacts) ? touch.contacts : (touch?.contacts ?? touch), card: await a.cardText(slot), effect: await a.effect(slot), depth: await a.depth(slot),
+    // Where the tool tray sits in the panel: card lines that come and go must not move it.
+    trayTop: await a.js('document.querySelector(".sandbox-tray")?.offsetTop ?? null'),
+    ...(a.options.deform ? {deform: await deformationDump(a.js)} : {})};
 }
 
 /** The camera orbited by the user's gesture: Shift + right-drag in the field by (dx, dy) pixels, in short moves. */
@@ -873,6 +877,269 @@ async function accessBimanual(a) {
 }
 
 /** The placed instruments and their load from the engine's view (nativeWorldV1.placed: holdingForceN, reactionN), and the left pose's hold bits. */
+/** The Reset button and its confirmation: the run restores its starting state. */
+async function resetSandbox(a) {
+  await a.press('Reset'); await delay(800); await a.press('Confirm reset').catch(() => {}); await delay(1500);
+  await a.wait(async () => (await a.ui())?.run === 'running' && !!(await a.pose('left')), 'running after Reset', 240000); await delay(3000);
+}
+
+// ---- stage angles: one material landmark, two declared angles from one baseline, and what limits each --------------------------------------------------------
+const STIFF_NAMES = /Vein|Artery|Vessel|bone|Diploe|Dura/i;
+const dot3 = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+const unit3 = v => { const n = Math.hypot(...v); return v.map(x => x / n); };
+const turned = (v, about, rad) => { const k = unit3(about), c = Math.cos(rad), s = Math.sin(rad), d = dot3(k, v) * (1 - c);
+  const x = [k[1] * v[2] - k[2] * v[1], k[2] * v[0] - k[0] * v[2], k[0] * v[1] - k[1] * v[0]];
+  return v.map((e, i) => e * c + x[i] * s + k[i] * d); };
+
+/** Turn the selected tool's shaft about its tip to `axis` with Shift + arrows (Right turns about the view's up, Up about the view's right, at the steering's 30 degrees a
+ * second), re-read and corrected until within 3 degrees; returns the keys pressed and the angle left. */
+async function tiltTo(a, slot, axis) {
+  const keys = [];
+  let off = 180;
+  for (let pass = 0; pass < 4; pass++) {
+    const now = axisOfPose(await a.pose(slot)), cam = await a.camera();
+    off = Math.acos(Math.max(-1, Math.min(1, dot3(now, axis)))) * 180 / Math.PI;
+    if (off <= 3) break;
+    let best = {miss: Infinity, yaw: 0, pitch: 0};
+    for (let yaw = -100; yaw <= 100; yaw++) for (let pitch = -100; pitch <= 100; pitch++) {
+      const miss = -dot3(turned(turned(now, cam.up, yaw * Math.PI / 180), cam.right, -pitch * Math.PI / 180), axis);
+      if (miss < best.miss) best = {miss, yaw, pitch};
+    }
+    for (const [code, degrees] of [[best.yaw >= 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(best.yaw)], [best.pitch >= 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(best.pitch)]]) {
+      if (degrees < 2) continue;
+      const ms = Math.round(degrees / 30 * 1000);
+      await a.keyTo('ShiftLeft', true); await a.holdKey(code, ms); await a.keyTo('ShiftLeft', false); await delay(300);
+      keys.push(`Shift+${code} ${ms} ms`);
+    }
+  }
+  return {keys, offDeg: +off.toFixed(1)};
+}
+
+/** Look along the tool (Shift + right-drag, as a user orbits), so the arrows move it across its own shaft: without this a steeply leaned shaft lies in the view's
+ * plane and no arrow can move it in depth. */
+async function lookAlong(a, axis) {
+  const sign = [1, 1], drags = [];
+  let cam = await a.camera();
+  for (let i = 0; i < 8 && dot3(cam.forward, axis) < .85; i++) {
+    const want = axis.map((v, j) => v - dot3(axis, cam.forward) * cam.forward[j]), axisKey = Math.abs(dot3(want, cam.right)) >= Math.abs(dot3(want, cam.up)) ? 0 : 1;
+    const drag = axisKey === 0 ? [sign[0] * 90 * Math.sign(dot3(want, cam.right)), 0] : [0, -sign[1] * 90 * Math.sign(dot3(want, cam.up))];
+    const after = await orbit(a, drag[0], drag[1]);
+    drags.push(drag);
+    if (dot3(after.forward, axis) < dot3(cam.forward, axis)) sign[axisKey] = -sign[axisKey];
+    cam = after;
+  }
+  return {drags, alongness: +dot3(cam.forward, axis).toFixed(2)};
+}
+
+/** Where the landmark's material is now: the drawn point of the baseline followed through the displacement row of its cell. */
+const landmarkNow = (target, material, deform) => {
+  const i = deform?.keys?.indexOf(target.key) ?? -1;
+  return i < 0 ? material : material.map((v, k) => v + deform.rows[3 * i + k]);
+};
+
+/** Stage angles (access, items 3 and 5): for each declared target, from the same baseline (Reset between, the engine's state digest confirmed), the CUSA is drawn back,
+ * leaned to each declared axis with Shift + arrows (inside the opening with backOutMs 0; at the landmark with atPlace), lined up with the arrows and fed with W toward the same material landmark. Every verdict is read from the engine
+ * (accepted pose, what the posed tool touches at tip and shaft, the displacement rows), never from the query. Options: targets [{name, ras, key (the landmark's cell in
+ * the scene grid), angles: [{name, axis, backOutMs?, atPlace?}]}], tolMm, backOutMs. The stage fails when an angle neither reaches nor shows what stops it, the baseline differs, no angle
+ * reaches, no angle is blocked, none is limited by the shaft, or a stopped hand's card names nothing it touches. A lean that stops short records what stopped it. */
+/** The view has drawn the accepted state and the camera holds still: renderer ready, no "preparing" notice, the same projection 600 ms apart and no
+ * cut inspection flying. Waits, and says how long, or what never settled. */
+async function settled(a, maxMs = 20000) {
+  const from = await a.now();
+  const read = () => a.js(`(()=>({ready:document.querySelector('[data-renderer-ready]')?.dataset.rendererReady??null,notice:!!document.querySelector('.rl-viewer-preparing'),
+    camera:document.querySelector('[data-accepted-tools][data-steer-projection]')?.dataset.steerProjection??null,inspecting:document.querySelector('.sandbox-inspect')?.getAttribute('aria-pressed')==='true'}))()`);
+  let before = await read();
+  for (;;) {
+    await delay(600);
+    const s = await read(), ms = Math.round((await a.now()) - from), still = s.camera === before.camera;
+    if (s.ready === 'true' && !s.notice && still && !s.inspecting) return {cleared: true, ms};
+    if (ms > maxMs) return {cleared: false, ms, ready: s.ready, notice: s.notice, cameraStill: still, inspecting: s.inspecting};
+    before = s;
+  }
+}
+
+/** The first drawn surface from the camera towards a RAS point: what hides it, or null when nothing stands more than 2 mm in front of it. */
+async function hiddenBy(a, point) {
+  const cam = await a.camera(), to = point.map((v, i) => v - cam.position[i]), len = Math.hypot(...to);
+  const hit = await alongRay(a, cam.position, to.map(v => v / len));
+  return hit && hit.distance < len - 2 ? {object: hit.object, material: hit.material, mmInFront: +(len - hit.distance).toFixed(1)} : null;
+}
+const alongRay = (a, origin, direction) => a.js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${a.q(origin)},direction:${a.q(direction)},reply:v=>{out=v}}}));return out})()`);
+
+/** Click the checkbox or button whose label contains the words, opening the folds around it, as a user does. */
+async function clickLabelled(a, words) {
+  const at = await a.js(`(()=>{const e=[...document.querySelectorAll('.sandbox-panel label,.sandbox-panel button')].find(x=>x.textContent.includes(${a.q(words)}));if(!e)return null;
+    for(let d=e.closest('details');d;d=d.parentElement.closest('details'))d.open=true;const t=e.querySelector('input')??e;t.scrollIntoView({block:'center'});const r=t.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`);
+  if (!at) return false;
+  await delay(200);
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await a.send('dispatchMouseEvent', {type, x: at.x, y: at.y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1});
+  await delay(700);
+  return true;
+}
+
+/** The volume of surgical freedom at a place about the accepted shaft (physics_clearance.surgical_freedom), asked of the engine's world as it is now. */
+const freedomAt = (a, slot, point, axis) => a.js(`window.resectionApi.sandboxWorkingSite({caseHash:${a.q(a.options.caseHash)},pointRasMm:${a.q(point)},slot:${a.q(slot)},touching:{freedomAxis:${a.q(axis)}}})`)
+  .then(r => r.freedom ? {hard: r.freedom, touchFree: r.freedomTouchFree ?? null} : r).catch(e => ({error: String(e)}));
+
+/** After a trial's verdict: what the screen can show of it. The slices go to the tip with the app's own "Frame operative field", the view orbits
+ * about the tip until tip and landmark are unhidden (or says what hides them), and the inspection-only transparency is shown once. Nothing
+ * here moves a tool. */
+async function evidenceStills(a, name, slot, landmark, probePixels) {
+  const pose = await a.pose(slot), axis = axisOfPose(pose), row = {};
+  row.drawnAtTip = await alongRay(a, pose.position.map((v, i) => v - axis[i] * 4), axis);   // the tool itself is not pickable: this is anatomy
+  // Declared places (a vessel a card named): what the view draws first along the camera's ray to each, and how far in front of it.
+  if (a.options.places) {
+    const cam = await a.camera();
+    row.places = [];
+    for (const place of a.options.places) {
+      const to = place.ras.map((v, i) => v - cam.position[i]), len = Math.hypot(...to), hit = await alongRay(a, cam.position, to.map(v => v / len));
+      row.places.push({name: place.name, first: hit && {object: hit.object, material: hit.material, mmShortOfPlace: +(len - hit.distance).toFixed(1)}});
+    }
+  }
+  if (probePixels) {
+    const cam = await a.camera();
+    row.probed = [];
+    for (const [x, y] of probePixels) row.probed.push({x, y, hit: await pickMaterial(a, {x, y}, cam)});
+  }
+  const cam = await a.camera(), far = a.dist(cam.position, pose.position);
+  // The handpiece as declared to contact and drawn: its capsule's radius.
+  row.atStop = {cameraToTipMm: Math.round(far), fovDeg: cam.fov, paneHeightPx: Math.round(cam.rect[3] - cam.rect[1]), tipHiddenBy: await hiddenBy(a, pose.position)};
+  row.framed = await clickLabelled(a, 'Frame operative field');
+  await delay(1200);
+  row.cursor = await a.js(String.raw`/RAS\s+(-?[\d.]+) \/ (-?[\d.]+) \/ (-?[\d.]+)/.exec(document.body.innerText)?.slice(1,4).map(Number)??null`);
+  const views = [];
+  for (const drag of [[0, 0], [150, 0], [150, 0], [0, 150], [-150, 0], [-150, 0], [-150, 0], [0, -150], [0, -150]]) {
+    if (drag[0] || drag[1]) await orbit(a, drag[0], drag[1]);
+    const view = await a.camera(), side = Math.abs(dot3(view.forward, axis));
+    const hidden = {tip: await hiddenBy(a, pose.position), landmark: await hiddenBy(a, landmark)};
+    views.push({drag, alongness: +side.toFixed(2), hidden});
+    if (side < .6 && !hidden.tip && !hidden.landmark) break;
+  }
+  row.side = {orbits: views.length - 1, ...views.at(-1), settled: await settled(a)};
+  if (!row.side.hidden.tip && !row.side.hidden.landmark) await a.still(name + '-side');
+  else {
+    // no orbit about the tip shows it: back to the view it was stopped in, then the inspection-only transparency
+    for (const {drag} of views.slice(1).reverse()) await orbit(a, -drag[0], -drag[1]);
+    row.through = await clickLabelled(a, 'Inspection-only transparency');
+    if (row.through) {
+      row.throughSettled = await settled(a);
+      await a.still(name + '-through');
+      await clickLabelled(a, 'Inspection-only transparency');
+    }
+  }
+  // Once: whether the study's own anatomy view shows what the operative field does not (a declared vessel place).
+  if (a.options.places && name === a.options.externalStill && await clickLabelled(a, 'External anatomy view')) {
+    row.external = {settled: await settled(a), hidden: await hiddenBy(a, a.options.places[0].ras)};
+    await a.still(name + '-external');
+    await clickLabelled(a, 'Surgeon / Microscope');
+  }
+  return row;
+}
+
+/** The working view's own picks on an n×n grid of the field: per pixel the ray and the first drawn surface, to be compared offline with the engine's
+ * cells along the same ray (every cell a tool can be stopped by in the open field has to be drawn). */
+async function gridPicks(a, n) {
+  const settle = await settled(a), f = await a.field(), cam = await a.camera();
+  const cx = (cam.rect[0] + cam.rect[2]) / 2, cy = (cam.rect[1] + cam.rect[3]) / 2, scale = Math.tan(cam.fov * Math.PI / 360) / ((cam.rect[3] - cam.rect[1]) / 2);
+  const rays = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const x = Math.round(f.left + f.w * (i + .5) / n), y = Math.round(f.top + f.h * (j + .5) / n);
+    const dir = cam.forward.map((v, k) => v + (x - cx) * scale * cam.right[k] - (y - cy) * scale * cam.up[k]), len = Math.hypot(...dir);
+    rays.push({x, y, dir: dir.map(v => v / len)});
+  }
+  const hits = await a.js(`(${a.q(rays)}).map(r=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${a.q(cam.position)},direction:r.dir,reply:v=>{out=v}}}));return out})`);
+  return {settled: settle, origin: cam.position, rays: rays.map((r, k) => ({...r, hit: hits[k]}))};
+}
+
+async function accessAngles(a) {
+  const slot = a.options.slot ?? 'right', tolMm = a.options.tolMm ?? 2;
+  a.options.deform = true;
+  // The world's digest carries its clock, so the same start is read from the committed baseline's digest, the removal counts and the hand's pose.
+  const view = () => engineView(a, ['removed', 'holds', 'cusaV4', 'nativeWorldV1']);   // the removal counts come with cusaV4
+  const baseline = async () => ({view: await view(), pose: await a.pose(slot), deform: await deformationDump(a.js)});
+  const removal = v => [v.removed?.length ?? null, v.removedSubSamples];
+  const started = s => JSON.stringify([s.view.baselineDigest, ...removal(s.view)]);
+  let first = null, used = false;
+  a.out.targets = [];
+  for (const target of a.options.targets) {
+    const row = {name: target.name, ras: target.ras, angles: []};
+    a.out.targets.push(row);
+    for (const angle of target.angles) {
+      if (used) await resetSandbox(a);
+      used = true;
+      await a.begin();
+      const start = await baseline();
+      first ??= start;
+      if (a.options.gridProbe && !a.out.grid) { a.out.grid = await gridPicks(a, a.options.gridProbe); await a.step('working view before any tool moves', {}, 'access-angles-baseline'); }
+      if (!row.material) {
+        const u = landmarkNow(target, [0, 0, 0], start.deform);
+        row.material = target.ras.map((v, i) => v - u[i]);
+        row.query = await askQuery(a, slot, target.ras);
+      }
+      const trial = {name: angle.name, axis: angle.axis, baselineDigest: start.view.baselineDigest, removedBefore: removal(start.view), startTip: start.pose.position,
+        sameBaseline: !!start.view.baselineDigest && started(start) === started(first) && a.dist(start.pose.position, first.pose.position) < .05};
+      await a.selectHand(slot);
+      // every injury line a card shows during this trial, however briefly
+      await a.js(`(()=>{window.__accessInjury=[];window.__accessWatch?.disconnect();window.__accessWatch=new MutationObserver(()=>{for(const e of document.querySelectorAll('.sandbox-injury'))window.__accessInjury.push(e.textContent)});window.__accessWatch.observe(document.querySelector('.sandbox-panel'),{subtree:true,childList:true,characterData:true})})()`);
+      // an angle declared with backOutMs 0 stays inside the opening
+      await a.holdKey('KeyS', angle.backOutMs ?? a.options.backOutMs ?? 8000); await delay(400);
+      // an angle declared atPlace goes down to the landmark first and is leaned there, about the tip: how far the working angle can change at the place
+      if (angle.atPlace) {
+        await lookAlong(a, axisOfPose(await a.pose(slot)));
+        await steerByHand(a, slot, landmarkNow(target, row.material, await deformationDump(a.js)), {maxAdvanceMs: 40000, tolMm, alignMm: .4});
+      }
+      const beforeLean = await touching(a, slot, (await a.pose(slot)).position);
+      trial.tilt = await tiltTo(a, slot, unit3(angle.axis));
+      if (trial.tilt.offDeg > 5) {   // the lean stopped against something: what, at the moment it stopped
+        await delay(1500);
+        const f = await handFacts(a, slot, (await a.pose(slot)).position), met = Array.isArray(f.touches) ? f.touches : [];
+        // a lean turns the shaft about the tip, so what already lay at the tip does not stop it: what limits is what is met now and was not before
+        const had = new Set((beforeLean?.contacts ?? []).map(c => c.what + ' ' + c.part)), fresh = part => met.filter(c => c.part === part && !had.has(c.what + ' ' + part)).map(c => c.what);
+        trial.turnStop = {tip: f.tip, quaternion: f.quaternion, reactionN: f.reactionN, touches: met, before: beforeLean?.contacts ?? null, card: f.card, atTip: fresh('tip'), atShaft: fresh('shaft')};
+        await settled(a);
+        await a.step(`${target.name}, ${angle.name}: the lean stopped ${trial.tilt.offDeg} degrees short`, {turnStop: trial.turnStop}, `access-angles-${target.name}-${row.angles.length + 1}-turn`);
+      }
+      trial.look = await lookAlong(a, axisOfPose(await a.pose(slot)));
+      const steer = await steerByHand(a, slot, landmarkNow(target, row.material, await deformationDump(a.js)), {maxAdvanceMs: 40000, tolMm, alignMm: .4});
+      trial.steer = {end: steer.end, trace: steer.trace.slice(-8)};
+      await delay(2500);
+      trial.injurySaid = await a.js('window.__accessInjury.length>0');
+      const before = await deformationDump(a.js), at = landmarkNow(target, row.material, before);
+      const facts = await handFacts(a, slot, at);
+      const touches = Array.isArray(facts.touches) ? facts.touches : [];
+      const here = part => touches.filter(c => c.part === part).map(c => c.what);
+      Object.assign(trial, {facts, landmark: at, landmarkMovedMm: a.dist(at, target.ras), distMm: a.dist(facts.tip, at), atTip: here('tip'), atShaft: here('shaft')});
+      trial.reached = trial.distMm <= tolMm;
+      // A tool pushed into brain can break it (the blunt law) with nothing switched on: recorded beside the reach, in sub-samples of 1/64 mm^3.
+      trial.removedAfter = removal(await view());
+      // The shaft limits where stiff anatomy is against it and not at the tip: where the lean stopped, or where the tool stopped short of the place.
+      const shaftOnly = s => !s.atTip.some(n => STIFF_NAMES.test(n)) && s.atShaft.some(n => STIFF_NAMES.test(n));
+      trial.shaftLimited = !!(trial.turnStop && shaftOnly(trial.turnStop)) || (!trial.reached && shaftOnly(trial));
+      const names = (s, list) => list.some(n => (s.card ?? []).join(' ').includes(n)), whats = list => list.map(c => c.what);
+      // where the shaft limits the lean, the card must name the stiff structure the shaft met, not only something the tool touches
+      const limiter = !trial.turnStop ? [] : shaftOnly(trial.turnStop) ? trial.turnStop.atShaft.filter(n => STIFF_NAMES.test(n)) : whats(trial.turnStop.touches);
+      trial.cardNames = (trial.reached || names(facts, whats(touches))) && (!trial.turnStop || names(trial.turnStop, limiter));
+      row.angles.push(trial);
+      trial.settled = await settled(a);
+      const name = `access-angles-${target.name}-${row.angles.length}`;
+      await a.step(`${target.name}, ${angle.name}: ${trial.reached ? 'reached' : 'not reached'} (${trial.distMm.toFixed(1)} mm)`,
+        {tilt: trial.tilt, atTip: trial.atTip, atShaft: trial.atShaft, landmarkMovedMm: trial.landmarkMovedMm, settled: trial.settled}, name);
+      trial.evidence = await evidenceStills(a, name, slot, at, angle.probePixels?.[await a.js('String(innerWidth)')]);
+      // Working space at the place, about the shaft that reached it, else about the declared approach (where the tip cannot stand the engine says what blocks it).
+      trial.freedom = await freedomAt(a, slot, at, trial.reached ? axisOfPose(await a.pose(slot)) : unit3(angle.axis));
+    }
+  }
+  const trials = a.out.targets.flatMap(t => t.angles);
+  a.out.verdicts = {
+    sameBaseline: trials.every(t => t.sameBaseline),
+    everyStopHasACause: trials.every(t => (t.reached || t.atTip.length + t.atShaft.length > 0) && (!t.turnStop || t.turnStop.touches.length > 0)),
+    oneReached: trials.some(t => t.reached), oneBlocked: trials.some(t => !t.reached), oneShaftLimited: trials.some(t => t.shaftLimited),
+    cardNamesTheLimit: trials.every(t => t.cardNames),
+  };
+  const failed = Object.entries(a.out.verdicts).filter(([, ok]) => !ok).map(([name]) => name);
+  if (failed.length) throw Error('access check failed: ' + failed.join(', '));
+}
+
 async function holdState(a, label, extra = {}) {
   const v = await engineView(a), p = await a.pose('left'), d = await deformationDump(a.js);
   const mag = r => Array.isArray(r) ? Math.hypot(...r) : (typeof r === 'number' ? r : null);
@@ -905,8 +1172,7 @@ async function accessHoldProbe(a) {
       else if (op === 'point') { await ensureView(a); const b = await bringAt(a, 'left', {x: P.pixel[0], y: P.pixel[1]}); run.rows.push({step: stepSpec, bring: b.events.filter(e => e.event === 'surgical-bring-result').map(e => e.message ?? 'ok')}); }
       else if (op === 'G') { await a.selectHand('left'); await a.holdKey('KeyG', 120); await delay(2500); }
       else if (op === 'wait') { await delay(Number(arg) * 1000); }
-      else if (op === 'reset') { await press('Reset'); await delay(800); await press('Confirm reset').catch(() => {}); await delay(1500);
-        await wait(async () => (await a.ui())?.run === 'running' && !!(await a.pose('left')), 'running after Reset', 240000); await delay(3000); }
+      else if (op === 'reset') await resetSandbox(a);
       else if (op === 'state') {
         const p = await a.pose('left'), touch = p?.inserted ? await touching(a, 'left', p.position) : null;
         if (op === 'state' && arg === 'touch') touchAt = p?.position ?? null;
