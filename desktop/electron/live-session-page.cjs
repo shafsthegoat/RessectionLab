@@ -37,10 +37,10 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
     const readings={};
     for(const card of document.querySelectorAll('.sandbox-hand[data-engine]')){
       if(card.dataset.engine!==id)continue;
-      const tool=card.querySelector('.sandbox-hand-pick span'),state=card.querySelector('.sandbox-hand-state'),depth=card.querySelector('.sandbox-depth');
+      const tool=card.querySelector('.sandbox-hand-pick span'),state=card.querySelector('.sandbox-hand-state'),holding=card.querySelector('.sandbox-holding'),depth=card.querySelector('.sandbox-depth');
       const stamp=node=>({revision:Number(node.dataset.revision),inputSeq:Number(node.dataset.sequence)});
       readings[card.dataset.hand]={...stamp(card),instrument:card.dataset.instrument,
-        tool:shown(tool)?tool.textContent:'',state:shown(state)?state.textContent:'',
+        tool:shown(tool)?tool.textContent:'',state:shown(state)?state.textContent:'',...(holding&&shown(holding)?{holding:holding.textContent}:{}),
         ...(depth?.dataset.engine===id&&shown(depth)?{depth:{...stamp(depth),text:depth.textContent}}:{})};
     }
     return readings;

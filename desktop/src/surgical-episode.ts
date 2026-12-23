@@ -315,6 +315,7 @@ const quantile=(values:number[],q:number)=>{if(!values.length)return null;const 
 
 interface CardReading {
   revision:number;inputSeq:number;instrument:string;tool:string;state:string;
+  /** What the card says the hand holds; absent when it holds nothing. */ holding?:string;
   depth?:{revision:number;inputSeq:number;text:string};
 }
 interface MeterFrame {contentRevision?:number|null;contentLiquidPending?:boolean;cardOnly?:true;cards?:Record<string,CardReading>;liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
@@ -557,6 +558,8 @@ export class EpisodeResponseMeter {
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null,firstMs:number|null=null;
       let card:ResponseMatch|undefined;
+      // A release that moves nothing: the engine opened the grip where the tool stood, and the hand card stopped saying it holds.
+      let released=false;
       let response:typeof engineResponse[number]|undefined;
       // R2: the drawn heat of a delivered bipolar dose, the engine response of an apply whose only matched frame is a passive pose change.
       let heatResponse:typeof engineResponse[number]|undefined;
@@ -769,11 +772,14 @@ export class EpisodeResponseMeter {
               const pose=this.poses.get(reading.revision)?.pose,hand=pose?.slots[slot];
               if(hand&&pose?.loopId===episodeId&&pose.inputSeq===reading.inputSeq&&reading.instrument===hand.instrument&&(
                 kind==='letGo'&&firstPoseEffect?.toolStateChanged&&before.instrument&&!hand.instrument&&reading.tool!==prior.tool||
+                (released=kind==='release'&&!!firstPoseEffect?.toolStateChanged&&!!prior.holding&&reading.holding!==prior.holding)||
                 kind==='exchange'&&firstPoseEffect?.toolStateChanged&&hand.instrument===s.goal?.instrument&&
                   hand.instrument!==before.instrument&&reading.tool&&prior.tool&&reading.tool!==prior.tool||
                 reading.state&&prior.state&&reading.state!==prior.state&&(
                   kind==='place'&&hand.inserted&&!before.inserted||kind==='withdraw'&&!hand.inserted&&before.inserted))){
-                accept(f,'card',stateRevision,reading.revision);break;
+                accept(f,'card',stateRevision,reading.revision);
+                if(released)card??=response;
+                break;
               }
             }
             const depth=reading?.depth;
@@ -837,6 +843,7 @@ export class EpisodeResponseMeter {
         stopped?{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'}:
         !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
         !observedEffect&&undelivered?{classification:'no-effect-by-law',reason:undelivered}:
+        released?{classification:'applied',reason:'the engine let the hold go without moving the tool, and the hand card says so in a completed frame'}:
         outsideView?{classification:'outside-view',reason:'the accepted POSE and the installed hand agree, and the tool lies outside the view (tip off screen)'}:
         stoppedBefore?{classification:'cancelled',reason:'EPISODE_STOPPED: the session stopped (Reset or leave) before the engine applied it'}:
         alreadyWithdrawn?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn, so nothing could change'}:
