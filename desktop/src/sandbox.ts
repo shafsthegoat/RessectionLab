@@ -1140,10 +1140,16 @@ export function touchGoal(slot: EpisodeSlot, axis: readonly number[], offer: typ
 }
 
 /** Whether a stopped hand's contact is asked of the engine: once per stop. The question restores a copy of the world, so it is not repeated while the hand stays where it was asked
- * (moved less than 0.5 mm), and again only after 30 s. */
-export function contactAskNeeded(last: {at: number; pos: readonly number[]} | undefined, now: number, pos: readonly number[]): boolean {
+ * (moved less than 0.5 mm and turned less than 5 degrees), and again only after 30 s. */
+export function contactAskNeeded(last: {at: number; pos: readonly number[]; axis?: readonly number[]} | undefined, now: number, pos: readonly number[], axis?: readonly number[]): boolean {
   if (!last) return true;
-  return Math.hypot(pos[0] - last.pos[0], pos[1] - last.pos[1], pos[2] - last.pos[2]) > 0.5 || now - last.at > 30000;
+  return toolMoved(last, pos, axis, .5) || now - last.at > 30000;
+}
+/** Whether a tool has left the pose an answer about it was given for: its tip moved more than `mm`, or its shaft turned more than 5 degrees. A lean turns
+ * the shaft about a still tip, so what lies against the shaft changes with no movement of the tip. */
+export function toolMoved(from: {pos: readonly number[]; axis?: readonly number[]}, pos: readonly number[], axis: readonly number[] | undefined, mm: number): boolean {
+  if (Math.hypot(pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]) > mm) return true;
+  return !!axis && !!from.axis && axis[0] * from.axis[0] + axis[1] * from.axis[1] + axis[2] * from.axis[2] < Math.cos(5 * Math.PI / 180);
 }
 /** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, what does not
  * give way (stiff anatomy, the other tool) before soft tissue and then deepest first, at the tip and against the shaft apart (at most three at the tip and two against the shaft, so a
