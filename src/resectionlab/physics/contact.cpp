@@ -1546,6 +1546,21 @@ void Contact::after_hands(World& world, double dt) {
             }
         }
     }
+    // RELEASE (a goal's ``releasePush``): the hand may lean on what stops the tool, its command up to the cap's offset beyond
+    // it. A goal that starts by pulling against that lean drops the opposed part in its first tick, so the tool leaves at once
+    // instead of after the command has walked back to it. The rest of the lean stays, and so does the pull of a held load. A
+    // goal without the parameter (every earlier recording) is unchanged.
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        auto& h = hands.hand[static_cast<std::size_t>(slot)];
+        const auto& c = hands_[static_cast<std::size_t>(slot)];
+        if (!c.tracking || placed[static_cast<std::size_t>(slot)] || !(c.stiff || c.tool || c.limited) || !h.goal ||
+            h.goal->ticks != 1 || !(number(h.goal->spec.parameters, "releasePush", 0.) > 0.) ||
+            (grasp && (grasp->attached(slot) || grasp->hand(slot).holding()))) continue;
+        const Vec3 motion = h.position - (c.actual.position + c.offset);
+        if (!any_nonzero(motion)) continue;
+        const Vec3 way = unit(motion);
+        h.position = h.position - way * std::min(0., dot(c.offset, way));
+    }
     // The cutting family's edge law on this tick's commands: the kerf they pay for, and where the tool goes.
     if (auto* cutting = world.find<Cutting>()) cutting->edges(world);
     const double tFollow = now_ms();

@@ -696,6 +696,12 @@ requires a confirmed release after Resume and a subsequent tick.
   with a press may have zero velocity. A goal without `pressN` is unchanged, so every recording made before it replays
   to its digest (`physics/contact.cpp` PRESS, `tests/test_physics_cutting.py` press tests). The desktop sends it while
   **R** is held.
+- `releasePush: 1` on a `steer`, `move` or `withdraw` goal (native) lets a tool leave what it leans on at once. The hand's
+  command may stand up to the coupling cap (5 mm at 10 N) beyond a stopped tool. In the goal's first tick the part of
+  that offset opposed to the goal's motion is dropped; without it the command first walks back to the tool (350 ms for a
+  withdrawal, 1 s for a pull-back at 5 mm/s). A held or attached load keeps its pull. The bridge adds it to every live goal
+  without `pressN` (`physics_episode.py _native_goal`). A goal without it is unchanged, so earlier recordings replay to
+  their digest (`physics/contact.cpp` RELEASE, `tests/test_physics_contact.py`).
 - Effect rows of a blade driven mostly along its own normal carry `noRemovalReason: BLADE_FLAT_ACROSS_CUT` (cutting
   family version 10, new worlds; archives of version 9 or earlier keep `BELOW_CUTTING_LOAD`): the card says the flat of
   the blade is across the cut and which keys turn it.

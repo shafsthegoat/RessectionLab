@@ -927,7 +927,7 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
                                               [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])['left']
 
 
-def test_the_irrigators_flow_is_the_native_families_flow_and_nothing_else_is_renamed():
+def test_a_live_goal_names_the_irrigators_flow_and_the_release_of_a_lean():
     from resectionlab.physics_episode import _native_goal
     goal = {'kind': 'apply', 'slot': 'right', 'parameters': {'depthMm': 2., 'flowMm3PerSecond': 20.}}
     mapped = _native_goal(goal)
@@ -935,9 +935,12 @@ def test_the_irrigators_flow_is_the_native_families_flow_and_nothing_else_is_ren
     assert goal['parameters'] == {'depthMm': 2., 'flowMm3PerSecond': 20.}, 'the goal itself is not edited'
     named = {'kind': 'apply', 'slot': 'right', 'parameters': {'flowMm3PerSecond': 20., 'irrigationMlPerMin': 3.}}
     assert _native_goal(named) is named
-    for other in ({'kind': 'move', 'slot': 'left'}, {'kind': 'apply', 'slot': 'left', 'parameters': {'aspiration': .5}},
-                  {'kind': 'apply', 'slot': 'left', 'parameters': {'flowMm3PerSecond': -1.}}):
+    for other in ({'kind': 'place', 'slot': 'left'}, {'kind': 'apply', 'slot': 'left', 'parameters': {'aspiration': .5}},
+                  {'kind': 'apply', 'slot': 'left', 'parameters': {'flowMm3PerSecond': -1.}},
+                  {'kind': 'steer', 'slot': 'left', 'parameters': {'pressN': .02}}):
         assert _native_goal(other) is other
+    for kind in ('steer', 'move', 'withdraw'):
+        assert _native_goal({'kind': kind, 'slot': 'left'}) == {'kind': kind, 'slot': 'left', 'parameters': {'releasePush': 1.}}
     from resectionlab import physics_world
     physics_world.module().validate_goal(mapped)     # the native world takes the mapped goal
 

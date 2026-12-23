@@ -99,15 +99,19 @@ MM3_PER_S_TO_ML_PER_MIN = 60. / 1000.
 def _native_goal(goal):
     """A goal as the native world takes it: the tool parameters the desktop sends mapped to the names the families read.
 
-    Only the irrigator's flow is renamed (``flowMm3PerSecond`` becomes ``irrigationMlPerMin`` unless the goal names it); a
-    tool without an irrigation part ignores the parameter."""
-    parameters = goal.get('parameters')
-    if not isinstance(parameters, dict) or 'flowMm3PerSecond' not in parameters or 'irrigationMlPerMin' in parameters:
+    The irrigator's flow is renamed (``flowMm3PerSecond`` becomes ``irrigationMlPerMin`` unless the goal names it); a tool
+    without an irrigation part ignores the parameter. A live steer, move or withdrawal declares ``releasePush``: a tool
+    leaning on what stops it leaves at once when pulled back (physics/contact.cpp RELEASE). Recorded goals replay as recorded."""
+    parameters = goal.get('parameters') or {}
+    if not isinstance(parameters, dict):
         return goal
-    flow = parameters['flowMm3PerSecond']
-    if isinstance(flow, bool) or not isinstance(flow, (int, float)) or not flow >= 0.:
-        return goal
-    return {**goal, 'parameters': {**parameters, 'irrigationMlPerMin': float(flow) * MM3_PER_S_TO_ML_PER_MIN}}
+    added = {}
+    if goal.get('kind') in ('steer', 'move', 'withdraw') and not parameters.keys() & {'pressN', 'releasePush'}:
+        added['releasePush'] = 1.
+    flow = parameters.get('flowMm3PerSecond')
+    if 'irrigationMlPerMin' not in parameters and not isinstance(flow, bool) and isinstance(flow, (int, float)) and flow >= 0.:
+        added['irrigationMlPerMin'] = float(flow) * MM3_PER_S_TO_ML_PER_MIN
+    return {**goal, 'parameters': {**parameters, **added}} if added else goal
 
 
 def _tip_readout(engine, sample):

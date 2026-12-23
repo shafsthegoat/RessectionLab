@@ -264,6 +264,49 @@ def test_a_tool_driven_into_bone_stops_at_the_cap_and_backs_out_at_once(speed):
           f'force {forces[-1]:.3f} N, next tick after backing out {-after["forceN"][2]:.3f} N')
 
 
+def pushed_and_held():
+    """A probe pushed 8 mm into bone, then let go for a second: the hand still leans on it at its 10 N cap."""
+    world, top = bone_world()
+    move(world, 'right', (10., 10., top - 8.))
+    for _ in range(80):
+        world.tick()
+    world.cancel_goal('right')
+    for _ in range(40):
+        world.tick()
+    assert np.linalg.norm(world.contact.hand('right')['forceN']) == pytest.approx(10.)
+    return world
+
+
+@pytest.mark.parametrize('goal, waits', [
+    (dict(kind='withdraw'), 14), (dict(kind='steer', velocityMmPerSecond=[0., 0., 5.]), 41),
+    (dict(kind='move', pose=pose((10., 10., 20.)), speedMmPerSecond=5.), 41)])
+def test_pulling_back_moves_a_leaning_tool_at_once(goal, waits):
+    """The hand's lean is 5 mm of command beyond the tool. A goal that declares ``releasePush`` drops the part it pulls
+    against, so the tool leaves in its first tick; without it (every earlier recording) the command walks back first."""
+    for parameters, expected in ({}, waits), (dict(releasePush=1.), 1):
+        world = pushed_and_held()
+        start = world.contact.hand('right')['position'][2]
+        world.set_goal(dict(goal, slot='right', parameters=parameters))
+        ticks = 0
+        while world.contact.hand('right')['position'][2] - start < .05:
+            world.tick()
+            ticks += 1
+        assert ticks == expected
+        step = world.contact.hand('right')['position'][2] - start
+        assert step <= (.375 if goal['kind'] == 'withdraw' else .125) + 1e-9   # never faster than it was steered
+
+
+def test_releasing_a_push_keeps_what_the_new_goal_does_not_pull_against():
+    for velocity in [0., 0., -5.], [5., 0., 0.]:      # pushing on, and along the bone
+        worlds = pushed_and_held(), pushed_and_held()
+        for world, parameters in zip(worlds, ({}, dict(releasePush=1.))):
+            world.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=velocity, parameters=parameters))
+            world.tick()
+        a, b = (world.contact.hand('right') for world in worlds)
+        np.testing.assert_array_equal(a['forceN'], b['forceN'])
+        np.testing.assert_array_equal(a['position'], b['position'])
+
+
 def test_a_tool_slides_along_bone():
     world, top = bone_world()
     move(world, 'right', (10., 10., top + .5))
