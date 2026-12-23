@@ -409,6 +409,187 @@ def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM):
 
 
 
+
+# --- working space at a target: the volume of surgical freedom ----------------------------------------------------------------------
+#
+# Houlihan, Naughton and Preul, "Volume of Surgical Freedom", Front Bioeng Biotechnol 2021 (PMC8076649): the corridor to a target is a cone with an irregular
+# base, the target its apex, the base the extrema of the instrument's manoeuvrability; a best-fit plane, the points moved onto it along their lines to the
+# apex, the shoelace area A, the volume A h / 3, normalised to a height of 10 mm (the probe's length otherwise sets the height). Here the extrema are found by
+# leaning the posed tool about its tip on the target until it meets a limit. Two readings (``touch_free``):
+# * hard limits only: stiff material (bone, dura, vessel) reached deeper than ``ROUTE_PENETRATION_MM``, or another instrument. Soft material yields and is no
+#   limit: where the instrument can physically go.
+# * touch-free: soft material (brain, tumour, scalp), where it lies now, limits too once the tool overlaps it by more than the contact skin
+#   (``TOUCH_SKIN_MM``), except within ``FREEDOM_SPARE_MM`` of the target: where the instrument can work without leaning on tissue. This is the closer
+#   analogue of the paper's fixed cadaver corridor, and the reading that a retraction or a removal changes.
+# Moved flaps are met by neither (contact does not meet them).
+FREEDOM_HEIGHT_MM = 10.
+FREEDOM_MAX_DEG = 80.
+FREEDOM_STEP_DEG = 5.
+FREEDOM_SPARE_MM = 3.
+
+
+class _SoftNow:
+    """The soft tissue's retained samples where they lie now (moved with their region's nodes), asked capsule by capsule; a cell is placed once."""
+
+    def __init__(self, geometry, world, target):
+        self.geometry, self.grid, self.soft = geometry, world.grid, getattr(world, 'soft', None)
+        self.names = [c for c in self.grid.material_classes if c not in STIFF_CLASSES]
+        self.target, self.placed, self.regions, self.pad = target, {}, [], 0.
+        for region in (self.soft.regions if self.soft else ()):
+            active = self.soft.active(region)
+            if not len(active):
+                continue
+            info = self.soft.region_input(region)
+            self.regions.append((region, info['labels'], info['cellsPerElement'], np.asarray(active)))
+            self.pad = max(self.pad, float(np.linalg.norm(np.asarray(self.soft.nodes(region)['u'], float).reshape(-1, 3), axis=1).max(initial=0.)))
+
+    def _place(self, cells, masks):
+        """Each cell's retained samples, deformed, without those within ``FREEDOM_SPARE_MM`` of the target."""
+        shape, affine = self.geometry.shape, np.asarray(self.geometry.affine, float)
+        row, sub = np.nonzero((masks[:, None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1))
+        ijk = np.stack(np.unravel_index(cells, shape), axis=1)
+        offset = (np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / SUB_SAMPLES - .5
+        points = (ijk[row] + offset) @ affine[:3, :3].T + affine[:3, 3]
+        labels = np.asarray(self.geometry.labels).ravel()[cells]
+        for region, ids, size, active in self.regions:
+            elements = np.ravel_multi_index((ijk // size).T, tuple((np.array(shape) + size - 1) // size))
+            moving = (np.isin(labels, ids) & np.isin(elements, active))[row]
+            if moving.any():
+                points[moving] = self.soft.deformed(region, points[moving])
+        keep = np.linalg.norm(points - self.target, axis=1) > FREEDOM_SPARE_MM
+        for n, cell in enumerate(cells):
+            self.placed[int(cell)] = points[keep & (row == n)]
+
+    def cells_inside(self, a, b, radius):
+        """The cells with a sample now inside the capsule."""
+        solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius + self.pad}
+        cells, masks = self.grid.samples_inside(solid, self.names)
+        cells, masks = np.asarray(cells, np.int64), np.asarray(masks, np.uint64)
+        if hasattr(self.grid, 'owner') and len(cells):
+            free = np.array([not self.grid.owner(int(c)) for c in cells], bool)
+            cells, masks = cells[free], masks[free]
+        new = np.array([int(c) not in self.placed for c in cells], bool)
+        if new.any():
+            self._place(cells[new], masks[new])
+        if not len(cells):
+            return []
+        points = [self.placed[int(c)] for c in cells]
+        owner = np.repeat(cells, [len(p) for p in points])
+        points = np.concatenate(points)
+        ab = b - a
+        t = np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0., 1.)
+        return np.unique(owner[np.linalg.norm(points - a - t[:, None] * ab, axis=1) <= radius])
+
+
+def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, others, soft=None):
+    """What the tool, posed with its tip on ``target`` and its shaft along ``axis``, is stopped by: ``[{'what', 'part'}]``, empty when it stands there."""
+    pose = {'position': list(target), 'quaternion': quaternion_about(axis, roll).tolist()}
+    rows = _tool_solid(scene.posed_tool(instrument, pose, float(scene.tool_shape(instrument)['defaultAperture'])))
+    grid = getattr(world, 'grid', None)
+    found = set()
+    if grid is not None:
+        stiff = [c for c in STIFF_CLASSES if c in grid.material_classes]
+        for row in rows:
+            radius = float(row[6]) - ROUTE_PENETRATION_MM   # a sample inside this thinner capsule lies deeper than the tolerance in the tool's own
+            if radius <= 0.:
+                continue
+            a, b = row[:3], row[3:6]
+            cells, _ = grid.samples_inside({'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius}, stiff)
+            for cell in np.asarray(cells, np.int64):
+                if hasattr(grid, 'owner') and grid.owner(int(cell)):
+                    continue
+                part = 'tip' if float(np.dot(np.asarray(target) - (a + b) / 2., axis)) <= TIP_MM else 'shaft'
+                found.add((region_name(geometry, cell), part))
+    if soft is not None:
+        for row in rows:
+            radius = float(row[6]) - TOUCH_SKIN_MM
+            if radius <= 0.:
+                continue
+            a, b = row[:3], row[3:6]
+            part = 'tip' if float(np.dot(np.asarray(target) - (a + b) / 2., axis)) <= TIP_MM else 'shaft'
+            for cell in soft.cells_inside(a, b, radius):
+                found.add((region_name(geometry, cell), part))
+    for name, other in others:
+        gap = rows_gap(rows, other)
+        if gap < 0.:
+            found.add((name, 'tip' if rows_gap(_near_tip(rows, np.asarray(target), axis), other) <= gap + 1e-6 else 'shaft'))
+    return [{'what': what, 'part': part} for what, part in sorted(found)]
+
+
+def surgical_freedom(scene, geometry, world, slot, instrument, target, approach_axis, *, touch_free=False, azimuths=8, tolerance_deg=.1):
+    """The volume of surgical freedom of ``instrument`` in the ``slot`` hand at ``target`` (RAS mm), about ``approach_axis`` (toward the tip), on the world as
+    it is now with the other hand's tool and the instruments left in the field as obstacles; ``touch_free`` also counts the soft tissue (above). Read-only.
+
+    At each of ``azimuths`` (a multiple of 4) about the approach the shaft is leaned from it, in ``FREEDOM_STEP_DEG`` steps then by bisection, to the largest
+    angle it reaches without a limit (``_freedom_limits``), at most ``FREEDOM_MAX_DEG``. Azimuth 0 leans the handle anterior (superior when the approach is
+    along that line). Returns ``{'defined': False, 'blockedBy'}`` when the tool cannot stand on the target along the approach itself, else
+    ``{'defined': True, 'volumeMm3'`` (cone of height 10 mm), ``'angleOfAttackDeg'`` (anteroposterior: azimuths 0 and 180; mediolateral: 90 and 270),
+    ``'directions': [{'azimuthDeg', 'leanDeg', 'limit'}]}``; an empty ``limit`` is a direction still free at ``FREEDOM_MAX_DEG``.
+    """
+    if azimuths < 4 or azimuths % 4:
+        raise ValueError('azimuths must be a multiple of 4')
+    target, axis = np.asarray(target, float), _unit(approach_axis)
+    handle = -axis
+    forward = np.array([0., 1., 0.]) if abs(axis[1]) < .95 else np.array([0., 0., 1.])
+    u = _unit(forward - axis * float(forward @ axis))
+    v = np.cross(handle, u)
+    hand = next((h for h in world.hands() if h['slot'] == slot), None)
+    roll = hand.get('quaternion') if hand else None
+    others = other_tools(scene, world, slot)
+    soft = _SoftNow(geometry, world, target) if touch_free and getattr(world, 'grid', None) is not None else None
+
+    def limits(direction):
+        return _freedom_limits(scene, geometry, world, instrument, target, -direction, roll, others, soft)
+
+    blocked = limits(handle)
+    if blocked:
+        return {'defined': False, 'blockedBy': blocked}
+    directions, points = [], []
+    for k in range(azimuths):
+        phi = 2. * math.pi * k / azimuths
+        side = math.cos(phi) * u + math.sin(phi) * v
+
+        def along(lean):
+            return math.cos(math.radians(lean)) * handle + math.sin(math.radians(lean)) * side
+
+        free, stopped, limit = 0., None, []
+        while free < FREEDOM_MAX_DEG and stopped is None:
+            lean = min(FREEDOM_MAX_DEG, free + FREEDOM_STEP_DEG)
+            met = limits(along(lean))
+            if met:
+                stopped, limit = lean, met
+            else:
+                free = lean
+        while stopped is not None and stopped - free > tolerance_deg:
+            middle = (free + stopped) / 2.
+            met = limits(along(middle))
+            if met:
+                stopped, limit = middle, met
+            else:
+                free = middle
+        directions.append({'azimuthDeg': 360. * k / azimuths, 'leanDeg': round(free, 2), 'limit': limit})
+        points.append(target + FREEDOM_HEIGHT_MM * along(free))
+    points = np.array(points)
+    centre = points.mean(0)
+    normal = np.linalg.svd(points - centre)[2][2]
+    if float(normal @ (centre - target)) < 0.:
+        normal = -normal
+    reach = (points - target) @ normal
+    if reach.min() <= 1e-6:      # a base too skewed to be seen from the apex: the plane across the approach
+        normal, reach = handle, (points - target) @ handle
+    height = float((centre - target) @ normal)
+    flat = target + (points - target) * (height / reach)[:, None]
+    e1 = _unit(flat[0] - flat.mean(0))
+    e2 = np.cross(normal, e1)
+    x, y = (flat - target) @ e1, (flat - target) @ e2
+    area = .5 * abs(float(x @ np.roll(y, -1) - y @ np.roll(x, -1)))
+    volume = area * height / 3. * (FREEDOM_HEIGHT_MM / height) ** 3
+    lean = [d['leanDeg'] for d in directions]
+    quarter = azimuths // 4
+    return {'defined': True, 'volumeMm3': round(float(volume), 1),
+            'angleOfAttackDeg': {'anteroposterior': round(lean[0] + lean[2 * quarter], 1), 'mediolateral': round(lean[quarter] + lean[3 * quarter], 1)},
+            'directions': directions}
+
 # --- any physical surface: the pointed place as the working point (unit W1) ---------------------------------------------------------
 #
 # ``choose_site`` offers the registered pial sites near the pointer. ``choose_surface`` is its general form, used where no registered site is

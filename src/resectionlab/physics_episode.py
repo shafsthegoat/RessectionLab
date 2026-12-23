@@ -570,7 +570,7 @@ class NativeEpisodeRunner:
                 return {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': spent}
             return {'status': 'stroke', **chosen, 'clearance': spent}
         if touching:
-            return publication.working_touching(slot)
+            return publication.working_touching(slot, point, touching)
         if surface:
             return publication.working_surface(point, outward, slot, roll, press=press)
         return publication.working_site(found, point, outward, slot, roll)
@@ -1704,8 +1704,10 @@ class _Publication:
                 'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'],
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
-    def working_touching(self, slot):
-        """X1: what the ``slot`` hand's tool touches now (``physics_clearance.tool_contacts``), on the same copy of the world. Read-only."""
+    def working_touching(self, slot, point=None, asked=True):
+        """X1: what the ``slot`` hand's tool touches now (``physics_clearance.tool_contacts``), on the same copy of the world. Read-only.
+        ``asked`` as ``{'freedomAxis'}`` also measures the working space of the hand's instrument at ``point`` about that axis (``surgical_freedom``),
+        with hard limits only and touch-free."""
         from . import physics_clearance
         began = time.perf_counter()
         with self.view_lock:
@@ -1713,7 +1715,13 @@ class _Publication:
             restored = time.perf_counter()
             self.engine.scene._displaced_bodies = physics_clearance.displaced_bodies(self.engine)
             contacts = physics_clearance.tool_contacts(self.scene, self.engine.scene, world, slot)
-        return {'status': 'touching', 'contacts': contacts,
+            freedom = {}
+            if isinstance(asked, dict) and asked.get('freedomAxis') is not None:
+                instrument = next(h['instrument'] for h in world.hands() if h['slot'] == slot)
+                freedom = {name: physics_clearance.surgical_freedom(self.scene, self.engine.scene, world, slot, instrument, np.asarray(point, float),
+                                                                    np.asarray(asked['freedomAxis'], float), touch_free=touch_free)
+                           for name, touch_free in (('freedom', False), ('freedomTouchFree', True))}
+        return {'status': 'touching', 'contacts': contacts, **freedom,
                 'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1)}}
 
     def working_surface(self, point, outward, slot, roll, press=True):

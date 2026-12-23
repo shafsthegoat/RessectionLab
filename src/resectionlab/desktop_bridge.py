@@ -237,7 +237,7 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
         # What the hand's tool touches now (the card of a hand stopped at contact names it): native episodes only.
         if native_clearance is None or args.get("slot") not in ("left", "right"):
             return refused("NO_NATIVE_HAND", "the native hand is unavailable")
-        return native_clearance([], point, None, args["slot"], None, touching=True) or refused("NO_NATIVE_HAND", "the native hand is unavailable")
+        return native_clearance([], point, None, args["slot"], None, touching=args["touching"]) or refused("NO_NATIVE_HAND", "the native hand is unavailable")
     if "stroke" in args:
         stroke = args["stroke"]
         if native_clearance is None or args.get("slot") not in ("left", "right"):

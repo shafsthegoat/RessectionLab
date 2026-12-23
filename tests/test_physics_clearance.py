@@ -593,3 +593,101 @@ def test_the_independent_overlap_check_reads_the_flat_tip_the_shaft_and_a_displa
     assert at(10., displacement={int(np.ravel_multi_index((5, 5, 9), labels.shape)): (0., 0., .4)})[(1, 'tip')] == pytest.approx(.1, abs=.05)
     assert (2, 'shaft') not in at(10., excluded=[int(np.ravel_multi_index((6, 5, 20), labels.shape))])
     assert at(10., extra=([[5., 5., 9.4]], [3]))[(3, 'tip')] == pytest.approx(.1, abs=.05)
+
+
+class HoledPlate:
+    """A 1 mm bone plate across z = 40..41 mm with a circular opening about the z axis, and a 1 mm sheet of soft tissue standing under it at
+    x = 8..9 mm (y -20..20, z 15..35), as the grid's 4 x 4 x 4 samples."""
+    material_classes = ('bone', 'soft_tissue')
+
+    def __init__(self, radius, outer=45.):
+        half = int(outer)
+        self.shape = (2 * half, 2 * half, 41)
+        affine = np.eye(4)
+        affine[:3, 3] = [-half + .5, -half + .5, .5]
+        labels = np.zeros(self.shape, int)
+        centre = np.arange(2 * half) - half + .5
+        rho = np.hypot(centre[:, None], centre[None, :])
+        labels[..., 40][(rho > radius - 1.) & (rho < outer)] = 1
+        labels[half + 8, half - 20:half + 20, 15:35] = 2
+        self.geometry = SimpleNamespace(affine=affine, shape=self.shape, labels=labels,
+                                        regions=[{'id': 1, 'name': 'bone plate'}, {'id': 2, 'name': 'brain sheet'}])
+        offset = (np.arange(4) + .5) / 4 - .5
+        cell = np.flatnonzero(labels)
+        ijk = np.stack(np.unravel_index(cell, self.shape), axis=1)
+        sub = np.stack(np.meshgrid(offset, offset, offset, indexing='ij'), axis=-1).reshape(64, 3)
+        points = (ijk[:, None, :] + sub[None, :, :] + affine[:3, 3]).reshape(-1, 3)
+        soft = np.repeat(labels.ravel()[cell], 64) == 2
+        rho = np.hypot(points[:, 0], points[:, 1])
+        keep = soft | ((rho >= radius) & (rho <= outer - 1.))
+        self.points, self.cells, self.bits = points[keep], np.repeat(cell, 64)[keep], np.tile(np.arange(64), len(cell))[keep]
+        self.classes = np.where(soft[keep], 'soft_tissue', 'bone')
+
+    def samples_inside(self, solid, names):
+        a, b = np.asarray(solid['a']), np.asarray(solid['b'])
+        ab = b - a
+        t = np.clip((self.points - a) @ ab / float(ab @ ab), 0., 1.) if float(ab @ ab) > 1e-12 else np.zeros(len(self.points))
+        inside = (np.linalg.norm(self.points - (a + ab * t[:, None]), axis=1) <= solid['radius']) & np.isin(self.classes, names)
+        cells, first = np.unique(self.cells[inside], return_index=True)
+        masks = np.bitwise_or.reduceat(np.uint64(1) << self.bits[inside].astype(np.uint64), first) if len(cells) else np.zeros(0, np.uint64)
+        return cells, masks
+
+
+class SheetRetracted:
+    """A soft solver whose one region holds the sheet and has every node of it moved ``by`` mm along +x."""
+    regions = ('sheet',)
+
+    def __init__(self, by):
+        self.by = np.array([by, 0., 0.])
+
+    def active(self, region):
+        return np.arange(90 * 90 * 41)
+
+    def region_input(self, region):
+        return {'labels': [2], 'cellsPerElement': 1}
+
+    def nodes(self, region):
+        return {'u': self.by[None]}
+
+    def deformed(self, region, points):
+        return points + self.by
+
+
+def test_the_volume_of_surgical_freedom_through_a_circular_opening_is_the_known_cone():
+    scene, plate = FakeScene(), HoledPlate(20.)
+    far = {'position': [200., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}
+    world = FakeWorld(scene, far)
+    world.grid = plate
+    found = pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', [0., 0., 0.], [0., 0., -1.], tolerance_deg=.02)
+    # The shaft (radius 1, tolerance ``ROUTE_PENETRATION_MM``) meets the upper inner edge of the rim: 20 cos(lean) - 40.875 sin(lean) = 1 - 0.7.
+    edge = math.hypot(20., 40.875)
+    lean = math.degrees(math.acos((1. - pc.ROUTE_PENETRATION_MM) / edge) - math.atan2(40.875, 20.))
+    base = 10. * math.tan(math.radians(lean))                       # the base's circumradius at height 10
+    volume = 8 / 2 * base ** 2 * math.sin(2 * math.pi / 8) * 10. / 3.   # the eight extrema make an octagon
+    assert found['defined'] and found['volumeMm3'] == pytest.approx(volume, rel=.02)
+    assert found['angleOfAttackDeg']['anteroposterior'] == pytest.approx(2 * lean, rel=.02)
+    assert found['angleOfAttackDeg']['mediolateral'] == pytest.approx(2 * lean, rel=.02)
+    assert [d['limit'] for d in found['directions']] == [[{'what': 'bone plate', 'part': 'shaft'}]] * 8
+
+    # touch-free: the soft sheet on the +x side limits too, the hard reading does not feel it, and moving it aside gives the room back
+    def touch_free():
+        return pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', [0., 0., 0.], [0., 0., -1.], touch_free=True)
+
+    clear = touch_free()
+    assert clear['volumeMm3'] < .9 * found['volumeMm3']
+    toward = {d['azimuthDeg']: d['limit'] for d in clear['directions']}            # azimuth 270 leans the handle toward +x, 90 away from it
+    assert toward[270.] == [{'what': 'brain sheet', 'part': 'shaft'}] and toward[90.] == [{'what': 'bone plate', 'part': 'shaft'}]
+    world.soft = SheetRetracted(12.)
+    assert touch_free()['volumeMm3'] == pytest.approx(found['volumeMm3'], rel=.01)
+    del world.soft
+
+    # another instrument standing on the +x side takes that side's room and is named; the other side keeps the rim
+    world.mate_pose = {'position': [6., 0., 25.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()}
+    beside = pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', [0., 0., 0.], [0., 0., -1.])
+    named = [d['azimuthDeg'] for d in beside['directions'] if any(m['what'].startswith('left instrument') for m in d['limit'])]
+    assert named and beside['volumeMm3'] < found['volumeMm3']
+    assert min(beside['directions'], key=lambda d: d['leanDeg'])['azimuthDeg'] in named
+
+    # where the tool cannot stand on the target along the approach there is no cone, and what stands in the way is named
+    under = pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', [25., 0., 0.], [0., 0., -1.])
+    assert under == {'defined': False, 'blockedBy': [{'what': 'bone plate', 'part': 'shaft'}]}
