@@ -1246,10 +1246,15 @@ export function stoppedOnWords(contacts: ReadonlyArray<Contact> | null | undefin
   const ends = ['tip', 'shaft'].map(part => named.find(c => c.part === part)).filter((c): c is Contact => !!c);
   return (ends.length ? ends : named.slice(0, 1)).map(contactPlace).join(' and ') || null;
 }
-/** The working space at a resting tip, in one line of the card: the volume of surgical freedom (a 10 mm cone) with the tool stopped by stiff anatomy and
- * other instruments only, then without leaning on soft tissue, then what limits the most directions (physics_clearance.surgical_freedom). */
+/** The working space at a resting tip is measured only when asked for: what the card says while it is being measured and when it was not. */
+export const measuringText = 'Measuring the working space…';
+export const notMeasuredText = 'Working space not measured';
+const notMeasuredWhy = {budget: 'it took too long here', input: 'a tool was used', busy: 'a tool is on, or a measure is already running', failed: 'the measure failed'};
+/** One line of the card: the volume of surgical freedom (a 10 mm cone) with the tool stopped by stiff anatomy and other instruments only, then without
+ * leaning on soft tissue, then what limits the most directions (physics_clearance.surgical_freedom). */
 export function workingSpaceText(hard: WorkingSpace | undefined, free: WorkingSpace | undefined): string | null {
   if (!hard || !free) return null;
+  if ('notMeasured' in hard) return `${notMeasuredText}: ${notMeasuredWhy[hard.notMeasured]}.`;
   if (!hard.defined) return `No working space at the tip: ${hard.blockedBy.slice(0, 2).map(contactPlace).join(' and ')}`;
   const limits = (space: WorkingSpace) => {
     const count = new Map<string, number>();
@@ -1257,7 +1262,9 @@ export function workingSpaceText(hard: WorkingSpace | undefined, free: WorkingSp
     return [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
   };
   const most = limits(hard) ?? limits(free);
-  return `Working space at the tip ${Math.round(hard.volumeMm3)} mm³, ${free.defined ? Math.round(free.volumeMm3) + ' mm³' : 'none'} without leaning on tissue${most ? ` · limited most by ${most}` : ''}`;
+  const soft = free.defined ? `${Math.round(free.volumeMm3)} mm³ without leaning on tissue` : 'notMeasured' in free ? 'not measured without leaning on tissue'
+    : 'none without leaning on tissue';
+  return `Working space at the tip ${Math.round(hard.volumeMm3)} mm³, ${soft}${most ? ` · limited most by ${most}` : ''}`;
 }
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
@@ -1484,7 +1491,8 @@ export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds
 
 // --- the compact hand card (G2) ------------------------------------------------------------------------------------------------------
 export interface HandCardInput {slot: string; tool: string; inserted: boolean; active: boolean; holding: string | null; progress: string | null; stopped: string | null;
-  depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`). */ space?: string | null;
+  depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`), and whether it can be asked for now. */
+  space?: string | null; spaceAsk?: boolean;
   /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
   /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: {text: string; tone: NoteTone} | null; selected: boolean}
 export interface HandCardModel {
@@ -1494,7 +1502,7 @@ export interface HandCardModel {
   /** "Inserted · inactive", "Withdrawn". */
   state: string;
   /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the depth cue, the working space there, the last effect. */
-  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'injury' | 'effect'; text: string; tone?: NoteTone}>;
+  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
@@ -1505,6 +1513,7 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
   if (input.selected && input.space && !input.progress) lines.push({kind: 'space', text: input.space});
+  if (input.selected && input.spaceAsk && !input.progress) lines.push({kind: 'spaceAsk', text: 'Measure working space'});
   if (input.injury) lines.push({kind: 'injury', text: input.injury});
   if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool || 'Empty',

@@ -4,13 +4,14 @@ The geometry is pure (capsule gaps, orientations, the order of approaches). ``ch
 native scene and world, with one real-world check on the prepared Sandbox start when its local package exists.
 """
 import math
+import threading
 import time
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from resectionlab import physics_clearance as pc
+from resectionlab import physics_clearance as pc, physics_episode
 from resectionlab import reference_paths
 
 Q0 = [0., 0., 0., 1.]
@@ -763,3 +764,50 @@ def test_the_volume_of_surgical_freedom_through_a_circular_opening_is_the_known_
     through = math.degrees(math.acos(pc.FREEDOM_PROBE_MM / edge) - math.atan2(40.875, 20.))
     assert thin['angleOfAttackDeg']['alongReference'] == pytest.approx(2 * through, rel=.02)
     assert [d['limit'] for d in thin['directions']] == [[{'what': 'bone plate', 'part': 'shaft'}]] * 8
+
+
+def test_a_working_space_measure_that_runs_long_or_fails_says_it_was_not_measured_and_changes_nothing_else(monkeypatch):
+    scene, plate = FakeScene(), HoledPlate(20.)
+    world = FakeWorld(scene, {'position': [200., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()})
+    world.grid, world.restore = plate, lambda data: None
+    publication = SimpleNamespace(view_lock=threading.Lock(), space_lock=threading.Lock(), space_world=world, scene=scene,
+                                  engine=SimpleNamespace(scene=plate.geometry), runner=SimpleNamespace(snapshot=lambda: b''),
+                                  _restored_view_world=lambda: world)
+    publication._working_space = physics_episode._Publication._working_space.__get__(publication)
+    monkeypatch.setattr(pc, 'tool_contacts', lambda *a: ['touched'])
+
+    def ask(interrupted=lambda: False):
+        return physics_episode._Publication.working_touching(publication, 'right', [0., 0., 0.], {'freedomAxis': [0., 0., -1.]}, interrupted)
+
+    def not_measured(answer, why):
+        assert answer['status'] == 'touching' and answer['contacts'] == ['touched']
+        assert answer['freedom'] == answer['freedomTouchFree'] == {'defined': False, 'notMeasured': why}
+        assert not publication.space_lock.locked() and not publication.view_lock.locked()
+
+    limits, calls = pc._freedom_limits, []
+
+    def slow(*arguments):
+        calls.append(time.sleep(.05))
+        return limits(*arguments)
+
+    monkeypatch.setattr(pc, '_freedom_limits', slow)
+    monkeypatch.setattr(physics_episode, 'WORKING_SPACE_BUDGET_S', .12)
+    began = time.perf_counter()
+    not_measured(ask(), 'budget')
+    # given up at the pose check after the budget, in both readings, not after the few hundred a full measure takes
+    assert len(calls) <= 8 and time.perf_counter() - began < 1.
+    calls.clear()
+    not_measured(ask(lambda: True), 'input')
+    assert not calls
+
+    with publication.space_lock:                       # a measure already under way
+        answer = ask()
+        assert answer['freedom'] == {'defined': False, 'notMeasured': 'busy'} and answer['contacts'] == ['touched']
+
+    monkeypatch.setattr(pc, '_freedom_limits', lambda *a: 1 / 0)
+    not_measured(ask(), 'failed')
+
+    monkeypatch.setattr(pc, '_freedom_limits', limits)
+    monkeypatch.setattr(physics_episode, 'WORKING_SPACE_BUDGET_S', 60.)
+    assert ask()['freedom']['defined']                  # nothing was left behind by the ones given up
+

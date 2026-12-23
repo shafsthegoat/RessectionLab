@@ -477,8 +477,10 @@ class _SoftNow:
             if moving.any():
                 points[moving] = self.soft.deformed(region, points[moving])
         keep = np.linalg.norm(points - self.target, axis=1) > FREEDOM_SPARE_MM
-        for n, cell in enumerate(cells):
-            self.placed[int(cell)] = points[keep & (row == n)]
+        # ``row`` is in order: one split, not a scan of every sample for every cell (a held brain asks thousands of cells at once).
+        counts = np.bincount(row[keep], minlength=len(cells))
+        for cell, held in zip(cells, np.split(points[keep], np.cumsum(counts)[:-1])):
+            self.placed[int(cell)] = held
 
     def samples_near(self, a, b, radius):
         """``(points, cells)``: where the samples now are of every cell that may reach into the capsule."""
@@ -533,35 +535,12 @@ def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, othe
     return [{'what': what, 'part': part} for what, part in sorted(found)]
 
 
-def surgical_freedom(scene, geometry, world, slot, instrument, target, approach_axis, *, touch_free=False, azimuths=8, tolerance_deg=.1):
-    """The volume of surgical freedom of ``instrument`` in the ``slot`` hand at ``target`` (RAS mm), about ``approach_axis`` (toward the tip), on the world as
-    it is now with the other hand's tool and the instruments left in the field as obstacles; ``touch_free`` also counts the soft tissue (above). Read-only.
+class _Unmeasured(Exception):
+    pass
 
-    At each of ``azimuths`` (a multiple of 4) about the approach the shaft is leaned from it, in ``FREEDOM_STEP_DEG`` steps then by bisection, to the largest
-    angle it reaches without a limit (``_freedom_limits``), at most ``FREEDOM_MAX_DEG``. Azimuth 0 leans the handle anterior (superior when the approach is
-    along that line). Returns ``{'defined': False, 'blockedBy'}`` when the tool cannot stand on the target along the approach itself, else
-    ``{'defined': True, 'volumeMm3'`` (cone of height 10 mm), ``'angleOfAttackDeg'``: ``{'reference': 'anterior' | 'superior', 'alongReference',
-    'acrossReference'}``, the angle swept in the plane of the approach and that reference (azimuths 0 and 180) and in the plane across it (90 and 270),
-    ``'directions': [{'azimuthDeg', 'leanDeg', 'limit'}]}``; an empty ``limit`` is a direction still free at ``FREEDOM_MAX_DEG``.
-    """
-    if azimuths < 4 or azimuths % 4:
-        raise ValueError('azimuths must be a multiple of 4')
-    target, axis = np.asarray(target, float), _unit(approach_axis)
-    handle = -axis
-    forward = np.array([0., 1., 0.]) if abs(axis[1]) < .95 else np.array([0., 0., 1.])
-    u = _unit(forward - axis * float(forward @ axis))
-    v = np.cross(handle, u)
-    hand = next((h for h in world.hands() if h['slot'] == slot), None)
-    roll = hand.get('quaternion') if hand else None
-    others = other_tools(scene, world, slot)
-    soft = _SoftNow(geometry, world, target) if touch_free and getattr(world, 'grid', None) is not None else None
 
-    def limits(direction):
-        return _freedom_limits(scene, geometry, world, instrument, target, -direction, roll, others, soft)
-
-    blocked = limits(handle)
-    if blocked:
-        return {'defined': False, 'blockedBy': blocked}
+def _extremes(limits, handle, u, v, target, azimuths, tolerance_deg):
+    """``(directions, base points)``: how far the handle leans from ``handle`` at each azimuth before a limit (``surgical_freedom``)."""
     directions, points = [], []
     for k in range(azimuths):
         phi = 2. * math.pi * k / azimuths
@@ -587,6 +566,47 @@ def surgical_freedom(scene, geometry, world, slot, instrument, target, approach_
                 free = middle
         directions.append({'azimuthDeg': 360. * k / azimuths, 'leanDeg': round(free, 2), 'limit': limit})
         points.append(target + FREEDOM_HEIGHT_MM * along(free))
+    return directions, points
+
+
+def surgical_freedom(scene, geometry, world, slot, instrument, target, approach_axis, *, touch_free=False, azimuths=8, tolerance_deg=.1, stop=None):
+    """The volume of surgical freedom of ``instrument`` in the ``slot`` hand at ``target`` (RAS mm), about ``approach_axis`` (toward the tip), on the world as
+    it is now with the other hand's tool and the instruments left in the field as obstacles; ``touch_free`` also counts the soft tissue (above). Read-only.
+
+    At each of ``azimuths`` (a multiple of 4) about the approach the shaft is leaned from it, in ``FREEDOM_STEP_DEG`` steps then by bisection, to the largest
+    angle it reaches without a limit (``_freedom_limits``), at most ``FREEDOM_MAX_DEG``. Azimuth 0 leans the handle anterior (superior when the approach is
+    along that line). Returns ``{'defined': False, 'blockedBy'}`` when the tool cannot stand on the target along the approach itself, else
+    ``{'defined': True, 'volumeMm3'`` (cone of height 10 mm), ``'angleOfAttackDeg'``: ``{'reference': 'anterior' | 'superior', 'alongReference',
+    'acrossReference'}``, the angle swept in the plane of the approach and that reference (azimuths 0 and 180) and in the plane across it (90 and 270),
+    ``'directions': [{'azimuthDeg', 'leanDeg', 'limit'}]}``; an empty ``limit`` is a direction still free at ``FREEDOM_MAX_DEG``.
+    ``stop``, asked before every pose check, ends the measure: ``{'defined': False, 'notMeasured': its answer}``.
+    """
+    if azimuths < 4 or azimuths % 4:
+        raise ValueError('azimuths must be a multiple of 4')
+    target, axis = np.asarray(target, float), _unit(approach_axis)
+    handle = -axis
+    forward = np.array([0., 1., 0.]) if abs(axis[1]) < .95 else np.array([0., 0., 1.])
+    u = _unit(forward - axis * float(forward @ axis))
+    v = np.cross(handle, u)
+    hand = next((h for h in world.hands() if h['slot'] == slot), None)
+    roll = hand.get('quaternion') if hand else None
+    others = other_tools(scene, world, slot)
+    soft = _SoftNow(geometry, world, target) if touch_free and getattr(world, 'grid', None) is not None else None
+
+    def limits(direction):
+        why = stop() if stop else None
+        if why:
+            raise _Unmeasured(why)
+        return _freedom_limits(scene, geometry, world, instrument, target, -direction, roll, others, soft)
+
+    try:
+        blocked = limits(handle)
+        if not blocked:
+            directions, points = _extremes(limits, handle, u, v, target, azimuths, tolerance_deg)
+    except _Unmeasured as why:
+        return {'defined': False, 'notMeasured': str(why)}
+    if blocked:
+        return {'defined': False, 'blockedBy': blocked}
     points = np.array(points)
     centre = points.mean(0)
     normal = np.linalg.svd(points - centre)[2][2]

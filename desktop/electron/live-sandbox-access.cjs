@@ -1120,8 +1120,14 @@ async function accessAngles(a) {
       trial.cardNames = (trial.reached || names(facts, whats(touches))) && (!trial.turnStop || names(trial.turnStop, limiter));
       row.angles.push(trial);
       trial.settled = await settled(a);
-      // The working space the card gives of itself for a tool at rest on the place (no query of the driver's).
-      trial.spaceLine = (await a.cardText(slot))?.find(t => /orking space at the tip/.test(t)) ?? null;
+      // The working space as the user gets it: the card's button for a tool at rest on the place, then the line it answers with (no query of the driver's).
+      trial.spaceLine = null;
+      const measure = `${slot === 'left' ? 'Left' : 'Right'} hand measure working space`;
+      if (await a.js(`!!document.querySelector(${a.q(`[aria-label="${measure}"]`)})`)) {
+        await a.press(measure);
+        await a.wait(async () => !(await a.cardText(slot))?.some(t => t.startsWith('Measuring')), 'working space answered', 30000);
+        trial.spaceLine = (await a.cardText(slot))?.find(t => /orking space/.test(t) && t !== 'Measure working space') ?? null;
+      }
       const name = `access-angles-${target.name}-${row.angles.length}`;
       await a.step(`${target.name}, ${angle.name}: ${trial.reached ? 'reached' : 'not reached'} (${trial.distMm.toFixed(1)} mm)`,
         {tilt: trial.tilt, atTip: trial.atTip, atShaft: trial.atShaft, landmarkMovedMm: trial.landmarkMovedMm, spaceLine: trial.spaceLine, settled: trial.settled}, name);
@@ -1135,7 +1141,7 @@ async function accessAngles(a) {
     sameBaseline: trials.every(t => t.sameBaseline),
     everyStopHasACause: trials.every(t => (t.reached || t.atTip.length + t.atShaft.length > 0) && (!t.turnStop || t.turnStop.touches.length > 0)),
     oneReached: trials.some(t => t.reached), oneBlocked: trials.some(t => !t.reached), oneShaftLimited: trials.some(t => t.shaftLimited),
-    cardNamesTheLimit: trials.every(t => t.cardNames), cardGivesTheWorkingSpace: trials.some(t => t.spaceLine),
+    cardNamesTheLimit: trials.every(t => t.cardNames), cardGivesTheWorkingSpace: trials.some(t => /at the tip \d/.test(t.spaceLine ?? '')),
   };
   const failed = Object.entries(a.out.verdicts).filter(([, ok]) => !ok).map(([name]) => name);
   if (failed.length) throw Error('access check failed: ' + failed.join(', '));

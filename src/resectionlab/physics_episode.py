@@ -72,6 +72,7 @@ _STATUS = {'accepted': 'accepted', 'partial': 'partial', 'refused': 'rejected'}
 NOT_YET_NATIVE = 'NOT_YET_NATIVE'
 CONTACT_FORCE_LIMIT = 'CONTACT_FORCE_LIMIT'   # the hand's force or torque cap held the tool (physics/contact.hpp)
 TOOL_CONTACT = 'TOOL_CONTACT'                 # the tool touches anatomy or the other tool
+WORKING_SPACE_BUDGET_S = 1.5   # wall time the two readings of a requested working-space measure may take before it says it was not measured
 NATIVE_VIEW_FIELDS = frozenset(('removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1'))
 
 
@@ -521,6 +522,7 @@ class NativeEpisodeRunner:
         self._publication = None            # the publisher thread's state once the world runs (working-site queries read its view world)
         self._early = []                    # commands posted before the runner existed: (python seq, command, payload)
         self._seq = 0
+        self.tool_goals = 0   # goals and cancels posted: a working-space measure under way gives up when the hands are used
         self._stop = None
         self._stop_seq = None
         self._paused = False                # the mailbox view: a pauseEpisode was posted and no resumeEpisode after it
@@ -549,7 +551,8 @@ class NativeEpisodeRunner:
         if publication is None or publication.scene is None or self._stop is not None:
             return None
         if touching:
-            return publication.working_touching(slot, point, touching)
+            seen = self.tool_goals
+            return publication.working_touching(slot, point, touching, interrupted=lambda: self.tool_goals != seen)
         if surface:
             return publication.working_surface(point, outward, slot, roll, press=press)
         return publication.working_site(found, point, outward, slot, roll)
@@ -593,6 +596,8 @@ class NativeEpisodeRunner:
             self._mailbox_threads.add(threading.get_ident())
             self._seq += 1
             seq = self._seq
+            if command in ('setGoal', 'cancelGoal'):
+                self.tool_goals += 1
             if command == 'setGoal':
                 goal = payload['goal']
                 if goal.get('kind') == 'move' and (goal.get('parameters') or {}).get('stopOnContact'):
@@ -1703,10 +1708,10 @@ class _Publication:
                 'veins': chosen['veins'], 'viaExterior': chosen['viaExterior'],
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
-    def working_touching(self, slot, point=None, asked=True):
+    def working_touching(self, slot, point=None, asked=True, interrupted=lambda: False):
         """X1: what the ``slot`` hand's tool touches now (``physics_clearance.tool_contacts``), on the same copy of the world. Read-only.
-        ``asked`` as ``{'freedomAxis'}`` also measures the working space of the hand's instrument at ``point`` about that axis (``surgical_freedom``),
-        with hard limits only and touch-free."""
+        ``asked`` as ``{'freedomAxis'}`` (the user's own request) also measures the working space of the hand's instrument at ``point`` about that
+        axis (``_working_space``)."""
         from . import physics_clearance
         began = time.perf_counter()
         axis = asked.get('freedomAxis') if isinstance(asked, dict) else None
@@ -1715,19 +1720,38 @@ class _Publication:
             restored = time.perf_counter()
             contacts = physics_clearance.tool_contacts(self.scene, self.engine.scene, world, slot)
             data = self.runner.snapshot() if axis is not None else None
-        freedom = {}
-        if axis is not None:
-            with self.space_lock:
-                if self.space_world is None:
-                    self.space_world = physics_world.module().World(self.scene, self.hands, self.rate)
-                    self.space_world.restore(self.runner.baseline())
-                self.space_world.restore(data)
-                instrument = next(h['instrument'] for h in self.space_world.hands() if h['slot'] == slot)
-                freedom = {name: physics_clearance.surgical_freedom(self.scene, self.engine.scene, self.space_world, slot, instrument,
-                                                                    np.asarray(point, float), np.asarray(axis, float), touch_free=touch_free)
-                           for name, touch_free in (('freedom', False), ('freedomTouchFree', True))}
+        named = time.perf_counter()
+        freedom = {} if axis is None else self._working_space(slot, point, axis, data, interrupted)
         return {'status': 'touching', 'contacts': contacts, **freedom,
-                'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1)}}
+                'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((named - restored) * 1e3, 1),
+                              **({} if axis is None else {'spaceMs': round((time.perf_counter() - named) * 1e3, 1)})}}
+
+    def _working_space(self, slot, point, axis, data, interrupted):
+        """Both readings of ``surgical_freedom`` on a world copy of its own (``data``: the snapshot), within ``WORKING_SPACE_BUDGET_S`` of wall time and
+        given up at the next pose check once a goal or a cancel is posted. A measure not finished says so (``notMeasured``): 'budget', 'input', 'busy'
+        (a measure already under way, or a tool switched on) or 'failed'. Nothing else of the episode is touched."""
+        from . import physics_clearance
+        unmeasured = lambda why: {name: {'defined': False, 'notMeasured': why} for name in ('freedom', 'freedomTouchFree')}
+        if not self.space_lock.acquire(blocking=False):
+            return unmeasured('busy')
+        try:
+            if self.space_world is None:
+                self.space_world = physics_world.module().World(self.scene, self.hands, self.rate)
+                self.space_world.restore(self.runner.baseline())
+            self.space_world.restore(data)
+            hands = self.space_world.hands()
+            if any(h.get('active') for h in hands):
+                return unmeasured('busy')
+            instrument = next(h['instrument'] for h in hands if h['slot'] == slot)
+            deadline = time.perf_counter() + WORKING_SPACE_BUDGET_S
+            stop = lambda: 'input' if interrupted() else 'budget' if time.perf_counter() > deadline else None
+            return {name: physics_clearance.surgical_freedom(self.scene, self.engine.scene, self.space_world, slot, instrument, np.asarray(point, float),
+                                                             np.asarray(axis, float), touch_free=touch_free, stop=stop)
+                    for name, touch_free in (('freedom', False), ('freedomTouchFree', True))}
+        except Exception:
+            return unmeasured('failed')
+        finally:
+            self.space_lock.release()
 
     def working_surface(self, point, outward, slot, roll, press=True):
         """W1: the pointed place as the ``slot`` hand's working point on whatever surface the world holds there (``physics_clearance.choose_surface``),

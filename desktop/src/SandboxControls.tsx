@@ -3,7 +3,7 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,depthWords,notMeasuredText,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
@@ -288,7 +288,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?[words.text,forces?handForceText(words.limited?forces:{...forces,contactLimited:false},touched):null].filter(Boolean).join(' · ')||null:null,
-        space:found?.space??null,injury:sandbox.handNote(slot+':injury')?.text??null,effect:note,selected:c.slot===slot});
+        space:found?.space??null,
+        // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
+        spaceAsk:!!found&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage)&&(!found.space||found.space.startsWith(notMeasuredText)),
+        injury:sandbox.handNote(slot+':injury')?.text??null,effect:note,selected:c.slot===slot});
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
@@ -316,6 +319,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
           :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
             data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
+          :line.kind==='spaceAsk'?<button key="spaceAsk" type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`}
+            title="How far this tool can be angled about its tip here; takes about a second" onClick={()=>void sandbox.measureSpace(slot)}>{line.text}</button>
           :line.kind==='space'?<small key="space" className="sandbox-space" role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</small>
           :line.kind==='injury'?<small key="injury" className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}

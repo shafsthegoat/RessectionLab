@@ -193,6 +193,9 @@ test('a hand card keeps its name, tool, state, cue, the working space at a resti
   const resting={slot:'right',tool:'CUSA',inserted:true,active:false,holding:null,progress:null,stopped:null,depth:'Touching',space:'Working space at the tip 728 mm³',effect:null,selected:true};
   assert.deepEqual(handCardModel(resting).lines.map(l=>l.kind),['depth','space']);
   assert.deepEqual(handCardModel({...resting,selected:false}).lines,[],'said of the selected hand, like its depth');
+  assert.deepEqual(handCardModel({...resting,space:null,spaceAsk:true}).lines.map(l=>[l.kind,l.text]),[['depth','Touching'],['spaceAsk','Measure working space']],
+    'the working space is asked for, not measured on its own');
+  assert.deepEqual(handCardModel({...resting,space:null,spaceAsk:true,selected:false}).lines,[]);
   const progress=handCardModel({slot:'right',tool:'CUSA',inserted:false,active:false,holding:null,progress:'Bringing it to the working point…',stopped:'old',depth:null,effect:{text:'x',tone:'none'},selected:false});
   assert.equal(progress.state,'Withdrawn');assert.deepEqual(progress.lines.map(l=>l.kind),['progress'],'a running change says only that; no stale reason or effect beside it');
   const stopped=handCardModel({slot:'right',tool:'CUSA',inserted:true,active:true,holding:null,progress:null,stopped:'The right hand could not reach the working point.',depth:'2.0 mm above the surface',effect:{text:'x',tone:'none'},selected:false});
