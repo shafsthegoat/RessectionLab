@@ -235,6 +235,23 @@ test('under fluid law 2 a body is its level surface: a level change is a uniform
   assert.equal(level.group.children.length, 0);
 });
 
+test('liquid above the level of a full but unsettled body is a wall film, so blood running down to a pool shows', () => {
+  const pool = [], stream = [];
+  for (let x = 3; x < 7; x++) for (let y = 3; y < 7; y++) for (let z = 1; z < 3; z++) pool.push(Number(id(x, y, z)));
+  for (let z = 3; z < 9; z++) stream.push(Number(id(3, 3, z)));
+  const cells = [...pool, ...stream], view = lawTwo(5.9, cells), [body] = view.fluidBodiesV2.bodies, level = new LevelLiquid();
+  // Physical height up . (A p + t) of each cell centre, against the level.
+  const [, ny, nz] = shape, above = cells.filter(c => .6 * (Math.floor(c / (ny * nz)) - 5) + .8 * (c % nz + 2) > 5.9);
+  assert.ok(above.length && above.length < cells.length && above.includes(stream.at(-1)));
+  level.update(view, fluidBodiesV2(view), null);
+  assert.deepEqual(level.filmCells, [Number(id(10, 10, 2))], 'a settled body has no film');
+  body.settled = false;
+  level.update(view, fluidBodiesV2(view), null);
+  assert.equal(level.stats.find(b => b.id === 1).drawn, 'level', 'the pool keeps its surface');
+  assert.deepEqual(level.filmCells, [...above, Number(id(10, 10, 2))]);
+  level.dispose();
+});
+
 test('liquid samples the displayed wall shift without moving the engine level', () => {
   const cells = [];
   for (let x = 3; x < 7; x++) for (let y = 3; y < 7; y++) cells.push(Number(id(x, y, 2)));

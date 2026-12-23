@@ -47,8 +47,9 @@ liquid is drawn as levels even where no cortical floor exists for the wet coat. 
 over its liquid (Beer-Lambert of the existing optics: clear irrigant and CSF, red with blood). A body whose cells'
 own engine surfaces (floor + f (ceil − floor) of their open sub-samples) spread by more than 0.5 mm is not settled;
 a small unsettled body is then drawn as a wall film: a tint of the drawn tissue its cells meet, in the colour of that
-body's own blood share (the native world records no whole-case share). A film shows no free surface. Without a posture
-there is no gravity and no level is drawn.
+body's own blood share (the native world records no whole-case share). A film shows no free surface. A larger unsettled
+body is a level, and its cells above that level (liquid still running down the wall to the pool) are drawn as the same
+film. Without a posture there is no gravity and no level is drawn.
 The [tests](../nativeWorld.test.mjs) carve a sphere at 0.25 mm samples: under three gravity directions the drawn
 volume equals the ledger to 1e-6 mm³ and the level agrees with the exact sub-sample count of the cavity's open space
 within 0.125 mm (half a sub-sample; measured 0.125, 0.005 and 0.002 mm), and the same volume stands at the same height

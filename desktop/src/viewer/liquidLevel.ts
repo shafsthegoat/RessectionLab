@@ -24,7 +24,8 @@ import {CLEAR_FLUID,CLEAR_POOL,POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM
  *
  * Bodies that are wall films (not settled and under half full: fresh deposits on a wall that the law has not yet
  * moved into a basin) are not drawn as a level: their cells are reported in `filmCells` for the wall's liquid film
- * (`SurgicalWetting`), with the recorded inflow cells (`inflowCells`), where fresh blood runs down the wall.
+ * (`SurgicalWetting`), with the recorded inflow cells (`inflowCells`), where fresh blood runs down the wall. So are the
+ * cells of any other unsettled body that stand above its level: liquid still running down to the pool.
  *
  * Optics, from the recorded state only: below the surface the shader marches the view ray through the liquid and
  * applies Beer-Lambert extinction of the body's own blood share, down and back up, plus the light the red cells
@@ -220,7 +221,8 @@ export class LevelLiquid {
   readonly group=new THREE.Group();
   /** Every wet cell drawn by a body or a wall film (so none is drawn again as free liquid). */
   covered=new Set<number>();
-  /** Cells of film bodies and recorded inflow cells: drawn on the wall by the liquid film (`SurgicalWetting`). */
+  /** Cells of film bodies, cells above an unsettled body's level and recorded inflow cells: drawn on the wall by the
+   * liquid film (`SurgicalWetting`). */
   filmCells:number[]=[];inflowCells:number[]=[];
   /** True when the last update rebuilt a mask or a quad (a new cell set); false for a level/share update. */
   remeshed=false;
@@ -264,6 +266,7 @@ export class LevelLiquid {
       if(film(b)){filmCells.push(...cells);this.stats.push({id:b.id,cells:cells.length,levelMm:b.levelMm,bloodShare:b.bloodShare,inflowCells:inflow.length,settled:b.settled??null,drawn:'film'});continue;}
       seen.add(b.id);
       const shift=(b.levelMm-offset)/nLength,sub=b.subLevelMm!==null&&Number.isFinite(b.subLevelMm)?(b.subLevelMm-offset)/nLength:null;
+      if(b.settled===false)for(const c of cells)if(heightOf(Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz)>shift)filmCells.push(c);
       // The domain changes with the cell set, the inflow set and (for a spilling body) which cells are the basin.
       const native=!!view.nativeWorldV1 && Number.isFinite(b.bloodShare);
       const bodyKey=`${native?'native:':''}${v4?'c4':'c2'}:${cells.length}:${cells[0]}:${cells[cells.length-1]}:${checksum(cells)}:${inflow.length}:${checksum(inflow)}:${sub===null?'-':Math.round(sub)}`;
