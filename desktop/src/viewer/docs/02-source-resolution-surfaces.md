@@ -225,12 +225,14 @@ to compare with serial guard, patch, film, coat and accepted motion.
 [Guard and weld tests](../nativeRim.test.mjs), [film tests](../cavityWallFinish.test.mjs)
 and [shared texture tests](../acceptedSurfaceMotion.test.mjs) exercise these paths.
 
-On the worker-first path a native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
-bone or dura edit beyond the baseline. That needs a whole new band. The band it replaces
+A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
+bone or dura edit beyond the baseline. That edit joins the band that is drawn: `attachHead`
+gives the worker the three layers against the rows it already holds, and the worker, the walls
+and their shader programs stay. With a build still in flight, another baseline or
+`RESECTIONLAB_REFERENCE_PATHS=native-head-rebuild`, a whole new band is made. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result
-draws. `dropRetiringBand` then removes it in the same task. Dropping it first left the
-cavity without its wall, and the pia closed over the cut, for the whole rebuild (about
-0.3–0.8 s at the first bone contact). A Reset still keeps or drops the band as before.
+draws; `dropRetiringBand` then removes it in the same task. A Reset still keeps or drops the band as before.
+[Test](../nativeHeadBand.test.mjs): both ways draw what a fresh scene draws.
 
 Native wall films (`updateNativeBleeding`) are cached per piece. A piece is
 refilmed when its geometry, position array or version, film attributes,

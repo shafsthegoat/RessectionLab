@@ -370,6 +370,24 @@ test('a native band that gains head cuts keeps its drawn band until the new band
     assert.notEqual(live.materialBand.backend,backend,'a whole new band');
     assert.equal(live.retiringBand,undefined,'the drawn band is retired once the new band drew');
     assert.deepEqual(drawn(live),drawn(fresh));
+    // With the rows' base unchanged the edit joins the running band instead, and draws the same.
+    const baseline=[],start=rows.filter(r=>!r[2]),was=process.env.RESECTIONLAB_REFERENCE_PATHS;
+    for(const rebuild of [false,true]){
+      const joined=make();
+      if(rebuild)process.env.RESECTIONLAB_REFERENCE_PATHS='native-head-rebuild';
+      try{
+        joined.update(view('start',start,baseline));
+        const band=joined.materialBand;
+        assert.equal(band.head,false);
+        joined.update(view('head',rows,baseline));
+        assert.equal(joined.materialBand.head,true);
+        assert.equal(joined.materialBand===band,!rebuild);
+        assert.deepEqual(drawn(joined),drawn(fresh));
+      }finally{
+        if(was===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=was;
+        joined.dispose();
+      }
+    }
   } finally {live.dispose();fresh.dispose();}
 });
 
@@ -388,4 +406,31 @@ test('first head edit with the same baseline reuses the direct cortex and matche
   const fresh=new MaterialBandCore({...init,head}).build({...request,rows,digest:'cut'});
   assert.ok(result.nativeUpdate.head.size>=3);
   assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
+});
+
+test('the wall worker takes the head layers between two edits, and refuses them before its first build',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const replies=[],previous=globalThis.self,Channel=globalThis.MessageChannel,channels=[];
+  let next;
+  globalThis.MessageChannel=class extends Channel{constructor(){super();channels.push(this);}};
+  globalThis.self={postMessage(reply){replies.push(reply);next?.();}};
+  const send=data=>globalThis.self.onmessage({data:structuredClone(data)});
+  const reply=async()=>{while(!replies.length)await new Promise(resolve=>{next=resolve;});return replies.shift();};
+  try{
+    await import('./materialBoundary.worker.ts');
+    const init={...base,pialRegions:[],regions,pial:null},head={...source,bandMm:2},start=rows.filter(r=>!r[2]);
+    const request={nativeFront:true,quantumMm:quantum,rows:start,digest:'start'},args=[head,start,quantum,false];
+    send({type:'init',init,persistent:true});
+    send({type:'head',args});
+    assert.equal((await reply()).seq,-1);
+    send({type:'build',seq:1,request});
+    assert.equal((await reply()).result.nativeUpdate.head,undefined);
+    send({type:'head',args});
+    send({type:'apply',seq:2,edit:{set:rows.filter(r=>r[2]),drop:[],quantumMm:quantum,digest:'cut'}});
+    const {seq,result}=await reply();
+    assert.equal(seq,2);
+    assert.equal(result.nativeUpdate.reset,false);
+    const fresh=new MaterialBandCore({...init,head}).build({...request,rows,digest:'cut'});
+    assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
+  }finally{for(const c of channels)c.port1.close();globalThis.MessageChannel=Channel;if(previous===undefined)delete globalThis.self;else globalThis.self=previous;}
 });

@@ -5,7 +5,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 // Expose only the named viewer comparisons. Other engine flags stay in the sidecar.
 const referencePaths = typeof process === 'undefined' ? [] :
   (process.env?.RESECTIONLAB_REFERENCE_PATHS || '').split(',').map(name => name.trim())
-    .filter(name => name === 'wet-floor-bounds' || name === 'native-wet-texture' || name === 'native-probe-full-wall-pose' || name === 'accepted-surface-cpu-pose' || name === 'native-override-per-vertex' || name === 'native-cortical-fresh-field' || name === 'native-display-cpu' || name === 'native-vessel-paths' || name === 'native-worker-first' || name === 'native-first-surface' || name === 'native-timer-only' || name === 'native-full-redraw' || name === 'native-temporary-buffers' || name === 'native-full-reductions' || name === 'native-reset-rebuild');
+    .filter(name => name === 'wet-floor-bounds' || name === 'native-wet-texture' || name === 'native-probe-full-wall-pose' || name === 'accepted-surface-cpu-pose' || name === 'native-override-per-vertex' || name === 'native-cortical-fresh-field' || name === 'native-display-cpu' || name === 'native-vessel-paths' || name === 'native-worker-first' || name === 'native-first-surface' || name === 'native-timer-only' || name === 'native-full-redraw' || name === 'native-temporary-buffers' || name === 'native-full-reductions' || name === 'native-reset-rebuild' || name === 'native-head-rebuild');
 
 // Explicit benchmark startup mode only. Keep the ordinary invoke promise and
 // preload dependencies unchanged when the flag is absent (including VM tests).

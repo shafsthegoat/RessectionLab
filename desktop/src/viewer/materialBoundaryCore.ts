@@ -51,7 +51,7 @@ export class MaterialBandCore {
    * cutting. Index the existing row base once, including companion
    * distances. The next edit is relative to that exact same base. */
   attachHead(source:NonNullable<MaterialBandInit['head']>,rows:MaterialBoundaryRow[],quantum:number,gaps:boolean){
-    if(!this.direct||!this.native||this.head||this.stagedNative)return false;
+    if(!this.native||this.head||this.stagedNative)return false;
     this.init.head=source;
     this.head=new NativeHeadCuts(this.base(),source,this.init.regions,quantum,gaps);
     this.head.stage({set:rows,drop:[]});

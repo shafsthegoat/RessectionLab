@@ -2386,11 +2386,16 @@ export class OperativeSourceScene {
     const direct=!!(prior?.direct&&nativeResetBands.has(material)||view.nativeWorldV1&&view.episodeDisplay&&
       material.nativeCutFront&&material.subSamplesPerAxis===4&&nativeFirstSurface()&&
       !useReference('native-display-cpu')&&!materialBandReference());
-    if(head&&direct&&prior?.direct&&!prior.head&&prior.owner===owner&&!prior.inFlight&&prior.sentRows&&
+    // The first scalp, bone or dura edit joins the band that is drawn: its worker, walls and shader programs stay.
+    if(head&&prior?.nativeFront&&material.nativeCutFront&&prior.direct===direct&&!prior.head&&prior.owner===owner&&!prior.inFlight&&prior.sentRows&&
+      !useReference('native-head-rebuild')&&
       prior.target?.material.nativeBaselineRemoved===material.nativeBaselineRemoved&&prior.target?.view.episodeDisplay?.episodeId===view.episodeDisplay?.episodeId){
       const source={...this.headSource(material.nativeBaselineRemoved!),bandMm:material.bandMm};
       if(prior.backend.attachHead?.(source,[...prior.sentRows.values()],material.uncutDistanceQuantumMm??material.pialDistanceQuantumMm,
-        !!material.nativeGapRows))prior.head=true;
+        !!material.nativeGapRows)){
+        prior.head=true;
+        if(prior.record)prior.record.init={...prior.record.init,head:source};
+      }
     }
     if(prior&&(prior.direct!==direct||prior.head!==head||this.displacement&&!(view.nativeWorldV1&&view.episodeDisplay&&material.nativeCutFront))){
       // A worker keeps its registered pial index across a native Reset,

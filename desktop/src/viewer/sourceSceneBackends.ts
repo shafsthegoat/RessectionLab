@@ -107,6 +107,7 @@ type MaterialBandJob = {seq: number; request: MaterialBandRequest; edit?: Materi
 /** The worker's account of a result: the edits built together in it and the oldest one's wait in the worker. */
 export type MaterialBandMerge = {edits: number; oldestWaitMs: number};
 type MaterialBandBackend = {build(job: MaterialBandJob): void; dispose(): void;
+  /** Add the scalp, skull and dura layers to the band this backend holds (false: it cannot). */
   attachHead?:(...args:Parameters<MaterialBandCore['attachHead']>)=>boolean};
 /** Hidden A/B switch: `localStorage['rl.materialBandBuild'] = 'reference'` builds every band whole with the reference
  * build and drops a result whose band is no longer the target's (the protocol before the incremental build). Read at
@@ -158,7 +159,12 @@ export function materialBandBackend(init: MaterialBandInit, direct:boolean,
       worker.postMessage({type: 'init', init, persistent:!useReference('native-temporary-buffers')});
     } catch { stopWorker(); }
   }
-  return {attachHead:(...args)=>inline?.attachHead(...args)??false,build(job) {
+  return {attachHead(...args) {
+    if (!worker) return inline?.attachHead(...args) ?? false;
+    try { worker.postMessage({type: 'head', args}); } catch { return false; }
+    init.head = args[0];
+    return true;
+  }, build(job) {
     if (!worker) { runInline(job); return; }
     pending = job; outstanding.set(job.seq, job.request.digest);
     try {

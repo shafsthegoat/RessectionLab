@@ -3,9 +3,9 @@ import {MaterialBandScheduler, type MaterialBandPost} from './materialBandSchedu
 // The material-boundary cut (wall, pial patch, weld) off the main thread (`materialBoundaryCore.ts`). `build` takes a
 // full request (the reference build when asked), built at once; `apply` takes row edits against the rows of the edits
 // before it, merged by `MaterialBandScheduler` (one outstanding build; edits arriving during it are built together next).
-let scheduler: MaterialBandScheduler | null = null;
+let scheduler: MaterialBandScheduler | null = null, core: MaterialBandCore | null = null;
 type Message = {type: 'init'; init: MaterialBandInit; persistent?:boolean} | {type: 'build'; seq: number; request: MaterialBandRequest; reference?: boolean}
-  | {type: 'apply'; seq: number; edit: MaterialBandEdit};
+  | {type: 'apply'; seq: number; edit: MaterialBandEdit} | {type: 'head'; args: Parameters<MaterialBandCore['attachHead']>};
 const channel = new MessageChannel();
 const waiting: Array<() => void> = [];
 channel.port1.onmessage = () => waiting.shift()?.();
@@ -35,7 +35,9 @@ const fail = (seq: number, cause: unknown) => (self as unknown as Worker).postMe
 self.onmessage = (event: MessageEvent<Message>) => {
   const message = event.data;
   try {
-    if (message.type === 'init') { scheduler = new MaterialBandScheduler({core: new MaterialBandCore(message.init,true,false,false,message.persistent), post, fail, yieldTask}); return; }
+    if (message.type === 'init') { core = new MaterialBandCore(message.init,true,false,false,message.persistent); scheduler = new MaterialBandScheduler({core, post, fail, yieldTask}); return; }
+    // The sender asks only while idle. A refusal makes it build the next job whole, with these layers.
+    if (message.type === 'head') { if (!core!.attachHead(...message.args)) fail(-1, 'head layers not attached'); return; }
     if (message.type === 'apply') scheduler!.apply(message.seq, message.edit);
     else scheduler!.build(message.seq, message.request, !!message.reference);
   } catch (cause) { fail((message as {seq?: number}).seq ?? -1, cause); }
