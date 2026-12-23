@@ -409,6 +409,10 @@ export function handKeysText(keys: HandKeys, held: boolean, active = false, what
     : held ? 'G releases' : grip ? `G takes the grip of ${grip}` : `G ${take.type === 'grasp' ? 'grasps' : 'holds'} tissue at the tip`;
   return [`Space (hold) ${keys.apply}`, g, extractable ? (held ? 'X extracts' : 'X extracts what is grasped') : null, 'F brings the tool to the working point'].filter(Boolean).join(' · ');
 }
+/** Whether a hand holds something. The engine's newest hand state decides on tissue: the drawn field trails it, so just after a
+ * grip is lost it still shows the hold. A held flap or object is named only by the view (`what`, heldWhat). */
+export const handHolds = (newest: {grip: boolean; held: boolean} | null | undefined, drawn: {grip: boolean; held: boolean} | undefined, what: string | null) =>
+  newest ? newest.held || newest.grip || (!!what && what !== 'tissue') : !!(drawn?.held || drawn?.grip || what);
 /** What a hand holds, in words: "Holding tissue", "Holding the dural flap"; a suction grip that holds nothing says so ("Suction on ·
  * nothing gripped"). Null when the hand takes nothing or no grip is asked. `what` is the named thing held (heldWhat). */
 export function holdingText(_tool: string | undefined, keys: HandKeys, live: {grip: boolean; held: boolean} | undefined, what?: string | null, active = false) {
@@ -518,6 +522,10 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
   }
   return null;
 }
+/** Whether an effect row answers a tool the user applied. Such an answer replaces the card's note of an earlier stopped tool change;
+ * a plain move does not, because the stopped change itself reports moves. */
+export const answersAppliedTool = (effect: EpisodeInputEffect, note: {text: string} | null) =>
+  !!note && (effect.operation === 'apply' || effect.operation === 'activate');
 /** What a finished discrete goal did, in plain words, for the hand's card; null for steering goals that ended normally. */
 export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false, toolEffect?: string): {text: string; tone: NoteTone} | null {
   const discrete = ['hold', 'release', 'grasp', 'extract', 'activate', 'deactivate', 'exchange', 'withdraw', 'letGo'].includes(event.goal);

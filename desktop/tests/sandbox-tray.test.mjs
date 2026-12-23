@@ -2,7 +2,7 @@
 // that decides what a person sees at the hand, without the engine.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {adjacentTool,changeTool,effectNote,extractGoal,goalNote,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
+import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
   sandboxHotkey,refusalSentence,SessionClock,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
 const catalog=[
@@ -95,6 +95,24 @@ test('a hand that holds something says so, from the engine pose flags',()=>{
   assert.equal(holdingText('Frazier suction',frazier,{grip:true,held:true},null,true),'Holding tissue');
   assert.equal(holdingText('Brain retractor',retractor,{grip:false,held:false},null,true),null,'a retractor that took nothing is told by the Hold-taken note');
   assert.equal(holdingText('x',retractor,undefined),null);
+});
+
+test('X and G act on the newest engine hold, not on the drawn field that trails it',()=>{
+  const free={grip:false,held:false},holds={grip:false,held:true};
+  assert.equal(handHolds(free,holds,'tissue'),false,'a grip lost since the drawn field');
+  assert.equal(handHolds(holds,free,null),true,'a grip taken since the drawn field');
+  assert.equal(handHolds(free,free,'the dural flap'),true,'a flap is held through its exposure body');
+  assert.equal(handHolds(null,holds,null),true);assert.equal(handHolds(null,undefined,null),false);
+});
+
+test('the answer to an applied tool replaces the note of a stopped tool change; the stopped move itself does not',()=>{
+  const row=(operation,over={})=>({inputSeq:1,slot:'right',revision:5,status:'accepted',operation,...over});
+  const answers=(effect,tool)=>answersAppliedTool(effect,effectNote(effect,tool));
+  assert.equal(answers(row('apply',{noEffectReason:'NO_ELECTRODE_HEAT_DELIVERED'}),{effect:'coagulate'}),true);
+  assert.equal(answers(row('apply',{removedCells:3}),{effect:'remove'}),true);
+  assert.equal(answers(row('apply',{status:'refused',noEffectReason:'NO_CUTTER_FEED'})),true);
+  assert.equal(answers(row('move',{contactStop:'CONTACT_FORCE_LIMIT'})),false,'the interrupted bring reports this itself');
+  assert.equal(answers(row('apply',{status:'cancelled'})),false);
 });
 
 test('the last effect of a hand reads what physically happened, from the engine rows',()=>{

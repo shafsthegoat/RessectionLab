@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
+import {answersAppliedTool,arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -667,6 +667,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           const named=contactNames.current[effect.slot];
           // the name stays while the hand stays where it was found stopped (within 0.8 mm)
           if(effect.contactStop&&note?.text==='Stopped at contact.'&&named&&hand?.position&&Math.hypot(hand.position[0]-named.pos[0],hand.position[1]-named.pos[1],hand.position[2]-named.pos[2])<.8)note={text:named.text,tone:'effect'};
+          if(answersAppliedTool(effect,note)&&!toolBusy.current.has(effect.slot))setToolChange(effect.slot,null);
           if(handNotes.current.take(effect.slot,note,receivedAt))changed=true;
           if(effect.contactStop&&owner.run.log.started?.engine==='native')void nameContact(owner,effect.slot);
         }
@@ -933,6 +934,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(sandboxLifecycle().exchange(slot))runEpisodeControl({kind:'exchange',slot,instrument});
   }
   const setToolChange=(slot:string,status:ToolChangeStatus|null)=>setToolChanges(all=>{
+    if(!status&&!all[slot])return all;
     const next={...all};
     if(status)next[slot]=status;else delete next[slot];
     return next;

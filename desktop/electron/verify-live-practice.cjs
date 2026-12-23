@@ -226,14 +226,14 @@ const engineFolder = path.join(root, 'src/resectionlab');
 const engineModules = ['surgical_engine.py', 'surgical_bridge.py', 'surgical_live_loop.py', 'surgical_world_clock.py',
   ...(episodeMode ? ['desktop_bridge.py','surgical_episode_loop.py','surgical_state_stream.py',
     'surgical_material_boundary.py','surgical_label_boundary.py','surgical_view_delta.py'] : []),
-  ...fs.readdirSync(engineFolder).filter(name => /^_(world|material)_cpp\..*\.(so|pyd)$/.test(name))];
+  ...fs.readdirSync(engineFolder).filter(name => /^_(world|material|physics)_cpp\..*\.(so|pyd)$/.test(name))];
 const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, scenario: scenario ? {configuration, durationS: scenarioSeconds, seed: trialSeed} : null, gripPlan, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   harnessSha256: hashFile(__filename),
-  ...(episodeMode ? {episodeHarnessSha256: hashFile(path.join(__dirname,'live-episode-session.cjs')),
-    episodeHarnessParts: Object.fromEntries(fs.readdirSync(__dirname).filter(name => /^live-(session|sandbox)-.*\.cjs$/.test(name) && !name.endsWith('.test.cjs'))
-      .map(name => [name, hashFile(path.join(__dirname, name))]))} : {}),
+  // The drivers this run may use: the episode and Sandbox parts, and the scenario and metric modules.
+  harnessParts: Object.fromEntries(fs.readdirSync(__dirname).filter(name => /^(live|sandbox)-.*\.cjs$/.test(name) && !name.endsWith('.test.cjs'))
+    .map(name => [name, hashFile(path.join(__dirname, name))])),
   engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),

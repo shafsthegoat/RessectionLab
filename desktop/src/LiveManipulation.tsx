@@ -9,7 +9,7 @@ import {aspirationParameterSpecs, suctionGripAvailable} from './cusa-research';
 import {episodeOutcomeText} from './surgical-episode';
 import type {EpisodeSlot} from './surgical-episode';
 import {followLine, lineCaptured, lineLimits, lineSteering, projectOnLine} from './sandbox-line.ts';
-import {extractGoal,gripLimits,gripNear,handKeys,handKeysText,heldWhat,takeGoal} from './sandbox';
+import {extractGoal,gripLimits,gripNear,handKeys,handKeysText,handHolds, heldWhat,takeGoal} from './sandbox';
 
 type Drag = {surface: HTMLElement; id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
 type PlanarEndpoint = PlanarEndpointBinding & {surface: HTMLElement; id: number; origin: [number, number]; sample: [number, number] | null};
@@ -399,11 +399,11 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if ((event.code === gripKey && retained) || event.code === extractKey) {
       // A retained hold is a discrete goal of the hand (not a held gesture): G takes it, G again releases it, X extracts.
       if (event.repeat) return;
-      const hands = c.view?.episodeDisplay?.hands[c.slot], held = (!!hands && (hands.held || hands.grip)) || !!(heldWhat(c.view, c.slot));
-      const name = c.slot as EpisodeSlot;
+      const name = c.slot as EpisodeSlot, holds = heldWhat(c.view, c.slot);
+      const held = handHolds(c.sandbox?.handState?.(name), c.view?.episodeDisplay?.hands[c.slot], holds);
       const grasp = slot.parameters?.jawOpeningMm ?? params.jawOpeningMm;
       // Over the grip of an exposure body (the dural flap) the closing stroke aims at the grip, as the engine test does; elsewhere it is the plain stroke.
-      const tool = c.view?.catalog.find(t => t.id === slot.instrument), what = heldWhat(c.view, c.slot);
+      const tool = c.view?.catalog.find(t => t.id === slot.instrument), what = holds;
       const grip = event.code === gripKey ? gripNear(c.view, slot.position, tool?.effect, gripLimits.reachMm) : null;
       if (event.code === gripKey && grip && !held && keys!.take?.type === 'grasp') {
         // The grip of a flap: the open jaws are carried onto it, then closed (use-surgical graspAtGrip).

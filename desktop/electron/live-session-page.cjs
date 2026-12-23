@@ -2,7 +2,7 @@
 // Page side of the hidden live harness: scripts installed in the renderer, and the episode summary they share with the reader.
 
 // Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
-const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
+const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],holdsEnded:[],stale:{},motion:{},
   wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},exchanges:[],longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
   document.documentElement.dataset.episodeHarness='';
   const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())h.longTasks.push({at:e.startTime,ms:e.duration});});
@@ -10,6 +10,8 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   const fields=new PerformanceObserver(list=>{for(const e of list.getEntries())if(e.name.startsWith('episode-field:'))
     h.fieldStages.push({stage:e.name.slice(14),at:e.startTime,ms:e.duration,...e.detail});});
   fields.observe({type:'measure'});
+  // A hold the engine ended by itself (lost material, clamp force), as the renderer receives it.
+  window.resectionApi?.onEvent?.(e=>{if(e?.event==='live'&&e.live?.kind==='holdEnded')h.holdsEnded.push({at:performance.now(),episodeId:e.id,slot:e.live.slot,reason:e.live.reason});});
   document.addEventListener('surgical-accepted-pose',e=>{
     const {loopId,quantum,slots,receivedAt}=e.detail;
     if(h.rightPoses&&slots.right?.inserted) {

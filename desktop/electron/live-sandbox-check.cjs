@@ -206,13 +206,21 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
       for (const dx of [-7, -7, -14]) { await mouse('mouseMoved', p.x + dx, p.y, 1); await delay(275); }
       await mouse('mouseReleased', p.x - 14, p.y, 0);
       await holdKey('KeyW', 2500);
-      await keyTo('Space', true); await delay(1800);
     }
+    // Hold Space until the engine answers this apply, then read the card: it must say what that row says, in either case.
+    const rightRows = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?[...r.effectsBySeq.values()].filter(e=>e.slot==='right').slice(-8):[]})()`);
+    const seqBefore = Math.max(0, ...(await rightRows()).map(e => e.inputSeq));
+    const answer = async () => (await rightRows()).filter(e => e.operation === 'apply' && e.inputSeq > seqBefore).at(-1);
+    await keyTo('Space', true);
+    await wait(async () => !!(await answer()), 'the engine answered the bipolar apply', 15000);
+    await delay(600);
+    const applied = await answer();
     out.twoHands.bipolarEffect = await handCard('Right', 'last effect');
-    out.twoHands.bipolarRows = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?[...r.effectsBySeq.values()].filter(e=>e.slot==='right').slice(-8):null})()`);
+    out.twoHands.bipolarRows = await rightRows();
     out.twoHands.bipolarPose = await pose('right');
     await keyTo('Space', false);
-    check('noEffectReasonOnTheCard', /Nothing happened|Refused|Coagulated/.test(out.twoHands.bipolarEffect ?? ''), out.twoHands.bipolarEffect);
+    const said = applied.electricalJ > 0 ? /^Delivered [\d.e-]+ J of heat/ : applied.status === 'refused' || applied.status === 'rejected' ? /^Refused: / : /^Nothing happened: /;
+    check('noEffectReasonOnTheCard', said.test(out.twoHands.bipolarEffect ?? ''), {card: out.twoHands.bipolarEffect, applied});
     check('statusLineCarriesNoOutcomeWords', !/Accepted|Contact limit|Refused|Nothing happened/.test((await ui()).text), (await ui()).text);
     await still('10-bipolar-space');
     await delay(7000);
@@ -275,29 +283,54 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
         out.twoHands.graspApproach = {sites: await js(`window.__episodeHarness.bring.filter(e=>e.at>=${graspAt})`), ends: await goalEnds(graspAt),
           left: await pose('left'), right: await pose('right'), card: await handCard('Left', 'tool change stopped')};
         assert.ok(out.twoHands.graspApproach.left.inserted, out.twoHands.graspApproach.card ?? 'forceps did not arrive');
+        // Stopped far short, against the skull or the other instrument, the card says to steer clear and press F: withdraw, point at the
+        // tissue below the cut and bring the forceps there, as a person would.
+        if (Number(/(\d+) mm short/.exec(out.twoHands.graspApproach.card ?? '')?.[1] ?? 0) > 10) {
+          await press('Withdraw left hand');
+          await wait(async () => !(await pose('left')).inserted, 'forceps withdrawn for a pointed bring', 30000);
+          await wait(() => js(`!document.querySelector(".sandbox-hand-pick:disabled")`), 'withdrawal finished', 30000);
+          const p = await field();
+          await mouse('mouseMoved', p.x, p.y + 60);
+          await holdKey('KeyF', 80);
+          await delay(700);
+          await wait(() => js(`!document.querySelector('[aria-label="Left hand progress"]')`), 'pointed bring finished', 60000);
+          out.twoHands.graspApproach.pointed = {left: await pose('left'), card: await handCard('Left', 'tool change stopped'), effect: await handCard('Left', 'last effect')};
+          assert.ok(out.twoHands.graspApproach.pointed.left.inserted, out.twoHands.graspApproach.pointed.effect ?? 'forceps did not arrive');
+        }
         // The old working line runs into the cavity just cut with the right hand.
         // Move the open jaws to its neighbour before the full W advance and G.
         await holdKey('ArrowUp', 600);
         await delay(300);
         out.twoHands.graspApproach.adjacent = await pose('left');
       }
-      await holdKey('KeyW', 2500);
-      await delay(600);
-      await holdKey('KeyG', 120);
-      await wait(async () => (await goalEnds(graspAt)).some(g => g.slot === 'left' && g.goal === 'grasp'), 'grasp goal ended', 20000);
-      await delay(800);
-      const grasped = await pose('left'), graspSent = (await goalsSince(graspAt)).find(g => g.kind === 'grasp');
-      const graspEnd = (await goalEnds(graspAt)).find(g => g.goal === 'grasp');
-      if (out.start.engine === 'native') out.twoHands.graspApproach.afterG = grasped;
+      // One closing of the jaws. The hand and its card are read together, before X: an extraction may end the hold it acts on.
+      const close = async advanceMs => {
+        const at = await now();
+        await holdKey('KeyW', advanceMs);
+        await delay(600);
+        await holdKey('KeyG', 120);
+        await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'grasp'), 'grasp goal ended', 20000);
+        await delay(800);
+        const hand = await pose('left'), card = await handCard('Left', 'holding'), effect = await handCard('Left', 'last effect');
+        return {hand, held: hand.held, card, effect, sent: (await goalsSince(at)).find(g => g.kind === 'grasp'), end: (await goalEnds(at)).find(g => g.goal === 'grasp'),
+          lost: await js(`window.__episodeHarness.holdsEnded.filter(e=>e.at>=${at}&&e.slot==='left')`)};
+      };
+      // The card must say what the engine did: a hold, a hold the engine reported lost, a refusal, or no purchase.
+      const honest = g => g.held ? /Holding/.test(g.card ?? '') : g.lost.length ? /^(Hold ended|Grip lost) ·/.test(g.effect ?? '')
+        : g.end?.status === 'refused' ? /^Refused/.test(g.effect ?? '') : /nothing was grasped/i.test(g.effect ?? '');
+      const attempts = [await close(2500)];
+      // Jaws closed on nothing are refused, and the card says to rest the open jaws on the tissue: move to the neighbour and try again.
+      while (attempts.length < 3 && attempts.at(-1).end?.reason === 'NO_MATERIAL_BETWEEN_JAWS') { await holdKey('ArrowUp', 400); attempts.push(await close(1500)); }
+      const grasped = attempts.at(-1);
       const extractAt = await now();
       await holdKey('KeyX', 120);
       await delay(1500);
       const extractSent = (await goalsSince(extractAt)).find(g => g.kind === 'extract');
-      out.twoHands.grasp = {sent: graspSent, end: graspEnd, held: grasped.held, card: await handCard('Left', 'holding'), effect: await handCard('Left', 'last effect'),
-        extractSent, extractEnd: (await goalEnds(extractAt)).find(g => g.goal === 'extract') ?? null, padMessage: await js(`document.querySelector('.practice-hold-status')?.textContent??null`)};
-      check('graspGoalAcceptedByTheEngine', !!graspSent && !graspSent.refused && !!graspEnd && graspEnd.status !== 'refused', out.twoHands.grasp);
+      out.twoHands.grasp = {...grasped, attempts, extractSent, extractEnd: (await goalEnds(extractAt)).find(g => g.goal === 'extract') ?? null,
+        padMessage: await js(`document.querySelector('.practice-hold-status')?.textContent??null`)};
+      check('graspGoalAcceptedByTheEngine', !!grasped.sent && !grasped.sent.refused && !!grasped.end && grasped.end.status !== 'refused', out.twoHands.grasp);
       check('extractOnlyWhileHeld', grasped.held ? !!extractSent && !extractSent.refused : !extractSent && /Grasp tissue first/.test(out.twoHands.grasp.padMessage ?? ''), out.twoHands.grasp);
-      check('graspCardIsHonest', grasped.held ? /Holding/.test(out.twoHands.grasp.card ?? '') : /nothing was grasped|Refused/.test(out.twoHands.grasp.effect ?? ''), out.twoHands.grasp);
+      check('graspCardIsHonest', attempts.every(honest), out.twoHands.grasp);
       await still('11b-grasp');
       await keyTo('Tab', true); await keyTo('Tab', false);
       await wait(async () => (await selectedHand()) === 'right hand', 'Tab back to the right hand', 10000);
