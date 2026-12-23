@@ -1022,13 +1022,19 @@ test('the flap band is a smooth union of discs around its columns, zero on its e
   assert.ok(Math.max(...edge) - Math.min(...edge) < .1);
 });
 
-test('source vessel tubes stand in for the vessel model only: the head model\'s Vein and Artery regions stay drawn', () => {
-  const empty = new Float32Array(0), index = new Uint32Array(0);
+test('source vessel tubes stand in for a vessel region only where they draw nearly all of it, whatever the region is called', () => {
+  const empty = new Float32Array(0), index = new Uint32Array(0), cells = shape[0] * shape[1] * shape[2];
+  const at = (i, j, k) => (i * shape[1] + j) * shape[2] + k;
+  const mask = (...inside) => { const m = new Uint8Array(cells); for (const cell of inside) m[cell] = 1; return m; };
   const vessels = {origin: 'estimated', mmByKind: {}, centrelinePoints: empty, centrelineRadii: empty, centrelineOffsets: new Uint32Array(1),
     segmentKind: new Uint8Array(0), segmentInsideBox: new Uint8Array(0), wallPositions: empty, wallNormals: empty, wallTriangles: index,
-    wallCells: new Int32Array(0), wallSegment: new Uint32Array(0)};
+    wallCells: Int32Array.of(at(2, 2, 2), at(2, 2, 3), -1), wallSegment: new Uint32Array(0)};
   const asset = {caseHash: 'h', assetName: 'a.npz', grid: {shape, affine}, surfaces: new Map(), outlines: {}, vessels, tracts: [], loadMs: 0};
-  const layers = [{name: 'Vein', kind: 'vessel', displayKind: 'vein'}, {name: 'Artery', kind: 'vessel', displayKind: 'artery'}, {name: 'Vessel (angiography)', kind: 'vessel', displayKind: 'artery'}];
+  const layers = [
+    {name: 'Vessel (angiography)', kind: 'vessel', displayKind: 'artery', mask: mask(at(2, 2, 2), at(2, 2, 4), at(3, 3, 1))},   // on and beside the walls
+    {name: 'Vein', kind: 'vessel', displayKind: 'vein', mask: mask(at(2, 2, 2), at(0, 0, 0))},                                 // half of it far from any wall
+    {name: 'Sinus', kind: 'vessel', displayKind: 'sinus', mask: mask(at(0, 0, 1))},
+    {name: 'Packed', kind: 'vessel', displayKind: 'artery'}];                                                                  // no mask to judge by
   const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial());
   assert.deepEqual([...scene.replaced], ['Vessel (angiography)']);
 });

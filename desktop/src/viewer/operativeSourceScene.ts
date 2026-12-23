@@ -144,6 +144,27 @@ type BodyDisplay = {
   lines: THREE.Group; lineKey?: string;
 };
 
+/** The share of a vessel region's voxels that must lie at or beside (26 neighbours) a source tube wall for the tubes to stand in for its surface. */
+const TUBES_STAND_IN = 0.9;
+/** The cells of a C-order grid at or beside one of ``cells`` (negative entries name none). */
+function besideCells(cells: Int32Array, [nx, ny, nz]: ReadonlyArray<number>): Uint8Array {
+  const near = new Uint8Array(nx * ny * nz);
+  for (const cell of new Set(cells)) {
+    if (cell < 0) continue;
+    const x = Math.floor(cell / (ny * nz)), y = Math.floor(cell / nz) % ny, z = cell % nz;
+    for (let i = Math.max(x - 1, 0); i <= Math.min(x + 1, nx - 1); i++)
+      for (let j = Math.max(y - 1, 0); j <= Math.min(y + 1, ny - 1); j++)
+        for (let k = Math.max(z - 1, 0); k <= Math.min(z + 1, nz - 1); k++) near[(i * ny + j) * nz + k] = 1;
+  }
+  return near;
+}
+/** How much of ``mask`` lies in ``near``; 0 for an empty mask. */
+function shareOf(mask: Uint8Array, near: Uint8Array): number {
+  let all = 0, inside = 0;
+  for (let i = 0; i < mask.length; i++) if (mask[i]) { all++; inside += near[i]; }
+  return all ? inside / all : 0;
+}
+
 export class OperativeSourceScene {
   readonly group = new THREE.Group();
   readonly cavity = new CavityClip(CAVITY_PIA_PROBE_CELLS);
@@ -238,7 +259,7 @@ export class OperativeSourceScene {
 
   private readonly material: SourceMaterialFactory;
   private readonly clipRenderer?: THREE.WebGLRenderer;
-  constructor(asset: OperativeSourceAsset, layers: ReadonlyArray<{name: string; kind?: string; displayKind?: string}>, outwardRas: Point3,
+  constructor(asset: OperativeSourceAsset, layers: ReadonlyArray<{name: string; kind?: string; displayKind?: string; mask?: Uint8Array; labelSet?: string}>, outwardRas: Point3,
     material: SourceMaterialFactory, clipRenderer?: THREE.WebGLRenderer) {
     const started = performance.now();
     this.material = material;
@@ -257,9 +278,12 @@ export class OperativeSourceScene {
     for (const surface of asset.surfaces.values()) for (const name of surface.layers) if (byName.has(name)) this.replaced.add(name);
     for (const t of asset.tracts) if (byName.has(t.layer)) this.replaced.add(t.layer);
     const vesselLayers = layers.filter((l) => ['artery', 'vein', 'vessel', 'vessels', 'sinus'].includes(l.displayKind ?? l.kind ?? ''));
-    // The source tubes are the vessel model's. The head model's own Vein and Artery regions keep their surfaces: they hold vessels the tubes do
-    // not (a venous sinus outside the pia, which tools meet), and a tool must never be stopped by something that is not drawn.
-    if (asset.vessels) for (const l of vesselLayers) if (l.name !== 'Vein' && l.name !== 'Artery') this.replaced.add(l.name);
+    // A tool must never be stopped by something that is not drawn: the source tubes stand in for a vessel region's surface only where they draw
+    // nearly all of it. A region they leave out (a venous sinus outside the pia, the head model's own arteries) keeps its surface.
+    if (asset.vessels) {
+      const tubes = besideCells(asset.vessels.wallCells, this.shape);
+      for (const l of vesselLayers) if (l.mask && !l.labelSet && shareOf(l.mask, tubes) >= TUBES_STAND_IN) this.replaced.add(l.name);
+    }
     // Head layers the skin and skull replace (soft tissue between scalp and bone).
     const extracranial = layers.filter((l) => ['galea', 'extracranial', 'tissue'].includes(l.displayKind ?? ''));
     if (asset.surfaces.has('skin') && asset.surfaces.has('skullOuter')) for (const l of extracranial) this.replaced.add(l.name);
