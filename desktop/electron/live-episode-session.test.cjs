@@ -21,6 +21,29 @@ test('native bleeding needs both positive blood production and an open flowing w
   assert.equal(records.a.peak, 2);
 });
 
+test('an episode is visible at the fence of its first frame drawn whole, not when it runs', () => {
+  const {installSessionRecorder} = require('./live-session-page.cjs');
+  const page = new EventTarget(), saved = {window: globalThis.window, document: globalThis.document};
+  Object.assign(globalThis, {window: {}, document: page});
+  try {
+    installSessionRecorder();
+    const send = (type, detail) => page.dispatchEvent(Object.assign(new Event(type), {detail}));
+    const frame = (serial, episodeId, more = {}) => send('anatomy-frame', {serial, episodeContent: {episodeId, revision: serial}, engineFrame: {removal: {cells: 600}}, ...more});
+    frame(1, 'b', {episodeContent: null});
+    frame(2, 'b', {episodeGeometryStale: true});
+    frame(3, 'b', {fieldOptics: {liquidPending: true}});
+    frame(4, 'b');
+    frame(5, 'b');
+    for (const serial of [1, 2, 3]) send('anatomy-gpu', {serial, completionAt: 100 + serial});
+    send('anatomy-gpu', {serial: 4, completionAt: 104, completed: false});
+    assert.deepEqual(window.__sandboxSession.firstComplete, {});
+    send('anatomy-gpu', {serial: 5, completionAt: 105});
+    frame(6, 'b');
+    send('anatomy-gpu', {serial: 6, completionAt: 106});
+    assert.deepEqual(window.__sandboxSession.firstComplete, {b: {episodeId: 'b', revision: 5, removal: {cells: 600}, at: 105}});
+  } finally { Object.assign(globalThis, saved); }
+});
+
 test('vessel steering follows retained native samples with their current displacement', () => {
   const view = {scene: {regions: [{id: 8, material: 'vessel'}]}, deformation: {7: [1, -2, 3]},
     materialBoundaryV1: {nativeCutFront: 1, subSamplesPerAxis: 4, shape: [3, 2, 2],

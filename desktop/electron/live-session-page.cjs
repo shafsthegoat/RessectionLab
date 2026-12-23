@@ -180,6 +180,21 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
     if (hold?.held) s.heldSerials.set(e.detail.serial, hold.held);
     for (const r of hold?.released ?? []) s.poseHolds.push([r.at, r.quantum, r.geometryRevision, r.heldMs]); });
   s.heldSerials = new Map(); s.held = []; s.poseHolds = [];
+  // Each episode's first frame that draws it whole (wall, liquid and removal of one revision, nothing pending), at its GPU fence. After a
+  // Reset this is when the baseline is back on the screen; `running` comes earlier.
+  s.firstComplete = {};
+  const whole = new Map();
+  document.addEventListener('anatomy-frame', ({detail: d}) => {
+    const id = d.episodeContent?.episodeId;
+    if (!id || s.firstComplete[id] || d.episodeGeometryStale || d.fieldOptics?.liquidPending) return;
+    whole.set(d.serial, {episodeId: id, revision: d.episodeContent.revision, removal: d.engineFrame?.removal ?? null});
+  });
+  document.addEventListener('anatomy-gpu', ({detail: d}) => {
+    const row = whole.get(d.serial);
+    if (!row || d.completed === false || !Number.isFinite(d.completionAt)) return;
+    s.firstComplete[row.episodeId] ??= {...row, at: d.completionAt};
+    whole.clear();
+  });
   document.addEventListener('anatomy-gpu', e => {
     const d = e.detail;
     if (d.completed === false || !Number.isFinite(d.completionAt)) return;
