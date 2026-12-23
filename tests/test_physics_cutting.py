@@ -20,6 +20,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -717,6 +718,33 @@ def ultrasonic_run(rate=.5, *, amplitude=.5, seconds=2., apply=True, kind=3, sec
         removed.append(world.cutting.hand('right')['removedSubSamples'])
         depth.append(16. - world.contact.hand('right')['position'][2])
     return world, np.array(removed), np.array(depth)
+
+
+def test_a_powered_stroke_asked_of_a_stopped_runner_raises_instead_of_hanging():
+    scene = coupon_scene({'fragmentationRelativeRate': .5, 'fragmentationKind': 3.}, size=(12., 12., 16.), tools=[tube_tool()])
+    runner = native.Runner(scene, hands(right=('tube', (6., 6., 16.), DOWN)), 40., real_time=True)
+    hand = next(h for h in runner.wait_frame(0, 5.)['hands'] if h['slot'] == 'right')
+    goal = {'kind': 'move', 'slot': 'right', 'apply': True, 'pose': {'position': [0., 0., 0.], 'quaternion': [0., 0., 0., 1.]}}
+
+    def press():
+        return runner.stroke_query('right', 'tube', list(hand['position']), list(hand['quaternion']), [0., 0., -1.], 1., 1.,
+                                   np.array([[0., 0., -1.]]), np.array([hand['quaternion']]), np.zeros(1), goal, True)
+
+    answer = press()
+    assert answer['status'] == 'stroke' and answer['inputSeq'] > 0, answer
+    runner.stop()
+    hand = next(h for h in runner.frame()['hands'] if h['slot'] == 'right')
+    outcome = []
+
+    def late():
+        try:
+            outcome.append(press())
+        except RuntimeError as error:
+            outcome.append(str(error))
+    thread = threading.Thread(target=late, daemon=True)
+    thread.start()
+    thread.join(10.)
+    assert outcome == ['PHYSICS_RUNNER_STOPPED']
 
 
 def test_ultrasonic_removal_follows_the_rate_law_per_kind_and_amplitude():

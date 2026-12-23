@@ -241,7 +241,7 @@ private:
     clock::time_point start_, anchor_, pause_start_;
     std::uint64_t anchor_revision_ = 0;
     double pendingReadMs_ = 0., pendingReadLateMs_ = 0.;
-    std::mutex offline_mu_;   // unpaced reads and stepping share the caller-owned world
+    std::mutex offline_mu_;   // unpaced reads and stepping, and reads after a stop, share the caller-owned world
     std::int64_t last_applied_ = 0;
     std::uint64_t serial_ = 0;   // the tick thread's (or the stepping caller's) publication count
 

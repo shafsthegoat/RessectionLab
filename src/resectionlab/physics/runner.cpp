@@ -265,14 +265,19 @@ void Runner::loop() {
         run_tick();
     }
     {
-        std::unique_lock<std::mutex> lock(mail_mu_);
-        running_ = false;
-        // Commands that arrived with or after the stop are not applied; snapshot requests are still answered.
-        for (auto& item : mail_) {
+        std::vector<Item> left;
+        {
+            std::lock_guard<std::mutex> lock(mail_mu_);
+            running_ = false;
+            left.swap(mail_);
+        }
+        // Commands that arrived with or after the stop are not applied; snapshot requests are still answered. A read may post, so the
+        // mailbox is free while it runs.
+        std::lock_guard<std::mutex> single(offline_mu_);
+        for (auto& item : left) {
             if (item.snapshot) item.snapshot->set_value(world_->snapshot());
             if (item.read) answer_read(item);
         }
-        mail_.clear();
     }
     {
         std::lock_guard<std::mutex> lock(frame_mu_);
@@ -572,14 +577,17 @@ std::string Runner::snapshot() {
     std::future<std::string> answer;
     {
         std::lock_guard<std::mutex> lock(mail_mu_);
-        if (!running_) return world_->snapshot();
-        Item item;
-        item.snapshot = std::make_shared<std::promise<std::string>>();
-        answer = item.snapshot->get_future();
-        mail_.push_back(std::move(item));
-        mail_cv_.notify_one();
+        if (running_) {
+            Item item;
+            item.snapshot = std::make_shared<std::promise<std::string>>();
+            answer = item.snapshot->get_future();
+            mail_.push_back(std::move(item));
+            mail_cv_.notify_one();
+        }
     }
-    return answer.get();
+    if (answer.valid()) return answer.get();
+    std::lock_guard<std::mutex> single(offline_mu_);
+    return world_->snapshot();
 }
 
 void Runner::read_world(const std::function<void(const World&)>& read) {
@@ -591,18 +599,18 @@ void Runner::read_world(const std::function<void(const World&)>& read) {
     std::future<void> done;
     {
         std::lock_guard<std::mutex> lock(mail_mu_);
-        if (!running_) {
-            timed_read(read,false);
-            return;
+        if (running_) {
+            Item item;
+            item.read = read;
+            item.read_done = std::make_shared<std::promise<void>>();
+            done = item.read_done->get_future();
+            mail_.push_back(std::move(item));
+            mail_cv_.notify_one();
         }
-        Item item;
-        item.read = read;
-        item.read_done = std::make_shared<std::promise<void>>();
-        done = item.read_done->get_future();
-        mail_.push_back(std::move(item));
-        mail_cv_.notify_one();
     }
-    done.get();
+    if (done.valid()) return done.get();
+    std::lock_guard<std::mutex> single(offline_mu_);
+    timed_read(read,false);
 }
 
 std::vector<LoggedCommand> Runner::command_log() const {
