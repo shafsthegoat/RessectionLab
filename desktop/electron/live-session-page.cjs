@@ -157,7 +157,7 @@ function summarizeEpisode(run, latency, mixed = false) {
  * reduced to what the aggregation needs, and a requestView that returns a digest. Runs in the renderer. */
 function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
   if (window.__sandboxSession) return true;
-  const s = window.__sandboxSession = {fences: [], stale: [], poses: [], loops: [], staleSerials: new Set()};
+  const s = window.__sandboxSession = {fences: [], stale: [], reduced: [], poses: [], loops: [], staleSerials: new Set(), reducedSerials: new Set()};
   if (latency) {
     document.documentElement.dataset.episodeLatency = '';
     // The last rate can arrive between harvest and the terminal summary.
@@ -175,6 +175,8 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
   const loopIndex = id => { let i = s.loops.indexOf(id); if (i < 0) { i = s.loops.length; s.loops.push(id); } return i; };
   document.addEventListener('surgical-accepted-pose', e => { const d = e.detail; s.poses.push([d.receivedAt, loopIndex(d.loopId), d.quantum, d.simulatedS, d.lagS]); });
   document.addEventListener('anatomy-frame', e => { if (e.detail.episodeGeometryStale) s.staleSerials.add(e.detail.serial);
+    // Drawn at the reduced resolution of a moving view (drag, wheel, flight), not at the resolution of the working picture.
+    if (e.detail.interactive) s.reducedSerials.add(e.detail.serial);
     // A4: a frame presented while a newer POSE waits for its geometry (both held at the older tick), and each held POSE's wait when released.
     const hold = e.detail.episodePoseHold;
     if (hold?.held) s.heldSerials.set(e.detail.serial, hold.held);
@@ -201,6 +203,7 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
     s.fences.push(d.completionAt);
     if (s.staleSerials.has(d.serial)) s.stale.push(d.completionAt);
     s.staleSerials.delete(d.serial);
+    if (s.reducedSerials.delete(d.serial)) s.reduced.push(d.completionAt);
     const held = s.heldSerials.get(d.serial);
     if (held) { s.held.push([d.completionAt, held.quantum, held.drawn, held.geometryRevision, held.settled]); s.heldSerials.delete(d.serial); }
   });

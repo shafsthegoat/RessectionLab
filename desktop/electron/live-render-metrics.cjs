@@ -353,11 +353,11 @@ const inRanges = (t, ranges) => ranges.some(([a, b]) => t >= a && t < b);
 
 /**
  * Metrics of one set of ranges. `poses`: {at, episode, quantum, simulatedS, lagS}, `fences`: completion times of GPU-fenced frames,
- * `longTasks`: {at, ms}, `stale`: frame times drawing older geometry, `rates`: the engine's one-second rate rows {at, tickMs, behindTicks},
+ * `longTasks`: {at, ms}, `stale`: frame times drawing older geometry, `reduced`: frame times at a moving view's reduced resolution, `rates`: the engine's one-second rate rows {at, tickMs, behindTicks},
  * `inputs`: {inputAt, classification, ms}. Ticks and simulated seconds are counted between the first and last pose received in a range
  * (inside one episode), so a window's edge never costs a tick.
  */
-function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [], rates = [], inputs = []}, ranges, excluded = []) {
+function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [], reduced = [], rates = [], inputs = []}, ranges, excluded = []) {
   const active = subtractRanges(ranges, excluded), seconds = rangesLength(active) / 1000;
   let ticks = 0, wallMs = 0, simulatedS = 0, received = 0;
   const owed = [];
@@ -377,6 +377,7 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
     for (const p of rows) if (Number.isFinite(p.lagS)) owed.push(p.lagS * SESSION_RATE_HZ);
   }
   const fenced = fences.filter(t => inRanges(t, active)).length;
+  const reducedFrames = reduced.filter(t => inRanges(t, active)).length;
   const rows = rates.filter(r => inRanges(r.at, active));
   const tasks = longTasks.filter(t => inRanges(t.at, active));
   const own = inputs.filter(row => inRanges(row.inputAt, ranges));
@@ -387,7 +388,7 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
   const response = own.filter(row => row.responseClassification === 'applied' && Number.isFinite(row.responseMs)).map(row => row.responseMs);
   const card = own.filter(row => row.fieldOrCardClassification === 'applied' && Number.isFinite(row.fieldOrCardMs)).map(row => row.fieldOrCardMs);
   const first = own.filter(row => firstClass(row) === 'applied' && Number.isFinite(firstMs(row))).map(firstMs);
-  return {seconds: round(seconds), fenced, fps: perSecond(fenced, seconds),
+  return {seconds: round(seconds), fenced, fps: perSecond(fenced, seconds), reducedFrames, fullResolutionFps: perSecond(fenced - reducedFrames, seconds),
     posesReceived: received, ticks, ticksPerSecond: wallMs > 0 ? round(ticks / (wallMs / 1000)) : null,
     simulatedS: round(simulatedS), simulatedOverWall: wallMs > 0 ? round(simulatedS / (wallMs / 1000)) : null,
     owedTicks: {n: owed.length, mean: owed.length ? round(owed.reduce((a, v) => a + v, 0) / owed.length) : null,
@@ -457,12 +458,19 @@ function leastSquares(rows) {
   return sxx > 0 ? {slope: sxy / sxx, r: syy > 0 ? sxy / Math.sqrt(sxx * syy) : null, n: v.length} : null;
 }
 
-/** MiB per minute of each process kind over the session, leaving out the first `excludeMs` after `start`. `samples`: {at, renderer, gpu, main, sidecar}. */
-function memorySlopes(samples, start, {excludeMs = 30000, keys = ['renderer', 'gpu', 'main', 'sidecar']} = {}) {
+/** MiB per minute of each process kind over the session, leaving out the first `excludeMs` after `start`. `samples`: {at, renderer, gpu, main, sidecar}.
+ * `lowPointMs` fits only the lowest sample of each such window: a process with a garbage collector climbs until it collects, so what it
+ * retains is the trend of the low points between collections, not of the climb a sample happens to fall on. */
+function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys = ['renderer', 'gpu', 'main', 'sidecar']} = {}) {
   const rows = samples.filter(s => s.at >= start + excludeMs);
   const spanS = rows.length > 1 ? (rows.at(-1).at - rows[0].at) / 1000 : 0;
   return {spanS: round(spanS), samples: rows.length, ...Object.fromEntries(keys.map(key => {
-    const points = rows.filter(s => Number.isFinite(s[key]));
+    let points = rows.filter(s => Number.isFinite(s[key]));
+    if (lowPointMs) {
+      const lowest = new Map(), window = s => Math.floor((s.at - rows[0].at) / lowPointMs);
+      for (const s of points) if (!(lowest.get(window(s))?.[key] <= s[key])) lowest.set(window(s), s);
+      points = [...lowest.values()];
+    }
     const fit = leastSquares(points.map(s => [(s.at - start) / 60000, s[key]]));
     return [key, fit ? {slopeMiBPerMin: round(fit.slope), r: round(fit.r), startMiB: round(points[0][key]), endMiB: round(points.at(-1)[key]),
       peakMiB: round(Math.max(...points.map(s => s[key])))} : null];

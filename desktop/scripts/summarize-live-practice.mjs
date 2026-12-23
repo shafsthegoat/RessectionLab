@@ -329,7 +329,7 @@ function summarizeSession(dir, run) {
     bringOutcomes: s.bringOutcomes ?? [], programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
     sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
     total: s.total ?? null, windows: s.windows ?? [], phases: s.phaseMetrics ?? {}, thirds: s.thirds ?? [], backlog: s.backlog ?? null,
-    memory: s.memory ?? null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
+    memory: s.memory ?? null, workingSet: s.workingSet ?? null, footprintPeakMiB: s.footprints?.length ? Math.max(...s.footprints.map(row => row.sumMiB)) : null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
     gates, gateLines: scenarioLib.sessionGateText(gates), gatesWithoutProbe: s.gatesWithoutProbe ?? null, probeWindows: s.probeWindows ?? null,
     gateTable: scenarioLib.sessionGateTable(gates, s.windows ?? [], {size: (run.viewport ?? []).join(' × '), withoutProbe: s.gatesWithoutProbe ?? null}),
     pace: {wallS: s.end?.wallS ?? null, cycles: (s.cycles ?? []).map(c => ({index: c.index, seconds: c.endedAt ? Math.round((c.endedAt - c.startedAt) / 100) / 10 : null})),
@@ -373,13 +373,20 @@ function sessionText(row) {
   }
   for (const h of row.holds) lines.push(`    hold attempt, cycle ${h.cycle}: ${h.retainedFromEarlier ? 'retained from earlier' : (h.tried ?? []).map(t => `${t.tool} contact=${t.reach?.contact} held=${t.held} "${t.holding ?? t.effect ?? ''}"`).join('; ')}`);
   for (const [id, v] of Object.entries(row.steps)) if (v.reasons?.length) lines.push(`    step ${id}: ${v.reasons.join('; ')}`);
-  const metric = m => m ? `${f(m.seconds)} s · ${f(m.ticksPerSecond)} ticks/s · ${f(m.simulatedOverWall, 3)}x · owed ${f(m.owedTicks?.mean, 2)}/${f(m.owedTicks?.max, 2)} · tick ms p50 ${f(m.tickMs?.p50, 2)} p95 ${f(m.tickMs?.p95, 2)} max ${f(m.tickMs?.max, 2)} · ${f(m.fps)} fps · inputs ${m.inputs?.n} (${m.inputs?.matched} matched) p50 ${f(m.inputs?.responseMs?.p50)} p95 ${f(m.inputs?.responseMs?.p95)} max ${f(m.inputs?.responseMs?.max)} ms [${Object.entries(m.inputs?.counts ?? {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ')}] · stale ${m.staleFrames} · long tasks ${m.longTasks?.n} (max ${f(m.longTasks?.maxMs)} ms)` : '-';
+  const metric = m => m ? `${f(m.seconds)} s · ${f(m.ticksPerSecond)} ticks/s · ${f(m.simulatedOverWall, 3)}x · owed ${f(m.owedTicks?.mean, 2)}/${f(m.owedTicks?.max, 2)} · tick ms p50 ${f(m.tickMs?.p50, 2)} p95 ${f(m.tickMs?.p95, 2)} max ${f(m.tickMs?.max, 2)} · ${f(m.fps)} fps${m.reducedFrames ? ` (${m.reducedFrames} of ${m.fenced} frames at a moving view's reduced resolution, ${f(m.fullResolutionFps)} fps at full)` : ''} · inputs ${m.inputs?.n} (${m.inputs?.matched} matched) p50 ${f(m.inputs?.responseMs?.p50)} p95 ${f(m.inputs?.responseMs?.p95)} max ${f(m.inputs?.responseMs?.max)} ms [${Object.entries(m.inputs?.counts ?? {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ')}] · stale ${m.staleFrames} · long tasks ${m.longTasks?.n} (max ${f(m.longTasks?.maxMs)} ms)` : '-';
+  if (row.total?.reducedFrames !== undefined) lines.push(`  RESOLUTION ${row.total.reducedFrames} of ${row.total.fenced} completed frames at a moving view's reduced resolution (${
+    Object.entries(row.phases).filter(([, m]) => m.reducedFrames).map(([name, m]) => `${name} ${m.reducedFrames}`).join(', ') || 'no step'}); full-resolution ${f(row.total.fullResolutionFps)} fps, worst 10 s window ${
+    f(Math.min(...row.windows.filter(w => !w.partial).map(w => w.fullResolutionFps)))}`);
   lines.push('  THIRDS', ...row.thirds.map(t => `    ${t.name}: ${metric(t)}`));
   lines.push('  PHASES', ...Object.entries(row.phases).map(([name, m]) => `    ${name} (${m.intervals}): ${metric(m)}`));
   lines.push('  WINDOWS (10 s)', ...row.windows.map(w => `    @${f(w.start / 1000, 0)}${w.partial ? ' (partial)' : ''} ${w.phase ?? '-'}: ${metric(w)}`));
   if (row.activeWindows) lines.push('  ACTIVE ROLLING WINDOWS (10 s) ' + JSON.stringify(row.activeWindows));
   if (row.backlog) lines.push(`  backlog: ${JSON.stringify(row.backlog)}`);
-  lines.push(`  memory: ${row.memory ? JSON.stringify(Object.fromEntries(Object.entries(row.memory).map(([k, v]) => [k, v && typeof v === 'object' ? {slope: v.slopeMiBPerMin, from: v.startMiB, to: v.endMiB} : v]))) : '-'}`);
+  const growth = memory => memory ? JSON.stringify(Object.fromEntries(Object.entries(memory).map(([k, v]) => [k, v && typeof v === 'object' ? {slope: v.slopeMiBPerMin, from: v.startMiB, to: v.endMiB} : v]))) : '-';
+  // Receipts before the footprint trend carry the working set as `memory`.
+  lines.push(`  memory${row.workingSet ? ' (footprint, low points)' : ' (working set)'}: ${growth(row.memory)}`);
+  if (row.workingSet) lines.push(`  working set: ${growth(row.workingSet)}`);
+  if (row.footprintPeakMiB) lines.push(`  highest physical footprint, app and engine together: ${f(row.footprintPeakMiB, 0)} MiB`);
   lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);
   for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   if (row.firstVisibleAccounting) {

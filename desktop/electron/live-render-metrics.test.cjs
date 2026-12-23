@@ -145,3 +145,19 @@ test('memory slope is the least-squares MiB per minute after the first 30 s', ()
   assert.equal(m.memorySlopes(samples.slice(0, 3), 1000).renderer, null);
   assert.equal(m.leastSquares([[0, 1], [1, 3]]), null);
 });
+
+test('the low points of a collected heap show what it retains, not the climb between collections', () => {
+  const at = i => 1000 + i * 5000;
+  const saw = retained => Array.from({length: 54}, (_, i) => ({at: at(i), renderer: 1700 + (i % 5) * 60 + (i > 45 ? (i % 5) * 60 : 0) + retained * i * 5 / 60}));
+  const slope = (rows, options) => m.memorySlopes(rows, 1000, options).renderer.slopeMiBPerMin;
+  assert(slope(saw(0)) > 5);
+  assert.equal(slope(saw(0), {lowPointMs: 30000}), 0);
+  assert(Math.abs(slope(saw(25), {lowPointMs: 30000}) - 25) < 3);         // real retention still shows
+});
+
+test('frames at the reduced resolution of a moving view are counted apart from the working picture', () => {
+  const fences = Array.from({length: 100}, (_, i) => i * 20), reduced = fences.slice(50, 80);
+  const all = m.sessionRangeMetrics({fences, reduced}, [[0, 2000]]);
+  assert.deepEqual([all.fps, all.reducedFrames, all.fullResolutionFps], [50, 30, 35]);
+  assert.equal(m.sessionRangeMetrics({fences, reduced}, [[0, 1000]]).reducedFrames, 0);
+});

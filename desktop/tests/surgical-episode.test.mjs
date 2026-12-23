@@ -125,7 +125,7 @@ test('the tool is drawn at the engine pose; interpolation is labelled and never 
 
 test('a session record waits for the drawn answer of an input given just before it is read',async t=>{
   const h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]},log={sent:[],fields:[],rates:[],poses:[],refused:0};
-  const s={poses:[],fences:[],stale:[],held:[],poseHolds:[]},run={id:'a',log,meter:new EpisodeResponseMeter(log,{},'a'),poses:{newest:{inputSeq:4,quantum:9}}};
+  const s={poses:[],fences:[],stale:[],reduced:[],held:[],poseHolds:[]},run={id:'a',log,meter:new EpisodeResponseMeter(log,{},'a'),poses:{newest:{inputSeq:4,quantum:9}}};
   run.meter.native=true;
   const pages=new SessionTrace(tmpdir(),code=>runInNewContext(code,{performance,setTimeout,window:{__episodeHarness:h,__sandboxSession:s},__resectionlabEpisode:run}),[]);
   t.after(()=>pages.close());
@@ -142,7 +142,7 @@ test('a session record waits for the drawn answer of an input given just before 
 
 test('session trace joins a resumed episode once, keeping late rates and ordered evidence across Reset', async t=>{
   const h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
-  const s={poses:[],fences:[],stale:[],held:[],poseHolds:[]};
+  const s={poses:[],fences:[],stale:[],reduced:[],held:[],poseHolds:[]};
   const ctx={performance,window:{__episodeHarness:h,__sandboxSession:s}},relay=[];
   const pages=new SessionTrace(tmpdir(),code=>runInNewContext(code,ctx),relay);
   t.after(()=>pages.close());
