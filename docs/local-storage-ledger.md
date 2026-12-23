@@ -404,7 +404,8 @@ or browse the [pre-cleanup artifact tree](https://github.com/shafsthegoat/Ressec
 
 The December 22 cleanup archived 182 more groups (2,728 files, 87.8 MB; 21.7 MB compressed): completed learning and
 mechanics runs, their repeated source snapshots, raw logs and superseded reviews that no code, test, manifest or
-maintained guide names. 181 were then removed from the tree; `dependency-notices-license-followup-v1` stays tracked. A
+maintained guide names. 130 of them (2,196 files, 79.4 MB) were removed from the tree. The other 52 stay tracked:
+51 are cited by exact path in declarations and receipts that code reads, and one is a dependency's licence history. A
 full restore matched every file to its Git blob before the removal. `groups.txt` beside the archive lists the groups.
 
 ```sh
