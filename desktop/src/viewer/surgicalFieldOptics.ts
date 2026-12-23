@@ -1006,13 +1006,14 @@ export const CAVITY_UNDER_LIQUID='#b8968e';
 /** Thickness (mm) of a deposit drawn as a film on the wall (a drop spread over its cell's wall). */
 export const FIELD_FILM_DEPTH_MM=.3;
 /** The film look: the state's up in voxel index space (rivulets of fresh blood run against it) and the colour of a
- * deposit film of the field's mixture. */
+ * deposit film of the field's mixture, or of whole blood where no whole-case share is recorded (the native world):
+ * the wet texture then scales it by each film body's own share. */
 function filmLook(view:SurgicalView){
   const law=fluidBodiesV2(view),gravity=view.displayFieldPoolsV1?.gravityRasUnit;
   const upRas=law?new THREE.Vector3(...law.upRasUnit):Array.isArray(gravity)?new THREE.Vector3(...gravity).negate():new THREE.Vector3(0,0,1);
   const A=view.scene.affine,lin=new THREE.Matrix3().set(A[0][0],A[0][1],A[0][2],A[1][0],A[1][1],A[1][2],A[2][0],A[2][1],A[2][2]);
   const up=upRas.applyMatrix3(lin.invert()).normalize();
-  const fraction=Math.max(0,Math.min(1,knownBloodFraction(view)??0)),t=poolTransmittance(fraction,FIELD_FILM_DEPTH_MM);
+  const fraction=Math.max(0,Math.min(1,knownBloodFraction(view)??1)),t=poolTransmittance(fraction,FIELD_FILM_DEPTH_MM);
   const turbid=1-Math.exp(-2*fraction*WHOLE_BLOOD_SCATTERING_PER_MM*FIELD_FILM_DEPTH_MM);
   return {up,transmittance:new THREE.Vector3(t[0],t[1],t[2]),backscatter:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE.map(r=>r*turbid))};
 }
@@ -1078,10 +1079,11 @@ function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capaci
 }
 
 /** Wet cells for the wetting of drawn tissue (`SurgicalWetting`): R the liquid each wet cell holds, and, when the
- * state has them, G the recorded fresh-blood inflow cells (law 2) and B the liquid of deposits drawn as a film on
- * the wall (law-2 film bodies, small legacy bodies and isolated drops). Without G and B the texture is one channel,
- * as before. */
-export type WetFilm={fresh:readonly number[];film:ReadonlyMap<number,number>};
+ * state has them, G the recorded fresh-blood inflow cells (law 2), B the liquid of deposits drawn as a film on
+ * the wall (law-2 film bodies, small legacy bodies and isolated drops) and A that liquid times its share of the
+ * film colour (`share` by cell, 0 where unrecorded; without it every film is the field's one mixture). Without G
+ * and B the texture is one channel, as before. */
+export type WetFilm={fresh:readonly number[];film:ReadonlyMap<number,number>;share?:ReadonlyMap<number,number>};
 type WetContact={frame:HydrostaticContactFrame;shares:ReadonlyMap<number,number>};
 function wetTexture(fluid:FieldSample[],capacity:number,shape:readonly number[],extra?:WetFilm,contact?:WetContact) {
   const lower:Point3=[Infinity,Infinity,Infinity],upper:Point3=[-Infinity,-Infinity,-Infinity];
@@ -1107,8 +1109,10 @@ function wetTexture(fluid:FieldSample[],capacity:number,shape:readonly number[],
     }else for(const {cell,amount} of fluid)data[at(cell)]=Math.round(255*Math.min(1,amount/capacity));
     if(films&&!contact){
       for(const c of extra!.fresh)data[at(ijk(c))+1]=255;
-      for(const [c,amount] of extra!.film)data[at(ijk(c))+2]=Math.round(255*Math.min(1,Math.max(.25,amount/capacity)));
-      for(let i=3;i<bytes;i+=4)data[i]=255;
+      for(const [c,amount] of extra!.film){
+        const index=at(ijk(c))+2,liquid=Math.round(255*Math.min(1,Math.max(.25,amount/capacity)));
+        data[index]=liquid;data[index+1]=Math.round(liquid*(extra!.share?extra!.share.get(c)??0:1));
+      }
     }
     texture=new THREE.Data3DTexture(data,size[2],size[1],size[0]);
     texture.format=channels===4?THREE.RGBAFormat:THREE.RedFormat;texture.unpackAlignment=1;
@@ -1398,7 +1402,11 @@ export class SurgicalFieldResources {
     for(const {cell:[i,j,k],amount} of isolated??[])film.set((i*ny+j)*nz+k,amount);
     for(const [c,amount] of (pool?.userData.filmCells as Map<number,number>|undefined)??[])film.set(c,amount);
     const fresh=level?.inflowCells??[];
-    return fresh.length||film.size?{fresh,film}:undefined;
+    if(!fresh.length&&!film.size)return undefined;
+    if(knownBloodFraction(view)!==null)return {fresh,film};
+    const share=new Map<number,number>();
+    for(const body of level?fluidBodiesV2(view)?.bodies??[]:[])for(const c of body.cells)share.set(c,body.bloodShare??0);
+    return {fresh,film,share};
   }
   /** Ask the backend for the liquid bodies of this state's ledger; with one request in flight, queue it (replacing
    * any queued one: never a backlog). */
@@ -1575,9 +1583,10 @@ export class SurgicalWetting {
           roughnessFactor=mix(roughnessFactor,min(roughnessFactor,.16),film);
           diffuseColor.rgb*=1.-.20*film;
           if(uWetFilms){
-            // A deposit drawn as a film: the tissue seen through a thin layer of the field's mixture, glossy.
-            float dep=smoothstep(.12,.55,wet4.b);
-            diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*uWetFilmT+uWetFilmBack,dep);
+            // A deposit drawn as a film: the tissue seen through a thin layer of its liquid, glossy. A over B is the
+            // liquid's share of the film colour, kept through the filtering at a deposit's edge.
+            float dep=smoothstep(.12,.55,wet4.b),share=clamp(wet4.a/max(wet4.b,.001),0.,1.);
+            diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*pow(max(uWetFilmT,vec3(1e-6)),vec3(share))+uWetFilmBack*share,dep);
             // Fresh blood at the recorded inflow cells, running down the wall (read up the slope: a point is wet
             // where an inflow cell lies above it), thinning with distance.
             float fresh=0.;

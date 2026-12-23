@@ -299,6 +299,31 @@ test('the field resources draw law-2 liquid as level surfaces and no other liqui
   resources.dispose();
 });
 
+test('a wall film is tinted by its own body\'s blood when the world records no whole-case share', () => {
+  const cells = []; for (let x = 3; x < 7; x++) for (let y = 3; y < 7; y++) for (let z = 1; z < 3; z++) cells.push(Number(id(x, y, z)));
+  const blood = Number(id(10, 10, 2)), saline = Number(id(10, 4, 2)), view = lawTwo(4.2, cells);
+  const drop = (at, cell, bloodShare) => ({id: at, cells: [cell], volumeMm3: .4, bloodShare, levelMm: 3.1, subLevelMm: null, bloodInflowCells: []});
+  const v = {...view, fluid: Object.fromEntries([...cells, blood, saline].map(c => [c, .4])),
+    fluidBodiesV2: {...view.fluidBodiesV2, bodies: [view.fluidBodiesV2.bodies[0], drop(4, blood, 1), drop(5, saline, 0)]}};
+  const resources = new SurgicalFieldResources({liquid: () => ({request: () => {}, dispose() {}})});
+  const films = state => {
+    const field = resources.update(state, 'c', false, undefined, floor), {data, width, height} = field.texture.image;
+    return {look: field.films, at: cell => {
+      const [x, y, z] = [Math.floor(cell / 140), Math.floor(cell / 10) % 14, cell % 10].map((n, a) => n - field.origin.getComponent(a));
+      return Array.from(data.slice(((x * height + y) * width + z) * 4 + 2, ((x * height + y) * width + z) * 4 + 4));
+    }};
+  };
+  const native = films(v);
+  assert.ok(native.look.backscatter.x > .1 && native.look.transmittance.y < .01, 'the film colour is whole blood');
+  assert.deepEqual(native.at(blood), [102, 102], 'the blood drop takes all of it');
+  assert.deepEqual(native.at(saline), [102, 0], 'the saline drop stays clear');
+  // With a recorded whole-case share every film is that one mixture, as before.
+  const mixed = films({...v, stateId: 'mixed', fluid: {...v.fluid, [blood]: .5}, fieldBloodFractionV1: {stateId: 'mixed', fraction: 0}});
+  assert.deepEqual(mixed.at(saline), [102, 102]);
+  assert.equal(mixed.look.backscatter.x, 0);
+  resources.dispose();
+});
+
 test('a level body\'s domain reaches past its cells to the drawn wall with rounded edges, and finds the lower basin', () => {
   const sh = [20, 20, 20], cell = (i, j, k) => (i * 20 + j) * 20 + k, cells = [];
   // A lake (k 8-9) and, not face-connected to it, a lower basin (k 2-3) that it spills into.
