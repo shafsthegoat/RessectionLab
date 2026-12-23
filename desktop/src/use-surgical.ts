@@ -518,14 +518,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
   function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
-    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;gripHolds?:boolean;contact:boolean;contactLimited?:boolean;
+    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;held?:boolean;contact:boolean;contactLimited?:boolean;
     reactionN?:number;softReactionN?:number;stopForceN?:number;placedReactionN?:number}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
     if(typeof document==='undefined')return;
     const view=current.current.result?.view;
     const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
-      quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,gripHolds:slot.gripHolds??!!slot.grip,contact:slot.contact,contactLimited:slot.contactLimited,
+      quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,grip:!!slot.grip,held:!!slot.held,contact:slot.contact,contactLimited:slot.contactLimited,
       // The forces POSE revision 3 carries: the card says what pushes back from these.
-      reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN}]));
+      reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN}])) satisfies Record<string,Pick<AcceptedPose['slots'][string],'active'|'inserted'|'grip'|'held'|'contact'>>;
     document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
       seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
       outcomeClass:pose.outcomeClass,committedEpochMs:pose.committedEpochMs,startEpochMs:pose.startEpochMs,simulatedS:pose.simulatedS,
@@ -547,7 +547,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         startEpochMs:state.startEpochMs,worldTicks:NaN,status:state.status,operation:state.operation??'other',outcomeClass:'',flags:0,receivedAt,
         slots:Object.fromEntries(Object.entries(response.view.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
           quaternion:slot.quaternion,active:!!slot.active,inserted:!!(slot as {inserted?:boolean}).inserted,
-          gripHolds:!!(slot as {grip?:unknown[]}).grip?.length,contact}]))});
+          grip:!!(slot as {grip?:unknown[]}).grip?.length,contact}]))});
     }
     const next=prepareLiveResult(run,checkedLiveEndpoint(current.current.result!,response,state.stateId));
     // Typed FIELD sections for the viewer (STATE-STREAM.md R4): standalone buffers the store does not keep.
@@ -715,7 +715,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         }
         acceptedPoseEvent({id:owner.run.id,caseHash:source.caseHash},{...pose,stateId:`episode:${owner.run.id}:pose:${pose.quantum}`,
           seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,pollEpisodeFence:owner.run.log.started?.pollEpisodeFence===true,slotGeometryPending:owner.run.pendingSlotGeometry,
-          slots:Object.fromEntries(Object.entries(pose.slots).map(([n,s])=>[n,{...s,gripHolds:s.held||s.grip}]))});
+          slots:pose.slots});
         const behind=!!(pose.flags&4);
         setEpisodeStatus(s=>s&&s.behind!==behind?{...s,behind}:s);
         for(const [slot,event] of holdOutcomes){

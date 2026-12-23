@@ -118,7 +118,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       if(key!==held.key&&now-held.at>=250){reactionRef.current={slots:pose.slots,key,at:now};setTick(t=>t+1);}
       if(last&&Object.entries(pose.slots).every(([name,h])=>{
         const prev=last?.slots[name];
-        return prev?.instrument===h.instrument&&prev.inserted===h.inserted&&prev.active===h.active&&prev.grip===h.grip;
+        return prev?.instrument===h.instrument&&prev.inserted===h.inserted&&prev.active===h.active&&prev.grip===h.grip&&prev.held===h.held;
       }))return;
       last=pose;
       setCardPose(pose);
