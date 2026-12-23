@@ -257,7 +257,9 @@ export class OperativeSourceScene {
     for (const surface of asset.surfaces.values()) for (const name of surface.layers) if (byName.has(name)) this.replaced.add(name);
     for (const t of asset.tracts) if (byName.has(t.layer)) this.replaced.add(t.layer);
     const vesselLayers = layers.filter((l) => ['artery', 'vein', 'vessel', 'vessels', 'sinus'].includes(l.displayKind ?? l.kind ?? ''));
-    if (asset.vessels) for (const l of vesselLayers) this.replaced.add(l.name);
+    // The source tubes are the vessel model's. The head model's own Vein and Artery regions keep their surfaces: they hold vessels the tubes do
+    // not (a venous sinus outside the pia, which tools meet), and a tool must never be stopped by something that is not drawn.
+    if (asset.vessels) for (const l of vesselLayers) if (l.name !== 'Vein' && l.name !== 'Artery') this.replaced.add(l.name);
     // Head layers the skin and skull replace (soft tissue between scalp and bone).
     const extracranial = layers.filter((l) => ['galea', 'extracranial', 'tissue'].includes(l.displayKind ?? ''));
     if (asset.surfaces.has('skin') && asset.surfaces.has('skullOuter')) for (const l of extracranial) this.replaced.add(l.name);

@@ -1021,3 +1021,14 @@ test('the flap band is a smooth union of discs around its columns, zero on its e
   for (let x = 10; x <= 12; x += .25) { let lo = 10, hi = 16; for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; band(x, m) > 0 ? lo = m : hi = m; } edge.push(lo); }
   assert.ok(Math.max(...edge) - Math.min(...edge) < .1);
 });
+
+test('source vessel tubes stand in for the vessel model only: the head model\'s Vein and Artery regions stay drawn', () => {
+  const empty = new Float32Array(0), index = new Uint32Array(0);
+  const vessels = {origin: 'estimated', mmByKind: {}, centrelinePoints: empty, centrelineRadii: empty, centrelineOffsets: new Uint32Array(1),
+    segmentKind: new Uint8Array(0), segmentInsideBox: new Uint8Array(0), wallPositions: empty, wallNormals: empty, wallTriangles: index,
+    wallCells: new Int32Array(0), wallSegment: new Uint32Array(0)};
+  const asset = {caseHash: 'h', assetName: 'a.npz', grid: {shape, affine}, surfaces: new Map(), outlines: {}, vessels, tracts: [], loadMs: 0};
+  const layers = [{name: 'Vein', kind: 'vessel', displayKind: 'vein'}, {name: 'Artery', kind: 'vessel', displayKind: 'artery'}, {name: 'Vessel (angiography)', kind: 'vessel', displayKind: 'artery'}];
+  const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial());
+  assert.deepEqual([...scene.replaced], ['Vessel (angiography)']);
+});
