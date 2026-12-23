@@ -70,7 +70,33 @@ In the session, the renderer's working set grew +25 MiB/min after 120 s (FAIL ag
 
 The list is `r1/unexplained-s1440.md`.
 
-**Next.** Contact latency below 100 ms p95 needs the engine side too. Its stages alone have a mean of about 81 ms in contact: applying tick 29 ms, credit wait 15, wait for the tick 15, input to goal 12. The renderer's largest stage is the wall rebuild. Its time is spread across the rim surface, lattice sampling, tissue attributes, tile surfaces and head cuts, so making it proportional means rebuilding only the changed part of the rim surface, with a weld proof.
+**The page's share, December 22.** The surgeon sees a cut sooner, and the 100 ms gate still fails.
+- **Cause.** Each cut that removed whole cells made the page derive its display anatomy from every moved and removed cell again: about 26 ms on the main thread. The finished wall waited for it, so a 3 ms wall was drawn 60 ms after its unit arrived.
+- **Changes.** The page now reads only the newly removed cells. It draws a unit or a pose as soon as it is installed, and it repeats an unchanged picture every 28 ms, so a new unit rarely waits for a repeat.
+- **Replay** of the same recorded units (31 s, first cuts, load 2 to 5): unit received to drawn 22.2 / 44.7 / 81.1 ms (p50 / p95 / p99) before, 19.3 / 40.4 / 53.0 after. With `native-timer-only`, which keeps the old frame schedule, it was 22.1 / 44.9 / 57.1.
+
+Three hidden 240 s mixed sessions at 1050 × 720, seed 20261203, `--contact-steps`, native module of `dfb3b23d`. All are INDICATIVE: other units worked in the checkout, load was 1.3 to 4.2, and swap did not grow. Values are ms, p50 / p95 / p99, with inputs at 100 ms or more.
+
+| Row | Before | After, session 1 (irrigation and drill did not run) | After, session 2 |
+|---|---|---|---|
+| Input to tool | 65 / 157 / 240, 35 of 198 | 65 / 154 / 233, 22 of 133 | 61 / 148 / 557, 27 of 195 |
+| Input to drawn physical effect | 96 / 227 / 528, 29 of 61 | 82 / 160 / 233, 13 of 51 | 83 / 213 / 561, 19 of 60 |
+| Units with a new wall, received to drawn (p50 / p95) | 46 / 98 | – | 43 / 79 |
+| Before the first Reset only, input to tool (p50 / p95) | 61 / 149 | 65 / 147 | 56 / 140 |
+| Before the first Reset only, input to drawn effect (p50 / p95) | 93 / 179 | 73 / 154 | 78 / 148 |
+| Worst 10 s window, fps | 42.2 | 42.0 | 36.5 |
+| Worst 10 s window, ticks/s | 39.7 | 26.5 (bleeding) | 28.4 |
+| Unexplained inputs | 1 | 0 | 0 |
+
+**What is left.** Without any page work between receipt and submit, session 2 would still read 118 ms p95 on both clocks. These stages carry it:
+- **Engine ticks.** The tick that applies an input takes 28 to 41 ms under bipolar and cutting load, and 67 to 107 ms when fluid work begins.
+- **Late first motion.** Some steers move the tool four ticks after they are applied, about 100 ms.
+- **CUSA activation.** Space waits 29 to 58 ms for the engine's cutting query before the press is sent.
+- **Page.** The wall worker takes 43 to 57 ms for the first stroke at a place it has not cut for a while, against 3 ms at the median.
+
+The slow simulation windows of the later sessions are the engine's soft solve (33 of 36 ms per tick in the worst stretch), after the first Reset.
+
+`native_session_budget.py --clocks RUN_DIR` prints both clocks and every input's outcome.
 
 ### R2 sessions with contact steps (December 21)
 

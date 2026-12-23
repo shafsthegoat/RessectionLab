@@ -65,10 +65,11 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
       contentRevision:d.episodeContent?.episodeId===pose[1]?d.episodeContent.revision:null,
       contentLiquidPending:!!d.fieldOptics?.liquidPending,
-      ...(eng.settledStateId&&d.episodeFluidRevision!=null&&d.fieldOptics&&!d.fieldOptics.liquidPending?
+      ...((eng.settledStateId||d.episodeContent?.episodeId===pose[1])&&d.episodeFluidRevision!=null&&d.fieldOptics&&!d.fieldOptics.liquidPending?
         {liquid:{revision:d.episodeFluidRevision,drawn:JSON.stringify((d.fieldOptics.levelBodies??[])
           .map(b=>[b.id,b.drawn,b.levelMm,b.cells,b.bloodShare]))}}:{}),
       slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
+    h.submittedPose={serial:d.serial,episodeId:run.id,revision:eng.poseRevision??-1};
     if(h.rightPoses&&eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
       wallRevision:d.episodeWall?.wallRevision,settled:!!eng.settledStateId,slots:eng.slots,removal:eng.removal};
     if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
@@ -84,7 +85,8 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
       const s=h.stale[field]??={from:d.submittedAt,last:d.submittedAt,frames:0};s.last=d.submittedAt;s.frames++;
     }
     h.frames++;});
-  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode;if(run&&!run.finished&&e.detail.completed!==false){run.meter.fence(e.detail.serial,e.detail.completionAt);h.fences++;}});
+  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode;if(run&&!run.finished&&e.detail.completed!==false){run.meter.fence(e.detail.serial,e.detail.completionAt);h.fences++;
+    if(h.submittedPose?.serial===e.detail.serial)h.completedPose=h.submittedPose;}});
   document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode,wall=e.detail.episodeWall;
     if(!run||run.finished||!e.detail.completed||wall?.episodeId!==run.id)return;
     if(wall.pending)h.wall.pendingFrames++;

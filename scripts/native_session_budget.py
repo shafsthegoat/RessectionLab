@@ -443,11 +443,80 @@ def physical_effect_ms(row, cls):
     return ms.get('effectToFence') if finite(approach) and approach > 0 else ms.get('total')
 
 
+def clock_report(response_rows, delivery_rows, commands, inputs):
+    """The two latency clocks by activity (input_class), what neither is charged with, and every input's outcome.
+
+    Clock 1: input to the completed frame that draws the tool's response. Clock 2: physical_effect_ms. Beside them:
+    approach travel (applying tick to the first effect tick), acknowledgement (input to the end of the tick that applied
+    the command) and effect tick to the completed frame."""
+    def spread(values):
+        values = [v for v in values if finite(v)]
+        return {'n': len(values), 'p50': rank(values, .5), 'p95': rank(values, .95), 'p99': rank(values, .99),
+                'over100': sum(v >= 100 for v in values)}
+
+    def grouped(pairs):
+        groups = {}
+        for name, value in pairs:
+            for key in (name, 'all'):
+                groups.setdefault(key, []).append(value)
+        return {key: spread(groups[key]) for key in sorted(groups, key=lambda k: (k != 'all', k))}
+
+    def classed(rows):
+        return [(input_class(r, commands.get((r['episode'], r['seq']))), r) for r in rows]
+
+    def acknowledged(ms):
+        parts = [ms.get(key) for key in ('intent', 'dispatch', 'ipc', 'mailbox', 'tick')]
+        return sum(parts) if all(map(finite, parts)) else None
+
+    response, delivery = classed(response_rows), classed(delivery_rows)
+    physical = [(cls, r, v) for cls, r in delivery for v in [physical_effect_ms(r, cls)] if v is not None]
+    travelled = [(cls, r, v) for cls, r, v in physical if (r['ms'].get('effect') or 0) > 0]
+    outcomes = {}
+    for row in inputs:
+        cls = row.get('responseClassification') or row.get('classification')
+        reason = None if cls == 'applied' else str(row.get('responseEvidence') or row.get('evidence') or 'no evidence')
+        group = outcomes.setdefault((cls, row.get('kind'), reason), {'n': 0, 'episode': row.get('episode'), 'seq': row.get('seq')})
+        group['n'] += 1
+    return {
+        'clock1ToolResponse': grouped((cls, r['ms'].get('total')) for cls, r in response),
+        'clock2PhysicalEffect': grouped((cls, v) for cls, _, v in physical),
+        'clock2FirstContact': spread([v for _, _, v in travelled]),
+        'clock2InContact': spread([v for _, r, v in physical if not (r['ms'].get('effect') or 0) > 0]),
+        'approachTravel': spread([r['ms']['effect'] for _, r, _ in travelled]),
+        'acknowledgement': spread([acknowledged(r['ms']) for _, r in response]),
+        'effectTickToDraw': spread([r['ms'].get('effectToFence') for _, r, _ in physical]),
+        'outcomes': [{'outcome': cls, 'kind': kind, 'reason': reason, **group} for (cls, kind, reason), group in
+                     sorted(outcomes.items(), key=lambda item: (item[0][0] != 'applied', str(item[0])))],
+    }
+
+
+def clock_text(directory, report):
+    """The clock report as the lines a gate run is read from."""
+    def line(name, row):
+        value = ' '.join(f'{key} {row[key]:.1f}' if finite(row[key]) else f'{key} n/a' for key in ('p50', 'p95', 'p99'))
+        return f"    {name:<34} n {row['n']:>4}  {value} ms  ({row['over100']} at 100 ms or more)"
+
+    lines = [str(directory)]
+    for title, key in (('clock 1: input to the drawn tool response', 'clock1ToolResponse'),
+                       ('clock 2: input (in contact) or effect tick (first contact) to the drawn physical change', 'clock2PhysicalEffect')):
+        lines += ['  ' + title, *(line(name, row) for name, row in report[key].items())]
+        if key == 'clock2PhysicalEffect':
+            lines += [line('first contact', report['clock2FirstContact']), line('already in contact', report['clock2InContact'])]
+    lines += ['  charged to neither clock', line('approach travel', report['approachTravel']),
+              line('acknowledgement (applying tick end)', report['acknowledgement']), line('effect tick to draw', report['effectTickToDraw']),
+              '  outcome of every input']
+    for row in report['outcomes']:
+        lines.append(f"    {row['n']:>4} {row['kind']} {row['outcome']}" +
+                     ('' if row['reason'] is None else f": {row['reason']} (seq {row['seq']}, {str(row['episode'])[-8:]})"))
+    return '\n'.join(lines)
+
+
 def stages(root, summarizer):
     """The A11 stage table of one run, from the summarizer's A4 delivery rows."""
     import subprocess
     out = subprocess.run(['node', str(summarizer), str(root)], capture_output=True, text=True, check=True).stdout
-    delivery = json.loads(out)[0].get('firstDelivery') or {'rows': []}
+    summary = json.loads(out)[0]
+    delivery = summary.get('firstDelivery') or {'rows': []}
     trace = json.loads((root / 'session-trace.json').read_text())
     commands = {(e['episodeId'], c['seq']): c for e in trace['latency']['episodes'] for c in e.get('commands', [])}
     table = stage_table(delivery['rows'], commands)
@@ -457,16 +526,10 @@ def stages(root, summarizer):
         ('a4AllInputs', 'firstVisibleClassification', 'firstVisibleMs'), ('toolMotionDrawn', 'classification', 'ms'),
         ('fieldOrCard', 'fieldOrCardClassification', 'fieldOrCardMs'), ('engineResponse', 'responseClassification', 'responseMs'))}
     latency['a4AtTissue'] = at_tissue
-    # The two clocks of the owner's December 20 decision, each gated at p95 below 100 ms.
-    latency['clock1ToolResponse'] = latency['engineResponse']
-    physical = [(input_class(r, commands.get((r['episode'], r['seq']))), r) for r in delivery['rows']]
-    latency['clock2PhysicalEffect'] = [v for cls, r in physical for v in [physical_effect_ms(r, cls)] if v is not None]
-    latency['clock2FirstContact'] = [r['ms'].get('effectToFence') for cls, r in physical
-                                     if physical_effect_ms(r, cls) is not None and (r['ms'].get('effect') or 0) > 0]
-    latency['clock2InContact'] = [r['ms'].get('total') for cls, r in physical
-                                  if physical_effect_ms(r, cls) is not None and not (r['ms'].get('effect') or 0) > 0]
     return {'classes': table, 'content': content_staleness(trace), 'staleClasses': stale_classes(trace),
             'unmatched': unmatched_inputs(trace['inputs'], commands),
+            # The two clocks of the owner's December 20 decision, each gated at p95 below 100 ms.
+            'clocks': clock_report((summary.get('responseDelivery') or {'rows': []})['rows'], delivery['rows'], commands, trace['inputs']),
             'latency': {k: {'n': len(v), 'p50': rank(v, .5), 'p95': rank(v, .95), 'p99': rank(v, .99)}
                                           for k, v in latency.items()}}
 
@@ -475,9 +538,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directories', type=Path, nargs='+', metavar='RUN_DIR')
     parser.add_argument('--stages', action='store_true', help='add the A11 delivery stage table by input class')
+    parser.add_argument('--clocks', action='store_true',
+                        help='print the two latency clocks by activity and the outcome of every input as text')
     args = parser.parse_args()
     summarizer = Path(__file__).resolve().parents[1] / 'desktop/scripts/summarize-live-practice.mjs'
     try:
+        if args.clocks:
+            for path in args.directories:
+                print(clock_text(path, stages(path, summarizer)['clocks']))
+            return
         results = [summarize(path) for path in args.directories]
         if args.stages:
             for result, path in zip(results, args.directories):

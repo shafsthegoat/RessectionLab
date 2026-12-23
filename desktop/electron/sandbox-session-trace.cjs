@@ -38,6 +38,20 @@ function takePage(harvest) {
   return {trace, tasks, id, history, credits, records, checkpoint};
 }
 
+/** Before the record of a run is read (a Reset, leaving, the end): let the last input's answer arrive, so an input given just before
+ * is not read as unanswered. Its first accepted tick must be drawn in a completed frame; at most half a second. */
+async function answered() {
+  const s = window.__sandboxSession, run = s?.ending ?? globalThis.__resectionlabEpisode, seq = run?.log.sent.findLast(e => e.slot && e.seq)?.seq;
+  if (!run?.meter.native || !seq) return;
+  const until = performance.now() + 500;
+  for (let quantum = null; !run.finished && !run.paused && performance.now() < until;) {
+    if (quantum === null && run.poses.newest?.inputSeq >= seq) quantum = run.poses.newest.quantum;
+    const drawn = window.__episodeHarness.completedPose;
+    if (quantum !== null && drawn?.episodeId === run.id && drawn.revision >= quantum) return;
+    await new Promise(done => setTimeout(done, 5));
+  }
+}
+
 function append(target, rows) {
   for (const [key, values] of Object.entries(rows)) {
     const list = target[key] ??= [];
@@ -59,6 +73,7 @@ class SessionTrace {
     // In order, including a Reset that coincides with a sample. Fail the
     // session on a missing page, even if it was a background write.
     this.pending = this.pending.then(async () => {
+      if (label) await this.js(`(${answered})()`);
       const page = await this.js(`(${takePage})(${JSON.stringify(label)})`);
       page.tasks.relay = this.relay.splice(0);
       if (page.checkpoint) this.checkpoints.set(page.id, this.count);

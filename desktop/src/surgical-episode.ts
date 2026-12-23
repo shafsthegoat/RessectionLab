@@ -317,6 +317,9 @@ interface CardReading {
 }
 interface MeterFrame {contentRevision?:number|null;contentLiquidPending?:boolean;cardOnly?:true;cards?:Record<string,CardReading>;liquid?:{revision:number;drawn:string};episodeId:string;at:number;poseAdmittedAt?:number;frameStartedAt?:number;poseRevision:number;fieldRevision:number|null;wallRevision?:number|null;geometryStale?:boolean;
   slots:Record<string,EpisodeFrameSlot>|null;removal:{subSamples:number|null;cells:number;revision?:number}|null}
+/** The FIELD revision a completed frame shows: the content the renderer admitted as wholly drawn (band, displacement, removal,
+ * transport and liquid of one revision, also while a newer unit already waits), else the settled state's. */
+const drawnField=(f:MeterFrame)=>f.contentRevision??f.fieldRevision;
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string;
   /** Some vertex of the drawn tool mesh lies inside the view (A4: the tip may be off screen while the shaft is drawn). */
   inView?:boolean}
@@ -477,15 +480,15 @@ export class EpisodeResponseMeter {
     // A card can commit while a different field pose is drawn.
     const admittedAt=source===f.poseRevision?f.poseAdmittedAt:undefined;
     const drawnPose=this.poseTiming.get(source),publication=this.poseTiming.get(revision);
-    const field=f.fieldRevision===null?undefined:this.fieldTiming.get(f.fieldRevision);
+    const fieldRevision=drawnField(f),field=fieldRevision===null?undefined:this.fieldTiming.get(fieldRevision);
     const usesField=effect==='removal'||effect==='liquid'||effect==='heat';
     const primary=usesField?field:drawnPose;
     const origin=this.rendererEpochOffset;
     const diff=(a:number|undefined,b:number|undefined)=>a===undefined||b===undefined?null:b-a;
     const rendererSendEpoch=s.dispatchedAt===undefined?undefined:origin+s.dispatchedAt;
     const effectEnd=(s.goal?.kind==='exchange'||s.goal?.kind==='letGo')?input?.tickEndEpochMs:effectPose?.committedEpochMs||undefined;
-    const readyField=f.fieldRevision===null?undefined:this.fieldAppliedAt.get(f.fieldRevision);
-    return {consumedRevision:input?.revision??null,owedTicks:input?.owedTicks??null,poseRevision:source,fieldRevision:f.fieldRevision,
+    const readyField=fieldRevision===null?undefined:this.fieldAppliedAt.get(fieldRevision);
+    return {consumedRevision:input?.revision??null,owedTicks:input?.owedTicks??null,poseRevision:source,fieldRevision,
       stamps:{inputAt:s.inputAt,firstIntentAt,intentAt:s.at,dispatchAt:s.dispatchedAt,input,pose:publication,drawnPose,field,
         fieldAppliedAt:readyField,poseAdmittedAt:admittedAt,frameStartedAt:f.frameStartedAt,submittedAt:f.at,fenceAt:f.fenceAt},
       hops:{
@@ -700,8 +703,8 @@ export class EpisodeResponseMeter {
         const cutRevision=firstCut?.revision;
         if((cuttingGoal(s)||this.native)&&cutRevision!=null){
           miss='removal without a settled wall fence';
-          const drawn=fenced.find(f=>f.at>=s.at&&f.poseRevision>=cutRevision&&f.fieldRevision!==null&&
-            f.fieldRevision>=cutRevision&&(f.wallRevision!=null&&f.wallRevision>=cutRevision||
+          const drawn=fenced.find(f=>f.at>=s.at&&f.poseRevision>=cutRevision&&
+            (drawnField(f)??-1)>=cutRevision&&(f.wallRevision!=null&&f.wallRevision>=cutRevision||
               !firstCut?.removedSubSamples&&f.wallRevision===undefined&&(f.removal?.revision??-1)>=cutRevision));
           if(drawn)add(drawn,'removal',cutRevision);
         }
@@ -709,7 +712,7 @@ export class EpisodeResponseMeter {
           const revision=liquid.revision;
           miss='liquid effect without a changed settled liquid surface';
           const prior=lastMatching(fenced,f=>f.at<s.at&&!!f.liquid)?.liquid;
-          const drawn=prior&&fenced.find(f=>f.at>=s.at&&f.fieldRevision!=null&&f.fieldRevision>=revision&&
+          const drawn=prior&&fenced.find(f=>f.at>=s.at&&(drawnField(f)??-1)>=revision&&
             f.liquid&&f.liquid.revision>=revision&&f.liquid.drawn!==prior.drawn);
           if(drawn)add(drawn,'liquid',revision);
         }
@@ -720,8 +723,7 @@ export class EpisodeResponseMeter {
           (e.status==='accepted'||e.status==='partial'));
         if(heat){
           const revision=heat.revision!;
-          const drawn=fenced.find(f=>f.at>=s.at&&f.fieldRevision!=null&&f.fieldRevision>=revision&&
-            (f.contentRevision==null||f.contentRevision>=revision));
+          const drawn=fenced.find(f=>f.at>=s.at&&(drawnField(f)??-1)>=revision);
           if(ms===null){
             miss='heat effect without a completed frame of its tick';
             if(drawn){add(drawn,'heat',revision);addFirst(drawn,'heat',revision);}
@@ -818,6 +820,11 @@ export class EpisodeResponseMeter {
       const hiddenWithdraw=this.native&&kind==='withdraw'&&!!before&&before.inserted&&!!drawnBefore&&!drawnBefore.visible&&!drawnBefore.inView;
       // R2: a steer or exchange of a parked tool (not inserted before or after, as the engine accepted it) moves a tool the surgeon
       // view deliberately does not draw ('hidden mesh'). Nothing in view can change: outside the view, not a display miss.
+      // The same for a steer whose tool stayed wholly out of the picture: the accepted hand was installed, and in every completed frame of the
+      // input no vertex of its mesh was inside the view.
+      const steerFrames=this.native&&(kind==='steer'||kind==='move')&&firstPoseEffect?.revision!=null?fenced.filter(f=>f.at>=s.at&&f.slots?.[slot]&&
+        f.poseRevision>=firstPoseEffect.revision!&&inWindow(this.poses.get(f.poseRevision)?.pose)):[];
+      const steerOutside=steerFrames.length>0&&steerFrames.every(f=>f.slots![slot].hidden==='tip off screen'&&f.slots![slot].inView===false);
       const parkedHidden=this.native&&!!before&&!before.inserted&&engineEffects.some(e=>e.acceptedHand)&&
         engineEffects.every(e=>!e.acceptedHand?.inserted)&&fenced.some(f=>f.at>=s.at&&f.slots?.[slot]?.hidden==='hidden mesh');
       const stopped=this.native&&engineEffects.length>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT'&&
@@ -832,6 +839,7 @@ export class EpisodeResponseMeter {
         stoppedBefore?{classification:'cancelled',reason:'EPISODE_STOPPED: the session stopped (Reset or leave) before the engine applied it'}:
         alreadyWithdrawn?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn, so nothing could change'}:
         hiddenWithdraw?{classification:'outside-view',reason:'the tool was not drawn when it was withdrawn (hidden mesh, not in view), so nothing in view could change'}:
+        steerOutside?{classification:'outside-view',reason:'the tool moved wholly outside the view (tip and mesh off screen in every completed frame)'}:
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
@@ -853,7 +861,11 @@ export class EpisodeResponseMeter {
       if(!response&&heatResponse&&cuttingGoal(s))response=heatResponse;
       if(this.native&&response)engineResponse.push(response);
       const responseEvidence=response?{classification:'applied',reason:'first presented engine change: '+response.via}:
-        fieldOrCardEvidence.classification==='applied'?{classification:'unexplained',reason:'no directed stroke or field effect'}:fieldOrCardEvidence;
+        fieldOrCardEvidence.classification!=='applied'?fieldOrCardEvidence:
+        // The tissue carried an applying tool, against or across the asked direction, and every tick says why it removed nothing.
+        cuttingGoal(s)&&engineEffects.length>0&&engineEffects.every(effect=>!cutsMaterial(effect)&&!!effect.noRemovalReason)?
+          {classification:'no-effect-by-law',reason:engineEffects[0].noRemovalReason!}:
+        {classification:'unexplained',reason:'no directed stroke or field effect'};
       commandEvidence.push({...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
         fieldOrCardMs:earlier?.ms??firstMs,fieldOrCardEvidence,
         ...(this.hasInputEffects?{classificationEvidence,firstVisibleEvidence,engineEffects}:{}),

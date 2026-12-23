@@ -133,8 +133,9 @@ if (mode === 'record') {
     let window = 1, begun = performance.now(), measuring = null;
     const offset = () => performance.now() - begun;
     const startMeasure = async () => {
-      const at = await js(`(()=>{const m=window.__r1={frames:[],fences:[]};
-        document.addEventListener('anatomy-frame',e=>{const d=e.detail;m.frames.push([d.at,d.cpuMs??null,d.engineFrame?.poseRevision??null,d.renderStages??null]);});
+      const at = await js(`(()=>{const m=window.__r1={frames:[],fences:[],gpu:[]};
+        document.addEventListener('anatomy-frame',e=>{const d=e.detail;m.frames.push([d.at,d.cpuMs??null,d.engineFrame?.poseRevision??null,d.renderStages??null,d.serial,d.episodeContent?.revision??null,d.submittedAt]);});
+        document.addEventListener('anatomy-gpu-time',e=>{if(e.detail.completed!==false)m.gpu.push([e.detail.serial,e.detail.milliseconds]);});
         document.addEventListener('anatomy-gpu',e=>{if(e.detail.completed!==false)m.fences.push([e.detail.completionAt,e.detail.serial]);});
         return performance.now();})()`);
       if (cpuProfile) {
@@ -157,6 +158,7 @@ if (mode === 'record') {
       void sample(); memoryTimer = setInterval(() => void sample(), 10000);
       console.log('replay measuring from', fromS, 's at replay offset', (offset() / 1000).toFixed(1), 's');
     };
+    const sent = [];   // [revision, epoch ms] of each measured UNIT, for its time to a completed frame
     let pacing = false, started = false, memoryTimer = null;
     for (const rec of all) {
       const recordedS = rec.ms / 1000;
@@ -193,6 +195,7 @@ if (mode === 'record') {
           if (waitedOnce && measuring) { report.creditWaits++; report.creditWaitMs += performance.now() - waited; }
           replaying.outstanding.add(rec.json.seq);
         }
+        if (rec.json.kind === 'unit' && measuring) sent.push([rec.json.seq, wall()]);
         const bytes = replaceAll(Buffer.from(rec.data), oldId, newId);
         const shift = wall() - (recordedEpoch + rec.ms);
         const baseHeader = (32 + bytes.readUInt16LE(20) + 7) & ~7;
@@ -226,6 +229,13 @@ if (mode === 'record') {
       const poses=new Set(frames.map(f=>f[2]).filter(v=>v!==null));
       return {seconds:(t1-t0)/1000,completed:fences.length,fps:fences.length/((t1-t0)/1000),windows,submitted:frames.length,distinctPoses:poses.size,
         frameCpuMsPerS:cpu.reduce((a,b)=>a+b,0)/((t1-t0)/1000),stages,longTasks:h.longTasks.filter(t=>t.at>=t0&&t.at<t1).reduce((a,t)=>a+t.ms,0)/((t1-t0)/1000)};})()`);
+    // Each UNIT's time from its delivery to the first completed frame that draws its poses, and its field content.
+    Object.assign(report.page, await js(`(()=>{const m=window.__r1,sent=${JSON.stringify(sent)},done=new Map(m.fences.map(([at,serial])=>[serial,at]));
+      const rows=m.frames.map(f=>({pose:f[2],content:f[5],start:f[0],submit:f[6],done:done.get(f[4])})).filter(f=>f.done!==undefined);
+      const stat=a=>{a=a.filter(Number.isFinite).sort((x,y)=>x-y);const q=p=>a[Math.min(a.length-1,Math.floor(a.length*p))];return {n:a.length,p50:q(.5),p95:q(.95),p99:q(.99),max:a.at(-1)};};
+      const to=key=>stat(sent.map(([seq,at])=>{const f=rows.find(r=>r[key]!==null&&r[key]>=seq);return f?f.done+performance.timeOrigin-at:NaN;}));
+      return {unitToDrawnPose:to('pose'),unitToDrawnContent:to('content'),submitToFence:stat(rows.map(r=>r.done-r.submit)),
+        gpuMs:stat(m.gpu.map(g=>g[1])),fenceToNextFrame:stat(rows.slice(1).map((r,i)=>r.start-rows[i].done))};})()`));
     report.unitsPerS = report.units / report.page.seconds;
     // Least-squares MiB/min after the first 60 s of the measured stretch (warm-up), per series.
     const slope = key => { const rows = measuring.memory.filter(r => r.s >= 60 && Number.isFinite(r[key])); if (rows.length < 3) return null;

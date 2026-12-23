@@ -123,6 +123,23 @@ test('the tool is drawn at the engine pose; interpolation is labelled and never 
   assert.deepEqual(track.drawn('right',5000,true).position,[0,0,4]);  // clamped at the newest engine pose
 });
 
+test('a session record waits for the drawn answer of an input given just before it is read',async t=>{
+  const h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]},log={sent:[],fields:[],rates:[],poses:[],refused:0};
+  const s={poses:[],fences:[],stale:[],held:[],poseHolds:[]},run={id:'a',log,meter:new EpisodeResponseMeter(log,{},'a'),poses:{newest:{inputSeq:4,quantum:9}}};
+  run.meter.native=true;
+  const pages=new SessionTrace(tmpdir(),code=>runInNewContext(code,{performance,setTimeout,window:{__episodeHarness:h,__sandboxSession:s},__resectionlabEpisode:run}),[]);
+  t.after(()=>pages.close());
+  log.sent.push({command:'setGoal',slot:'right',seq:5,at:0},{command:'episodeAck',seq:6});
+  h.completedPose={episodeId:'earlier',revision:900};
+  let read=false;const written=pages.write('before reset 1').then(()=>{read=true;});
+  await new Promise(done=>setTimeout(done,20));assert.equal(read,false,'the engine has not applied the last input');
+  run.poses.newest={inputSeq:5,quantum:10};h.completedPose={episodeId:'a',revision:9};
+  await new Promise(done=>setTimeout(done,20));assert.equal(read,false,'its tick is not drawn yet');
+  h.completedPose={episodeId:'a',revision:11};
+  await written;
+  await pages.write();   // a periodic page never waits
+});
+
 test('session trace joins a resumed episode once, keeping late rates and ordered evidence across Reset', async t=>{
   const h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
   const s={poses:[],fences:[],stale:[],held:[],poseHolds:[]};
@@ -871,6 +888,49 @@ test('R2: a bipolar apply that moved only passively answers the engine-response 
   quiet.effect({electricalJ:0,movedMm:.017,acceptedHand});
   quiet.draw(1,1,{position:[0,0,.017],active:true,inserted:true},{visible:true,inView:true});
   assert.deepEqual(quiet.meter.summary().engineResponse,[]);
+});
+
+test('a cutting tool the tissue carried against the asked direction answers with the reason it removed nothing',()=>{
+  const answer=reason=>{
+    const {meter,effect,draw}=nativeMeter('steer',{apply:true,velocityMmPerSecond:[0,0,5]});
+    const acceptedHand={instrument:'cusa',position:[0,0,-.1],quaternion:[0,0,0,1],active:false,inserted:true};
+    effect({movedMm:.1,acceptedHand,...reason&&{noRemovalReason:reason}});
+    draw(1,1,{position:[0,0,-.1],inserted:true},{visible:true,inView:true});
+    return meter.summary().commandEvidence[0].responseEvidence;
+  };
+  assert.deepEqual(answer('NO_TISSUE_IN_CUTTING_REGION'),{classification:'no-effect-by-law',reason:'NO_TISSUE_IN_CUTTING_REGION'});
+  assert.equal(answer(null).classification,'unexplained');  // without a stated reason it stays open
+});
+
+test('a cut is drawn with the completed content of its revision, also while a newer unit already waits',()=>{
+  const {meter,effect}=nativeMeter('steer');
+  effect({removedSubSamples:4,movedMm:.1});
+  const finish=(serial,content,settled,wall)=>{
+    meter.frame(serial,{episodeId:'ep',at:serial*25-5,poseRevision:1,fieldRevision:settled,contentRevision:content,wallRevision:wall,geometryStale:true,slots:{},removal:null});
+    meter.fence(serial,serial*25);
+  };
+  finish(1,null,null,1);      // stale, and no evidence of what was drawn
+  finish(2,0,null,1);         // complete, but an older revision
+  finish(3,1,null,0);         // its content without its wall
+  assert.equal(meter.summary().measured,0);
+  finish(4,1,null,1);
+  finish(5,1,1,1);            // settled later: not the first completed frame that drew it
+  const [match]=meter.summary().matches;
+  assert.deepEqual([match.effect,match.ms,match.timing.fieldRevision],['removal',100,1]);
+});
+
+test('a steer whose tool never reaches the picture is outside the view, one drawn in part is not',()=>{
+  const classOf=inView=>{
+    const {meter,effect,draw}=nativeMeter('steer');
+    effect({movedMm:.125});
+    const accepted={position:[0,0,.125],inserted:true};
+    draw(1,1,accepted,{visible:false,hidden:'tip off screen',inView:false});
+    draw(2,1,accepted,{visible:false,hidden:'tip off screen',inView});
+    return meter.summary().commandEvidence[0].firstVisibleEvidence.classification;
+  };
+  assert.equal(classOf(false),'outside-view');
+  assert.equal(classOf(true),'applied');
+  assert.equal(classOf(undefined),'unexplained','no evidence about the mesh is not evidence of absence');
 });
 
 test('R2: a steer of a parked tool that the surgeon view does not draw is outside the view, an inserted one stays a display miss',()=>{

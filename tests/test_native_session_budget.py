@@ -165,6 +165,28 @@ def test_physical_effect_clock_starts_at_the_input_in_contact_and_at_the_effect_
     assert budget.physical_effect_ms(heat, 'tool motion, in view') == 70.0
 
 
+def test_clocks_are_reported_by_activity_beside_what_they_leave_out_and_every_outcome():
+    ms = {'intent': 1.0, 'dispatch': 0.0, 'ipc': 1.0, 'mailbox': 8.0, 'tick': 20.0}
+    contact = {'kind': 'cut', 'episode': 'e', 'seq': 1, 'effect': 'removal', 'ms': {**ms, 'effect': 0.0, 'effectToFence': 40.0, 'total': 70.0}}
+    approach = {'kind': 'cut', 'episode': 'e', 'seq': 2, 'effect': 'removal', 'ms': {**ms, 'effect': 700.0, 'effectToFence': 60.0, 'total': 790.0}}
+    moved = {'kind': 'move', 'episode': 'e', 'seq': 2, 'effect': 'move', 'ms': {**ms, 'effect': 0.0, 'total': 110.0}}
+    commands = {('e', 1): {'kind': 'steer', 'first': {'removedSubSamples': 3}}, ('e', 2): {'kind': 'steer', 'first': {}}}
+    inputs = [{'episode': 'e', 'seq': 1, 'kind': 'steer', 'responseClassification': 'applied'},
+              {'episode': 'e', 'seq': 2, 'kind': 'steer', 'responseClassification': 'applied'},
+              {'episode': 'e', 'seq': 3, 'kind': 'move', 'responseClassification': 'unexplained', 'responseEvidence': 'no frame'}]
+    report = budget.clock_report([contact, moved], [contact, approach], commands, inputs)
+    assert {k: (v['n'], v['p95'], v['over100']) for k, v in report['clock1ToolResponse'].items()} == {
+        'all': (2, 110.0, 1), 'cut, already in contact': (1, 70.0, 0), 'tool motion, in view': (1, 110.0, 1)}
+    assert {k: v['p95'] for k, v in report['clock2PhysicalEffect'].items()} == {
+        'all': 70.0, 'cut, already in contact': 70.0, 'cut, approaching': 60.0}
+    assert (report['clock2FirstContact']['p95'], report['clock2InContact']['p95']) == (60.0, 70.0)
+    assert report['approachTravel']['p95'] == 700.0
+    assert report['acknowledgement'] == {'n': 2, 'p50': 30.0, 'p95': 30.0, 'p99': 30.0, 'over100': 0}
+    assert [(row['outcome'], row['n']) for row in report['outcomes']] == [('applied', 2), ('unexplained', 1)]
+    text = budget.clock_text('run', report)
+    assert 'approach travel' in text and '1 move unexplained: no frame (seq 3, e)' in text
+
+
 def test_stale_frames_are_classified_by_the_wall_at_the_drawn_pose():
     trace = {'latency': {'episodes': [{
         'native': [{'frames': [{'revision': 10, 'wallRevision': 8}, {'revision': 11, 'wallRevision': 11},
