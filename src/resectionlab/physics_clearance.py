@@ -20,7 +20,9 @@ Nothing here changes a physical law or writes to a world.
 """
 from __future__ import annotations
 
+import contextlib
 import math
+import time
 import weakref
 
 import numpy as np
@@ -421,11 +423,31 @@ def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM):
 # * touch-free: soft material (brain, tumour, scalp), where it lies now, limits too once the tool overlaps it by more than the contact skin
 #   (``TOUCH_SKIN_MM``), except within ``FREEDOM_SPARE_MM`` of the target: where the instrument can work without leaning on tissue. This is the closer
 #   analogue of the paper's fixed cadaver corridor, and the reading that a retraction or a removal changes.
-# Moved flaps are met by neither (contact does not meet them).
+# Moved flaps are met by neither (contact does not meet them). Every instrument is its real solid: a capsule thinner than the tolerance is not skipped.
 FREEDOM_HEIGHT_MM = 10.
 FREEDOM_MAX_DEG = 80.
 FREEDOM_STEP_DEG = 5.
 FREEDOM_SPARE_MM = 3.
+# The thinnest query capsule: samples stand .25 mm apart, so none is farther than .217 mm from any point and a thinner one could slip between them.
+FREEDOM_PROBE_MM = .22
+
+
+def _sample_points(geometry, cells, masks):
+    """``(points, row)``: the set samples of each cell's 4 x 4 x 4 mask where they rest (RAS mm), and which of ``cells`` each belongs to."""
+    affine = np.asarray(geometry.affine, float)
+    row, sub = np.nonzero((masks[:, None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1))
+    ijk = np.stack(np.unravel_index(cells, geometry.shape), axis=1)
+    offset = (np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / SUB_SAMPLES - .5
+    return (ijk[row] + offset) @ affine[:3, :3].T + affine[:3, 3], row
+
+
+def _met(geometry, points, cells, a, b, radius, target, axis):
+    """``{(region, part)}`` of the samples inside the capsule; ``part`` by the closest point of its axis, as ``tool_contacts`` names it."""
+    ab = b - a
+    closest = a + np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0., 1.)[:, None] * ab
+    inside = np.linalg.norm(points - closest, axis=1) <= radius
+    at_tip = (target - closest) @ axis <= TIP_MM
+    return {(region_name(geometry, cell), part) for part, chosen in (('tip', at_tip), ('shaft', ~at_tip)) for cell in np.unique(cells[inside & chosen])}
 
 
 class _SoftNow:
@@ -445,11 +467,9 @@ class _SoftNow:
 
     def _place(self, cells, masks):
         """Each cell's retained samples, deformed, without those within ``FREEDOM_SPARE_MM`` of the target."""
-        shape, affine = self.geometry.shape, np.asarray(self.geometry.affine, float)
-        row, sub = np.nonzero((masks[:, None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1))
+        shape = self.geometry.shape
+        points, row = _sample_points(self.geometry, cells, masks)
         ijk = np.stack(np.unravel_index(cells, shape), axis=1)
-        offset = (np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / SUB_SAMPLES - .5
-        points = (ijk[row] + offset) @ affine[:3, :3].T + affine[:3, 3]
         labels = np.asarray(self.geometry.labels).ravel()[cells]
         for region, ids, size, active in self.regions:
             elements = np.ravel_multi_index((ijk // size).T, tuple((np.array(shape) + size - 1) // size))
@@ -460,8 +480,8 @@ class _SoftNow:
         for n, cell in enumerate(cells):
             self.placed[int(cell)] = points[keep & (row == n)]
 
-    def cells_inside(self, a, b, radius):
-        """The cells with a sample now inside the capsule."""
+    def samples_near(self, a, b, radius):
+        """``(points, cells)``: where the samples now are of every cell that may reach into the capsule."""
         solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius + self.pad}
         cells, masks = self.grid.samples_inside(solid, self.names)
         cells, masks = np.asarray(cells, np.int64), np.asarray(masks, np.uint64)
@@ -472,13 +492,9 @@ class _SoftNow:
         if new.any():
             self._place(cells[new], masks[new])
         if not len(cells):
-            return []
+            return np.zeros((0, 3)), cells
         points = [self.placed[int(c)] for c in cells]
-        owner = np.repeat(cells, [len(p) for p in points])
-        points = np.concatenate(points)
-        ab = b - a
-        t = np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0., 1.)
-        return np.unique(owner[np.linalg.norm(points - a - t[:, None] * ab, axis=1) <= radius])
+        return np.concatenate(points), np.repeat(cells, [len(p) for p in points])
 
 
 def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, others, soft=None):
@@ -486,33 +502,34 @@ def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, othe
     pose = {'position': list(target), 'quaternion': quaternion_about(axis, roll).tolist()}
     rows = _tool_solid(scene.posed_tool(instrument, pose, float(scene.tool_shape(instrument)['defaultAperture'])))
     grid = getattr(world, 'grid', None)
-    found = set()
+    found, target = set(), np.asarray(target, float)
+
+    def capsules(tolerance):
+        # A sample inside the thinner capsule lies deeper than the tolerance in the tool's own; a part thinner than that is still asked along its axis.
+        for row in rows:
+            if row[6] > 0.:
+                yield row[:3], row[3:6], max(float(row[6]) - tolerance, min(float(row[6]), FREEDOM_PROBE_MM))
+
     if grid is not None:
         stiff = [c for c in STIFF_CLASSES if c in grid.material_classes]
-        for row in rows:
-            radius = float(row[6]) - ROUTE_PENETRATION_MM   # a sample inside this thinner capsule lies deeper than the tolerance in the tool's own
-            if radius <= 0.:
-                continue
-            a, b = row[:3], row[3:6]
-            cells, _ = grid.samples_inside({'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius}, stiff)
-            for cell in np.asarray(cells, np.int64):
-                if hasattr(grid, 'owner') and grid.owner(int(cell)):
-                    continue
-                part = 'tip' if float(np.dot(np.asarray(target) - (a + b) / 2., axis)) <= TIP_MM else 'shaft'
-                found.add((region_name(geometry, cell), part))
+        for a, b, radius in capsules(ROUTE_PENETRATION_MM):
+            cells, masks = grid.samples_inside({'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius}, stiff)
+            cells, masks = np.asarray(cells, np.int64), np.asarray(masks, np.uint64)
+            if hasattr(grid, 'owner') and len(cells):
+                free = np.array([not grid.owner(int(c)) for c in cells], bool)
+                cells, masks = cells[free], masks[free]
+            if len(cells):
+                points, row = _sample_points(geometry, cells, masks)
+                found |= _met(geometry, points, cells[row], a, b, radius, target, axis)
     if soft is not None:
-        for row in rows:
-            radius = float(row[6]) - TOUCH_SKIN_MM
-            if radius <= 0.:
-                continue
-            a, b = row[:3], row[3:6]
-            part = 'tip' if float(np.dot(np.asarray(target) - (a + b) / 2., axis)) <= TIP_MM else 'shaft'
-            for cell in soft.cells_inside(a, b, radius):
-                found.add((region_name(geometry, cell), part))
+        for a, b, radius in capsules(TOUCH_SKIN_MM):
+            points, cells = soft.samples_near(a, b, radius)
+            if len(cells):
+                found |= _met(geometry, points, cells, a, b, radius, target, axis)
     for name, other in others:
         gap = rows_gap(rows, other)
         if gap < 0.:
-            found.add((name, 'tip' if rows_gap(_near_tip(rows, np.asarray(target), axis), other) <= gap + 1e-6 else 'shaft'))
+            found.add((name, 'tip' if rows_gap(_near_tip(rows, target, axis), other) <= gap + 1e-6 else 'shaft'))
     return [{'what': what, 'part': part} for what, part in sorted(found)]
 
 
@@ -523,7 +540,8 @@ def surgical_freedom(scene, geometry, world, slot, instrument, target, approach_
     At each of ``azimuths`` (a multiple of 4) about the approach the shaft is leaned from it, in ``FREEDOM_STEP_DEG`` steps then by bisection, to the largest
     angle it reaches without a limit (``_freedom_limits``), at most ``FREEDOM_MAX_DEG``. Azimuth 0 leans the handle anterior (superior when the approach is
     along that line). Returns ``{'defined': False, 'blockedBy'}`` when the tool cannot stand on the target along the approach itself, else
-    ``{'defined': True, 'volumeMm3'`` (cone of height 10 mm), ``'angleOfAttackDeg'`` (anteroposterior: azimuths 0 and 180; mediolateral: 90 and 270),
+    ``{'defined': True, 'volumeMm3'`` (cone of height 10 mm), ``'angleOfAttackDeg'``: ``{'reference': 'anterior' | 'superior', 'alongReference',
+    'acrossReference'}``, the angle swept in the plane of the approach and that reference (azimuths 0 and 180) and in the plane across it (90 and 270),
     ``'directions': [{'azimuthDeg', 'leanDeg', 'limit'}]}``; an empty ``limit`` is a direction still free at ``FREEDOM_MAX_DEG``.
     """
     if azimuths < 4 or azimuths % 4:
@@ -586,8 +604,10 @@ def surgical_freedom(scene, geometry, world, slot, instrument, target, approach_
     volume = area * height / 3. * (FREEDOM_HEIGHT_MM / height) ** 3
     lean = [d['leanDeg'] for d in directions]
     quarter = azimuths // 4
+    reference = 'anterior' if forward[1] else 'superior'
     return {'defined': True, 'volumeMm3': round(float(volume), 1),
-            'angleOfAttackDeg': {'anteroposterior': round(lean[0] + lean[2 * quarter], 1), 'mediolateral': round(lean[quarter] + lean[3 * quarter], 1)},
+            'angleOfAttackDeg': {'reference': reference, 'alongReference': round(lean[0] + lean[2 * quarter], 1),
+                                 'acrossReference': round(lean[quarter] + lean[3 * quarter], 1)},
             'directions': directions}
 
 # --- any physical surface: the pointed place as the working point (unit W1) ---------------------------------------------------------
@@ -1468,13 +1488,14 @@ def choose_stroke(scene, world, slot, labels, parameters, outward=None):
     return None, reason or 'no tissue the cutter can fragment is within reach'
 
 
-def choose_stroke_native(runner, slot, parameters, outward=None, attempts=4, goal=None, feed=False):
+def choose_stroke_native(runner, slot, parameters, outward=None, attempts=4, goal=None, feed=False, turn=None, posted=None):
     """``choose_stroke`` answered by the native world itself, on its tick thread at a tick boundary (``Runner.stroke_query``): no copy of the
     world is made. The candidate axes are made here, with NumPy, from the hand's pose in the newest frame; the world answers ``stale`` with
     its pose when the hand has moved since, and the axes are made again (``attempts`` times). Returns ``(answer, reason, report)`` with the answer
     of ``choose_stroke`` and a report of the call, or ``None`` when the world cannot answer (no entry point, an answer within a nanometre of a
     decision, or a hand that keeps moving): the caller then restores a copy and asks ``choose_stroke``. With ``goal`` the world also starts a
-    clear stroke at that boundary (``Runner.stroke_query``); the report then has the goal's native ``inputSeq`` and its ``end``."""
+    clear stroke at that boundary; ``posted`` is called with the goal's native sequence, inside ``turn`` (a lock), which is held for one
+    boundary at a time and never while axes are made. The report then has the stroke's ``end`` and ``heldMs``, the longest hold."""
     if not hasattr(runner, 'stroke_query'):
         return None
     amplitude, aspiration = parameters.get('amplitude'), parameters.get('aspiration')
@@ -1482,19 +1503,25 @@ def choose_stroke_native(runner, slot, parameters, outward=None, attempts=4, goa
     if frame is None:
         return None
     hand = next(h for h in frame['hands'] if h['slot'] == slot)
-    instrument, position, quaternion = hand['instrument'], list(hand['position']), list(hand['quaternion'])
+    instrument, position, quaternion, held = hand['instrument'], list(hand['position']), list(hand['quaternion']), 0.
     for attempt in range(attempts):
         shaft = shaft_axis(quaternion)
         tried = [(axis, tilt) for axis, tilt in approaches(-shaft, tilts=STROKE_TILTS)
                  if not (tilt and outward is not None and -axis @ outward < math.cos(math.radians(max(TILTS_DEG))))]
         quaternions = [quaternion_about(axis, quaternion) for axis, _ in tried]
-        answer = runner.stroke_query(slot, instrument, position, quaternion, shaft.tolist(),
-                                     None if amplitude is None else float(amplitude), None if aspiration is None else float(aspiration),
-                                     np.array([axis for axis, _ in tried]), np.array(quaternions), np.array([float(tilt) for _, tilt in tried]),
-                                     *(() if goal is None else (goal, feed)))
+        request = (slot, instrument, position, quaternion, shaft.tolist(),
+                   None if amplitude is None else float(amplitude), None if aspiration is None else float(aspiration),
+                   np.array([axis for axis, _ in tried]), np.array(quaternions), np.array([float(tilt) for _, tilt in tried]),
+                   *(() if goal is None else (goal, feed)))
+        with turn or contextlib.nullcontext():
+            began = time.perf_counter()
+            answer = runner.stroke_query(*request)
+            if 'inputSeq' in answer:
+                posted(answer['inputSeq'])
+            held = max(held, (time.perf_counter() - began) * 1e3)
         report = {'nativeMs': round(answer['ms'], 2), 'attempts': attempt + 1, 'cells': answer['cells'], 'builtCells': answer['builtCells'],
                   'gathers': answer['gathers'], 'steps': answer['steps'], 'axesTried': answer['axesTried'], 'phaseMs': [round(v, 2) for v in answer['phaseMs']],
-                  **({'inputSeq': answer['inputSeq'], 'end': list(answer['end'])} if 'inputSeq' in answer else {})}
+                  **({} if goal is None else {'heldMs': round(held, 2)}), **({'end': list(answer['end'])} if 'inputSeq' in answer else {})}
         if answer['status'] == 'stale':
             instrument, position, quaternion = answer['instrument'], list(answer['position']), list(answer['quaternion'])
             continue

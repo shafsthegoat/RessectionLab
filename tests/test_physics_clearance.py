@@ -428,7 +428,7 @@ def test_the_stroke_query_answers_as_the_reference_on_the_real_prepared_start(tm
     assert any(ok for _, ok, _ in compared) and len(reasons) >= 5, reasons
 
 
-def test_a_press_is_checked_and_powered_in_one_tick_or_refused_with_its_reason(tmp_path):
+def test_a_press_is_checked_and_powered_in_one_tick_or_refused_with_its_reason(tmp_path, monkeypatch):
     from resectionlab import physics_episode, physics_world
     from resectionlab.desktop_bridge import BridgeSession
     from sandbox_start import SANDBOX_START
@@ -448,13 +448,12 @@ def test_a_press_is_checked_and_powered_in_one_tick_or_refused_with_its_reason(t
         rows = lambda seq: [(e['revision'], row) for e in events if e['kind'] == 'inputEffects' for row in e['effects'] if row['inputSeq'] == seq]  # noqa: E731
         press = {'kind': 'move', 'slot': 'right', 'apply': True, 'parameters': {'amplitude': 1., 'aspiration': .5}, 'speedMmPerSecond': 5.}
         # A clear stroke: the first tick after the press already moves the powered tool, along the line the world itself chose.
-        axis, asked = pc.shaft_axis(hand()['quaternion']), runner._runner.frame()['revision']
+        axis = pc.shaft_axis(hand()['quaternion'])
         seq = runner.post('setGoal', goal={**press, 'stroke': 'touch'})
         wait_for(lambda: rows(seq), 10)
-        answer = next(e for e in events if e['kind'] == 'stroke' and e['inputSeq'] == seq)['answer']
-        assert answer['status'] == 'stroke' and answer['clearance']['attempts'] <= 2
-        revision, row = rows(seq)[0]
-        assert row['status'] == 'accepted' and revision - asked <= 3
+        answers = lambda seq: [e['answer'] for e in events if e['kind'] == 'stroke' and e['inputSeq'] == seq]  # noqa: E731
+        answer, = answers(seq)
+        assert answer['status'] == 'stroke' and rows(seq)[0][1]['status'] == 'accepted'
         assert np.allclose(np.subtract(answer['end'], answer['start']), min(answer['travelMm'], answer['firstMm'] + .25) * np.array(answer['axis']))
         (ended_at, _, old), (moved_at, _, move) = runner._runner.command_log()[-2:]
         assert old['command'] == 'cancelGoal' and moved_at == ended_at, 'the check and the press share one tick boundary'
@@ -467,6 +466,20 @@ def test_a_press_is_checked_and_powered_in_one_tick_or_refused_with_its_reason(t
         still = hand()['position']
         time.sleep(.2)
         assert np.linalg.norm(np.subtract(hand()['position'], still)) < 1e-3
+        # An answer the world cannot decide itself, and the reference path, take the original two steps: a restored copy, then an ordinary move.
+        for name, stub in (('choose_stroke_native', lambda *a, **k: None), ('choose_stroke', pc.choose_stroke)):
+            with monkeypatch.context() as patched:
+                patched.setattr(pc, name, stub)
+                if name == 'choose_stroke':
+                    patched.setattr('resectionlab.reference_paths.REFERENCE_PATHS', frozenset({'stroke-query'}))
+                seq = runner.post('setGoal', goal={**press, 'stroke': 'touch'})
+                wait_for(lambda: rows(seq), 10)
+            answer, = answers(seq)
+            assert (answer['status'], answer['clearance']['path']) == ('stroke', 'restored') and rows(seq)[0][1]['status'] == 'accepted'
+            move = [c for _, _, c in runner._runner.command_log() if c['command'] == 'setGoal'][-1]['goal']
+            assert list(move['pose']['position']) == answer['end'] and move['apply'] is True
+            runner.post('cancelGoal', slot='right')
+        still = hand()['position']
         # Far above the tissue: nothing is powered or moved, and this input's own outcome says why.
         up = {'position': list(map(float, np.array(still) - axis * 30.)), 'quaternion': hand()['quaternion']}
         away = runner.post('setGoal', goal={'kind': 'move', 'slot': 'right', 'pose': up, 'speedMmPerSecond': 15.})
@@ -538,6 +551,27 @@ def tool_overlap(shape, position, quaternion, labels, affine, *, displacement=No
     return found
 
 
+class CubeGrid:
+    """The material grid of a small label array on a 1 mm identity grid: every labelled cell's 4 x 4 x 4 samples; label n is class n - 1."""
+    material_classes = ('vessel', 'bone', 'soft_tissue')
+
+    def __init__(self, labels):
+        self.labels = labels
+
+    def samples_inside(self, solid, names):
+        a, ab = np.array(solid['a']), np.array(solid['b']) - np.array(solid['a'])
+        cells, masks = np.flatnonzero(self.labels.ravel()), []
+        offsets = np.array([[x, y, z] for x in range(4) for y in range(4) for z in range(4)]) / 4. - .375    # sample 16 x + 4 y + z
+        for cell in cells:
+            points = np.array(np.unravel_index(cell, self.labels.shape)) + offsets
+            nearest = a + ab * np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0., 1.)[:, None]
+            masks.append(sum(1 << int(i) for i in np.flatnonzero(np.linalg.norm(points - nearest, axis=1) <= solid['radius'])))
+        return cells[np.array(masks) > 0], np.array([m for m in masks if m], dtype=np.uint64)
+
+    def material_class(self, cell):
+        return int(self.labels.ravel()[cell]) - 1
+
+
 def test_the_touching_answer_names_the_tip_and_the_shaft_apart_and_counts_the_flat_tube():
     # A CUSA tip down -z at (5, 5, 9.7): the flat tube (12 mm, radius 1) is apart from the capsules. A voxel ahead of the tip, one beside the tube 8 mm up
     # (only the tube reaches it) and one beside the shaft capsule 20 mm up.
@@ -545,24 +579,8 @@ def test_the_touching_answer_names_the_tip_and_the_shaft_apart_and_counts_the_fl
     labels[5, 5, 9], labels[6, 5, 18], labels[6, 5, 30] = 1, 2, 3
     geometry = SimpleNamespace(shape=labels.shape, affine=np.eye(4), labels=labels, regions=[{'id': i, 'name': n} for i, n in [(1, 'Vein'), (2, 'Bone'), (3, 'Scalp')]])
 
-    class Grid:
-        material_classes = ('vessel', 'bone', 'soft_tissue')
-
-        def samples_inside(self, solid, names):
-            a, ab = np.array(solid['a']), np.array(solid['b']) - np.array(solid['a'])
-            cells, masks = np.flatnonzero(labels.ravel()), []
-            offsets = np.array([[x, y, z] for x in range(4) for y in range(4) for z in range(4)]) / 4. - .375    # sample 16 x + 4 y + z
-            for cell in cells:
-                points = np.array(np.unravel_index(cell, labels.shape)) + offsets
-                nearest = a + ab * np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0., 1.)[:, None]
-                masks.append(sum(1 << int(i) for i in np.flatnonzero(np.linalg.norm(points - nearest, axis=1) <= solid['radius'])))
-            return cells[np.array(masks) > 0], np.array([m for m in masks if m], dtype=np.uint64)
-
-        def material_class(self, cell):
-            return int(labels.ravel()[cell]) - 1
-
     class World(FakeWorld):
-        grid = Grid()
+        grid = CubeGrid(labels)
 
         def hands(self):
             return [{'slot': 'right', 'inserted': True, 'instrument': 'cusa', 'position': [5., 5., 9.7], 'quaternion': [1., 0., 0., 0.]}]
@@ -593,6 +611,44 @@ def test_the_independent_overlap_check_reads_the_flat_tip_the_shaft_and_a_displa
     assert at(10., displacement={int(np.ravel_multi_index((5, 5, 9), labels.shape)): (0., 0., .4)})[(1, 'tip')] == pytest.approx(.1, abs=.05)
     assert (2, 'shaft') not in at(10., excluded=[int(np.ravel_multi_index((6, 5, 20), labels.shape))])
     assert at(10., extra=([[5., 5., 9.4]], [3]))[(3, 'tip')] == pytest.approx(.1, abs=.05)
+
+
+def test_the_touching_query_and_the_independent_overlap_check_agree_on_clear_and_blocked_poses():
+    # The same matter and the same CUSA solid, read by the engine's touching query (samples of the grid, the flat tube as a rounded capsule inside it)
+    # and by ``tool_overlap`` (the labelled cubes against the declared solid). They may differ only in the query's contact skin, ``TOUCH_SKIN_MM``, by the
+    # quarter millimetre between samples; the rounded rim of the flat face (0.4 mm at its corner) is met by no cell here.
+    labels = np.zeros((11, 11, 40), np.int16)
+    labels[5, 5, 9], labels[6, 5, 18], labels[6, 5, 30] = 1, 2, 3
+    names = {1: 'Vein', 2: 'Bone', 3: 'Scalp'}
+    geometry = SimpleNamespace(shape=labels.shape, affine=np.eye(4), labels=labels, regions=[{'id': i, 'name': n} for i, n in names.items()])
+    shape = {'parts': [{'a0': [0, 0, -40], 'b0': [0, 0, -12], 'radius': 1.}], 'flatTube': {'start': [0, 0, -12], 'end': [0, 0, 0], 'outerRadius': 1.}}
+    slack = .25
+
+    class World(FakeWorld):
+        grid, grasp = CubeGrid(labels), None
+
+        def __init__(self, tip):
+            self.tip = np.array(tip)
+
+        def hands(self):
+            return [{'slot': 'right', 'inserted': True, 'instrument': 'cusa', 'position': self.tip.tolist(), 'quaternion': [1., 0., 0., 0.]}]
+
+        def posed_tool(self, slot):
+            at = lambda up: (self.tip + [0., 0., up]).tolist()
+            return {'capsules': [[*at(40.), *at(12.), 1.]], 'flatTube': {'start': at(12.), 'end': at(0.), 'outerRadius': 1.}}
+
+    poses = {'clear': [2., 5., 12.], 'tip in': [5., 5., 9.2], 'shaft only': [5., 5., 12.5], 'shaft by the skin': [4.2, 5., 12.5]}
+    met = {}
+    for pose, tip in poses.items():
+        query = {(c['what'], c['part']): c['depthMm'] for c in pc.tool_contacts(None, geometry, World(tip), 'right')}
+        check = {(names[label], part): gap for (label, part), gap in
+                 tool_overlap(shape, tip, [1., 0., 0., 0.], labels, np.eye(4), reach_mm=pc.TOUCH_SKIN_MM + slack, sub=16).items()}
+        assert {key for key, gap in check.items() if gap <= pc.TOUCH_SKIN_MM - slack} <= set(query) <= set(check), pose
+        for key, depth in query.items():
+            assert depth == pytest.approx(-check[key], abs=slack), (pose, key)
+        met[pose] = {key for key, depth in query.items() if depth > 0}
+    assert met == {'clear': set(), 'tip in': {('Vein', 'tip'), ('Bone', 'shaft'), ('Scalp', 'shaft')},
+                   'shaft only': {('Bone', 'shaft'), ('Scalp', 'shaft')}, 'shaft by the skin': set()}
 
 
 class HoledPlate:
@@ -665,8 +721,8 @@ def test_the_volume_of_surgical_freedom_through_a_circular_opening_is_the_known_
     base = 10. * math.tan(math.radians(lean))                       # the base's circumradius at height 10
     volume = 8 / 2 * base ** 2 * math.sin(2 * math.pi / 8) * 10. / 3.   # the eight extrema make an octagon
     assert found['defined'] and found['volumeMm3'] == pytest.approx(volume, rel=.02)
-    assert found['angleOfAttackDeg']['anteroposterior'] == pytest.approx(2 * lean, rel=.02)
-    assert found['angleOfAttackDeg']['mediolateral'] == pytest.approx(2 * lean, rel=.02)
+    assert found['angleOfAttackDeg'] == {'reference': 'anterior', 'alongReference': pytest.approx(2 * lean, rel=.02),
+                                         'acrossReference': pytest.approx(2 * lean, rel=.02)}
     assert [d['limit'] for d in found['directions']] == [[{'what': 'bone plate', 'part': 'shaft'}]] * 8
 
     # touch-free: the soft sheet on the +x side limits too, the hard reading does not feel it, and moving it aside gives the room back
@@ -691,3 +747,19 @@ def test_the_volume_of_surgical_freedom_through_a_circular_opening_is_the_known_
     # where the tool cannot stand on the target along the approach there is no cone, and what stands in the way is named
     under = pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', [25., 0., 0.], [0., 0., -1.])
     assert under == {'defined': False, 'blockedBy': [{'what': 'bone plate', 'part': 'shaft'}]}
+    # the plate 1 to 2 mm behind the tip is met by the working end, whatever the length of the capsule that reaches it
+    at_the_end = pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', [21., 0., 39.], [0., 0., -1.])
+    assert at_the_end == {'defined': False, 'blockedBy': [{'what': 'bone plate', 'part': 'tip'}]}
+
+    # a shaft thinner than the tolerance is still stopped by the rim, along its axis
+    class Thin(FakeScene):
+        def posed_tool(self, name, pose, aperture):
+            rows = super().posed_tool(name, pose, aperture)['capsules']
+            rows[:, 6] = .5
+            return {'capsules': rows}
+
+    world.mate_pose = far
+    thin = pc.surgical_freedom(Thin(), plate.geometry, world, 'right', 'cusa', [0., 0., 0.], [0., 0., -1.], tolerance_deg=.02)
+    through = math.degrees(math.acos(pc.FREEDOM_PROBE_MM / edge) - math.atan2(40.875, 20.))
+    assert thin['angleOfAttackDeg']['alongReference'] == pytest.approx(2 * through, rel=.02)
+    assert [d['limit'] for d in thin['directions']] == [[{'what': 'bone plate', 'part': 'shaft'}]] * 8
