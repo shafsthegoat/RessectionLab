@@ -1098,7 +1098,7 @@ def test_no_fluid_rule_names_an_instrument_or_a_material():
     parts = sorted(physics.glob('fluid_*.hpp'))   # fluid.cpp includes them once each
     assert parts and all(f'#include "{p.name}"' in (physics / 'fluid.cpp').read_text() for p in parts)
     source = '\n'.join(p.read_text() for p in [physics / 'fluid.cpp', *parts])
-    code = re.sub(r'//[^\n]*', '', source)
+    code = re.sub(r'//[^\n]*|^#include[^\n]*', '', source, flags=re.M)   # a part's file name is no rule
     strings = [s.lower() for s in re.findall(r'"([^"\\]*)"', code)]
     materials = {'bone', 'dura', 'brain', 'tumor', 'vessel', 'scalp', 'membrane', 'soft_tissue', 'artery', 'vein'}
     # 'irrigation' is also the hand's 0..1 irrigation parameter (the thermal family reads the same key).
