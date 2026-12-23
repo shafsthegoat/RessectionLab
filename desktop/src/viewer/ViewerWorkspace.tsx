@@ -206,14 +206,14 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const [graphicsLost,setGraphicsLost]=useState(false),[graphicsGeneration,setGraphicsGeneration]=useState(0);
   const [committedSurgical,setCommittedSurgical]=useState<{identity:typeof rendererIdentity;volume:NonNullable<typeof caseData>;interaction:SurgicalInteraction|null}|null>(null);
   const [modelDisplayPending,setModelDisplayPending]=useState(false);
-  // The "preparing" notice appears only when an accepted state has waited longer than PREPARING_NOTICE_MS for its
-  // first frame: in live practice every state is pending for a frame or two (about 45 ms), and a notice drawn for
-  // each would flicker over the field. The pending flag itself (renderer readiness) is unchanged.
+  // The "preparing" notice appears only when no accepted state has been drawn for PREPARING_NOTICE_MS: in live practice
+  // every state is pending for a frame or two (about 45 ms), and a notice drawn for each would flicker over the field.
+  // The pending flag itself (renderer readiness) is unchanged.
   const [preparingNotice,setPreparingNotice]=useState(false);
   useEffect(()=>{
     if(!modelDisplayPending){setPreparingNotice(false);return;}
-    const timer=setTimeout(()=>setPreparingNotice(true),PREPARING_NOTICE_MS);
-    return ()=>clearTimeout(timer);
+    const timer=setInterval(()=>setPreparingNotice(performance.now()-(engine.current?.acceptedFrameAt??0)>=PREPARING_NOTICE_MS),PREPARING_NOTICE_MS);
+    return ()=>clearInterval(timer);
   },[modelDisplayPending]);
   const [modelDisplayError,setModelDisplayError]=useState<string|null>(null);
   const lastCameraFitRequest=useRef(props.cameraFitRequest??0);

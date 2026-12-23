@@ -1204,6 +1204,9 @@ export class VolumeRenderer {
   /** Only a successfully fenced submission may publish its captured request.
    * Never certify a newer pending view with an older frame's completion. */
   private publishedSettledGeometry=false;
+  /** When a completed frame last drew the state accepted at its submission. A running world replaces that state before a slow frame (a moving
+   * view) is fenced, so it is never published, yet the picture keeps up. */
+  acceptedFrameAt=0;
   private publishedEpisodeWall='';
   private finishSurgicalFrame(interaction:SurgicalInteraction|null=this.pendingSurgicalPublication,frameSerial?:number,settledGeometry=false){
     if(!interaction||interaction!==this.pendingSurgicalPublication||this.disposed||this.graphicsLost)return;
@@ -4412,6 +4415,7 @@ export class VolumeRenderer {
           this.publishedEpisodeWall=wallKey;
           this.canvas.dispatchEvent(new CustomEvent('surgical-episode-wall',{bubbles:true,detail:episodeWall}));
         }
+        if(publication&&(publication.preview??publication.view)===renderedView)this.acceptedFrameAt=completionAt;
         this.finishSurgicalFrame(publication,serial,settledGeometry||admittedReady);
       }
       else this.failSurgicalFrame(publication,'The GPU did not complete the requested image frame. Reopen the source before continuing.');
