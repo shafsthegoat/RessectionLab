@@ -326,17 +326,48 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
 
 
 # What a tool is touching: the regions of the world whose occupied samples lie within ``TOUCH_SKIN_MM`` of the posed tool's surface, and the other tools of the field. The
-# card of a hand stopped at contact names them (unit X1: the world's contact report carries flags, not what was met).
+# card of a hand stopped at contact names them (unit X1: the world's contact report carries flags, not what was met), separately for the working end and for the shaft: matter
+# within ``TIP_MM`` of the tip plane, along the shaft, is met by the tip.
 TOUCH_SKIN_MM = .6
+TIP_MM = 3.
+
+
+def _tool_solid(posed):
+    """The posed capsules, and the CUSA's solid flat tube (kept apart from them by the world) as a capsule inside it, rounded at its two ends."""
+    rows = np.asarray(posed['capsules'], float).reshape(-1, 7)
+    tube = posed.get('flatTube')
+    if tube:
+        start, end, radius = np.asarray(tube['start'], float), np.asarray(tube['end'], float), float(tube['outerRadius'])
+        inward = _unit(end - start) * min(radius, .5 * float(np.linalg.norm(end - start)))
+        rows = np.vstack([rows, [*(start + inward), *(end - inward), radius]])
+    return rows
+
+
+def _near_tip(rows, tip, axis):
+    """The parts of the capsules within ``TIP_MM`` of the tip plane."""
+    out = []
+    for row in rows:
+        a, b = row[:3], row[3:6]
+        da, db = float((tip - a) @ axis), float((tip - b) @ axis)
+        if min(da, db) > TIP_MM:
+            continue
+        if da > TIP_MM:
+            a = a + (b - a) * ((da - TIP_MM) / (da - db))
+        elif db > TIP_MM:
+            b = b + (a - b) * ((db - TIP_MM) / (db - da))
+        out.append([*a, *b, row[6]])
+    return np.array(out).reshape(-1, 7)
 
 
 def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM):
-    """``[{'what', 'kind', 'class', 'depthMm', 'samples'}]`` nearest first: the material the ``slot`` hand's tool touches or has reached into (``depthMm`` > 0 is a reach into
-    it by that much, <= 0 the gap to it, within ``skin_mm``), then the other tools of the field closer than ``skin_mm``. Read-only, on the world copy."""
+    """``[{'what', 'part', 'kind', 'class', 'depthMm', 'samples'}]`` nearest first: the material the ``slot`` hand's tool touches or has reached into (``depthMm`` > 0 is a
+    reach into it by that much, <= 0 the gap to it, within ``skin_mm``), then the other tools of the field closer than ``skin_mm``. ``part`` is ``tip`` or ``shaft``
+    (a material met by both appears once for each). Read-only, on the world copy."""
     hand = next(h for h in world.hands() if h['slot'] == slot)
     if not hand['inserted']:
         return []
-    rows = np.asarray(world.posed_tool(slot)['capsules'], float).reshape(-1, 7)
+    rows = _tool_solid(world.posed_tool(slot))
+    tip, axis = np.asarray(hand['position'], float), shaft_axis(hand['quaternion'])
     grid = getattr(world, 'grid', None)
     found = {}
     names = list(getattr(grid, 'material_classes', ())) if grid is not None else []
@@ -348,25 +379,32 @@ def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM):
         ab = b - a
         span = float(ab @ ab)
         solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': float(row[6]) + skin_mm}
-        centres, cells = _occupied_centres(grid, geometry, solid) if grid is not None else (np.zeros((0, 3)), np.zeros(0, np.int64))
+        # Moved flaps are left out: contact does not meet them (``DisplacedBodies``), so they stop nothing.
+        centres, cells = _occupied_centres(grid, geometry, solid, posed_flaps=False) if grid is not None else (np.zeros((0, 3)), np.zeros(0, np.int64))
         if not len(centres):
             continue
         t = np.zeros(len(centres)) if span < 1e-12 else np.clip((centres - a) @ ab / span, 0., 1.)
-        reach = float(row[6]) - np.linalg.norm(centres - (a + ab[None, :] * t[:, None]), axis=1)      # > 0: inside the capsule
+        closest = a + ab[None, :] * t[:, None]
+        reach = float(row[6]) - np.linalg.norm(centres - closest, axis=1)      # > 0: inside the capsule
+        at_tip = (tip - closest) @ axis <= TIP_MM
         for cell in np.unique(cells):
-            mask = cells == cell
-            depth = float(reach[mask].max())
             name = region_name(geometry, cell)
             kind = 'tissue'
             if classify is not None and names:
                 kind = 'stiff' if names[int(classify(int(cell)))] in STIFF_CLASSES else 'soft'
-            entry = found.setdefault(name, {'what': name, 'kind': kind, 'class': kind, 'depthMm': depth, 'samples': 0})
-            entry['depthMm'] = max(entry['depthMm'], depth)
-            entry['samples'] += int(mask.sum())
+            for part, chosen in (('tip', at_tip), ('shaft', ~at_tip)):
+                mask = (cells == cell) & chosen
+                if not mask.any():
+                    continue
+                depth = float(reach[mask].max())
+                entry = found.setdefault((name, part), {'what': name, 'part': part, 'kind': kind, 'class': kind, 'depthMm': depth, 'samples': 0})
+                entry['depthMm'] = max(entry['depthMm'], depth)
+                entry['samples'] += int(mask.sum())
     for name, other in other_tools(scene, world, slot):
         gap = rows_gap(rows, other)
         if gap < skin_mm:
-            found[name] = {'what': name, 'kind': 'tool', 'class': 'tool', 'depthMm': -gap, 'samples': 0}
+            part = 'tip' if rows_gap(_near_tip(rows, tip, axis), other) <= gap + 1e-6 else 'shaft'
+            found[(name, part)] = {'what': name, 'part': part, 'kind': 'tool', 'class': 'tool', 'depthMm': -gap, 'samples': 0}
     return sorted(found.values(), key=lambda c: -c['depthMm'])
 
 
@@ -455,10 +493,10 @@ def displaced_bodies(engine):
     return found
 
 
-def _occupied_centres(grid, geometry, solid):
+def _occupied_centres(grid, geometry, solid, posed_flaps=True):
     """RAS centres of the occupied samples of the material grid inside ``solid``, and the cell of each. The resting samples of a displaced body are left out of the
     grid's (as in ``anatomy_penetration``) and its posed cells, when the scene carries them (``geometry._displaced_bodies``), are added."""
-    flaps = getattr(geometry, '_displaced_bodies', None)
+    flaps = getattr(geometry, '_displaced_bodies', None) if posed_flaps else None
     extra = flaps.samples_inside(geometry, solid) if flaps is not None else None
     cells, masks = grid.samples_inside(solid, None)
     if len(cells) == 0:

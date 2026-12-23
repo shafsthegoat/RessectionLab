@@ -481,6 +481,46 @@ def tool_overlap(shape, position, quaternion, labels, affine, *, displacement=No
     return found
 
 
+def test_the_touching_answer_names_the_tip_and_the_shaft_apart_and_counts_the_flat_tube():
+    # A CUSA tip down -z at (5, 5, 9.7): the flat tube (12 mm, radius 1) is apart from the capsules. A voxel ahead of the tip, one beside the tube 8 mm up
+    # (only the tube reaches it) and one beside the shaft capsule 20 mm up.
+    labels = np.zeros((11, 11, 40), np.int16)
+    labels[5, 5, 9], labels[6, 5, 18], labels[6, 5, 30] = 1, 2, 3
+    geometry = SimpleNamespace(shape=labels.shape, affine=np.eye(4), labels=labels, regions=[{'id': i, 'name': n} for i, n in [(1, 'Vein'), (2, 'Bone'), (3, 'Scalp')]])
+
+    class Grid:
+        material_classes = ('vessel', 'bone', 'soft_tissue')
+
+        def samples_inside(self, solid, names):
+            a, ab = np.array(solid['a']), np.array(solid['b']) - np.array(solid['a'])
+            cells, masks = np.flatnonzero(labels.ravel()), []
+            offsets = np.array([[x, y, z] for x in range(4) for y in range(4) for z in range(4)]) / 4. - .375    # sample 16 x + 4 y + z
+            for cell in cells:
+                points = np.array(np.unravel_index(cell, labels.shape)) + offsets
+                nearest = a + ab * np.clip((points - a) @ ab / max(float(ab @ ab), 1e-12), 0., 1.)[:, None]
+                masks.append(sum(1 << int(i) for i in np.flatnonzero(np.linalg.norm(points - nearest, axis=1) <= solid['radius'])))
+            return cells[np.array(masks) > 0], np.array([m for m in masks if m], dtype=np.uint64)
+
+        def material_class(self, cell):
+            return int(labels.ravel()[cell]) - 1
+
+    class World(FakeWorld):
+        grid = Grid()
+
+        def hands(self):
+            return [{'slot': 'right', 'inserted': True, 'instrument': 'cusa', 'position': [5., 5., 9.7], 'quaternion': [1., 0., 0., 0.]}]
+
+        def posed_tool(self, slot):
+            return {'capsules': [[5., 5., 50., 5., 5., 22., 1.], [5., 5., 10.7, 5., 5., 10.7, 1.]], 'flatTube': {'start': [5., 5., 21.7], 'end': [5., 5., 9.7], 'outerRadius': 1.}}
+
+        grasp = None
+
+    # A moved flap's posed cell at the tip is not listed: contact does not meet it, so it stops nothing.
+    geometry._displaced_bodies = SimpleNamespace(samples_inside=lambda g, solid: (np.array([[5., 5., 10.]]), np.array([np.ravel_multi_index((6, 5, 18), labels.shape)])))
+    found = pc.tool_contacts(None, geometry, World(None, None), 'right')
+    assert {(c['what'], c['part']) for c in found} == {('Vein', 'tip'), ('Bone', 'shaft'), ('Scalp', 'shaft')}
+
+
 def test_the_independent_overlap_check_reads_the_flat_tip_the_shaft_and_a_displaced_cell():
     # 1 mm grid, cell (i, j, k) centred at (i, j, k). The tool points down -z (tip toward smaller k) with its tip at (5, 5, 10).
     labels = np.zeros((11, 11, 30), np.int16)
