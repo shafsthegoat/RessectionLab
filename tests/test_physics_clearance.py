@@ -426,3 +426,73 @@ def test_the_stroke_query_answers_as_the_reference_on_the_real_prepared_start(tm
     assert len(compared) == 10 * 8
     reasons = {why for _, ok, why in compared if not ok}
     assert any(ok for _, ok, _ in compared) and len(reasons) >= 5, reasons
+
+
+# --- an independent check of what a posed tool is on (unit A1): the label grid and the tool's declared solid, no engine contact or query code -------
+TIP_MM = 3.   # the working end: matter within this of the tip plane, along the shaft, is met by the tip; farther back by the shaft
+
+
+def tool_overlap(shape, position, quaternion, labels, affine, *, displacement=None, excluded=(), extra=None, reach_mm=.25, sub=8):
+    """``{(label, 'tip' | 'shaft'): gap}`` of the matter within ``reach_mm`` of the posed tool (mm, negative when the solid overlaps it).
+
+    ``shape``: the declared tool shape (``parts``: capsules in tool coordinates, +z to the tip at the origin; ``flatTube``: the solid flat-ended
+    cylinder of the CUSA). ``labels`` and ``affine``: the scene's grid, each cell a cube sampled ``sub`` times a side and moved by its row of
+    ``displacement`` (``{cell: mm}``). ``excluded`` cells hold nothing (removed, or a flap folded away); ``extra`` ``(centres, labels)`` are the
+    folded flaps where they lie now."""
+    x, y, z, w = np.asarray(quaternion, float) / np.linalg.norm(quaternion)
+    turn = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+    position, affine = np.asarray(position, float), np.asarray(affine, float)
+    parts = [(np.array(p['a0'], float), np.array(p['b0'], float), float(p['radius'])) for p in shape['parts']]
+    flat = shape.get('flatTube')
+
+    def gap(local):
+        out = np.full(len(local), np.inf)
+        for a, b, radius in parts:
+            ab = b - a
+            t = np.clip((local - a) @ ab / max(float(ab @ ab), 1e-12), 0., 1.)
+            out = np.minimum(out, np.linalg.norm(local - a - t[:, None] * ab, axis=1) - radius)
+        if flat:
+            low, high, radius = flat['start'][2], flat['end'][2], flat['outerRadius']
+            along = np.maximum(low - local[:, 2], local[:, 2] - high)
+            across = np.hypot(local[:, 0], local[:, 1]) - radius
+            out = np.minimum(out, np.where((along <= 0) & (across <= 0), np.maximum(along, across), np.hypot(along.clip(0), across.clip(0))))
+        return out
+
+    flat_labels = np.asarray(labels).ravel()
+    cells = np.setdiff1d(np.flatnonzero(flat_labels), np.asarray(excluded, np.int64))
+    centres = np.stack(np.unravel_index(cells, np.shape(labels)), axis=1) @ affine[:3, :3].T + affine[:3, 3]
+    if displacement:
+        centres = centres + np.array([displacement.get(int(c), (0., 0., 0.)) for c in cells])
+    kinds = flat_labels[cells]
+    if extra is not None and len(extra[0]):
+        centres, kinds = np.concatenate([centres, np.asarray(extra[0], float)]), np.concatenate([kinds, np.asarray(extra[1])])
+    half = float(np.linalg.norm(affine[:3, :3], axis=0).max()) * math.sqrt(3.) / 2.
+    near = gap((centres - position) @ turn) <= reach_mm + half
+    offsets = (np.stack(np.meshgrid(*[(np.arange(sub) + .5) / sub - .5] * 3, indexing='ij'), axis=-1).reshape(-1, 3)) @ affine[:3, :3].T
+    found = {}
+    for centre, label in zip(centres[near], kinds[near]):
+        local = (centre + offsets - position) @ turn
+        distance = gap(local)
+        for part, chosen in (('tip', local[:, 2] >= -TIP_MM), ('shaft', local[:, 2] < -TIP_MM)):
+            if chosen.any() and (smallest := float(distance[chosen].min())) <= reach_mm:
+                found[(int(label), part)] = min(smallest, found.get((int(label), part), math.inf))
+    return found
+
+
+def test_the_independent_overlap_check_reads_the_flat_tip_the_shaft_and_a_displaced_cell():
+    # 1 mm grid, cell (i, j, k) centred at (i, j, k). The tool points down -z (tip toward smaller k) with its tip at (5, 5, 10).
+    labels = np.zeros((11, 11, 30), np.int16)
+    labels[5, 5, 9] = 1        # just ahead of the flat tip: its near face is 0.5 mm below the face
+    labels[6, 5, 20] = 2       # beside the shaft, 10 mm behind the tip: the cell's near face is 0.5 mm from the axis, inside the 1 mm radius
+    shape = {'parts': [{'a0': [0, 0, -40], 'b0': [0, 0, -12], 'radius': 1.}], 'flatTube': {'start': [0, 0, -12], 'end': [0, 0, 0], 'outerRadius': 1.}}
+    down = [1., 0., 0., 0.]    # half a turn about x: tool +z is world -z
+    at = lambda z, **kw: tool_overlap(shape, [5., 5., z], down, labels, np.eye(4), sub=16, **kw)
+    found = at(10.)
+    assert (1, 'tip') not in found and found[(2, 'shaft')] == pytest.approx(-.5, abs=.05)
+    assert at(9.7)[(1, 'tip')] == pytest.approx(.2, abs=.05)   # 0.2 mm above the voxel's face at 9.5: within reach, not in
+    assert at(9.4)[(1, 'tip')] < 0
+    assert at(10., displacement={int(np.ravel_multi_index((5, 5, 9), labels.shape)): (0., 0., .4)})[(1, 'tip')] == pytest.approx(.1, abs=.05)
+    assert (2, 'shaft') not in at(10., excluded=[int(np.ravel_multi_index((6, 5, 20), labels.shape))])
+    assert at(10., extra=([[5., 5., 9.4]], [3]))[(3, 'tip')] == pytest.approx(.1, abs=.05)
