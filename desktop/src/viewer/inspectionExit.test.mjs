@@ -17,9 +17,9 @@ test('R2: every hand key ends a cut inspection; camera, pause, mode, Inspect, ha
   assert.equal(endsInspectionKey({code: 'KeyW', repeat: true}), true);
 });
 
-test('R2: the goal sender announces each hand goal and release, and nothing else it posts', () => {
+test('R2: the goal sender announces each hand goal, and not the release that stops one or anything else it posts', () => {
   assert.equal(endsInspectionCommand('setGoal'), true);
-  assert.equal(endsInspectionCommand('cancelGoal'), true);
+  assert.equal(endsInspectionCommand('cancelGoal'), false);
   for (const command of ['episodeAck', 'pauseEpisode', 'resumeEpisode', 'requestView', 'stopEpisode']) assert.equal(endsInspectionCommand(command), false, command);
   const seen = [];
   const listeners = new Map();
@@ -29,10 +29,10 @@ test('R2: the goal sender announces each hand goal and release, and nothing else
   try {
     const sender = new EpisodeGoalSender(() => true, () => 1);
     sender.frame({right: {kind: 'move', slot: 'right', velocityMmPerS: [0, 0, 1]}});   // a steer
-    sender.frame({right: null});                                                     // its release
+    sender.frame({right: null});                                                     // its release: an inspection asked for meanwhile settles
     sender.once({kind: 'exchange', slot: 'left', instrument: 'irrigation'});           // a tray change
     sender.ack(4); sender.send({command: 'pauseEpisode'}); sender.send({command: 'requestView'});
-    assert.deepEqual(seen, [[HAND_INPUT_EVENT, 'right'], [HAND_INPUT_EVENT, 'right'], [HAND_INPUT_EVENT, 'left']]);
+    assert.deepEqual(seen, [[HAND_INPUT_EVENT, 'right'], [HAND_INPUT_EVENT, 'left']]);
     // A refused post (no episode) announces nothing.
     seen.length = 0;
     new EpisodeGoalSender(() => false, () => 1).once({kind: 'hold', slot: 'left'});

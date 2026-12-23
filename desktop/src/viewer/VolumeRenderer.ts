@@ -40,7 +40,7 @@ import {MAX_ENGINE_REFERENCE_BYTES} from './engineImplicitSurface';
 import type {EnginePartitionRequest,EngineSurfaceReference} from './engineImplicitSurface';
 import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
 import {installCropSection,presentFaintTool,presentParkedTool} from './hostSceneDisplay';
-import {occludesWorkingPoint} from '../sandbox.ts';
+import {fillsView,occludesWorkingPoint} from '../sandbox.ts';
 import {SectionCap} from './sectionCap';
 import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
 import {maskCell} from './nativeMaskRows';
@@ -553,7 +553,7 @@ export class VolumeRenderer {
     if(installed.nativeWorldV1){this.requestSurgicalRender(installed);this.drawInstalled(()=>this.posePacket===pose);}
   }
   private refinementStarted=0;
-  private readonly onControlsStart = () => { if (this.flight) { cancelAnimationFrame(this.flight.frame); this.flight = undefined; } this.interaction.start(); };
+  private readonly onControlsStart = () => { if (this.flight) { cancelAnimationFrame(this.flight.frame); this.flight = undefined; this.showInstruments(); } this.interaction.start(); };
   private readonly onControlsEnd = () => {
     this.interaction.end();
     this.refinementStarted=performance.now();
@@ -3920,8 +3920,18 @@ export class VolumeRenderer {
   /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
    * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
   setInstrumentsHidden(hidden: boolean): void {
-    if (this.surgicalGroup) this.surgicalGroup.visible = !hidden;
+    this.instrumentsHidden = hidden;
+    this.showInstruments();
     this.requestRender(false);
+  }
+  private instrumentsHidden = false;
+  /** A flight past an instrument's body draws the instruments again as soon as none of them fills the view, at the latest when it ends. */
+  private showInstruments(): void {
+    if (!this.surgicalGroup) return;
+    const pane = this.panes.anatomy, view = {camera: {position: this.camera.position.toArray(), target: this.controls.target.toArray(), up: this.camera.up.toArray(),
+      verticalFovDeg: this.camera.fov}, pane: {width: pane.clientWidth, height: pane.clientHeight}};
+    this.surgicalGroup.visible = !this.instrumentsHidden && !(this.flight && [...this.surgicalSlots?.values() ?? []].some(({group}) =>
+      fillsView(view, {tip: group.position.toArray(), axis: new THREE.Vector3(0, 0, 1).applyQuaternion(group.quaternion).toArray()})));
   }
   /** Move the camera, target, up and field of view to a state over `ms` (ease in-out); `done` runs once at the end. Any other camera
    * change, a drag or a new flight, ends the flight where it is. */
@@ -3938,8 +3948,8 @@ export class VolumeRenderer {
       this.camera.position.lerpVectors(from.position, to.position, e); this.controls.target.lerpVectors(from.target, to.target, e);
       this.camera.up.lerpVectors(from.up, to.up, e).normalize(); this.camera.fov = from.fov + (to.fov - from.fov) * e;
       this.camera.updateProjectionMatrix(); this.controls.update(); this.requestRender(false); this.updateOperativeLight();
-      if (t < 1) flight.frame = requestAnimationFrame(step);
-      else { this.flight = undefined; this.cameraRestored = true; this.endInteraction(); done?.(); }
+      if (t < 1) { flight.frame = requestAnimationFrame(step); this.showInstruments(); }
+      else { this.flight = undefined; this.showInstruments(); this.cameraRestored = true; this.endInteraction(); done?.(); }
     };
     flight.frame = requestAnimationFrame(step);
   }

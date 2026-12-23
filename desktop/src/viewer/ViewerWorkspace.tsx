@@ -303,12 +303,13 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     let worker:Worker|undefined, generation=0, disposed=false;
     // Never start a late flight over a new gesture, a Reset or a different viewer.
     const cancel=()=>{generation++;};
-    // The camera back to the working view the user left, with the instruments drawn again on the next frame.
+    // The camera back to the working view the user left, with the instruments drawn again as soon as none of them fills the view.
     const returnToWork=(renderer:NonNullable<typeof engine.current>,by:string)=>{
       const previous=inspectReturn.current;
       if(!previous)return;
-      inspectReturn.current=null;renderer.setInstrumentsHidden(false);
+      inspectReturn.current=null;
       renderer.flyCamera(previous.camera,microscopeFov(previous.microscope),600,()=>changeSettings({...latestSettings.current,microscope:previous.microscope,camera:previous.camera}));
+      renderer.setInstrumentsHidden(false);
       report('returned',{by});
     };
     // R2: any hand input ends an inspection, a user who moves a hand sees the tool
@@ -1432,7 +1433,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 …
               </span>
             )}
-            {preparingNotice&&<span className="rl-viewer-preparing" role="status">Preparing requested tissue state · previous accepted display retained</span>}
+            {preparingNotice&&<span className="rl-viewer-preparing" role="status">· preparing tissue</span>}
             {proposalReviewLabel && (
               <span
                 className="rl-viewer-proposal-key"

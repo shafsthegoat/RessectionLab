@@ -6,7 +6,7 @@ const require_=createRequire(import.meta.url);
 import test from 'node:test';
 import {Vector3} from 'three';
 import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardLines,handCardModel,handKeys,handKeysText,
-  occlusionRule,occludesWorkingPoint,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
+  occlusionRule,occludesWorkingPoint,fillsView,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const pane={width:800,height:600};
@@ -139,6 +139,13 @@ test('an instrument between the camera and the working point is drawn faint; one
   // behind the working point (below it, the shaft comes from below): not between the camera and it
   assert.equal(occludesWorkingPoint(view,working,{tip:[0,0,-30],axis:[0,0,1]}),false,'a shaft from behind the working point');
   assert.ok(occlusionRule.radiusFraction<clearanceRule.centreRadiusFraction&&occlusionRule.depthMarginMm>0);
+});
+test('an instrument fills the view only while the camera passes its body',()=>{
+  const eye=cameras.above.position,tool={tip:[0,0,6],axis:[0,0,-1]};
+  const at=(...position)=>({camera:{...cameras.above,position,verticalFovDeg:12},pane});
+  assert.equal(fillsView(at(6,0,130),tool),true,'just beside the handle');
+  assert.equal(fillsView(at(eye[0]+400,0,130),tool),false,'the same tool from far to the side');
+  assert.equal(fillsView({camera:cameras.above,pane},{tip:[0,0,6],axis:[-1,0,-.05]}),false,'a shaft lying in the working view');
 });
 
 // --- the grip of an exposure body ------------------------------------------------------------------------------------------------------

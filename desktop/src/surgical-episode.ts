@@ -217,7 +217,7 @@ export class EpisodeGoalSender {
     const entry:SentCommand={seq:null,at,inputAt:inputAt??at,command:command.command,...extra};
     if(!this.post(command,entry))return null;
     this.sent.push(entry);
-    // R2: a hand's goal or its release ends a cut inspection, so the user sees the tool it moves (viewer/inspectionExit.ts).
+    // R2: a hand's goal ends a cut inspection, so the user sees the tool it moves (viewer/inspectionExit.ts).
     if(endsInspectionCommand(command.command))announceHandInput(entry.slot);
     return entry;
   }

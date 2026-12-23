@@ -938,20 +938,34 @@ export function rankApproaches(slot: string, memory: {last?: HandPose | null; ba
  * `depthMarginMm`) and its image disc overlaps the disc of `radiusFraction` of the pane height around the working point's image, the viewer
  * draws that instrument with its existing faint (ghost) materials, so the tip region is never hidden by it. */
 export const occlusionRule = {fromMm: 0, toMm: 190, stepMm: 5, shaftToMm: 80, shaftHalfWidthMm: 2.5, handleHalfWidthMm: 9, depthMarginMm: 2, radiusFraction: 0.12};
-export function occludesWorkingPoint(view: FieldView, working: readonly number[], hand: {tip: readonly number[]; axis: readonly number[]}): boolean {
-  const basis = microscopeBasis(view.camera), fov = fovOf(view), {width, height} = view.pane;
-  const at = basis && projectToPane(basis, working, fov, width, height);
-  if (!basis || !at || !(height > 0)) return false;
-  const workingDepth = vec(working).sub(basis.position).dot(basis.forward), direction = vec(hand.axis).normalize(), radius = occlusionRule.radiusFraction * height;
+type DrawnHand = {tip: readonly number[]; axis: readonly number[]};
+/** The sections of a drawn instrument in front of the camera and nearer than `beforeMm`: image centre and half-width in pixels. */
+function* drawnSections(view: FieldView, hand: DrawnHand, basis: NonNullable<ReturnType<typeof microscopeBasis>>, beforeMm: number) {
+  const fov = fovOf(view), {width, height} = view.pane, direction = vec(hand.axis).normalize();
   for (let s = occlusionRule.fromMm; s <= occlusionRule.toMm + 1e-9; s += occlusionRule.stepMm) {
     const sample = vec(hand.tip).addScaledVector(direction, -s);
     const depth = sample.clone().sub(basis.position).dot(basis.forward);
-    if (!(depth > 1) || !(depth < workingDepth - occlusionRule.depthMarginMm)) continue;
+    if (!(depth > 1) || !(depth < beforeMm)) continue;
     const pixel = projectToPane(basis, sample.toArray(), fov, width, height);
-    if (!pixel) continue;
-    const half = (s <= occlusionRule.shaftToMm ? occlusionRule.shaftHalfWidthMm : occlusionRule.handleHalfWidthMm) * (height / 2) / Math.tan(fov * Math.PI / 360) / depth;
-    if (Math.hypot(pixel[0] - at[0], pixel[1] - at[1]) < radius + half) return true;
+    if (pixel) yield {pixel, half: (s <= occlusionRule.shaftToMm ? occlusionRule.shaftHalfWidthMm : occlusionRule.handleHalfWidthMm) * (height / 2) / Math.tan(fov * Math.PI / 360) / depth};
   }
+}
+export function occludesWorkingPoint(view: FieldView, working: readonly number[], hand: DrawnHand): boolean {
+  const basis = microscopeBasis(view.camera), {width, height} = view.pane;
+  const at = basis && projectToPane(basis, working, fovOf(view), width, height);
+  if (!basis || !at || !(height > 0)) return false;
+  const workingDepth = vec(working).sub(basis.position).dot(basis.forward), radius = occlusionRule.radiusFraction * height;
+  for (const {pixel, half} of drawnSections(view, hand, basis, workingDepth - occlusionRule.depthMarginMm))
+    if (Math.hypot(pixel[0] - at[0], pixel[1] - at[1]) < radius + half) return true;
+  return false;
+}
+/** Whether an instrument is so near the camera that one section of it covers half the pane's height or more: a camera flight passing it would show
+ * its body and nothing of the field. */
+export function fillsView(view: FieldView, hand: DrawnHand): boolean {
+  const basis = microscopeBasis(view.camera), {width, height} = view.pane;
+  if (!basis || !(height > 0)) return false;
+  for (const {pixel, half} of drawnSections(view, hand, basis, Infinity))
+    if (half > .25 * height && pixel[0] > -half && pixel[0] < width + half && pixel[1] > -half && pixel[1] < height + half) return true;
   return false;
 }
 

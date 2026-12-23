@@ -3,8 +3,8 @@
  * the user had and the instruments are drawn again, so a user never moves a tool they cannot see. Camera-only input (orbit, wheel, pan) keeps it;
  * I and the button still toggle. */
 
-/** The document event the episode's goal sender dispatches for every hand goal it posts (a steer, Bring, tray change, Space, grip, let go,
- * withdraw, or a key's release). */
+/** The document event the episode's goal sender dispatches for every hand goal it posts (a steer, Bring, tray change, Space, grip, let go or
+ * withdraw). */
 export const HAND_INPUT_EVENT = 'operative-hand-input';
 
 type KeyLike = {code: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean; target?: unknown};
@@ -19,9 +19,10 @@ export function endsInspectionKey(event: KeyLike): boolean {
   return /^(Arrow(Up|Down|Left|Right)|Key[WSQEGXFL]|Space)$/.test(event.code);
 }
 
-/** A posted episode command that comes from a hand: a goal or its cancellation (not pause, resume, views or install credits). */
+/** A posted episode command that moves or works a hand. A cancellation stops one: letting go of a key pressed before the inspection was asked
+ * for must not take it away before it settles. */
 export function endsInspectionCommand(command: string): boolean {
-  return command === 'setGoal' || command === 'cancelGoal';
+  return command === 'setGoal';
 }
 
 /** Tell the open viewer that a hand input was posted (no-op outside a document, e.g. in the meter's own tests). */
