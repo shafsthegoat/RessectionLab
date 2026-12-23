@@ -98,13 +98,15 @@ wall tiles, patch and pia to [the inspection worker](../cutInspection.worker.ts)
 Never transfer a live geometry buffer. The worker reconstructs world
 positions and normals and runs the same floor-visibility search as the
 synchronous viewer. A new gesture, episode or viewer cancels a pending
-camera flight. Any hand input ends an inspection, however it began (R2,
-[`inspectionExit.ts`](../inspectionExit.ts)). A hand key (`endsInspectionKey`)
-ends it at keydown. Every hand goal or release that `EpisodeGoalSender`
-posts dispatches `operative-hand-input`, which covers Bring, tray changes,
-Let go and Withdraw. The camera returns to the working view, and
-`setInstrumentsHidden(false)` draws the instruments on the next frame.
-Orbit, wheel and pan keep the inspection. The automatic entry follows only the user's own lift. SandboxControls resets its exit watch while a Bring or a tray change moves the hand (`appLift`), and again when it ends. Each frame of a native episode
+camera flight. An inspection opens only from Inspect cut or the I key; the view
+never leaves the work by itself. A new hand goal ends it
+([`inspectionExit.ts`](../inspectionExit.ts)): a hand key (`endsInspectionKey`)
+at keydown, and every goal `EpisodeGoalSender` posts through
+`operative-hand-input`, which covers Bring, tray changes, Let go and Withdraw.
+Letting go of a key (`cancelGoal`) does not. The camera returns to the working
+view, and `showInstruments` draws the instruments again on the way, as soon as
+none of them would fill the view and at the latest on arrival. Orbit, wheel and
+pan keep the inspection. Each frame of a native episode
 writes `data-tool-tips` on the pane: every tool tip's projection and
 whether its mesh is drawn. The stream replay's `--inspect-check` uses it
 to require the view's return and tool pixels at the tip after a W steer. See the [CPU profiles](../../../../docs/rehearsal-performance/22-native-renderer-tasks-and-first-response-a8.md#native-renderer-tasks-and-first-response-a8-december-16)
