@@ -181,10 +181,11 @@ reads the hands, grid, soft, grasp and contact state and writes nothing, so it
 runs as a mailbox request (`Runner::read_world`) between two ticks, like a
 snapshot request, which is how this runner already gives a consistent state;
 no copy of the world is restored (restore was 9.7 ms p50 and 14.5 ms p95 in the
-harness, 14–17 ms in the app). The Python `choose_stroke` on a restored copy is
-the fallback (`RESECTIONLAB_REFERENCE_PATHS=stroke-query`, and when the
-extension lacks the entry, the answer is within a nanometre of the penetration
-limit, or the hand keeps moving), and `stroke-query-reference` is the original.
+harness, 14–17 ms in the app). The Python `choose_stroke` on a restored copy,
+followed by an ordinary move, is what a press falls back to
+(`NativeEpisodeRunner._press`): with `RESECTIONLAB_REFERENCE_PATHS=stroke-query`,
+when the answer is within a nanometre of the penetration limit, or when the hand
+keeps moving. `stroke-query-reference` runs the original query there.
 Like the reference, it does not widen the capsule by `maxDisplacementMm` (0 on
 a restored world; a live world's report is not 0).
 On the 368 captured queries (1-minute load 4–7) the native part takes 1.9 ms

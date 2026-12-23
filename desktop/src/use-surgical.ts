@@ -1057,7 +1057,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     try{reply=await ask({caseHash:owner.source.caseHash,...siteQuestion(owner.run.log.started?.engine==='native',slot,target.point,mate,roll,noPress)});}
     catch(error){failure=error instanceof Error?error.message:String(error);}
     if(failure!==null){liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,error:failure,at:performance.now()});return siteFailure(slot,failure);}
-    if(reply?.status==='stroke'||reply?.status==='touching')return null;
+    if(reply?.status==='touching')return null;
     liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,yielding:reply.yielding??null,snappedMm:reply.snappedMm??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
   }

@@ -464,7 +464,7 @@ closing jaw gap at a candidate pose before steering to it. The CUSA query
 does not predict jaw purchase.
 
 **Stroke selection.** The [native Space control](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)
-uses `sandboxWorkingSite` with `slot` and `stroke` (amplitude and aspiration).
+sends one move with `stroke` ([stream contract](../episode-stream-contract.md)); the native query answers it, or this one on a restored copy.
 `physics_clearance.choose_stroke(scene, world, slot, labels, parameters, outward=None)`
 reads the restored world and the immutable label volume. It excludes detached
 owners, transports retained grid samples through active soft regions and tests

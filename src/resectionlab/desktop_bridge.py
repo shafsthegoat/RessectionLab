@@ -244,16 +244,6 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
         if native_clearance is None or args.get("slot") not in ("left", "right"):
             return refused("NO_NATIVE_HAND", "the native hand is unavailable")
         return native_clearance([], point, None, args["slot"], None, touching=args["touching"]) or refused("NO_NATIVE_HAND", "the native hand is unavailable")
-    if "stroke" in args:
-        stroke = args["stroke"]
-        if native_clearance is None or args.get("slot") not in ("left", "right"):
-            return refused("NO_NATIVE_HAND", "the native hand is unavailable")
-        if not isinstance(stroke, dict) or any(k not in ("amplitude", "aspiration") or isinstance(v, bool)
-                                               or not isinstance(v, (float, int)) or not 0 <= v <= 1 for k, v in stroke.items()):
-            raise BridgeError("INVALID_ARGUMENT", "stroke settings must be fractions")
-        axis = np.asarray(outward, float) if outward is not None else None
-        return native_clearance([], point, axis, args["slot"], None, stroke=stroke) or refused(
-            "NO_NATIVE_HAND", "the native hand is unavailable")
     surfaced = native_clearance is not None and args.get("slot") in ("left", "right")
     if pial.PROPERTY not in scene.properties or not dura.get("cells") or outward is None:
         refusal = refused("NO_REGISTERED_PIA", "this start declares no registered pia under a dural opening")

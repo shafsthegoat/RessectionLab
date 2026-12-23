@@ -697,8 +697,9 @@ requires a confirmed release after Resume and a subsequent tick.
   `NO_CLEAR_STROKE: <sentence>`. Either way a `stroke` event `{inputSeq, slot, answer}` says what was decided.
   The press waits in the command reader for that boundary and the check, so no later command can overtake it: a release
   read first would leave the tool powered. A command of either hand read meanwhile would have waited for the same boundary
-  anyway; behind a press it takes effect about one tick later. `answer.clearance.mailboxMs` is the wait (3 to 42 ms over
-  nine presses of a 240 s session, December 23); a long tick lengthens it, and the frame being published can be that much later.
+  anyway. The mailbox lock, which the publisher and a stop also take, is held for one boundary at a time: if the hand moved
+  since the pose the check was given, the lock is let go before it is asked again. `answer.clearance.mailboxMs` is the whole
+  wait and `heldMs` the longest hold.
 - `steer {slot, velocityMmPerSecond, parameters: {pressN, pressDirX, pressDirY, pressDirZ}}` (native, O1, December 21) is
   a light, steady press: while it is the hand's goal the command's offset from the actual tool along the press direction
   (the given unit vector, the operator's view into the field; else the tool's shaft) is held at `pressN / k`, so the

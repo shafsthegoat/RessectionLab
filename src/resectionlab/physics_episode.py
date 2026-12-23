@@ -543,32 +543,11 @@ class NativeEpisodeRunner:
         self._epoch_start = time.time()
 
     # --- mailbox: any thread -------------------------------------------------------------------------------------
-    def working_site(self, found, point, outward, slot, roll, *, stroke=None, surface=False, touching=False, press=True):
+    def working_site(self, found, point, outward, slot, roll, *, surface=False, touching=False, press=True):
         """The clearance answer of the running episode (``_Publication.working_site``), or None before the world exists."""
         publication = self._publication
         if publication is None or publication.scene is None or self._stop is not None:
             return None
-        if stroke is not None:
-            from . import reference_paths
-            from .physics_clearance import choose_stroke, choose_stroke_native
-            began = time.perf_counter()
-            native = None
-            if not (reference_paths.use_reference('stroke-query') or reference_paths.use_reference('stroke-query-reference')):
-                native = choose_stroke_native(self._runner, slot, stroke, outward)
-            if native is not None:
-                # Answered by the running world at a tick boundary: no copy of it is restored.
-                chosen, why, report = native
-                spent = {'restoreMs': 0., 'queryMs': round((time.perf_counter() - began) * 1e3, 1), 'path': 'native', **report}
-            else:
-                with publication.view_lock:
-                    world = publication._restored_view_world()
-                    restored = time.perf_counter()
-                    chosen, why = choose_stroke(publication.scene, world, slot, publication.engine.scene.labels, stroke, outward)
-                spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
-                         'path': 'restored'}
-            if chosen is None:
-                return {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': spent}
-            return {'status': 'stroke', **chosen, 'clearance': spent}
         if touching:
             return publication.working_touching(slot, point, touching)
         if surface:
@@ -638,19 +617,21 @@ class NativeEpisodeRunner:
                 self._pymail.append((seq, command, payload, arrived))
                 self._python_entry(seq)
                 return seq
-            if 'stroke' in payload:
-                self._post_stroke(seq, payload['goal'], payload['stroke'], arrived)
+            if 'stroke' not in payload:
+                native = self._native_command(command, payload)
+                if self._runner is None:
+                    self._early.append((seq, native, arrived))
+                else:
+                    self._post_native(seq, native, arrived)
+                if command == 'pauseEpisode':
+                    self._paused = True
+                elif command == 'resumeEpisode':
+                    self._paused = False
                 return seq
-            native = self._native_command(command, payload)
-            if self._runner is None:
-                self._early.append((seq, native, arrived))
-            else:
-                self._post_native(seq, native, arrived)
-            if command == 'pauseEpisode':
-                self._paused = True
-            elif command == 'resumeEpisode':
-                self._paused = False
-            return seq
+            if self._runner is not None:
+                self._post_native(seq, [{'command': 'cancelGoal', 'slot': payload['goal']['slot'], 'internal': True}], None)
+        self._press(seq, payload['goal'], payload['stroke'], arrived)
+        return seq
 
     @staticmethod
     def _valid_goal(goal):
@@ -727,32 +708,47 @@ class NativeEpisodeRunner:
             if command['command'] in ('pause', 'resume'):
                 self._pending_controls.append((native, 'paused' if command['command'] == 'pause' else 'resumed', seq))
 
-    def _post_stroke(self, seq, goal, stroke, arrived):
-        """Under the lock: a powered stroke whose end the world chooses. At one tick boundary the native query checks it from the hand
-        as it is and either posts the move or powers nothing; the reason is then this input's outcome. The hand's old goal ends first,
-        so the pose the query was given is the pose it finds. A release sent after the press is applied after it (the same mailbox)."""
+    def _press(self, seq, goal, stroke, arrived):
+        """A powered stroke whose end the world chooses (its hand's old goal is cancelled already, so the pose the query is given is the
+        pose it finds). At one tick boundary the native query checks it from the hand as it is and either posts the move or powers nothing;
+        the reason is then this input's outcome. Runs in the command reader outside the lock, which is taken for one boundary at a time, so
+        no later command overtakes the press and the publisher and a stop never wait behind more than that. An answer the world cannot decide
+        itself, and the reference paths ``stroke-query`` and ``stroke-query-reference``, take the original two steps: ``choose_stroke`` on a
+        restored copy, then an ordinary move to the end it chose."""
         from . import physics_clearance
         from .surgical_exposure_geometry import PROPERTY as EXPOSURE
-        slot, parameters, answer = goal['slot'], goal.get('parameters') or {}, None
-        began = time.perf_counter()
-        if self._runner is not None and self._publication is not None and self._publication.scene is not None:
-            self._post_native(seq, [{'command': 'cancelGoal', 'slot': slot, 'internal': True}], None)
-            dura = ((self._publication.engine.scene.properties.get(EXPOSURE) or {}).get('bodies') or {}).get('dura') or {}
+        slot, parameters, answer, publication = goal['slot'], goal.get('parameters') or {}, None, self._publication
+        began, feed = time.perf_counter(), stroke == 'feed'
+        if self._runner is not None and publication is not None and publication.scene is not None:
+            dura = ((publication.engine.scene.properties.get(EXPOSURE) or {}).get('bodies') or {}).get('dura') or {}
             outward = None if dura.get('outward') is None else np.asarray(dura['outward'], float)
             try:
-                answer = physics_clearance.choose_stroke_native(self._runner, slot, parameters, outward, goal=_native_goal(goal), feed=stroke == 'feed')
+                if not (reference_paths.use_reference('stroke-query') or reference_paths.use_reference('stroke-query-reference')):
+                    answer = physics_clearance.choose_stroke_native(self._runner, slot, parameters, outward, goal=_native_goal(goal), feed=feed,
+                                                                    turn=self._lock, posted=lambda native: self._track(native, seq, arrived))
+                if answer is None:
+                    with publication.view_lock:
+                        chosen, why = physics_clearance.choose_stroke(publication.scene, publication._restored_view_world(), slot,
+                                                                      publication.engine.scene.labels, parameters, outward)
+                    if chosen:
+                        travel = chosen['travelMm'] if feed else min(chosen['travelMm'], chosen['firstMm'] + .25)
+                        chosen['end'] = (np.asarray(chosen['start']) + travel * np.asarray(chosen['axis'])).tolist()
+                        with self._lock:
+                            self._post_native(seq, [{'command': 'setGoal', 'goal': _native_goal({**goal, 'pose': {
+                                'position': chosen['end'], 'quaternion': list(chosen['quaternion'])}})}], arrived)
+                    answer = chosen, why, {'path': 'restored'}
             except RuntimeError:   # the runner is stopping
-                pass
+                answer = None
         chosen, why, report = answer or (None, 'the engine could not check the stroke', {})
-        report['mailboxMs'] = round((time.perf_counter() - began) * 1e3, 2)   # the wait for the running tick and the query
-        if chosen is None:
-            self._pymail.append((seq, 'refuse', {'command': 'setGoal', 'goal': goal, 'reason': 'NO_CLEAR_STROKE: ' + why}, arrived))
-            self._python_entry(seq)
-        else:
-            self._track(report.pop('inputSeq'), seq, arrived)
-            chosen['end'] = report.pop('end')
-        self._pymail.append((seq, 'stroke', {'slot': slot, 'answer': {'status': 'stroke', **chosen, 'clearance': report} if chosen else
-                                             {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': report}}, None))
+        report['mailboxMs'] = round((time.perf_counter() - began) * 1e3, 2)   # what the command reader waited: running ticks and the query
+        if chosen:
+            chosen['end'] = report.pop('end', chosen.get('end'))
+        with self._lock:
+            if chosen is None:
+                self._pymail.append((seq, 'refuse', {'command': 'setGoal', 'goal': goal, 'reason': 'NO_CLEAR_STROKE: ' + why}, arrived))
+                self._python_entry(seq)
+            self._pymail.append((seq, 'stroke', {'slot': slot, 'answer': {'status': 'stroke', **chosen, 'clearance': report} if chosen else
+                                                 {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': report}}, None))
 
     def _track(self, native, seq, arrived=None):
         """Under the lock: native sequence ``native`` is mailbox sequence ``seq``."""
@@ -760,7 +756,8 @@ class NativeEpisodeRunner:
         if arrived is not None:
             self._arrivals[native] = arrived
         self._entry_native.append(native)
-        self._entry_python.append(seq)
+        # The publisher's own contact stop can take the next sequence while a press waits between two boundaries: the applied one never goes back.
+        self._entry_python.append(max(seq, self._entry_python[-1]))
 
     def _python_entry(self, seq):
         """A command the publisher serves: its input sequence counts as applied once every native command before it is."""
@@ -769,7 +766,7 @@ class NativeEpisodeRunner:
             self._entry_python.append(seq)
         else:
             # bisect_right always chooses the last entry for this same native sequence.
-            self._entry_python[-1] = seq
+            self._entry_python[-1] = max(seq, self._entry_python[-1])
 
     def _begin_stop(self, reason, seq):
         """Under the lock: end the episode (once): cancel every goal with the stop's sequence, then stop the world."""
