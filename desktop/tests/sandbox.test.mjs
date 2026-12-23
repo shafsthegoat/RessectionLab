@@ -374,9 +374,9 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   // The working space at a resting tip: both readings and what limits the most directions.
   const space=(volumeMm3,...limits)=>({defined:true,volumeMm3,directions:limits.map((names,i)=>({azimuthDeg:i*45,leanDeg:30,limit:names.map(what=>({what,part:'shaft'}))}))});
   assert.equal(workingSpaceText(space(727.7,['Vein'],['Vein','Skull cortical bone'],[]),space(183.6,['Cerebral cortex'])),
-    'Working space here 728 mm³, 184 mm³ without leaning on tissue · limited most by Vein');
-  assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space here 400 mm³, none without leaning on tissue');
-  assert.equal(workingSpaceText({defined:false,blockedBy:[{what:'Vein',part:'tip'}]},{defined:false,blockedBy:[]}),'No working space here: Vein at the tip');
+    'Working space at the tip 728 mm³, 184 mm³ without leaning on tissue · limited most by Vein');
+  assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space at the tip 400 mm³, none without leaning on tissue');
+  assert.equal(workingSpaceText({defined:false,blockedBy:[{what:'Vein',part:'tip'}]},{defined:false,blockedBy:[]}),'No working space at the tip: Vein at the tip');
   assert.equal(workingSpaceText(undefined,undefined),null);
   // A stiff stop: what it is stopped on and the force the stop balances; the soft reaction after it when worth saying.
   assert.equal(handForceText({contact:true,softReactionN:.0004,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N');

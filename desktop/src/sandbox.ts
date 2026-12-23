@@ -1238,14 +1238,14 @@ export function stoppedOnWords(contacts: ReadonlyArray<Contact> | null | undefin
  * other instruments only, then without leaning on soft tissue, then what limits the most directions (physics_clearance.surgical_freedom). */
 export function workingSpaceText(hard: WorkingSpace | undefined, free: WorkingSpace | undefined): string | null {
   if (!hard || !free) return null;
-  if (!hard.defined) return `No working space here: ${hard.blockedBy.slice(0, 2).map(contactPlace).join(' and ')}`;
+  if (!hard.defined) return `No working space at the tip: ${hard.blockedBy.slice(0, 2).map(contactPlace).join(' and ')}`;
   const limits = (space: WorkingSpace) => {
     const count = new Map<string, number>();
     for (const direction of space.defined ? space.directions : []) for (const what of new Set(direction.limit.map(l => l.what))) count.set(what, (count.get(what) ?? 0) + 1);
     return [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
   };
   const most = limits(hard) ?? limits(free);
-  return `Working space here ${Math.round(hard.volumeMm3)} mm³, ${free.defined ? Math.round(free.volumeMm3) + ' mm³' : 'none'} without leaning on tissue${most ? ` · limited most by ${most}` : ''}`;
+  return `Working space at the tip ${Math.round(hard.volumeMm3)} mm³, ${free.defined ? Math.round(free.volumeMm3) + ' mm³' : 'none'} without leaning on tissue${most ? ` · limited most by ${most}` : ''}`;
 }
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};

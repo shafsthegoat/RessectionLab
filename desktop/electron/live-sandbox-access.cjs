@@ -1121,7 +1121,7 @@ async function accessAngles(a) {
       row.angles.push(trial);
       trial.settled = await settled(a);
       // The working space the card gives of itself for a tool at rest on the place (no query of the driver's).
-      trial.spaceLine = (await a.cardText(slot))?.find(t => /orking space here/.test(t)) ?? null;
+      trial.spaceLine = (await a.cardText(slot))?.find(t => /orking space at the tip/.test(t)) ?? null;
       const name = `access-angles-${target.name}-${row.angles.length}`;
       await a.step(`${target.name}, ${angle.name}: ${trial.reached ? 'reached' : 'not reached'} (${trial.distMm.toFixed(1)} mm)`,
         {tilt: trial.tilt, atTip: trial.atTip, atShaft: trial.atShaft, landmarkMovedMm: trial.landmarkMovedMm, spaceLine: trial.spaceLine, settled: trial.settled}, name);
