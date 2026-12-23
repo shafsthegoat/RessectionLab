@@ -36,7 +36,8 @@ E_GREY = 866.
 # --- coupons ---------------------------------------------------------------------------------------------------------
 
 def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=.495, prony=(), margin=4,
-           extra_labels=None, sliding=(), pial=None, gravity=None, alpha=None, region_name='brain'):
+           extra_labels=None, sliding=(), pial=None, gravity=None, alpha=None, region_name='brain',
+           tools=(), hands=None):
     """A world whose label 1 fills a block of ``size`` cells (aligned to elements of 1, 2 and 4 cells) starting at
     ``margin``; RAS = (voxel + .5 - margin) * spacing, so the block spans [0, size * spacing] mm. Returns (world, soft)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -59,8 +60,8 @@ def coupon(size=(8, 8, 8), *, spacing=1., cells_per_element=2, young=E_GREY, nu=
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
     if pial is not None:
         soft.update(pialVertices=np.arange(len(pial), dtype=np.uint32), pialIjk=pial)
-    scene = native.Scene(labels, affine, regions, [], material, soft, gravity)
-    world = native.World(scene)
+    scene = native.Scene(labels, affine, regions, list(tools), material, soft, gravity)
+    world = native.World(scene, hands)
     return world, world.soft
 
 
@@ -978,7 +979,7 @@ def test_real_start_tick_times(half):
 
 def test_last_round_contact_change_is_counted_as_unconverged():
     world, soft = coupon()
-    soft.set_parameters({'failureRevision': 3})   # the law this test checks (new worlds default to 5 since S16)
+    soft.set_parameters({'failureRevision': 3})   # the law this test checks (not the default of new worlds)
     declare_all(soft, (8, 8, 8))
     soft.set_parameters({'contactRounds': 1})
     soft.set_contacts('brain', np.array([[4., 4., 8.]]), np.array([[0., 0., -1.]]), [-.1], [.05])
@@ -998,7 +999,7 @@ def test_failed_step_arrests_motion_and_relaxes_held_strain_for_the_whole_tick()
     forces = []
     for fail in (False, True):
         world, soft = coupon(size, prony=PRONY)
-        soft.set_parameters({'failureRevision': 3})   # the law this test checks (new worlds default to 5 since S16)
+        soft.set_parameters({'failureRevision': 3})   # the law this test checks (not the default of new worlds)
         declare_all(soft, size)
         soft.sync(world)
         rows = prescribe(soft, size, lambda x: (.01*x[2], 0., 0.))
@@ -1653,19 +1654,91 @@ def _policy_world(failure=None):
 def test_a_new_world_declares_its_failure_policy_and_its_archive_keeps_it(declared, monkeypatch):
     monkeypatch.delenv('RESECTIONLAB_NATIVE_FAILURE', raising=False)
     scene, world = _policy_world(declared)
-    assert world.soft.parameters['failureRevision'] == (declared or 5)
+    assert world.soft.parameters['failureRevision'] == (declared or 6)
     for _ in range(3):
         world.tick()
     # Restoring into a world of the same scene that a different environment would start under another policy.
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '2' if declared != 2 else '3')
     other = native.World(scene)
-    assert other.soft.parameters['failureRevision'] != (declared or 5)
+    assert other.soft.parameters['failureRevision'] != (declared or 6)
     snap = world.snapshot()
     other.restore(snap)
-    assert other.soft.parameters['failureRevision'] == (declared or 5) and other.snapshot() == snap
+    assert other.soft.parameters['failureRevision'] == (declared or 6) and other.snapshot() == snap
     world.tick()
     other.tick()
     assert other.digest() == world.digest()
+
+
+def _hover_over_a_resting_sheet(revision, **parameters):
+    """A 1 mm sheet of dura on bone at rest under its weight, and a probe that travels 14 mm over it, 5 mm clear."""
+    def floor(labels):
+        labels[4:-4, 4:-4, 3] = 2
+
+    part = dict(a0=[0, 0, -60], a1=[0, 0, 0], b0=[0, 0, -1], b1=[0, 0, 0], radius=1., role='working', form='probe-tip')
+    shape = dict(profileId='sphere', parts=[part], distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.)
+    pose = lambda x: dict(position=[x, 12., 6.], quaternion=[1., 0., 0., 0.])   # shaft up
+    empty = dict(instrument='', position=[0., 0., 900.], quaternion=[0., 0., 0., 1.], inserted=False, active=False, parameters={})
+    held = dict(pose(5.), instrument='probe', inserted=True, active=False, parameters={})
+    world, soft = coupon((32, 24, 1), cells_per_element=1, young=60e6, nu=.45, region_name='dura', extra_labels=floor,
+                         gravity=(0., 0., -9.81), tools=[dict(id='probe', toolShape=shape)], hands=dict(left=empty, right=held))
+    soft.set_density('dura', [1130.])
+    soft.set_parameters(dict(parameters, failureRevision=revision))
+    world.contact.set_parameters({'regionHalfMm': (7., 7., 7.), 'recentreMm': 1.5})
+    for _ in range(80):
+        world.tick()
+    assert soft.report('dura')['rounds'] == 0
+    world.set_goal(dict(kind='move', slot='right', pose=pose(19.), speedMmPerSecond=15.))
+    return world
+
+
+def test_a_resting_sheet_sleeps_through_the_moving_cover_and_wakes_for_an_edit():
+    solved, field = {}, {}
+    for revision in (5, 6):
+        world = _hover_over_a_resting_sheet(revision)
+        solved[revision] = installs = 0
+        for _ in range(60):
+            world.tick()
+            report = world.soft.report('dura')
+            installs += report['topologyChanged']
+            solved[revision] += report['rounds'] > 0
+        assert installs >= 3 and report['rounds'] == 0
+        nodes = world.soft.nodes('dura')
+        field[revision] = np.abs(nodes['u']).max()
+    assert solved[5] >= 3 and solved[6] == 0
+    assert max(field.values()) < 1e-3   # neither field leaves the scan by a micrometre
+    # Taking tissue out of the sheet wakes it in the same tick.
+    world.grid.clear_solid({'kind': 'capsule', 'a': [19., 12., -.5], 'b': [19., 12., 1.5], 'radius': 1.2}, None)
+    world.tick()
+    assert world.soft.report('dura')['topologyChanged'] and world.soft.report('dura')['rounds'] > 0
+
+
+def test_a_sheet_cut_ahead_of_the_cover_wakes_when_the_cover_reaches_it():
+    world = _hover_over_a_resting_sheet(6)
+    world.grid.clear_solid({'kind': 'capsule', 'a': [19., 4., .5], 'b': [19., 20., .5], 'radius': .8}, None)
+    solved = 0
+    for _ in range(60):
+        world.tick()
+        solved += world.soft.report('dura')['rounds'] > 0
+    assert solved
+
+
+def test_a_sleeping_sheet_restores_at_any_tick_for_any_worker_count():
+    world = _hover_over_a_resting_sheet(6)
+    snapshots = [world.snapshot()]
+    for tick in range(45):
+        if tick == 20:   # an edit beside the sleeping tissue
+            world.grid.clear_solid({'kind': 'capsule', 'a': [15., 12., -.5], 'b': [15., 12., 1.5], 'radius': .7}, None)
+        world.tick()
+        snapshots.append(world.snapshot())
+    for start, workers in ((0, 1), (7, 2), (13, 3), (20, 4), (31, 2)):
+        other = _hover_over_a_resting_sheet(6)
+        other.restore(snapshots[start])
+        other.soft.set_parameters({'workers': workers, 'permuteTasks': True})
+        for tick in range(start, 45):
+            if tick == 20:
+                other.grid.clear_solid({'kind': 'capsule', 'a': [15., 12., -.5], 'b': [15., 12., 1.5], 'radius': .7}, None)
+            other.tick()
+            assert other.snapshot() == snapshots[tick + 1], (start, tick)
 
 
 def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_validated(monkeypatch):
@@ -1676,7 +1749,7 @@ def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_
     scene, world = _policy_world(3)
     assert world.soft.parameters['failureRevision'] == 1   # the environment overrides the scene on creation
     with pytest.raises(ValueError, match='failure revision'):
-        _policy_world(6)
+        _policy_world(7)
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '7')
     with pytest.raises(ValueError, match='failure revision'):
         native.World(scene)
@@ -1806,6 +1879,30 @@ def coupled_block(cells_per_element=1, young=1e3, nu=0., dura_density=False, gra
     w.soft.declare('brain', [5.5, 5.5, 3.5], [6., 6., 6.])
     w.soft.declare('dura', [5.5, 5.5, 6.], [6., 6., 1.])
     return w
+
+
+def test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another(monkeypatch):
+    def run(paths, workers, reverse=False):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = coupled_block(dura_density=True, gravity=9.81)
+        w.soft.set_parameters({'couplingRevision': 1, 'workers': workers, 'permuteTasks': reverse})
+        w.soft.set_dirichlet('brain', 3, [5.5, 5.5, 1.5], [6., 6., .2], (0., 0., 0.), 7, None)
+        w.soft.set_dirichlet('dura', 4, [1.5, 5.5, 6.], [.2, 6., 1.], (0., 0., 0.), 7, None)
+        out = []
+        for t in range(12):
+            w.soft.set_load('brain', 1, (5., 5., 4.), (.0001 * t, 0., -.0002))
+            w.soft.set_load('dura', 2, (6., 5., 6.), (0., .01 * t, -.01))
+            if t == 5:
+                w.grid.clear_solid({'kind': 'capsule', 'a': [4., 4., 4.], 'b': [4., 8., 4.], 'radius': .7}, None)
+            w.tick()
+            reports = [w.soft.report(name) for name in ('brain', 'dura')]
+            assert all(r['rounds'] > 0 and r['converged'] for r in reports) and reports[1]['anatomyRows'] > 0
+            out.append(w.snapshot())
+        return out
+
+    expected = run('soft-serial-regions,soft-serial-anatomy', 1)
+    for paths, workers, reverse in (('', 2, False), ('', 4, True), ('', 6, False), ('soft-serial-regions', 4, False)):
+        assert run(paths, workers, reverse) == expected
 
 
 @pytest.mark.parametrize('cells_per_element', [1, 2])

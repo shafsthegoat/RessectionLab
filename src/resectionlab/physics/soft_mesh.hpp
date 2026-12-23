@@ -426,7 +426,10 @@
                 if (!since.overflow) {
                     if (traceContacts) ++R.trace.edits;
                     const bool changed = edit(R, grid, since.cells);
-                    if (changed) R.schedule.invalidate(R.discarded);
+                    if (changed) {
+                        R.schedule.invalidate(R.discarded);
+                        R.restKept = false;
+                    }
                     R.syncedRevision = grid.revision();
                     return changed;
                 }
@@ -459,12 +462,13 @@
         if (elements > maxElements + static_cast<std::int64_t>(R.pins.size()))
             invalid("region " + R.in->name + ": " + std::to_string(elements) + " active elements exceed the budget");
         R.schedule.invalidate(R.discarded);
+        R.restKept = false;
         install(R, grid, std::move(next));
         return true;
     }
 
     std::int64_t maxElements = 8000;
-    bool anatomyRings = false;
+    bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
     bool searchSinglePiece = false;
@@ -477,6 +481,9 @@
     bool rowsAct = true;   // S5: rest under acting rows (RESECTIONLAB_REFERENCE_PATHS=soft-unheld-rest: S4's rule)
     // Destroyed (and all preparation tasks joined) before the scene, flags or regions.
     std::unique_ptr<Pool> pool = std::make_unique<Pool>(4);
+    // Regions solved at the same time (soft.cpp): the largest on up to four threads, the others in turn on two.
+    std::unique_ptr<Pool> launch = std::make_unique<Pool>(1), large = std::make_unique<Pool>(1), small = std::make_unique<Pool>(1);
+    Pool& lane(const Region& R) const { return R.lane ? *R.lane : *pool; }
     double sigmaMin = 0.;   // the smallest singular value of the voxel-to-RAS map (mm per voxel)
     using OpenFaces = std::set<std::pair<std::int64_t,std::int64_t>>;
     OpenFaces released;  // (dura cell, brain cell), permanently open in model 20

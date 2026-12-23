@@ -116,6 +116,7 @@
 
     static constexpr double REST_MM = 1e-5;
     static constexpr double FLICKER_MM = 1e-4;   // S4: the largest travel of a two-state active-set flicker taken as rest   // a quiet step moving no node farther than this returns the region to rest
+    static constexpr double STILL_MM = 1e-3;     // failure 6: a sheet no farther than this from the scan sits as scanned
     // Only multi-step transactions need copies. The ordinary step tests
     // convergence before committing x, v, memories, history and exposure.
     struct Checkpoint {
@@ -143,7 +144,7 @@
 
     // Maxwell update at fixed strain. A static settle uses gamma=0 (long hold).
     void relax_fixed(Region& R, const std::vector<double>& gamma) {
-        pool->run((R.pieces.size() + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+        lane(R).run((R.pieces.size() + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
             double local[24];
             for (std::size_t p = t * PIECE_CHUNK; p < std::min(R.pieces.size(), (t + 1) * PIECE_CHUNK); ++p) {
                 auto& piece = R.pieces[p];

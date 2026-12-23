@@ -116,7 +116,27 @@
         T.report = std::move(R.report);
     }
 
-    void finish(Region& R, const MaterialGrid& grid) {
+    // Failure revision 6. A sheet (no creep) resting within a micrometre of the scan. The scan already shows it under
+    // its own weight, so intact tissue that the moving cover adds beside it is at rest as well.
+    static bool still_sheet(const Region& R) {
+        return R.ratios.empty() && R.mobile.empty() && !R.restHeld && peak_displacement(R.u) <= STILL_MM;
+    }
+
+    bool enters_intact(const Region& T, const Region& R, const MaterialGrid& grid) const {
+        const auto& sh = scene->shape();
+        for (const auto& p : T.pieces) {
+            const auto old = by_gid(R.pieces, p.gid);
+            if (old.first != old.second) continue;
+            const auto e = eijk(T, p.gid);
+            for (auto i = e[0] * T.s; i < std::min(sh[0], (e[0] + 1) * T.s); ++i)
+                for (auto j = e[1] * T.s; j < std::min(sh[1], (e[1] + 1) * T.s); ++j)
+                    for (auto k = e[2] * T.s; k < std::min(sh[2], (e[2] + 1) * T.s); ++k)
+                        if (const auto cell = cell_of(i, j, k); grid.owner(cell) || grid.mask(cell) != grid.rest_mask(cell)) return false;
+        }
+        return true;
+    }
+
+    void finish(Region& R, const MaterialGrid& grid, bool stillSheets) {
         auto& d = R.pending;
         const bool late = d.prepared.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
         const double start = now_ms();
@@ -135,10 +155,11 @@
             R.prepareMs = T.prepareMs;
         } else {
             // Catch up edits before gathering history. Re-numbering expects full-sized vectors.
+            bool edited = false;
             if (!since.cells.empty()) {
                 T.u.resize(3 * T.nodeLattice.size());
                 T.v.resize(T.u.size());
-                edit(T, grid, since.cells);
+                edited = edit(T, grid, since.cells);
                 T.syncedRevision = grid.revision();
             }
             const bool newMass = T.density != R.density || T.submerged != R.submerged || T.immersed != R.immersed;
@@ -169,14 +190,17 @@
             if (wakeRows) same = false;   // reference: every install is a topology change (before S4)
             // The far-field springs depend on the declared centre: a moved centre changes the equilibrium.
             const bool pending = R.pendingTopologyChange,
-                       rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.;
+                       rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.,
+                       kept = stillSheets && R.atRest && !pending && !edited && still_sheet(R) &&
+                              enters_intact(T, R, grid);
             if (same) T.schedule = std::move(R.schedule);
             else R.schedule.invalidate(R.discarded);
             T.discarded = R.discarded;
             transfer(T, R);
             // S16: the partner field of the last solve, in canonical order (an unchanged install keeps the entries).
             T.coupleSeen = R.coupleSeen;
-            T.atRest = rest;
+            T.atRest = rest || kept;
+            T.restKept = kept;
             T.pendingTopologyChange = !same || pending;
             T.preparedGraph = T.solverTopo;
             R = std::move(T);

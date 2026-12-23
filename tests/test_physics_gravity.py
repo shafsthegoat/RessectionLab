@@ -1504,7 +1504,7 @@ def test_p3c_second_half_failure_rolls_back_free_flight(monkeypatch, revision):
     # Free fall is 0.766 mm at dt/2, 3.065 mm at dt. The second interval
     # encounters bone. One CG iteration cannot solve the resulting compression.
     w, scene = p3c_world(monkeypatch, floor='bone', gap=1)
-    assert w.soft.parameters['failureRevision'] == 5
+    assert w.soft.parameters['failureRevision'] == 6
     w.soft.set_parameters({'maxIterations': 1, 'failureRevision': revision})
     start = w.snapshot()
     w.tick()

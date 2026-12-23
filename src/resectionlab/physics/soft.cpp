@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <numeric>
 #include <set>
@@ -136,6 +137,7 @@ struct Soft::Impl {
         double immersed = 1.;                // S5: the immersed share of the fluid's buoyancy (archived, version 8)
         bool settleDue = true;               // settle under the body force when the region next becomes active
         bool atRest = false;                 // u is the settled equilibrium and nothing has acted since
+        bool restKept = false;               // derived: this tick's cover change left a resting sheet at rest (failure 6)
         // S5: the region rests under acting contact rows (``contacts``, with the solve's active flags): the rows it
         // came to rest with, unchanged since (``rowsReplaced`` false). Both archived (version 7).
         bool restHeld = false;
@@ -153,7 +155,9 @@ struct Soft::Impl {
         struct Face { std::int64_t target; unsigned side; bool active; };
         std::map<std::int64_t, Face> pairs;
         std::vector<std::pair<std::int64_t, Face>> trialPairs;
+        Pool* lane = nullptr;   // derived: the threads of a solve that runs beside another region's
         std::int32_t anatomyRows = 0, anatomyActive = 0;   // derived: this tick's rows against static anatomy
+        std::size_t firstAnatomyRow = std::numeric_limits<std::size_t>::max();   // derived: where they start in ``contacts``
         double anatomyPenetrationMm = 0., anatomyForceN = 0., anatomyMs = 0.;
         bool declared = false, automatic = false;
         Vec3 centre, half;
@@ -244,6 +248,7 @@ struct Soft::Impl {
     bool publicationMap = false;
     static constexpr std::size_t HISTORY = 4;
     static constexpr std::size_t PIECE_CHUNK = 64;   // pieces per task (fixed: never derived from the worker count)
+    static constexpr std::size_t ANATOMY_CHUNK = 16;
 
     // ---------------------------------------------------------------------------------------------- lattice helpers
 
@@ -273,7 +278,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
     if (soft.couplingRevision && (*soft.couplingRevision < 1 || *soft.couplingRevision > 3)) invalid("coupling revision");
     for (const auto k : {soft.couplingNormalNPerMm3, soft.couplingTangentialNPerMm3})
         if (k && (soft.couplingRevision.value_or(1) == 1 || !(*k > 0.) || !std::isfinite(*k))) invalid("coupling stiffness");
-    if (soft.failureRevision > 5) invalid("failure revision");
+    if (soft.failureRevision > 6) invalid("failure revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
         invalid("solver revisions 2 to 4 require the linear law");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
@@ -415,6 +420,8 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
+        impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
+        impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
@@ -439,12 +446,12 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     }
     params_.solverRevision = input->solverRevision;
     params_.contactRevision = input->contactRevision;
-    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1, 2 or 3). Revision 1
+    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 6). Revision 1
     // writes the model archive unwrapped, so its archives load as revision 1 like those of earlier worlds.
     if (input->failureRevision) params_.failureRevision = input->failureRevision;
     if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
         const std::string value(policy);
-        if (value != "1" && value != "2" && value != "3" && value != "4" && value != "5") invalid("failure revision");
+        if (value != "1" && value != "2" && value != "3" && value != "4" && value != "5" && value != "6") invalid("failure revision");
         params_.failureRevision = static_cast<std::uint32_t>(value[0] - '0');
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
@@ -571,7 +578,7 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
-    if (p.failureRevision != 5 && p.failureRevision != 4 && p.failureRevision != 3 && p.failureRevision != 2 &&
+    if (p.failureRevision != 6 && p.failureRevision != 5 && p.failureRevision != 4 && p.failureRevision != 3 && p.failureRevision != 2 &&
         (p.failureRevision != 1 || params_.failureRevision != 1))
         invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
@@ -609,6 +616,12 @@ void Soft::set_parameters(const SoftParameters& p) {
     impl_->maxElements = p.maxElements;
     impl_->pool->set_workers(p.workers);
     impl_->pool->set_permuted(p.permuteTasks);
+    const bool lanes = p.workers > 1 && impl_->regions.size() > 1;
+    impl_->launch->set_workers(lanes ? 2 : 1);
+    impl_->large->set_workers(lanes ? std::min(p.workers, 4) : 1);
+    impl_->small->set_workers(lanes && p.workers > 2 ? 2 : 1);
+    impl_->large->set_permuted(p.permuteTasks);
+    impl_->small->set_permuted(p.permuteTasks);
 }
 
 void Soft::set_density(int region, const std::vector<double>& density) {
@@ -697,7 +710,7 @@ void Soft::before_hands(World& world, double dt) {
             std::set_difference(ids.begin(), ids.end(), R.candidates.begin(), R.candidates.end(), std::back_inserter(dirty));
             const auto added = dirty.size();
             std::set_difference(R.candidates.begin(), R.candidates.end(), ids.begin(), ids.end(), std::back_inserter(dirty));
-            impl_->finish(R, grid);
+            impl_->finish(R, grid, params_.failureRevision >= 6);
             R.added = added;
             R.removed = dirty.size() - added;
         }
@@ -759,6 +772,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                     R.removed = dirty.size() - R.added;
                     if (!initial && !impl_->fullRebuild && R.topoValid && !R.fullCheck) {
                         if (impl_->edit(R, grid, {}, std::move(dirty))) {
+                            R.restKept = false;
                             R.schedule.invalidate(R.discarded);
                             R.pendingTopologyChange = true;
                         }
@@ -772,7 +786,8 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                 }
             } else if (norm(centre - oldCentre) > 0. && R.topoValid) {
                 for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) impl_->sum_support(R, n);
-                R.atRest = false;   // the far-field springs changed: a new equilibrium
+                // The far-field springs changed: a new equilibrium, except for a sheet that sits still.
+                R.atRest = R.atRest && params_.failureRevision >= 6 && Impl::still_sheet(R);
             }
         }
         if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
@@ -941,8 +956,63 @@ void Soft::after_hands(World& world, double dt) {
         faces = impl_->interfaces(*grid);
         if (!faces.empty()) impl_->couple(faces, *grid, dt, params_, g);
     }
+    const bool weight = g.x != 0. || g.y != 0. || g.z != 0.;
+    const auto weighs = [&](const Impl::Region& R) {
+        return weight && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
+    };
+    const auto undisturbed = [&](const Impl::Region& R) {
+        return R.loads.empty() && R.holds.empty() && R.dirichlet.empty() &&
+               (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
+    };
+    const auto stays = [](const Impl::Region& R, std::pair<bool, bool> f) { return R.atRest && (f.second || !f.first || R.restKept); };
+    // The step of a region without fragments or bodies pressing on it reads and writes that region alone.
+    const auto solve = [&](Impl::Region& R) {
+        R.atRest = R.restHeld = R.restAdopt = false;
+        const auto external = R.contacts.size();
+        if (weighs(R) && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
+        impl_->step(R, dt, params_, g);
+        impl_->finish_anatomy(R, external);
+    };
+    // Such regions are solved at the same time: the largest on its own threads, the others in turn on two more. Only
+    // the first may have been edited: fragments that a later one frees could be what an earlier one rests against.
+    std::vector<std::uint8_t> solvedHere(impl_->regions.size(), 0);
+    bool together = !paired && !coupled && params_.couplingRevision == 1 && impl_->rowsAct && !impl_->serialRegions &&
+                    impl_->launch->workers() > 1;
+    for (std::size_t i = 0; together && i < impl_->regions.size(); ++i) {
+        auto& R = impl_->regions[i];
+        if (i && impl_->sync_region(R, *grid)) R.pendingTopologyChange = true;
+        together = !(R.settleDue && !R.pieces.empty()) && !(i && R.pendingTopologyChange);
+    }
+    if (together) {
+        const auto revision = grid->revision();
+        std::vector<Impl::Region*> busy;
+        for (auto& R : impl_->regions) {
+            flags.push_back(prepare(R));
+            together = R.mobile.empty() && R.contacts.size() == priorRows[flags.size() - 1] && grid->revision() == revision;
+            if (!together) break;
+            if (!R.pieces.empty() && !(stays(R, flags.back()) && undisturbed(R))) busy.push_back(&R);
+        }
+        if (together && busy.size() > 1) {
+            std::stable_sort(busy.begin(), busy.end(), [](auto* a, auto* b) { return a->elements > b->elements; });
+            std::exception_ptr failed[2];
+            for (auto* R : busy) R->lane = (R == busy[0] ? impl_->large : impl_->small).get();
+            impl_->launch->run(2, [&](std::size_t t) {
+                try {
+                    if (!t) solve(*busy[0]);
+                    else for (std::size_t i = 1; i < busy.size(); ++i) solve(*busy[i]);
+                } catch (...) { failed[t] = std::current_exception(); }
+            });
+            for (auto* R : busy) {
+                R->lane = nullptr;
+                solvedHere[static_cast<std::size_t>(R - impl_->regions.data())] = 1;
+            }
+            for (auto& f : failed) if (f) std::rethrow_exception(f);
+        }
+    }
     for (auto& R : impl_->regions) {
-        const auto [changed, settled] = (paired || coupled) ? flags[&R-impl_->regions.data()] : prepare(R);
+        const auto at = static_cast<std::size_t>(&R - impl_->regions.data());
+        if (at == flags.size()) flags.push_back(prepare(R));
+        const bool changed = flags[at].first;
         const bool solved = (committedPair && R.paired) || std::any_of(faces.begin(), faces.end(), [&](const auto& f) {
             return f.hard == &R || f.soft == &R;
         });
@@ -966,11 +1036,12 @@ void Soft::after_hands(World& world, double dt) {
             coupleWake = coupleWake || coupleTravel > Impl::REST_MM;
             coupleMs = now_ms() - begin;
         }
-        const bool quiet = unloaded && !coupleWake && (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
+        const bool quiet = !coupleWake && undisturbed(R);
+        const bool resting = !solvedHere[at] && stays(R, flags[at]) && quiet;
         R.rowsReplaced = false;
         if (solved) {
             // The coupled sweep already committed this region.
-        } else if (R.atRest && (settled || !changed) && quiet) {
+        } else if (resting) {
             // The settled equilibrium with nothing acting: the step would return it (to the solve's tolerance).
             const double peak = R.report.maxDisplacementMm;
             R.report = RegionReport();
@@ -991,12 +1062,12 @@ void Soft::after_hands(World& world, double dt) {
             R.report.anatomyPenetrationMm = R.anatomyPenetrationMm;
             R.report.anatomyForceN = R.anatomyForceN;
         } else {
-            R.atRest = false;
-            R.restHeld = R.restAdopt = false;
             const auto external = R.contacts.size();
-            const bool weighty = (g.x != 0. || g.y != 0. || g.z != 0.) &&
-                                 std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
-            if (!R.mobile.empty()) {
+            const bool weighty = weighs(R);
+            if (!solvedHere[at]) R.atRest = R.restHeld = R.restAdopt = false;
+            if (solvedHere[at]) {
+                // Solved beside the other regions above.
+            } else if (!R.mobile.empty()) {
                 R.friction = world.find<Attach>()->parameters().friction;
                 const double begin = now_ms();
                 std::unique_ptr<Impl::Checkpoint> starting;
@@ -1004,14 +1075,13 @@ void Soft::after_hands(World& world, double dt) {
                 impl_->advance_free(R,*grid,dt,g,params_);
                 if (starting && !R.report.converged) starting->undo(R,true);
                 R.report.stepMs = now_ms()-begin;
-            } else {
+            } else if (const auto prior = priorRows[at]; !(rigid && rigid->guarded() && prior < external)) solve(R);
+            else {
                 if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
-                const auto prior = priorRows[&R-impl_->regions.data()];
-                const bool guarded = rigid && rigid->guarded() && prior < external;
                 std::vector<ContactRow> original;
-                if (guarded) original.assign(R.contacts.begin(),R.contacts.begin()+prior);
-                impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,guarded);
-                if (guarded && !R.report.converged) {
+                original.assign(R.contacts.begin(),R.contacts.begin()+prior);
+                impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,true);
+                if (!R.report.converged) {
                     rigid->reject_impact();
                     R.contacts = std::move(original);
                     if (weighty && impl_->bears(R)) impl_->anatomy_rows(R,*grid,dt);
@@ -1037,7 +1107,10 @@ void Soft::after_hands(World& world, double dt) {
                         back = std::max(back, std::fabs(R.history[0][i] - R.history[2][i]));
                     cycle = back <= 1e-9;
                 }
-                if (travel <= Impl::REST_MM || cycle) {
+                // Failure revision 6: a sheet has no creep to follow, so what is left below FLICKER_MM is contact flicker.
+                const bool flicker = params_.failureRevision >= 6 && R.ratios.empty() && R.mobile.empty() &&
+                                     travel <= Impl::FLICKER_MM;
+                if (travel <= Impl::REST_MM || cycle || flicker) {
                     for (auto& v : R.v) v = 0.;
                     R.atRest = true;
                     R.restHeld = impl_->rowsAct &&
@@ -1103,7 +1176,7 @@ void Soft::after_hands(World& world, double dt) {
         R.report.factor.discarded += R.discarded.discarded;
         R.discarded = {};
         R.report.topologyChanged = changed;
-        R.pendingTopologyChange = false;
+        R.pendingTopologyChange = R.restKept = false;
     }
 }
 

@@ -41,14 +41,21 @@
 // pass or one that used all its passes is still rejected; (b) after a whole-step stop the unilateral rows keep the
 // reaction of the held field (active where the held field violates them, force = stiffness x penetration) instead of
 // none, so a missing reaction does not drive the tool deeper. Revision 4 fails the frozen 120 degree off-plan scalp
-// incision (its accepted stalled dura settles change the trajectory). Failure revision 5 (new worlds) is revision 3 with
+// incision (its accepted stalled dura settles change the trajectory). Failure revision 5 (S16) is revision 3 with
 // part (b) alone: stalled settles stay rejected. No unconverged step is committed under any revision.
+// Failure revision 6 (new worlds) is revision 5 for tissue and stops solving sheets that sit still. A sheet (a region
+// with no Prony terms: dura, scalp) has no creep, so (a) it rests once a quiet step moves no node farther than FLICKER_MM
+// (1e-4 mm); (b) resting within STILL_MM (1e-3 mm) of the scan it stays at rest while the moving cover adds intact tissue
+// or drops tissue; an edit, or an entering cell that was edited, wakes it; (c) in every region a row against fixed anatomy
+// whose sign is wrong by at most FLICKER_MM asks for no further contact round: for one tick it may hold or miss at most
+// stiffness x FLICKER_MM. Tool rows keep the exact test; (d) twelve contact rounds instead of six may end early.
+// Regions with fragments stay as under revision 5, and sheet revision 2 keeps (a) and (b) only.
 // The retained reaction can puncture under cutting.cpp's pressure and proximity tests. In the S18
 // synthetic probe, 56.90 microN over 0.0625 mm^2 is 910 Pa against an ASSUMED 50 Pa threshold.
 // Failure 3 cleared the same held reaction. No rejected trial force is used.
 // A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
-// A new world takes the scene's soft ``failureRevision`` (1 to 5; absent: 5) or RESECTIONLAB_NATIVE_FAILURE on creation.
+// A new world takes the scene's soft ``failureRevision`` (1 to 6; absent: 6) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
@@ -184,7 +191,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 5; // new worlds since S16; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop
+    std::uint32_t failureRevision = 6; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     // S16 (Soft model archive 19): 2 couples the regions named brain and dura through the pia-arachnoid complex on
     // intact interface cells, a persistent compliant bilateral spring per area replacing the dura's unilateral rows

@@ -211,6 +211,63 @@ counterparts asserting the held field's reaction. I1's strict
 bleeding-step test keeps its marker: it restores the recording's own
 revision 3, which a new-world default cannot change.
 
+**Failure revision 6, the default of new worlds (December 23).** In the
+recorded 1050 session (`9346f2`, 8,074 ticks) most dura solves had no tool
+on the dura: the moving cover woke a sheet that lay within 0.4 µm of the
+scan, and rows of micrometre and smaller clearance then alternated for up to
+78 ticks at about 30 ms. Revision 6 is revision 5 with four changes for
+regions without fragments: (a) a sheet without creep (dura, scalp) rests
+once a quiet step moves nothing by more than 1e-4 mm; (b) resting within
+1e-3 mm of the scan, it stays at rest while the cover adds intact tissue or
+drops tissue, and an edit wakes it; (c) an anatomy row whose sign is wrong
+by at most 1e-4 mm calls for no further round, so for one tick it may hold
+or miss at most stiffness × 1e-4 mm (about 0.04 N per dura row); (d) twelve
+contact rounds instead of six may end early. Tool rows keep the exact test,
+and tissue with creep (the brain) keeps its rest rule.
+
+With it, and under every revision, dura and scalp are solved beside the
+brain (four threads and two) and anatomy rows are built in parallel. This
+changes no byte. `RESECTIONLAB_REFERENCE_PATHS=soft-serial-regions,soft-serial-anatomy`
+selects the former order.
+
+Replays with four workers, median of three passes; before is the recorded
+law with the former order (load 4.1–5.2), after is revision 6 (load
+2.0–3.4), swap 0.5 GiB. *Applying* is the tick that takes a recorded goal
+with tissue work (12 to 41 per recording, one pass).
+
+| Recording | Ticks over 25 ms | p50 / p95 / max ms | Worst paced 10 s, ticks/s | Applying tick p50 / p95 ms |
+| --- | --- | --- | --- | --- |
+| `9346f2` mixed session | 907 → 373 | 5.1/32.2/139 → 4.5/24.1/88 | 31.4 → 37.7 | 11.2/39.4 → 11.1/33.5 |
+| `4c1647b9` held cut | 318 → 61 | 2.3/25.1/158 → 2.3/18.6/172 | 11.1 → 36.7 | 24.3/71.3 → 14.2/20.0 |
+| `830c7a06` contact | 1,187 → 21 | 6.0/35.6/125 → 3.8/11.7/144 | 27.9 → 37.4 | 12.8/38.8 → 9.9/22.3 |
+
+What it changes, in lockstep with revision 5 at every 25th tick: on
+`9346f2` the same 23,989 sub-samples are removed and the largest differences
+are 0.0046 mm (brain), 0.0094 mm (dura), 0.0036 mm (hands) and 0.0036 N.
+On the older `d5eb65d8`, `830c7a06` and `4c1647b9` the trajectories part by
+millimetres, but so do two runs of revision 5 whose solves differ only in
+their tolerance: those recordings cannot tell the two revisions apart.
+
+Acceptance: soft, gravity, cutting (with the 120° off-plan scalp incision),
+contact, fluid, grasp, rigid and episode suites; `physics_reference.py
+--fast` at its frozen statuses; eighteen recordings byte for byte under
+their recorded law (`7a77209e` NOT MEASURED: its scene files are gone); one
+digest for revision 6 with four workers and with two in reversed order
+restored halfway.
+
+One wall-clock check has no margin, with or without this change:
+`test_a_bring_move_ends_on_the_tick_the_hand_first_touches_not_at_the_hands_cap`
+wants a mean tick under 5 ms after the tool stops. Four runs each gave 4.00
+to 4.96 ms before and 4.80 to 5.13 ms after (medians 4.88 and 4.91), and one
+of the four after runs was over. The limit is unchanged.
+
+Still over budget in `9346f2`: 373 ticks, of which brain 45 %, fluid 23 %,
+dura 16 % and contact 9 %. Tried and dropped for the brain: a Lanczos
+estimate of the smoother's spectral edge (the edge is 7.5 against the fixed
+bound of 8, so iterations stay at 32 and the estimate costs 3 ms), rows
+predicted from the last velocity (more rounds), and a force limit on (c)
+(rounds back to four times as many).
+
 #### Item 1, the brain-dura interface
 
 **Reading before building.** Today the two sides of the

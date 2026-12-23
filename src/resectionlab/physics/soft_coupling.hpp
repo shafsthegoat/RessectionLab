@@ -479,10 +479,10 @@
                         visit(cell_of(i, j, kk));
                     }
         };
-        std::vector<ContactRow> rows;
-        R.trialPairs.clear();
-        for (const auto& piece : R.pieces) {
-            if (R.free_piece(piece)) continue;
+        // Every piece reads the entering state only. The tasks' rows are joined in piece order.
+        using Found = std::pair<std::vector<ContactRow>, std::vector<std::pair<std::int64_t, Region::Face>>>;
+        const auto rows_of = [&](const Piece& piece, Found& out) {
+            if (R.free_piece(piece)) return;
             const auto e = eijk(R, piece.gid);
             for (int ci = 0; ci < R.s; ++ci)
                 for (int cj = 0; cj < R.s; ++cj)
@@ -520,13 +520,26 @@
                             const auto source = GRID_SAMPLES*cell+sub;
                             Region::Face face{};
                             if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell)) {
-                                rows.push_back(row);
-                                if (R.sheet) R.trialPairs.emplace_back(source,face);
+                                out.first.push_back(row);
+                                if (R.sheet) out.second.emplace_back(source,face);
                             }
                         }
                     }
+        };
+        // A paired region counts its searches in ``moving``: one task.
+        const std::size_t P = R.pieces.size(), chunk = moving.partner || serialAnatomy ? std::max<std::size_t>(1, P) : ANATOMY_CHUNK;
+        std::vector<Found> found((P + chunk - 1) / chunk);
+        lane(R).run(found.size(), [&](std::size_t t) {
+            for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i) rows_of(R.pieces[i], found[t]);
+        });
+        std::vector<ContactRow> rows;
+        R.trialPairs.clear();
+        for (auto& [some, pairs] : found) {
+            rows.insert(rows.end(), std::make_move_iterator(some.begin()), std::make_move_iterator(some.end()));
+            R.trialPairs.insert(R.trialPairs.end(), pairs.begin(), pairs.end());
         }
         R.anatomyRows = static_cast<std::int32_t>(rows.size());
+        R.firstAnatomyRow = R.contacts.size();
         R.contacts.insert(R.contacts.end(), rows.begin(), rows.end());
         R.anatomyMs = now_ms() - start;
     }
@@ -600,6 +613,7 @@
             }
         }
         R.contacts.resize(external);
+        R.firstAnatomyRow = std::numeric_limits<std::size_t>::max();
         if (rep.contactForces.size() > external) rep.contactForces.resize(external);
         rep.anatomyRows = R.anatomyRows;
         rep.anatomyActive = R.anatomyActive;
@@ -614,7 +628,7 @@
         const std::size_t P = R.pieces.size();
         std::vector<double> measure(P, 0.);
         std::vector<std::array<double, 3>> peaks(P, {0., 0., 0.});
-        pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+        lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
             double ul[24];
             for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                 gather(R, R.pieces[p], R.u, ul);

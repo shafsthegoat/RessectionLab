@@ -71,7 +71,7 @@
         // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
         std::vector<double> force(24 * P);
         const auto linearize = [&](const std::vector<double>& at) {
-            pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+            lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 double local[24];
                 std::vector<double> mu_b(B);
                 for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
@@ -269,7 +269,7 @@
         for (auto f : S.fixed) rep.fixedDofs += f;
         // The solver's topology (pieces, element and node lattice coordinates, components) when it changed.
         const double tTopo = now_ms();
-        solver_topology(R, *pool);
+        solver_topology(R, lane(R));
         rep.topologyMs = now_ms() - tTopo;
         std::vector<M3> nodeMatrix(N);
         for (std::size_t n = 0; n < N; ++n)
@@ -292,7 +292,7 @@
         const auto evaluate = [&](bool assemble = true) {
             const auto start = now_ms();
             std::vector<std::uint8_t> bad(P);
-            pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+            lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 for (auto p = t*PIECE_CHUNK; p < std::min(P, (t+1)*PIECE_CHUNK); ++p) {
                     double u[24];
                     gather(R, R.pieces[p], x, u);
@@ -518,14 +518,14 @@
                     // Freeze only bilateral terms. Pressure is eliminated in
                     // constraint space, then reassembled for the current solve.
                     if (!round) {
-                        R.solver->setup(values,*pool);
+                        R.solver->setup(values,lane(R));
                         values.advance=false;
                         useDual=R.solver->factored() && values.floating.empty();
                         if (useDual) {
                             std::vector<const std::vector<double>*> history;
                             if (!rep.rotationIterations)
                                 for (const auto& h : R.history) history.push_back(&h);
-                            const auto free=R.solver->solve(rhs,x,history,params.tolerance,params.maxIterations,*pool,{},true);
+                            const auto free=R.solver->solve(rhs,x,history,params.tolerance,params.maxIterations,lane(R),{},true);
                             rep.historyUsed=free.history;
                             rep.factor.freeIterations+=free.totalIterations;
                             rep.totalIterations+=free.totalIterations;
@@ -548,7 +548,7 @@
                         if (useDual) values.dual=&dual;
                     }
                     assemblePressure();
-                    R.solver->setup(values,*pool,true);
+                    R.solver->setup(values,lane(R),true);
                 } else if (project) {
                     // Only anchored patches: a free fragment must keep its rigid modes.
                     std::vector<softsolve::PressurePoint> points(R.contacts.size());
@@ -564,8 +564,8 @@
                         q.normal = row.normal;
                     }
                     softsolve::PatchInput input{points, rhs, x, S.contactActive, rep.pressureNodes, assemblePressure};
-                    R.solver->setup(values, *pool, false, &input);
-                } else R.solver->setup(values, *pool, round > 0 && !values.schedule && !fullRounds && !fullRebuild);
+                    R.solver->setup(values, lane(R), false, &input);
+                } else R.solver->setup(values, lane(R), round > 0 && !values.schedule && !fullRounds && !fullRebuild);
                 rep.setupMs += now_ms() - tSetup;
                 if (block) {
                     // Keep the assembled blocks and hierarchy. PCG only needs
@@ -581,9 +581,14 @@
                 if (!useDual && !ogden && !round && !rep.rotationIterations)
                     for (const auto& h : R.history) history.push_back(&h);
                 // Contact active set: activate penetrating rows, release rows that pull.
+                // Failure revision 6: an anatomy row whose sign is wrong by at most FLICKER_MM calls for no further solve.
+                // It is corrected with the next real change, or at the next tick, which starts from the field's signs.
+                // Not for a fragment, whose own weight is less than such a force, nor for paired faces, which keep their set.
+                const bool tolerant = params.failureRevision >= 6 && R.mobile.empty() && !R.sheet;
                 const auto update = [&](bool commit) {
                     if (!commit && impact) projection.recover(x,bodyShift);
                     bool changed = false;
+                    std::vector<std::size_t> flips;
                     if (commit) rep.factor.violation=0.;
                     for (std::size_t c = 0; c < R.contacts.size(); ++c) {
                         const auto& e = S.contactEmb[c];
@@ -607,7 +612,11 @@
                         if (commit) rep.factor.violation=std::max(rep.factor.violation,
                             S.contactActive[c] ? gap : -gap);
                         if (want != static_cast<bool>(S.contactActive[c])) {
-                            if (!commit) return true;
+                            const bool flicker = tolerant && c >= R.firstAnatomyRow && std::fabs(gap) <= FLICKER_MM;
+                            if (!commit) {
+                                if (flicker) continue;
+                                return true;
+                            }
                             if (trace) {
                                 trace->changedRows.emplace_back(c,gap);
                                 if (want) ++trace->added;
@@ -620,14 +629,15 @@
                                         ++trace->roundoffFlips;
                                 }
                             }
-                            S.contactActive[c] = want;
-                            changed = true;
+                            flips.push_back(c);
+                            changed = changed || !flicker;
                         }
                     }
+                    if (changed) for (auto c : flips) S.contactActive[c] = !S.contactActive[c];
                     return changed;
                 };
                 std::function<bool()> restart;
-                constexpr int predictors = 6;
+                const int predictors = tolerant ? 12 : 6;
                 // S8, solver revision 2: every round up to DECIDING_ROUNDS tests its contact set as its residual falls
                 // through each decade (MILESTONES) and ends as soon as an iterate disproves it; the next round starts
                 // from that iterate. A round whose set survives runs on to the tolerance, and the step ends, as in
@@ -650,7 +660,7 @@
                     delta.assign(x.size(), 0.);
                     tol = std::max(params.tolerance, std::min(rep.residual, .1));
                 }
-                auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, *pool, restart,
+                auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, lane(R), restart,
                     params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty(), deciding ? &MILESTONES : nullptr,
                     round < predictors, trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr);
                 // A failed linear solve with an unchanged contact set would
@@ -661,7 +671,7 @@
                     !ogden && !statics && (!trial || !R.seam.empty()) && !guarded && !sweep && !impact && !reactions && !update(false)) {
                     const auto failed = result;
                     ++R.tickColdRestarts;
-                    result = R.solver->solve(b, x, {}, tol, params.maxIterations, *pool, {}, true, nullptr, false,
+                    result = R.solver->solve(b, x, {}, tol, params.maxIterations, lane(R), {}, true, nullptr, false,
                         trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr, true);
                     result.iterations += failed.iterations;
                     result.totalIterations += failed.totalIterations;
@@ -832,7 +842,7 @@
             if (params.lawRevision == 1 || statics || !rep.converged) break;
             if (params.lawRevision >= 3) R.solvedRot.resize(P);
             std::vector<double> increments((P + PIECE_CHUNK - 1) / PIECE_CHUNK);
-            pool->run(increments.size(), [&](std::size_t t) {
+            lane(R).run(increments.size(), [&](std::size_t t) {
                 double u[24], largest = 0.;
                 for (auto p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                     gather(R, R.pieces[p], x, u);
@@ -994,7 +1004,7 @@
             R.v[3*n] += halfKick[n].x; R.v[3*n+1] += halfKick[n].y; R.v[3*n+2] += halfKick[n].z;
         }
         if (B && !statics)
-            pool->run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
+            lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 double local[24];
                 for (std::size_t pi = t * PIECE_CHUNK; pi < std::min(P, (t + 1) * PIECE_CHUNK); ++pi) {
                     auto& piece = R.pieces[pi];
