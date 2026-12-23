@@ -187,10 +187,14 @@ within 0.05 mm of equal distance. Subsample detail remains unresolved.
 
 **Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) uses
 the posed normal toward the viewer's lamp along with the mouth direction.
-The depth attenuation is strongest on grazing walls and weaker at a facing
-floor. Gloss suppression and the tissue and film channels stay in place.
-The [spherical section test](../nativeRim.test.mjs) checks a monotone diffuse
-response up to the floor centre at fixed tissue class, separately from
+Light falls with depth on wall and floor alike, and the walls take more of
+the scattered light than the floor. Under a coaxial lamp a bore's round
+bottom and a ball have the same Lambert shading, so a floor brighter than
+its wall read as a ball lying in the cavity. The lamp itself stays near the
+axis: 6 degrees off it, the bone edge shadows the whole field of the working
+view. Gloss suppression and the tissue and film channels stay in place.
+The [spherical section test](../nativeRim.test.mjs) requires the floor of a
+bowl to be no brighter than its walls at fixed tissue class, separately from
 the mixed-tissue continuity check.
 
 **Native motion at a cortical opening.** The [cortical sampler](../nativeCorticalMotion.ts)
@@ -281,7 +285,7 @@ sampled at cell centres (8 mm search, saturated at that depth if unavailable).
 The native finish interpolates the smoothed class weights without sharpening.
 A deeper tissue probe fades in as label coverage falls. The floor receives
 the lamp's directional diffuse light, with aperture transmission decreasing
-smoothly with depth. Grazing walls receive less fill. The facing floor still
+smoothly with depth. Walls receive more fill than the floor, which still
 suppresses the coaxial highlight from sheen, clear coat and the wet lobe.
 Recorded films use the same sites on the rim and interior. The analytic section
 test bounds the change in diffuse linear RGB to 0.01 per 0.01 mm before

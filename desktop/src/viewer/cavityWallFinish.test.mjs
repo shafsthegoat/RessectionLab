@@ -114,7 +114,6 @@ test('binary material bands use the carved field to soften lighting while preser
   const binary = shader('field'), distance = shader('facet'), front = shader('front');
   assert.match(front.fragment, /float apertureLight=.*vCavityDepth/);
   assert.match(front.fragment, /open=mix\(open,ndv/);
-  assert.match(front.fragment, /apertureLight=mix.*open\*open/);
   assert.match(front.fragment, /specDepth\*=glossGain/);
   assert.match(front.fragment, /float facing=smoothstep.*open/);
   assert.match(front.fragment, /outgoingLight=mix\(outgoingLight,totalDiffuse,floorFacing/);
