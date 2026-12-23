@@ -33,10 +33,11 @@ export function jogPracticePose(start: SurgicalPose, jog: Jog): SurgicalPose {
 
 /** A numeric edit or jog temporarily reveals the transform handles. Explicit
  * viewport choices survive submission, while an acknowledged pose has no
- * overlapping draft. Quaternion sign does not change physical orientation. */
+ * overlapping draft. In a running episode the engine moves the hands, so a draft
+ * left behind is not an edit. Quaternion sign does not change physical orientation. */
 export function practiceViewportMode(mode: SurgicalInteraction['mode'], pose: SurgicalPose,
-  accepted: SurgicalPose | undefined, publishing: boolean): SurgicalInteraction['mode'] {
-  if (mode !== 'navigate' || !accepted || publishing) return mode;
+  accepted: SurgicalPose | undefined, publishing: boolean, episode = false): SurgicalInteraction['mode'] {
+  if (mode !== 'navigate' || !accepted || publishing || episode) return mode;
   const moved = pose.position.some((value,i) => Math.abs(value - accepted.position[i]) > 1e-5);
   const dot = pose.quaternion.reduce((sum,value,i) => sum + value * accepted.quaternion[i], 0);
   const rotated = 1 - Math.abs(dot) > 1e-9;

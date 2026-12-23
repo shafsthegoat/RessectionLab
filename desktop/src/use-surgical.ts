@@ -1432,7 +1432,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const recordedOverlay=useMemo(()=>!activePreview?cranialRecordedOverlay(desiredResult,desiredView):undefined,[activePreview,desiredResult,desiredView]);
   const readOnly=recordingOnly||!!desiredResult?.readOnly||!!desiredResult?.playback||!!desiredResult?.verification?.readOnly;
   const viewportMode=readOnly?'navigate':livePose?'steer':desiredResult?.practiceEpisode?
-    practiceViewportMode(mode,pose,desiredView?.slots[slot],pendingPoseView.current===desiredView):mode;
+    practiceViewportMode(mode,pose,desiredView?.slots[slot],pendingPoseView.current===desiredView,!!desiredView?.episodeDisplay):mode;
   const materialSection=!activePreview&&!episodeStatus&&desiredResult&&desiredView&&api?.inspectMaterialSection?{
     identity:{caseHash:desiredResult.caseHash,sceneId:desiredView.scene.sceneId,stateId:desiredView.stateId,
       branchId:desiredResult.branchId,position:desiredResult.playback?.position??desiredResult.position,

@@ -201,6 +201,7 @@ test('transient jog handles disappear at publication, including partial endpoint
   assert.equal(practiceViewportMode('navigate',jogPracticePose(pose,practiceJogKey('ArrowRight',true)),pose,false),'translate');
   const partial={...draft,position:[2,3,4.2]};
   assert.equal(practiceViewportMode('navigate',draft,partial,true),'navigate');
+  assert.equal(practiceViewportMode('navigate',draft,pose,false,true),'navigate','a running episode moves the hands itself: no editing handles over the field');
   assert.equal(practiceViewportMode('navigate',partial,partial,false),'navigate');
   assert.equal(practiceViewportMode('navigate',{...pose,quaternion:[0,0,0,-1]},pose,false),'navigate');
   for(const mode of ['rotate','translate','draw']) {
