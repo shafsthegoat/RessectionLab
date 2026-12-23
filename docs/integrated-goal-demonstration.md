@@ -259,9 +259,9 @@ Source/native/scene verification and actual Electron import/reconstruct/prepare/
 save/reopen passed on both fresh cases. Access comparison and fresh PPO playback
 have real Electron receipts. The desktop test suites pass; relevant backend
 ingestion, access, observed-policy and source-binding tests pass. Eleven older
-`test_desktop_bridge.py` fixtures still call intentionally disabled legacy
-synthetic/training entrypoints; those failures are reported, not unguarded merely
-to make a broad suite green.
+`test_desktop_bridge.py` fixtures then called intentionally disabled legacy
+synthetic/training entrypoints; those failures were reported, not unguarded merely
+to make a broad suite green. The file now tests supported calls only.
 
 Actual new-inference Electron checks passed on both current cases:
 `electron-cusa-execute-0007-v1/report.json` records 36/0 mm³ and playback 9→13;

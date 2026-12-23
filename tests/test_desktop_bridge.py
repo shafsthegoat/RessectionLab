@@ -31,8 +31,13 @@ def request(bridge, identity, operation, args=None, **options):
     return selected[-1]
 
 
-def synthetic(bridge, identity="load"):
-    result = request(bridge, identity, "createSyntheticCase", {"shape": [24, 24, 24]})
+def generated_file(tmp_path, shape=(24, 24, 24)):
+    """A generated case as a file: ``loadCase`` is the supported way in (``createSyntheticCase`` is closed)."""
+    return str(save_case(create_synthetic_case(shape), tmp_path / f"generated-{shape[0]}.ressectionlab"))
+
+
+def open_generated(bridge, tmp_path, identity="load", shape=(24, 24, 24)):
+    result = request(bridge, identity, "loadCase", {"path": generated_file(tmp_path, shape)})
     assert result["event"] == "result", result
     return result["result"]
 
@@ -54,8 +59,8 @@ def test_full_head_layer_inventory_keeps_separate_count_and_byte_bounds(bridge,t
     assert request(bridge,'byte-bound','loadCase',{'path':str(path)})['error']['code']=='CASE_SIZE_LIMIT'
 
 
-def test_case_binary_roundtrip_versions_and_null_clinical_fields(bridge):
-    value = synthetic(bridge)
+def test_case_binary_roundtrip_versions_and_null_clinical_fields(bridge, tmp_path):
+    value = open_generated(bridge, tmp_path)
     descriptor = value["mri"]
     contents = Path(descriptor["path"]).read_bytes()
     assert len(contents) == descriptor["byteLength"] == 24 ** 3 * 4
@@ -154,7 +159,7 @@ def test_vessel_score_lighting_respects_source_components_budget_and_cancellatio
 
 
 def test_generate_save_reopen_retains_real_evaluator_records(bridge, tmp_path):
-    value = synthetic(bridge)
+    value = open_generated(bridge, tmp_path)
     generated = request(bridge, "routes", "generateRoutes", {"caseHash": value["caseHash"]})
     assert generated["event"] == "result", generated
     routes = generated["result"]
@@ -174,7 +179,7 @@ def test_generate_save_reopen_retains_real_evaluator_records(bridge, tmp_path):
 
 
 def test_unknown_operation_stale_hash_and_injected_evaluator_rejected(bridge, tmp_path):
-    value = synthetic(bridge)
+    value = open_generated(bridge, tmp_path)
     assert request(bridge, "exec", "exec", {"command": "rm"})["error"]["code"] == "UNSUPPORTED_OPERATION"
     assert request(bridge, "stale", "inspectEvidence", {"caseHash": "sha256:stale"})["error"]["code"] == "CASE_VERSION_UNAVAILABLE"
     assert request(bridge, "injected", "generateRoutes", {"caseHash": value["caseHash"], "evaluationWorlds": [1]})["error"]["code"] == "INVALID_ARGUMENT"
@@ -225,7 +230,7 @@ def test_cancel_and_ping_are_immediate_while_worker_busy(bridge, monkeypatch):
             pass
         request_state.check()
     monkeypatch.setattr(runtime.session, "execute", slow)
-    runtime.submit({"id": "slow", "op": "createSyntheticCase", "args": {}})
+    runtime.submit({"id": "slow", "op": "loadCase", "args": {}})
     assert entered.wait(1)
     runtime.submit({"id": "ping", "op": "ping", "args": {}})
     assert events[-1]["result"]["protocolVersion"] == 1
@@ -244,7 +249,7 @@ def test_timeout_emits_one_terminal_error(bridge, monkeypatch):
         request_state.cancelled.wait(2)
         request_state.check()
     monkeypatch.setattr(runtime.session, "execute", slow)
-    runtime.submit({"id": "timeout", "op": "createSyntheticCase", "args": {}, "timeoutMs": 100})
+    runtime.submit({"id": "timeout", "op": "loadCase", "args": {}, "timeoutMs": 100})
     assert runtime.wait_idle(2)
     selected = [event for event in events if event["id"] == "timeout"]
     assert [event["event"] for event in selected] == ["started", "error"]
@@ -321,10 +326,10 @@ def test_reconstruction_transport_accepts_bounded_model_job_and_cancellation(bri
         assert result['event'] == 'error' and result['error']['code'] == 'INVALID_ARGUMENT'
 
 
-def test_cached_cases_bounded_and_evicted_hash_fails(bridge):
-    first = synthetic(bridge)
-    request(bridge, "second", "createSyntheticCase", {"shape": [25, 24, 24]})
-    request(bridge, "third", "createSyntheticCase", {"shape": [26, 24, 24]})
+def test_cached_cases_bounded_and_evicted_hash_fails(bridge, tmp_path):
+    first = open_generated(bridge, tmp_path)
+    open_generated(bridge, tmp_path, "second", (25, 24, 24))
+    open_generated(bridge, tmp_path, "third", (26, 24, 24))
     assert len(bridge[0].session.cases) == 2
     assert not Path(first["mri"]["path"]).exists()
     assert request(bridge, "evicted", "inspectEvidence", {"caseHash": first["caseHash"]})["error"]["code"] == "CASE_VERSION_UNAVAILABLE"
@@ -355,140 +360,8 @@ def test_jsonl_process_stdout_is_protocol_only_and_imports_no_gui(tmp_path):
     assert events[2]["result"]["shutdown"] is True
 
 
-def test_actual_native_training_replay_export_and_restart_recheck(tmp_path):
-    events = []
-    runtime = BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    try:
-        case = synthetic(bridge)
-        trained = request(bridge, "train", "trainPatient", {"caseHash": case["caseHash"], "budgetSeconds": 5, "seed": 11})
-        assert trained["event"] == "result", trained
-        result = trained["result"]
-        training = result["training"]
-        assert training["gradient_steps"] > 0
-        assert training["actor_parameters_changed"] is True
-        assert training["replay_status"] == "accepted_independent_geometry"
-        assert training["replay"]["final_evaluation"] is False
-        assert training["replay"]["native_certificate"]["complete_tool_checked"] is True
-        assert "history" not in training["replay"]["metrics"]
-        assert any(event.get("progress", {}).get("runId") == result["runId"] for event in events)
-        selected = {"caseHash": case["caseHash"], "runId": result["runId"]}
-        first = request(bridge, "initial-mask", "replayTraining", {**selected, "step": 0})["result"]
-        assert not np.fromfile(first["removedMask"]["path"], dtype="uint8").any()
-        final = request(bridge, "final-mask", "replayTraining", selected)["result"]
-        removed = np.fromfile(final["removedMask"]["path"], dtype="uint8").reshape(case["shape"])
-        voxel_volume = abs(np.linalg.det(np.asarray(case["affine"])[:3, :3]))
-        assert removed.sum() * voxel_volume == pytest.approx(final["simulatedRemovedTargetVolumeMm3"] + final["simulatedRemovedNormalVolumeMm3"])
-        assert final["clinicalDeficitProbability"] is None
-        destination = tmp_path / "candidate.json"
-        exported = request(bridge, "export", "exportCandidate", {**selected, "path": str(destination)})
-        assert exported["event"] == "result", exported
-        artifact = json.loads(destination.read_text())
-        assert artifact["candidate"]["artifact_hash"] == training["replay"]["artifact_hash"]
-        assert artifact["clinical_deficit_probability"] is None and artifact["final_evaluation"] is False
-        runs = request(bridge, "runs", "listRuns", {"caseHash": case["caseHash"]})["result"]["runs"]
-        assert runs[0]["hasCheckpoint"] and runs[0]["hasAcceptedReplay"]
-        refused = request(bridge, "changed-budget", "trainPatient", {"caseHash": case["caseHash"], "resumeRunId": result["runId"], "budgetSeconds": 6})
-        assert refused["error"]["code"] == "RESUME_CONTRACT_CHANGED"
-    finally:
-        runtime.close()
-    # A new process/session must rebuild the model and recheck the exact native
-    # actions instead of trusting a supplied saved certificate.
-    events = []
-    runtime = BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    try:
-        synthetic(bridge)
-        reopened = request(bridge, "restored-replay", "replayTraining", selected)
-        assert reopened["event"] == "result", reopened
-        assert reopened["result"]["simulatedRemovedTargetVolumeMm3"] == final["simulatedRemovedTargetVolumeMm3"]
-        path = tmp_path / "runs" / result["runId"] / "native-refinement.json"
-        saved = json.loads(path.read_text())
-        saved["replay"]["metrics"]["clinical_deficit_probability"] = .9
-        path.write_text(json.dumps(saved))
-        tampered = request(bridge, "tampered", "replayTraining", selected)
-        assert tampered["error"]["code"] == "RUN_INTEGRITY_FAILED"
-    finally:
-        runtime.close()
-
-
-def test_training_controls_reject_final_worlds_stale_case_and_raw_paths(tmp_path):
-    events = []
-    runtime = BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    try:
-        case = synthetic(bridge)
-        for index, extra in enumerate(({"finalEvaluationSeeds": [1]}, {"checkpointPath": "/tmp/weights.pt"},
-                                       {"worlds": [1]}, {"rewardWeights": {"target": 100}})):
-            refused = request(bridge, f"bad-{index}", "trainPatient", {"caseHash": case["caseHash"], **extra})
-            assert refused["error"]["code"] == "INVALID_ARGUMENT"
-        refused = request(bridge, "path", "replayTraining", {"caseHash": case["caseHash"], "runId": "../../checkpoint"})
-        assert refused["error"]["code"] == "INVALID_RUN_ID"
-        refused = request(bridge, "unknown-route", "trainPatient", {"caseHash": case["caseHash"], "routeId": "forged"})
-        assert refused["error"]["code"] == "ROUTE_UNAVAILABLE"
-        assert not list((tmp_path / "runs").glob("*/bridge-run.json"))
-    finally:
-        runtime.close()
-
-
-def test_training_cancellation_keeps_checkpoint_and_original_resume_budget(tmp_path):
-    events = []
-    cancelled = False
-    def emit(event):
-        nonlocal cancelled
-        events.append(event)
-        if event.get("progress", {}).get("phase") == "training" and not cancelled:
-            cancelled = True
-            runtime.submit({"id": "cancel-training", "op": "cancel", "args": {"requestId": "train"}})
-    runtime = BridgeRuntime(tmp_path / "transfers", emit, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    try:
-        case = synthetic(bridge)
-        request(bridge, "train", "trainPatient", {"caseHash": case["caseHash"], "budgetSeconds": 5, "seed": 11})
-        assert cancelled
-        terminals = [event["event"] for event in events if event["id"] == "train" and event["event"] in {"result", "error", "cancelled"}]
-        assert terminals == ["cancelled"]
-        runs = request(bridge, "runs", "listRuns", {"caseHash": case["caseHash"]})["result"]["runs"]
-        assert runs[0]["status"] == "cancelled" and runs[0]["hasCheckpoint"]
-        assert runs[0]["hasAcceptedReplay"] is False
-        resumed = request(bridge, "resume", "trainPatient", {"caseHash": case["caseHash"], "resumeRunId": runs[0]["runId"]})
-        assert resumed["event"] == "result", resumed
-        assert resumed["result"]["config"]["budgetSeconds"] == 5
-        assert resumed["result"]["training"]["gradient_steps"] >= 2
-        assert resumed["result"]["training"]["replay_status"] == "accepted_independent_geometry"
-    finally:
-        runtime.close()
-
-
-def test_selected_route_access_is_converted_from_lps_before_native_training(tmp_path, monkeypatch):
-    from dataclasses import replace
-    case = replace(create_synthetic_case((24, 24, 24)), frame="LPS+")
-    path = save_case(case, tmp_path / "lps.ressectionlab")
-    events = []
-    runtime = BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    captured = {}
-    def capture_native_options(case, directory, **options):
-        captured.update(options)
-        raise RuntimeError("stop after observing native coordinate contract")
-    monkeypatch.setattr("resectionlab.native_refinement.run_native_refinement", capture_native_options)
-    try:
-        loaded = request(bridge, "load", "loadCase", {"path": str(path)})["result"]
-        routes = request(bridge, "routes", "generateRoutes", {"caseHash": loaded["caseHash"]})["result"]["candidates"]
-        selected = next(route for route in routes if route["geometry"]["feasible"])
-        trained = request(bridge, "train", "trainPatient", {"caseHash": loaded["caseHash"], "routeId": selected["route_id"]})
-        assert trained["event"] == "error"
-        np.testing.assert_allclose(captured["access"].center_mm, np.asarray(selected["window"]["center_mm"]) * [-1, -1, 1])
-        np.testing.assert_allclose(captured["access"].normal_inward, np.asarray(selected["window"]["normal_inward"]) * [-1, -1, 1])
-        np.testing.assert_allclose(captured["selected_entry_mm"], np.asarray(selected["entry_mm"]) * [-1, -1, 1])
-        np.testing.assert_allclose(captured["selected_target_mm"], np.asarray(selected["target_mm"]) * [-1, -1, 1])
-        assert captured["tools"][0].tool_id == selected["tool"]["tool_id"]
-    finally:
-        runtime.close()
-
-
 def test_native_alternatives_preserve_original_routes_and_separate_model_receipts(bridge, tmp_path):
-    case = synthetic(bridge)
+    case = open_generated(bridge, tmp_path)
     source = {"caseHash": case["caseHash"]}
     original = request(bridge, "original", "generateRoutes", source)["result"]
     combined = request(bridge, "alternatives", "generateNativeRoutes", source)["result"]
@@ -512,78 +385,39 @@ def test_native_alternatives_preserve_original_routes_and_separate_model_receipt
     assert restored["artifacts"]["searchModels"] == repeated["search_models"]
 
 
-def test_blocked_selected_route_reports_exact_geometry_without_starting_optimizer(tmp_path, monkeypatch):
-    events = []
-    runtime = BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    def forbidden_optimizer(*args, **kwargs):
-        raise AssertionError("STOP-only geometry must not start a learner")
-    monkeypatch.setattr("resectionlab.learning.train_patient_policy", forbidden_optimizer)
-    try:
-        case = synthetic(bridge)
-        routes = request(bridge, "routes", "generateRoutes", {"caseHash": case["caseHash"]})["result"]["candidates"]
-        selected = next(item for item in routes if item["geometry"]["feasible"])
-        args = {"caseHash": case["caseHash"], "routeId": selected["route_id"]}
-        readiness = request(bridge, "inspect", "inspectRefinement", args)["result"]
-        assert readiness["status"] == "no_actionable_moves" and readiness["legalNonStopActions"] == 0
-        assert "SHAFT_BLOCKED_BY_REMAINING_NATIVE_TISSUE" in readiness["reasons"]
-        assert readiness["optimizationChoiceScope"] == "STOP_or_declared_native_stroke"
-        assert readiness["route_binding"]["candidate_entries_mm"] == [selected["entry_mm"]]
-        assert readiness["route_binding"]["candidate_targets_mm"] == [selected["target_mm"]]
-        assert readiness["route_binding"]["tools"] == [selected["tool"]]
-        assert not list((tmp_path / "runs").glob("*/bridge-run.json"))
-        blocked = request(bridge, "train", "trainPatient", {**args, "budgetSeconds": 5})
-        assert blocked["event"] == "result", blocked
-        result = blocked["result"]
-        assert result["status"] == "no_actionable_moves"
-        assert result["training"]["role"] == "preflight"
-        assert result["training"]["optimizer_mode"] is None
-        assert result["training"]["gradient_steps"] == 0
-        assert result["training"]["optimization_environment_steps"] == 0
-        assert result["training"]["replay"] is None
-        directory = tmp_path / "runs" / result["runId"]
-        assert not any((directory / name).exists() for name in ("checkpoint.pt", "initial.pt", "contract.json"))
-        listed = request(bridge, "list", "listRuns", {"caseHash": case["caseHash"]})["result"]["runs"][0]
-        assert listed["hasCheckpoint"] is False and listed["hasAcceptedReplay"] is False
-    finally:
-        runtime.close()
+def test_blocked_selected_route_is_reported_with_its_exact_geometry(bridge, tmp_path):
+    case = open_generated(bridge, tmp_path)
+    routes = request(bridge, "routes", "generateRoutes", {"caseHash": case["caseHash"]})["result"]["candidates"]
+    selected = next(item for item in routes if item["geometry"]["feasible"])
+    readiness = request(bridge, "inspect", "inspectRefinement",
+                        {"caseHash": case["caseHash"], "routeId": selected["route_id"]})["result"]
+    assert readiness["status"] == "no_actionable_moves" and readiness["legalNonStopActions"] == 0
+    assert "SHAFT_BLOCKED_BY_REMAINING_NATIVE_TISSUE" in readiness["reasons"]
+    assert readiness["optimizationChoiceScope"] == "STOP_or_declared_native_stroke"
+    assert readiness["route_binding"]["candidate_entries_mm"] == [selected["entry_mm"]]
+    assert readiness["route_binding"]["candidate_targets_mm"] == [selected["target_mm"]]
+    assert readiness["route_binding"]["tools"] == [selected["tool"]]
 
 
-def test_selected_native_route_updates_and_restored_replay_keep_exact_binding(tmp_path):
-    events = []
-    runtime = BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    try:
-        case = synthetic(bridge)
-        generated = request(bridge, "native", "generateNativeRoutes", {"caseHash": case["caseHash"]})["result"]
-        selected = next(item for item in generated["candidates"] if item["tool_id"] == "native-wide-aspiration")
-        args = {"caseHash": case["caseHash"], "routeId": selected["route_id"]}
-        readiness = request(bridge, "inspect", "inspectRefinement", args)["result"]
-        assert readiness["status"] == "ready" and readiness["legalNonStopActions"] == 1
-        trained = request(bridge, "train", "trainPatient", {**args, "budgetSeconds": 5, "seed": 11})
-        assert trained["event"] == "result", trained
-        result = trained["result"]
-        training = result["training"]
-        assert training["gradient_steps"] > 0 and training["actor_parameters_changed"] is True
-        assert training["route_binding"] == readiness["route_binding"]
-        assert training["replay_status"] == "accepted_independent_geometry"
-        assert result["config"]["selectedEntryMm"] == selected["entry_mm"]
-        assert result["config"]["selectedTargetMm"] == selected["target_mm"]
-        assert result["config"]["optimizationChoiceScope"] == "STOP_or_declared_native_stroke"
-        replay_args = {"caseHash": case["caseHash"], "runId": result["runId"]}
-        replay = request(bridge, "replay", "replayTraining", replay_args)
-        assert replay["event"] == "result", replay
-        assert replay["result"]["training"]["route_binding"] == readiness["route_binding"]
-    finally:
-        runtime.close()
-    events = []
-    runtime = BridgeRuntime(tmp_path / "transfers", events.append, run_dir=tmp_path / "runs")
-    bridge = runtime, events
-    try:
-        synthetic(bridge)
-        reopened = request(bridge, "reopened-replay", "replayTraining", replay_args)
-        assert reopened["event"] == "result", reopened
-        assert reopened["result"]["training"]["route_binding"] == readiness["route_binding"]
-        assert reopened["result"]["training"]["replay"]["native_certificate"]["feasible"] is True
-    finally:
-        runtime.close()
+def test_selected_native_route_is_ready_with_the_entry_and_target_it_names(bridge, tmp_path):
+    case = open_generated(bridge, tmp_path)
+    generated = request(bridge, "native", "generateNativeRoutes", {"caseHash": case["caseHash"]})["result"]
+    selected = next(item for item in generated["candidates"] if item["tool_id"] == "native-wide-aspiration")
+    readiness = request(bridge, "inspect", "inspectRefinement",
+                        {"caseHash": case["caseHash"], "routeId": selected["route_id"]})["result"]
+    assert readiness["status"] == "ready" and readiness["legalNonStopActions"] == 1
+    assert readiness["frozenRoute"]["selectedEntryMm"] == selected["entry_mm"]
+    assert readiness["frozenRoute"]["selectedTargetMm"] == selected["target_mm"]
+    assert readiness["route_binding"]["candidate_entries_mm"] == [selected["entry_mm"]]
+    assert readiness["route_binding"]["candidate_targets_mm"] == [selected["target_mm"]]
+
+
+def test_route_inspection_rejects_extra_controls_and_unknown_routes(bridge, tmp_path):
+    case = open_generated(bridge, tmp_path)
+    for index, extra in enumerate(({"finalEvaluationSeeds": [1]}, {"checkpointPath": "/tmp/weights.pt"},
+                                   {"worlds": [1]}, {"rewardWeights": {"target": 100}})):
+        refused = request(bridge, f"bad-{index}", "inspectRefinement",
+                          {"caseHash": case["caseHash"], "routeId": "forged", **extra})
+        assert refused["error"]["code"] == "INVALID_ARGUMENT"
+    refused = request(bridge, "unknown-route", "inspectRefinement", {"caseHash": case["caseHash"], "routeId": "forged"})
+    assert refused["error"]["code"] == "ROUTE_UNAVAILABLE"
