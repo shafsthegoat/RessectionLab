@@ -455,6 +455,8 @@ const codeWords: Record<string, string> = {
   CRANIAL_ACCESS_DEPTH_OUTSIDE: 'the instrument would go deeper than the opening allows',
   CRANIAL_ACCESS_WINDOW_OUTSIDE: 'the instrument would leave the bone opening',
   NOT_YET_NATIVE: 'this tool cannot do that here',
+  ON_ITS_ARM: 'the retractor holding the tissue stays on its arm; choose it again in this hand, bring it there, then release',
+  HOLDS_TISSUE_ASIDE: 'this tool is holding tissue aside; draw it back first',
   SHAFT_COLLISION: 'the shaft would press on tissue', PATH_TOO_LONG: 'the move is too long for one step',
   BONE_FLAP_SHAFT_COLLISION: 'the shaft would hit the bone flap'};
 /** An engine reason as a sentence a person can read: codes become words, `CODE: message` keeps its message, `CODE:detail`
@@ -538,6 +540,8 @@ export function goalNote(event: {goal: string; status: string; outcomeClass: str
     return {text: sentence(missed[event.goal] + (why ? `: ${why}` : '')), tone: 'none'};
   }
   if (event.goal === 'activate' && toolEffect === 'suction') return null;
+  // A released retractor is given back to the hand where it stands, still in the tissue (the engine's hand-back).
+  if (event.goal === 'release' && toolEffect === 'retract') return {text: 'Hold released. The retractor is still in this hand, where it was: draw it back to let the tissue settle.', tone: 'effect'};
   const why = noPurchase && event.reason ? `: ${plainReason(event.reason)}.` : '.';
   const done: Record<string, string> = {hold: noPurchase ? `Hold requested · nothing was held${why}` : 'Hold taken.', grasp: noPurchase ? `Grasp requested · nothing was grasped${why}` : 'Grasp taken.',
     release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.', letGo: 'Instrument released.'};
@@ -581,18 +585,19 @@ export class HandNotes {
     if (!press.removed)
       return this.take(slot, press.closedAt === null ? {...note, text: note.text.replace('Nothing happened: ', 'Nothing removed yet: ')} : note, now);
     const mm3 = subSampleMm3 ? press.subSamples * subSampleMm3 : 0;
-    const removed = 'Removed tissue' + (mm3 ? mm3 < .1 ? ' · under 0.1 mm³' : ` · about ${mm3 < 10 ? mm3.toFixed(1) : Math.round(mm3)} mm³` : '');
+    const removed = mm3 ? `Removed ${mm3 < .1 ? 'under 0.1' : `about ${mm3 < 10 ? mm3.toFixed(1) : Math.round(mm3)}`} mm³ of tissue.` : 'Removed tissue.';
     const rest = note.text.replace(/^Removed tissue(?: · )?/, '').replace(/^Nothing (?:happened|cut): /, '').replace(/\.$/, '');
-    const then = /^no tissue in the cutting region$/i.test(rest) ? 'the cutter is now past the tissue it took' : rest && rest.charAt(0).toLowerCase() + rest.slice(1);
-    return this.take(slot, {text: `${removed}${then ? ' · then ' + then : ''}.`, tone: 'effect'}, now);
+    const then = /^no tissue in the cutting region$/i.test(rest) ? 'The cutter is now past it.' : !rest ? ''
+      : /^aspirated /i.test(rest) ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
+    return this.take(slot, {text: then ? `${removed} ${then}` : removed, tone: 'effect'}, now);
   }
   take(slot: string, note: {text: string; tone: NoteTone} | null, now: number) {
     if (!note) return false;
     const before = this.notes.get(slot), press = this.presses.get(slot);
     // A stop reported for the press that has just cut keeps the cut in front of it.
-    if (press?.removed && before?.text.startsWith('Removed tissue') && /^(Stopped|Contact limit|Touching)/.test(note.text)
+    if (press?.removed && before?.text.startsWith('Removed ') && /^(Stopped|Contact limit|Touching)/.test(note.text)
         && (press.closedAt === null || now - press.closedAt < HandNotes.tailMs))
-      note = {text: `${before.text.replace(/( · then .*)?\.$/, '')} · then ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`, tone: 'effect'};
+      note = {text: `${before.text.split(/(?<=\.)\s/)[0]} Then ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`, tone: 'effect'};
     this.notes.set(slot, {...note, at: now});
     return before?.text !== note.text || before?.tone !== note.tone || now - before.at >= HandNotes.fadeMs;
   }

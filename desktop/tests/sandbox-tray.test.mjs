@@ -340,16 +340,16 @@ test('the card says what a whole press did: a stroke whose earlier ticks cut nev
   const notes = new HandNotes(), say = (effect, now) => { notes.takeEffect('right', effect, effectNote(effect, cusa, true), now, 1 / 64); return notes.get('right', now).text; };
   notes.press('right', true, 0);
   assert.equal(say(air, 10), 'Nothing removed yet: no tissue in the cutting region.');
-  assert.equal(say(cut, 20), 'Removed tissue · about 14 mm³.');
-  assert.equal(say(cut, 30), 'Removed tissue · about 29 mm³.', 'the press adds up');
-  assert.equal(say(air, 40), 'Removed tissue · about 29 mm³ · then the cutter is now past the tissue it took.');
+  assert.equal(say(cut, 20), 'Removed about 14 mm³ of tissue.');
+  assert.equal(say(cut, 30), 'Removed about 29 mm³ of tissue.', 'the press adds up');
+  assert.equal(say(air, 40), 'Removed about 29 mm³ of tissue. The cutter is now past it.');
   assert.equal(say(row({noRemovalReason: 'BELOW_CUTTING_LOAD', noEffectReason: 'BELOW_CUTTING_LOAD'}), 50),
-    'Removed tissue · about 29 mm³ · then the tool did not press hard enough to cut this tissue.');
-  assert.equal(say(row({contactStop: 'CONTACT_FORCE_LIMIT'}), 60), 'Removed tissue · about 29 mm³ · then stopped at contact.');
+    'Removed about 29 mm³ of tissue. Then the tool did not press hard enough to cut this tissue.');
+  assert.equal(say(row({contactStop: 'CONTACT_FORCE_LIMIT'}), 60), 'Removed about 29 mm³ of tissue. Then stopped at contact.');
   notes.press('right', false, 70);
   notes.take('right', {text: 'Stopped at contact.', tone: 'effect'}, 80);   // the goal's end, after the release
-  assert.equal(notes.get('right', 80).text, 'Removed tissue · about 29 mm³ · then stopped at contact.');
-  assert.match(say(air, 90), /^Removed tissue · about 29 mm³/, 'the last ticks of the press still count');
+  assert.equal(notes.get('right', 80).text, 'Removed about 29 mm³ of tissue. Then stopped at contact.');
+  assert.match(say(air, 90), /^Removed about 29 mm³ of tissue\./, 'the last ticks of the press still count');
 
   // the next press starts from nothing, and one that removed nothing at all says so once it has ended
   notes.press('right', true, 5000);
@@ -358,4 +358,12 @@ test('the card says what a whole press did: a stroke whose earlier ticks cut nev
   assert.equal(notes.get('right', 5020).text, 'Nothing happened: no tissue in the cutting region.');
   // a steer long after the press does not carry it
   assert.equal(say(row({operation: 'move', contactStop: 'CONTACT_FORCE_LIMIT'}), 8000), 'Stopped at contact.');
+});
+
+test('releasing and letting go of a loaded retractor are said truthfully',()=>{
+  assert.match(goalNote({goal:'release',status:'done',outcomeClass:'accepted'},false,'retract').text,/^Hold released\. The retractor is still in this hand/);
+  assert.equal(goalNote({goal:'release',status:'done',outcomeClass:'accepted'},false,'grasp').text,'Released.');
+  assert.equal(goalNote({goal:'release',status:'refused',outcomeClass:'refused-other',reason:'ON_ITS_ARM'}).text,
+    'Refused: the retractor holding the tissue stays on its arm; choose it again in this hand, bring it there, then release.');
+  assert.equal(goalNote({goal:'letGo',status:'refused',outcomeClass:'refused-other',reason:'HOLDS_TISSUE_ASIDE'}).text,'Refused: this tool is holding tissue aside; draw it back first.');
 });
