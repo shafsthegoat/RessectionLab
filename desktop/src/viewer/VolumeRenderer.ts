@@ -3123,8 +3123,9 @@ export class VolumeRenderer {
   }
 
   /** Sandbox: the other hand's instrument is drawn faint (the ghost's translucency) while any section of it lies between the camera and the
-   * selected hand's working point (sandbox.ts `occludesWorkingPoint`), so the tip region is never hidden by it. Read-only: it changes
-   * only the materials of the accepted tool, and only in a live episode with both hands in the field. */
+   * selected hand's working point (sandbox.ts `occludesWorkingPoint`), so the tip region is not hidden by it. A tool that holds tissue
+   * stays solid: a retraction nobody can see cannot be read. Read-only: it changes only the materials of the accepted tool, and only in
+   * a live episode with both hands in the field. */
   private fadeOccludingTools(width:number,height:number){
     const interaction=this.surgicalInteraction,view=interaction?.view,slots=this.surgicalSlots;
     if(!slots?.size)return;
@@ -3132,8 +3133,9 @@ export class VolumeRenderer {
     const selected=live?slots.get(interaction!.selectedSlot)?.group:undefined;
     let changed=false;
     for(const [name,{group}] of slots){
+      const hand=view?.episodeDisplay?.hands?.[name],holds=!!(hand?.held||hand?.grip||hand?.placed);
       let faint=false;
-      if(selected&&name!==interaction!.selectedSlot&&group.visible&&selected.visible&&!group.userData.parked&&!selected.userData.parked&&width>0&&height>0){
+      if(selected&&!holds&&name!==interaction!.selectedSlot&&group.visible&&selected.visible&&!group.userData.parked&&!selected.userData.parked&&width>0&&height>0){
         const quaternion=new THREE.Quaternion().copy(group.quaternion),axis=new THREE.Vector3(0,0,1).applyQuaternion(quaternion).normalize();
         faint=occludesWorkingPoint({camera:{position:this.camera.position.toArray(),target:this.controls.target.toArray(),up:this.camera.up.toArray(),
           verticalFovDeg:this.camera.getEffectiveFOV()},pane:{width,height}},selected.position.toArray(),{tip:group.position.toArray(),axis:axis.toArray()});
@@ -4301,10 +4303,10 @@ export class VolumeRenderer {
     // R2: each drawn tool's tip on screen (normalised device coordinates) and whether its mesh is drawn, for the hidden app's tool-pixel
     // check; written to the pane only when it changes.
     if(main&&this.surgicalSlots?.size&&this.panes?.anatomy&&this.surgicalInteraction?.view?.nativeWorldV1){
-      const tips:Record<string,{ndc:[number,number];drawn:boolean}>={},at=new THREE.Vector3();
+      const tips:Record<string,{ndc:[number,number];drawn:boolean;faint?:true}>={},at=new THREE.Vector3();
       for(const [name,{group}] of this.surgicalSlots){
         group.getWorldPosition(at).project(this.camera);
-        tips[name]={ndc:[+at.x.toFixed(3),+at.y.toFixed(3)],drawn:group.visible&&!!this.surgicalGroup?.visible&&Math.abs(at.z)<=1};
+        tips[name]={ndc:[+at.x.toFixed(3),+at.y.toFixed(3)],drawn:group.visible&&!!this.surgicalGroup?.visible&&Math.abs(at.z)<=1,...(group.userData.faintTool?{faint:true as const}:{})};
       }
       const text=JSON.stringify(tips);
       if(this.panes.anatomy.dataset.toolTips!==text)this.panes.anatomy.dataset.toolTips=text;
