@@ -854,7 +854,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       await shown;
       if(!summary||summary.status==='failed'||run.failed){
         const explanation=(summary?.failure as {message?:string}|undefined)?.message;
-        const message='The episode ended: '+(run.failed??explanation??summary?.reason??'transport failure')+'.';
+        // A Sandbox whose native physics cannot run never started: the sidecar's sentence says why and what to do.
+        const refused=/PHYSICS_WORLD_UNAVAILABLE: ([\s\S]*)$/.exec(run.failed??'')?.[1];
+        const message=refused??'The episode ended: '+(run.failed??explanation??summary?.reason??'transport failure')+'.';
         setError(message);
         if(current.current.sandbox!==false)setFault(f=>keepEngineFault(f,{kind:'start',message}));
       }
