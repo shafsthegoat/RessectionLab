@@ -160,7 +160,7 @@ test('every refusal leaves the hand in a definite state and says so, with what t
   stoppedShort.port.send=async goal=>{stoppedShort.calls.push(goal);if(goal.kind==='place'){stoppedShort.state.position=[...goal.pose.position];return{ok:true,status:'done',reason:null};}
     stoppedShort.state.inserted=true;stoppedShort.state.position=[plan0.standoff.position[0],plan0.standoff.position[1],plan0.standoff.position[2]+9];return{ok:true,status:'done',reason:'CONTACT_LIMIT'};};
   const s=await bringToStandoff(stoppedShort.port,'left',plan0,()=>{});
-  assert.equal(s.ok,false);assert.match(s.message,/stopped 9 mm short of the working point: contact limit/);assert.match(s.message,/Press F again/);
+  assert.equal(s.ok,false);assert.match(s.message,/stopped 13 mm short of the working point: contact limit/);assert.match(s.message,/Press F again/);
   const cancelled=engine({results:{move:()=>({ok:false,status:'cancelled',reason:null})}});
   assert.match((await bringToStandoff(cancelled.port,'left',plan0,()=>{})).message,/^Stopped on the way\. The left instrument is/);
   const held=engine({start:{inserted:true,held:true}});
@@ -231,6 +231,7 @@ test('the depth cue says above, touching and inside from the engine contact flag
   assert.equal(cue({aboveMm:5,contact:true}).text,'Touching');
   assert.deepEqual(cue({aboveMm:-2.26,trustInside:true,contact:true}),{state:'inside',mm:2.26,text:'2.3 mm inside tissue'});
   assert.equal(cue({aboveMm:-2.26,trustInside:false}).state,'unknown','without a trustworthy surface, inside is never invented');
+  assert.equal(cue({aboveMm:-8.3,trustInside:true}).text,null,'the engine says nothing is touched: no depth inside tissue is claimed');
   assert.equal(cue({aboveMm:-2.26,trustInside:false,contact:true}).text,'Touching','the flag alone says touching, no depth number');
   assert.equal(cue({aboveMm:-2.26,trustInside:false,contact:true}).mm,0);
   assert.equal(cue({}).state,'unknown');assert.equal(cue({}).text,null);
@@ -350,6 +351,12 @@ test('a hand stopped at contact names what it is stopped on, nearest first, at m
   assert.equal(contactText([1,2,3,4].map(i=>({what:'r'+i,kind:'soft',depthMm:0}))),'Stopped on r1, r2, r3.');
   assert.equal(contactText([]),null);
   assert.equal(contactText(null),null);
+  // the engine says which part of the tool: the tip and the shaft are named apart, and a long tip list does not crowd the shaft out
+  assert.equal(contactText([...[1,2,3,4].map(i=>({what:'r'+i,kind:'soft',depthMm:0,part:'tip'})),{what:'Skull cortical bone',kind:'stiff',depthMm:.4,part:'shaft'}]),
+    'Stopped on r1 at the tip, r2 at the tip, r3 at the tip, Skull cortical bone against the shaft (0.4 mm in).');
+  // what does not give way comes first: deeper dents in brain do not push the bone out of the named ones
+  assert.equal(contactText([{what:'Tumour rim',kind:'soft',depthMm:.6,part:'shaft'},{what:'Cerebral cortex',kind:'soft',depthMm:.3,part:'shaft'},{what:'Skull cortical bone',kind:'stiff',depthMm:0,part:'shaft'}]),
+    'Stopped on Skull cortical bone against the shaft, Tumour rim against the shaft (0.6 mm in).');
 });
 
 test('a way that first touches soft tissue ends there: the stand-off is the engine\'s, farther back, and the hand does not press unless the engine offers a light press',async()=>{
@@ -412,8 +419,12 @@ test('a pointed Bring that ends short at contact keeps the tool in the field, in
   let e=shortBy(3);
   assert.equal(plan0.source,'pointer');
   let result=await bringWithApproaches(e.port,'left',[plan0],()=>{});
-  assert.equal(result.ok,false);assert.match(result.message,/^The left instrument stopped 3 mm short of the working point at contact\. Press F again or steer it the rest of the way\.$/);
+  assert.equal(result.ok,false);assert.match(result.message,/^The left instrument stopped 7 mm short of the working point at contact\. Press F again or steer it the rest of the way\.$/);
   assert.deepEqual(e.calls.map(c=>c.kind),['move'],'nothing is drawn back out');assert.equal(e.state.inserted,true);
+  // where the engine names what the tool is on, the card says the offered way does not get past it
+  e=shortBy(3);e.port.contactName=async()=>'Vein at the tip';
+  result=await bringWithApproaches(e.port,'left',[plan0],()=>{});
+  assert.equal(result.message,'The left instrument stopped 7 mm short of the working point, on Vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.');
   e=shortBy(3);
   result=await bringWithApproaches(e.port,'left',[{...plan0,source:'last-tip'}],()=>{});
   assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);assert.match(result.message,/was drawn back out/);
@@ -427,7 +438,7 @@ test('a pointed Bring answered by a registered site, or stopped by the other ins
   // answered by a registered cortex site but pointed: marked so, it stays; unmarked, it is drawn back out
   let e=shortBy(3);
   let result=await bringWithApproaches(e.port,'left',markPointed(true,[registered]),()=>{});
-  assert.deepEqual(e.calls.map(c=>c.kind),['move']);assert.match(result.message,/^The left instrument stopped 3 mm short of the working point at contact\. Press F again or steer it the rest of the way\.$/);
+  assert.deepEqual(e.calls.map(c=>c.kind),['move']);assert.match(result.message,/^The left instrument stopped 7 mm short of the working point at contact\. Press F again or steer it the rest of the way\.$/);
   e=shortBy(3);
   await bringWithApproaches(e.port,'left',markPointed(false,[registered]),()=>{});
   assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);
@@ -453,7 +464,7 @@ test('a Bring move ends at the first contact the engine reports: short of the st
   let result=await bringToStandoff(e.port,'left',plan0,()=>{});
   assert.deepEqual(e.calls.at(-1).parameters,{stopOnContact:1});
   assert.equal(result.ok,false);assert.equal(result.cause,'short');assert.ok(Math.abs(result.reachedMm-9)<.5,String(result.reachedMm));
-  assert.match(result.message,/met Cerebral cortex \(1\.2 mm in\), 9 mm short of the working point: the tissue has moved since this place was clear/);
+  assert.match(result.message,/met Cerebral cortex \(1\.2 mm in\), 13 mm short of the working point: the tissue has moved since this place was clear/);
   assert.deepEqual(e.calls.map(c=>c.kind),['move'],'nothing is driven on');
   // at the stand-off (within the reached tolerance) the contact is the arrival
   e=engine({start:{inserted:true},results:{move:()=>stoppedAt(e,.3)()}});e.port.stopOnContact=true;

@@ -517,11 +517,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
   function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
-    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;gripHolds?:boolean;contact:boolean}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
+    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;gripHolds?:boolean;contact:boolean;contactLimited?:boolean;
+    reactionN?:number;softReactionN?:number;stopForceN?:number;placedReactionN?:number}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
     if(typeof document==='undefined')return;
     const view=current.current.result?.view;
     const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
-      quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,gripHolds:slot.gripHolds??!!slot.grip,contact:slot.contact}]));
+      quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,gripHolds:slot.gripHolds??!!slot.grip,contact:slot.contact,contactLimited:slot.contactLimited,
+      // The forces POSE revision 3 carries: the card says what pushes back from these.
+      reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN}]));
     document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
       seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
       outcomeClass:pose.outcomeClass,committedEpochMs:pose.committedEpochMs,startEpochMs:pose.startEpochMs,simulatedS:pose.simulatedS,
@@ -1030,7 +1033,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
     const ask=current.current.api?.sandboxWorkingSite,hand=handNow(owner,slot);
     if(!ask||!hand)return null;
-    try{const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});return reply?.status==='touching'?(contactText(reply.contacts)??'').replace(/^Stopped on /,'').replace(/\.$/,'')||null:null;}catch{return null;}
+    try{const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});const text=reply?.status==='touching'?contactText(reply.contacts):null;
+      if(text)contactNames.current[slot]={text,at:performance.now(),pos:[...hand.position]};
+      return text?.replace(/^Stopped on /,'').replace(/\.$/,'')??null;}catch{return null;}
+  }
+  /** What the hand was last found stopped on, while it stays there (within 0.8 mm): the card names it after its note has faded. */
+  function stoppedOn(slot:string):string|null{
+    const named=contactNames.current[slot],owner=episode.current,at=owner?handNow(owner,slot)?.position:null;
+    return named&&at&&Math.hypot(at[0]-named.pos[0],at[1]-named.pos[1],at[2]-named.pos[2])<.8?named.text:null;
   }
   async function nameContact(owner:EpisodeOwner,slot:string){
     const now=performance.now(),at=handNow(owner,slot)?.position;
@@ -1435,7 +1445,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
     sandbox:{cuttingStroke,native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
-      chooseTool,bring:bringHand,graspAtGrip,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),
+      chooseTool,bring:bringHand,graspAtGrip,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;

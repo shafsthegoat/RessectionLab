@@ -1142,10 +1142,15 @@ export function contactAskNeeded(last: {at: number; pos: readonly number[]} | un
   if (!last) return true;
   return Math.hypot(pos[0] - last.pos[0], pos[1] - last.pos[1], pos[2] - last.pos[2]) > 0.5 || now - last.at > 30000;
 }
-/** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, nearest first
- * (at most three; a reach into material is given in mm). Null when the answer names nothing. */
-export function contactText(contacts: ReadonlyArray<{what: string; kind: string; depthMm: number}> | null | undefined): string | null {
-  const named = (contacts ?? []).slice(0, 3).map(c => c.kind === 'tool' ? `the ${c.what}` : c.depthMm > 0.05 ? `${c.what} (${c.depthMm.toFixed(1)} mm in)` : c.what);
+/** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, what does not
+ * give way (stiff anatomy, the other tool) before soft tissue and then deepest first, at the tip and against the shaft apart (at most three at the tip and two against the shaft, so a
+ * deeper dent in brain never crowds out the bone or vein that stops the tool; a reach into material is given in mm). Null when the answer names nothing. */
+export function contactText(contacts: ReadonlyArray<{what: string; kind: string; depthMm: number; part?: string}> | null | undefined): string | null {
+  const all = [...contacts ?? []].sort((x, y) => Number(x.kind === 'soft') - Number(y.kind === 'soft'));
+  const named = [...all.filter(c => c.part !== 'shaft').slice(0, 3), ...all.filter(c => c.part === 'shaft').slice(0, 2)].map(c => {
+    const what = `${c.kind === 'tool' ? 'the ' : ''}${c.what}${c.part === 'tip' ? ' at the tip' : c.part === 'shaft' ? ' against the shaft' : ''}`;
+    return c.kind !== 'tool' && c.depthMm > 0.05 ? `${what} (${c.depthMm.toFixed(1)} mm in)` : what;
+  });
   return named.length ? `Stopped on ${named.join(', ')}.` : null;
 }
 export type BringStage = 'switching-off' | 'placing' | 'moving';
@@ -1209,23 +1214,30 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   // first touches anything, never at the hand's cap: arriving at the stand-off of a way that ends at a touch is that contact; any earlier one is the tissue having moved.
   const moved = await port.send({kind: 'move', slot, pose: plan.standoff, speedMmPerSecond: bringLimits.speedMmPerSecond, ...(port.stopOnContact ? {parameters: {stopOnContact: 1}} : {})});
   const end = port.hand(slot), gap = end ? standoffGap(end.position, plan.standoff) : undefined;
+  // What the card says is left to go is to the working point itself; `gap` (to the stand-off, `standoffMm` behind it) only judges arrival.
+  const short = end ? vec(end.position).distanceTo(vec(plan.point)).toFixed(0) : undefined;
+  const onWhat = async () => await port.contactName?.(slot).catch(() => null) ?? null;
   if (moved.reason === 'FIRST_CONTACT') {
     const arrived = gap !== undefined && gap <= bringLimits.reachedMm;
     if (!arrived && !(plan.touchBackMm && port.touchPress)) {
       const met = await port.contactName?.(slot).catch(() => null);
-      return {ok: false, cause: 'short', reachedMm: gap, message: `The ${name} instrument met ${met ?? 'tissue'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short of the working point`}: the tissue has moved since this place was clear. Press F again or point at another place.`};
+      return {ok: false, cause: 'short', reachedMm: gap, message: `The ${name} instrument met ${met ?? 'tissue'}${short === undefined ? '' : `, ${short} mm short of the working point`}: the tissue has moved since this place was clear. Press F again or point at another place.`};
     }
     // a way that ends at a touch holds there with the light press; the card's arrival text says what it touched
     if (plan.touchBackMm && port.touchPress) await port.send(touchGoal(slot, shaftAxis(plan.standoff), port.touchPress));
     return {ok: true, message: null, reachedMm: gap};
   }
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
-    return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm from the working point`}.`, reachedMm: gap};
-  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${gap === undefined ? '' : `, ${gap.toFixed(0)} mm short`}.`, reachedMm: gap, contactStop: moved.reason === 'CONTACT_FORCE_LIMIT'};
+    return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm from the working point`}.`, reachedMm: gap};
+  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm short of the working point`}.${moved.reason === 'CONTACT_FORCE_LIMIT' ? await onWhat().then(met => met ? ` It is on ${met}.` : '') : ''}`, reachedMm: gap, contactStop: moved.reason === 'CONTACT_FORCE_LIMIT'};
   // A way that meets soft tissue ends at its first touch: where the engine offers a light press, the hand rests on the tissue at that force; else it stays where the move ended.
   if (plan.touchBackMm && port.touchPress) await port.send(touchGoal(slot, shaftAxis(plan.standoff), port.touchPress));
-  if (gap !== undefined && gap > bringLimits.reachedMm)
-    return {ok: false, cause: 'short', message: `The ${name} instrument stopped ${gap.toFixed(0)} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
+  if (gap !== undefined && gap > bringLimits.reachedMm) {
+    // The way was offered and the tool still stopped on it: with what it is on known, the card says so (pressing F again would meet the same thing).
+    const met = await onWhat();
+    return {ok: false, cause: 'short', message: met ? `The ${name} instrument stopped ${short} mm short of the working point, on ${met}: the offered way does not get past it. Steer it by hand or point at another place.` :
+      `The ${name} instrument stopped ${short} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
+  }
   return {ok: true, message: null, reachedMm: gap};
 }
 
@@ -1284,12 +1296,13 @@ export const depthLimits = {
 /** What the cue says. `contact` is the engine's per-hand POSE flag; `aboveMm` is the signed distance of the accepted tip above the
  * displayed operative surface along the shaft (negative: past it), or null when the viewer could not measure one; `trustInside` is
  * whether that measure may be called "inside" (the ray started in open air in front of the surface). The numbers are never guessed:
- * with no measure, the engine's flag alone says "Touching" and nothing else. */
+ * with no measure, the engine's flag alone says "Touching" and nothing else; a drawn surface behind a tip the engine says touches nothing
+ * is not called a depth inside tissue. */
 export function depthCue(input: {inserted: boolean; contact: boolean; contactLimited?: boolean; aboveMm: number | null; trustInside?: boolean}): DepthCue {
   if (!input.inserted) return {state: 'unknown', text: null, mm: null};
   const limited = input.contactLimited ? ' · contact limit reached' : '';
   const s = input.aboveMm !== null && Number.isFinite(input.aboveMm) ? input.aboveMm : null;
-  if (s !== null && s < -depthLimits.touchMm && input.trustInside) return {state: 'inside', mm: -s, text: `${(-s).toFixed(1)} mm inside tissue${limited}`};
+  if (s !== null && s < -depthLimits.touchMm && input.trustInside) return {state: 'inside', mm: -s, text: input.contact ? `${(-s).toFixed(1)} mm inside tissue${limited}` : null};
   if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm)) return {state: 'touching', mm: s === null ? null : Math.max(0, s), text: `Touching${limited}`};
   if (s !== null && s > depthLimits.touchMm) return {state: 'above', mm: s, text: s > depthLimits.farMm ? `More than ${depthLimits.farMm} mm above the surface` : `${s.toFixed(1)} mm above the surface`};
   return {state: 'unknown', text: null, mm: null};
@@ -1349,18 +1362,22 @@ export function placedHoldText(tool: string, reactionN: number | undefined, left
   if (reactionN < PLACED_LOAD_THRESHOLD_N) return `${tool} ${left ? 'left in the field' : 'placed'}${touching ? `, resting on ${touching}` : ''} · carrying no load`;
   return left ? `${tool} stays in the field holding tissue · ${newtons(reactionN)}` : `Holding tissue · ${newtons(reactionN)}`;
 }
-/** The first thing a hand is stopped on, from the touching answer its note carries (`Stopped on Vein, Tumour rim.`). */
+/** What a hand is stopped on, from the touching answer its note carries: what is at the tip and what is against the shaft, else the first thing named. */
 export function stoppedOnName(note: string | null | undefined): string | null {
-  const named = /Stopped on (.+?)\.(?:\s|$)/.exec(note ?? '')?.[1];
-  return named ? named.split(',')[0].replace(/\s*\(.*\)\s*$/, '').trim() || null : null;
+  const items = (/Stopped on (.+?)\.(?:\s|$)/.exec(note ?? '')?.[1] ?? '').split(', ').map(item => item.replace(/\s*\([^()]*mm in\)\s*$/, '').trim());
+  const parts = [' at the tip', ' against the shaft'].map(end => items.find(item => item.endsWith(end))).filter(Boolean);
+  return parts.join(' and ') || items[0] || null;
 }
 /** What pushes back on a hand's tool (POSE revision 3): a stop by stiff anatomy or the other tool says what it is stopped on
  * and the force the stop balances, with the soft reaction after it when there is one worth saying; soft contact alone says
- * the tissue's reaction. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing. */
-export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean}, stoppedOn: string | null): string | null {
+ * the tissue's reaction. A stop force too small to show (a lean held by its turning, not by a push) names what the hand is stopped on with no
+ * force, or is left unsaid. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing. */
+export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
   const stop = h.stopForceN ?? 0, soft = h.softReactionN;
-  if (stop > 0) return [`stopped on ${stoppedOn ?? 'something stiff'} · ${newtons(stop)}`, soft >= SOFT_DISPLAY_THRESHOLD_N ? `tissue ${newtons(soft)}` : null].filter(Boolean).join(' · ');
+  const shown = stop >= SOFT_DISPLAY_THRESHOLD_N;
+  if (shown || (h.contactLimited && stoppedOn))
+    return [`stopped on ${stoppedOn ?? 'something stiff'}${shown ? ` · ${newtons(stop)}` : ''}`, soft >= SOFT_DISPLAY_THRESHOLD_N ? `tissue ${newtons(soft)}` : null].filter(Boolean).join(' · ');
   return h.contact || soft > 0 ? `tissue ${newtons(soft)}` : null;
 }
 /** What the tissue pushes back on a hand's tool, shown whenever it touches something (POSE revision 2); null otherwise. */

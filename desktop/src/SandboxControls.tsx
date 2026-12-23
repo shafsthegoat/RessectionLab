@@ -113,7 +113,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const pose=(event as CustomEvent<AcceptedPose>).detail;
       if(pose.loopId!==nativeId)return;
       // The forces as the card would word them (to the shown precision): a new pose redraws the card only when they change.
-      const key=Object.entries(pose.slots).map(([name,h])=>[name,h.contact,h.reactionN===undefined?'':newtons(h.reactionN),
+      const key=Object.entries(pose.slots).map(([name,h])=>[name,h.contact,h.contactLimited,h.reactionN===undefined?'':newtons(h.reactionN),
         h.stopForceN?newtons(h.stopForceN):'',h.softReactionN===undefined?'':newtons(h.softReactionN),
         h.placedReactionN===undefined?'':h.placedReactionN<PLACED_LOAD_THRESHOLD_N?'0':newtons(h.placedReactionN)].join(':')).join('|');
       const now=performance.now(),held=reactionRef.current;
@@ -289,8 +289,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
       // A placed hold (a retractor held by G, or left in the field) says what the engine has: its load, or no load and what
-      // it rests on (POSE revision 3 placedReactionN; the touching answer the hand's note carries).
-      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,touched=stoppedOnName(sandbox.handNote(slot)?.text);
+      // it rests on (POSE revision 3 placedReactionN; the touching answer, from the hand's note or kept while the hand stays there).
+      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,touched=stoppedOnName(sandbox.handNote(slot)?.text)??stoppedOnName(sandbox.stoppedOn(slot));
       const placedOwn=!!live?.held&&!live.grip&&keys.take?.type!=='grasp'&&!keys.take?.momentary&&(!heldWhat(view,slot)||heldWhat(view,slot)==='tissue');
       const holdingOwn=live?.grip&&keys.take?.type==='grasp'&&!heldWhat(view,slot)?'Jaws gripping':placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
       // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.

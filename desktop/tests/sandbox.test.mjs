@@ -380,6 +380,8 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   const {handForceText,stoppedOnName}=await import('../src/sandbox.ts');
   assert.equal(stoppedOnName('Stopped on Cerebral cortex (0.4 mm in), Vein, Tumour rim.'),'Cerebral cortex');
   assert.equal(stoppedOnName('Stopped on Vein.'),'Vein');assert.equal(stoppedOnName(null),null);
+  assert.equal(stoppedOnName('Stopped on Vein at the tip (0.1 mm in), Tumour rim at the tip, Skull cortical bone against the shaft.'),'Vein at the tip and Skull cortical bone against the shaft');
+  assert.equal(stoppedOnName('Stopped on Vessel (angiography) against the shaft (0.2 mm in).'),'Vessel (angiography) against the shaft');
   // A stiff stop: what it is stopped on and the force the stop balances; the soft reaction after it when worth saying.
   assert.equal(handForceText({contact:true,softReactionN:.0004,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N');
   assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N · tissue 0.01 N');
@@ -387,6 +389,9 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   // Soft contact alone: the tissue's reaction.
   assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:0},null),'tissue 0.01 N');
   assert.equal(handForceText({contact:false,softReactionN:0,stopForceN:0},null),null);
+  // A stop force too small to show is never worded as 0.000 N: the name alone at the contact limit, else the tissue's reaction.
+  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0002,stopForceN:0},'Vein against the shaft'),'stopped on Vein against the shaft');
+  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0007,stopForceN:.0002},null),'tissue 0.001 N');
   // A revision 2 stream: its one reaction.
   assert.equal(handForceText({contact:true,reactionN:.013},null),'tissue 0.01 N');
 });
