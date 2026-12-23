@@ -1215,6 +1215,11 @@ export function contactText(contacts: ReadonlyArray<{what: string; kind: string;
 }
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
+/** What a stroke answer puts on the hand's card: null clears it, a sentence says why nothing was powered, and undefined leaves the card alone,
+ * because a tool change of that hand began before the answer came and its progress is what the card shows. */
+export function strokeCard(answer: {status: 'stroke'} | {status: 'refused'; reason: string}, changing: boolean): string | null | undefined {
+  return changing ? undefined : answer.status === 'stroke' ? null : `Cannot cut here. ${answer.reason}. Point nearby and press F.`;
+}
 export const toolChangeText: Record<ToolChangeStage, string> = {deactivating: 'Switching the tool off…', withdrawing: 'Withdrawing…', exchanging: 'Exchanging…', ...bringText};
 export interface BringPort {
   send(goal: EpisodeGoal): Promise<GoalResult>;

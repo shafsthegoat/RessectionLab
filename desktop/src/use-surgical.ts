@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {answersAppliedTool,arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -728,7 +728,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       onStroke:(slot,answer)=>{
         if(!ownsEpisode(owner))return;
         liveDetail('surgical-episode-stroke',{slot,answer,at:performance.now()});
-        setToolChange(slot,answer.status==='stroke'?null:{stage:null,to:'',message:`Cannot cut here. ${answer.reason}. Point nearby and press F.`});
+        const message=strokeCard(answer,toolBusy.current.has(slot));
+        if(message!==undefined)setToolChange(slot,message===null?null:{stage:null,to:'',message});
       },
       onGoal:event=>{
         if(!ownsEpisode(owner))return;

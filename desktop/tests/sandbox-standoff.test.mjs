@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,latchContact,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -557,4 +557,11 @@ test('a tool at rest says what its shaft is against only when that is stiff, and
   assert.equal(restContactNote([cortex]),null);
   assert.equal(restContactNote([{...bone,part:'tip'}]),null);
   assert.equal(restContactNote(null),null);
+});
+
+test('a stroke answer that arrives after a tool change began leaves the progress of the change on the card',()=>{
+  assert.equal(strokeCard({status:'stroke'},true),undefined);
+  assert.equal(strokeCard({status:'refused',reason:'a vessel is in the way'},true),undefined);
+  assert.equal(strokeCard({status:'stroke'},false),null);
+  assert.match(strokeCard({status:'refused',reason:'a vessel is in the way'},false),/^Cannot cut here\. a vessel is in the way/);
 });
