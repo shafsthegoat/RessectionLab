@@ -1132,6 +1132,25 @@ test('native force cap without motion is explained, but cannot hide undrawn moti
   }
 });
 
+test('a powered tool held still against something stiff is explained by the mix of reasons the engine gave',()=>{
+  const {meter,effect}=nativeMeter('steer',{velocityMmPerSecond:[0,0,5],apply:true});
+  effect({operation:'apply',movedMm:0,noEffectReason:'NO_TISSUE_IN_CUTTING_REGION'});
+  effect({operation:'apply',movedMm:0,revision:2,status:'partial',contactStop:'CONTACT_FORCE_LIMIT'});
+  assert.deepEqual(meter.summary().commandEvidence[0].classificationEvidence,{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'});
+});
+
+test('a move the engine refused in the same tick does not take the drawn motion from the steer before it',()=>{
+  for(const status of ['refused','done']){
+    const {sender,meter,effect,draw}=nativeMeter('steer',{velocityMmPerSecond:[0,0,5]});
+    sender.once({slot:'right',kind:'move',pose:{position:[0,0,-9],quaternion:[0,0,0,1]}},10);
+    draw(0,0,{inserted:true},{visible:true,inView:true});
+    effect({movedMm:.02,acceptedHand:{instrument:'cusa',position:[0,0,.02],quaternion:[0,0,0,1],active:false,inserted:true}});
+    meter.goal({kind:'goal',setSeq:2,inputSeq:2,slot:'right',goal:'move',status,revision:1});
+    draw(1,2,{position:[0,0,.02],inserted:true},{visible:true,inView:true});
+    assert.equal(meter.summary().commandEvidence[0].classificationEvidence.classification,status==='refused'?'applied':'unexplained');
+  }
+});
+
 test('native motion can survive cancellation but a later move cannot lend its pose to an earlier command',()=>{
   for(const replacement of [true,false]){
     const {meter,sender,effect,draw}=nativeMeter('move');

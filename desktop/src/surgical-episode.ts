@@ -536,6 +536,8 @@ export class EpisodeResponseMeter {
       const slot=s.slot!,seq=s.seq,input=`${slot}:${s.inputAt}`;
       if(!firstIntentAt.has(input))firstIntentAt.set(input,s.at);
       const next=seq===null?undefined:orderedGoals.find(x=>x.slot===slot&&x.seq>seq);
+      // The hand's later commands end this one's window, except one the engine refused: it moved nothing, so what is drawn is still this input's.
+      const later=seq===null?[]:orderedGoals.filter(x=>x.slot===slot&&x.seq>seq&&this.outcomes.get(x.seq)?.status!=='refused');
       const beforeTick=seq===null?undefined:lastMatching(poses,({pose})=>pose.inputSeq<seq)?.pose;
       const before=beforeTick?.slots[slot]??this.startSlots[slot];
       const beforeFrame=lastMatching(fenced,f=>f.at<s.at);
@@ -623,7 +625,7 @@ export class EpisodeResponseMeter {
           // A later goal cannot lend this input its motion. Outside the command window the exact
           // accepted hand must still be present, including its orientation and activation.
           const exchange=this.native&&kind==='exchange'&&firstPoseEffect?.toolStateChanged;
-          const until=this.native?orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&
+          const until=this.native?later.find(x=>
             (exchange?x.goal?.kind==='exchange':x.command!=='cancelGoal'))?.seq:undefined;
           miss='effect without a fenced pose in its command window';
           const drawn=fenced.find(f=>{
@@ -701,7 +703,7 @@ export class EpisodeResponseMeter {
         if(this.native&&!nativePose&&['hold','grasp','release'].includes(kind)){
           const holdEffect=engineEffects.find(effect=>(effect.status==='accepted'||effect.status==='partial')&&
             (movesTool(effect)||effect.toolStateChanged||!!effect.acceptedHand&&!!before&&rotated(effect.acceptedHand,before)));
-          const until=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&x.command!=='cancelGoal')?.seq;
+          const until=later.find(x=>x.command!=='cancelGoal')?.seq;
           const first=holdEffect?.revision!=null?firstVisibleSearch(holdEffect,false,until):undefined;
           if(first)addFirst(first,'instrument',holdEffect!.revision!);
         }
@@ -740,7 +742,7 @@ export class EpisodeResponseMeter {
           // A8. The card can precede admission of the field. Its own
           // stamped engine pose must establish the physical change.
           const prior=lastMatching(presented,f=>f.fenceAt<=s.inputAt)?.cards?.[slot];
-          const until=orderedGoals.find(x=>x.slot===slot&&x.seq>seq&&
+          const until=later.find(x=>
             (kind==='exchange'?x.goal?.kind==='exchange':x.command!=='cancelGoal'))?.seq??Infinity;
           const velocity=s.goal?.velocityMmPerSecond,target=s.goal?.pose;
           const directed=(hand:EpisodeFrameSlot)=>{
@@ -835,8 +837,8 @@ export class EpisodeResponseMeter {
       const steerOutside=steerFrames.length>0&&steerFrames.every(f=>f.slots![slot].hidden==='tip off screen'&&f.slots![slot].inView===false);
       const parkedHidden=this.native&&!!before&&!before.inserted&&engineEffects.some(e=>e.acceptedHand)&&
         engineEffects.every(e=>!e.acceptedHand?.inserted)&&fenced.some(f=>f.at>=s.at&&f.slots?.[slot]?.hidden==='hidden mesh');
-      const stopped=this.native&&engineEffects.length>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT'&&
-        !physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
+      const stopped=this.native&&engineEffects.length>0&&engineEffects.some(e=>e.contactStop==='CONTACT_FORCE_LIMIT')&&
+        engineEffects.every(e=>(e.contactStop==='CONTACT_FORCE_LIMIT'||!!e.noEffectReason)&&!physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
       // A tool the engine already had at its target: contact pushed it a few micrometres and it never came nearer, so there is nothing to see.
       const goalPose=s.goal?.pose,offTarget=(hand:EpisodeFrameSlot)=>Math.hypot(...goalPose!.position.map((v,j)=>v-hand.position[j]));
       const atTarget=this.native&&!!goalPose&&!!before&&engineEffects.some(e=>e.noEffectReason==='TARGET_ALREADY_REACHED')&&
