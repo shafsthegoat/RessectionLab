@@ -5,6 +5,7 @@
  * the renderer's tip proximity, which is labelled estimated. */
 import type {OperatorMapping,OperatorNavigation,SurfaceSample,SurgicalOutcome,SurgicalView} from './surgical-types';
 import {brainShiftSummary,type BrainShiftViewV1} from './viewer/brainShiftField.ts';
+import {nativeWounds} from './viewer/nativeWorld.ts';
 
 type Point3=[number,number,number];
 export type ScenarioTone='scenario'|'navigation'|'truth'|'estimate'|'unknown'|'injury'|'bleeding'|'suction';
@@ -274,14 +275,31 @@ export function scenarioReadout(view:SurgicalView|null|undefined,proximity?:TipP
 }
 
 export type UrgentTone='bleeding'|'injury'|'navigation'|'contact';
-export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string;cusaEffectProximity?:true}|null}
+export interface PracticeStatus {elapsed:string;removed:string;bloodLoss:string;urgent:{tone:UrgentTone;text:string;detail?:string;cusaEffectProximity?:true}|null;
+  /** What the C++ world says of the vessels its tools have opened; absent without a wound. */
+  vessel?:{text:string;flowing:boolean}}
 const finite=(n:unknown):n is number=>typeof n==='number'&&Number.isFinite(n);
+
+/** What the C++ world's ledger and wound rows say about blood: its simulated account, not a measurement. Null without them (a
+ * Python episode, or no ledger received). */
+export function nativeBlood(view:SurgicalView):{loss:string;vessel?:{text:string;flowing:boolean}}|null{
+  const ledger=view.nativeWorldV1?view.fluidLedgerV1:undefined;
+  if(ledger?.width!==12||ledger.rows.length<12)return null;
+  // Ledger columns (docs/episode-stream-contract.md): 2 bled, 6 the blood still held.
+  const bled=ledger.rows[2],held=ledger.rows[6],wounds=nativeWounds(view.woundsV1),open=wounds.filter(wound=>!wound.sealed);
+  const flow=open.reduce((sum,wound)=>sum+wound.flowMm3PerS,0);
+  const vessel=open.some(wound=>wound.flowMm3PerS>=1)?{flowing:true,
+    text:`A vessel is open and bleeding ${Math.round(flow)} mm³/s · ${Math.round(bled)} mm³ bled, ${Math.round(held)} mm³ in the field`}:
+    open.length?{flowing:false,text:'A cut vessel is open · no flow now'}:wounds.length?{flowing:false,text:'The cut vessel is sealed'}:undefined;
+  return {loss:ml(bled),...(vessel?{vessel}:{})};
+}
 
 /** The operative status reports observations. Model accounting requires an explicit teaching audit. */
 export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false,
   outcome?:SurgicalOutcome|null,selectedHand?:string):PracticeStatus {
   const seconds=observedSeconds(view,audit);
   const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:'time unknown';
+  const blood=nativeBlood(view),vessel=blood?.vessel?{vessel:blood.vessel}:{};
   if(!audit){
     const field=fieldInspection(view);
     const receipt=outcome?.status==='accepted'&&outcome.stateId&&outcome.stateId===view.stateId
@@ -292,7 +310,7 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
     const contact=cusa?(shaft?'Shaft contacted tissue':tip?'Inactive CUSA contact guard engaged':null):
       shaft&&tip?'Tip and shaft contacted tissue':shaft?'Shaft contacted tissue':tip?'Tip contacted tissue':null;
     const proximity=cusa&&receipt?.cusaEffectProximity?'Inactive CUSA effect range near tissue':null;
-    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',urgent:contact?{tone:'contact',text:contact,
+    return {elapsed,removed:'Residual UNKNOWN',bloodLoss:'',...vessel,urgent:contact?{tone:'contact',text:contact,
       ...(proximity?{detail:proximity,cusaEffectProximity:true}:{})}:proximity?{tone:'contact',text:proximity,cusaEffectProximity:true}:
       field?.sample.centerObscured?{tone:'bleeding',text:'Field obscured at last inspection'}:null};
   }
@@ -303,7 +321,7 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
   const bleeding=bleedingSummary(view.vesselBleedingV1 as VesselBleedingState|undefined);
   const ports=view.vesselLumenV1?.segments.flatMap(s=>s.openPorts??[])??[];
   const woundVolume=ports.reduce((total,port)=>total+port.generatedMm3,0);
-  const bloodLoss=bleeding&&finite(bleeding.lossMm3)?`loss ${ml(bleeding.lossMm3+woundVolume)}`:
+  const bloodLoss=blood?`loss ${blood.loss}`:bleeding&&finite(bleeding.lossMm3)?`loss ${ml(bleeding.lossMm3+woundVolume)}`:
     ports.length?`modeled vessel loss ${ml(woundVolume)}`:'blood loss not modelled';
   let urgent:PracticeStatus['urgent']=null;
   const injury=view.surgicalInjuryV1 as InjuryDisplay|undefined;
@@ -324,5 +342,5 @@ export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,
     urgent={tone:'injury',text:`Injury${atCheckpoint('surgicalInjuryV1')} · lacerated ${injury.totalsMm3.lacerated.toFixed(0)} mm³`,...(structures.length?{detail:`${structures[0]}${structures.length>1?` +${structures.length-1}`:''}`}:{})};
   }else if(truth&&finite(truth.navigationErrorMm)&&truth.navigationErrorMm>=1)
     urgent={tone:'navigation',text:`Rehearsal truth · navigation off ${mm(truth.navigationErrorMm)}`};
-  return {elapsed,removed,bloodLoss,urgent};
+  return {elapsed,removed,bloodLoss,urgent,...vessel};
 }

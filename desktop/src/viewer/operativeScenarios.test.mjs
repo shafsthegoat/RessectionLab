@@ -145,6 +145,22 @@ test('practice status is one line: clock, target removal, blood loss and the mos
   assert.deepEqual(bare,{elapsed:'time unknown',removed:'target removal unknown',bloodLoss:'blood loss not modelled',urgent:null});
 });
 
+test('the C++ world says from its own ledger when a vessel bleeds, holds or is sealed',()=>{
+  // woundsV1 rows: column 3 outflow mm³/s, column 8 sealed
+  const wounds=(...rows)=>({width:12,keys:rows.map((_,i)=>i+1),rows:Float64Array.from(rows.flatMap(([flow,sealed])=>[0,0,0,flow,.2,70,0,0,sealed,0,0,1]))});
+  const fluidLedgerV1={width:12,keys:[0],rows:Float64Array.from([0,20,893.3,0,732.9,180.4,160.4,20,0,0,0,0])};
+  const view={...base(),nativeWorldV1:{},fluidLedgerV1,woundsV1:wounds([77.2,0])};
+  const bleeding={flowing:true,text:'A vessel is open and bleeding 77 mm³/s · 893 mm³ bled, 160 mm³ in the field'};
+  assert.deepEqual(practiceStatus(view).vessel,bleeding);
+  assert.equal(practiceStatus(view,undefined,true).bloodLoss,'loss 0.89 mL');
+  assert.deepEqual(practiceStatus({...view,woundsV1:wounds([0,1],[77.2,0])}).vessel,bleeding);
+  assert.deepEqual(practiceStatus({...view,woundsV1:wounds([0,0],[0,1])}).vessel,{flowing:false,text:'A cut vessel is open · no flow now'});
+  assert.deepEqual(practiceStatus({...view,woundsV1:wounds([0,1])},undefined,true).vessel,{flowing:false,text:'The cut vessel is sealed'});
+  assert.equal(practiceStatus({...view,woundsV1:undefined}).vessel,undefined);
+  // a Python episode keeps its own wording
+  assert.equal(practiceStatus({...view,nativeWorldV1:undefined},undefined,true).bloodLoss,'blood loss not modelled');
+});
+
 test('mapping sites and wound emitters come from the view',()=>{
   const view={...base(),observations:[mapping('unknown',{}),mapping('model_estimate_response',{})],
     vesselBleedingV1:{wounds:{a:{id:'a',kind:'artery',sealFraction:.2,cells:[cell(1,1,1),cell(3,1,1)],rateMm3PerSecond:3,calibreMm:1.4},

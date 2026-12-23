@@ -140,7 +140,10 @@
 .practice-hud > summary > small {flex:0 6 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-size:inherit}
 .practice-hud > summary > small[data-tone=bleeding] {color:#f0a497}
 .practice-hud > summary > small[data-tone=injury] {color:#e0a6c6}
-.practice-hud > summary[data-cusa-proximity="true"] {flex-wrap:wrap;white-space:normal}
+.practice-hud > summary:is([data-cusa-proximity="true"],[data-vessel]) {flex-wrap:wrap;white-space:normal}
+.practice-hud > summary > .practice-vessel {flex:0 1 100%}
+.practice-hud > summary > .practice-vessel::before {content:none}
+.practice-hud > summary[data-vessel=bleeding] > .practice-vessel {color:#f0a497;font-weight:600}
 .practice-hud > summary[data-cusa-proximity="true"] > small[data-tone=contact] {flex:0 1 auto;overflow:visible}
 .practice-hud > summary > b[data-tone=bleeding] {color:#f0a497}
 .practice-hud > summary > b[data-tone=injury] {color:#e0a6c6}

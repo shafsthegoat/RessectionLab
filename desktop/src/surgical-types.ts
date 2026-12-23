@@ -106,7 +106,8 @@ export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:n
   fluidSpeciesV1?:import('./surgical-episode').NativeRows;woundsV1?:import('./surgical-episode').NativeRows;
   coagulationV1?:import('./surgical-episode').NativeRows;rigidBodies?:import('./surgical-episode').NativeRows;
   releasedInstrumentsV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;
-  detachedCells?:import('./surgical-episode').NativeRows;temperatureV1?:import('./surgical-episode').NativeRows}
+  detachedCells?:import('./surgical-episode').NativeRows;temperatureV1?:import('./surgical-episode').NativeRows;
+  fluidLedgerV1?:import('./surgical-episode').NativeRows}
 export interface SurgicalView {cusaPassiveContactModel?:{revision:0|1}}
 export interface SurgicalView {vesselMechanics?:SurgicalVesselMechanics;resectionAssessmentV1?:ResectionAssessment;operatorObservationV1?:OperatorObservation}
 export interface SurgicalView {
