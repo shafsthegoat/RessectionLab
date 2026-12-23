@@ -76,16 +76,23 @@ warm-up and ten repeated cut and Reset cycles. Record motion separately
 with `--record` and exclude those runs from timing.
 
 Add `--contact-steps` to the mixed run for the contact clocks (R2,
-December 21). Once a retractor hold forms, the left hand gives 20 held
-steers. The hold-cut step then continues with about 30 s more of deeper
-CUSA strokes beside the retractor. `contactSteps` records each run of
-steers, with `holdKept`, and the loaded cut's strokes and seconds.
+December 21). Every native session withdraws the cutter, brings the
+retractor beside the cut and presses W until the hand card says the tissue
+pushes back (5 mN), trying other places when it stops on something stiff
+(`holds[].tried[].places`). It takes the hold and brings the cutter back.
+With this option the left hand then gives 20 steers under that load, before
+G: moving a placed tool takes it back into the hand, which ended every hold
+of the December 21 sessions here. The hold-cut step then continues with about
+30 s more of deeper CUSA strokes beside the retractor. `contactSteps` records
+the steers and the loaded cut's strokes and seconds, `holdLoads` the placed
+blade's reaction around every stroke, and `refusedStrokes` the lines the
+engine refused. A hold with no load fails step c.
 The run also keeps four stills in `contactStills`: the first wet field
 after irrigation, the first loaded cut, the first bleeding step and the
 end. Each still records the view mode, the camera, the tool tips' projections,
 the fluid bodies (cells and their id range, volume, level, blood share) and
 the wounds. A still taken in a cut inspection is repeated in the working view.
-A class counts as sustained or loaded only while the hold was actually kept.
+A cut counts as loaded only while the hold was actually kept (`holdLoads`).
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick

@@ -324,6 +324,22 @@ async function sandboxSession(ctx) {
       }
     } finally { if (!keepAdvancing) await key('KeyW', false); }
   };
+  /** Press on with W as a surgeon reading the hand card would: until it says the tissue pushes back (`loadN`, the card's own threshold for a load) or that
+   * the tool is stopped on something stiff (the hand pushes with 0.1 N), or for `maxMs`. The force is the accepted pose's, the one the card shows. */
+  const pressToLoad = async (slot, {loadN = .005, maxMs = 3000} = {}) => {
+    const began = Date.now();
+    let p = null, state = null;
+    await key('KeyW', true);
+    try {
+      while (!state) {
+        guard();
+        await delay_(80);
+        p = await pose(slot);
+        state = p?.stopForceN > .1 ? 'stiff' : p?.softReactionN >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
+      }
+    } finally { await key('KeyW', false); }
+    return {state, softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth'), ms: Date.now() - began};
+  };
   /** The pane pixel of a RAS point in the operative camera, and the camera's image axes (for placing the pointer). */
   /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */
   const workSurface = ref => { const a = shaft(ref.quaternion); return ref.position.map((v, i) => v + 4 * a[i]); };
@@ -621,38 +637,55 @@ async function sandboxSession(ctx) {
         tried.push(row);
         let frazierDown = false;
         try {
+          // The retractor goes in first and the cutter comes back beside it. With the cutter at the cut the two shafts met while G drew the blade in, and the
+          // hold stopped there with almost no load; drawn back a little, its handpiece stopped the blade 25 mm out (December 22).
+          if (native) row.cutterOut = await clearHand('right');
           await takeHand('left');
           await trayExchange('left', tool);
           await handsNow('before reaching with the ' + tool);
           // The tray change brought the tool to the working point; a hand still outside is brought by F. Then advance until the cue says touching.
           row.entry = await enterField('left');
-          // The hold is taken at 6 mm to the image-left of site A (the cutter's tip), on tissue clear of the opening's rim: the engine's contact law stops a wide
+          // The hold is taken a few millimetres beside site A (the cutter's tip), on tissue clear of the opening's rim: the engine's contact law stops a wide
           // blade that meets the rim (UNSUPPORTED_MATERIAL), which a 12 mm offset toward the rim did on the December 13 start.
           if (siteState.A0?.position) {
             const cam = await camera();
-            // The native world's tools are solid against each other, so the retractor's shaft can block the other hand's way to A (December 14: at 6 mm
-            // the hold forms and the right hand's entries are often stopped at contact; at 8.5 and 11 mm the hold did not form in the first cycle). The offset
-            // stays 6 mm on both engines; the blocked entries are recorded, not hidden.
-            const holdOffsetMm = 6;
+            out.holdCamera ??= cam;
+            // The native world's tools are solid against each other: at 9 mm the cutter still works beside the blade without touching it.
+            const holdOffsetMm = native ? 9 : 6;
             row.holdOffsetMm = holdOffsetMm;
-            const holdAt = async side => {
-              const target = workSurface(siteState.A0).map((v, i) => v + side * holdOffsetMm * cam.right[i]);
+            const holdAt = async ([right, up]) => {
+              const target = workSurface(siteState.A0).map((v, i) => v + holdOffsetMm * (right * cam.right[i] + up * cam.up[i]));
               const aimed = await aimAt(target, siteState.A0);
-              (out.aims ??= []).push({step: 'c', cycle: out.cycles.at(-1)?.index, side, target, ...aimed});
-              return bringAt('left', aimed.px).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side})).catch(e => ({error: String(e.message ?? e).split('\n')[0], side}));
+              (out.aims ??= []).push({step: 'c', cycle: out.cycles.at(-1)?.index, side: [right, up], target, ...aimed});
+              const place = await bringAt('left', aimed.px).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side: [right, up]}))
+                .catch(e => ({error: String(e.message ?? e).split('\n')[0], side: [right, up]}));
+              if (!place.ok) return place;
+              place.reach = await advanceToTouching('left', 12000);
+              if (native) place.press = await pressToLoad('left');
+              return place;
             };
-            // The image-left entry at this exposure repeatedly stalls on the rim.
-            const firstSide = native ? 1 : -1;
-            row.holdPoint = await holdAt(firstSide);
-            // A retractor that the bring stopped (what stopped it is on the card: the engine's contact limit, or the clearance query's own refusal) is
-            // drawn back out by the app. It is never asked to hold from outside the head: the sequence re-plans once to the other side of A, and when
-            // that site is not reachable either it stops with the reason.
-            if (!row.holdPoint.ok) {
-              row.replanned = await holdAt(-firstSide);
-              if (!row.replanned.ok) throw new Error('no reachable hold site beside A: ' + [row.holdPoint, row.replanned].map(r => r.stopped ?? r.error ?? 'stopped').join(' / '));
+            // Beside A on either side, then above and below it, then closer, until the blade rests on tissue that yields: a blade that meets a vessel, the dura or
+            // the other tool is stopped there (the card says on what), and a surgeon tries the next place. The image-left entry at this exposure
+            // repeatedly stalls on the rim. A retractor the bring stopped is drawn back out by the app and is never asked to hold from outside the head.
+            const side = native ? 1 : -1, places = native ? [[side, 0], [-side, 0], [0, 1], [0, -1], [.7, 0], [-.7, 0]] : [[side, 0], [-side, 0]];
+            row.places = [];
+            for (const at of places) {
+              row.places.push(await holdAt(at));
+              if (native ? row.places.at(-1).press?.state === 'loaded' : row.places.at(-1).ok) break;
             }
+            row.holdPoint = row.places.at(-1);
+            if (!row.holdPoint.ok && !row.places.some(at => at.ok)) throw new Error('no reachable hold site beside A: ' + row.places.map(at => at.stopped ?? at.error ?? 'stopped').join(' / '));
+            row.reach = row.holdPoint.reach;
           }
-          row.reach = await advanceToTouching('left', 12000);
+          row.reach ??= await advanceToTouching('left', 12000);
+          // --contact-steps (R2): sustained manipulation, about 20 small steers of the loaded blade, back and forth, so the clock of a tool moved under
+          // load has enough matched inputs. Before G: moving a placed tool takes it back into the hand (the engine's rule), which ended every hold here.
+          if (contactSteps) {
+            const codes = ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'], from = await pose('left');
+            for (let k = 0; k < 20; k++) { guard(); await holdKeyWith(codes[(k % 2) + 2 * ((k >> 3) % 2)], 140); await delay_(260); }
+            const to = await pose('left');
+            (out.contactSteps ??= []).push({step: 'loaded steers', cycle: out.cycles.at(-1)?.index, steers: 20, softN: [from?.softReactionN ?? null, to?.softReactionN ?? null]});
+          }
           await handsNow('after reaching with the ' + tool);
           const at = await now();
           if (tool === 'frazier_suction') { await key('KeyG', true); frazierDown = true; grip.on = true; await delay_(spec.hold.holdMs); }
@@ -665,7 +698,7 @@ async function sandboxSession(ctx) {
             for (let k = 0; k < 8; k++) { const e = await episode(), l = e?.newest?.left; row.poseTrace.push({revision: e?.newest?.revision, held: l?.held, grip: l?.grip, contact: l?.contact, placed: l?.placed ?? null}); await delay_(100); }
           }
           const p = await pose('left');
-          Object.assign(row, {cueAtG: row.reach?.state ?? null, held: !!(p?.held || p?.grip), holding: await card('Left', 'holding'), effect: await effectText('left'), ends: (await goalEnds(at)).filter(g => g.slot === 'left')});
+          Object.assign(row, {cueAtG: row.reach?.state ?? null, held: !!(p?.held || p?.grip), holdN: p?.placedReactionN ?? null, holding: await card('Left', 'holding'), effect: await effectText('left'), ends: (await goalEnds(at)).filter(g => g.slot === 'left')});
           row.poseAfter = p ? {held: p.held, grip: p.grip, contact: p.contact, placed: p.placed ?? null, at: await now()} : null;
         } catch (error) {
           if (error instanceof SessionOver) throw error;
@@ -673,37 +706,47 @@ async function sandboxSession(ctx) {
           if (ctx.shot) row.shot = await ctx.shot('session-c-error-' + tool).catch(() => null);
           row.held = false;
         }
-        if (row.held) { formed = {tool, frazierDown}; break; }
+        if (row.held) { formed = {tool, frazierDown, holdN: row.holdN}; break; }
         if (frazierDown) { grip.on = false; await key('KeyG', false).catch(() => {}); }
         row.cleared = await clearHand('left');
       }
     });
     out.holds.push({cycle: out.cycles.at(-1)?.index, tried, formed: formed?.tool ?? null});
     if (formed) out.holdKind = formed.tool;
-    // --contact-steps (R2): sustained manipulation, about 20 small steers of the holding hand, back and forth, so the clock of a held tool
-    // moved under load has enough matched inputs. Off by default: the seed-comparable programme is unchanged.
-    if (formed && contactSteps) await phase('hold', 'c', async () => {
-      await takeHand('left');
-      const codes = ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'];
-      for (let k = 0; k < 20; k++) { guard(); await holdKeyWith(codes[(k % 2) + 2 * ((k >> 3) % 2)], 140); await delay_(260); }
-      await releaseAll();
-      const p = await pose('left');
-      (out.contactSteps ??= []).push({step: 'held steers', cycle: out.cycles.at(-1)?.index, steers: 20, holdKept: !!(p?.held || p?.grip)});
+    // Pointed at the cut: F without a pointer aims at the withdrawn tip, in the open.
+    if (native && siteState.A0) await phase('hold', 'c', async () => {
+      const at = workSurface(siteState.A0), aim = await aimAt(at, siteState.A0), {ok, stopped, ms} = await cutBring('c', aim.px, at);
+      tried.at(-1).cutterBack = {ok, stopped, ms};
     });
-    record('c', !!formed, formed ? null : 'no hold formed: ' + tried.map(t => `${t.tool} ${t.error ?? t.holding ?? t.effect ?? 'nothing held'}`).join('; '));
+    const slack = native && formed?.tool === 'brain_retractor' && !(formed.holdN >= .005) ? `the hold carries no load: ${tried.at(-1).holding ?? formed.holdN}` : null;
+    record('c', !!formed && !slack, formed ? slack : 'no hold formed: ' + tried.map(t => `${t.tool} ${t.error ?? t.holding ?? t.effect ?? 'nothing held'}`).join('; '));
     return formed;
   };
   const stepD = async (spec, formed) => {
+    const load = async () => { const e = await episode(), l = e?.newest?.left; return {revision: e?.newest?.revision ?? null, placedN: l?.placedReactionN ?? null, held: !!(l?.held || l?.grip)}; };
+    const loads = [await load()];
+    (out.holdLoads ??= []).push({cycle: out.cycles.at(-1)?.index, loads});
     const r = await phase('hold-cut', 'd', async () => {
       await takeHand('right');
-      const first = await deepStrokes(spec.holdCut, 'cut deeper with the hold');
+      // The engine can refuse a stroke's line (a vessel in the way): beside a hold the next one starts from another place, as a surgeon would.
+      const tryStrokes = async (spec_, label) => {
+        try { return await deepStrokes(spec_, label); }
+        catch (error) {
+          if (error instanceof SessionOver || !formed || !contactSteps) throw error;
+          (out.refusedStrokes ??= []).push({label, reason: String(error.message ?? error).split('\n')[0]});
+          return {rows: [], gain: 0};
+        }
+      };
+      const first = await tryStrokes(spec.holdCut, 'cut deeper with the hold');
+      loads.push(await load());
       // --contact-steps (R2): loaded cutting, about 30 s more of deeper CUSA strokes beside the holding retractor, seeded from this cycle's stroke.
       if (!contactSteps) return first;
       const began = Date.now();
       for (let k = 1; Date.now() - began < 30000; k++) {
         guard();
-        const extra = await deepStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, 'loaded cut ' + k);
+        const extra = await tryStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, 'loaded cut ' + k);
         first.rows.push(...extra.rows); first.gain += extra.gain;
+        loads.push(await load());
       }
       (out.contactSteps ??= []).push({step: 'loaded cut', cycle: out.cycles.at(-1)?.index, strokes: first.rows.length, seconds: (Date.now() - began) / 1000});
       await contactStill('loaded-cut');
