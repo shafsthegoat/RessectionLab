@@ -357,7 +357,7 @@ const inRanges = (t, ranges) => ranges.some(([a, b]) => t >= a && t < b);
  * `inputs`: {inputAt, classification, ms}. Ticks and simulated seconds are counted between the first and last pose received in a range
  * (inside one episode), so a window's edge never costs a tick.
  */
-function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [], reduced = [], rates = [], inputs = []}, ranges, excluded = []) {
+function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [], reduced = null, rates = [], inputs = []}, ranges, excluded = []) {
   const active = subtractRanges(ranges, excluded), seconds = rangesLength(active) / 1000;
   let ticks = 0, wallMs = 0, simulatedS = 0, received = 0;
   const owed = [];
@@ -377,7 +377,7 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
     for (const p of rows) if (Number.isFinite(p.lagS)) owed.push(p.lagS * SESSION_RATE_HZ);
   }
   const fenced = fences.filter(t => inRanges(t, active)).length;
-  const reducedFrames = reduced.filter(t => inRanges(t, active)).length;
+  const reducedFrames = reduced ? reduced.filter(t => inRanges(t, active)).length : null;   // null: the driver did not record it
   const rows = rates.filter(r => inRanges(r.at, active));
   const tasks = longTasks.filter(t => inRanges(t.at, active));
   const own = inputs.filter(row => inRanges(row.inputAt, ranges));
@@ -388,7 +388,7 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
   const response = own.filter(row => row.responseClassification === 'applied' && Number.isFinite(row.responseMs)).map(row => row.responseMs);
   const card = own.filter(row => row.fieldOrCardClassification === 'applied' && Number.isFinite(row.fieldOrCardMs)).map(row => row.fieldOrCardMs);
   const first = own.filter(row => firstClass(row) === 'applied' && Number.isFinite(firstMs(row))).map(firstMs);
-  return {seconds: round(seconds), fenced, fps: perSecond(fenced, seconds), reducedFrames, fullResolutionFps: perSecond(fenced - reducedFrames, seconds),
+  return {seconds: round(seconds), fenced, fps: perSecond(fenced, seconds), reducedFrames, fullResolutionFps: reduced ? perSecond(fenced - reducedFrames, seconds) : null,
     posesReceived: received, ticks, ticksPerSecond: wallMs > 0 ? round(ticks / (wallMs / 1000)) : null,
     simulatedS: round(simulatedS), simulatedOverWall: wallMs > 0 ? round(simulatedS / (wallMs / 1000)) : null,
     owedTicks: {n: owed.length, mean: owed.length ? round(owed.reduce((a, v) => a + v, 0) / owed.length) : null,

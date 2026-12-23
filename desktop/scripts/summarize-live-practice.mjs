@@ -329,6 +329,7 @@ function summarizeSession(dir, run) {
     bringOutcomes: s.bringOutcomes ?? [], programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
     sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
     total: s.total ?? null, windows: s.windows ?? [], phases: s.phaseMetrics ?? {}, thirds: s.thirds ?? [], backlog: s.backlog ?? null,
+    resolutionMeasured: Array.isArray(trace?.reduced), resetRetainedMiB: s.resetRetainedMiB ?? null,
     memory: s.memory ?? null, workingSet: s.workingSet ?? null, footprintPeakMiB: s.footprints?.length ? Math.max(...s.footprints.map(row => row.sumMiB)) : null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
     gates, gateLines: scenarioLib.sessionGateText(gates), gatesWithoutProbe: s.gatesWithoutProbe ?? null, probeWindows: s.probeWindows ?? null,
     gateTable: scenarioLib.sessionGateTable(gates, s.windows ?? [], {size: (run.viewport ?? []).join(' × '), withoutProbe: s.gatesWithoutProbe ?? null}),
@@ -343,7 +344,7 @@ function sessionText(row) {
     + ` · ${row.record ? 'RECORDED run: timings are not qualifying' : 'unrecorded'} · machine ${row.machine.label}`];
   if (row.error) lines.push('  ERROR: ' + String(row.error).split('\n')[0]);
   lines.push(`  load average start ${row.machine.start?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.start?.swap?.usedMiB ?? '-'} MiB; end ${row.machine.end?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.end?.swap?.usedMiB ?? '-'} MiB`);
-  lines.push(`  launch to a running field ${f(row.timings.launchToRunningS)} s; resets to a running field: ${row.timings.resets.map(r => `${r.name} ${f(r.clickToRunningMs / 1000)} s (settled ${f(r.clickToSettledMs / 1000)} s)`).join(', ') || 'none'}`);
+  lines.push(`  launch to a running field ${f(row.timings.launchToRunningS)} s; resets to a running field: ${row.timings.resets.map(r => `${r.name} ${f(r.clickToRunningMs / 1000)} s (visible ${r.clickToVisibleMs === null ? 'NOT MEASURED' : f(r.clickToVisibleMs / 1000) + ' s'}, settled ${f(r.clickToSettledMs / 1000)} s)`).join(', ') || 'none'}`);
   if (row.recording) lines.push(`  recording ${row.recording.file}: ${row.recording.frames} frames over ${f(row.recording.seconds)} s, ${row.recording.missed} missed, ${row.recording.failures} failures`);
   lines.push('  GATE TABLE (paste into the status page)', ...row.gateTable.split('\n').map(l => '    ' + l));
   lines.push(`  persistence views fall in ${row.probeWindows ?? '-'} of the 10 s windows; the last column shows each gate without those windows`);
@@ -374,7 +375,9 @@ function sessionText(row) {
   for (const h of row.holds) lines.push(`    hold attempt, cycle ${h.cycle}: ${h.retainedFromEarlier ? 'retained from earlier' : (h.tried ?? []).map(t => `${t.tool} contact=${t.reach?.contact} held=${t.held} "${t.holding ?? t.effect ?? ''}"`).join('; ')}`);
   for (const [id, v] of Object.entries(row.steps)) if (v.reasons?.length) lines.push(`    step ${id}: ${v.reasons.join('; ')}`);
   const metric = m => m ? `${f(m.seconds)} s · ${f(m.ticksPerSecond)} ticks/s · ${f(m.simulatedOverWall, 3)}x · owed ${f(m.owedTicks?.mean, 2)}/${f(m.owedTicks?.max, 2)} · tick ms p50 ${f(m.tickMs?.p50, 2)} p95 ${f(m.tickMs?.p95, 2)} max ${f(m.tickMs?.max, 2)} · ${f(m.fps)} fps${m.reducedFrames ? ` (${m.reducedFrames} of ${m.fenced} frames at a moving view's reduced resolution, ${f(m.fullResolutionFps)} fps at full)` : ''} · inputs ${m.inputs?.n} (${m.inputs?.matched} matched) p50 ${f(m.inputs?.responseMs?.p50)} p95 ${f(m.inputs?.responseMs?.p95)} max ${f(m.inputs?.responseMs?.max)} ms [${Object.entries(m.inputs?.counts ?? {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ')}] · stale ${m.staleFrames} · long tasks ${m.longTasks?.n} (max ${f(m.longTasks?.maxMs)} ms)` : '-';
-  if (row.total?.reducedFrames !== undefined) lines.push(`  RESOLUTION ${row.total.reducedFrames} of ${row.total.fenced} completed frames at a moving view's reduced resolution (${
+  // Receipts from before the driver passed the rows on carry a zero nobody measured: only the trace's own rows count.
+  if (!row.resolutionMeasured) lines.push('  RESOLUTION NOT MEASURED (the run did not record which frames a moving view drew at reduced resolution)');
+  else lines.push(`  RESOLUTION ${row.total.reducedFrames} of ${row.total.fenced} completed frames at a moving view's reduced resolution (${
     Object.entries(row.phases).filter(([, m]) => m.reducedFrames).map(([name, m]) => `${name} ${m.reducedFrames}`).join(', ') || 'no step'}); full-resolution ${f(row.total.fullResolutionFps)} fps, worst 10 s window ${
     f(Math.min(...row.windows.filter(w => !w.partial).map(w => w.fullResolutionFps)))}`);
   lines.push('  THIRDS', ...row.thirds.map(t => `    ${t.name}: ${metric(t)}`));
@@ -387,6 +390,7 @@ function sessionText(row) {
   lines.push(`  memory${row.workingSet ? ' (footprint, low points)' : ' (working set)'}: ${growth(row.memory)}`);
   if (row.workingSet) lines.push(`  working set: ${growth(row.workingSet)}`);
   if (row.footprintPeakMiB) lines.push(`  highest physical footprint, app and engine together: ${f(row.footprintPeakMiB, 0)} MiB`);
+  if (row.resetRetainedMiB) lines.push(`  retained by the ten Resets, MiB: ${JSON.stringify(row.resetRetainedMiB)}`);
   lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);
   for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   if (row.firstVisibleAccounting) {

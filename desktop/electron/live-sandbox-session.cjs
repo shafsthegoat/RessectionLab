@@ -1681,6 +1681,11 @@ async function sandboxSession(ctx) {
       await wait(() => ipcRows().filter(r => r.command === 'resetPractice').length > rows, 'reset reply', 120000);
       await wait(async () => { const u = await ui(), e = await episode(); return u?.run === 'running' && e?.id && e.id !== before.id && !!e.newest; }, 'running again after the reset', 180000);
       result.runningMs = (await now()) - t0;
+      // The gate: the first GPU-fenced frame that draws the new episode whole, with the removal the first episode of the session began with.
+      let drawn = null;
+      await wait(async () => drawn = await js(`(()=>{const all=window.__sandboxSession.firstComplete,row=all[globalThis.__resectionlabEpisode?.id];
+        return row?{...row,baseline:JSON.stringify(row.removal)===JSON.stringify(Object.values(all)[0].removal)}:null})()`), 'the first complete frame after the reset', 60000);
+      Object.assign(result, {visibleMs: drawn.at - t0, visible: drawn});
       await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")'), 'viewer settled after the reset', 120000);
       result.settledMs = (await now()) - t0;
       const reply = ipcRows().filter(r => r.command === 'resetPractice').at(-1);
@@ -1716,7 +1721,7 @@ async function sandboxSession(ctx) {
     const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
     return {...rounded, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
   };
-  // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 30 s and at the end.
+  // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 10 s and at the end.
   out.footprints = [];
   let sampling = Promise.resolve();
   const sampleFootprint = () => {
@@ -1731,6 +1736,8 @@ async function sandboxSession(ctx) {
     out.resetCycles = [];
     await takeHand('right');
     siteState.A0 = await pose('right');
+    const still = async name => (await shot?.(name).catch(() => null))?.field ?? null;
+    out.resetStills = {baseline: await still('reset-baseline')};
     for (let i = 0; i <= count; i++) {          // cycle 0 is the warm-up: its growth is not counted
       guard();
       const row = {cycle: i, warmUp: i === 0};
@@ -1739,7 +1746,7 @@ async function sandboxSession(ctx) {
         row.removedBefore = (await js('window.__episodeHarness.lastDrawnFrame?.removal??null'));
         const r = await stepJ('reset ' + (i + 1));
         siteState.A0 = await pose('right');
-        Object.assign(row, {resetToRunningMs: r.runningMs, resetToVisibleMs: r.settledMs});
+        Object.assign(row, {resetToRunningMs: r.runningMs, resetToVisibleMs: r.visibleMs, baselineDrawn: r.visible?.baseline ?? null});
         const view = out.persistenceViews.at(-1);
         row.afterReset = {removedCells: view?.removedCells ?? null, removedSubSamples: view?.removedSubSamples ?? null, holds: view?.holds ?? null,
           baselineDigest: view?.native?.baselineDigest ?? null, digest: view?.native?.digest ?? null};
@@ -1747,6 +1754,13 @@ async function sandboxSession(ctx) {
       await delay_(2500);
       await sampling;
       row.footprint = await processFootprints();
+      // What the Resets retained: each process at its lowest over the same 40 s at rest after the warm-up and after the last one, so a heap
+      // that collects on its own is not read at the top of its climb.
+      if (i === 0 || i === count) for (let k = 0; k < 8; k++) {
+        await delay_(5000);
+        const rest = await processFootprints();
+        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB').map(([key, v]) => [key, Math.min(v, row.lowest?.[key] ?? Infinity)]));
+      }
       row.workingSet = appMetrics();
       row.retained = await retained();
       // Snapshotting forces collection. Only a separate diagnostic run may do this.
@@ -1755,10 +1769,14 @@ async function sandboxSession(ctx) {
         out.indicative = true;
         await ctx.heapSnapshot(i);
       }
+      if (i === 0 || i === count) out.resetStills[i] = await still('reset-' + i);
       out.resetCycles.push(row);
       note('reset-cycle', i, row.error ?? `visible ${Math.round(row.resetToVisibleMs)} ms, footprint ${row.footprint.sumMiB} MiB`);
       persist(out);
     }
+    const [first, last] = [out.resetCycles[0].lowest, out.resetCycles.at(-1).lowest];
+    out.resetRetainedMiB = Object.fromEntries(Object.keys(last).map(key => [key, Math.round((last[key] - first[key]) * 10) / 10]));
+    note('ten Resets retained, MiB', out.resetRetainedMiB);
   };
 
   // ---- run ----
@@ -1806,7 +1824,7 @@ async function sandboxSession(ctx) {
     await handsNow('session start');
     sampleFootprint();
     let ticks = 0;
-    const timer = setInterval(() => { sampleMemory().catch(() => {}); if (++ticks % 6 === 0) sampleFootprint(); }, 5000);
+    const timer = setInterval(() => { sampleMemory().catch(() => {}); if (++ticks % 2 === 0) sampleFootprint(); }, 5000);
     try {
       if (ctx.resetCycles > 0) await resetCycles(ctx.resetCycles);
       else for (let c = 0; c < programme.length; c++) {
@@ -1928,7 +1946,7 @@ async function sandboxSession(ctx) {
     clearInterval(pageTimer);
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
-    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,held:s.held,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
     let archived;
     if (pages) {
       const {EpisodeResponseMeter} = await import('../src/surgical-episode.ts');
@@ -1940,7 +1958,7 @@ async function sandboxSession(ctx) {
     const rows = sessionInputRows(sessionEpisodes);
     const poses = trace.poses.map(([at, episode, quantum, simulatedS, lagS]) => ({at, episode, quantum, simulatedS, lagS}));
     const rates = sessionEpisodes.flatMap(e => e.rates);
-    const data = {poses, fences: trace.fences, longTasks: trace.longTasks, stale: trace.stale, rates, inputs: rows};
+    const data = {poses, fences: trace.fences, longTasks: trace.longTasks, stale: trace.stale, reduced: trace.reduced, rates, inputs: rows};
     const t0 = out.startedAt ?? 0, t1 = out.end.at, excluded = out.excluded;
     const phaseOf = range => { const names = [...new Set(out.phases.map(p => p.phase))]; let best = null, bestMs = 0;
       for (const name of names) { const ms = out.phases.filter(p => p.phase === name).reduce((a, p) => a + Math.max(0, Math.min(p.end, range[1]) - Math.max(p.start, range[0])), 0); if (ms > bestMs) { best = name; bestMs = ms; } } return best; };
@@ -1961,7 +1979,10 @@ async function sandboxSession(ctx) {
       out.total.poseHold = {frames: (trace.held ?? []).length, of: trace.fences.length, released: waits.length, heldMs: {p50: q(.5), p95: q(.95), max: q(1)}}; }
     out.backlog = metricsLib.backlogTrend(out.windows);
     out.memorySamples = memory;
-    out.memory = metricsLib.memorySlopes(memory, t0);
+    // Retained growth is the trend of the physical footprint's low points between collections. The working set also moves with what the
+    // system compresses and touches again, so its slope is kept beside it and decides nothing.
+    out.memory = metricsLib.memorySlopes(out.footprints, start.wall, {lowPointMs: 30000});
+    out.workingSet = metricsLib.memorySlopes(memory, t0);
     out.accounting = sessionAccounting(rows);
     // A4: the accounting by first visible response (the owner's gate); `accounting` keeps A3's tip-in-view classification.
     if (rows.some(row => row.firstVisibleClassification !== undefined))

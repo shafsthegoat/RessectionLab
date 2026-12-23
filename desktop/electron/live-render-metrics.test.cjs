@@ -162,4 +162,6 @@ test('frames at the reduced resolution of a moving view are counted apart from t
   const all = m.sessionRangeMetrics({fences, reduced}, [[0, 2000]]);
   assert.deepEqual([all.fps, all.reducedFrames, all.fullResolutionFps], [50, 30, 35]);
   assert.equal(m.sessionRangeMetrics({fences, reduced}, [[0, 1000]]).reducedFrames, 0);
+  const unrecorded = m.sessionRangeMetrics({fences}, [[0, 2000]]);
+  assert.deepEqual([unrecorded.reducedFrames, unrecorded.fullResolutionFps], [null, null], 'not recorded is not zero');
 });
