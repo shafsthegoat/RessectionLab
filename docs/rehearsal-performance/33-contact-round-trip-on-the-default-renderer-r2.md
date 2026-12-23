@@ -91,10 +91,10 @@ Three hidden 240 s mixed sessions at 1050 × 720, seed 20261203, `--contact-step
 **What is left.** Without any page work between receipt and submit, session 2 would still read 118 ms p95 on both clocks. These stages carry it:
 - **Engine ticks.** The tick that applies an input takes 28 to 41 ms under bipolar and cutting load, and 67 to 107 ms when fluid work begins.
 - **Late first motion** is rare: 25 of 526 answered inputs in three sessions.
-  - 3 were withdrawals or pull-backs from a tool pressed against tissue. The hand may stand 5 mm beyond a stopped tool, and it unwinds that distance first: 13 to 41 ticks, 0.35 to 1 s.
+  - 3 were withdrawals or pull-backs from a tool pressed against tissue. The hand may stand 5 mm beyond a stopped tool, and it unwound that distance first: 13 to 41 ticks, 0.35 to 1 s. A live pull-back now leaves at once (`releasePush`, `3c4e39a1`).
   - 14 moved in the applying tick, and the page drew a later unit (18 to 59 ms).
   - 8 moved at once in free air, where the depth card reads "More than 25 mm" and so did not change.
-- **CUSA activation.** Space waits 29 to 58 ms for the engine's cutting query before the press is sent.
+- **CUSA activation.** Space waited 29 to 58 ms for the engine's cutting query before the press was sent. A press is now one command, checked and powered in one tick.
 - **Page.** The first cut of an episode takes the wall worker about 49 ms, against 3 ms at the median. While bone is cut, jobs that rebuild the head patch take up to 44 ms.
 
 **Reset and small cuts, December 23.** Both fixes leave every wall identical (942 recorded worker inputs, same output hash).
@@ -106,9 +106,15 @@ Three hidden 240 s mixed sessions at 1050 × 720, seed 20261203, `--contact-step
 | First unit received to its wall sent | 545 and 701 ms | 7 and 6 ms |
 | First unit received to the first complete frame | 776 and 908 ms | 206 and 175 ms |
 
-The harness's `runningMs` (528 to 745 ms) stops when the episode runs, before that first frame, so it did not show the wait or its removal.
+The harness's `runningMs` (528 to 745 ms) stops when the episode runs, before that first frame, so it did not show the wait or its removal. The session recorder now keeps `firstComplete`: the GPU fence of each episode's first complete frame and the removal it draws.
+
+**Ten warmed Resets** (`6090727f` plus the changes since landed as `3c4e39a1`, `17c8aa23` and `e4a33c00`; hidden, 1050 × 720, one cut before each, load 2.7 to 2.9, swap flat, normal collection):
+- **Visible baseline:** 794 to 845 ms, median 828 (warm-up 933). All ten draw the baseline; after the last one 0.01 % of the field's pixels differ from the first picture.
+- **Memory:** the four processes together went from 4,382 to 4,190 MiB, but only because the sidecar fell by 417. The renderer ended 173 higher at a high point of its collection cycle; its low points stayed at 1,714 to 1,764. The GPU process rose by 41, about 4 per Reset, and the main process by 10. Whether the GPU process levels off is NOT MEASURED.
 
 One hidden 240 s session with both fixes (same seed and size, `373e9ee6` plus these changes, load 3.6 to 5.0, swap flat) read 58 / 132 / 518 ms from input to tool (20 of 194 at 100 ms or more) and 75 / 163 / 483 ms from input to drawn effect (10 of 44). It is INDICATIVE. It also carries the engine's blunt-pressure change `946ab772`, which the sessions above do not, so the difference is not these fixes alone.
+
+A later session adds the release push and the one-command press (`e4a33c00`, load 2.3 to 3.2, 3.3 GB of swap in use but not growing, INDICATIVE). Only its harness differs from the commit. Input to tool read 52 / 96 / 165 ms (8 of 190 at 100 ms or more) and input to drawn effect 75 / 164 / 617 ms (4 of 37). Activation toggles read 87 / 398 ms and 78 / 126 ms (p50 / p95, 8 each; before, 96 / 292 and 92 / 131). All nine Space presses were one input with one outcome: eight powered, one refused with its sentence. The eight answered in 37 to 155 ms, one above 100; the engine's check and its wait took 4 to 18 ms. The engine also gained `b045aaa1` and `7f9c7705` in between, so the difference is not these changes alone.
 
 The slow simulation windows of the later sessions are the engine's soft solve (33 of 36 ms per tick in the worst stretch), after the first Reset.
 
