@@ -185,7 +185,7 @@
 .sandbox-confirm span{flex:1 1 100%}
 .sandbox-confirm button{flex:1;text-align:center}
 .sandbox-fault{display:grid;gap:5px;padding:6px 8px;border-left:3px solid #d98b86;background:#3a2626;color:#f3d6d3}
-.sandbox-fault p{margin:0}
+.sandbox-fault p{margin:0;overflow-wrap:anywhere}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
 /* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
 .sandbox-hands{display:flex;flex-direction:column;gap:4px;height:clamp(270px,36vh,330px);overflow-y:auto;scrollbar-width:thin}
