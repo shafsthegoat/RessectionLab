@@ -816,7 +816,7 @@ class NativeCoat {
     const P=p.array as Float32Array,Nn=n.array as Float32Array,C=color.array as Float32Array;
     const lookup=g.getAttribute('nativeLookup') as THREE.BufferAttribute|undefined;
     if(this.coatBinding&&(this.coatBinding.atlas!==atlas||this.coatBinding.material!==mesh.material)){
-      this.coatBinding.atlas.releaseCoat(this.coatBinding.material);
+      this.coatBinding.atlas.releaseMaterial(this.coatBinding.material);
       this.coatBinding=undefined;
     }
     if(atlas){
@@ -880,7 +880,7 @@ class NativeCoat {
     return {mesh,attached};
   }
   dispose(){
-    if(this.coatBinding)this.coatBinding.atlas.releaseCoat(this.coatBinding.material);
+    if(this.coatBinding)this.coatBinding.atlas.releaseMaterial(this.coatBinding.material);
     this.coatBinding=undefined;
     this.mesh?.geometry.dispose();
   }

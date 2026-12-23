@@ -105,7 +105,7 @@ import { validateDiagnosticLayer } from "./diagnosticLayer";
 import type { CheckedDiagnosticLayer, LoadedDiagnosticLayer } from "./diagnosticLayer";
 import { physicalBounds, placeInSourceFrame } from "./sceneGeometry";
 import { surfaceCameraDistance } from './surfaceCameraFit';
-import {acceptedRayGeometry,acceptedRayRanges,AcceptedResidualAtlas,acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
+import {holdAcceptedMotion,acceptedRayGeometry,acceptedRayRanges,AcceptedResidualAtlas,acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
 import {nativeFirstSurface,useReference} from './referencePaths';
 import {deformOperativeVessel} from './operativeVesselSurface';
 import {installCorticalSignal,type CorticalSignal} from './cranialDepth';
@@ -2235,14 +2235,22 @@ export class VolumeRenderer {
     this.nativeRims??=new Map();
     for(const [mesh,rim] of this.nativeRims)if(!active||rim.scene!==scene||rim.episode!==episode){
       rim.release();this.nativeRims.delete(mesh);
+      holdAcceptedMotion(mesh.geometry,false);
     }
     if(!active||!scene||!episode)return;
     for(const layer of this.volume.compartments){
       if(layer.kind!=='tumor'||scene.replaced.has(layer.name))continue;
       const mesh=this.surfaces.get(layer.name),pair=this.surfaceGeometry.get(layer.name);
-      if(!mesh||!pair||this.nativeRims.has(mesh))continue;
-      for(const geometry of [pair.source,pair.smooth])geometry.setAttribute('nativeCutRest',acceptedRestPosition(geometry));
-      this.nativeRims.set(mesh,{scene,episode,release:clipNativeSurface(mesh,scene.cavity)});
+      if(!mesh||!pair)continue;
+      if(!this.nativeRims.has(mesh)){
+        for(const geometry of [pair.source,pair.smooth])geometry.setAttribute('nativeCutRest',acceptedRestPosition(geometry));
+        const clip=clipNativeSurface(mesh,scene.cavity);
+        this.nativeRims.set(mesh,{scene,episode,release:()=>{scene.nativeAtlas?.unfollow(mesh);clip();}});
+      }
+      // Inside the brain it is one more sheet of the tissue the walls are cut from.
+      const follow=!!scene.nativeAtlas&&mesh.geometry===pair.smooth&&!useReference('accepted-surface-cpu-pose');
+      if(follow)scene.nativeAtlas!.follow(mesh);
+      holdAcceptedMotion(pair.smooth,follow);
     }
   }
   private sourceAsset:OperativeSourceAsset|null=null;

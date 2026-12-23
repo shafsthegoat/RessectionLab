@@ -253,6 +253,14 @@ export class NativeCorticalMotion {
     }
     return this;
   }
+  /** Cells the engine has moved by more than a hundredth of a millimetre. */
+  eachMoved(visit:(cell:number)=>void){
+    const far=(x:number,y:number,z:number)=>x*x+y*y+z*z>1e-4;
+    if(this.packed){
+      const {keys,values:v}=this.packed;
+      for(let i=0;i<keys.length;i++)if(far(v[3*i],v[3*i+1],v[3*i+2]))visit(keys[i]);
+    }else for(const key in this.rows){const [x,y,z]=this.rows[key];if(far(x,y,z))visit(+key);}
+  }
   /** Each retained tent stencil and trilinear blend has nonnegative
    * weights summing to one or zero. Bound even as-yet uncached centres
    * by the absolute inverse linear map of the incoming vector envelope.

@@ -580,6 +580,13 @@ export class AcceptedResidualAtlas {
     material.needsUpdate=true;
   }
 }
+/** A sheet that follows the native atlas (`NativeDisplacement.follow`) takes no motion here, only its UNKNOWN flags. */
+export function holdAcceptedMotion(geometry:THREE.BufferGeometry,held:boolean){
+  const state=states.get(geometry),gpu=state?.gpu;
+  if(!gpu||!!gpu.held===held)return;
+  gpu.held=held;gpu.layout={};
+  gpuAcceptedMotion(geometry,state!,state!.field,state!.unknown&&gpu.mask);
+}
 /** The direct native path on the GPU: corner slots for the field's layout; positions stay at rest. */
 function gpuAcceptedMotion(geometry:THREE.BufferGeometry,state:DisplayState,field:AcceptedSurfaceMotion|null,mask?:Uint8Array){
   const {base}=state;
@@ -617,6 +624,7 @@ function gpuAcceptedMotion(geometry:THREE.BufferGeometry,state:DisplayState,fiel
       // and the shader evaluates the gradient. A changed mask can change
       // ownership even if all eight slot addresses stay put.
       if(unknown){p[0]=base.getX(i);p[1]=base.getY(i);p[2]=base.getZ(i);unknown[i]=Number(field.sampleRest(p,mask!,shift,g,true,corners,at));}
+      if(gpu.held)continue;
       for(let k=0;k<8;k++)if(corners[at+k])used!.add(corners[at+k]);
       lo[4*i]=corners[at];lo[4*i+1]=corners[at+1];lo[4*i+2]=corners[at+2];lo[4*i+3]=corners[at+3];
       hi[4*i]=corners[at+4];hi[4*i+1]=corners[at+5];hi[4*i+2]=corners[at+6];hi[4*i+3]=corners[at+7];
@@ -739,7 +747,7 @@ type Attribute=THREE.BufferAttribute;
 type SurfaceMotionEvidence={movedVertices:number;maxSubvoxelVertexOffsetMm:number};
 type DisplayState={support?:{layout:object;mask:Uint8Array};known?:{mask:Uint8Array;rows:Uint8Array};base:Attribute;normal?:Attribute;positions?:Attribute;normals?:Attribute;offset?:Attribute;unknown?:Attribute;
   bounds:THREE.Box3;sphere:THREE.Sphere;buckets:Map<number,number[]>;changed:number[];field:AcceptedSurfaceMotion|null;vesselMotion?:SurfaceMotionEvidence;
-  gpu?:{layout?:object;mask?:Uint8Array;lo:Attribute;hi:Attribute}};
+  gpu?:{layout?:object;held?:boolean;mask?:Uint8Array;lo:Attribute;hi:Attribute}};
 const states=new WeakMap<THREE.BufferGeometry,DisplayState>();
 /** Same rest coordinates for a resident clip before and after the first motion. */
 export function acceptedRestPosition(geometry:THREE.BufferGeometry){

@@ -674,6 +674,61 @@ test('the native atlas returns donated storage after the last wall and patch are
   sheet.geometry.dispose();
 });
 
+test('a sheet inside the brain is drawn and picked where the walls\' own field puts it, and let go when the field ends',async()=>{
+  const THREE=await import('three');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const shape=[24,16,16],at=(x,y,z)=>(x*16+y)*16+z,affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const plane=z=>{
+    const g=new THREE.PlaneGeometry(20,12,40,24);
+    g.translate(11,7,z);
+    return g;
+  };
+  const pia=plane(12);pia.setAttribute('sourcePialVoxel',pia.getAttribute('position').clone());
+  const atlas=new NativeDisplacement(new THREE.Mesh(pia,new THREE.MeshStandardMaterial()),shape,true);
+  const sheet=new THREE.Mesh(plane(6.3),new THREE.MeshStandardMaterial({side:THREE.DoubleSide})),raycast=sheet.raycast;
+  atlas.follow(sheet);
+  // Tissue drawn aside by up to four cells beside an opening: no limit on the size, and the opening does not hold it back.
+  const removed=new Set(),rows={};
+  for(let x=0;x<24;x++)for(let y=0;y<16;y++)for(let z=0;z<16;z++){
+    if(x>=12&&x<=14)removed.add(at(x,y,z));
+    else if(x>=6&&x<12)rows[at(x,y,z)]=[-(x-5)*.6,.2,(x-5)*.4];
+  }
+  const field=new NativeCorticalMotion(shape,affine,rows,cell=>!removed.has(cell));
+  atlas.publish(field);
+  const rest=sheet.geometry.getAttribute('position'),lookup=sheet.geometry.getAttribute('nativeLookup');
+  const texel=i=>new THREE.Vector3().fromArray(atlas.uniform.value.image.data,4*i),offset=new THREE.Vector3(),posed=sheet.geometry.clone();
+  let far=0;
+  for(let i=0;i<rest.count;i++){
+    const p=new THREE.Vector3().fromBufferAttribute(rest,i),f=p.clone().sub(p.clone().floor()),base=lookup.getX(i),drawn=new THREE.Vector3();
+    if(base)for(let k=0;k<8;k++)drawn.addScaledVector(texel(base+k),(k&4?f.x:1-f.x)*(k&2?f.y:1-f.y)*(k&1?f.z:1-f.z));
+    field.sample(p.x,p.y,p.z,offset);
+    assert.ok(drawn.distanceTo(offset)<1e-5,`vertex ${i}: ${drawn.toArray()} vs ${offset.toArray()}`);
+    far=Math.max(far,drawn.length());
+    p.add(drawn);posed.getAttribute('position').setXYZ(i,p.x,p.y,p.z);
+  }
+  assert.ok(far>3.5);
+  posed.computeBoundingSphere();
+  const plain=new THREE.Mesh(posed,sheet.material);
+  let hit=0;
+  for(const [x,y] of [[3,7],[6.1,7.2],[8.3,5.1],[9.2,8.8],[13.1,7],[19,3]]){
+    const caster=new THREE.Raycaster(new THREE.Vector3(x,y,40),new THREE.Vector3(.05,.02,-1).normalize());
+    const [a,b]=[sheet,plain].map(mesh=>caster.intersectObject(mesh,false).map(h=>[h.faceIndex,...h.point.toArray()]));
+    assert.equal(a.length,b.length);
+    a.forEach((row,i)=>row.forEach((v,k)=>assert.ok(Math.abs(v-b[i][k])<1e-4)));
+    hit+=a.length;
+  }
+  assert.ok(hit>4);
+  assert.deepEqual([...rest.array],[...plane(6.3).getAttribute('position').array],'the resting geometry is not written');
+  atlas.publish();
+  assert.ok(lookup.array.every(v=>v===0));
+  atlas.publish(field);
+  assert.ok(lookup.array.some(v=>v>0));
+  atlas.unfollow(sheet);
+  assert.equal(sheet.geometry.hasAttribute('nativeLookup'),false);
+  assert.equal(sheet.raycast,raycast);
+  atlas.dispose();
+});
 test('native depth rays resolve the current offsets without realizing interior normals', async () => {
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
   const {NativeDisplacement,syncNativeTile}=await import('./nativeDisplacement.ts');

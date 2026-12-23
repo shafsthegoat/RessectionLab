@@ -94,6 +94,8 @@ export type SourceMaterialFactory = (layer: string, kind: string, role: SourceRo
 export const SOURCE_VESSEL_COLORS = {artery: '#b33a2e', vein: '#3f4f86', unknown: '#8a4560'} as const;
 const SEAM_COLORS: Record<SourceBodyName, string> = {scalp: '#5d2420', bone: '#5e5040', dura: '#6e3a36'};
 const PLANNED_COLOR = '#4b2f78';
+// Brain sheets other than the registered pia: they take the cut walls' displacement (`NativeDisplacement.follow`).
+const NATIVE_FOLLOWERS = new Set(['white', 'arachnoid', 'tumourRim', 'tumourCore'].map(name => 'source-surface:' + name));
 const STATIC_SHADOWLESS = new Set(['white', 'skullInner', 'skin', 'skullOuter']);
 type VesselScenePlan = VesselMotionPlan & {
   source:VesselMotionSource; baseKey:string; key:string; maskKey:string; hasDeclaration:boolean;
@@ -2056,7 +2058,12 @@ export class OperativeSourceScene {
     if (owner && material && hasBandRows(material) && (streamed||(field?.declaration as {materialBoundary?: string} | undefined)?.materialBoundary === material.materialBoundary) &&
       !(this.failedBand?.owner === owner && this.failedBand.digest === material.bandDigest) && materialBoundaryEnabled()) { this.updateMaterialBand(view, material, owner); return; }
     if (this.materialBand) this.dropMaterialBand();
-    if (material?.nativeCutFront && view.episodeDisplay) this.updateSharedPia(view.sourcePialBoundaryV1,true);
+    if (material?.nativeCutFront && view.episodeDisplay) {
+      this.updateSharedPia(view.sourcePialBoundaryV1,true);
+      // Uncut tissue moves too: the sheets under the pia go with it before there is a wall.
+      const motion=owner&&view.nativeWorldV1?this.nativeField(view.deformation,owner):undefined;
+      if((motion||this.displacement)&&this.pialMesh?.geometry.hasAttribute('sourcePialVoxel'))this.bindDisplacement().publish(motion);
+    }
     if (field && owner && removalFieldWallEnabled()) { this.updateFieldCavity(view, removed, field, owner); return; }
     if (this.fieldWall) this.dropFieldWall();
     const include = (cell: number) => !owner || this.brainRegions.has(owner[cell]) || this.vesselRegions.has(owner[cell]);
@@ -2836,6 +2843,32 @@ export class OperativeSourceScene {
     }
   }
 
+  /** The engine's displacement as one continuous field over the retained brain, kept between units. */
+  private nativeField(deformation:SurgicalView['deformation'],owner:Uint16Array){
+    if(!deformation||!displacementKeys(deformation).length)return;
+    const held=this.removedSourceCells;
+    const prior=this.corticalMotion,retained=(cell:number)=>this.brainRegions.has(owner[cell])&&!held.has(cell);
+    if(prior?.removed===held)return prior.field.update(deformation);
+    let field:NativeCorticalMotion;
+    if(prior&&prior.owner===owner&&prior.regions===this.brainRegions&&!useReference('native-cortical-fresh-field')){
+      // A12: a cut changes the retained cells near it only. Keep every other stencil (and its cubes).
+      const changed:number[]=[];
+      for(const cell of held)if(!prior.removed.has(cell))changed.push(cell);
+      for(const cell of prior.removed)if(!held.has(cell))changed.push(cell);
+      field=prior.field.retain(retained,changed).update(deformation);
+    }else field=new NativeCorticalMotion(this.shape,this.affine,deformation,retained);
+    this.corticalMotion={removed:held,field,owner,regions:this.brainRegions};
+    return field;
+  }
+  /** The displacement texture on the registered pia, and on the source sheets under it. */
+  private bindDisplacement(){
+    if(this.displacement)return this.displacement;
+    const atlas=this.displacement=new NativeDisplacement(this.pialMesh!,this.shape,
+      typeof window!=='undefined'&&!useReference('native-display-cpu'));
+    if(atlas.lazyRim)for(const {mesh} of this.pieces)
+      if(NATIVE_FOLLOWERS.has(mesh.name))atlas.follow(mesh);
+    return atlas;
+  }
   /** Pose the wall (nodes through the cut transport, weld vertices on the pia) and the pial patch. */
   private poseMaterialBand(prepared?:{target:BandPoseTarget;pose:MaterialWallPose;workerMs:number}) {
     const mb = this.materialBand, result = mb?.result;
@@ -2851,30 +2884,13 @@ export class OperativeSourceScene {
     if(front&&result.digest!==mb.target.material.bandDigest)return;
     if(native&&mb.drawn?.result===result&&mb.drawn.deformation===deformation&&mb.drawn.removed===removed&&
       mb.drawn.pia===view.sourcePialBoundaryV1&&mb.drawn.packet===view.cutBoundaryTransportV1&&mb.drawn.grid===this.cutWallShift?.grid)return;
-    let field:NativeCorticalMotion|undefined;
-    if(deformation&&displacementKeys(deformation).length){
-      const held=this.removedSourceCells;
-      const prior=this.corticalMotion,retained=(cell:number)=>this.brainRegions.has(mb.owner[cell])&&!held.has(cell);
-      if(prior?.removed===held)field=prior.field.update(deformation);
-      else if(prior&&prior.owner===mb.owner&&prior.regions===this.brainRegions&&!useReference('native-cortical-fresh-field')){
-        // A12: a cut changes the retained cells near it only. Keep every other stencil (and its cubes).
-        const changed:number[]=[];
-        for(const cell of held)if(!prior.removed.has(cell))changed.push(cell);
-        for(const cell of prior.removed)if(!held.has(cell))changed.push(cell);
-        field=prior.field.retain(retained,changed).update(deformation);
-        this.corticalMotion={removed:held,field,owner:mb.owner,regions:this.brainRegions};
-      }else{
-        field=new NativeCorticalMotion(this.shape,this.affine,deformation,retained);
-        this.corticalMotion={removed:held,field,owner:mb.owner,regions:this.brainRegions};
-      }
-    }
+    const field=this.nativeField(deformation,mb.owner);
     const guard=mb.guard;
     const resolved=guard&&guard.digest===result.digest&&guard.deformation===deformation&&guard.removed===removed&&
       guard.packet===view.sourcePialBoundaryV1?guard.reply:undefined;
     if(front){
       if(native&&this.pialMesh?.geometry.hasAttribute('sourcePialVoxel'))
-        this.displacement??=new NativeDisplacement(this.pialMesh,this.shape,
-          typeof window!=='undefined'&&!useReference('native-display-cpu'));
+        this.bindDisplacement();
       const prior=mb.drawn;
       if(prior?.result!==result||prior.deformation!==deformation||prior.removed!==removed||prior.pia!==view.sourcePialBoundaryV1)
         this.updateSharedPia(view.sourcePialBoundaryV1,true,field,result.nativeUpdate?.rim?result.hidden:prior?.result.hidden,resolved);
@@ -4046,7 +4062,10 @@ export class OperativeSourceScene {
       return {cell, point: centre(cell), layer: (region ? this.regionName.get(region) : undefined) ?? mesh.userData.compartment};
     }
     const position = mesh.geometry.getAttribute('position');
-    const local = mesh.worldToLocal(hit.point.clone());
+    // A follower is hit where it is drawn; its clips are read at rest, as in its shader.
+    const local = mesh.userData.nativeFollow && hit.barycoord ?
+      THREE.Triangle.getInterpolatedAttribute(position, hit.face.a, hit.face.b, hit.face.c, hit.barycoord, new THREE.Vector3()) :
+      mesh.worldToLocal(hit.point.clone());
     const clip = mesh.userData.removalClip as CavityClip | undefined;
     if (clip?.field && clip.gated(mesh.material as THREE.Material)) {
       const source = mesh.geometry.getAttribute('sourceBoneVoxel') ?? mesh.geometry.getAttribute('sourcePialVoxel');

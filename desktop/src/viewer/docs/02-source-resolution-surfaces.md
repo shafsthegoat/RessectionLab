@@ -52,6 +52,14 @@ selects the CPU path. Sliver-protection override texels are written from the
 current pass's corrections (`NativeCorticalMotion.eachCorrection`) instead of a
 lookup per tile vertex. `native-override-per-vertex` selects the old loop.
 
+**Sheets under the pia move with the tissue.** In a native world the white-matter, arachnoid and tumour surfaces
+follow the walls' own displacement (`NativeDisplacement.follow`). Their geometry stays at rest. A vertex reads the
+eight filtered corners a wall vertex reads at that point, and it is bound to them once tissue near it has moved, so a
+sheet and the wall in front of it are posed by one publication. Rays meet the displayed triangles, and the cavity clip
+reads the resting point. The residual texture above poses a tumour surface only where no displacement texture exists
+(no registered pia, or `native-display-cpu`). It carries at most half a cell, because the Python engine's own raster
+carries the rest. Used alone in a native world it left the tumour surface at rest wherever tissue moved further.
+
 A cut keeps the cortical stencil field (`NativeCorticalMotion.retain`). Only
 stencils within one cell of a changed cell are re-weighed
 (`native-cortical-fresh-field` builds a fresh field). The sliver correction index

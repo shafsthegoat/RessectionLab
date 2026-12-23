@@ -4,6 +4,8 @@ import type {MaterialBandResult} from './materialBoundaryCore.ts';
 import {patchInterior,type NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {NativeWallFilms} from './cavityWallFinish.ts';
 import {useReference} from './referencePaths.ts';
+import {nativeRayBlocks,runSize} from './nativeRayBlocks.ts';
+import {bindProbeBounds,rayMeetsBox} from './sourcePickingBvh.ts';
 
 // Coordinates in this texture are integer texel numbers. Consecutive eight-texel
 // blocks are the filtered corners of a voxel in xyz order (z varies fastest).
@@ -28,6 +30,7 @@ vec3 nativeOffset(vec3 p,out mat3 J){
   J=mat3(1.);
   int base=int(nativeLookup.x);
   if(base<0)return nativeLookup.z<0.?nativePatch(-base,0):nativeRead(-base).xyz;
+  if(base==0)return vec3(0.); // a follower's vertex that nothing near has moved
   vec3 f=fract(p),d=vec3(0.);
   for(int i=0;i<8;i++){
     vec3 side=vec3(float(i>>2),float((i>>1)&1),float(i&1));
@@ -62,6 +65,11 @@ const tileAtlases=new WeakMap<THREE.BufferGeometry,NativeDisplacement>();
 export function nativeTileAtlas(g:THREE.BufferGeometry){return tileAtlases.get(g);}
 let nextReadStamp=0;
 export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){return readers.get(g)?.(offsetsOnly);}
+// A sheet inside the tissue (white matter, arachnoid, tumour outline) that takes the walls' own displacement.
+const followBlock=4;
+type Follower={mesh:THREE.Mesh;rest:THREE.BufferAttribute;lookup:THREE.BufferAttribute;cubes:Map<number,Cube>;
+  head:Int32Array;next:Int32Array;lo:number;hi:number;boxes?:Float32Array;drawn?:Float32Array;posed?:THREE.BufferGeometry;seen?:Uint32Array;stamp:number;
+  revision:number;release:()=>void};
 type Point=THREE.Vector3;
 const zero=new THREE.Vector3();
 
@@ -198,7 +206,7 @@ export class NativeDisplacement {
           '#include <begin_vertex>\ntransformed=nativePoint+nativeDelta;':
           'transformed+=nativeDelta;\n#include <project_vertex>');
     };
-    material.customProgramCacheKey=()=>base+'/native-displacement-v2/'+sheet+'/'+!!this.films;
+    material.customProgramCacheKey=()=>base+'/native-displacement-v3/'+sheet+'/'+!!this.films;
     material.needsUpdate=true;
     this.materials.set(material,()=>{
       material.onBeforeCompile=prior;material.customProgramCacheKey=key;material.needsUpdate=true;
@@ -214,7 +222,7 @@ export class NativeDisplacement {
     coatDown:{value:new THREE.Vector3()},coatLevels:{value:new THREE.Vector2()},
     coatClear:{value:new THREE.Color()},coatAbsorption:{value:new THREE.Vector3()},
   };
-  releaseCoat(material:THREE.Material){
+  releaseMaterial(material:THREE.Material){
     this.materials.get(material)?.();
     this.materials.delete(material);
   }
@@ -262,6 +270,158 @@ export class NativeDisplacement {
   }
   private cubeKey(x:number,y:number,z:number){
     return ((x+1)*(this.shape[1]+2)+y+1)*(this.shape[2]+2)+z+1;
+  }
+  private followers=new Map<THREE.Mesh,Follower>();
+  // Two-cell bins whose moved cells have already bound the followers' vertices around them.
+  private movedBins=new Uint8Array(0);
+  private get blockShape(){return this.shape.map(n=>Math.ceil(n/followBlock)+2);}
+  private blockOf(x:number,y:number,z:number){
+    const [,ny,nz]=this.blockShape;
+    return ((Math.floor(x/followBlock)+1)*ny+Math.floor(y/followBlock)+1)*nz+Math.floor(z/followBlock)+1;
+  }
+  /** Draw and pick `mesh` where the engine has moved the tissue it lies in. Its geometry stays at rest: a vertex
+   * reads the same eight filtered corners as a wall vertex at that point, so a sheet and the wall that hides it
+   * move together. Vertices bind to those corners only where tissue has moved. */
+  follow(mesh:THREE.Mesh){
+    const held=this.followers.get(mesh),g=mesh.geometry;
+    if(held?.rest===g.getAttribute('position')){
+      if(mesh.customDepthMaterial)this.install(mesh.customDepthMaterial,false);
+      return;
+    }
+    held?.release();
+    const rest=g.getAttribute('position') as THREE.BufferAttribute,[bx,by,bz]=this.blockShape;
+    const lookup=new THREE.BufferAttribute(new Float32Array(3*rest.count),3);
+    g.setAttribute('nativeLookup',lookup);
+    const material=mesh.material as THREE.Material,raycast=mesh.raycast,culled=mesh.frustumCulled;
+    this.install(material,false);
+    if(mesh.customDepthMaterial)this.install(mesh.customDepthMaterial,false);
+    mesh.frustumCulled=false;
+    mesh.userData.nativeFollow=true;
+    const own:THREE.Mesh['raycast']=(caster,hits)=>this.castFollower(f,raycast,caster,hits);
+    const f:Follower={mesh,rest,lookup,cubes:new Map(),head:new Int32Array(bx*by*bz),next:new Int32Array(rest.count),lo:Infinity,hi:-1,stamp:0,revision:-1,release:()=>{
+      if(!this.followers.delete(mesh))return;
+      this.releaseCubes(f.cubes);
+      g.deleteAttribute('nativeLookup');g.removeEventListener('dispose',f.release);
+      this.releaseMaterial(material);
+      if(mesh.customDepthMaterial)this.releaseMaterial(mesh.customDepthMaterial);
+      if(mesh.raycast===own)mesh.raycast=raycast;
+      mesh.frustumCulled=culled;delete mesh.userData.nativeFollow;
+      f.posed?.dispose();
+    }};
+    mesh.raycast=own;
+    g.addEventListener('dispose',f.release);
+    this.followers.set(mesh,f);
+    this.listFollower(f);
+    this.movedBins.fill(0);
+    if(this.field)this.publish(this.field);
+  }
+  /** Vertices not bound yet, by block. */
+  private listFollower({rest,head,next}:Follower){
+    head.fill(-1);
+    for(let i=0;i<rest.count;i++){
+      const b=this.blockOf(rest.getX(i),rest.getY(i),rest.getZ(i));
+      if(b>=0&&b<head.length){next[i]=head[b];head[b]=i;}
+    }
+  }
+  unfollow(mesh:THREE.Mesh){this.followers.get(mesh)?.release();}
+  private bindFollowers(field?:NativeCorticalMotion){
+    if(!this.followers.size)return;
+    if(!field){
+      for(const f of this.followers.values())if(f.cubes.size){
+        this.releaseCubes(f.cubes);f.cubes.clear();
+        (f.lookup.array as Float32Array).fill(0);f.lookup.clearUpdateRanges();f.lookup.needsUpdate=true;
+        this.listFollower(f);
+      }
+      this.movedBins.fill(0);
+      return;
+    }
+    const [nx,ny,nz]=this.shape,mx=(nx>>1)+1,my=(ny>>1)+1,mz=(nz>>1)+1;
+    if(this.movedBins.length!==mx*my*mz)this.movedBins=new Uint8Array(mx*my*mz);
+    const blocks=new Set<number>();
+    field.eachMoved(cell=>{
+      const x=Math.floor(cell/(ny*nz)),y=Math.floor(cell/nz)%ny,z=cell%nz;
+      const bin=((x>>1)*my+(y>>1))*mz+(z>>1);
+      if(this.movedBins[bin])return;
+      this.movedBins[bin]=1;
+      // A corner is filtered over its neighbours and a vertex reads the corners of its own cell: two cells of reach
+      // from any cell of the bin.
+      const a=x&~1,b=y&~1,c=z&~1;
+      for(const i of [a-2,a+3])for(const j of [b-2,b+3])for(const k of [c-2,c+3])blocks.add(this.blockOf(i,j,k));
+    });
+    if(!blocks.size)return;
+    for(const f of this.followers.values()){
+      const p=f.rest,a=f.lookup.array as Float32Array;
+      for(const b of blocks){
+        if(b<0||b>=f.head.length)continue;
+        for(let i=f.head[b];i>=0;i=f.next[i]){
+          a[3*i]=this.bindCube(Math.floor(p.getX(i)),Math.floor(p.getY(i)),Math.floor(p.getZ(i)),f.cubes).at;
+          f.lo=Math.min(f.lo,i);f.hi=Math.max(f.hi,i);
+        }
+        f.head[b]=-1;
+      }
+      if(f.hi>=0){f.lookup.addUpdateRange(3*f.lo,3*(f.hi-f.lo+1));f.lookup.needsUpdate=true;f.lo=Infinity;f.hi=-1;}
+    }
+  }
+  /** Displayed offset of a follower's vertex, from the same texels and weights as the vertex stage. */
+  private followed(f:Follower,i:number,out:THREE.Vector3){
+    const base=(f.lookup.array as Float32Array)[3*i],p=f.rest,x=p.getX(i),y=p.getY(i),z=p.getZ(i);
+    out.set(x,y,z);
+    if(!base)return out;
+    const u=x-Math.floor(x),v=y-Math.floor(y),w=z-Math.floor(z),a=this.pixels;
+    for(let k=0;k<8;k++){
+      const weight=(k&4?u:1-u)*(k&2?v:1-v)*(k&1?w:1-w),at=4*(base+k);
+      out.x+=weight*a[at];out.y+=weight*a[at+1];out.z+=weight*a[at+2];
+    }
+    return out;
+  }
+  /** Pick the displayed triangles. A run of faces whose resting box, grown by the largest offset, meets the ray is posed
+   * once per publication and then judged by the box it is drawn in. */
+  private castFollower(f:Follower,raycast:THREE.Mesh['raycast'],caster:THREE.Raycaster,hits:THREE.Intersection[]){
+    const {mesh}=f,source=mesh.geometry;
+    if(source.getAttribute('position')!==f.rest||mesh.matrixWorld.determinant()===0){raycast.call(mesh,caster,hits);return;}
+    const index=source.index,ids=index?.array as Uint32Array|undefined;
+    if(!f.posed){
+      f.boxes=nativeRayBlocks(f.rest.array as Float32Array,ids??null);
+      f.drawn=new Float32Array(f.boxes.length);
+      f.seen=new Uint32Array(f.boxes.length/6);
+      f.posed=new THREE.BufferGeometry();
+      for(const name of Object.keys(source.attributes))if(name!=='position')f.posed.setAttribute(name,source.getAttribute(name));
+      f.posed.setIndex(index);
+      f.posed.setAttribute('position',f.rest.clone());
+      f.posed.boundingSphere=new THREE.Sphere(new THREE.Vector3(),Infinity);
+    }
+    const {posed,boxes,drawn,seen}=f as Required<Follower>,to=posed.getAttribute('position') as THREE.BufferAttribute;
+    if(f.revision!==this.revision){f.revision=this.revision;f.stamp++;bindProbeBounds(posed,boxes,this.margin);}
+    const ray=new THREE.Ray().copy(caster.ray).applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
+    const {start,count}=source.drawRange,total=ids?.length??f.rest.count,end=Math.min(start+count,total),point=new THREE.Vector3(),box=new THREE.Box3();
+    const meets=(b:number,i:number)=>{
+      if(!rayMeetsBox(ray,boxes,b,this.margin+1e-5))return false;
+      const run=b/6;
+      if(seen[run]!==f.stamp){
+        seen[run]=f.stamp;
+        box.makeEmpty();
+        for(let k=i,last=Math.min(i+runSize,total);k<last;k++){
+          const v=ids?ids[k]:k;
+          this.followed(f,v,point);to.setXYZ(v,point.x,point.y,point.z);
+          box.expandByPoint(point);
+        }
+        box.min.toArray(drawn,b);box.max.toArray(drawn,b+3);
+      }
+      return rayMeetsBox(ray,drawn,b);
+    };
+    mesh.geometry=posed;
+    try{
+      let first=-1;
+      for(let b=0,i=0;b<=boxes.length;b+=6,i+=runSize){
+        if(b<boxes.length&&meets(b,i)){if(first<0)first=i;continue;}
+        if(first<0)continue;
+        const lo=Math.max(first,start),hi=Math.min(i,end);
+        first=-1;
+        if(lo>=hi)continue;
+        posed.setDrawRange(lo,hi-lo);
+        raycast.call(mesh,caster,hits);
+      }
+    }finally{mesh.geometry=source;}
   }
   private bindCube(x:number,y:number,z:number,held:Map<number,Cube>){
     const k=this.cubeKey(x,y,z);
@@ -436,6 +596,7 @@ export class NativeDisplacement {
   publish(field?:NativeCorticalMotion){
     this.field=field;
     this.revision++;
+    this.bindFollowers(field);
     // A complete clear may leave the registered sheet installed. Reclaim
     // the grown atlas only after every cube, override and patch lookup has
     // returned its slot. No surviving address is renumbered.
@@ -539,6 +700,7 @@ export class NativeDisplacement {
     return bytes;
   }
   dispose(){
+    for(const f of [...this.followers.values()])f.release();
     for(const restore of this.materials.values())restore();
     this.uniform.value.dispose();
     if(this.depth){this.depth.dispose();this.sheet.customDepthMaterial=undefined;}

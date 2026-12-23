@@ -305,6 +305,23 @@ test('native accepted motion in the vertex stage poses positions and normals as 
   }
 });
 
+test('a sheet held for the native atlas keeps its signal ownership and adds no motion of its own',async()=>{
+  const {holdAcceptedMotion}=await import('./acceptedSurfaceMotion.ts');
+  const owner=storage(Uint16Array).fill(1),mask=storage(Uint8Array),site=id(4,4,4),mesh=geometry([[4,4,4],[7,7,7]]);
+  const draw=at=>applyAcceptedSurfaceMotion(mesh,new AcceptedSurfaceMotion({...view({[at]:[.1,.1,.1]}),nativeWorldV1:{}},owner),mask,true,true,undefined,true);
+  const corners=()=>['acceptedCornersLo','acceptedCornersHi'].some(name=>mesh.getAttribute(name).array.some(Boolean));
+  draw(site);
+  assert.ok(corners());
+  holdAcceptedMotion(mesh,true);
+  assert.ok(!corners());
+  assert.deepEqual([...mesh.getAttribute('corticalUnknown').array],[1,0]);
+  draw(id(7,7,7));
+  assert.ok(!corners());
+  assert.deepEqual([...mesh.getAttribute('corticalUnknown').array],[0,1]);
+  holdAcceptedMotion(mesh,false);
+  assert.ok(corners());
+});
+
 test('native registered mask remains static on a residual-only change and clears on removal',()=>{
   const owner=storage(Uint16Array),mask=storage(Uint8Array),site=id(4,4,4);
   owner[site]=1;
