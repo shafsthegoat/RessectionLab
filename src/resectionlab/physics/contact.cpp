@@ -55,6 +55,31 @@ double segment_distance(Vec3 a0, Vec3 a1, Vec3 b0, Vec3 b1) {
                      point_segment(b1, a0, u)});
 }
 
+// The unit direction from the nearest solid of ``other`` to ``solids`` (zero where the axes meet).
+Vec3 tool_normal(const std::vector<ToolSolid>& solids, const std::vector<ToolSolid>& other) {
+    double gap = std::numeric_limits<double>::infinity();
+    Vec3 apart;
+    for (const auto& a : solids)
+        for (const auto& b : other) {
+            const Vec3 u = a.b - a.a, v = b.b - b.a, w = b.a - a.a, n = cross(u, v);
+            const double nn = dot(n, n), s = dot(cross(w, v), n), t = dot(cross(w, u), n);
+            Vec3 d;
+            if (nn > 0. && s >= 0. && s <= nn && t >= 0. && t <= nn) d = n * (-dot(w, n) / nn);
+            else {
+                double best = std::numeric_limits<double>::infinity();
+                const auto from = [&](Vec3 p, Vec3 q, Vec3 axis, double sign) {
+                    const double l = dot(axis, axis), f = l > 0. ? std::clamp(dot(p - q, axis) / l, 0., 1.) : 0.;
+                    const Vec3 e = p - (q + axis * f);
+                    if (norm(e) < best) { best = norm(e); d = e * sign; }
+                };
+                from(a.a, b.a, v, 1.); from(a.b, b.a, v, 1.); from(b.a, a.a, u, -1.); from(b.b, a.a, u, -1.);
+            }
+            const double g = norm(d) - a.radius - b.radius;
+            if (g < gap) { gap = g; apart = d; }
+        }
+    return norm(apart) > 1e-9 ? unit(apart) : Vec3{};
+}
+
 double angle_between(Quat a, Quat b) {
     const double d = std::fabs(dot(unit(a), unit(b)));
     return 2. * std::acos(std::min(1., d));
@@ -250,9 +275,11 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             !(number(entry.numbers,"gripStiffnessNPerMm",0.) > 0.)) invalid("aperture declaration");
         apertureLaw_ = true;
     }
+    params_.projectionRevision = 3;   // a new world; an archive keeps its own
     if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
-        if (std::string(projection) == "2") params_.projectionRevision = 2;
+        for (std::uint32_t r : {1u, 2u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
     }
+    declaredRecovery_ = params_.projectionRevision >= 2;   // archives 11 and 12 carry the recovery speed
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
@@ -290,8 +317,8 @@ void Contact::set_parameters(const ContactParameters& p) {
         invalid("parameters");
     if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
         invalid("recoveryMmPerS must be in [0, 10]");
-    if (p.projectionRevision != 1 && p.projectionRevision != 2) invalid("projection revision");
-    if (p.projectionRevision == 2 || p.recoveryMmPerS != params_.recoveryMmPerS) {
+    if (p.projectionRevision < 1 || p.projectionRevision > 3) invalid("projection revision");
+    if (p.projectionRevision >= 2 || p.recoveryMmPerS != params_.recoveryMmPerS) {
         if (!unloadOnly_) invalid("recovery parameter requires the unloading law");
         declaredRecovery_ = true;
     }
@@ -331,7 +358,7 @@ void Contact::save(Writer& w) const {
     if (declaredRecovery_) w.f64(params_.recoveryMmPerS);
     for (const auto& h : hands_) h.save(w);
     if (bodyReaction_) for (const auto& h : hands_) w.vec3(h.rigidReaction);
-    if (params_.projectionRevision == 2) w.boolean(apertureLaw_);
+    if (params_.projectionRevision >= 2) w.boolean(apertureLaw_);
     if (apertureLaw_) for (const auto& h : hands_) w.f64(h.unloadedAperture);
     w.boolean(boxDeclared_);
     w.vec3(boxCentre_);
@@ -362,7 +389,7 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
-    p.projectionRevision = version >= 11 ? 2 : 1;
+    p.projectionRevision = version >= 12 ? 3 : version == 11 ? 2 : 1;
     declaredRecovery_ = version >= 9;
     unloadOnly_ = version >= 8;
     bodyReaction_ = version >= 7;
@@ -820,6 +847,22 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
                     }
                 }
             }
+        }
+        if (params_.projectionRevision >= 3 && other && pr.toolGap < allowedTool - 1e-12 && pr.depth <= allowed) {
+            // Along the other hand's tool the same slide: a cutter goes on down a retractor's blade, a blade leaves past a shaft.
+            const Vec3 n = tool_normal(tool_solids(shape, cand, aperture), *other), delta = cand.position - cur.position;
+            const double into = dot(delta, n);
+            bool slid = false;
+            if (into < 0.) for (const Quat& q : {cand.quaternion, cur.quaternion}) {
+                Pose along{cur.position + delta - n * into, q};
+                Probe over;
+                ok(along, &over);
+                const double lift = allowedTool - over.toolGap;
+                if (lift > .5 * step) continue;
+                if (lift > 0.) along.position = along.position + n * (lift + 1e-9);
+                if ((slid = fits(along))) { cur = along; break; }
+            }
+            if (slid) continue;
         }
         // Blocked: the farthest admissible fraction of this substep, then stop.
         double lo = 0., hi = 1.;
@@ -1552,14 +1595,16 @@ void Contact::after_hands(World& world, double dt) {
     // goal without the parameter (every earlier recording) is unchanged.
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         auto& h = hands.hand[static_cast<std::size_t>(slot)];
-        const auto& c = hands_[static_cast<std::size_t>(slot)];
+        auto& c = hands_[static_cast<std::size_t>(slot)];
         if (!c.tracking || placed[static_cast<std::size_t>(slot)] || !(c.stiff || c.tool || c.limited) || !h.goal ||
             h.goal->ticks != 1 || !(number(h.goal->spec.parameters, "releasePush", 0.) > 0.) ||
             (grasp && (grasp->attached(slot) || grasp->hand(slot).holding()))) continue;
         const Vec3 motion = h.position - (c.actual.position + c.offset);
         if (!any_nonzero(motion)) continue;
         const Vec3 way = unit(motion);
-        h.position = h.position - way * std::min(0., dot(c.offset, way));
+        const Vec3 lean = way * std::min(0., dot(c.offset, way));
+        h.position = h.position - lean;
+        if (params_.projectionRevision >= 3) c.offset = c.offset - lean;   // dropped, not travelled: the rest of the lean unloads slowly
     }
     // The cutting family's edge law on this tick's commands: the kerf they pay for, and where the tool goes.
     if (auto* cutting = world.find<Cutting>()) cutting->edges(world);
@@ -1628,7 +1673,7 @@ void Contact::after_hands(World& world, double dt) {
             // responding hand can still yield at its maximum steering
             // speed. This affects only the soft/body admittance, never
             // insertion, ordinary free flight or the cutting edge.
-            if (params_.projectionRevision == 2) {
+            if (params_.projectionRevision >= 2) {
                 projected = true;
                 const Vec3 motion = target.position-c.actual.position;
                 const double travel = norm(command.position-(c.actual.position+c.offset));
@@ -1895,9 +1940,11 @@ void Contact::after_families(World& world, double) {
             c.lastPush = push;
             c.lastPushValid = true;
         } else {
+            // Projection 3: a tool in air is a measured point too (no push, here), so the first touch has a tangent. Without
+            // one the balance threw a cutter back out of the tissue squeezed between it and a retractor, 2 mm every other tick.
             c.stiffnessEstimate = 0.;
             c.lastPush = 0.;
-            c.lastPushValid = false;
+            c.lastPushValid = params_.projectionRevision >= 3;
         }
         if (unloading_[slot] && !c.contact) {
             // A spring unloaded over an edge has no reaction in air. Continue

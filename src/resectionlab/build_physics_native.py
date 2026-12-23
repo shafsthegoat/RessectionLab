@@ -3,8 +3,8 @@
 Run ``python -m resectionlab.build_physics_native`` from a source checkout. It compiles every translation unit of
 ``physics/`` (one per subsystem; ``bindings.cpp`` is the only one that includes pybind11) and writes
 ``_physics_cpp.build.json``, which binds the binary to every source and header and to this recipe by SHA-256.
-Nothing compiles when a module is imported; without the build ``physics_world.available()`` is False and callers keep
-the Python engine.
+Nothing compiles when a module is imported; without the build ``physics_world.available()`` is False and a Sandbox
+start is refused (Rehearse uses the Python engine either way).
 
 Before the binary is put in place the recipe proves that the physics translation units are free of Python:
 

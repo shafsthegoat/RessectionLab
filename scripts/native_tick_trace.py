@@ -393,7 +393,7 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'aperture-2', 'contact-10-11'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
         raise ValueError('unknown law override')
     if override in ('atomic-2', 'atomic-3', 'sheet-2'):
         params = {'failureRevision': 2 if override == 'atomic-2' else 3}
@@ -410,10 +410,10 @@ def override_start(original, inputs, meta, override):
         params = original.contact.parameters()
         original.set_contact_revision(4, params.get('surfaceRevision', params['lawRevision']))
         return None, original.snapshot()
-    if override == 'projection-2':
-        # Contact 11 (O1): bound the motion driven by the previous tissue or body reaction before the sweep. A world
-        # parameter; the recorded start keeps everything else.
-        original.contact.set_parameters({**original.contact.parameters(), 'projectionRevision': 2})
+    if override in ('projection-2', 'projection-3'):
+        # Contact 11 (O1) bounds the motion driven by the previous tissue or body reaction before the sweep; Contact 12 is
+        # a new world's law. A world parameter; the recorded start keeps everything else.
+        original.contact.set_parameters({**original.contact.parameters(), 'projectionRevision': int(override[-1])})
         return None, original.snapshot()
     if original.ticks:
         raise ValueError('law override requires a zero-tick recording')
@@ -825,7 +825,7 @@ def main(argv=None):
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'aperture-2', 'contact-10-11'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'),
                         help='replay the recorded start (zero ticks except for contact-4, solver-3 and solver-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,

@@ -85,7 +85,10 @@ struct ContactParameters {
     // Zero permits only commanded travel. No measured hand recovery data.
     static constexpr double maxRecoveryMmPerS = 10.;
     double recoveryMmPerS = 2.;
-    std::uint32_t projectionRevision = 1;  // 2: bound deflection under excess tissue load
+    // How the hand answers the last solve's reaction. 1: the spring's balance, unbounded. 2: its motion in a tick is bounded.
+    // 3 (a new world): also a first touch has a tangent, the lean a goal drops is no travel the tool may catch up,
+    // and a tool slides along the other hand's (no friction) instead of standing against it.
+    std::uint32_t projectionRevision = 1;
 };
 
 // One solid of a posed tool: a capsule or a flat-ended cylinder (closed, or open with an inner radius; tool_solids
@@ -131,11 +134,11 @@ struct HandContact {
 class Contact : public Family {
     friend class Rigid;
 public:
-    static constexpr std::uint32_t VERSION = 11;  // 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 12;  // 12: first-touch tangent, 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
+    std::uint32_t version() const override { return params_.projectionRevision == 3 ? 12 : params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;

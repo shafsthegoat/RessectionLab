@@ -451,6 +451,24 @@ was 0.375 mm. The stop itself moved 0.086 mm. Load 2.98 and swap
 2,691 MiB. [Probe tests](../../tests/test_physics_contact.py) cover
 40 and 80 Hz, both sides of the cap, restore and release into air.
 
+A new world takes Contact 12 (projection 3) since December 23. It keeps the
+bound and adds the four rules of the [stream contract](../episode-stream-contract.md),
+found in recorded operations of the app. Largest step of a tool in one tick,
+from the recorded states:
+
+| What happened | Before | Contact 12 |
+| --- | --- | --- |
+| Retractor drawn out past a loose piece that had stopped it for six ticks | 2.32 mm | 0.42 mm |
+| Cutter pressed on tissue against the held retractor, out and back every other tick (336 mm in 175 ticks) | 4.93 mm | 0.13 mm (4.6 mm in 175 ticks) |
+| Cutter pulled back after it had leaned on the retractor | 1.53 mm sideways | 0.18 mm |
+
+The 14 frozen recordings, which carry the earlier law, still reach their
+recorded digests. The reference statuses are unchanged. The layered needle
+case A5 (no gate, reference NOT MEASURED) does change: under the same 9 mm
+command the needle gets 4.23 mm deep instead of 5.38 mm, the scalp's peak
+force is 105 N instead of 67 N, and 86 ticks instead of 13 do not converge.
+Its cause has not been traced.
+
 **D2 promotion gates.** The operator can finish the bipolar stretch
 and the off-plan incision inside the replay timing budget. Cutting
 beside a loaded retractor still stalls. The experimental sheet also

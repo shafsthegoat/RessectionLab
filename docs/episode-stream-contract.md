@@ -629,15 +629,25 @@ reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
 opening for repeated closure. The last sweep's `apertureForceN` is a
 diagnostic. Earlier scenes keep the commanded opening.
 
-`nativeWorld.contactParameters.projectionRevision` is 1 for the
-original soft-reaction response. With `RESECTIONLAB_NATIVE_PROJECTION=2`,
-Contact 11 bounds the reaction-driven target before the obstacle
+`nativeWorld.contactParameters.projectionRevision` is 3 for a new world (Contact 12), 1 for the
+original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2` selects
+the earlier laws for a new world. Under revision 2 Contact 11 bounds the reaction-driven target before the obstacle
 sweep. At excess load the travel budget is the command distance plus
 `recoveryMmPerS` times the step. Below the cap it is at least the
 maximum steering distance for that step. The hand releases its
 offset when that motion carries the tip into air. Placements, free flight
 and cutting edges keep their own motion. Restore takes the revision
 and aperture declaration from the archive.
+
+Revision 3 adds four rules, so that a tool never moves further in a tick than its hand:
+- A first touch has a tangent, measured from the air the tool came from. Without one a cutter that squeezed tissue
+  against a retractor was thrown 2 mm out and back every other tick and cut nothing.
+- The lean a goal drops (`releasePush`) is not travel the tool may catch up in that tick.
+- A tool slides along the other hand's tool, without friction, instead of standing against it.
+- A tool stopped by a loose piece it cannot move goes on along the piece (`rigid.cpp`). Before, a retractor drawn out
+  past one stood for six ticks and then followed its hand 2.3 mm in one.
+
+A tool pressed on stiff, clamped tissue can still step back and forth by up to its own 0.125 mm a tick.
 
 The started event's `nativeWorld.bodySoftRevision` reports the runner's
 actual baseline, including a resumed world. Revision 1 collides with the

@@ -678,7 +678,7 @@ def test_stroke_places_at_target_and_exchange_before_snapshot_is_persistent():
 def test_forceps_grasp_survives_the_other_tool_moving_away_to_a_second_site(stroke):
     """The A -> B -> A rule on the prepared start: a loaded forceps grasp at A is kept while the other hand's CUSA
     leaves A for a site B 9 mm away, unless a declared physical release is published. Aperture revision 1: the jaws are
-    closed 0.3 mm above the tissue and then pushed in. Under revision 2 closed jaws meet the tissue as one solid and hold
+    closed 0.3 mm above the tissue and then pushed 0.5 mm. Under revision 2 closed jaws meet the tissue as one solid and hold
     nothing (physical); its own test below closes them where the open forceps has been pushed, as G does."""
     if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2':
         pytest.skip('aperture revision 2: closed jaws pushed into tissue hold nothing; see the open-then-close test')
@@ -701,7 +701,9 @@ def _forceps_a_to_b(stroke, close_first):
     w.tick()
     if close_first:
         goal(w, 'grasp', 'left', parameters={'jawOpeningMm': 0.})
-    move(w, 'left', target - 1.5*outward, speed=2., q=q)
+    # Four sub-samples in closed jaws tear when pushed 1.5 mm. (Before contact projection 3 the closed forceps did not move at
+    # all: its handle overlaps the CUSA's here, and a tool stood against the other one instead of sliding along it.)
+    move(w, 'left', target - (.2 if close_first else 1.5)*outward, speed=2., q=q)
     for _ in range(80):
         w.tick()
     if not close_first:

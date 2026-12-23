@@ -307,6 +307,71 @@ def test_releasing_a_push_keeps_what_the_new_goal_does_not_pull_against():
         np.testing.assert_array_equal(a['position'], b['position'])
 
 
+def _steps(world, slot, ticks):
+    world.tick()
+    last, out = np.array(world.contact.hand(slot)['position']), []
+    for _ in range(ticks):
+        world.tick()
+        p = np.array(world.contact.hand(slot)['position'])
+        out.append(p - last)
+        last = p
+    return np.array(out)
+
+
+@pytest.mark.parametrize('revision', [1, 3])
+def test_a_probe_steered_into_stiff_tissue_is_not_thrown_out_and_back(revision):
+    """A first touch had no measured tangent, so the reaction of one tick threw the tool out of the tissue and the command
+    brought it back in the next: a cutter beside a loaded retractor moved 2 mm every other tick and cut nothing."""
+    tool = dict(id='probe', toolShape=sphere(1.), couplingForceCapN=10.)
+    world = native.World(scene_of((8, 8, 8), tools=[tool], young=5e6), hands(right=('probe', [4., 4., 8.2])), 40.)
+    world.contact.set_parameters({'autoRegion': False, 'projectionRevision': revision})
+    world.soft.declare('brain', (4., 4., 4.), (5., 5., 5.))
+    world.soft.set_dirichlet('brain', 1, (4., 4., 4.), (5., 5., 5.), (0., 0., 0.))
+    world.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., -5.]))
+    steps = _steps(world, 'right', 40)[:, 2]
+    assert (steps.max() > .5) == (revision == 1)
+    if revision == 3:
+        assert np.abs(steps).max() <= .125 + 1e-9
+        assert world.contact.hand('right')['contact']
+
+
+def _tools(right, left, revision):
+    scene = scene_of((20, 20, 12), tools=[dict(id='probe', toolShape=sphere(1.))],
+                     shape_labels=lambda lab, m: lab.__setitem__(lab == 1, 0))
+    world = native.World(scene, hands(left=('probe', *left), right=('probe', *right)))
+    world.contact.set_parameters({'projectionRevision': revision})
+    return world
+
+
+@pytest.mark.parametrize('revision', [2, 3])
+def test_a_tool_slides_down_the_other_hands_tool(revision):
+    """The left shaft lies across the way and falls 45 degrees: the right probe slides down along it, 0.125 mm a tick at most
+    besides the recovery; before, it stood where it touched until the other hand moved."""
+    s, c = np.sin(np.radians(67.5)), np.cos(np.radians(67.5))      # the shaft's axis (0, 0, 1) turned about y: up and towards -x
+    world = _tools(((6., 10., 22.),), ((16., 10., 8.), (0., s, 0., c)), revision)
+    world.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., -5.]))
+    steps = _steps(world, 'right', 160)
+    assert world.tool_distance() > -.05 and np.linalg.norm(steps, axis=1).max() <= .175 + 1e-6
+    assert (world.contact.hand('right')['position'][0] > 8.) == (revision == 3)
+
+
+@pytest.mark.parametrize('revision', [2, 3])
+def test_a_dropped_lean_is_not_caught_up_in_one_tick(revision):
+    """Pulled back, a tool that leaned on the other one obliquely drops the opposed part of its lean at once; the sideways rest
+    of it (1.5 mm of a cutter that had stood on a blade) followed in the same tick."""
+    world = _tools(((4., 10., 20.),), ((8., 10., 20.),), revision)
+    world.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=[10., 0., -5.]))
+    for _ in range(40):
+        world.tick()
+    before = np.array(world.contact.hand('right')['position'])
+    assert world.contact.hand('right')['tool']
+    world.set_goal(dict(kind='steer', slot='right', velocityMmPerSecond=[-5., 0., 0.], parameters=dict(releasePush=1.)))
+    world.tick()
+    largest = np.linalg.norm(world.contact.hand('right')['position'] - before)
+    assert (largest > .5) == (revision == 2)
+    assert revision == 2 or largest <= .175 + 1e-6
+
+
 def test_a_tool_slides_along_bone():
     world, top = bone_world()
     move(world, 'right', (10., 10., top + .5))

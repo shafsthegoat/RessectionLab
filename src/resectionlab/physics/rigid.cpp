@@ -1137,7 +1137,14 @@ void Rigid::collide(double remaining) {
                             const bool backed = backing.count(id) && dot(backing.at(id),g.normal) < 0.;
                             if (backed || norm(load)*world_.clock().rateHz >= k.forceCap ||
                                 norm(moment)*world_.clock().rateHz >= k.torqueCap) {
-                                b.velocity = b.momentum = {};
+                                // Projection 3: only the motion into the body ends there. A blade drawn out past a loose
+                                // piece resting on the cavity's wall goes on along it instead of standing still.
+                                const auto* contact = world_.find<Contact>();
+                                const double into = dot(b.velocity,g.normal);
+                                if (contact && contact->parameters().projectionRevision >= 3)
+                                    b.velocity = b.velocity - std::max(0.,into)*g.normal;
+                                else b.velocity = {};
+                                b.momentum = {};
                                 blockedTool_[slot] = true;
                             }
                         }
