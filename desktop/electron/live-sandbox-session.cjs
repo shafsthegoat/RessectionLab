@@ -338,7 +338,11 @@ async function sandboxSession(ctx) {
         state = p?.stopForceN > .1 ? 'stiff' : p?.softReactionN >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
       }
     } finally { await key('KeyW', false); }
-    return {state, softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth'), ms: Date.now() - began};
+    const row = {state, softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth'), ms: Date.now() - began};
+    await delay_(600); // the card is judged on what it says of a hand that rests, against the engine's forces of the same moment
+    p = await pose(slot);
+    row.settled = {softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth')};
+    return row;
   };
   /** The pane pixel of a RAS point in the operative camera, and the camera's image axes (for placing the pointer). */
   /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */

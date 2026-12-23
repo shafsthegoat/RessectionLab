@@ -79,7 +79,8 @@ Add `--contact-steps` to the mixed run for the contact clocks (R2,
 December 21). Every native session withdraws the cutter, brings the
 retractor beside the cut and presses W until the hand card says the tissue
 pushes back (5 mN), trying other places when it stops on something stiff
-(`holds[].tried[].places`). It takes the hold and brings the cutter back.
+(`holds[].tried[].places`; each `press.settled` pairs the card with the
+engine's forces 0.6 s after the push). It takes the hold and brings the cutter back.
 With this option the left hand then gives 20 steers under that load, before
 G: moving a placed tool takes it back into the hand, which ended every hold
 of the December 21 sessions here. The hold-cut step then continues with about
