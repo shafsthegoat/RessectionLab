@@ -464,10 +464,21 @@ from the recorded states:
 
 The 14 frozen recordings, which carry the earlier law, still reach their
 recorded digests. The reference statuses are unchanged. The layered needle
-case A5 (no gate, reference NOT MEASURED) does change: under the same 9 mm
-command the needle gets 4.23 mm deep instead of 5.38 mm, the scalp's peak
-force is 105 N instead of 67 N, and 86 ticks instead of 13 do not converge.
-Its cause has not been traced.
+case A5 (no gate, reference NOT MEASURED) does change, because its earlier
+number was a throw of the needle, tick by tick under the same 1 mm/s command:
+
+| A5 | Earlier law | Contact 12 |
+| --- | --- | --- |
+| Largest step in a tick | 63.9 mm | 0.375 mm |
+| Deepest tip | 5.38 mm, reached by a 3.15 mm step in tick 234 | 4.23 mm |
+| What follows | tick 235 throws it 58.5 mm out of the head with 199.6 N, and it hangs in air to the end | it stays in the scalp |
+| Peak force | 199.6 N at the throw, 67 N in the scalp | 105 N in the scalp |
+| Unconverged ticks | 13 (nothing is touched after tick 235) | 86 |
+
+Contact 11 gives nearly the same (4.13 mm, 108 N, 91 ticks), so the bound on
+motion makes the difference, not the four new rules. Above 60 N the needle
+still steps 0.375 mm in and out under Contact 12 (9 ticks over 0.1 mm); a
+held retractor carries about 0.06 N.
 
 **D2 promotion gates.** The operator can finish the bipolar stretch
 and the off-plan incision inside the replay timing budget. Cutting
