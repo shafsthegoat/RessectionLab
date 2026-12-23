@@ -316,6 +316,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
           :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
             data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
+          :line.kind==='space'?<small key="space" className="sandbox-space" role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</small>
           :line.kind==='injury'?<small key="injury" className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}
       </div>;

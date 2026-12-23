@@ -1120,9 +1120,11 @@ async function accessAngles(a) {
       trial.cardNames = (trial.reached || names(facts, whats(touches))) && (!trial.turnStop || names(trial.turnStop, limiter));
       row.angles.push(trial);
       trial.settled = await settled(a);
+      // The working space the card gives of itself for a tool at rest on the place (no query of the driver's).
+      trial.spaceLine = (await a.cardText(slot))?.find(t => /orking space here/.test(t)) ?? null;
       const name = `access-angles-${target.name}-${row.angles.length}`;
       await a.step(`${target.name}, ${angle.name}: ${trial.reached ? 'reached' : 'not reached'} (${trial.distMm.toFixed(1)} mm)`,
-        {tilt: trial.tilt, atTip: trial.atTip, atShaft: trial.atShaft, landmarkMovedMm: trial.landmarkMovedMm, settled: trial.settled}, name);
+        {tilt: trial.tilt, atTip: trial.atTip, atShaft: trial.atShaft, landmarkMovedMm: trial.landmarkMovedMm, spaceLine: trial.spaceLine, settled: trial.settled}, name);
       trial.evidence = await evidenceStills(a, name, slot, at, angle.probePixels?.[await a.js('String(innerWidth)')]);
       // Working space at the place, about the shaft that reached it, else about the declared approach (where the tip cannot stand the engine says what blocks it).
       trial.freedom = await freedomAt(a, slot, at, trial.reached ? axisOfPose(await a.pose(slot)) : unit3(angle.axis));
@@ -1133,7 +1135,7 @@ async function accessAngles(a) {
     sameBaseline: trials.every(t => t.sameBaseline),
     everyStopHasACause: trials.every(t => (t.reached || t.atTip.length + t.atShaft.length > 0) && (!t.turnStop || t.turnStop.touches.length > 0)),
     oneReached: trials.some(t => t.reached), oneBlocked: trials.some(t => !t.reached), oneShaftLimited: trials.some(t => t.shaftLimited),
-    cardNamesTheLimit: trials.every(t => t.cardNames),
+    cardNamesTheLimit: trials.every(t => t.cardNames), cardGivesTheWorkingSpace: trials.some(t => t.spaceLine),
   };
   const failed = Object.entries(a.out.verdicts).filter(([, ok]) => !ok).map(([name]) => name);
   if (failed.length) throw Error('access check failed: ' + failed.join(', '));
