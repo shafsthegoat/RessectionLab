@@ -187,6 +187,15 @@ def test_clocks_are_reported_by_activity_beside_what_they_leave_out_and_every_ou
     assert 'approach travel' in text and '1 move unexplained: no frame (seq 3, e)' in text
 
 
+def test_a_dwell_after_a_feed_is_charged_to_the_physical_clock_only_and_stays_in_the_account():
+    dwell = {'kind': 'apply', 'episode': 'e', 'seq': 1, 'effect': 'removal', 'ms': {'effect': 0.0, 'effectToFence': 40.0, 'total': 150.0}}
+    commands = {('e', 1): {'kind': 'apply', 'first': {'removedSubSamples': 3, 'acceptedHand': {'instrument': 'cusa'}}}}
+    report = budget.clock_report([dwell], [dwell], commands, [])
+    assert report['clock1ToolResponse'] == {}
+    assert report['clock2PhysicalEffect']['dwell after a feed']['p95'] == 150.0
+    assert 'dwell after a feed: n 1, no tool response to draw, charged to clock 2' in budget.clock_text('run', report)
+
+
 def test_stale_frames_are_classified_by_the_wall_at_the_drawn_pose():
     trace = {'latency': {'episodes': [{
         'native': [{'frames': [{'revision': 10, 'wallRevision': 8}, {'revision': 11, 'wallRevision': 11},

@@ -278,6 +278,9 @@ STAGES = (
 )
 
 
+DWELL = 'dwell after a feed'  # the feed key let go with Space held: asks for no tool motion, only removal can answer it
+
+
 def input_class(row, command):
     """bone, grip, fluid, activation toggle, dwell (the feed key let go with the device still on), cut or tool motion."""
     first = (command or {}).get('first') or {}
@@ -290,7 +293,7 @@ def input_class(row, command):
     if instrument in FLUID_INSTRUMENTS or row.get('kind') == 'irrigate':
         return 'fluid'
     if kind == 'apply':
-        return 'dwell after a feed' if instrument == 'cusa' else 'activation toggle'
+        return DWELL if instrument == 'cusa' else 'activation toggle'
     contact = ((first.get('removedSubSamples') or 0) > 0 or (first.get('removedCells') or 0) > 0
                or bool(first.get('contactStop')) or 'contact' in str(first.get('outcomeClass') or ''))
     if row.get('kind') in ('cut', 'hold'):
@@ -448,7 +451,7 @@ def clock_report(response_rows, delivery_rows, commands, inputs):
 
     Clock 1: input to the completed frame that draws the tool's response. Clock 2: physical_effect_ms. Beside them:
     approach travel (applying tick to the first effect tick), acknowledgement (input to the end of the tick that applied
-    the command) and effect tick to the completed frame."""
+    the command) and effect tick to the completed frame. A dwell after a feed has no tool response to draw: clock 2 only."""
     def spread(values):
         values = [v for v in values if finite(v)]
         return {'n': len(values), 'p50': rank(values, .5), 'p95': rank(values, .95), 'p99': rank(values, .99),
@@ -478,7 +481,8 @@ def clock_report(response_rows, delivery_rows, commands, inputs):
         group = outcomes.setdefault((cls, row.get('kind'), reason), {'n': 0, 'episode': row.get('episode'), 'seq': row.get('seq')})
         group['n'] += 1
     return {
-        'clock1ToolResponse': grouped((cls, r['ms'].get('total')) for cls, r in response),
+        'clock1ToolResponse': grouped((cls, r['ms'].get('total')) for cls, r in response if cls != DWELL),
+        'clock1Dwells': sum(cls == DWELL for cls, _ in response),
         'clock2PhysicalEffect': grouped((cls, v) for cls, _, v in physical),
         'clock2FirstContact': spread([v for _, _, v in travelled]),
         'clock2InContact': spread([v for _, r, v in physical if not (r['ms'].get('effect') or 0) > 0]),
@@ -500,6 +504,8 @@ def clock_text(directory, report):
     for title, key in (('clock 1: input to the drawn tool response', 'clock1ToolResponse'),
                        ('clock 2: input (in contact) or effect tick (first contact) to the drawn physical change', 'clock2PhysicalEffect')):
         lines += ['  ' + title, *(line(name, row) for name, row in report[key].items())]
+        if key == 'clock1ToolResponse' and report['clock1Dwells']:
+            lines.append(f"    {DWELL}: n {report['clock1Dwells']}, no tool response to draw, charged to clock 2")
         if key == 'clock2PhysicalEffect':
             lines += [line('first contact', report['clock2FirstContact']), line('already in contact', report['clock2InContact'])]
     lines += ['  charged to neither clock', line('approach travel', report['approachTravel']),
