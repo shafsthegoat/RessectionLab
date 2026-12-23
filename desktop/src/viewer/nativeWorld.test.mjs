@@ -2,7 +2,7 @@ import {NativeHeatFinish} from './sourceCutFace.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {containerDrawnVolumeMm3} from './liquidLevel.ts';
-import {indexNativeMoves,movedDestinations,NativeDeformation,applyMatrix,bodyMatrix,nativeBleedingRecord,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
+import {indexNativeMoves,movedDestinations,NativeDeformation,applyMatrix,bodyMatrix,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
   nativeRestCentre,nativeWounds,nativeHeatBox,thermalTone,WALL_FULL} from './nativeWorld.ts';
 
 // A spherical cavity (radius R, centre C, voxel index = RAS mm) carved from solid material in an N^3 grid, as the native
@@ -123,13 +123,7 @@ test('native wounds: current position, flow, a sealed wound does not bleed', () 
   rows.set([6, 6, 6, 9, .2, 10, 0, 0, 1, .97, 120, 2], 12);
   const wounds = nativeWounds({keys: Int32Array.from([4, 9]), rows, width: 12});
   assert.deepEqual(wounds.map(w => [w.id, w.sealed, w.kind]), [[4, false, 'arterial'], [9, true, 'venous']]);
-  const bleeding = nativeBleedingRecord(wounds, shape, affine, 0);
-  assert.deepEqual(bleeding.wounds['4'].positionRas, [3.2, 4.1, 5]);
-  assert.deepEqual(bleeding.wounds['4'].cells, [(3 * N + 4) * N + 5]);
-  assert.equal(bleeding.wounds['4'].rateMm3PerSecond, 12.5);
-  assert.equal(bleeding.wounds['9'].sealFraction, 1);
-  assert.equal(bleeding.wounds['9'].rateMm3PerSecond, 0);
-  assert.equal(bleeding.rateMm3PerSecond, 12.5);
+  assert.deepEqual(wounds.map(w => [w.position, w.flowMm3PerS]), [[[3.2, 4.1, 5], 12.5], [[6, 6, 6], 9]]);
 });
 
 test('native bodies: rest centre, and every rest point is moved exactly by the published pose', () => {

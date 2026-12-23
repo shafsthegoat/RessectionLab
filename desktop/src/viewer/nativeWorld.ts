@@ -13,11 +13,11 @@ import {useReference} from './referencePaths.ts';
  * same volume law the renderer draws), clipped by the drawn cavity wall. The blood share is the body's blood over its
  * liquid. A body whose cells' own surfaces (the engine's law: floor + f (ceil - floor) of the open sub-samples along
  * gravity) spread by more than `NATIVE_LEVEL_SPREAD_MM` is not settled (the level reader then draws a thin one as a wall
- * film).
+ * film in the colour of its own blood share).
  *
- * WOUNDS. `woundsV1` rows (current RAS position, flow, opening, pressures, sealed, seal share, burst pressure, kind) become
- * the scenario wounds (`vesselBleedingV1.wounds`), drawn by the existing emitters at their current position; a sealed
- * wound has seal fraction 1 and does not bleed. The cell holding an open wound is a blood inflow cell of its body.
+ * WOUNDS. `nativeWounds` reads the `woundsV1` rows (current RAS position, flow, opening, pressures, sealed, seal share, burst
+ * pressure, kind). The cell holding an open wound is a blood inflow cell of its liquid body, and the cavity wall draws the
+ * wound as a site of its blood and clot films. The Python engine's wound emitters are never used for it.
  *
  * BODIES. A rigid body made from cells (physics/rigid.cpp `make_body_from_cells`) starts with the identity orientation
  * and its centre of mass at the density-weighted centroid of its retained sub-samples (plus the soft displacement it
@@ -211,19 +211,6 @@ export function invertAffine(A:readonly (readonly number[])[]):number[][]{
   const L=m.map(row=>row.map(x=>x/det));
   return L.map((row,r)=>[...row,-(row[0]*a[3]+row[1]*b[3]+row[2]*c[3])]);
 }
-/** The scenario bleeding record of the native wounds (`vesselBleedingV1`): positions are the engine's current ones. */
-export function nativeBleedingRecord(wounds:readonly NativeWound[],shape:readonly number[],affine:readonly (readonly number[])[],lossMm3:number){
-  const inverse=invertAffine(affine),out:Record<string,import('../operative-scenarios').BleedingWound>={};
-  let rate=0;
-  for(const w of wounds){
-    const cell=cellAt(w.position,shape,inverse);if(cell<0)continue;
-    const flow=w.sealed?0:Math.max(0,w.flowMm3PerS);rate+=flow;
-    out[String(w.id)]={id:String(w.id),segment:'native',kind:w.kind==='arterial'?'artery':w.kind==='venous'?'vein':'uncertain',
-      sealFraction:w.sealed?1:0,rateMm3PerSecond:flow,lossMm3:0,cells:[cell],openedAtSeconds:0,positionRas:w.position};
-  }
-  return {wounds:out,bloodLossMm3:lossMm3,lossByKindMm3:{},tumourOozeMm3:0,rateMm3PerSecond:rate,depositedMm3:lossMm3};
-}
-
 /** Rigid poses: body id -> centre and unit quaternion (x, y, z, w), from `rigidBodies` (F64 x 13). */
 export function nativeBodyPoses(rows:NativeRows|undefined){
   const out=new Map<number,{position:Vec3;quaternion:[number,number,number,number]}>();
