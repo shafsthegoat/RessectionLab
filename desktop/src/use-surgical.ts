@@ -597,6 +597,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const gesture=signal&&episode.current?.gestures.get(signal);
     if(gesture){
       if(!intent){gesture.end('Hold released.',inputAt);return true;}
+      if(handNotes.current.press(gesture.slot,!!intent.apply,performance.now()))setNotesVersion(n=>n+1);
       const goal=goalOfIntent(intent);
       if(goal===undefined||intent.slot!==gesture.slot)return false;
       const run=episode.current!.run;
@@ -681,7 +682,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           // the name stays while the hand keeps the pose it was found stopped in (within 0.8 mm and 5 degrees)
           if(effect.contactStop&&note?.text==='Stopped at contact.'&&named&&hand?.position&&!toolMoved(named,hand.position,hand.quaternion&&shaftAxis(hand),.8))note={text:named.text,tone:'effect'};
           if(answersAppliedTool(effect,note)&&!toolBusy.current.has(effect.slot))setToolChange(effect.slot,null);
-          if(handNotes.current.take(effect.slot,note,receivedAt))changed=true;
+          const mm=current.current.result?.view.scene.resolutionMm;
+          if(handNotes.current.takeEffect(effect.slot,effect,note,receivedAt,mm&&mm[0]*mm[1]*mm[2]/64))changed=true;
           if(effect.contactStop&&owner.run.log.started?.engine==='native')void nameContact(owner,effect.slot);
         }
         if(changed)setNotesVersion(n=>n+1);
@@ -810,6 +812,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       let releasing=false;
       const done=(reason:string,gripNeutralized?:boolean)=>{
         if(!owner.gestures.delete(signal))return;
+        if(handNotes.current.press(slot,false,performance.now()))setNotesVersion(n=>n+1);
         signal.removeEventListener('abort',abort);
         resolve({reason,gripNeutralized} as LiveLoopSummary);
       };
@@ -827,6 +830,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       };
       const abort=()=>end('Hold released.');
       const finish=(event:EpisodeGoalEvent|null)=>done(event?episodeOutcomeText(event)??'Stopped.':'Goal ended.');
+      handNotes.current.press(slot,!!intent.apply,performance.now());
       owner.gestures.set(signal,{slot,end,finish});
       signal.addEventListener('abort',abort,{once:true});
       if(grip)owner.run.once(suctionGripTransition(slot,intent.parameters??{},true),inputAt);

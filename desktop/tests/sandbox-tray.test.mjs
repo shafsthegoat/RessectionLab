@@ -330,3 +330,32 @@ test('an apply the engine has no answer for is said in a user\'s words: withdraw
   assert.equal(effectNote(effect,{effect:'probe'},true).text,'Nothing happened: this tool cannot do that here.');
   assert.equal(goalNote({goal:'hold',status:'refused',outcomeClass:'refused-other',reason:'NOT_YET_NATIVE'}).text.includes('native'),false);
 });
+
+test('the card says what a whole press did: a stroke whose earlier ticks cut never ends as "Nothing happened"', () => {
+  // the rows of one Space press as the engine reports them: in the air, cutting, then past the tissue it took
+  const cusa = {effect: 'remove'};
+  const row = more => ({inputSeq: 7, slot: 'right', revision: 1, status: 'accepted', operation: 'apply', ...more});
+  const air = row({noRemovalReason: 'NO_TISSUE_IN_CUTTING_REGION', noEffectReason: 'NO_TISSUE_IN_CUTTING_REGION'});
+  const cut = row({removedSubSamples: 920, removedCells: 8, materialChanged: true});
+  const notes = new HandNotes(), say = (effect, now) => { notes.takeEffect('right', effect, effectNote(effect, cusa, true), now, 1 / 64); return notes.get('right', now).text; };
+  notes.press('right', true, 0);
+  assert.equal(say(air, 10), 'Nothing removed yet: no tissue in the cutting region.');
+  assert.equal(say(cut, 20), 'Removed tissue · about 14 mm³.');
+  assert.equal(say(cut, 30), 'Removed tissue · about 29 mm³.', 'the press adds up');
+  assert.equal(say(air, 40), 'Removed tissue · about 29 mm³ · then the cutter is now past the tissue it took.');
+  assert.equal(say(row({noRemovalReason: 'BELOW_CUTTING_LOAD', noEffectReason: 'BELOW_CUTTING_LOAD'}), 50),
+    'Removed tissue · about 29 mm³ · then the tool did not press hard enough to cut this tissue.');
+  assert.equal(say(row({contactStop: 'CONTACT_FORCE_LIMIT'}), 60), 'Removed tissue · about 29 mm³ · then stopped at contact.');
+  notes.press('right', false, 70);
+  notes.take('right', {text: 'Stopped at contact.', tone: 'effect'}, 80);   // the goal's end, after the release
+  assert.equal(notes.get('right', 80).text, 'Removed tissue · about 29 mm³ · then stopped at contact.');
+  assert.match(say(air, 90), /^Removed tissue · about 29 mm³/, 'the last ticks of the press still count');
+
+  // the next press starts from nothing, and one that removed nothing at all says so once it has ended
+  notes.press('right', true, 5000);
+  assert.equal(say(air, 5010), 'Nothing removed yet: no tissue in the cutting region.');
+  notes.press('right', false, 5020);
+  assert.equal(notes.get('right', 5020).text, 'Nothing happened: no tissue in the cutting region.');
+  // a steer long after the press does not carry it
+  assert.equal(say(row({operation: 'move', contactStop: 'CONTACT_FORCE_LIMIT'}), 8000), 'Stopped at contact.');
+});

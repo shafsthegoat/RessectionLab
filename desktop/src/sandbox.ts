@@ -550,10 +550,51 @@ export function goalNote(event: {goal: string; status: string; outcomeClass: str
  * time without being a change (`take` returns true only when the words changed). */
 export class HandNotes {
   static readonly fadeMs = 6000;
+  /** A stroke's last ticks and its goal's end still arrive this long after the key is released. */
+  static readonly tailMs = 1500;
   private readonly notes = new Map<string, HandNote>();
+  /** What each hand's present press of a tool has removed so far. The engine reports a press tick by tick, and the ticks after the cutter has passed
+   * what it took say that nothing was cut: the card says what the whole press did. */
+  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number}>();
+  /** `applying`: the hand's tool is being applied. A press opens when it starts and closes when it ends. */
+  press(slot: string, applying: boolean, now: number) {
+    const press = this.presses.get(slot);
+    if (applying) {
+      if (!press || press.closedAt !== null) this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0});
+      return false;
+    }
+    if (!press || press.closedAt !== null) return false;
+    press.closedAt = now;
+    const note = this.notes.get(slot);
+    if (!note?.text.startsWith('Nothing removed yet: ')) return false;
+    this.notes.set(slot, {...note, text: note.text.replace('Nothing removed yet: ', 'Nothing happened: ')});
+    return true;
+  }
+  /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known. */
+  takeEffect(slot: string, effect: EpisodeInputEffect, note: {text: string; tone: NoteTone} | null, now: number, subSampleMm3?: number) {
+    const press = this.presses.get(slot), applied = effect.operation === 'apply' || effect.operation === 'activate';
+    const live = !!press && (press.closedAt === null || applied && now - press.closedAt < HandNotes.tailMs);
+    if (!live) return this.take(slot, note, now);
+    if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) {
+      press.removed = true;
+      press.subSamples += effect.removedSubSamples ?? 0;
+    }
+    if (!note) return false;
+    if (!press.removed)
+      return this.take(slot, press.closedAt === null ? {...note, text: note.text.replace('Nothing happened: ', 'Nothing removed yet: ')} : note, now);
+    const mm3 = subSampleMm3 ? press.subSamples * subSampleMm3 : 0;
+    const removed = 'Removed tissue' + (mm3 ? mm3 < .1 ? ' · under 0.1 mm³' : ` · about ${mm3 < 10 ? mm3.toFixed(1) : Math.round(mm3)} mm³` : '');
+    const rest = note.text.replace(/^Removed tissue(?: · )?/, '').replace(/^Nothing (?:happened|cut): /, '').replace(/\.$/, '');
+    const then = /^no tissue in the cutting region$/i.test(rest) ? 'the cutter is now past the tissue it took' : rest && rest.charAt(0).toLowerCase() + rest.slice(1);
+    return this.take(slot, {text: `${removed}${then ? ' · then ' + then : ''}.`, tone: 'effect'}, now);
+  }
   take(slot: string, note: {text: string; tone: NoteTone} | null, now: number) {
     if (!note) return false;
-    const before = this.notes.get(slot);
+    const before = this.notes.get(slot), press = this.presses.get(slot);
+    // A stop reported for the press that has just cut keeps the cut in front of it.
+    if (press?.removed && before?.text.startsWith('Removed tissue') && /^(Stopped|Contact limit)/.test(note.text)
+        && (press.closedAt === null || now - press.closedAt < HandNotes.tailMs))
+      note = {text: `${before.text.replace(/( · then .*)?\.$/, '')} · then ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`, tone: 'effect'};
     this.notes.set(slot, {...note, at: now});
     return before?.text !== note.text || before?.tone !== note.tone || now - before.at >= HandNotes.fadeMs;
   }
@@ -575,7 +616,7 @@ export class HandNotes {
     const times = [...this.notes.values()].map(note => note.at + HandNotes.fadeMs - now).filter(ms => ms > 0);
     return times.length ? Math.min(...times) : null;
   }
-  clear() { this.notes.clear(); }
+  clear() { this.notes.clear(); this.presses.clear(); }
 }
 
 /** A flap held through its exposure body is not in the hand's grip flags, so the closing stroke's note reads "nothing was grasped" until the stream's
