@@ -1382,3 +1382,53 @@ test('native 3D changes leave slice contents intact and invalidate the microscop
   f.r.requestSurgicalRender({episodeDisplay:v.episodeDisplay});
   assert.deepEqual([f.r.sliceRevision,f.r.sceneRevision],[3,5]);
 }));
+
+/** A live native episode on the ordinary path, with one installed unit and a held gesture. */
+function liveNative(f){
+  const unit=(stateId,revision)=>{
+    const interaction=f.request(stateId);
+    Object.assign(interaction.view,{nativeWorldV1:{},episodeDisplay:{episodeId:'cut',revision,fieldRevisions:{}},slots:{right:{position:[0,0,0],quaternion:[0,0,0,1]}}});
+    Object.assign(interaction,{practiceHud:true,onUnitInstalled(){}});
+    return interaction;
+  };
+  const pose=quantum=>({loopId:'cut',quantum,stateId:`episode:cut:pose:${quantum}`,persistentEpisode:true,pollEpisodeFence:true,
+    slots:{right:{position:[quantum,0,0],quaternion:[0,0,0,1]}}});
+  Object.assign(f.r,{sceneRevision:0,heldPoses:[],posePacket:null,
+    showAcceptedPoses({view}){this.engineTrace.setPoses(view.stateId,view.slots,this.posePacket.quantum);this.extendContinuous();}});
+  unit('first',1);f.r.setLiveActivity(true);
+  f.r.acceptPosePacket(pose(1));
+  return {unit,pose,done:()=>f.status.set(f.r.gpuSync,f.gl.CONDITION_SATISFIED)};
+}
+test('an unchanged live field waits for the next pose, which is drawn at once as a change of the scene',()=>polled(async f=>{
+  const {pose,done}=liveNative(f);
+  await Promise.resolve();
+  assert.equal(f.r.renderSerial,1,'the first pose is drawn without waiting for a display refresh');
+  done();
+  assert.ok(await until(()=>f.r.gpuSync===null));
+  assert.equal(f.r.renderSerial,1);assert.equal(f.callbacks.size,0,'nothing new: no repeated frame occupies the GPU');
+  const revision=f.r.sceneRevision;
+  f.r.acceptPosePacket(pose(2));
+  assert.equal(f.r.sceneRevision,revision+1,'the microscope cannot reuse its picture of the previous pose');
+  assert.equal(f.r.renderSerial,1,'never inside the installation');
+  await Promise.resolve();
+  assert.equal(f.r.renderSerial,2);
+  // A pose that arrives while the GPU works is drawn when its fence completes.
+  f.r.acceptPosePacket(pose(3));await Promise.resolve();
+  assert.equal(f.r.renderSerial,2);
+  done();
+  assert.ok(await until(()=>f.r.renderSerial===3));
+  // Without news the picture is still repeated, at least thirty times a second.
+  done();
+  assert.ok(await until(()=>f.callbacks.size===1));
+  f.tick();assert.equal(f.r.renderSerial,4);
+}));
+test('the refresh-paced reference keeps drawing an unchanged live field',()=>polled(async f=>{
+  window.resectionApi={viewerReferencePaths:['native-timer-only']};
+  const {pose,done}=liveNative(f);
+  await Promise.resolve();
+  assert.equal(f.r.renderSerial,0);f.tick();assert.equal(f.r.renderSerial,1);
+  await tick(20);done();
+  assert.ok(await until(()=>f.r.renderSerial===2));
+  f.r.acceptPosePacket(pose(2));await Promise.resolve();
+  assert.equal(f.r.renderSerial,2);
+}));

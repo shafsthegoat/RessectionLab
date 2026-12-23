@@ -651,6 +651,33 @@ test('only the latest tool state publishes after a completed frame and newer tis
     const previous=r.modelWorker.messages.length;r.installSurgicalState(next,request(tissue));assert.deepEqual(ready,[a,c,tissue,tissue]);assert.equal(r.modelWorker.messages.length,previous,'already published pose update needs no anatomy work');
   }finally{mock.restore();}
 });
+test('an ordered native unit replaces the installed one directly, never by way of the older published view',()=>{
+  const mock=modelWorkerMock(),refs=process.env.RESECTIONLAB_REFERENCE_PATHS;try{
+    const run=()=>{
+      const {r,derive}=modeledFixture(),installed=[],set=r.setSurgical;
+      r.setSurgical=value=>{installed.push(value.view.stateId);set(value);};
+      const request=revision=>({view:{stateId:'unit-'+revision,nativeWorldV1:{},episodeDisplay:{episodeId:'L',revision}},onUnitInstalled(){}});
+      const first=derive([22]);
+      r.installSurgicalState(first,request(1));
+      while(r.modelWorker.queue.length)r.modelWorker.flush();
+      submitPreparedState(r);
+      r.installSurgicalState(first,request(2));   // installed, its frame not yet complete
+      const next=derive([22]);installed.length=0;
+      r.installSurgicalState(next,request(3));    // the raster changed, but every surface is ready
+      return {r,next,installed};
+    };
+    const {r,next,installed}=run();
+    assert.deepEqual(installed,['unit-3']);
+    assert.equal(r.volume,next);assert.equal(r.modelStage,null,'committed beside the frame on the GPU');
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-timer-only';
+    const reference=run();
+    assert.deepEqual(reference.installed,['unit-1']);
+    assert.equal(reference.r.modelStage.ready,true,'the reference commits at the next frame');
+  }finally{
+    mock.restore();
+    if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
+  }
+});
 test('an endpoint requires a fence for a submission that captured settled geometry',()=>{
   const r=renderer(),ready=[],view={stateId:'endpoint'},interaction={view,requireSettledGeometry:true,onDisplayReady:v=>ready.push(v)};
   r.surgicalInteraction=interaction;

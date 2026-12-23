@@ -176,3 +176,50 @@ test('native snapshots patch only changed owners, preserve masks on late reads a
     }
   }
 });
+
+test('a native state that only removed cells equals the whole derivation, also at a displaced flap and after a backseek',async()=>{
+  const {modeledAnatomy,modeledCandidates}=await import('../src/viewer/modeledAnatomy.ts');
+  const {maskCell,LayeredChanges}=await import('../src/viewer/nativeMaskRows.ts');
+  const random=randomSource(0x5e1),whole=(s,request)=>{
+    // A source of its own has no earlier state to follow.
+    const alone={...s},{moved,...rest}=request;modeledVolume(alone,{...rest,removed:[],moved:[]});
+    return modeledVolume(alone,{...rest,moved:structuredClone(moved)});
+  };
+  const s=source(1500),n=s.mri.length;
+  for(let i=0;i<n;i++){const r=random();for(const [k,to] of [.6,.8,.95].entries())if(r<to){s.compartments[k].mask[i]=1;break;}}
+  // The flap: cells of the first region, lifted; two of them now occupy other cells.
+  const body={cells:[],centersMm:[],seamEdges:[]},none={cells:[],centersMm:[],seamEdges:[]};
+  for(let i=0;i<200;i++)if(s.compartments[0].mask[i]){body.cells.push(i);body.centersMm.push([1e3,1e3,1e3+i]);}
+  const [a,b,c]=body.cells,moved=[[a,900],[b,901]],operativeExposureV1={bodies:{scalp:none,bone:body,dura:none},objects:[]},scene=view(s).scene;
+  const request=removed=>view(s,{scene,removed,moved,operativeExposureV1,nativeWorldV1:{},episodeDisplay:{}},true);
+  let removed=[950,951],prior=modeledVolume(s,request(removed)),followed=0,first;
+  for(let step=0;step<40;step++){
+    // Late in the run: a lifted cell, a moved cell's site and a cell put back, which all need the whole derivation.
+    const extra=step===30?[c]:step===32?[901]:Array.from({length:1+step%5},()=>200+Math.floor(random()*(n-200))).filter(i=>i!==900&&i!==901);
+    removed=step===35?removed.slice(3):[...new Set([...removed,...extra])];
+    if(step===20){assert.notEqual(modeledVolume(s,request([950,951])),prior);prior=modeledVolume(s,request(removed.slice()));}
+    const wanted=request(removed),current=modeledVolume(s,wanted),expected=whole(s,wanted);
+    first??={current,masks:current.compartments.map(l=>l.mask.slice())};
+    const ids=[modeledAnatomy(prior),modeledAnatomy(current),modeledAnatomy(expected)];
+    current.compartments.forEach((layer,r)=>{
+      const reference=expected.compartments[r];
+      for(let i=0;i<n;i++)assert.equal(maskCell(layer,i),reference.mask[i]);
+      if(step%3===r)assert.deepEqual(layer.mask,reference.mask);  // dense masks follow a dense or a sparse one
+      assert.deepEqual(layer.surfaceMask,reference.surfaceMask);
+      assert.equal(layer.sourceIdentity,reference.sourceIdentity);
+      assert.deepEqual(layer.cavity,reference.cavity);
+    });
+    assert.ok(current.compartments[0].surfaceMask);
+    const changed=[];for(let i=0;i<n;i++)if(prior.compartments.some((l,r)=>maskCell(l,i)!==maskCell(current.compartments[r],i)))changed.push(i);
+    if(current!==prior)assert.deepEqual(modeledCandidates(ids[0],ids[1]),changed);
+    if(changed.length&&modeledVolumeWork(current).patchedCells===changed.length)followed++;
+    assert.deepEqual(ids[1].modifiedIndices,ids[2].modifiedIndices);
+    assert.equal(current.displayIdentity,expected.displayIdentity);
+    prior=current;
+  }
+  assert.ok(followed>30);
+  first.current.compartments.forEach((l,i)=>assert.deepEqual(l.mask,first.masks[i]));
+  const layered=LayeredChanges.add(LayeredChanges.add(new Map([[1,0],[2,5]]),[[3,0]]),[[4,0]]);
+  assert.deepEqual([...layered],[[1,0],[2,5],[3,0],[4,0]]);
+  assert.deepEqual([layered.size,layered.get(3),layered.get(9),layered.has(4)],[4,0,undefined,true]);
+});

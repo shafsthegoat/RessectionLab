@@ -27,15 +27,32 @@ export function displacedBodies(exposure: OperativeExposure | undefined, shape: 
 /** The live labels continue to include each body's raster occupancy for MPR
  * and numerical accounting. Only the mesh extractor uses the remainder: a
  * separately transported, finite-thickness surface replaces that same body. */
+export type ExposurePartition = {bodies: ReadonlySet<number>; masks: Map<number, Uint8Array>};
 const remainders = new WeakMap<Uint16Array, Map<number, {key: string; mask: Uint8Array}>>();
 export function partitionExposureSurfaces(
   volume: ViewerVolume,
   view: SurgicalView,
   owner: Uint16Array,
   overrides: ReadonlyMap<number, number>,
-) {
+  /** The partition of the state before, when this state only removed `added` cells outside every moved or displaced cell. */
+  follows?: {partition: ExposurePartition; added: readonly number[]},
+): ExposurePartition | undefined {
   const exposure = view.operativeExposureV1;
   if (!exposure) return;
+  if (follows && !follows.added.some((id) => follows.partition.bodies.has(id))) {
+    const {bodies} = follows.partition, masks = new Map(follows.partition.masks);
+    volume.compartments = volume.compartments.map((layer, i) => {
+      const region = view.scene.regions[i]?.id, old = masks.get(region);
+      if (!old) return layer.surfaceMask ? withLayerFields(layer, {surfaceMask: undefined}) : layer;
+      const cells = follows.added.filter((id) => owner[id] === region);
+      const mask = cells.length ? old.slice() : old;
+      for (const id of cells) mask[id] = 0;
+      masks.set(region, mask);
+      return layer.surfaceMask === mask ? layer : withLayerFields(layer, {surfaceMask: mask});
+    });
+    return {bodies, masks};
+  }
+  const partition: ExposurePartition & {bodies: Set<number>} = {bodies: new Set(), masks: new Map()};
   const names = displacedBodies(exposure, view.scene.shape, view.scene.affine);
   const moved = new Map(view.moved),
     bodySites = new Map<number, Set<number>>(),
@@ -50,6 +67,7 @@ export function partitionExposureSurfaces(
       sites.add(site);
       bodySites.set(region, sites);
       candidates.add(site);
+      partition.bodies.add(id).add(site);
     }
   let cache = remainders.get(owner);
   if (!cache) {
@@ -66,12 +84,17 @@ export function partitionExposureSurfaces(
     different.sort((a, b) => a - b);
     const key = different.join(','),
       old = cache!.get(region);
-    if (old?.key === key) return withLayerFields(layer, {surfaceMask: old.mask});
+    if (old?.key === key) {
+      partition.masks.set(region, old.mask);
+      return withLayerFields(layer, {surfaceMask: old.mask});
+    }
     const mask = layer.mask.slice();
     for (const id of sites) mask[id] = 0;
     cache!.set(region, {key, mask});
+    partition.masks.set(region, mask);
     return withLayerFields(layer, {surfaceMask: mask});
   });
+  return partition;
 }
 
 // Native episodes reuse immutable exposure records across field units.

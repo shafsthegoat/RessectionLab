@@ -146,6 +146,8 @@ const SLICE_PLANES: SlicePlane[] = ["axial", "coronal", "sagittal"];
 const RETIRED_SURFACE_BUDGET_BYTES=256*1024*1024;
 /** Continuous frames continue this long after the last held input or accepted engine state (ms). */
 export const CONTINUOUS_IDLE_MS=750;
+/** Start-to-start time of frames that repeat an unchanged live native field (at least 30 a second). */
+export const NATIVE_REST_FRAME_MS=28;
 /** Main-thread time per admission-slice task before the rest waits for the next presented frame. */
 export const ADMISSION_SLICE_MS=4;
 const CONTEXT_SURFACES = new Set(['brain', 'head-envelope', 'outer-head-tissue', 'bone', 'skull']);
@@ -545,7 +547,10 @@ export class VolumeRenderer {
     }
     this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
     this.showAcceptedPoses({...interaction,view:{...installed,stateId:packet.stateId,slots}},false,packet.persistentEpisode,pending);
-    this.posePacket.admittedAt=performance.now();
+    const pose=this.posePacket;
+    pose.admittedAt=performance.now();
+    // A pose is a change of the scene: without a new scene revision the microscope could reuse its previous picture.
+    if(installed.nativeWorldV1){this.requestSurgicalRender(installed);this.drawInstalled(()=>this.posePacket===pose);}
   }
   private refinementStarted=0;
   private readonly onControlsStart = () => { if (this.flight) { cancelAnimationFrame(this.flight.frame); this.flight = undefined; } this.interaction.start(); };
@@ -1182,19 +1187,19 @@ export class VolumeRenderer {
       (!interaction.requireSettledGeometry||this.publishedSettledGeometry)){this.publishedSurgicalInteraction=interaction;interaction.onDisplayReady?.(target);return;}
     this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestSurgicalRender(target);
     this.checkNativeFence?.();
-    // A just-completed fence can leave a refresh queued while a new unit
-    // is already fully resident. Consume that same request after the
-    // install stack has unwound. Keep one frame and one fence in flight.
-    if(this.frame&&!this.gpuSync&&target?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview&&
-      target!==this.lastSubmittedSurgicalView&&nativeFirstSurface()&&!useReference('native-timer-only')){
-      const scheduled=this.frame;
-      queueMicrotask(()=>{
-        if(this.frame!==scheduled||this.pendingSurgicalPublication!==interaction||this.gpuSync||this.rendering||
-          this.disposed||this.graphicsLost||this.anatomyExport||this.deferredPending||this.modelStage||this.requestedSourceMotion)return;
-        cancelAnimationFrame(scheduled);this.frame=0;
-        this.controls.update();this.render();
-      });
-    }
+    if(target?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview&&target!==this.lastSubmittedSurgicalView)
+      this.drawInstalled(()=>this.pendingSurgicalPublication===interaction&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion);
+  }
+  /** Draw a native unit or pose as soon as it is installed, not at the next display refresh. Consumes the queued refresh
+   * after the install stack has unwound; one frame and one fence stay in flight. */
+  private drawInstalled(current:()=>boolean){
+    if(!this.frame||this.gpuSync||useReference('native-timer-only'))return;
+    const scheduled=this.frame;
+    queueMicrotask(()=>{
+      if(this.frame!==scheduled||this.gpuSync||this.rendering||this.disposed||this.graphicsLost||this.anatomyExport||!current())return;
+      cancelAnimationFrame(scheduled);this.frame=0;
+      this.controls.update();this.render();
+    });
   }
   /** Only a successfully fenced submission may publish its captured request.
    * Never certify a newer pending view with an older frame's completion. */
@@ -1434,7 +1439,9 @@ export class VolumeRenderer {
       if(this.modelStage){this.modelWorker?.terminate();this.modelWorker=null;this.modelWorkerStates.clear();this.clearModelStage();}
       // An accepted tool-only state may still be waiting behind a GPU fence.
       // Restore the published tools/effects while a newer tissue state prepares.
-      if(this.pendingSurgicalPublication){this.pendingSurgicalPublication=null;this.setSurgical(this.publishedSurgicalInteraction);}
+      // An ordered native unit on screen is complete and newer than the published one: it stays until its successor is ready.
+      const orderedUnit=!!target?.nativeWorldV1&&!!interaction?.onUnitInstalled&&!interaction.preview&&!useReference('native-timer-only');
+      if(this.pendingSurgicalPublication){this.pendingSurgicalPublication=null;if(!orderedUnit)this.setSurgical(this.publishedSurgicalInteraction);}
       ++this.sourceSurfaceGeneration;this.worker.terminate();this.sourceWorkerActive=false;this.sourceRemaining=0;this.initialSurgicalInteraction=null;
       const sameLayout=!!a&&!!b&&a.mappingKey===b.mappingKey&&!next.labelSets&&!this.volume.labelSets&&this.labelTexture.image.data?.length===next.mri.length*4&&
         this.labelCodes.slice(0,next.compartments.length).every(([,code])=>code<0)&&
@@ -1507,6 +1514,8 @@ export class VolumeRenderer {
       if(this.modelStage!==stage)return true;
       this.onSurfaceStatus(stage.jobs.length+Number(stage.pack));
       this.sendModelJob();
+      // Nothing is left to prepare: commit now, beside the frame on the GPU, not at the start of the next one.
+      if(orderedUnit&&stage.ready&&this.modelStage===stage&&!this.rendering&&!this.graphicsLost&&!this.anatomyExport)this.commitModelStage(stage);
       return true;
     }catch(cause){this.failModelStage(cause instanceof Error?cause.message:String(cause),interaction,next);return false;}
   }
@@ -4400,12 +4409,18 @@ export class VolumeRenderer {
         this.refinementStarted=0;
         this.canvas.dispatchEvent(new CustomEvent('anatomy-refined',{bubbles:true,detail:{completed,milliseconds:performance.now()-refinement,volume:this.scanVolume.active}}));
       }
-      if(this.needsFrame||this.continuousActive()){this.needsFrame=false;if(!this.frame){
+      if(this.needsFrame||this.continuousActive()){const requested=this.needsFrame;this.needsFrame=false;if(!this.frame){
         // Do not re-enter render in the middle of an install. The next
         // frame can read the new buffers only after the whole swap.
         if(duringInstall){this.requestRender(false);return;}
         const newerAccepted=this.posePacket?.quantum!==engineFrame?.poseRevision||this.surgicalInteraction?.view!==renderedView;
         const refreshIntervalMs=1000/60;
+        // Drawing an unchanged native field again would only make the next unit or pose wait for the GPU.
+        if(pollEpisodeFence&&renderedView?.nativeWorldV1&&!newerAccepted&&!requested&&!useReference('native-timer-only')){
+          this.refineTimer=setTimeout(()=>{this.refineTimer=undefined;if(!this.frame&&!this.gpuSync)this.requestRender(false,true);},
+            Math.max(0,NATIVE_REST_FRAME_MS-elapsed));
+          return;
+        }
         if(pollEpisodeFence&&!newerAccepted&&elapsed<refreshIntervalMs){this.requestRender(false,true);return;}
         if(pace==='paced'&&this.scanVolume.cinematicPace==='paced')this.refineTimer=setTimeout(()=>{
           this.refineTimer=undefined;
@@ -4417,10 +4432,9 @@ export class VolumeRenderer {
     this.rendering=false;
     if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&nativeFirstSurface()&&!useReference('native-timer-only'))
       this.checkNativeFence=()=>poll(undefined,true);
-    // Avoid message-task polling throughout the busiest part of a
-    // native frame. The actual clientWaitSync success still timestamps
-    // completion, with the same 1 ms follow-up for a late fence.
-    if(pollEpisodeFence)setTimeout(poll,renderedView?.nativeWorldV1?10:4);
+    // The first look at a live frame's fence is after 4 ms, then about every
+    // millisecond: a later first look would report a finished frame late.
+    if(pollEpisodeFence)setTimeout(poll,renderedView?.nativeWorldV1&&useReference('native-timer-only')?10:4);
     else if(pace==='fast')pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
     // Commands and their fence have now been flushed. Completion and
     // display publication still require a successful clientWaitSync.

@@ -119,8 +119,11 @@ overrides. Consumers requesting a mask still see the full private
 raster. Only the exact predecessor token permits a short patch, so
 skips and seeks compare the complete old and new sets of changed
 cells. [Volume tests](../../../tests/modeled-volume.test.mjs) also read the
-snapshots after eviction. Select `native-temporary-buffers` to compare
-the previous storage and union path. The same switch restores three per-unit
+snapshots after eviction. When a unit only removed cells, none of them
+moved or part of a displaced flap, [`modeledVolume`](../../modeled-volume.ts)
+reads just those cells: overrides, masks and the flap remainder extend the
+state before it. Anything else derives the whole state again. Select
+`native-temporary-buffers` to compare the previous storage and union path. The same switch restores three per-unit
 allocations that R1 removed: the accepted residual cells and slots, which
 now persist across units with a per-unit stamp; the atlas's set of corrected
 texels, now a stamped list; and the dirty row span records, now reused.
@@ -161,8 +164,14 @@ it is outstanding. The audit then measures whether a ready successor should have
 The [renderer](../VolumeRenderer.ts) checks the previous draw's sync
 between synchronous admission steps on this path. A timed-out check
 leaves the scheduled poll intact. A completed frame cannot start the
-next draw halfway through a buffer swap. Select `native-timer-only`
-to compare the prior schedule.
+next draw halfway through a buffer swap. A unit or pose is drawn as soon
+as it is installed, and a unit that also changed the displayed anatomy
+commits in the same step when nothing is left to prepare. A pose is a
+change of the scene, so the microscope never reuses its last picture for
+it. While nothing new has arrived, the live picture repeats every
+28 ms instead of back to back: a repeat holds the GPU for 10–15 ms and
+the next unit would wait for it. Select `native-timer-only` to compare
+the prior schedule. [Tests](../anatomyWorkspace.test.mjs).
 
 Both native paths keep [slice textures](../sliceFrameCache.ts) through
 3D-only changes. A volume commit, cursor, fusion, layout, framing
@@ -412,7 +421,8 @@ count and pick:
   (`LiveManipulation` dispatches `operative-live-activity` on the operative pane when its loop starts and
   ends) and for 750 ms after the last held input or accepted practice state, the viewer draws a frame every
   display refresh: `requestAnimationFrame`, one frame in flight, the next frame submitted when the previous
-  frame's fence is polled. Otherwise frames stay on demand. The frame rate is then the renderer's, not
+  frame's fence is polled. A live native field that has not changed is repeated every 28 ms (`NATIVE_REST_FRAME_MS`),
+  and a new unit or pose is drawn at once. Otherwise frames stay on demand. The frame rate is then the renderer's, not
   the rate at which states arrive. A frame adds no motion of its own. Between accepted poses the
   instrument holds its last accepted pose. The requested pose is drawn only as the ghost.
 - Accepted pose first (`showAcceptedPoses`). When a new accepted state reaches `installSurgicalState`, its
