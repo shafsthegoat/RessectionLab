@@ -33,6 +33,8 @@
 //                   ticks, simulated seconds per wall second; reply bytes, whether it was a live view delta, and
 //                   (viewDeltaEvents) the renderer's IPC receipt, delta merge and hand-over to the view.
 // The window is never shown; show(), showInactive() and focus() throw.
+// A hidden verifier never shows a window: without this, a failed option check below raises Electron's error box on the primary display and the process stays alive.
+process.on('uncaughtException', error => { console.error(error?.stack ?? error); process.exit(2); });
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
