@@ -1184,6 +1184,18 @@ def test_a_reset_after_a_cut_and_a_hold_keeps_no_edit_hold_or_pending_input(tmp_
         session.close()
 
 
+def test_closing_a_session_ends_an_episode_its_client_never_stopped(thermal):
+    """A client that raises with an episode running must still be able to exit: its episode runs on a thread the
+    interpreter waits for, so ``BridgeSession.close`` stops it."""
+    open_session, child = thermal
+    session, identity = open_session('s')
+    runner, thread, events, out = run_native(session, identity, child(session))
+    wait_for(lambda: runner._runner.frame()['revision'] >= 4)
+    session.close()
+    thread.join(10)
+    assert not thread.is_alive() and runner.finished.is_set() and out['summary']['status'] == 'stopped'
+
+
 def test_native_untraced_writer_retains_no_per_unit_history(monkeypatch):
     import os
 

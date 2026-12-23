@@ -2290,6 +2290,11 @@ class BridgeSession:
         raise BridgeError("UNSUPPORTED_OPERATION", "Unknown sidecar operation")
 
     def close(self) -> None:
+        # An episode its client never stopped runs on that client's thread; left running it keeps the process alive.
+        for runner in list(self.__dict__.get('surgical_episode_runners', {}).values()):
+            if runner.thread is not threading.current_thread():
+                runner.stop('Session closing')
+                runner.wait_finished(30.)
         self.cases.clear()
         self.__dict__.pop('surgical_prefix_session', None)
         self.observed_replay = None
