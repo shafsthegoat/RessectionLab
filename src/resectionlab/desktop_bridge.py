@@ -2520,10 +2520,17 @@ class BridgeRuntime:
                         raise BridgeError("INVALID_ARGUMENT", "A persistent episode runs on an indexed practice episode")
                     if "realTime" in copied_args and type(copied_args["realTime"]) is not bool:
                         raise BridgeError("INVALID_ARGUMENT", "realTime must be a boolean")
+                    # The very same practice state can be opened in Rehearse. Only Sandbox opts into this choice.
+                    from . import physics_world
+                    from .physics_episode import NativeEpisodeRunner, selected
+                    native = sandbox and selected()
+                    if native and not physics_world.available():
+                        raise BridgeError("PHYSICS_WORLD_UNAVAILABLE",
+                                          f"The Sandbox's native physics is unavailable ({physics_world.unavailable_reason()}). "
+                                          "Rebuild it with `python -m resectionlab.build_physics_native`, or select the "
+                                          "Python engine explicitly with RESECTIONLAB_SANDBOX_WORLD=python.")
                     try:
-                        # The very same practice state can be opened in Rehearse. Only Sandbox opts into this choice.
-                        from .physics_episode import NativeEpisodeRunner, selected
-                        episode_runner = (NativeEpisodeRunner if sandbox and selected() else EpisodeRunner)(
+                        episode_runner = (NativeEpisodeRunner if native else EpisodeRunner)(
                             request_id, real_time=copied_args.get("realTime", True),
                             max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
                     except ValueError as exc:

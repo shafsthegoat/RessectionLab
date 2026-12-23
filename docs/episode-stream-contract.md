@@ -14,8 +14,9 @@ These additions use the existing JSON event envelope and binary stream schemas.
 
 Only a Sandbox start sends `sandbox: true` on `surgicalEpisode`. An omitted or false flag
 uses the Python runner even with `RESECTIONLAB_SANDBOX_WORLD=native`; non-booleans are invalid.
-For Sandbox the qualified native build is the default, with `RESECTIONLAB_SANDBOX_WORLD=python`
-as an override. Read `started.engine` (`native`, absent for Python) rather than inferring the
+A Sandbox runs on the native world unless `RESECTIONLAB_SANDBOX_WORLD=python` selects the Python
+engine. Without a qualified build the start fails with `PHYSICS_WORLD_UNAVAILABLE`, whose sentence
+names the reason and both remedies; it never moves to the Python engine by itself. Read `started.engine` (`native`, absent for Python) rather than inferring the
 engine from the request. Native bipolar inputs report `electricalJ` when heat was delivered;
 this measures energy, not successful coagulation.
 

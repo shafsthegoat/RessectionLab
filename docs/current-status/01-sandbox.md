@@ -7,9 +7,9 @@ Part of [Current status](../current-status.md).
 Branch `shaf/sandbox-mode`. **Sandbox** in the left rail is the free-operation mode of Rehearse: it opens the case's
 prepared field, starts the persistent episode with no goal so physics runs while idle, and gives direct mouse and
 keyboard control of both hands with Pause, Resume and Reset. No script, procedure setup, score or recording is
-required. Sandbox and Rehearse share the episode protocol, renderer and controls. Sandbox defaults to the
-resident C++ world with a qualified build. Rehearse and saved practice use the Python engine, which
-Sandbox also uses when explicitly selected or when the build is unavailable.
+required. Sandbox and Rehearse share the episode protocol, renderer and controls. Sandbox runs on the
+resident C++ world. Rehearse and saved practice use the Python engine, which Sandbox uses only when
+explicitly selected; without a qualified build a Sandbox start is refused with the reason.
 [How to use it](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) ·
 [pause, resume and reset contract](../episode-stream-contract.md#pause-resume-and-reset). This replaces the paused
 two-patient and approach-comparison deliverables of [December 12](../patient-to-surgery-gates.md); their replay and

@@ -3,7 +3,7 @@
 The world, its tick thread and every law it runs are C++ (``src/resectionlab/physics/``); this module only finds the
 extension, checks it against its build receipt and converts a Python engine's scene and hands into its inputs. There
 is no Python fallback of the world: when the extension is absent or does not match its receipt, ``available()`` is
-False and callers keep using the Python engine (``SurgicalEngine``). Build it with
+False: Rehearse keeps using the Python engine (``SurgicalEngine``) and a Sandbox start is refused. Build it with
 ``python -m resectionlab.build_physics_native``.
 """
 from __future__ import annotations

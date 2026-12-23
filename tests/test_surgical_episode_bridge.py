@@ -531,14 +531,39 @@ def test_only_sandbox_requests_select_the_native_world(thermal, tmp_path, world,
             args['sandbox'] = sandbox
         episode = sidecar.send('surgicalEpisode', **args)
         sidecar.episode = episode
+        if sandbox and world != 'python' and not physics_world.available():
+            assert sidecar.wait(episode)['error']['code'] == 'PHYSICS_WORLD_UNAVAILABLE'
+            return
         wait_for(lambda: any(e['kind'] == 'started' for e in sidecar.live(episode)))
         started = next(e for e in sidecar.live(episode) if e['kind'] == 'started')
-        expected = 'native' if sandbox and world != 'python' and physics_world.available() else 'python'
+        expected = 'native' if sandbox and world != 'python' else 'python'
         assert started.get('engine', 'python') == expected
         sidecar.call('episodeInput', episodeId=episode, command='stopEpisode', reason='selection test')
         assert sidecar.wait(episode)['result'].get('engine', 'python') == expected
     finally:
         sidecar.close()
+
+
+def test_a_sandbox_without_native_physics_is_refused_with_the_reason_and_both_remedies(tmp_path, monkeypatch):
+    """A missing or stale build never moves a Sandbox to the Python engine behind the user's back."""
+    from resectionlab import physics_world
+    from resectionlab.desktop_bridge import BridgeRuntime
+    monkeypatch.delenv('RESECTIONLAB_SANDBOX_WORLD', raising=False)
+    monkeypatch.setattr(physics_world, 'available', lambda: False)
+    monkeypatch.setattr(physics_world, 'unavailable_reason', lambda: 'sources changed since the build')
+    events = []
+    runtime = BridgeRuntime(tmp_path / 'transfer', events.append)
+    try:
+        runtime.submit({'id': 'start', 'op': 'surgicalEpisode', 'args': {
+            'caseHash': 'sha256:any', 'expectedStateId': 'any', 'expectedEpisodeId': 'any', 'practiceHistory': 'selected',
+            'sandbox': True}})
+        error = next(e for e in events if e.get('id') == 'start')['error']
+    finally:
+        runtime.close()
+    assert error['code'] == 'PHYSICS_WORLD_UNAVAILABLE'
+    for words in ('sources changed since the build', 'python -m resectionlab.build_physics_native',
+                  'RESECTIONLAB_SANDBOX_WORLD=python'):
+        assert words in error['message'], words
 
 
 def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_request_stops_it_first(thermal, tmp_path):

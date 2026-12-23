@@ -2,9 +2,9 @@
 
 ``surgical_live_loop.EpisodeRunner`` ticks the Python engine; this runner has the same sidecar interface (``post``,
 ``stop``, ``wait_finished``, ``run``) and the same stream contract (docs/episode-stream-contract.md) but the physics
-is the native world's own tick thread, which never runs Python. The sidecar selects it for Sandbox starts
-when ``physics_world.available()`` unless ``RESECTIONLAB_SANDBOX_WORLD=python``. A session runs on
-one engine or the other, never both, and no physical state is mirrored between them:
+is the native world's own tick thread, which never runs Python. The sidecar selects it for every Sandbox start
+unless ``RESECTIONLAB_SANDBOX_WORLD=python``; without a qualified build that start is refused, never moved to the
+Python engine. A session runs on one engine or the other, never both, and no physical state is mirrored between them:
 
 * the native world is built once from the session's committed practice engine (its scene, hands and tool catalogue);
 * Python posts commands to the native mailbox and reads published frames; ONE Python thread (the caller of ``run``)
@@ -75,20 +75,10 @@ TOOL_CONTACT = 'TOOL_CONTACT'                 # the tool touches anatomy or the 
 NATIVE_VIEW_FIELDS = frozenset(('removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1'))
 
 
-_warned = []
-
-
 def selected():
-    """Sandbox only. A missing or stale build is visible in status and logged once per sidecar."""
-    if os.environ.get(SELECTOR) == 'python':
-        return False
-    if physics_world.available():
-        return True
-    if not _warned:
-        _warned.append(True)
-        print(f'Native physics unavailable, the Python engine runs the Sandbox: {physics_world.unavailable_reason()}',
-              file=sys.stderr, flush=True)
-    return False
+    """Sandbox only: the native world, unless ``RESECTIONLAB_SANDBOX_WORLD=python`` selects the Python engine. A missing
+    or stale build does not change the choice: the sidecar refuses the start (``PHYSICS_WORLD_UNAVAILABLE``)."""
+    return os.environ.get(SELECTOR) != 'python'
 
 
 # The desktop's tool parameter for an irrigator's flow (mm3/s, SurgicalPanel `flowMm3PerSecond`) and the native fluid family's

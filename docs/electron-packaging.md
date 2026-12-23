@@ -50,10 +50,10 @@ runs `scripts/ensure_physics_native.py` before Electron. With a missing or stale
 toolchain, then checks the receipt. A failed build stops that launch; on a Mac
 install the Command Line Tools and the locked Python environment above.
 The [Sandbox selector](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)
-defaults to the qualified native build. `RESECTIONLAB_SANDBOX_WORLD=python`
+runs on the qualified native build. `RESECTIONLAB_SANDBOX_WORLD=python`
 selects the legacy engine for Sandbox. Rehearse always uses Python. Starting
 Electron directly bypasses the build step; if the build is unavailable the
-sidecar logs the reason and Sandbox status says **Python engine**.
+Sandbox does not start and names the reason and these two remedies.
 No loopback server is required for packaged operation. A browser-only preview at port 5173 is a
 separate development convenience. Preview patient arrays are not bundled.
 
