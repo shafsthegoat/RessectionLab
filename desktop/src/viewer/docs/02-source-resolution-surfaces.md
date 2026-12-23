@@ -453,7 +453,7 @@ count and pick:
   (`CAVITY_LAMP_WHITE`): the scene's cyan hemisphere and key lights keep their luminance but not their
   colour there (they had turned cream white matter olive in shadow). Per tissue (weights from
   `cavityTissue.ts`) it has its own albedo (white matter ivory, cortical ribbon pinkish grey-tan and clearly
-  darker, tumour rim greyish pink, a labelled core paler yellowish grey, a cut
+  darker, the tumour label a greyed form of the blue it has on the scans, so that it is never taken for blood, a cut
   vessel dark red), broad-lobe roughness, wrapped diffuse falloff with the tint of light scattered through
   that tissue, and a narrow wet lobe (water F0, bounded peak). Fine relief at 0.90 and 0.27 mm is sampled
   in physical rest space and faded as the pixel footprint grows. Its surface gradient follows the displayed

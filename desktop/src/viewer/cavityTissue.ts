@@ -23,11 +23,12 @@ export const TISSUE_PROBE_CELLS = .35;
 export const TISSUE_EDGE = [.32, .68] as const;
 
 /** Albedo (sRGB) of each class as cut tissue appears under the operating microscope's white light:
- * white matter ivory to cream, faintly yellow; the cortical ribbon pinkish grey-tan, clearly darker; the
- * glioma rim greyish pink to tan-purple; a labelled core paler greyish pink with a faint yellow (a yellow-grey
- * albedo read olive once darkened down the corridor); a cut vessel dark red. */
+ * white matter ivory to cream, faintly yellow; the cortical ribbon pinkish grey-tan, clearly darker; a cut
+ * vessel dark red. The tumour label is told apart by hue, not by a claim about its look: a greyed form of the
+ * blue that the scans and Anatomy give the tumour (`#65bfd3`), the core a little deeper. In its
+ * former greyish red a cut tumour read as a bleed; red on the wall is blood or a vessel. */
 export const WALL_TISSUE_SRGB: Record<WallTissue, string> = {
-  white: '#ebdcc6', grey: '#c89b91', rim: '#b47078', core: '#be9187', vessel: '#6e1c22',
+  white: '#ebdcc6', grey: '#c89b91', rim: '#9db3ba', core: '#93adb8', vessel: '#6e1c22',
 };
 
 /** Class of a region (by name and material), or null for labels that carry no wall tissue. */
