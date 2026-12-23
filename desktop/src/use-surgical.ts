@@ -676,7 +676,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         let changed=false;
         for(const effect of effects){
           const hand=owner.run.poses.newest?.slots[effect.slot],tool=current.current.result?.view.catalog.find(t=>t.id===hand?.instrument);
-          let note=effectNote(effect,tool,hand?.inserted);
+          let note=effectNote(effect,tool);
           // The generic stop is replaced by what the tool is stopped on once the engine has been asked (the ask is made below, at most every 1.5 s).
           const named=contactNames.current[effect.slot];
           // the name stays while the hand keeps the pose it was found stopped in (within 0.8 mm and 5 degrees)

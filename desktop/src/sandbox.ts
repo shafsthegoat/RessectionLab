@@ -482,13 +482,11 @@ const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulat
   incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',
   probe: 'Stimulated', kerf: 'Cut bone', burr: 'Drilled bone', apply_clip: 'Applied a clip', place_dressing: 'Placed a dressing'};
 /** The last effect of a hand's engine effect row in plain words, or null when the row says nothing worth showing (a plain move). */
-export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'>, inserted?: boolean): {text: string; tone: NoteTone} | null {
+export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'>): {text: string; tone: NoteTone} | null {
   if (effect.status === 'superseded' || effect.status === 'cancelled') return null;
   // A driven tool can move while its working end achieves nothing.
   // In that case the native row keeps the reason alongside the motion.
-  const given = effect.noEffectReason ?? (effect.operation === 'apply' ? effect.noRemovalReason : null);
-  // The engine answers an apply of a withdrawn tool with no law of its own; what stands in the way is that it is withdrawn.
-  const reason = given === 'NOT_YET_NATIVE' && inserted === false ? 'TOOL_NOT_INSERTED' : given;
+  const reason = effect.noEffectReason ?? (effect.operation === 'apply' ? effect.noRemovalReason : null);
   if (effect.status === 'refused' || effect.status === 'rejected') {
     if (reason && quietReasons.has(reason)) return null;
     return {text: sentence('Refused: ' + plainReason(reason)), tone: 'refused'};

@@ -325,9 +325,9 @@ test('a later native pose can lose a grasp after a successful close',()=>{
 });
 
 test('an apply the engine has no answer for is said in a user\'s words: withdrawn, or not possible here',()=>{
-  const effect={slot:'right',operation:'apply',status:'accepted',noEffectReason:'NOT_YET_NATIVE'};
-  assert.equal(effectNote(effect,{effect:'irrigate'},false).text,'Nothing happened: the instrument is withdrawn. Bring it to the working point first (F).');
-  assert.equal(effectNote(effect,{effect:'probe'},true).text,'Nothing happened: this tool cannot do that here.');
+  const effect={slot:'right',operation:'apply',status:'accepted'};
+  assert.equal(effectNote({...effect,noEffectReason:'TOOL_NOT_INSERTED'},{effect:'irrigate'}).text,'Nothing happened: the instrument is withdrawn. Bring it to the working point first (F).');
+  assert.equal(effectNote({...effect,noEffectReason:'NOT_YET_NATIVE'},{effect:'probe'}).text,'Nothing happened: this tool cannot do that here.');
   assert.equal(goalNote({goal:'hold',status:'refused',outcomeClass:'refused-other',reason:'NOT_YET_NATIVE'}).text.includes('native'),false);
 });
 
