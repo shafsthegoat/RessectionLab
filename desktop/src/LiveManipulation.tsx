@@ -49,7 +49,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   const live = useRef({request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
     drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
     owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
-    dwellAfter: 0, stroke: null as 'touch' | 'feed' | 'dwell' | null,
+    stroke: null as 'touch' | 'feed' | 'dwell' | null,
     velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
   const view = c.view, slot = view?.slots[c.slot];
   // Revision 2: the gesture loops of the sidecar; revision 3: goals of the persistent episode (use-surgical routes them).
@@ -136,7 +136,6 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const s = live.current, {c, params, canGrip, keys} = latest.current;
     const dirs = heldDirections(s.keys);
     if (s.owner?.controller.signal.aborted || s.owner?.finishing) return;
-    if (!force && now < s.dwellAfter && !s.request && dirs.act) return;
     const grip = canGrip && s.keys.has(gripKey);
     const kind = grip ? 'grip' : 'steer';
     const apply = !grip && dirs.act;
@@ -217,14 +216,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     // which can already be farther along than the last displayed pose.
     clearRequest();
     releaseIfIdle();
-    const {c} = latest.current;
-    if (s.owner && c.sandbox.native && s.keys.has('Space')) {
-      // Stop feeding immediately. A frame can fall between W-up and the start of
-      // a lateral sweep (or S-up and Space-up). Only start a stationary dwell
-      // when Space remains held for a tick. Any new direction takes effect at once.
-      c.liveInput(steerIntent(c.slot, null, null, false, {}), s.owner.controller.signal, s.inputAt);
-      s.dwellAfter = now + 25;
-    } else if (s.owner) publish(now, true);
+    // A held Space keeps the device on: it works on at the tip from the moment the feed key is let go.
+    if (s.owner) publish(now, true);
   }
 
   function updateInput(now: number, seconds: number, force = false, finish = false) {
