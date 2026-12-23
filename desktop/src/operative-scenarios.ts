@@ -287,9 +287,10 @@ export function nativeBlood(view:SurgicalView):{loss:string;vessel?:{text:string
   if(ledger?.width!==12||ledger.rows.length<12)return null;
   // Ledger columns (docs/episode-stream-contract.md): 2 bled, 6 the blood still held.
   const bled=ledger.rows[2],held=ledger.rows[6],wounds=nativeWounds(view.woundsV1),open=wounds.filter(wound=>!wound.sealed);
-  const flow=open.reduce((sum,wound)=>sum+wound.flowMm3PerS,0);
+  // Each number stays on one line with its unit where the narrow window wraps this sentence.
+  const flow=open.reduce((sum,wound)=>sum+wound.flowMm3PerS,0),mm3=(n:number)=>`${Math.round(n)}\u00a0mm³`;
   const vessel=open.some(wound=>wound.flowMm3PerS>=1)?{flowing:true,
-    text:`A vessel is open and bleeding ${Math.round(flow)} mm³/s · ${Math.round(bled)} mm³ bled, ${Math.round(held)} mm³ in the field`}:
+    text:`A vessel is open and bleeding ${mm3(flow)}/s · ${mm3(bled)} bled, ${mm3(held)} in the field`}:
     open.length?{flowing:false,text:'A cut vessel is open · no flow now'}:wounds.length?{flowing:false,text:'The cut vessel is sealed'}:undefined;
   return {loss:ml(bled),...(vessel?{vessel}:{})};
 }
