@@ -428,6 +428,63 @@ def test_the_stroke_query_answers_as_the_reference_on_the_real_prepared_start(tm
     assert any(ok for _, ok, _ in compared) and len(reasons) >= 5, reasons
 
 
+def test_a_press_is_checked_and_powered_in_one_tick_or_refused_with_its_reason(tmp_path):
+    from resectionlab import physics_episode, physics_world
+    from resectionlab.desktop_bridge import BridgeSession
+    from sandbox_start import SANDBOX_START
+    from test_surgical_episode_bridge import request, start, wait_for
+    if not physics_world.available() or not SANDBOX_START.exists():
+        pytest.skip('native physics world or the real prepared package absent (optional local data)')
+    session, thread = BridgeSession(tmp_path), None
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected', retainBaseline=True)
+        runner = physics_episode.NativeEpisodeRunner('stroke-press', real_time=True)
+        thread, events, out = start(runner, session, identity, reply)
+        wait_for(lambda: any(e['kind'] == 'started' for e in events) or 'error' in out, 120)
+        assert 'error' not in out, out.get('error')
+        hand = lambda: next(h for h in runner._runner.frame()['hands'] if h['slot'] == 'right')  # noqa: E731
+        ended = lambda seq: next((e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq), None)  # noqa: E731
+        rows = lambda seq: [(e['revision'], row) for e in events if e['kind'] == 'inputEffects' for row in e['effects'] if row['inputSeq'] == seq]  # noqa: E731
+        press = {'kind': 'move', 'slot': 'right', 'apply': True, 'parameters': {'amplitude': 1., 'aspiration': .5}, 'speedMmPerSecond': 5.}
+        # A clear stroke: the first tick after the press already moves the powered tool, along the line the world itself chose.
+        axis, asked = pc.shaft_axis(hand()['quaternion']), runner._runner.frame()['revision']
+        seq = runner.post('setGoal', goal={**press, 'stroke': 'touch'})
+        wait_for(lambda: rows(seq), 10)
+        answer = next(e for e in events if e['kind'] == 'stroke' and e['inputSeq'] == seq)['answer']
+        assert answer['status'] == 'stroke' and answer['clearance']['attempts'] <= 2
+        revision, row = rows(seq)[0]
+        assert row['status'] == 'accepted' and revision - asked <= 3
+        assert np.allclose(np.subtract(answer['end'], answer['start']), min(answer['travelMm'], answer['firstMm'] + .25) * np.array(answer['axis']))
+        (ended_at, _, old), (moved_at, _, move) = runner._runner.command_log()[-2:]
+        assert old['command'] == 'cancelGoal' and moved_at == ended_at, 'the check and the press share one tick boundary'
+        logged = move['goal']
+        assert list(logged['pose']['position']) == list(answer['end']), 'the log holds an ordinary move, which any replay takes'
+        # A release sent right after a press is applied after it.
+        runner.post('setGoal', goal={**press, 'stroke': 'feed'})
+        runner.post('cancelGoal', slot='right')
+        time.sleep(.3)
+        still = hand()['position']
+        time.sleep(.2)
+        assert np.linalg.norm(np.subtract(hand()['position'], still)) < 1e-3
+        # Far above the tissue: nothing is powered or moved, and this input's own outcome says why.
+        up = {'position': list(map(float, np.array(still) - axis * 30.)), 'quaternion': hand()['quaternion']}
+        away = runner.post('setGoal', goal={'kind': 'move', 'slot': 'right', 'pose': up, 'speedMmPerSecond': 15.})
+        wait_for(lambda: ended(away), 20)
+        before = hand()['position']
+        seq = runner.post('setGoal', goal={**press, 'stroke': 'feed'})
+        wait_for(lambda: ended(seq), 10)
+        assert ended(seq)['status'] == 'refused' and ended(seq)['reason'].startswith('NO_CLEAR_STROKE: ') and len(ended(seq)['reason']) > 30
+        assert [row['status'] for _, row in rows(seq)] == ['refused'] and hand()['position'] == before
+        with pytest.raises(ValueError, match='EPISODE_GOAL_INVALID: stroke'):
+            runner.post('setGoal', goal={'kind': 'apply', 'slot': 'right', 'stroke': 'feed'})
+    finally:
+        if thread:
+            runner.post('stopEpisode')
+            thread.join(60)
+        session.close()
+
+
 # --- an independent check of what a posed tool is on (unit A1): the label grid and the tool's declared solid, no engine contact or query code -------
 TIP_MM = 3.   # the working end: matter within this of the tip plane, along the shaft, is met by the tip; farther back by the shaft
 

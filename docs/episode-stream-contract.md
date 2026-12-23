@@ -689,6 +689,16 @@ requires a confirmed release after Resume and a subsequent tick.
   duration, ending on a world tick), when it reaches the head of its hand. Its `inputEffects` row and `goal` event are
   those of an exchange (`operation: 'extract'`, revision of the next POSE; `status: 'rejected'` with the engine's reason,
   for example `GRASP_BEFORE_EXTRACTION`, `MOVE_FRAGMENT_THROUGH_EXIT_BEFORE_EXTRACTION`, a null revision).
+- `move {slot, apply: true, stroke: 'touch' | 'feed', parameters, speedMmPerSecond}` (native, no `pose`) is a powered stroke
+  whose end the engine chooses. At the tick boundary that takes the command, the stroke query (`physics/stroke_query.cpp`)
+  checks the approach from the hand as it is. A clear stroke starts at that boundary as an ordinary `move`, to 0.25 mm past
+  the first tissue it can fragment (`touch`) or to the end of the clear feed (`feed`); the command log holds that `move`, so
+  replays need nothing new. Otherwise nothing is powered and the `goal` event and `inputEffects` row are `refused` with
+  `NO_CLEAR_STROKE: <sentence>`. Either way a `stroke` event `{inputSeq, slot, answer}` says what was decided.
+  The press waits in the command reader for that boundary and the check, so no later command can overtake it: a release
+  read first would leave the tool powered. A command of either hand read meanwhile would have waited for the same boundary
+  anyway; behind a press it takes effect about one tick later. `answer.clearance.mailboxMs` is the wait (3 to 42 ms over
+  nine presses of a 240 s session, December 23); a long tick lengthens it, and the frame being published can be that much later.
 - `steer {slot, velocityMmPerSecond, parameters: {pressN, pressDirX, pressDirY, pressDirZ}}` (native, O1, December 21) is
   a light, steady press: while it is the hand's goal the command's offset from the actual tool along the press direction
   (the given unit vector, the operator's view into the field; else the tool's shaft) is held at `pressN / k`, so the

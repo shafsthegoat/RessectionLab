@@ -49,7 +49,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   const live = useRef({request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
     drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
     owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
-    dwellAfter: 0, stroke: null as {controller: AbortController; target?: SurgicalPose} | null,
+    dwellAfter: 0, stroke: null as 'touch' | 'feed' | 'dwell' | null,
     velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
   const view = c.view, slot = view?.slots[c.slot];
   // Revision 2: the gesture loops of the sidecar; revision 3: goals of the persistent episode (use-surgical routes them).
@@ -90,35 +90,18 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     latest.current.c.setLivePose(null);
   }
 
-  function endStroke() {
+  /** One press, one command: the engine checks the stroke, chooses its end and powers the tool, or refuses, in the same tick. */
+  function beginStroke() {
     const s = live.current;
-    s.stroke?.controller.abort();
-    s.stroke = null;
-  }
-
-  // Query once per press. Cancel any old feed before reading the world. A late answer cannot
-  // move a hand after release, a new direction, a pause or a change of hand.
-  async function beginStroke() {
-    const s = live.current, {c, params} = latest.current;
-    endStroke();
-    const controller = new AbortController();
-    s.stroke = {controller};
     clearRequest();
-    if (s.owner) c.liveInput(steerIntent(c.slot, null, null, false, {}), s.owner.controller.signal, s.inputAt);
-    const settings = c.action('apply', params, liveLoopQuantumSeconds).parameters ?? {};
-    const result = await c.sandbox.cuttingStroke(c.slot as EpisodeSlot, settings, controller.signal);
-    if (s.stroke?.controller !== controller || !s.keys.has('Space') || latest.current.c.slot !== c.slot) return;
-    if (!result) return;
-    const travel = s.keys.has('KeyW') ? result.travelMm : Math.min(result.travelMm, result.firstMm + .25);
-    const position = result.start.map((v,i) => v + travel * result.axis[i]) as SurgicalPose['position'];
-    s.stroke.target = {position, quaternion: result.quaternion};
-    updateInput(performance.now(), 0, true);
+    s.stroke = s.keys.has('KeyW') ? 'feed' : 'touch';
+    publish(performance.now(), true);
   }
 
   function clearInput(keepMotionKeys = false) {
     const s = live.current;
     const drag = s.drag;
-    endStroke();
+    s.stroke = null;
     if (!keepMotionKeys) s.keys.clear();
     s.completedDrag = null;
     s.planarEndpoint = null;
@@ -153,7 +136,6 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const s = live.current, {c, params, canGrip, keys} = latest.current;
     const dirs = heldDirections(s.keys);
     if (s.owner?.controller.signal.aborted || s.owner?.finishing) return;
-    if (s.stroke && !s.stroke.target) return;
     if (!force && now < s.dwellAfter && !s.request && dirs.act) return;
     const grip = canGrip && s.keys.has(gripKey);
     const kind = grip ? 'grip' : 'steer';
@@ -172,6 +154,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       intent.velocityMmPerSecond = s.velocity;
       delete intent.target;
     }
+    if (apply && s.stroke && s.stroke !== 'dwell') intent.stroke = s.stroke;
     if (finish) intent.finishGesture = true;
     const key = JSON.stringify(intent);
     if (s.owner) {
@@ -254,12 +237,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const movedByPointer = s.dragPx.some(Boolean);
     if (s.stroke) {
       if (movedByPointer || s.wheel || dirs.planar.some(Boolean) || dirs.roll || dirs.axial < 0) {
-        endStroke();
+        s.stroke = null;
         s.rebase = true;
       } else {
-        if (!s.stroke.target) return;
-        const gap = steerGap(s.stroke.target, pose);
-        s.request = gap.mm < .001 && gap.deg < .01 ? null : s.stroke.target;
+        if (c.sandbox.strokeDone(c.slot as EpisodeSlot)) s.stroke = 'dwell';
         publish(now, force);
         return;
       }
@@ -436,7 +417,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (c.sandbox.native && slot.instrument === 'cusa' && !s.pivot && s.keys.has('Space') &&
         (event.code === 'Space' || event.code === 'KeyW') && !s.drag && !s.wheelAt &&
         [...s.keys].every(k => k === 'Space' || k === 'KeyW')) {
-      void beginStroke();
+      beginStroke();
       return;
     }
     if (event.code === 'Space') {
@@ -463,13 +444,13 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     }
     if (s.drag && event.code.startsWith('Shift')) s.drag.tilt = event.shiftKey;
     if (s.stroke && event.code === 'Space') {
-      endStroke();
+      s.stroke = null;
       clearRequest();
       s.rebase = true;
       releaseIfIdle();
       return;
     }
-    if (s.stroke && event.code === 'KeyW' && s.stroke.target) endStroke();
+    if (event.code === 'KeyW') s.stroke = null;
     if (event.code !== 'Space') { finishMotion(performance.now()); return; }
     s.gesture++;
     releaseIfIdle();

@@ -4,7 +4,7 @@ import {prepareLiquid} from './viewer/nativeLiquidJob.ts';
 // acknowledgements as `episodeInput` without waiting for answers, applies POSE and FIELD frames as they arrive and
 // hands the displayed view to the app. Nothing moves without a tick: the drawn hands are the newest POSE, the drawn
 // fields the newest applied FIELD message.
-import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
+import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type EpisodeInputEffect,type EpisodePose,episodeBinaryViewFields,episodeInstruments,episodeView,episodeViewFields,episodeWall,isSafetyTransition,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,
   type EpisodeCommand,type EpisodeGoal,type EpisodeInstruments,type EpisodeSlot,type EpisodeSlotGeometry,type SentCommand} from './surgical-episode.ts';
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
@@ -26,6 +26,8 @@ export interface EpisodeGoalEvent {revision:number;slot:string;goal:string;statu
   reason?:string|null}
 /** The engine's confirmation of a mailbox pause or resume (`paused`: the hands it released; `resumed`: no catch-up owed). */
 export interface EpisodeControlEvent {kind:'paused'|'resumed';revision:number;inputSeq:number|null;simulatedS:number|null;deactivated:string[]}
+/** What the engine decided about a powered stroke (`kind:'stroke'`): the pose range it cuts along, or why it powered nothing. */
+export type EpisodeStrokeAnswer={status:'stroke';start:number[];end:EpisodePose['position'];quaternion:EpisodePose['quaternion'];axis:number[];firstMm:number;travelMm:number}|{status:'refused';reason:string};
 export interface EpisodeRequestedView {revision:number;inputSeq:number;view?:Record<string,unknown>;error?:{code:string;message:string}}
 interface QueuedInput {command:EpisodeCommand;entry:SentCommand}
 interface SafetyTransition {entry:SentCommand;done:Promise<boolean>;settle:(ok:boolean)=>void;failed:boolean;
@@ -86,6 +88,7 @@ export class EpisodeRun {
   private readonly onView:(view:SurgicalView,pose:AcceptedPose|null,motionOnly:boolean)=>void;
   private readonly onPose:(pose:AcceptedPose)=>void;
   private readonly onGoal:(event:EpisodeGoalEvent)=>void;
+  private readonly onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;
   private readonly onControl?:(event:EpisodeControlEvent)=>void;
   private readonly onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;
   /** The newest engine effect rows by mailbox sequence (a refusal's reason lives here). Bounded. */
@@ -97,8 +100,8 @@ export class EpisodeRun {
   discarded=false;
   private readonly sandbox:boolean;
   constructor(options:{api:EpisodeApi;base:SurgicalView;sandbox?:boolean;onView:(view:SurgicalView,pose:AcceptedPose|null,motionOnly:boolean)=>void;onPose:(pose:AcceptedPose)=>void;
-    onGoal:(event:EpisodeGoalEvent)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
-    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onControl=options.onControl;this.onEffects=options.onEffects;
+    onGoal:(event:EpisodeGoalEvent)=>void;onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
+    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onStroke=options.onStroke;this.onControl=options.onControl;this.onEffects=options.onEffects;
     this.id=options.id??'surgical-'+crypto.randomUUID();
     this.sandbox=options.sandbox===true;
     this.measure=options.measure??true;
@@ -170,6 +173,11 @@ export class EpisodeRun {
   }
   /** The engine's effect row of a mailbox command, if it has arrived. */
   effectOf(seq:number|null){return seq===null?undefined:this.effectsBySeq.get(seq);}
+  /** The hand's stroke has reached the end the engine chose. */
+  strokeDone(slot:EpisodeSlot){
+    const sent=this.sender.lastGoal(slot);
+    return !!sent?.goal?.stroke&&sent.seq!==null&&this.outcomeBySequence.get(sent.seq)?.status==='done';
+  }
   get pendingSlotGeometry(){return [...this.geometryDirty.keys()];}
   private needSlotGeometry(name:string,revision:number,exchange=false){
     if(exchange){delete this.slotGeometry[name];this.geometryIntent.delete(name);}
@@ -423,6 +431,13 @@ export class EpisodeRun {
       if(this.viewEvent&&inputSeq<this.viewEvent.inputSeq)return;
       this.viewEvent={inputSeq,revision,...(error?{error}:{view})};
       this.resolveView();
+    }else if(kind==='stroke'){
+      if(live.slot==='left'||live.slot==='right'){
+        const answer=live.answer as EpisodeStrokeAnswer,sent=this.sender.lastGoal(live.slot);
+        // The sent goal gets the end the engine chose (its receipt may still be on the way), so the response meter knows where the tool was sent.
+        if(answer.status==='stroke'&&sent?.goal?.stroke&&(sent.seq===null||sent.seq===live.inputSeq))sent.goal={...sent.goal,pose:{position:answer.end,quaternion:answer.quaternion}};
+        this.onStroke?.(live.slot,answer);
+      }
     }else if(kind==='goal'){
       const event:EpisodeGoalEvent={revision:Number(live.revision),slot:String(live.slot),goal:String(live.goal),status:String(live.status),
         outcomeClass:typeof live.outcomeClass==='string'?live.outcomeClass:null,inputSeq:sequence(live.inputSeq),setSeq:sequence(live.setSeq),at:performance.now(),

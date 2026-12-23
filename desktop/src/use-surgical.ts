@@ -630,8 +630,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const reportGoal=(event:EpisodeGoalEvent,noPurchase=false)=>{
       const detail=episodeOutcomeText(event),message=noPurchase?'Accepted · No purchase.':detail;
       if(message)setEpisodeStatus(s=>s?{...s,message,last:{slot:event.slot,goal:event.goal,status:event.status,outcomeClass:event.outcomeClass}}:s);
-      // The Sandbox shows what a hand did on the hand's own card (a refusal in the engine's words), not on the status line.
-      if(current.current.sandbox!==false){
+      // The Sandbox shows what a hand did on the hand's own card (a refusal in the engine's words), not on the status line. A refused stroke is there already (onStroke).
+      if(current.current.sandbox!==false&&!event.reason?.startsWith('NO_CLEAR_STROKE')){
         const reason=event.reason??owner.run.effectOf(event.setSeq)?.noEffectReason??null;
         const instrument=owner.run.poses.newest?.slots[event.slot]?.instrument,toolEffect=current.current.result?.view.catalog.find(t=>t.id===instrument)?.effect;
         const note=goalNote({...event,reason},noPurchase,toolEffect);
@@ -717,6 +717,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           const hand=pose.slots[slot];
           reportGoal(event,!!hand&&!hand.held&&!hand.grip);
         }
+      },
+      onStroke:(slot,answer)=>{
+        if(!ownsEpisode(owner))return;
+        liveDetail('surgical-episode-stroke',{slot,answer,at:performance.now()});
+        setToolChange(slot,answer.status==='stroke'?null:{stage:null,to:'',message:`Cannot cut here. ${answer.reason}. Point nearby and press F.`});
       },
       onGoal:event=>{
         if(!ownsEpisode(owner))return;
@@ -1066,21 +1071,6 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(text&&reply?.status==='touching')contactNames.current[slot]={text,at:performance.now(),pos:[...hand.position],stiff:reply.contacts.some(c=>c.kind!=='soft')};
     liveDetail('surgical-episode-contact',{slot,contacts:reply?.status==='touching'?reply.contacts:null,text,restoreMs:reply?.status==='touching'?reply.clearance?.restoreMs??null:null,queryMs:reply?.status==='touching'?reply.clearance?.queryMs??null:null,askedMs:performance.now()-now,at:performance.now()});
     if(text&&handNotes.current.take(slot,{text,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
-  }
-  async function cuttingStroke(slot:EpisodeSlot,parameters:Record<string,number>,signal:AbortSignal){
-    const owner=episode.current,ask=current.current.api?.sandboxWorkingSite;
-    if(!owner||owner.run.log.started?.engine!=='native'||!ask)return null;
-    const hand=handNow(owner,slot),stale=staleSince();
-    if(!hand)return null;
-    const {amplitude,aspiration}=parameters;
-    const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,
-      stroke:{...(amplitude===undefined?{}:{amplitude}),...(aspiration===undefined?{}:{aspiration})}}).catch(()=>null);
-    if(signal.aborted||stale()||owner!==episode.current||owner.run.paused||owner.run.finished||toolBusy.current.has(slot))return null;
-    const answer=reply?.status==='stroke'?reply:null;
-    const reason=reply?.status==='refused'?reply.reason:'the engine could not check the stroke';
-    setToolChange(slot,answer?null:{stage:null,to:'',message:`Cannot cut here. ${reason}. Point nearby and press F.`});
-    liveDetail('surgical-episode-stroke',{slot,answer:reply,at:performance.now()});
-    return answer;
   }
   /** One tool sequence at a time: a request made while another hand is still moving says so on its card, never nothing. */
   function refuseBusy(slot:EpisodeSlot,to:string){
@@ -1455,7 +1445,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     playbackVersion,startPlayback,runPlayback,stopPlayback,showFlowTransfers,setShowFlowTransfers,setPlaybackDisplay,
     runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
-    sandbox:{cuttingStroke,native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
+    sandbox:{strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
       chooseTool,bring:bringHand,graspAtGrip,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},

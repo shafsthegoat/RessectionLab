@@ -579,7 +579,13 @@ class NativeEpisodeRunner:
         if command not in EPISODE_COMMANDS:
             raise ValueError('EPISODE_INVALID: command')
         if command == 'setGoal':
-            payload = {'goal': self._valid_goal(payload.get('goal'))}
+            goal, stroke = payload.get('goal'), None
+            if isinstance(goal, dict) and 'stroke' in goal:
+                stroke = goal['stroke']
+                goal = {**{key: value for key, value in goal.items() if key != 'stroke'}, 'pose': {'position': [0., 0., 0.], 'quaternion': [0., 0., 0., 1.]}}
+                if stroke not in ('touch', 'feed') or goal.get('kind') != 'move' or goal.get('apply') is not True:
+                    raise ValueError('EPISODE_GOAL_INVALID: stroke')
+            payload = {'goal': self._valid_goal(goal), **({'stroke': stroke} if stroke else {})}
         elif command == 'cancelGoal':
             if payload.get('slot') not in ('left', 'right'):
                 raise ValueError('EPISODE_INVALID: slot')
@@ -619,7 +625,7 @@ class NativeEpisodeRunner:
                 self._begin_stop(str(payload.get('reason') or 'Stopped.')[:200], seq)
                 return seq
             if command in ('setGoal', 'cancelGoal') and self._paused:
-                self._pymail.append((seq, 'refuseWhilePaused', {'command': command, **payload}, arrived))
+                self._pymail.append((seq, 'refuse', {'command': command, 'reason': 'EPISODE_PAUSED', **payload}, arrived))
                 self._python_entry(seq)
                 return seq
             if command in ('episodeAck', 'requestView'):
@@ -628,6 +634,9 @@ class NativeEpisodeRunner:
                     self._pymail = collections.deque(item for item in self._pymail if item[1] != 'requestView')
                 self._pymail.append((seq, command, payload, arrived))
                 self._python_entry(seq)
+                return seq
+            if 'stroke' in payload:
+                self._post_stroke(seq, payload['goal'], payload['stroke'], arrived)
                 return seq
             native = self._native_command(command, payload)
             if self._runner is None:
@@ -707,17 +716,48 @@ class NativeEpisodeRunner:
         """Post ``commands`` (one mailbox command's native commands) under the lock: sequences stay in order."""
         for command in commands:
             native = self._runner.post({k: v for k, v in command.items() if k != 'internal'})
-            self._seqmap[native] = seq
+            self._track(native, seq, arrived if command['command'] == 'setGoal' else None)
             if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
                 self._apply_only.add(native)
             if command['command'] == 'cancelGoal' and not command.get('internal'):
                 self._pending_cancels[native] = (seq, command['slot'])
             if command['command'] in ('pause', 'resume'):
                 self._pending_controls.append((native, 'paused' if command['command'] == 'pause' else 'resumed', seq))
-            if arrived is not None and command['command'] == 'setGoal':
-                self._arrivals[native] = arrived
-            self._entry_native.append(native)
-            self._entry_python.append(seq)
+
+    def _post_stroke(self, seq, goal, stroke, arrived):
+        """Under the lock: a powered stroke whose end the world chooses. At one tick boundary the native query checks it from the hand
+        as it is and either posts the move or powers nothing; the reason is then this input's outcome. The hand's old goal ends first,
+        so the pose the query was given is the pose it finds. A release sent after the press is applied after it (the same mailbox)."""
+        from . import physics_clearance
+        from .surgical_exposure_geometry import PROPERTY as EXPOSURE
+        slot, parameters, answer = goal['slot'], goal.get('parameters') or {}, None
+        began = time.perf_counter()
+        if self._runner is not None and self._publication is not None and self._publication.scene is not None:
+            self._post_native(seq, [{'command': 'cancelGoal', 'slot': slot, 'internal': True}], None)
+            dura = ((self._publication.engine.scene.properties.get(EXPOSURE) or {}).get('bodies') or {}).get('dura') or {}
+            outward = None if dura.get('outward') is None else np.asarray(dura['outward'], float)
+            try:
+                answer = physics_clearance.choose_stroke_native(self._runner, slot, parameters, outward, goal=_native_goal(goal), feed=stroke == 'feed')
+            except RuntimeError:   # the runner is stopping
+                pass
+        chosen, why, report = answer or (None, 'the engine could not check the stroke', {})
+        report['mailboxMs'] = round((time.perf_counter() - began) * 1e3, 2)   # the wait for the running tick and the query
+        if chosen is None:
+            self._pymail.append((seq, 'refuse', {'command': 'setGoal', 'goal': goal, 'reason': 'NO_CLEAR_STROKE: ' + why}, arrived))
+            self._python_entry(seq)
+        else:
+            self._track(report.pop('inputSeq'), seq, arrived)
+            chosen['end'] = report.pop('end')
+        self._pymail.append((seq, 'stroke', {'slot': slot, 'answer': {'status': 'stroke', **chosen, 'clearance': report} if chosen else
+                                             {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': report}}, None))
+
+    def _track(self, native, seq, arrived=None):
+        """Under the lock: native sequence ``native`` is mailbox sequence ``seq``."""
+        self._seqmap[native] = seq
+        if arrived is not None:
+            self._arrivals[native] = arrived
+        self._entry_native.append(native)
+        self._entry_python.append(seq)
 
     def _python_entry(self, seq):
         """A command the publisher serves: its input sequence counts as applied once every native command before it is."""
@@ -1161,19 +1201,21 @@ class _Publication:
                     self.publisher.ack(payload['revision'])
             elif command == 'requestView':
                 self._request_view(seq, payload['fields'])
-            elif command == 'refuseWhilePaused':
-                self._refuse_while_paused(seq, payload)
+            elif command == 'refuse':
+                self._refuse(seq, payload)
+            elif command == 'stroke':
+                self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'stroke', 'inputSeq': seq, **payload})
 
-    def _refuse_while_paused(self, seq, payload):
-        owner = self.owner
+    def _refuse(self, seq, payload):
+        owner, reason = self.owner, payload['reason']
         if payload['command'] == 'setGoal':
             slot, kind = payload['goal']['slot'], payload['goal']['kind']
         else:
             slot, kind = payload['slot'], 'cancel'
-        self._effects(None, [{'inputSeq': seq, 'slot': slot, 'status': 'refused', 'noEffectReason': 'EPISODE_PAUSED'}])
+        self._effects(None, [{'inputSeq': seq, 'slot': slot, 'status': 'refused', 'noEffectReason': reason}])
         self.emit({'schema': EPISODE_STREAM, 'episodeId': owner.episode_id, 'kind': 'goal', 'revision': self.revision,
-                   'slot': slot, 'goal': kind, 'status': 'refused', 'reason': 'EPISODE_PAUSED', 'inputSeq': seq,
-                   'setSeq': seq, **_goal_outcome('refused', 'EPISODE_PAUSED')})
+                   'slot': slot, 'goal': kind, 'status': 'refused', 'reason': reason, 'inputSeq': seq,
+                   'setSeq': seq, **_goal_outcome('refused', reason)})
 
     # -- a frame ----------------------------------------------------------------------------------------------------
     def _on_frame(self, frame, rows=None):

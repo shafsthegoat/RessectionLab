@@ -2419,12 +2419,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
             return py::bytes(bytes);
         })
         // The stroke query (stroke_query.hpp) on the tick thread at a tick boundary: ``axes`` (n, 3), ``quaternions`` (n, 4), ``tilts`` (n).
+        // With ``goal`` (a move) a clear stroke is also started at that boundary: the goal is posted with the chosen pose, ``travelMm``
+        // deep when ``feed`` is set, else a quarter of a millimetre past the first sample, ``inputSeq`` is its sequence and ``end`` its tip. It is an
+        // ordinary goal of the command log. Nothing is posted for any other answer.
         .def("stroke_query", [](Runner& r, const std::string& slot, const std::string& instrument, std::array<double, 3> position,
                                 std::array<double, 4> quaternion, std::array<double, 3> shaft, std::optional<double> amplitude,
                                 std::optional<double> aspiration,
                                 py::array_t<double, py::array::c_style | py::array::forcecast> axes,
                                 py::array_t<double, py::array::c_style | py::array::forcecast> quaternions,
-                                py::array_t<double, py::array::c_style | py::array::forcecast> tilts) {
+                                py::array_t<double, py::array::c_style | py::array::forcecast> tilts, py::object goal, bool feed) {
             StrokeRequest q;
             q.slot = parse_slot(slot);
             q.instrument = instrument;
@@ -2441,10 +2444,27 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 const double* o = quaternions.data() + 4 * i;
                 q.candidates.push_back({{a[0], a[1], a[2]}, {o[0], o[1], o[2], o[3]}, tilts.data()[i]});
             }
+            std::optional<Command> command;
+            if (!goal.is_none()) {
+                command.emplace();
+                command->kind = Command::Kind::SetGoal;
+                command->goal = parse_goal(goal);
+                if (command->goal.kind != GoalKind::Move) goal_invalid("stroke");
+            }
             StrokeAnswer a;
+            std::optional<std::int64_t> posted;
+            Vec3 end;
             {
                 py::gil_scoped_release release;
-                r.read_world([&](const World& w) { a = stroke_query(w, q); });
+                r.read_world([&](const World& w) {
+                    a = stroke_query(w, q);
+                    if (!command || a.status != StrokeAnswer::Status::Stroke) return;
+                    const auto& chosen = q.candidates[a.chosen];
+                    const double travel = feed ? a.travelMm : std::min(a.travelMm, a.firstMm + .25);
+                    command->goal.pose = {a.position + travel * chosen.axis, chosen.quaternion};
+                    end = command->goal.pose.position;
+                    posted = r.post(std::move(*command));
+                });
             }
             static const char* const status[] = {"stroke", "refused", "stale", "ambiguous"};
             py::dict d;
@@ -2458,8 +2478,13 @@ PYBIND11_MODULE(_physics_cpp, m) {
             d["cells"] = a.cells; d["builtCells"] = a.builtCells; d["points"] = a.points; d["gathers"] = a.gathers;
             d["steps"] = a.steps; d["axesTried"] = a.axesTried; d["ms"] = a.ms;
             d["phaseMs"] = std::vector<double>(a.phaseMs, a.phaseMs + 5);
+            if (posted) {
+                d["inputSeq"] = *posted;
+                d["end"] = xyz(end);
+            }
             return d;
-        })
+        }, py::arg("slot"), py::arg("instrument"), py::arg("position"), py::arg("quaternion"), py::arg("shaft"), py::arg("amplitude"),
+           py::arg("aspiration"), py::arg("axes"), py::arg("quaternions"), py::arg("tilts"), py::arg("goal") = py::none(), py::arg("feed") = false)
         // The way query (way_query.hpp) on the tick thread at a tick boundary.
         .def("way_query", [](Runner& r, const std::string& slot, std::array<double, 3> start, std::array<double, 3> axis, std::array<double, 4> quaternion,
                              double length, double step, double tool_margin, double block, double touch, bool soft_yields, bool deformed) {

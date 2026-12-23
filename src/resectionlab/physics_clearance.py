@@ -1287,12 +1287,13 @@ def choose_stroke(scene, world, slot, labels, parameters, outward=None):
     return None, reason or 'no tissue the cutter can fragment is within reach'
 
 
-def choose_stroke_native(runner, slot, parameters, outward=None, attempts=4):
+def choose_stroke_native(runner, slot, parameters, outward=None, attempts=4, goal=None, feed=False):
     """``choose_stroke`` answered by the native world itself, on its tick thread at a tick boundary (``Runner.stroke_query``): no copy of the
     world is made. The candidate axes are made here, with NumPy, from the hand's pose in the newest frame; the world answers ``stale`` with
     its pose when the hand has moved since, and the axes are made again (``attempts`` times). Returns ``(answer, reason, report)`` with the answer
     of ``choose_stroke`` and a report of the call, or ``None`` when the world cannot answer (no entry point, an answer within a nanometre of a
-    decision, or a hand that keeps moving): the caller then restores a copy and asks ``choose_stroke``."""
+    decision, or a hand that keeps moving): the caller then restores a copy and asks ``choose_stroke``. With ``goal`` the world also starts a
+    clear stroke at that boundary (``Runner.stroke_query``); the report then has the goal's native ``inputSeq`` and its ``end``."""
     if not hasattr(runner, 'stroke_query'):
         return None
     amplitude, aspiration = parameters.get('amplitude'), parameters.get('aspiration')
@@ -1308,9 +1309,11 @@ def choose_stroke_native(runner, slot, parameters, outward=None, attempts=4):
         quaternions = [quaternion_about(axis, quaternion) for axis, _ in tried]
         answer = runner.stroke_query(slot, instrument, position, quaternion, shaft.tolist(),
                                      None if amplitude is None else float(amplitude), None if aspiration is None else float(aspiration),
-                                     np.array([axis for axis, _ in tried]), np.array(quaternions), np.array([float(tilt) for _, tilt in tried]))
+                                     np.array([axis for axis, _ in tried]), np.array(quaternions), np.array([float(tilt) for _, tilt in tried]),
+                                     *(() if goal is None else (goal, feed)))
         report = {'nativeMs': round(answer['ms'], 2), 'attempts': attempt + 1, 'cells': answer['cells'], 'builtCells': answer['builtCells'],
-                  'gathers': answer['gathers'], 'steps': answer['steps'], 'axesTried': answer['axesTried'], 'phaseMs': [round(v, 2) for v in answer['phaseMs']]}
+                  'gathers': answer['gathers'], 'steps': answer['steps'], 'axesTried': answer['axesTried'], 'phaseMs': [round(v, 2) for v in answer['phaseMs']],
+                  **({'inputSeq': answer['inputSeq'], 'end': list(answer['end'])} if 'inputSeq' in answer else {})}
         if answer['status'] == 'stale':
             instrument, position, quaternion = answer['instrument'], list(answer['position']), list(answer['quaternion'])
             continue

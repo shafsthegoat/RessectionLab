@@ -347,6 +347,8 @@ test('controls map to goals: held input, panel actions, refusals shown by outcom
   assert.deepEqual(goalOfIntent({kind:'steer',slot:'right',target:pose,apply:true,parameters:{amplitude:.5}}),
     {kind:'move',slot:'right',pose,apply:true,parameters:{amplitude:.5}});
   assert.deepEqual(goalOfIntent({kind:'steer',slot:'left',target:null,apply:true,parameters:{}}),{kind:'apply',slot:'left',parameters:{}});
+  assert.deepEqual(goalOfIntent({kind:'steer',slot:'right',target:null,holdPosition:true,apply:true,stroke:'feed',speedMmPerSecond:5,parameters:{amplitude:.5}}),
+    {kind:'move',slot:'right',stroke:'feed',apply:true,speedMmPerSecond:5,parameters:{amplitude:.5}},'the engine chooses where a stroke ends');
   assert.equal(goalOfIntent({kind:'steer',slot:'left',target:null,apply:false,parameters:{}}),null);      // still: no goal
   assert.equal(goalOfIntent({kind:'grip',slot:'left',target:null,parameters:{aspiration:.5}}),null);
   assert.deepEqual(goalOfIntent({kind:'grip',slot:'left',target:pose,parameters:{aspiration:.5}}),
@@ -755,6 +757,30 @@ test('a paused or resumed event reaches the owner with the engine clock and the 
   event({id:'episode-t',event:'live',live:{kind:'resumed',revision:9,inputSeq:5}});
   assert.deepEqual(seen,[{kind:'paused',revision:9,inputSeq:4,simulatedS:.225,deactivated:['right','bogus']},
     {kind:'resumed',revision:9,inputSeq:5,simulatedS:null,deactivated:[]}],'another episode\'s event is not ours');
+  run.stop();finish({status:'stopped',stateId:'s1'});await done;
+});
+
+test('a powered stroke learns the end the engine chose and is done when its goal is; a refusal reaches the owner',async()=>{
+  const answers=[],posted=[];let event,finish;
+  const api={surgicalEpisode:()=>new Promise(r=>{finish=r;}),episodeInput:async a=>{posted.push(a);return {episodeId:a.episodeId,accepted:true,inputSeq:posted.length};},
+    onEvent:cb=>{event=cb;return()=>{};},onStream:()=>()=>{}};
+  const run=new EpisodeRun({api,base:{stateId:'s0',removed:[],slots:{}},id:'episode-t',onView(){},onPose(){},onGoal(){},onStroke:(slot,a)=>answers.push([slot,a.status])});
+  const live=e=>event({id:'episode-t',event:'live',live:e}),goal={kind:'move',slot:'right',stroke:'touch',apply:true,parameters:{}};
+  const done=run.run('case','s0','branch');
+  live({kind:'started'});
+  run.goals({right:goal});
+  live({kind:'stroke',inputSeq:1,slot:'right',answer:{status:'stroke',end:[0,0,1],quaternion:[0,0,0,1]}});
+  await new Promise(setImmediate);
+  assert.deepEqual(run.log.sent[0].goal.pose,{position:[0,0,1],quaternion:[0,0,0,1]});
+  assert.equal(run.goals({right:goal}).length,0,'the same press is not sent again');
+  assert.equal(run.strokeDone('right'),false);
+  live({kind:'goal',revision:4,slot:'right',goal:'move',status:'done',outcomeClass:'accepted',inputSeq:1,setSeq:1});
+  assert.equal(run.strokeDone('right'),true);
+  run.goals({right:{...goal,stroke:'feed'}});
+  await new Promise(setImmediate);
+  assert.equal(run.strokeDone('right'),false,'a deeper feed is a new stroke');
+  live({kind:'stroke',inputSeq:2,slot:'right',answer:{status:'refused',reason:'a vessel is in the way'}});
+  assert.deepEqual(answers,[['right','stroke'],['right','refused']]);
   run.stop();finish({status:'stopped',stateId:'s1'});await done;
 });
 

@@ -192,7 +192,9 @@ export interface EpisodePose {position:[number,number,number];quaternion:[number
 /** A goal (surgical_episode_loop.validate_goal); `pose` for place and move, `velocityMmPerSecond` for steer. */
 export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'release'|'activate'|'deactivate'|'withdraw'|'exchange'|'grasp'|'extract'|'letGo';
   slot:EpisodeSlot;pose?:EpisodePose;velocityMmPerSecond?:[number,number,number];apply?:boolean;parameters?:Record<string,number>;
-  speedMmPerSecond?:number;angularDegPerSecond?:number;pivot?:[number,number,number]|null;seconds?:number;distanceMm?:number;instrument?:string}
+  speedMmPerSecond?:number;angularDegPerSecond?:number;pivot?:[number,number,number]|null;seconds?:number;distanceMm?:number;instrument?:string;
+  /** A `move` without a pose: the engine checks the stroke in the applying tick and chooses its end, or refuses it. */
+  stroke?:'touch'|'feed'}
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
   |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string}|{command:'pauseEpisode'}|{command:'resumeEpisode'};
 export interface SentCommand {seq:number|null;at:number;inputAt:number;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
@@ -967,6 +969,9 @@ export function goalOfIntent(intent:Intent):EpisodeGoal|null|undefined{
   const parameters=intent.parameters??{};
   const suction=intent.kind==='grip';
   if(!suction&&intent.kind!=='steer'&&intent.kind!=='pose')return undefined;
+  if(intent.stroke)return {kind:'move',slot,stroke:intent.stroke,apply:true,parameters,
+    ...(intent.speedMmPerSecond!==undefined?{speedMmPerSecond:intent.speedMmPerSecond}:{}),
+    ...(intent.angularDegPerSecond!==undefined?{angularDegPerSecond:intent.angularDegPerSecond}:{})};
   if(intent.velocityMmPerSecond)return {kind:'steer',slot,velocityMmPerSecond:intent.velocityMmPerSecond,
     speedMmPerSecond:intent.speedMmPerSecond,apply:!suction&&!!intent.apply,parameters};
   if(intent.target&&!intent.holdPosition)return {kind:'move',slot,pose:poseOf(intent.target),apply:!suction&&!!intent.apply,parameters,
