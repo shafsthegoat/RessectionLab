@@ -20,6 +20,10 @@ It supersedes older instructions to keep obsolete material in the tracked tree.
   Verify restoration and independent durable preservation before removal. Keep
   scientific failures, exclusions and provenance inspectable there. Ordinary
   dead code needs a normal reversible Git deletion, not a permanent legacy tree.
+- Whoever supersedes a script, launcher, experiment or guide removes it in the same change. Before deleting, check
+  imports, bare-name loads (`import_module("name")`), path strings, shared test fixtures and
+  `rg --no-ignore` over `artifacts/` and `manifests/`; then run `pytest --collect-only` and the affected tests.
+- Status pages state what is true now. Replace outdated status instead of appending dated history.
 - At branch/milestone closeout, remove or archive material whose active purpose
   ended. Review newly tracked files and `git diff --stat` before committing; clean
   up alongside the work rather than postponing another large repository purge.

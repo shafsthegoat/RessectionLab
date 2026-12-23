@@ -5,21 +5,17 @@ evaluator task. They do not assert equal actor/search representation bandwidth.
 """
 from copy import deepcopy
 from dataclasses import asdict, replace
-from hashlib import sha256
-import json
 
 import numpy as np
 import pytest
 
 from resectionlab.core import semantic_digest
-from resectionlab.experimental_capsule_cache import ExactCapsuleCoverCache, inject_native_capsule_cache
 from resectionlab.geometry import AccessWindow, ToolGeometry
 from resectionlab.native_proposals import NominalCavityProposalConfig
 from resectionlab.native_resection import NativeResectionConfig, NativeResectionEngine
 from resectionlab.native_spatial_task import NativeSpatialTask, make_native_opening_task, OPENING_TOOLS
 from resectionlab.native_spatial_evaluation import evaluate_native_spatial_episode
 from resectionlab.observed_search import observed_beam_search
-from resectionlab.patient_planning_evaluation import evaluate_sealed_annotation_plans
 from resectionlab.persistent_passive import make_passive_development_task, MOVE, INSPECT
 
 
@@ -58,36 +54,6 @@ def stable_cost(cost):
             if 'seconds' not in key and 'timing' not in key}
 
 
-def test_swap_private_reference_cannot_change_public_previews_cache_or_nominal_rewards(monkeypatch):
-    tasks = pair()
-    assert tasks[0].case.reference_hash != tasks[1].case.reference_hash
-    assert tasks[0].case.source_hash == tasks[1].case.source_hash
-    original = NativeResectionEngine.preview_stroke
-    logs = []
-    def preview(self, *args, **kwargs):
-        result = original(self, *args, **kwargs)
-        logs.append((args[0], tuple(np.asarray(args[1]).tolist()),
-            tuple(np.asarray(kwargs['entry_mm']).tolist()), result.feasible, result.reason,
-            result.removed_indices_native.tolist(), result.contact_indices_native.tolist(),
-            [step.to_dict() for step in result.microsteps], result.geometry_unknowns))
-        return result
-    monkeypatch.setattr(NativeResectionEngine, 'preview_stroke', preview)
-    evidence = []
-    for rich in tasks:
-        nominal = rich.planning_clone()
-        cache = ExactCapsuleCoverCache(nominal._config, max_payload_bytes=1024**2)
-        logs.clear()
-        with inject_native_capsule_cache(cache):
-            snapshots = [public_snapshot(nominal)]
-            rewards = []
-            for step in range(2):
-                result = nominal.step(opening(nominal, step))
-                rewards.append((result.reward, result.info))
-                snapshots.append(public_snapshot(nominal))
-        stats = {k: v for k, v in cache.stats().items() if not k.endswith('_seconds')}
-        evidence.append((snapshots, rewards, list(logs), stats))
-    assert evidence[0] == evidence[1]
-    assert evidence[0][3]['hits'] > 0 and evidence[0][3]['calls'] > 0
 
 
 def test_same_bounded_search_and_stop_under_private_swap():
@@ -172,41 +138,8 @@ def bundle(tmp_path):
     return path, record, reference
 
 
-@pytest.mark.parametrize('mutation', ['last_seal', 'last_incomplete', 'last_pose', 'last_audit'])
-def test_all_methods_complete_before_private_callback(tmp_path, mutation):
-    path, record, reference = bundle(tmp_path)
-    row = record['plans'][-1]
-    if mutation == 'last_seal': row['plan_seal'] = 'wrong'
-    elif mutation == 'last_incomplete':
-        row['plan']['max_steps'] = 3
-        row['plan_seal'] = semantic_digest(row['plan'])
-    elif mutation == 'last_pose':
-        pose = row['replayed_history'][0]['tip_mm']
-        row['replayed_history'][0]['tip_mm'] = [pose[0] + 1, *pose[1:]]
-    else: row['independent_geometry']['accepted'] = False
-    path.write_text(json.dumps(record))
-    calls = []
-    with pytest.raises(ValueError):
-        evaluate_sealed_annotation_plans(path, expected_sha256=sha256(path.read_bytes()).hexdigest(),
-            load_reference=lambda: calls.append(1) or reference)
-    assert calls == []
 
 
-def test_private_annotation_swap_only_changes_postseal_scores(tmp_path, monkeypatch):
-    path, record, reference = bundle(tmp_path)
-    path.write_text(json.dumps(record)); digest = sha256(path.read_bytes()).hexdigest()
-    def forbidden(*args, **kwargs): raise AssertionError('planner called after private load')
-    monkeypatch.setattr(NativeSpatialTask, 'planning_clone', forbidden)
-    monkeypatch.setattr(NativeSpatialTask, 'step', forbidden)
-    reports = []
-    for positive in (False, True):
-        reference['mask'][4, 4, 1] = positive
-        reports.append(evaluate_sealed_annotation_plans(path, expected_sha256=digest,
-            load_reference=lambda: reference))
-    assert sha256(path.read_bytes()).hexdigest() == digest
-    assert [r['plan_seal'] for r in reports[0]['methods']] == [r['plan_seal'] for r in reports[1]['methods']]
-    assert all(not r['contacts']['whole_tool']['annotated_positive_encounter'] for r in reports[0]['methods'])
-    assert all(r['contacts']['whole_tool']['annotated_positive_encounter'] for r in reports[1]['methods'])
 
 
 def test_current_passive_protocol_hidden_status_only_revealed_on_acquire():

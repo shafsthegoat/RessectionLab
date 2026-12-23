@@ -42,7 +42,6 @@ retain their own package identities; they were not repeated in full on
 `c09ee50`. Later feature-unit learning and the experimental RAW-only axis
 adapter, preflight and one-update pilot are not bundled. Their results or
 validation must not be attributed to this app.
-[Experimental axis scope](native-axis-preflight.md).
 
 Supported uses are local inspection of MRI and source annotations, comparison
 of declared complete-tool routes, inspection of unreviewed evidence proposals,

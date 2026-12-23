@@ -3,8 +3,6 @@ from dataclasses import replace
 from io import BytesIO
 import json
 import warnings
-import importlib.util
-from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import nibabel as nib
@@ -231,29 +229,3 @@ def test_small_affine_scale_drift_accumulates_across_physical_grid(registered_fi
     with pytest.raises(ValueError, match="physical frame"):
         replace(case, prior_proposals={changed.proposal_id: changed})
 
-
-@pytest.mark.parametrize("kind", ["existing_file", "dangling_symlink"])
-def test_cli_preserves_existing_output_before_import(registered_fixture, tmp_path, monkeypatch, kind):
-    _, kwargs, _ = registered_fixture
-    script = Path(__file__).resolve().parents[1] / "scripts/attach_prior_proposals.py"
-    spec = importlib.util.spec_from_file_location("attach_prior_proposals", script)
-    cli = importlib.util.module_from_spec(spec); spec.loader.exec_module(cli)
-    destination = tmp_path / "keep.ressectionlab"
-    if kind == "existing_file":
-        destination.write_bytes(b"existing immutable artifact")
-    else:
-        destination.symlink_to(tmp_path / "absent.ressectionlab")
-    arguments = [str(script), "--case", str(tmp_path / "case.ressectionlab"), "--output", str(destination)]
-    for option, key in (("registration-directory", "registration_directory"), ("source-cache-directory", "source_cache_directory"),
-                        ("prior-manifest", "prior_manifest_path"), ("source-image", "source_image_path"),
-                        ("registration-image", "registration_image_path"), ("lesion", "lesion_path")):
-        arguments.extend(["--" + option, str(kwargs[key])])
-    monkeypatch.setattr("sys.argv", arguments)
-    monkeypatch.setattr(cli, "load_case", lambda _: pytest.fail("Existing output must fail before input loading"))
-    with pytest.raises(SystemExit) as error:
-        cli.main()
-    assert error.value.code == 2
-    if kind == "existing_file":
-        assert destination.read_bytes() == b"existing immutable artifact"
-    else:
-        assert destination.is_symlink() and not destination.exists()

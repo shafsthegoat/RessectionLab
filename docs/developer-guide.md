@@ -161,17 +161,6 @@ been performed. See [dependency validation](dependency-lock-separation.md)
 for the import checks and their limits. Mac packaging remains a separate
 acceptance gate for each complete app snapshot.
 
-Only when reproducing the historical Qt prototype, additionally use:
-
-```sh
-.venv/bin/python -m pip install -r requirements-legacy-qt-lock.txt
-```
-
-That optional file includes the default lock plus the five pinned Qt/VTK
-packages. The older `scripts/build_macos.py` and `scripts/launch_app.sh` use
-that historical interface; the current Electron commands are below. Historical
-Qt worker tests skip when the optional toolkit is absent.
-
 For the current desktop interface, install Node and pnpm, then run:
 
 ```sh

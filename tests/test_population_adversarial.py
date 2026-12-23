@@ -3,26 +3,20 @@ from __future__ import annotations
 
 from dataclasses import replace
 import hashlib
-import importlib.util
 import json
 from pathlib import Path
-import sys
 
 import pytest
 import torch
 
 from resectionlab import learning
 from resectionlab.learning import TrainingConfig, load_policy, policy_hash, train_patient_policy
-from resectionlab.population_learning import (PopulationIdentity, _cohort_record, feature_schema,
-    load_frozen_population_policy, make_analytic_population_fixture, train_population_policy,
-    validate_population_checkpoint)
-from resectionlab.simulation import SequentialSimulator
+from resectionlab.population_learning import (
+    PopulationIdentity, _cohort_record, feature_schema, make_analytic_population_fixture, train_population_policy,
+    validate_population_checkpoint,
+)
 from resectionlab.worlds import WorldRole, generate_partitions
 
-spec = importlib.util.spec_from_file_location("population_audit_runner", Path(__file__).parents[1] / "scripts/run_patient_learning.py")
-runner = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = runner
-spec.loader.exec_module(runner)
 
 
 def small_config(**changes):
@@ -92,53 +86,8 @@ def test_population_feature_order_and_undeclared_aliases_cannot_be_silently_acce
         validate_population_checkpoint(checkpoint, **expected)
 
 
-def test_frozen_arm_cannot_construct_optimizer_or_create_gradients(shared, monkeypatch):
-    _, factory, target, checkpoint, trained = shared
-    policy = load_frozen_population_policy(checkpoint, **validation(factory, target))
-    assert all(not parameter.requires_grad and parameter.grad is None for parameter in policy.parameters())
-    original_hash = policy_hash(policy)
-    original_bytes = checkpoint.read_bytes()
-    simulator = factory()
-    partitions = generate_partitions(simulator.case_hash, simulator.config.world_generator, 101,
-        optimization=2, selection=2, final_evaluation=2, stress=2)
-
-    def forbidden_optimizer(*_args, **_kwargs):
-        raise AssertionError("Frozen inference attempted to construct an optimizer")
-
-    monkeypatch.setattr(torch.optim, "Adam", forbidden_optimizer)
-    report, actions = runner.frozen_population_rollouts(factory, policy, partitions.selection,
-        small_config(), cancelled=lambda: False)
-    assert report["gradient_steps"] == report["optimization_environment_steps"] == 0
-    assert report["selection_panel_complete"] is True
-    assert report["selection_environment_steps"] >= len(partitions.selection.seeds)
-    assert actions and actions[-1] == "STOP"
-    assert report["pretraining_cost_accounted_separately"] is True
-    assert trained["provenance"]["offline_pretraining"]["gradient_steps"] == 4
-    assert policy_hash(policy) == original_hash
-    assert checkpoint.read_bytes() == original_bytes
-    assert all(parameter.grad is None for parameter in policy.parameters())
 
 
-def test_frozen_selection_refuses_wrong_world_binding_and_changing_models(shared):
-    _, factory, target, checkpoint, _ = shared
-    policy = load_frozen_population_policy(checkpoint, **validation(factory, target))
-    simulator = factory()
-    partitions = generate_partitions(simulator.case_hash, simulator.config.world_generator, 101,
-        optimization=2, selection=2, final_evaluation=2, stress=2)
-    wrong_case = replace(partitions.selection, case_hash="synthetic-another-case")
-    with pytest.raises(ValueError, match="case"):
-        runner.frozen_population_rollouts(factory, policy, wrong_case, small_config(), cancelled=lambda: False)
-    calls = {"count": 0}
-
-    def changing_factory():
-        calls["count"] += 1
-        base = factory()
-        if calls["count"] > 1:
-            return SequentialSimulator(replace(base.config, reward=replace(base.config.reward, action_cost=.5)))
-        return base
-
-    with pytest.raises((ValueError, RuntimeError), match="model"):
-        runner.frozen_population_rollouts(changing_factory, policy, partitions.selection, small_config(), cancelled=lambda: False)
 
 
 def test_adaptation_copies_exact_shared_weights_with_fresh_optimizer_and_full_online_limits(shared, tmp_path):
@@ -192,25 +141,6 @@ def test_numerical_source_change_during_shared_updates_withholds_checkpoint(tmp_
     assert not (tmp_path / "source-mutated/population.pt").exists()
 
 
-def test_interrupted_frozen_selection_never_retains_a_partial_panel_candidate(shared):
-    _, factory, target, checkpoint, _ = shared
-    policy = load_frozen_population_policy(checkpoint, **validation(factory, target))
-    simulator = factory()
-    partitions = generate_partitions(simulator.case_hash, simulator.config.world_generator, 101,
-        optimization=2, selection=2, final_evaluation=2, stress=2)
-    calls = {"count": 0}
-
-    def stop_after_first_world():
-        calls["count"] += 1
-        return factory()
-
-    report, actions = runner.frozen_population_rollouts(stop_after_first_world, policy,
-        partitions.selection, small_config(), cancelled=lambda: calls["count"] >= 2)
-    assert len(report["selection_returns"]) == 1
-    assert report["selection_environment_steps"] > 0
-    assert report["selection_panel_complete"] is False
-    assert report["selection_return"] is None
-    assert actions == ()
 
 
 def test_clinical_patient_identity_cannot_be_relabeled_as_synthetic_by_zero_patient_count(shared):

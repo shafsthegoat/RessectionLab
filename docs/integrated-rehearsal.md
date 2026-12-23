@@ -112,11 +112,8 @@ report is `outputs/integrated-rehearsal-v1/telemetry-policy-comparison/telemetry
 This descriptive replay adds no policy choices or optimizer updates. Its 61
 verification calls and 50.934 seconds are separate from the pilot's runner cost.
 
-The bounded [learning pilot](surgical-pilot.md) uses the existing RL wrapper and
-the same verified execution engine. Its report retains all seeds and baselines,
-actual optimizer updates, setup harm, wall time and blocking conditions. Useful
-learned two-instrument control remains an unmet criterion when the supplied task
-has no supported second-instrument effect.
+Useful learned two-instrument control remains an unmet criterion when the supplied task has no supported
+second-instrument effect.
 
 The [completed pilot result](../artifacts/surgical-pilot-v1/RESULT.md) records
 12 real updates over three seeds and six exact final replays. Learned assessment

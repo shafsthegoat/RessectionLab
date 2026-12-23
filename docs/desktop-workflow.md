@@ -1037,8 +1037,7 @@ Choose a feasible route **A**, open **Refine**, and select **Check modeled cutti
 The historical **Learning budget**, **Seed**, and **Freeze assumptions & train**
 flow is currently guarded off at the patient-training bridge. Earlier snapshots
 performed fixed-world prototype updates, but those historical checks do not enable
-patient learning in this build. Current generated learning and its actual results
-are described in the [opening-task guide](native-opening-learning.md).
+patient learning in this build.
 
 ## Execute a generated sequential episode
 

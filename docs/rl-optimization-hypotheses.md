@@ -1,6 +1,6 @@
 # RL optimization hypotheses and decision criteria
 
-Reviewed October 4, 2026: `spatial_policy.py`, `spatial_task.py`, the spatial
+Reviewed October 4, 2026: the then-current spatial policy and task (now retired), the spatial
 observation contract and existing surgical/encoder evidence notes. This is a
 focused interpretation of primary literature, not a novelty review, new study
 declaration or claim of state-of-the-art performance. No training ran for this

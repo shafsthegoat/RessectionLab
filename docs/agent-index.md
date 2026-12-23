@@ -99,12 +99,12 @@ it through. Dated run and audit records describe the revision and inputs they ex
 - Surface quality: [local surface audits](local-surface-audits.md), [local surface filter](local-surface-filter.md)
 
 **Planning, search and RL**
-- [Surgical RL environment](surgical-rl-environment.md), [RL readiness](rl-readiness.md), [bounded RL pilot](surgical-pilot.md). Owner decision of November 30, 2026: no RL training for the real-time engine goal. The [wall-stop v1 result](rl-readiness.md#wall-stop-skill-experiment-harness) is recorded as degenerate.
+- [Surgical RL environment](surgical-rl-environment.md), [RL readiness](rl-readiness.md). Owner decision of November 30, 2026: no RL training for the real-time engine goal. The [wall-stop v1 result](rl-readiness.md#wall-stop-skill-experiment-harness) is recorded as degenerate.
 - [Operator observation and hidden truth](rl-observation-gap.md#operator-observation-and-hidden-truth-november-30), [membership harm accounting](functional_evidence.md#stimulation-mapping-estimate-and-structure-aware-harm-functionalmappingv1), [two corridors under sampled hidden truth](approach-comparison-checkpoint.md#two-corridors-under-sampled-hidden-truth-november-30-2026)
 - [Generated sequential benchmark](generated-sequential-benchmark.md), [sequential milestone results](sequential-milestone-results.md) and [execution record](sequential-milestone-execution.md), [canonical endpoint](canonical-endpoint-control-execution.md)
 - [Consequence comparison](consequence-comparison.md), [joint corridor/sector strategies](joint-anatomy-strategies.md), [sector strategies](sector-strategies.md), [coordinated burring](coordinated-burring.md), [planning budget](planning-budget.md)
 - Research framing: [RL optimization hypotheses](rl-optimization-hypotheses.md), [clinical inputs and RL utility](rl-clinical-inputs-and-utility.md), [observation gap](rl-observation-gap.md), [neurological outcome contract](neurological-outcome-contract.md) and [limits](neurological-outcome-inference-limits.md)
-- Earlier native-task learning: [native simulation](native-simulation.md), [native spatial task](native-spatial-task.md), [native opening learning](native-opening-learning.md), `docs/native-axis-*`
+- Earlier native-task learning: [native simulation](native-simulation.md), [native spatial task](native-spatial-task.md)
 
 **Clinical and product research**
 - [Glioma operative research dossier](glioma-operative-research-dossier.md), [clinical feasibility review](glioma-simulation-clinical-feasibility-review.md), [operative workflow model](operative-workflow-model.md), [patient position model](patient-position-model.md)

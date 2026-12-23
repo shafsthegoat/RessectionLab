@@ -286,7 +286,7 @@ def render_registration_qc(patient_path: str | Path, template_path: str | Path,
     """Render patient MRI with candidate template contours; preserve failed rows in JSON."""
     import matplotlib.pyplot as plt
     from scipy.ndimage import affine_transform
-    from .app.reslice import sample_slice, slice_geometry
+    from .reslice import sample_slice, slice_geometry
 
     if file_sha256(patient_path) != report["patient_sha256"] or file_sha256(template_path) != report["template_sha256"]:
         raise ValueError("Registration QC sources differ from saved run hashes")

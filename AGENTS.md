@@ -33,6 +33,8 @@ constraints and evaluation. It is a research prototype, not a medical device.
   physical model is an opt-in, versioned declaration recorded in the state, such
   as `steppingRevision`, `removalField`, `fluidLawRevision` or a
   `closureReadiness` revision. Recordings without it must replay unchanged.
+- Leave no clutter: remove what your change supersedes, keep generated runs, logs, snapshots and captures out of Git, and
+  replace stale status instead of appending. Check consumers first ([cleanup rules](CONTRIBUTING.md)).
 - The primary checkout is shared by several agents. Stage and commit only
   explicit paths (`git add <paths>`, then check `git diff --cached --stat`).
   Never stash, switch branches or reset another agent's work.

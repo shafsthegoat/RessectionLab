@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from resectionlab.app.reslice import (
+from resectionlab.reslice import (
     PLANE_AXES, ras_affine, sample_slice, slice_geometry, window_to_rgb, world_bounds,
 )
 

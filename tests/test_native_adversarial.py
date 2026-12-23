@@ -4,67 +4,22 @@ Source-grid geometry, active-tool containment, and accounting must agree. A
 previously stored certificate must not excuse changed replay data or source mass.
 """
 
-from copy import deepcopy
 import warnings
 
 import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from resectionlab.app.refinement import replay_artifact_hash, validate_replay
-from resectionlab.core import CaseData, SourceRef
 from resectionlab.geometry import AccessWindow, ToolGeometry
 from resectionlab.native_resection import NativeResectionConfig, NativeResectionEngine
 from resectionlab.native_simulation import NativeSequentialSimulator
 from resectionlab.worlds import WorldGeneratorConfig
 
 
-def _accounting_case_and_replay():
-    target = np.zeros((4, 4, 4), bool)
-    target[1, 1, 1] = True
-    case = CaseData(
-        "native-accounting-fixture", np.ones(target.shape), {"enhancing": target},
-        np.eye(4), (SourceRef("synthetic", "synthetic://native-accounting", provenance="simulated"),),
-        brain_mask=np.ones(target.shape, bool),
-    )
-    replay = {
-        "case_hash": case.semantic_hash, "role": "selection", "final_evaluation": False,
-        "independent_certificate": {"feasible": True},
-        "native_removal_audit": {"feasible": True}, "source_block_size": 1,
-        "shape": list(target.shape), "affine": case.affine.tolist(),
-        "metrics": {
-            "history": [{"removed_indices": [[1, 1, 1]], "target_removed_mm3": 1.0, "normal_removed_mm3": 0.0}],
-            "simulated_removed_target_volume_mm3": 1.0,
-            "simulated_removed_normal_volume_mm3": 0.0,
-            "modeled_residual_target_volume_mm3": 0.0,
-        },
-    }
-    replay["artifact_hash"] = replay_artifact_hash(replay)
-    return case, replay
 
 
-@pytest.mark.parametrize("tampering", ["history_only", "consistent_but_impossible_totals"])
-def test_selection_replay_cannot_display_unsupported_source_volume(tampering):
-    case, replay = _accounting_case_and_replay()
-    assert validate_replay(case, replay)
-    changed = deepcopy(replay)
-    changed["metrics"]["history"][0]["target_removed_mm3"] = 1e9
-    if tampering == "consistent_but_impossible_totals":
-        changed["metrics"]["simulated_removed_target_volume_mm3"] = 1e9
-    changed["artifact_hash"] = replay_artifact_hash(changed)
-    with pytest.raises(ValueError):
-        validate_replay(case, changed)
 
 
-def test_selection_replay_cannot_relabel_normal_source_tissue_as_target():
-    case, replay = _accounting_case_and_replay()
-    assert validate_replay(case, replay)
-    changed = deepcopy(replay)
-    changed["metrics"]["history"][0]["removed_indices"] = [[0, 0, 0]]
-    # Totals are numerically consistent, but this cell is ordinary source tissue.
-    changed["artifact_hash"] = replay_artifact_hash(changed)
-    with pytest.raises(ValueError):
-        validate_replay(case, changed)
 
 
 @pytest.mark.parametrize("microstep_mm", [0.5, 0.25, 0.1])

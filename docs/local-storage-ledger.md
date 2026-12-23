@@ -424,3 +424,18 @@ With the HDD disconnected, use
 `git show 'd899102aefcbdb87c92b0fa25546f24b9b31949b:artifacts/<original-path>'`, or browse the
 [artifact tree before this cleanup](https://github.com/shafsthegoat/RessectionLab/tree/d899102aefcbdb87c92b0fa25546f24b9b31949b/artifacts).
 Paths under `artifacts/` in the [experiment log](../EXPERIMENT_LOG.md) that are missing from the tree are in one of these archives.
+
+### December 22 retired research code
+
+These archives hold the retired Qt application and its launchers, the learning pilots and their launchers, the HBE
+calibration variants, one-off dataset and research scripts, and their dedicated tests, guides and evidence groups:
+1,840 files removed from the tree. Before removal, a full restore matched every file to its Git blob. Each folder's
+`manifest.json` lists the original paths. Restore one with the command above and the folder's name.
+
+| Folder under `archive/closed-evidence/` | Archive SHA-256 | Manifest SHA-256 |
+| --- | --- | --- |
+| `retired-research-code-20261222-v2` | `fc3eeb1774eec0bc1cd7b4372cb26fc617f4628ba55c49dc51bf88a6b9285556` | `19affc5caf1f173d99e3c234d0b329ca7ea2265350c8d6deb54faa631b5a707f` |
+| `retired-research-code-20261222-v2-supplement` | `487c22c80b543aab84f8364d2413374f64b324d18df0e2ef297825e73a199596` | `057d2e066fa8227a4f767b0658973bdb93a48f806fc2e86dc41e07432f6eb7a4` |
+| `retired-research-code-20261222-v2-supplement-2` | `67b305e68a2ca36677a4342479eda9c19fcb5c127c4c37867b0360263246d9f1` | `7914c406d1b1b35d121438f32a1dab5442678f61d404021f70b47e243841635f` |
+
+With the HDD disconnected, use `git show '41e9968d61c81dcedfd0eda22f7b22c97459656d:<original-path>'`.

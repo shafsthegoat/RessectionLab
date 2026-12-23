@@ -260,8 +260,7 @@ resection-and-cleanup success criterion remains authoritative.
 V1 RL snapshots must retain their original implementation and semantics; they
 are deliberately rejected by v2 rather than silently migrated. The original
 source/hash-bound frozen learner remains incompatible with changed observation
-and candidate code. **`scripts/train_surgical_pilot.py` is not promoted to this
-contract and is not a readiness command.** No training launch is authorized or
+and candidate code. The pilot trainer is retired. No training launch is authorized or
 provided here.
 
 Targeted evaluation-only regression command, using another fresh local output:
