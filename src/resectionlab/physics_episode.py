@@ -1060,6 +1060,8 @@ class _Publication:
         self.scene, self.hands = scene, hands
         self.view_world = None         # a second native world the view thread restores snapshots into (never ticked)
         self.view_lock = threading.RLock()   # one reader of ``view_world`` at a time (persistence views, working-site queries)
+        self.space_world = None       # and a third, for the working-space measure, so that a Bring does not wait behind it
+        self.space_lock = threading.Lock()
         self.baseline_digest = None
         self.emit, self.emit_binary, self.view_pool = emit, emit_binary, view_pool
         self.state_id, self.start_actions, self.rate = state_id, start_actions, rate
@@ -1710,16 +1712,22 @@ class _Publication:
         with hard limits only and touch-free."""
         from . import physics_clearance
         began = time.perf_counter()
+        axis = asked.get('freedomAxis') if isinstance(asked, dict) else None
         with self.view_lock:
             world = self._restored_view_world()
             restored = time.perf_counter()
-            self.engine.scene._displaced_bodies = physics_clearance.displaced_bodies(self.engine)
             contacts = physics_clearance.tool_contacts(self.scene, self.engine.scene, world, slot)
-            freedom = {}
-            if isinstance(asked, dict) and asked.get('freedomAxis') is not None:
-                instrument = next(h['instrument'] for h in world.hands() if h['slot'] == slot)
-                freedom = {name: physics_clearance.surgical_freedom(self.scene, self.engine.scene, world, slot, instrument, np.asarray(point, float),
-                                                                    np.asarray(asked['freedomAxis'], float), touch_free=touch_free)
+            data = self.runner.snapshot() if axis is not None else None
+        freedom = {}
+        if axis is not None:
+            with self.space_lock:
+                if self.space_world is None:
+                    self.space_world = physics_world.module().World(self.scene, self.hands, self.rate)
+                    self.space_world.restore(self.runner.baseline())
+                self.space_world.restore(data)
+                instrument = next(h['instrument'] for h in self.space_world.hands() if h['slot'] == slot)
+                freedom = {name: physics_clearance.surgical_freedom(self.scene, self.engine.scene, self.space_world, slot, instrument,
+                                                                    np.asarray(point, float), np.asarray(axis, float), touch_free=touch_free)
                            for name, touch_free in (('freedom', False), ('freedomTouchFree', True))}
         return {'status': 'touching', 'contacts': contacts, **freedom,
                 'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1)}}

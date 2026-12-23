@@ -235,6 +235,12 @@ def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None)
     outward = dura.get("outward")
     if args.get("touching"):
         # What the hand's tool touches now (the card of a hand stopped at contact names it): native episodes only.
+        asked = args["touching"]
+        if asked is not True:
+            axis = asked.get("freedomAxis") if isinstance(asked, dict) and set(asked) == {"freedomAxis"} else None
+            if not (isinstance(axis, (list, tuple)) and len(axis) == 3 and math.hypot(*(v if isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                                                         else math.nan for v in axis)) > 1e-6):
+                raise BridgeError("INVALID_ARGUMENT", "touching is true or {freedomAxis: three finite numbers, not all zero}")
         if native_clearance is None or args.get("slot") not in ("left", "right"):
             return refused("NO_NATIVE_HAND", "the native hand is unavailable")
         return native_clearance([], point, None, args["slot"], None, touching=args["touching"]) or refused("NO_NATIVE_HAND", "the native hand is unavailable")

@@ -365,11 +365,19 @@ test('a placed instrument says what the engine has: its load, or no load and wha
 });
 
 test('the hand card says what stops the tool and what the tissue pushes back, split (POSE revision 3, O1)',async()=>{
-  const {handForceText,stoppedOnName}=await import('../src/sandbox.ts');
-  assert.equal(stoppedOnName('Stopped on Cerebral cortex (0.4 mm in), Vein, Tumour rim.'),'Cerebral cortex');
-  assert.equal(stoppedOnName('Stopped on Vein.'),'Vein');assert.equal(stoppedOnName(null),null);
-  assert.equal(stoppedOnName('Stopped on Vein at the tip (0.1 mm in), Tumour rim at the tip, Skull cortical bone against the shaft.'),'Vein at the tip and Skull cortical bone against the shaft');
-  assert.equal(stoppedOnName('Stopped on Vessel (angiography) against the shaft (0.2 mm in).'),'Vessel (angiography) against the shaft');
+  const {handForceText,stoppedOnWords,workingSpaceText}=await import('../src/sandbox.ts');
+  const at=(what,part,kind='stiff')=>({what,part,kind,depthMm:.4});
+  assert.equal(stoppedOnWords([at('Cerebral cortex','tip','soft'),at('Vein','tip')]),'Vein at the tip','what does not give way comes first');
+  assert.equal(stoppedOnWords([at('Vein')]),'Vein');assert.equal(stoppedOnWords([]),null);assert.equal(stoppedOnWords(undefined),null);
+  assert.equal(stoppedOnWords([at('Vein','tip'),at('Tumour rim','tip','soft'),at('Skull cortical bone','shaft')]),'Vein at the tip and Skull cortical bone against the shaft');
+  assert.equal(stoppedOnWords([at('Vessel (angiography)','shaft')]),'Vessel (angiography) against the shaft');
+  // The working space at a resting tip: both readings and what limits the most directions.
+  const space=(volumeMm3,...limits)=>({defined:true,volumeMm3,directions:limits.map((names,i)=>({azimuthDeg:i*45,leanDeg:30,limit:names.map(what=>({what,part:'shaft'}))}))});
+  assert.equal(workingSpaceText(space(727.7,['Vein'],['Vein','Skull cortical bone'],[]),space(183.6,['Cerebral cortex'])),
+    'Working space here 728 mm³, 184 mm³ without leaning on tissue · limited most by Vein');
+  assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space here 400 mm³, none without leaning on tissue');
+  assert.equal(workingSpaceText({defined:false,blockedBy:[{what:'Vein',part:'tip'}]},{defined:false,blockedBy:[]}),'No working space here: Vein at the tip');
+  assert.equal(workingSpaceText(undefined,undefined),null);
   // A stiff stop: what it is stopped on and the force the stop balances; the soft reaction after it when worth saying.
   assert.equal(handForceText({contact:true,softReactionN:.0004,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N');
   assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N · tissue 0.01 N');
@@ -386,10 +394,10 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
 });
 
 test('the depth words defer to the engine forces: nothing is inside tissue on a stiff stop, and a soft touch is not a limit',async()=>{
-  const {depthWords}=await import('../src/sandbox.ts');
-  const cue={state:'inside',mm:7.4,text:'7.4 mm past the drawn surface along the shaft · contact limit reached'};
+  const {depthWords,depthCue}=await import('../src/sandbox.ts');
+  const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:-7.4,trustInside:true});
   assert.deepEqual(depthWords(cue,{stopForceN:10,softReactionN:.02},true),{text:'Touching · contact limit reached',limited:true});
-  const touch={state:'touching',mm:0,text:'Touching · contact limit reached'};
+  const touch=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:null});
   assert.deepEqual(depthWords(touch,{stopForceN:0,softReactionN:.004},false),{text:'Touching',limited:false});
   assert.deepEqual(depthWords(touch,{stopForceN:0,softReactionN:.004},true),{text:touch.text,limited:true},'a turn held by something stiff is a limit');
   assert.deepEqual(depthWords(touch,{stopForceN:0,softReactionN:0},false),{text:touch.text,limited:true},'nothing soft pushes back: the flag stands');

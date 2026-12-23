@@ -876,7 +876,6 @@ async function accessBimanual(a) {
   await a.step('the CUSA removes with the suction beside it', {removal: {count: a.out.removal.removedCellsAddedCount}, left: await handFacts(a, 'left', T), right: await handFacts(a, 'right', T)}, 'x2-both-working');
 }
 
-/** The placed instruments and their load from the engine's view (nativeWorldV1.placed: holdingForceN, reactionN), and the left pose's hold bits. */
 /** The Reset button and its confirmation: the run restores its starting state. */
 async function resetSandbox(a) {
   await a.press('Reset'); await delay(800); await a.press('Confirm reset').catch(() => {}); await delay(1500);
@@ -937,11 +936,6 @@ const landmarkNow = (target, material, deform) => {
   return i < 0 ? material : material.map((v, k) => v + deform.rows[3 * i + k]);
 };
 
-/** Stage angles (access, items 3 and 5): for each declared target, from the same baseline (Reset between, the engine's state digest confirmed), the CUSA is drawn back,
- * leaned to each declared axis with Shift + arrows (inside the opening with backOutMs 0; at the landmark with atPlace), lined up with the arrows and fed with W toward the same material landmark. Every verdict is read from the engine
- * (accepted pose, what the posed tool touches at tip and shaft, the displacement rows), never from the query. Options: targets [{name, ras, key (the landmark's cell in
- * the scene grid), angles: [{name, axis, backOutMs?, atPlace?}]}], tolMm, backOutMs. The stage fails when an angle neither reaches nor shows what stops it, the baseline differs, no angle
- * reaches, no angle is blocked, none is limited by the shaft, or a stopped hand's card names nothing it touches. A lean that stops short records what stopped it. */
 /** The view has drawn the accepted state and the camera holds still: renderer ready, no "preparing" notice, the same projection 600 ms apart and no
  * cut inspection flying. Waits, and says how long, or what never settled. */
 async function settled(a, maxMs = 20000) {
@@ -1051,6 +1045,11 @@ async function gridPicks(a, n) {
   return {settled: settle, origin: cam.position, rays: rays.map((r, k) => ({...r, hit: hits[k]}))};
 }
 
+/** Stage angles (access, items 3 and 5): for each declared target, from the same baseline (Reset between, the engine's state digest confirmed), the CUSA is drawn back,
+ * leaned to each declared axis with Shift + arrows (inside the opening with backOutMs 0; at the landmark with atPlace), lined up with the arrows and fed with W toward the same material landmark. Every verdict is read from the engine
+ * (accepted pose, what the posed tool touches at tip and shaft, the displacement rows), never from the query. Options: targets [{name, ras, key (the landmark's cell in
+ * the scene grid), angles: [{name, axis, backOutMs?, atPlace?}]}], tolMm, backOutMs. The stage fails when an angle neither reaches nor shows what stops it, the baseline differs, no angle
+ * reaches, no angle is blocked, none is limited by the shaft, or a stopped hand's card names nothing it touches. A lean that stops short records what stopped it. */
 async function accessAngles(a) {
   const slot = a.options.slot ?? 'right', tolMm = a.options.tolMm ?? 2;
   a.options.deform = true;
@@ -1140,6 +1139,7 @@ async function accessAngles(a) {
   if (failed.length) throw Error('access check failed: ' + failed.join(', '));
 }
 
+/** The placed instruments and their load from the engine's view (nativeWorldV1.placed: holdingForceN, reactionN), and the left pose's hold bits. */
 async function holdState(a, label, extra = {}) {
   const v = await engineView(a), p = await a.pose('left'), d = await deformationDump(a.js);
   const mag = r => Array.isArray(r) ? Math.hypot(...r) : (typeof r === 'number' ? r : null);

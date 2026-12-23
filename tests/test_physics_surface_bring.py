@@ -356,6 +356,23 @@ def test_the_python_rule_and_a_query_without_a_hand_keep_their_refusals():
     assert _ask(_bridge_scene(registered=False), unready)['code'] == 'NO_REGISTERED_PIA'
 
 
+def test_a_touching_question_carries_the_working_space_axis_only_when_it_is_a_direction():
+    class Answers(Recorder):
+        def __call__(self, found, point, outward, slot, roll, **asked):
+            self.calls.append(asked['touching'])
+            return {'status': 'touching', 'contacts': []}
+
+    world = Answers(None, None)
+    for asked in (True, {'freedomAxis': [0., 0., -1.]}):
+        assert _ask(_bridge_scene(registered=False), world, touching=asked)['status'] == 'touching'
+    assert world.calls == [True, {'freedomAxis': [0., 0., -1.]}]
+    for asked in ({'freedomAxis': [0., 0., 0.]}, {'freedomAxis': [0., 0.]}, {'freedomAxis': [0., 0., float('nan')]}, {'freedomAxis': [True, 0., 0.]},
+                  {'axis': [0., 0., 1.]}, 'yes'):
+        with pytest.raises(bridge.BridgeError, match='touching is true or'):
+            _ask(_bridge_scene(registered=False), world, touching=asked)
+    assert len(world.calls) == 2
+
+
 # --- the two prepared PTNT_9458 starts (optional local data) -----------------------------------------------------------------------------
 
 # The intact sibling of the prepared exposure (world/ptnt9458-corridor-1/ and world/ptnt9458-intact/, tests/sandbox_start.py).

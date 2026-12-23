@@ -12,17 +12,18 @@ const fieldElement=()=>typeof document==='undefined'?null:document.querySelector
 export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
   type Reading={cue:DepthCue;tip:[number,number]|null;material:string|null;engine?:{id:string;revision:number;inputSeq:number}};
   const nativeId=c.view?.nativeWorldV1?c.view.episodeDisplay?.episodeId:undefined;
-  const [state,setState]=useState<Reading>({cue:{state:'unknown',text:null,mm:null},tip:null,material:null});
+  const noReading:Reading={cue:depthCue({inserted:false,contact:false,aboveMm:null}),tip:null,material:null};
+  const [state,setState]=useState<Reading>(noReading);
   const last=useRef('');
   const contactLatch=useRef<ContactLatch|null>(null);
   const latest=useRef(c.sandbox);
   latest.current=c.sandbox;
   const ordinary=nativeId?undefined:c.sandbox;
   useEffect(()=>{
-    if(!running){setState({cue:{state:'unknown',text:null,mm:null},tip:null,material:null});last.current='';return;}
+    if(!running){setState(noReading);last.current='';return;}
     const refresh=()=>{
       const hand=(ordinary??latest.current).handState(slot);
-      let next:Reading={cue:{state:'unknown',text:null,mm:null},tip:null,material:null};
+      let next:Reading=noReading;
       if(!hand?.inserted)contactLatch.current=null;
       if(hand?.inserted){
         const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);

@@ -3,7 +3,7 @@
 // touches React, the DOM or the bridge; the hook injects the port that does.
 import {Quaternion,Vector3} from 'three';
 import {microscopeBasis,projectToPane} from './live-manipulation.ts';
-import type {SurgicalResponse,SurgicalTool,SurgicalView} from './surgical-types';
+import type {SurgicalResponse,SurgicalTool,SurgicalView,WorkingSpace} from './surgical-types';
 import type {EpisodeGoal,EpisodeInputEffect,EpisodeSlot} from './surgical-episode';
 
 export type SandboxInputMode = 'operate' | 'navigate';
@@ -479,12 +479,22 @@ export function plainReason(reason: string | null | undefined): string {
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1) + (/[.…]$/.test(text) ? '' : '.');
 
 export type NoteTone = 'effect' | 'none' | 'refused';
-export interface HandNote {text: string; tone: NoteTone; at: number}
+/** A card note: its sentence, and beside it what the sentence says, so that nothing reads a sentence back. */
+export interface Note {
+  text: string; tone: NoteTone;
+  /** Why nothing happened or nothing was cut, in words; `idle`: said as "Nothing happened", which a press still running words "Nothing removed yet". */
+  nothing?: string; idle?: boolean; pending?: boolean; /** The cutter found no tissue ahead of it. */ pastIt?: boolean;
+  /** What an effect did besides removing tissue. */ also?: string;
+  /** The sentence of what this press has cut. */ cut?: string;
+  /** A stop or a touch: it follows a cut in the same sentence. */ stop?: boolean;
+  took?: 'grasp' | 'hold'; /** The hand's own flags showed no purchase. */ missed?: 'grasp' | 'hold';
+}
+export type HandNote = Note & {at: number};
 const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulate: 'Coagulated tissue', suction: 'Aspirated', irrigate: 'Irrigated',
   incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',
   probe: 'Stimulated', kerf: 'Cut bone', burr: 'Drilled bone', apply_clip: 'Applied a clip', place_dressing: 'Placed a dressing'};
 /** The last effect of a hand's engine effect row in plain words, or null when the row says nothing worth showing (a plain move). */
-export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'>): {text: string; tone: NoteTone} | null {
+export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'>): Note | null {
   if (effect.status === 'superseded' || effect.status === 'cancelled') return null;
   // A driven tool can move while its working end achieves nothing.
   // In that case the native row keeps the reason alongside the motion.
@@ -498,15 +508,17 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
   if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) parts.push('Removed tissue');
   if ((effect.aspiratedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'a' : 'A'}spirated ${effect.aspiratedMm3!.toFixed(2)} mm³`);
   if ((effect.irrigatedMm3 ?? 0) > 0) parts.push(`${parts.length ? 'i' : 'I'}rrigated ${effect.irrigatedMm3!.toFixed(2)} mm³`);
-  if (parts.length) return {text: sentence(parts.join(' · ')), tone: 'effect'};
+  if (parts.length) return {text: sentence(parts.join(' · ')), tone: 'effect', also: parts.filter(part => part !== 'Removed tissue').join(' · ')};
   // Cutting v10 (O1): a blade drawn with its flat across the cut is told so on a steer too (not only an apply).
-  if (effect.noRemovalReason === 'BLADE_FLAT_ACROSS_CUT') return {text: sentence('Nothing cut: ' + plainReason('BLADE_FLAT_ACROSS_CUT')), tone: 'none'};
-  if (effect.contactStop) return {text: 'Stopped at contact.', tone: 'effect'};
+  if (effect.noRemovalReason === 'BLADE_FLAT_ACROSS_CUT') return {text: sentence('Nothing cut: ' + plainReason('BLADE_FLAT_ACROSS_CUT')), tone: 'none',
+    nothing: plainReason('BLADE_FLAT_ACROSS_CUT')};
+  if (effect.contactStop) return {text: 'Stopped at contact.', tone: 'effect', stop: true};
   if (effect.operation === 'apply' || effect.operation === 'activate') {
     // A suction tool's own state ("Suction on · nothing gripped", "Holding tissue") is the card's hold line; "Activated" adds nothing.
     if (effect.operation === 'activate' && tool?.effect === 'suction' && !reason) return null;
     if (reason && quietReasons.has(reason)) return null;
-    if (reason) return {text: sentence('Nothing happened: ' + plainReason(reason)), tone: 'none'};
+    if (reason) return {text: sentence('Nothing happened: ' + plainReason(reason)), tone: 'none', nothing: plainReason(reason), idle: true,
+      pastIt: reason === 'NO_TISSUE_IN_CUTTING_REGION'};
     if (effect.toolStateChanged || effect.materialChanged || effect.liquidChanged)
       return {text: sentence(effect.operation === 'apply' ? appliedWords[tool?.effect ?? ''] ?? 'Applied' : 'Activated'), tone: 'effect'};
     return {text: tool?.effect === 'coagulate' && effect.operation === 'apply' ? 'Coagulated tissue.' : effect.operation === 'apply' ? 'Applied · nothing measurable changed.' : 'Activated.', tone: 'effect'};
@@ -518,7 +530,7 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
 export const answersAppliedTool = (effect: EpisodeInputEffect, note: {text: string} | null) =>
   !!note && (effect.operation === 'apply' || effect.operation === 'activate');
 /** What a finished discrete goal did, in plain words, for the hand's card; null for steering goals that ended normally. */
-export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false, toolEffect?: string): {text: string; tone: NoteTone} | null {
+export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false, toolEffect?: string): Note | null {
   const discrete = ['hold', 'release', 'grasp', 'extract', 'activate', 'deactivate', 'exchange', 'withdraw', 'letGo'].includes(event.goal);
   if (event.status === 'cancelled' || event.status === 'replaced' || event.status === 'superseded') return null;
   const refused = event.status === 'refused' || event.status === 'rejected' || (event.outcomeClass ?? '').startsWith('refused');
@@ -527,15 +539,16 @@ export function goalNote(event: {goal: string; status: string; outcomeClass: str
   // A closing stroke or a move stopped by the other instrument is that, not a contact limit of the tissue.
   if (/TOOL_COLLISION:(left|right)/.test(event.reason ?? '') && (event.status === 'partial' || event.outcomeClass === 'contact-limit' || event.outcomeClass === 'contact-stop'))
     return {text: sentence(`${plainReason(event.reason)}. Move the other instrument clear, then try again`), tone: 'refused'};
-  if (!discrete) return event.outcomeClass === 'contact-stop' ? {text: 'Stopped at contact.', tone: 'effect'}
-    : event.outcomeClass === 'contact-limit' ? {text: 'Contact limit reached.', tone: 'effect'} : null;
+  if (!discrete) return event.outcomeClass === 'contact-stop' ? {text: 'Stopped at contact.', tone: 'effect', stop: true}
+    : event.outcomeClass === 'contact-limit' ? {text: 'Contact limit reached.', tone: 'effect', stop: true} : null;
   if (event.status !== 'done' && event.status !== 'accepted') {
     // A hold, grasp or extraction that ended short of its effect (a `partial` stroke stopped at a contact limit, a guard) says what it did not do,
     // in the engine's words: G is never silent (docs/desktop-workflow.md, Sandbox).
     const missed: Record<string, string> = {hold: 'Nothing was held', grasp: 'Nothing was grasped', extract: 'Nothing was extracted'};
     if (!missed[event.goal]) return null;
     // A closing stroke that stopped at the tissue (`partial`, a contact limit) may still have taken its hold: `noPurchase` is the hand's own flags after it.
-    if (event.status === 'partial' && !noPurchase && (event.goal === 'hold' || event.goal === 'grasp')) return {text: event.goal === 'hold' ? 'Hold taken.' : 'Grasp taken.', tone: 'effect'};
+    if (event.status === 'partial' && !noPurchase && (event.goal === 'hold' || event.goal === 'grasp'))
+      return {text: event.goal === 'hold' ? 'Hold taken.' : 'Grasp taken.', tone: 'effect', took: event.goal};
     const why = event.reason ? plainReason(event.reason) : event.outcomeClass === 'contact-limit' ? 'the tool stopped at contact before the hold formed' : null;
     return {text: sentence(missed[event.goal] + (why ? `: ${why}` : '')), tone: 'none'};
   }
@@ -545,7 +558,8 @@ export function goalNote(event: {goal: string; status: string; outcomeClass: str
   const why = noPurchase && event.reason ? `: ${plainReason(event.reason)}.` : '.';
   const done: Record<string, string> = {hold: noPurchase ? `Hold requested · nothing was held${why}` : 'Hold taken.', grasp: noPurchase ? `Grasp requested · nothing was grasped${why}` : 'Grasp taken.',
     release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.', letGo: 'Instrument released.'};
-  return {text: done[event.goal], tone: noPurchase ? 'none' : 'effect'};
+  const closing = event.goal === 'hold' || event.goal === 'grasp' ? event.goal : undefined;
+  return {text: done[event.goal], tone: noPurchase ? 'none' : 'effect', ...closing && (noPurchase ? {missed: closing} : {took: closing})};
 }
 
 /** The last thing each hand did, shown on its card and fading to neutral after `fadeMs`. Repeats of the same note refresh its
@@ -568,12 +582,12 @@ export class HandNotes {
     if (!press || press.closedAt !== null) return false;
     press.closedAt = now;
     const note = this.notes.get(slot);
-    if (!note?.text.startsWith('Nothing removed yet: ')) return false;
-    this.notes.set(slot, {...note, text: note.text.replace('Nothing removed yet: ', 'Nothing happened: ')});
+    if (!note?.pending) return false;
+    this.notes.set(slot, {...note, pending: false, text: sentence('Nothing happened: ' + note.nothing)});
     return true;
   }
   /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known. */
-  takeEffect(slot: string, effect: EpisodeInputEffect, note: {text: string; tone: NoteTone} | null, now: number, subSampleMm3?: number) {
+  takeEffect(slot: string, effect: EpisodeInputEffect, note: Note | null, now: number, subSampleMm3?: number) {
     const press = this.presses.get(slot), applied = effect.operation === 'apply' || effect.operation === 'activate';
     const live = !!press && (press.closedAt === null || applied && now - press.closedAt < HandNotes.tailMs);
     if (!live) return this.take(slot, note, now);
@@ -583,21 +597,20 @@ export class HandNotes {
     }
     if (!note) return false;
     if (!press.removed)
-      return this.take(slot, press.closedAt === null ? {...note, text: note.text.replace('Nothing happened: ', 'Nothing removed yet: ')} : note, now);
+      return this.take(slot, press.closedAt === null && note.idle ? {...note, pending: true, text: sentence('Nothing removed yet: ' + note.nothing)} : note, now);
     const mm3 = subSampleMm3 ? press.subSamples * subSampleMm3 : 0;
     const removed = mm3 ? `Removed ${mm3 < .1 ? 'under 0.1' : `about ${mm3 < 10 ? mm3.toFixed(1) : Math.round(mm3)}`} mm³ of tissue.` : 'Removed tissue.';
-    const rest = note.text.replace(/^Removed tissue(?: · )?/, '').replace(/^Nothing (?:happened|cut): /, '').replace(/\.$/, '');
-    const then = /^no tissue in the cutting region$/i.test(rest) ? 'The cutter is now past it.' : !rest ? ''
-      : /^aspirated /i.test(rest) ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
-    return this.take(slot, {text: then ? `${removed} ${then}` : removed, tone: 'effect'}, now);
+    const rest = (note.nothing ?? note.also ?? note.text).replace(/\.$/, '');
+    const then = note.pastIt ? 'The cutter is now past it.' : !rest ? ''
+      : effect.aspiratedMm3 && !effect.electricalJ ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
+    return this.take(slot, {text: then ? `${removed} ${then}` : removed, tone: 'effect', cut: removed}, now);
   }
-  take(slot: string, note: {text: string; tone: NoteTone} | null, now: number) {
+  take(slot: string, note: Note | null, now: number) {
     if (!note) return false;
     const before = this.notes.get(slot), press = this.presses.get(slot);
     // A stop reported for the press that has just cut keeps the cut in front of it.
-    if (press?.removed && before?.text.startsWith('Removed ') && /^(Stopped|Contact limit|Touching)/.test(note.text)
-        && (press.closedAt === null || now - press.closedAt < HandNotes.tailMs))
-      note = {text: `${before.text.split(/(?<=\.)\s/)[0]} Then ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`, tone: 'effect'};
+    if (press?.removed && before?.cut && note.stop && (press.closedAt === null || now - press.closedAt < HandNotes.tailMs))
+      note = {text: `${before.cut} Then ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`, tone: 'effect', cut: before.cut, stop: true};
     this.notes.set(slot, {...note, at: now});
     return before?.text !== note.text || before?.tone !== note.tone || now - before.at >= HandNotes.fadeMs;
   }
@@ -606,8 +619,8 @@ export class HandNotes {
   reconcileGrasp(slot: string, hand: {held: boolean; grip: boolean}, now: number) {
     if (hand.held || hand.grip) return false;
     const note = this.get(slot, now);
-    if (note?.text !== 'Grasp taken.') return false;
-    this.notes.set(slot, {...note, tone: 'none', text: 'Grip lost · nothing was grasped securely.'});
+    if (note?.took !== 'grasp') return false;
+    this.notes.set(slot, {at: note.at, tone: 'none', text: 'Grip lost · nothing was grasped securely.'});
     return true;
   }
   get(slot: string, now: number): HandNote | null {
@@ -624,10 +637,9 @@ export class HandNotes {
 
 /** A flap held through its exposure body is not in the hand's grip flags, so the closing stroke's note reads "nothing was grasped" until the stream's
  * exposure field names the holder; once it does, the note says what happened. */
-export function noteForBodyHold(note: {text: string; tone: NoteTone} | null, heldBody: string | null): {text: string; tone: NoteTone} | null {
-  if (!note || !heldBody) return note;
-  const grasp = /^Grasp requested · nothing was grasped/.test(note.text), hold = /^Hold requested · nothing was held/.test(note.text);
-  return grasp || hold ? {text: grasp ? 'Grasp taken.' : 'Hold taken.', tone: 'effect'} : note;
+export function noteForBodyHold(note: Note | null, heldBody: string | null): Note | null {
+  if (!note || !heldBody || !note.missed) return note;
+  return {text: note.missed === 'grasp' ? 'Grasp taken.' : 'Hold taken.', tone: 'effect', took: note.missed};
 }
 
 // --- changing a hand's tool: withdraw, then exchange ----------------------------------------------------------------------
@@ -1205,13 +1217,35 @@ export function restContactNote(contacts: Parameters<typeof contactText>[0]): st
 /** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, what does not
  * give way (stiff anatomy, the other tool) before soft tissue and then deepest first, at the tip and against the shaft apart (at most three at the tip and two against the shaft, so a
  * deeper dent in brain never crowds out the bone or vein that stops the tool; a reach into material is given in mm). Null when the answer names nothing. */
-export function contactText(contacts: ReadonlyArray<{what: string; kind: string; depthMm: number; part?: string}> | null | undefined): string | null {
+type Contact = {what: string; kind: string; depthMm: number; part?: string};
+function namedContacts(contacts: ReadonlyArray<Contact> | null | undefined) {
   const all = [...contacts ?? []].sort((x, y) => Number(x.kind === 'soft') - Number(y.kind === 'soft'));
-  const named = [...all.filter(c => c.part !== 'shaft').slice(0, 3), ...all.filter(c => c.part === 'shaft').slice(0, 2)].map(c => {
-    const what = `${c.kind === 'tool' ? 'the ' : ''}${c.what}${c.part === 'tip' ? ' at the tip' : c.part === 'shaft' ? ' against the shaft' : ''}`;
-    return c.kind !== 'tool' && c.depthMm > 0.05 ? `${what} (${c.depthMm.toFixed(1)} mm in)` : what;
-  });
+  return [...all.filter(c => c.part !== 'shaft').slice(0, 3), ...all.filter(c => c.part === 'shaft').slice(0, 2)];
+}
+const contactPlace = (c: {what: string; kind?: string; part?: string}) =>
+  `${c.kind === 'tool' ? 'the ' : ''}${c.what}${c.part === 'tip' ? ' at the tip' : c.part === 'shaft' ? ' against the shaft' : ''}`;
+export function contactText(contacts: ReadonlyArray<Contact> | null | undefined): string | null {
+  const named = namedContacts(contacts).map(c => c.kind !== 'tool' && c.depthMm > 0.05 ? `${contactPlace(c)} (${c.depthMm.toFixed(1)} mm in)` : contactPlace(c));
   return named.length ? `Stopped on ${named.join(', ')}.` : null;
+}
+/** What a hand is stopped on, in a few words: what is at the tip and what is against the shaft, else the first thing named. */
+export function stoppedOnWords(contacts: ReadonlyArray<Contact> | null | undefined): string | null {
+  const named = namedContacts(contacts);
+  const ends = ['tip', 'shaft'].map(part => named.find(c => c.part === part)).filter((c): c is Contact => !!c);
+  return (ends.length ? ends : named.slice(0, 1)).map(contactPlace).join(' and ') || null;
+}
+/** The working space at a resting tip, in one line of the card: the volume of surgical freedom (a 10 mm cone) with the tool stopped by stiff anatomy and
+ * other instruments only, then without leaning on soft tissue, then what limits the most directions (physics_clearance.surgical_freedom). */
+export function workingSpaceText(hard: WorkingSpace | undefined, free: WorkingSpace | undefined): string | null {
+  if (!hard || !free) return null;
+  if (!hard.defined) return `No working space here: ${hard.blockedBy.slice(0, 2).map(contactPlace).join(' and ')}`;
+  const limits = (space: WorkingSpace) => {
+    const count = new Map<string, number>();
+    for (const direction of space.defined ? space.directions : []) for (const what of new Set(direction.limit.map(l => l.what))) count.set(what, (count.get(what) ?? 0) + 1);
+    return [...count].sort((a, b) => b[1] - a[1])[0]?.[0];
+  };
+  const most = limits(hard) ?? limits(free);
+  return `Working space here ${Math.round(hard.volumeMm3)} mm³, ${free.defined ? Math.round(free.volumeMm3) + ' mm³' : 'none'} without leaning on tissue${most ? ` · limited most by ${most}` : ''}`;
 }
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
@@ -1351,7 +1385,7 @@ export async function bringWithApproaches(port: BringPort, slot: EpisodeSlot, pl
 
 // --- depth: how far the tip is from the tissue ---------------------------------------------------------------------------
 export type DepthState = 'above' | 'touching' | 'inside' | 'unknown';
-export interface DepthCue {state: DepthState; text: string | null; mm: number | null}
+export interface DepthCue {state: DepthState; text: string | null; mm: number | null; /** `text` without the contact limit, and whether the engine's flag says it. */ words: string | null; atLimit: boolean}
 export const depthLimits = {
   /** Within this of the displayed surface (and no engine contact flag) still reads as touching: the display mesh is finer than this. */
   touchMm: 0.5,
@@ -1373,16 +1407,20 @@ export function latchContact(held: ContactLatch | null, hand: {pos: readonly num
  * whether that measure may be called "inside" (the ray started in open air in front of the surface). The numbers are never guessed:
  * with no measure, the engine's flag alone says "Touching" and nothing else; a drawn surface behind a tip the engine says touches nothing
  * is not called a depth inside tissue. */
+/** A cue of `words`, with the contact limit said after them when the engine's flag is on. */
+const cueOf = (state: DepthState, mm: number | null, words: string | null, atLimit = false): DepthCue =>
+  ({state, mm, words, atLimit, text: words && words + (atLimit ? ' · contact limit reached' : '')});
 export function depthCue(input: {inserted: boolean; contact: boolean; contactLimited?: boolean; aboveMm: number | null; trustInside?: boolean}): DepthCue {
-  if (!input.inserted) return {state: 'unknown', text: null, mm: null};
-  const limited = input.contactLimited ? ' · contact limit reached' : '';
+  if (!input.inserted) return cueOf('unknown', null, null);
   const s = input.aboveMm !== null && Number.isFinite(input.aboveMm) ? input.aboveMm : null;
-  if (s !== null && s < -depthLimits.touchMm && input.trustInside) return {state: 'inside', mm: -s, text: input.contact ? `${(-s).toFixed(1)} mm past the drawn surface along the shaft${limited}` : null};
+  if (s !== null && s < -depthLimits.touchMm && input.trustInside)
+    return cueOf('inside', -s, input.contact ? `${(-s).toFixed(1)} mm past the drawn surface along the shaft` : null, !!input.contactLimited);
   // The flag says the tool touches something; the measure is along the shaft. With surface well ahead of the tip, what is touched is elsewhere on the tool.
   const ahead = s !== null && s > depthLimits.besideMm ? ` · surface ${s.toFixed(1)} mm ahead` : '';
-  if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm)) return {state: 'touching', mm: s === null ? null : Math.max(0, s), text: `Touching${ahead}${limited}`};
-  if (s !== null && s > depthLimits.touchMm) return {state: 'above', mm: s, text: `${s.toFixed(1)} mm above the surface`};
-  return {state: 'unknown', text: null, mm: null};
+  if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm))
+    return cueOf('touching', s === null ? null : Math.max(0, s), `Touching${ahead}`, !!input.contactLimited);
+  if (s !== null && s > depthLimits.touchMm) return cueOf('above', s, `${s.toFixed(1)} mm above the surface`);
+  return cueOf('unknown', null, null);
 }
 
 /** The depth words beside the engine's forces of the same hand (POSE revision 3). The depth is measured along the shaft from
@@ -1392,9 +1430,8 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
 export function depthWords(cue: DepthCue, forces: {softReactionN?: number; stopForceN?: number} | undefined, stiffNamed: boolean): {text: string | null; limited: boolean} {
   const stopped = (forces?.stopForceN ?? 0) >= SOFT_DISPLAY_THRESHOLD_N;
   const limited = stopped || stiffNamed || !((forces?.softReactionN ?? 0) > 0);
-  let text = stopped && cue.state === 'inside' && cue.text ? cue.text.replace(/^[\d.]+ mm past the drawn surface along the shaft/, 'Touching') : cue.text;
-  if (!limited && text) text = text.replace(' · contact limit reached', '');
-  return {text, limited};
+  const words = stopped && cue.state === 'inside' && cue.words ? 'Touching' : cue.words;
+  return {text: cueOf(cue.state, cue.mm, words, cue.atLimit && limited).text, limited};
 }
 
 /** Cells the engine has recorded as loaded past what their tissue is modelled to bear, with nothing removed (injuryV1
@@ -1435,7 +1472,8 @@ export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds
 
 // --- the compact hand card (G2) ------------------------------------------------------------------------------------------------------
 export interface HandCardInput {slot: string; tool: string; inserted: boolean; active: boolean; holding: string | null; progress: string | null; stopped: string | null;
-  depth: string | null; depthState?: string; /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
+  depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`). */ space?: string | null;
+  /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
   /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: {text: string; tone: NoteTone} | null; selected: boolean}
 export interface HandCardModel {
   /** Always the first thing on the card: "Left hand". */
@@ -1443,11 +1481,10 @@ export interface HandCardModel {
   tool: string;
   /** "Inserted · inactive", "Withdrawn". */
   state: string;
-  /** The lines below the header, in order, at most `handCardLines`: what the hand holds, its progress or why it stopped, the depth cue, the last effect. */
-  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'injury' | 'effect'; text: string; tone?: NoteTone}>;
+  /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the depth cue, the working space there, the last effect. */
+  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'injury' | 'effect'; text: string; tone?: NoteTone}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
-export const handCardLines = 3;
 export function handCardModel(input: HandCardInput): HandCardModel {
   const lines: HandCardModel['lines'] = [];
   if (input.holding) lines.push({kind: 'holding', text: input.holding});
@@ -1455,6 +1492,7 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   else if (input.stopped) lines.push({kind: 'stopped', text: input.stopped});
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
+  if (input.selected && input.space && !input.progress) lines.push({kind: 'space', text: input.space});
   if (input.injury) lines.push({kind: 'injury', text: input.injury});
   if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool || 'Empty',
@@ -1475,12 +1513,6 @@ export function placedHoldText(tool: string, reactionN: number | undefined, left
   if (reactionN === undefined) return left ? `${tool} stays in the field holding tissue` : 'Holding tissue';
   if (reactionN < PLACED_LOAD_THRESHOLD_N) return `${tool} ${left ? 'left in the field' : 'placed'}${touching ? `, resting on ${touching}` : ''} · carrying no load`;
   return left ? `${tool} stays in the field holding tissue · ${newtons(reactionN)}` : `Holding tissue · ${newtons(reactionN)} · moving this hand takes it back`;
-}
-/** What a hand is stopped on, from the touching answer its note carries: what is at the tip and what is against the shaft, else the first thing named. */
-export function stoppedOnName(note: string | null | undefined): string | null {
-  const items = (/Stopped on (.+?)\.(?:\s|$)/.exec(note ?? '')?.[1] ?? '').split(', ').map(item => item.replace(/\s*\([^()]*mm in\)\s*$/, '').trim());
-  const parts = [' at the tip', ' against the shaft'].map(end => items.find(item => item.endsWith(end))).filter(Boolean);
-  return parts.join(' and ') || items[0] || null;
 }
 /** What pushes back on a hand's tool (POSE revision 3): a stop by stiff anatomy or the other tool says what it is stopped on
  * and the force the stop balances, with the soft reaction after it when there is one worth saying; soft contact alone says

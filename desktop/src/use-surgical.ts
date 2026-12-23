@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,contactText,stoppedOnWords,workingSpaceText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -155,10 +155,14 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // Sandbox: what each hand last did (fades), the tool changes in progress, and the session clock (the engine's cumulative
   // simulated clock minus its value at the prepared start, so it survives an episode restart and only a reset zeroes it).
   const handNotes=useRef(new HandNotes());
-  const contactAsked=useRef<Record<string,{at:number;pos:number[];axis:number[]}>>({});   // when and where each hand's contact was last asked (once per stop: `contactAskNeeded`)
-  const contactNames=useRef<Record<string,{text:string;at:number;pos:number[];axis:number[];stiff:boolean}>>({});   // what each hand was last found stopped on
+  const contactAsked=useRef<Record<string,{at:number;pos:number[];axis:number[];space:boolean}>>({});   // when and where each hand's contact was last asked (once per stop: `contactAskNeeded`)
+  // what each hand was last found stopped on (`on`: in a few words) and, for a tool at rest, the working space there
+  const contactNames=useRef<Record<string,{text:string;on:string|null;space:string|null;at:number;pos:number[];axis:number[];stiff:boolean}>>({});
   const restPose=useRef<Record<string,{pos:number[];axis:number[];at:number}>>({});   // since when each hand's tool has not moved
   const [,setNotesVersion]=useState(0);
+  const overloadsTold=useRef(0);   // cells past what they bear that the hands have been told of: a carried world keeps them across episodes
+  /** What was found about a pose belongs to the world it was found in. */
+  function forgetContacts(){contactAsked.current={};contactNames.current={};restPose.current={};overloadsTold.current=0;}
   const [toolChanges,setToolChanges]=useState<Record<string,ToolChangeStatus>>({});
   const toolBusy=useRef(new Set<string>());
   // Native Sandbox: the instrument a hand left in the field when it changed tool (a placed hold stays) and the pose it holds there.
@@ -195,7 +199,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();forgetContacts();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -645,14 +649,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(owner.run.log.started?.engine==='native'&&(event.outcomeClass==='contact-stop'||event.outcomeClass==='contact-limit'||event.status==='partial'))void nameContact(owner,event.slot);
       }
     };
-    let clockAt=0,overloaded=overloadCells(r.view.injuryV1);
+    let clockAt=0;
+    overloadsTold.current=Math.max(overloadsTold.current,overloadCells(r.view.injuryV1));
     owner.run=new EpisodeRun({api,base:r.view,measure,sandbox:c.sandbox!==false,
       onView:(view,_pose,motionOnly)=>{
         showEpisodeView(owner,view,undefined,motionOnly);
         // Tissue newly loaded past what it bears is said on the card of the hand that can have done it.
         if(!ownsEpisode(owner)||current.current.sandbox===false)return;
-        const count=overloadCells(view.injuryV1),more=count>overloaded;
-        overloaded=count;
+        if(!view.injuryV1)return;   // a view from before the stream's injury rows says nothing about them
+        const count=overloadCells(view.injuryV1),more=count>overloadsTold.current;
+        overloadsTold.current=count;
         if(!more)return;
         const hands=Object.fromEntries(Object.entries(owner.run.poses.newest?.slots??{}).map(([name,h])=>[name,{inserted:h.inserted,contact:h.contact,active:h.active,placed:view.episodeDisplay?.hands[name]?.placed}]));
         const now=performance.now();
@@ -681,7 +687,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           // The generic stop is replaced by what the tool is stopped on once the engine has been asked (the ask is made below, at most every 1.5 s).
           const named=contactNames.current[effect.slot];
           // the name stays while the hand keeps the pose it was found stopped in (within 0.8 mm and 5 degrees)
-          if(effect.contactStop&&note?.text==='Stopped at contact.'&&named&&hand?.position&&!toolMoved(named,hand.position,hand.quaternion&&shaftAxis(hand),.8))note={text:named.text,tone:'effect'};
+          if(effect.contactStop&&note?.text==='Stopped at contact.'&&named&&hand?.position&&!toolMoved(named,hand.position,hand.quaternion&&shaftAxis(hand),.8))note={text:named.text,tone:'effect',stop:true};
           if(answersAppliedTool(effect,note)&&!toolBusy.current.has(effect.slot))setToolChange(effect.slot,null);
           const mm=current.current.result?.view.scene.resolutionMm;
           if(handNotes.current.takeEffect(effect.slot,effect,note,receivedAt,mm&&mm[0]*mm[1]*mm[2]/64))changed=true;
@@ -932,7 +938,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(!ok)throw Error('The reset state could not be displayed.');
       setPath([]);setSlot('right');
       // A reset is the one thing that zeroes the clock and clears the notes of the hands.
-      sessionClock.current.reset();setClockS(0);handNotes.current.clear();setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
+      sessionClock.current.reset();setClockS(0);handNotes.current.clear();forgetContacts();setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
       return true;
     }finally{if(token===generation.current)busy.current=false;}
   }
@@ -1056,33 +1062,44 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
   }
   /** A hand the engine stopped at contact says what it is stopped on (the world's contact report has flags, not materials): the touching query on a copy of the world. */
-  /** What the hand is touching now (the engine's `touching` answer), as the card words it; null when the engine names nothing. */
-  async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
+  /** Ask the engine what the hand is touching, and with `space` the working space about its axis at its tip; what it names is kept under the pose asked in. */
+  async function askTouching(owner:EpisodeOwner,slot:string,space=false){
     const ask=current.current.api?.sandboxWorkingSite,hand=handNow(owner,slot);
     if(!ask||!hand)return null;
-    try{const reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});const text=reply?.status==='touching'?contactText(reply.contacts):null;
-      if(text&&reply?.status==='touching')contactNames.current[slot]={text,at:performance.now(),pos:[...hand.position],axis:shaftAxis(hand),stiff:reply.contacts.some(c=>c.kind!=='soft')};
-      return text?.replace(/^Stopped on /,'').replace(/\.$/,'')??null;}catch{return null;}
+    const pos=[...hand.position],axis=shaftAxis(hand);
+    let reply:Awaited<ReturnType<typeof ask>>;
+    try{reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...pos],slot,touching:space?{freedomAxis:[...axis]}:true});}catch{return null;}
+    if(reply?.status!=='touching')return null;
+    const text=contactText(reply.contacts),measured=workingSpaceText(reply.freedom,reply.freedomTouchFree);
+    if(text){
+      const before=contactNames.current[slot],kept=before&&!toolMoved(before,pos,axis,.8)?before.space:null;
+      contactNames.current[slot]={text,on:stoppedOnWords(reply.contacts),space:measured??kept,at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft')};
+    }
+    return {reply,text};
+  }
+  /** What the hand is touching now, as the card words it; null when the engine names nothing. */
+  async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
+    return (await askTouching(owner,slot))?.text?.replace(/^Stopped on /,'').replace(/\.$/,'')??null;
   }
   /** What the hand was last found stopped on, while it keeps that pose (within 0.8 mm and 5 degrees): the card names it after its note has faded. */
-  function stoppedOn(slot:string):{text:string;stiff:boolean}|null{
+  function stoppedOn(slot:string):{text:string;on:string|null;space:string|null;stiff:boolean}|null{
     const named=contactNames.current[slot],owner=episode.current,hand=owner?handNow(owner,slot):null;
     return named&&hand&&!toolMoved(named,hand.position,shaftAxis(hand),.8)?named:null;
   }
   async function nameContact(owner:EpisodeOwner,slot:string,resting=false){
     const now=performance.now(),held=handNow(owner,slot);
-    if(!held||!contactAskNeeded(contactAsked.current[slot],now,held.position,shaftAxis(held)))return;
-    contactAsked.current[slot]={at:now,pos:[...held.position],axis:shaftAxis(held)};
-    const ask=current.current.api?.sandboxWorkingSite,hand=handNow(owner,slot);
-    if(!ask||!hand)return;
-    let reply:Awaited<ReturnType<typeof ask>>|null=null;
-    try{reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...hand.position],slot,touching:true});}catch{return;}
-    const text=reply?.status==='touching'?contactText(reply.contacts):null;
-    if(text&&reply?.status==='touching')contactNames.current[slot]={text,at:performance.now(),pos:[...hand.position],axis:shaftAxis(hand),stiff:reply.contacts.some(c=>c.kind!=='soft')};
-    liveDetail('surgical-episode-contact',{slot,contacts:reply?.status==='touching'?reply.contacts:null,text,restoreMs:reply?.status==='touching'?reply.clearance?.restoreMs??null:null,queryMs:reply?.status==='touching'?reply.clearance?.queryMs??null:null,askedMs:performance.now()-now,at:performance.now()});
-    const note=resting&&reply?.status==='touching'?restContactNote(reply.contacts):text;
-    if(note&&handNotes.current.take(slot,{text:note,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
-    else if(resting&&text)setNotesVersion(n=>n+1);   // the name alone: the depth line reads it
+    if(!held)return;
+    // A tool come to rest is also asked its working space there, once per rest, even where its stop was already named.
+    const last=contactAsked.current[slot];
+    if(!contactAskNeeded(last,now,held.position,shaftAxis(held))&&(!resting||last.space))return;
+    contactAsked.current[slot]={at:now,pos:[...held.position],axis:shaftAxis(held),space:resting};
+    const found=await askTouching(owner,slot,resting);
+    if(!found)return;
+    const {reply,text}=found;
+    liveDetail('surgical-episode-contact',{slot,contacts:reply.contacts,text,space:contactNames.current[slot]?.space??null,restoreMs:reply.clearance?.restoreMs??null,queryMs:reply.clearance?.queryMs??null,askedMs:performance.now()-now,at:performance.now()});
+    const note=resting?restContactNote(reply.contacts):text;
+    if(note&&handNotes.current.take(slot,{text:note,tone:'effect',stop:true},performance.now()))setNotesVersion(n=>n+1);
+    else if(resting&&text)setNotesVersion(n=>n+1);   // the name alone: the depth and space lines read it
   }
   /** One tool sequence at a time: a request made while another hand is still moving says so on its card, never nothing. */
   function refuseBusy(slot:EpisodeSlot,to:string){

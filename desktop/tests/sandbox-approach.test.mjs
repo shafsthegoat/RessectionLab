@@ -5,7 +5,7 @@ import {createRequire} from 'node:module';
 const require_=createRequire(import.meta.url);
 import test from 'node:test';
 import {Vector3} from 'three';
-import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardLines,handCardModel,handKeys,handKeysText,
+import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardModel,handKeys,handKeysText,
   occlusionRule,occludesWorkingPoint,fillsView,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
@@ -185,11 +185,14 @@ test('X is offered only where the engine has an extraction: tissue held by a tum
 });
 
 // --- the compact card ------------------------------------------------------------------------------------------------------------------------
-test('a hand card keeps its name, tool, state, cue and last effect, in at most three lines under its header',()=>{
+test('a hand card keeps its name, tool, state, cue, the working space at a resting tip and its last effect',()=>{
   const full=handCardModel({slot:'left',tool:'Brain retractor',inserted:true,active:false,holding:'Holding the dural flap',progress:null,stopped:null,depth:'Touching',
     effect:{text:'Hold taken.',tone:'effect'},selected:true});
   assert.equal(full.title,'Left hand');assert.equal(full.tool,'Brain retractor');assert.equal(full.state,'Inserted · inactive');
-  assert.deepEqual(full.lines.map(l=>l.kind),['holding','depth','effect']);assert.ok(full.lines.length<=handCardLines);
+  assert.deepEqual(full.lines.map(l=>l.kind),['holding','depth','effect']);
+  const resting={slot:'right',tool:'CUSA',inserted:true,active:false,holding:null,progress:null,stopped:null,depth:'Touching',space:'Working space here 728 mm³',effect:null,selected:true};
+  assert.deepEqual(handCardModel(resting).lines.map(l=>l.kind),['depth','space']);
+  assert.deepEqual(handCardModel({...resting,selected:false}).lines,[],'said of the selected hand, like its depth');
   const progress=handCardModel({slot:'right',tool:'CUSA',inserted:false,active:false,holding:null,progress:'Bringing it to the working point…',stopped:'old',depth:null,effect:{text:'x',tone:'none'},selected:false});
   assert.equal(progress.state,'Withdrawn');assert.deepEqual(progress.lines.map(l=>l.kind),['progress'],'a running change says only that; no stale reason or effect beside it');
   const stopped=handCardModel({slot:'right',tool:'CUSA',inserted:true,active:true,holding:null,progress:null,stopped:'The right hand could not reach the working point.',depth:'2.0 mm above the surface',effect:{text:'x',tone:'none'},selected:false});

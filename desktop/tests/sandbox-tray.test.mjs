@@ -124,7 +124,7 @@ test('the last effect of a hand reads what physically happened, from the engine 
   assert.equal(effectNote(row({removedCells:3,aspiratedMm3:.4567}),{effect:'remove'}).text,'Removed tissue · aspirated 0.46 mm³.');
   assert.equal(effectNote(row({aspiratedMm3:1.2}),{effect:'suction'}).text,'Aspirated 1.20 mm³.');
   assert.deepEqual(effectNote(row({noEffectReason:'No compatible structure intersected by the working tip'}),{effect:'coagulate'}),
-    {text:'Nothing happened: No compatible structure intersected by the working tip.',tone:'none'});
+    {text:'Nothing happened: No compatible structure intersected by the working tip.',tone:'none',nothing:'No compatible structure intersected by the working tip',idle:true,pastIt:false});
   assert.equal(effectNote(row({noEffectReason:'NO_TISSUE_IN_CUTTING_REGION'}),{effect:'remove'}).text,'Nothing happened: no tissue in the cutting region.');
   assert.equal(effectNote(row({noEffectReason:'NO_CUTTER_FEED'})).text,'Nothing happened: the cutter did not advance.');
   assert.equal(effectNote(row({noEffectReason:'NO_LIQUID_AT_MOUTH'})).text,'Nothing happened: no liquid at the suction mouth.');
@@ -347,7 +347,7 @@ test('the card says what a whole press did: a stroke whose earlier ticks cut nev
     'Removed about 29 mm³ of tissue. Then the tool did not press hard enough to cut this tissue.');
   assert.equal(say(row({contactStop: 'CONTACT_FORCE_LIMIT'}), 60), 'Removed about 29 mm³ of tissue. Then stopped at contact.');
   notes.press('right', false, 70);
-  notes.take('right', {text: 'Stopped at contact.', tone: 'effect'}, 80);   // the goal's end, after the release
+  notes.take('right', goalNote({goal: 'move', status: 'partial', outcomeClass: 'contact-stop'}), 80);   // the goal's end, after the release
   assert.equal(notes.get('right', 80).text, 'Removed about 29 mm³ of tissue. Then stopped at contact.');
   assert.match(say(air, 90), /^Removed about 29 mm³ of tissue\./, 'the last ticks of the press still count');
 

@@ -217,7 +217,7 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   c.view.catalog.push({id:'frazier_suction',name:'Frazier suction',category:'Fluid',effect:'suction',materials:[],radiusMm:1});
   c.view.episodeDisplay={hands:{left:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null},right:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null}}};
   c.view.physics={suctionTractionV1:{enabled:true,profile:{schema:'resectionlab.suction-traction.v2'}}};
-  const cue={cue:{state:'above',text:'3.0 mm above the surface',mm:3},tip:null,material:null};
+  const cue={cue:{state:'above',text:'3.0 mm above the surface',words:'3.0 mm above the surface',atLimit:false,mm:3},tip:null,material:null};
   const tree=controls(c,[false,0,null,cue]);
   const bring=find(tree,'button','Bring right hand to the working point');
   assert.ok(bring,'a Bring button on the right hand card');assert.ok(find(tree,'button','Bring left hand to the working point'));
