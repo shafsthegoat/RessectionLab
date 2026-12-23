@@ -1,8 +1,8 @@
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
-import {depthChipBox,depthChipPosition,depthCue,shaftAxis} from './sandbox';
-import type {DepthCue} from './sandbox';
+import {depthChipBox,depthChipPosition,depthCue,latchContact,shaftAxis} from './sandbox';
+import type {ContactLatch,DepthCue} from './sandbox';
 import {depthRayBackMm,surfaceAlong} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
@@ -14,6 +14,7 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
   const nativeId=c.view?.nativeWorldV1?c.view.episodeDisplay?.episodeId:undefined;
   const [state,setState]=useState<Reading>({cue:{state:'unknown',text:null,mm:null},tip:null,material:null});
   const last=useRef('');
+  const contactLatch=useRef<ContactLatch|null>(null);
   const latest=useRef(c.sandbox);
   latest.current=c.sandbox;
   const ordinary=nativeId?undefined:c.sandbox;
@@ -22,12 +23,15 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
     const refresh=()=>{
       const hand=(ordinary??latest.current).handState(slot);
       let next:Reading={cue:{state:'unknown',text:null,mm:null},tip:null,material:null};
+      if(!hand?.inserted)contactLatch.current=null;
       if(hand?.inserted){
         const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
         const hit=surfaceAlong(origin,axis);
         // "Inside" needs a measured surface that belongs to a tissue region of the scene; otherwise only above and touching are said.
         const aboveMm=hit?hit.distance-depthRayBackMm:null;
-        next={cue:depthCue({inserted:true,contact:hand.contact,contactLimited:hand.contactLimited,aboveMm,trustInside:!!hit?.material}),tip:null,material:hit?.material??null};
+        const flags=latchContact(contactLatch.current,{pos:hand.position,axis,contact:hand.contact,limited:!!hand.contactLimited},performance.now());
+        contactLatch.current=flags.latch;
+        next={cue:depthCue({inserted:true,contact:flags.contact,contactLimited:flags.limited,aboveMm,trustInside:!!hit?.material}),tip:null,material:hit?.material??null};
         if(nativeId&&hand.engine.id===nativeId)next.engine=hand.engine;
         const field=fieldElement();
         if(field?.dataset.steerProjection){

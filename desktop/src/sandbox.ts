@@ -1342,7 +1342,19 @@ export interface DepthCue {state: DepthState; text: string | null; mm: number | 
 export const depthLimits = {
   /** Within this of the displayed surface (and no engine contact flag) still reads as touching: the display mesh is finer than this. */
   touchMm: 0.5,
+  /** Touching with the surface along the shaft further off than this: the card and the tag give that distance too. */
+  besideMm: 2,
 };
+/** The engine's contact flags, kept while the tool does not move: a tool at rest against something flickers between the two, and the words beside the
+ * tip must not. A flag is let go once it has been off for ``holdMs`` or the tool has moved (0.2 mm or 5 degrees). */
+export interface ContactLatch {pos: readonly number[]; axis: readonly number[]; contactAt: number; limitedAt: number}
+export function latchContact(held: ContactLatch | null, hand: {pos: readonly number[]; axis: readonly number[]; contact: boolean; limited: boolean}, now: number,
+  holdMs = 3000): {latch: ContactLatch; contact: boolean; limited: boolean} {
+  const same = held && !toolMoved(held, hand.pos, hand.axis, .2) ? held : null;
+  const latch = {pos: same?.pos ?? [...hand.pos], axis: same?.axis ?? [...hand.axis],
+    contactAt: hand.contact ? now : same?.contactAt ?? -Infinity, limitedAt: hand.limited ? now : same?.limitedAt ?? -Infinity};
+  return {latch, contact: now - latch.contactAt < holdMs, limited: now - latch.limitedAt < holdMs};
+}
 /** What the cue says. `contact` is the engine's per-hand POSE flag; `aboveMm` is the signed distance of the accepted tip above the
  * displayed operative surface along the shaft (negative: past it), or null when the viewer could not measure one; `trustInside` is
  * whether that measure may be called "inside" (the ray started in open air in front of the surface). The numbers are never guessed:
@@ -1353,7 +1365,9 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
   const limited = input.contactLimited ? ' · contact limit reached' : '';
   const s = input.aboveMm !== null && Number.isFinite(input.aboveMm) ? input.aboveMm : null;
   if (s !== null && s < -depthLimits.touchMm && input.trustInside) return {state: 'inside', mm: -s, text: input.contact ? `${(-s).toFixed(1)} mm past the drawn surface along the shaft${limited}` : null};
-  if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm)) return {state: 'touching', mm: s === null ? null : Math.max(0, s), text: `Touching${limited}`};
+  // The flag says the tool touches something; the measure is along the shaft. With surface well ahead of the tip, what is touched is elsewhere on the tool.
+  const ahead = s !== null && s > depthLimits.besideMm ? ` · surface ${s.toFixed(1)} mm ahead` : '';
+  if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm)) return {state: 'touching', mm: s === null ? null : Math.max(0, s), text: `Touching${ahead}${limited}`};
   if (s !== null && s > depthLimits.touchMm) return {state: 'above', mm: s, text: `${s.toFixed(1)} mm above the surface`};
   return {state: 'unknown', text: null, mm: null};
 }
