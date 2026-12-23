@@ -233,6 +233,13 @@ On `started.engine === "native"` the persistence fields come from the native wor
 
 Only the newest waiting request is retained, and a superseded build may be discarded. Full views and named requests for geometry or other potentially expensive fields are built in an episode-local subprocess using a private snapshot of the trusted scene and the detached tick. A request limited to slot pose, fragments or the display ID can use the display thread directly. Match responses by `inputSeq` and use `revision` when comparing them to other publications. Continue applying binary FIELD and POSE publications separately. A requested view supplies no new FIELD acknowledgement base and creates no checkpoint.
 
+**Observation and evaluation data.** The stream is not an operator-only channel. What an operator observes is what the
+app draws and words: the POSE hands, the drawn geometry and liquid, the hand cards and the outcomes of their inputs.
+The same stream and views also carry values the screen need not show: source labels in the wall rows, vessel pressure and
+class in `woundsV1`, injury causes in `injuryV1`, and the digests in `nativeWorldV1`. Those, the scene's label grid, its
+vessel tables (`physics_vessel_targets`) and the native world's accessors are privileged: a check may verify with them,
+and nothing may steer an action from them on an operator's behalf.
+
 ### 7. Derived and direct view fields
 
 The ordered JSON lane emits `{kind: "viewField", revision, name, value}`, or the same event with `patch` in place of `value`. An optional field can instead be removed with `absent: true`. A full value establishes that field's base. Each patch edits the most recent value for that same name from this lane. Apply updates in arrival order and track revisions per name. JSON events are independent of binary FIELD acknowledgements and can arrive after a POSE at a later revision. Apply newly received values to the current display while retaining their own revision for age tracking.
@@ -740,6 +747,13 @@ mailbox order:
 4. it emits `{schema: EPISODE_STREAM, episodeId, kind: 'paused', inputSeq, revision, simSeconds, stateId,
    deactivated: [hand names]}`. `revision` is the last tick, `simSeconds` the simulated seconds of the run so far,
    `stateId` the committed state.
+
+Steps 2 and 3 are the Python runner's. The native world (the Sandbox default) cancels both hands' goals and pauses: it
+deactivates no tool (`deactivated` is empty) and commits nothing (`stateId` is the state the episode started from). A
+powered hand is therefore still powered after `resumeEpisode`, and an idle powered CUSA in tissue removes what it
+reaches; a client releases it with its own `deactivate` (the desktop ends its held inputs first). On either engine a
+stop, which a Reset sends, ends every goal as `cancelled` with the stop's reason and sequence, one posted in the same
+tick included; a command posted after it is answered `accepted: false`.
 
 While paused no tick runs and simulated time does not advance. `episodeAck`, `requestView`, `saveEpisode` and
 `stopEpisode` behave as before. A `setGoal` or `cancelGoal` is answered, never dropped: a `goal` event with status

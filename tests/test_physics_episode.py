@@ -3,6 +3,7 @@
 Generated scenes only (the thermal coupon of test_surgical_episode_bridge) plus, when its local package exists, the real
 prepared Sandbox start (tests/sandbox_start.py). Skipped without the extension (``python -m resectionlab.build_physics_native``).
 """
+import json
 import threading
 import time
 import weakref
@@ -11,7 +12,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from resectionlab import physics_world
+from resectionlab import physics_clearance, physics_world
 from resectionlab import surgical_state_stream as stream
 from resectionlab.desktop_bridge import BridgeSession
 from resectionlab.surgical_live_loop import EpisodeConsumer, EpisodeRunner
@@ -178,6 +179,64 @@ def test_goals_give_pose_frames_equal_to_the_native_hands_in_mailbox_order_and_t
     # The committed Python practice endpoint is exactly as it was.
     assert committed_id(session, identity) == before == summary['stateId'] and summary['commits'] == 0
     assert summary['position'] == summary['startPosition'] and summary['installedStateId'] is None
+
+
+def test_every_input_kind_ends_in_one_outcome_under_its_own_sequence(thermal):
+    """No input is lost or unexplained: every goal kind, a cancel with and without a goal, an input while paused and one
+    in the same tick as the stop a Reset sends, each reported under the sequence ``post`` returned."""
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    runner, thread, events, out = run_native(session, identity, reply)
+    tool = list(session.surgical_sessions[identity][1].tools)[-1]
+    goals, cancels = {}, {}
+
+    def rows(seq):
+        return [r for e in events if e['kind'] == 'inputEffects' for r in e['effects'] if r['inputSeq'] == seq]
+
+    def ends(seq):
+        return [e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq]
+
+    def goal(kind, slot, wait=True, **fields):
+        seq = runner.post('setGoal', goal={'kind': kind, 'slot': slot, **fields})
+        goals[seq] = kind
+        if wait:
+            wait_for(lambda: ends(seq) and rows(seq), 30)
+        return seq
+
+    def cancel(slot):
+        seq = runner.post('cancelGoal', slot=slot)
+        wait_for(lambda: rows(seq))
+        return rows(seq)[0]
+
+    goal('exchange', 'right', instrument=tool)
+    goal('place', 'right', pose=pose(11., 10., -5.), parameters=HEAT)
+    goal('move', 'right', pose=pose(11., 10., 0.), speedMmPerSecond=15.)
+    goal('apply', 'right', seconds=.1, parameters=HEAT)
+    goal('activate', 'right', parameters=HEAT)
+    goal('deactivate', 'right')
+    refused = [goal(kind, 'left') for kind in ('hold', 'grasp', 'release', 'extract', 'letGo')]
+    steer = goal('steer', 'left', wait=False, velocityMmPerSecond=[0., 0., 2.])
+    wait_for(lambda: rows(steer))
+    ended = cancel('left')
+    assert ended['status'] == 'cancelled' and ended['setSeq'] == steer
+    assert cancel('left')['noEffectReason'] == 'NO_GOAL_TO_CANCEL'
+    goal('withdraw', 'right', distanceMm=2.)
+    paused = runner.post('pauseEpisode')
+    wait_for(lambda: any(e['kind'] == 'paused' and e['inputSeq'] == paused for e in events))
+    held = goal('steer', 'left', velocityMmPerSecond=[0., 0., 2.])
+    assert [e['reason'] for e in ends(held)] == [rows(held)[0]['noEffectReason']] == ['EPISODE_PAUSED']
+    resumed = runner.post('resumeEpisode')
+    wait_for(lambda: any(e['kind'] == 'resumed' and e['inputSeq'] == resumed for e in events))
+    last = goal('steer', 'left', wait=False, velocityMmPerSecond=[0., 0., 2.])
+    runner.stop('reset')
+    assert runner.post('setGoal', goal={'kind': 'withdraw', 'slot': 'left'}) is False      # refused, nothing to report
+    thread.join(30)
+    for seq, kind in goals.items():
+        assert len(ends(seq)) == 1 and rows(seq), (kind, ends(seq), rows(seq))
+        assert ends(seq)[0]['status'] in ('done', 'refused', 'cancelled') and ends(seq)[0]['goal'] == kind, ends(seq)
+    assert all(ends(seq)[0]['status'] == 'refused' and ends(seq)[0]['reason'] for seq in refused)
+    assert (ends(last)[0]['status'], ends(last)[0]['reason']) == ('cancelled', 'reset')
 
 
 def test_a_control_the_native_world_cannot_run_is_an_honest_not_yet_native_outcome(thermal):
@@ -1050,6 +1109,74 @@ def test_irrigating_adds_liquid_to_the_ledger_a_view_reads(tmp_path):
         assert ledger['addedMm3'] > 0 and view['fluid']['liquid']['volumeMm3'] > 0, (ledger, rows[:3])
         assert any(row.get('irrigatedMm3', 0) > 0 and row.get('liquidChanged') for row in rows), rows[:3]
         assert not any(row.get('noEffectReason') == 'NOT_YET_NATIVE' for row in rows)
+    finally:
+        session.close()
+
+
+@needs_real_start
+def test_a_reset_after_a_cut_and_a_hold_keeps_no_edit_hold_or_pending_input(tmp_path):
+    """Reset on the real start, as the sidecar does it (stop, ``resetPractice``, a new episode), with a move posted in the
+    same tick: tissue removed by the CUSA, the retractor's hold and the pending move are all gone, and the world is the
+    first episode's baseline byte for byte."""
+    site = json.loads((SANDBOX_START.parent / 'registered-site.json').read_text())
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                        practiceHistory='selected', retainBaseline=True)
+        runner, thread, events, out = run_native(session, identity, reply)
+
+        def view():
+            seq = runner.post('requestView', fields=['removed', 'holds', 'nativeWorldV1'])
+            wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == seq for e in events), 120)
+            return next(e for e in events if e['kind'] == 'view' and e['inputSeq'] == seq)['view']
+
+        def hands():
+            return [{k: hand[k] for k in ('instrument', 'position', 'quaternion', 'inserted', 'active', 'holding')}
+                    for hand in runner._runner.frame()['hands']]
+
+        def goal(kind, slot, **fields):
+            seq = runner.post('setGoal', goal={'kind': kind, 'slot': slot, **fields})
+            wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events), 60)
+            assert next(e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq)['status'] == 'done', kind
+
+        start, baseline, start_hands = view(), runner._runner.baseline(), hands()
+        first = start['nativeWorldV1']
+        quat = start_hands[1]['quaternion']
+        axis = np.array(physics_clearance.shaft_axis(quat))
+        side = np.cross(axis, [0., 0., 1.])
+        side /= np.linalg.norm(side)
+        pia, cut = np.array(site['posedPiaRasMm']), {'amplitude': 1., 'aspiration': .5}
+        at = lambda point: {'position': point.tolist(), 'quaternion': quat}  # noqa: E731
+        goal('activate', 'right', parameters=cut)
+        goal('move', 'right', pose=at(pia + 3. * axis), apply=True, parameters=cut, speedMmPerSecond=2.)
+        goal('deactivate', 'right')
+        goal('withdraw', 'right')
+        goal('exchange', 'left', instrument='brain_retractor')
+        goal('place', 'left', pose=at(pia + 6. * side - 3.5 * axis))
+        goal('move', 'left', pose=at(pia + 6. * side + .5 * axis), speedMmPerSecond=3.)
+        goal('hold', 'left')
+        worked = view()
+        # ``removed`` lists every empty cell, the prepared exposure's included.
+        assert worked['nativeWorldV1']['removedSubSamples'] > first['removedSubSamples'] and len(worked['removed']) > len(start['removed'])
+        assert worked['holds']['left']['kind'] == 'placed'
+        pending = runner.post('setGoal', goal={'kind': 'move', 'slot': 'right', 'pose': at(pia), 'speedMmPerSecond': 2.})
+        runner.stop('reset')
+        thread.join(60)
+        assert [(e['status'], e['reason']) for e in events if e['kind'] == 'goal' and e['setSeq'] == pending] == \
+            [('cancelled', 'reset')]
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
+                        expectedEpisodeId=reply['branchId'], practiceHistory='selected')
+        runner, thread, events, out = run_native(session, identity, reply, episode='native-b')
+        wait_for(lambda: runner._runner.frame()['revision'] >= 20)     # ticks in which a leaked input would act
+        after = view()
+        world = after['nativeWorldV1']
+        assert runner._runner.baseline() == baseline and world['baselineDigest'] == first['baselineDigest']
+        assert after['removed'] == start['removed'] and world['removedSubSamples'] == first['removedSubSamples']
+        assert after['holds'] == {} and world['placed'] == [] and hands() == start_hands
+        assert not [e for e in events if e['kind'] in ('goal', 'inputEffects')]
+        runner.post('stopEpisode')
+        thread.join(60)
     finally:
         session.close()
 
