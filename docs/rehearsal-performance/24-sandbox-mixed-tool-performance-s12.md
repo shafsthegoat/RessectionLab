@@ -83,8 +83,8 @@ pushes back (5 mN), trying other places when it stops on something stiff
 engine's forces 0.6 s after the push). It takes the hold and brings the cutter back.
 With this option the left hand then gives 20 steers under that load, before
 G: moving a placed tool takes it back into the hand, which ended every hold
-of the December 21 sessions here. The hold-cut step then continues with about
-30 s more of deeper CUSA strokes beside the retractor. `contactSteps` records
+of the December 21 sessions here. The hold-cut step then goes on for
+30 s of deeper CUSA strokes beside the retractor. `contactSteps` records
 the steers and the loaded cut's strokes and seconds, `holdLoads` the placed
 blade's reaction around every stroke, and `refusedStrokes` the lines the
 engine refused. A hold with no load fails step c.
@@ -94,6 +94,33 @@ end. Each still records the view mode, the camera, the tool tips' projections,
 the fluid bodies (cells and their id range, volume, level, blood share) and
 the wounds. A still taken in a cut inspection is repeated in the working view.
 A cut counts as loaded only while the hold was actually kept (`holdLoads`).
+
+When the hand card refuses a cut (for example "a vessel blocks the cutter"),
+the harness does what an operator does: it draws the tip back 2 mm, moves it
+1.5 mm and then 3 mm to a side inside the cavity with the arrow keys, and asks
+again. It does the same when a cut took nothing (`closedLines`). It reads only
+the card. `vesselLimits` keeps the card's words, the place
+and what became of each line a vessel closed; the vessel is never forced.
+
+A cutting step that removed nothing, or any step that was blocked, fails the
+run (`passed` in `live.json`), also when the same step worked in another cycle.
+The bleeding step takes its vessel from the scene's table, which no user can
+see: its row is marked as a privileged check and is not an operator's action.
+
+**One continuous operation (`--operation`, December 23).** Replace
+`--mixed-session` with `--operation` and use `--duration 180`. The run has no
+Reset, no bone and no vessel chosen from the scene. In order: idle; CUSA
+strokes at site A; the retractor pressed and held with G; at least 60 s of CUSA
+cuts beside the loaded hold; the hold released, the blade drawn out and the
+tissue watched for 8 s; CUSA, suction and CUSA again in the right hand; site B;
+the return to A and a deeper cut; then late cavity work until the duration
+ends. A hold lost during the loaded cuts fails step d and the programme row.
+`contactStills` keeps the working view before the load, under it, after the
+release, on the return and at the end. `release.surface` follows the displayed
+surface where the blade pressed. Every place is a pixel of the
+working view beside where the cutter worked, and only the hand card's words and
+the drawn cut decide what happens next. The option works with `--record` (a film, not a
+timed run) and with `RESECTIONLAB_NATIVE_RECORD_DIR` (a recording for replay).
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick

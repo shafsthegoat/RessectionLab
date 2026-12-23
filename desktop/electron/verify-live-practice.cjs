@@ -2533,7 +2533,9 @@ app.on('browser-window-created', (_, win) => {
       } else if (sandboxMode && sessionMode) {
         // The harness ran to its end. Whether the gates hold is the gate block's answer, not this run's exit code.
         report.manipulationChecks = {sessionCompleted: !report.sandboxSession.error && report.sandboxSession.completed === true,
-          gatesEvaluated: Array.isArray(report.sandboxSession.gates) && report.sandboxSession.gates.length > 0};
+          gatesEvaluated: Array.isArray(report.sandboxSession.gates) && report.sandboxSession.gates.length > 0,
+          // A cut that removed nothing, or a step that was blocked, fails the run and not only its row.
+          stepsDone: Object.values(report.sandboxSession.steps ?? {}).every(step => step.ok !== false)};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
       } else if (sandboxMode && stillsPlan) {
         report.manipulationChecks = {stillsTaken: (report.sandboxStills ?? []).length === stillsPlan.length,

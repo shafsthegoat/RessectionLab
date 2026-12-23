@@ -604,7 +604,7 @@ function combinePersistence(rowsPerCycle, extra = []) {
 
 /**
  * The gates of one session at one size. `session`: {requestedS, completed, error, programme: {steps: {id: {attempted, ok, reasons}},
- * holdKind, resets, resetsRequired, leftAndReturned, revisit}, total, windows, backlog, memory, accounting, persistence}.
+ * holdKind, resets, resetsRequired, leftAndReturned, revisit, sequence?}, total, windows, backlog, memory, accounting, persistence}.
  * PASS needs the measurement inside its bound and a programme that ran in full; a measurement outside its bound is FAIL; a
  * measurement inside it from a session that skipped part of the programme is NOT MEASURED.
  */
@@ -613,21 +613,24 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
   const add = (id, gate, target, status, measured, note = '') => rows.push({id, gate, target, status, measured, note});
   const p = session.programme ?? {steps: {}};
   const attempted = id => !!p.steps?.[id]?.attempted;
-  const failedSteps = SESSION_STEPS.filter(step => p.steps?.[step.id]?.attempted && p.steps[step.id].ok === false);
-  const missingSteps = SESSION_STEPS.filter(step => !attempted(step.id));
+  // A session with a programme of its own (--operation) names its steps; the cycles run SESSION_STEPS.
+  const sequence = p.sequence ?? SESSION_STEPS;
+  const failedSteps = sequence.filter(step => p.steps?.[step.id]?.attempted && p.steps[step.id].ok === false);
+  const missingSteps = sequence.filter(step => !attempted(step.id));
   const problems = [];
   if (!session.completed) problems.push(session.error ? `session ended early: ${String(session.error).split('\n')[0].slice(0, 160)}` : 'session ended early');
   if ((p.resets ?? 0) < (p.resetsRequired ?? 0)) problems.push(`${p.resets ?? 0} of ${p.resetsRequired} Resets`);
-  if (!p.leftAndReturned) problems.push('no leave and return to Anatomy');
+  if (!p.sequence && !p.leftAndReturned) problems.push('no leave and return to Anatomy');
   if (!p.revisit) problems.push('no revisit of A after B');
   const programmeStatus = failedSteps.length || (!session.completed && session.error) ? 'FAIL'
     : missingSteps.length || problems.length ? 'NOT MEASURED' : 'PASS';
   const programmeOk = programmeStatus === 'PASS';
-  const programmeText = SESSION_STEPS.map(step => `${step.id}${p.steps?.[step.id]?.attempted ? (p.steps[step.id].ok === false ? '✗' : '✓') : '·'}`).join(' ')
+  const programmeText = sequence.map(step => `${step.id}${p.steps?.[step.id]?.attempted ? (p.steps[step.id].ok === false ? '✗' : '✓') : '·'}`).join(' ')
     + ` · resets ${p.resets ?? 0}/${p.resetsRequired ?? 0} · hold: ${p.holdKind ?? 'none formed'}`;
   const programmeNote = [failedSteps.length ? 'failed: ' + failedSteps.map(step => `${step.id} (${(p.steps[step.id].reasons ?? []).slice(0, 2).join('; ') || 'no reason recorded'})`).join(', ') : '',
     missingSteps.length ? 'not reached: ' + missingSteps.map(step => step.id).join(', ') : '', ...problems].filter(Boolean).join(' · ');
-  add('programme', 'Free session programme: idle, multi-tool cuts, retained hold, fluid, revisit, repeated Reset, Pause, leave and return',
+  add('programme', p.sequence ? 'One continuous operation: ' + sequence.map(step => step.name).join(', ')
+    : 'Free session programme: idle, multi-tool cuts, retained hold, fluid, revisit, repeated Reset, Pause, leave and return',
     'every step run, resets as required, full duration', programmeStatus, programmeText, programmeNote);
   // A measurement inside its bound counts only when the programme ran in full.
   const decide = (inside, outside) => outside ? 'FAIL' : inside ? (programmeOk ? 'PASS' : 'NOT MEASURED') : 'NOT MEASURED';

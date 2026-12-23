@@ -12,11 +12,15 @@ const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 async function sandboxSession(ctx) {
   // R2: the contact steps of the mixed programme (held steers, loaded cutting), only with the harness's --contact-steps.
   const contactSteps = !!ctx.mixed && process.argv.includes('--contact-steps');
+  // One continuous operation instead of the cycles (`operation` below), without a Reset, a scene-chosen vessel or bone.
+  const operation = process.argv.includes('--operation');
+  if (operation && (ctx.mixed || ctx.steps || ctx.resetCycles > 0)) throw Error('--operation is a programme of its own: not with --mixed-session, --steps or --reset-cycles');
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
-  // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end.
+  // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
+  // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
   const contactStill = async name => {
-    if (!contactSteps || !shot || (out.contactStills ??= {})[name]) return;
+    if (!(contactSteps || operation) || !shot || (out.contactStills ??= {})[name]) return;
     const state = () => js(`(()=>{const f=globalThis.__resectionlabEpisode?.fieldsView??{},b=f.fluidBodiesV2,w=f.vesselBleedingV1;
       return {inspecting:document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')==='true',
         liquid:b?.bodies?.map(x=>({cells:x.cells.length,cellRange:x.cells.length?[Math.min(...x.cells),Math.max(...x.cells)]:null,mm3:x.volumeMm3,level:x.levelMm,blood:x.bloodShare,settled:x.settled}))??null,
@@ -32,9 +36,9 @@ async function sandboxSession(ctx) {
   };
   const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
   const {execFileSync} = require('node:child_process');
-  const wanted = id => !stepFilter || id === 'a' || stepFilter.includes(id);
+  const wanted = id => operation ? id !== 'j' : !stepFilter || id === 'a' || stepFilter.includes(id);
   const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record,
-    ...(ctx.mixed ? {mixed: true} : {}), steps: {}, phases: [], excluded: [], cycles: [],
+    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     exchanges: [], hands: [], persistenceViews: [], resets: [], holds: [], sites: [], timings: {launchToRunningS: launch?.toRunningS ?? null}, log: [], error: null, completed: false};
   const note = (...a) => { const line = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); out.log.push(line.length > 400 ? line.slice(0, 400) : line); log('session', ...a); };
   const delay_ = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -105,7 +109,7 @@ async function sandboxSession(ctx) {
   };
   // A step is recorded when it ends; the steps that cut are judged again at the end of the session on the engine's own effect rows
   // (the removal the drawn frame shows can be seconds behind an engine that is behind).
-  const stepRuns = [], REMOVAL_STEPS = new Set(['b', 'd', 'f', 'g']);
+  const stepRuns = [], REMOVAL_STEPS = new Set(['b', 'd', 'f', 'g', 'k']);
   const record = (id, ok, reason) => {
     const mine = out.phases.filter(p => p.step === id).at(-1);
     stepRuns.push({id, ok: !!ok, reason: reason ?? null, cycle: out.cycles.at(-1)?.index ?? null, start: mine?.start ?? null, end: mine?.end ?? null});
@@ -123,7 +127,7 @@ async function sandboxSession(ctx) {
       const row = steps[run.id] ??= {attempted: true, count: 0, okCount: 0, failCount: 0, ok: null, reasons: [], removed: 0};
       row.count++; row.removed += removed ?? 0;
       if (ok) row.okCount++; else { row.failCount++; if (reason && !row.reasons.includes(reason)) row.reasons.push(reason); }
-      row.ok = row.okCount > 0 ? true : false;
+      row.ok = row.failCount === 0;   // one step that did nothing or was blocked is a failed step, whatever another cycle did
     }
     out.stepRuns = stepRuns;
     return steps;
@@ -325,7 +329,7 @@ async function sandboxSession(ctx) {
     } finally { if (!keepAdvancing) await key('KeyW', false); }
   };
   /** Press on with W as a surgeon reading the hand card would: until it says the tissue pushes back (`loadN`, the card's own threshold for a load) or that
-   * the tool is stopped on something stiff (the hand pushes with 0.1 N), or for `maxMs`. The force is the accepted pose's, the one the card shows. */
+   * the tool is stopped on something stiff (from 0.1 N), or for `maxMs`. Only the card's words decide; the engine's forces are recorded beside them. */
   const pressToLoad = async (slot, {loadN = .005, maxMs = 3000} = {}) => {
     const began = Date.now();
     let p = null, state = null;
@@ -334,8 +338,9 @@ async function sandboxSession(ctx) {
       while (!state) {
         guard();
         await delay_(80);
+        const text = await card(cap(slot), 'depth') ?? '', shown = what => Number(new RegExp(what + ' ([\\d.]+) N').exec(text)?.[1] ?? 0);
         p = await pose(slot);
-        state = p?.stopForceN > .1 ? 'stiff' : p?.softReactionN >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
+        state = shown('stopped on [^·]*·') >= .1 ? 'stiff' : shown('tissue') >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
       }
     } finally { await key('KeyW', false); }
     const row = {state, softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth'), ms: Date.now() - began};
@@ -400,6 +405,9 @@ async function sandboxSession(ctx) {
   // requested duration and preserve a refused query as the step's failure.
   let native = false;
   const startCut = async () => {
+    // Space with another tool in the hand asks no question of the engine: name the tool instead of waiting for an answer.
+    const tool = native ? (await pose('right'))?.instrument : null;
+    if (tool && tool !== cutterId.value) throw new Error('the right hand holds the ' + tool + ', not the cutter');
     const at = await now();
     await key('Space', true);
     if (!native) return 0;
@@ -408,6 +416,7 @@ async function sandboxSession(ctx) {
     const query = await read();
     (out.strokes ??= []).push(query);
     if (query.answer?.status !== 'stroke') throw new Error(query.answer?.reason ?? 'the engine could not check the stroke');
+    if (operation) return 0;   // the answer's depths are the engine's: an operator holds W and Space and watches
     // At 5 mm/s the first fragmentable sample can be deeper than a timed nudge.
     // Keep every requested interval and extend it when necessary to reach that face.
     return Math.ceil(1000 * Math.min(query.answer.travelMm, query.answer.firstMm + .25) / 5);
@@ -452,13 +461,14 @@ async function sandboxSession(ctx) {
     const reach = await advanceToTouching('right', spec.approachMs, native);
     const tReach = Date.now();
     let removed = {subSamples: 0, cells: 0}, tries = 0;
+    const drawn = async () => { const now_ = await removal(); return now_?.cells ?? 0; }, seenBefore = operation ? await drawn() : 0;
     if (!native) await key('KeyW', true);
     const feedMs = Math.max(spec.deepenMs, await startCut());
     try {
       for (; tries < 2; tries++) {
         await delay_(tries ? spec.deepenMs : feedMs);
         removed = await js(`window.__sandboxSession.removedSince(${began},'right')`);
-        if (removed.subSamples > 0 || removed.cells > 0) { tries++; break; }
+        if (operation ? await drawn() > seenBefore : removed.subSamples > 0 || removed.cells > 0) { tries++; break; }
       }
     } finally { await key('KeyW', false); }
     await holdKeyWith(arrowFor(spec.azimuthDeg), spec.sweepMs);
@@ -468,7 +478,7 @@ async function sandboxSession(ctx) {
     await delay_(Math.round(spec.restMs * .7));
     removed = await js(`window.__sandboxSession.removedSince(${began},'right')`);
     return {effect: await effectText('right'), reach: {ok: reach.ok, state: reach.state, ms: reach.ms}, deepenTries: tries, deepenMm: spec.deepenMm,
-      subSamples: removed.subSamples, cells: removed.cells};
+      subSamples: removed.subSamples, cells: removed.cells, ...(operation ? {drawn: await drawn() - seenBefore} : {})};
   };
   const deepStrokes = async (spec, label) => {
     let row;
@@ -476,7 +486,41 @@ async function sandboxSession(ctx) {
     row.verdict = scenarioLib.judgeDeepCut(row);
     out.deepStrokes = (out.deepStrokes ?? []).concat([{label, ...row}]);
     note(label, `touching ${row.reach.state ?? 'not reached'} in ${Math.round(row.reach.ms)} ms, +${row.deepenMm} mm`, `removal ${row.subSamples} sub-samples / ${row.cells} cells (engine rows)`, row.effect ?? '-');
-    return {rows: [row], gain: Math.max(row.subSamples, row.cells)};
+    return {rows: [row], gain: row.drawn ?? Math.max(row.subSamples, row.cells)};
+  };
+  /** A cut where the first line may be closed. When the hand card says it cannot cut there, an operator does not push on: the tip is drawn back a
+   * little, moved sideways inside the cavity with the arrow keys and the cut asked for again, 1.5 mm to each side and then 3 mm. The card's words are
+   * all it goes by. `vesselLimits` keeps every line a vessel closed, with what became of it; the vessel is never forced. */
+  const cutAround = async (spec, label, cut = deepStrokes) => {
+    const from = (await pose('right'))?.position ?? null, refused = [];
+    let at = [0, 0], last = null;
+    for (const to of [[0, 0], [1.5, 0], [-1.5, 0], [0, 1.5], [0, -1.5], [3, 0], [-3, 0], [0, 3], [0, -3]]) {
+      guard();
+      if (refused.length) {
+        await holdKey('KeyS', 400);
+        for (const [mm, plus, minus] of [[to[0] - at[0], 'ArrowRight', 'ArrowLeft'], [to[1] - at[1], 'ArrowUp', 'ArrowDown']])
+          if (mm) await holdKey(mm > 0 ? plus : minus, Math.abs(mm) * 1000 / 5);
+        at = to;
+      }
+      let words = null, result = null;
+      try { result = await cut(spec, refused.length ? `${label}, ${to.join(' / ')} mm aside` : label); }
+      catch (error) {
+        if (error instanceof SessionOver) throw error;
+        words = await card('Right', 'tool change stopped');
+        if (!native || !/^Cannot cut here/.test(words ?? '')) throw error;
+        last = error;
+      }
+      // A cut that took nothing an operator could see is no line either (--operation: no whole 1 mm cell gone from the drawn field): try beside it.
+      if (result && !(result.gain > 0) && native) words = result.rows.at(-1)?.effect ?? 'nothing was removed';
+      else if (result) {
+        for (const row of refused) row.outcome = `went on ${to.join(' / ')} mm aside (image right / up), ${result.gain} removed`;
+        return result;
+      }
+      const row = {label, cycle: out.cycles.at(-1)?.index, asideMm: to, from, tip: (await pose('right'))?.position ?? null, card: words, outcome: 'no open line within 3 mm'};
+      refused.push(row);
+      (/vessel/.test(words) ? out.vesselLimits ??= [] : out.closedLines ??= []).push(row);
+    }
+    throw last ?? new Error('no cut within 3 mm took tissue');
   };
   /** Servo a hand's tip to a 3D target with the velocities its arrow keys and W really have (measured by short presses), from the poses the engine accepted. */
   const approach = async (slot, target, {tolMm = 3, budgetMs = 60000} = {}) => {
@@ -620,7 +664,7 @@ async function sandboxSession(ctx) {
       }
       // One wheel-depth gesture in every cycle: a few notches in, the same out, with the pointer over the field.
       { await wheel(-100); await wheel(-100); await wheel(100); await wheel(100); out.wheelGesture = true; out.wheelGestures = (out.wheelGestures ?? 0) + 1; }
-      return strokes(spec.siteA, 'A strokes');
+      return operation ? cutAround({...spec.holdCut, azimuthDeg: spec.siteA[0].azimuthDeg}, 'A strokes') : strokes(spec.siteA, 'A strokes');
     });
     record('b', true, null);
     return r;
@@ -665,13 +709,13 @@ async function sandboxSession(ctx) {
                 .catch(e => ({error: String(e.message ?? e).split('\n')[0], side: [right, up]}));
               if (!place.ok) return place;
               place.reach = await advanceToTouching('left', 12000);
-              if (native) place.press = await pressToLoad('left');
+              if (native) place.press = await pressToLoad('left', operation ? {loadN: .015, maxMs: 4000} : {});
               return place;
             };
-            // Beside A on either side, then above and below it, then closer, until the blade rests on tissue that yields: a blade that meets a vessel, the dura or
+            // Below and above A in the image, along the exposed cortex, then on either side toward the dura, then closer, until the blade rests on tissue that yields: a blade that meets a vessel, the dura or
             // the other tool is stopped there (the card says on what), and a surgeon tries the next place. The image-left entry at this exposure
             // repeatedly stalls on the rim. A retractor the bring stopped is drawn back out by the app and is never asked to hold from outside the head.
-            const side = native ? 1 : -1, places = native ? [[side, 0], [-side, 0], [0, 1], [0, -1], [.7, 0], [-.7, 0]] : [[side, 0], [-side, 0]];
+            const side = native ? 1 : -1, places = native ? [[0, -1], [0, 1], [side, 0], [-side, 0], [0, -.7], [0, .7]] : [[side, 0], [-side, 0]];
             row.places = [];
             for (const at of places) {
               row.places.push(await holdAt(at));
@@ -732,21 +776,22 @@ async function sandboxSession(ctx) {
     (out.holdLoads ??= []).push({cycle: out.cycles.at(-1)?.index, loads});
     const r = await phase('hold-cut', 'd', async () => {
       await takeHand('right');
-      // The engine can refuse a stroke's line (a vessel in the way): beside a hold the next one starts from another place, as a surgeon would.
+      // The sustained cuts go on from another direction when no line is open around one place.
+      const loadedMs = operation ? 60000 : contactSteps ? 30000 : 0;
       const tryStrokes = async (spec_, label) => {
-        try { return await deepStrokes(spec_, label); }
+        try { return await cutAround(spec_, label); }
         catch (error) {
-          if (error instanceof SessionOver || !formed || !contactSteps) throw error;
+          if (error instanceof SessionOver || !formed || !loadedMs) throw error;
           (out.refusedStrokes ??= []).push({label, reason: String(error.message ?? error).split('\n')[0]});
           return {rows: [], gain: 0};
         }
       };
+      const began = Date.now();
       const first = await tryStrokes(spec.holdCut, 'cut deeper with the hold');
       loads.push(await load());
-      // --contact-steps (R2): loaded cutting, about 30 s more of deeper CUSA strokes beside the holding retractor, seeded from this cycle's stroke.
-      if (!contactSteps) return first;
-      const began = Date.now();
-      for (let k = 1; Date.now() - began < 30000; k++) {
+      // Loaded cutting: deeper CUSA strokes beside the holding retractor for 30 s (--contact-steps, R2) or 60 s (--operation) from the first one, seeded from this cycle's stroke.
+      if (!loadedMs) return first;
+      for (let k = 1; Date.now() - began < loadedMs && loads.every(row => row.held); k++) {
         guard();
         const extra = await tryStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, 'loaded cut ' + k);
         first.rows.push(...extra.rows); first.gain += extra.gain;
@@ -756,7 +801,7 @@ async function sandboxSession(ctx) {
       await contactStill('loaded-cut');
       return first;
     });
-    const p = await pose('left'), still = !!(p?.held || p?.grip);
+    const p = await pose('left'), still = !!(p?.held || p?.grip) && loads.every(row => row.held);
     record('d', !!formed && still, !formed ? 'there was no retained hold' : !still ? 'the hold was lost during the cut' : null);
     return {...r, holdKept: still};
   };
@@ -864,8 +909,9 @@ async function sandboxSession(ctx) {
     out.fluid = result;
     return result;
   };
-  // A step that needs the cutter at the standoff first makes sure it is there (it is outside the field after any tool change).
+  // A step that needs the cutter at the standoff first makes sure it is in the hand (a refused tool change leaves the last tool there) and in the field.
   const ensureInField = async step => {
+    await trayExchange('right', cutterId.value);
     await takeHand('right');
     const p = await freshPose('right', 6000);
     if (p && !p.inserted) return enterField('right', undefined, step);
@@ -902,7 +948,8 @@ async function sandboxSession(ctx) {
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       if (native && !moved.ok) throw new Error(moved.reason ?? 'the cutter did not reach B');
       if (!moved.ok) return;
-      const r = await strokes(spec.siteB.strokes, 'B strokes');
+      const r = operation ? await cutAround({...spec.revisit, azimuthDeg: spec.siteB.strokes[0].azimuthDeg}, 'B strokes')
+        : await cutAround(spec.siteB.strokes, 'B strokes', strokes);
       result.gain = r.gain;
     });
     const near = result.reachedMm >= 5 && result.reachedMm <= 11;
@@ -1002,7 +1049,7 @@ async function sandboxSession(ctx) {
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       views.back = await viewDigest('back-at-A');
       if (!moved.ok) return;
-      const r = await deepStrokes(spec.revisit, 'deeper cut back at A');
+      const r = await cutAround(spec.revisit, 'deeper cut back at A');
       result.gain = r.gain;
       await delay_(600);
       if ((out.cycles.at(-1)?.index ?? 0) === 0) views.after = await viewDigest('after-cut-at-A');
@@ -1010,6 +1057,78 @@ async function sandboxSession(ctx) {
     record('g', !!result.move?.ok, result.move?.ok ? null : 'did not return to A: ' + (result.move?.reason ?? `error ${result.move?.errorMm?.toFixed?.(1)} mm`));
     if (result.trial) await phase('bring-recovery-trial', null, () => trialReturn(ref, result.trial.from, result.trial.px, result.trial.refusal));
     return result;
+  };
+  // --operation: the hold is let go (G), the blade drawn out of the field and the tissue watched for 8 s. What comes back is read from the displayed
+  // surface under the place the blade pressed.
+  const stepR = async () => {
+    const result = {surface: []};
+    await phase('hold', 'r', async () => {
+      await takeHand('left');
+      const at = await pose('left'), px = at?.position ? pixelOf(await camera(), at.position) : null, t0 = await now();
+      const read = async when => { if (px) result.surface.push({when, ms: (await now()) - t0, ras: await surfaceAt(Math.round(px.x), Math.round(px.y))}); };
+      await read('held');
+      await holdKey('KeyG', 120);
+      await wait(async () => (await goalEnds(t0)).some(g => g.slot === 'left' && g.goal === 'release'), 'release goal ended', 20000);
+      await poseAtLeast((await goalEnds(t0)).find(g => g.slot === 'left' && g.goal === 'release')?.revision);
+      await delay_(300);
+      result.released = !(await pose('left'))?.held;
+      result.cleared = await clearHand('left');
+      for (let k = 0; k < 8; k++) { await read('released'); await sleep(1000); }
+      await read('released');
+      await contactStill('after-release');
+    });
+    const out_ = !(await pose('left'))?.inserted;
+    record('r', result.released && out_, !result.released ? 'G did not let the hold go' : out_ ? null : result.cleared?.reason ?? 'the blade stayed in the field');
+    out.release = result;
+  };
+  // --operation: cutter, suction, cutter in one hand. The cavity the first cutter left must still be there for the second.
+  const stepT = async spec => {
+    const result = {};
+    await phase('fluid', 't', async () => {
+      const cavity = async () => (await viewDigest('tool exchange'))?.removedSubSamples ?? null;
+      // The tool change brings the tool to the hand's last tip, which can hang in the open: then point at the cavity and press F.
+      const enter = async () => {
+        const entry = await enterField('right');
+        if (entry.ok || !siteState.A0) return entry;
+        const again = await bringAt('right', (await aimAt(workSurface(siteState.A0), siteState.A0)).px);
+        return {...entry, ok: again.ok, stopped: again.stopped, pointed: true};
+      };
+      result.before = await cavity();
+      result.suction = await trayExchange('right', 'frazier_suction');
+      result.entry = await enter();
+      await holdKey('KeyW', spec.fluid.approachMs);
+      await holdKey('Space', spec.fluid.aspirateMs);
+      result.suctionEffect = await effectText('right');
+      result.cutter = await trayExchange('right', cutterId.value);
+      result.back = await enter();
+      result.after = await cavity();
+    });
+    out.exchangeInHand = result;
+    record('t', result.entry?.ok && result.back?.ok && result.before !== null && result.after >= result.before,
+      !result.entry?.ok || !result.back?.ok ? 'a tool did not reach the field: ' + (result.entry?.stopped ?? result.back?.stopped ?? 'no reason given')
+        : `the cavity was ${result.before} sub-samples before and ${result.after} after`);
+  };
+  /** --operation: one continuous run on one field, in the order an operator would work. Late cavity work goes on until the duration ends. Every place is
+   * a pixel of the working view beside where the operator's own tool worked, and every decision is the hand card's words or the drawn cut. */
+  const OPERATION_STEPS = [['a', 'idle'], ['b', 'CUSA strokes at site A'], ['c', 'retractor pressed and held with G'], ['d', 'at least 60 s of CUSA cuts beside the loaded hold'],
+    ['r', 'hold released, tissue watched'], ['t', 'CUSA, suction, CUSA in one hand'], ['f', 'cut at site B'], ['g', 'return to A and cut deeper'], ['k', 'late cavity work']].map(([id, name]) => ({id, name}));
+  const operate = async (spec, run, views) => {
+    await run('b', () => stepB(spec));
+    await contactStill('before-load');
+    const formed = await run('c', () => stepC(spec));
+    await run('d', () => stepD(spec, formed));
+    await contactStill('under-load');
+    await run('r', () => stepR());
+    await run('t', () => stepT(spec));
+    views.leave = await viewDigest('leaving-A').catch(() => null);
+    await run('f', () => stepF(spec, siteState.A0));
+    await run('g', () => stepG(spec, siteState.A0, views));
+    await contactStill('on-return');
+    for (let k = 1; ; k++) await run('k', async () => {
+      const r = await phase('cut', 'k', () => cutAround({...spec.revisit, azimuthDeg: (spec.revisit.azimuthDeg + 137 * k) % 360}, 'late cavity work ' + k));
+      record('k', true, null);
+      return r;
+    });
   };
   // Grasp and extract (first cycle): the left hand releases its hold, takes the tumor forceps through the tray (the app brings them to the working
   // point), advances to touching, takes a grasp with G and, when it holds something, extracts with X. Nothing is faked: with nothing held X is not sent.
@@ -1084,6 +1203,7 @@ async function sandboxSession(ctx) {
         // Use the same ray probe that reads the displayed surfaces.
         // The scene's nearest bleed-capable vessel first (physics_vessel_targets); a displayed vessel may be a vein, which
         // does not bleed at the site's height.
+        // A target from the scene's tables is one no user can see: the step then only checks that an opened vessel bleeds.
         trial.target = ctx.sceneVessels?.length ? {position: ctx.sceneVessels[0].rasMm, scene: ctx.sceneVessels[0]} : await js(`(() => {
           const origin = ${q(cam.position)};
           for (const ray of ${q(rays)}) {
@@ -1112,6 +1232,7 @@ async function sandboxSession(ctx) {
         // the site's height, physics_vessel_targets) is reached by steering (arrows and W), as a user would, not by Bring.
         if (!trial.target && ctx.sceneVessels?.length) trial.target = {position: ctx.sceneVessels[0].rasMm, scene: ctx.sceneVessels[0]};
         if (!trial.target) throw Error('No registered vessel was reachable near the displayed surface');
+        trial.privileged = !!trial.target.scene || !!trial.retainedCandidates;
         await trayExchange('right', 'micro_scissors', remaining);
         if (trial.target.scene) {
           trial.entry = await enterField('right', remaining(12000));
@@ -1606,6 +1727,10 @@ async function sandboxSession(ctx) {
         if (stepFilter?.includes('o')) break;   // the opening is one programme: the session ends after it
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         let ref = siteState.A0;
+        if (operation) {
+          persistenceCycles.push(views);
+          await operate(spec, run, views);
+        }
         // No Reset between b and f: what a, b, c, d and e did at A is what the revisit reads back (removal, hold, liquid), and a Reset taken there
         // would leave the persistence rows nothing to measure. A due Reset waits for the end of the A to B to A block (December 14: it was after
         // b, c, d and e as well).
@@ -1750,7 +1875,7 @@ async function sandboxSession(ctx) {
     out.persistence = scenarioLib.combinePersistence(rowsPerCycle, resetRows);
     out.steps = finalizeSteps(sessionEpisodes);
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
-      leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter};
+      leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: OPERATION_STEPS} : {})};
     out.completed = !out.error && out.end.wallS >= durationS - 2;
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
@@ -1769,7 +1894,7 @@ async function sandboxSession(ctx) {
           measured: `${drill.subSamples} sub-samples / ${drill.cells} cells across ${drill.rotaryRows} rotary rows`, note: note || drill.noRemovalReasons.join(', ')},
         {id: 'mixed-liquid', gate: 'Real irrigation and aspiration', status: liquid.status, target: 'positive native irrigation and Frazier aspiration in the same cycle',
           measured: liquid.pairs.map(pair => `cycle ${pair.cycle}: ${pair.irrigatedMm3.toFixed(3)} mm³ in / ${pair.aspiratedMm3.toFixed(3)} mm³ out`).join(', ') || 'no fluid pair'},
-        {id: 'mixed-bleeding', gate: 'Bleeding after scissors closure', status: bleeding.status, target: 'new native vessel injury, open wound and positive bled volume',
+        {id: 'mixed-bleeding', gate: (out.mixedBleeding ?? []).some(t => t.privileged) ? 'Privileged check, not an operator\'s action: an opened vessel bleeds' : 'Bleeding after scissors closure', status: bleeding.status, target: 'new native vessel injury, open wound and positive bled volume',
           // The keys are the app's; the target is not: a scene-chosen vessel lies under cover where a user cannot see it.
           measured: bleeding.evidence ? `${bleeding.evidence.bledMm3.toFixed(3)} mm³ from wound ${bleeding.evidence.wound.id}` +
             (bleeding.evidence.targetSource === 'scene' ? ' (target chosen from the scene vessel table, which a user cannot see)' : '') : 'no matched bleeding event',
