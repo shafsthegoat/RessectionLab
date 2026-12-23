@@ -153,6 +153,8 @@ test('the low points of a collected heap show what it retains, not the climb bet
   assert(slope(saw(0)) > 5);
   assert.equal(slope(saw(0), {lowPointMs: 30000}), 0);
   assert(Math.abs(slope(saw(25), {lowPointMs: 30000}) - 25) < 3);         // real retention still shows
+  const climbing = {at: at(54), renderer: 2500};                         // the run ended just after a new window began
+  assert.equal(slope([...saw(0), climbing], {lowPointMs: 30000}), 0);
 });
 
 test('frames at the reduced resolution of a moving view are counted apart from the working picture', () => {

@@ -837,6 +837,11 @@ export class EpisodeResponseMeter {
         engineEffects.every(e=>!e.acceptedHand?.inserted)&&fenced.some(f=>f.at>=s.at&&f.slots?.[slot]?.hidden==='hidden mesh');
       const stopped=this.native&&engineEffects.length>0&&engineEffects.every(e=>e.contactStop==='CONTACT_FORCE_LIMIT'&&
         !physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
+      // A tool the engine already had at its target: contact pushed it a few micrometres and it never came nearer, so there is nothing to see.
+      const goalPose=s.goal?.pose,offTarget=(hand:EpisodeFrameSlot)=>Math.hypot(...goalPose!.position.map((v,j)=>v-hand.position[j]));
+      const atTarget=this.native&&!!goalPose&&!!before&&engineEffects.some(e=>e.noEffectReason==='TARGET_ALREADY_REACHED')&&
+        engineEffects.every(e=>!cutsMaterial(e)&&!e.toolStateChanged&&!(e.liquidChanged??e.aspiratedMm3)&&
+          (!e.acceptedHand||!rotated(e.acceptedHand,before)&&offTarget(before)-offTarget(e.acceptedHand)<=.001));
       const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
         refused||s.refused&&!s.disposition?{classification:'refused',reason:refused?.noEffectReason??s.refusalReason??'MAILBOX_REFUSED'}:
         disposition||s.disposition?{classification:disposition?.status??s.disposition,reason:disposition?.noEffectReason??'RENDERER_SAFETY_QUEUE'}:
@@ -849,6 +854,7 @@ export class EpisodeResponseMeter {
         alreadyWithdrawn?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn, so nothing could change'}:
         hiddenWithdraw?{classification:'outside-view',reason:'the tool was not drawn when it was withdrawn (hidden mesh, not in view), so nothing in view could change'}:
         steerOutside?{classification:'outside-view',reason:'the tool moved wholly outside the view (tip and mesh off screen in every completed frame)'}:
+        atTarget?{classification:'no-effect-by-law',reason:'TARGET_ALREADY_REACHED: the tool was at its target, and contact held it there'}:
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.

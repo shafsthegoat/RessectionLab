@@ -916,6 +916,20 @@ test('R2: a bipolar apply that moved only passively answers the engine-response 
   assert.deepEqual(quiet.meter.summary().engineResponse,[]);
 });
 
+test('a move of a tool already at its target answers with that reason, and one that did approach stays a display miss',()=>{
+  const outcome=(z,rest={},target=.001)=>{
+    const {meter,effect,draw}=nativeMeter('move',{pose:{position:[0,0,target],quaternion:[0,0,0,1]}});
+    const hand={instrument:'cusa',position:[0,0,z],quaternion:[0,0,0,1],active:false,inserted:true};
+    effect({movedMm:Math.abs(z),acceptedHand:hand,noEffectReason:'TARGET_ALREADY_REACHED',...rest});
+    draw(1,1,{position:[0,0,0],inserted:true},{visible:true,inView:true});
+    return meter.summary().commandEvidence[0].classificationEvidence.classification;
+  };
+  assert.equal(outcome(-.0086),'no-effect-by-law','contact pushed it 0.009 mm back');
+  assert.equal(outcome(1,{},2),'unexplained','it approached and no frame drew it');
+  assert.equal(outcome(-.0086,{removedCells:1}),'unexplained','a cut is never explained away');
+  assert.equal(outcome(-.0086,{noEffectReason:undefined}),'unexplained','the engine gave no reason');
+});
+
 test('a cutting tool the tissue carried against the asked direction answers with the reason it removed nothing',()=>{
   const answer=reason=>{
     const {meter,effect,draw}=nativeMeter('steer',{apply:true,velocityMmPerSecond:[0,0,5]});
