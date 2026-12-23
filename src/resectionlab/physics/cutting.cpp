@@ -228,6 +228,9 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         m.edgeCuttable = has(p, "cuttingToughnessNPerMm");
         m.punctureMPa = number(p, "punctureStrengthMPa", 0.);
         m.punctures = has(p, "punctureStrengthMPa");
+        const double blunt = number(p, "bluntRevision", 0.);
+        if (blunt != 0. && blunt != 1.) invalid("bluntRevision of label " + std::to_string(entry.label));
+        m.overloads = blunt == 1.;
         m.fragmentation = number(p, "fragmentationRelativeRate", 0.);
         m.kind = static_cast<std::int32_t>(number(p, "fragmentationKind", -1.));
         m.vessel = number(p, "vesselWall", 0.) != 0.;
@@ -1354,6 +1357,13 @@ void Cutting::failure(World& world) {
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
     const double area = hs * hs;
     const auto& shape = scene_->shape();
+    // What a hand's tool may clear by failure on a label of ``bluntRevision`` 1: a sharp edge, or a dissecting tip.
+    std::array<bool, 2> sharp{}, dissects{};
+    for (int slot : {LEFT, RIGHT}) {
+        for (const auto& part : world.tool_shape(slot).parts) sharp[slot] |= tool_flag(part.form) == ToolFlag::SharpEdge;
+        const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
+        dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
+    }
     for (std::size_t r = 0; r < soft->region_count(); ++r) {
         const int region = static_cast<int>(r);
         const auto& report = soft->report(region);
@@ -1379,9 +1389,12 @@ void Cutting::failure(World& world) {
                 const auto& src = sources[i];
                 const auto& m = materials_[grid.label(src.cell)];
                 if (!m.punctures || !(forces[i] / (src.area > 0. ? src.area : area) > m.punctureMPa)) continue;
-                const auto* entry = scene_->instrument(world.hands().hand[src.slot].instrument);
-                if (revision_ >= 7 && !src.placedId && entry && number(entry->numbers, "bluntSeparation", 0.))
+                if (revision_ >= 7 && !src.placedId && dissects[src.slot])
                     continue;  // no point puncture; bulk failure still uses tensile tear below
+                if (m.overloads && (src.placedId || !sharp[src.slot])) {
+                    book_injury(src.cell, CAUSE_OVERLOAD);  // blunt pressure injures, it does not clear
+                    continue;
+                }
                 // The samples of the row's cell along the tool's face: within one sub-sample of the tool solids.
                 if (perRowPuncture_ || lastCell != src.cell || lastSlot != src.slot) {
                     lastCell = src.cell;
@@ -1426,8 +1439,26 @@ void Cutting::failure(World& world) {
         std::vector<std::pair<std::int64_t, int>> torn;
         const std::int64_t s = in.cellsPerElement;
         const std::int64_t Ej = (shape[1] + s - 1) / s, Ek = (shape[2] + s - 1) / s;
+        const auto element = [&](std::int64_t cell) {
+            const auto ijk = grid.index(cell);
+            return (ijk[0] / s * Ej + ijk[1] / s) * Ek + ijk[2] / s;
+        };
+        // Elements a sharp or dissecting tool of a hand rests on. Elsewhere a label of ``bluntRevision`` 1 is cleared
+        // by tension only in a grip: a blunt or placed tool overloads it.
+        std::unordered_set<std::int64_t> cleared;
+        for (const auto& src : sources)
+            if (!src.placedId && (sharp[src.slot] || dissects[src.slot])) cleared.insert(element(src.cell));
+        const auto* holds = world.find<Grasp>();
+        const auto overloads = [&](std::int64_t cell, std::int64_t gid) {
+            return materials_[grid.label(cell)].overloads && !cleared.count(gid) && !(holds && holds->loaded(region, gid));
+        };
         if (soft->parameters().lawRevision >= 3) {
             torn = soft->tear_front(region, grid);
+            torn.erase(std::remove_if(torn.begin(), torn.end(), [&](const auto& t) {
+                const bool spared = overloads(t.first, element(t.first));
+                if (spared) book_injury(t.first, CAUSE_OVERLOAD);
+                return spared;
+            }), torn.end());
             if (!torn.empty()) {
                 for (const auto& src : sources) {
                     auto& h = hands_[static_cast<std::size_t>(src.slot)];
@@ -1441,16 +1472,9 @@ void Cutting::failure(World& world) {
         std::vector<std::int64_t> under;
         // Revision 9 localises blunt indentation failure. Sharp contacts retain
         // the v8 element split coupled to the swept edge and its kerf ledger.
-        std::array<bool, 2> sharp{};
         std::unordered_set<std::int64_t> indent;
-        if (revision_ >= 9) {
-            for (int slot : {LEFT, RIGHT})
-                for (const auto& part : world.tool_shape(slot).parts)
-                    sharp[slot] |= tool_flag(part.form) == ToolFlag::SharpEdge;
-        }
         for (const auto& src : sources) {
-            const auto ijk = grid.index(src.cell);
-            under.push_back((ijk[0] / s * Ej + ijk[1] / s) * Ek + ijk[2] / s);
+            under.push_back(element(src.cell));
             if (revision_ >= 9 && !src.placedId && !sharp[src.slot]) indent.insert(under.back());
         }
         std::sort(under.begin(), under.end());
@@ -1520,6 +1544,10 @@ void Cutting::failure(World& world) {
                         if (!std::binary_search(in.labels.begin(), in.labels.end(), grid.label(cell)) || grid.owner(cell))
                             continue;
                         const auto bits = grid.mask(cell);
+                        if (overloads(cell, e.gid)) {
+                            if (bits) book_injury(cell, CAUSE_OVERLOAD);
+                            continue;
+                        }
                         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
                             if (!(bits >> sub & 1u) ||
                                 std::fabs(dot(grid.sample_centre(cell, sub) - centre, n)) > .5 * hs + 1e-9) continue;

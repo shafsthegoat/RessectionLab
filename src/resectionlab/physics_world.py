@@ -297,6 +297,13 @@ CUTTING_PARAMETERS = {
         'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
         'punctureStrengthMPa': (.01, ASSUMED + ': brain puncture pressure NOT MEASURED (A1d); 10 kPa, the order of '
                                      'brain failure stress'),
+        # cutting.hpp section 3: past the puncture pressure or the tear strain, a blunt or placed tool overloads brain
+        # (recorded as injury) and clears none. Removing it made a retracted corridor out of deleted cortex.
+        'bluntRevision': (1., ASSUMED + ': that blunt pressure injures brain without removing it; the pressure at which '
+                              'pia opens under a blunt tool is NOT MEASURED. Bracket: a 2.5 mm sphere moves through '
+                              'human cortex at 8 +/- 2 g (about 16 kPa; Howard 1999, abstract), ovine pia-arachnoid '
+                              'fails at 2.7 +/- 0.8 MPa in tension. Retraction injury is ischaemic, from about 3 kPa over '
+                              'minutes (animal, secondary), and has no agreed safe value (Roca and Ramorino 2023)'),
     },
     'vessel': {
         'cuttingToughnessNPerMm': (17., ASSUMED + ': vessel-wall cutting toughness NOT MEASURED (none found, searched '

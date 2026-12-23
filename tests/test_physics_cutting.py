@@ -824,6 +824,21 @@ def test_puncture_and_tear_exist_and_are_monotonic_in_their_thresholds():
     assert all(f is not None for f in first) and first == sorted(first) and torn == sorted(torn, reverse=True)
 
 
+@pytest.mark.parametrize('threshold', ['puncture', 'tear'])
+def test_blunt_pressure_overloads_brain_without_clearing_it(threshold):
+    """``bluntRevision`` 1 (every new brain and tumour label): the press that used to clear cells records them as
+    overloaded (256) and keeps them; without the declaration (older scenes) the same press still clears."""
+    assert P['brain']['bluntRevision'][0] == P['tumour']['bluntRevision'][0] == 1.
+    numbers, tear = ({'punctureStrengthMPa': 5e-5}, 0.) if threshold == 'puncture' else ({}, .15)
+    old, _, punctured, torn = press(numbers, tear)
+    assert (punctured if threshold == 'puncture' else torn) and old.cutting.ledger()['removedByLabel']
+    new, first, _, _ = press({**numbers, 'bluntRevision': 1.}, tear)
+    ledger = new.cutting.ledger()
+    assert first and set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
+    with pytest.raises(ValueError, match='bluntRevision'):
+        native.World(soft_block({'bluntRevision': 2.}, tools=[probe()]), hands(right=('probe', (8., 8., 10.6))))
+
+
 # --- closing jaws --------------------------------------------------------------------------------------------------------
 
 def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip():

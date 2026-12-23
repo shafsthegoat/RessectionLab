@@ -61,9 +61,12 @@
 //    sub-sample of the row's point (along the tool's face). Tear: an element under a tool (holding a cell of one of
 //    this tick's contact rows) whose tensile principal strain exceeds the region's tear strain clears the
 //    one-sample-thick slab of its cells through its centre normal to the principal direction. Both are booked as lacerations.
+//    A label of ``bluntRevision`` 1 (brain, tumour) fails this way only under a sharp or dissecting tool of a hand, or, by
+//    tension, in a grip: under any other tool, and under a placed one, the same two thresholds mark its cells as overloaded
+//    (cause 256) and clear nothing, so the room a retractor makes is displaced tissue. Absent (older scenes): both clear.
 //
 // LEDGER (state, archived): injured cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8, rotary 16, fracture 32,
-// coagulation 64 booked by the fluid family, interface separation 128), cut
+// coagulation 64 booked by the fluid family, interface separation 128, overload without removal 256), cut
 // vessel cells, removed sub-samples by label, by tool flag and by fragmentation kind. Published as ``injuryV1``
 // keyed by cell (U32 rows of 2: cause bits, vessel flag).
 //
@@ -86,7 +89,7 @@ namespace resectionlab::physics {
 
 constexpr const char* FIELD_INJURY = "injuryV1";
 constexpr std::uint32_t CAUSE_EDGE = 1, CAUSE_FRAGMENTATION = 2, CAUSE_PUNCTURE = 4, CAUSE_TEAR = 8,
-                        CAUSE_ROTARY = 16, CAUSE_BREAK = 32, CAUSE_SEPARATION = 128;
+                        CAUSE_ROTARY = 16, CAUSE_BREAK = 32, CAUSE_SEPARATION = 128, CAUSE_OVERLOAD = 256;
 constexpr const char* NO_TISSUE_IN_CUTTING_REGION = "NO_TISSUE_IN_CUTTING_REGION";
 constexpr const char* BELOW_CUTTING_LOAD = "BELOW_CUTTING_LOAD";
 // Cutting v10 (O1): a sharp edge on tissue driven mostly across its own plane (the flat of the blade leads): turn it (Q, E).
@@ -96,7 +99,7 @@ struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
     double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0., pointMPa = 0.;
     std::int32_t kind = -1;
-    bool edgeCuttable = false, punctures = false, vessel = false;
+    bool edgeCuttable = false, punctures = false, vessel = false, overloads = false;
 };
 
 struct Rotary {
