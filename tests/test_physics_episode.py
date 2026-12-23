@@ -205,7 +205,7 @@ def test_every_input_kind_ends_in_one_outcome_under_its_own_sequence(thermal):
     goal('exchange', 'right', instrument=tool)
     goal('place', 'right', pose=pose(11., 10., -5.), parameters=HEAT)
     goal('move', 'right', pose=pose(11., 10., 0.), speedMmPerSecond=15.)
-    goal('apply', 'right', seconds=.1, parameters=HEAT)
+    inserted = goal('apply', 'right', seconds=.1, parameters=HEAT)
     goal('activate', 'right', parameters=HEAT)
     goal('deactivate', 'right')
     refused = [goal(kind, 'left') for kind in ('hold', 'grasp', 'release', 'extract', 'letGo')]
@@ -214,7 +214,11 @@ def test_every_input_kind_ends_in_one_outcome_under_its_own_sequence(thermal):
     ended = cancel('left')
     assert ended['status'] == 'cancelled' and ended['setSeq'] == steer
     assert cancel('left')['noEffectReason'] == 'NO_GOAL_TO_CANCEL'
-    goal('withdraw', 'right', distanceMm=2.)
+    goal('withdraw', 'right')
+    withdrawn = goal('apply', 'right', seconds=.1, parameters=HEAT)
+    # A tool in the field with no native law says so; a withdrawn one says it is withdrawn, not that it has no law.
+    assert {r.get('noEffectReason') for r in rows(withdrawn)} == {'TOOL_NOT_INSERTED'}, rows(withdrawn)
+    assert 'NOT_YET_NATIVE' in {r.get('noEffectReason') for r in rows(inserted)}, rows(inserted)
     paused = runner.post('pauseEpisode')
     wait_for(lambda: any(e['kind'] == 'paused' and e['inputSeq'] == paused for e in events))
     held = goal('steer', 'left', velocityMmPerSecond=[0., 0., 2.])

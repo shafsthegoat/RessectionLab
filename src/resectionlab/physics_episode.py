@@ -1416,8 +1416,9 @@ class _Publication:
                 if 'readout' in row or 'placedDevice' in row or 'electricalJ' in row or outcome.get('liquidChanged'):
                     pass
                 elif why is None:
-                    # A tool without a native law: an honest no-effect, never a silent one.
-                    code = row['noEffectReason'] = NOT_YET_NATIVE
+                    # An honest no-effect, never a silent one: a withdrawn or parked tool had nothing to act on; a tool in
+                    # the field that no family answered has no native law.
+                    code = row['noEffectReason'] = NOT_YET_NATIVE if hand['inserted'] else 'TOOL_NOT_INSERTED'
                 elif not row['movedMm'] or (why in ('NO_LIQUID_AT_MOUTH', 'NO_LIQUID_ASPIRATED')
                                             and native in owner._apply_only):
                     # A dry suction mouth did not aspirate. Small contact corrections
