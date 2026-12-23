@@ -15,12 +15,20 @@ async function sandboxSession(ctx) {
   // One continuous operation instead of the cycles (`operation` below), without a Reset, a scene-chosen vessel or bone.
   const operation = process.argv.includes('--operation');
   if (operation && (ctx.mixed || ctx.steps || ctx.resetCycles > 0)) throw Error('--operation is a programme of its own: not with --mixed-session, --steps or --reset-cycles');
+  // The two ways of running it, with the same steps and inputs. The film and verification run looks for its places in the drawn view (`visiblePlace`), keeps
+  // stills and checks: seconds of ray picks and captures on the page, so none of its times count. `--timed-from FILE` (that run's live.json) points at the
+  // same places again and leaves all of that out: while its clock runs the page does the operator's work and the driver's reads of the hand cards and poses.
+  const timedFrom = operation && process.argv.includes('--timed-from') ? process.argv[process.argv.indexOf('--timed-from') + 1] : null;
+  if (!timedFrom && process.argv.includes('--timed-from')) throw Error('--timed-from FILE goes with --operation');
+  if (timedFrom && (process.env.RESECTIONLAB_NATIVE_RECORD_DIR || process.argv.includes('--record'))) throw Error('a timed run records nothing: no --record and no RESECTIONLAB_NATIVE_RECORD_DIR');
+  const knownPlaces = timedFrom ? JSON.parse(require('node:fs').readFileSync(timedFrom, 'utf8')).sandboxSession.places : null;
+  if (timedFrom && !knownPlaces?.length) throw Error('no places in ' + timedFrom + ': it is not a film and verification run');
   const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
   const contactStill = async name => {
-    if (!(contactSteps || operation) || !shot || (out.contactStills ??= {})[name]) return;
+    if (!(contactSteps || operation) || timedFrom || !shot || (out.contactStills ??= {})[name]) return;
     const state = () => js(`(()=>{const f=globalThis.__resectionlabEpisode?.fieldsView??{},b=f.fluidBodiesV2,w=f.vesselBleedingV1;
       return {inspecting:document.querySelector('button[aria-label="Inspect cut"]')?.getAttribute('aria-pressed')==='true',
         liquid:b?.bodies?.map(x=>({cells:x.cells.length,cellRange:x.cells.length?[Math.min(...x.cells),Math.max(...x.cells)]:null,mm3:x.volumeMm3,level:x.levelMm,blood:x.bloodShare,settled:x.settled}))??null,
@@ -45,7 +53,7 @@ async function sandboxSession(ctx) {
   const {execFileSync} = require('node:child_process');
   const wanted = id => operation ? id !== 'j' : !stepFilter || id === 'a' || stepFilter.includes(id);
   const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record,
-    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true} : {}), steps: {}, phases: [], excluded: [], cycles: [],
+    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind: timedFrom ? 'timed' : 'film and verification', ...(timedFrom ? {timedFrom} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     exchanges: [], hands: [], persistenceViews: [], resets: [], holds: [], sites: [], timings: {launchToRunningS: launch?.toRunningS ?? null}, log: [], error: null, completed: false};
   const note = (...a) => { const line = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); out.log.push(line.length > 400 ? line.slice(0, 400) : line); log('session', ...a); };
   const delay_ = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -369,38 +377,49 @@ async function sandboxSession(ctx) {
     const x = (cam.rect[0] + cam.rect[2]) / 2 + dot3(rel, cam.right) * scale, y = (cam.rect[1] + cam.rect[3]) / 2 - dot3(rel, cam.up) * scale;
     return {x: Math.min(cam.rect[2] - 30, Math.max(cam.rect[0] + 30, x)), y: Math.min(cam.rect[3] - 30, Math.max(cam.rect[1] + 30, y))};
   };
+  const pxPerMm = cam => (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / dot3(sub3(workSurface(siteState.A0), cam.position), cam.forward);
   /** The displayed operative surface under a pixel (RAS mm), as the app's own probe answers it (the F key takes this point as the working point), or null. */
   const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
-  /** --operation: the drawn surface on a fixed grid of the working view (6 px, about half a millimetre, round site A), with the object drawn there and the
+  /** --operation: the drawn surface on a fixed grid of the working view (about half a millimetre apart, round site A), with the object drawn there and the
    * tick it belongs to, so that a still can be compared with where the engine has the same tissue (a check beside the picture, never a target). */
   const surfaceGrid = async () => {
-    const cam = await camera(), at = out.gridCentre ??= pixelOf(cam, workSurface(siteState.A0));
+    const cam = await camera(), at = out.gridCentre ??= pixelOf(cam, workSurface(siteState.A0)), step = Math.max(3, Math.round(.55 * pxPerMm(cam)));
     return js(`(()=>{const c=${q(cam)},t0=performance.now(),rows=[],names=[],k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
-      for(let j=-14;j<=14;j++)for(let i=-14;i<=14;i++){const x=${Math.round(at.x)}+6*i,y=${Math.round(at.y)}+6*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
+      for(let j=-14;j<=14;j++)for(let i=-14;i<=14;i++){const x=${Math.round(at.x)}+${step}*i,y=${Math.round(at.y)}+${step}*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
         const name=hit&&hit.object+'|'+hit.material;if(hit&&!names.includes(name))names.push(name);rows.push(hit?[Math.round(hit.distance*1e3)/1e3,names.indexOf(name)]:null);}
       const n=globalThis.__resectionlabEpisode?.poses.newest,f=window.__episodeHarness.lastDrawnFrame;
-      return {camera:c,centre:[${Math.round(at.x)},${Math.round(at.y)}],stepPx:6,half:14,rows,names,revision:n?.revision??null,drawnRevision:f?.poseRevision??null,wallRevision:f?.wallRevision??null,ms:performance.now()-t0};})()`);
+      return {camera:c,centre:[${Math.round(at.x)},${Math.round(at.y)}],stepPx:${step},half:14,rows,names,revision:n?.revision??null,drawnRevision:f?.poseRevision??null,wallRevision:f?.wallRevision??null,ms:performance.now()-t0};})()`);
   };
-  /** --operation: the pixel an operator would point at, read from the working view alone: soft tissue drawn within `reachPx` of `near`, as far as possible
+  /** --operation: the pixel an operator would point at, read from the working view alone: soft tissue drawn within `reachMm` of `near`, as far as possible
    * from the drawn vessel, dura and bone. With `opening` only tissue at least 2 mm deeper than the cortex round it counts (a cavity, or what a retraction
-   * opened); with `roomMm` only a place with that much more tissue straight above it in the picture, which is where a wall can be drawn aside. Null when the
+   * opened); with `roomMm` only a place with that much more tissue straight above it in the picture, none of it falling more than 2.5 mm away or toward
+   * the eye: a wall that can be drawn aside. Where the surface fell away over the edge of the gyrus the blade slid over it (December 23). Null when the
    * view shows no such place. */
-  const visiblePlace = async (near, {opening = false, reachPx = 64, roomMm = 0} = {}) => {
-    const cam = await camera();
-    return js(`(()=>{const c=${q(cam)},s=4,h=${Math.round(reachPx / 4)},N=2*h+1,k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2,z=[],px=[],eye=c.position,ahead=${q(workSurface(siteState.A0))}.reduce((a,v,i)=>a+(v-eye[i])*c.forward[i],0),
+  const visiblePlace = async (name, near, {opening = false, reachMm = 6, roomMm = 0} = {}) => {
+    const nth = out.places.filter(row => row.name === name).length, known = knownPlaces?.filter(row => row.name === name);
+    if (known) {
+      const place = known[Math.min(nth, known.length - 1)]?.place ?? null;
+      out.places.push({name, at: await now(), place});
+      return place;
+    }
+    const cam = await camera(), cell = Math.max(3, Math.round(.37 * pxPerMm(cam)));
+    const found = await js(`(()=>{const c=${q(cam)},s=${cell},h=${Math.round(reachMm * pxPerMm(cam) / cell)},N=2*h+1,k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2,z=[],px=[],eye=c.position,ahead=${q(workSurface(siteState.A0))}.reduce((a,v,i)=>a+(v-eye[i])*c.forward[i],0),
         up=Math.round(${roomMm}*k/ahead/s),rows=N+up;
       for(let j=-h-up;j<=h;j++)for(let i=-h;i<=h;i++){const x=${Math.round(near.x)}+s*i,y=${Math.round(near.y)}+s*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
         px.push([x,y]);z.push(hit&&!['vessel','membrane','bone'].includes(hit.material)?hit.distance:null);}
       const tissue=z.filter(v=>v!==null).sort((a,b)=>a-b);if(tissue.length<20)return null;const cortex=tissue[Math.floor(tissue.length*.25)],open=z.map(v=>v!==null&&(${!opening}||v>cortex+2));
-      let best=null;open.forEach((o,n)=>{const i=n%N,j=(n-i)/N;if(!o||j<up)return;for(let m=1;m<=up;m++)if(!open[n-m*N])return;
-        let r=Math.min(i+1,j+1,N-i,rows-j);open.forEach((p,m)=>{if(!p){const a=m%N,b=(m-a)/N;r=Math.min(r,Math.hypot(a-i,b-j))}});
+      let best=null;const fits=open.map((o,n)=>{if(!o||n<up*N)return false;for(let m=1;m<=up;m++)if(!open[n-m*N]||Math.abs(z[n-m*N]-z[n])>2.5)return false;return true});
+      fits.forEach((o,n)=>{const i=n%N,j=(n-i)/N;if(!o)return;
+        let r=Math.min(i+1,j+1,N-i,rows-j);fits.forEach((p,m)=>{if(!p){const a=m%N,b=(m-a)/N;r=Math.min(r,Math.hypot(a-i,b-j))}});
         const score=r-.15*Math.hypot(i-h,j-up-h);if(!best||score>best.score)best={score,r,x:px[n][0],y:px[n][1],deeperMm:z[n]-cortex}});
       return best&&{x:best.x,y:best.y,clearPx:best.r*s,deeperMm:best.deeperMm,openPx:open.filter(Boolean).length*s*s};})()`);
+    out.places.push({name, at: await now(), place: found});
+    return found;
   };
   /** The opening at A as the view shows it, or null. */
-  const middleOfOpening = async () => visiblePlace(pixelOf(await camera(), workSurface(siteState.A0)), {opening: true});
+  const middleOfOpening = async name => visiblePlace(name, pixelOf(await camera(), workSurface(siteState.A0)), {opening: true});
   /** The pixel to point at so that the surface under it lies at `target` across the corridor (the tool comes down the shaft axis of `ref`, so only the
    * position across that axis is aimed at): the pixel of the target to begin with, then Newton steps on two probes of the app's own surface pick, as a
    * hand would steer a cursor until what is under it is the place it means. A pixel is never invented: with no surface to read it returns the first guess. */
@@ -463,7 +482,7 @@ async function sandboxSession(ctx) {
   const stroke = async spec => {
     guard();
     const rad = spec.azimuthDeg * Math.PI / 180;
-    await dragField(Math.round(Math.cos(rad) * spec.nudgePx), -Math.round(Math.sin(rad) * spec.nudgePx));
+    await dragField(Math.round(Math.cos(rad) * spec.nudgePx * closer), -Math.round(Math.sin(rad) * spec.nudgePx * closer));
     const before = await removal();
     const forwardMs = 2000 + spec.advanceMs;
     await key('KeyW', true);
@@ -494,7 +513,7 @@ async function sandboxSession(ctx) {
   const deepStroke = async spec => {
     guard();
     const rad = spec.azimuthDeg * Math.PI / 180, began = await now();
-    await dragField(Math.round(Math.cos(rad) * spec.nudgePx), -Math.round(Math.sin(rad) * spec.nudgePx));
+    await dragField(Math.round(Math.cos(rad) * spec.nudgePx * closer), -Math.round(Math.sin(rad) * spec.nudgePx * closer));
     const reach = await advanceToTouching('right', spec.approachMs, native);
     const tReach = Date.now();
     let removed = {subSamples: 0, cells: 0}, tries = 0;
@@ -648,6 +667,7 @@ async function sandboxSession(ctx) {
   // ---- the engine's view (requestView) ----
   const capturedHeaps = new Set();
   const viewDigest = async (label, fields = ['removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1']) => {
+    if (timedFrom && out.startedAt) return null;   // a whole-state read no operator causes; the film and verification run has these rows
     const view = await phase('probe', null, () => js(`window.__sandboxSession.view(${q(fields)})`));
     const row = {label, at: await now(), ms: view.ms ?? null, error: view.error ?? null, stateId: view.stateId ?? null, revision: view.revision ?? null,
       removedCells: view.removed?.length ?? null, removedSubSamples: view.removedSubSamples ?? null, fluidMm3: view.fluidMm3 ?? null, fluidCells: view.fluidCells ?? null,
@@ -707,6 +727,20 @@ async function sandboxSession(ctx) {
   let leftOnce = false, sinceStartOrReset = null, resetCount = 0;
   const cutterId = {value: null};
 
+  /** --operation: the view an operator works in. The whole craniotomy fills the pane at first and a 3 mm retraction is 30 pixels of it, so the view is
+   * brought closer once with Navigate and the wheel, and stays there for the whole run. */
+  let closer = 1;
+  const comeCloser = async () => {
+    const mode = name => js(`[...document.querySelectorAll('button[aria-pressed="true"]')].some(b=>b.textContent.trim()===${q(name)})`);
+    const before = await camera();
+    await press('Navigate'); await wait(() => mode('Navigate'), 'Navigate mode', 5000);
+    for (let i = 0; i < 5; i++) await wheel(-280);
+    await press('Operate'); await wait(() => mode('Operate'), 'Operate mode', 5000);
+    await delay_(300);
+    const after = await camera(), scale = c => 1 / dot3(sub3(workSurface(siteState.A0), c.position), c.forward);
+    closer = scale(after) / scale(before);
+    out.view = {closer, before, after, pxPerMm: pxPerMm(after)};
+  };
   const stepA = async spec => phase('idle', 'a', async () => {
     await releaseAll();
     const before = await episode(), t0 = await now();
@@ -747,11 +781,12 @@ async function sandboxSession(ctx) {
       { await wheel(-100); await wheel(-100); await wheel(100); await wheel(100); out.wheelGesture = true; out.wheelGestures = (out.wheelGestures ?? 0) + 1; }
       if (!operation) return strokes(spec.siteA, 'A strokes');
       // A is a place an operator would choose in the picture: exposed cortex, clear of the drawn vein and of the dura, with a wall above it to draw aside.
-      const near = pixelOf(await camera(), workSurface(siteState.A0)), place = await visiblePlace(near, {roomMm: 8}) ?? await visiblePlace(near);
+      const near = pixelOf(await camera(), workSurface(siteState.A0)), place = await visiblePlace('A', near, {roomMm: 7}) ?? await visiblePlace('A without room', near);
       if (!place) throw new Error('the working view shows no exposed cortex to begin at');
       const arrival = await cutBring('b', place, workSurface(siteState.A0));
       if (!arrival.ok) throw new Error(arrival.stopped ?? 'the cutter did not reach the place pointed at');
       siteState.A0 = await freshPose('right', 6000);
+      siteState.chosen = place;   // the blade is pointed where the cutter was
       out.sites.push({cycle: out.cycles.at(-1)?.index, chosen: place, A0: {position: siteState.A0.position, quaternion: siteState.A0.quaternion}});
       return cutAround(spec.holdCut, 'cavity at A', openCavity);
     });
@@ -793,7 +828,7 @@ async function sandboxSession(ctx) {
             row.holdOffsetMm = holdOffsetMm;
             const holdAt = async ([right, up]) => {
               const target = workSurface(siteState.A0).map((v, i) => v + holdOffsetMm * (right * cam.right[i] + up * cam.up[i]));
-              const cavity = operation ? await middleOfOpening() : null, aimed = cavity ? {px: cavity} : await aimAt(target, siteState.A0);
+              const cavity = operation ? siteState.chosen : null, aimed = cavity ? {px: cavity} : await aimAt(target, siteState.A0);
               (out.aims ??= []).push({step: 'c', cycle: out.cycles.at(-1)?.index, side: [right, up], target, ...aimed});
               const bringBlade = () => bringAt('left', aimed.px).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side: [right, up]}))
                 .catch(e => ({error: String(e.message ?? e).split('\n')[0], side: [right, up]}));
@@ -812,9 +847,11 @@ async function sandboxSession(ctx) {
                     await holdKey('KeyS', 600);
                     for (const [mm, plus, minus] of [[step[0], 'ArrowRight', 'ArrowLeft'], [step[1], 'ArrowUp', 'ArrowDown']]) if (mm) await holdKey(mm > 0 ? plus : minus, Math.abs(mm) * 1000 / 5);
                   }
-                  place.press = await pressToLoad('left', {loadN: .01, maxMs: 2600});
-                  place.lines.push({at: line, state: place.press.state, card: place.press.card});
-                  if (place.press.state === 'loaded') break;
+                  // 7 mm in, to the cavity's floor: at 0 to 5 mm the blade slid over the wall's edge when it was drawn aside, and nothing stayed open (December 23).
+                  const into = await drawAside('left', 'KeyW', 7), stiff = /stopped on something stiff/.test(into.stopped ?? '');
+                  place.press = {state: stiff ? 'stiff' : 'in the cavity', softN: into.softN, stopN: into.stopN, card: into.card, insertedMm: into.movedMm};
+                  place.lines.push({at: line, state: place.press.state, card: into.card, insertedMm: into.movedMm});
+                  if (!stiff) break;
                 }
                 place.aside = await drawAside('left', up > 0 ? 'ArrowUp' : 'ArrowDown', 6);
                 siteState.easeWith = up > 0 ? 'ArrowDown' : 'ArrowUp';
@@ -880,7 +917,7 @@ async function sandboxSession(ctx) {
     if (formed) await contactStill('under-load');
     // Pointed at the cut: F without a pointer aims at the withdrawn tip, in the open.
     if (native && siteState.A0) await phase('hold', 'c', async () => {
-      const at = workSurface(siteState.A0), opening = operation ? await middleOfOpening() : null;
+      const at = workSurface(siteState.A0), opening = operation ? await middleOfOpening('cutter beside the blade') : null;
       const aim = opening ? {px: opening} : await aimAt(at, siteState.A0), {ok, stopped, ms} = await cutBring('c', aim.px, at);
       tried.at(-1).cutterBack = {ok, stopped, ms, opening};
     });
@@ -1058,10 +1095,10 @@ async function sandboxSession(ctx) {
         const length = norm3(across);
         if (length > .01) radial = across.map(v => v * (across[1] < 0 ? -1 : 1) / length);
       }
-      // One continuous operation goes on along the opening, beyond the wall the blade drew aside.
-      if (operation) radial = cam.up;
+      // One continuous operation goes on down the exposed strip, away from the rim that the wall was drawn toward.
+      if (operation) radial = cam.up.map(v => -v);
       const siteB3 = ref.position.map((v, i) => v + spec.siteB.distanceMm * radial[i]);
-      const seen = operation ? await visiblePlace(pixelOf(cam, workSurface({...ref, position: siteB3})), {reachPx: 40}) : null, aimed = seen ? {px: seen} : await aimAt(siteB3, ref);
+      const seen = operation ? await visiblePlace('B', pixelOf(cam, workSurface({...ref, position: siteB3})), {reachMm: 3.7}) : null, aimed = seen ? {px: seen} : await aimAt(siteB3, ref);
       (out.aims ??= []).push({step: 'f', cycle: out.cycles.at(-1)?.index, target: siteB3, ...aimed});
       const brought = await cutBring('f', aimed.px, siteB3, result.entry?.outcome);
       const p = (await pose('right')).position;
@@ -1075,8 +1112,8 @@ async function sandboxSession(ctx) {
         : await cutAround(spec.siteB.strokes, 'B strokes', strokes);
       result.gain = r.gain;
     });
-    const near = result.reachedMm >= 5 && result.reachedMm <= 11;
-    record('f', near, result.error ?? (near ? null : `reached ${result.reachedMm?.toFixed?.(1)} mm from A, not 6 to 10`));
+    const furthest = operation ? 16 : 11, near = result.reachedMm >= 5 && result.reachedMm <= furthest;   // the operation's second site is wherever the strip is open further down
+    record('f', near, result.error ?? (near ? null : `reached ${result.reachedMm?.toFixed?.(1)} mm from A, not 5 to ${furthest}`));
     out.sites.push({cycle: out.cycles.at(-1)?.index, siteB: result});
     return result;
   };
@@ -1140,7 +1177,7 @@ async function sandboxSession(ctx) {
       const cam = await camera();
       // A is the tissue the cutter worked, which is the stand-off clear of the tip (the same 4 mm the engine's site answer keeps): the pixel of the tip itself
       // lies along the camera ray 4 mm above that tissue and the surface under it is up to 4 mm tan(angle to the shaft) from A.
-      const cavity = operation ? await middleOfOpening() : null, aimed = cavity ? {px: cavity} : await aimAt(workSurface(ref), ref);
+      const cavity = operation ? await middleOfOpening('return to A') : null, aimed = cavity ? {px: cavity} : await aimAt(workSurface(ref), ref);
       (out.aims ??= []).push({step: 'g', cycle: out.cycles.at(-1)?.index, target: workSurface(ref), ...aimed});
       const from = await pose('right');
       const brought = await cutBring('g', aimed.px, workSurface(ref), result.entry?.outcome);
@@ -1168,7 +1205,9 @@ async function sandboxSession(ctx) {
         }
       }
       const errMm = pa ? norm3(lateralOf(sub3(pa, ref.position), axis)) : null;
-      const moved = {ok: brought.ok && errMm !== null && errMm <= 3, errorMm: errMm, reason: brought.stopped ?? (errMm > 3 ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
+      // --operation returns to the middle of the cavity as drawn, which the cuts under the hold widened to one side of the first entry.
+      const reachMm = operation ? 5 : 3;
+      const moved = {ok: brought.ok && errMm !== null && errMm <= reachMm, errorMm: errMm, reason: brought.stopped ?? (errMm > reachMm ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       views.back = await viewDigest('back-at-A');
       if (!moved.ok) return;
@@ -1188,7 +1227,7 @@ async function sandboxSession(ctx) {
     await phase('hold', 'r', async () => {
       await takeHand('left');
       const at = await pose('left'), px = at?.position ? pixelOf(await camera(), at.position) : null, t0 = await now();
-      const read = async when => { if (px) result.surface.push({when, ms: (await now()) - t0, ras: await surfaceAt(Math.round(px.x), Math.round(px.y))}); };
+      const read = async when => { if (px && !timedFrom) result.surface.push({when, ms: (await now()) - t0, ras: await surfaceAt(Math.round(px.x), Math.round(px.y))}); };
       await read('held');
       await holdKey('KeyG', 120);
       await wait(async () => (await goalEnds(t0)).some(g => g.slot === 'left' && g.goal === 'release'), 'release goal ended', 20000);
@@ -1213,12 +1252,12 @@ async function sandboxSession(ctx) {
   const stepT = async spec => {
     const result = {};
     await phase('fluid', 't', async () => {
-      const cavity = async () => (await viewDigest('tool exchange'))?.removedSubSamples ?? null;
+      const cavity = async () => timedFrom ? (await removal())?.cells ?? null : (await viewDigest('tool exchange'))?.removedSubSamples ?? null;
       // The tool change brings the tool to the hand's last tip, which can hang in the open: then point at the cavity and press F.
       const enter = async () => {
         const entry = await enterField('right');
         if (entry.ok || !siteState.A0) return entry;
-        const again = await bringAt('right', await middleOfOpening() ?? (await aimAt(workSurface(siteState.A0), siteState.A0)).px);
+        const again = await bringAt('right', await middleOfOpening('tool change at A') ?? (await aimAt(workSurface(siteState.A0), siteState.A0)).px);
         return {...entry, ok: again.ok, stopped: again.stopped, pointed: true};
       };
       result.before = await cavity();
@@ -1234,13 +1273,14 @@ async function sandboxSession(ctx) {
     out.exchangeInHand = result;
     record('t', result.entry?.ok && result.back?.ok && result.before !== null && result.after >= result.before,
       !result.entry?.ok || !result.back?.ok ? 'a tool did not reach the field: ' + (result.entry?.stopped ?? result.back?.stopped ?? 'no reason given')
-        : `the cavity was ${result.before} sub-samples before and ${result.after} after`);
+        : `the cavity was ${result.before} ${timedFrom ? 'drawn cells' : 'sub-samples'} before and ${result.after} after`);
   };
   /** --operation: one continuous run on one field, in the order an operator would work. Late cavity work goes on until the duration ends. Every place is
    * a pixel of the working view beside where the operator's own tool worked, and every decision is the hand card's words or the drawn cut. */
   const OPERATION_STEPS = [['a', 'idle'], ['b', 'CUSA strokes at site A'], ['c', 'retractor pressed and held with G'], ['d', 'at least 60 s of CUSA cuts beside the loaded hold'],
     ['r', 'hold released, tissue watched'], ['t', 'CUSA, suction, CUSA in one hand'], ['f', 'cut at site B'], ['g', 'return to A and cut deeper'], ['k', 'late cavity work']].map(([id, name]) => ({id, name}));
   const operate = async (spec, run, views) => {
+    await phase('view', null, comeCloser);
     await run('b', () => stepB(spec));
     const formed = await run('c', () => stepC(spec));
     await run('d', () => stepD(spec, formed));
@@ -2024,11 +2064,11 @@ async function sandboxSession(ctx) {
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: OPERATION_STEPS} : {})};
     out.completed = !out.error && out.end.wallS >= durationS - 2;
-    out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
+    out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
     totalNoProbe.staleFrames = out.total.staleFrames; totalNoProbe.staleOf = out.total.staleOf;
-    out.gatesWithoutProbe = scenarioLib.evaluateSessionGates({requestedS: durationS, completed: out.completed, error: out.error, programme: out.programme, total: totalNoProbe,
+    out.gatesWithoutProbe = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: totalNoProbe,
       windows: out.windows.filter(w => !w.probe), backlog: metricsLib.backlogTrend(out.windows.filter(w => !w.probe)), memory: out.memory,
       accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     if (ctx.mixed) {

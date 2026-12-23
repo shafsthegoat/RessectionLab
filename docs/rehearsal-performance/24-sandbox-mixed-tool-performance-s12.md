@@ -111,15 +111,17 @@ see: its row is marked as a privileged check and is not an operator's action.
 
 **One continuous operation (`--operation`, December 23).** Replace
 `--mixed-session` with `--operation` and use `--duration 180`. The run has no
-Reset, no bone and no vessel chosen from the scene. In order: idle; the CUSA is
-pointed at exposed cortex, as far from the drawn vein and dura as the view
-shows and with 8 mm of cortex above it to draw aside, and cuts a cavity there with side-to-side sweeps (site A); the
-retractor's tip goes into that cavity, the hand draws the wall 6 mm aside with
-an arrow key, leans the handle 25° the same way (Shift and the arrow) and holds
-with G; about 60 s of CUSA cuts in the opening beside the loaded hold; the hold
+Reset, no bone and no vessel chosen from the scene. In order: idle; the working
+view is brought about 1.8 times closer once (Navigate, the wheel, Operate) and
+then stays where it is; the CUSA is pointed at exposed cortex, as far from the
+drawn vein and dura as the view shows and with 7 mm of cortex above it that
+does not fall away over the edge of the gyrus, and cuts a cavity there with side-to-side sweeps (site A); the
+retractor's tip goes 7 mm into that cavity, the hand draws the wall 6 mm aside
+with an arrow key, leans the handle 25° the same way (Shift and the arrow) and
+holds with G; about 60 s of CUSA cuts in the opening beside the loaded hold; the hold
 released, the blade eased back 6 mm with the arrow key and withdrawn, and the
-tissue watched for 6 s; CUSA,
-suction and CUSA again in the right hand; site B; the return to A and a deeper
+tissue watched for 6 s; CUSA, suction and CUSA again in the right hand; site B
+(5 to 16 mm away, further down the strip); the return to A and a deeper
 cut; then late cavity work until the duration ends. Step d fails when the hold
 is lost during the loaded cuts, or when the hand card's volumes add up to less
 than 10 mm³ removed under it. `contactStills` keeps the working view before the
@@ -127,10 +129,17 @@ load, under it, after the release, on the return and at the end; each waits for
 a current full-resolution frame and says whether it got one. `release.surface`
 follows the displayed surface where the blade pressed. Every place is a pixel
 of the working view (`visiblePlace`), and only the hand card's words and
-the drawn cut decide what happens next. The option works with `--record` (a
-film, not a timed run) and with `RESECTIONLAB_NATIVE_RECORD_DIR` (a recording
-for replay; each still then also keeps the drawn surface on a pixel grid, which
-costs about 4 s a still, so a recorded run is not a timed one either).
+the drawn cut decide what happens next.
+
+It runs in two ways, and `runKind` in the summary says which. The **film and
+verification** run, as above, looks for its places with ray picks, keeps the
+stills, compares the drawn surface on a pixel grid (about 4 s a still, with
+`RESECTIONLAB_NATIVE_RECORD_DIR`, whose recording can be replayed) and can film
+with `--record`. That work blocks the page, so its rate, backlog, frame,
+latency and memory rows are NOT MEASURED. The **timed** run adds
+`--timed-from FILM_RUN/live.json`: the same steps and inputs, pointing at the
+pixels the film run chose, without ray picks, stills, whole-state reads or a
+recording while its clock runs.
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick

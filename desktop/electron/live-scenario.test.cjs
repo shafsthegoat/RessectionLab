@@ -324,6 +324,13 @@ test('a window too short to count does not decide the worst-window gates', () =>
   assert.equal(byId(rows, 'frames').status, 'PASS');
 });
 
+test('the film and verification run of an operation never decides a timing gate; the timed run does', () => {
+  const timing = ['simulation-rate', 'backlog', 'frames', 'input-latency', 'stale-geometry', 'memory'];
+  const film = s.evaluateSessionGates(goodSession({runKind: 'film and verification'})), timed = s.evaluateSessionGates(goodSession({runKind: 'timed'}));
+  for (const id of timing) { assert.equal(byId(film, id).status, 'NOT MEASURED', id); assert.equal(byId(timed, id).status, 'PASS', id); }
+  assert.equal(byId(film, 'programme').status, 'PASS');
+});
+
 test('a session that ends early, skips a step or lacks a Reset never passes by omission', () => {
   const early = s.evaluateSessionGates(goodSession({completed: false, error: 'The harness failed.'}));
   assert.equal(byId(early, 'programme').status, 'FAIL');

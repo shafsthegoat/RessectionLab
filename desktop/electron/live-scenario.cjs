@@ -629,7 +629,7 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
     + ` · resets ${p.resets ?? 0}/${p.resetsRequired ?? 0} · hold: ${p.holdKind ?? 'none formed'}`;
   const programmeNote = [failedSteps.length ? 'failed: ' + failedSteps.map(step => `${step.id} (${(p.steps[step.id].reasons ?? []).slice(0, 2).join('; ') || 'no reason recorded'})`).join(', ') : '',
     missingSteps.length ? 'not reached: ' + missingSteps.map(step => step.id).join(', ') : '', ...problems].filter(Boolean).join(' · ');
-  add('programme', p.sequence ? 'One continuous operation: ' + sequence.map(step => step.name).join(', ')
+  add('programme', p.sequence ? `One continuous operation${session.runKind ? ` (${session.runKind} run)` : ''}: ` + sequence.map(step => step.name).join(', ')
     : 'Free session programme: idle, multi-tool cuts, retained hold, fluid, revisit, repeated Reset, Pause, leave and return',
     'every step run, resets as required, full duration', programmeStatus, programmeText, programmeNote);
   // A measurement inside its bound counts only when the programme ran in full.
@@ -685,6 +685,9 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
     memory.spanS >= limits.memoryMinSpanS && kinds.length ? decide(true, memoryOutside) : memoryOutside ? 'FAIL' : 'NOT MEASURED',
     `${fmt(memory.spanS)} s: ` + (kinds.map(k => `${k} ${fmt(memory[k].slopeMiBPerMin)} MiB/min (${fmt(memory[k].startMiB)} → ${fmt(memory[k].endMiB)})`).join('; ') || 'no samples'), note);
   for (const persistence of session.persistence ?? []) add(persistence.id, persistence.gate, persistence.target, persistence.status, persistence.measured);
+  // The film and verification run of --operation: its ray picks and captures ran on the page, so what it timed is not the app's.
+  if (session.runKind === 'film and verification') for (const row of rows) if (/^(simulation-rate|backlog|frames|input-latency.*|stale-geometry|memory)$/.test(row.id))
+    Object.assign(row, {status: 'NOT MEASURED', note: "film and verification run: the driver's own probes and captures ran on the page; use the timed run"});
   return rows;
 }
 
