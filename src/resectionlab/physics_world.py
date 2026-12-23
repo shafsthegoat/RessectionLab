@@ -297,9 +297,7 @@ CUTTING_PARAMETERS = {
         'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
         'punctureStrengthMPa': (.01, ASSUMED + ': brain puncture pressure NOT MEASURED (A1d); 10 kPa, the order of '
                                      'brain failure stress'),
-        # cutting.hpp section 3: past the puncture pressure or the tear strain, a blunt or placed tool overloads brain
-        # (recorded as injury) and clears none. Removing it made a retracted corridor out of deleted cortex.
-        'bluntRevision': (1., ASSUMED + ': that blunt pressure injures brain without removing it; the pressure at which '
+        'bluntRevision': (2., ASSUMED + ': that blunt pressure injures brain without removing it; the pressure at which '
                               'pia opens under a blunt tool is NOT MEASURED. Bracket: a 2.5 mm sphere moves through '
                               'human cortex at 8 +/- 2 g (about 16 kPa; Howard 1999, abstract), ovine pia-arachnoid '
                               'fails at 2.7 +/- 0.8 MPa in tension. Retraction injury is ischaemic, from about 3 kPa over '
@@ -309,7 +307,10 @@ CUTTING_PARAMETERS = {
         'cuttingToughnessNPerMm': (17., ASSUMED + ': vessel-wall cutting toughness NOT MEASURED (none found, searched '
                                         '2026-12-14); dermis trouser-tear stand-in (Comley 2010, a tearing mode)'),
         'wedgeResistanceMPa': (0., SOFT_TISSUE_NO_PLASTIC_WEDGE),
-        'punctureStrengthMPa': (1., ASSUMED + ': vessel-wall puncture pressure NOT MEASURED'),
+        'punctureStrengthMPa': (1., ASSUMED + ': vessel-wall puncture pressure NOT MEASURED; bracket: tensile strength of '
+                                    'bridging veins 3.33 +/- 1.52 MPa along the vessel (Lee and Haut 1989, as tabulated in '
+                                    'a bridging-vein review of KU Leuven), cortical arteries about four times weaker round '
+                                    'the vessel than along it (Monson 2001, dissertation, preliminary there)'),
         'vesselWall': (1., 'material class vessel'),
         # F6c (cutting.hpp, vesselCutRevision 1): the edge law prices a vessel cell as a thin-walled tube, the wall's
         # cutting toughness times its share pi d t / A of the raster section; cuttingToughnessNPerMm above is then unused.
@@ -332,6 +333,15 @@ CUTTING_PARAMETERS = {
                                    'thinner-walled than arteries)'),
     },
 }
+# cutting.hpp section 3, on every soft label: past its strength over the tool's section, or its tear strain, a blunt or
+# placed tool overloads tissue (recorded as injury) and clears none. Removing it made a retracted corridor out of deleted
+# cortex, and the first touch of a blade (0.7 N on two sub-samples) opened dura that a pencil-point needle opens at 0.66-1 N.
+CUTTING_PARAMETERS['dura']['bluntRevision'] = (2., ASSUMED + ': blunt pressure over 7 MPa of the tool\'s section is recorded, '
+    'not opened. Check, not fitted: 25-27 G pencil-point needles open porcine dura at 0.66-1.0 N (Utsumi 2021, case A2b), '
+    '3-8 MPa over the needle\'s section')
+CUTTING_PARAMETERS['scalp']['bluntRevision'] = (2., ASSUMED + ': as dura, at the scalp strength above')
+CUTTING_PARAMETERS['vessel']['bluntRevision'] = (2., ASSUMED + ': as dura, at the wall strength above; a vessel that a blunt '
+    'tool would crush or burst is recorded as overloaded and does not bleed (NOT MODELLED)')
 CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
 CUTTING_PARAMETERS['membrane'] = CUTTING_PARAMETERS['dura']
 

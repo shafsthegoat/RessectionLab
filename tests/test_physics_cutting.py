@@ -825,18 +825,32 @@ def test_puncture_and_tear_exist_and_are_monotonic_in_their_thresholds():
 
 
 @pytest.mark.parametrize('threshold', ['puncture', 'tear'])
-def test_blunt_pressure_overloads_brain_without_clearing_it(threshold):
-    """``bluntRevision`` 1 (every new brain and tumour label): the press that used to clear cells records them as
-    overloaded (256) and keeps them; without the declaration (older scenes) the same press still clears."""
-    assert P['brain']['bluntRevision'][0] == P['tumour']['bluntRevision'][0] == 1.
+def test_blunt_pressure_overloads_soft_tissue_without_clearing_it(threshold):
+    """``bluntRevision`` 2 (every new soft label) and 1 (recorded brain): the press that used to clear cells records
+    them as overloaded (256) and keeps them; without the declaration (older scenes) the same press still clears."""
+    assert {P[c]['bluntRevision'][0] for c in ('brain', 'tumour', 'dura', 'membrane', 'vessel', 'scalp')} == {2.}
     numbers, tear = ({'punctureStrengthMPa': 5e-5}, 0.) if threshold == 'puncture' else ({}, .15)
     old, _, punctured, torn = press(numbers, tear)
     assert (punctured if threshold == 'puncture' else torn) and old.cutting.ledger()['removedByLabel']
-    new, first, _, _ = press({**numbers, 'bluntRevision': 1.}, tear)
-    ledger = new.cutting.ledger()
-    assert first and set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
+    for revision in (1., 2.):
+        new, first, _, _ = press({**numbers, 'bluntRevision': revision}, tear)
+        ledger = new.cutting.ledger()
+        assert first and set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
     with pytest.raises(ValueError, match='bluntRevision'):
-        native.World(soft_block({'bluntRevision': 2.}, tools=[probe()]), hands(right=('probe', (8., 8., 10.6))))
+        native.World(soft_block({'bluntRevision': 3.}, tools=[probe()]), hands(right=('probe', (8., 8., 10.6))))
+
+
+def test_blunt_pressure_is_the_force_over_the_tool_section():
+    """The strength sits between the tool's pressure (force over its section) and what its most loaded sub-sample reads:
+    revision 1 calls that an overload, revision 2 does not, and a lower strength is an overload under both."""
+    world = native.World(soft_block({}, tools=[probe()], tear=0.), hands(right=('probe', (8., 8., 10.6))))
+    world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+    steer(world, 'right', (0., 0., -3.))
+    peak = max(world.tick() is None or float(np.linalg.norm(world.contact.hand('right')['softForceN'])) for _ in range(60))
+    section = peak / math.pi
+    hit = {(revision, factor): bool(press({'punctureStrengthMPa': factor * section, 'bluntRevision': revision}, 0.)[1])
+           for revision in (1., 2.) for factor in (.5, 1.2)}
+    assert hit == {(1., .5): True, (1., 1.2): True, (2., .5): True, (2., 1.2): False}, (section, hit)
 
 
 # --- closing jaws --------------------------------------------------------------------------------------------------------

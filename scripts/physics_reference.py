@@ -813,6 +813,7 @@ def a2b_case(fast=False):
 
     def run(radius, h, rate=40., layer='dura'):
         region, numbers = layer_region(layer, label=1, slidingLabels=[2])
+        numbers['bluntRevision'] = 0.  # a needle penetrates: the rule for blunt tools (cutting.hpp section 3) is not its law
         backing = 8 * thickness
         brain = brain_region([3], cellsPerElement=2, slidingLabels=[1, 2])
 
@@ -824,7 +825,7 @@ def a2b_case(fast=False):
             under[outside & (under[:, :, 0] == 3)] = 2
 
         scene, tops, dims = column_scene([(1, thickness, {'material': 'soft_tissue', **numbers}),
-                                          (3, backing, {'material': 'soft_tissue', **numbers_of('brain')})],
+                                          (3, backing, {'material': 'soft_tissue', **numbers_of('brain', bluntRevision=0.)})],
                                          lateral=lateral, h=h, tools=[probe_tool('round', radius)],
                                          soft_regions=[region, brain], extra=hole,
                                          more_labels=[{'id': 2, 'material': 'bone'}])
@@ -920,7 +921,7 @@ def a1d_case(fast=False):
     def run(speed, *, h=.5, rate=40., scale=1., d=diameter, retract=True):
         region = brain_region([1])
         region['youngPa'][0] *= scale
-        scene, tops, dims = column_scene([(1, block[2], {'material': 'soft_tissue', **numbers_of('brain')})],
+        scene, tops, dims = column_scene([(1, block[2], {'material': 'soft_tissue', **numbers_of('brain', bluntRevision=0.)})],
                                          lateral=block[0], h=h, tools=[probe_tool('flat', d / 2)],
                                          soft_regions=[region])
         world, trace, bad = drive_probe(scene, speed=speed, depth=depth, rate=rate, start=.5, retract=retract,

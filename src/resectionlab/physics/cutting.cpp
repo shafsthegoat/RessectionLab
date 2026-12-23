@@ -229,8 +229,9 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         m.punctureMPa = number(p, "punctureStrengthMPa", 0.);
         m.punctures = has(p, "punctureStrengthMPa");
         const double blunt = number(p, "bluntRevision", 0.);
-        if (blunt != 0. && blunt != 1.) invalid("bluntRevision of label " + std::to_string(entry.label));
-        m.overloads = blunt == 1.;
+        if (blunt != 0. && blunt != 1. && blunt != 2.) invalid("bluntRevision of label " + std::to_string(entry.label));
+        m.overloads = blunt != 0.;
+        m.sectionPressure = blunt == 2.;
         m.fragmentation = number(p, "fragmentationRelativeRate", 0.);
         m.kind = static_cast<std::int32_t>(number(p, "fragmentationKind", -1.));
         m.vessel = number(p, "vesselWall", 0.) != 0.;
@@ -1357,10 +1358,18 @@ void Cutting::failure(World& world) {
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
     const double area = hs * hs;
     const auto& shape = scene_->shape();
-    // What a hand's tool may clear by failure on a label of ``bluntRevision`` 1: a sharp edge, or a dissecting tip.
-    std::array<bool, 2> sharp{}, dissects{};
+    // What a hand's tool may clear by failure on a label with a ``bluntRevision``: a sharp edge, a dissecting tip, or
+    // (revision 2) a turning burr.
+    std::array<bool, 2> sharp{}, dissects{}, turning{};
     for (int slot : {LEFT, RIGHT}) {
-        for (const auto& part : world.tool_shape(slot).parts) sharp[slot] |= tool_flag(part.form) == ToolFlag::SharpEdge;
+        for (const auto& part : world.tool_shape(slot).parts) {
+            sharp[slot] |= tool_flag(part.form) == ToolFlag::SharpEdge;
+            turning[slot] |= tool_flag(part.form) == ToolFlag::RotaryCutter;
+        }
+        bool driven = world.hands().hand[slot].active;
+        for (const auto& o : world.pending().outcomes)
+            driven |= o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused";
+        turning[slot] = turning[slot] && driven;
         const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
         dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
     }
@@ -1379,6 +1388,27 @@ void Cutting::failure(World& world) {
                 const auto& ts = world.tool_shape(slot);
                 if (hand.inserted) solids[static_cast<std::size_t>(slot)] = tool_solids(ts, world.tool_pose(slot), hand.aperture(ts));
             }
+            // Revision 2: the pressure a tool puts on tissue is its force round the row over the section of the part that
+            // presses there, as a puncture test states it. One row carries the first touch of a whole blade, so its own
+            // force over its own sub-sample face is a number of the grid, not of the tool.
+            const auto section_pressure = [&](std::size_t i) {
+                const auto& src = sources[i];
+                std::vector<ToolSolid> placed;
+                if (src.placedId)
+                    if (const auto* grasp = world.find<Grasp>())
+                        for (const auto& p : grasp->placed())
+                            if (src.placedId == p.id)
+                                placed = tool_solids(scene_->instrument(p.instrument)->shape, p.pose, p.aperture);
+                const ToolSolid* part = nullptr;
+                double best = INF, force = 0.;
+                for (const auto& s : src.placedId ? placed : solids[static_cast<std::size_t>(src.slot)])
+                    if (const double c = clearance(s, src.world, nullptr); c < best) best = c, part = &s;
+                if (!part) return 0.;
+                for (std::size_t j = 0; j < sources.size(); ++j)
+                    if (sources[j].slot == src.slot && sources[j].placedId == src.placedId &&
+                        norm(sources[j].world - src.world) <= part->radius) force += forces[j];
+                return force / (M_PI * (part->radius * part->radius - part->inner * part->inner));
+            };
             // Punctures are booked only after this loop. Consecutive qualifying rows
             // on one cell and tool see the same deformed samples and tool solids.
             std::int64_t lastCell = -1;
@@ -1391,8 +1421,11 @@ void Cutting::failure(World& world) {
                 if (!m.punctures || !(forces[i] / (src.area > 0. ? src.area : area) > m.punctureMPa)) continue;
                 if (revision_ >= 7 && !src.placedId && dissects[src.slot])
                     continue;  // no point puncture; bulk failure still uses tensile tear below
-                if (m.overloads && (src.placedId || !sharp[src.slot])) {
-                    book_injury(src.cell, CAUSE_OVERLOAD);  // blunt pressure injures, it does not clear
+                if (m.overloads && (src.placedId || !(sharp[src.slot] || (m.sectionPressure && turning[src.slot])))) {
+                    // Blunt pressure injures, it does not clear.
+                    const auto known = lacerated_.find(src.cell);
+                    if (known != lacerated_.end() && known->second & CAUSE_OVERLOAD) continue;
+                    if (!m.sectionPressure || section_pressure(i) > m.punctureMPa) book_injury(src.cell, CAUSE_OVERLOAD);
                     continue;
                 }
                 // The samples of the row's cell along the tool's face: within one sub-sample of the tool solids.
@@ -1443,19 +1476,30 @@ void Cutting::failure(World& world) {
             const auto ijk = grid.index(cell);
             return (ijk[0] / s * Ej + ijk[1] / s) * Ek + ijk[2] / s;
         };
-        // Elements a sharp or dissecting tool of a hand rests on. Elsewhere a label of ``bluntRevision`` 1 is cleared
-        // by tension only in a grip: a blunt or placed tool overloads it.
-        std::unordered_set<std::int64_t> cleared;
-        for (const auto& src : sources)
-            if (!src.placedId && (sharp[src.slot] || dissects[src.slot])) cleared.insert(element(src.cell));
+        // Elements a sharp or dissecting tool of a hand (revision 2: or a turning burr) rests on. Elsewhere a label with a
+        // ``bluntRevision`` is cleared by tension only in a grip: a blunt or placed tool overloads it.
+        std::unordered_set<std::int64_t> cleared, burred;
+        bool pressed = false;   // a blunt or placed tool is on this region
+        for (const auto& src : sources) {
+            pressed |= src.placedId || !(sharp[src.slot] || dissects[src.slot] || turning[src.slot]);
+            if (src.placedId) continue;
+            if (sharp[src.slot] || dissects[src.slot]) cleared.insert(element(src.cell));
+            if (turning[src.slot]) burred.insert(element(src.cell));
+        }
         const auto* holds = world.find<Grasp>();
         const auto overloads = [&](std::int64_t cell, std::int64_t gid) {
-            return materials_[grid.label(cell)].overloads && !cleared.count(gid) && !(holds && holds->loaded(region, gid));
+            const auto& m = materials_[grid.label(cell)];
+            return m.overloads && !cleared.count(gid) && !(m.sectionPressure && burred.count(gid)) &&
+                   !(holds && holds->loaded(region, gid));
         };
         if (soft->parameters().lawRevision >= 3) {
             torn = soft->tear_front(region, grid);
             torn.erase(std::remove_if(torn.begin(), torn.end(), [&](const auto& t) {
-                const bool spared = overloads(t.first, element(t.first));
+                // Revision 2 spares what a blunt tool strains, now or before. Tension with no such tool on the tissue tears it.
+                const auto known = lacerated_.find(t.first);
+                const bool spared = overloads(t.first, element(t.first)) &&
+                    (!materials_[grid.label(t.first)].sectionPressure || pressed ||
+                     (known != lacerated_.end() && known->second & CAUSE_OVERLOAD));
                 if (spared) book_injury(t.first, CAUSE_OVERLOAD);
                 return spared;
             }), torn.end());

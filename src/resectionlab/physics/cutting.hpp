@@ -61,9 +61,12 @@
 //    sub-sample of the row's point (along the tool's face). Tear: an element under a tool (holding a cell of one of
 //    this tick's contact rows) whose tensile principal strain exceeds the region's tear strain clears the
 //    one-sample-thick slab of its cells through its centre normal to the principal direction. Both are booked as lacerations.
-//    A label of ``bluntRevision`` 1 (brain, tumour) fails this way only under a sharp or dissecting tool of a hand, or, by
-//    tension, in a grip: under any other tool, and under a placed one, the same two thresholds mark its cells as overloaded
-//    (cause 256) and clear nothing, so the room a retractor makes is displaced tissue. Absent (older scenes): both clear.
+//    A label with a ``bluntRevision`` fails this way only under a sharp or dissecting tool of a hand, or, by tension, in a
+//    grip: under any other tool, and under a placed one, the thresholds mark its cells as overloaded (cause 256) and clear
+//    nothing, so the room a retractor makes is displaced tissue. Revision 1: the same two thresholds. Revision 2 (every soft
+//    label): the row must be past the strength, and so must the pressure over the tool's section (the force of the tool's
+//    rows within the pressing part's radius of the row, over that part's pi (R^2 - r^2)); a turning burr clears as a sharp
+//    tool does, and tension tears tissue that no blunt tool is on or has overloaded. Absent (older scenes): both clear.
 //
 // LEDGER (state, archived): injured cells with a cause bit each (edge 1, fragmentation 2, puncture 4, tear 8, rotary 16, fracture 32,
 // coagulation 64 booked by the fluid family, interface separation 128, overload without removal 256), cut
@@ -99,7 +102,7 @@ struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
     double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0., pointMPa = 0.;
     std::int32_t kind = -1;
-    bool edgeCuttable = false, punctures = false, vessel = false, overloads = false;
+    bool edgeCuttable = false, punctures = false, vessel = false, overloads = false, sectionPressure = false;
 };
 
 struct Rotary {
