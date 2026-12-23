@@ -2302,6 +2302,7 @@ export class OperativeSourceScene {
     if (mb.tiles || this.cavity.field === mb.drawn?.result.carved) this.cavity.set(null);
     this.cavityFilms = undefined; this.fluidFloor = undefined; this.lazyFloor = undefined;
   }
+  private preparedBand?:{owner:Uint16Array;result:MaterialBandResult};
   private dropMaterialBand(keepWorker=false) {
     this.dropRetiringBand();
     this.clearHeadCuts();
@@ -2359,11 +2360,11 @@ export class OperativeSourceScene {
         !!material.nativeGapRows))prior.head=true;
     }
     if(prior&&(prior.direct!==direct||prior.head!==head||this.displacement&&!(view.nativeWorldV1&&view.episodeDisplay&&material.nativeCutFront))){
-      // An idle worker can keep its registered pial index across a native
-      // Reset. Forget all display data and row bases. The next request is
-      // whole and must finish before any native successor can be installed.
+      // A worker keeps its registered pial index across a native Reset,
+      // even with a job in flight (that result is older than `appliedSeq`).
+      // Forget all display data and row bases: the next request is whole.
       const old=prior.target;
-      const keep=!!(nativeResetBands.has(material)&&prior.direct===direct&&prior.nativeFront&&!head&&!prior.head&&!prior.inFlight&&
+      const keep=!!(nativeResetBands.has(material)&&prior.direct===direct&&prior.nativeFront&&!head&&!prior.head&&(!prior.inFlight||!useReference('native-reset-rebuild'))&&
         prior.owner===owner&&old?.view.nativeWorldV1&&old.material.subSamplesPerAxis===material.subSamplesPerAxis&&
         JSON.stringify(old.view.scene.regions)===JSON.stringify(view.scene.regions));
       // A native cut front gaining head cuts (the first scalp, bone or dura edit) needs a whole new band. Keep the
@@ -2556,7 +2557,20 @@ export class OperativeSourceScene {
     // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
     if (mb.inFlight && (reference || !mb.sentRows)) return;
     const nativeFront=!!material.nativeCutFront&&material.subSamplesPerAxis===4;
-    if(nativeFront!==!!mb.nativeFront){mb.sentRows=null;mb.nativeFront=nativeFront;}
+    // A Reset returns to the wall its episode started from. Draw that result again: building it takes the worker
+    // about half a second, and the first unit of the new episode waits for the job in flight.
+    const kept=this.preparedBand;
+    if(!nativeFront&&!reference&&!prefetch&&!mb.result&&kept?.owner===mb.owner&&kept.result.digest===bandDigest){
+      mb.sentRows=null;mb.nativeFront=false;mb.sentDigest=bandDigest;
+      this.applyMaterialBand(++mb.seq,kept.result);
+      return;
+    }
+    if(nativeFront!==!!mb.nativeFront){
+      const {result}=mb;
+      if(nativeFront&&result&&!result.nativeUpdate&&!useReference('native-reset-rebuild'))
+        this.preparedBand={owner:mb.owner,result:{...result,stats:{...result.stats,ms:{...result.stats.ms,total:0}}}};
+      mb.sentRows=null;mb.nativeFront=nativeFront;
+    }
     const request: MaterialBandRequest = {nativeFront, nativeGapRows:!!material.nativeGapRows, get rows(){return material.rows;}, quantumMm: pialDistanceQuantumMm,
       uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
     const delta=nativeBandEdits.get(material);

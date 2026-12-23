@@ -1359,6 +1359,48 @@ test('an idle native worker keeps its index across a verified Reset, never its n
   }finally{scene.dispose();fresh.dispose();}
 });
 
+test('a Reset draws the prepared wall it began from without building it again, twice in a row and with a job in flight',async()=>{
+  const {nativeResetBands}=await import('./materialBoundarySurface.ts');
+  const base=materialView('prepared'),carved=(episodeId,radius)=>({...base,stateId:episodeId+radius,nativeWorldV1:{},
+    episodeDisplay:{episodeId,revision:1,fieldRevisions:{materialBoundaryV1:1}},materialBoundaryV1:{...base.materialBoundaryV1,nativeCutFront:1,
+      nativeBaselineRemoved:[],bandDigest:episodeId+radius,rows:carveRows({centre:[7,7,7],radius,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}});
+  const reset=()=>{const material={...base.materialBoundaryV1};nativeResetBands.add(material);return {...base,materialBoundaryV1:material};};
+  const run=reference=>{
+    const old=process.env.RESECTIONLAB_REFERENCE_PATHS;
+    if(reference)process.env.RESECTIONLAB_REFERENCE_PATHS='native-reset-rebuild';
+    const scene=materialScene(),built=[],drawn=[];
+    const step=view=>{
+      scene.update(view);
+      drawn.push(structuredClone(BAND_ARRAYS(scene.materialBandParts.result)));
+      const {backend}=scene.materialBand;
+      if(!backend.counted){const build=backend.build;backend.build=job=>{built.push(job.request.digest);build.call(backend,job);};backend.counted=true;}
+    };
+    try{
+      for(const view of [base,carved('a',1.6),carved('a',1.9),reset(),carved('b',1.6),reset(),reset(),carved('c',1.9)])step(view);
+      return {built,drawn};
+    }finally{scene.dispose();if(reference){if(old===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=old;}}
+  };
+  const kept=run(false),rebuilt=run(true);
+  assert.deepEqual(kept.drawn,rebuilt.drawn,'every state draws the same wall');
+  assert.ok(!kept.built.includes('cut'),'the prepared wall is not built again: '+kept.built);
+  assert.ok(rebuilt.built.includes('cut'));
+  // The first unit of the next episode is sent at once although the old episode's last job never answered.
+  const scene=materialScene();
+  try{
+    scene.update(base);scene.update(carved('a',1.6));
+    const {backend}=scene.materialBand,build=backend.build,sent=[];
+    backend.build=job=>{sent.push(job.request.digest);};
+    scene.update(carved('a',1.9));
+    scene.update(reset());
+    assert.ok(scene.materialBand.backend===backend,'the worker keeps its pial index');
+    assert.equal(scene.materialBandParts.result.digest,'cut');
+    backend.build=job=>{sent.push(job.request.digest);build.call(backend,job);};
+    scene.update(carved('b',1.6));
+    assert.deepEqual(sent,['a1.9','b1.6']);
+    assert.equal(scene.materialBandParts.result.digest,'b1.6');
+  }finally{scene.dispose();}
+});
+
 test('same-sized native wall buffers survive replacement, including pending subranges and signed zero',async()=>{
   const {reuseNativeWallBuffers}=await import('./materialBoundaryDisplay.ts');
   const make=x=>{

@@ -118,11 +118,20 @@ invalidates the lookup. Only immutable source rows feed that calculation.
 Depth probe boxes are private to the synchronous native query and can
 be refilled after a pose change. See [M2](../../../../docs/rehearsal-performance/21-native-renderer-allocations-and-warmed-resets-m2.md#native-renderer-allocations-and-warmed-resets-m2-december-15).
 
-A verified native Reset can retain the idle cortical worker's registered
-pia index for the same source owner, sampling and region map. A head band
-or outstanding request disqualifies reuse. Drop the display and row bases,
-keep sequence numbers increasing, and send the full baseline before any
-subsequent native deltas. Other paths still dispose the worker.
+A verified native Reset keeps the cortical worker's registered pia index for
+the same source owner, sampling and region map, also when a request is still
+outstanding: its reply is older than `appliedSeq` and is dropped. A head band
+disqualifies reuse. Drop the display and row bases, keep sequence numbers
+increasing, and send a full request before any native delta. The wall itself
+is not built again. The scene keeps the prepared wall an episode started from
+(`preparedBand`) and draws that result after the Reset, so the new episode's
+first unit finds the worker free. Building it took 0.5 to 0.65 s, and that unit
+waited. `native-reset-rebuild` selects the rebuild. Other paths still dispose the worker.
+[Test](../materialBoundarySurface.test.mjs): two Resets in a row, and one with a job in flight.
+
+The worker remembers its depth queries for exterior cells between builds. While a
+cut is open that memory has a floor of 128 tiles, so a cut of a few tiles keeps it too
+([test](../nativeRim.test.mjs)).
 
 During native Sandbox re-entry, the depth ray uses the same conservative
 triangle-run bounds on the displayed anatomy while the first cortical

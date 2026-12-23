@@ -474,6 +474,42 @@ test('incremental pial clipping matches fresh clips across local edits and shrin
   }
 });
 
+test('a small cut keeps its exterior depth queries from one build to the next',async()=>{
+  const {PialDepthIndex}=await import('./pialDepthIndex.ts');
+  // A few tiles under the sheet in a strip of brain one cell wide: most cells of their halo are exterior.
+  const labels=init.labels.map((_,c)=>c%16===4&&(c>>4)%16===8?7:6);
+  const rows=radius=>{
+    const out=[];
+    for(let x=6;x<=11;x++)for(let y=6;y<=11;y++)for(let z=2;z<=7;z++){
+      const front=new Int8Array(64),words=[0,0];
+      for(let s=0;s<64;s++){
+        const d=Math.hypot(x+(s>>4)/4-.375-8.5,y+(s>>2&3)/4-.375-8.5,z+(s&3)/4-.375-4.5)-radius;
+        front[s]=Math.max(-127,Math.min(127,Math.round(d*254)))||1;
+        if(d>0)words[s>>5]|=1<<(s&31);
+      }
+      if(front.every(v=>v===127))continue;
+      const packed=Buffer.from(front).toString('base64'),cell=id(x,y,z);
+      out.push(labels[cell]===7?[cell,7,words.map(w=>w>>>0),null,packed]:[-1-cell,7,null,null,packed]);
+    }
+    return out;
+  };
+  const original=PialDepthIndex.prototype.depth,counts=[];
+  let queries=0;
+  PialDepthIndex.prototype.depth=function(...args){queries++;return original.apply(this,args);};
+  try{
+    const core=new MaterialBandCore({...init,labels});
+    let prior=[];
+    for(const radius of [.7,.9,.7,.9]){
+      const next=rows(radius),req={...request(next),nativeGapRows:true};
+      queries=0;
+      if(prior.length)core.apply({...req,set:next,drop:prior.filter(r=>!next.some(x=>x[0]===r[0])).map(r=>r[0])});else core.build(req);
+      counts.push(queries);prior=next;
+    }
+  }finally{PialDepthIndex.prototype.depth=original;}
+  assert.ok(counts[0]>0);
+  assert.deepEqual(counts.slice(2),[0,0],'the same places are not asked again: '+counts);
+});
+
 test('a cut crossing a native block face gives identical position and normal bits on both sides',()=>{
   const core=new MaterialBandCore(init),installed=new Map();
   let prior=[],rim,compared=0;

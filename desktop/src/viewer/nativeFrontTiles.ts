@@ -485,7 +485,9 @@ export class NativeFrontTiles {
     // Depth interpolation and exterior samples are memoized queries of
     // the fixed registration. A long swept cut must not keep their entire
     // history alive. Budget a tile plus the two halo cells and high corner.
-    const blocks=this.live.size+this.boundary.size;
+    // The first tiles of a cut stand in the reach of far more exterior cells than they hold, so while a
+    // cut is open the budget has a floor (about 1 MB). Without it every build of a small cut emptied the memo and repeated its depth queries.
+    const held=this.live.size+this.boundary.size,blocks=held&&!this.reference?Math.max(held,128):held;
     if(this.depthCache.size>blocks*(SIDE+3)**3)this.depthCache.clear();
     if(this.exteriorPia.size>blocks*(SIDE+2)**3)this.exteriorPia.clear();
     Object.assign(result.stats.ms,phases);

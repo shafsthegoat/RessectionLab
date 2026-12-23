@@ -90,9 +90,25 @@ Three hidden 240 s mixed sessions at 1050 × 720, seed 20261203, `--contact-step
 
 **What is left.** Without any page work between receipt and submit, session 2 would still read 118 ms p95 on both clocks. These stages carry it:
 - **Engine ticks.** The tick that applies an input takes 28 to 41 ms under bipolar and cutting load, and 67 to 107 ms when fluid work begins.
-- **Late first motion.** Some steers move the tool four ticks after they are applied, about 100 ms.
+- **Late first motion** is rare: 25 of 526 answered inputs in three sessions.
+  - 3 were withdrawals or pull-backs from a tool pressed against tissue. The hand may stand 5 mm beyond a stopped tool, and it unwinds that distance first: 13 to 41 ticks, 0.35 to 1 s.
+  - 14 moved in the applying tick, and the page drew a later unit (18 to 59 ms).
+  - 8 moved at once in free air, where the depth card reads "More than 25 mm" and so did not change.
 - **CUSA activation.** Space waits 29 to 58 ms for the engine's cutting query before the press is sent.
-- **Page.** The wall worker takes 43 to 57 ms for the first stroke at a place it has not cut for a while, against 3 ms at the median.
+- **Page.** The first cut of an episode takes the wall worker about 49 ms, against 3 ms at the median. While bone is cut, jobs that rebuild the head patch take up to 44 ms.
+
+**Reset and small cuts, December 23.** Both fixes leave every wall identical (942 recorded worker inputs, same output hash).
+- **Reset.** The page rebuilt the unchanged prepared wall after each Reset, and the new episode's first wall waited for it. It now keeps the drawn one; `native-reset-rebuild` restores the rebuild.
+- **Small cuts.** The worker emptied its depth cache after every job while a cut was small, so each stroke repeated about 3,400 depth queries. The cache now has a floor. The recorded jobs fell from about 100 ms to 20–35 ms (offline, background priority).
+
+| Two Resets in a row | Before | After |
+|---|---|---|
+| First unit received to its wall sent | 545 and 701 ms | 7 and 6 ms |
+| First unit received to the first complete frame | 776 and 908 ms | 206 and 175 ms |
+
+The harness's `runningMs` (528 to 745 ms) stops when the episode runs, before that first frame, so it did not show the wait or its removal.
+
+One hidden 240 s session with both fixes (same seed and size, `373e9ee6` plus these changes, load 3.6 to 5.0, swap flat) read 58 / 132 / 518 ms from input to tool (20 of 194 at 100 ms or more) and 75 / 163 / 483 ms from input to drawn effect (10 of 44). It is INDICATIVE. It also carries the engine's blunt-pressure change `946ab772`, which the sessions above do not, so the difference is not these fixes alone.
 
 The slow simulation windows of the later sessions are the engine's soft solve (33 of 36 ms per tick in the worst stretch), after the first Reset.
 
