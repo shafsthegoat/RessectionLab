@@ -590,7 +590,7 @@ export class HandNotes {
     if (!note) return false;
     const before = this.notes.get(slot), press = this.presses.get(slot);
     // A stop reported for the press that has just cut keeps the cut in front of it.
-    if (press?.removed && before?.text.startsWith('Removed tissue') && /^(Stopped|Contact limit)/.test(note.text)
+    if (press?.removed && before?.text.startsWith('Removed tissue') && /^(Stopped|Contact limit|Touching)/.test(note.text)
         && (press.closedAt === null || now - press.closedAt < HandNotes.tailMs))
       note = {text: `${before.text.replace(/( · then .*)?\.$/, '')} · then ${note.text.charAt(0).toLowerCase()}${note.text.slice(1)}`, tone: 'effect'};
     this.notes.set(slot, {...note, at: now});
@@ -1191,6 +1191,11 @@ export function contactAskNeeded(last: {at: number; pos: readonly number[]; axis
 export function toolMoved(from: {pos: readonly number[]; axis?: readonly number[]}, pos: readonly number[], axis: readonly number[] | undefined, mm: number): boolean {
   if (Math.hypot(pos[0] - from.pos[0], pos[1] - from.pos[1], pos[2] - from.pos[2]) > mm) return true;
   return !!axis && !!from.axis && axis[0] * from.axis[0] + axis[1] * from.axis[1] + axis[2] * from.axis[2] < Math.cos(5 * Math.PI / 180);
+}
+/** What the card says when a tool has come to rest (a lean stopped by turning gives no stop effect and next to no force): named only when stiff anatomy or the other tool is against
+ * the shaft, which the view and the depth tag at the tip do not show; said as touching, since resting there does not show that it stopped the hand. */
+export function restContactNote(contacts: Parameters<typeof contactText>[0]): string | null {
+  return contacts?.some(c => c.kind !== 'soft' && c.part === 'shaft') ? contactText(contacts)?.replace(/^Stopped on /, 'Touching ') ?? null : null;
 }
 /** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, what does not
  * give way (stiff anatomy, the other tool) before soft tissue and then deepest first, at the tip and against the shaft apart (at most three at the tip and two against the shaft, so a

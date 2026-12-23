@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,latchContact,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,contactAskNeeded,toolMoved,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,pressOffer,touchGoal,touchPress,siteQuestion,standoffGap,standoffPose,workingPoint} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -549,4 +549,12 @@ test('the native answer says when a hand in the field has to come in from outsid
   assert.equal(siteOutcome('right',site,null,true).plan.viaExterior,true);
   assert.equal(siteOutcome('right',site,null,false).plan.viaExterior,undefined,'the Python engine never draws a hand out for it');
   assert.equal(siteOutcome('right',{...site,routeViaExterior:false},null,true).plan.viaExterior,undefined);
+});
+
+test('a tool at rest says what its shaft is against only when that is stiff, and as touching', () => {
+  const bone={what:'Skull cortical bone',kind:'stiff',depthMm:.05,part:'shaft'},cortex={what:'Cerebral cortex',kind:'soft',depthMm:.17,part:'shaft'};
+  assert.equal(restContactNote([cortex,bone]),'Touching Skull cortical bone against the shaft, Cerebral cortex against the shaft (0.2 mm in).');
+  assert.equal(restContactNote([cortex]),null);
+  assert.equal(restContactNote([{...bone,part:'tip'}]),null);
+  assert.equal(restContactNote(null),null);
 });

@@ -269,7 +269,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
       // A placed hold (a retractor held by G, or left in the field) says what the engine has: its load, or no load and what
       // it rests on (POSE revision 3 placedReactionN; the touching answer, from the hand's note or kept while the hand stays there).
-      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,found=sandbox.stoppedOn(slot),touched=stoppedOnName(sandbox.handNote(slot)?.text)??stoppedOnName(found?.text);
+      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,found=sandbox.stoppedOn(slot),touched=stoppedOnName(found?.text)??stoppedOnName(sandbox.handNote(slot)?.text);
       const placedOwn=!!live?.held&&!live.grip&&keys.take?.type!=='grasp'&&!keys.take?.momentary&&(!heldWhat(view,slot)||heldWhat(view,slot)==='tissue');
       const holdingOwn=live?.grip&&keys.take?.type==='grasp'&&!heldWhat(view,slot)?'Jaws gripping':placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},heldWhat(view,slot),!!hand.active);
       // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.

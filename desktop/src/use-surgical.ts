@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {answersAppliedTool,arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {answersAppliedTool,arrivalText,contactAskNeeded,contactText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -157,6 +157,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const handNotes=useRef(new HandNotes());
   const contactAsked=useRef<Record<string,{at:number;pos:number[];axis:number[]}>>({});   // when and where each hand's contact was last asked (once per stop: `contactAskNeeded`)
   const contactNames=useRef<Record<string,{text:string;at:number;pos:number[];axis:number[];stiff:boolean}>>({});   // what each hand was last found stopped on
+  const restPose=useRef<Record<string,{pos:number[];axis:number[];at:number}>>({});   // since when each hand's tool has not moved
   const [,setNotesVersion]=useState(0);
   const [toolChanges,setToolChanges]=useState<Record<string,ToolChangeStatus>>({});
   const toolBusy=useRef(new Set<string>());
@@ -697,6 +698,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           for(const [name,hand] of Object.entries(pose.slots)){
             if(!hand.inserted)continue;
             if(owner.run.log.started?.engine==='native'&&handNotes.current.reconcileGrasp(name,hand,now))setNotesVersion(n=>n+1);
+            // A tool at rest in contact is asked what it is against (once per rest pose): a lean stopped by turning reports no stop.
+            const axis=shaftAxis(hand),rest=restPose.current[name];
+            if(!rest||toolMoved(rest,hand.position,axis,.2))restPose.current[name]={pos:[...hand.position],axis,at:now};
+            else if(hand.contact&&now-rest.at>600&&owner.run.log.started?.engine==='native')void nameContact(owner,name,true);
             // The stand-off of the last bring stays the working point while the tool stays there, so pressing F again moves nothing.
             const anchor=memory.anchor[name];
             if(anchor&&Math.hypot(...hand.position.map((v,i)=>v-anchor.near[i]))>.5)memory.anchor[name]=null;
@@ -1063,7 +1068,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const named=contactNames.current[slot],owner=episode.current,hand=owner?handNow(owner,slot):null;
     return named&&hand&&!toolMoved(named,hand.position,shaftAxis(hand),.8)?named:null;
   }
-  async function nameContact(owner:EpisodeOwner,slot:string){
+  async function nameContact(owner:EpisodeOwner,slot:string,resting=false){
     const now=performance.now(),held=handNow(owner,slot);
     if(!held||!contactAskNeeded(contactAsked.current[slot],now,held.position,shaftAxis(held)))return;
     contactAsked.current[slot]={at:now,pos:[...held.position],axis:shaftAxis(held)};
@@ -1074,7 +1079,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const text=reply?.status==='touching'?contactText(reply.contacts):null;
     if(text&&reply?.status==='touching')contactNames.current[slot]={text,at:performance.now(),pos:[...hand.position],axis:shaftAxis(hand),stiff:reply.contacts.some(c=>c.kind!=='soft')};
     liveDetail('surgical-episode-contact',{slot,contacts:reply?.status==='touching'?reply.contacts:null,text,restoreMs:reply?.status==='touching'?reply.clearance?.restoreMs??null:null,queryMs:reply?.status==='touching'?reply.clearance?.queryMs??null:null,askedMs:performance.now()-now,at:performance.now()});
-    if(text&&handNotes.current.take(slot,{text,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+    const note=resting&&reply?.status==='touching'?restContactNote(reply.contacts):text;
+    if(note&&handNotes.current.take(slot,{text:note,tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+    else if(resting&&text)setNotesVersion(n=>n+1);   // the name alone: the depth line reads it
   }
   /** One tool sequence at a time: a request made while another hand is still moving says so on its card, never nothing. */
   function refuseBusy(slot:EpisodeSlot,to:string){
