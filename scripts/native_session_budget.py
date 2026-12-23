@@ -279,7 +279,7 @@ STAGES = (
 
 
 def input_class(row, command):
-    """bone, grip, fluid, activation toggle, cut (in contact or approaching) or tool motion."""
+    """bone, grip, fluid, activation toggle, dwell (the feed key let go with the device still on), cut or tool motion."""
     first = (command or {}).get('first') or {}
     instrument = (first.get('acceptedHand') or {}).get('instrument')
     kind = (command or {}).get('kind', row.get('kind'))
@@ -290,7 +290,7 @@ def input_class(row, command):
     if instrument in FLUID_INSTRUMENTS or row.get('kind') == 'irrigate':
         return 'fluid'
     if kind == 'apply':
-        return 'activation toggle'
+        return 'dwell after a feed' if instrument == 'cusa' else 'activation toggle'
     contact = ((first.get('removedSubSamples') or 0) > 0 or (first.get('removedCells') or 0) > 0
                or bool(first.get('contactStop')) or 'contact' in str(first.get('outcomeClass') or ''))
     if row.get('kind') in ('cut', 'hold'):

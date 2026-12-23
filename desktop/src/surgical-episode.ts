@@ -543,6 +543,10 @@ export class EpisodeResponseMeter {
       const beforeFrame=lastMatching(fenced,f=>f.at<s.at);
       const outcome=seq===null?null:this.outcomes.get(seq);
       const kind=s.goal?.kind??s.command;
+      // A12: withdrawing an inserted tool that is not drawn (hidden mesh, not in view) moves it, but nothing in view can change:
+      // outside the view, as for a placement. Its card changes only when the engine has it out, seconds later: an end, not an answer.
+      const drawnBefore=beforeFrame?.slots?.[slot];
+      const hiddenWithdraw=this.native&&kind==='withdraw'&&!!before&&before.inserted&&!!drawnBefore&&!drawnBefore.visible&&!drawnBefore.inView;
       const engineEffects=seq===null?[]:(this.engineEffects.get(seq)??[]).filter(row=>row.slot===slot);
       const firstCut=engineEffects.find(cutsMaterial);
       const liquid=this.native&&engineEffects.find(e=>e.liquidChanged);
@@ -778,7 +782,7 @@ export class EpisodeResponseMeter {
                 kind==='exchange'&&firstPoseEffect?.toolStateChanged&&hand.instrument===s.goal?.instrument&&
                   hand.instrument!==before.instrument&&reading.tool&&prior.tool&&reading.tool!==prior.tool||
                 reading.state&&prior.state&&reading.state!==prior.state&&(
-                  kind==='place'&&hand.inserted&&!before.inserted||kind==='withdraw'&&!hand.inserted&&before.inserted))){
+                  kind==='place'&&hand.inserted&&!before.inserted||kind==='withdraw'&&!hiddenWithdraw&&!hand.inserted&&before.inserted))){
                 accept(f,'card',stateRevision,reading.revision);
                 if(released)card??=response;
                 break;
@@ -823,11 +827,8 @@ export class EpisodeResponseMeter {
       // so it has neither an effect row nor a goal outcome. It was cancelled by that stop.
       const stoppedBefore=this.native&&!engineEffects.length&&!outcome&&
         this.sender.sent.some(x=>x.command==='stopEpisode'&&x.at>=s.at&&x.at-s.at<1000);
-      // A12: withdrawing a tool that is already withdrawn changes nothing. Withdrawing an inserted tool that is not drawn
-      // (hidden mesh, not in view) moves it, but nothing in view can change: outside the view, as for a placement.
-      const drawnBefore=beforeFrame?.slots?.[slot];
+      // A12: withdrawing a tool that is already withdrawn changes nothing.
       const alreadyWithdrawn=this.native&&kind==='withdraw'&&!observedEffect&&!!before&&!before.inserted;
-      const hiddenWithdraw=this.native&&kind==='withdraw'&&!!before&&before.inserted&&!!drawnBefore&&!drawnBefore.visible&&!drawnBefore.inView;
       // R2: a steer or exchange of a parked tool (not inserted before or after, as the engine accepted it) moves a tool the surgeon
       // view deliberately does not draw ('hidden mesh'). Nothing in view can change: outside the view, not a display miss.
       // The same for a steer whose tool stayed wholly out of the picture: the accepted hand was installed, and in every completed frame of the

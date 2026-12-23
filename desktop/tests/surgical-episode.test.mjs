@@ -1649,22 +1649,29 @@ test('withdrawing an inserted tool that is not drawn is outside the view, even t
     // the completed frame before the input: the inserted drill not drawn, or drawn
     meter.pose({loopId:'ep',quantum:0,inputSeq:0,slots:{right:start},simulatedS:0},-20);
     meter.frame(0,{episodeId:'ep',at:-18,poseRevision:0,fieldRevision:0,
-      slots:{right:hiddenBefore?{...start,visible:false,hidden:'hidden mesh'}:{...start,visible:true,inView:true}},removal:null});
+      slots:{right:hiddenBefore?{...start,visible:false,hidden:'hidden mesh'}:{...start,visible:true,inView:true}},removal:null,
+      cards:{right:{revision:0,inputSeq:0,instrument:'cranial_drill',tool:'Drill',state:'Inserted'}}});
     meter.fence(0,-10);
     sender.once({kind:'withdraw',slot:'right'},0);
     const seq=sender.sent.at(-1).seq;
     meter.effect({inputSeq:seq,revision:1,slot:'right',status:'accepted',operation:'withdraw',movedMm:3});
     const slot={...start,inserted:false,position:[0,0,3]};
     meter.pose({loopId:'ep',quantum:1,inputSeq:seq,slots:{right:slot},simulatedS:.025},25);
-    meter.frame(1,{episodeId:'ep',at:27,poseRevision:1,fieldRevision:1,slots:{right:{...slot,visible:false,hidden:'hidden mesh'}},removal:null});
+    meter.frame(1,{episodeId:'ep',at:27,poseRevision:1,fieldRevision:1,slots:{right:{...slot,visible:false,hidden:'hidden mesh'}},removal:null,
+      cards:{right:{revision:1,inputSeq:seq,instrument:'cranial_drill',tool:'Drill',state:'Withdrawn'}}});
     meter.fence(1,35);
-    return meter.summary().commandEvidence.at(-1).classificationEvidence;
+    const row=meter.summary().commandEvidence.at(-1);
+    return {...row.classificationEvidence,responseMs:row.responseMs,response:row.responseEvidence.classification};
   };
   const hidden=run(true);
   assert.equal(hidden.classification,'outside-view');
   assert.match(hidden.reason,/not drawn when it was withdrawn/);
+  // the card that says it is out marks the end of the withdrawal, not an answer to the key
+  assert.deepEqual([hidden.responseMs,hidden.response],[null,'outside-view']);
   // a drawn tool that is withdrawn is not hidden by this rule
-  assert.notEqual(run(false).reason,hidden.reason);
+  const shown=run(false);
+  assert.notEqual(shown.reason,hidden.reason);
+  assert.equal(shown.responseMs,35);
 });
 
 test('ordered vectors and fluid keep immutable keyed columns through a later merge and release',async()=>{
