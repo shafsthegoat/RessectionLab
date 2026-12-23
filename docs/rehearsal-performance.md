@@ -169,4 +169,4 @@ Open the one file you need; each is a dated or topical part of this record.
 | [31-combined-build-on-a-quiet-machine-i1](rehearsal-performance/31-combined-build-on-a-quiet-machine-i1.md) | Combined build on a quiet machine (I1, December 21); Brain-dura coupling and a smaller soft problem (S16, December 21) |
 | [32-steady-pools-and-dry-wounds-f7](rehearsal-performance/32-steady-pools-and-dry-wounds-f7.md) | Steady pools and dry wounds (F7, December 21); Default renderer on recorded units (R1, December 21) |
 | [33-contact-round-trip-on-the-default-renderer-r2](rehearsal-performance/33-contact-round-trip-on-the-default-renderer-r2.md) | Contact round trip on the default renderer (R2, December 21); R2 sessions with contact steps (December 21); Coupling made sound (S18, December 21) |
-| [34-accessibility-demonstrated-physically-x2](rehearsal-performance/34-accessibility-demonstrated-physically-x2.md) | Accessibility demonstrated physically (X2, December 21) |
+| [34-accessibility-demonstrated-physically-x2](rehearsal-performance/34-accessibility-demonstrated-physically-x2.md) | What the CUSA can reach at the tumour margin |
