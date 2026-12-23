@@ -1,4 +1,4 @@
-/** Which input ends a Sandbox cut inspection (R2). Inspect cut (I, the button, or the selected tool leaving the cavity) flies the camera to the
+/** Which input ends a Sandbox cut inspection (R2). Inspect cut (I or the button) flies the camera to the
  * cut floor and hides the instruments so they do not cover it. Any HAND input ends it on the same frame: the camera returns to the working view
  * the user had and the instruments are drawn again, so a user never moves a tool they cannot see. Camera-only input (orbit, wheel, pan) keeps it;
  * I and the button still toggle. */
@@ -28,10 +28,4 @@ export function endsInspectionCommand(command: string): boolean {
 export function announceHandInput(slot: string | undefined) {
   if (typeof document === 'undefined' || typeof CustomEvent === 'undefined') return;
   document.dispatchEvent(new CustomEvent(HAND_INPUT_EVENT, {detail: {slot}}));
-}
-
-/** The automatic inspection starts only after the USER's own lift: while the app moves a hand (a Bring's approach or its draw-back out
- * of a refused place, a tray change), the watch is reset (`none`) instead of advanced (`next`), and it is reset again when that ends. */
-export function appLift<W>(appMoving: boolean, next: () => W, none: W): W {
-  return appMoving ? none : next();
 }

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
-import {exchangeBlock,isSandboxStart,plainReason,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs,watchExit,exitReady,noExit,INSPECT_INSIDE_MS,INSPECT_IDLE_MS} from '../src/sandbox.ts';
+import {exchangeBlock,isSandboxStart,plainReason,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
 
 const world=patch=>sandboxWorld({hasCase:true,viewingPrepared:false,studyBound:false,opening:false,notCached:false,savedPackage:false,...patch});
 
@@ -336,19 +336,6 @@ test('sibling Sandbox worlds are found through their receipts beside the open st
   assert.equal(found.current,'prepared');assert.deepEqual(found.siblings.map(s=>[s.world,s.path.slice(root.length+1)]),[['intact','ptnt1-intact/intact-start.ressectionlab']]);
   assert.equal((await findWorlds(join(root,'ptnt1-intact','intact-start.ressectionlab'))).siblings[0].path.endsWith('ptnt1-corridor/cusa-standoff.ressectionlab'),true);
   assert.equal(await findWorlds(join(root,'nowhere','x.ressectionlab')).catch(()=>null),null);
-});
-
-test('Inspect cut starts on its own only after a stay inside tissue, a way out above the surface and a pause in steering',()=>{
-  let watch=noExit;
-  watch=watchExit(watch,'above',0);assert.equal(watch.pending,false,'never inside: no cut to inspect');
-  watch=watchExit(watch,'inside',1000);watch=watchExit(watch,'touching',1500);watch=watchExit(watch,'above',1800);
-  assert.equal(watch.pending,false,`inside for 0.8 s only (< ${INSPECT_INSIDE_MS} ms)`);
-  watch=noExit;watch=watchExit(watch,'inside',0);watch=watchExit(watch,'inside',500);watch=watchExit(watch,'touching',1500);watch=watchExit(watch,'above',2200);
-  assert.equal(watch.pending,true);
-  assert.equal(exitReady(watch,2300,2200),false,'still steering');
-  assert.equal(exitReady(watch,2200+INSPECT_IDLE_MS,2200),true,'idle long enough');
-  assert.equal(watchExit(watch,'inside',2400).pending,false,'back in the tissue: not yet');
-  assert.deepEqual(watchExit(watch,'unknown',2400),noExit,'withdrawn');
 });
 
 test('the hand card says what the tissue pushes back whenever the tool touches something (POSE revision 2, O1)',async()=>{

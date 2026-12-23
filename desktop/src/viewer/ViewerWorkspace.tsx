@@ -293,7 +293,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     document.addEventListener('operative-surface-probe',probe);
     return ()=>document.removeEventListener('operative-surface-probe',probe);
   },[]);
-  // Sandbox "Inspect cut" (key I, the button, or the tool leaving the cavity): the camera flies to the near-axis view of the latest cut that
+  // Sandbox "Inspect cut" (key I or the button): the camera flies to the near-axis view of the latest cut that
   // sees its floor through the drawn opening; the same request again returns to the view it left. The view it leaves is kept here only.
   const inspectReturn=useRef<{camera:import('./workspaceSettings').ViewerCameraState;microscope:import('./workspaceSettings').MicroscopeSettings}|null>(null);
   const latestSurgicalView=useRef(surgicalView);latestSurgicalView.current=surgicalView;
@@ -311,7 +311,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       renderer.flyCamera(previous.camera,microscopeFov(previous.microscope),600,()=>changeSettings({...latestSettings.current,microscope:previous.microscope,camera:previous.camera}));
       report('returned',{by});
     };
-    // R2: any hand input ends an inspection, whether it was entered by I, the button or on its own: a user who moves a hand sees the tool
+    // R2: any hand input ends an inspection, a user who moves a hand sees the tool
     // it moves. A pending flight is abandoned too. Camera-only input (orbit, wheel, pan) keeps the inspection; I and the button still toggle.
     const handInput=(by:string)=>{
       cancel();
@@ -322,12 +322,10 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     const handGoal=()=>handInput('hand goal');
     const handle=(event:Event)=>{
       const id=++generation;
-      const action=((event as CustomEvent).detail?.action??'toggle') as 'toggle'|'enter'|'return';
       const renderer=engine.current,current=latestSettings.current,view=latestSurgicalView.current;
       if(!renderer||!current.microscope||current.operativeView!=='surgeon'||!view){report('skipped',{renderer:!!renderer,microscope:!!current.microscope,view:current.operativeView,surgical:!!view});return;}
       const previous=inspectReturn.current;
-      if(previous&&action!=='enter'){returnToWork(renderer,'request');return;}
-      if(action==='return')return;
+      if(previous){returnToWork(renderer,'request');return;}
       // The view flies only over a settled display: while the accepted state is still being prepared the near-axis frame is blank.
       const episode=view.nativeWorldV1&&view.episodeDisplay?.episodeId;
       const valid=()=>!disposed&&renderer===engine.current&&(!episode||id===generation&&

@@ -3,11 +3,9 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,exitReady,handCardModel,handKeys,heldWhat,holdingText,newtons,noExit,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,stoppedOnName,depthWords,sandboxHotkey,toolChangeText,toolGroups,watchExit} from './sandbox';
-import type {ExitWatch} from './sandbox';
+import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,stoppedOnName,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
-import {appLift} from './viewer/inspectionExit';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
@@ -129,20 +127,16 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     return ()=>document.removeEventListener('surgical-accepted-pose',take);
   },[nativeId]);
   // Inspect cut: the viewer flies to the near-axis view of the latest cut that sees its floor (the same request again returns).
-  const inspectCut=(action:'toggle'|'enter')=>document.dispatchEvent(new CustomEvent('operative-inspect-cut',{detail:{action}}));
-  const appMoving=useRef(0),appChanging=useRef(false);
+  // Only the user asks for it: the view never leaves the work on its own.
+  const inspectCut=()=>document.dispatchEvent(new CustomEvent('operative-inspect-cut',{detail:{action:'toggle'}}));
   const bringTo=(slot:string)=>{
     const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     const over=pointer.current.inside&&!!field&&document.elementFromPoint(pointer.current.x,pointer.current.y)!==null&&field.contains(document.elementFromPoint(pointer.current.x,pointer.current.y));
-    // R2: while the app moves the hand (approach, draw-back), its lifts out of the cavity never start an inspection.
-    appMoving.current++;
-    void Promise.resolve(sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null))
-      .finally(()=>{appMoving.current--;exit.current=noExit;});
+    void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null);
     focusPad();
   };
   const mounted=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.instrument:undefined)??view?.slots[c.slot]?.instrument;
   const changing=!!view&&Object.values(sandbox.toolChanges).some(change=>change.stage!==null);
-  appChanging.current=changing;
   const trayBlock=paused||sandbox.pausing?'Resume to change tools.':!running?'Not running.':changing?'A tool change is in progress.':null;
   const hotkey=useRef<(event:KeyboardEvent)=>void>(()=>{});
   useEffect(()=>{
@@ -170,7 +164,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       if(action==='inspect'){
         if(!view||working||!(running||paused))return;
         event.preventDefault();
-        inspectCut('toggle');
+        inspectCut();
         return;
       }
       if(action==='toolNext'||action==='toolPrevious'){
@@ -223,24 +217,6 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     document.addEventListener('operative-inspect-state',listener);
     return ()=>document.removeEventListener('operative-inspect-state',listener);
   },[]);
-  // The selected tool leaving the cavity (inside tissue for a while, now above the surface) asks for the inspection view once the
-  // user has stopped steering; the view never moves while a steering key or the pointer is down.
-  const exit=useRef<ExitWatch>(noExit),lastInput=useRef(0),depthState=useRef(depth.cue.state);
-  depthState.current=depth.cue.state;
-  // Only the user's own lift counts: a Bring or a tray change moving the hand resets the watch (inspectionExit.ts appLift).
-  useEffect(()=>{exit.current=appLift(appMoving.current>0||appChanging.current,()=>watchExit(exit.current,depth.cue.state,performance.now()),noExit);},[depth.cue.state]);
-  useEffect(()=>{
-    const mark=()=>{lastInput.current=performance.now();};
-    const keys=(event:KeyboardEvent)=>{if(/^(Arrow|Key[WSQEGXP]|Space)/.test(event.code))mark();};
-    window.addEventListener('keydown',keys,true);window.addEventListener('keyup',keys,true);window.addEventListener('pointerdown',mark,true);
-    const timer=setInterval(()=>{
-      if(appMoving.current>0||appChanging.current){exit.current=noExit;return;}
-      if(!exitReady(exit.current,performance.now(),lastInput.current))return;
-      exit.current=noExit;
-      if(depthState.current==='above')inspectCut('enter');
-    },200);
-    return ()=>{window.removeEventListener('keydown',keys,true);window.removeEventListener('keyup',keys,true);window.removeEventListener('pointerdown',mark,true);clearInterval(timer);};
-  },[]);
   if(!view)return null;
   const selectedChanging=sandbox.toolChanges[c.slot]?.stage!=null;
   const steering=operate&&running&&!working&&!selectedChanging&&!!mounted;
@@ -282,7 +258,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
       <button type="button" onClick={()=>setConfirming(false)}>Keep working</button></p>}
     <div className="sandbox-actions">
-      <button type="button" className="sandbox-inspect" aria-pressed={inspecting} aria-label="Inspect cut" disabled={working||!(running||paused)} onClick={()=>inspectCut('toggle')}
+      <button type="button" className="sandbox-inspect" aria-pressed={inspecting} aria-label="Inspect cut" disabled={working||!(running||paused)} onClick={()=>inspectCut()}
       title={inspecting?'Return to the working view (I)':'Move the view to the latest cut so its floor shows (I); again to return'}>
       <ScanSearch size={14} aria-hidden="true"/><span>Inspect cut</span><kbd>I</kbd></button>
     </div>

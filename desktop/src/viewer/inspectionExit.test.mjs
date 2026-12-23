@@ -43,22 +43,3 @@ test('R2: the goal sender announces each hand goal and release, and nothing else
   // Outside a document the announcement is a no-op.
   announceHandInput('right');
 });
-
-test('R2: the automatic inspection starts after the user lifts the tool and pauses, never after the app draws it back out', async () => {
-  const {appLift} = await import('./inspectionExit.ts');
-  const {watchExit, exitReady, noExit, INSPECT_INSIDE_MS, INSPECT_IDLE_MS} = await import('../sandbox.ts');
-  const step = (watch, state, now, appMoving) => appLift(appMoving, () => watchExit(watch, state, now), noExit);
-  // The user's own stroke: inside for a second, out above the surface, then no input for the idle time: it starts.
-  let watch = step(noExit, 'inside', 0, false);
-  watch = step(watch, 'above', INSPECT_INSIDE_MS + 100, false);
-  assert.equal(exitReady(watch, INSPECT_INSIDE_MS + 100 + INSPECT_IDLE_MS, INSPECT_INSIDE_MS + 100), true);
-  // A Bring that went in and was drawn back out by the app: the same depths while the app moves the hand reset the watch.
-  watch = step(noExit, 'inside', 0, true);
-  watch = step(watch, 'above', INSPECT_INSIDE_MS + 100, true);
-  assert.equal(exitReady(watch, 10 * INSPECT_IDLE_MS, 0), false);
-  // A Bring that ended inside, then the user's own withdrawal: it starts again.
-  watch = step(noExit, 'inside', 0, true);
-  watch = step(watch, 'inside', 50, false);
-  watch = step(watch, 'above', INSPECT_INSIDE_MS + 200, false);
-  assert.equal(exitReady(watch, INSPECT_INSIDE_MS + 200 + INSPECT_IDLE_MS, INSPECT_INSIDE_MS + 200), true);
-});
