@@ -447,7 +447,8 @@ test('a 12 mm debulking cavity across cortex, white matter and tumour: one isosu
     classes.add(Object.entries(CAVITY_TISSUE_COLORS).sort((a, b) => gapOf(c, new THREE.Color(a[1])) - gapOf(c, new THREE.Color(b[1])))[0][0]);
   }
   assert.ok(['grey', 'white'].every(k => classes.has(k)) && (classes.has('core') || classes.has('rim')), [...classes].join());
-  const span = gapOf(new THREE.Color(CAVITY_TISSUE_COLORS.grey), new THREE.Color(CAVITY_TISSUE_COLORS.white));
+  // The widest boundary there is: white matter against cortex or against the tumour core.
+  const span = Math.max(...['grey', 'core'].map(k => gapOf(new THREE.Color(CAVITY_TISSUE_COLORS[k]), new THREE.Color(CAVITY_TISSUE_COLORS.white))));
   let jump = 0;
   for (let t = 0; t < index.count; t += 3) for (let k = 0; k < 3; k++)
     jump = Math.max(jump, gapOf(colour(index.getX(t + k)), colour(index.getX(t + (k + 1) % 3))));
