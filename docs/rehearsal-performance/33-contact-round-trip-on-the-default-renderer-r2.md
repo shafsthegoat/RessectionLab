@@ -19,15 +19,45 @@ One hidden 180 s timed run of the continuous operation at 1050 × 720 (`--operat
 
 A second counts as kept when its ticks have a p95 of at most 25 ms and none over 50 ms; 29 of the 224 did not. 33 dwells after a feed ask for no tool motion and are on the second clock only.
 
-| Stage, p50 / p95 ms | Every tool response | Physical change |
-|---|---|---|
-| wait for the tick that applies the input | 18 / 45 | 21 / 48 |
-| that tick | 6 / 26 | 16 / 33 |
-| publish, relay and decode | 16 / 46 | 7 / 38 |
-| wall rebuild in the worker | – | 11 / 48 |
-| install on the main thread | – | 9 / 18 |
-| frame CPU to submit | 2 / 3 | 2 / 3 |
-| GPU fence | 17 / 22 | 17 / 22 |
+**What carries the first clock's tail** (kept seconds, 27 of 193 inputs at 100 ms or more):
+
+| Class | Input | n | p50 / p95 | At 100 ms or more |
+|---|---|---:|---:|---:|
+| cut in contact | steer | 21 | 103 / 132 | 15 |
+| cut in contact | feed | 18 | 95 / 149 | 9 |
+| cut approaching | steer | 7 | 83 / 112 | 2 |
+| tool in view | feed | 72 | 56 / 83 | 1 |
+
+A pose is drawn only with the wall of its own tick, so that drawing, contact and cutting agree on the screen. For a cut in contact the tool's clock therefore carries the wall's whole chain. Tool motion in view alone is drawn after 54.7 ms at the median and 79.8 at p95. The one late feed in view took 424 ms, 351 of them between its tick and the first motion counted; its cause is not known.
+
+**The second clock's chain** for a cut in contact (kept seconds, n 39; percentiles of stages do not add up):
+
+| Stage | p50 | p95 |
+|---|---:|---:|
+| hand to engine | 2 | 4 |
+| wait for the tick | 24 | 46 |
+| tick | 16 | 33 |
+| wait for the previous unit's credit | 0 | 27 |
+| publish and transport | 5 | 8 |
+| wall worker | 12 | 50 |
+| install | 9 | 18 |
+| guard and wait for the frame | 7 | 16 |
+| submit | 2 | 3 |
+| GPU fence | 17 | 21 |
+| effect to completed frame, from the credit wait down | 57 | 108 |
+| total | 103 | 140 |
+
+ESTIMATE, not a run: the same page parts with a wait of 0 to 25 ms and a tick of 15 ms at the median and 20.5 at p95, as a healthy engine would give.
+
+| Chain | p50 | p95 | Under 100 ms |
+|---|---:|---:|---:|
+| as it stands | 85 | 139 | 76 % |
+| wall worker never over 15 ms | 83 | 117 | 84 % |
+| no wall worker at all | 72 | 104 | 93 % |
+| no credit wait | 82 | 127 | 83 % |
+| worker at most 15 ms and no credit wait | 81 | 103 | 92 % |
+
+No single stage closes the gate. The two remedies were tried and did not hold: a kept rim lattice in the worker (below) and [two unit credits](25-sandbox-contact-and-cut-texture-performance-s14.md).
 
 - **What the page gained** (old and new pages in turn, twice each, on the recorded loaded cuts of the operation, identical end pictures). From a unit's arrival to its completed frame: 46 → 40.5 ms at the median, 70 → 61.5 at p95. The depth ray under a held retractor: 11.3 → 5.1 ms. GPU time is unchanged at 15.5 ms and is now the largest single part.
 - **Rates.** 48.5 completed frames per second, worst 10 s window 42.0; 40.0 ticks per second, worst window 35.0. No task on the page took over 50 ms.
