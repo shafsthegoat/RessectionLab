@@ -209,6 +209,32 @@ the let-back the held blade touches soft tissue only, at 12.6 mN. Eased 0.1 mm m
 27.4 mm² at 11.7 mN, so the gain does not rest on the stop. op28's hold does touch a vessel;
 eased 0.1 mm off it, 24.0 of 24.3 mm² remain. The other holds were not replayed.
 
+**The same hold with nothing cut under it.** Both branches start from op35's held state and let
+go at the same tick; the control gets none of the cutter's inputs. The wall is the 1211 tissue
+samples within 0.5 mm of the held blade, measured from where they lay before the blade.
+
+| | Bed > 2 mm, mm²: cuts / control | Cortex pressed in, mm²: cuts / control | Blade load, mN: cuts / control | Wall, median and largest, mm: cuts / control |
+| --- | --- | --- | --- | --- |
+| Before the blade | 8.1 | 1.1 | – | 0 |
+| Held | 27.5 | 10.0 | 12.6 | 2.20, 5.39 |
+| Before the release, 48 s later | 29.3 / 27.8 | 4.8 / 9.4 | 11.5 / 9.7 | 2.16, 5.43 / 2.20, 5.39 |
+| 6 s after release | 12.2 / 8.1 | 1.2 / 1.1 | – | 0.13, 0.81 / 0.00, 0.00 |
+| 20 s after | 8.5 / 8.1 | 1.1 / 1.1 | – | 0.00, 0.00 / 0.00, 0.00 |
+| 40 s after | 8.5 / 8.1 | 1.1 / 1.1 | – | 0.02, 0.03 / 0.00, 0.00 |
+
+Retraction alone gives 19 mm² and takes all of it back within 6 s; the cuts leave 0.4 mm². That
+the wall returns exactly is the elastic model's, not evidence of how brain recovers. Why it takes
+longer after the cuts was not traced.
+
+**Load path.** The blade's fall from 12.6 to 11.5 mN over the loaded cuts does not show that they
+interrupted what it carries: the cutter took the right wall, all the drawn wall's samples are still
+there, and with nothing cut the load falls further, to 9.7 mN. Removal does unload a blade when it takes
+the pressed tissue itself: on an earlier pressing hold (blade pushed down on cortex, not this one)
+the CUSA under the blade brings it from 18.5 to 1.6 mN, against 13.0 for the same motions unpowered.
+That was repeated on this build with contact projection 3 (1.9 against 12.8 under the earlier law).
+All the pressed samples were removed by then, so it shows load lost with the tissue, not a
+piece cut loose from its support.
+
 **What hides the floor.** Contact geometry dominates.
 
 - *Contact geometry.* Flat across a slot, the blade gains at best 9 to 10 mm² with 12 to 26 mm²
