@@ -246,6 +246,18 @@ double face_gap_bound(const Solid& a, const Solid& b) {
     return best;
 }
 
+// The gap of two boxes along the axes of b alone. While b stands still it falls by no more than a's farthest corner moves.
+double standing_gap(const OrientedBox& a, const OrientedBox& b) {
+    const auto ha = halves(a), hb = halves(b);
+    double best = -1e300;
+    for (int k = 0; k < 3; ++k) {
+        double reach = hb[k];
+        for (int i = 0; i < 3; ++i) reach += ha[i]*std::abs(dot(b.axes[k],a.axes[i]));
+        best = std::max(best, std::abs(dot(b.axes[k],a.centre-b.centre))-reach);
+    }
+    return best;
+}
+
 Gap round_gap(const Solid& a, const Solid& b) {
     if (a.kind == SolidKind::Box) {
         if (b.kind == SolidKind::Box) return boxes(a.box,b.box);
@@ -888,6 +900,7 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
         cache.body.motion = Motion::Static;
         cache.body.parts = voxel_parts(scene,grid,samples);
         append(cache.body.parts);
+        cache.neighbours.clear();
         cache.lo = lo; cache.hi = hi;
         cache.revision = grid.revision();
         cache.valid = true;
@@ -1222,8 +1235,35 @@ void Rigid::collide(double remaining) {
                             if (!tool && face_gap_bound(x,y) > cull) { ++work_.culled; continue; }
                             visit(separation(x,tool ? posed_part(y,b.pose) : y));
                         }
+                    } else if (!other && !allPairs_ && x.kind == SolidKind::Box && cull < margin*.5) {
+                        // A tissue piece in its cavity: the same neighbourhood, by the boxes' own bound.
+                        auto& sets = anatomy_.at(id).neighbours;
+                        if (sets.empty()) sets.resize(a.parts.size());
+                        auto& near = sets[&part-a.parts.data()];
+                        const auto h = halves(x.box);
+                        double moved = norm(x.box.centre-near.box.centre);
+                        for (int k = 0; k < 3; ++k) moved += h[k]*norm(x.box.axes[k]-near.box.axes[k]);
+                        if (!near.valid || cull+moved >= margin) {
+                            near.box = x.box;
+                            near.cells.clear();
+                            for (std::size_t k = 0; k < b.parts.size(); ++k)
+                                if (b.parts[k].kind != SolidKind::Box || standing_gap(x.box,b.parts[k].box) <= margin)
+                                    near.cells.push_back(k);
+                            near.valid = true;
+                        }
+                        work_.culled += b.parts.size()-near.cells.size();
+                        for (const auto k : near.cells) {
+                            const auto posed = posed_part(b.parts[k],b.pose);
+                            if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
+                            visit(separation(x,posed));
+                        }
                     } else for (const auto& y : b.parts) {
                         const auto posed = posed_part(y,b.pose);
+                        // A capsule beyond a face of the box, by the same bound with the box second.
+                        if (!allPairs_ && x.kind == SolidKind::Box && y.kind != SolidKind::Box && face_gap_bound(posed,x) > cull) {
+                            ++work_.culled;
+                            continue;
+                        }
                         if ((revision_ >= 5 || x.kind == SolidKind::Box) && face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
                         visit(separation(x,posed));
                     }

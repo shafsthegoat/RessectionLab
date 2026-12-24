@@ -336,18 +336,38 @@ Replays with six workers, one pass each, INDICATIVE; before is the recorded law
 | `op12` | 8 → 3 | 15.2/32 → 14.2/31 | 39.8 → 39.8 | 10.7/16.4 |
 
 `op35`, same conditions: 123 → 7 ticks over 25 ms, p95 16.5 → 12.1 ms, worst
-10 s 38.1 → 39.9 ticks/s. Two later recordings made under revision 7 (load
-3.4–3.7): one keeps 39.8, the other falls to 38.9 with 90 ticks over 25 ms.
-In 89 of those the time is in contact's stiff part, and in every tick where
-that part took over 10 ms a loose tissue piece was awake in it or in the tick
-before. The slow stretches repeat from replay to replay. The step that moves
-loose pieces before the tool (`Rigid::admit_tools`) is counted there; which
-part of it costs the time is NOT MEASURED.
+10 s 38.1 → 39.9 ticks/s.
 
-On `op35` the blade's hold is 12.6 mN in the first 5 s under both laws, but
-over 10 to 20 s, while the other hand cuts, 10.8 mN against 12.6 under
-revision 6, and over 30 to 50 s 10.1 against 12.1. (d), (e), (f) and (g), each
-switched off alone, do not bring it back; the cause is UNKNOWN.
+**A loose piece in its cavity.** A piece cut free and lying against the wall
+steps 25 times a tick, and each collision pass compared all its boxes with
+all boxes of the wall and the tools: 890,000 pairs a tick in the slowest
+stretch of the filmed operation. The time shows under contact, because a
+moving tool runs the pieces' step first (`Rigid::admit_tools`). Each box now
+keeps the wall boxes within 0.5 mm of it until it has moved that far, as
+released instruments already did, and skips a tool part that lies beyond one
+of its faces: about 300 full tests a tick instead of 32,000. Only pairs that
+cannot change the step are left out, so every state is the same.
+`RESECTIONLAB_REFERENCE_PATHS=rigid-instrument-pairs` selects the full scan.
+Replays with six workers, load 3.9–6.2, INDICATIVE; the film twice:
+
+| Operation, revision 7 | Ticks over 25 ms | p95 ms | Worst paced 10 s, ticks/s |
+| --- | --- | --- | --- |
+| Film, 1050 × 720 | 96, 103 → 14, 1 | 14.0, 14.3 → 13.6, 11.9 | 38.9, 38.9 → 39.8, 39.9 |
+| Verification, 1440 × 900 | 674 → 6 | 35.5 → 12.9 | 16.7 → 39.6 |
+
+Twelve ticks of the second still spend over 10 ms in contact, the longest 96;
+their cause is NOT MEASURED.
+
+**The later hold is lighter than under revision 6.** On `op35` the blade holds
+12.6 mN in the first 5 s under both laws. While the other hand works it holds
+10.8 mN against 12.6 over 10 to 20 s, and 9.8 against 11.8 over 30 to 50 s.
+An independent replay traced this to (b): without the protection of displaced
+tissue near a load revision 7 gives 12.6 and 11.6 mN. Revision 6 lets that
+tissue fade and pulls it back toward the scan, which pushes on the blade. One
+moment, 12 s after G, solved in a box held at half-widths of 12, 16, 20 and
+24 mm gives 11.4, 10.8, 10.6 and 10.2 mN, within 0.1 mN under either law.
+Revision 7's 10.9 mN there is nearer to the widest box than revision 6's
+13.2. The load still falls with the widest box; its limit is NOT MEASURED.
 
 What the default law now does that a hand can notice:
 

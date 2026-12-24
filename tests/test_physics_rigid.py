@@ -1020,6 +1020,39 @@ def test_release_anatomy_neighbours_preserve_every_impact_and_restore(monkeypatc
         assert a.snapshot() == b.snapshot(), tick
 
 
+def test_a_piece_pushed_about_a_ragged_cavity_moves_as_under_the_full_pair_scan(monkeypatch):
+    """A loose L-shaped piece under a moving probe: the same archive as the full scan on every tick, and after a restore."""
+    from test_physics_contact import DOWN, hands, move
+    labels = np.where(np.random.default_rng(3).random((16, 16, 10)) < .6, 2, 0).astype(np.uint16)
+    labels[:, :, :2] = 2
+    labels[5:11, 5:11, 3:] = 0
+    piece = [(6, 7, 3), (7, 7, 3), (8, 7, 3), (8, 8, 3), (8, 8, 4)]
+    for cell in piece:
+        labels[cell] = 4
+    worlds = []
+    for paths in ('rigid-instrument-pairs', ''):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = native.World(native.Scene(labels, np.eye(4), _BONE, [_probe()], _MATERIAL, None, [0., 0., -G]),
+                         hands(right=('probe', (6., 7., 8.), DOWN)))
+        w.rigid.make_body_from_cells(7, [int(np.ravel_multi_index(c, labels.shape)) for c in piece], {4: 1920.},
+                                     None, [0., 0., 0.], 0., .5)
+        worlds.append(w)
+    full, near = worlds
+    start = full.rigid.state(7)['position']
+    goals = {0: (6., 7., 4.5), 20: (9., 8., 4.), 60: (7., 9., 4.)}
+    for tick in range(100):
+        for w in worlds:
+            if tick in goals:
+                move(w, 'right', goals[tick])
+            w.tick()
+        assert full.snapshot() == near.snapshot(), tick
+        a, b = full.rigid.work(), near.rigid.work()
+        assert a['pairTests'] + a['culled'] == b['pairTests'] + b['culled'] and b['pairTests'] <= a['pairTests']
+        if tick in (30, 31, 70):
+            near.restore(near.snapshot())
+    assert np.linalg.norm(np.subtract(full.rigid.state(7)['position'], start)) > .5
+
+
 def test_backed_body_blocks_the_blade_before_any_irreversible_cut():
     """The same stroke that cuts the coupon must leave it whole behind a stop 0.875 mm above it."""
     from test_physics_cutting import blade, coupon_scene, hands, move

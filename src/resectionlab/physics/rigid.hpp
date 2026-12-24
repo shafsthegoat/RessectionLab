@@ -189,6 +189,7 @@ private:
     bool advanced_ = false, allPairs_ = false;
     struct Neighbours {
         Capsule origin;
+        OrientedBox box;   // of a tissue piece's part
         bool valid = false;
         std::vector<std::size_t> cells;
     };
