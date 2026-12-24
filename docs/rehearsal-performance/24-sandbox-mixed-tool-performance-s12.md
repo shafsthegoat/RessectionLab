@@ -99,9 +99,9 @@ When the hand card refuses a cut (for example "a vessel blocks the cutter"),
 the harness does what an operator does: it draws the tip back 2 mm, moves it
 1.5 mm and then 3 mm to a side inside the cavity with the arrow keys, and asks
 again. It does the same when a cut took nothing (`closedLines`). Refusals are
-read from the card. Whether a cut took anything is read from the drawn cut in
-`--operation`, and from the engine's effect rows (sub-sample counts no user
-sees) in every other session. `vesselLimits` keeps the card's words, the place
+read from the card. In `--operation` a cut took something when a whole 1 mm cell is
+gone from the drawn field or at least that much tissue (64 sub-samples, 1 mm³) from
+cells left standing in part; in every other session any engine effect row counts. `vesselLimits` keeps the card's words, the place
 and what became of each line a vessel closed; the vessel is never forced.
 
 A cutting step that removed nothing, or any step that was blocked, fails the
@@ -205,9 +205,35 @@ machine was shared in every run but cp4-timed, so no other rate here counts:
 | t48, timed | the rules above, 60 s | 9 of 9 | – | 9.4 → 7.1 mN | 55.3 mm³ |
 | fl49, film | the rules above, 60 s | 9 of 9 | – | 9.7 → 8.0 mN | 60.1 mm³ |
 
+The same driver on native `a511a20e` (same laws, faster loose-piece step), 60 s:
+
+| Run | Steps | Bed before → held → after cuts → 6 s after release | Load on the hold | Removed under it |
+| --- | --- | --- | --- | --- |
+| cp5-verify | 9 of 9 | 13.6 → 18.0 → 18.0 → 14.8 | 9.7 → 8.5 mN | 61.3 mm³ |
+| cp5-timed | f failed: a stroke at B took 25 mm³ without clearing one whole cell, was read as nothing, and the search for another line ended 14 mm away | – | 11.6 → 9.3 mN | 52.4 mm³ |
+| cp5b-timed | 9 of 9 | – | 10.8 → 8.7 mN | 54.4 mm³ |
+| cp5-film | 9 of 9 | – | 10.6 → 8.7 mN | 64.5 mm³ |
+| cp5-verify1440, 1440 × 900 | 9 of 9 | 14.8 → 24.5 → 23.9 → 17.8 | 12.3 → 10.4 mN | 50.4 mm³ |
+| cp5-film1440, 1440 × 900 | 9 of 9 | – | 10.4 → 7.3 mN | 42.6 mm³ |
+
+The cut rule above (a whole cell gone, or 1 mm³) was changed after these runs, because of cp5-timed.
+
+The four native recordings replayed over the whole hold (2,544 to 3,147 ticks): nothing stiff touches the blade on any tick, and soft
+tissue loads it with 6.7 to 14.2 mN. The bed, by the method of the table below, in mm²:
+
+| Recording | Trough | Held | Blade eased 0.1 mm more, held 2 s | Soft load, min / median / max |
+| --- | --- | --- | --- | --- |
+| cp5-verify | 5.0 | 24.7 | 23.7 | 7.0 / 8.8 / 11.1 mN |
+| cp5-film | 5.0 | 24.2 | 22.5 | 6.9 / 9.2 / 11.2 mN |
+| cp5-verify1440 | 5.7 | 24.8 | 24.6 | 10.1 / 10.7 / 14.2 mN |
+| cp5-film1440 | 6.1 | 27.2 | 26.2 | 6.7 / 7.6 / 11.2 mN |
+
+The hand card's "Vein against the shaft" during a hold lists what lies within 0.6 mm of the tool; it gives a depth only past 0.05 mm.
+The draw before the hold did end on a stop: the hand pushed on it with 0.7 to 2.6 N until the key was let go, and the let-back took that to zero.
+
 In op41's stills an uncut shelf lies across the trough where op38 shows floor, and the blade went in as deep as
 asked. That the shelf hid the floor is read from the pictures, not measured. The 3 mm² rule stays. No run since has
-needed the shelf cut or the second draw, so neither is shown to help. op47 opened its bed with 5 mm² of such shelf in sight.
+needed the shelf cut. cp5b-timed and cp5-film needed the second draw and then held. op47 opened its bed with 5 mm² of such shelf in sight.
 cp4-verify's native recording replayed, by the method of the table below: bed 7.0 mm² (trough) → 24.4 (held, 10.2 mN on soft
 tissue only) → 26.4 (after the cuts, 7.5 mN) → 10.1 (6 s after release); eased 0.1 mm off the wall, the hold keeps 23.8.
 Of the 78.3 mm³ removed under it, 74.7 is labelled tumour.
