@@ -439,3 +439,12 @@ calibration variants, one-off dataset and research scripts, and their dedicated 
 | `retired-research-code-20261222-v2-supplement-2` | `67b305e68a2ca36677a4342479eda9c19fcb5c127c4c37867b0360263246d9f1` | `7914c406d1b1b35d121438f32a1dab5442678f61d404021f70b47e243841635f` |
 
 With the HDD disconnected, use `git show '41e9968d61c81dcedfd0eda22f7b22c97459656d:<original-path>'`.
+
+## Sandbox local outputs moved on December 24, 2026
+
+Local Sandbox run folders that nothing current reads were moved to
+`qc/sandbox-20261222/offload-20261224/` to free the Mac's disk: four tar archives (early recorded sessions of the
+foundation goal, the renderer unit's runs and recorded streams, and unreferenced parts of the December 14 and
+December 20 run folders). `README.md` there lists each archive's paths, file count and restore command;
+`SHA256SUMS` holds the checksums. The prepared start and the recordings that the reference checks replay stayed on
+the Mac.
