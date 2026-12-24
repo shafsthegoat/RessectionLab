@@ -130,7 +130,14 @@ a current full-resolution frame and says whether it got one. `release.surface`
 follows the displayed surface where the blade pressed. Every place is a pixel
 of the working view (`visiblePlace`), and only the hand card's words and
 the drawn cut decide what happens next. A cutter stopped against something on its
-way is withdrawn and pointed at the same place once more, as its card says.
+way is withdrawn and pointed at the same place once more, as its card says, and then
+2 mm beside it.
+No step ends by the clock alone: a move ends when the tool in view has gone its
+distance or its card says what stops it, a cut when the drawn field shows it, and
+the loaded cuts go on past 60 s until the card has counted the 10 mm³ (180 s at
+most). The hold ends when the card reads 0.04 N of tissue on the blade: a blade that
+stands on the cavity's floor is lifted first, and one drawn aside with less is drawn on.
+A slow machine makes the run up to 180 s longer than its duration, not shorter.
 
 It runs in three ways with the same steps and inputs, and `runKind` in the
 summary says which. The **verification** run, as above, looks for its places
@@ -141,6 +148,21 @@ be replayed); the picture stands still meanwhile. The other two add
 chose, without ray picks, stills or whole-state reads. With `--record` or the
 native recording that is a **film** run; with neither it is the **timed** run,
 and only its rate, backlog, frame, latency and memory rows count.
+
+Runs of this programme on PTNT_9458 at 1050 × 720, native `53222cd3`, one set of
+places (the verification's):
+
+| Run | Steps passed | Hold, first to last loaded cut | Loaded cuts |
+| --- | --- | --- | --- |
+| Verification | 9 of 9 | 49 → 41 mN | 12 in 64 s |
+| Film, before the 2 mm rule | 8 of 9: the cutter stopped 7 mm short of site B on a vein | 56 → 38 mN | 11 in 63 s |
+| Film | 9 of 9 | 56 → 40 mN | 11 in 63 s |
+
+Nothing blocked the cutter in the last film, and no blade was drawn on for its
+load, so neither of those two rules has worked in the app yet. **The hold does not
+open the cavity at this place.** In all three runs the drawn cortex below the blade
+is pulled up over the bed, and less of the bed is in view than before the hold.
+The nine steps do not check this, so a passed run is no evidence of retraction.
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick
