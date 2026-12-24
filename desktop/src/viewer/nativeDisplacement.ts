@@ -665,7 +665,8 @@ export class NativeDisplacement {
       while(4*(this.next+this.acceptedSize)>length)length*=2;
       if(this.pixels.length>length)this.resize(length);
     }
-    let extent=0;
+    // A number that a closure writes is boxed at every write, so the sweep over the cubes keeps its own.
+    let widest=0;
     const a=this.pixels;
     for(const cube of this.cubes.values()){
       // A field keeps its corner vectors and only their values move.
@@ -674,7 +675,7 @@ export class NativeDisplacement {
       let lo=-1,hi=-1;
       for(let k=0,i=start;k<8;k++,i+=4){
         const c=corners?corners[k]:zero,x=Math.fround(c.x),y=Math.fround(c.y),z=Math.fround(c.z);
-        extent=Math.max(extent,Math.abs(c.x),Math.abs(c.y),Math.abs(c.z));
+        widest=Math.max(widest,Math.abs(c.x),Math.abs(c.y),Math.abs(c.z));
         if(a[i]===x&&a[i+1]===y&&a[i+2]===z&&a[i+3]===1)continue;
         a[i]=x;a[i+1]=y;a[i+2]=z;a[i+3]=1;
         if(lo<0)lo=i;
@@ -686,6 +687,7 @@ export class NativeDisplacement {
       if(lo<row){this.markDirty(lo,row-lo);this.markDirty(row,hi+4-row);}
       else this.markDirty(lo,hi+4-lo);
     }
+    let extent=widest;
     if(this.perVertexOverrides){
       for(const {geometry,lookup} of this.bindings.values()){
         const p=geometry.getAttribute('position').array;
