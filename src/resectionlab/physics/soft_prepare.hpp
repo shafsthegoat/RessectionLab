@@ -197,6 +197,12 @@
             else R.schedule.invalidate(R.discarded);
             T.discarded = R.discarded;
             transfer(T, R);
+            // Caches of the scan's labels and of the live grid: made anew, they cost an install 8 to 10 ms.
+            if (!fullRebuild) {
+                T.labelBits = std::move(R.labelBits);
+                T.emptyCache = std::move(R.emptyCache);
+                T.emptyRevision = R.emptyRevision;
+            }
             // S16: the partner field of the last solve, in canonical order (an unchanged install keeps the entries).
             T.coupleSeen = R.coupleSeen;
             T.atRest = rest || kept;

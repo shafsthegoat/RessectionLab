@@ -230,6 +230,11 @@ brain (four threads and two) and anatomy rows are built in parallel. This
 changes no byte. `RESECTIONLAB_REFERENCE_PATHS=soft-serial-regions,soft-serial-anatomy`
 selects the former order.
 
+An install of the moving cover also keeps the caches of the scan's labels and
+of the grid's empty elements (December 24). On a recorded loaded operation the
+median install tick went from 22 to 13 ms (load 5 to 6, INDICATIVE), and seven
+recordings replay byte for byte. `soft-full-rebuild` makes both anew.
+
 Replays with four workers, median of three passes; before is the recorded
 law with the former order (load 4.1–5.2), after is revision 6 (load
 2.0–3.4), swap 0.5 GiB. *Applying* is the tick that takes a recorded goal
