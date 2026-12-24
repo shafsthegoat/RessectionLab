@@ -325,13 +325,17 @@ test('a window too short to count does not decide the worst-window gates', () =>
 });
 
 test('only the timed run of an operation decides a timing gate, not its verification or film run', () => {
-  const timing = ['simulation-rate', 'backlog', 'frames', 'input-latency', 'stale-geometry', 'memory'];
+  const timing = ['simulation-rate', 'backlog', 'frames', 'input-latency', 'memory'];
   const timed = s.evaluateSessionGates(goodSession({runKind: 'timed'}));
   for (const id of timing) assert.equal(byId(timed, id).status, 'PASS', id);
   for (const runKind of ['verification', 'film']) {
     const rows = s.evaluateSessionGates(goodSession({runKind}));
     for (const id of timing) assert.equal(byId(rows, id).status, 'NOT MEASURED', runKind + ' ' + id);
     assert.equal(byId(rows, 'programme').status, 'PASS');
+    // A stale frame is a wrong picture in any run, not a timing.
+    const stale = byId(s.evaluateSessionGates(goodSession({runKind, total: goodMetrics({staleFrames: 3})})), 'stale-geometry');
+    assert.equal(stale.status, 'FAIL', runKind);
+    assert.match(stale.measured, /^3 of /);
   }
 });
 

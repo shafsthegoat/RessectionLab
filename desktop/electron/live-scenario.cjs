@@ -686,7 +686,7 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
     `${fmt(memory.spanS)} s: ` + (kinds.map(k => `${k} ${fmt(memory[k].slopeMiBPerMin)} MiB/min (${fmt(memory[k].startMiB)} → ${fmt(memory[k].endMiB)})`).join('; ') || 'no samples'), note);
   for (const persistence of session.persistence ?? []) add(persistence.id, persistence.gate, persistence.target, persistence.status, persistence.measured);
   // Only the timed run of --operation times the app: a verification run's ray picks and captures, and a film's recording, share the page or the machine with it.
-  if (session.runKind && session.runKind !== 'timed') for (const row of rows) if (/^(simulation-rate|backlog|frames|input-latency.*|stale-geometry|memory)$/.test(row.id))
+  if (session.runKind && session.runKind !== 'timed') for (const row of rows) if (/^(simulation-rate|backlog|frames|input-latency.*|memory)$/.test(row.id))
     Object.assign(row, {status: 'NOT MEASURED', note: `a ${session.runKind} run, not a timed one`});
   return rows;
 }
