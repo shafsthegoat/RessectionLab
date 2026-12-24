@@ -475,7 +475,11 @@ class Sidecar:
                 with self.cond:
                     self.frames.append((kind, seq, payload))
                     self.input_seqs.append(input_seq)
-                if kind == stream.FIELD and self.episode is not None:
+                if kind in (stream.FIELD, stream.UNIT) and self.episode is not None:
+                    if kind == stream.UNIT:     # one tick's POSE and FIELD messages in one: take the FIELD, as the app does
+                        field = payload[sum(stream.parse_header(payload)[1:3]):]
+                        _, at, length, *_ = stream.parse_header(field)
+                        payload = field[at:at + length]
                     revision = self.consumer.take(payload)
                     if revision is not None:      # the acknowledgement rule: ack every FIELD message applied
                         self.send('episodeInput', episodeId=self.episode, command='episodeAck', revision=revision)
