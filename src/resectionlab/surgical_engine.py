@@ -3227,23 +3227,28 @@ class SurgicalEngine:
             result.update(navigation_metrics(self))
         return result
 
+    def tool_geometry(self, slot):
+        """What is drawn of the instrument in one hand: its contact capsules and, where they apply, the flat CUSA tube and the sucker mouth."""
+        found = {}
+        if self.state.get('toolMechanicsRevision') in (1, 2) or vessel_rods.working_axis_constraint_enabled(self):
+            from .surgical_motion import envelopes
+            found['contactGeometry'] = [{'a': a.tolist(), 'b': b.tolist(), 'radiusMm': radius, 'part': part}
+                for a, b, radius, part in envelopes(self.tools[slot['instrument']], self.parameters(slot), [0.,0.,0.], [0.,0.,0.,1.])]
+            if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
+                    and cusa_v4.enabled(self)):
+                from .surgical_cusa_flat_tip import descriptor as flat_tip_descriptor
+                found['cusaTip'] = flat_tip_descriptor(self, self.parameters(slot))
+        if suction_traction.acquisition_enabled(self, slot):
+            found['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
+        return found
+
     def observe(self, *, _state_id=None, _omit_fields=(), _metrics=None):
         """The public observation. ``_omit_fields`` (``observations``, ``protection``) and ``_metrics`` (this
         exact state's ``metrics()``, already computed by the caller) serve the live view delta only."""
         from .surgical_position import describe_position
         slots = copy.deepcopy(self.state['slots'])
-        if self.state.get('toolMechanicsRevision') in (1, 2) or vessel_rods.working_axis_constraint_enabled(self):
-            from .surgical_motion import envelopes
-            for key, slot in slots.items():
-                slot['contactGeometry'] = [{'a': a.tolist(), 'b': b.tolist(), 'radiusMm': radius, 'part': part}
-                    for a, b, radius, part in envelopes(self.tools[slot['instrument']], self.parameters(slot), [0.,0.,0.], [0.,0.,0.,1.])]
-                if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
-                        and cusa_v4.enabled(self)):
-                    from .surgical_cusa_flat_tip import descriptor as flat_tip_descriptor
-                    slot['cusaTip'] = flat_tip_descriptor(self, self.parameters(slot))
         for slot in slots.values():
-            if suction_traction.acquisition_enabled(self, slot):
-                slot['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
+            slot.update(self.tool_geometry(slot))
         physics = None if 'physics' in _omit_fields else self._physics_view()
         cranial = {}
         if self._cranial_access is not None:

@@ -15,6 +15,7 @@ import pytest
 from resectionlab import physics_clearance, physics_world
 from resectionlab import surgical_state_stream as stream
 from resectionlab.desktop_bridge import BridgeSession
+from resectionlab.surgical_episode_loop import EpisodeLoop
 from resectionlab.surgical_live_loop import EpisodeConsumer, EpisodeRunner
 
 from sandbox_start import SANDBOX_START
@@ -492,6 +493,33 @@ def test_request_view_is_the_committed_static_view_with_the_native_hands(thermal
     runner.post('stopEpisode')
     thread.join(30)
     assert committed_id(session, identity) == reply['view']['stateId']
+
+
+def test_a_tool_taken_up_in_the_episode_is_published_with_its_own_shape(thermal):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session)
+    committed = session.surgical_sessions[identity][1].fork()
+    runner, thread, events, out = run_native(session, identity, reply)
+
+    def right():
+        seq = runner.post('requestView', fields=['stateId', 'slots'])
+        wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == seq for e in events))
+        return next(e for e in events if e['kind'] == 'view' and e['inputSeq'] == seq)['view']['slots']['right']
+
+    before = right()
+    tool = next(name for name in ('brain_retractor', 'frazier_suction') if name != before['instrument'])
+    exchange = runner.post('setGoal', goal={'kind': 'exchange', 'slot': 'right', 'instrument': tool})
+    wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == exchange and e['status'] == 'done' for e in events))
+    after = right()
+    assert EpisodeLoop(committed).set_goal({'kind': 'exchange', 'slot': 'right', 'instrument': tool})['status'] == 'accepted'
+    expected = committed.observe()['slots']['right']
+    assert after['instrument'] == tool
+    for key in ('contactGeometry', 'cusaTip', 'suctionMouthGeometry'):
+        assert after.get(key) == expected.get(key), key
+    assert after['contactGeometry'] != before['contactGeometry']
+    runner.post('stopEpisode')
+    thread.join(30)
 
 
 def test_an_in_place_reset_restores_the_baseline_hands(thermal):

@@ -1649,6 +1649,12 @@ class _Publication:
                 for hand in hands:
                     slot = slots.get(hand['slot'])
                     if slot is not None:
+                        if hand['instrument'] and slot['instrument'] != hand['instrument']:
+                            # Taken up since the committed start: its own shape, not the one of the tool it replaced.
+                            slot = slots[hand['slot']] = {key: value for key, value in slot.items()
+                                                          if key not in ('contactGeometry', 'cusaTip', 'suctionMouthGeometry')}
+                            slot.update(instrument=hand['instrument'], parameters={}, grip=[])
+                            slot.update(self.engine.tool_geometry(slot))
                         slot.update(position=hand['position'], quaternion=hand['quaternion'],
                                     instrument=hand['instrument'], active=hand['active'], inserted=hand['inserted'],
                                     holding=hand.get('holding'), reactionN=hand['reactionN'])
