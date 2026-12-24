@@ -359,12 +359,15 @@ export function handKeys(tool: Pick<SurgicalTool, 'effect' | 'id'> | undefined, 
   if (effect === 'suction' && suctionGrip) return {apply, take: {type: 'suction', momentary: true, noun: 'tissue held by suction'}, extract: false, closing};
   return {apply, take: null, extract: false, closing};
 }
-/** The goal G sends for a hand: take (nothing held yet) or release (held). Suction is a momentary grip owned by LiveManipulation. */
+/** The goal G sends for a hand: take (nothing held yet) or release (held). Suction is a momentary grip owned by LiveManipulation.
+ * `softLoadN`: the tissue load the hand's card reads. A retractor that already carries tissue is held where it is; the closing stroke would
+ * drive it past the wall it was drawn against. */
 export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, parameters: Record<string, number>,
-  accepted?: {position: readonly number[]; quaternion: readonly number[]}, grip?: GripTarget | null): EpisodeGoal | null {
+  accepted?: {position: readonly number[]; quaternion: readonly number[]}, grip?: GripTarget | null, softLoadN = 0): EpisodeGoal | null {
   const take = keys.take;
   if (!take || take.momentary) return null;
   if (held) return {kind: 'release', slot};
+  if (take.type === 'hold' && softLoadN >= PLACED_LOAD_THRESHOLD_N) return {kind: 'hold', slot};
   // The episode's closing stroke (episode stream contract, `hold` and `grasp` with a pose): the hand advances along its
   // shaft at the stroke speed until it holds. The goal names no path (the panel's path-carrying hold is refused).
   // Over an exposure body's grip the stroke is the engine test's: to `gripStrokeMm` past the grip along the inward axis

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
-  sandboxHotkey,refusalSentence,SessionClock,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
+  sandboxHotkey,refusalSentence,SessionClock,PLACED_LOAD_THRESHOLD_N,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
 const catalog=[
   {id:'cranial_drill',name:'Cranial drill',category:'Bone',effect:'burr'},{id:'cusa',name:'CUSA / ultrasonic aspirator',category:'Removal',effect:'remove'},
@@ -66,6 +66,10 @@ test('G, X and Space follow what the catalogue says each tool is',()=>{
   const ahead=advanceAlongShaft(turned,2).position;
   assert.ok(Math.abs(ahead[0]-2)<1e-12&&Math.abs(ahead[1])<1e-12&&Math.abs(ahead[2])<1e-12,'the shaft is the tool +z');
   assert.deepEqual(takeGoal(retractor,'left',true,{},identity),{kind:'release',slot:'left'},'G again releases');
+  // a retractor whose card already reads tissue load is held where it stands; with less than the card's threshold it still advances
+  assert.deepEqual(takeGoal(retractor,'left',false,{},identity,null,PLACED_LOAD_THRESHOLD_N),{kind:'hold',slot:'left'});
+  assert.ok(takeGoal(retractor,'left',false,{},identity,null,PLACED_LOAD_THRESHOLD_N*.9).pose);
+  assert.ok(takeGoal(forceps,'right',false,{},identity,null,.05).pose,'a grasp keeps its closing stroke');
   // grasp closes the jaws (the engine grasps at <= 0.5 mm) whatever opening the tool rests at; X extracts only while held
   assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5}),{kind:'grasp',slot:'right',parameters:{jawOpeningMm:0}});
   assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5},identity).pose.position,[1,2,3+takeStroke.advanceMm]);

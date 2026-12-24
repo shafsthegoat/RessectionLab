@@ -385,7 +385,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         return;
       }
       const goal = event.code === gripKey ? takeGoal(keys!, name, held, grasp === undefined ? {} : {jawOpeningMm: grasp},
-        {position: slot.position, quaternion: slot.quaternion}, grip) : extractGoal(keys!, name, held, what);
+        {position: slot.position, quaternion: slot.quaternion}, grip, c.sandbox?.handState?.(name)?.softReactionN) : extractGoal(keys!, name, held, what);
       if (goal) c.runEpisodeControl(goal, event.timeStamp);
       else if (event.code === extractKey) setStatus(held && what && what !== 'tissue' ? `X extracts only tissue held by forceps; ${what} is released with G.` : 'Grasp tissue first (G), then X extracts it.');
       return;

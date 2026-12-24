@@ -114,55 +114,74 @@ see: its row is marked as a privileged check and is not an operator's action.
 Reset, no bone and no vessel chosen from the scene. In order: idle; the working
 view is brought about 1.8 times closer once (Navigate, the wheel, Operate) and
 then stays where it is; the CUSA is pointed at exposed cortex, as far from the
-drawn vein and dura as the view shows and with 7 mm of cortex above it that
-does not fall away over the edge of the gyrus, and cuts a cavity there with side-to-side sweeps (site A); the
-retractor's tip goes 7 mm into that cavity, the hand draws the wall 6 mm aside
-with an arrow key, leans the handle 25° the same way (Shift and the arrow) and
-holds with G; at least 60 s of CUSA cuts in the opening beside the loaded hold; the hold
-released, the blade eased back 6 mm with the arrow key and withdrawn, and the
+drawn vein and dura as the view shows and with 8 mm of cortex above it that
+does not fall away over the edge of the gyrus, and cuts a trough there, six rows
+1.6 mm apart with side-to-side sweeps (site A); the retractor's handle is leaned
+36 to 40° up out of the view (Shift and the arrow) and the blade rolled with E
+until its face lies along the trough's long wall; it goes in with W, draws that
+wall aside with the left arrow until the card names a stop, is let back in 0.3 mm
+presses until the card gives no stop force in newtons, and is held there with G (a
+retractor that carries tissue is held where it stands); at least 30 s of CUSA cuts in the opening beside the loaded hold; the hold
+released, the blade eased back the way it was drawn and withdrawn, and the
 tissue watched for 6 s; CUSA, suction and CUSA again in the right hand; site B
-(5 to 16 mm away, further down the strip); the return to A and a deeper
+(5 to 16 mm away, further down the strip); the return to A, where F takes a site
+up to several millimetres beside the pixel in a deep cavity, so the arrow keys steer the
+tip back over A, within 3 mm as in the cycles, and a deeper
 cut; then late cavity work until the duration ends. Step d fails when the hold
 is lost during the loaded cuts, or when the hand card's volumes add up to less
 than 10 mm³ removed under it. `contactStills` keeps the working view before the
 load, under it, after the release, on the return and at the end; each waits for
 a current full-resolution frame and says whether it got one. `release.surface`
 follows the displayed surface where the blade pressed. Every place is a pixel
-of the working view (`visiblePlace`), and only the hand card's words and
-the drawn cut decide what happens next. A cutter stopped against something on its
+of the working view (`visiblePlace`). What happens next is decided by the hand
+card's words, the drawn cut, the drawn bed (below) and how far the tool in view has
+moved and turned, which the driver reads from its displayed pose. A cutter stopped against something on its
 way is withdrawn and pointed at the same place once more, as its card says, and then
 2 mm beside it.
 No step ends by the clock alone: a move ends when the tool in view has gone its
 distance or its card says what stops it, a cut when the drawn field shows it, and
-the loaded cuts go on past 60 s until the card has counted the 10 mm³ (180 s at
-most). The hold ends when the card reads 0.04 N of tissue on the blade: a blade that
-stands on the cavity's floor is lifted first, and one drawn aside with less is drawn on.
+the loaded cuts go on past 30 s until the card has counted the 10 mm³ (90 s at
+most). The hold is judged after G, by the load the card reads on it (0.01 N) and by
+the picture: at least 3 mm² more of the bed in sight than before the blade. A hold
+that fails either is let go and the opposite wall tried; if that fails too, step c fails.
 A slow machine makes the run up to 180 s longer than its duration, not shorter.
 
 It runs in three ways with the same steps and inputs, and `runKind` in the
 summary says which. The **verification** run, as above, looks for its places
-with ray picks, keeps the stills and compares the drawn surface on a pixel grid
-(about 4 s a still, with `RESECTIONLAB_NATIVE_RECORD_DIR`, whose recording can
-be replayed); the picture stands still meanwhile. The other two add
+with ray picks, keeps the stills and reads the bed (about 3 s each; the picture
+stands still meanwhile): on a 29 × 29 grid of rays about 0.55 mm apart round the
+trough, the cut faces drawn more than 2 mm behind the uncut surface, without
+those the retractor hides (`bedInView`, also in each of `contactStills`). The other two add
 `--places-from VERIFICATION_RUN/live.json`: they point at the pixels that run
 chose, without ray picks, stills or whole-state reads. With `--record` or the
 native recording that is a **film** run; with neither it is the **timed** run,
 and only its rate, backlog, frame, latency and memory rows count.
 
-Runs of this programme on PTNT_9458 at 1050 × 720, native `53222cd3`, one set of
-places (the verification's):
+Verification runs of this programme on PTNT_9458 at 1050 × 720, native `ca12e3ed`. Every
+run since the first that passed is listed. The bed is in mm² as above, the
+load is what the soft tissue pushes on the placed blade:
 
-| Run | Steps passed | Hold, first to last loaded cut | Loaded cuts |
-| --- | --- | --- | --- |
-| Verification | 9 of 9 | 49 → 41 mN | 12 in 64 s |
-| Film, before the 2 mm rule | 8 of 9: the cutter stopped 7 mm short of site B on a vein | 56 → 38 mN | 11 in 63 s |
-| Film | 9 of 9 | 56 → 40 mN | 11 in 63 s |
+| Run | Steps | Bed before → held → after the loaded cuts → 6 s after release | Load on the hold | What differed |
+| --- | --- | --- | --- | --- |
+| op28 | 9 of 9 | 12.6 → 19.9 → 24.9 → 20.8 | 9.9 → 8.5 mN | G still drove the blade on |
+| op29 | f failed | 15.5 → 19.5 → 21.0 → 16.8 | 9.8 → 8.6 mN | view 3.1 times closer, site B outside the pane |
+| op30 | c failed | 17.0 → 2.5 | none | blade not in the trough |
+| op31 | c failed | 17.3 → 14.2 | 7 mN | let back 1.4 of 2.4 mm |
+| op32 | c failed | 17.0 → 16.1 | 20 mN | let back 1.7 of 2.8 mm, then driven on by G |
+| op33 | 9 of 9 | 12.3 → 22.1 → 24.0 → 14.5 | 15 → 13 mN | the rules above; the retractor was drawn about three times too wide |
+| op34 | 9 of 9 | 14.2 → 20.5 → 24.0 → 17.3 | 13 → 11 mN | the rules above |
+| op35 | 9 of 9 | 14.8 → 22.7 → 24.3 → 19.2 | 13 → 12 mN | the rules above |
 
-Nothing blocked the cutter in the last film, and no blade was drawn on for its
-load, so neither of those two rules has worked in the app yet. **The hold does not
-open the cavity at this place.** In all three runs the drawn cortex below the blade
-is pulled up over the bed, and less of the bed is in view than before the hold.
-The nine steps do not check this, so a passed run is no evidence of retraction.
+With the rules above, fixed before op33, the hold brought 6.3 to 9.8 mm² more of the deep
+bed into view in three runs of three, and most of it went out of view again after the
+release; what stayed includes the cuts made under the hold. The result depends on the hand: let
+back 1 mm too far, the wall closes again. The hold is light, 11 to 15 mN, and it presses 8 to
+10 mm² of uncut cortex more than 2 mm in. Before the let-back the blade
+is stopped by a vein beside its shaft; afterwards the engine reports no stop force, but
+the card can still name the vein, and a placed blade does not record what a stiff
+neighbour bears. A film or timed run does not read the bed: its steps passing is no
+evidence of retraction. The film from op35's places passed 9 of 9 on the second try; in
+the first the driver read the card before its holding line was there and let go.
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick

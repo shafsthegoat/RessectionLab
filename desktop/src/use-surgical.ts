@@ -1021,10 +1021,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     });
   }
   /** The newest accepted state of a hand (POSE frames), with its pose. */
-  function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean;engine:{id:string;revision:number;inputSeq:number}})|null{
+  function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean;softReactionN?:number;engine:{id:string;revision:number;inputSeq:number}})|null{
     const pose=owner.run.poses.newest,hand=pose?.slots[name];
     return hand&&pose?{engine:{id:owner.run.id,revision:pose.quantum,inputSeq:pose.inputSeq},instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,...(hand.placed?{placed:true}:{}),position:[...hand.position] as HandPose['position'],
-      quaternion:[...hand.quaternion] as HandPose['quaternion'],contact:hand.contact,contactLimited:!!hand.contactLimited}:null;
+      quaternion:[...hand.quaternion] as HandPose['quaternion'],contact:hand.contact,contactLimited:!!hand.contactLimited,softReactionN:hand.softReactionN}:null;
   }
   const mateOf=(name:string)=>name==='left'?'right':'left';
   /** Where this hand last worked: the working point of the last bring while the tool has not left its stand-off, else its last tip. */

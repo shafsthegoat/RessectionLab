@@ -48,8 +48,7 @@ async function sandboxSession(ctx) {
       await delay_(1200);
       row.working = {state: await state(), ...await shot('session-' + name + '-working').catch(error => ({error: String(error.message ?? error)}))};
     }
-    // Three to four seconds of ray picks: only in a run with a native recording, which is what the grid is compared with; never in the timed one.
-    if (operation && process.env.RESECTIONLAB_NATIVE_RECORD_DIR) row.surface = await phase('surface', null, () => surfaceGrid(), {excluded: true}).catch(error => ({error: String(error.message ?? error)}));
+    if (operation) row.bed = await bedInView('still ' + name);
   };
   const metricsLib = require('./live-render-metrics.cjs'), scenarioLib = require('./live-scenario.cjs');
   const {execFileSync} = require('node:child_process');
@@ -397,16 +396,39 @@ async function sandboxSession(ctx) {
   const pxPerMm = cam => (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / dot3(sub3(workSurface(siteState.A0), cam.position), cam.forward);
   /** The displayed operative surface under a pixel (RAS mm), as the app's own probe answers it (the F key takes this point as the working point), or null. */
   const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
-  /** --operation: the drawn surface on a fixed grid of the working view (about half a millimetre apart, round site A), with the object drawn there and the
-   * tick it belongs to, so that a still can be compared with where the engine has the same tissue (a check beside the picture, never a target). */
+  /** --operation: the drawn surface on a fixed grid of the working view (29 x 29 rays about half a millimetre apart round the cavity's middle). The first
+   * one is taken before any cut; from then on `bedInView` says what the picture shows of the cavity: cut faces (tumour or cavity wall as drawn) more than
+   * 2 mm behind that first surface, uncut tissue pressed that far in, and the cavity's width in its middle 4 mm. The picks do not see the instruments, so what the
+   * retractor hides as it is drawn (a blade 6 mm wide and 8.5 mm long, a 3 mm shaft) is left out. */
   const surfaceGrid = async () => {
-    const cam = await camera(), at = out.gridCentre ??= pixelOf(cam, workSurface(siteState.A0)), step = Math.max(3, Math.round(.55 * pxPerMm(cam)));
-    return js(`(()=>{const c=${q(cam)},t0=performance.now(),rows=[],names=[],k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
+    const cam = await camera(), at = siteState.middle, step = Math.max(3, Math.round(.55 * pxPerMm(cam)));
+    const left = await pose('left'), turn = ([x, y, z, w], [a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]]; };
+    const solid = left?.inserted && left.instrument === 'brain_retractor' ? [[0, 3, 43, 1.5], ...[-2.5, -1.5, -.5, .5, 1.5, 2.5].map(x => [x, 0, 8.5, .5])]
+      .map(([x, a, b, radius]) => [...[a, b].map(z => sub3(left.position.map((v, i) => v + turn(left.quaternion, [x, 0, -z])[i]), cam.position)), radius]) : [];
+    const rows = await js(`(()=>{const c=${q(cam)},solid=${q(solid)},rows=[],k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
       for(let j=-14;j<=14;j++)for(let i=-14;i<=14;i++){const x=${Math.round(at.x)}+${step}*i,y=${Math.round(at.y)}+${step}*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
-        const name=hit&&hit.object+'|'+hit.material;if(hit&&!names.includes(name))names.push(name);rows.push(hit?[Math.round(hit.distance*1e3)/1e3,names.indexOf(name)]:null);}
-      const n=globalThis.__resectionlabEpisode?.poses.newest,f=window.__episodeHarness.lastDrawnFrame;
-      return {camera:c,centre:[${Math.round(at.x)},${Math.round(at.y)}],stepPx:${step},half:14,rows,names,revision:n?.revision??null,drawnRevision:f?.poseRevision??null,wallRevision:f?.wallRevision??null,ms:performance.now()-t0};})()`);
+        // The ray passes a strip or shaft nearer than its radius: 40 points along each.
+        const u=d.map(v=>v/l),hidden=solid.some(([a,b,r])=>{for(let n=0;n<=40;n++){const p=a.map((v,m)=>v+(b[m]-v)*n/40),t=p.reduce((s,v,m)=>s+v*u[m],0);if(t>0&&(!hit||t<hit.distance)&&Math.hypot(...p.map((v,m)=>v-t*u[m]))<r)return true}return false});
+        rows.push(hit&&!hidden?[hit.distance,hit.material==='tumor'||/cavity-wall/.test(hit.object)?1:hit.material==='soft_tissue'?0:-1]:null);}
+      return rows;})()`);
+    return {rows, stepMm: step / pxPerMm(cam)};
+  };
+  /** Three seconds of picks, so only the run that chooses the places takes them: a film or a timed run says nothing about the bed (null). */
+  const bedInView = async label => {
+    if (placesFrom || !siteState.middle) return null;
+    return phase('surface', null, async () => {
+      const grid = await surfaceGrid();
+      if (!siteState.uncut) { siteState.uncut = grid; return null; }
+      const deeper = grid.rows.map((row, n) => row && siteState.uncut.rows[n] ? row[0] - siteState.uncut.rows[n][0] : null), mm = grid.stepMm;
+      const area = test => Math.round(grid.rows.filter((row, n) => row && test(row[1], deeper[n])).length * mm * mm * 10) / 10;
+      const widths = Array.from({length: 29}, (_, j) => j).filter(j => Math.abs(j - 14) * mm <= 2)
+        .map(j => grid.rows.slice(29 * j, 29 * j + 29).filter((row, i) => row?.[1] === 1 && deeper[29 * j + i] > 1).length * mm).sort((x, y) => x - y);
+      const bed = {label, at: await now(), bedMm2: area((cut, d) => cut === 1 && d > 2), pressedInMm2: area((cut, d) => cut === 0 && d > 2), widthMm: Math.round(widths[widths.length >> 1] * 10) / 10};
+      (out.bedInView ??= []).push(bed);
+      note('bed in view, ' + label, `cut faces > 2 mm deep ${bed.bedMm2} mm²`, `uncut tissue pressed in > 2 mm ${bed.pressedInMm2} mm²`, `width ${bed.widthMm} mm`);
+      return bed;
+    }, {excluded: true}).catch(error => ({label, error: String(error.message ?? error)}));
   };
   /** --operation: the pixel an operator would point at, read from the working view alone: soft tissue drawn within `reachMm` of `near`, as far as possible
    * from the drawn vessel, dura and bone. With `opening` only tissue at least 2 mm deeper than the cortex round it counts (a cavity, or what a retraction
@@ -519,10 +541,10 @@ async function sandboxSession(ctx) {
   /** --operation: a key held until the tool in view has gone `mm`, or its card says it is stopped on something stiff. The clock only ends a move that goes
    * nowhere: on a busy machine the tool is late, not short. `enough` ends it earlier on the card's words. Elsewhere the key is held for the time 5 mm/s
    * takes. */
-  const moveBy = async (slot, code, mm, enough = () => false) => {
+  const moveBy = async (slot, code, mm, enough = () => false, slide = false) => {
     const from = operation ? (await pose(slot))?.position : null, began = Date.now();
     if (!from) { await holdKey(code, mm * 1000 / 5); return {movedMm: null, stopped: null}; }
-    let gone = 0, text = null;
+    let gone = 0, text = null, best = 0, moved = Date.now();
     await key(code, true);
     try {
       while (gone < mm - .2 && Date.now() - began < Math.max(3000, mm * 1000)) {
@@ -530,8 +552,10 @@ async function sandboxSession(ctx) {
         await delay_(50);
         const at = (await pose(slot))?.position;
         if (at) gone = norm3(sub3(at, from));
+        if (gone > best + .1) { best = gone; moved = Date.now(); }
         text = await card(cap(slot), 'depth') ?? '';
-        if (Number(/stopped on [^·]*· ([\d.]+) N/.exec(text)?.[1] ?? 0) >= .1 || enough(text)) break;
+        // A cutter sweeping along bone goes on while it slides (`slide`): it is stopped when it also stands still.
+        if ((!slide || Date.now() - moved > 250) && Number(/stopped on [^·]*· ([\d.]+) N/.exec(text)?.[1] ?? 0) >= .1 || enough(text)) break;
       }
     } finally { await key(code, false); }
     return {movedMm: gone, stopped: text};
@@ -592,16 +616,24 @@ async function sandboxSession(ctx) {
     note(label, `touching ${row.reach.state ?? 'not reached'} in ${Math.round(row.reach.ms)} ms, +${row.deepenMm} mm`, `removal ${row.subSamples} sub-samples / ${row.cells} cells (engine rows)`, row.effect ?? '-');
     return {rows: [row], gain: row.drawn ?? Math.max(row.subSamples, row.cells)};
   };
-  /** --operation: a cavity wide enough for the retractor's blade (6 mm). W and Space take the tip in, then it goes from side to side with the arrow keys,
-   * a little deeper at each turn, in two rows. The hands' keys and the clock are all it uses. */
+  const CAVITY = {rows: 6, stepMm: 1.6}, BLADE = {handleUpDeg: 40, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3};   // an operator's choices at this exposure, not laws
+  /** --operation: a cavity long enough for the retractor's blade (6 mm) to lie along its wall. W and Space take the tip in, then it goes from side to side
+   * with the arrow keys, a little deeper at each turn, in rows up the exposed strip, close enough together to leave no bridge between them. A row where the card says the cutter cannot cut is
+   * left out. The hands' keys and the clock are all it uses. */
   const openCavity = async (spec, label) => {
-    const before = await removal(), began = await now(), half = 3.2, by = (code, mm) => moveBy('right', code, mm);
+    const before = await removal(), began = await now(), leftOut = [], half = 4, by = (code, mm) => moveBy('right', code, mm, undefined, true);
     try {
-      for (const row of [0, 1]) {
+      for (let row = 0; row < CAVITY.rows; row++) {
         guard();
-        if (row) { await by('KeyS', 9); await by('ArrowUp', 1.6); }
+        if (row) { await by('KeyS', 9); await by('ArrowUp', CAVITY.stepMm); }
         await advanceToTouching('right', spec.approachMs, true);
-        try { await startCut(); await delay_(300); } finally { await key('KeyW', false); }
+        try { await startCut(); await delay_(300); }
+        catch (error) {
+          if (!row || error instanceof SessionOver) throw error;
+          await key('Space', false);
+          leftOut.push({row, card: await card('Right', 'tool change stopped') ?? String(error.message ?? error).split('\n')[0]});
+          continue;
+        } finally { await key('KeyW', false); }
         await by('ArrowLeft', half);
         for (let turn = 0; turn < 4; turn++) {
           guard();
@@ -615,7 +647,7 @@ async function sandboxSession(ctx) {
     } finally { await releaseAll(); }
     await delay_(300);
     const after = await removal(), engine = await js(`window.__sandboxSession.removedSince(${began},'right')`);
-    const result = {effect: await effectText('right'), drawn: (after?.cells ?? 0) - (before?.cells ?? 0), subSamples: engine.subSamples, seconds: ((await now()) - began) / 1000};
+    const result = {effect: await effectText('right'), drawn: (after?.cells ?? 0) - (before?.cells ?? 0), subSamples: engine.subSamples, leftOut, seconds: ((await now()) - began) / 1000};
     out.cavity = {label, ...result};
     note(label, 'drawn cells ' + result.drawn, 'engine sub-samples ' + result.subSamples, Math.round(result.seconds) + ' s');
     return {rows: [result], gain: result.drawn};
@@ -627,6 +659,30 @@ async function sandboxSession(ctx) {
     const from = (await freshPose(slot, 5000)).position, {stopped: text} = await moveBy(slot, code, mm, enough);
     const to = await freshPose(slot, 5000);
     return {code, askedMm: mm, movedMm: norm3(sub3(to.position, from)), softN: to.softReactionN ?? null, stopN: to.stopForceN ?? null, card: await card(cap(slot), 'depth'), stopped: text};
+  };
+  /** G takes the left hand's hold; whether it did is read from the card and the pose afterwards. */
+  const takeHoldG = async since => {
+    await holdKey('KeyG', 120);
+    try { await wait(async () => (await goalEnds(since)).some(g => g.slot === 'left' && g.goal === 'hold'), 'hold goal ended', 20000); } catch { /* the caller reads the card */ }
+    await delay_(900);
+    for (const began = Date.now(); !await card('Left', 'holding') && Date.now() - began < 5000;) await delay_(100);   // the card's "Hold taken" comes before its holding line
+  };
+  /** Turn a hand's tool with held keys until `done(quaternion)`, 6 s at most: Q or E rolls it, an arrow with Shift leans its handle that way. */
+  const turnTool = async (slot, code, done) => {
+    const began = Date.now();
+    if (done((await freshPose(slot, 5000)).quaternion)) return;
+    if (code.startsWith('Arrow')) await key('ShiftLeft', true);
+    await key(code, true);
+    try { do { guard(); await delay_(50); } while (Date.now() - began < 6000 && !done((await pose(slot)).quaternion)); }
+    finally { await key(code, false); if (code.startsWith('Arrow')) await key('ShiftLeft', false); }
+    await delay_(200);
+  };
+  /** The way across a tool's shaft that Q and E turn. */
+  const acrossShaft = ([x, y, z, w]) => [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)];
+  /** Where a tool's handle points in the view, degrees from straight at the eye. */
+  const handleLean = (quaternion, cam) => {
+    const handle = shaft(quaternion).map(v => -v), out_ = -dot3(handle, cam.forward), deg = axis => Math.atan2(dot3(handle, axis), out_) * 180 / Math.PI;
+    return {right: deg(cam.right), up: deg(cam.up)};
   };
   /** A cut where the first line may be closed. When the hand card says it cannot cut there, an operator does not push on: the tip is drawn back a
    * little, moved sideways inside the cavity with the arrow keys and the cut asked for again, 1.5 mm to each side and then 3 mm. The card's words are
@@ -773,12 +829,13 @@ async function sandboxSession(ctx) {
   let closer = 1;
   const comeCloser = async () => {
     const mode = name => js(`[...document.querySelectorAll('button[aria-pressed="true"]')].some(b=>b.textContent.trim()===${q(name)})`);
-    const before = await camera();
+    const before = await camera(), scale = c => 1 / dot3(sub3(workSurface(siteState.A0), c.position), c.forward);
     await press('Navigate'); await wait(() => mode('Navigate'), 'Navigate mode', 5000);
-    for (let i = 0; i < 5; i++) await wheel(-280);
+    // By the view, not by notches: on a display of twice the pixel density one notch goes twice as far.
+    for (let i = 0; i < 20 && scale(await camera()) < 1.75 * scale(before); i++) await wheel(-140);
     await press('Operate'); await wait(() => mode('Operate'), 'Operate mode', 5000);
     await delay_(300);
-    const after = await camera(), scale = c => 1 / dot3(sub3(workSurface(siteState.A0), c.position), c.forward);
+    const after = await camera();
     closer = scale(after) / scale(before);
     out.view = {closer, before, after, pxPerMm: pxPerMm(after)};
   };
@@ -822,12 +879,15 @@ async function sandboxSession(ctx) {
       { await wheel(-100); await wheel(-100); await wheel(100); await wheel(100); out.wheelGesture = true; out.wheelGestures = (out.wheelGestures ?? 0) + 1; }
       if (!operation) return strokes(spec.siteA, 'A strokes');
       // A is a place an operator would choose in the picture: exposed cortex, clear of the drawn vein and of the dura, with a wall above it to draw aside.
-      const near = pixelOf(await camera(), workSurface(siteState.A0)), place = await visiblePlace('A', near, {roomMm: 7}) ?? await visiblePlace('A without room', near);
+      const near = pixelOf(await camera(), workSurface(siteState.A0)), place = await visiblePlace('A', near, {roomMm: (CAVITY.rows - 1) * CAVITY.stepMm}) ?? await visiblePlace('A without room', near);
       if (!place) throw new Error('the working view shows no exposed cortex to begin at');
       const arrival = await cutBring('b', place, workSurface(siteState.A0));
       if (!arrival.ok) throw new Error(arrival.stopped ?? 'the cutter did not reach the place pointed at');
       siteState.A0 = await freshPose('right', 6000);
-      siteState.chosen = place;   // the blade is pointed where the cutter was
+      siteState.chosen = place;
+      siteState.middle = {x: place.x, y: place.y - (CAVITY.rows - 1) / 2 * CAVITY.stepMm * pxPerMm(await camera())};   // the blade is pointed at the cavity's middle
+      siteState.entry = await surfaceAt(place.x, place.y);   // the surface before any cut, where the blade's tip goes in
+      await bedInView('uncut');
       out.sites.push({cycle: out.cycles.at(-1)?.index, chosen: place, A0: {position: siteState.A0.position, quaternion: siteState.A0.quaternion}});
       return cutAround(spec.holdCut, 'cavity at A', openCavity);
     });
@@ -844,7 +904,7 @@ async function sandboxSession(ctx) {
       return {tool: before.instrument, frazierDown: grip.on};
     }
     await phase('hold', 'c', async () => {
-      for (const tool of spec.hold.tools) {
+      for (const tool of operation ? spec.hold.tools.slice(0, 1) : spec.hold.tools) {
         guard();
         const row = {tool};
         tried.push(row);
@@ -869,7 +929,7 @@ async function sandboxSession(ctx) {
             row.holdOffsetMm = holdOffsetMm;
             const holdAt = async ([right, up]) => {
               const target = workSurface(siteState.A0).map((v, i) => v + holdOffsetMm * (right * cam.right[i] + up * cam.up[i]));
-              const cavity = operation ? siteState.chosen : null, aimed = cavity ? {px: cavity} : await aimAt(target, siteState.A0);
+              const cavity = operation ? siteState.middle : null, aimed = cavity ? {px: cavity} : await aimAt(target, siteState.A0);
               (out.aims ??= []).push({step: 'c', cycle: out.cycles.at(-1)?.index, side: [right, up], target, ...aimed});
               const bringBlade = () => bringAt('left', aimed.px).then(r => ({ok: r.ok, stopped: r.stopped, ms: r.ms, side: [right, up]}))
                 .catch(e => ({error: String(e.message ?? e).split('\n')[0], side: [right, up]}));
@@ -879,57 +939,91 @@ async function sandboxSession(ctx) {
               if (!place.ok) return place;
               place.reach = await advanceToTouching('left', 12000);
               if (operation) {
-                // The blade goes into the cavity beside its wall and is drawn aside, so that the opening widens; it is not pressed down on the surface.
-                // Where the card says it is stopped on something stiff it is lifted a little and tried beside that line.
+                // The cavity is longer than wide (3 to 5 mm between dura and bone here): a 6 mm blade across it presses both rims in and opens nothing. So the
+                // blade's handle is leaned up out of the view, the blade turned with E until its face lies along the long wall and its edge toward the eye, and only then taken in.
+                await moveBy('left', 'KeyS', 3);
+                await turnTool('left', 'ArrowUp', now_ => handleLean(now_, cam).up >= BLADE.handleUpDeg);
+                const right_ = handleLean((await freshPose('left', 5000)).quaternion, cam).right, back = Math.sign(right_);
+                if (Math.abs(right_) > 3) await turnTool('left', back > 0 ? 'ArrowLeft' : 'ArrowRight', now_ => handleLean(now_, cam).right * back <= 0);
+                const faceOff = quaternion => dot3(acrossShaft(quaternion), cam.right), from = faceOff((await freshPose('left', 5000)).quaternion);
+                if (Math.abs(from) > .1) await turnTool('left', 'KeyE', now_ => faceOff(now_) * from <= 0 || Math.abs(faceOff(now_)) < .04);
+                const turned = (await freshPose('left', 5000)).quaternion;
+                place.turned = {faceOffDeg: Math.asin(faceOff(turned)) * 180 / Math.PI, handle: handleLean(turned, cam)};
+                // Turned and leaned, the blade is no longer over the cavity: the arrow keys bring it to the line that ends 3.5 mm under the place first pointed at.
+                const goal = siteState.entry.map((v, i) => v + BLADE.deepMm * cam.forward[i]), offLine = async () => {
+                  const now_ = await freshPose('left', 5000), in_ = shaft(now_.quaternion), rest = sub3(goal, now_.position), mm = dot3(rest, cam.forward) / dot3(in_, cam.forward);
+                  return {right: dot3(rest, cam.right) - mm * dot3(in_, cam.right), up: dot3(rest, cam.up) - mm * dot3(in_, cam.up), mm};
+                };
+                place.offLine = [await offLine()];
+                for (let k = 0; k < 2; k++) {
+                  const off = place.offLine.at(-1);
+                  if (Math.abs(off.right) > .4) await moveBy('left', off.right > 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(off.right));
+                  if (Math.abs(off.up) > .4) await moveBy('left', off.up > 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(off.up));
+                  place.offLine.push(await offLine());
+                }
+                // Stopped on something stiff no more than 1.5 mm short, it is in the trough: it is lifted off that and used. Stopped sooner, it is drawn back out
+                // and tried beside that line.
                 place.lines = [];
-                for (const line of [[0, 0], [1.5, 0], [3, 0], [3, 1.5], [1.5, 1.5], [0, 1.5]]) {
-                  const last = place.lines.at(-1)?.at ?? [0, 0], step = line.map((v, i) => v - last[i]);
-                  if (place.lines.length) {
-                    await moveBy('left', 'KeyS', 3);
+                for (const line of [[0, 0], [0, 1.5], [0, -1.5], [1, 0]]) {
+                  const last = place.lines.at(-1), step = line.map((v, i) => v - (last?.at[i] ?? 0));
+                  if (last) {
+                    await moveBy('left', 'KeyS', last.insertedMm);
                     for (const [mm, plus, minus] of [[step[0], 'ArrowRight', 'ArrowLeft'], [step[1], 'ArrowUp', 'ArrowDown']]) if (mm) await moveBy('left', mm > 0 ? plus : minus, Math.abs(mm));
                   }
-                  // 7 mm in, to the cavity's floor: at 0 to 5 mm the blade slid over the wall's edge when it was drawn aside, and nothing stayed open (December 23).
                   // A blade that stands on the floor (0.3 N on the card) is not pressed in: it is lifted until the card says the tissue has let it go.
-                  const into = await drawAside('left', 'KeyW', 7, text => tissueN(text) >= .3), stiff = /stopped on something stiff/.test(into.stopped ?? '');
-                  place.press = {state: stiff ? 'stiff' : 'in the cavity', softN: into.softN, stopN: into.stopN, card: into.card, insertedMm: into.movedMm};
-                  place.lines.push({at: line, state: place.press.state, card: into.card, insertedMm: into.movedMm});
-                  if (!stiff) { if (tissueN(into.card) >= .1) place.lifted = await moveBy('left', 'KeyS', 3, text => tissueN(text) < .05); break; }
+                  const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = /stopped on something stiff/.test(into.stopped ?? ''), shortMm = (await offLine()).mm;
+                  place.lines.push({at: line, stiff, card: into.card, insertedMm: into.movedMm, shortMm});
+                  if (stiff && shortMm > 1.5) continue;
+                  if (stiff) place.lifted = await drawAside('left', 'KeyS', .5);
+                  else if (tissueN(into.card) >= .1) place.lifted = await moveBy('left', 'KeyS', 3, text => tissueN(text) < .05);
+                  break;
                 }
-                const wall = up > 0 ? 'ArrowUp' : 'ArrowDown';
-                place.aside = await drawAside('left', wall, 6);
-                siteState.easeWith = up > 0 ? 'ArrowDown' : 'ArrowUp';
-                // The handle leans the way the wall is drawn (Shift and the arrow, 25 degrees), so that the shaft leaves the opening free for the eye and the cutter.
-                const upright = shaft((await freshPose('left', 5000)).quaternion);
-                await key('ShiftLeft', true);
-                try {
-                  const turned = Date.now();
-                  await key(wall, true);
-                  try {
-                    do { guard(); await delay_(50); }
-                    while (Date.now() - turned < 5000 && Math.acos(Math.min(1, dot3(shaft((await pose('left')).quaternion), upright))) * 180 / Math.PI < 23);
-                  } finally { await key(wall, false); }
-                } finally { await key('ShiftLeft', false); }
-                // The hold is judged by the load the card reads, not by the way gone: drawn on a millimetre at a time, 4 mm at most, until it says 0.04 N.
-                for (place.further = []; place.further.length < 4 && tissueN(await card(cap('left'), 'depth')) < .04;) {
-                  place.further.push(await drawAside('left', wall, 1));
-                  if (/stopped on something stiff/.test(place.further.at(-1).stopped ?? '')) break;
+                // The wall is drawn away from the cavity's middle, 5 mm and then on a millimetre at a time, 3 mm at most, until the card reads a load.
+                const wall = right > 0 ? 'ArrowRight' : 'ArrowLeft';
+                place.aside = [await drawAside('left', wall, BLADE.asideMm)];
+                while (place.aside.length < 4 && tissueN(place.aside.at(-1).card) < BLADE.loadN && !/stopped on something stiff/.test(place.aside.at(-1).stopped ?? '')) place.aside.push(await drawAside('left', wall, 1));
+                // The hold rests on soft tissue only: while the card gives a stop force in newtons the blade is let back by the shortest press, about 0.3 mm. The
+                // card goes on naming what the hand was stopped on for 0.8 mm after that, without a force; that name alone does not send the blade further back.
+                const ease = right > 0 ? 'ArrowLeft' : 'ArrowRight', pushed = async () => {
+                  for (const began = Date.now();; await sleep(100)) {
+                    if (!/stopped on [^·]*· [\d.]+ N/.test(await card(cap('left'), 'depth') ?? '')) return false;
+                    if (Date.now() - began > 600) return true;
+                  }
+                };
+                for (place.letBack = []; place.letBack.length < 7 && await pushed();) place.letBack.push(await drawAside('left', ease, .3));
+                siteState.ease = {code: ease, mm: place.aside.reduce((sum, row) => sum + row.movedMm, 0) - place.letBack.reduce((sum, row) => sum + row.movedMm, 0)};
+                // Held with G where it stands, since it carries the wall. Judged then, by the load the card reads on the hold and, where the run reads it, by the
+                // picture: more of the bed must be in view than before the blade.
+                siteState.holdAt = await now();
+                await takeHoldG(siteState.holdAt);
+                const held = await card('Left', 'holding'), before = out.contactStills?.['before-load']?.bed;
+                place.loadN = Number(/([\d.]+) N/.exec(held ?? '')?.[1] ?? 0);
+                place.holding = held;
+                place.bed = await bedInView('blade drawn aside and held');
+                const opened = !(place.bed?.bedMm2 >= 0 && before?.bedMm2 >= 0) || place.bed.bedMm2 >= before.bedMm2 + BLADE.openedMm2;
+                place.press = {state: place.loadN < BLADE.loadN ? 'no load on the card' : opened ? 'loaded' : 'loaded, but it does not open the bed'};
+                if (place.press.state === 'loaded') out.places.push({name: 'wall drawn aside', at: await now(), place: {side: [right, up]}});
+                else {
+                  const letGo = await now();
+                  await holdKey('KeyG', 120);
+                  await wait(async () => (await goalEnds(letGo)).some(g => g.slot === 'left' && g.goal === 'release'), 'release goal ended', 20000);
+                  await drawAside('left', siteState.ease.code, siteState.ease.mm);
+                  await moveBy('left', 'KeyS', 8);
                 }
-                const leaned = await freshPose('left', 5000), handle = shaft(leaned.quaternion).map(v => -v);
-                place.lean = {deg: Math.acos(Math.min(1, -dot3(handle, upright))) * 180 / Math.PI, handleRight: dot3(handle, cam.right), handleUp: dot3(handle, cam.up), softN: leaned.softReactionN ?? null, card: await card(cap('left'), 'depth')};
-                place.press.state = place.aside.movedMm >= 3.5 && place.aside.softN >= .005 ? 'loaded' : 'not drawn aside';
               } else if (native) place.press = await pressToLoad('left');
               return place;
             };
             // Below and above A in the image, along the exposed cortex, then on either side toward the dura, then closer, until the blade rests on tissue that yields: a blade that meets a vessel, the dura or
             // the other tool is stopped there (the card says on what), and a surgeon tries the next place. The image-left entry at this exposure
             // repeatedly stalls on the rim. A retractor the bring stopped is drawn back out by the app and is never asked to hold from outside the head.
-            const side = native ? 1 : -1, places = operation ? [[0, 1], [0, -1]] : native ? [[0, -1], [0, 1], [side, 0], [-side, 0], [0, -.7], [0, .7]] : [[side, 0], [-side, 0]];
+            const side = native ? 1 : -1, known = knownPlaces?.find(at => at.name === 'wall drawn aside')?.place.side, places = operation ? known ? [known] : [[-1, 0], [1, 0]] : native ? [[0, -1], [0, 1], [side, 0], [-side, 0], [0, -.7], [0, .7]] : [[side, 0], [-side, 0]];
             row.places = [];
             for (const at of places) {
               row.places.push(await holdAt(at));
               if (native ? row.places.at(-1).press?.state === 'loaded' : row.places.at(-1).ok) break;
             }
             row.holdPoint = row.places.at(-1);
+            if (operation && row.holdPoint.press?.state !== 'loaded') throw new Error('retraction does not open the bed here: ' + row.places.map(at => at.press?.state ?? at.stopped ?? at.error).join(' / '));
             if (!row.holdPoint.ok && !row.places.some(at => at.ok)) throw new Error('no reachable hold site beside A: ' + row.places.map(at => at.stopped ?? at.error ?? 'stopped').join(' / '));
             row.reach = row.holdPoint.reach;
           }
@@ -943,9 +1037,9 @@ async function sandboxSession(ctx) {
             (out.contactSteps ??= []).push({step: 'loaded steers', cycle: out.cycles.at(-1)?.index, steers: 20, softN: [from?.softReactionN ?? null, to?.softReactionN ?? null]});
           }
           await handsNow('after reaching with the ' + tool);
-          const at = await now();
+          const at = operation ? siteState.holdAt : await now();
           if (tool === 'frazier_suction') { await key('KeyG', true); frazierDown = true; grip.on = true; await delay_(spec.hold.holdMs); }
-          else { await holdKey('KeyG', 120); try { await wait(async () => (await goalEnds(at)).some(g => g.slot === 'left' && g.goal === 'hold'), 'hold goal ended', 20000); } catch { /* reported below */ } await delay_(900); }
+          else if (!operation) await takeHoldG(at);
           if (tool !== 'frazier_suction') {
             const ended = (await goalEnds(at)).find(g => g.slot === 'left' && g.goal === 'hold');
             row.endRevision = ended?.revision ?? null;
@@ -989,7 +1083,7 @@ async function sandboxSession(ctx) {
     const r = await phase('hold-cut', 'd', async () => {
       await takeHand('right');
       // The sustained cuts go on from another direction when no line is open around one place.
-      const loadedMs = operation ? 60000 : contactSteps ? 30000 : 0;
+      const loadedMs = operation || contactSteps ? 30000 : 0;
       const tryStrokes = async (spec_, label) => {
         try { return await cutAround(spec_, label, deepStrokes, enoughCut); }
         catch (error) {
@@ -1004,9 +1098,9 @@ async function sandboxSession(ctx) {
       const enoughCut = () => operation && !!first && cutting() >= loadedMs && cardMm3(first) >= 10;
       first = await tryStrokes(spec.holdCut, 'cut deeper with the hold');
       loads.push(await load());
-      // Loaded cutting: deeper CUSA strokes beside the holding retractor for 30 s (--contact-steps, R2) or 60 s (--operation) from the first one, seeded from this cycle's stroke.
+      // Loaded cutting: deeper CUSA strokes beside the holding retractor for 30 s (--contact-steps, --operation) from the first one, seeded from this cycle's stroke.
       if (!loadedMs) return first;
-      // --operation goes on past the 60 s until the card has counted the 10 mm3 the step asks for, for 180 s at most.
+      // --operation goes on past the 30 s until the card has counted the 10 mm3 the step asks for, for 90 s at most.
       for (let k = 1; (cutting() < loadedMs || operation && cutting() < 3 * loadedMs && cardMm3(first) < 10) && loads.every(row => row.held); k++) {   // a stroke takes 8 to 12 s
         guard();
         const extra = await tryStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, 'loaded cut ' + k);
@@ -1018,7 +1112,7 @@ async function sandboxSession(ctx) {
       return first;
     });
     const p = await pose('left'), still = !!(p?.held || p?.grip) && loads.every(row => row.held);
-    // --operation: a minute of loaded cutting whose card adds up to less than 10 mm3 is not cutting under a hold.
+    // --operation: loaded cutting whose card adds up to less than 10 mm3 is not cutting under a hold.
     const removedMm3 = cardMm3(r), enough = !operation || removedMm3 >= 10;
     if (operation) out.loadedCutMm3 = removedMm3;
     record('d', !!formed && still && enough, !formed ? 'there was no retained hold' : !still ? 'the hold was lost during the cut' : enough ? null : `only ${removedMm3.toFixed(1)} mm³ removed under the hold`);
@@ -1238,7 +1332,7 @@ async function sandboxSession(ctx) {
       const cam = await camera();
       // A is the tissue the cutter worked, which is the stand-off clear of the tip (the same 4 mm the engine's site answer keeps): the pixel of the tip itself
       // lies along the camera ray 4 mm above that tissue and the surface under it is up to 4 mm tan(angle to the shaft) from A.
-      const cavity = operation ? await middleOfOpening('return to A') : null, aimed = cavity ? {px: cavity} : await aimAt(workSurface(ref), ref);
+      const cavity = operation ? siteState.chosen : null, aimed = cavity ? {px: cavity} : await aimAt(workSurface(ref), ref);
       (out.aims ??= []).push({step: 'g', cycle: out.cycles.at(-1)?.index, target: workSurface(ref), ...aimed});
       const from = await pose('right');
       const brought = await cutBring('g', aimed.px, workSurface(ref), result.entry?.outcome);
@@ -1248,12 +1342,13 @@ async function sandboxSession(ctx) {
       // miss at the stand-off, before W would carry the face onto a vessel.
       // Use the camera axes and the native held-key speed. Measure the result
       // from the hand itself, including any resistance during the correction.
+      // --operation points into a deep cavity, where the app may take a registered site several millimetres beside: the tip is steered back over A.
       let pa = (await pose('right'))?.position;
       const axis = shaft(ref.quaternion);
       if (native && brought.ok && pa) {
         const delta = lateralOf(sub3(ref.position, pa), axis);
         const offset = arrowSolve(lateralOf(cam.right, axis), lateralOf(cam.up, axis), delta);
-        if (offset && norm3(delta) > .4 && norm3(delta) <= 3) {
+        if (offset && norm3(delta) > .4 && norm3(delta) <= (operation ? 10 : 3)) {
           const correction = {cycle: out.cycles.at(-1)?.index, before: pa, offset};
           (out.returnCorrections ??= []).push(correction);
           for (const [mm, plus, minus] of [[offset.right, 'ArrowRight', 'ArrowLeft'], [offset.up, 'ArrowUp', 'ArrowDown']]) {
@@ -1266,9 +1361,7 @@ async function sandboxSession(ctx) {
         }
       }
       const errMm = pa ? norm3(lateralOf(sub3(pa, ref.position), axis)) : null;
-      // --operation returns to the middle of the cavity as drawn, which the cuts under the hold widened to one side of the first entry.
-      const reachMm = operation ? 5 : 3;
-      const moved = {ok: brought.ok && errMm !== null && errMm <= reachMm, errorMm: errMm, reason: brought.stopped ?? (errMm > reachMm ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
+      const moved = {ok: brought.ok && errMm !== null && errMm <= 3, errorMm: errMm, reason: brought.stopped ?? (errMm > 3 ? 'F brought it ' + errMm.toFixed(1) + ' mm from A' : undefined)};
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       views.back = await viewDigest('back-at-A');
       if (!moved.ok) return;
@@ -1281,7 +1374,7 @@ async function sandboxSession(ctx) {
     if (result.trial) await phase('bring-recovery-trial', null, () => trialReturn(ref, result.trial.from, result.trial.px, result.trial.refusal));
     return result;
   };
-  // --operation: the hold is let go (G), the blade drawn out of the field and the tissue watched for 8 s. What comes back is read from the displayed
+  // --operation: the hold is let go (G), the blade drawn out of the field and the tissue watched for 6 s. What comes back is read from the displayed
   // surface under the place the blade pressed.
   const stepR = async () => {
     const result = {surface: []};
@@ -1297,7 +1390,7 @@ async function sandboxSession(ctx) {
       result.released = !(await pose('left'))?.held;
       // The blade is back in the hand, still loaded: it goes back the way it was drawn and only then out along its shaft.
       if ((await freshPose('left', 5000))?.inserted) {
-        result.easedBack = await drawAside('left', siteState.easeWith ?? 'ArrowDown', 6);
+        result.easedBack = siteState.ease && await drawAside('left', siteState.ease.code, siteState.ease.mm);
         await read('eased back');
       }
       result.cleared = await clearHand('left');
@@ -1338,7 +1431,7 @@ async function sandboxSession(ctx) {
   };
   /** --operation: one continuous run on one field, in the order an operator would work. Late cavity work goes on until the duration ends. Every place is
    * a pixel of the working view beside where the operator's own tool worked, and every decision is the hand card's words or the drawn cut. */
-  const OPERATION_STEPS = [['a', 'idle'], ['b', 'CUSA strokes at site A'], ['c', 'retractor pressed and held with G'], ['d', 'at least 60 s of CUSA cuts beside the loaded hold'],
+  const OPERATION_STEPS = [['a', 'idle'], ['b', 'CUSA strokes at site A'], ['c', 'retractor pressed and held with G'], ['d', 'at least 30 s of CUSA cuts beside the loaded hold'],
     ['r', 'hold released, tissue watched'], ['t', 'CUSA, suction, CUSA in one hand'], ['f', 'cut at site B'], ['g', 'return to A and cut deeper'], ['k', 'late cavity work']].map(([id, name]) => ({id, name}));
   const operate = async (spec, run, views) => {
     await phase('view', null, comeCloser);

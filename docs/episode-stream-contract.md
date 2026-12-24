@@ -693,7 +693,8 @@ requires a confirmed release after Resume and a subsequent tick.
   stroke steered toward the pose at the declared caps, one `hold` or `grasp` control per tick (each tick a checkpoint),
   ending `done` at the pose or at the first tick on which the hand holds, or `partial` with the engine's contact reason.
   This is the route of a practice hold or grasp, which sends a path: an inactive instrument stops at contact short of
-  the tissue it should take, so an in-place grasp there touches nothing (`no_material_effect`).
+  the tissue it should take, so an in-place grasp there touches nothing (`no_material_effect`). A retractor that already
+  carries tissue (`softReactionN` ≥ 0.005) is held in place: the page sends `hold` without a pose.
 - `extract {slot, parameters?}` is the engine's `extract` of the hand's grasped fragment, membrane or flap. It is not a
   quantum control: like `exchange` it runs between ticks as its own recorded action (`operation: 'extract'`, one tick's
   duration, ending on a world tick), when it reaches the head of its hand. Its `inputEffects` row and `goal` event are
