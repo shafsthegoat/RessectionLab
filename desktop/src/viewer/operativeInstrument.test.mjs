@@ -61,6 +61,18 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
           }
           vertices+=positions.count;
         });
+        // These forms share the cover's shape, so they are drawn as wide as what tissue meets, in both directions.
+        const form=tool.physicalProfile.parts[i];
+        if(!ghost&&['paddle-strip','flat-handle','motor-handpiece','ultrasonic-handpiece','driver-grip'].includes(form)){
+          const inFrame=frame.matrixWorld.clone().invert(),box=new THREE.Box3(),vertex=new THREE.Vector3();
+          frame.traverse(mesh=>{
+            if(!mesh.isMesh)return;
+            const positions=mesh.geometry.getAttribute('position');
+            for(let j=0;j<positions.count;j++)box.expandByPoint(vertex.fromBufferAttribute(positions,j).applyMatrix4(mesh.matrixWorld).applyMatrix4(inFrame));
+          });
+          const size=box.getSize(new THREE.Vector3());
+          for(const across of [size.x,size.z])assert(Math.abs(across-2*radiusMm)<=.5,`${tool.id} ${form} is drawn ${across} mm across a ${2*radiusMm} mm cover`);
+        }
         // The requested-pose ghost draws the working part only; the proximal assembly keeps an empty named frame.
         if(ghost&&GHOST_HIDDEN_FORMS.has(tool.physicalProfile.parts[i]))assert.equal(vertices,0);
         else assert(vertices>0);

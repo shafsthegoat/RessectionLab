@@ -181,9 +181,10 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
       const mesh=metalwork(frame,new THREE.ExtrudeGeometry(loop,{depth:r*.24,bevelEnabled:false,curveSegments:24}),steel);
       mesh.position.z=-r*.12;
     }else if(form==='motor-handpiece'||form==='ultrasonic-handpiece'||form==='driver-grip'){
-      solid(frame,r*.88,length,form==='driver-grip'?ceramic:body);
-      for(let j=1;j<8;j++)cylinder(frame,r*.95,length*.012,insulation,length*(j/9-.47));
-    }else if(form==='flat-handle'||form==='spring-grip'||form==='lever-arm'){
+      // The grip is drawn at the width of the capsule tissue meets, its rings flush with it.
+      solid(frame,r*.98,length,form==='driver-grip'?ceramic:body);
+      for(let j=1;j<8;j++)cylinder(frame,r,length*.012,insulation,length*(j/9-.47));
+    }else if(form==='spring-grip'||form==='lever-arm'){
       const mesh=metalwork(frame,new THREE.CapsuleGeometry(r*.94,length,4,16),steel);
       mesh.scale.z=.42;
       if(form!=='lever-arm')for(let j=0;j<5;j++){
@@ -257,8 +258,15 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
         metalwork(frame,blade,bevel);
       }
     }else if(form==='paddle-strip'){
-      // The strips meet edge-to-edge and fit inside each radius-.54 cover.
-      metalwork(frame,new THREE.BoxGeometry(1,length,.36),steel);
+      // Each strip is its cover's own cross-section, cut where it meets its neighbour, with a square end as the blade's edge.
+      const section=new THREE.Shape(),half=Math.asin(.5/r);
+      section.absarc(0,0,r,Math.PI/2-half,Math.PI/2+half,false);section.absarc(0,0,r,Math.PI*1.5-half,Math.PI*1.5+half,false);
+      const strip=new THREE.ExtrudeGeometry(section,{depth:length,bevelEnabled:false,curveSegments:16});
+      strip.translate(0,0,-length/2);strip.rotateX(Math.PI/2);
+      // The two faces are lit as one flat plate, so the six strips read as a blade and not as rods.
+      const at=strip.getAttribute('position'),normal=strip.getAttribute('normal');
+      for(let j=0;j<at.count;j++)if(Math.abs(normal.getX(j))<.999&&Math.abs(normal.getY(j))<.5)normal.setXYZ(j,0,0,Math.sign(at.getZ(j)));
+      metalwork(frame,strip,steel);
     }else if(form==='guard-post'||form==='guard-foot'){
       solid(frame,r,length,ceramic);
     }else if(form==='insulated-arm'||form==='forceps-arm'){
