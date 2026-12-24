@@ -335,6 +335,20 @@ Replays with six workers, one pass each, INDICATIVE; before is the recorded law
 | `ca1` | 126 → 20 | 16.6/109 → 16.3/59 | 36.7 → 39.7 | 9.7/17.7 |
 | `op12` | 8 → 3 | 15.2/32 → 14.2/31 | 39.8 → 39.8 | 10.7/16.4 |
 
+`op35`, same conditions: 123 → 7 ticks over 25 ms, p95 16.5 → 12.1 ms, worst
+10 s 38.1 → 39.9 ticks/s. Two later recordings made under revision 7 (load
+3.4–3.7): one keeps 39.8, the other falls to 38.9 with 90 ticks over 25 ms.
+In 89 of those the time is in contact's stiff part, and in every tick where
+that part took over 10 ms a loose tissue piece was awake in it or in the tick
+before. The slow stretches repeat from replay to replay. The step that moves
+loose pieces before the tool (`Rigid::admit_tools`) is counted there; which
+part of it costs the time is NOT MEASURED.
+
+On `op35` the blade's hold is 12.6 mN in the first 5 s under both laws, but
+over 10 to 20 s, while the other hand cuts, 10.8 mN against 12.6 under
+revision 6, and over 30 to 50 s 10.1 against 12.1. (d), (e), (f) and (g), each
+switched off alone, do not bring it back; the cause is UNKNOWN.
+
 What the default law now does that a hand can notice:
 
 * A tool stopped at a force cap as low as the tissue's own push tries a
