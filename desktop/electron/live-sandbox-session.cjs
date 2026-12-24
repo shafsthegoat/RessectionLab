@@ -1844,6 +1844,7 @@ async function sandboxSession(ctx) {
       const row = {cycle: i, warmUp: i === 0};
       try {
         await stepB(spec);
+        row.holdN = (await stepC(spec))?.holdN ?? null;
         row.removedBefore = (await js('window.__episodeHarness.lastDrawnFrame?.removal??null'));
         const r = await stepJ('reset ' + (i + 1));
         siteState.A0 = await pose('right');
@@ -2124,7 +2125,7 @@ async function sandboxSession(ctx) {
     out.steps = finalizeSteps(sessionEpisodes);
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: OPERATION_STEPS} : {})};
-    out.completed = !out.error && out.end.wallS >= durationS - 2;
+    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));

@@ -39,12 +39,20 @@ One hidden 240 s mixed session at 1050 × 720 (seed 20261203, `--contact-steps`,
 - A press of the CUSA is one command, checked and powered in one tick. A live pull-back leaves the tissue at once (`releasePush`). A release that moves nothing is answered on the hand card.
 - Inspect cut opens only from its button or I. The picture is sharp 1.2 to 1.5 s after the click. The "preparing tissue" notice appears only when no current state has been drawn for 250 ms.
 
-**Reset.** Ten in a row after one to warm up, one cut before each: the baseline is visible again after 799 to 891 ms (`visibleMs`). The harness's `runningMs` (611 to 676 ms) stops before that picture.
+**Reset** (`19bb3546`, native `53222cd3`, load 3.3 to 1.8, 0.9 GB of swap in use and not growing, alone). Ten in a row after one to warm up, with the same CUSA strokes and a brief retractor hold (0.018 N) before each. The whole baseline picture is back 1,117 to 1,215 ms after the click; the gate is 2 s. Without the hold it was 799 to 891 ms.
 
-**Memory** (builds before `3c50315c`). Retained growth is the slope of the lowest physical footprint in each 30 s window, the first 30 s left out. The gate is 10 MiB/min per process.
-- **Ten Resets:** main −7, GPU +74, renderer +32, sidecar −106 MiB in all. The GPU process stops growing after the third.
-- **Long session** (390 s): renderer −1.7, GPU +0.2, main +9.2, sidecar +16.7 MiB/min, 4,482 MiB at the peak. The sidecar fails. Its live allocations grew about 3 MiB/min; the rest was freed memory the allocator still held.
-- NOT MEASURED on the present build.
+**Memory** (gate: 100 MiB in all over the ten Resets, and 10 MiB/min per process in long use). Physical footprint in MiB. No collection was forced.
+
+| After Reset | main | GPU | renderer | sidecar | all |
+|---|---:|---:|---:|---:|---:|
+| warm-up | 95 | 1,172 | 1,601 | 1,034 | 3,910 |
+| 1 | 92 | 1,149 | 1,750 | 713 | 3,711 |
+| 2 | 80 | 1,173 | 1,818 | 736 | 3,814 |
+| 10 | 88 | 1,185 | 1,822 | 743 | 3,845 |
+
+- **Ten Resets: over the gate.** From the first of the ten to the last the total grew 134 MiB. At rest after the warm-up and after the last it grew 297 (renderer +218, sidecar +51, GPU +27, main +1). Nearly all of it came with the first two; from the second to the tenth it grew 31. After every Reset the page held the same 794 geometries, 40 textures and 388 MiB of vertex data.
+- **The operation twice in one session** (`8bfdfcb1`, a Reset between, load 3.6 to 4.8): in the second pass the renderer read −37.9, the GPU process −6.5 and main −5.1 MiB/min. They do not grow with the work.
+- **The sidecar fails** at +13.0 MiB/min in that pass: one rise of about 21 MiB during the loaded cuts, then level for 80 s.
 
 **The wall rebuild** (December 21). The band worker's inputs were recorded during a replay of R1's stream (`replay-unit-stream.cjs --band-record`) and the 813 builds rebuilt offline through the same worker code (`r1/band/bandreplay.mjs`). Offline, without contention, the builds take p50 3.6 ms, p95 27 ms, 8.6 s in all. Live they take p95 47 ms and up to 231 ms.
 
