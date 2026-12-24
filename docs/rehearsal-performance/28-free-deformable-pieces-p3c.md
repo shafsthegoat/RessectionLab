@@ -480,6 +480,25 @@ motion makes the difference, not the four new rules. Above 60 N the needle
 still steps 0.375 mm in and out under Contact 12 (9 ticks over 0.1 mm); a
 held retractor carries about 0.06 N.
 
+Two results are worse under Contact 12, the bound again and not the four rules;
+both [gravity tests](../../tests/test_physics_gravity.py) keep the earlier law's
+case and expect the default's to fail:
+
+- **A blade through a small piece floating free** (24 mg, nothing behind it).
+  It can leave the blade before the last strip is cut. Two halves at 40 Hz:
+
+  | Blade speed, mm/s | 1 | 2 | 4 | 8 | 15 |
+  | --- | --- | --- | --- | --- | --- |
+  | Projection 1 | yes | no | yes | yes | yes |
+  | Contact 12 | yes | no | no | no | yes |
+
+  At 640 Hz both laws leave one piece at 2, 4 and 8 mm/s and two at 15, so the
+  earlier law's halves at 4 and 8 came from its long ticks.
+- **Forceps on a scalp flap 9 mm thick.** The grasp ends with `GRIP_TEAR` in all
+  14 placements, at once in 13 and after one tick in the other. The earlier law
+  did not lift it either: of the same 14 it held two, one after throwing the
+  forceps 4.99 mm out as they closed, and raised the flap 0.53 mm at most.
+
 **D2 promotion gates.** The operator can finish the bipolar stretch
 and the off-plan incision inside the replay timing budget. Cutting
 beside a loaded retractor still stalls. The experimental sheet also
