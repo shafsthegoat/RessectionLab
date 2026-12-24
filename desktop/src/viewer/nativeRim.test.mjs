@@ -824,6 +824,50 @@ test('native depth rays resolve the current offsets without realizing interior n
   }
 });
 
+test('a depth ray at a wall places only the faces near it and hits what the whole posed wall gives',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const {CUT_WALL_MOTION,CUT_WALL_NORMAL,installCutWallMesh,posedCutWallGeometry}=await import('./cutBoundaryTransport.ts');
+  const THREE=await import('three'),attr=(data,size)=>new THREE.BufferAttribute(data,size);
+  const size=61,p=[],wall=[];
+  for(let i=0;i<size;i++)for(let j=0;j<size;j++){
+    p.push(3+i*.2,2+j*.18,8+Math.sin(i*.4)*.5+Math.cos(j*.3)*.4);
+    if(i&&j){const v=i*size+j;wall.push(v-size-1,v-1,v,v-size-1,v,v-size);}
+  }
+  const part={positions:Float32Array.from(p),wall:Uint32Array.from(wall),normals:new Float32Array(p.length).fill(1)};
+  const geometry=new THREE.BufferGeometry().setIndex(attr(part.wall,1));
+  geometry.setAttribute('position',attr(part.positions,3));
+  geometry.setAttribute(CUT_WALL_MOTION,attr(new Float32Array(p.length/3*4),4));
+  geometry.setAttribute(CUT_WALL_NORMAL,attr(part.normals.slice(),3));
+  geometry.computeBoundingBox();
+  const material=new THREE.MeshStandardMaterial({side:THREE.DoubleSide}),mesh=new THREE.Mesh(geometry,material),g=new THREE.BufferGeometry();
+  for(const name of ['position','sourcePialVoxel'])g.setAttribute(name,attr(Float32Array.of(0,0,0,1,0,0,0,1,0),3));
+  g.setAttribute('normal',attr(Float32Array.of(0,0,1,0,0,1,0,0,1),3));
+  const atlas=new NativeDisplacement(new THREE.Mesh(g,material),shape,true);
+  atlas.wall(mesh,part);
+  installCutWallMesh(mesh,true);
+  const placed=[],read=NativeCorticalMotion.prototype.offsetAt;
+  try{
+    for(const turn of [0,1,2]){
+      const rows={};
+      for(let x=2;x<=16;x++)for(let y=1;y<=14;y++)for(let z=5;z<=11;z++)rows[id(x,y,z)]=[Math.sin(x+turn)*.2,Math.cos(y*turn)*.2,Math.sin(x*y+turn)*.3];
+      atlas.publish(new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],rows,()=>true));
+      for(let k=0;k<25;k++){
+        const caster=new THREE.Raycaster(new THREE.Vector3(4+(k*37%100)/10,3+(k*53%90)/10,2),new THREE.Vector3(Math.sin(k)*.3,Math.cos(k)*.3,1).normalize());
+        let n=0;
+        NativeCorticalMotion.prototype.offsetAt=function(...a){n++;return read.apply(this,a);};
+        const hits=caster.intersectObject(mesh);
+        NativeCorticalMotion.prototype.offsetAt=read;
+        placed.push(n);
+        const whole=new THREE.Mesh(posedCutWallGeometry(geometry),material),expected=caster.intersectObject(whole);
+        const read_=list=>list.map(h=>[h.distance,h.point.toArray(),h.faceIndex,h.face.normal.toArray()]);
+        assert.deepEqual(read_(hits),read_(expected));
+      }
+    }
+    assert.ok(placed.reduce((a,b)=>a+b)<.5*75*size*size,'most vertices are never placed');
+  }finally{NativeCorticalMotion.prototype.offsetAt=read;geometry.dispose();atlas.dispose();material.dispose();g.dispose();}
+});
+
 test('publishing only the current corrections writes the same atlas as asking every vertex (A12)',async()=>{
   const THREE=await import('three');
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
@@ -865,6 +909,15 @@ test('publishing only the current corrections writes the same atlas as asking ev
   }
   fast.publish();slow.publish();
   assert.deepEqual(fast.uniform.value.image.data,slow.uniform.value.image.data);
+});
+
+test('the cells a cut adds or gives back are found in two ordered lists, and an unordered list says nothing',async()=>{
+  const {changedCells}=await import('./nativeCorticalMotion.ts');
+  assert.deepEqual(changedCells([1,4,9],[1,5,9,12]),[4,5,12]);
+  assert.deepEqual(changedCells([],[3]),[3]);
+  assert.deepEqual(changedCells([3,7],[3,7]),[]);
+  assert.equal(changedCells([3,2],[2,3]),undefined);
+  assert.equal(changedCells(undefined,[2]),undefined);
 });
 
 test('a field kept across cuts matches a fresh field after its retained cells change (A12)',async()=>{

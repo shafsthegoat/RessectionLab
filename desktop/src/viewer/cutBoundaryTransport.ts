@@ -544,6 +544,7 @@ export function installCutWallMesh(mesh:THREE.Mesh,texturePose=false) {
     if(atlas&&original.boundingBox&&Number.isFinite(atlas.margin)&&mesh.matrixWorld.determinant()!==0){
       local.copy(caster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
       if(!local.intersectsBox(box.copy(original.boundingBox).expandByScalar(atlas.margin)))return;
+      if(!fullNativePose){atlas.castWall(mesh,raycast,caster,hits);return;}
     }
     const geometry=posedCutWallGeometry(original,fullNativePose);
     if(!geometry)return;

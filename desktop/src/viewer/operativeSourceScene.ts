@@ -42,7 +42,7 @@ import {type CoreResult, type FieldCoreInit} from './fieldWallCore.ts';
 import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
-import {NativeCorticalMotion} from './nativeCorticalMotion.ts';
+import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, DeformationIndex, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, reuseNativeWallBuffers, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
@@ -1200,7 +1200,7 @@ export class OperativeSourceScene {
 
   private displacement?:NativeDisplacement;
   get nativeAtlas(){return this.displacement?.lazyRim?this.displacement:undefined;}
-  private corticalMotion?:{removed:ReadonlySet<number>;field:NativeCorticalMotion;owner:Uint16Array;regions:ReadonlySet<number>};
+  private corticalMotion?:{removed:ReadonlySet<number>;cells?:readonly number[];field:NativeCorticalMotion;owner:Uint16Array;regions:ReadonlySet<number>};
   private sampledPia=false;
   private updateSharedPia(packet: EpisodePialPacket | undefined,nativeFront=false,field?:NativeCorticalMotion,hidden?:Uint32Array,prepared?:PoseReply) {
     const mesh = this.pialMesh, rest = this.voxel.get('pial');
@@ -2851,18 +2851,21 @@ export class OperativeSourceScene {
   /** The engine's displacement as one continuous field over the retained brain, kept between units. */
   private nativeField(deformation:SurgicalView['deformation'],owner:Uint16Array){
     if(!deformation||!displacementKeys(deformation).length)return;
-    const held=this.removedSourceCells;
+    const held=this.removedSourceCells,cells=this.admitted?.removed;
     const prior=this.corticalMotion,retained=(cell:number)=>this.brainRegions.has(owner[cell])&&!held.has(cell);
     if(prior?.removed===held)return prior.field.update(deformation);
     let field:NativeCorticalMotion;
     if(prior&&prior.owner===owner&&prior.regions===this.brainRegions&&!useReference('native-cortical-fresh-field')){
       // A12: a cut changes the retained cells near it only. Keep every other stencil (and its cubes).
-      const changed:number[]=[];
-      for(const cell of held)if(!prior.removed.has(cell))changed.push(cell);
-      for(const cell of prior.removed)if(!held.has(cell))changed.push(cell);
+      let changed=changedCells(prior.cells,cells);
+      if(!changed){
+        changed=[];
+        for(const cell of held)if(!prior.removed.has(cell))changed.push(cell);
+        for(const cell of prior.removed)if(!held.has(cell))changed.push(cell);
+      }
       field=prior.field.retain(retained,changed).update(deformation);
     }else field=new NativeCorticalMotion(this.shape,this.affine,deformation,retained);
-    this.corticalMotion={removed:held,field,owner,regions:this.brainRegions};
+    this.corticalMotion={removed:held,cells,field,owner,regions:this.brainRegions};
     return field;
   }
   /** The displacement texture on the registered pia, and on the source sheets under it. */

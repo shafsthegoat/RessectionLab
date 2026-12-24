@@ -56,7 +56,7 @@ vec3 nativeOffset(vec3 p,out mat3 J){
 // A position shared by two tiles has one entry in each. The same local
 // index reads both its rest point and its reserved correction texel.
 type CubeRun={head:number;next:Int32Array;rest:ArrayLike<number>;lookup:Float32Array};
-type Cube={at:number;x:number;y:number;z:number;refs:number;runs:CubeRun[]};
+type Cube={at:number;x:number;y:number;z:number;refs:number;runs:CubeRun[];field?:NativeCorticalMotion;corners?:readonly Point[]};
 type Binding={cubes:Map<number,Cube>;lookup:Float32Array;geometry:THREE.BufferGeometry};
 // Only the picker, inspection and liquid floor need CPU coordinates of
 // interior tiles. Resolve each at most once for the current publication.
@@ -67,9 +67,11 @@ let nextReadStamp=0;
 export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){return readers.get(g)?.(offsetsOnly);}
 // A sheet inside the tissue (white matter, arachnoid, tumour outline) that takes the walls' own displacement.
 const followBlock=4;
-type Follower={mesh:THREE.Mesh;rest:THREE.BufferAttribute;lookup:THREE.BufferAttribute;cubes:Map<number,Cube>;
-  head:Int32Array;next:Int32Array;lo:number;hi:number;boxes?:Float32Array;drawn?:Float32Array;posed?:THREE.BufferGeometry;seen?:Uint32Array;placed?:Uint32Array;stamp:number;
-  revision:number;release:()=>void};
+type Follower=Cast&{lookup:THREE.BufferAttribute;cubes:Map<number,Cube>;
+  head:Int32Array;next:Int32Array;lo:number;hi:number;release:()=>void};
+// What a ray needs of a mesh whose triangles are placed only near rays: `place` gives a vertex as it is drawn.
+type Cast={mesh:THREE.Mesh;rest:THREE.BufferAttribute;place:(i:number,out:THREE.Vector3)=>void;stamp:number;revision:number;
+  boxes?:Float32Array;drawn?:Float32Array;posed?:THREE.BufferGeometry;seen?:Uint32Array;placed?:Uint32Array};
 type Point=THREE.Vector3;
 const zero=new THREE.Vector3();
 
@@ -297,8 +299,8 @@ export class NativeDisplacement {
     if(mesh.customDepthMaterial)this.install(mesh.customDepthMaterial,false);
     mesh.frustumCulled=false;
     mesh.userData.nativeFollow=true;
-    const own:THREE.Mesh['raycast']=(caster,hits)=>this.castFollower(f,raycast,caster,hits);
-    const f:Follower={mesh,rest,lookup,cubes:new Map(),head:new Int32Array(bx*by*bz),next:new Int32Array(rest.count),lo:Infinity,hi:-1,stamp:0,revision:-1,release:()=>{
+    const own:THREE.Mesh['raycast']=(caster,hits)=>this.castRuns(f,raycast,caster,hits,Object.keys(g.attributes));
+    const f:Follower={mesh,rest,place:(i,out)=>this.followed(f,i,out),lookup,cubes:new Map(),head:new Int32Array(bx*by*bz),next:new Int32Array(rest.count),lo:Infinity,hi:-1,stamp:0,revision:-1,release:()=>{
       if(!this.followers.delete(mesh))return;
       this.releaseCubes(f.cubes);
       g.deleteAttribute('nativeLookup');g.removeEventListener('dispose',f.release);
@@ -376,7 +378,7 @@ export class NativeDisplacement {
   }
   /** Pick the displayed triangles. A run of faces whose resting box, grown by the largest offset, meets the ray is posed
    * once per publication and then judged by the box it is drawn in. */
-  private castFollower(f:Follower,raycast:THREE.Mesh['raycast'],caster:THREE.Raycaster,hits:THREE.Intersection[]){
+  private castRuns(f:Cast,raycast:THREE.Mesh['raycast'],caster:THREE.Raycaster,hits:THREE.Intersection[],attributes:string[]=[]){
     const {mesh}=f,source=mesh.geometry;
     if(source.getAttribute('position')!==f.rest||mesh.matrixWorld.determinant()===0){raycast.call(mesh,caster,hits);return;}
     const index=source.index,ids=index?.array as Uint32Array|undefined;
@@ -386,12 +388,12 @@ export class NativeDisplacement {
       f.seen=new Uint32Array(f.boxes.length/6);
       f.placed=new Uint32Array(f.rest.count);
       f.posed=new THREE.BufferGeometry();
-      for(const name of Object.keys(source.attributes))if(name!=='position')f.posed.setAttribute(name,source.getAttribute(name));
+      for(const name of attributes)if(name!=='position')f.posed.setAttribute(name,source.getAttribute(name));
       f.posed.setIndex(index);
       f.posed.setAttribute('position',f.rest.clone());
       f.posed.boundingSphere=new THREE.Sphere(new THREE.Vector3(),Infinity);
     }
-    const {posed,boxes,drawn,seen,placed}=f as Required<Follower>,to=posed.getAttribute('position') as THREE.BufferAttribute;
+    const {posed,boxes,drawn,seen,placed}=f as Required<Cast>,to=posed.getAttribute('position') as THREE.BufferAttribute;
     if(f.revision!==this.revision){f.revision=this.revision;f.stamp++;bindProbeBounds(posed,boxes,this.margin);}
     const ray=new THREE.Ray().copy(caster.ray).applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
     const {start,count}=source.drawRange,total=ids?.length??f.rest.count,end=Math.min(start+count,total),point=new THREE.Vector3(),box=new THREE.Box3();
@@ -404,7 +406,7 @@ export class NativeDisplacement {
         for(let k=i,last=Math.min(i+runSize,total);k<last;k++){
           const v=ids?ids[k]:k;
           // About six faces share a vertex.
-          if(placed[v]!==f.stamp){placed[v]=f.stamp;this.followed(f,v,point);to.setXYZ(v,point.x,point.y,point.z);}
+          if(placed[v]!==f.stamp){placed[v]=f.stamp;f.place(v,point);to.setXYZ(v,point.x,point.y,point.z);}
           box.expandByPoint(point.fromBufferAttribute(to,v));
         }
         box.min.toArray(drawn,b);box.max.toArray(drawn,b+3);
@@ -424,6 +426,22 @@ export class NativeDisplacement {
         raycast.call(mesh,caster,hits);
       }
     }finally{mesh.geometry=source;}
+  }
+  private readonly wallCasts=new WeakMap<THREE.BufferGeometry,{cast:Cast;positions:ArrayLike<number>;index:ArrayLike<number>|undefined}>();
+  /** The same for a wall tile. Its positions and faces change only with its topology. */
+  castWall(mesh:THREE.Mesh,raycast:THREE.Mesh['raycast'],caster:THREE.Raycaster,hits:THREE.Intersection[]){
+    const g=mesh.geometry,rest=g.getAttribute('position') as THREE.BufferAttribute,positions=rest.array as Float32Array,index=g.index?.array;
+    let held=this.wallCasts.get(g);
+    if(held?.positions!==positions||held.index!==index||held.cast.rest!==rest||held.cast.mesh!==mesh){
+      const d=new THREE.Vector3();
+      this.wallCasts.set(g,held={positions,index,cast:{mesh,rest,stamp:0,revision:-1,place:(i,out)=>{
+        const k=3*i;
+        d.set(0,0,0);
+        this.field?.offsetAt(positions,k,d);
+        out.set(positions[k]+Math.fround(d.x),positions[k+1]+Math.fround(d.y),positions[k+2]+Math.fround(d.z));
+      }}});
+    }
+    this.castRuns(held.cast,raycast,caster,hits);
   }
   private bindCube(x:number,y:number,z:number,held:Map<number,Cube>){
     const k=this.cubeKey(x,y,z);
@@ -610,13 +628,25 @@ export class NativeDisplacement {
       if(this.pixels.length>length)this.resize(length);
     }
     let extent=0;
-    for(const {at,x,y,z} of this.cubes.values()){
-      const corners=field?.cube(x,y,z);
-      for(let i=0;i<8;i++){
-        const c=corners?.[i]??zero;
+    const a=this.pixels;
+    for(const cube of this.cubes.values()){
+      // A field keeps its corner vectors and only their values move.
+      if(cube.field!==field||!cube.corners){cube.field=field;cube.corners=field?.cube(cube.x,cube.y,cube.z);}
+      const {corners}=cube,start=4*cube.at;
+      let lo=-1,hi=-1;
+      for(let k=0,i=start;k<8;k++,i+=4){
+        const c=corners?corners[k]:zero,x=Math.fround(c.x),y=Math.fround(c.y),z=Math.fround(c.z);
         extent=Math.max(extent,Math.abs(c.x),Math.abs(c.y),Math.abs(c.z));
-        this.write(at+i,c.x,c.y,c.z,1);
+        if(a[i]===x&&a[i+1]===y&&a[i+2]===z&&a[i+3]===1)continue;
+        a[i]=x;a[i+1]=y;a[i+2]=z;a[i+3]=1;
+        if(lo<0)lo=i;
+        hi=i;
       }
+      // One mark per cube, or two where its eight texels run over the end of a row.
+      if(lo<0||this.first)continue;
+      const row=4*width*Math.floor(hi/(4*width));
+      if(lo<row){this.markDirty(lo,row-lo);this.markDirty(row,hi+4-row);}
+      else this.markDirty(lo,hi+4-lo);
     }
     if(this.perVertexOverrides){
       for(const {geometry,lookup} of this.bindings.values()){

@@ -175,6 +175,23 @@ export function patchInterior(patch:Patch,rest:Float32Array,triangles:Uint32Arra
   return result;
 }
 
+/** The cells in one of two ascending lists only, or nothing when a list is absent or out of order. A unit's removed cells
+ * are the whole opening's; a cut changes a handful of them. */
+export function changedCells(a?:readonly number[],b?:readonly number[]){
+  if(!a||!b)return;
+  const changed:number[]=[];
+  let i=0,j=0,last=-1;
+  while(i<a.length||j<b.length){
+    const x=i<a.length?a[i]:Infinity,y=j<b.length?b[j]:Infinity,least=Math.min(x,y);
+    if(!(least>last))return;
+    last=least;
+    if(x!==y)changed.push(least);
+    if(x===least)i++;
+    if(y===least)j++;
+  }
+  return changed;
+}
+
 /** A single continuous extension of the native cell-centre field into the
  * opening. A missing row in retained tissue is zero. Removed cells and other
  * layers cannot anchor a cut to rest. Cache the extension at integer centres
@@ -561,10 +578,15 @@ export class NativeCorticalMotion {
   offsets(p:Float32Array,motion:Float32Array){
     const d=new Vector3();
     for(let i=0,j=0;i<p.length;i+=3,j+=4){
-      this.sampleIn(p,i,d);
-      const moved=this.correctionIn(p,i)??d;
-      motion[j]=moved.x;motion[j+1]=moved.y;motion[j+2]=moved.z;motion[j+3]=1;
+      this.offsetAt(p,i,d);
+      motion[j]=d.x;motion[j+1]=d.y;motion[j+2]=d.z;motion[j+3]=1;
     }
+  }
+  /** The drawn offset of the wall vertex at rest position p[at..at+2]. */
+  offsetAt(p:Float32Array,at:number,out:Vector3){
+    this.sampleIn(p,at,out);
+    const moved=this.correctionIn(p,at);
+    if(moved)out.copy(moved);
   }
   pose({positions:p,normals}:Pick<MaterialBandResult,'positions'|'normals'>,into?:MaterialWallPose):MaterialWallPose{
     const current=into?.current??new Float32Array(p.length),posedNormal=into?.posedNormal??normals.slice(),
