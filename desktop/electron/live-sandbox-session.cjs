@@ -566,7 +566,8 @@ async function sandboxSession(ctx) {
     row.verdict = scenarioLib.judgeDeepCut(row);
     out.deepStrokes = (out.deepStrokes ?? []).concat([{label, ...row}]);
     note(label, `touching ${row.reach.state ?? 'not reached'} in ${Math.round(row.reach.ms)} ms, +${row.deepenMm} mm`, `removal ${row.subSamples} sub-samples / ${row.cells} cells (engine rows)`, row.effect ?? '-');
-    return {rows: [row], gain: row.drawn ?? Math.max(row.subSamples, row.cells)};
+    // --operation: a stroke cut when a whole 1 mm cell is gone from the drawn field, or as much tissue as one such cell (64 sub-samples) from cells it left standing in part.
+    return {rows: [row], gain: operation ? Math.max(row.drawn, Math.floor(row.subSamples / 64)) : Math.max(row.subSamples, row.cells)};
   };
   const CAVITY = {rows: 6, stepMm: 1.6}, BLADE = {handleUpDeg: 40, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3};   // an operator's choices at this exposure, not laws
   /** --operation: a cavity long enough for the retractor's blade (6 mm) to lie along its wall. W and Space take the tip in, then it goes from side to side
@@ -661,7 +662,7 @@ async function sandboxSession(ctx) {
         if (!native || !/^Cannot cut here/.test(words ?? '')) throw error;
         last = error;
       }
-      // A cut that took nothing an operator could see is no line either (--operation: no whole 1 mm cell gone from the drawn field): try beside it.
+      // A cut that took nothing is no line either (--operation: less than one 1 mm cell's tissue, as `deepStrokes` counts it): try beside it.
       if (result && !(result.gain > 0) && native) words = result.rows.at(-1)?.effect ?? 'nothing was removed';
       else if (result) {
         for (const row of refused) row.outcome = `went on ${where}${again ? '' : ' (image right / up)'}, ${result.gain} removed`;
