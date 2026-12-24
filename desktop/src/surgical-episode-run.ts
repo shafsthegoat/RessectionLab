@@ -100,12 +100,12 @@ export class EpisodeRun {
   discarded=false;
   private readonly sandbox:boolean;
   constructor(options:{api:EpisodeApi;base:SurgicalView;sandbox?:boolean;onView:(view:SurgicalView,pose:AcceptedPose|null,motionOnly:boolean)=>void;onPose:(pose:AcceptedPose)=>void;
-    onGoal:(event:EpisodeGoalEvent)=>void;onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
+    onGoal:(event:EpisodeGoalEvent)=>void;/** Either hand posted a goal: the field may change from here. */ onHandGoal?:()=>void;onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
     this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onStroke=options.onStroke;this.onControl=options.onControl;this.onEffects=options.onEffects;
     this.id=options.id??'surgical-'+crypto.randomUUID();
     this.sandbox=options.sandbox===true;
     this.measure=options.measure??true;
-    this.sender=new EpisodeGoalSender((command,entry)=>this.post(command,entry));
+    this.sender=new EpisodeGoalSender((command,entry)=>{const posted=this.post(command,entry);if(posted&&command.command==='setGoal')options.onHandGoal?.();return posted;});
     this.meter=new EpisodeResponseMeter(this.sender,this.base.slots,this.id,this.base.removed.length);
     this.log={episodeId:this.id,startedAt:performance.now(),sent:this.sender.sent,refused:0,poses:[],fields:[],goals:[],rates:[]};
   }

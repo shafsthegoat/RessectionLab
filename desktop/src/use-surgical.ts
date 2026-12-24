@@ -8,7 +8,6 @@ import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
 import type {InteractivePlanningOverlay} from './interactive-planning-data';
-import {HAND_INPUT_EVENT} from './viewer/inspectionExit.ts';
 import {startTransition,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
@@ -208,10 +207,6 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episode.current?.run.stop(reason);
   }
   useEffect(()=>{leaveEpisode('Source changed.');},[source]);
-  useEffect(()=>{
-    const drop=()=>{if(Object.keys(spaces.current).length){spaces.current={};setNotesVersion(n=>n+1);}};
-    document.addEventListener(HAND_INPUT_EVENT,drop);return()=>document.removeEventListener(HAND_INPUT_EVENT,drop);
-  },[]);
   useEffect(()=>()=>{leaveEpisode('Practice closed.');stopPlayback();if(live.current)stopLive(live.current,'Practice closed');fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
   useEffect(()=>{if(!enabled&&live.current)stopLive(live.current,'Practice closed');if(!enabled)leaveEpisode('Practice closed.');},[enabled]);
   useEffect(()=>{
@@ -659,6 +654,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     let clockAt=0;
     overloadsTold.current=Math.max(overloadsTold.current,overloadCells(r.view.injuryV1));
     owner.run=new EpisodeRun({api,base:r.view,measure,sandbox:c.sandbox!==false,
+      onHandGoal:()=>{if(Object.keys(spaces.current).length){spaces.current={};setNotesVersion(n=>n+1);}},
       onView:(view,_pose,motionOnly)=>{
         showEpisodeView(owner,view,undefined,motionOnly);
         // Tissue newly loaded past what it bears is said on the card of the hand that can have done it.
