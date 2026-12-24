@@ -586,7 +586,7 @@ residual and any obscuration at the last local field inspection. Opening it show
 the reported navigation reading, registered preoperative tract estimates and the
 most recent sampled surface fluid. In a C++ world episode with a wound the chip
 also says, on its own line, what `woundsV1` and `fluidLedgerV1` say: a vessel
-open and bleeding (an unsealed wound at 1 mm³/s or more, with the blood bled and
+open and bleeding (an unsealed wound at 1 mm³/s or more, with the modelled rate, the blood bled and
 still held), a cut vessel open with no flow now, or sealed; its modelled blood
 loss stands where an episode without that ledger says *unmeasured*. The host
 rehearsal uses the displayed state's

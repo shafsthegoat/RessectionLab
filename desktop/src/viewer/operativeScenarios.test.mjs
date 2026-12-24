@@ -150,7 +150,7 @@ test('the C++ world says from its own ledger when a vessel bleeds, holds or is s
   const wounds=(...rows)=>({width:12,keys:rows.map((_,i)=>i+1),rows:Float64Array.from(rows.flatMap(([flow,sealed])=>[0,0,0,flow,.2,70,0,0,sealed,0,0,1]))});
   const fluidLedgerV1={width:12,keys:[0],rows:Float64Array.from([0,20,893.3,0,732.9,180.4,160.4,20,0,0,0,0])};
   const view={...base(),nativeWorldV1:{},fluidLedgerV1,woundsV1:wounds([77.2,0])};
-  const bleeding={flowing:true,text:'A vessel is open and bleeding 77\u00a0mm³/s · 893\u00a0mm³ bled, 160\u00a0mm³ in the field'};
+  const bleeding={flowing:true,text:'A vessel is open and bleeding, modelled 77\u00a0mm³/s · 893\u00a0mm³ bled, 160\u00a0mm³ in the field'};
   assert.deepEqual(practiceStatus(view).vessel,bleeding);
   assert.equal(practiceStatus(view,undefined,true).bloodLoss,'loss 0.89 mL');
   assert.deepEqual(practiceStatus({...view,woundsV1:wounds([0,1],[77.2,0])}).vessel,bleeding);

@@ -290,12 +290,12 @@ export function nativeBlood(view:SurgicalView):{loss:string;vessel?:{text:string
   // Each number stays on one line with its unit where the narrow window wraps this sentence.
   const flow=open.reduce((sum,wound)=>sum+wound.flowMm3PerS,0),mm3=(n:number)=>`${Math.round(n)}\u00a0mm³`;
   const vessel=open.some(wound=>wound.flowMm3PerS>=1)?{flowing:true,
-    text:`A vessel is open and bleeding ${mm3(flow)}/s · ${mm3(bled)} bled, ${mm3(held)} in the field`}:
+    text:`A vessel is open and bleeding, modelled ${mm3(flow)}/s · ${mm3(bled)} bled, ${mm3(held)} in the field`}:
     open.length?{flowing:false,text:'A cut vessel is open · no flow now'}:wounds.length?{flowing:false,text:'The cut vessel is sealed'}:undefined;
   return {loss:ml(bled),...(vessel?{vessel}:{})};
 }
 
-/** The operative status reports observations. Model accounting requires an explicit teaching audit. */
+/** The operative status reports observations. Model accounting requires an explicit teaching audit, except the native world's blood line, which says it is modelled. */
 export function practiceStatus(view:SurgicalView,originalTargetMm3?:number|null,audit=false,
   outcome?:SurgicalOutcome|null,selectedHand?:string):PracticeStatus {
   const seconds=observedSeconds(view,audit);
