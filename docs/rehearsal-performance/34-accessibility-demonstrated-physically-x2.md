@@ -18,7 +18,7 @@ The working view draws the band. It did not: the source vessel tubes had replace
 
 **Result (ordinary keys and pointer, hidden app at 1050×720 and 1440×900).** At C1, a place on the modelled tumour margin, the CUSA brought straight down the opening does not arrive: its tip stands on the sinus 4.6–5.5 mm from the place. Leaned 60 degrees under it from the same start, the tip arrives (0.3–1.9 mm over the runs) and touches tumour rim while still resting against the vein. The CUSA is off in both: no tissue is removed. The difference between the two angles is one of reach in this model. Removal at C1 with the CUSA on is NOT MEASURED.
 
-The 1440×900 column is from the run of the same stage before the working space moved behind its button; the 1050×720 column and the button path are from the current build (all seven checks pass).
+Both columns are from the build of December 24 (commit `e392dea0`, failure revision 7, contact projection 3); all seven checks pass at both sizes.
 
 **Run it.** `desktop/electron/verify-live-practice.cjs … --sandbox --access-check angles --access-options @FILE`, driver `desktop/electron/live-sandbox-access.cjs`. Each trial starts from **Reset** (same removal, holds and tool pose, checked), lines the tool up with the keys and feeds with **W**. The verdict is read from the engine: the accepted pose and forces, and what the posed tool touches at its tip and against its shaft. The Bring query's answer is never the verdict. The driver lines the tool up from the engine's accepted tip pose and the tissue's displacement rows, having orbited until it looks along the shaft: an operator does this by eye. It fails unless the starts match, every stop has a named cause, at least one angle reaches, one is blocked, one is stopped by its shaft, and the hand card names that cause. The options used:
 
@@ -37,10 +37,12 @@ The 1440×900 column is from the run of the same stage before the working space 
 
 | Place and angle | 1050×720 | 1440×900 | Met at the end |
 | --- | --- | --- | --- |
-| C1, down the corridor | not reached, 4.61 mm, 10 N | not reached, 4.61 mm, 10 N | vein at the tip |
-| C1, leaned 60° | reached, 1.54 mm | reached, 0.70 mm | vein and tumour rim |
-| P2, down the corridor | reached, 0.46 mm | reached, 0.81 mm | assumed dura, cortex and tumour rim at the tip |
-| P2, leaned toward the rim | turn stops 9° short, tip 2.06 mm | turn stops 9° short, tip 2.20 mm | skull bone against the shaft; overload injury recorded |
+| C1, down the corridor | not reached, 4.61 mm, 10 N | not reached, 5.52 mm, 10 N | vein at the tip |
+| C1, leaned 60° | reached, 1.68 mm | reached, 0.69 mm | vein and tumour rim |
+| P2, down the corridor | reached, 0.70 mm | reached, 0.65 mm | assumed dura and cortex at the tip |
+| P2, leaned toward the rim | turn stops 9° short, tip 1.7 mm (see below) | turn stops 10° short, tip 2.36 mm | skull bone against the shaft; overload injury recorded |
+
+Two of these depend on how the driver lines the tool up on screen, not only on the model. P2 leaned at 1050×720 ended 1.7 mm from the place in two runs and 14.3 mm in a third, where the lining-up did not converge. The straight feed to C1 ends 0.9 mm sooner on the sinus at 1440×900 (the same in three feeds; why the two sizes differ was not separated).
 
 The hand card names the stop: *Touching · stopped on Vein at the tip · 10.0 N* (C1, corridor) and, where the lean stops, *… stopped on … at the tip and Skull cortical bone against the shaft*. After **F** on C1 it reads *The right instrument stopped 6 mm short of the working point, on Vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.* The Bring query still answers `site` for C1.
 
@@ -71,6 +73,8 @@ At 39 of the 73 some direction is stopped by the vein alone, and at 63 some dire
 
 A surgeon asks for it with **Measure working space**, which the card of a tool resting switched off against something offers: it then says *Working space at the tip N mm³, M mm³ without leaning on tissue · limited most by …*. It is never measured on its own (the question a resting tip asks stays the contact names): it runs beside the frame publisher, so it is given up after 1.5 s or at the next goal, and the card says it was not measured. It is taken where the tip rests, which is not the place pointed at when the tool stopped short (on top of the sinus at C1 app runs have read 5,581 to 17,492 mm³, stopped 4.6 to 5.5 mm short of a place that itself has none), and it is measured on a copy of the world of its own, so a Bring does not wait for it.
 
+In the December 24 runs the card read 1,358 and 546 mm³ for C1 leaned (1050×720, 1440×900) and 5,580 and 17,630 mm³ where the tool stopped on the sinus.
+
 **It is sensitive to where the tip is.** The limits lie within millimetres of the pivot, and the cone's volume grows with the square of the tangent of the lean (leans are capped at 80°). At P2 a 0.7 mm difference between the resting tip and the place changed the hard-limit reading from 838 to 1127 mm³; at C1 1.6 mm changed the touch-free one from 184 to 548 mm³. Compare two approaches at one declared place, as in the table, not two card readings taken at different tips. These are offline queries on the prepared start through the bridge command the app sends. Cost at load 4 (about 1 GB of swap in use): the hard reading 128–148 ms (114–117 pose checks of about 1 ms), the touch-free one 205–250 ms (91–107 of about 2 ms), about 0.4 s for both; the second world is built once (42 ms) and added under 10 MB to the process's 1.2 GB peak. With the brain held 6 mm aside on a copy the hard reading is unchanged and the touch-free one takes 1.4–1.8 s, so the card's 1.5 s budget can end it as *not measured*; what a resting tip asks on its own (the contact names) is 1 ms after an 11 ms copy. The app runs gave the hard-limit reading about the shaft that arrived: 734 and 727 mm³ (C1, leaned), 838 mm³ (P2, corridor). The measure is geometry on the model: no head fixation, no second hand unless one is in the field, and the paper's own limits (fixed tissue, one probe) do not carry over.
 
 **What the screen shows.** At the straight stop the still shows the tip resting on the drawn sinus, and the card names it. In the leaned view the handpiece and the raised bone flap cover the place from the working camera; **Inspection-only transparency** shows the tip against the vein, and **Frame operative field** (Sandbox panel, *Field and anatomy display*) moves the slices to the tool tip, where the vein overlay is visible. The camera stood 150–171 mm from the tip with an 18.8° field; the 20 mm handpiece is drawn at 17.6 mm, so it is true to scale.
@@ -83,7 +87,7 @@ A surgeon asks for it with **Measure working space**, which the card of a tool r
 
 - **Contact does not meet moved flaps.** The reflected dural and scalp sheets and the parked bone flap stop nothing: a tool passes about 1 mm into them at 0 N (the planner does treat them as surfaces).
 - **Vessels under the cortex** (the angiography tubes) are hidden by depth in the working view; only the slices and the inspection transparency show them.
-- **Bring planning.** Its clearance sweeps leave out the CUSA's solid flat tube, and on C1 it offers a way the contact law does not complete.
+- **Bring planning.** Its clearance sweeps leave out the CUSA's solid flat tube, and on C1 it offers a way the contact law does not complete. In an opened trough a pointed Bring took the nearest registered cortex site, 1.4–4.2 mm beside the pointed place in eleven runs, and from 3.9 mm the first stroke there removed only 0.2–1.2 mm³; the plan is unchanged, and past 1 mm the card now says how far instead of *At the working point*.
 - **Retraction at C1** is not shown to change access: a blade there meets the same rigid vein.
 - **Injury note.** The stream does not say which tool loaded a cell; with two candidate hands the card says *A tool pressed past …*.
 - **Tumour** is not coloured apart from cortex in the working view.
