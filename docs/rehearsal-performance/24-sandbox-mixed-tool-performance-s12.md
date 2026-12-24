@@ -173,15 +173,58 @@ load is what the soft tissue pushes on the placed blade:
 | op35 | 9 of 9 | 14.8 → 22.7 → 24.3 → 19.2 | 13 → 12 mN | the rules above |
 
 With the rules above, fixed before op33, the hold brought 6.3 to 9.8 mm² more of the deep
-bed into view in three runs of three, and most of it went out of view again after the
-release; what stayed includes the cuts made under the hold. The result depends on the hand: let
-back 1 mm too far, the wall closes again. The hold is light, 11 to 15 mN, and it presses 8 to
-10 mm² of uncut cortex more than 2 mm in. Before the let-back the blade
-is stopped by a vein beside its shaft; afterwards the engine reports no stop force, but
-the card can still name the vein, and a placed blade does not record what a stiff
-neighbour bears. A film or timed run does not read the bed: its steps passing is no
-evidence of retraction. The film from op35's places passed 9 of 9 on the second try; in
-the first the driver read the card before its holding line was there and let go.
+bed into view in three runs of three (1.4 to 1.8 times as much) and part of it went out of
+view within 6 s of the release. The result depends on the hand: let back 1 mm too far, the
+wall closes again. A film or timed run does not read the bed: its steps passing is no evidence
+of retraction. The film from op35's places passed 9 of 9 on the second try; in the first the
+driver read the card before its holding line was there and let go. Local evidence:
+`testcases/outputs/sandbox-20261222/l1/runs/fl36/session.mp4` (the operation ends at 3:16).
+
+**Sight, room and removal move apart.** op35's native recording replayed, three quantities
+read separately. The bed is read here from the engine's samples with the blade's solid shape:
+another method than the app's drawn faces above, so the levels differ. In brackets: the same
+state with the blade left out. Tumour is the model's label, an estimate.
+
+| Stage | Bed > 2 mm in sight, mm² | Trough floor in sight, % of its samples | Cortex pressed in > 2 mm, mm² | Bed points the cutter can stand on untouched, of 60 | Removed / labelled tumour, mm³ |
+| --- | --- | --- | --- | --- | --- |
+| Trough cut | 8.1 | 2.1 | 1.1 | 10 | 339 / 173 |
+| Held | 27.5 (30.2) | 5.3 (5.7) | 10.0 | 10 (15) | 339 / 173 |
+| After the loaded cuts | 29.3 (32.0) | 5.1 (5.6) | 4.8 | 9 (14) | 373 / 204 |
+| 6 s after release | 12.2 | 2.4 | 1.2 | 13 | 373 / 204 |
+| 40 s after release | 8.5 | 1.9 | 1.1 | 10 | 373 / 204 |
+| Return, second site cut | 13.0 | 2.5 | 1.7 | 14 | 409 / 220 |
+
+- Retraction raises sight and removes nothing. Part of the gain is the same floor stretched:
+  the share of the floor's own material in sight rises 2.5 times, the area 3.4 times.
+- The loaded cuts remove 34 mm³, 89 % of it labelled tumour, and add about 2 mm² of sight.
+  Release takes the sight back and keeps the removal.
+- **The second instrument gains no room.** The blade takes back what the opening gives (60
+  points resolve about ±3). A landmark on the trough's rim ends under the blade's tip and
+  loses its cone (4154 mm³ to none). In op28 a deeper one keeps its cone (2114 → 2147).
+
+**What holds the wall.** A vessel stops the draw (0.31 N of hand push, 17 mN of tissue). After
+the let-back the held blade touches soft tissue only, at 12.6 mN. Eased 0.1 mm more it keeps
+27.4 mm² at 11.7 mN, so the gain does not rest on the stop. op28's hold does touch a vessel;
+eased 0.1 mm off it, 24.0 of 24.3 mm² remain. The other holds were not replayed.
+
+**What hides the floor.** Contact geometry dominates.
+
+- *Contact geometry.* Flat across a slot, the blade gains at best 9 to 10 mm² with 12 to 26 mm²
+  of cortex pressed in (12 placements in op21's state); on edge along the long wall, 9.5 mm²
+  with 4. From op28's place, G's 4 mm stroke gives 18.2 mm² with 15.7 pressed in; held in
+  place, 21.8 with 3.0.
+- *Tissue mechanics.* At half, assumed and double brain stiffness the same commands hold
+  28.5, 27.5 and 26.9 mm² at 5.9, 12.6 and 24.9 mN. The hand sets the distance, so stiffness
+  sets the load and hardly the sight. The draw stops at the same vessel, not on dura or bone.
+- *Rendering.* op28 and op33 show the retractor about three times too wide (fixed in 009c75db);
+  op34, op35 and the film show the blade's edge 0.38 mm thick for a solid of 1.11 (fixed in
+  d135d722), so they hide slightly too little.
+- *Trade-off of any blade.* On edge it hides 2.7 of 30.2 mm² and presses 5 to 10 mm² of cortex
+  in to carry 10 to 13 mN.
+
+For this exposure: in a trough 2 to 3 mm wide a 6 mm blade mostly hides and presses. Sight is
+gained only with the blade on edge along the long wall and held where it stands; a vessel
+limits the draw to under 3 mm; and what is gained is sight, not room for a second instrument.
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick
