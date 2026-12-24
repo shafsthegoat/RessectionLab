@@ -49,6 +49,23 @@ export function presentParkedTool(group: THREE.Object3D, parked: boolean, _surge
   group.visible = !parked;
 }
 
+/** An exposure body moved off its rest pose (a folded dura or scalp flap, a parked bone flap) is no obstacle in the engine, so it never hides an
+ * instrument. Of the opaque meshes the instruments are drawn after every real obstacle, which still hides them by depth, and mark their
+ * samples in the microscope target's stencil; the moved bodies are drawn last and leave the marked samples as they are. */
+const INSTRUMENT_ORDER = 1, MOVED_BODY_ORDER = 2, INSTRUMENT_STENCIL = 1;
+export function markInstrument(group: THREE.Object3D) {
+  group.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    mesh.renderOrder = INSTRUMENT_ORDER;
+    for (const material of [mesh.material].flat()) Object.assign(material, {stencilWrite: true, stencilRef: INSTRUMENT_STENCIL, stencilZPass: THREE.ReplaceStencilOp});
+  });
+}
+export function yieldToInstruments(mesh: THREE.Mesh) {
+  mesh.renderOrder = MOVED_BODY_ORDER;
+  Object.assign(mesh.material, {stencilWrite: true, stencilRef: INSTRUMENT_STENCIL, stencilFunc: THREE.NotEqualStencilFunc});
+}
+
 /** The faint drawing of an instrument that hides the selected hand's working point (Sandbox, docs/desktop-workflow.md): the existing ghost
  * treatment of an instrument (translucent, no depth write; `operativeInstrument` ghost = opacity .2), applied to the accepted tool's own
  * materials and undone when it no longer lies between the camera and the working point. Materials belong to one tool group. */
@@ -59,6 +76,7 @@ export function presentFaintTool(group: THREE.Object3D, faint: boolean): boolean
   group.traverse((object) => {
     const mesh = object as THREE.Mesh;
     if (!mesh.isMesh) return;
+    mesh.renderOrder = faint ? 0 : INSTRUMENT_ORDER; // translucent: before the fluid coats, as a ghost
     for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
       const standard = material as THREE.MeshStandardMaterial;
       if (faint) {

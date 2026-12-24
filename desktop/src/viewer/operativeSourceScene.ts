@@ -20,6 +20,7 @@ import type {Affine, Point3, Shape3} from './coordinates';
 import {ExposureBodyTransport} from './exposureBodySurface.ts';
 import {bodyIsDisplaced, sourceCenter, sourceVoxel} from './exposureAnatomy.ts';
 import {placeInSourceFrame} from './sceneGeometry.ts';
+import {yieldToInstruments} from './hostSceneDisplay.ts';
 import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas, type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
@@ -870,6 +871,7 @@ export class OperativeSourceScene {
     const geometry = geometryOf(part.positions.slice(), part.normals.slice(), part.indices.slice(), true);
     geometry.setAttribute('finishRestOffset', new THREE.BufferAttribute(new Float32Array(part.positions.length), 3).setUsage(THREE.DynamicDrawUsage));
     const piece = this.piece(geometry, layer, kind, role, cells, 'head');
+    yieldToInstruments(piece.mesh);
     // Ownership is a source ID, independent of the compacted array of remaining poses.
     // Reconstruct the original footprint on cold reopen so clipping matches continued practice.
     const sources = body.removedCells?.length ? body.cells.concat(body.removedCells) : body.cells;

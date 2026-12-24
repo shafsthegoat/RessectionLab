@@ -5,7 +5,7 @@ import {renderAnatomyScene,type VesselSlabContext} from './vesselSlabContext';
  * remain in the same scene. Settling draws directly at the normal pane size.
  * Interaction uses linear HDR followed by the renderer's normal output mapping. */
 export class SurfaceInteractionRenderer {
-  private readonly target=new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType,depthBuffer:true});
+  private readonly target=new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType,depthBuffer:true,stencilBuffer:true});
   private readonly scene=new THREE.Scene();
   private readonly camera=new THREE.Camera();
   private readonly geometry=new THREE.PlaneGeometry(2,2);

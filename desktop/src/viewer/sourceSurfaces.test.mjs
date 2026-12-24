@@ -651,6 +651,10 @@ test('the source scene replaces the voxel layers, moves a flap and resolves pick
   scene.update(view(lift, block));
   const flap = scene.group.getObjectByName('source-flap:skin');
   assert.ok(flap?.visible && !scene.group.getObjectByName('source-surface:skin').visible);
+  // Only the moved pieces leave out the samples an instrument marked, and they are drawn last; the fixed ones stay obstacles.
+  const moved = scene.picks.filter((m) => m.material.stencilWrite);
+  assert.ok(moved.includes(flap) && moved.every((m) => /^source-flap|:flap$/.test(m.name) && m.renderOrder === 2 && m.material.stencilFunc === THREE.NotEqualStencilFunc));
+  assert.ok(scene.picks.some((m) => m.name === 'source-fixed:skin' && m.renderOrder === 0));
   const z = flap.geometry.getAttribute('position').array;
   // Flap vertices moved 5 mm outward (the slab is lifted rigidly).
   for (let v = 0; v < z.length / 3; v++) assert.ok(Math.abs(z[3 * v + 2] - 17.4) < 1e-3 || z[3 * v] < 11.5, `vertex ${v}`);

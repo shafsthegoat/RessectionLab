@@ -149,8 +149,10 @@ export class MicroscopeOpticsPass {
       this.target?.width===w&&this.target.height===h&&this.viewMatrix.equals(camera.matrixWorld)&&
       this.projection.equals(camera.projectionMatrix);
     if (!this.target) {
-      this.target = new THREE.WebGLRenderTarget(w, h, {type: THREE.HalfFloatType, depthBuffer: true, samples: 4});
-      this.target.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
+      this.target = new THREE.WebGLRenderTarget(w, h, {type: THREE.HalfFloatType, depthBuffer: true, stencilBuffer: true, resolveStencilBuffer: false, samples: 4});
+      // The stencil keeps instruments in front of moved exposure bodies (hostSceneDisplay.ts).
+      this.target.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedInt248Type);
+      this.target.depthTexture.format = THREE.DepthStencilFormat;
     } else if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h);
     if(!reuse)try {
       this.restRevision=undefined;

@@ -264,6 +264,7 @@ test('native microscope prepares the instrument variants once on the same target
   const renderer={getPixelRatio:()=>1,setRenderTarget:t=>{target=t;},setScissorTest(){},setViewport(){},clear(){},render(){},
     compileAsync:async(mesh,cam,lights)=>{
       assert.equal(cam,camera);assert.equal(lights,scene);assert.ok(target);
+      assert.ok(target.stencilBuffer&&target.depthTexture.format===THREE.DepthStencilFormat,'instruments mark their samples for the moved bodies');
       assert.equal(mesh.parent,null);
       for(const material of mesh.material)material.addEventListener('dispose',()=>disposed++);
       calls++;

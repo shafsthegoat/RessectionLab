@@ -279,7 +279,11 @@ count and pick:
   moved, its sheet is split along the outline with a kerf of 2.2 mm (scalp:
   the wound edge's retraction), 2 mm (bone) or 0.6 mm (dura); vertices near
   the outline's hinge points are not split, so a hinged flap stays joined to
-  its base. Scalp and bone cut faces are closed by a smooth wall from the
+  its base. **A moved body never hides an instrument.** Drawn by depth alone, a folded dura flap cut in two a
+  tool that passes through it, which read as a tool going through a wall; to the engine a moved body is no
+  obstacle. So the operative (microscope) drawing shows an opaque instrument whole across every moved flap, while whatever is an
+  obstacle (bone, dura and scalp at rest, vessels, cortex, the cavity wall, the other instrument) hides it by
+  depth as before (`yieldToInstruments`, `hostSceneDisplay.ts`). Scalp and bone cut faces are closed by a smooth wall from the
   outer surface's cut edge straight down the exterior normal to the inner
   outline; the fixed scalp edge slopes 0.8 mm (skin retracts more than galea).
   Each wall carries its depth below the cut (`cutDepth`, `cutTotal`) and
