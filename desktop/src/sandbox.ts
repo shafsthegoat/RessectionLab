@@ -1502,7 +1502,8 @@ export interface HandCardModel {
   /** "Inserted · inactive", "Withdrawn". */
   state: string;
   /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the last effect, the depth cue, the working space there. */
-  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone}>;
+  /** `again`: the working space said can be asked for anew. */
+  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
@@ -1514,8 +1515,10 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   if (!input.progress && !input.stopped && input.effect) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
-  if (input.selected && input.space && !input.progress) lines.push({kind: 'space', text: input.space});
-  if (input.selected && input.spaceAsk && !input.progress) lines.push({kind: 'spaceAsk', text: 'Measure working space'});
+  if (input.selected && !input.progress) {
+    if (input.space) lines.push({kind: 'space', text: input.space, ...(input.spaceAsk ? {again: true} : {})});
+    else if (input.spaceAsk) lines.push({kind: 'spaceAsk', text: 'Measure working space'});
+  }
   if (input.injury) lines.push({kind: 'injury', text: input.injury});
   return {title: input.slot === 'left' ? 'Left hand' : input.slot === 'right' ? 'Right hand' : input.slot, tool: input.tool || 'Empty',
     state: !input.tool ? 'Choose a tool' : input.inserted ? `Inserted · ${input.active ? 'active' : 'inactive'}` : 'Withdrawn', lines};

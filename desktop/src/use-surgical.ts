@@ -8,6 +8,7 @@ import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
 import {cranialGenerationIssue} from './cranial-workflow-data.ts';
 import {planningOverlayForView} from './interactive-planning-data.ts';
 import type {InteractivePlanningOverlay} from './interactive-planning-data';
+import {HAND_INPUT_EVENT} from './viewer/inspectionExit.ts';
 import {startTransition,useEffect,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {flushSync} from 'react-dom';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
@@ -156,13 +157,15 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // simulated clock minus its value at the prepared start, so it survives an episode restart and only a reset zeroes it).
   const handNotes=useRef(new HandNotes());
   const contactAsked=useRef<Record<string,{at:number;pos:number[];axis:number[]}>>({});   // when and where each hand's contact was last asked (once per stop: `contactAskNeeded`)
-  // what each hand was last found stopped on (`on`: in a few words) and, where it was asked for, the working space there
-  const contactNames=useRef<Record<string,{text:string;on:string|null;space:string|null;at:number;pos:number[];axis:number[];stiff:boolean}>>({});
+  // what each hand was last found stopped on (`on`: in a few words)
+  const contactNames=useRef<Record<string,{text:string;on:string|null;at:number;pos:number[];axis:number[];stiff:boolean}>>({});
+  // The working space each hand's user asked for, with the pose it is of: of the field as it was, so any goal either hand posts drops it.
+  const spaces=useRef<Record<string,{state:'measuring'|'measured'|'notMeasured';text:string;pos:number[];axis:number[]}>>({});
   const restPose=useRef<Record<string,{pos:number[];axis:number[];at:number}>>({});   // since when each hand's tool has not moved
   const [,setNotesVersion]=useState(0);
   const overloadsTold=useRef(0);   // cells past what they bear that the hands have been told of: a carried world keeps them across episodes
   /** What was found about a pose belongs to the world it was found in. */
-  function forgetContacts(){contactAsked.current={};contactNames.current={};restPose.current={};overloadsTold.current=0;}
+  function forgetContacts(){contactAsked.current={};contactNames.current={};spaces.current={};restPose.current={};overloadsTold.current=0;}
   const [toolChanges,setToolChanges]=useState<Record<string,ToolChangeStatus>>({});
   const toolBusy=useRef(new Set<string>());
   // Native Sandbox: the instrument a hand left in the field when it changed tool (a placed hold stays) and the pose it holds there.
@@ -205,6 +208,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episode.current?.run.stop(reason);
   }
   useEffect(()=>{leaveEpisode('Source changed.');},[source]);
+  useEffect(()=>{
+    const drop=()=>{if(Object.keys(spaces.current).length){spaces.current={};setNotesVersion(n=>n+1);}};
+    document.addEventListener(HAND_INPUT_EVENT,drop);return()=>document.removeEventListener(HAND_INPUT_EVENT,drop);
+  },[]);
   useEffect(()=>()=>{leaveEpisode('Practice closed.');stopPlayback();if(live.current)stopLive(live.current,'Practice closed');fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
   useEffect(()=>{if(!enabled&&live.current)stopLive(live.current,'Practice closed');if(!enabled)leaveEpisode('Practice closed.');},[enabled]);
   useEffect(()=>{
@@ -1071,10 +1078,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     try{reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...pos],slot,touching:space?{freedomAxis:[...axis]}:true});}catch{return null;}
     if(reply?.status!=='touching')return null;
     const text=contactText(reply.contacts);
-    if(text){
-      const before=contactNames.current[slot],kept=before&&!toolMoved(before,pos,axis,.8)?before.space:null;
-      contactNames.current[slot]={text,on:stoppedOnWords(reply.contacts),space:kept,at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft')};
-    }
+    if(text)contactNames.current[slot]={text,on:stoppedOnWords(reply.contacts),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft')};
     return {reply,text};
   }
   /** What the hand is touching now, as the card words it; null when the engine names nothing. */
@@ -1082,9 +1086,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return (await askTouching(owner,slot))?.text?.replace(/^Stopped on /,'').replace(/\.$/,'')??null;
   }
   /** What the hand was last found stopped on, while it keeps that pose (within 0.8 mm and 5 degrees): the card names it after its note has faded. */
-  function stoppedOn(slot:string):{text:string;on:string|null;space:string|null;stiff:boolean}|null{
-    const named=contactNames.current[slot],owner=episode.current,hand=owner?handNow(owner,slot):null;
-    return named&&hand&&!toolMoved(named,hand.position,shaftAxis(hand),.8)?named:null;
+  function stoppedOn(slot:string):{text:string;on:string|null;stiff:boolean}|null{return atPose(slot,contactNames.current[slot]);}
+  /** The working space asked for at the pose the hand keeps. */
+  function workingSpaceAt(slot:string){return atPose(slot,spaces.current[slot]);}
+  function atPose<T extends {pos:number[];axis:number[]}>(slot:string,found:T|undefined):T|null{
+    const owner=episode.current,hand=owner?handNow(owner,slot):null;
+    return found&&hand&&!toolMoved(found,hand.position,shaftAxis(hand),.8)?found:null;
   }
   async function nameContact(owner:EpisodeOwner,slot:string,resting=false){
     const now=performance.now(),held=handNow(owner,slot);
@@ -1101,21 +1108,19 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     else if(resting&&text)setNotesVersion(n=>n+1);   // the name alone: the depth line reads it, and the working space can be asked for
   }
   /** The working space about a resting tip, measured only when the card's button asks: nothing else waits for it or changes with it. The engine gives up
-   * past its time budget or when a tool is used, and an answer for a pose the tool has left is dropped. */
+   * past its time budget or when a tool is used. The answer replaces the "measuring" it was asked with, wherever the tool is by then; a goal posted or a
+   * Reset since has dropped that, and the answer with it. */
   async function measureSpace(slot:string){
     const owner=episode.current,hand=owner?handNow(owner,slot):null;
-    if(!owner||!hand||hand.active||toolBusy.current.size||!stoppedOn(slot)||stoppedOn(slot)?.space===measuringText)return;
-    const from={pos:[...hand.position],axis:shaftAxis(hand)};
-    const say=(space:string)=>{
-      const now=episode.current===owner?handNow(owner,slot):null;
-      if(!now||toolMoved(from,now.position,shaftAxis(now),.8)||!stoppedOn(slot))return;
-      contactNames.current[slot]={...contactNames.current[slot],space};setNotesVersion(n=>n+1);
-    };
-    say(measuringText);
-    const asked=performance.now(),found=await askTouching(owner,slot,true);
-    const line=found?workingSpaceText(found.reply.freedom,found.reply.freedomTouchFree):null;
+    if(!owner||!hand||hand.active||toolBusy.current.size||!stoppedOn(slot)||spaces.current[slot]?.state==='measuring')return;
+    const asking:(typeof spaces.current)[string]={state:'measuring',text:measuringText,pos:[...hand.position],axis:shaftAxis(hand)};
+    spaces.current[slot]=asking;setNotesVersion(n=>n+1);
+    const asked=performance.now(),found=await askTouching(owner,slot,true),hard=found?.reply.freedom;
+    const line=workingSpaceText(hard,found?.reply.freedomTouchFree);
     liveDetail('surgical-episode-working-space',{slot,text:line,spaceMs:found?.reply.clearance?.spaceMs??null,askedMs:performance.now()-asked,at:performance.now()});
-    say(line??notMeasuredText+'.');
+    if(spaces.current[slot]!==asking||episode.current!==owner)return;
+    spaces.current[slot]={...asking,state:hard&&!('notMeasured' in hard)?'measured':'notMeasured',text:line??notMeasuredText+'.'};
+    setNotesVersion(n=>n+1);
   }
   /** One tool sequence at a time: a request made while another hand is still moving says so on its card, never nothing. */
   function refuseBusy(slot:EpisodeSlot,to:string){
@@ -1492,7 +1497,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
     sandbox:{strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
-      chooseTool,bring:bringHand,graspAtGrip,measureSpace,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),stoppedOn,
+      chooseTool,bring:bringHand,graspAtGrip,measureSpace,workingSpaceAt,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;
