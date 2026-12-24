@@ -2375,9 +2375,13 @@ class BridgeRuntime:
                 if request_id in self._seen:
                     self.emit({"id": None, "rejectedRequestId": request_id, "event": "error", "error": {"code": "DUPLICATE_REQUEST_ID", "message": "Request IDs cannot be reused"}})
                     return
-                if len(self._seen) >= 100000:
-                    raise BridgeError("SESSION_LIMIT", "Restart the local bridge after 100000 requests")
-                self._seen.add(request_id)
+                # A running episode sends dozens of mailbox commands a second (unit acknowledgements, hand goals), each
+                # answered at once with nothing pending. Their ids are not kept: kept, they would reach this limit
+                # within the hour, and the bridge would then refuse every request.
+                if operation not in ("episodeInput", "liveInput"):
+                    if len(self._seen) >= 100000:
+                        raise BridgeError("SESSION_LIMIT", "Restart the local bridge after 100000 requests")
+                    self._seen.add(request_id)
                 if operation == "ping":
                     _keys(args, set())
                     from .native_backend import backend_identity

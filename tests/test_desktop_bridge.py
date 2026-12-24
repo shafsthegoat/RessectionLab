@@ -42,6 +42,20 @@ def open_generated(bridge, tmp_path, identity="load", shape=(24, 24, 24)):
     return result["result"]
 
 
+def test_an_open_episode_s_mailbox_commands_do_not_use_up_the_session_s_request_ids(bridge):
+    runtime, events = bridge
+    runtime._seen.update(f"used-{n}" for n in range(99999))  # one short of the limit
+    for n in range(3):
+        for operation, args in (("episodeInput", {"episodeId": "none", "command": "episodeAck", "revision": n}),
+                                ("liveInput", {"loopId": "none"})):
+            result = request(bridge, f"{operation}-{n}", operation, args)
+            assert result["event"] == "result", result
+    assert request(bridge, "last", "ping")["event"] == "result"
+    assert request(bridge, "one-more", "ping")["error"]["code"] == "SESSION_LIMIT"
+    runtime.submit({"id": "last", "op": "liveInput", "args": {"loopId": "none"}})
+    assert events[-1]["error"]["code"] == "DUPLICATE_REQUEST_ID"
+
+
 def test_full_head_layer_inventory_keeps_separate_count_and_byte_bounds(bridge,tmp_path,monkeypatch):
     from dataclasses import replace
     from resectionlab.desktop_bridge import MAX_COMPARTMENTS,MAX_CASE_BYTES
