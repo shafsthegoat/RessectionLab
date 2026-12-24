@@ -4,32 +4,36 @@ Part of [Rehearsal performance](../rehearsal-performance.md).
 
 ### Contact round trip on the default renderer (R2, December 21)
 
-**Where it stands (December 23, `3c50315c`).** A moved tool is drawn 58 ms after the hand at the median and 121 ms at the 95th percentile. A cut in tissue already touched is drawn after 92 ms at the median. The 100 ms p95 gate still fails on both clocks.
+**Where it stands (December 23, `19bb3546`).** A moved tool is drawn 63 ms after the hand at the median and 132 ms at the 95th percentile. A cut in tissue already touched is drawn after 103 ms at the median, half of it before the engine has the cut. The 100 ms p95 gate fails on both clocks.
 
-One hidden 240 s mixed session at 1050 × 720 (seed 20261203, `--contact-steps`, native module `ddfcf555`, load 4.2 to 3.7, 4.2 GB of swap in use and not growing). It is INDICATIVE, and its programme failed: a vessel blocked the cutter at the second site, so the drill, the irrigation volume and the return to the first site were not reached. Values are ms.
+One hidden 180 s timed run of the continuous operation at 1050 × 720 (`--operation --places-from`, places from a new verification run that passed all nine steps, native module `53222cd3`, load 3.3 at both ends, 0.9 GB of swap in use and not growing, alone). Values are ms.
 
 | Clock | n | p50 | p95 | At 100 ms or more |
 |---|---:|---:|---:|---:|
-| Input to the drawn tool | 203 | 58 | 121 | 19 |
-| Input or first effect tick to the drawn physical change | 37 | 79 | 1,098 | 11 |
-| – tissue already in contact, from the input | 23 | 92 | 161 | 8 |
-| – first contact, from the effect tick | 14 | 46 | 1,114 | 3 |
+| Input to the drawn tool | 221 | 63 | 132 | 38 |
+| – seconds in which the engine kept its ticks | 193 | 61 | 114 | 27 |
+| Input or first effect tick to the drawn physical change | 99 | 94 | 144 | 46 |
+| – seconds in which the engine kept its ticks | 71 | 91 | 132 | 31 |
+| – tissue already in contact, from the input | 84 | 101 | 144 | 45 |
+| – first contact, from the effect tick | 15 | 57 | 120 | 1 |
+
+A second counts as kept when its ticks have a p95 of at most 25 ms and none over 50 ms; 29 of the 224 did not. 33 dwells after a feed ask for no tool motion and are on the second clock only.
 
 | Stage, p50 / p95 ms | Every tool response | Physical change |
 |---|---|---|
-| wait for the tick that applies the input | 12 / 26 | 18 / 28 |
-| that tick | 4 / 21 | 9 / 26 |
-| publish, relay and decode | 11 / 26 | 4 / 41 |
-| wall rebuild in the worker | – | 4 / 56 |
-| install on the main thread | – | 9 / 16 |
-| frame CPU to submit | 1 / 2 | 2 / 20 |
-| GPU fence | 19 / 26 | 20 / 30 |
+| wait for the tick that applies the input | 18 / 45 | 21 / 48 |
+| that tick | 6 / 26 | 16 / 33 |
+| publish, relay and decode | 16 / 46 | 7 / 38 |
+| wall rebuild in the worker | – | 11 / 48 |
+| install on the main thread | – | 9 / 18 |
+| frame CPU to submit | 2 / 3 | 2 / 3 |
+| GPU fence | 17 / 22 | 17 / 22 |
 
-- **The two slowest effects are one stall.** The first cut at a new place built nine shader programs inside its frame (514 ms), and the next cut waited behind it. In an earlier session the same moment built six in 83 ms.
-- **Rates.** 44.7 completed frames per second, worst 10 s window 37.8; 39.99 ticks per second, worst window 32.4.
-- **Accounting.** Of 329 inputs none was lost or unexplained. A press holds the engine for its reach check: 14.9 ms at most over 14 presses, below one 25 ms tick, and 20.2 ms at most with its wait (`heldMs`, `mailboxMs`).
-- **Resolution.** Only a moving view draws at reduced resolution: 0 of 10,647 frames in the programme, and 52 while the harness then dragged the view on purpose. The session summary's RESOLUTION line counts them.
-- **Stale frames** (1,992 of 10,943) show the hand and the wall of the same older tick, never a new hand in front of an old wall. In an earlier recording 94.5 % were one tick behind and about 0.9 % four or more, 410 ms at worst.
+- **What the page gained** (old and new pages in turn, twice each, on the recorded loaded cuts of the operation, identical end pictures). From a unit's arrival to its completed frame: 46 → 40.5 ms at the median, 70 → 61.5 at p95. The depth ray under a held retractor: 11.3 → 5.1 ms. GPU time is unchanged at 15.5 ms and is now the largest single part.
+- **Rates.** 48.5 completed frames per second, worst 10 s window 42.0; 40.0 ticks per second, worst window 35.0. No task on the page took over 50 ms.
+- **Accounting.** Of 359 inputs none was lost, and each was answered on the field or the hand card. A press holds the engine for its reach check: 14.9 ms at most over 14 presses, below one 25 ms tick, and 20.2 ms at most with its wait (`heldMs`, `mailboxMs`, on `3c50315c`).
+- **Resolution.** Only a moving view draws at reduced resolution: 36 of 10,759 frames, all while the view came closer at the start. The session summary's RESOLUTION line counts them.
+- **Stale frames** (2,621 of 11,010) show the hand and the wall of the same older tick, never a new hand in front of an old wall. In an earlier recording 94.5 % were one tick behind and about 0.9 % four or more, 410 ms at worst.
 
 `native_session_budget.py --clocks RUN_DIR` prints both clocks and every input's outcome.
 

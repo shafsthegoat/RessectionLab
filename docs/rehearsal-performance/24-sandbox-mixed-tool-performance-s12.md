@@ -72,7 +72,7 @@ for a force stop, rotary removal and both liquid operations. A ray
 through a bone surface identifies the approach. The removal counts
 do not label the removed material. Irrigation alone cannot establish
 bleeding. Use `--reset-cycles 10` in place of `--mixed-session` for the
-warm-up and ten repeated cut and Reset cycles. Record motion separately
+warm-up and ten repeated cycles of cut, hold and Reset. Record motion separately
 with `--record` and exclude those runs from timing.
 
 Add `--contact-steps` to the mixed run for the contact clocks (R2,
