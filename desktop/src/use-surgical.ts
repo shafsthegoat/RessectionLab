@@ -1168,7 +1168,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       setToolChange(slot,result.message?{stage:null,to:'',message:result.message}:null);
       if(result.ok&&result.plan){anchorHand(owner,slot,result.plan.point);handMemory.current.admitted[slot]={axis:shaftAxis(result.plan.standoff),point:result.plan.point};}
       const at=result.plan??planned.plan;
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface,at.yielding,at.touchBackMm),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{toolBusy.current.delete(slot);}
   }

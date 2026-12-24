@@ -790,6 +790,8 @@ export type WorkingSource = 'pointer' | 'last-tip' | 'other-tip' | 'prepared-sit
 export const workingSourceText: Record<WorkingSource, string> = {grip: 'grip of the flap', pointer: 'pointed surface', 'last-tip': 'last tip', 'other-tip': 'other hand', 'prepared-site': 'prepared site', 'planned-opening': 'planned opening on the scalp', 'registered-site': 'registered cortex site',
   'planned-incision': 'planned incision', 'burr-port': 'burr port', 'kerf-course': 'start of the kerf course', 'dural-seam': 'start of the dural seam', 'flap-grip': 'grip of the scalp flap', 'bone-grip': 'grip of the bone flap', 'dura-grip': 'grip of the dural flap'};
 export const bringLimits = {
+  /** A pointed Bring taken to a registered site farther than this from the pointed place says so on the card (about the 1 mm grid; chosen, not measured). */
+  saidOffsetMm: 1,
   /** The stand-off: the tip stops this far short of the working point along its approach. */
   standoffMm: 4,
   /** A hand that was never in the field leans toward its own side by this much from the prepared approach axis. */
@@ -892,6 +894,8 @@ export interface BringPlan {
   source: WorkingSource;
   /** The user pointed at this place for this Bring (the pointer was used), whichever kind of site answered: a pointed Bring that stops at contact stays where it met the tissue. */
   pointed?: boolean;
+  /** Registered sites only: how far the site taken lies from the point the engine was asked about, mm. */
+  offsetMm?: number;
   approach: Approach['source'];
   point: Vec3;
   standoff: HandPose;
@@ -1153,7 +1157,7 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
  * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
  * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
-export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
+export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
   | {status: 'refused'; code: string; reason: string};
 /** The advice that follows a refusal's reason, by code (engine: desktop_bridge.sandbox_working_site, physics_clearance.Refusal). */
 export const refusalAdvice = (code: string, slot: string): string | null => ({
@@ -1184,10 +1188,14 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   if (plan && reply?.status === 'site' && reply.yielding?.length) { plan.yielding = reply.yielding; plan.touchBackMm = reply.touchBackMm ?? 0; }
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
+  // A registered site answers with the nearest of its places, which can lie beside the point asked: the card says how far.
+  if (plan && reply?.status === 'site' && !reply.surface) plan.offsetMm = reply.distanceFromPointMm;
   return plan ? {plan} : null;
 }
 /** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel under it. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number): string {
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number): string {
+  // `offsetMm`: how far the registered site taken lies from the place the user pointed at. Past about one grid cell the tool is not at that place.
+  if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to the nearest registered site, ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
   const where = `At the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
   // A way that meets soft tissue ends at the first touch (the way in is narrower than the tool): it says what it touched and how far short of the point it stopped.
   if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;

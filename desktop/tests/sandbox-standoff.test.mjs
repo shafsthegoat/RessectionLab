@@ -565,3 +565,15 @@ test('a stroke answer that arrives after a tool change began leaves the progress
   assert.equal(strokeCard({status:'stroke'},false),null);
   assert.match(strokeCard({status:'refused',reason:'a vessel is in the way'},false),/^Cannot cut here\. a vessel is in the way/);
 });
+
+test('a registered site beside the pointed place is not called the working point: the card says how far it is',()=>{
+  const reply={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],distanceFromPointMm:3.94};
+  const plan=siteOutcome('right',reply,null,true).plan;
+  assert.equal(plan.offsetMm,3.94);
+  assert.equal(arrivalText(plan.source,4,undefined,plan.surface,plan.yielding,plan.touchBackMm,plan.offsetMm),
+    'Brought to the nearest registered site, 3.9 mm from the place pointed at · steer to it by hand');
+  assert.match(arrivalText('registered-site',4,66,undefined,undefined,undefined,3.9),/place pointed at · steer to it by hand · vessel estimated under it \(66 voxels\)$/);
+  // Within a grid cell of the pointed place it is the working point, and a pointed surface is the place itself whatever it was snapped by.
+  assert.equal(arrivalText('registered-site',4,undefined,undefined,undefined,undefined,1),'At the working point · registered cortex site · 4 mm clear');
+  assert.equal(siteOutcome('right',{...reply,surface:'Cerebral cortex'},null,true).plan.offsetMm,undefined);
+});
