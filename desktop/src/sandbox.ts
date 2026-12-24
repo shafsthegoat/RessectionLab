@@ -776,6 +776,8 @@ export function refusalSentence(slot: string, motion: MotionKind, reason: string
   // The native world has no sweep guard: a hand held at contact by its force cap is stopped after a moment (use-surgical `stallLimits`).
   if (/^CONTACT_FORCE_LIMIT\b/.test(text)) return `The ${name} instrument stopped against something in its way${other?.inserted ? `; the ${mate} instrument may be what it met` : ''}. Steer it clear by hand${other?.inserted ? ` or move the ${mate} instrument away` : ''}, then press F.`;
   if (/^RELEASE_BEFORE_WITHDRAWAL\b/.test(text)) return `The ${name} hand still holds tissue. Release it (press G) first, then ${motionWords[motion]}.`;
+  const inside = /^PLACE_OCCUPIED: (.+)$/.exec(text)?.[1];
+  if (inside) return `The ${name} instrument does not fit on the way there: it would start inside ${inside}. Point at another place and press F.`;
   if (/^OPERATIVE_EXTERIOR_(REQUIRED|OCCUPIED)\b/.test(text))
     return `The ${name} instrument has no clear way in from outside the head${other?.inserted ? `; the ${mate} instrument may be in the way. Withdraw the ${mate} hand first` : '. Move it out with the Withdraw button first'}, then press F.`;
   if (/^CRANIAL_ACCESS_/.test(text)) return `The ${name} instrument cannot pass the bone opening at that angle. Point the pointer at another place and press F, or steer it in by hand.`;

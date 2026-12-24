@@ -406,7 +406,10 @@ def _real_start_pair(tmp_path, monkeypatch):
         goal(kind='deactivate', slot='right')
         compare('in the cavity after cuts')
         goal(kind='exchange', slot='left', instrument='brain_retractor')
-        goal(kind='place', slot='left', pose={'position': list(map(float, p0 + e1 * 4. + a0 * 2.)), 'quaternion': list(map(float, pc.quaternion_about(a0, hands()['left']['quaternion'])))})
+        # All but touching the cutter's shaft, out in the open: a tool change is refused a place inside anatomy or another instrument.
+        # It stands within 0.4 mm of the cutter's shaft, the only distance found that still blocks its stroke: a change to either tool's shape shows here.
+        beside = np.array(hands()['right']['position']) - a0 * 30. + e1 * 14.25
+        goal(kind='place', slot='left', pose={'position': list(map(float, beside)), 'quaternion': list(map(float, pc.quaternion_about(a0, hands()['left']['quaternion'])))})
         compare('retractor in the other hand')
         move_to(p0 - a0 * 30.)
         compare('far above the tissue')

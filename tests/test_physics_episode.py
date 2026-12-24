@@ -819,6 +819,42 @@ def test_the_real_start_runs_on_the_native_world_and_leaves_the_practice_endpoin
 
 
 @needs_real_start
+def test_a_tool_change_never_places_the_new_instrument_inside_anatomy(tmp_path):
+    """December 24, the prepared start: the left hand, parked, took the brain retractor and its ``place`` set it 54 mm away inside dura, cortex, bone and a vessel
+    (1267 to 6028 N of soft reaction and an overload injury). That place is refused and the hand stays parked; a clear one is still taken."""
+    session = BridgeSession(tmp_path)
+    try:
+        identity = request(session, 'loadCase', path=str(SANDBOX_START))['caseHash']
+        reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected', retainBaseline=True)
+        frames = []
+        runner, thread, events, out = run_native(session, identity, reply, frames=frames)
+
+        def goal(**fields):
+            seq = runner.post('setGoal', goal=fields)
+            wait_for(lambda: any(e['kind'] == 'goal' and e['setSeq'] == seq for e in events), 60)
+            return next(e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq)
+
+        def view():
+            seq = runner.post('requestView', fields=['slots', 'injuryV1'])
+            wait_for(lambda: any(e['kind'] == 'view' and e['inputSeq'] == seq for e in events), 120)
+            return next(e for e in events if e['kind'] == 'view' and e['inputSeq'] == seq)['view']
+        before = view()
+        assert goal(kind='exchange', slot='left', instrument='brain_retractor')['status'] == 'done'
+        refused = goal(kind='place', slot='left', pose={'position': [7.8002, 9.4357, 88.3001], 'quaternion': [.101987, -.118864, -.987583, .012275]})
+        assert refused['status'] == 'refused' and refused['reason'].startswith('PLACE_OCCUPIED: ') and 'Dura (assumed)' in refused['reason']
+        after = view()
+        assert after['slots']['left']['position'] == before['slots']['left']['position'] and not after['slots']['left']['inserted']
+        assert after.get('injuryV1') == before.get('injuryV1')
+        left = [pose_['slots']['left'] for _, pose_ in poses_of(frames)]
+        assert left and not any(hand['inserted'] or hand.get('reactionN') for hand in left)
+        assert goal(kind='place', slot='left', pose=pose(1., 2., 300.))['status'] == 'done'
+        runner.post('stopEpisode')
+        thread.join(60)
+    finally:
+        session.close()
+
+
+@needs_real_start
 def test_the_working_site_of_a_native_episode_is_chosen_by_clearance_from_the_worlds_own_state(tmp_path):
     """N3: ``sandboxWorkingSite`` on a native episode keeps no fixed separation from the other tip: the site is the nearest one from which the
     hand's tool has a clear approach given the tools in the field now, and a start with the other hand's tool at the site still answers."""
@@ -1216,8 +1252,8 @@ def test_a_reset_after_a_cut_and_a_hold_keeps_no_edit_hold_or_pending_input(tmp_
         goal('deactivate', 'right')
         goal('withdraw', 'right')
         goal('exchange', 'left', instrument='brain_retractor')
-        goal('place', 'left', pose=at(pia + 6. * side - 3.5 * axis))
-        goal('move', 'left', pose=at(pia + 6. * side + .5 * axis), speedMmPerSecond=3.)
+        goal('place', 'left', pose=at(pia - 6. * side - 3.5 * axis))
+        goal('move', 'left', pose=at(pia - 6. * side + .5 * axis), speedMmPerSecond=3.)
         goal('hold', 'left')
         worked = view()
         # ``removed`` lists every empty cell, the prepared exposure's included.

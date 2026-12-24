@@ -73,6 +73,7 @@ NOT_YET_NATIVE = 'NOT_YET_NATIVE'
 CONTACT_FORCE_LIMIT = 'CONTACT_FORCE_LIMIT'   # the hand's force or torque cap held the tool (physics/contact.hpp)
 TOOL_CONTACT = 'TOOL_CONTACT'                 # the tool touches anatomy or the other tool
 WORKING_SPACE_BUDGET_S = 1.5   # wall time the two readings of a requested working-space measure may take before it says it was not measured
+TAKE_BACK_MM = 3.   # a ``place`` this near an instrument of its kind left in the field takes it back (grasp.cpp pickupRadiusMm)
 NATIVE_VIEW_FIELDS = frozenset(('removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1'))
 
 
@@ -562,6 +563,7 @@ class NativeEpisodeRunner:
         applied), or False once the episode is stopping. Native commands go to the native mailbox at once. A powered
         press returns only when the world has decided it; ``admitted`` is called with its sequence before that."""
         arrived = time.time() if self._measure_latency and command in ('setGoal', 'episodeAck') else None
+        refusal = None
         if command not in EPISODE_COMMANDS:
             raise ValueError('EPISODE_INVALID: command')
         if command == 'setGoal':
@@ -572,6 +574,7 @@ class NativeEpisodeRunner:
                 if stroke not in ('touch', 'feed') or goal.get('kind') != 'move' or goal.get('apply') is not True:
                     raise ValueError('EPISODE_GOAL_INVALID: stroke')
             payload = {'goal': self._valid_goal(goal), **({'stroke': stroke} if stroke else {})}
+            refusal = self._place_refusal(payload['goal'])
         elif command == 'cancelGoal':
             if payload.get('slot') not in ('left', 'right'):
                 raise ValueError('EPISODE_INVALID: slot')
@@ -612,8 +615,8 @@ class NativeEpisodeRunner:
             if command == 'stopEpisode':
                 self._begin_stop(str(payload.get('reason') or 'Stopped.')[:200], seq)
                 return seq
-            if command in ('setGoal', 'cancelGoal') and self._paused:
-                self._pymail.append((seq, 'refuse', {'command': command, 'reason': 'EPISODE_PAUSED', **payload}, arrived))
+            if command in ('setGoal', 'cancelGoal') and (self._paused or refusal):
+                self._pymail.append((seq, 'refuse', {'command': command, 'reason': 'EPISODE_PAUSED' if self._paused else refusal, **payload}, arrived))
                 self._python_entry(seq)
                 return seq
             if command in ('episodeAck', 'requestView'):
@@ -648,6 +651,15 @@ class NativeEpisodeRunner:
             raise ValueError('PHYSICS_WORLD_UNAVAILABLE: ' + str(physics_world.unavailable_reason()))
         native.validate_goal(goal)    # the native world's own validation: ValueError('EPISODE_GOAL_INVALID: ...')
         return goal
+
+    def _place_refusal(self, goal):
+        """A ``place`` sets an instrument where it is told, without a sweep, so one that brings a withdrawn or newly taken instrument into the field is refused
+        when the instrument would stand inside anatomy or another tool there (``PLACE_OCCUPIED: what``); None otherwise."""
+        publication = self._publication
+        if goal.get('kind') != 'place' or self._paused or self._stop is not None or self._runner is None or publication is None or publication.scene is None:
+            return None
+        inside = publication.place_obstruction(goal['slot'], goal['pose'])
+        return 'PLACE_OCCUPIED: ' + ', '.join(inside) if inside else None
 
     def _native_command(self, command, payload):
         if command == 'setGoal':
@@ -1738,6 +1750,21 @@ class _Publication:
                 'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((named - restored) * 1e3, 1),
                               **({} if axis is None else {'spaceMs': round((time.perf_counter() - named) * 1e3, 1)}),
                               **({} if failure is None else {'spaceError': failure})}}
+
+    def place_obstruction(self, slot, pose):
+        """What the ``slot`` hand's instrument would be inside if set at ``pose``, up to three names, stiff anatomy and tools first. Empty when it would be clear, when the hand
+        is already in the field, or when the pose takes back an instrument left there (which stands where it holds tissue)."""
+        from . import physics_clearance
+        with self.view_lock:
+            world = self._restored_view_world()
+            hand = next(h for h in world.hands() if h['slot'] == slot)
+            grasp = world.grasp
+            if hand['inserted'] or any(not tool['attached'] and tool['instrument'] == hand['instrument'] and math.dist(tool['position'], pose['position']) <= TAKE_BACK_MM
+                                       for tool in (grasp.placed() if grasp is not None else ())):
+                return []
+            contacts = physics_clearance.tool_contacts(self.scene, self.engine.scene, world, slot, 0., pose=pose)
+        inside = sorted((c for c in contacts if c['depthMm'] > 0), key=lambda c: c['kind'] == 'soft')
+        return list(dict.fromkeys(c['what'] for c in inside))[:3]
 
     def _working_space(self, slot, point, axis, data, interrupted):
         """Both readings of ``surgical_freedom`` on a world copy of its own (``data``: the snapshot), within ``WORKING_SPACE_BUDGET_S`` of wall time and

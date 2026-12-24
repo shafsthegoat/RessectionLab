@@ -150,6 +150,11 @@ test('the entry-surface guard is answered with a longer placement until it accep
   assert.equal(r.ok,false);assert.equal(refused.calls.length,1,'a collision is not retried');
   assert.match(r.message,/path crosses the right instrument\. Withdraw the right hand first/);
   assert.match(r.message,/left instrument stays where it was/);
+  // The native world refuses a placement that would start inside anatomy: no farther placement is tried, and the card names what it would be in.
+  const occupied=engine({results:{place:()=>({ok:false,status:'refused',reason:'PLACE_OCCUPIED: Dura (assumed), Vessel (angiography)'})}});
+  const o=await bringToStandoff(occupied.port,'left',plan0,()=>{});
+  assert.equal(o.ok,false);assert.equal(occupied.calls.length,1);
+  assert.match(o.message,/would start inside Dura \(assumed\), Vessel \(angiography\)\. Point at another place and press F\. The left instrument stays where it was\./);
 });
 
 test('every refusal leaves the hand in a definite state and says so, with what to do next',async()=>{

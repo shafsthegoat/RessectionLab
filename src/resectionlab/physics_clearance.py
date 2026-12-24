@@ -361,15 +361,18 @@ def _near_tip(rows, tip, axis):
     return np.array(out).reshape(-1, 7)
 
 
-def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM):
+def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM, *, pose=None):
     """``[{'what', 'part', 'kind', 'class', 'depthMm', 'samples'}]`` nearest first: the material the ``slot`` hand's tool touches or has reached into (``depthMm`` > 0 is a
     reach into it by that much, <= 0 the gap to it, within ``skin_mm``), then the other tools of the field closer than ``skin_mm``. ``part`` is ``tip`` or ``shaft``
-    (a material met by both appears once for each). Read-only, on the world copy."""
+    (a material met by both appears once for each). Read-only, on the world copy. With ``pose`` ({'position', 'quaternion'}) the hand's instrument is read
+    standing there instead of where it is, in the field or not."""
     hand = next(h for h in world.hands() if h['slot'] == slot)
-    if not hand['inserted']:
+    if pose is None and not hand['inserted']:
         return []
-    rows = _tool_solid(world.posed_tool(slot))
-    tip, axis = np.asarray(hand['position'], float), shaft_axis(hand['quaternion'])
+    posed = world.posed_tool(slot) if pose is None else scene.posed_tool(hand['instrument'], pose, float(scene.tool_shape(hand['instrument'])['defaultAperture']))
+    rows = _tool_solid(posed)
+    at = hand if pose is None else pose
+    tip, axis = np.asarray(at['position'], float), shaft_axis(at['quaternion'])
     grid = getattr(world, 'grid', None)
     found = {}
     names = list(getattr(grid, 'material_classes', ())) if grid is not None else []
