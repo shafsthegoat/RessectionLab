@@ -85,6 +85,16 @@ No single stage closes the gate. The two remedies were tried and did not hold: a
 | 10 | 88 | 1,185 | 1,822 | 743 | 3,845 |
 
 - **Ten Resets: over the gate.** From the first of the ten to the last the total grew 134 MiB. At rest after the warm-up and after the last it grew 297 (renderer +218, sidecar +51, GPU +27, main +1). Nearly all of it came with the first two; from the second to the tenth it grew 31. After every Reset the page held the same 794 geometries, 40 textures and 388 MiB of vertex data.
+- **What grows** (memory dumps at rest before the changes below, renderer +157 there). No buffer is allocated anew at a Reset. Garbage enlarges heaps that the process then keeps: the workers' V8 heaps +74 MiB, mostly the wall worker's young heap (1 to 64 MiB on its first cut after the warm-up), and Blink's heap +68 MiB (170 to 238, with 15 MiB live). The GPU process adds 26 MiB of Metal buffers and about 1.6 MiB of its own heap per Reset.
+- **Two approaches, still over the gate.** First, less garbage from the page: the response meter's layout reads and timing entries (`1855fdb4`) and the displacement sweep (`10a63773`, 928 MiB less in 25 s of cutting). Second, a limit of 8 MiB on each half of V8's young heap, not adopted. It passed once and failed on the repeat. Two equal runs differed by 204 MiB, so neither that pass nor the step from 297 to 206 is a proven gain:
+
+| Ten Resets, growth in MiB at rest | all | renderer | GPU | sidecar | main |
+|---|---:|---:|---:|---:|---:|
+| `19bb3546` | 297 | 218 | 27 | 51 | 1 |
+| `efcddd30` with `10a63773`, as shipped | **206** | 162 | 26 | 15 | 3 |
+| the same with the limit | 20 | −20 | 9 | 29 | 2 |
+| the same with the limit, repeated | 224 | 158 | 43 | 23 | 0 |
+
 - **The operation twice in one session** (`8bfdfcb1`, a Reset between, load 3.6 to 4.8): in the second pass the renderer read −37.9, the GPU process −6.5 and main −5.1 MiB/min. They do not grow with the work.
 - **The sidecar fails** at +13.0 MiB/min in that pass: one rise of about 21 MiB during the loaded cuts, then level for 80 s.
 
