@@ -850,9 +850,11 @@ test('a depth ray at a wall places only the faces near it and hits what the whol
   try{
     for(const turn of [0,1,2]){
       const rows={};
-      for(let x=2;x<=16;x++)for(let y=1;y<=14;y++)for(let z=5;z<=11;z++)rows[id(x,y,z)]=[Math.sin(x+turn)*.2,Math.cos(y*turn)*.2,Math.sin(x*y+turn)*.3];
-      atlas.publish(new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],rows,()=>true));
+      for(let x=2;x<=16;x++)for(let y=1;y<=14;y++)for(let z=5;z<=11;z++)rows[id(x,y,z)]=[Math.sin(x+turn)*.2,Math.cos(y*turn)*.2,Math.sin(x*y+turn)*.3+(turn&&x>13?3*turn:0)];
+      const field=new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],rows,()=>true);
+      field.protect([part]);
       for(let k=0;k<25;k++){
+        atlas.publish(field);
         const caster=new THREE.Raycaster(new THREE.Vector3(4+(k*37%100)/10,3+(k*53%90)/10,2),new THREE.Vector3(Math.sin(k)*.3,Math.cos(k)*.3,1).normalize());
         let n=0;
         NativeCorticalMotion.prototype.offsetAt=function(...a){n++;return read.apply(this,a);};
@@ -864,7 +866,7 @@ test('a depth ray at a wall places only the faces near it and hits what the whol
         assert.deepEqual(read_(hits),read_(expected));
       }
     }
-    assert.ok(placed.reduce((a,b)=>a+b)<.5*75*size*size,'most vertices are never placed');
+    assert.ok(placed.reduce((a,b)=>a+b)<.2*75*size*size,'a fold held far from the ray does not make it place the rest: most vertices are never placed');
   }finally{NativeCorticalMotion.prototype.offsetAt=read;geometry.dispose();atlas.dispose();material.dispose();g.dispose();}
 });
 

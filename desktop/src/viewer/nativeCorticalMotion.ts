@@ -175,6 +175,11 @@ export function patchInterior(patch:Patch,rest:Float32Array,triangles:Uint32Arra
   return result;
 }
 
+/** Bucket of a rest position. All three coordinates count: a wall's vertices lie on the scan's planes, so thousands
+ * share one. Thirty bits, which V8 keeps unboxed. */
+const pointKey=(x:number,y:number,z:number)=>
+  (Math.imul(x*65536,0x9E3779B1)^Math.imul(y*65536,0x85EBCA6B)^Math.imul(z*65536,0xC2B2AE35))>>>2;
+
 /** The cells in one of two ascending lists only, or nothing when a list is absent or out of order. A unit's removed cells
  * are the whole opening's; a cut changes a handful of them. */
 export function changedCells(a?:readonly number[],b?:readonly number[]){
@@ -397,7 +402,7 @@ export class NativeCorticalMotion {
   private correctionIn(a:ArrayLike<number>,at:number){
     if(!this.adjusted.size)return;
     const x=a[at],y=a[at+1],z=a[at+2];
-    const entries=this.adjusted.get(Math.trunc(x*65536));
+    const entries=this.adjusted.get(pointKey(x,y,z));
     if(entries)for(let i=0;i<entries.length;i++){
       const row=entries[i];
       if(row.pass===this.pass&&row.p.x===x&&row.p.y===y&&row.p.z===z)return row.d;
@@ -433,7 +438,7 @@ export class NativeCorticalMotion {
     return p.delta;
   }
   private adjust(p:Corner){
-    const key=Math.trunc(p.x*65536);
+    const key=pointKey(p.x,p.y,p.z);
     let entries=this.adjusted.get(key);
     if(!entries)this.adjusted.set(key,entries=[]);
     for(const row of entries)if(row.p.x===p.x&&row.p.y===p.y&&row.p.z===p.z){

@@ -276,7 +276,8 @@ export class NativeDisplacement {
   private followers=new Map<THREE.Mesh,Follower>();
   // Two-cell bins whose moved cells have already bound the followers' vertices around them.
   private movedBins=new Uint8Array(0);
-  private get blockShape(){return this.shape.map(n=>Math.ceil(n/followBlock)+2);}
+  private blocks?:number[];
+  private get blockShape(){return this.blocks??=this.shape.map(n=>Math.ceil(n/followBlock)+2);}
   private blockOf(x:number,y:number,z:number){
     const [,ny,nz]=this.blockShape;
     return ((Math.floor(x/followBlock)+1)*ny+Math.floor(y/followBlock)+1)*nz+Math.floor(z/followBlock)+1;
@@ -376,8 +377,44 @@ export class NativeDisplacement {
     }
     return out;
   }
-  /** Pick the displayed triangles. A run of faces whose resting box, grown by the largest offset, meets the ray is posed
-   * once per publication and then judged by the box it is drawn in. */
+  private offsetBoxes=new Float32Array(0);
+  private offsetRevision=-1;
+  /** The offsets drawn in each block, as boxes that hold zero: one retracted fold does not widen a ray's search
+   * elsewhere. */
+  private blockOffsets(){
+    if(this.offsetRevision===this.revision)return this.offsetBoxes;
+    this.offsetRevision=this.revision;
+    const [bx,by,bz]=this.blockShape,o=this.offsetBoxes.length?this.offsetBoxes.fill(0):this.offsetBoxes=new Float32Array(6*bx*by*bz);
+    const include=(b:number,{x,y,z}:Point)=>{
+      if(x<o[b])o[b]=x;else if(x>o[b+3])o[b+3]=x;
+      if(y<o[b+1])o[b+1]=y;else if(y>o[b+4])o[b+4]=y;
+      if(z<o[b+2])o[b+2]=z;else if(z>o[b+5])o[b+5]=z;
+    };
+    for(const cube of this.cubes.values()){
+      const corners=cube.corners??this.field?.cube(cube.x,cube.y,cube.z);
+      if(corners)for(let k=0,b=6*this.blockOf(cube.x,cube.y,cube.z);k<8;k++)include(b,corners[k]);
+    }
+    this.field?.eachCorrectionAt((p,d)=>include(6*this.blockOf(p.x,p.y,p.z),d));
+    return o;
+  }
+  private readonly swept=new Float32Array(6);
+  /** The resting box at boxes[b] swept through the offsets of the blocks it lies in. */
+  private sweep(boxes:Float32Array,b:number){
+    const offsets=this.blockOffsets(),{swept}=this,size=followBlock;
+    let lx=0,ly=0,lz=0,hx=0,hy=0,hz=0;
+    const at=(k:number)=>size*Math.floor(boxes[b+k]/size);
+    for(let x=at(0);x<=boxes[b+3];x+=size)for(let y=at(1);y<=boxes[b+4];y+=size)for(let z=at(2);z<=boxes[b+5];z+=size){
+      const o=6*this.blockOf(x,y,z);
+      if(!(o>=0&&o<offsets.length))continue;
+      lx=Math.min(lx,offsets[o]);ly=Math.min(ly,offsets[o+1]);lz=Math.min(lz,offsets[o+2]);
+      hx=Math.max(hx,offsets[o+3]);hy=Math.max(hy,offsets[o+4]);hz=Math.max(hz,offsets[o+5]);
+    }
+    swept[0]=boxes[b]+lx;swept[1]=boxes[b+1]+ly;swept[2]=boxes[b+2]+lz;
+    swept[3]=boxes[b+3]+hx;swept[4]=boxes[b+4]+hy;swept[5]=boxes[b+5]+hz;
+    return swept;
+  }
+  /** Pick the displayed triangles. A run of faces whose resting box, swept through the offsets of its blocks, meets the
+   * ray is posed once per publication and then judged by the box it is drawn in. */
   private castRuns(f:Cast,raycast:THREE.Mesh['raycast'],caster:THREE.Raycaster,hits:THREE.Intersection[],attributes:string[]=[]){
     const {mesh}=f,source=mesh.geometry;
     if(source.getAttribute('position')!==f.rest||mesh.matrixWorld.determinant()===0){raycast.call(mesh,caster,hits);return;}
@@ -396,11 +433,12 @@ export class NativeDisplacement {
     const {posed,boxes,drawn,seen,placed}=f as Required<Cast>,to=posed.getAttribute('position') as THREE.BufferAttribute;
     if(f.revision!==this.revision){f.revision=this.revision;f.stamp++;bindProbeBounds(posed,boxes,this.margin);}
     const ray=new THREE.Ray().copy(caster.ray).applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
-    const {start,count}=source.drawRange,total=ids?.length??f.rest.count,end=Math.min(start+count,total),point=new THREE.Vector3(),box=new THREE.Box3();
+    const {start,count}=source.drawRange,total=ids?.length??f.rest.count,end=Math.min(start+count,total),slack=32*2**-23*(Math.max(...this.shape)+1)+1e-5,point=new THREE.Vector3(),box=new THREE.Box3();
     const meets=(b:number,i:number)=>{
       if(!rayMeetsBox(ray,boxes,b,this.margin+1e-5))return false;
       const run=b/6;
       if(seen[run]!==f.stamp){
+        if(this.margin<Infinity&&!rayMeetsBox(ray,this.sweep(boxes,b),0,this.margin*32*2**-23+slack))return false;
         seen[run]=f.stamp;
         box.makeEmpty();
         for(let k=i,last=Math.min(i+runSize,total);k<last;k++){
@@ -446,7 +484,7 @@ export class NativeDisplacement {
   private bindCube(x:number,y:number,z:number,held:Map<number,Cube>){
     const k=this.cubeKey(x,y,z);
     let cube=this.cubes.get(k);
-    if(!cube)this.cubes.set(k,cube={x,y,z,refs:0,at:this.allocate(8),runs:[]});
+    if(!cube){this.cubes.set(k,cube={x,y,z,refs:0,at:this.allocate(8),runs:[]});this.offsetRevision=-1;}
     if(!held.has(k)){held.set(k,cube);cube.refs++;}
     return cube;
   }
