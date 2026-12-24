@@ -236,6 +236,45 @@ def test_every_input_kind_ends_in_one_outcome_under_its_own_sequence(thermal):
     assert (ends(last)[0]['status'], ends(last)[0]['reason']) == ('cancelled', 'reset')
 
 
+def test_a_press_whose_check_fails_still_ends_in_one_refused_outcome_that_names_the_failure(thermal, monkeypatch):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    runner, thread, events, out = run_native(session, identity, child(session))
+    admitted, asked = [], []
+
+    def broken(*args, **kwargs):
+        asked.append(list(admitted))
+        raise KeyError('no solid')
+
+    monkeypatch.setattr('resectionlab.physics_clearance.choose_stroke_native', broken)
+    seq = runner.post('setGoal', admitted=admitted.append,
+                      goal={'kind': 'move', 'slot': 'right', 'stroke': 'touch', 'apply': True, 'speedMmPerSecond': 15.})
+    assert admitted == [seq] and asked == [[seq]]      # the sequence is known before the press is checked
+    ends = lambda: [e for e in events if e['kind'] == 'goal' and e['setSeq'] == seq]  # noqa: E731
+    wait_for(lambda: ends() and any(e['kind'] == 'stroke' and e['inputSeq'] == seq for e in events), 30)
+    answer, = [e['answer'] for e in events if e['kind'] == 'stroke' and e['inputSeq'] == seq]
+    assert answer['status'] == 'refused' and answer['reason'] == 'the engine could not check the stroke'
+    assert answer['clearance']['error'] == "KeyError: 'no solid'"
+    runner.stop('done')
+    thread.join(30)
+    assert [(e['status'], e['reason']) for e in ends()] == [('refused', 'NO_CLEAR_STROKE: the engine could not check the stroke')]
+
+
+def test_a_working_space_measure_that_fails_names_the_exception_in_its_answer(thermal, monkeypatch):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    runner, thread, events, out = run_native(session, identity, child(session))
+
+    def broken(*args, **kwargs):
+        raise ValueError('stale extension')
+
+    monkeypatch.setattr('resectionlab.physics_clearance.surgical_freedom', broken)
+    wait_for(lambda: runner.working_site(None, (11., 10., 0.), None, 'right', 0., touching=True) is not None, 30)
+    found = runner.working_site(None, (11., 10., 0.), None, 'right', 0., touching={'freedomAxis': (0., 0., 1.)})
+    assert found['freedom'] == found['freedomTouchFree'] == {'defined': False, 'notMeasured': 'failed'}
+    assert found['clearance']['spaceError'] == 'ValueError: stale extension' and 'error' not in found
+
+
 def test_a_control_the_native_world_cannot_run_is_an_honest_not_yet_native_outcome(thermal):
     open_session, child = thermal
     session, identity = open_session('s')

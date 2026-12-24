@@ -557,9 +557,10 @@ class NativeEpisodeRunner:
             return publication.working_surface(point, outward, slot, roll, press=press)
         return publication.working_site(found, point, outward, slot, roll)
 
-    def post(self, command, **payload):
+    def post(self, command, *, admitted=None, **payload):
         """Queue one command (EPISODE_COMMANDS); returns the sequence it was assigned (the stream's ``inputSeq`` once
-        applied), or False once the episode is stopping. Native commands go to the native mailbox at once."""
+        applied), or False once the episode is stopping. Native commands go to the native mailbox at once. A powered
+        press returns only when the world has decided it; ``admitted`` is called with its sequence before that."""
         arrived = time.time() if self._measure_latency and command in ('setGoal', 'episodeAck') else None
         if command not in EPISODE_COMMANDS:
             raise ValueError('EPISODE_INVALID: command')
@@ -635,6 +636,8 @@ class NativeEpisodeRunner:
                 return seq
             if self._runner is not None:
                 self._post_native(seq, [{'command': 'cancelGoal', 'slot': payload['goal']['slot'], 'internal': True}], None)
+        if admitted is not None:
+            admitted(seq)
         self._press(seq, payload['goal'], payload['stroke'], arrived)
         return seq
 
@@ -716,8 +719,10 @@ class NativeEpisodeRunner:
     def _press(self, seq, goal, stroke, arrived):
         """A powered stroke whose end the world chooses (its hand's old goal is cancelled already, so the pose the query is given is the
         pose it finds). At one tick boundary the native query checks it from the hand as it is and either posts the move or powers nothing;
-        the reason is then this input's outcome. Runs in the command reader outside the lock, which is taken for one boundary at a time, so
-        no later command overtakes the press and the publisher and a stop never wait behind more than that. An answer the world cannot decide
+        the reason is then this input's outcome. Runs on the sidecar's command reader without the sidecar's lock (the input is already
+        answered) and takes this runner's lock for one boundary at a time, so the publisher and its events wait no longer than that. The
+        reader reads nothing else until the press is decided, which keeps the commands in order: a stop, an acknowledgement or a release
+        sent during the press waits for it (in the fallback also for ``view_lock``, which a Bring search holds). An answer the world cannot decide
         itself, and the reference paths ``stroke-query`` and ``stroke-query-reference``, take the original two steps: ``choose_stroke`` on a
         restored copy, then an ordinary move to the end it chose."""
         from . import physics_clearance
@@ -742,8 +747,8 @@ class NativeEpisodeRunner:
                             self._post_native(seq, [{'command': 'setGoal', 'goal': _native_goal({**goal, 'pose': {
                                 'position': chosen['end'], 'quaternion': list(chosen['quaternion'])}})}], arrived)
                     answer = chosen, why, {'path': 'restored'}
-            except RuntimeError:   # the runner is stopping
-                answer = None
+            except Exception as error:   # the runner is stopping, or the check failed: either way this input gets its outcome
+                answer = None, 'the engine could not check the stroke', {'error': f'{type(error).__name__}: {error}'[:200]}
         chosen, why, report = answer or (None, 'the engine could not check the stroke', {})
         report['mailboxMs'] = round((time.perf_counter() - began) * 1e3, 2)   # what the command reader waited: running ticks and the query
         if chosen:
@@ -1722,14 +1727,16 @@ class _Publication:
             data = self.runner.snapshot() if axis is not None else None
         named = time.perf_counter()
         freedom = {} if axis is None else self._working_space(slot, point, axis, data, interrupted)
+        failure = freedom.pop('error', None)
         return {'status': 'touching', 'contacts': contacts, **freedom,
                 'clearance': {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((named - restored) * 1e3, 1),
-                              **({} if axis is None else {'spaceMs': round((time.perf_counter() - named) * 1e3, 1)})}}
+                              **({} if axis is None else {'spaceMs': round((time.perf_counter() - named) * 1e3, 1)}),
+                              **({} if failure is None else {'spaceError': failure})}}
 
     def _working_space(self, slot, point, axis, data, interrupted):
         """Both readings of ``surgical_freedom`` on a world copy of its own (``data``: the snapshot), within ``WORKING_SPACE_BUDGET_S`` of wall time and
         given up at the next pose check once a goal or a cancel is posted. A measure not finished says so (``notMeasured``): 'budget', 'input', 'busy'
-        (a measure already under way, or a tool switched on) or 'failed'. Nothing else of the episode is touched."""
+        (a measure already under way, or a tool switched on) or 'failed' (with ``error``, the exception). Nothing else of the episode is touched."""
         from . import physics_clearance
         unmeasured = lambda why: {name: {'defined': False, 'notMeasured': why} for name in ('freedom', 'freedomTouchFree')}
         if not self.space_lock.acquire(blocking=False):
@@ -1748,8 +1755,8 @@ class _Publication:
             return {name: physics_clearance.surgical_freedom(self.scene, self.engine.scene, self.space_world, slot, instrument, np.asarray(point, float),
                                                              np.asarray(axis, float), touch_free=touch_free, stop=stop)
                     for name, touch_free in (('freedom', False), ('freedomTouchFree', True))}
-        except Exception:
-            return unmeasured('failed')
+        except Exception as error:
+            return {**unmeasured('failed'), 'error': f'{type(error).__name__}: {error}'[:200]}
         finally:
             self.space_lock.release()
 

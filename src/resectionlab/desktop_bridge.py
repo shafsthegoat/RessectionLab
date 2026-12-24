@@ -2418,18 +2418,35 @@ class BridgeRuntime:
                     _keys(args, {"episodeId", "command", "goal", "slot", "revision", "path", "reason", "fields"})
                     episode_id = _string(args.get("episodeId"), "episodeId", maximum=128)
                     runner = self._episode
-                    sequence = False
+                    sequence, answered = False, []
+
+                    def answer(sequence):
+                        # inputSeq: the mailbox sequence the command was assigned; the episode's goal events and the
+                        # POSE/FIELD frame headers carry the newest one it applied.
+                        answered.append(sequence)
+                        self.emit({"id": request_id, "event": "result",
+                                   "result": {"episodeId": episode_id, "accepted": sequence is not False,
+                                              "inputSeq": None if sequence is False else sequence}})
+
                     if runner is not None and runner.episode_id == episode_id:
                         payload = {key: value for key, value in args.items() if key not in ("episodeId", "command")}
+                        goal = args.get("goal")
                         try:
-                            sequence = runner.post(args.get("command"), **payload)
+                            if getattr(runner, "engine", None) == "native" and isinstance(goal, dict) and "stroke" in goal:
+                                # A powered press waits for tick boundaries while the world chooses its end: not under
+                                # this lock, which the publisher's events take. It is answered as soon as it has its
+                                # sequence, ahead of its own events.
+                                self._lock.release()
+                                try:
+                                    sequence = runner.post(args.get("command"), admitted=answer, **payload)
+                                finally:
+                                    self._lock.acquire()
+                            else:
+                                sequence = runner.post(args.get("command"), **payload)
                         except ValueError as exc:
                             raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
-                    # inputSeq: the mailbox sequence the command was assigned; the episode's goal events and the
-                    # POSE/FIELD frame headers carry the newest one it applied.
-                    self.emit({"id": request_id, "event": "result",
-                               "result": {"episodeId": episode_id, "accepted": sequence is not False,
-                                          "inputSeq": None if sequence is False else sequence}})
+                    if not answered:
+                        answer(sequence)
                     return
                 if operation == "sandboxWorkingSite":
                     # A read of the scene, answered on its own thread: no engine writer, no mailbox, no episode stop.

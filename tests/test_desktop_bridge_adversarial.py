@@ -501,3 +501,39 @@ def test_a_run_id_that_is_a_path_never_leaves_the_run_directory(saved_runs):
     instance, events, case_hash, _run_id, _directory = saved_runs
     outcome = bridge_request(instance, events, "path", "replayTraining", {"caseHash": case_hash, "runId": "../../checkpoint"})
     assert outcome["error"]["code"] == "INVALID_RUN_ID"
+
+
+def test_a_slow_press_is_answered_first_and_holds_no_bridge_lock(runtime):
+    """The publisher's events take the bridge lock: a press that waits for tick boundaries must not hold it. The command
+    reader itself is busy until the press is decided, so what is sent during it is read afterwards, in order."""
+    instance, events = runtime
+    pressing, decided = threading.Event(), threading.Event()
+
+    class Pressing:
+        episode_id, engine = "e", "native"
+
+        def post(self, command, *, admitted=None, **payload):
+            admitted(7)
+            pressing.set()
+            assert decided.wait(5)
+            return 7
+
+        def stop(self, reason):
+            pass
+
+    instance._episode = Pressing()
+    press = {"id": "press", "op": "episodeInput",
+             "args": {"episodeId": "e", "command": "setGoal", "goal": {"stroke": "touch"}}}
+    reader = threading.Thread(target=instance.submit, args=(press,))
+    reader.start()
+    try:
+        assert pressing.wait(3)
+        assert [event["result"] for event in terminal(events, "press")] == [
+            {"episodeId": "e", "accepted": True, "inputSeq": 7}]
+        assert instance._lock.acquire(timeout=1)    # as emit_live does
+        instance._lock.release()
+    finally:
+        decided.set()
+        reader.join(5)
+        instance._episode = None
+    assert len(terminal(events, "press")) == 1
