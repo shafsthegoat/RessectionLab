@@ -279,7 +279,6 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
         for (std::uint32_t r : {1u, 2u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
     }
-    declaredRecovery_ = params_.projectionRevision >= 2;   // archives 11 and 12 carry the recovery speed
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";

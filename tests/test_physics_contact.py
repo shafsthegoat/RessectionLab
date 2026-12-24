@@ -1356,6 +1356,27 @@ def test_recovery_speed_is_bounded_and_archived():
     assert w.contact.parameters()['recoveryMmPerS'] == 2.
 
 
+@pytest.mark.parametrize('aperture', [1, 2])
+@pytest.mark.parametrize('projection', [1, 2, 3])
+def test_a_new_world_under_an_earlier_projection_restores_what_it_saved(monkeypatch, projection, aperture):
+    import struct
+    import test_physics_grasp as grasp
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PROJECTION', str(projection))
+    tool = grasp.jaws(apertureRevision=aperture, gripForceCapN=1., gripStiffnessNPerMm=.1)
+    scene = scene_of((8, 8, 8), tools=[tool])
+    w = native.World(scene, hands(right=(tool['id'], [4., 4., 12.])), 40.)
+    w.tick()
+    saved = w.snapshot()
+    name = struct.pack('<Q', 7) + b'contact'
+    archive, = struct.unpack_from('<I', saved, saved.index(name) + len(name))
+    assert archive == {1: 8 + aperture, 2: 11, 3: 12}[projection]   # each carries the recovery speed
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_PROJECTION')
+    clone = native.World(scene, hands(right=(tool['id'], [4., 4., 12.])), 40.)
+    clone.restore(saved)
+    assert clone.snapshot() == saved and clone.contact.parameters() == w.contact.parameters()
+
+
 def test_contact_archives_reject_invalid_law_and_surface():
     import struct
     w, _ = bone_world(rate=40)
