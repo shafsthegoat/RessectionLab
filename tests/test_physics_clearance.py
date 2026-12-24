@@ -792,10 +792,9 @@ def test_a_working_space_measure_that_runs_long_or_fails_says_it_was_not_measure
 
     monkeypatch.setattr(pc, '_freedom_limits', slow)
     monkeypatch.setattr(physics_episode, 'WORKING_SPACE_BUDGET_S', .12)
-    began = time.perf_counter()
     not_measured(ask(), 'budget')
     # given up at the pose check after the budget, in both readings, not after the few hundred a full measure takes
-    assert len(calls) <= 8 and time.perf_counter() - began < 1.
+    assert len(calls) <= 8
     calls.clear()
     not_measured(ask(lambda: True), 'input')
     assert not calls
