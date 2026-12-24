@@ -99,9 +99,9 @@ When the hand card refuses a cut (for example "a vessel blocks the cutter"),
 the harness does what an operator does: it draws the tip back 2 mm, moves it
 1.5 mm and then 3 mm to a side inside the cavity with the arrow keys, and asks
 again. It does the same when a cut took nothing (`closedLines`). Refusals are
-read from the card. In `--operation` a cut took something when a whole 1 mm cell is
-gone from the drawn field or at least that much tissue (64 sub-samples, 1 mm³) from
-cells left standing in part; in every other session any engine effect row counts. `vesselLimits` keeps the card's words, the place
+read from the card. In `--operation` a cut took something when the card says so
+("Removed about N mm³ of tissue", N at least 1); the engine's counts stay in the row
+and decide nothing. In every other session any engine effect row counts. `vesselLimits` keeps the card's words, the place
 and what became of each line a vessel closed; the vessel is never forced.
 
 A cutting step that removed nothing, or any step that was blocked, fails the
@@ -134,15 +134,18 @@ than 10 mm³ removed under it. `contactStills` keeps the working view before the
 load, under it, after the release, on the return and at the end; each waits for
 a current full-resolution frame and says whether it got one. `release.surface`
 follows the displayed surface where the blade pressed. Every place is a pixel
-of the working view (`visiblePlace`). What happens next is decided by the hand
-card's words, the drawn cut, the drawn bed (below) and how far the tool in view has
-moved and turned, which the driver reads from its displayed pose. A cutter stopped against something on its
+of the working view (`visiblePlace`). What happens next is decided by what an operator sees: the hand
+card's words, the drawn surfaces (the bed below) and how far the tool in view has
+moved and turned, read from the last drawn frame. Uncut tumour is drawn like cortex, so
+the driver does not tell them apart either. It looks for a place only with the cutter withdrawn by
+its own button, since its surface picks see through an instrument. The engine's forces, contact flags,
+counts and answers are kept to check the run (`readings` in the record names both kinds). A cutter stopped against something on its
 way is withdrawn and pointed at the same place once more, as its card says, and then
 2 mm beside it.
 No step ends by the clock alone: a move ends when the tool in view has gone its
-distance or its card says what stops it, a cut when the drawn field shows it, and
+distance or its card says what stops it, a cut when the card says it took 1 mm³, and
 the loaded cuts go on past 60 s until the card has counted the 10 mm³ (120 s at
-most). Every run below through fl43 asked for 30 s; cp4 and the runs from op44 on asked for 60 s, and
+most). The time the cutter is out of the field for a look is left out of the 60 s, not of the 120 s; fewer than 60 s fail the step. Every run below through fl43 asked for 30 s; cp4 and the runs from op44 on asked for 60 s, and
 only those compare in length with the earlier 60 s workload. The cutter is pointed at cut tissue in sight under the hold, and anew after a stroke that
 took nothing, on 11 × 11 rays 1 mm apart; Bring goes to the nearest registered site, up to 4.2 mm
 beside it in an opened trough, so where the card gives that distance the arrow keys steer the tip back over the place pointed at.
@@ -158,9 +161,11 @@ summary says which. The **verification** run, as above, looks for its places
 with ray picks, keeps the stills and reads the bed (about 3 s each; the picture
 stands still meanwhile): on a 29 × 29 grid of rays about 0.55 mm apart round the
 trough, the cut faces drawn more than 2 mm behind the uncut surface, without
-those the retractor hides (`bedInView`, also in each of `contactStills`). The other two add
-`--places-from VERIFICATION_RUN/live.json`: they point at the pixels that run
-chose, without stills or whole-state reads; their only ray picks are the small looks before loaded cuts (longest frame gap 47 ms in t39). With `--record` or the
+those the retractor hides (`bedInView`, also in each of `contactStills`). In the stills after the loaded cuts, after
+release, on the return and at the end the bed is read through the cutter: a check, not what the operator sees at that moment. The other two add
+`--places-from VERIFICATION_RUN/live.json`: the operator's own earlier choice of
+places and of the side the wall was drawn to, made in that run from the card and the
+picture. They repeat that operation without stills, whole-state reads or a reading of the bed; their only ray picks are the small looks before loaded cuts (longest frame gap 47 ms in t39). With `--record` or the
 native recording that is a **film** run; with neither it is the **timed** run,
 and only its rate, backlog, frame, latency and memory rows count.
 
@@ -216,7 +221,8 @@ The same driver on native `a511a20e` (same laws, faster loose-piece step), 60 s:
 | cp5-verify1440, 1440 × 900 | 9 of 9 | 14.8 → 24.5 → 23.9 → 17.8 | 12.3 → 10.4 mN | 50.4 mm³ |
 | cp5-film1440, 1440 × 900 | 9 of 9 | – | 10.4 → 7.3 mN | 42.6 mm³ |
 
-The cut rule above (a whole cell gone, or 1 mm³) was changed after these runs, because of cp5-timed.
+The rules above for what the driver may read, the cut rule among them, are newer than these runs. Of their 89 strokes the cut
+rule counts 82, that 25 mm³ stroke included; on the other seven the card says 0.9 mm³ or less, or that nothing happened.
 
 The four native recordings replayed over the whole hold (2,544 to 3,147 ticks): nothing stiff touches the blade on any tick, and soft
 tissue loads it with 6.7 to 14.2 mN. The bed, by the method of the table below, in mm²:
