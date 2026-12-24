@@ -418,7 +418,7 @@ test('tissue loaded past what it bears is counted from injuryV1 and told to the 
   assert.equal(overloadCells(undefined),0);
   assert.equal(overloadCells({rows:Uint32Array.of(256,0, 16,0, 272,1),width:2}),2,'cause 256 alone or with others');
   const hand=(o)=>({inserted:true,contact:true,active:false,...o});
-  assert.deepEqual(overloadNotes({left:hand({contact:false}),right:hand({})}),[{slot:'right',text:'Pressed past what tissue bears · injury recorded, nothing removed'}]);
+  assert.deepEqual(overloadNotes({left:hand({contact:false}),right:hand({})}),[{slot:'right',text:'Pressed past the modelled tissue limit · injury recorded, nothing removed'}]);
   assert.deepEqual(overloadNotes({left:hand({inserted:false,contact:false,placed:true}),right:hand({active:true})}).map(n=>n.slot),['left']);
   const both=overloadNotes({left:hand({}),right:hand({})});
   assert.deepEqual(both.map(n=>n.slot),['left','right']);

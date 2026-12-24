@@ -1465,7 +1465,7 @@ export function overloadCells(rows: {rows: ArrayLike<number>; width: number} | n
 export function overloadNotes(hands: Record<string, {inserted: boolean; contact: boolean; active: boolean; placed?: boolean}>): {slot: string; text: string}[] {
   const all = Object.entries(hands), blunt = all.filter(([, h]) => h.placed || (h.inserted && h.contact && !h.active));
   const to = blunt.length ? blunt : all.filter(([, h]) => h.inserted);
-  const text = `${blunt.length === 1 ? 'Pressed' : 'A tool pressed'} past what tissue bears · injury recorded, nothing removed`;
+  const text = `${blunt.length === 1 ? 'Pressed' : 'A tool pressed'} past the modelled tissue limit · injury recorded, nothing removed`;
   return (to.length ? to : all).map(([slot]) => ({slot, text}));
 }
 
