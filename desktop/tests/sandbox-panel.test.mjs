@@ -206,6 +206,15 @@ test('a hand card shows what it holds and its last effect, and the effect text r
   assert.equal(find(tree,'small','Left hand last effect'),undefined);
 });
 
+test('a hold taken or let go in place is on the card with the accepted pose, before any new field view',()=>{
+  const c=controller({native:true},{right:{instrument:'brain_retractor',inserted:true}}),drawn=held=>{c.view.episodeDisplay={episodeId:'episode',hands:{right:{grip:false,held,contact:true,contactLimited:false,outcomeClass:null}}};};
+  const card=held=>find(controls(c,[false,0,{loopId:'episode',quantum:17,inputSeq:9,slots:{right:{instrument:'brain_retractor',inserted:true,active:false,grip:false,held}}}]),'small','Right hand holding');
+  drawn(false);
+  assert.match(text(card(true)),/^Holding tissue/);
+  drawn(true);
+  assert.equal(card(false),undefined);
+});
+
 test('Rehearse is unchanged with the Sandbox off: the panel keeps its native controls',()=>{
   const c=controller(),tree=panel(c,{preparedEntry:true});
   assert.ok(!named(tree,'SandboxControls'));

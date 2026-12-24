@@ -265,7 +265,13 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     <div className="surgical-slots sandbox-hands">
     {inspectHidden&&<p role="status" className="surgical-note" aria-label="Inspect cut">{inspectHidden==='none'?'No cut to inspect yet.':'The cut\'s floor is hidden by the narrow opening from every near-axis view. Look from another side.'}</p>}
     {slots.map(slot=>{
-      const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),live=view.episodeDisplay?.hands[slot];
+      const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),drawn=view.episodeDisplay?.hands[slot];
+      const accepted=cardPose?.loopId===nativeId?cardPose:null;
+      const seed=!accepted&&sandbox.native&&nativeId?sandbox.handState(slot):null;
+      const initial=seed?.engine.id===nativeId?seed:null;
+      const card=accepted?.slots[slot]??initial;
+      // A hold taken or let go in place moves nothing, so no new field view need follow: whether the hand holds is the accepted pose's.
+      const live=card?{...drawn,grip:!!card.grip,held:!!card.held}:drawn;
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
       // A placed hold (a retractor held by G, or left in the field) says what the engine has: its load, or no load and what
       // it rests on (POSE revision 3 placedReactionN; the touching answer, from the hand's note or kept while the hand stays there).
@@ -280,10 +286,6 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const line=sandbox.incisionLine,body=view.operativeExposureV1?.bodies?.scalp,scalp=body?{cut:body.cutCount,edges:body.edgeCount}:null;
       const onLine=!!line&&tool?.id==='scalpel'&&hand.inserted&&!!lineCaptured(line,(c.episodeHand(slot)??hand).position,lineSteering.free);
       const lineText=line&&tool?.id==='scalpel'?lineCardText(onLine,incisionProgress(line,scalp?.cut,scalp?.edges)):null;
-      const accepted=cardPose?.loopId===nativeId?cardPose:null;
-      const seed=!accepted&&sandbox.native&&nativeId?sandbox.handState(slot):null;
-      const initial=seed?.engine.id===nativeId?seed:null;
-      const card=accepted?.slots[slot]??initial;
       const shown=card??hand;
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       // What the card says of the force: without the limit flag where only a soft touch raised it (`depthWords`).

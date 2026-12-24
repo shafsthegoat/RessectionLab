@@ -178,7 +178,9 @@ bed into view in four runs of four (1.4 to 1.8 times as much) and part of it wen
 view within 6 s of the release. The result depends on the hand: let back 1 mm too far, the
 wall closes again. A film or timed run does not read the bed: its steps passing is no evidence
 of retraction. The film from op35's places passed 9 of 9 on the second try; in the first the
-driver read the card before its holding line was there and let go. Local evidence:
+hold was good but the card did not say so, and the driver let go: the card took the hold from the
+last drawn field view, and a hold taken in place sends none. It now takes it from the accepted
+pose, and the driver no longer waits for the line. Local evidence:
 `testcases/outputs/sandbox-20261222/l1/runs/fl36/session.mp4` (the operation ends at 3:16)
 and, at 1440 × 900 from op36's places, `runs/fl37/session.mp4` beside it, 9 of 9 on the first try.
 

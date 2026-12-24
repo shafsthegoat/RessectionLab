@@ -664,8 +664,7 @@ async function sandboxSession(ctx) {
   const takeHoldG = async since => {
     await holdKey('KeyG', 120);
     try { await wait(async () => (await goalEnds(since)).some(g => g.slot === 'left' && g.goal === 'hold'), 'hold goal ended', 20000); } catch { /* the caller reads the card */ }
-    await delay_(900);
-    for (const began = Date.now(); !await card('Left', 'holding') && Date.now() - began < 5000;) await delay_(100);   // the card's "Hold taken" comes before its holding line
+    await delay_(900);   // the card renews its forces at most every quarter second; it is not waited for any longer than this
   };
   /** Turn a hand's tool with held keys until `done(quaternion)`, 6 s at most: Q or E rolls it, an arrow with Shift leans its handle that way. */
   const turnTool = async (slot, code, done) => {
