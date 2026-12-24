@@ -191,7 +191,7 @@
 .sandbox-fault p{margin:0;overflow-wrap:anywhere}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
 /* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
-.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:330px;overflow-y:auto;scrollbar-width:thin}
+.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:346px;overflow-y:auto;scrollbar-width:thin}
 .sandbox-hands>*{flex:none}
 .sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35}
 .sandbox-hand{min-width:0;display:grid;gap:2px;padding:4px 6px 5px;border:1px solid #27414a;border-radius:6px}

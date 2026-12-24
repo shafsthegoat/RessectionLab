@@ -323,10 +323,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
             data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
           :line.kind==='spaceAsk'?<button key="spaceAsk" type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`}
-            title="How far this tool can be angled about its tip here; takes about a second" onClick={()=>void sandbox.measureSpace(slot)}>{line.text}</button>
+            title="How far this tool can be angled about its tip here; takes about a second" onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>{line.text}</button>
           :line.kind==='space'?<small key="space" className="sandbox-space"><span role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</span>
             {line.again&&<> <button type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`} title="Measure it again"
-              onClick={()=>void sandbox.measureSpace(slot)}>Again</button></>}</small>
+              onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>Again</button></>}</small>
           :line.kind==='injury'?<small key="injury" className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}
       </div>;
