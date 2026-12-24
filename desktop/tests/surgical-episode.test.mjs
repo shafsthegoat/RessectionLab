@@ -1139,6 +1139,37 @@ test('a powered tool held still against something stiff is explained by the mix 
   assert.deepEqual(meter.summary().commandEvidence[0].classificationEvidence,{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'});
 });
 
+test('a cutting move held by contact for its whole length is explained though the engine reports millionths of a millimetre',()=>{
+  const answer=movedMm=>{
+    const {meter,effect}=nativeMeter('move',{pose:{position:[0,0,2],quaternion:[0,0,0,1]},apply:true});
+    const row={operation:'apply',movedMm,noRemovalReason:'NO_TISSUE_IN_CUTTING_REGION',
+      acceptedHand:{instrument:'cusa',position:[0,0,movedMm],quaternion:[0,0,0,1],active:false,inserted:false}};
+    effect(row);effect({...row,revision:2,status:'partial',contactStop:'CONTACT_FORCE_LIMIT'});
+    return meter.summary().commandEvidence[0];
+  };
+  assert.deepEqual(answer(4.5e-10).classificationEvidence,{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'});
+  assert.equal(answer(4.5e-10).responseEvidence.classification,'no-effect-by-law');
+  assert.equal(answer(.4).classificationEvidence.classification,'unexplained','travel that no frame drew stays a display miss');
+});
+
+test('an apply whose tool the tissue carried within the tick of the next command is explained once that pose is drawn',()=>{
+  const answer=(at,rest={},shown={visible:true,inView:true})=>{
+    const {sender,meter,effect,draw}=nativeMeter('apply');
+    sender.once({kind:'steer',slot:'right',velocityMmPerSecond:[0,0,5]},.4);
+    const acceptedHand={instrument:'cusa',position:[0,0,.02],quaternion:[0,0,0,1],active:false,inserted:true};
+    effect({movedMm:.02,acceptedHand,noRemovalReason:'BELOW_CUTTING_LOAD',...rest});
+    if(at!==null)draw(1,2,{position:[0,0,at],inserted:true},shown);
+    return meter.summary().commandEvidence[0].responseEvidence;
+  };
+  assert.equal(answer(.02).classification,'no-effect-by-law');
+  assert.match(answer(.02).reason,/^BELOW_CUTTING_LOAD: the tissue carried the tool/);
+  assert.equal(answer(null).classification,'unexplained','the pose was never drawn');
+  assert.equal(answer(0).classification,'unexplained','it was drawn somewhere else');
+  assert.equal(answer(.02,{},{visible:false,hidden:'hidden mesh'}).classification,'unexplained','the tool was not on screen');
+  assert.equal(answer(.02,{removedSubSamples:1}).classification,'unexplained','a cut is never explained away');
+  assert.equal(answer(.02,{noRemovalReason:undefined}).classification,'unexplained','the engine gave no reason');
+});
+
 test('a move the engine refused in the same tick does not take the drawn motion from the steer before it',()=>{
   for(const status of ['refused','done']){
     const {sender,meter,effect,draw}=nativeMeter('steer',{velocityMmPerSecond:[0,0,5]});

@@ -823,6 +823,14 @@ export class EpisodeResponseMeter {
       // NO_ELECTRODE_HEAT_DELIVERED with the forceps inactive). With no drawable travel or other change that is the reason.
       const undelivered=kind==='apply'&&engineEffects.length>0&&
         engineEffects.every(effect=>!physicalEffect(effect)&&!!effect.noRemovalReason)&&engineEffects[0].noRemovalReason;
+      // The same apply where the tissue carried its tool a little, which nobody asked for, and the hand's next command arrived within
+      // the tick: the pose that shows the travel already names that command. Only if the first completed frame of it has the tool there.
+      const last=engineEffects.at(-1),carriedFrame=this.native&&kind==='apply'&&next&&last?.acceptedHand&&last.revision!=null&&
+        engineEffects.every(effect=>!physicalEffect({...effect,movedMm:0,rotated:false})&&!!effect.noRemovalReason)&&
+        fenced.find(f=>f.at>=s.at&&f.poseRevision>=last.revision!);
+      const carriedPose=carriedFrame&&this.poses.get(carriedFrame.poseRevision)?.pose,carriedHand=carriedPose&&carriedPose.slots[slot];
+      const carried=!!carriedHand&&carriedPose.inputSeq>=next!.seq&&carriedFrame.slots?.[slot]?.visible===true&&
+        !toolMoved(carriedFrame.slots[slot],carriedHand)&&(carriedFrame.poseRevision>last!.revision!||!toolMoved(last!.acceptedHand!,carriedHand));
       // A12: an input the user followed at once by a stop (Reset, leaving): the episode ended before applying it,
       // so it has neither an effect row nor a goal outcome. It was cancelled by that stop.
       const stoppedBefore=this.native&&!engineEffects.length&&!outcome&&
@@ -838,8 +846,11 @@ export class EpisodeResponseMeter {
       const steerOutside=steerFrames.length>0&&steerFrames.every(f=>f.slots![slot].hidden==='tip off screen'&&f.slots![slot].inView===false);
       const parkedHidden=this.native&&!!before&&!before.inserted&&engineEffects.some(e=>e.acceptedHand)&&
         engineEffects.every(e=>!e.acceptedHand?.inserted)&&fenced.some(f=>f.at>=s.at&&f.slots?.[slot]?.hidden==='hidden mesh');
+      // Contact held the tool through every tick of the input. A cutting tool also says each tick why it removed nothing, and is
+      // pushed a few millionths of a millimetre: neither is a change that could be drawn.
       const stopped=this.native&&engineEffects.length>0&&engineEffects.some(e=>e.contactStop==='CONTACT_FORCE_LIMIT')&&
-        engineEffects.every(e=>(e.contactStop==='CONTACT_FORCE_LIMIT'||!!e.noEffectReason)&&!physicalEffect(e)&&(!e.acceptedHand||!!before&&sameHand(e.acceptedHand,before)));
+        engineEffects.every(e=>(e.contactStop==='CONTACT_FORCE_LIMIT'||!!e.noEffectReason||!!e.noRemovalReason)&&!physicalEffect(e)&&
+          (!e.acceptedHand||!!before&&!toolMoved(e.acceptedHand,before)&&e.acceptedHand.active===before.active&&e.acceptedHand.inserted===before.inserted));
       // A tool the engine already had at its target: contact pushed it a few micrometres and it never came nearer, so there is nothing to see.
       const goalPose=s.goal?.pose,offTarget=(hand:EpisodeFrameSlot)=>Math.hypot(...goalPose!.position.map((v,j)=>v-hand.position[j]));
       const atTarget=this.native&&!!goalPose&&!!before&&engineEffects.some(e=>e.noEffectReason==='TARGET_ALREADY_REACHED')&&
@@ -851,6 +862,7 @@ export class EpisodeResponseMeter {
         stopped?{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'}:
         !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
         !observedEffect&&undelivered?{classification:'no-effect-by-law',reason:undelivered}:
+        carried?{classification:'no-effect-by-law',reason:last!.noRemovalReason+': the tissue carried the tool, drawn where it went under the next command'}:
         grip?{classification:'applied',reason:`the engine ${kind==='hold'?'took the hold':'let the hold go'} without moving the tool, and the hand card says so in a completed frame`}:
         outsideView?{classification:'outside-view',reason:'the accepted POSE and the installed hand agree, and the tool lies outside the view (tip off screen)'}:
         stoppedBefore?{classification:'cancelled',reason:'EPISODE_STOPPED: the session stopped (Reset or leave) before the engine applied it'}:
