@@ -681,7 +681,7 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
   const memory = session.memory ?? {};
   const kinds = ['renderer', 'gpu', 'main', 'sidecar'].filter(k => memory[k]);
   const memoryOutside = kinds.some(k => memory[k].slopeMiBPerMin > limits.memorySlopeMiBPerMin);
-  add('memory', 'No unbounded memory growth', `slope ≤ ${limits.memorySlopeMiBPerMin} MiB/min per process, first 30 s left out, at least ${limits.memoryMinSpanS} s measured`,
+  add('memory', 'No unbounded memory growth', `physical footprint of each process: slope of its lowest point in each 30 s ≤ ${limits.memorySlopeMiBPerMin} MiB/min, first 30 s left out, at least ${limits.memoryMinSpanS} s measured`,
     memory.spanS >= limits.memoryMinSpanS && kinds.length ? decide(true, memoryOutside) : memoryOutside ? 'FAIL' : 'NOT MEASURED',
     `${fmt(memory.spanS)} s: ` + (kinds.map(k => `${k} ${fmt(memory[k].slopeMiBPerMin)} MiB/min (${fmt(memory[k].startMiB)} → ${fmt(memory[k].endMiB)})`).join('; ') || 'no samples'), note);
   for (const persistence of session.persistence ?? []) add(persistence.id, persistence.gate, persistence.target, persistence.status, persistence.measured);
@@ -735,7 +735,7 @@ const GATE_SHORT = {
   'input-accounting': ['Input accounting', 'no lost, no unexplained'],
   'input-accounting-tip': ['Input accounting, tip in view (A3)', 'no lost, no unexplained'],
   'stale-geometry': ['Stale geometry', 'zero frames'],
-  memory: ['Memory', '≤ 10 MiB/min per process, ≥ 120 s'],
+  memory: ['Memory', 'physical footprint per process, lowest point of each 30 s: ≤ 10 MiB/min, ≥ 120 s'],
   'persistence-removal': ['Removal kept at A', 'count and cells not fewer'],
   'persistence-hold': ['Hold kept', 'same hold cells'],
   'persistence-liquid': ['Liquid ledger', 'present at both ends'],
