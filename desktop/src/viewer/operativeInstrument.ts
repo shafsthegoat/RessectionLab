@@ -258,14 +258,12 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
         metalwork(frame,blade,bevel);
       }
     }else if(form==='paddle-strip'){
-      // Each strip is its cover's own cross-section, cut where it meets its neighbour, with a square end as the blade's edge.
-      const section=new THREE.Shape(),half=Math.asin(.5/r);
-      section.absarc(0,0,r,Math.PI/2-half,Math.PI/2+half,false);section.absarc(0,0,r,Math.PI*1.5-half,Math.PI*1.5+half,false);
-      const strip=new THREE.ExtrudeGeometry(section,{depth:length,bevelEnabled:false,curveSegments:16});
-      strip.translate(0,0,-length/2);strip.rotateX(Math.PI/2);
-      // The two faces are lit as one flat plate, so the six strips read as a blade and not as rods.
-      const at=strip.getAttribute('position'),normal=strip.getAttribute('normal');
-      for(let j=0;j<at.count;j++)if(Math.abs(normal.getX(j))<.999&&Math.abs(normal.getY(j))<.5)normal.setXYZ(j,0,0,Math.sign(at.getZ(j)));
+      // The cover is a row of round rods 1 mm apart. Each is drawn flat-faced across its width, with the rod's own rounded end, so that
+      // together they are one plate of the solid's outer size. Its faces and side edges lie up to 0.22 mm outside the round rods.
+      const profile=new THREE.Shape();
+      profile.absarc(length/2,0,r,-Math.PI/2,Math.PI/2,false);profile.absarc(-length/2,0,r,Math.PI/2,Math.PI*1.5,false);
+      const strip=new THREE.ExtrudeGeometry(profile,{depth:2*r,bevelEnabled:false,curveSegments:8});
+      strip.translate(0,0,-r);strip.applyMatrix4(new THREE.Matrix4().makeBasis(yAxis,new THREE.Vector3(0,0,1),new THREE.Vector3(1,0,0)));
       metalwork(frame,strip,steel);
     }else if(form==='guard-post'||form==='guard-foot'){
       solid(frame,r,length,ceramic);

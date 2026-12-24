@@ -48,7 +48,9 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
             vertex.fromBufferAttribute(positions,j).applyMatrix4(mesh.matrixWorld);
             if(segment.distanceSq()===0)nearest.copy(segment.start);
             else segment.closestPointToPoint(vertex,true,nearest);
-            assert(vertex.distanceTo(nearest)<=radiusMm+2e-5,tool.id+' '+frame.name+' must fit the checked profile');
+            // The blade's strips are one flat plate, square across a round cover: no more than the cover's radius to each side.
+            const reach=tool.physicalProfile.parts[i]==='paddle-strip'?Math.SQRT2*radiusMm:radiusMm;
+            assert(vertex.distanceTo(nearest)<=reach+2e-5,tool.id+' '+frame.name+' must fit the checked profile');
           }
           if(['blade-heel','blade-point','scissor-edge'].includes(tool.physicalProfile.parts[i])){
             const indices=mesh.geometry.index, p=new THREE.Vector3(),q=new THREE.Vector3(),r=new THREE.Vector3();
@@ -63,7 +65,7 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
         });
         // These forms share the cover's shape, so they are drawn as wide as what tissue meets, in both directions.
         const form=tool.physicalProfile.parts[i];
-        if(!ghost&&['paddle-strip','flat-handle','motor-handpiece','ultrasonic-handpiece','driver-grip'].includes(form)){
+        if(!ghost&&['flat-handle','motor-handpiece','ultrasonic-handpiece','driver-grip'].includes(form)){
           const inFrame=frame.matrixWorld.clone().invert(),box=new THREE.Box3(),vertex=new THREE.Vector3();
           frame.traverse(mesh=>{
             if(!mesh.isMesh)return;
@@ -76,6 +78,16 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
         // The requested-pose ghost draws the working part only; the proximal assembly keeps an empty named frame.
         if(ghost&&GHOST_HIDDEN_FORMS.has(tool.physicalProfile.parts[i]))assert.equal(vertices,0);
         else assert(vertices>0);
+      }
+      // The strips together are one plate of the solid's outer size, flat-faced with one rounded edge at each end.
+      const strips=cover.map((c,i)=>[c,group.children[i]]).filter(([,frame])=>frame.name==='instrument:paddle-strip');
+      if(strips.length){
+        const drawn=new THREE.Box3(),solid=new THREE.Box3();
+        for(const [{a,b,radiusMm},frame] of strips){
+          drawn.expandByObject(frame,true);
+          for(const end of [a,b])solid.union(new THREE.Box3().setFromCenterAndSize(new THREE.Vector3(...end),new THREE.Vector3().setScalar(2*radiusMm)));
+        }
+        assert(drawn.min.distanceTo(solid.min)<1e-6&&drawn.max.distanceTo(solid.max)<1e-6,tool.id+' blade must have the solid\'s outer size');
       }
     }
   }
