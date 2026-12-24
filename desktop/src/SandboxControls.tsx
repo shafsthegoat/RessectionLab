@@ -297,7 +297,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
         injury:sandbox.handNote(slot+':injury')?.text??null,effect:note,selected:c.slot===slot});
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
-        <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>c.selectSlot(slot)}
+        <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>{c.selectSlot(slot);focusPad();}}
           title={(c.slot===slot?'Selected · Tab takes the other hand':'Take this hand (Tab)')+' · '+model.tool}>
           <strong>{slot} hand</strong><span>{model.tool}</span>
         </button>
@@ -310,7 +310,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
               onClick={()=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot});focusPad();}}>Let go<kbd>L</kbd></button>}
             <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!shown.inserted||!running||working||sandbox.pausing||changing}
               title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
-              onClick={()=>c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'})}>Withdraw</button>
+              onClick={()=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'});focusPad();}}>Withdraw</button>
             <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!shown.instrument||!running||working||sandbox.pausing||changing||live?.grip||live?.held}
               title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
               onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
