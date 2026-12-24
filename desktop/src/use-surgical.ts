@@ -1068,7 +1068,6 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,yielding:reply.yielding??null,snappedMm:reply.snappedMm??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
     return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
   }
-  /** A hand the engine stopped at contact says what it is stopped on (the world's contact report has flags, not materials): the touching query on a copy of the world. */
   /** Ask the engine what the hand is touching, and with `space` (the user's request) the working space about its axis at its tip; what it names is kept under the pose asked in. */
   async function askTouching(owner:EpisodeOwner,slot:string,space=false){
     const ask=current.current.api?.sandboxWorkingSite,hand=handNow(owner,slot);
@@ -1093,6 +1092,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const owner=episode.current,hand=owner?handNow(owner,slot):null;
     return found&&hand&&!toolMoved(found,hand.position,shaftAxis(hand),.8)?found:null;
   }
+  /** A hand the engine stopped at contact says what it is stopped on (the world's contact report has flags, not materials): the touching query on a copy of the world. */
   async function nameContact(owner:EpisodeOwner,slot:string,resting=false){
     const now=performance.now(),held=handNow(owner,slot);
     // A tool at rest is not asked about while a tool is being changed or brought, or while it is switched on.
