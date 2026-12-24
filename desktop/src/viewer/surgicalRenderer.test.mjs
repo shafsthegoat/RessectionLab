@@ -73,7 +73,7 @@ test('a tool that holds tissue stays solid beside the working point; one that ho
     r.surgicalInteraction={...input,selectedSlot,view:{...input.view,slots,episodeDisplay:{hands:{left:{...none,...left},right:none}}}};
     r.fadeOccludingTools(479,598);
     const materials=[];r.surgicalSlots.get('left').group.traverse(o=>{if(o.isMesh)materials.push(...[o.material].flat());});
-    assert.ok(materials.every(m=>m.stencilWrite&&m.stencilZPass===THREE.ReplaceStencilOp),'the tool marks its samples for the moved bodies');
+    assert.ok(materials.every(m=>m.stencilWrite&&m.stencilZPass===THREE.ReplaceStencilOp),'the tool marks its samples for the folded dura flap');
     return Math.max(...materials.map(m=>m.transparent?m.opacity:1));
   };
   const order=()=>{const all=new Set();r.surgicalSlots.get('left').group.traverse(o=>{if(o.isMesh)all.add(o.renderOrder);});return [...all];};

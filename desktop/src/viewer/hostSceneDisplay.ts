@@ -49,10 +49,10 @@ export function presentParkedTool(group: THREE.Object3D, parked: boolean, _surge
   group.visible = !parked;
 }
 
-/** An exposure body moved off its rest pose (a folded dura or scalp flap, a parked bone flap) is no obstacle in the engine, so it never hides an
- * instrument. Of the opaque meshes the instruments are drawn after every real obstacle, which still hides them by depth, and mark their
- * samples in the microscope target's stencil; the moved bodies are drawn last and leave the marked samples as they are. */
-const INSTRUMENT_ORDER = 1, MOVED_BODY_ORDER = 2, INSTRUMENT_STENCIL = 1;
+/** The folded dura flap is no obstacle in the engine and shafts cross it at the opening, so it never hides an instrument. Of the opaque meshes
+ * the instruments are drawn after everything else, which still hides them by depth, and mark their samples in the microscope target's
+ * stencil; the dura flap is drawn last and leaves the marked samples as they are. */
+const INSTRUMENT_ORDER = 1, DURA_FLAP_ORDER = 2, INSTRUMENT_STENCIL = 1;
 export function markInstrument(group: THREE.Object3D) {
   group.traverse((object) => {
     const mesh = object as THREE.Mesh;
@@ -62,7 +62,7 @@ export function markInstrument(group: THREE.Object3D) {
   });
 }
 export function yieldToInstruments(mesh: THREE.Mesh) {
-  mesh.renderOrder = MOVED_BODY_ORDER;
+  mesh.renderOrder = DURA_FLAP_ORDER;
   Object.assign(mesh.material, {stencilWrite: true, stencilRef: INSTRUMENT_STENCIL, stencilFunc: THREE.NotEqualStencilFunc});
 }
 

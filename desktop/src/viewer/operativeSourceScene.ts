@@ -871,7 +871,7 @@ export class OperativeSourceScene {
     const geometry = geometryOf(part.positions.slice(), part.normals.slice(), part.indices.slice(), true);
     geometry.setAttribute('finishRestOffset', new THREE.BufferAttribute(new Float32Array(part.positions.length), 3).setUsage(THREE.DynamicDrawUsage));
     const piece = this.piece(geometry, layer, kind, role, cells, 'head');
-    yieldToInstruments(piece.mesh);
+    if (kind === 'dura') yieldToInstruments(piece.mesh);
     // Ownership is a source ID, independent of the compacted array of remaining poses.
     // Reconstruct the original footprint on cold reopen so clipping matches continued practice.
     const sources = body.removedCells?.length ? body.cells.concat(body.removedCells) : body.cells;
