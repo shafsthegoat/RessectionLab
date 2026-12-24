@@ -1,4 +1,4 @@
-/** User Timing entries consumed by the hidden episode harness. Entry timestamps share the long-task clock. */
+/** Spans for the hidden episode harness (`fieldStages`), on the clock of its frames and long tasks. */
 export type EpisodeFieldSpan = {
   episodeId?: string;
   revision?: number;
@@ -19,9 +19,7 @@ export function episodeFieldTimingEnabled() {
 
 export function measureEpisodeField(stage: string, start: number, detail: EpisodeFieldSpan = {}) {
   if (!episodeFieldTimingEnabled()) return;
-  const name = 'episode-field:' + stage;
-  performance.measure(name, {start, end: performance.now(), detail});
-  performance.clearMeasures(name);
+  (globalThis as {__episodeHarness?: {fieldStages: object[]}}).__episodeHarness?.fieldStages.push({stage, at: start, ms: performance.now() - start, ...detail});
 }
 
 /** Time driver submission of uploads in the hidden verifier using the same clock as its frame and task spans. */

@@ -7,9 +7,6 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   document.documentElement.dataset.episodeHarness='';
   const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())h.longTasks.push({at:e.startTime,ms:e.duration});});
   observer.observe({type:'longtask'});
-  const fields=new PerformanceObserver(list=>{for(const e of list.getEntries())if(e.name.startsWith('episode-field:'))
-    h.fieldStages.push({stage:e.name.slice(14),at:e.startTime,ms:e.duration,...e.detail});});
-  fields.observe({type:'measure'});
   // A hold the engine ended by itself (lost material, clamp force), as the renderer receives it.
   window.resectionApi?.onEvent?.(e=>{if(e?.event==='live'&&e.live?.kind==='holdEnded')h.holdsEnded.push({at:performance.now(),episodeId:e.id,slot:e.live.slot,reason:e.live.reason});});
   document.addEventListener('surgical-accepted-pose',e=>{
@@ -23,11 +20,14 @@ const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episod
   });
   // Read the actual committed DOM before submission's matching GPU fence.
   // Progress messages and unmounted/occluded-by-scroll rows are not evidence.
+  // The ancestors that can cut a row off, found once a row: asking every ancestor on every frame made most of the page's DOM garbage.
+  const clips=new WeakMap(),clipping=node=>{let list=clips.get(node);if(!list){clips.set(node,list=[]);
+    for(let p=node.parentElement;p;p=p.parentElement)if(getComputedStyle(p).overflowY!=='visible')list.push(p);}return list;};
   const shown=node=>{
     if(!node?.checkVisibility({visibilityProperty:true,opacityProperty:true}))return false;
     const r=node.getBoundingClientRect();
     if(r.width<=0||r.height<=0||r.bottom<=0||r.top>=innerHeight||r.right<=0||r.left>=innerWidth)return false;
-    for(let p=node.parentElement;p;p=p.parentElement)if(p.scrollHeight>p.clientHeight&&getComputedStyle(p).overflowY!=='visible'){
+    for(const p of clipping(node))if(p.scrollHeight>p.clientHeight){
       const b=p.getBoundingClientRect();
       if(r.bottom<=b.top||r.top>=b.bottom)return false;
     }
