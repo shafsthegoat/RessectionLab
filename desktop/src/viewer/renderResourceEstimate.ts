@@ -28,7 +28,7 @@ export function geometryBufferBytes(geometries:Iterable<THREE.BufferGeometry>):n
   return counter.bytes;
 }
 export function renderTargetBytes(target:THREE.WebGLRenderTarget):number {
-  const bytes=(type:THREE.TextureDataType)=>type===THREE.FloatType||type===THREE.UnsignedIntType||type===THREE.UnsignedInt248Type?4:type===THREE.HalfFloatType||type===THREE.UnsignedShortType?2:1;
+  const bytes=(type:THREE.TextureDataType)=>type===THREE.FloatType||type===THREE.UnsignedIntType?4:type===THREE.HalfFloatType||type===THREE.UnsignedShortType?2:1;
   const channels=(format:number)=>format===THREE.RedFormat?1:format===THREE.RGFormat?2:format===THREE.RGBFormat?3:4;
   const color=target.textures.reduce((sum,texture)=>sum+bytes(texture.type)*channels(texture.format),0);
   const depth=target.depthBuffer?(target.depthTexture?bytes(target.depthTexture.type):4):0;

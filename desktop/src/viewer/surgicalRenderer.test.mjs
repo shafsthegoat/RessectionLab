@@ -73,16 +73,12 @@ test('a tool that holds tissue stays solid beside the working point; one that ho
     r.surgicalInteraction={...input,selectedSlot,view:{...input.view,slots,episodeDisplay:{hands:{left:{...none,...left},right:none}}}};
     r.fadeOccludingTools(479,598);
     const materials=[];r.surgicalSlots.get('left').group.traverse(o=>{if(o.isMesh)materials.push(...[o.material].flat());});
-    assert.ok(materials.every(m=>m.stencilWrite&&m.stencilZPass===THREE.ReplaceStencilOp),'the tool marks its samples for the folded dura flap');
     return Math.max(...materials.map(m=>m.transparent?m.opacity:1));
   };
-  const order=()=>{const all=new Set();r.surgicalSlots.get('left').group.traverse(o=>{if(o.isMesh)all.add(o.renderOrder);});return [...all];};
   assert.equal(drawn({}),.2,'nothing held: the tool in front of the working point is faint');
-  assert.deepEqual(order(),[0],'a faint tool is drawn before the fluid coats');
   for(const hold of [{held:true},{grip:true},{placed:true}])assert.equal(drawn(hold),1,JSON.stringify(hold));
   assert.equal(drawn({}),.2,'let go: faint again');
   assert.equal(drawn({},'left'),1,'the selected hand is never faint');
-  assert.deepEqual(order(),[1],'a solid tool is drawn after every obstacle');
 });
 test('scene navigation pointer uses accepted capsules and stays hidden when withdrawn from the operative field',()=>{
   const r=renderer(),input=interaction(),id='navigation_pointer';

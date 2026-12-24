@@ -651,7 +651,6 @@ test('the source scene replaces the voxel layers, moves a flap and resolves pick
   scene.update(view(lift, block));
   const flap = scene.group.getObjectByName('source-flap:skin');
   assert.ok(flap?.visible && !scene.group.getObjectByName('source-surface:skin').visible);
-  assert.ok(scene.picks.every((m) => !m.material.stencilWrite && m.renderOrder < 1), 'a moved scalp flap hides an instrument by depth, like every obstacle');
   const z = flap.geometry.getAttribute('position').array;
   // Flap vertices moved 5 mm outward (the slab is lifted rigidly).
   for (let v = 0; v < z.length / 3; v++) assert.ok(Math.abs(z[3 * v + 2] - 17.4) < 1e-3 || z[3 * v] < 11.5, `vertex ${v}`);
@@ -789,7 +788,6 @@ test('accepted drilling opens both source tables and their picks, with fixed and
   update(larger,3);
   const flapWall = scene.group.getObjectByName('source-drilled-wall:flap');
   assert.ok(flapWall && flapWall.material.userData.cutFace === 'bone');
-  assert.ok([flapWall, scene.group.getObjectByName('source-flap:skullOuter')].every((m) => !m.material.stencilWrite && m.renderOrder === 0), 'a parked bone flap hides an instrument by depth');
   const flapRest = flapWall.matrixWorld.clone(), fixedRest = scene.group.getObjectByName('source-drilled-wall:fixed').matrixWorld.clone();
   assert.equal(pick('source-fixed:skullOuter',7.6,7.6),null);
   assert.equal(pick('source-flap:skullOuter',14.6,7.6),null);
@@ -931,9 +929,6 @@ test('the source scene draws the dural cut edge and moves it with the reflected 
   const flapEdge = scene.group.getObjectByName('source-kerf-wall:dura:flap'), fixedEdge = scene.group.getObjectByName('source-kerf-wall:dura:fixed');
   assert.ok(flapEdge?.visible && fixedEdge?.visible);
   assert.equal(flapEdge.material.userData.cutFace, 'dura');
-  // Only the folded leaf is drawn last and leaves out the samples an instrument marked; the dura at rest hides an instrument.
-  assert.deepEqual(scene.picks.filter((m) => m.material.stencilWrite && m.renderOrder === 2 && m.material.stencilFunc === THREE.NotEqualStencilFunc).map((m) => m.name).sort(),
-    ['source-flap:dura', 'source-kerf-wall:dura:flap']);
   const total = fixedEdge.geometry.getAttribute('cutTotal').array;
   assert.ok(Math.abs(total[0] - 0.7) < 1e-5, 'the asset thickness is drawn');
   // The flap's edge rides 4 mm up with the reflected leaf.

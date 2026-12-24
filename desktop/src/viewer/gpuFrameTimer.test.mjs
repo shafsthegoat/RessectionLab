@@ -29,8 +29,7 @@ test('GPU allocation estimates count distinct attribute uploads, deduplicate sha
   assert.equal(geometryBufferBytes([a,b]),data.byteLength+data.subarray(0,9).byteLength);
   b.setAttribute('position',a.getAttribute('position'));assert.equal(geometryBufferBytes([a,b]),data.byteLength);
   const target=new THREE.WebGLRenderTarget(10,20,{type:THREE.HalfFloatType,depthBuffer:true});target.depthTexture=new THREE.DepthTexture(10,20,THREE.UnsignedIntType);
-  assert.equal(renderTargetBytes(target),10*20*(8+4));
-  target.depthTexture.type=THREE.UnsignedInt248Type;assert.equal(renderTargetBytes(target),10*20*(8+4),'24-bit depth and 8-bit stencil share four bytes');target.dispose();a.dispose();b.dispose();
+  assert.equal(renderTargetBytes(target),10*20*(8+4));target.dispose();a.dispose();b.dispose();
 });
 
 test('frame counters re-read shared interleaved and replaced attributes on each generation',()=>{

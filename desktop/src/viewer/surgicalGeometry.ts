@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import {movedDestinations} from './nativeWorld.ts';
-import {markInstrument} from './hostSceneDisplay.ts';
 import {annularInstrumentShell,checkedCusaShaft,operativeInstrument} from './operativeInstrument.ts';
 import type {SurgicalTool,SurgicalSlot} from '../surgical-types';
 function cusaTipKey(slot:SurgicalSlot){
@@ -55,11 +54,6 @@ export function updateSurgicalToolAnimation(group:THREE.Group,sourceSeconds:numb
 }
 /** Generic research geometry, tip at local origin and working axis along +Z. */
 export function surgicalToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false,selectiveCusa=false){
-  const group=toolMesh(tool,slot,ghost,selectiveCusa);
-  if(!ghost)markInstrument(group);
-  return group;
-}
-function toolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost:boolean,selectiveCusa:boolean){
   if(tool.id==='brain_retractor'&&slot.parameters.planarBladeContactRevision===1&&slot.planarBladeGeometry)return planarBladeToolMesh(tool,slot,ghost);
   if(tool.physicalProfile&&slot.contactGeometry?.length===tool.physicalProfile.parts.length){
     const group=operativeInstrument(tool,slot,ghost,selectiveCusa&&checkedCusaShaft(tool,slot));
