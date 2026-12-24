@@ -38,7 +38,7 @@ Both columns are from the build of December 24 (commit `e392dea0`, failure revis
 | Place and angle | 1050×720 | 1440×900 | Met at the end |
 | --- | --- | --- | --- |
 | C1, down the corridor | not reached, 4.61 mm, 10 N | not reached, 5.52 mm, 10 N | vein at the tip |
-| C1, leaned 60° | reached, 1.68 mm | reached, 0.69 mm | vein and tumour rim |
+| C1, leaned 60° | reached, 1.68 mm | reached, 0.69 mm | vein and tumour rim; overload injury recorded at 1050×720 |
 | P2, down the corridor | reached, 0.70 mm | reached, 0.65 mm | assumed dura and cortex at the tip |
 | P2, leaned toward the rim | turn stops 9° short, tip 1.7 mm (see below) | turn stops 10° short, tip 2.36 mm | skull bone against the shaft stops the turn (after the feed the 1440×900 card names the vein there); overload injury recorded |
 
