@@ -135,6 +135,16 @@ void Soft::save(Writer& w) const {
             w.u64(R.pending.ids.size());
             for (auto gid : R.pending.ids) w.i64(gid);
         }
+        if (params_.failureRevision >= 7) {
+            w.boolean(R.support.has_value());
+            if (R.support) w.vec3(*R.support);
+            w.u64(R.leaving.size());
+            for (const auto& entry : R.leaving) {
+                w.i64(entry.gid);
+                w.u32(static_cast<std::uint32_t>(entry.age));
+                w.boolean(entry.out);
+            }
+        }
     }
 }
 
@@ -145,7 +155,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
-        if (params.failureRevision < 2 || params.failureRevision > 6 || version < 9 || (version > 17 && version != 19 && version != 20))
+        if (params.failureRevision < 2 || params.failureRevision > 7 || version < 9 || (version > 17 && version != 19 && version != 20))
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
     }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
@@ -376,6 +386,16 @@ void Soft::load(Reader& r, std::uint32_t version) {
                 R.pending.ids.push_back(gid);
             }
         }
+        R.leaving.clear();
+        R.support.reset();
+        if (params.failureRevision >= 7 && r.boolean()) R.support = r.vec3();
+        if (params.failureRevision >= 7)
+            for (auto n = r.count(13); n; --n) {
+                const auto gid = r.i64();
+                const auto age = r.u32();
+                if (age > static_cast<std::uint32_t>(Impl::LEAVE) || (!R.leaving.empty() && gid <= R.leaving.back().gid)) invalid("leaving element");
+                R.leaving.push_back({gid, static_cast<std::int32_t>(age), r.boolean()});
+            }
         if (R.automatic) {
             // Auto regions admit only populated elements and the grid can only lose material.
             R.candidates.clear();

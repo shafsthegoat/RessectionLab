@@ -254,7 +254,7 @@
         for (int pass = 0; pass < SETTLE_PASSES; ++pass) {
             const auto before = R.u;
             const auto external = R.contacts.size();
-            if (grid && bears(R)) anatomy_rows(R, *grid, dt);   // a region in air settles onto what is below it
+            if (grid && bears(R)) anatomy_rows(R, *grid, dt, params);   // a region in air settles onto what is below it
             step(R, dt, params, gravity, true, std::min(1., dt * std::pow(4., pass)));
             finish_anatomy(R, external);
             ++R.settlePasses;
@@ -292,7 +292,7 @@
             R.tickSettleRejected = R.awakeAfterRejection = true;
             reject_trial(R);
             const auto external = R.contacts.size();
-            if (grid && bears(R)) anatomy_rows(R,*grid,dt);
+            if (grid && bears(R)) anatomy_rows(R, *grid, dt, params);
             step(R,dt,params,gravity,true,dt,nullptr,nullptr,true);
             finish_anatomy(R,external);
             if (!R.report.converged) reject_trial(R);

@@ -594,7 +594,12 @@ last tick determine release velocity. Placement starts at rest. An empty
 hand can exchange, and a second release reports `EMPTY_HAND`. Its instrument
 id is the empty string. A successful input reports `toolStateChanged`.
 
-New worlds report `nativeWorld.failureRevision=3` with Soft archive 18.
+New worlds report `nativeWorld.failureRevision=7` with Soft archive 18
+([what each revision changes](rehearsal-performance/31-combined-build-on-a-quiet-machine-i1.md)).
+Revision 7 gives brain tissue an ASSUMED viscosity, 0.1 s times its shear
+modulus. It removes the jumps of released tissue (up to 1.45 mm in a tick)
+and leaves the hold at rest as it was (56.0 mN before and 41.1 mN after the
+cuts on `op12`).
 Revision 3 retries a failed ordinary solver-1 linear step with a stable
 contact set once from zero free displacement at the original tolerance.
 Revision 2 retains the atomic stop without this retry.
@@ -648,6 +653,8 @@ Revision 3 adds four rules, so that a tool never moves further in a tick than it
   past one stood for six ticks and then followed its hand 2.3 mm in one.
 
 A tool pressed on stiff, clamped tissue can still step back and forth by up to its own 0.125 mm a tick.
+A tool stopped by a force cap as low as the tissue's own push tries a further 0.125 mm about every two seconds. Under
+failure revision 7 the tissue then pushes back with about twice the cap for one tick and settles within 20 ticks.
 
 The started event's `nativeWorld.bodySoftRevision` reports the runner's
 actual baseline, including a resumed world. Revision 1 collides with the

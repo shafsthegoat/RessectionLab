@@ -73,6 +73,17 @@ struct AnatomySample {
 
 struct Soft::Impl {
     static constexpr std::uint64_t LEAD = 4;
+    static constexpr std::uint64_t COLLECT = 40;   // ticks between two removals of elements that have left
+    static constexpr int LEAVE = 80;               // ASSUMED: ticks in which tissue every tool has left is led back to rest
+    static constexpr double RECOVERED_MM = .03;    // ASSUMED: the largest last step to rest that is not seen
+    static constexpr double LOADED_MM = 20.;       // ASSUMED: how far from a pressing tool the field belongs to its load
+    static constexpr double LOADED_BY_MM = .2;     // ASSUMED: and how far it is displaced by that load
+    static constexpr double VISCOUS_S = .1;        // ASSUMED: viscosity of tissue with creep over its shear modulus
+    struct Leaving {
+        std::int64_t gid;
+        std::int32_t age;   // ticks since every tool left it (falling again once it is covered)
+        bool out;           // outside the last cover's windows
+    };
     std::uint64_t tick = 0;
     double margin = 3.;
     bool immediate = false;
@@ -181,6 +192,10 @@ struct Soft::Impl {
         std::vector<std::size_t> overstretched;   // derived by exposure for this tick alone
         std::vector<std::int64_t> supportDirty;  // newly exposed or covered faces during preparation
         std::vector<std::int64_t> candidates;   // box elements, sorted
+        bool heldOut = false;           // (derived) the last cover kept loaded elements outside its windows
+        std::vector<Leaving> leaving;   // failure 7: elements that left the cover displaced, sorted by gid
+        std::optional<Vec3> support;    // failure 7: where the far field's support is centred, on its way to ``centre``
+        Vec3 support_centre() const { return support.value_or(centre); }
         // S5 (derived): the inputs of the last ``cover`` that left the candidates unchanged; the same inputs and the
         // same grid (no edit since) give the same candidates again, so the call is skipped.
         struct CoverKey {
@@ -278,7 +293,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
     if (soft.couplingRevision && (*soft.couplingRevision < 1 || *soft.couplingRevision > 3)) invalid("coupling revision");
     for (const auto k : {soft.couplingNormalNPerMm3, soft.couplingTangentialNPerMm3})
         if (k && (soft.couplingRevision.value_or(1) == 1 || !(*k > 0.) || !std::isfinite(*k))) invalid("coupling stiffness");
-    if (soft.failureRevision > 6) invalid("failure revision");
+    if (soft.failureRevision > 7) invalid("failure revision");
     if (soft.solverRevision != 1 && std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g) { return g.ogden(); }))
         invalid("solver revisions 2 to 4 require the linear law");
     const auto known = [&](std::uint16_t l) { return std::binary_search(declared.begin(), declared.end(), l); };
@@ -446,12 +461,12 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
     }
     params_.solverRevision = input->solverRevision;
     params_.contactRevision = input->contactRevision;
-    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 6). Revision 1
+    // A new world's failure policy: the scene's declaration, then RESECTIONLAB_NATIVE_FAILURE (1 to 7). Revision 1
     // writes the model archive unwrapped, so its archives load as revision 1 like those of earlier worlds.
     if (input->failureRevision) params_.failureRevision = input->failureRevision;
     if (const char* policy = std::getenv("RESECTIONLAB_NATIVE_FAILURE"); policy && *policy) {
         const std::string value(policy);
-        if (value != "1" && value != "2" && value != "3" && value != "4" && value != "5" && value != "6") invalid("failure revision");
+        if (value != "1" && value != "2" && value != "3" && value != "4" && value != "5" && value != "6" && value != "7") invalid("failure revision");
         params_.failureRevision = static_cast<std::uint32_t>(value[0] - '0');
     }
     if (const char* delay = std::getenv("RESECTIONLAB_SOFT_PREPARE_DELAY_MS"))
@@ -578,7 +593,7 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.tolerance > 0.) || !std::isfinite(p.tolerance)) invalid("tolerance");
     if (p.maxIterations < 1 || p.contactRounds < 1 || p.maxElements < 1) invalid("iteration limits");
     if (p.workers < 1 || p.workers > 64) invalid("workers (1 to 64)");
-    if (p.failureRevision != 6 && p.failureRevision != 5 && p.failureRevision != 4 && p.failureRevision != 3 && p.failureRevision != 2 &&
+    if ((p.failureRevision < 2 || p.failureRevision > 7) &&
         (p.failureRevision != 1 || params_.failureRevision != 1))
         invalid("failure revision");
     if (p.sheetRevision != 1 && p.sheetRevision != 2) invalid("sheet revision");
@@ -610,6 +625,11 @@ void Soft::set_parameters(const SoftParameters& p) {
         for (auto& R : impl_->regions) R.atRest = R.restHeld = R.restAdopt = false;
     if (params_.maxElements != p.maxElements)
         for (auto& R : impl_->regions) R.pending = {};
+    if (p.failureRevision < 7)
+        for (auto& R : impl_->regions) {
+            R.leaving.clear();
+            R.support.reset();
+        }
     if (p.solverRevision != params_.solverRevision)
         for (auto& R : impl_->regions) R.schedule = {};
     params_ = p;
@@ -668,6 +688,7 @@ void Soft::retain(int region, const MaterialGrid& grid, const std::vector<std::i
     }
     if (!added) return;
     R.pending = {};
+    R.leaving.clear();
     R.declared = true;
     R.include_pins();
     R.fullCheck = R.pendingTopologyChange = true;
@@ -681,6 +702,9 @@ void Soft::declare(int region, Vec3 centre, Vec3 half) {
     if (half.x < 0. || half.y < 0. || half.z < 0.) invalid("active box half widths");
     R.declared = true;
     R.pending = {};
+    R.leaving.clear();
+    R.support.reset();
+    if (Impl::keeps_state(R, params_)) R.support = centre;
     R.automatic = false;
     R.centre = centre;
     R.half = half;
@@ -734,6 +758,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
             R.declared = R.automatic = true;
             R.centre = centre;
             R.half = half;
+            if (!R.support && Impl::keeps_state(R, params_)) R.support = centre;
             auto old = std::move(R.candidates);
             const auto same_capsules = [](const std::vector<Capsule>& x, const std::vector<Capsule>& y) {
                 return x.size() == y.size() && std::equal(x.begin(), x.end(), y.begin(), [](const Capsule& p, const Capsule& q) {
@@ -748,9 +773,9 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                                same_capsules(key.tools, tools) && same_capsules(key.ahead, ahead) && key.result == old;
             if (known) R.candidates = old;
             else {
-                impl_->cover(R, grid, tools, ahead, old);
+                impl_->cover(R, grid, tools, ahead, old, Impl::keeps_state(R, params_));
                 R.include_pins();
-                key.known = old == R.candidates;
+                key.known = old == R.candidates && R.leaving.empty() && !R.heldOut;
                 if (key.known) {
                     key.tools = tools;
                     key.ahead = ahead;
@@ -799,6 +824,8 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
 void Soft::clear_active(int region) {
     auto& R = region_at(impl_->regions, region);
     R.pending = {};
+    R.leaving.clear();
+    R.support.reset();
     R.declared = R.automatic = false;
     R.candidates.clear();
     R.include_pins();
@@ -856,8 +883,18 @@ bool Soft::remove(int region, std::int64_t id) {
     return R.loads.erase(id) + R.holds.erase(id) + R.dirichlet.erase(id) > 0;
 }
 
-void Soft::set_contacts(int region, const std::vector<ContactRow>& rows) {
+void Soft::set_contacts(int region, const std::vector<ContactRow>& given) {
     auto& R = region_at(impl_->regions, region);
+    std::vector<ContactRow> rows = given;
+    // Failure 7: a material point that carried load last tick starts in contact, although the tool may have drawn back
+    // from it since. Started free, a pressed sheet left the tool in the first round and every other row had to flip twice.
+    if (Impl::keeps_state(R, params_)) {
+        const auto before = [](Vec3 a, Vec3 b) { return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z); };
+        std::vector<Vec3> loaded;
+        for (const auto& row : R.contacts) if (row.active) loaded.push_back(row.rest);
+        std::sort(loaded.begin(), loaded.end(), before);
+        for (auto& row : rows) row.active = row.active || std::binary_search(loaded.begin(), loaded.end(), row.rest, before);
+    }
     for (const auto& row : rows) {
         check_vec(row.rest, "contact position");
         check_vec(row.normal, "contact normal");
@@ -904,6 +941,8 @@ void Soft::after_hands(World& world, double dt) {
         R.tickSettleRejected = R.tickStallAccepted = false;
         R.overstretched.clear();
         bool changed = impl_->sync_region(R, *grid) || R.pendingTopologyChange;
+        impl_->age_leaving(R);
+        if (Impl::keeps_state(R, params_)) impl_->ease_support(R);
         // Pieces that came into the simulation (activation, growth, an edit) and have no support become fragments first.
         if (changed && impl_->adopt_free(world, R, static_cast<int>(&R - impl_->regions.data())))
             changed = impl_->sync_region(R, *grid) || changed;
@@ -964,12 +1003,12 @@ void Soft::after_hands(World& world, double dt) {
         return R.loads.empty() && R.holds.empty() && R.dirichlet.empty() &&
                (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
     };
-    const auto stays = [](const Impl::Region& R, std::pair<bool, bool> f) { return R.atRest && (f.second || !f.first || R.restKept); };
+    const auto stays = [](const Impl::Region& R, std::pair<bool, bool> f) { return R.atRest && Impl::all_left(R) && (f.second || !f.first || R.restKept); };
     // The step of a region without fragments or bodies pressing on it reads and writes that region alone.
     const auto solve = [&](Impl::Region& R) {
         R.atRest = R.restHeld = R.restAdopt = false;
         const auto external = R.contacts.size();
-        if (weighs(R) && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
+        if (weighs(R) && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
         impl_->step(R, dt, params_, g);
         impl_->finish_anatomy(R, external);
     };
@@ -1077,14 +1116,14 @@ void Soft::after_hands(World& world, double dt) {
                 R.report.stepMs = now_ms()-begin;
             } else if (const auto prior = priorRows[at]; !(rigid && rigid->guarded() && prior < external)) solve(R);
             else {
-                if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt);
+                if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
                 std::vector<ContactRow> original;
                 original.assign(R.contacts.begin(),R.contacts.begin()+prior);
                 impl_->step(R,dt,params_,g,false,0.,nullptr,nullptr,true);
                 if (!R.report.converged) {
                     rigid->reject_impact();
                     R.contacts = std::move(original);
-                    if (weighty && impl_->bears(R)) impl_->anatomy_rows(R,*grid,dt);
+                    if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
                     impl_->step(R,dt,params_,g);
                     impl_->finish_anatomy(R,prior);
                 } else impl_->finish_anatomy(R,external);

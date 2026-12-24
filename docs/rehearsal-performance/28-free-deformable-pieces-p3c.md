@@ -267,7 +267,8 @@ nonlinear corrections to where strain warrants testing them. Neither a
 fixed outer clamp moved inward nor a fixed global basis is justified
 by these measurements. No model or reference path was retired.
 
-**Atomic failure policy.** A new world uses failure revision 3.
+**Atomic failure policy.** A new world used failure revision 3 when this was written
+(now [revision 7](31-combined-build-on-a-quiet-machine-i1.md)).
 Soft 18 wraps the model archive and stores the policy and per-region
 `fallbackTicks` and `rejectedSettles`. Revision 1 remains readable
 for historical replay, including accepted failed fields or incomplete
@@ -493,7 +494,9 @@ case and expect the default's to fail:
   | Contact 12 | yes | no | no | no | yes |
 
   At 640 Hz both laws leave one piece at 2, 4 and 8 mm/s and two at 15, so the
-  earlier law's halves at 4 and 8 came from its long ticks.
+  earlier law's halves at 4 and 8 came from its long ticks. Failure revision 7
+  leaves one piece at 4 mm/s under projection 1 too, so that test case declares
+  failure revision 6.
 - **Forceps on a scalp flap 9 mm thick.** The grasp ends with `GRIP_TEAR` in all
   14 placements, at once in 13 and after one tick in the other. The earlier law
   did not lift it either: of the same 14 it held two, one after throwing the

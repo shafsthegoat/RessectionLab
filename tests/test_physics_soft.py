@@ -366,11 +366,11 @@ def test_a_cleared_plane_separates_the_block_into_pieces_that_move_independently
     assert report['topologyChanged'] and report['converged']
     pieces = soft.pieces('brain')
     assert len(pieces['gid']) == report['elements'] == 64      # cut on element faces: no element split, links broken
-    # The left half is unloaded: at rest up to the one-tick lag of the element rotations (second order in the rotation
-    # it had while loaded), and exactly at rest a tick later; the right half carries the load alone.
+    # The left half is unloaded: at rest up to the lag of the element rotations (second order in the rotation it had
+    # while loaded), and exactly at rest a few ticks later; the right half carries the load alone.
     lagged = np.abs(soft.displacement_at('brain', left)).max()
     assert lagged < 1e-2 * abs(before[2])
-    tick(world)
+    tick(world, 4)
     report = soft.report('brain')
     assert np.abs(soft.displacement_at('brain', left)).max() < 1e-12
     assert soft.displacement_at('brain', np.array([[6., 4., 4.]]))[0, 2] < -1e-4
@@ -862,11 +862,15 @@ def _python_hold(engine, held, pull, k, ticks):
     return out, len(model.elements), int((data['robinMuArea'] > 0).sum()), int(data['sliding'].nnz // 9)
 
 
-def test_real_start_hold_pulled_two_millimetres_at_the_registered_site():
+@pytest.mark.parametrize('revision', [6, 7])
+def test_real_start_hold_pulled_two_millimetres_at_the_registered_site(revision):
+    """The Python patch has no viscosity: it is revision 6's law from the first tick, and revision 7's after the transient."""
     engine, scene, point, outward, held, k = _start()
     world = _start_world(engine, scene)
     soft = world.soft
     assert soft.regions == ['brain', 'scalp', 'dura']   # the brain first; the P3a layers after it
+    assert soft.parameters['failureRevision'] == 7
+    soft.set_parameters({'failureRevision': revision})
     region = soft.region_input('brain')
     labels = {int(r['id']): r for r in engine.scene.regions}
     assert all(labels[l]['material'] in ('soft_tissue', 'tumor') and 'scalp' not in labels[l]['name'].lower()
@@ -891,7 +895,7 @@ def test_real_start_hold_pulled_two_millimetres_at_the_registered_site():
           f'{report["iterations"]}); Python patch {np.linalg.norm(python[0]):.4e} N, {np.linalg.norm(python[39]):.4e} N '
           f'(elements {elements}, far-field nodes {robin}, sliding nodes {sliding}); relative difference {first:+.3f}, '
           f'{last:+.3f}; displacement by depth 0/2/4/6 mm {[round(d, 4) for d in depth]}')
-    assert abs(first) < .25 and abs(last) < .25
+    assert (revision == 7 or abs(first) < .25) and abs(last) < .25
 
 
 def test_real_start_bone_and_dura_faces_only_slide():
@@ -1058,7 +1062,8 @@ def test_rotation_consistency_in_tension_and_legacy_restore():
     def pull(size, revision, workers, permute=False):
         world, soft = coupon(size, spacing=.34, cells_per_element=1, young=70e6, nu=.45)
         old = world.snapshot()
-        soft.set_parameters({'lawRevision': revision, 'workers': workers, 'permuteTasks': permute})
+        # Failure 7 turns the elements later, which alone holds down the bending that law 1 invents.
+        soft.set_parameters({'lawRevision': revision, 'failureRevision': 6, 'workers': workers, 'permuteTasks': permute})
         declare_all(soft, size, .34)
         soft.set_dirichlet('brain', 1, *face_box(size, 0, 0, .34), (0., 0., 0.))
         moving = face_box(size, 0, 1, .34)
@@ -1654,16 +1659,16 @@ def _policy_world(failure=None):
 def test_a_new_world_declares_its_failure_policy_and_its_archive_keeps_it(declared, monkeypatch):
     monkeypatch.delenv('RESECTIONLAB_NATIVE_FAILURE', raising=False)
     scene, world = _policy_world(declared)
-    assert world.soft.parameters['failureRevision'] == (declared or 6)
+    assert world.soft.parameters['failureRevision'] == (declared or 7)
     for _ in range(3):
         world.tick()
     # Restoring into a world of the same scene that a different environment would start under another policy.
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '2' if declared != 2 else '3')
     other = native.World(scene)
-    assert other.soft.parameters['failureRevision'] != (declared or 6)
+    assert other.soft.parameters['failureRevision'] != (declared or 7)
     snap = world.snapshot()
     other.restore(snap)
-    assert other.soft.parameters['failureRevision'] == (declared or 6) and other.snapshot() == snap
+    assert other.soft.parameters['failureRevision'] == (declared or 7) and other.snapshot() == snap
     world.tick()
     other.tick()
     assert other.digest() == world.digest()
@@ -1712,6 +1717,71 @@ def test_a_resting_sheet_sleeps_through_the_moving_cover_and_wakes_for_an_edit()
     assert world.soft.report('dura')['topologyChanged'] and world.soft.report('dura')['rounds'] > 0
 
 
+def _lift_off_pressed_tissue(revision):
+    """A probe presses into a block of brain on bone, stays there for three seconds and is taken out."""
+    def floor(labels):
+        labels[4:-4, 4:-4, 3] = 2
+
+    part = dict(a0=[0, 0, -60], a1=[0, 0, 0], b0=[0, 0, -1], b1=[0, 0, 0], radius=2., role='working', form='probe-tip')
+    shape = dict(profileId='sphere', parts=[part], distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.)
+    pose = lambda z: dict(position=[12., 12., z], quaternion=[1., 0., 0., 0.])   # shaft up, tip centre 1 mm below
+    empty = dict(instrument='', position=[0., 0., 900.], quaternion=[0., 0., 0., 1.], inserted=False, active=False, parameters={})
+    held = dict(pose(14.), instrument='probe', inserted=True, active=False, parameters={})
+    world, soft = coupon((24, 24, 8), cells_per_element=2, nu=.45, prony=[(.5, 4.)], extra_labels=floor,
+                         tools=[dict(id='probe', toolShape=shape)], hands=dict(left=empty, right=held))
+    soft.set_parameters({'failureRevision': revision})
+    world.contact.set_parameters({'regionHalfMm': (7., 7., 7.), 'recentreMm': 1.5})
+    world.set_goal(dict(kind='move', slot='right', pose=pose(7.), speedMmPerSecond=15.))
+    for _ in range(160):
+        world.tick()
+    world.set_goal(dict(kind='withdraw', slot='right', speedMmPerSecond=15.))
+    return world
+
+
+def test_tissue_recovers_after_the_tool_has_left_instead_of_going_to_rest_in_one_tick():
+    points = np.stack(np.meshgrid(np.arange(1., 24.), np.arange(1., 24.), np.arange(1., 8.), indexing='ij'), -1).reshape(-1, 3)
+    left = {}
+    for revision in (6, 7):
+        world = _lift_off_pressed_tissue(revision)
+        before = np.linalg.norm(world.soft.displacement_at('brain', points), axis=1).max()
+        assert before > 1.
+        left[revision] = 0.   # the largest displacement of tissue that one tick puts exactly to rest
+        size = np.linalg.norm(world.soft.displacement_at('brain', points), axis=1)
+        for tick in range(400):
+            world.tick()
+            now = np.linalg.norm(world.soft.displacement_at('brain', points), axis=1)
+            dropped = (now == 0.) & (size > 0.)
+            if dropped.any():
+                left[revision] = max(left[revision], size[dropped].max())
+            size = now
+            if revision == 7 and tick == 60:   # recovering: the kept elements come back with a snapshot
+                assert world.soft.report('brain')['elements'] > 0
+                other = _lift_off_pressed_tissue(7)
+                other.restore(world.snapshot())
+                other.soft.set_parameters({'workers': 2, 'permuteTasks': True})
+        assert world.soft.report('brain')['elements'] == 0   # recovered tissue costs nothing
+    for _ in range(400 - 61):
+        other.tick()
+    assert other.digest() == world.digest()
+    assert left[6] > .1 and left[7] <= .04, left
+
+
+def test_a_point_that_carried_load_starts_the_next_tick_in_contact():
+    """The tool draws back 0.001 mm from tissue it holds down. The tissue follows it, and revision 7 finds that in one round."""
+    point, normal, at, rounds = np.array([[4., 4., 16.]]), np.array([[0., 0., -1.]]), {}, {}
+    for revision in (6, 7):
+        world, soft = coupon((8, 8, 16))
+        soft.declare('brain', [4., 4., 12.], [5., 5., 4.])
+        soft.set_parameters({'failureRevision': revision})
+        for gap in (-.1, -.1, -.097):
+            soft.set_contacts('brain', point, normal, [gap], [.05])
+            world.tick()
+        report = soft.report('brain')
+        assert report['converged'] and report['activeContacts'] == 1
+        at[revision], rounds[revision] = soft.displacement_at('brain', point), report['rounds']
+    assert rounds == {6: 2, 7: 1} and np.allclose(at[6], at[7], atol=1e-7)
+
+
 def test_a_sheet_cut_ahead_of_the_cover_wakes_when_the_cover_reaches_it():
     world = _hover_over_a_resting_sheet(6)
     world.grid.clear_solid({'kind': 'capsule', 'a': [19., 4., .5], 'b': [19., 20., .5], 'radius': .8}, None)
@@ -1749,8 +1819,8 @@ def test_failure_policy_declaration_enters_the_digest_only_when_declared_and_is_
     scene, world = _policy_world(3)
     assert world.soft.parameters['failureRevision'] == 1   # the environment overrides the scene on creation
     with pytest.raises(ValueError, match='failure revision'):
-        _policy_world(7)
-    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '7')
+        _policy_world(8)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '8')
     with pytest.raises(ValueError, match='failure revision'):
         native.World(scene)
 
@@ -1881,6 +1951,20 @@ def coupled_block(cells_per_element=1, young=1e3, nu=0., dura_density=False, gra
     return w
 
 
+def test_dura_pressed_onto_the_brain_meets_the_brains_stiffness():
+    """The plate is held 0.02 mm deep in the brain's rest surface. Its rows carry the two contact penalties in series."""
+    penalty = lambda young: 25. * young * 1e-6 * .25   # N/mm per row
+    own, brain = penalty(70e6), penalty(1e3)
+    for revision, stiffness in ((6, own), (7, own * brain / (own + brain))):
+        w = coupled_block(dura_density=True, gravity=G_COUPLE)
+        w.soft.set_parameters({'couplingRevision': 1, 'failureRevision': revision})
+        w.soft.set_dirichlet('dura', 1, [5.5, 5.5, 6.], [6., 6., 1.], (0., 0., -.02), 7, None)
+        w.tick()
+        r = w.soft.report('dura')
+        assert r['converged'] and r['anatomyActive'] == 256
+        assert r['anatomyForceN'] == pytest.approx(256 * stiffness * .02, rel=1e-6)
+
+
 def test_regions_solved_at_the_same_time_give_the_bytes_of_one_after_another(monkeypatch):
     def run(paths, workers, reverse=False):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
@@ -1934,6 +2018,7 @@ def test_an_opened_interface_separates_under_tension_and_carries_compression():
     # pulls only the plate's weight, and pressing 0.02 mm into the block engages the anatomy rows (unilateral).
     A, d = 64., .02
     w = coupled_block(dura_density=True, gravity=G_COUPLE)
+    w.soft.set_parameters({'failureRevision': 6})   # the opened face as stiff as the dura; revision 7: the test below
     w.soft.set_dirichlet('brain', 2, [5.5, 5.5, 3.5], [6., 6., 6.], (0., 0., 0.), 7, None)
     w.soft.set_dirichlet('dura', 1, [5.5, 5.5, 6.], [6., 6., 1.], (0., 0., d), 7, None)
     w.tick()

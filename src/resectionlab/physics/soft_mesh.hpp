@@ -244,9 +244,95 @@
         return norm(x - tool.a - d * t) - tool.radius;
     }
 
+    template<class Pieces>
+    static auto by_gid(Pieces& pieces, std::int64_t gid) {
+        return std::equal_range(pieces.begin(), pieces.end(), gid, [](const auto& a, const auto& b) {
+            if constexpr (std::is_same_v<std::decay_t<decltype(a)>, Piece>) return a.gid < b;
+            else return a < b.gid;
+        });
+    }
+
+    // Failure 7 for every region but the scalp. The course of a scalp incision depends on the order in which its contact
+    // rows are found (the off-plan incision checks), and nothing there needs the change.
+    static bool keeps_state(const Region& R, const SoftParameters& params) {
+        return params.failureRevision >= 7 && R.in->name != "scalp";
+    }
+
+    // Where tools press on the region or hold it (last tick's acting rows, rest frame).
+    static std::vector<Vec3> load_points(const Region& R) {
+        std::vector<Vec3> points;
+        for (const auto& row : R.contacts) if (row.active) points.push_back(row.rest);
+        for (const auto& [id, hold] : R.holds) points.push_back(hold.rest);
+        return points;
+    }
+
+    static Leaving* leaving_entry(Region& R, std::int64_t gid) {
+        const auto it = std::lower_bound(R.leaving.begin(), R.leaving.end(), gid, [](const Leaving& a, std::int64_t b) { return a.gid < b; });
+        return it != R.leaving.end() && it->gid == gid ? &*it : nullptr;
+    }
+
+    // One tick of the elements that left the cover: one a tool came back to is let go in a quarter second, before the tool can reach it.
+    static void age_leaving(Region& R) {
+        for (auto& entry : R.leaving) {
+            entry.age = entry.out ? std::min(entry.age + 1, LEAVE) : entry.age - 8;
+            if (!entry.out) continue;
+            // Its creep fades with its stiffness: tissue that is covered again starts from the scan, as if dropped.
+            const auto range = by_gid(R.pieces, entry.gid);
+            for (auto it = range.first; it != range.second; ++it)
+                for (auto& z : it->z) z *= double(LEAVE - entry.age) / (LEAVE - entry.age + 1);
+        }
+        const auto done = [&](const Leaving& entry) {
+            const auto range = by_gid(R.pieces, entry.gid);
+            return range.first == range.second || (!entry.out && entry.age <= 0);
+        };
+        R.leaving.erase(std::remove_if(R.leaving.begin(), R.leaving.end(), done), R.leaving.end());
+    }
+
+    static bool all_left(const Region& R) {
+        return std::all_of(R.leaving.begin(), R.leaving.end(), [](const Leaving& entry) { return entry.out && entry.age == LEAVE; });
+    }
+
+    // How the step leads them back, from the first tick (nothing) to the last (as if they had been dropped). ``softer``
+    // scales each piece's stiffness to nothing. ``spring`` (N/mm per node) grows on a node that no other element holds to
+    // a hundred times an element's stiffness, towards the scan, and on a shared node to the far field's support.
+    void lead_back(const Region& R, std::vector<double>& softer, std::vector<double>& spring) const {
+        const auto entry_of = [&](std::int64_t gid) { return leaving_entry(const_cast<Region&>(R), gid); };
+        std::vector<std::int32_t> age(R.nodeLattice.size(), LEAVE);
+        std::vector<double> mu(R.nodeLattice.size(), 0.);
+        softer.assign(R.pieces.size(), 1.);
+        spring.assign(R.nodeLattice.size(), 0.);
+        for (std::size_t p = 0; p < R.pieces.size(); ++p) {
+            const auto& piece = R.pieces[p];
+            const auto* entry = entry_of(piece.gid);
+            if (entry) softer[p] = std::max(1e-6, std::pow(1. - double(entry->age) / LEAVE, 3));
+            for (auto n : piece.nodes) {
+                age[static_cast<std::size_t>(n)] = std::min(age[static_cast<std::size_t>(n)], entry ? entry->age : 0);
+                mu[static_cast<std::size_t>(n)] = std::max(mu[static_cast<std::size_t>(n)], piece.mu);
+            }
+            if (entry) continue;
+            const auto e = eijk(R, piece.gid);
+            for (int a = 0; a < 3; ++a)
+                for (int side : {0, 1}) {
+                    auto f = e;
+                    f[a] += side ? 1 : -1;
+                    if (f[a] < 0 || f[a] >= R.E[a]) continue;
+                    const auto* beside = entry_of(gid_of(R, f[0], f[1], f[2]));
+                    if (!beside) continue;
+                    for (int c = 0; c < 8; ++c) if (hex8::CORNER[c][a] == side) {
+                        const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                        spring[n] += double(beside->age) / LEAVE * R.in->robinCoefficient * piece.mu * R.area[a] / 4. / support_distance(R, n);
+                    }
+                }
+        }
+        for (std::size_t n = 0; n < age.size(); ++n)
+            if (age[n] > 0) spring[n] = 1e-3 * mu[n] * R.edgeMax * std::expm1(std::log(1e5) * age[n] / LEAVE);
+    }
+
     // Conservative centre test: the farthest corner encloses the whole element, including on a sheared grid.
     void cover(Region& R, const MaterialGrid& grid, const std::vector<Capsule>& tools,
-               const std::vector<Capsule>& ahead, const std::vector<std::int64_t>& old) const {
+               const std::vector<Capsule>& ahead, const std::vector<std::int64_t>& old, bool keepRecovering) const {
+        for (auto& entry : R.leaving) entry.out = false;
+        R.heldOut = false;
         // S5: elements holding none of the region's labels are left out from the start (the emptiness filter below
         // removed them anyway), so a thin layer (the dura's one-cell elements) costs its own elements, not its windows.
         label_bits(R);
@@ -376,23 +462,76 @@
         // Refill ahead only on a change, so the prediction itself does not chase the tool.
         std::vector<std::int64_t> trailing;
         std::set_difference(old.begin(), old.end(), ids.begin(), ids.end(), std::back_inserter(trailing));
-        for (auto gid : trailing) {
+        const auto covered = [&](std::int64_t gid) {
             const auto x = element_centre(R, gid);
             const auto d = x - R.centre;
-            if ((std::fabs(d.x) <= R.half.x + R.edgeMax && std::fabs(d.y) <= R.half.y + R.edgeMax &&
-                 std::fabs(d.z) <= R.half.z + R.edgeMax) ||
-                std::any_of(tools.begin(), tools.end(), [&](const auto& tool) {
-                    return distance(x, tool) <= margin + radius + R.edgeMax;
-                })) ids.push_back(gid);
+            return (std::fabs(d.x) <= R.half.x + R.edgeMax && std::fabs(d.y) <= R.half.y + R.edgeMax &&
+                    std::fabs(d.z) <= R.half.z + R.edgeMax) ||
+                   std::any_of(tools.begin(), tools.end(), [&](const auto& tool) {
+                       return distance(x, tool) <= margin + radius + R.edgeMax;
+                   });
+        };
+        // Failure 7: an element that leaves the cover displaced stays until ``age_leaving`` and the step have led it back.
+        // Elements that are back leave together, about once a second. Dropped at once they went to rest in one tick. Near
+        // a tool that presses or holds, displaced tissue stays as it is: dropping it changed the load the tool feels.
+        const auto displaced = [&](std::int64_t gid, double mm) {
+            const auto range = by_gid(R.pieces, gid);
+            return std::any_of(range.first, range.second, [&](const Piece& piece) {
+                return std::any_of(std::begin(piece.nodes), std::end(piece.nodes), [&](auto n) {
+                    const double* u = &R.u[3 * static_cast<std::size_t>(n)];
+                    return norm(Vec3{u[0], u[1], u[2]}) > mm;
+                });
+            });
+        };
+        const auto points = load_points(R);
+        const auto loaded = [&](std::int64_t gid) {
+            const auto x = element_centre(R, gid);
+            return std::any_of(points.begin(), points.end(), [&](Vec3 p) { return norm(x - p) <= LOADED_MM; });
+        };
+        const bool collect = tick % COLLECT <= LEAD;
+        std::vector<Leaving> added;
+        for (auto gid : trailing) {
+            if (covered(gid)) {
+                ids.push_back(gid);
+                continue;
+            }
+            auto* entry = leaving_entry(R, gid);
+            const bool shown = keepRecovering && R.topoValid && displaced(gid, RECOVERED_MM);
+            if (shown && displaced(gid, LOADED_BY_MM) && loaded(gid)) R.heldOut = true;   // the state of loaded tissue is the load's, not the cover's
+            else if (entry) {
+                entry->out = true;
+                if (entry->age >= LEAVE && collect && !shown) continue;
+            } else if (shown) added.push_back({gid, 0, true});
+            else continue;
+            ids.push_back(gid);
         }
+        const auto keep_entries = [&] {
+            if (added.empty()) return;
+            R.leaving.insert(R.leaving.end(), added.begin(), added.end());
+            std::sort(R.leaving.begin(), R.leaving.end(), [](const Leaving& a, const Leaving& b) { return a.gid < b.gid; });
+        };
         if (!trailing.empty()) {
             compact();
-            if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return;
+            if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return keep_entries();
         }
         if (!ahead.empty()) {
             for (const auto& tool : ahead) include(tool);
             compact();
         }
+        // An element that comes in beside displaced tissue takes its part over from the far field the same way, backwards.
+        if (keepRecovering && R.topoValid)
+            for (auto gid : ids) {
+                if (std::binary_search(old.begin(), old.end(), gid) || leaving_entry(R, gid)) continue;
+                const auto e = eijk(R, gid);
+                bool beside = false;
+                for (int k = 0; k < 27 && !beside; ++k) {
+                    const std::array<std::int64_t, 3> f{e[0] + k % 3 - 1, e[1] + k / 3 % 3 - 1, e[2] + k / 9 - 1};
+                    beside = f[0] >= 0 && f[1] >= 0 && f[2] >= 0 && f[0] < R.E[0] && f[1] < R.E[1] && f[2] < R.E[2] &&
+                             displaced(gid_of(R, f[0], f[1], f[2]), RECOVERED_MM);
+                }
+                if (beside) added.push_back({gid, LEAVE, false});
+            }
+        keep_entries();
         if (ids.size() <= static_cast<std::size_t>(maxElements)) return;
         R.dropped = static_cast<std::int64_t>(ids.size()) - maxElements;
         std::vector<std::pair<double, std::int64_t>> ranked;
@@ -406,14 +545,6 @@
         ids.resize(maxElements);
         for (std::size_t i = 0; i < ids.size(); ++i) ids[i] = ranked[i].second;
         std::sort(ids.begin(), ids.end());
-    }
-
-    template<class Pieces>
-    static auto by_gid(Pieces& pieces, std::int64_t gid) {
-        return std::equal_range(pieces.begin(), pieces.end(), gid, [](const auto& a, const auto& b) {
-            if constexpr (std::is_same_v<std::decay_t<decltype(a)>, Piece>) return a.gid < b;
-            else return a < b.gid;
-        });
     }
 
     // Bring a region's topology up to date with the grid; true when material changed.

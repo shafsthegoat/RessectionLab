@@ -352,7 +352,28 @@
         }
         R.nodeMassKg[n] = massKg;
         R.nodeWeightKg[n] = weightKg;
-        R.robin[n] = muArea > 0. ? R.in->robinCoefficient * muArea / std::max(norm(R.nodeRest[n] - R.centre), R.edgeMax) : 0.;
+        R.robin[n] = muArea > 0. ? R.in->robinCoefficient * muArea / support_distance(R, n) : 0.;
+    }
+
+    // The distance of the far field's support, from the centre of the moving box. Failure 7: at most that of the box's
+    // own corner, which matters only while the support follows the box: the tissue around a resting tool sagged by up to
+    // 1 mm when the box had stayed with the tool taken away.
+    static double support_distance(const Region& R, std::size_t n) {
+        const double r = std::max(norm(R.nodeRest[n] - R.support_centre()), R.edgeMax);
+        return R.support ? std::min(r, std::max(norm(R.half), R.edgeMax)) : r;
+    }
+
+    // Failure 7: the far field's support is centred on the moving box. When the box goes from one hand's tool to the
+    // other's, the support of displaced tissue follows over about a second; at once, the whole opening moved in a tick.
+    void ease_support(Region& R) const {
+        const bool first = !R.support;   // the revision was chosen while the region was active
+        if (first) R.support = R.centre;
+        const Vec3 way = R.centre - *R.support;
+        if (!R.topoValid || (!first && norm(way) == 0.)) return;
+        const bool seen = peak_displacement(R.u) > RECOVERED_MM;
+        R.support = seen && norm(way) > .1 ? *R.support + .05 * way : R.centre;
+        for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) sum_support(R, n);
+        R.atRest = R.atRest && !seen && still_sheet(R);
     }
 
     void node_terms(Region& R) const {

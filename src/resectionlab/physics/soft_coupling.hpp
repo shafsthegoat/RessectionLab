@@ -248,7 +248,7 @@
             if (params.failureRevision >= 2) checkpoints[i] = std::make_unique<Checkpoint>(R,true);
             ext[i] = R.contacts.size();
             if (norm(gravity) && bears(R) && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(),
-                    [](double m){ return m != 0.; })) anatomy_rows(R,grid,dt);
+                    [](double m){ return m != 0.; })) anatomy_rows(R, grid, dt, params);
             base[i] = R.contacts.size();
         }
         std::stable_sort(order.begin(),order.end(),[&](Region* a,Region* b){
@@ -456,7 +456,7 @@
         R.atRest = R.restHeld = R.restAdopt = false;
     }
 
-    void anatomy_rows(Region& R, const MaterialGrid& grid, double dt) {
+    void anatomy_rows(Region& R, const MaterialGrid& grid, double dt, const SoftParameters& params) {
         const double start = now_ms();
         R.anatomyRows = R.anatomyActive = 0;
         R.anatomyPenetrationMm = R.anatomyForceN = 0.;
@@ -466,6 +466,7 @@
         const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
         auto moving = moving_targets(R);
         const double k = anatomy_stiffness(R);
+        const bool yielding = keeps_state(R, params);
         const auto other = [&](std::int64_t cell) {
             const auto label = labels[static_cast<std::size_t>(cell)];
             return label && R.slot[label] < 0 && R.sliding[label] != 2 && !grid.owner(cell) && grid.mask(cell) != 0;
@@ -519,7 +520,7 @@
                             ContactRow row;
                             const auto source = GRID_SAMPLES*cell+sub;
                             Region::Face face{};
-                            if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell)) {
+                            if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell, yielding)) {
                                 out.first.push_back(row);
                                 if (R.sheet) out.second.emplace_back(source,face);
                             }
@@ -549,7 +550,7 @@
     void advance_free(Region& R, const MaterialGrid& grid, double dt, Vec3 gravity,
                       const SoftParameters& params, int level = 0) {
         const auto external = R.contacts.size();
-        if (bears(R)) anatomy_rows(R,grid,dt);
+        if (bears(R)) anatomy_rows(R, grid, dt, params);
         else {
             R.anatomyRows = R.anatomyActive = 0;
             R.anatomyPenetrationMm = R.anatomyForceN = 0.;

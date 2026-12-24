@@ -99,7 +99,7 @@
 
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
     bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
-                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner = false) const {
+                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner = false, bool yielding = false) const {
         const auto& sh = scene->shape();
         const auto& labels = scene->labels();
         const auto sp = scene->spacing();
@@ -228,6 +228,18 @@
             query(query,1);
         }
         if (!(best - s < ANATOMY_MARGIN_MM + travel)) return false;
+        // The static proxy on the other side is deformable if its label
+        // belongs to a soft region. Eliminate the two surface indentations
+        // under a common normal force: 1/k_pair = 1/k_self + 1/k_other.
+        // No elastic declaration (e.g. bone) means a rigid counterface.
+        const auto pair_stiffness = [&] {
+            const auto label = labels[std::size_t(cell_of(at[0]+bestKey[0],at[1]+bestKey[1],at[2]+bestKey[2]))];
+            for (const auto& otherRegion : regions) if (otherRegion.slot[label] >= 0) {
+                const double otherK = anatomy_stiffness(otherRegion);
+                return k*otherK/(k+otherK);
+            }
+            return k;
+        };
         if (R.sheet) {
             // The material samples are grid-aligned boxes. Use their separating
             // face rather than the tangent of a sphere at each corner. Sliding
@@ -260,17 +272,7 @@
                 }
             }
             row.rest = a.X;
-            // The static proxy on the other side is deformable if its label
-            // belongs to a soft region. Eliminate the two surface indentations
-            // under a common normal force: 1/k_pair = 1/k_self + 1/k_other.
-            // No elastic declaration (e.g. bone) means a rigid counterface.
-            row.stiffness = k;
-            const auto label = labels[std::size_t(target/GRID_SAMPLES)];
-            for (const auto& otherRegion : regions) if (otherRegion.slot[label] >= 0) {
-                const double otherK = anatomy_stiffness(otherRegion);
-                row.stiffness = k*otherK/(k+otherK);
-                break;
-            }
+            row.stiffness = pair_stiffness();
             row.active = same && it->second.side == face.side ? it->second.active : row.gap + physics::dot(row.normal,u) < 0.;
             return true;
         }
@@ -299,7 +301,7 @@
         row.rest = a.X;
         row.normal = n;
         row.gap = clearance - physics::dot(row.normal, u);
-        row.stiffness = k;
+        row.stiffness = yielding ? pair_stiffness() : k;
         row.active = clearance < 0.;
         return true;
     }
@@ -360,7 +362,7 @@
                     (R.restHeld ? !R.rowsReplaced : rows_quiet(R))) return true;
                 if (!a.solved && bears(R) && any_nonzero(g) &&
                     std::any_of(R.nodeWeightKg.begin(),R.nodeWeightKg.end(),[](double x){return x!=0.;}))
-                    anatomy_rows(R,grid,dt);
+                    anatomy_rows(R, grid, dt, params);
                 step(R,dt,params,g,statics,settleH,&a.x);
                 a.solved=true;
                 a.ms+=R.report.stepMs;
@@ -388,7 +390,7 @@
                     a->solved=true;
                     if (bears(R) && any_nonzero(g) &&
                         std::any_of(R.nodeWeightKg.begin(),R.nodeWeightKg.end(),[](double x){return x!=0.;}))
-                        anatomy_rows(R,grid,dt);
+                        anatomy_rows(R, grid, dt, params);
                 }
                 for (int round=0;round<params.contactRounds;++round) {
                     ++sweeps;

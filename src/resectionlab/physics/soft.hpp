@@ -50,12 +50,33 @@
 // whose sign is wrong by at most FLICKER_MM asks for no further contact round: for one tick it may hold or miss at most
 // stiffness x FLICKER_MM. Tool rows keep the exact test; (d) twelve contact rounds instead of six may end early.
 // Regions with fragments stay as under revision 5, and sheet revision 2 keeps (a) and (b) only.
+// Failure 7 is revision 6 in which the moving cover, the region's box and the order of the rows no longer move the
+// tissue, and in which exposed dura rests on a brain that gives (every region but the scalp, whose off-plan incisions
+// depend on the order of the rows).
+// (a) An element that leaves the cover with a node more than 0.03 mm from the scan stays in the solve for two seconds or
+//     more. Its stiffness and its creep fade, springs to the scan grow on its nodes and the far-field support grows on
+//     the tissue beside it. Dropped at once, tissue up to 1.5 mm from rest went there in one tick. An element that comes
+//     in beside displaced tissue takes its part over the same way, backwards, in a quarter second. Away from every tool
+//     the field still returns to the scan, not to its sag and its creep.
+// (b) Tissue displaced by more than 0.2 mm within 20 mm of a tool that presses or holds stays in the solve: dropped when
+//     the other hand left, it changed the load the tool felt.
+// (c) The far-field support follows the box's centre over about a second, never farther than the box's corner.
+// (d) The elements turn a third of a tick late: about the last tick alone, strongly turned tissue under a still tool
+//     swung between two answers, 0.13 mm apart, for ever. The state at rest is the same.
+// (e) A material point that carried load last tick starts in contact. A sheet has 24 cheap contact rounds before the ones
+//     that are solved to the tolerance: each ends once an iterate disproves its set. The step ends on the same test.
+// (f) A row against another soft region's material (exposed dura on the cortex) has the two surfaces' stiffnesses in
+//     series, as in sheet revision 2. Before, the brain's rest surface carried the dura as a rigid body would, with the
+//     dura's own 70 MPa: a tool on exposed dura could not press it in, and hundreds of rows flipped in every round.
+// (g) Tissue with creep resists the rate of its shear with a viscosity of 0.1 s times its shear modulus (ASSUMED; the
+//     linear law only). A wall that slips off a blade slides back over several ticks: without it, up to 0.6 mm in one.
+//     Nothing changes at rest: the load a held wall carries is the same.
 // The retained reaction can puncture under cutting.cpp's pressure and proximity tests. In the S18
 // synthetic probe, 56.90 microN over 0.0625 mm^2 is 910 Pa against an ASSUMED 50 Pa threshold.
 // Failure 3 cleared the same held reaction. No rejected trial force is used.
 // A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
-// A new world takes the scene's soft ``failureRevision`` (1 to 6; absent: 6) or RESECTIONLAB_NATIVE_FAILURE on creation.
+// A new world takes the scene's soft ``failureRevision`` (1 to 7; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
@@ -191,7 +212,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 6; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre
+    std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     // S16 (Soft model archive 19): 2 couples the regions named brain and dura through the pia-arachnoid complex on
     // intact interface cells, a persistent compliant bilateral spring per area replacing the dura's unilateral rows

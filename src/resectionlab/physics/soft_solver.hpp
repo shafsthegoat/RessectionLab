@@ -143,13 +143,15 @@ public:
     // One independent V-cycle for the S18 coupled block preconditioner.
     void precondition(std::vector<double>& r, std::vector<double>& z, Pool& pool, bool cold);
     // Solve A x = b on the free dofs, x holding the initial guess and the fixed values; ``history`` holds recent
-    // solutions (same numbering), newest first.
+    // solutions (same numbering), newest first. ``falling`` > 0: ``restart`` is asked each time the residual has fallen
+    // by this factor since the solve began, instead of at ``milestones``.
     SolveReport solve(const std::vector<double>& b, std::vector<double>& x,
                       const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
                       Pool& pool, const std::function<bool()>& restart = {}, bool exactUnloaded = false,
                       const std::vector<double>* milestones = nullptr, bool predictorRound = true,
                       std::vector<double>* residuals = nullptr,
-                      std::vector<std::array<double,3>>* cgSteps = nullptr, bool coldRestart = false);
+                      std::vector<std::array<double,3>>* cgSteps = nullptr, bool coldRestart = false,
+                      double falling = 0.);
 
     struct Impl;
 

@@ -85,7 +85,7 @@ def test_lift_fold_restore_release_and_relax():
     goal(w, 'release')
     assert not grasp(w)['holding'] and not np.any(grasp(w)['reactionN'])
     first = lift()
-    for _ in range(50):
+    for _ in range(60):   # failure revision 7's viscosity: back within 0.001 mm after 1.4 s (0.8 s before)
         w.tick()
     assert first > 0 and abs(lift()) < .001
 
@@ -496,12 +496,17 @@ def test_real_loaded_retraction_beside_inactive_tube():
                 times.append(1000*(time.perf_counter()-start))
                 p, = w.grasp.placed()
                 assert p['id'] == initial['id'] and p['position'] == initial['position']
-                assert np.linalg.norm(p['reactionN']) > 0.
+                # The pressing tube draws the tissue off the still blade for a few ticks (viscosity, failure revision 7).
+                assert phase == 'press' or np.linalg.norm(p['reactionN']) > 0.
             report = w.soft.report('brain')
             rows.append(np.percentile(times, [50, 95]))
             print(phase, rows[-1], 'ms p50/p95, load', os.getloadavg()[0], report['elements'], 'elements',
                   report['unconvergedTicks'], 'unconverged, arm', np.linalg.norm(p['reactionN']),
                   'N, tube', np.linalg.norm(w.contact.hand('right')['softForceN']), 'N')
+        for _ in range(10):
+            w.tick()
+        p, = w.grasp.placed()
+        assert np.linalg.norm(p['reactionN']) > .4*np.linalg.norm(initial['reactionN'])   # and the blade carries it again
         assert w.contact.hand('right')['soft']
     print('median idle/press', np.median(np.reshape(rows, (-1, 2, 2)), axis=0), 'ms load', os.getloadavg()[0])
 

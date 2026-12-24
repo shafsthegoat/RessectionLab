@@ -1510,7 +1510,7 @@ def test_p3c_second_half_failure_rolls_back_free_flight(monkeypatch, revision):
     # Free fall is 0.766 mm at dt/2, 3.065 mm at dt. The second interval
     # encounters bone. One CG iteration cannot solve the resulting compression.
     w, scene = p3c_world(monkeypatch, floor='bone', gap=1)
-    assert w.soft.parameters['failureRevision'] == 6
+    assert w.soft.parameters['failureRevision'] == 7
     w.soft.set_parameters({'maxIterations': 1, 'failureRevision': revision})
     start = w.snapshot()
     w.tick()
@@ -1663,6 +1663,8 @@ def test_p3c_blade_through_free_coupon(monkeypatch, projection, speed, ticks):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FREE_SOFT', '2')
     if projection:
         monkeypatch.setenv('RESECTIONLAB_NATIVE_PROJECTION', projection)
+        # Under failure revision 7 this case leaves one piece as well: its halves came from the long ticks.
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '6')
     scene = cut.coupon_scene(dict(cuttingToughnessNPerMm=.01, wedgeResistanceMPa=0., densityKgPerM3=RHO),
                              size=(6, 2, 2), tools=[cut.blade(edge=4., radius=.2)],
                              soft=dict(regions=[dict(name='brain', labels=[1], youngPa=[1.e5],

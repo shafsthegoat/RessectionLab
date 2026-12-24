@@ -68,6 +68,10 @@
         S.pkappa.resize(P);
         R.rot.resize(P);
         std::vector<double> rhs(3 * N, 0.);
+        std::vector<double> softer, spring;   // failure 7: the elements that left the cover
+        if (!R.leaving.empty()) lead_back(R, softer, spring);
+        // Failure 7: tissue with creep also resists the rate of its shear, so that it slides back over several ticks.
+        const double viscous = !ogden && !statics && B && keeps_state(R, params) ? VISCOUS_S / dt : 0.;
         // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
         std::vector<double> force(24 * P);
         const auto linearize = [&](const std::vector<double>& at) {
@@ -81,12 +85,26 @@
                     S.pmu[p] = piece.mu + gsum * piece.mu;
                     S.pkappa[p] = piece.kappa;
                     for (std::size_t b = 0; b < B; ++b) mu_b[b] = R.ratios[b] * piece.mu;
+                    if (!softer.empty()) {
+                        S.pmu[p] *= softer[p];
+                        S.pkappa[p] *= softer[p];
+                        for (auto& x : mu_b) x *= softer[p];
+                    }
                     // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
                     const double zero[24] = {};
                     double* f = &force[24 * p];
                     hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
                                          mu_b.data(), piece.z.data(), f);
                     for (int k = 0; k < 24; ++k) f[k] = -f[k];
+                    if (viscous > 0.) {   // its force at rest is zero: v K (x - R.u)
+                        const double v = viscous * S.pmu[p];
+                        double last[24], none[24], was[24];
+                        gather(R, piece, R.u, last);
+                        hex8::internal_force(R.ref, R.rot[p], v, 0., zero, 0, nullptr, nullptr, nullptr, none);
+                        hex8::internal_force(R.ref, R.rot[p], v, 0., last, 0, nullptr, nullptr, nullptr, was);
+                        for (int k = 0; k < 24; ++k) f[k] += was[k] - none[k];
+                        S.pmu[p] += v;
+                    }
                     if (!S.spin.empty()) {
                         S.spin[p].build(R.ref, R.rot[p], local, S.pmu[p], S.pkappa[p]);
                         S.spin[p].add(local, f);   // G (x - at), so the fixed point has exactly the original force
@@ -94,7 +112,13 @@
                 }
             });
         };
-        if (!ogden) linearize(R.u);
+        if (!ogden && !statics && keeps_state(R, params)) {
+            // Failure 7: turn the elements a third of a step late. About the last tick alone, strongly turned tissue
+            // under a still tool swung between two answers for ever; the fixed point is the same.
+            auto at = R.u;
+            for (std::size_t i = 0; i < 3 * N; ++i) at[i] -= dt * R.v[i] / 3.;
+            linearize(at);
+        } else if (!ogden) linearize(R.u);
         for (std::size_t p = 0; p < P; ++p) scatter(R.pieces[p], &force[24 * p], rhs);
         const double h2 = dt * dt;
         S.supportScale = 1. + gsum;
@@ -110,6 +134,7 @@
             // the first passes (g dt^2) before its rows engage.
             const double m = R.nodeMassKg[n] * 1e-3 / (statics ? settleH * settleH : h2);   // N/mm
             S.diag[n] = m + S.supportScale * R.robin[n];
+            if (!spring.empty()) S.diag[n] += S.supportScale * spring[n];
             if (m > 0.)
                 for (int i = 0; i < 3; ++i) rhs[3 * n + static_cast<std::size_t>(i)] += m * (R.u[3 * n + static_cast<std::size_t>(i)] + (statics ? 0. : dt * R.v[3 * n + static_cast<std::size_t>(i)]));
             // The body force: the node's effective (buoyant) mass in the world's one gravity vector (kg m/s^2 = N).
@@ -391,7 +416,14 @@
             // The original linear path retains its pressure predictors.
             std::vector<std::uint8_t> working, last;
             bool useDual = !impact && params.solverRevision == 3 && !fullRounds && !trial && !statics && !R.contacts.empty();
-            for (int round = 0; round < std::max(1, params.contactRounds); ++round) {
+            // Failure 7: an elastic sheet (the dura) pressed on static anatomy flips hundreds of its thousand rows in
+            // each of up to thirty rounds. Its first rounds are cheap: each asks whether its set still holds whenever its
+            // residual has fallen thirtyfold. They come on top of the rounds that are solved to the tolerance.
+            const bool sheet = keeps_state(R, params) && R.ratios.empty() && !ogden && !impact && !useDual;
+            constexpr int CHEAP_ROUNDS = 24;
+            constexpr double FALLING = .03;
+            const int rounds = std::max(1, params.contactRounds) + (sheet ? CHEAP_ROUNDS : 0);
+            for (int round = 0; round < rounds; ++round) {
                 ContactRound* trace = nullptr;
                 if (traceContacts) {
                     trace = &R.trace.rounds.emplace_back();
@@ -637,13 +669,13 @@
                     return changed;
                 };
                 std::function<bool()> restart;
-                const int predictors = tolerant ? 12 : 6;
+                const int predictors = sheet ? CHEAP_ROUNDS : tolerant ? 12 : 6;
                 // S8, solver revision 2: every round up to DECIDING_ROUNDS tests its contact set as its residual falls
                 // through each decade (MILESTONES) and ends as soon as an iterate disproves it; the next round starts
                 // from that iterate. A round whose set survives runs on to the tolerance, and the step ends, as in
                 // revision 1, only on a solve converged to the tolerance whose set update(true) leaves unchanged.
                 const bool deciding = params.solverRevision == 2 && !ogden && !exactRounds2;
-                if (!useDual && !ogden && !fullRounds && !R.contacts.empty() && round + 2 < params.contactRounds &&
+                if (!useDual && !ogden && !fullRounds && !R.contacts.empty() && round + 2 < rounds &&
                     round < (deciding ? DECIDING_ROUNDS : predictors))
                     restart = [&] { return update(false); };
                 // Globalise the fully solved Newton steps after the predictor budget is spent.
@@ -662,7 +694,7 @@
                 }
                 auto result = R.solver->solve(b, ogden ? delta : x, history, tol, params.maxIterations, lane(R), restart,
                     params.lawRevision >= 4 && !R.dirichlet.empty() && R.contacts.empty(), deciding ? &MILESTONES : nullptr,
-                    round < predictors, trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr);
+                    round < predictors, trace ? &trace->residuals : nullptr, trace ? &trace->cgSteps : nullptr, false, sheet ? FALLING : 0.);
                 // A failed linear solve with an unchanged contact set would
                 // end the step here. Never retry an intentional pressure
                 // predictor (update would change the set), or change a

@@ -962,16 +962,14 @@ def test_a_bring_move_ends_on_the_tick_the_hand_first_touches_not_at_the_hands_c
         assert now['maxSoftMm'] < pc.ROUTE_PENETRATION_MM, now['maxSoftMm']
         assert float(np.linalg.norm(end['contactForceN'])) < 1., end['contactForceN']      # nowhere near the hand's cap of 10 N
         assert end['goal'] is None
-        # the following two seconds: the soft family does not work hard (mean tick under 5 ms; the Python-side frame carries the wall time of every tick)
-        ticks = []
-        deadline = _time.monotonic() + 2.
-        while _time.monotonic() < deadline:
-            frame = publication.frame
-            if frame is not None and not frame['control']:
-                ticks.append((frame['revision'], frame['tickMs']))
-            _time.sleep(.02)
-        by_revision = dict(ticks)
-        assert len(by_revision) >= 40 and sum(by_revision.values()) / len(by_revision) < 5., (len(by_revision), sum(by_revision.values()) / max(1, len(by_revision)))
+        # the following two seconds: the soft family does not work hard (its solves are counted: a wall-clock bound failed under load)
+        with publication.view_lock:
+            after = publication._restored_view_world()
+            solves = 0
+            for _ in range(80):
+                after.tick()
+                solves += sum(after.soft.report(region)['rounds'] for region in ('brain', 'dura', 'scalp'))
+        assert solves <= 160, solves
         # a move without the flag goes on past the first touch
         seq2 = runner.post('setGoal', goal=dict(kind='move', slot='right', pose={'position': (p0 + axis * 40.).tolist(), 'quaternion': list(q0)}, speedMmPerSecond=15.))
         _time.sleep(2.)

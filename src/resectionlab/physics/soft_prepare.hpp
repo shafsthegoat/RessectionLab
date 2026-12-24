@@ -9,6 +9,7 @@
         static_cast<Geometry&>(*next) = R;
         next->centre = R.pending.centre;
         next->half = R.pending.half;
+        next->support = R.support;
         next->declared = next->automatic = true;
         next->density = R.density;
         next->submerged = R.submerged;
@@ -99,6 +100,7 @@
         T.pairs = std::move(R.pairs);
         T.mobile = std::move(R.mobile);
         T.pins = std::move(R.pins);
+        T.leaving = std::move(R.leaving);
         T.loads = std::move(R.loads);
         T.holds = std::move(R.holds);
         T.dirichlet = std::move(R.dirichlet);
@@ -169,7 +171,9 @@
                 T.immersed = R.immersed;
                 for (auto& p : T.pieces) mass(T, p);
             }
-            std::vector<std::uint8_t> affected(T.nodeLattice.size(), newMass);
+            const bool eased = R.support && (norm(T.support_centre() - R.support_centre()) > 0. || norm(T.half - R.half) > 0.);
+            T.support = R.support;
+            std::vector<std::uint8_t> affected(T.nodeLattice.size(), newMass || eased);
             for (auto gid : T.supportDirty) {
                 const auto [first, last] = by_gid(T.pieces, gid);
                 for (auto it = first; it != last; ++it) {

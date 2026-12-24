@@ -1539,7 +1539,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
                           Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
                           const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals,
-                          std::vector<std::array<double,3>>* cgSteps, bool coldRestart) {
+                          std::vector<std::array<double,3>>* cgSteps, bool coldRestart, double falling) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());
@@ -1726,6 +1726,7 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
     const bool milestoned = restart && milestones && !predict;
     if (milestoned)
         while (milestone < milestones->size() && !(out.initialResidual < (*milestones)[milestone])) ++milestone;
+    double ask = restart && !predict ? falling * out.initialResidual : 0.;
     const auto precondition = [&](std::vector<double>& sums) {
         if (I.factor) {
             if (I.values.synchronous && !I.local.changes.empty()) {
@@ -1808,6 +1809,15 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
             // An intermediate iterate may already disprove the assumed contact set. Only the caller
             // can discard that system. A stable set always runs to the requested residual.
             if (predict && (iteration == 2 || iteration == 6 || iteration == 12) && restart()) break;
+            if (ask > 0.) {
+                double worst = 0.;
+                for (std::size_t c = 0; c < C; ++c)
+                    if (present[c] && !direct[c]) worst = std::max(worst, res[c]);
+                if (worst < ask) {
+                    if (restart()) break;
+                    while (worst < ask) ask *= falling;
+                }
+            }
             if (milestoned && milestone < milestones->size()) {
                 double worst = 0.;
                 for (std::size_t c = 0; c < C; ++c)

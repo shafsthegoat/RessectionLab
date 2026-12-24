@@ -181,7 +181,7 @@ still for 60 s expects rest; the field there still creeps above the rest
 travel. What would lower this standing cost is a cheaper single-tick creep
 solve (item 3).
 
-**Failure revision 5, the default of new worlds.** Revision 3 with
+**Failure revision 5, the default until revision 6.** Revision 3 with
 revision 4's part (b) alone: after a whole-step stop the rows keep the
 held field's reaction, and stalled settles stay rejected as under 3.
 Old archives keep their law. Revision 4 stays opt-in with its incision
@@ -211,7 +211,7 @@ counterparts asserting the held field's reaction. I1's strict
 bleeding-step test keeps its marker: it restores the recording's own
 revision 3, which a new-world default cannot change.
 
-**Failure revision 6, the default of new worlds (December 23).** In the
+**Failure revision 6, the default until revision 7 (December 23).** In the
 recorded 1050 session (`9346f2`, 8,074 ticks) most dura solves had no tool
 on the dura: the moving cover woke a sheet that lay within 0.4 µm of the
 scan, and rows of micrometre and smaller clearance then alternated for up to
@@ -272,6 +272,87 @@ estimate of the smoother's spectral edge (the edge is 7.5 against the fixed
 bound of 8, so iterations stay at 32 and the estimate costs 3 ms), rows
 predicted from the last velocity (more rounds), and a force limit on (c)
 (rounds back to four times as many).
+
+**Failure revision 7, the default of new worlds (December 24).** On the
+app's loaded operations (one hand holds a cortical wall aside, the other
+cuts beside it) revision 6 had two defects.
+
+* *Stalls.* A tool on exposed dura met the brain's rest surface as a rigid
+  body with the dura's own 70 MPa. The dura could not give, and hundreds of
+  rows changed sides in every round: one stretch of `fl16` ran at 15 ticks/s.
+* *Jumps.* Tissue moved in one tick where no tool carried it.
+
+Revision 7 is revision 6 with seven changes, (a) to (g) in `soft.hpp`,
+"Failure 7", for every region but the scalp, whose off-plan incision checks
+depend on its row order. (a) to (d) keep displaced tissue in the solve until
+it is back at rest, keep loaded tissue in it, let the far support follow the
+box over a second, and turn the elements a third of a tick late. (e) starts
+a point that carried load in contact and gives a sheet 24 cheap contact
+rounds before the converged ones. (f) puts the stiffnesses of dura and brain
+in series, as sheet revision 2 does. (g) is a viscosity. A step still ends
+on the same convergence test. `failureRevision` 1 to 6 select the former
+laws, and recordings keep theirs.
+
+**The viscosity is ASSUMED.** Tissue with creep resists the rate of its shear
+with 0.1 s times its shear modulus (linear law only). The deficiency: released
+tissue jumped by up to 1.08 mm in a tick on `fl22` and 1.45 mm on `op13`, which
+a viewer reads as snapping, so the recovery a surgeon watches was misleading.
+The lighter hold of the edge-on blade (`op35`, about 10 mN) shows it too:
+without (g) a visible point jumps by 0.37 mm while the other hand cuts and
+again at the withdrawal, with it by at most 0.06 mm.
+
+| Largest jump of a visible point, mm | Revision 6 | Without (g) | Revision 7 |
+| --- | --- | --- | --- |
+| `fl22` | 1.14 | 0.38 | 0.05 |
+| `op12` | 1.47 | 0.26 | 0.04 |
+| `op13` | 1.45 | 0.49 | 0.02 |
+| `op14` | NOT MEASURED | NOT MEASURED | 0.03 |
+| `op21` | NOT MEASURED | 0.28 | 0.02 |
+| `op35` | NOT MEASURED | 0.37 | 0.06 |
+
+A jump is the change of a point's move from one tick to the next, beyond the
+tools' own motion; the target is 0.1 mm. Two seconds before the release to
+six after it; `op35` from the draw on.
+
+The assumed number moves the recovery little. At 0.05, 0.1 and 0.2 s a wall
+point (median) has made 90 % of its return 3.08, 3.08 and 3.38 s after the
+release on `fl22`, and 4.17, 4.23 and 4.38 s on `op13`. The largest jump is
+0.50, 0.05 and 0.03 mm on `fl22` (the 0.50 while the other hand cuts) and
+0.05, 0.02 and 0.02 mm on `op13`. The hold at rest does not change: the blade
+on `op12` carries 56.0 mN before and 41.1 mN after the cuts, as under
+revision 6. `op13` gives 58.4 and 42.8 mN (57.8 and 42.5), `op14` 33.6 and
+20.3 mN (28.3 and 15.8). The largest shaft that fits stays 4.7, 4.7 and 3.5 mm.
+
+Replays with six workers, one pass each, INDICATIVE; before is the recorded law
+(load 4.0–6.9), after is revision 7 (load 4.1–5.7), swap
+0.8–1.1 GiB. *Applying* is the tick that takes a goal with tissue work.
+
+| Recording | Ticks over 25 ms | p95 / max ms | Worst paced 10 s, ticks/s | Applying tick p50 / p95 ms |
+| --- | --- | --- | --- | --- |
+| `fl22` | 128 → 23 | 14.7/219 → 13.2/61 | 25.6 → 39.7 | 8.2/16.7 |
+| `op21` | 59 → 9 | 15.4/103 → 13.1/41 | 38.5 → 39.8 | 9.6/16.0 |
+| `fl16` | 279 → 7 | 20.7/152 → 11.1/44 | 14.9 → 39.8 | 9.8/16.8 |
+| `ca1` | 126 → 20 | 16.6/109 → 16.3/59 | 36.7 → 39.7 | 9.7/17.7 |
+| `op12` | 8 → 3 | 15.2/32 → 14.2/31 | 39.8 → 39.8 | 10.7/16.4 |
+
+What the default law now does that a hand can notice:
+
+* A tool stopped at a force cap as low as the tissue's own push tries a
+  further 0.125 mm about every two seconds, as before. The tissue now pushes
+  back with about twice the cap for one tick and settles in 18 ticks (a third
+  over the cap and 2 ticks before).
+* A lifted fold is back within 0.001 mm after 1.4 s instead of 0.8 s.
+* A still blade that carries only 0.25 mN loses the tissue for about six
+  ticks when the other hand presses quickly beside it. It then carries the
+  same load as before.
+* In the first tick of a sudden 2 mm pull the tissue holds 27 % more than the
+  Python patch, which has no viscosity; after one second they agree within
+  11 %, as under revision 6.
+
+Acceptance: soft, gravity, cutting, contact, bone, tools, grasp, rigid, world,
+grid, episode, fluid and Bring suites; the 33 frozen reference checks at their
+statuses; twenty recordings byte for byte under their recorded law; one digest for
+`op12` with 1, 2, 4 and 6 workers, in reversed order and after a restore.
 
 #### Item 1, the brain-dura interface
 

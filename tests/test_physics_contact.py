@@ -440,16 +440,21 @@ def test_a_low_cap_stops_the_tool_where_the_tissue_pushes_back_with_the_cap(pron
     world, centre = soft_world(cap, prony=prony)
     move(world, 'right', centre - [0., 0., 6.], speed=5.)
     forces = []
-    for _ in range(160):
+    for _ in range(260):
         world.tick()
         forces.append(world.contact.hand('right')['softForceN'][2])
     hand = world.contact.hand('right')
-    rest = np.asarray(forces[-40:])
-    assert abs(rest[-1] / cap - 1.) < .05
-    assert np.abs(np.diff(rest)).max() < .01 * cap
+    forces = np.asarray(forces)
+    # Every two seconds or so the stopped tool tries a further 0.125 mm and is pushed back. Failure revision 7's viscosity
+    # doubles the tissue's push in that tick (6.3 mN measured; 4.0 before) and the push settles in 18 ticks (2 before).
+    rest = np.abs(np.diff(forces, prepend=forces[0]))
+    between = [k for k in range(100, 260) if forces[k - 20:k + 1].max() <= 1.05 * cap]
+    assert forces.max() < 2.3 * cap
+    assert len(between) >= 60 and rest[between].max() < .01 * cap
+    assert abs(forces[-1] / cap - 1.) < .05
     assert hand['limited'] and centre[2] - hand['position'][2] < 6.
-    print(f'[P2a soft cap] {len(prony) and "viscoelastic" or "elastic"}: reaction {rest[-1]:.6f} N for cap {cap} N, '
-          f'tick-to-tick variation {np.abs(np.diff(rest)).max():.2e} N, depth {centre[2] - hand["position"][2]:.3f} mm')
+    print(f'[P2a soft cap] {len(prony) and "viscoelastic" or "elastic"}: reaction {forces[-1]:.6f} N for cap {cap} N, '
+          f'peak {forces.max():.6f} N, tick-to-tick variation between tries {rest[between].max():.2e} N, depth {centre[2] - hand["position"][2]:.3f} mm')
 
 
 # --- tool against tool -----------------------------------------------------------------------------------------------
