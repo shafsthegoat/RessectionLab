@@ -2,11 +2,10 @@
 // The timed --session programme of the hidden Sandbox harness, judged against the frame, input and memory gates.
 
 const {loadavg} = require('node:os');
-const {touching, bringAt, orbit} = require('./live-sandbox-access.cjs');
 const {shaft} = require('./live-scenario.cjs');
 const {sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
-const {keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
+const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 
 async function sandboxSession(ctx) {
@@ -25,7 +24,7 @@ async function sandboxSession(ctx) {
   const knownPlaces = placesFrom ? JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession.places : null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
-  const {js, q, press, until, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
+  const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
@@ -57,7 +56,6 @@ async function sandboxSession(ctx) {
     ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind, ...(placesFrom ? {placesFrom} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     exchanges: [], hands: [], persistenceViews: [], resets: [], holds: [], sites: [], timings: {launchToRunningS: launch?.toRunningS ?? null}, log: [], error: null, completed: false};
   const note = (...a) => { const line = a.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' '); out.log.push(line.length > 400 ? line.slice(0, 400) : line); log('session', ...a); };
-  const delay_ = ms => new Promise(resolve => setTimeout(resolve, ms));
   const down = new Set();
   const key = async (code, isDown) => {
     await send('dispatchKeyEvent', {type: isDown ? 'keyDown' : 'keyUp', code, key: keyCodes[code][0], windowsVirtualKeyCode: keyCodes[code][1], nativeVirtualKeyCode: keyCodes[code][1]});
@@ -107,11 +105,9 @@ async function sandboxSession(ctx) {
     out.hands.push(row);
     return row;
   };
-  const exists = label => js(`!!(${ctx.byName(label)})`);
   const enabled = label => js(`!!(${ctx.byName(label)})&&!(${ctx.byName(label)}).matches(':disabled')`);
   const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
   const card = (slot, what) => js(`(()=>{const e=document.querySelector('[aria-label="${slot} hand ${what}"]');return e?e.textContent.trim():null})()`);
-  const padFocused = () => js(`document.activeElement===document.querySelector('[aria-label="Manipulation pad"]')`);
   const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass,revision:g.revision}))`);
   // --operation lasts at least the duration; on a slow machine up to 180 s longer, until its last step has been reached.
   const until_ = () => start.wall + durationS * 1000 + (operation && !stepRuns.some(run => run.id === 'k') ? 180000 : 0);
@@ -158,8 +154,8 @@ async function sandboxSession(ctx) {
     try { await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 4000); }
     catch { await ctx.hand(slot); }
   };
-  const dragField = async (dx, dy, steps = 3, stepMs = 275) => {
-    const p = await field();
+  const dragField = async (dx, dy) => {
+    const p = await field(), steps = 3, stepMs = 275;
     await mouse('mouseMoved', p.x, p.y); await mouse('mousePressed', p.x, p.y, 1);
     for (let i = 1; i <= steps; i++) { await mouse('mouseMoved', Math.round(p.x + dx * i / steps), Math.round(p.y + dy * i / steps), 1); await delay_(stepMs); }
     await mouse('mouseReleased', Math.round(p.x + dx), Math.round(p.y + dy), 0);
@@ -203,65 +199,8 @@ async function sandboxSession(ctx) {
     await handsNow('after exchange ' + instrument);
     return row;
   };
-  const siteState = {A0: null, cal: null, A0episode: null};
+  const siteState = {A0: null};
   const depthOf = (pos, ref) => dot3(sub3(pos, ref.position), shaft(ref.quaternion));
-  const retreat = async (ref, tolMm = .4, budgetMs = 40000) => {
-    const began = Date.now();
-    for (let i = 0; i < 16; i++) {
-      guard();
-      const p = await freshPose('right', 6000);
-      if (!p?.inserted || depthOf(p.position, ref) <= tolMm) return {depthMm: p ? depthOf(p.position, ref) : null, chunks: i, settled: p?.settled};
-      if (Date.now() - began > budgetMs) return {depthMm: depthOf(p.position, ref), chunks: i, settled: p.settled, overBudget: true};
-      await holdKey('KeyS', Math.min(1200, Math.max(300, Math.round(depthOf(p.position, ref) / 5 * 1000))));
-    }
-    return {depthMm: depthOf((await pose('right')).position, ref), chunks: 16};
-  };
-  const calibrate = async (slot = 'right') => {
-    const cal = {};
-    const axis = shaft((await freshPose(slot, 8000)).quaternion);
-    for (const [name, plus, minus] of [['right', 'ArrowRight', 'ArrowLeft'], ['up', 'ArrowUp', 'ArrowDown']]) {
-      const before = (await freshPose(slot, 8000)).position;
-      await holdKey(plus, 300);
-      const mid = (await freshPose(slot, 8000)).position;
-      await holdKey(minus, 300);
-      cal[name] = lateralOf(sub3(mid, before), axis).map(v => v / .3);
-    }
-    cal.speedMmPerS = [norm3(cal.right), norm3(cal.up)];
-    return cal;
-  };
-  /** The velocity (mm/s) of W: where the key really takes the tip, not where the shaft quaternion says. */
-  const calibrateAxial = async slot => {
-    const before = (await freshPose(slot, 8000)).position;
-    await holdKey('KeyW', 300);
-    const mid = (await freshPose(slot, 8000)).position;
-    await holdKey('KeyS', 300);
-    return sub3(mid, before).map(v => v / .3);
-  };
-  /** Servo the right tip's lateral position to `target` with arrow presses, from the poses the engine accepted. */
-  const moveLateralTo = async (targetOf, tolMm = 1, budgetMs = 60000) => {
-    const began = Date.now();
-    const ref = siteState.A0, axis = shaft(ref.quaternion);
-    const cal = siteState.cal = await calibrate('right');
-    if (cal.speedMmPerS.some(v => !(v > .3))) return {ok: false, reason: 'arrow keys did not move the tip', cal};
-    const target = targetOf(cal);
-    if (!target) return {ok: false, reason: 'arrow directions could not be calibrated', cal};
-    let error = null;
-    for (let i = 0; i < 12; i++) {
-      guard();
-      const fresh = await freshPose('right', 8000), p = fresh.position, delta = lateralOf(sub3(target, p), axis);
-      error = norm3(delta);
-      if (error <= tolMm) return {ok: true, errorMm: error, iterations: i, cal, settled: fresh.settled};
-      if (Date.now() - began > budgetMs) return {ok: false, errorMm: error, iterations: i, cal, reason: 'over its time budget', settled: fresh.settled};
-      const t = arrowSolve(cal.right, cal.up, delta);
-      if (!t) return {ok: false, reason: 'arrow directions are parallel', cal};
-      for (const [code, seconds] of [[t.right >= 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(t.right)], [t.up >= 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(t.up)]]) {
-        let left = Math.min(seconds, 4) * 1000;
-        while (left > 30) { guard(); const chunk = Math.min(left, 700); await holdKey(code, chunk); left -= chunk; await delay_(120); }
-      }
-    }
-    const p = (await freshPose('right', 8000)).position;
-    return {ok: norm3(lateralOf(sub3(target, p), axis)) <= tolMm * 1.5, errorMm: norm3(lateralOf(sub3(target, p), axis)), iterations: 12, cal};
-  };
   // ---- F: bring to the working point (the app's own sequence of place and move goals) ----
   const cap = slot => slot[0].toUpperCase() + slot.slice(1);
   const depthStateOf = slot => js(`document.querySelector('[aria-label="${cap(slot)} hand depth"]')?.dataset.depthState??null`);
@@ -337,8 +276,7 @@ async function sandboxSession(ctx) {
     }
     return {ok: !!p.inserted, via, depthMm: slot === 'right' && ref && p.position ? depthOf(p.position, ref) : null, ms: Date.now() - began};
   };
-  /** Advance with W held until the hand's depth cue says touching (or inside), as a surgeon would before taking a hold: the key stays down and the cue is
-   * read every 120 ms, so the tip is not left waiting on chunks of 450 ms plus pauses. */
+  /** Hold W and read the depth cue every 120 ms until contact or timeout. */
   const advanceToTouching = async (slot, maxMs = 30000, keepAdvancing = false) => {
     const began = Date.now(), seen = [];
     await key('KeyW', true);
@@ -348,8 +286,7 @@ async function sandboxSession(ctx) {
         const state = await depthStateOf(slot), text = await card(cap(slot), 'depth');
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
-        // The engine's own per-hand contact flag in the POSE stream says touching too. On the native world the card's cue can stay at "above the surface" while the
-        // blade goes on into the tissue (the December 14 holds were taken 30 to 40 mm below the surface): the flag is what the world reports, so it ends the advance.
+        // A wide blade can touch tissue while the displayed depth still reads above the surface.
         const flagged = await pose(slot);
         if (Date.now() - began > 300 && flagged?.inserted && flagged.contact) return {ok: true, state: 'contact', trace: seen, ms: Date.now() - began};
         // The engine's own stop at a contact limit is touching too (the cue reads the displayed surface and can still say "above" for a wide blade).
@@ -361,8 +298,8 @@ async function sandboxSession(ctx) {
   };
   /** Press on with W as a surgeon reading the hand card would: until it says the tissue pushes back (`loadN`, the card's own threshold for a load) or that
    * the tool is stopped on something stiff (from 0.1 N), or for `maxMs`. Only the card's words decide; the engine's forces are recorded beside them. */
-  const pressToLoad = async (slot, {loadN = .005, maxMs = 3000} = {}) => {
-    const began = Date.now();
+  const pressToLoad = async slot => {
+    const began = Date.now(), loadN = .005, maxMs = 3000;
     let p = null, state = null;
     await key('KeyW', true);
     try {
@@ -380,7 +317,6 @@ async function sandboxSession(ctx) {
     row.settled = {softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth')};
     return row;
   };
-  /** The pane pixel of a RAS point in the operative camera, and the camera's image axes (for placing the pointer). */
   /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */
   const workSurface = ref => { const a = shaft(ref.quaternion); return ref.position.map((v, i) => v + 4 * a[i]); };
   const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
@@ -451,8 +387,7 @@ async function sandboxSession(ctx) {
   /** --operation: the pixel an operator would point at, read from the working view alone: soft tissue drawn within `reachMm` of `near`, as far as possible
    * from the drawn vessel, dura and bone. With `opening` only tissue at least 2 mm deeper than the cortex round it counts (a cavity, or what a retraction
    * opened); with `roomMm` only a place with that much more tissue straight above it in the picture, none of it falling more than 2.5 mm away or toward
-   * the eye: a wall that can be drawn aside. Where the surface fell away over the edge of the gyrus the blade slid over it (December 23). Null when the
-   * view shows no such place. */
+   * the eye. Return null if the view shows no such wall. */
   const visiblePlace = async (name, near, {opening = false, reachMm = 6, roomMm = 0} = {}) => {
     const nth = out.places.filter(row => row.name === name).length, known = knownPlaces?.filter(row => row.name === name);
     if (known) {
@@ -480,8 +415,8 @@ async function sandboxSession(ctx) {
   /** The pixel to point at so that the surface under it lies at `target` across the corridor (the tool comes down the shaft axis of `ref`, so only the
    * position across that axis is aimed at): the pixel of the target to begin with, then Newton steps on two probes of the app's own surface pick, as a
    * hand would steer a cursor until what is under it is the place it means. A pixel is never invented: with no surface to read it returns the first guess. */
-  const aimAtInner = async (target, ref, {tolMm = 0.7, steps = 3} = {}) => {
-    const axis = shaft(ref.quaternion), origin = workSurface(ref);
+  const aimAtInner = async (target, ref) => {
+    const axis = shaft(ref.quaternion), origin = workSurface(ref), tolMm = 0.7, steps = 3;
     const e1 = norm3(lateralOf([1, 0, 0], axis)) > 1e-3 ? lateralOf([1, 0, 0], axis) : lateralOf([0, 1, 0], axis);
     const u = e1.map(v => v / norm3(e1)), w = [axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2], axis[0] * u[1] - axis[1] * u[0]];
     const across = p => [dot3(sub3(p, origin), u), dot3(sub3(p, origin), w)];
@@ -509,8 +444,8 @@ async function sandboxSession(ctx) {
     }
     return {px: best.px, aimed: true, errMm: best.err, trace};
   };
-  const aimAt = async (target, ref, options) => {
-    try { return await aimAtInner(target, ref, options); }
+  const aimAt = async (target, ref) => {
+    try { return await aimAtInner(target, ref); }
     catch (error) { if (error instanceof SessionOver) throw error; return {px: pixelOf(await camera(), target), aimed: false, error: String(error.message ?? error).split('\n')[0]}; }
   };
   const effectText = slot => card(slot[0].toUpperCase() + slot.slice(1), 'last effect');
@@ -547,7 +482,7 @@ async function sandboxSession(ctx) {
     const feedMs = Math.max(forwardMs - 600, await startCut());
     await delay_(feedMs);
     await key('KeyW', false);
-    await holdKeyWith(arrowFor(spec.azimuthDeg), spec.sweepMs);
+    await holdKey(arrowFor(spec.azimuthDeg), spec.sweepMs);
     await delay_(Math.round(spec.dwellMs * .7));
     await key('KeyS', true); await delay_(Math.round((600 + feedMs) * .85)); await key('KeyS', false);
     await key('Space', false);
@@ -555,7 +490,6 @@ async function sandboxSession(ctx) {
     const after = await removal();
     return {effect: await effectText('right'), subSamples: (after?.subSamples ?? 0) - (before?.subSamples ?? 0), cells: (after?.cells ?? 0) - (before?.cells ?? 0)};
   };
-  const holdKeyWith = async (code, ms) => { await key(code, true); await delay_(ms); await key(code, false); };
   /** --operation: a key held until the tool in view has gone `mm`, or its card says it is stopped on something stiff. The clock only ends a move that goes
    * nowhere: on a busy machine the tool is late, not short. `enough` ends it earlier on the card's words. Elsewhere the key is held for the time 5 mm/s
    * takes. */
@@ -616,7 +550,7 @@ async function sandboxSession(ctx) {
         if (removed.subSamples > 0 || removed.cells > 0) { tries++; break; }
       }
     } finally { await key('KeyW', false); }
-    await holdKeyWith(arrowFor(spec.azimuthDeg), spec.sweepMs);
+    await holdKey(arrowFor(spec.azimuthDeg), spec.sweepMs);
     await delay_(Math.round(spec.dwellMs * .7));
     if (floor) await moveBy('right', 'KeyS', norm3(sub3((await pose('right')).position, floor)) + 4);
     else { await key('KeyS', true); await delay_(Math.round((Date.now() - tReach + (reach.ms ?? 0)) * .85)); await key('KeyS', false); }
@@ -771,48 +705,6 @@ async function sandboxSession(ctx) {
     await clearHand('right');
     await takeHand('left');
   };
-  /** Servo a hand's tip to a 3D target with the velocities its arrow keys and W really have (measured by short presses), from the poses the engine accepted. */
-  const approach = async (slot, target, {tolMm = 3, budgetMs = 60000} = {}) => {
-    const began = Date.now();
-    let cal = null, last = null;
-    for (let i = 0; i < 12; i++) {
-      guard();
-      const p = await freshPose(slot, 8000);
-      if (!p) return {ok: false, reason: 'no pose'};
-      const delta = sub3(target, p.position);
-      last = {errorMm: norm3(delta), contact: !!p.contact, iteration: i, settled: p.settled};
-      if (p.contact || last.errorMm <= tolMm) return {ok: true, ...last, ms: Date.now() - began};
-      if (Date.now() - began > budgetMs) return {ok: false, ...last, reason: 'over its time budget', ms: Date.now() - began};
-      if (!cal) { cal = await calibrate(slot); cal.w = await calibrateAxial(slot); cal.axes = [cal.right, cal.up, cal.w]; continue; }
-      const t = solve3(cal.axes, delta);
-      if (!t) return {ok: false, ...last, reason: 'the key directions are degenerate', cal};
-      const plan = [[t[0] >= 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(t[0])], [t[1] >= 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(t[1])], [t[2] >= 0 ? 'KeyW' : 'KeyS', Math.abs(t[2])]];
-      for (const [code, seconds] of plan) {
-        let left = Math.min(seconds, 6) * 1000;
-        while (left > 30) { guard(); const chunk = Math.min(left, 700); await holdKey(code, chunk); left -= chunk; await delay_(100); }
-      }
-    }
-    return {ok: false, ...last, reason: 'did not converge'};
-  };
-  /** Bring the other hand's tool into contact: a drag, a held advance, then tilts if the blade lies over the tissue. */
-  const reachContact = async (slot, maxMs) => {
-    const began = Date.now(), over = () => Date.now() - began > maxMs;
-    const contact = async () => !!(await freshPose(slot, 5000))?.contact;
-    await dragField(28, 0);
-    for (let i = 0; i < 40 && !over() && !(await contact()); i++) { guard(); await holdKey('KeyW', 1500); }
-    for (const tilt of ['ArrowUp', 'ArrowDown']) {
-      if (over() || await contact()) break;
-      await key('ShiftLeft', true); await holdKey(tilt, 2000); await key('ShiftLeft', false);
-      for (let i = 0; i < 8 && !over() && !(await contact()); i++) { guard(); await holdKey('KeyW', 1000); }
-      if (!(await contact()) && !over()) {
-        for (let i = 0; i < 8; i++) await holdKey('KeyS', 1000);
-        await key('ShiftLeft', true); await holdKey(tilt === 'ArrowUp' ? 'ArrowDown' : 'ArrowUp', 2000); await key('ShiftLeft', false);
-      }
-    }
-    await delay_(500);
-    return {contact: await contact(), ms: Date.now() - began};
-  };
-
   // ---- the engine's view (requestView) ----
   const capturedHeaps = new Set();
   const viewDigest = async (label, fields = ['removed', 'holds', 'fluid', 'cusaV4', 'nativeWorldV1']) => {
@@ -873,7 +765,7 @@ async function sandboxSession(ctx) {
   const programme = scenarioLib.sandboxProgramme(seed, Math.ceil(durationS / 60) + 2);
   const persistenceCycles = [], resetViews = [];
   let resetBaseline = null;
-  let leftOnce = false, sinceStartOrReset = null, resetCount = 0;
+  let leftOnce = false, resetCount = 0;
   const cutterId = {value: null};
 
   /** --operation: the view an operator works in. The whole craniotomy fills the pane at first and a 3 mm retraction is 30 pixels of it, so the view is
@@ -962,8 +854,7 @@ async function sandboxSession(ctx) {
         tried.push(row);
         let frazierDown = false;
         try {
-          // The retractor goes in first and the cutter comes back beside it. With the cutter at the cut the two shafts met while G drew the blade in, and the
-          // hold stopped there with almost no load; drawn back a little, its handpiece stopped the blade 25 mm out (December 22).
+          // Clear the cutter so its shaft and handpiece cannot stop the blade before it loads tissue.
           if (native) row.cutterOut = await clearHand('right');
           for (const shelf of operation ? knownPlaces?.filter(at => at.name === 'shelf') ?? [] : []) await cutShelf(shelf.place, spec);
           await contactStill('before-load');
@@ -973,8 +864,7 @@ async function sandboxSession(ctx) {
           await handsNow('before reaching with the ' + tool);
           // The tray change brought the tool to the working point; a hand still outside is brought by F. Then advance until the cue says touching.
           row.entry = await enterField('left');
-          // The hold is taken a few millimetres beside site A (the cutter's tip), on tissue clear of the opening's rim: the engine's contact law stops a wide
-          // blade that meets the rim (UNSUPPORTED_MATERIAL), which a 12 mm offset toward the rim did on the December 13 start.
+          // A wide blade meeting the opening rim stops with UNSUPPORTED_MATERIAL.
           if (siteState.A0?.position) {
             const cam = await camera();
             out.holdCamera ??= cam;
@@ -1099,7 +989,7 @@ async function sandboxSession(ctx) {
           // load has enough matched inputs. Before G: moving a placed tool takes it back into the hand (the engine's rule), which ended every hold here.
           if (contactSteps) {
             const codes = ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'], from = await pose('left');
-            for (let k = 0; k < 20; k++) { guard(); await holdKeyWith(codes[(k % 2) + 2 * ((k >> 3) % 2)], 140); await delay_(260); }
+            for (let k = 0; k < 20; k++) { guard(); await holdKey(codes[(k % 2) + 2 * ((k >> 3) % 2)], 140); await delay_(260); }
             const to = await pose('left');
             (out.contactSteps ??= []).push({step: 'loaded steers', cycle: out.cycles.at(-1)?.index, steers: 20, softN: [from?.softReactionN ?? null, to?.softReactionN ?? null]});
           }
@@ -1956,7 +1846,7 @@ async function sandboxSession(ctx) {
     resetViews.push({name, view, result});
     out.resets.push(result);
     resetCount++;
-    siteState.A0 = null; siteState.cal = null;
+    siteState.A0 = null;
     record('j', !!result.runningMs, null);
     return result;
   };
@@ -2079,7 +1969,6 @@ async function sandboxSession(ctx) {
     SESSION_TOOLS[cutterId.value] ??= await js(`document.querySelector('[aria-label="Right tools"] button[aria-pressed="true"]')?.getAttribute('aria-label')??null`);
     start.wall = Date.now(); start.t = await now();
     out.startedAt = start.t;
-    sinceStartOrReset = Date.now();
     await sampleMemory();
     await handsNow('session start');
     sampleFootprint();
@@ -2091,7 +1980,6 @@ async function sandboxSession(ctx) {
         const spec = programme[c];
         out.cycles.push({index: c, startedAt: await now()});
         const views = {};
-        let formed = null;
         const run = async (id, fn) => {
           if (!wanted(id)) return null;
           guard();
@@ -2113,7 +2001,6 @@ async function sandboxSession(ctx) {
             const elapsed = (Date.now() - start.wall) / 1000;
             if (!scenarioLib.resetsDue(durationS, elapsed, resetCount)) return;
             await run('j', () => stepJ('reset ' + (resetCount + 1)));
-            sinceStartOrReset = Date.now();
             grip.on = false; await key('KeyG', false).catch(() => {});
             // The prepared field is back and the cutter is at its standoff again: that pose is site A for what is left of the cycle.
             siteState.A0 = await pose('right');
@@ -2130,22 +2017,16 @@ async function sandboxSession(ctx) {
           freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot}, ctx.opening));
         if (stepFilter?.includes('o')) break;   // the opening is one programme: the session ends after it
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
-        let ref = siteState.A0;
         if (operation) {
           persistenceCycles.push(views);
           await operate(spec, run, views);
         }
-        // No Reset between b and f: what a, b, c, d and e did at A is what the revisit reads back (removal, hold, liquid), and a Reset taken there
-        // would leave the persistence rows nothing to measure. A due Reset waits for the end of the A to B to A block (December 14: it was after
-        // b, c, d and e as well).
+        // Defer Reset through the return to A so the revisit measures what persisted.
         await run('b', () => stepB(spec));
-        ref = siteState.A0;
-        formed = await run('c', () => stepC(spec));
-        ref = siteState.A0;
+        const formed = await run('c', () => stepC(spec));
         await run('d', () => stepD(spec, formed));
-        ref = siteState.A0;
         await run('e', () => stepE(spec));
-        ref = siteState.A0;
+        const ref = siteState.A0;
         views.leave = await viewDigest('leaving-A').catch(() => null);
         await run('f', () => stepF(spec, ref));
         await run('g', () => stepG(spec, ref, views));

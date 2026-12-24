@@ -38,14 +38,6 @@ function openBelow(up, level) {
     }
   return v;
 }
-function openShare(i, j, k) {
-  let open = 0;
-  for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let d = 0; d < n; d++) {
-    const p = [i + (a + .5) / n - .5, j + (b + .5) / n - .5, k + (d + .5) / n - .5];
-    if (Math.hypot(p[0] - C[0], p[1] - C[1], p[2] - C[2]) < R) open++;
-  }
-  return open / n ** 3;
-}
 function pour(up, volume) {
   // A body at rest: each cell holds its open sub-samples below the level at which the cavity holds the volume (the
   // engine's per-cell fill at rest); the renderer must find that level again from the cells' volumes alone.

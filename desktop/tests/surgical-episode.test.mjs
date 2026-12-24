@@ -1366,8 +1366,8 @@ test('field or card requires a presented engine change for an already parked han
   assert.equal(row().firstVisibleMs,null);
 });
 
-test('a release that moves nothing is applied when the card stops saying the hand holds, and stays unexplained while it still does',()=>{
-  const {meter,effect,draw}=nativeMeter('release');
+function stationaryGrip(kind,initialHolding){
+  const {meter,effect,draw}=nativeMeter(kind);
   const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:true,inView:true};
   const card=(serial,revision,inputSeq,holding)=>{
     meter.frame(serial,{episodeId:'ep',at:serial*10,poseRevision:0,fieldRevision:0,slots:{right:hand},removal:null,
@@ -1375,10 +1375,14 @@ test('a release that moves nothing is applied when the card stops saying the han
     meter.fence(serial,serial&&serial*10+5);
   };
   effect({toolStateChanged:true,movedMm:0,acceptedHand:{instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true}});
-  card(0,0,0,'Jaws gripping');
+  card(0,0,0,initialHolding);
   draw(1,1,{inserted:true},{visible:true,inView:true});
-  card(4,1,1,'Jaws gripping');
-  const row=()=>meter.summary().commandEvidence[0];
+  card(4,1,1,initialHolding);
+  return {card,row:()=>meter.summary().commandEvidence[0]};
+}
+
+test('a release that moves nothing is applied when the card stops saying the hand holds, and stays unexplained while it still does',()=>{
+  const {card,row}=stationaryGrip('release','Jaws gripping');
   assert.equal(row().classificationEvidence.classification,'unexplained','the card still says it holds');
   card(5,1,1,null);
   assert.equal(row().classificationEvidence.classification,'applied');
@@ -1387,18 +1391,7 @@ test('a release that moves nothing is applied when the card stops saying the han
 });
 
 test('a hold taken where the tool stands is applied when the card says the hand holds, and stays unexplained until it does',()=>{
-  const {meter,effect,draw}=nativeMeter('hold');
-  const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:true,inView:true};
-  const card=(serial,revision,inputSeq,holding)=>{
-    meter.frame(serial,{episodeId:'ep',at:serial*10,poseRevision:0,fieldRevision:0,slots:{right:hand},removal:null,
-      cards:{right:{revision,inputSeq,tool:'CUSA',instrument:'cusa',state:'Inserted · inactive',...holding&&{holding}}}});
-    meter.fence(serial,serial&&serial*10+5);
-  };
-  effect({toolStateChanged:true,movedMm:0,acceptedHand:{instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true}});
-  card(0,0,0,null);
-  draw(1,1,{inserted:true},{visible:true,inView:true});
-  card(4,1,1,null);
-  const row=()=>meter.summary().commandEvidence[0];
+  const {card,row}=stationaryGrip('hold',null);
   assert.equal(row().classificationEvidence.classification,'unexplained','the card does not say it holds yet');
   card(5,1,1,'Holding tissue · 0.01 N');
   assert.equal(row().classificationEvidence.classification,'applied');

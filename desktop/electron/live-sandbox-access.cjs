@@ -22,7 +22,6 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
   const text = label => js(`(()=>{const e=document.querySelector('[aria-label=${q(label)}]');return e?e.textContent.trim():null})()`);
   const cardText = slot => js(`(()=>{const c=[...document.querySelectorAll('.sandbox-hand')].find(e=>e.querySelector('.sandbox-hand-pick strong')?.textContent.trim().toLowerCase().startsWith(${q(slot)}));
     return c?[...c.querySelectorAll('small')].map(e=>e.textContent.trim()).filter(Boolean):null})()`);
-  const selectedHand = () => js(`[...document.querySelectorAll('.surgical-slots button, .sandbox-hand-pick')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`);
   const selectHand = async slot => {
     const want = slot + ' hand';
     const cur = async () => (await js(`[...document.querySelectorAll('.surgical-slots button')].find(b=>b.getAttribute('aria-pressed')==='true')?.querySelector('strong')?.textContent.trim()??null`));
@@ -139,7 +138,7 @@ async function accessGhost(a) {
   a.out.census = {grid, field: f, camera: cam, n};
 }
 
-const axisOfPose = p => { const [x, y, z, w] = p.quaternion; return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]; };
+const axisOfPose = p => shaft(p.quaternion);
 /** Steer a hand's tool by hand toward a RAS point with the steering keys only (arrows across the shaft, W along it), from the accepted poses: calibrate the arrows, line the
  * shaft up with the target, advance until the tool stops (contact flag, no progress) or arrives. Returns the trace and the end state. */
 async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, alignMm = tolMm} = {}) {
@@ -491,25 +490,6 @@ const touching = (a, slot, point) => a.js(`window.resectionApi.sandboxWorkingSit
 /** The Bring query (what F asks) for a point: recorded as the QUERY, never as the physical verdict. */
 const askQuery = (a, slot, point) => a.js(`window.resectionApi.sandboxWorkingSite({caseHash:${a.q(a.options.caseHash)},pointRasMm:${a.q(point)},slot:${a.q(slot)}})`).catch(e => ({error: String(e)}));
 
-/** F with the pointer on `px` for the selected hand: waits for the card's progress line to go and the hand to settle; returns the engine's tip and what the app planned. */
-async function bringAt(a, slot, px) {
-  const {js} = a;
-  await a.selectHand(slot);
-  const from = await js('(window.__episodeHarness.bring??[]).length'), t0 = await a.now();
-  await a.mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(250);
-  await a.holdKey('KeyF', 60); await delay(600);
-  const progress = () => a.text(a.cap(slot) + ' progress');
-  let saw = false;
-  await a.wait(async () => { const p = await progress(); if (p) { saw = true; return false; }
-    const ev = await js(`(window.__episodeHarness.bring??[]).slice(${from}).some(e=>e.event==='surgical-bring-result')`);
-    return ev || (!saw && (await a.now()) - t0 > 3500); }, 'Bring settled', 90000);
-  await delay(900);
-  const events = await js(`(window.__episodeHarness.bring??[]).slice(${from}).map(e=>({event:e.event,ok:e.ok,message:e.message,reachedMm:e.reachedMm,point:e.point,standoff:e.standoff,source:e.source,surface:e.surface,
-    answer:e.answer?{status:e.answer.status,code:e.answer.code,reason:e.answer.reason,surface:e.answer.surface,rule:e.answer.rule,yielding:e.answer.yielding,siteRasMm:e.answer.siteRasMm,approachRasUnit:e.answer.approachRasUnit,distanceFromPointMm:e.answer.distanceFromPointMm,source:e.answer.source}:undefined,
-    text:e.text,contacts:e.contacts,at:Math.round(e.at)}))`);
-  return {keyToEndS: ((await a.now()) - t0) / 1000, events, hand: await a.pose(slot)};
-}
-
 /** The physical facts of one hand at one target: tip distance, contact flags, what it touches (touching query), the card's text. */
 async function handFacts(a, slot, target) {
   const p = await a.pose(slot);
@@ -770,4 +750,4 @@ async function accessAngles(a) {
   if (failed.length) throw Error('access check failed: ' + failed.join(', '));
 }
 
-module.exports = {sandboxAccess, touching, bringAt, orbit};
+module.exports = {sandboxAccess, touching, orbit};

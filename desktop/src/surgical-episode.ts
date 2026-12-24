@@ -588,6 +588,19 @@ export class EpisodeResponseMeter {
           // Removal and liquid keep one definition: the first frame drawing them is the first visible response.
           if(effect==='removal'||effect==='liquid'||!this.native)addFirst(f,effect,revision);
         };
+        const showsGoalChange=(hand:EpisodeFrameSlot)=>{
+          if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
+          if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
+          if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
+          if(s.goal?.pose){
+            const target=s.goal.pose;
+            const distance=(p:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-p.position[j]));
+            return distance(before)-distance(hand)>.001||rotated(hand,before)&&
+              Math.abs(hand.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0))>
+              Math.abs(before.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0));
+          }
+          return toolMoved(hand,before);
+        };
         // A4 first visible response: the accepted change, on screen now or in the frame before (it left the view or was replaced).
         const firstVisibleSearch=(poseEffect:EpisodeInputEffect|undefined,exchange:boolean,until:number|undefined)=>{
           const seen=(slotState:EpisodeFrameSlot|undefined)=>slotState?.visible===true||slotState?.inView===true;
@@ -610,17 +623,7 @@ export class EpisodeResponseMeter {
               // A release that withdraws a placed tool: the drawn tool leaving the field is its change.
               if(kind==='letGo')return !!before.instrument&&!hand.instrument&&!hand.inserted;
               if(kind==='release'&&!hand.inserted&&before.inserted)return true;
-              if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
-              if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
-              if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
-              if(s.goal?.pose){
-                const target=s.goal.pose;
-                const distance=(p:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-p.position[j]));
-                return distance(before)-distance(hand)>.001||rotated(hand,before)&&
-                  Math.abs(hand.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0))>
-                  Math.abs(before.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0));
-              }
-              return toolMoved(hand,before);
+              return showsGoalChange(hand);
             });
         };
         if((this.native?nativePose:!['apply','hold','cancelGoal'].includes(kind))&&measuredEffect(firstPoseEffect)){
@@ -654,17 +657,7 @@ export class EpisodeResponseMeter {
               return false;
             }
             miss='fenced pose without the requested physical change';
-            if(kind==='activate'||kind==='deactivate'||kind==='release')return hand.active!==before.active&&hand.active===(kind==='activate');
-            if(kind==='exchange')return hand.instrument!==before.instrument&&hand.instrument===s.goal?.instrument;
-            if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
-            if(s.goal?.pose){
-              const target=s.goal.pose;
-              const distance=(p:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-p.position[j]));
-              return distance(before)-distance(hand)>.001||rotated(hand,before)&&
-                Math.abs(hand.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0))>
-                Math.abs(before.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0));
-            }
-            return toolMoved(hand,before);
+            return showsGoalChange(hand);
           });
           if(drawn)add(drawn,effect,this.native?firstPoseEffect?.revision??drawn.poseRevision:drawn.poseRevision);
           if(this.native){

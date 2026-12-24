@@ -11,7 +11,7 @@
 // here, and the sidecar ends any loop at 60 simulated seconds (surgical_live_loop.MAX_SECONDS, desktop
 // liveManipulationMaxSeconds), after 5 s without input (STEER_IDLE_LIMIT_S), on a refusal, an engine stop or a
 // display acknowledgement timeout; the engine refuses past MAX_STEPS actions; the harness has a wall deadline.
-const {stats, inputLatency} = require('./live-render-metrics.cjs');
+const {stats, inputLatency, leastSquares: regress} = require('./live-render-metrics.cjs');
 
 const GATES = {worldTicksPerWallSecond: 40, simulatedPerWall: 1, fps: 30, fpsAim: 60, inputToVisibleP95Ms: 100};
 const MAX_GESTURE_S = 15;
@@ -40,7 +40,6 @@ function eulerXYZDegrees([x, y, z, w]) {
 
 const qmul = ([ax, ay, az, aw], [bx, by, bz, bw]) => [aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
   aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz];
-const dot = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
 
 /** Entry poses for the second hand that keep clear of the first instrument by construction: the second shaft is the
  * first shaft tilted by `tilt` away from the side the second tip sits on, so the two shafts diverge from the tips
@@ -304,16 +303,6 @@ function unionMs(intervals, lo = -Infinity, hi = Infinity) {
   return total + (cur ? cur[1] - cur[0] : 0);
 }
 
-/** Least-squares slope and correlation of y on x. */
-function regress(rows) {
-  const v = rows.filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
-  if (v.length < 3) return null;
-  const mx = v.reduce((a, [x]) => a + x, 0) / v.length, my = v.reduce((a, [, y]) => a + y, 0) / v.length;
-  const sxx = v.reduce((a, [x]) => a + (x - mx) ** 2, 0), syy = v.reduce((a, [, y]) => a + (y - my) ** 2, 0);
-  const sxy = v.reduce((a, [x, y]) => a + (x - mx) * (y - my), 0);
-  return sxx > 0 ? {slope: sxy / sxx, r: syy > 0 ? sxy / Math.sqrt(sxx * syy) : null, n: v.length} : null;
-}
-
 /** Sidecar memory against what the session accumulated, per window and as a regression on each counter. `counters`
  * are main-epoch samples {at, position, historyLength, loops, quanta, shownStates, commits}. */
 function memoryBreakdown(memory, counters, windows, toRenderer) {
@@ -529,11 +518,6 @@ function resetsDue(durationS, elapsedS, done) {
   const plan = resetPlan(durationS);
   return Math.max(0, plan.filter(f => elapsedS >= f * durationS).length - done);
 }
-const countsOf = list => {
-  const out = new Map();
-  for (const x of list) out.set(x, (out.get(x) ?? 0) + 1);
-  return out;
-};
 const sortedSet = list => [...new Set(list)].sort((a, b) => a - b);
 const isSubset = (small, large) => { const set = new Set(large); return small.every(v => set.has(v)); };
 const sameSet = (a, b) => a.length === b.length && isSubset(a, b);

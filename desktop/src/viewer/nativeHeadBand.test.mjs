@@ -99,20 +99,27 @@ test('only lost material below the pia seeds a cortical band in mixed native row
   assert.deepEqual(corticalRows(brain,[rest,lost,adjacent,acrossEdge,extraRing],2),[lost,adjacent]);
 });
 
-test('only native views replace the sheet and wall together and reset restores the original source indices', async()=>{
+async function headSceneFixture(){
   const {OperativeSourceScene}=await import('./operativeSourceScene.ts');
   const THREE=await import('three');
   const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
-  const surfaces=new Map();
-  for(const [name,mesh] of Object.entries(source.sheets)) {
-    const body=name==='skin'?'scalp':name==='dura'?'dura':'bone';
-    const cells=Int32Array.from({length:mesh.positions.length/3},(_,v)=>id(
-      Math.round(mesh.positions[3*v]),Math.round(mesh.positions[3*v+1]),Math.round(mesh.positions[3*v+2])));
-    surfaces.set(name,{...mesh,name,body,cells,ownerCells:cells,layers:[regions[body==='scalp'?0:body==='bone'?2:4].name]});
-  }
-  const scene=new OperativeSourceScene({surfaces,grid:{shape,affine},outlines:{},tracts:[]},
-    regions,base.outward,()=>new THREE.MeshStandardMaterial());
-  scene.setOwner(labels,regions);
+  const make=(surfaces=new Map())=>{
+    for(const [name,mesh] of Object.entries(source.sheets)) {
+      const body=name==='skin'?'scalp':name==='dura'?'dura':'bone';
+      const cells=Int32Array.from({length:mesh.positions.length/3},(_,v)=>id(
+        Math.round(mesh.positions[3*v]),Math.round(mesh.positions[3*v+1]),Math.round(mesh.positions[3*v+2])));
+      surfaces.set(name,{...mesh,name,body,cells,ownerCells:cells,layers:[regions[body==='scalp'?0:body==='bone'?2:4].name]});
+    }
+    const scene=new OperativeSourceScene({surfaces,grid:{shape,affine},outlines:{},tracts:[]},regions,base.outward,()=>new THREE.MeshStandardMaterial());
+    scene.setOwner(labels,regions);
+    return scene;
+  };
+  return {affine,make};
+}
+
+test('only native views replace the sheet and wall together and reset restores the original source indices', async()=>{
+  const {affine,make}=await headSceneFixture();
+  const surfaces=new Map(),scene=make(surfaces);
   const view={stateId:'a',scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[],
     episodeDisplay:{episodeId:'test',revision:1,fieldRevisions:{materialBoundaryV1:1}},
     materialBoundaryV1:{wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,
@@ -280,9 +287,7 @@ test('overlapping native openings weld across a whole missing dura column',async
 });
 
 test('a re-cut opening updates the sheet index in place and matches a fresh build (A11)', async()=>{
-  const {OperativeSourceScene}=await import('./operativeSourceScene.ts');
-  const THREE=await import('three');
-  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const {affine,make}=await headSceneFixture();
   const wider=rows.map(([cell,label,,pia])=>{
     const x=Math.floor(cell/(12*14)),y=Math.floor(cell/14)%12,words=[0,0];
     for (let bit=0;bit<64;bit++) {
@@ -291,18 +296,6 @@ test('a re-cut opening updates the sheet index in place and matches a fresh buil
     }
     return [cell,label,words.every(w=>w===-1)?null:words.map(w=>w>>>0),pia];
   });
-  const make=()=>{
-    const surfaces=new Map();
-    for(const [name,mesh] of Object.entries(source.sheets)) {
-      const body=name==='skin'?'scalp':name==='dura'?'dura':'bone';
-      const cells=Int32Array.from({length:mesh.positions.length/3},(_,v)=>id(
-        Math.round(mesh.positions[3*v]),Math.round(mesh.positions[3*v+1]),Math.round(mesh.positions[3*v+2])));
-      surfaces.set(name,{...mesh,name,body,cells,ownerCells:cells,layers:[regions[body==='scalp'?0:body==='bone'?2:4].name]});
-    }
-    const scene=new OperativeSourceScene({surfaces,grid:{shape,affine},outlines:{},tracts:[]},regions,base.outward,()=>new THREE.MeshStandardMaterial());
-    scene.setOwner(labels,regions);
-    return scene;
-  };
   const view=(stateId,digest,band)=>({stateId,scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[],
     episodeDisplay:{episodeId:'test',revision:1,fieldRevisions:{materialBoundaryV1:1}},
     materialBoundaryV1:{wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,
@@ -334,21 +327,7 @@ test('a re-cut opening updates the sheet index in place and matches a fresh buil
 });
 
 test('a native band that gains head cuts keeps its drawn band until the new band draws, then matches a fresh scene (A11)', async()=>{
-  const {OperativeSourceScene}=await import('./operativeSourceScene.ts');
-  const THREE=await import('three');
-  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
-  const make=()=>{
-    const surfaces=new Map();
-    for(const [name,mesh] of Object.entries(source.sheets)) {
-      const body=name==='skin'?'scalp':name==='dura'?'dura':'bone';
-      const cells=Int32Array.from({length:mesh.positions.length/3},(_,v)=>id(
-        Math.round(mesh.positions[3*v]),Math.round(mesh.positions[3*v+1]),Math.round(mesh.positions[3*v+2])));
-      surfaces.set(name,{...mesh,name,body,cells,ownerCells:cells,layers:[regions[body==='scalp'?0:body==='bone'?2:4].name]});
-    }
-    const scene=new OperativeSourceScene({surfaces,grid:{shape,affine},outlines:{},tracts:[]},regions,base.outward,()=>new THREE.MeshStandardMaterial());
-    scene.setOwner(labels,regions);
-    return scene;
-  };
+  const {affine,make}=await headSceneFixture();
   const view=(stateId,band,baseline=[])=>({stateId,scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[],nativeWorldV1:{},
     episodeDisplay:{episodeId:'test',revision:1,fieldRevisions:{materialBoundaryV1:1}},
     materialBoundaryV1:{wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,nativeCutFront:1,
