@@ -164,32 +164,19 @@ chose, without stills or whole-state reads; their only ray picks are the small l
 native recording that is a **film** run; with neither it is the **timed** run,
 and only its rate, backlog, frame, latency and memory rows count.
 
-Verification runs of this programme on PTNT_9458, native `ca12e3ed`, at 1050 × 720 unless said. Every
-run since the first that passed is listed. The bed is in mm² as above, the
-load is what the soft tissue pushes on the placed blade:
+PTNT_9458 verification on native `ca12e3ed` at 1050 × 720 unless marked. Bed area is in mm² and load is the soft tissue reaction on the placed blade. Before op33, site B left the view at 3.1× zoom (op29, step f failed), and the blade missed the trough or failed to expose it (op30–32, step c failed). In op32 G drove the blade farther in.
 
 | Run | Steps | Bed before → held → after the loaded cuts → 6 s after release | Load on the hold | What differed |
 | --- | --- | --- | --- | --- |
 | op28 | 9 of 9 | 12.6 → 19.9 → 24.9 → 20.8 | 9.9 → 8.5 mN | G still drove the blade on |
-| op29 | f failed | 15.5 → 19.5 → 21.0 → 16.8 | 9.8 → 8.6 mN | view 3.1 times closer, site B outside the pane |
-| op30 | c failed | 17.0 → 2.5 | none | blade not in the trough |
-| op31 | c failed | 17.3 → 14.2 | 7 mN | let back 1.4 of 2.4 mm |
-| op32 | c failed | 17.0 → 16.1 | 20 mN | let back 1.7 of 2.8 mm, then driven on by G |
 | op33 | 9 of 9 | 12.3 → 22.1 → 24.0 → 14.5 | 15 → 13 mN | the rules above; the retractor was drawn about three times too wide |
 | op34 | 9 of 9 | 14.2 → 20.5 → 24.0 → 17.3 | 13 → 11 mN | the rules above |
 | op35 | 9 of 9 | 14.8 → 22.7 → 24.3 → 19.2 | 13 → 12 mN | the rules above |
 | op36 | 9 of 9 | 11.2 → 19.9 → 23.3 → 14.8 | 13 → 12 mN | the rules above, at 1440 × 900 |
 
-With the rules above, fixed before op33, the hold brought 6.3 to 9.8 mm² more of the deep
-bed into view in four runs of four (1.4 to 1.8 times as much) and part of it went out of
-view within 6 s of the release. The result depends on the hand: let back 1 mm too far, the
-wall closes again. A film or timed run does not read the bed: its steps passing is no evidence
-of retraction. The film from op35's places passed 9 of 9 on the second try; in the first the
-hold was good but the card did not say so, and the driver let go: the card took the hold from the
-last drawn field view, and a hold taken in place sends none. It now takes it from the accepted
-pose, and the driver no longer waits for the line. Local evidence:
-`testcases/outputs/sandbox-20261222/l1/runs/fl36/session.mp4` (the operation ends at 3:16)
-and, at 1440 × 900 from op36's places, `runs/fl37/session.mp4` beside it, 9 of 9 on the first try.
+In op33–36 the hold exposed another 6.3–9.8 mm² of deep bed (1.4–1.8×) in all four trials, with partial recovery within 6 s of release. Backing off 1 mm too far closed the wall.
+Film and timed runs do not measure the bed. On the first attempt at op35 the driver released a good hold because a stationary tool sent no field update to the card. The card now reads the accepted pose and the driver no longer waits for it.
+Both films completed all nine steps. See `testcases/outputs/sandbox-20261222/l1/runs/fl36/session.mp4` (op35 places, second attempt, operation ends at 3:16) and `runs/fl37/session.mp4` beside it (op36 places, 1440 × 900, first attempt).
 
 On native `d1a0df2c` (failure revision 7), at 1050 × 720 unless said. Timed and film runs read no bed. The
 machine was shared in every run but cp4-timed, so no other rate here counts:

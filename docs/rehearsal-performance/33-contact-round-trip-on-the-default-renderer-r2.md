@@ -162,11 +162,7 @@ At 1050 the sidecar-to-renderer clock offset shifts about 10 ms from the mailbox
 - **Engine-response meter.** At 1440, 4: 3 bipolar applies that delivered heat while moving only passively, now accepted by `30645f31`, and 1 CUSA apply in the bleeding step (the programme's aim). At 1050, 1: a retractor hold with its tip off screen.
 - **Tip-in-view meter (A3).** 30 and 45, nearly all "tip off screen". They were taken while the camera was in the automatic inspection.
 
-**Instruments not drawn: cause and fix.**
-- The programme's stills now save the wet field, the loaded cut, the bleeding step and the end. At every still the engine's hand was inserted, yet no instrument was drawn.
-- Cause: Inspect cut (`4677386a`, December 14) calls `setInstrumentsHidden(true)` by design. It starts on its own when the tool leaves a cavity and steering pauses for 1.2 s, and only a second Inspect request ended it.
-- `0be2a92b`: any hand input ends an inspection and draws the instruments on that frame ([desktop workflow](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate)). `25df73a8` later removed the automatic entry: Inspect cut opens only from its button or the I key.
-- Proof on R1's recorded stream: on HEAD a W key left the view in inspection with no tool drawn. With the fix the same key returned to the working view with both shafts drawn.
+**Instruments in the working view.** Automatic inspection after 1.2 s of idle steering hid inserted tools in every still. [Inspect cut](../desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate) now opens only by button or I (`25df73a8`). Hand input ends it on the same frame (`0be2a92b`), restoring both shafts on W in the R1 replay.
 
 **Live confirmation of the instruments.** On a 250 s hidden mixed session with `--contact-steps`, on `1e29a1c6` plus the fix (`r1/runs/liquid-live`), no still was in an inspection. The instruments are drawn in the working microscope view: the CUSA and retractor at the loaded cut, and the CUSA touching at the end.
 
@@ -203,33 +199,16 @@ At 1050 the sidecar-to-renderer clock offset shifts about 10 ms from the mailbox
 
 **The GPU fence.** The fence is polled first 10 ms after submit, then every few milliseconds. It measures the GPU's own work for the frame: 13–23 ms p50, about 35 p95, at both sizes. A shown window adds 0–1 display refresh of presentation that the hidden harness does not measure.
 
-**The wall rebuild: decision record, not built.**
-- **Route:** (a), a proportional rim rebuild. Route (b), drawing the posed old wall while the new one builds, would show the tip inside removed tissue or a see-through hole while the rebuild runs.
-- **What it removes:** the wall rebuild is the largest first-contact stage. It is 27 / 71 ms at 1440 and 29 / 107 at 1050, and up to 426 ms when the band box grows. Offline, the 813 recorded builds split into:
-  - the rim surface, 24 %;
-  - lattice sampling, 18 %;
-  - tile tissue attributes, 13 %;
-  - tile surfaces, 11 %;
-  - head cuts, 7 %.
-- **Why it is not proportional today:** `NativeFrontTiles.build` rebuilds every opening's whole rim whenever any one of its tiles is dirty. It samples a lattice over the opening's box and marches, clips and walks it end to end.
-- **What it would take:**
-  1. Split each rim into per-tile pieces with shared seam vertices.
-  2. Rebuild only dirty tiles' pieces and their seam neighbours, from a resident lattice per tile. A copied-box lattice saved only 3 %: `r1/band/rim-lattice-incremental.patch`.
-  3. Re-walk only the loops that cross a dirty tile, reusing `RimWalkCache`.
-  4. Give the band a capacity margin, as the cavity clip has, so box growth stops forcing a full fill.
-- **Weld proof required:** on all 813 recorded builds (`band-record-rec-band.json.gz` on the drive, `r1/band/bandreplay.mjs`), the joined rim must equal today's bit for bit, or differ only in vertex order. The test is the same set of welded positions, normals and loops at the same tolerances, with no new boundary edges at a tile seam.
-- **Estimate:** several days. The owner closed development before it began.
+**Wall rebuild.** The first-contact and 813-build tables above show the cost of rebuilding a whole rim when one tile changes. Drawing an old wall during the rebuild can put a tip inside removed tissue or expose a hole. Keeping the lattice of a copied box alone saved 3 % (`r1/band/rim-lattice-incremental.patch`, on the drive); a rim rebuilt tile by tile was not built.
+A tiled replacement must match all 813 builds bit for bit up to vertex order, with the same welded positions, normals and loops at the same tolerances and no new seam boundary edges (`band-record-rec-band.json.gz` on the drive, `r1/band/bandreplay.mjs`).
 
 **Sparse cavity clip: parked.** It holds the native clip's samples by cut cell. The GPU texture keeps the dense box and half floats, written chunk by chunk. Node tests show the same values, picks and texels as the dense path through growth, deletions, Reset and whole uploads. It is not proven in WebGL, so it is not committed: `r1/sparse-clip.patch`, with `native-cavity-dense` selecting the dense path. The one-replay WebGL proof ran: R1's stream to 150 s, sparse against `native-cavity-dense`, same export and same units.
 - Three views aimed into the field after the end were bit-identical: 0 of 553,936 pixels differ.
 - The end still taken 1.5 s after the last unit was not: 17,436 pixels differ, 940 by more than 2 and 33 by more than 20, a mean of 0.04, around the cavity edges. This is the region the clip acts on, so it stays parked.
-- Next step: capture both arms at one fenced frame of the same unit, and compare the clip texture's texels by readback. That separates a timing difference from a value difference.
-- Then measure retained growth with a snapshot pair.
 
 **Pixel check of the inspection fix: not verified.**
 - In the same replays W ended the inspection (`inspecting` true → false).
 - But at the stream's end the right tool was off screen after the return (normalised x = 1.19) and not drawn, so no tool pixels could be counted. The earlier replay's still (`r1/runs/fix-irrig/inspect-after.png`) and the live session's stills show the instruments drawn.
-- Next step: run `--inspect-check` on a stream that ends with the selected tool inserted and in view.
 
 ### Coupling made sound (S18, December 21)
 
