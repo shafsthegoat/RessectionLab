@@ -147,7 +147,8 @@ distance or its card says what stops it, a cut when the card says it took 1 mm³
 the loaded cuts go on past 60 s until the card has counted the 10 mm³ (120 s at
 most). The time the cutter is out of the field for a look is left out of the 60 s, not of the 120 s; fewer than 60 s fail the step. Every run below through fl43 asked for 30 s; cp4 and the runs from op44 on asked for 60 s, and
 only those compare in length with the earlier 60 s workload. The cutter is pointed at cut tissue in sight under the hold, and anew after a stroke that
-took nothing, on 11 × 11 rays 1 mm apart; Bring goes to the nearest registered site, up to 4.2 mm
+took nothing, on 11 × 11 rays 1 mm apart, where no vessel, dura, bone or flap in that picture comes within 1.5 mm of the line
+the shaft will take (what the picture does not show it cannot rule out). Bring goes to the nearest registered site, up to 4.2 mm
 beside it in an opened trough, so where the card gives that distance the arrow keys steer the tip back over the place pointed at.
 A hold that carries its load but uncovers less than the 3 mm² below is let go and the picture read again: a shelf (tissue
 left less than 2 mm deep between deeper cut faces above and below it) is cut away and the same wall drawn once more, against

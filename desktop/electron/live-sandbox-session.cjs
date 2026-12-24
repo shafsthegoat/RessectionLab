@@ -266,7 +266,7 @@ async function sandboxSession(ctx) {
     for (let k = 0; operation && k < 10 && /still moving/.test(result.stopped ?? ''); k++) { await sleep(1500); result = await bringAt('right', px); }
     // Stopped on the way: the card says to clear the tool by hand and press F again, so it is withdrawn and the same place pointed at once more. Where the
     // card still says to point at another place, 2 mm to either side and then below it is tried.
-    const blocked = () => operation && !result.ok && /stopped (against something|[\d.]+ mm short)/.test(result.stopped ?? '');
+    const blocked = () => operation && !result.ok && /stopped (against something|[\d.]+ mm short)|no clear way/.test(result.stopped ?? '');
     if (blocked()) {
       const first = result.stopped, step2 = 2 * pxPerMm(await camera());
       for (const [right, down] of [[0, 0], [1, 0], [-1, 0], [0, 1]]) {
@@ -372,17 +372,19 @@ async function sandboxSession(ctx) {
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
         // The ray passes a strip or shaft nearer than its radius: 40 points along each.
         const u=d.map(v=>v/l),hidden=solid.some(([a,b,r])=>{for(let n=0;n<=40;n++){const p=a.map((v,m)=>v+(b[m]-v)*n/40),t=p.reduce((s,v,m)=>s+v*u[m],0);if(t>0&&(!hit||t<hit.distance)&&Math.hypot(...p.map((v,m)=>v-t*u[m]))<r)return true}return false});
-        rows.push(hit&&!hidden?[hit.distance,/cavity-wall/.test(hit.object)?1:['soft_tissue','tumor','functional_region'].includes(hit.material)?0:-1]:null);}
+        rows.push(hit&&!hidden?[hit.distance,/cavity-wall/.test(hit.object)?1:['soft_tissue','tumor','functional_region'].includes(hit.material)?0:-1,c.position.map((v,m)=>v+u[m]*hit.distance)]:null);}
       return rows;})()`);
     return {rows, stepMm: step / siteState.scale, px: n => ({x: Math.round(at.x) + step * (n % (2 * half + 1) - half), y: Math.round(at.y) + step * (Math.floor(n / (2 * half + 1)) - half)})};
   };
   /** --operation: the pixel an operator points the cutter at under the hold, looked for in this run's own view each time: a cut face in sight, with soft
-   * tissue in sight a millimetre round it (no vessel, dura, bone or blade), nearest to the place first cut at and 1.5 mm or more from every place where a cut took
+   * tissue in sight a millimetre round it (no vessel, dura, bone or blade) and none of those seen within 1.5 mm of the line the cutter's shaft (radius 1 mm) will take, as it was
+   * drawn at A: the eye looks from beside the shaft, so a place in sight can lie under a folded flap. Nearest to the place first cut at and 1.5 mm or more from every place where a cut took
    * nothing. The rays are few and a few at a time, so that looking does not hold up a timed run's frames. Null when no such place is in sight. */
   const tissueInView = async () => {
-    const {rows, stepMm, px} = await surfaceGrid(5, 1), near = siteState.chosen, mm = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) * stepMm / (px(1).x - px(0).x);
+    const {rows, stepMm, px} = await surfaceGrid(5, 1), near = siteState.chosen, axis = shaft(siteState.A0.quaternion), mm = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) * stepMm / (px(1).x - px(0).x);
     const seen = rows.map((row, n) => ({n, ...px(n)})).filter(({n, x, y}) => rows[n]?.[1] === 1 && n % 11 % 10 && n > 10 && n < 110
-      && [-12, -11, -10, -1, 1, 10, 11, 12].every(d => rows[n + d]?.[1] >= 0) && siteState.spent.every(at => mm(at, {x, y}) >= 1.5));
+      && [-12, -11, -10, -1, 1, 10, 11, 12].every(d => rows[n + d]?.[1] >= 0) && siteState.spent.every(at => mm(at, {x, y}) >= 1.5)
+      && !rows.some(row => row?.[1] === -1 && dot3(sub3(rows[n][2], row[2]), axis) > 0 && norm3(lateralOf(sub3(row[2], rows[n][2]), axis)) < 1.5));
     const best = seen.sort((a, b) => mm(a, near) - mm(b, near))[0], place = best ? {x: best.x, y: best.y} : null;
     (out.loadedPlaces ??= []).push({at: await now(), place, fromFirstMm: place && mm(place, near), inSight: seen.length, spent: siteState.spent.length});
     return place;
