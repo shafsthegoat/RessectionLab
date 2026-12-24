@@ -157,7 +157,7 @@ chose, without ray picks, stills or whole-state reads. With `--record` or the
 native recording that is a **film** run; with neither it is the **timed** run,
 and only its rate, backlog, frame, latency and memory rows count.
 
-Verification runs of this programme on PTNT_9458 at 1050 × 720, native `ca12e3ed`. Every
+Verification runs of this programme on PTNT_9458, native `ca12e3ed`, at 1050 × 720 unless said. Every
 run since the first that passed is listed. The bed is in mm² as above, the
 load is what the soft tissue pushes on the placed blade:
 
@@ -171,14 +171,16 @@ load is what the soft tissue pushes on the placed blade:
 | op33 | 9 of 9 | 12.3 → 22.1 → 24.0 → 14.5 | 15 → 13 mN | the rules above; the retractor was drawn about three times too wide |
 | op34 | 9 of 9 | 14.2 → 20.5 → 24.0 → 17.3 | 13 → 11 mN | the rules above |
 | op35 | 9 of 9 | 14.8 → 22.7 → 24.3 → 19.2 | 13 → 12 mN | the rules above |
+| op36 | 9 of 9 | 11.2 → 19.9 → 23.3 → 14.8 | 13 → 12 mN | the rules above, at 1440 × 900 |
 
 With the rules above, fixed before op33, the hold brought 6.3 to 9.8 mm² more of the deep
-bed into view in three runs of three (1.4 to 1.8 times as much) and part of it went out of
+bed into view in four runs of four (1.4 to 1.8 times as much) and part of it went out of
 view within 6 s of the release. The result depends on the hand: let back 1 mm too far, the
 wall closes again. A film or timed run does not read the bed: its steps passing is no evidence
 of retraction. The film from op35's places passed 9 of 9 on the second try; in the first the
 driver read the card before its holding line was there and let go. Local evidence:
-`testcases/outputs/sandbox-20261222/l1/runs/fl36/session.mp4` (the operation ends at 3:16).
+`testcases/outputs/sandbox-20261222/l1/runs/fl36/session.mp4` (the operation ends at 3:16)
+and, at 1440 × 900 from op36's places, `runs/fl37/session.mp4` beside it, 9 of 9 on the first try.
 
 **Sight, room and removal move apart.** op35's native recording replayed, three quantities
 read separately. The bed is read here from the engine's samples with the blade's solid shape:
