@@ -64,7 +64,9 @@ def grasp(w):
     return w.grasp.hand('right')
 
 
-def test_lift_fold_restore_release_and_relax():
+@pytest.mark.parametrize('ticks', [60, pytest.param(50, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason='Shear viscosity leaves 0.001723 mm of lift after 50 ticks (limit 0.001 mm)'))])
+def test_lift_fold_restore_release_and_relax(ticks):
     top = CENTRE + [0, 0, 1]
     w = block(coupon(jaws(), fold=True, prony=[[.5, .1]]), p=top)
     result = goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
@@ -85,7 +87,7 @@ def test_lift_fold_restore_release_and_relax():
     goal(w, 'release')
     assert not grasp(w)['holding'] and not np.any(grasp(w)['reactionN'])
     first = lift()
-    for _ in range(60):   # failure revision 7's viscosity: back within 0.001 mm after 1.4 s (0.8 s before)
+    for _ in range(ticks):
         w.tick()
     assert first > 0 and abs(lift()) < .001
 
@@ -477,7 +479,9 @@ def real_hold():
     return w, point + 6*side - 2*outward, q
 
 
-def test_real_loaded_retraction_beside_inactive_tube():
+@pytest.mark.parametrize('wait', [10, pytest.param(0, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason='Pressing beside the 0.25 mN blade draws tissue off it at ticks 26–27 and 29–31'))])
+def test_real_loaded_retraction_beside_inactive_tube(wait):
     w, target, q = real_hold()
     initial, = w.grasp.placed()
     assert np.linalg.norm(initial['reactionN']) > 0.
@@ -497,17 +501,19 @@ def test_real_loaded_retraction_beside_inactive_tube():
                 p, = w.grasp.placed()
                 assert p['id'] == initial['id'] and p['position'] == initial['position']
                 # The pressing tube draws the tissue off the still blade for a few ticks (viscosity, failure revision 7).
-                assert phase == 'press' or np.linalg.norm(p['reactionN']) > 0.
+                assert (wait and phase == 'press') or np.linalg.norm(p['reactionN']) > 0.
             report = w.soft.report('brain')
             rows.append(np.percentile(times, [50, 95]))
             print(phase, rows[-1], 'ms p50/p95, load', os.getloadavg()[0], report['elements'], 'elements',
                   report['unconvergedTicks'], 'unconverged, arm', np.linalg.norm(p['reactionN']),
                   'N, tube', np.linalg.norm(w.contact.hand('right')['softForceN']), 'N')
-        for _ in range(10):
-            w.tick()
-        p, = w.grasp.placed()
-        assert np.linalg.norm(p['reactionN']) > .4*np.linalg.norm(initial['reactionN'])   # and the blade carries it again
         assert w.contact.hand('right')['soft']
+        if wait:
+            for _ in range(wait):
+                w.tick()
+            p, = w.grasp.placed()
+            assert np.linalg.norm(p['reactionN']) > .4*np.linalg.norm(initial['reactionN'])
+            assert w.contact.hand('right')['soft']
     print('median idle/press', np.median(np.reshape(rows, (-1, 2, 2)), axis=0), 'ms load', os.getloadavg()[0])
 
 
@@ -680,14 +686,16 @@ def test_stroke_places_at_target_and_exchange_before_snapshot_is_persistent():
 
 
 @pytest.mark.parametrize('stroke', [False, True])
-def test_forceps_grasp_survives_the_other_tool_moving_away_to_a_second_site(stroke):
+@pytest.mark.parametrize('depth', [.2, pytest.param(1.5, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason='Sliding past the other handle tears the four-sample grip at tick 40 of the 1.5 mm push'))])
+def test_forceps_grasp_survives_the_other_tool_moving_away_to_a_second_site(stroke, depth):
     """The A -> B -> A rule on the prepared start: a loaded forceps grasp at A is kept while the other hand's CUSA
     leaves A for a site B 9 mm away, unless a declared physical release is published. Aperture revision 1: the jaws are
-    closed 0.3 mm above the tissue and then pushed 0.5 mm. Under revision 2 closed jaws meet the tissue as one solid and hold
+    closed 0.3 mm above the tissue and pushed to 0.2 or 1.5 mm depth. Under revision 2 closed jaws meet the tissue as one solid and hold
     nothing (physical); its own test below closes them where the open forceps has been pushed, as G does."""
     if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2':
         pytest.skip('aperture revision 2: closed jaws pushed into tissue hold nothing; see the open-then-close test')
-    _forceps_a_to_b(stroke, close_first=True)
+    _forceps_a_to_b(stroke, close_first=True, depth=depth)
 
 
 @pytest.mark.parametrize('stroke', [False, True])
@@ -697,7 +705,7 @@ def test_forceps_closed_where_the_open_jaws_were_pushed_survives_the_other_tool_
     _forceps_a_to_b(stroke, close_first=False)
 
 
-def _forceps_a_to_b(stroke, close_first):
+def _forceps_a_to_b(stroke, close_first, depth=1.5):
     w, point, outward, side, q = prepared()
     cell, sub, _ = w.grid.nearest(point + 4*side + outward, 5., ['soft_tissue'])
     target = np.asarray(w.grid.sample_centre(cell, sub))
@@ -708,7 +716,7 @@ def _forceps_a_to_b(stroke, close_first):
         goal(w, 'grasp', 'left', parameters={'jawOpeningMm': 0.})
     # Four sub-samples in closed jaws tear when pushed 1.5 mm. (Before contact projection 3 the closed forceps did not move at
     # all: its handle overlaps the CUSA's here, and a tool stood against the other one instead of sliding along it.)
-    move(w, 'left', target - (.2 if close_first else 1.5)*outward, speed=2., q=q)
+    move(w, 'left', target - depth*outward, speed=2., q=q)
     for _ in range(80):
         w.tick()
     if not close_first:

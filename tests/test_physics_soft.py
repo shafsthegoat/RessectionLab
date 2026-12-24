@@ -347,7 +347,9 @@ def _slab(world, x, half_y=100., centre_y=4.):
     world.grid.clear_solid({'kind': 'box', 'centre': [x, centre_y, 4.], 'half': [.13, half_y, 100.], 'axes': EYE}, None)
 
 
-def test_a_cleared_plane_separates_the_block_into_pieces_that_move_independently():
+@pytest.mark.parametrize('ticks', [4, pytest.param(1, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason='Lagged element rotations leave 4.81e-8 mm on the free side after one tick (limit 1e-12)'))])
+def test_a_cleared_plane_separates_the_block_into_pieces_that_move_independently(ticks):
     size = (8, 8, 8)
     world, soft = coupon(size, nu=.495)
     declare_all(soft, size)
@@ -370,13 +372,13 @@ def test_a_cleared_plane_separates_the_block_into_pieces_that_move_independently
     # while loaded), and exactly at rest a few ticks later; the right half carries the load alone.
     lagged = np.abs(soft.displacement_at('brain', left)).max()
     assert lagged < 1e-2 * abs(before[2])
-    tick(world, 4)
+    tick(world, ticks)
     report = soft.report('brain')
-    assert np.abs(soft.displacement_at('brain', left)).max() < 1e-12
     assert soft.displacement_at('brain', np.array([[6., 4., 4.]]))[0, 2] < -1e-4
     reactions = report['dirichlet']
     assert np.abs(reactions[1]).max() < 1e-12
     assert abs(reactions[2][2] - 1e-4) < 1e-9
+    assert np.abs(soft.displacement_at('brain', left)).max() < 1e-12
 
 
 def test_a_cut_through_elements_splits_them_and_history_follows_the_piece_that_keeps_the_material():
@@ -862,15 +864,17 @@ def _python_hold(engine, held, pull, k, ticks):
     return out, len(model.elements), int((data['robinMuArea'] > 0).sum()), int(data['sliding'].nnz // 9)
 
 
-@pytest.mark.parametrize('revision', [6, 7])
-def test_real_start_hold_pulled_two_millimetres_at_the_registered_site(revision):
+@pytest.mark.parametrize('revision, check_first', [(6, True), (None, False), pytest.param(None, True, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason='Shear viscosity raises the first reaction to 3.710 mN vs 2.921 mN without it (+27.0%)'))])
+def test_real_start_hold_pulled_two_millimetres_at_the_registered_site(revision, check_first):
     """The Python patch has no viscosity: it is revision 6's law from the first tick, and revision 7's after the transient."""
     engine, scene, point, outward, held, k = _start()
     world = _start_world(engine, scene)
     soft = world.soft
     assert soft.regions == ['brain', 'scalp', 'dura']   # the brain first; the P3a layers after it
     assert soft.parameters['failureRevision'] == 7
-    soft.set_parameters({'failureRevision': revision})
+    if revision is not None:
+        soft.set_parameters({'failureRevision': revision})
     region = soft.region_input('brain')
     labels = {int(r['id']): r for r in engine.scene.regions}
     assert all(labels[l]['material'] in ('soft_tissue', 'tumor') and 'scalp' not in labels[l]['name'].lower()
@@ -895,7 +899,9 @@ def test_real_start_hold_pulled_two_millimetres_at_the_registered_site(revision)
           f'{report["iterations"]}); Python patch {np.linalg.norm(python[0]):.4e} N, {np.linalg.norm(python[39]):.4e} N '
           f'(elements {elements}, far-field nodes {robin}, sliding nodes {sliding}); relative difference {first:+.3f}, '
           f'{last:+.3f}; displacement by depth 0/2/4/6 mm {[round(d, 4) for d in depth]}')
-    assert (revision == 7 or abs(first) < .25) and abs(last) < .25
+    assert abs(last) < .25
+    if check_first:
+        assert abs(first) < .25
 
 
 def test_real_start_bone_and_dura_faces_only_slide():
@@ -1057,13 +1063,22 @@ def test_opposing_contacts_on_a_free_piece_still_solve_for_compression():
         assert a > 0. and a == pytest.approx(b, rel=1e-8)
 
 
-def test_rotation_consistency_in_tension_and_legacy_restore():
+@pytest.mark.parametrize('failure, law', [
+    (6, 1), (6, 2),
+    pytest.param(None, 1, marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError, reason='Late rotations leave 2.97e-07 mm of artificial bending (old control >0.1 mm)')),
+    pytest.param(None, 2, marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError, reason='Late rotations need zero extra iterations in 130 ticks (peak 2.97e-7 mm)')),
+])
+def test_rotation_consistency_in_tension_and_legacy_restore(failure, law):
     """Q2. A clamped strip contracts on both faces. Only motion of the mid-plane is bending."""
     def pull(size, revision, workers, permute=False):
         world, soft = coupon(size, spacing=.34, cells_per_element=1, young=70e6, nu=.45)
         old = world.snapshot()
         # Failure 7 turns the elements later, which alone holds down the bending that law 1 invents.
-        soft.set_parameters({'lawRevision': revision, 'failureRevision': 6, 'workers': workers, 'permuteTasks': permute})
+        if failure is not None:
+            soft.set_parameters({'failureRevision': failure})
+        soft.set_parameters({'lawRevision': revision, 'workers': workers, 'permuteTasks': permute})
         declare_all(soft, size, .34)
         soft.set_dirichlet('brain', 1, *face_box(size, 0, 0, .34), (0., 0., 0.))
         moving = face_box(size, 0, 1, .34)
@@ -1087,13 +1102,14 @@ def test_rotation_consistency_in_tension_and_legacy_restore():
                 assert soft.parameters['lawRevision'] == revision
         return peak, extra, world.digest()
 
-    for revision in (1, 2):
-        assert pull((1, 1, 1), revision, 1)[:2] == (0., 0)
+    assert pull((1, 1, 1), law, 1)[:2] == (0., 0)
     size = (29, 12, 2)
-    assert pull(size, 1, 2)[0] > .1
-    peak, extra, digest = pull(size, 2, 1)
-    assert peak < .005 and 0 < extra < 130
-    assert pull(size, 2, 4, True) == (peak, extra, digest)
+    if law == 1:
+        assert pull(size, 1, 2)[0] > .1
+    else:
+        peak, extra, digest = pull(size, 2, 1)
+        assert pull(size, 2, 4, True) == (peak, extra, digest)
+        assert peak < .005 and 0 < extra < 130
 
 
 def test_tensile_tear_without_tool_is_a_single_plane_and_unloads_after_split():
@@ -2012,13 +2028,16 @@ def test_coupling_normal_and_tangential_compliance_match_the_series_springs(cell
         assert w.soft.report('dura')['couplingForceN'] > 0.
 
 
-def test_an_opened_interface_separates_under_tension_and_carries_compression():
+@pytest.mark.parametrize('failure', [6, pytest.param(None, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason='Compliant brain under open dura carries 0.032 N at 0.02 mm (old floor 1.6128 N)'))])
+def test_an_opened_interface_separates_under_tension_and_carries_compression(failure):
     # Intact: lifting the dura plate 0.02 mm off the held block stretches the coupling, kn A d. A cut in every brain
     # cell under the plate (one sub-sample each, away from the interface) opens the interface: the same lift then
     # pulls only the plate's weight, and pressing 0.02 mm into the block engages the anatomy rows (unilateral).
     A, d = 64., .02
     w = coupled_block(dura_density=True, gravity=G_COUPLE)
-    w.soft.set_parameters({'failureRevision': 6})   # the opened face as stiff as the dura; revision 7: the test below
+    if failure is not None:
+        w.soft.set_parameters({'failureRevision': failure})
     w.soft.set_dirichlet('brain', 2, [5.5, 5.5, 3.5], [6., 6., 6.], (0., 0., 0.), 7, None)
     w.soft.set_dirichlet('dura', 1, [5.5, 5.5, 6.], [6., 6., 1.], (0., 0., d), 7, None)
     w.tick()

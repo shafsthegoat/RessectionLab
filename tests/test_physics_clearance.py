@@ -449,12 +449,17 @@ def test_a_press_is_checked_and_powered_in_one_tick_or_refused_with_its_reason(t
         rows = lambda seq: [(e['revision'], row) for e in events if e['kind'] == 'inputEffects' for row in e['effects'] if row['inputSeq'] == seq]  # noqa: E731
         press = {'kind': 'move', 'slot': 'right', 'apply': True, 'parameters': {'amplitude': 1., 'aspiration': .5}, 'speedMmPerSecond': 5.}
         # A clear stroke: the first tick after the press already moves the powered tool, along the line the world itself chose.
-        axis = pc.shaft_axis(hand()['quaternion'])
+        initial = hand()
+        axis, asked = pc.shaft_axis(initial['quaternion']), runner._runner.frame()['revision']
         seq = runner.post('setGoal', goal={**press, 'stroke': 'touch'})
         wait_for(lambda: rows(seq), 10)
         answers = lambda seq: [e['answer'] for e in events if e['kind'] == 'stroke' and e['inputSeq'] == seq]  # noqa: E731
         answer, = answers(seq)
-        assert answer['status'] == 'stroke' and rows(seq)[0][1]['status'] == 'accepted'
+        revision, row = rows(seq)[0]
+        assert answer['status'] == 'stroke' and answer['clearance']['attempts'] <= 2
+        assert row['status'] == 'accepted' and revision - asked <= 3
+        assert 0. < answer['firstMm'] <= answer['travelMm']
+        assert answer['tiltDeg'] == 0. and np.allclose(answer['start'], initial['position'])
         assert np.allclose(np.subtract(answer['end'], answer['start']), min(answer['travelMm'], answer['firstMm'] + .25) * np.array(answer['axis']))
         (ended_at, _, old), (moved_at, _, move) = runner._runner.command_log()[-2:]
         assert old['command'] == 'cancelGoal' and moved_at == ended_at, 'the check and the press share one tick boundary'

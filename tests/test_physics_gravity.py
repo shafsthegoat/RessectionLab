@@ -965,9 +965,8 @@ def _frame_quaternion(x_axis, z_axis):
     return Rotation.from_matrix(np.column_stack([x, y, z])).as_quat()
 
 
-@pytest.mark.parametrize('projection', ['1', pytest.param(None, marks=pytest.mark.xfail(strict=True, reason=(
-    'December 24: under the default contact law (projection 3) the forceps\' grasp of this 22.5 MPa scalp ends with GRIP_TEAR, '
-    'placed in it or steered in with open jaws. Lifting a scalp flap with forceps is not supported')))])
+@pytest.mark.parametrize('projection', ['1', pytest.param(None, marks=pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason='GRIP_TEAR on closing the forceps across a 9 mm flap of 22.5 MPa scalp under projection 3'))])
 def test_real_intact_start_three_sided_scalp_flap_lifted_and_released_rests_on_the_skull(monkeypatch, projection):
     """On the intact start, 25 mm beside the registered site: a three-sided full-thickness scalp flap (8 x 12 mm, a
     2 mm tongue at its free end; kerf cleared with grid solids, ties under it released as an elevator would), lifted
@@ -1652,10 +1651,14 @@ def test_p3c_recut_in_flight(monkeypatch):
         assert v[child, 2].mean() == pytest.approx(-75*G, rel=.01)
 
 
-@pytest.mark.parametrize('projection, speed, ticks', [('1', 4., 36), (None, 15., 10), pytest.param(None, 4., 36, marks=pytest.mark.xfail(
-    strict=True, reason='December 24: under the default contact law (projection 3) the floating coupon leaves the blade before the last strip is cut '
-    'at 2, 4 and 8 mm/s; projection 1 fails at 2 mm/s only, but with 640 ticks a second it leaves one piece at all three too'))])
-def test_p3c_blade_through_free_coupon(monkeypatch, projection, speed, ticks):
+@pytest.mark.parametrize('projection, failure, speed, ticks', [
+    ('1', '6', 4., 36), (None, None, 15., 10),
+    pytest.param('1', None, 4., 36, marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError, reason='Free coupon escapes the blade at 4 mm/s with 1462 samples still connected')),
+    pytest.param(None, None, 4., 36, marks=pytest.mark.xfail(
+        strict=True, raises=AssertionError, reason='Free coupon moves off the blade at 4 mm/s leaving a 2-sample chip (minimum 64)')),
+])
+def test_p3c_blade_through_free_coupon(monkeypatch, projection, failure, speed, ticks):
     """4 mm blade through a free 6×2×2 mm coupon. Exactly two resolved components, volume balance to one sample."""
     from scipy.ndimage import label
     import test_physics_cutting as cut
@@ -1663,8 +1666,8 @@ def test_p3c_blade_through_free_coupon(monkeypatch, projection, speed, ticks):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_FREE_SOFT', '2')
     if projection:
         monkeypatch.setenv('RESECTIONLAB_NATIVE_PROJECTION', projection)
-        # Under failure revision 7 this case leaves one piece as well: its halves came from the long ticks.
-        monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', '6')
+    if failure:
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_FAILURE', failure)
     scene = cut.coupon_scene(dict(cuttingToughnessNPerMm=.01, wedgeResistanceMPa=0., densityKgPerM3=RHO),
                              size=(6, 2, 2), tools=[cut.blade(edge=4., radius=.2)],
                              soft=dict(regions=[dict(name='brain', labels=[1], youngPa=[1.e5],
@@ -1682,9 +1685,9 @@ def test_p3c_blade_through_free_coupon(monkeypatch, projection, speed, ticks):
     components, n = label(occupied)
     children = np.bincount(components.ravel())[1:]
     print('P3c blade retained, removed samples', children, w.grid.removed_sub_samples)
-    assert n == 2 and min(children) >= 64
     assert sum(children) + w.grid.removed_sub_samples == 24*64
     assert not _detached(w) and len(_p3c_nodes(w)[0]) >= 2*8
+    assert n == 2 and min(children) >= 64
 
 
 @pytest.mark.parametrize('soft_floor', [False, True])
