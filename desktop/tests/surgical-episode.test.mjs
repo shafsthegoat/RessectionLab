@@ -1355,6 +1355,26 @@ test('a release that moves nothing is applied when the card stops saying the han
   assert.deepEqual([row().ms,row().firstVisibleMs,row().fieldOrCardMs,row().responseMs],[null,null,55,55],'nothing moved in the field: only the card has a time');
 });
 
+test('a hold taken where the tool stands is applied when the card says the hand holds, and stays unexplained until it does',()=>{
+  const {meter,effect,draw}=nativeMeter('hold');
+  const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:true,inView:true};
+  const card=(serial,revision,inputSeq,holding)=>{
+    meter.frame(serial,{episodeId:'ep',at:serial*10,poseRevision:0,fieldRevision:0,slots:{right:hand},removal:null,
+      cards:{right:{revision,inputSeq,tool:'CUSA',instrument:'cusa',state:'Inserted · inactive',...holding&&{holding}}}});
+    meter.fence(serial,serial&&serial*10+5);
+  };
+  effect({toolStateChanged:true,movedMm:0,acceptedHand:{instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true}});
+  card(0,0,0,null);
+  draw(1,1,{inserted:true},{visible:true,inView:true});
+  card(4,1,1,null);
+  const row=()=>meter.summary().commandEvidence[0];
+  assert.equal(row().classificationEvidence.classification,'unexplained','the card does not say it holds yet');
+  card(5,1,1,'Holding tissue · 0.01 N');
+  assert.equal(row().classificationEvidence.classification,'applied');
+  assert.match(row().classificationEvidence.reason,/took the hold without moving the tool/);
+  assert.deepEqual([row().ms,row().firstVisibleMs,row().fieldOrCardMs,row().responseMs],[null,null,55,55],'nothing moved in the field: only the card has a time');
+});
+
 test('field or card uses the engine depth sample only if no vertex was visible at input',()=>{
   for(const inView of [true,false]){
     const {meter,effect,draw}=nativeMeter('move',{pose:{position:[0,0,2],quaternion:[0,0,0,1]}});

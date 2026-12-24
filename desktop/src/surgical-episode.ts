@@ -564,8 +564,8 @@ export class EpisodeResponseMeter {
         pose.inputSeq>=seq&&pose.inputSeq<(next?.seq??Infinity)&&(!outcome||pose.quantum<=outcome.revision||latched);
       let ms:number|null=null,firstMs:number|null=null;
       let card:ResponseMatch|undefined;
-      // A release that moves nothing: the engine opened the grip where the tool stood, and the hand card stopped saying it holds.
-      let released=false;
+      // A hold or release that moves nothing: the engine took or let go of the tissue where the tool stood, and the hand card says so.
+      let grip=false;
       let response:typeof engineResponse[number]|undefined;
       // R2: the drawn heat of a delivered bipolar dose, the engine response of an apply whose only matched frame is a passive pose change.
       let heatResponse:typeof engineResponse[number]|undefined;
@@ -778,13 +778,13 @@ export class EpisodeResponseMeter {
               const pose=this.poses.get(reading.revision)?.pose,hand=pose?.slots[slot];
               if(hand&&pose?.loopId===episodeId&&pose.inputSeq===reading.inputSeq&&reading.instrument===hand.instrument&&(
                 kind==='letGo'&&firstPoseEffect?.toolStateChanged&&before.instrument&&!hand.instrument&&reading.tool!==prior.tool||
-                (released=kind==='release'&&!!firstPoseEffect?.toolStateChanged&&!!prior.holding&&reading.holding!==prior.holding)||
+                (grip=(kind==='release'&&!!prior.holding||kind==='hold'&&!s.goal?.pose&&!prior.holding)&&!!firstPoseEffect?.toolStateChanged&&reading.holding!==prior.holding)||
                 kind==='exchange'&&firstPoseEffect?.toolStateChanged&&hand.instrument===s.goal?.instrument&&
                   hand.instrument!==before.instrument&&reading.tool&&prior.tool&&reading.tool!==prior.tool||
                 reading.state&&prior.state&&reading.state!==prior.state&&(
                   kind==='place'&&hand.inserted&&!before.inserted||kind==='withdraw'&&!hiddenWithdraw&&!hand.inserted&&before.inserted))){
                 accept(f,'card',stateRevision,reading.revision);
-                if(released)card??=response;
+                if(grip)card??=response;
                 break;
               }
             }
@@ -851,7 +851,7 @@ export class EpisodeResponseMeter {
         stopped?{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'}:
         !observedEffect&&noEffect?{classification:'no-effect-by-law',reason:noEffect.noEffectReason}:
         !observedEffect&&undelivered?{classification:'no-effect-by-law',reason:undelivered}:
-        released?{classification:'applied',reason:'the engine let the hold go without moving the tool, and the hand card says so in a completed frame'}:
+        grip?{classification:'applied',reason:`the engine ${kind==='hold'?'took the hold':'let the hold go'} without moving the tool, and the hand card says so in a completed frame`}:
         outsideView?{classification:'outside-view',reason:'the accepted POSE and the installed hand agree, and the tool lies outside the view (tip off screen)'}:
         stoppedBefore?{classification:'cancelled',reason:'EPISODE_STOPPED: the session stopped (Reset or leave) before the engine applied it'}:
         alreadyWithdrawn?{classification:'no-effect-by-law',reason:'ALREADY_WITHDRAWN: the tool was already withdrawn, so nothing could change'}:
