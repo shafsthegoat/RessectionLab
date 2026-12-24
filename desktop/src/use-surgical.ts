@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,contactText,stoppedOnWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,contactList,contactText,stoppedOnWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -1083,7 +1083,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   /** What the hand is touching now, as the card words it; null when the engine names nothing. */
   async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
-    return (await askTouching(owner,slot))?.text?.replace(/^Stopped on /,'').replace(/\.$/,'')??null;
+    return contactList((await askTouching(owner,slot))?.reply.contacts);
   }
   /** What the hand was last found stopped on, while it keeps that pose (within 0.8 mm and 5 degrees): the card names it after its note has faded. */
   function stoppedOn(slot:string):{text:string;on:string|null;stiff:boolean}|null{return atPose(slot,contactNames.current[slot]);}

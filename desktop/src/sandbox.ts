@@ -1224,7 +1224,7 @@ export function toolMoved(from: {pos: readonly number[]; axis?: readonly number[
 /** What the card says when a tool has come to rest (a lean stopped by turning gives no stop effect and next to no force): named only when stiff anatomy or the other tool is against
  * the shaft, which the view and the depth tag at the tip do not show; said as touching, since resting there does not show that it stopped the hand. */
 export function restContactNote(contacts: Parameters<typeof contactText>[0]): string | null {
-  return contacts?.some(c => c.kind !== 'soft' && c.part === 'shaft') ? contactText(contacts)?.replace(/^Stopped on /, 'Touching ') ?? null : null;
+  return contacts?.some(c => c.kind !== 'soft' && c.part === 'shaft') ? `Touching ${contactList(contacts)}.` : null;
 }
 /** What the card says of a hand stopped at contact, from the engine's `touching` answer (physics_clearance.tool_contacts): the regions and tools the tool is on or in, what does not
  * give way (stiff anatomy, the other tool) before soft tissue and then deepest first, at the tip and against the shaft apart (at most three at the tip and two against the shaft, so a
@@ -1237,8 +1237,12 @@ function namedContacts(contacts: ReadonlyArray<Contact> | null | undefined) {
 const contactPlace = (c: {what: string; kind?: string; part?: string}) =>
   `${c.kind === 'tool' ? 'the ' : ''}${c.what}${c.part === 'tip' ? ' at the tip' : c.part === 'shaft' ? ' against the shaft' : ''}`;
 export function contactText(contacts: ReadonlyArray<Contact> | null | undefined): string | null {
-  const named = namedContacts(contacts).map(c => c.kind !== 'tool' && c.depthMm > 0.05 ? `${contactPlace(c)} (${c.depthMm.toFixed(1)} mm in)` : contactPlace(c));
-  return named.length ? `Stopped on ${named.join(', ')}.` : null;
+  const named = contactList(contacts);
+  return named && `Stopped on ${named}.`;
+}
+/** The places themselves, for a sentence of one's own. */
+export function contactList(contacts: ReadonlyArray<Contact> | null | undefined): string | null {
+  return namedContacts(contacts).map(c => c.kind !== 'tool' && c.depthMm > 0.05 ? `${contactPlace(c)} (${c.depthMm.toFixed(1)} mm in)` : contactPlace(c)).join(', ') || null;
 }
 /** What a hand is stopped on, in a few words: what is at the tip and what is against the shaft, else the first thing named. */
 export function stoppedOnWords(contacts: ReadonlyArray<Contact> | null | undefined): string | null {
@@ -1446,11 +1450,12 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
  * the drawn surface, so it is not said while stiff anatomy or the other tool stops the hand: the tool stands on that, not
  * inside tissue. A limit flag while only tissue pushes back (no stop force, nothing stiff named) is a soft touch and is not
  * called a limit; `limited` says whether the card's force words may still use the flag. */
-export function depthWords(cue: DepthCue, forces: {softReactionN?: number; stopForceN?: number} | undefined, stiffNamed: boolean): {text: string | null; limited: boolean} {
+export function depthWords(cue: DepthCue, forces: {softReactionN?: number; stopForceN?: number} | undefined, stiffNamed: boolean): {words: string | null; atLimit: boolean; text: string | null; limited: boolean} {
   const stopped = (forces?.stopForceN ?? 0) >= SOFT_DISPLAY_THRESHOLD_N;
   const limited = stopped || stiffNamed || !((forces?.softReactionN ?? 0) > 0);
   const words = stopped && cue.state === 'inside' && cue.words ? 'Touching' : cue.words;
-  return {text: cueOf(cue.state, cue.mm, words, cue.atLimit && limited).text, limited};
+  const atLimit = cue.atLimit && limited;
+  return {words, atLimit, text: cueOf(cue.state, cue.mm, words, atLimit).text, limited};
 }
 
 /** Cells the engine has recorded as loaded past what their tissue is modelled to bear, with nothing removed (injuryV1
@@ -1544,14 +1549,18 @@ export function placedHoldText(tool: string, reactionN: number | undefined, left
  * the tissue's reaction. A stop force too small to show (a lean held by its turning, not by a push) names what the hand is stopped on with no
  * force, or is left unsaid. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing. */
 /** The card's one sentence of where the tip is and what pushes back: the depth words, then the forces. A named stop says the contact limit itself. */
-export function cardDepthText(words: string | null, forces: string | null): string | null {
-  return [forces?.startsWith('stopped on') ? words?.replace(' · contact limit reached', '') : words, forces].filter(Boolean).join(' · ') || null;
+export function cardDepthText(said: {words: string | null; atLimit: boolean}, forces: string | null, stopNamed: boolean): string | null {
+  return [said.words && said.atLimit && !stopNamed ? `${said.words} · contact limit reached` : said.words, forces].filter(Boolean).join(' · ') || null;
+}
+/** Whether `handForceText` names what the hand is stopped on. */
+export function namesStop(h: {softReactionN?: number; stopForceN?: number; contactLimited?: boolean}, stoppedOn: string | null): boolean {
+  return h.softReactionN !== undefined && ((h.stopForceN ?? 0) >= SOFT_DISPLAY_THRESHOLD_N || !!(h.contactLimited && stoppedOn));
 }
 export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
   const stop = h.stopForceN ?? 0, soft = h.softReactionN;
   const shown = stop >= SOFT_DISPLAY_THRESHOLD_N;
-  if (shown || (h.contactLimited && stoppedOn))
+  if (namesStop(h, stoppedOn))
     return [`stopped on ${stoppedOn ?? 'something stiff'}${shown ? ` · ${newtons(stop)}` : ''}`, soft >= SOFT_DISPLAY_THRESHOLD_N ? `tissue ${newtons(soft)}` : null].filter(Boolean).join(' · ');
   return soft >= SOFT_DISPLAY_THRESHOLD_N / 2 ? `tissue ${newtons(soft)}` : null;   // never "tissue 0.000 N"
 }
