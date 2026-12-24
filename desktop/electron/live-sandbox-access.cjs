@@ -637,23 +637,9 @@ const freedomAt = (a, slot, point, axis) => a.js(`window.resectionApi.sandboxWor
 /** After a trial's verdict: what the screen can show of it. The slices go to the tip with the app's own "Frame operative field", the view orbits
  * about the tip until tip and landmark are unhidden (or says what hides them), and the inspection-only transparency is shown once. Nothing
  * here moves a tool. */
-async function evidenceStills(a, name, slot, landmark, probePixels) {
+async function evidenceStills(a, name, slot, landmark) {
   const pose = await a.pose(slot), axis = axisOfPose(pose), row = {};
   row.drawnAtTip = await alongRay(a, pose.position.map((v, i) => v - axis[i] * 4), axis);   // the tool itself is not pickable: this is anatomy
-  // Declared places (a vessel a card named): what the view draws first along the camera's ray to each, and how far in front of it.
-  if (a.options.places) {
-    const cam = await a.camera();
-    row.places = [];
-    for (const place of a.options.places) {
-      const to = place.ras.map((v, i) => v - cam.position[i]), len = Math.hypot(...to), hit = await alongRay(a, cam.position, to.map(v => v / len));
-      row.places.push({name: place.name, first: hit && {object: hit.object, material: hit.material, mmShortOfPlace: +(len - hit.distance).toFixed(1)}});
-    }
-  }
-  if (probePixels) {
-    const cam = await a.camera();
-    row.probed = [];
-    for (const [x, y] of probePixels) row.probed.push({x, y, hit: await pickMaterial(a, {x, y}, cam)});
-  }
   const cam = await a.camera(), far = a.dist(cam.position, pose.position);
   // The handpiece as declared to contact and drawn: its capsule's radius.
   row.atStop = {cameraToTipMm: Math.round(far), fovDeg: cam.fov, paneHeightPx: Math.round(cam.rect[3] - cam.rect[1]), tipHiddenBy: await hiddenBy(a, pose.position)};
@@ -680,28 +666,7 @@ async function evidenceStills(a, name, slot, landmark, probePixels) {
       await clickLabelled(a, 'Inspection-only transparency');
     }
   }
-  // Once: whether the study's own anatomy view shows what the operative field does not (a declared vessel place).
-  if (a.options.places && name === a.options.externalStill && await clickLabelled(a, 'External anatomy view')) {
-    row.external = {settled: await settled(a), hidden: await hiddenBy(a, a.options.places[0].ras)};
-    await a.still(name + '-external');
-    await clickLabelled(a, 'Surgeon / Microscope');
-  }
   return row;
-}
-
-/** The working view's own picks on an n×n grid of the field: per pixel the ray and the first drawn surface, to be compared offline with the engine's
- * cells along the same ray (every cell a tool can be stopped by in the open field has to be drawn). */
-async function gridPicks(a, n) {
-  const settle = await settled(a), f = await a.field(), cam = await a.camera();
-  const cx = (cam.rect[0] + cam.rect[2]) / 2, cy = (cam.rect[1] + cam.rect[3]) / 2, scale = Math.tan(cam.fov * Math.PI / 360) / ((cam.rect[3] - cam.rect[1]) / 2);
-  const rays = [];
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const x = Math.round(f.left + f.w * (i + .5) / n), y = Math.round(f.top + f.h * (j + .5) / n);
-    const dir = cam.forward.map((v, k) => v + (x - cx) * scale * cam.right[k] - (y - cy) * scale * cam.up[k]), len = Math.hypot(...dir);
-    rays.push({x, y, dir: dir.map(v => v / len)});
-  }
-  const hits = await a.js(`(${a.q(rays)}).map(r=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${a.q(cam.position)},direction:r.dir,reply:v=>{out=v}}}));return out})`);
-  return {settled: settle, origin: cam.position, rays: rays.map((r, k) => ({...r, hit: hits[k]}))};
 }
 
 /** Stage angles (access, items 3 and 5): for each declared target, from the same baseline (Reset between, the engine's state digest confirmed), the CUSA is drawn back,
@@ -728,7 +693,6 @@ async function accessAngles(a) {
       await a.begin();
       const start = await baseline();
       first ??= start;
-      if (a.options.gridProbe && !a.out.grid) { a.out.grid = await gridPicks(a, a.options.gridProbe); await a.step('working view before any tool moves', {}, 'access-angles-baseline'); }
       if (!row.material) {
         const u = landmarkNow(target, [0, 0, 0], start.deform);
         row.material = target.ras.map((v, i) => v - u[i]);
@@ -790,7 +754,7 @@ async function accessAngles(a) {
       const name = `access-angles-${target.name}-${row.angles.length}`;
       await a.step(`${target.name}, ${angle.name}: ${trial.reached ? 'reached' : 'not reached'} (${trial.distMm.toFixed(1)} mm)`,
         {tilt: trial.tilt, atTip: trial.atTip, atShaft: trial.atShaft, landmarkMovedMm: trial.landmarkMovedMm, spaceLine: trial.spaceLine, settled: trial.settled}, name);
-      trial.evidence = await evidenceStills(a, name, slot, at, angle.probePixels?.[await a.js('String(innerWidth)')]);
+      trial.evidence = await evidenceStills(a, name, slot, at);
       // Working space at the place, about the shaft that reached it, else about the declared approach (where the tip cannot stand the engine says what blocks it).
       trial.freedom = await freedomAt(a, slot, at, trial.reached ? axisOfPose(await a.pose(slot)) : unit3(angle.axis));
     }
