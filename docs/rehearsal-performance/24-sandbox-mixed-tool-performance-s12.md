@@ -120,8 +120,9 @@ does not fall away over the edge of the gyrus, and cuts a trough there, six rows
 36 to 40° up out of the view (Shift and the arrow) and the blade rolled with E
 until its face lies along the trough's long wall; it goes in with W, draws that
 wall aside with the left arrow until the card names a stop, is let back in 0.3 mm
-presses until the card gives no stop force in newtons, and is held there with G (a
-retractor that carries tissue is held where it stands); at least 30 s of CUSA cuts in the opening beside the loaded hold; the hold
+presses until the card gives no stop force in newtons (let back below the 0.01 N the hold must carry, it is drawn by one such press
+and let back again, three times at most), and is held there with G (a
+retractor that carries tissue is held where it stands); at least 60 s of CUSA cuts in the opening beside the loaded hold; the hold
 released, the blade eased back the way it was drawn and withdrawn, and the
 tissue watched for 6 s; CUSA, suction and CUSA again in the right hand; site B
 (5 to 16 mm away, further down the strip); the return to A, where F takes a site
@@ -140,8 +141,14 @@ way is withdrawn and pointed at the same place once more, as its card says, and 
 2 mm beside it.
 No step ends by the clock alone: a move ends when the tool in view has gone its
 distance or its card says what stops it, a cut when the drawn field shows it, and
-the loaded cuts go on past 30 s until the card has counted the 10 mm³ (90 s at
-most). The hold is judged after G, by the load the card reads on it (0.01 N) and by
+the loaded cuts go on past 60 s until the card has counted the 10 mm³ (120 s at
+most). Every run below through fl43 asked for 30 s; cp4 and the runs from op44 on asked for 60 s, and
+only those compare in length with the earlier 60 s workload. The cutter is pointed at cut tissue in sight under the hold, and anew after a stroke that
+took nothing, on 11 × 11 rays 1 mm apart; Bring goes to the nearest registered site, up to 4.2 mm
+beside it in an opened trough, so where the card gives that distance the arrow keys steer the tip back over the place pointed at.
+A hold that carries its load but uncovers less than the 3 mm² below is let go and the picture read again: a shelf (tissue
+left less than 2 mm deep between deeper cut faces above and below it) is cut away and the same wall drawn once more, against
+the bed as it is after that cut. A second failure is the step's. The hold is judged after G, by the load the card reads on it (0.01 N) and by
 the picture: at least 3 mm² more of the bed in sight than before the blade. A hold
 that fails either is let go and the opposite wall tried; if that fails too, step c fails.
 A slow machine makes the run up to 180 s longer than its duration, not shorter.
@@ -153,7 +160,7 @@ stands still meanwhile): on a 29 × 29 grid of rays about 0.55 mm apart round th
 trough, the cut faces drawn more than 2 mm behind the uncut surface, without
 those the retractor hides (`bedInView`, also in each of `contactStills`). The other two add
 `--places-from VERIFICATION_RUN/live.json`: they point at the pixels that run
-chose, without ray picks, stills or whole-state reads. With `--record` or the
+chose, without stills or whole-state reads; their only ray picks are the small looks before loaded cuts (longest frame gap 47 ms in t39). With `--record` or the
 native recording that is a **film** run; with neither it is the **timed** run,
 and only its rate, backlog, frame, latency and memory rows count.
 
@@ -183,6 +190,45 @@ last drawn field view, and a hold taken in place sends none. It now takes it fro
 pose, and the driver no longer waits for the line. Local evidence:
 `testcases/outputs/sandbox-20261222/l1/runs/fl36/session.mp4` (the operation ends at 3:16)
 and, at 1440 × 900 from op36's places, `runs/fl37/session.mp4` beside it, 9 of 9 on the first try.
+
+On native `d1a0df2c` (failure revision 7), at 1050 × 720 unless said. Timed and film runs read no bed. The
+machine was shared in every run but cp4-timed, so no other rate here counts:
+
+| Run | Driver | Steps | Bed before → held → after cuts → 6 s after release | Load on the hold | Removed under it |
+| --- | --- | --- | --- | --- | --- |
+| cp2-verify | Bring only | c, d, r failed: the blade stopped 1.0 mm short on something stiff, not yet named | 16.1 → 6.9 | none | – |
+| cp3-verify | Bring only | 9 of 9 | 13.6 → 20.2 → 20.5 → 14.5 | 9.2 → 7.1 mN | 30.3 mm³ |
+| cp3-timed | Bring only | d failed: Bring stood 3.9 mm beside the place | – | 11.5 → 9.1 mN | 1.8 mm³ in 94 s |
+| cp3-film | Bring only | 9 of 9 | – | 9.9 → 7.9 mN | 39.3 mm³ |
+| op38 | points in sight | 9 of 9 | 16.7 → 23.0 → 26.5 → 18.3 | 9.2 → 8.2 mN | 36.3 mm³ |
+| t39, timed | points in sight | 9 of 9 | – | 10.1 → 8.8 mN | 33.3 mm³ |
+| fl40, film | points in sight | 9 of 9, refused on looking: the cutter hollowed the wall from outside the trough | – | 12.0 → 10.2 mN | 15.2 mm³ |
+| op41 | and steers back | c, d, r failed: the held bed gained 2.2 mm², then no load on the opposite wall | 14.8 → 17.0 | none kept | – |
+| t42, timed | and steers back | 9 of 9 | – | 10.7 → 9.1 mN | 19.3 mm³ |
+| fl43, film | and steers back | 9 of 9 | – | 12.1 → 10.5 mN | 36.7 mm³ |
+| cp4-verify | Bring only, 60 s | 9 of 9 | 17.0 → 23.6 → 26.5 → 21.1 | 8.9 → 7.5 mN | 78.1 mm³ |
+| cp4-timed | Bring only, 60 s | 9 of 9 | – | 9.3 → 7.2 mN | 54.5 mm³ |
+| cp4-film | Bring only, 60 s | 9 of 9 | – | 11.6 → 9.1 mN | 72.7 mm³ |
+| cp4-verify1440, 1440 × 900 | Bring only, 60 s | 9 of 9 | 11.5 → 22.4 → 21.4 → 15.1 | 9.4 → 7.6 mN | 56.1 mm³ |
+| cp4-film1440, 1440 × 900 | Bring only, 60 s | 9 of 9 | – | 10.9 → 8.5 mN | 70.7 mm³ |
+| op44 | and steers back, 60 s | 9 of 9 | 14.8 → 22.7 → 21.4 → 18.0 | 8.5 → 7.1 mN | 42.2 mm³ |
+| t45, timed | and steers back, 60 s | c, d, r failed: let back off a vessel, the hold read 0.009 N | – | none kept | – |
+| fl46, film | and steers back, 60 s | 9 of 9 | – | 10.7 → 8.7 mN | 68.3 mm³ |
+| op47 | the rules above, 60 s | 9 of 9 | 14.8 → 22.7 → 22.1 → 19.2 | 11.8 → 10.0 mN | 63.9 mm³ |
+| t48, timed | the rules above, 60 s | 9 of 9 | – | 9.4 → 7.1 mN | 55.3 mm³ |
+| fl49, film | the rules above, 60 s | 9 of 9 | – | 9.7 → 8.0 mN | 60.1 mm³ |
+
+In op41's stills an uncut shelf lies across the trough where op38 shows floor, and the blade went in as deep as
+asked. That the shelf hid the floor is read from the pictures, not measured. The 3 mm² rule stays. No run since has
+needed the shelf cut or the second draw, so neither is shown to help. op47 opened its bed with 5 mm² of such shelf in sight.
+cp4-verify's native recording replayed, by the method of the table below: bed 7.0 mm² (trough) → 24.4 (held, 10.2 mN on soft
+tissue only) → 26.4 (after the cuts, 7.5 mN) → 10.1 (6 s after release); eased 0.1 mm off the wall, the hold keeps 23.8.
+Of the 78.3 mm³ removed under it, 74.7 is labelled tumour.
+
+The load is not constant while the cutter works. op44's recording read tick by tick over 22 s of its loaded cuts: the held blade does
+not move, and its load falls from 7.9 to 5.1 mN within 13 ticks while the cutter leans on the tissue with up to 9.7 mN and removes 0.2 mm³, then
+is back at 7.6 mN on the tick after the cutter is let off. In a later stroke the same lean raises it to 9.9 mN. So this
+loss is the cutter's push on tissue both tools touch, not lost support, and the load never reached zero in that window. The other runs were not read this way.
 
 **Sight, room and removal move apart.** op35's native recording replayed, three quantities
 read separately. The bed is read here from the engine's samples with the blade's solid shape:
