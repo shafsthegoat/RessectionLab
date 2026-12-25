@@ -771,6 +771,8 @@ async function sandboxSession(ctx) {
   const steerOver = async (point, from, axis, cam, maxMm) => {
     const delta = lateralOf(sub3(point, from), axis), offset = arrowSolve(lateralOf(cam.right, axis), lateralOf(cam.up, axis), delta);
     if (!offset || norm3(delta) <= .4 || norm3(delta) > maxMm) return null;
+    // F can set the tip down on the edge of the folded dura beside the place. The card then reads a stop and every arrow press would end at once, so the tip is drawn back 3 mm first.
+    if (operation && stopN(await card('Right', 'depth')) >= .1) { await holdKey('KeyS', 600); await delay_(400); }
     for (const [mm, plus, minus] of [[offset.right, 'ArrowRight', 'ArrowLeft'], [offset.up, 'ArrowUp', 'ArrowDown']]) {
       if (Math.abs(mm) < .25) continue;
       await moveBy('right', mm > 0 ? plus : minus, Math.abs(mm));

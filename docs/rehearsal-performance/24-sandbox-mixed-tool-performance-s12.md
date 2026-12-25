@@ -158,7 +158,8 @@ most). The time the cutter is out of the field for a look is left out of the 60 
 only those compare in length with the earlier 60 s workload. The cutter is pointed at cut tissue in sight under the hold, and anew after a stroke that
 took nothing, on 11 × 11 rays 1 mm apart, where no vessel, dura, bone or flap in that picture comes within 1.5 mm of the line
 the shaft will take (what the picture does not show it cannot rule out). Bring goes to the nearest registered site, up to 4.2 mm
-beside it in an opened trough, so where the card gives that distance the arrow keys steer the tip back over the place pointed at.
+beside it in an opened trough, so where the card gives that distance the arrow keys steer the tip back over the place pointed at, after S has drawn it back 3 mm
+where the card reads a stop on arrival (a stopped tool's arrow presses end at once).
 A hold that carries its load but uncovers less than the 3 mm² below is let go and the picture read again: a shelf (tissue
 left less than 2 mm deep between deeper cut faces above and below it) is cut away and the same wall drawn once more, against
 the bed as it is after that cut. A second failure is the step's. The hold is judged after G, by the load the card reads on it (0.01 N) and by
@@ -317,7 +318,7 @@ The draw ends on a stop in all nine runs, at 0.3 to 2.6 N (cortex at the tip and
 
 **The cutter standing on the dura.** In cp9-1440-film the first six loaded strokes removed nothing, in cp9-1050-verify3 the first four. No place in view passed the driver's look (at 1440 × 900 at the start of none of the cp9 holds, nor in cp8-1440-film): of five to ten rays, 1 mm apart, that meet
 a cut face, nearly all lie beside the blade or the dura's edge, or with a flap within 1.5 mm of the shaft's line. The driver then points at A again; F goes to a registered site 3 to 4 mm beside it and sets the tip down on the edge of the folded dura (2.3 to 3 N), and the arrow keys that should bring it back stop at once,
-because the card reads that force. Each new try repeats it. Tried in replay from that state: drawn back 2 mm first, the same arrow presses pass free of the dura and the next cut takes tissue, in both recordings. The driver has not been changed.
+because the card reads that force. Each new try repeats it. Tried in replay from that state: drawn back 2 mm first, the same arrow presses pass free of the dura and the next cut takes tissue, in both recordings. The driver draws back so since the set after cp9.
 Pressed on with W and Space, the tip stands on that edge for a second at up to 10 N, slides off it and runs 5 mm ahead in about a second, at up to 7 mm/s where the key asks 5, the edge passing from the tip to the side of the shaft, and cuts what it meets (cp9-1440-film, 6.3 mm³).
 It does not go through the flap (0.050 mm deep at most on those ticks), but a surgeon would call it a slip. Under a bridge of cortex the cutter bores a channel of its own width (cp9-1050-film); no whole tissue stands inside the tool.
 The easing back at the release pushes the blade against the parked cutter in three of the seven (1.8 N in cp9-1050-verify2, where it reached its place; 0.4 N in cp9-1050-verify1, where it stopped after 0.1 of 2.2 mm; 0.15 N in cp9-1440-verify1).
