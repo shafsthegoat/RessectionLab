@@ -1828,14 +1828,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
             })
             .def_property_readonly("moved_body_revision", &Contact::moved_body_revision)
             .def("set_moved_bodies", [](Contact& c, py::array_t<double, py::array::c_style | py::array::forcecast> centres,
-                                        py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> cells) {
+                                        py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> cells, std::uint32_t revision) {
                 if (centres.ndim() != 2 || centres.shape(1) != 3 || centres.shape(0) != cells.size())
                     throw py::value_error("PHYSICS_CONTACT_INVALID: one posed centre per cell");
                 std::vector<Contact::MovedCell> moved;
                 for (py::ssize_t i = 0; i < cells.size(); ++i)
                     moved.push_back({{centres.at(i, 0), centres.at(i, 1), centres.at(i, 2)}, cells.data()[i]});
-                c.set_moved_bodies(std::move(moved));
-            }, py::arg("centres"), py::arg("cells"))
+                c.set_moved_bodies(std::move(moved), revision);
+            }, py::arg("centres"), py::arg("cells"), py::arg("revision") = 3)
             // The moved bodies' retained samples within ``reach`` of the segment (points, source cells), for the Python queries.
             .def("moved_samples", [](const Contact& c, const MaterialGrid& grid, std::array<double, 3> a, std::array<double, 3> b, double reach) {
                 std::vector<double> points;

@@ -153,7 +153,7 @@ def _words(instrument):
 
 
 def holds_moved_bodies(world):
-    """Whether contact holds the exposure bodies moved off rest (a folded flap, a parked bone flap) as fixed stiff obstacles (movedBodyRevision 2)."""
+    """Whether contact holds the exposure bodies moved off rest (a folded flap, a parked bone flap) as fixed stiff obstacles (movedBodyRevision 2 and later)."""
     return getattr(getattr(world, 'contact', None), 'moved_body_revision', 1) >= 2
 
 
@@ -687,7 +687,7 @@ OPEN_SEPARATION_DEG = 6.
 
 class DisplacedBodies:
     """Exposure bodies (a folded scalp or dura flap, a parked bone flap) moved off their rest pose, as the engine's state poses them: the native grid keeps their
-    cells where they lay, owned by the body, and a world with movedBodyRevision 2 carries them as contact's obstacles (``moved_samples``) in the same samples. Each cell is a 1 mm cube at its posed centre
+    cells where they lay, owned by the body, and a world with movedBodyRevision 2 or later carries them as contact's obstacles (``moved_samples``) in the same samples. Each cell is a 1 mm cube at its posed centre
     (the cube's orientation is not followed), taken as the grid's 4 x 4 x 4 samples; ``cells`` are the source cells, which name the region and class."""
 
     def __init__(self, centres, cells):

@@ -24,6 +24,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.spatial.transform import Rotation
 
 from resectionlab import physics_world
 
@@ -265,8 +266,10 @@ def test_a_tool_driven_into_bone_stops_at_the_cap_and_backs_out_at_once(speed):
 
 
 def test_a_moved_body_stops_a_tool_where_it_is_posed():
-    """Contact 13 (movedBodyRevision 2): bone cells owned by an exposure body and posed 6 mm above their bed stop the tip there and the
-    shaft from the side, block the straight way, and survive a snapshot. A world without the declaration keeps contact 12 and passes."""
+    """Contact 14 (movedBodyRevision 3): bone cells owned by an exposure body and posed 6 mm above their bed stop the tip there and the
+    shaft from the side, block the straight way, and survive a snapshot. A shaft leaned on their edge turns away, along and about itself
+    and slides, and stops when turned on into it; under revision 2 the lean held it. A world without the declaration keeps contact 12
+    and passes."""
     world, top = bone_world()
     cells = world.grid.cells_with_material([0, 0, 0], [200, 200, 200])
     cells = cells[[round(world.grid.sample_centre(int(c), 0)[2] + .375, 6) == top - .5 for c in cells]]
@@ -278,7 +281,7 @@ def test_a_moved_body_stops_a_tool_where_it_is_posed():
         world.tick()
     before = world.snapshot()
     world.contact.set_moved_bodies(lifted, cells)
-    assert world.contact.moved_body_revision == 2
+    assert world.contact.moved_body_revision == 3
     way = world.way_query('right', (10., 10., top + 10.), (0., 0., -1.), tuple(DOWN), 10.)
     assert not way['clear'] and way['blockKind'] == 'stiff' and way['label'] == 2
     move(world, 'right', (10., 10., top))
@@ -293,6 +296,46 @@ def test_a_moved_body_stops_a_tool_where_it_is_posed():
         for _ in range(30):
             w.tick()
     assert again.digest() == world.digest() and world.contact.hand('right')['deepestStiffMm'] <= .1
+
+    def leaned(q, across, along):      # the shaft's slope over the slab's edge and along it changed by these
+        shaft = Rotation.from_quat(q).apply([0., 0., -1.])
+        want = shaft / shaft[2] + [across, along, 0.]
+        turn, _ = Rotation.align_vectors([want / np.linalg.norm(want)], [shaft])
+        return (turn * Rotation.from_quat(q)).as_quat()
+
+    def asked(w, p, q, ticks=60):
+        w.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose(p, q), 'speedMmPerSecond': 15., 'angularDegPerSecond': 30.,
+                    'parameters': {'releasePush': 1.}})
+        for _ in range(ticks):
+            w.tick()
+        hand = w.contact.hand('right')
+        assert hand['deepestStiffMm'] <= .05 + 1e-9
+        return hand, np.degrees((Rotation.from_quat(hand['quaternion']) * Rotation.from_quat(q).inv()).magnitude())
+
+    for revision in (2, 3):
+        edge = bone_world()[0]
+        edge.restore(before)
+        edge.contact.set_moved_bodies(lifted, cells, revision)
+        beside = np.array([-2., 10., top])
+        for p in ([-6., 10., top + 10.], [-6., 10., top], beside):
+            asked(edge, p, DOWN)
+        hand, short = asked(edge, beside, leaned(DOWN, .9, .05))
+        assert hand['stiff'] and short > 20.        # the shaft stands on the edge, the hand's turn wound up against it
+        at, q, held = np.array(hand['position']), hand['quaternion'], edge.snapshot()
+        about = (Rotation.from_quat(q) * Rotation.from_euler('z', 30., degrees=True)).as_quat()
+        for goal in (leaned(q, 0., .4), leaned(q, 0., -.4), about):
+            edge.restore(held)
+            short = asked(edge, at, goal)[1]
+            assert short < .1 or revision == 2
+        assert (short > 29.) == (revision == 2)     # about itself, asked last: held under revision 2
+        edge.restore(held)
+        assert asked(edge, at, leaned(q, -.3, 0.))[1] < .1
+        edge.restore(held)
+        hand, short = asked(edge, at, leaned(q, .3, 0.))
+        assert short > 13. and np.linalg.norm(np.subtract(hand['position'], at)) < .15
+        if revision == 3:
+            edge.restore(held)
+            assert asked(edge, at + [0., 4., 0.], q)[0]['position'][1] == pytest.approx(at[1] + 4., abs=.1)
     free = bone_world()[0]
     free.restore(before)
     assert free.contact.moved_body_revision == 1

@@ -329,7 +329,9 @@ void Contact::set_parameters(const ContactParameters& p) {
     params_ = p;
 }
 
-void Contact::set_moved_bodies(std::vector<MovedCell> cells) {
+void Contact::set_moved_bodies(std::vector<MovedCell> cells, std::uint32_t revision) {
+    if (revision < 2 || revision > 3) invalid("moved body revision");
+    movedRevision_ = revision;
     const auto& shape = scene_->shape();
     for (const auto& m : cells)
         if (m.cell < 0 || m.cell >= shape[0] * shape[1] * shape[2] || !std::isfinite(norm(m.centre))) invalid("moved body cell");
@@ -508,7 +510,7 @@ void Contact::load(Reader& r, std::uint32_t version) {
         m.cell = r.i64();
     }
     params_ = p;
-    set_moved_bodies(std::move(moved));
+    set_moved_bodies(std::move(moved), version == 13 ? 2 : 3);
     planes_ = std::move(planes);
     hands_ = hands;
     boxDeclared_ = declared;
@@ -674,7 +676,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
             for (std::size_t i = 0; i < solids.size(); ++i)
                 if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
                     mask |= i >= 32 ? ~0u : 1u << i;
-            if (mask) out.push_back({p, cls, mask});
+            if (mask) out.push_back({p, cls, mask, posed != nullptr});
         }
     };
     for (const auto cell : cells_near(segments, radii, nullptr))
@@ -701,6 +703,7 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
             }
         }
         if (best < 0.) {
+            if (-best > p.depth) p.moved = s.moved;
             p.depth = std::max(p.depth, -best);
             sum = sum + normal * best;   // -depth * outward normal: the direction that frees the tool
         }
@@ -773,7 +776,7 @@ double Contact::admit_aperture(World& world, int slot, double start, double targ
     return admitted;
 }
 
-Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target,
+Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target, const Vec3& held,
                     const std::vector<Sample>& stiff, const std::vector<ToolSolid>* other, HandContact& c,
                     std::int64_t* substeps, bool* stopped, bool unloading) const {
     *stopped = false;
@@ -869,6 +872,15 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
         diverged = true;
         if (pr.toolGap < allowedTool - 1e-12) c.tool = true;
         if (pr.depth > allowed) c.stiff = true;
+        if (movedRevision_ >= 3 && pr.moved && pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed && any_nonzero(pr.normal)) {
+            // Over the sub-samples a turn or a draw that leaves a flap first goes microns deeper: lift it out along the normal, at
+            // most the skin's depth off the place the hand holds, so that a turn into the flap still stops.
+            const Pose lifted{cand.position + pr.normal * (pr.depth - allowed + .1 * params_.stiffToleranceMm), cand.quaternion};
+            if (dot(lifted.position - held, pr.normal) <= params_.stiffToleranceMm && fits(lifted)) {
+                cur = lifted;
+                continue;
+            }
+        }
         if (pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed && any_nonzero(pr.normal)) {
             // Slide: drop the motion into the contact normal, keep the tangential rest (no friction in this unit).
             const Vec3 delta = cand.position - cur.position;
@@ -1649,6 +1661,21 @@ void Contact::after_hands(World& world, double dt) {
         if (!c.tracking || placed[static_cast<std::size_t>(slot)] || !(c.stiff || c.tool || c.limited) || !h.goal ||
             h.goal->ticks != 1 || !(number(h.goal->spec.parameters, "releasePush", 0.) > 0.) ||
             (grasp && (grasp->attached(slot) || grasp->hand(slot).holding()))) continue;
+        const auto touched = [&] {
+            const auto solids = tool_solids(world.tool_shape(slot), c.actual, h.aperture(world.tool_shape(slot)));
+            return probe(solids, stiff_samples(world, solids, 0.), nullptr);
+        };
+        if (movedRevision_ >= 3 && !moved_.empty() && c.offsetAngle > 1e-8 && h.goal->spec.hasPose && !h.goal->spec.hasPivot && touched().moved) {
+            // Against a flap the lean of the turn keeps only its part along the turn now asked for. A turn does not slide, so the
+            // shaft would not leave the flap any other way, nor roll on it.
+            const auto turn = [&](Quat q) {
+                const Quat d = qmul(unit(q), Quat{-c.actual.quaternion.x, -c.actual.quaternion.y, -c.actual.quaternion.z, c.actual.quaternion.w});
+                return Vec3{d.x, d.y, d.z} * (d.w < 0. ? -2. : 2.);
+            };
+            const Vec3 asked = turn(h.goal->spec.pose.quaternion);
+            c.offsetAngle = norm(asked) > 1e-9 ? std::clamp(dot(turn(h.quaternion), unit(asked)), 0., c.offsetAngle) : 0.;
+            h.quaternion = turn_toward(c.actual.quaternion, h.goal->spec.pose.quaternion, c.offsetAngle).q;
+        }
         const Vec3 motion = h.position - (c.actual.position + c.offset);
         if (!any_nonzero(motion)) continue;
         const Vec3 way = unit(motion);
@@ -1809,7 +1836,7 @@ void Contact::after_hands(World& world, double dt) {
             timing_.stiffSamples += static_cast<std::int64_t>(stiff.size());
             if (same(cur, goal) && stiff.empty() && !otherSolids) break;
             bool stopped = false;
-            const Pose next = sweep(shape, aperture, cur, goal, stiff, otherSolids, c, &timing_.substeps, &stopped, unloading_[slot]);
+            const Pose next = sweep(shape, aperture, cur, goal, target.position, stiff, otherSolids, c, &timing_.substeps, &stopped, unloading_[slot]);
             // Among moved bodies a chunk that gains under 2 % of what it asked for ends the tick's sweep: a shaft whose
             // turn a flap blocks crept by microns through all 64 chunks (18 ms).
             const double asked = moved_.empty() ? 0. : .02 * std::min(travel, SWEEP_CHUNK_MM);

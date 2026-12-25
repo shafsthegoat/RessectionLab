@@ -355,13 +355,13 @@ def _body_soft_revision():
 
 
 def _moved_bodies(engine):
-    """The exposure bodies off rest that contact holds as fixed obstacles (movedBodyRevision 2); None under ``RESECTIONLAB_NATIVE_MOVED_BODIES=1``
-    or an earlier projection law, where they stop nothing."""
+    """The exposure bodies off rest that contact holds as fixed obstacles; None under ``RESECTIONLAB_NATIVE_MOVED_BODIES=1`` or an earlier
+    projection law, where they stop nothing. ``_edited_start`` declares movedBodyRevision 3, or 2 when the variable says so."""
     from . import physics_clearance
-    law = os.environ.get(MOVED_BODIES_ENV, '2')
-    if law not in ('1', '2'):
-        raise ValueError(f'PHYSICS_CONTACT_INVALID: {MOVED_BODIES_ENV} is 1 or 2')
-    current = law == '2' and os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '3') == '3'
+    law = os.environ.get(MOVED_BODIES_ENV, '3')
+    if law not in ('1', '2', '3'):
+        raise ValueError(f'PHYSICS_CONTACT_INVALID: {MOVED_BODIES_ENV} is 1, 2 or 3')
+    current = law != '1' and os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '3') == '3'
     return physics_clearance.displaced_bodies(engine) if current else None
 
 
@@ -388,7 +388,7 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
         for cell in cells:
             world.grid.set_owner(int(cell), int(body))
     if owned and moved is not None:
-        world.contact.set_moved_bodies(moved.centres, moved.cells)
+        world.contact.set_moved_bodies(moved.centres, moved.cells, int(os.environ.get(MOVED_BODIES_ENV, '3')))
     for edit in edits:
         if edit.get('kind') in ('capsule', 'box'):
             world.grid.clear_solid(edit, edit.get('classes'))
@@ -905,7 +905,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '3'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
-                     os.environ.get(MOVED_BODIES_ENV, '2'))
+                     os.environ.get(MOVED_BODIES_ENV, '3'))
         kept = None if _rebuild_reset() else starts.get(identity)
         if kept is not None and kept['key'] != start_key:
             kept = None
