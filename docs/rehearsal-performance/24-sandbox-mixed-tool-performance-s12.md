@@ -248,24 +248,37 @@ The driver that reads only what an operator sees, 60 s, 1050 × 720. From opv2 o
 | cp6c-timed | c, d failed: "no load on the card" on both walls | – | none kept | – (one stroke, 8 mm³) |
 
 **Shown with solid flaps: a loaded hold kept for a minute while the other hand cuts beside it, in three of the five runs that do not read the bed (cp6-timed and both films; in cp6b-timed and cp6c-timed the card showed no load).
-Not shown: a hold that opens the bed by 3 mm² in the app's view. No verification run passed that step (opv2, opv3, opv4, cp6-verify, cp6-verify1440): FAIL.**
+The bed under such a hold: NOT MEASURED.** Up to these runs the driver left out of its reading what a 3 mm shaft and an 8.5 mm blade would hide; the retractor in contact and in the
+picture has a 1 mm shaft and a 5 mm blade. So every bed read with the blade in the field, here and in the tables above, can only be too low (a pass stands, a failure on the bed does not), and the look for a place to cut under the
+hold passed over tissue in sight. The driver now takes the shape the page draws. opv3, cp6-verify and cp6-verify1440 kept no load and fail as before.
 A timed run or a film counts a hold as formed on its load alone, so opv4's hold, 15 mN, would have passed there.
 
-The two film recordings, replayed (same digest): over the 3,077 and 3,102 ticks of the hold only soft tissue touches the blade, and no tool goes past the 0.05 mm skin of a flap on any tick of either run.
-Bed by the method of the table below, in mm²; opv4 is read the same way to compare it with the app, which gave 2.2 → 3.8 for it:
+Four holds replayed and read again in the driver's own view and by its 2 mm rule, on a surface drawn at 0.1 mm, in mm². With the old shape this gives the app's own held values (3.6 for its 3.8, 3.7 for its 3.4):
 
-| Recording | Trough → held | Blade eased 0.1 mm more, held 2 s | Uncut cortex pressed in | Soft load, min / median / max | Removed under the hold, of it labelled tumour |
+| Recording | Before → held, old shape | Held, the retractor's shape | Gain | Gain on the driver's grid | Uncut cortex pressed in |
 | --- | --- | --- | --- | --- | --- |
-| cp6-film | 0.1 → 5.1 | 5.0 | 22.1 | 10.3 / 12.0 / 15.3 mN | 51 mm³, 45 % |
-| cp6-film1440 | 0.3 → 3.3 | 2.9 | 14.8 | 4.9 / 8.0 / 9.7 mN | 42 mm³, 50 % |
-| opv4 | 0.2 → 8.0 | 7.9 | 29.2 | 14.8 mN when held | – |
+| opv4 | 1.5 → 3.6 | 5.6 | 4.1 | 3.7 | 28.6 |
+| opv2 | 4.2 → 3.7 | 7.3 | 3.1 | 1.3 | 25.8 |
+| cp6-film | 1.3 → 4.5 | 4.9 | 3.6 | 3.1 | 23.1 |
+| cp6-film1440 | 3.1 → 4.1 | 5.4 | 2.3 | 1.8 | 15.4 |
 
-The films gain less by this reading than opv4, whose gain in the app was 1.6 mm², so the app would probably have read less than 3 mm² in them; it was not measured. In the films' pictures the pits widen a
-little and slits open under the draw; the driver found no cut face in sight that the cutter could reach. All the loaded cuts lie at the lowest pit, within about 2.5 mm of A along the strip; some of
+The gains lie round the 3 mm² line, and where the 0.55 mm grid happens to fall moves one reading by 0.3 to 0.6 mm² (s.d.), so these holds neither pass nor fail by it. Before the blade the app reads more than this surface
+does (2.2 and 7.5 in opv4 and opv2), so its gains may be smaller. The earlier replay reading (opv4 0.2 → 8.0) is withdrawn: its coarser samples closed narrow pits before the load and
+showed too much under it. The bed numbers of the replays further down come from the same samples: read their direction, not their size.
+
+The two film recordings, replayed (same digest): over the 3,077 and 3,102 ticks of the hold only soft tissue touches the blade, and no tool goes past the 0.05 mm skin of a flap on any tick of either run.
+
+| Recording | Soft load, min / median / max | Removed under the hold, of it labelled tumour |
+| --- | --- | --- |
+| cp6-film | 10.3 / 12.0 / 15.3 mN | 51 mm³, 45 % |
+| cp6-film1440 | 4.9 / 8.0 / 9.7 mN | 42 mm³, 50 % |
+
+In the films' pictures the pits widen and slits open under the draw. All the loaded cuts lie at the lowest pit, within about 2.5 mm of A along the strip; some of
 them (mostly in cp6-film) lean on the folded dura, which stops them.
-The verification runs and the films start alike: the same wall, handle 40° up, lowered to 10° below the eye by the same rule. In cp6-verify the blade met a vein 0.2 mm in, its tip within about 0.3 mm of where the
-film's went past; in cp6-verify1440 Bring set the blade 2.5 mm beside the place, the handle came to stand above the scalp flap and the flap rightly stopped it from being lowered.
-Why this met both verification runs and neither film is not explained; the pits differ in shape from run to run.
+Whether the hold forms varies from run to run and does not follow the kind of run. All seven final runs start alike: the same wall, handle 40° up, lowered to 10° below the eye by the same rule. In cp6-verify, cp6b-timed and cp6c-timed the blade met
+a vein 0.2 to 0.4 mm in and stopped; in cp6-timed and both films it went past and held: three of six. At 1050 × 720 the
+tip differs between the two groups by about 0.3 mm and the handle by 1 to 2°; what sets that was not traced. In the seventh,
+cp6-verify1440, Bring set the blade 2.5 mm beside the place, the handle came to stand above the scalp flap and the flap rightly stopped it from being lowered.
 
 The passes above opv2 do not show the hold with solid flaps. In opv1, replayed against the
 flaps' places, the retractor's shaft stood 0.5 mm inside the scalp flap from the end of its turn to its release, and the shaft lines of all 12 loaded cuts met the
@@ -274,7 +287,6 @@ opv3's handle was stopped by a defect, not by the exposure: a tool leaning on a 
 opv4's recording, replayed: the six rows removed 184 mm³, a slot about 3 mm across, 10 mm long and 8 to 13 mm deep along the shaft, two of the rows under a roof of
 standing cortex. The eye looks across it at 28° to the shaft, so of its depth little is in sight; the picture shows one pit and shallow cut faces. The blade's tip stood
 3.6 mm under the cortex with 15 mN on it and moved the wall by up to 4.8 mm; the 22.8 mm² pressed in is the uncut cortex of that wall beside the blade.
-A coarse picture made from that replay gives 0.3 → 8.8 mm² of bed where the app's own reading gives 2.2 → 3.8. The app's picture is what an operator sees, and it decides.
 Site B is the same pixel in all four runs and a vessel lies across the cutter's line there; opv1 and opv2 found a line 1.5 mm beside it, opv3 and opv4 none.
 
 The four native recordings replayed over the whole hold (2,544 to 3,147 ticks): nothing stiff touches the blade on any tick, and soft
