@@ -231,6 +231,25 @@ The same driver on native `a511a20e` (same laws, faster loose-piece step), 60 s:
 The rules above for what the driver may read, the cut rule among them, are newer than these runs. Of their 89 strokes the cut
 rule counts 82, that 25 mm³ stroke included; on the other seven the card says 0.9 mm³ or less, or that nothing happened.
 
+The driver that reads only what an operator sees, 60 s, 1050 × 720. From opv2 on the folded scalp, dura and bone flaps stop a tool:
+
+| Run | Steps, with the card's words where one failed | Bed before → held → after cuts → 6 s after release | Load on the hold | Removed under it |
+| --- | --- | --- | --- | --- |
+| opv1, `a511a20e`, flaps not solid | 9 of 9 | 13.1 → 18.8 → 19.1 → 16.3 | 12.7 mN at its start | 49.6 mm³ |
+| opv2, `e20c4b71` | c, d failed: "galea against the shaft" at 40° and 30°; at 20°, handle to the side, "loaded, but it does not open the bed"; other wall, no load on the card | 7.5 → 3.4, other wall 8.4 | none kept | – (one stroke, 5.2 mm³) |
+| opv3, `e20c4b71`, rows inside the strip | c, d failed: "Stopped on Subcutaneous tissue and galea against the shaft" at each height; f failed: "Cannot cut here" on nine lines within 3 mm of B | 7.2, no hold | none kept | – (one stroke, 7.7 mm³) |
+| opv4, `fd249526`, driver of opv3 | c, d failed: handle at the eye, "loaded, but it does not open the bed" (0.02 N); other wall, no load on the card. f, k failed: "Cannot cut here"; g failed: F ended 5.6 mm from A | 2.2 → 3.8, other wall 2.5 | none kept | – (one stroke, 7.4 mm³) |
+
+**The hold and the loaded cuts are not shown on this exposure with solid flaps: FAIL.** The passes above opv2 do not show them either. In opv1, replayed against the
+flaps' places, the retractor's shaft stood 0.5 mm inside the scalp flap from the end of its turn to its release, and the shaft lines of all 12 loaded cuts met the
+dura flap (an estimate); the runs before it were not checked.
+opv3's handle was stopped by a defect, not by the exposure: a tool leaning on a flap stayed wound up into it, and was refused a turn that went 1 to 3 µm deeper at its start. `7c236018` corrects both.
+opv4's recording, replayed: the six rows removed 184 mm³, a slot about 3 mm across, 10 mm long and 8 to 13 mm deep along the shaft, two of the rows under a roof of
+standing cortex. The eye looks across it at 28° to the shaft, so of its depth little is in sight; the picture shows one pit and shallow cut faces. The blade's tip stood
+3.6 mm under the cortex with 15 mN on it and moved the wall by up to 4.8 mm; the 22.8 mm² pressed in is the uncut cortex of that wall beside the blade.
+A coarse picture made from that replay gives 0.3 → 8.8 mm² of bed where the app's own reading gives 2.2 → 3.8. The app's picture is what an operator sees, and it decides.
+Site B is the same pixel in all four runs and a vessel lies across the cutter's line there; opv1 and opv2 found a line 1.5 mm beside it, opv3 and opv4 none.
+
 The four native recordings replayed over the whole hold (2,544 to 3,147 ticks): nothing stiff touches the blade on any tick, and soft
 tissue loads it with 6.7 to 14.2 mN. The bed, by the method of the table below, in mm²:
 
