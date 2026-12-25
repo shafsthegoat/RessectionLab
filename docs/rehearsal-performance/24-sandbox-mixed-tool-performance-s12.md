@@ -117,7 +117,9 @@ then stays where it is; the CUSA is pointed at exposed cortex, as far from the
 drawn vein and dura as the view shows and with 8 mm of cortex above it that
 does not fall away over the edge of the gyrus, and cuts a trough there, six rows
 1.6 mm apart with side-to-side sweeps (site A); the retractor's handle is leaned
-36 to 40° up out of the view (Shift and the arrow) and the blade rolled with E
+36 to 40° up out of the view and turned straight at the eye (Shift and the arrows); where the card names scalp or bone against the shaft
+(the folded scalp is outside the pane at this zoom; an operator sees it in the opening view before zooming in) the blade comes out
+and the same wall is tried 10° lower without that turn, twice at most, and a timed run or a film starts with the way that held; the blade is rolled with E
 until its face lies along the trough's long wall; it goes in with W, draws that
 wall aside with the left arrow until the card names a stop, is let back in 0.3 mm
 presses until the card gives no stop force in newtons (let back below the 0.01 N the hold must carry, it is drawn by one such press

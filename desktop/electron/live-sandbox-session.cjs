@@ -56,7 +56,7 @@ async function sandboxSession(ctx) {
     ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind, ...(placesFrom ? {placesFrom} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     // Which fields of an --operation record chose what was done next, and which only check it afterwards.
     ...(operation ? {readings: {steering: 'the hand cards and their depth words, the drawn surfaces and camera, the tools as drawn, the clock',
-      placesFrom: "the operator's own earlier choice of places and of the side the wall was drawn to, made in the verification run from the card and the picture; a timed run or a film repeats that operation and does not read the bed",
+      placesFrom: "the operator's own earlier choice of places, of the side the wall was drawn to and of how the retractor's handle was leaned for it, made in the verification run from the card and the picture; a timed run or a film repeats that operation and does not read the bed",
       stillsBed: 'the bed in the stills taken with the cutter in the field (after the loaded cuts, after release, on return, at the end) is read through it: a check, not what the operator sees at that moment',
       checkingOnly: ['subSamples', 'cells', 'drawn', 'removed', 'verdict', 'softN', 'stopN', 'holdN', 'placedN', 'poseAfter', 'ends', 'plan', 'strokes', 'hands', 'persistenceViews', 'exchangeInHand.before/after', 'contactStills.state']}} : {}),
     exchanges: [], hands: [], persistenceViews: [], resets: [], holds: [], sites: [], timings: {launchToRunningS: launch?.toRunningS ?? null}, log: [], error: null, completed: false};
@@ -926,6 +926,10 @@ async function sandboxSession(ctx) {
             // The native world's tools are solid against each other: at 9 mm the cutter still works beside the blade without touching it.
             const holdOffsetMm = operation ? 0 : native ? 9 : 6;
             row.holdOffsetMm = holdOffsetMm;
+            // The handle's way starts leaned up and turned at the eye. Where the card names scalp or bone against the shaft the handle has met it, not the wall: the blade comes out and the same
+            // wall is tried 10 degrees lower with the handle on the side it was brought in from, twice at most. A timed run or a film starts with the way that held in the verification run.
+            const earlier = operation ? knownPlaces?.find(at => at.name === 'wall drawn aside')?.place : null, met = text => /(scalp|galea|bone)[^·]* against the shaft/i.exec(text ?? '')?.[0] ?? null;
+            let way = earlier?.handle ?? {upDeg: BLADE.handleUpDeg, turned: true}, lowered = 0;
             const holdAt = async ([right, up]) => {
               const target = workSurface(siteState.A0).map((v, i) => v + holdOffsetMm * (right * cam.right[i] + up * cam.up[i]));
               const cavity = operation ? siteState.middle : null, aimed = cavity ? {px: cavity} : await aimAt(target, siteState.A0);
@@ -941,9 +945,12 @@ async function sandboxSession(ctx) {
                 // The cavity is longer than wide (3 to 5 mm between dura and bone here): a 6 mm blade across it presses both rims in and opens nothing. So the
                 // blade's handle is leaned up out of the view, the blade turned with E until its face lies along the long wall and its edge toward the eye, and only then taken in.
                 await moveBy('left', 'KeyS', 3);
-                await turnTool('left', 'ArrowUp', now_ => handleLean(now_, cam).up >= BLADE.handleUpDeg);
+                await turnTool('left', 'ArrowUp', now_ => handleLean(now_, cam).up >= way.upDeg);
                 const right_ = handleLean((await freshPose('left', 5000)).quaternion, cam).right, back = Math.sign(right_);
-                if (Math.abs(right_) > 3) await turnTool('left', back > 0 ? 'ArrowLeft' : 'ArrowRight', now_ => handleLean(now_, cam).right * back <= 0);
+                if (way.turned && Math.abs(right_) > 3) await turnTool('left', back > 0 ? 'ArrowLeft' : 'ArrowRight', now_ => handleLean(now_, cam).right * back <= 0);
+                place.way = way;
+                await delay_(700);   // the card names what a tool at rest touches
+                if (place.met = met(await effectText('left')) ?? met(await card('Left', 'depth'))) return place;
                 const faceOff = quaternion => dot3(acrossShaft(quaternion), cam.right), from = faceOff((await freshPose('left', 5000)).quaternion);
                 if (Math.abs(from) > .1) await turnTool('left', 'KeyE', now_ => faceOff(now_) * from <= 0 || Math.abs(faceOff(now_)) < .04);
                 const turned = (await freshPose('left', 5000)).quaternion;
@@ -972,7 +979,11 @@ async function sandboxSession(ctx) {
                   // A blade that stands on the floor (0.3 N on the card) is not pressed in: it is lifted until the card says the tissue has let it go.
                   const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = /stopped on something stiff/.test(into.stopped ?? ''), shortMm = (await offLine()).mm;
                   place.lines.push({at: line, stiff, card: into.card, insertedMm: into.movedMm, shortMm});
-                  if (stiff && shortMm > 1.5) continue;
+                  if (shortMm > 1.5) {
+                    await delay_(700);
+                    if (place.met = met(await card('Left', 'depth'))) return place;
+                    if (stiff) continue;
+                  }
                   if (stiff) place.lifted = await drawAside('left', 'KeyS', .5);
                   else if (tissueN(into.card) >= .1) place.lifted = await moveBy('left', 'KeyS', 3, text => tissueN(text) < .05);
                   break;
@@ -1005,8 +1016,9 @@ async function sandboxSession(ctx) {
                 place.bed = await bedInView('blade drawn aside and held');
                 const opened = !(place.bed?.bedMm2 >= 0 && before?.bedMm2 >= 0) || place.bed.bedMm2 >= before.bedMm2 + BLADE.openedMm2;
                 place.press = {state: place.loadN < BLADE.loadN ? 'no load on the card' : opened ? 'loaded' : 'loaded, but it does not open the bed'};
-                if (place.press.state === 'loaded') out.places.push({name: 'wall drawn aside', at: await now(), place: {side: [right, up]}});
+                if (place.press.state === 'loaded') out.places.push({name: 'wall drawn aside', at: await now(), place: {side: [right, up], handle: way}});
                 else {
+                  if (place.loadN < BLADE.loadN) place.met = [...place.aside, ...place.letBack].map(row => met(row.card)).find(Boolean) ?? null;
                   await letHoldGo();
                   await drawAside('left', siteState.ease.code, siteState.ease.mm);
                   await moveBy('left', 'KeyS', 8);
@@ -1017,10 +1029,15 @@ async function sandboxSession(ctx) {
             // Below and above A in the image, along the exposed cortex, then on either side toward the dura, then closer, until the blade rests on tissue that yields: a blade that meets a vessel, the dura or
             // the other tool is stopped there (the card says on what), and a surgeon tries the next place. The image-left entry at this exposure
             // repeatedly stalls on the rim. A retractor the bring stopped is drawn back out by the app and is never asked to hold from outside the head.
-            const side = native ? 1 : -1, known = knownPlaces?.find(at => at.name === 'wall drawn aside')?.place.side, places = operation ? known ? [known] : [[-1, 0], [1, 0]] : native ? [[0, -1], [0, 1], [side, 0], [-side, 0], [0, -.7], [0, .7]] : [[side, 0], [-side, 0]];
+            const side = native ? 1 : -1, known = earlier?.side, places = operation ? known ? [known] : [[-1, 0], [1, 0]] : native ? [[0, -1], [0, 1], [side, 0], [-side, 0], [0, -.7], [0, .7]] : [[side, 0], [-side, 0]];
             row.places = [];
             for (const at of places) {
               row.places.push(await holdAt(at));
+              for (; row.places.at(-1).met && lowered < 2; lowered++) {
+                await clearHand('left');
+                way = {upDeg: way.upDeg - 10, turned: false};
+                row.places.push(await holdAt(at));
+              }
               if (native ? row.places.at(-1).press?.state === 'loaded' : row.places.at(-1).ok) break;
               // A loaded hold that uncovered less than it should: the blade comes out and the operator looks. A shelf across the trough is cut away and the same wall drawn
               // once more, judged against the bed as it is after that cut. A second failure is the step's.
@@ -1033,7 +1050,7 @@ async function sandboxSession(ctx) {
               break;
             }
             row.holdPoint = row.places.at(-1);
-            if (operation && row.holdPoint.press?.state !== 'loaded') throw new Error('retraction does not open the bed here: ' + row.places.map(at => at.press?.state ?? at.stopped ?? at.error).join(' / '));
+            if (operation && row.holdPoint.press?.state !== 'loaded') throw new Error('retraction does not open the bed here: ' + row.places.map(at => at.press?.state ?? at.met ?? at.stopped ?? at.error).join(' / '));
             if (!row.holdPoint.ok && !row.places.some(at => at.ok)) throw new Error('no reachable hold site beside A: ' + row.places.map(at => at.stopped ?? at.error ?? 'stopped').join(' / '));
             row.reach = row.holdPoint.reach;
           }
