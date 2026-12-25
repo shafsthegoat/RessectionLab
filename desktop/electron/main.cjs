@@ -28,6 +28,9 @@ const { observedRequest, validateObservedResult } = require('./observed-landmark
 const { CaseLibrarySelection } = require('./case-library-selection.cjs');
 const { SurgicalEpisodeIpc } = require('./surgical-episode-ipc.cjs');
 
+// A Windows laptop otherwise gives the window its integrated GPU.
+if (process.platform === 'win32') app.commandLine.appendSwitch('force_high_performance_gpu');
+
 let log = message => process.stderr.write(String(message) + '\n');
 let window;
 let engine;
@@ -93,7 +96,7 @@ async function startEngine() {
   const runDir = path.join(app.getPath('userData'), 'research-runs');
   let config = app.isPackaged
     ? { executable: bundled, cwd: app.getPath('userData'), runDir }
-    : { python: path.join(repo, '.venv/bin/python'), cwd: repo, sourcePath: path.join(repo, 'src'), runDir };
+    : { ...require('./python.cjs'), cwd: repo, runDir };
   if (frozenStateDir) {
     // The stand-in bridge answers from the recorded replies only; Electron's own Node runs it.
     frozenManifest = require('./frozen-state.cjs').readManifest(frozenStateDir);

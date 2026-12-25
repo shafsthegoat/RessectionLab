@@ -100,6 +100,7 @@ def _checkpoint(collection, receipts):
             out.write(payload)
             out.flush()
             os.fsync(out.fileno())
+            out.close()  # Windows cannot replace an open file
             os.replace(temporary, collection.path(RECEIPTS))
         finally:
             temporary.unlink(missing_ok=True)
@@ -854,7 +855,7 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                 temporary = Path(out.name)
                 try:
                     json.dump(record, out, allow_nan=False)
-                    out.flush()
+                    out.close()
                     os.replace(temporary, proposal)
                 finally:
                     temporary.unlink(missing_ok=True)

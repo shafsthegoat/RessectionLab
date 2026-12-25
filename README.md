@@ -174,7 +174,8 @@ the [developer guide](docs/developer-guide.md#evidence-and-interpretation).
 
 ## Local development
 
-Tested on Apple Silicon with Python 3.12 and Node with pnpm.
+Tested on Apple Silicon with Python 3.12 and Node with pnpm. Windows support is
+new and has not run on a Windows machine yet.
 
 ```sh
 python3.12 -m venv .venv
@@ -186,6 +187,23 @@ pnpm install --frozen-lockfile
 pnpm test
 pnpm start
 ```
+
+On Windows, install the Visual Studio 2022 C++ build tools first, then:
+
+```bat
+py -3.12 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements-lock.txt pybind11==3.1.0 --extra-index-url https://download.pytorch.org/whl/cu126
+
+cd desktop
+pnpm install --frozen-lockfile
+pnpm build
+pnpm start
+```
+
+That PyTorch build runs the anatomy models on NVIDIA cards back to the GTX 10
+series; Macs use Metal. Skip `pip install -e .` there: only the Sandbox physics
+builds on Windows, and the Python reference runs in place of the rest.
+To run a script, use `node desktop\electron\python.cjs scripts\NAME.py`.
 
 The compiled extensions are optional. The world tick of stepping revision 2
 builds with `.venv/bin/python -m resectionlab.build_world_native`. Without that

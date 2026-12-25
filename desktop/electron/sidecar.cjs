@@ -123,7 +123,7 @@ class Sidecar extends EventEmitter {
     this.streamEnded = new Set();
     this.streamDeferred = new Map();
     this.forwardStream = forwardStream;
-    const env = { ...process.env, PYTHONUNBUFFERED: '1' };
+    const env = { ...process.env, PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' };
     delete env.PYTHONHOME;
     delete env.QT_PLUGIN_PATH;
     if (sourcePath) env.PYTHONPATH = sourcePath; else delete env.PYTHONPATH;
