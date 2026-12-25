@@ -260,18 +260,22 @@ The driver that reads only what an operator sees, 60 s, 1050 × 720. From opv2 o
 | cp7-1440-film, 1440 × 900 | c, d failed: "galea against the shaft" | – | none kept | – |
 | cp8 at 1050 × 720, five runs, `c0261368` (the blade's line kept clear of what is drawn; handle still leaned up first) | 9 of 9 in all five | gains 4.1, 3.4, 5.6 | 10.6 to 14.0 → 9.4 to 11.7 mN | 35 to 51 mm³ in 60 to 65 s |
 | cp8 at 1440 × 900, four runs | two 9 of 9; two failed c, d: "no load on the card", "galea against the shaft" | gain 6.3 in the one read | 12.2 and 14.6 → 10.5 and 11.3 mN, or none kept | 37 and 43 mm³, or one stroke |
-| cp9-1050-verify1, `9a1d9c3c` (handle turned straight below the line of sight) | 9 of 9 | 5.3 → 9.7 → 10.3 → 9.1 | 11.2 → 9.7 mN | 31.3 mm³ in 64.5 s |
-| cp9-1050-verify2 | 9 of 9 | 3.4 → 9.1 → 13.1 → 7.5 | 11.6 → 10.2 mN | 44.8 mm³ in 64.1 s |
-| cp9-1050-verify3 | 9 of 9 | 7.2 → 10.9 → 14.7 → 9.1 | 10.5 → 9.1 mN | 38.6 mm³ in 61.0 s |
-| cp9-1050-timed (quiet machine) | 9 of 9 | – | 12.7 → 10.2 mN | 53.7 mm³ in 62.0 s |
-| cp9-1050-film | 9 of 9 | – | 10.6 → 8.9 mN | 46.6 mm³ in 62.6 s |
-| cp9-1440-verify1, 1440 × 900 | 9 of 9 | 5.7 → 8.7 → 13.5 → 11.4 | 9.7 → 9.0 mN | 50.7 mm³ in 63.9 s |
-| cp9-1440-verify2, 1440 × 900 | c, d failed: "loaded, but it does not open the bed"; other wall, "no load on the card" | 6.3 → 6.6, no hold | none kept | – (one stroke) |
-| cp9-1440-verify3, 1440 × 900 | 9 of 9 | 4.8 → 8.7 → 12.0 → 7.5 | 10.3 → 10.0 mN | 49.2 mm³ in 65.0 s |
-| cp9-1440-film, 1440 × 900 | 9 of 9 | – | 14.6 → 11.4 mN | 27.5 mm³ in 63.9 s |
+| cp9 at 1050 × 720, five runs, `9a1d9c3c` (handle turned straight below the line of sight) | 9 of 9 in all five | gains 4.4, 5.7, 3.7 | 10.5 to 12.7 → 8.9 to 10.2 mN | 31 to 54 mm³ in 61 to 65 s |
+| of these cp9-1050-timed, the quiet machine | 9 of 9 | – | 12.7 → 10.2 mN | 53.7 mm³ in 62.0 s |
+| cp9 at 1440 × 900, four runs | three 9 of 9; one failed c, d: "loaded, but it does not open the bed" | gains 3.0, 3.9 | 9.7 to 14.6 → 9.0 to 11.4 mN, or none kept | 28 to 51 mm³ in 64 to 65 s, or one stroke |
+| cp10-1050-verify1, `85ffc195` (the cutter drawn back 3 mm when it arrives stopped) | 9 of 9 | 2.2 → 6.6 → 7.8 → 6.3 | 13.4 → 11.5 mN | 37.8 mm³, 11 strokes |
+| cp10-1050-verify2 | c, d failed: "loaded, but it does not open the bed"; other wall, "no load on the card" | 5.0 → 6.9, other wall 5.0 | none kept | – (one stroke) |
+| cp10-1050-verify3 | 9 of 9 | 3.8 → 10.3 → 15.0 → 6.3 | 11.5 → 11.1 mN | 52.3 mm³, 11 strokes |
+| cp10-1050-timed (machine in use) | 9 of 9 | – | 14.0 → 11.5 mN | 43.6 mm³, 11 strokes |
+| cp10-1050-film | f failed: "Cannot cut here" on nine lines within 3 mm of B | – | 11.8 → 10.7 mN | 47.9 mm³, 11 strokes |
+| cp10-1440-verify1, 1440 × 900 | 9 of 9 | 2.7 → 8.1 → 10.8 → 9.6 | 11.8 → 10.0 mN | 38.4 mm³, 10 strokes |
+| cp10-1440-verify2, 1440 × 900 | c, d failed, in the same words as cp10-1050-verify2 | 3.3 → 3.6, other wall 3.6 | none kept | – (one stroke) |
+| cp10-1440-verify3, 1440 × 900 | 9 of 9 | 7.2 → 11.7 → 13.8 → 11.1 | 11.9 → 10.2 mN | 44.4 mm³, 11 strokes |
+| cp10-1440-film, 1440 × 900 | 9 of 9 | – | 13.6 → 11.1 mN | 40.1 mm³, 10 strokes |
 
-**Shown with solid flaps at 1050 × 720, on `9a1d9c3c` with native `eb493522`: a loaded hold kept for a minute while the other hand cuts beside it, in five of five runs, and a bed opened by 4.4, 5.7 and 3.7 mm² (3 asked) in the three that read it; the five runs before them did the same.
-At 1440 × 900 three of four runs held, with 3.0 and 3.9 mm² by the app's reading, the first exactly at the line. The handle came to the eye at once in all nine runs and met no scalp.** Before the blade's line was kept clear of the drawn vessels, six of twenty runs held, two of ten on this binary.
+**On `85ffc195` with native `eb493522`, flaps solid, a loaded hold formed and was kept for a minute, while the other hand cut beside it, in seven of nine runs: four of five at 1050 × 720 and three of four at 1440 × 900 (cp9: five of five and three of four).
+In the other two the hold carried 13 and 14 mN and the driver let it go because its own reading of the picture gave less than the 3 mm² asked. The four kept holds that read the bed gained 4.4, 6.5, 5.4 and 4.5 mm². The whole operation, all nine steps, passed in six of nine.** The machine was in use throughout the cp10 set, so its timings are indicative; cp9-1050-timed stays the quiet one.
+Every loaded stroke of the set took tissue (the least 0.8 mm³). Before the blade's line was kept clear of the drawn vessels, six of twenty runs held.
 Up to opv4 and the cp6 runs the driver left out of its reading what a 3 mm shaft and an 8.5 mm blade would hide; the retractor in contact and in the
 picture has a 1 mm shaft and a 5 mm blade. So every bed read with the blade in the field, here and in the tables above, can only be too low (a pass stands, a failure on the bed does not), and the look for a place to cut under the
 hold passed over tissue in sight. The driver now takes the shape the page draws. opv3, cp6-verify and cp6-verify1440 kept no load and fail as before.
@@ -297,31 +301,31 @@ The two film recordings, replayed (same digest): over the 3,077 and 3,102 ticks 
 | cp6-film | 10.3 / 12.0 / 15.3 mN | 51 mm³, 45 % |
 | cp6-film1440 | 4.9 / 8.0 / 9.7 mN | 42 mm³, 50 % |
 
-The eight cp9 recordings, replayed whole (same digest). Bed on the 0.1 mm surface with the retractor's shape; "eased" is the blade let back 0.11 mm more and held 2 s:
+The eight cp10 recordings, replayed whole (same digest). Bed on the 0.1 mm surface with the retractor's shape; "eased" is the blade let back 0.11 mm more and held 2 s:
 
 | Recording | Soft load, min / median / max | Bed before → held → eased | Removed, of it labelled tumour | Cutter leaning on the folded dura |
 | --- | --- | --- | --- | --- |
-| cp9-1050-verify1 | 7.1 / 10.0 / 13.0 mN | 4.8 → 10.2 → 9.9 | 31 mm³, 54 % | none |
-| cp9-1050-verify2 | 7.7 / 10.6 / 13.5 mN | 1.7 → 6.0 → 5.8 | 44 mm³, 48 % | 79 ticks, to 0.6 N |
-| cp9-1050-verify3 | 7.4 / 9.2 / 12.1 mN | 5.1 → 10.9 → 10.7 | 38 mm³, 33 % | 1,449 ticks, to 10 N |
-| cp9-1050-film | 6.1 / 8.7 / 11.5 mN | 3.3 → 7.3 → 7.1 | 46 mm³, 52 % | 130 ticks, to 6.5 N |
-| cp9-1440-verify1 | 7.3 / 9.2 / 12.2 mN | 4.0 → 8.0 → 8.0 | 50 mm³, 50 % | 89 ticks, to 4.4 N |
-| cp9-1440-verify2, let go after 4 s | 12.9 / 13.2 / 13.4 mN | 4.4 → 8.4 → 8.1 | – | – |
-| cp9-1440-verify3 | 8.3 / 10.1 / 13.0 mN | 2.3 → 5.5 → 5.2 | 49 mm³, 47 % | 94 ticks, to 6.2 N |
-| cp9-1440-film | 9.5 / 12.0 / 16.0 mN | 1.7 → 5.0 → 5.0 | 27 mm³, 26 % | 1,691 ticks, to 10 N |
+| cp10-1050-verify1 | 9.2 / 12.1 / 16.1 mN | 1.4 → 5.6 → 5.5 | 38 mm³, 46 % | 70 ticks, to 2.0 N |
+| cp10-1050-verify2, let go after 4 s | 13.0 / 13.3 / 13.5 mN | 4.3 → 9.0 → 8.7 | – | – |
+| cp10-1050-verify3 | 9.0 / 11.2 / 14.4 mN | 2.0 → 7.4 → 7.3 | 52 mm³, 56 % | 96 ticks, to 3.7 N |
+| cp10-1050-film | 7.7 / 11.2 / 14.4 mN | 4.8 → 10.9 → 10.6 | 47 mm³, 55 % | 96 ticks, to 5.1 N |
+| cp10-1440-verify1 | 7.4 / 10.6 / 13.6 mN | 1.8 → 5.9 → 5.7 | 38 mm³, 45 % | none |
+| cp10-1440-verify2, let go after 4 s | 14.0 / 14.3 / 14.6 mN | 1.5 → 4.7 → 4.6 | – | – |
+| cp10-1440-verify3 | 8.4 / 10.6 / 14.1 mN | 5.1 → 11.7 → 11.5 | 44 mm³, 56 % | none |
+| cp10-1440-film | 8.4 / 11.7 / 15.0 mN | 1.1 → 3.8 → 3.8 | 40 mm³, 52 % | none |
 
-Tissue under the held blade is soft only, no tool goes past the 0.05 mm skin of a flap, and the load never reaches zero, but the median lies below the 10 mN asked at the start in three of the seven long holds. The cutter itself leans on the held
-retractor in cp9-1050-verify1 (2.7 N over the last 7 s) and cp9-1050-film (1.2 N), as it did in two cp8 runs (to 2.4 N); a blade held with G does not move under it.
-At 1440 × 900 this surface gives gains of 4.0, 3.2 and 3.3 mm² (2.8 and 2.3 in cp8), above the 3 asked by less than the scatter of the reading in two of them. It also gives 4.0 in cp9-1440-verify2, where the app read 0.3 and the driver let a good hold go:
-the two readings differ by up to 4 mm² on one state, and which is right there cannot be told, since no picture was kept of it. On the other wall the draw met dura and no tissue, as in every run before.
-The draw ends on a stop in all nine runs, at 0.3 to 2.6 N (cortex at the tip and the vein against the shaft, where the card names it); one or two presses back take that off before G. About half to three quarters of what is removed under the hold is not labelled tumour.
+Tissue under the held blade is soft only, no tool goes past the 0.05 mm skin of a flap, and the load never reaches zero. On this surface every hold opened the bed, the two let go by 4.7 and 3.2 mm² (the app read 1.9 and 0.3); the 1440 film's kept hold gained 2.7, under the 3 asked (3.0 on the driver's own ray spacing).
+The two readings differ by up to 4 mm² on one state, either way. The app repeats its own within 0.3 mm² seconds later, so it is not a late picture. Before the blade much of the cut face lies near 2 mm deep and counts or not by small differences of surface; under the hold it is slits a few rays wide beside the blade, partly behind it. No picture was kept of the holds let go, so which reading is right there cannot be told.
+On the other wall the draw met dura and no tissue, as in every run before. The draw ends on a stop in all nine runs, at 0.3 to 2.9 N; one or two presses back take that off before G. About half of what is removed under the hold is not labelled tumour.
+The cutter does not lean on the held retractor in any of the eight (it did, to 2.7 N, in two cp9 and two cp8 runs). The easing back at the release pushes the blade against the parked cutter in one (cp10-1440-film, 0.25 N for 0.9 s; to 1.8 N in three cp9 runs).
 
-**The cutter standing on the dura.** In cp9-1440-film the first six loaded strokes removed nothing, in cp9-1050-verify3 the first four. No place in view passed the driver's look (at 1440 × 900 at the start of none of the cp9 holds, nor in cp8-1440-film): of five to ten rays, 1 mm apart, that meet
-a cut face, nearly all lie beside the blade or the dura's edge, or with a flap within 1.5 mm of the shaft's line. The driver then points at A again; F goes to a registered site 3 to 4 mm beside it and sets the tip down on the edge of the folded dura (2.3 to 3 N), and the arrow keys that should bring it back stop at once,
-because the card reads that force. Each new try repeats it. Tried in replay from that state: drawn back 2 mm first, the same arrow presses pass free of the dura and the next cut takes tissue, in both recordings. The driver draws back so since the set after cp9.
-Pressed on with W and Space, the tip stands on that edge for a second at up to 10 N, slides off it and runs 5 mm ahead in about a second, at up to 7 mm/s where the key asks 5, the edge passing from the tip to the side of the shaft, and cuts what it meets (cp9-1440-film, 6.3 mm³).
-It does not go through the flap (0.050 mm deep at most on those ticks), but a surgeon would call it a slip. Under a bridge of cortex the cutter bores a channel of its own width (cp9-1050-film); no whole tissue stands inside the tool.
-The easing back at the release pushes the blade against the parked cutter in three of the seven (1.8 N in cp9-1050-verify2, where it reached its place; 0.4 N in cp9-1050-verify1, where it stopped after 0.1 of 2.2 mm; 0.15 N in cp9-1440-verify1).
+**The cutter on the edge of the folded dura.** Bring can set the tip down on that edge, 3 to 4 mm beside the place pointed at, and a stopped tool's arrow presses end at once; in cp9 that cost the first six and the first four loaded strokes of two runs, with 1,691 and 1,449 ticks on the dura at 10 N. The driver now draws back 3 mm first where the card reads a stop:
+needed in two of the nine cp10 runs, after which the tip came free and the first stroke cut (8.8 and 7.3 mm³). What the model does there is unchanged: pressed on with W and Space the tip stands on the edge at up to 10 N, slides off it and runs 5 mm in about a second, at up to 7 mm/s where the key asks 5, never more than 0.050 mm into the flap. A surgeon would call it a slip.
+Under a bridge of cortex the cutter bores a channel of its own width (cp9-1050-film); no whole tissue stands inside the tool.
+
+**Three things in the cp10 films.** The refusals at the second site of cp10-1050-film (203 to 233 s) are true by geometry: at six of the nine places the tip stands on the vein, which covers all 25 lines the tool may take, with tissue only 4 mm behind it; at the other three the shaft would meet the folded dura 3 to 4 mm on, before the tissue, on 72 of 75 lines (the last three pass by a plain reading without the engine's sweep allowance).
+The sliver of cortex that hangs in the hole at 148 to 170 s is drawn but is not in the engine: the nearest tissue on those lines of sight lies more than 5 mm behind it, no loose piece exists, and the strand it was part of was gone by 149 s. The page goes on drawing a shred of the uncut surface there, which is why the cutter passes behind it and it never moves.
+In cp10-1440-film (177.6 to 179.5 s) the card says the suction is stopped on the retractor. It is not: the retractor left the engine's field with its withdrawal and the suction carries 0.00 N of stiff force. The page keeps the name of what a hand last touched by hand and pose only, and the suction came to the pose where the cutter had been touched by the retractor at the release; the other cp10 runs do not show it.
 
 Why the handle is no longer leaned up first: in two of the four cp8 runs at 1440 × 900 it came against the folded scalp there and stayed 28 to 35° up however far it was then lowered, so the draw met the flap. Replayed from nine recordings, that way sticks in six, and turned straight to 10° below the line of sight
 the handle comes to the eye in all nine and touches nothing.
