@@ -31,6 +31,14 @@ The working view draws the band. It did not: the source vessel tubes had replace
     {"name":"at the place, leaned 60 degrees toward the bone rim","axis":[0.646,-0.734,-0.207],"backOutMs":0,"atPlace":true}]}]}
 ```
 
+The same stage is run on C1 and P3 (the third place below) by putting this target in P2's place; nothing else changes:
+
+```json
+{"name":"P3","ras":[4.4895,13.1985,97.2408],"key":2389056,"angles":[
+  {"name":"down the prepared corridor","axis":[0.204,-0.232,-0.951]},
+  {"name":"at the place, leaned 60 degrees toward the front","axis":[0.0599,-0.9584,-0.2791],"backOutMs":0,"atPlace":true}]}
+```
+
 **Measured** (distance from the accepted tip to the place; neither place was displaced).
 
 | Place and angle | 1050×720 | 1440×900 | Met at the end |
@@ -40,20 +48,24 @@ The working view draws the band. It did not: the source vessel tubes had replace
 | P2, down the corridor | not reached, 7.78 mm, 10 N | not reached, 7.77 mm, 10 N | folded dura flap at the tip |
 | P2, leaned toward the rim | not reached, 7.89 mm; turn stops 55° short | not reached, 7.94 mm; turn stops 53° short | folded dura flap at the tip; at 1440×900 also the folded scalp flap against the shaft |
 
-The P2 lean starts where the feed stopped, on the flap, so it turns only 5–7° of the 60 and nothing is measured there about the bone rim. The C1 distances depend on how the driver lines the tool up on screen: the straight feed ends about 1 mm apart between the sizes, and which size is shorter has differed between builds (cause not separated).
+P2 is closed by the folded dura flap as prepared: the tool stops on it 7.8 mm short both ways. The P2 lean starts where the feed stopped, so it turns only 5–7° of the 60. The bone-rim limit measured at P2 before the flaps were obstacles was reached through them. The C1 distances depend on how the driver lines the tool up on screen: the straight feed ends about 1 mm apart between the sizes, and which size is shorter has differed between builds (cause not separated).
 
 The hand card names the stop: *Touching · stopped on Vein at the tip · 10.0 N* (C1, corridor) and *… stopped on Dura (assumed) at the tip · 10.0 N* (P2); where the 1440×900 lean stops it adds *Subcutaneous tissue and galea against the shaft*. A folded flap is named by its tissue, not as a flap. On December 24, **F** on C1 read *The right instrument stopped 6 mm short of the working point, on Vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.*, and the Bring query still answered `site` for C1.
 
-**A third place, in the open strip (P3).** Chosen from the picture alone: the cortex between the sinus and the folded dura, pointed at (pixel 590, 430 at 1050×720; the same place at 1440×900), brought with **F**, fed straight down the corridor, then leaned with Shift + arrows from **Reset** in four directions until the shaft stopped. The straight feed arrives (0.3–0.5 mm) and no injury line appeared. The driver step is not kept in the repository.
+**A third place, in the open strip (P3).** Chosen from the picture alone: the cortex between the sinus and the folded dura, pointed at (pixel 590, 430 at 1050×720; the same place at 1440×900) and brought with **F**.
 
-| Handle leaned toward | 1050×720 | 1440×900 | What stops the shaft |
-| --- | --- | --- | --- |
-| the front | 26° | 18° | vein; at 1440×900 the folded scalp flap too |
-| the back | 15° | 14° | vein |
-| the left, over the venous band | 25° | 24° | vein |
-| the right, toward the folded dura | 75° | 75° | folded dura flap |
+With the repository's stage and P3 in P2's place (run line above), at both sizes: C1 again stops short going straight (5.5 and 4.6 mm) and arrives leaned (2.0 and 1.9 mm); straight down the corridor P3 is reached (1.6 and 1.4 mm short, inside the 2 mm tolerance, nothing touched); asked to lean 60° toward the front about the place, the shaft turns 20°, toward the venous band rather than the front, and stops: *… stopped on Vein at the tip and Subcutaneous tissue and galea against the shaft* (the galea named there is the folded scalp flap). Six checks pass and *one trial is stopped by its shaft* fails again: the vein is at the tip as well as against the shaft, and that check counts only a stop with nothing stiff at the tip. The driver turns sideways first and then forward, so an angle's name says what was asked, not where the shaft went.
 
-Skull bone limits none of the four here: the vein does on three sides and the folded dura on the fourth. One place was tried, so this says nothing about a bone limit elsewhere in the strip.
+To measure each direction, a driver step not kept in the repository fed straight to P3 (0.4–0.6 mm short) and then held one Shift + arrow from **Reset**:
+
+| Key held | Handle turns toward | 1050×720 | 1440×900 | What stops the shaft |
+| --- | --- | --- | --- | --- |
+| Shift+Up | the front | 16° | 16° | folded scalp flap (named *Subcutaneous tissue and galea*) |
+| Shift+Down | the back | 17° | 15° | vein |
+| Shift+Left | the left, over the venous band | 25° | 25° | vein |
+| Shift+Right | the right, toward the folded dura | 75° | 75° | folded dura flap |
+
+No injury line appeared and no tissue was removed. Leaning by hand, no bone limit was met at the places tried with the flaps as obstacles: the vein and the folded flaps stop the shaft first (the working-space query below, which leans a copy of the tool about the place, does meet skull bone at C1). One place in the strip was tried, so this says nothing about a bone limit elsewhere.
 
 **Where on the modelled margin the tip can stand at all.** Over the whole tumour outline below the opening, not just C1: 1,502 places, *Tumour rim* cells at least 3 mm apart whose line back along the prepared corridor crosses no bone (the raised flap not counted), each tried from 25 directions (the corridor and 20, 40 and 60 degrees from it at eight azimuths) with the CUSA's solid stopped by bone, dura and vessels only. Soft tissue is taken to yield, so this is geometry of access, not of removal: most places lie under tissue that would have to be removed first.
 
@@ -92,7 +104,7 @@ In the December 25 runs the card read 240 and 165 mm³ for C1 leaned (1050×720,
 
 **What the screen shows.** At the straight stop the still shows the tip resting on the drawn sinus, and the card names it. In the leaned view the handpiece and the raised bone flap cover the place from the working camera; **Inspection-only transparency** shows the tip against the vein, and **Frame operative field** (Sandbox panel, *Field and anatomy display*) moves the slices to the tool tip, where the vein overlay is visible. The camera stood 150–171 mm from the tip with an 18.8° field; the 20 mm handpiece is drawn at 17.6 mm, so it is true to scale.
 
-**Independent check.** `tool_overlap` in `tests/test_physics_clearance.py` reads the label grid and the tool's own solid without the engine's contact code; a fixture test holds it and the engine's touching query to the same answers on a clear pose, a tip in matter, a shaft-only interference and a pose within the contact skin, where alone they may differ (by a quarter millimetre of sampling). For the December 25 poses the folded flaps were taken from their resting cells and added where the state poses them. On the eight accepted poses behind the table and the eight P3 leans it finds the obstruction the engine names, and C1 is clear of every flap. The declared P2 poses themselves (tip on the place) stand inside the folded dura flap going straight and inside the folded scalp flap leaned. The contrast T1 shows the sinus, bone and dura where they lie but the flaps only at rest: where a folded flap stands is the model's authored pose, which the scan cannot confirm.
+**Independent check.** `tool_overlap` in `tests/test_physics_clearance.py` reads the label grid and the tool's own solid without the engine's contact code; a fixture test holds it and the engine's touching query to the same answers on a clear pose, a tip in matter, a shaft-only interference and a pose within the contact skin, where alone they may differ (by a quarter millimetre of sampling). For the December 25 poses the folded flaps were taken from their resting cells and added where the state poses them. On the accepted poses behind the table, on the P3 poses of the stage and on the eight single-key P3 leans it finds the obstruction the engine names, and C1 is clear of every flap. The declared P2 poses themselves (tip on the place) stand inside the folded dura flap going straight and inside the folded scalp flap leaned. The contrast T1 shows the sinus, bone and dura where they lie but the flaps only at rest: where a folded flap stands is the model's authored pose, which the scan cannot confirm.
 
 **What would reverse the comparison.** A sinus outline about 1 mm smaller, or a vein that yields (every vessel is rigid here), could let the straight approach arrive. The lean relies on the blunt-load law (overload is recorded as injury and removes nothing), 1 mm cells and the contact skin of about 0.6 mm; the 10 N hand cap decides how hard the blocked tool pushes, not whether a rigid vein moves. The blocked distance depends on how the tool is lined up with the arrows. It does not show that either approach is safe: tracts, function, vessels below the imaging's resolution and injury thresholds are UNKNOWN.
 
