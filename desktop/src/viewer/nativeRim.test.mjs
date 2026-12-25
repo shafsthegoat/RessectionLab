@@ -445,7 +445,7 @@ test('under load the patch and every native wall piece share one RAS displacemen
 for(const altitude of [.001,.06,.12,.15])test('a weld spanning a displacement kink keeps its winding and tile copy at '+altitude,async()=>{
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
   const field={};
-  for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)field[id(8,y,z)]=[0,1,0];
+  for(let y=6;y<=10;y++)for(let z=6;z<=10;z++)field[id(8,y,z)]=[0,.25,0]; // a bend of .125 between the corners
   const motion=new NativeCorticalMotion(shape,[[1,0,0],[0,1,0],[0,0,1]],field,()=>true);
   const part={positions:Float32Array.of(7.5,8,8,8.5,8,8,8,8-altitude,8),
     wall:Uint32Array.of(0,1,2),normals:new Float32Array(9)};
@@ -942,6 +942,30 @@ test('a field kept across cuts matches a fresh field after its retained cells ch
     const fresh=new NativeCorticalMotion(shape,affine,rows,c=>!removed.has(c));
     assert.deepEqual(read(kept),read(fresh));
   }
+});
+
+test('a strap one cell thick is drawn where the engine moved it, and an emptied cell beside it continues it',async()=>{
+  const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
+  const {Vector3}=await import('three');
+  const identity=[[1,0,0,0],[0,1,0,0],[0,0,1,0]],out=new Vector3();
+  // The tool pushes one cell of the strap 1.5 mm along x; its neighbours follow less.
+  const rows={[id(8,8,7)]:[.5,0,0],[id(8,8,8)]:[1.5,0,0],[id(8,8,9)]:[.5,0,0]};
+  const strap=new NativeCorticalMotion(shape,identity,rows,c=>Math.floor(c/256)===8&&Math.floor(c/16)%16===8);
+  strap.sample(8,8,8,out);
+  assert.deepEqual(out.toArray(),[1.5,0,0]);
+  strap.sample(9,8,8,out); // no pair of retained cells leads here: the average of those around it
+  assert.deepEqual(out.toArray(),[1,0,0]);
+  // Retained up to x = 8, moving in proportion to x: the first emptied centre goes on in the same proportion.
+  const ramp={};for(let x=5;x<=8;x++)for(let y=5;y<=11;y++)for(let z=5;z<=11;z++)ramp[id(x,y,z)]=[.25*x,0,-.5*x];
+  const wall=new NativeCorticalMotion(shape,identity,ramp,c=>Math.floor(c/256)<=8);
+  wall.sample(9,8,8,out);
+  assert.deepEqual(out.toArray(),[2.25,0,-4.5]);
+  // Opposite motions one cell apart are the steepest continuation, and the bound still covers it.
+  const steep={};for(let y=5;y<=11;y++)for(let z=5;z<=11;z++){steep[id(8,y,z)]=[1,0,0];steep[id(7,y,z)]=[-1,0,0];}
+  const edge=new NativeCorticalMotion(shape,identity,steep,c=>Math.floor(c/256)<=8);
+  edge.sample(9,8,8,out);
+  assert.equal(out.x,3);
+  assert.ok(edge.motionBound(Float64Array.of(1,0,0,-1,0,0),0)>=out.x);
 });
 
 test('ordered motion worker returns the serial clamp and tapered sheet across a cut, motion and reset',async()=>{

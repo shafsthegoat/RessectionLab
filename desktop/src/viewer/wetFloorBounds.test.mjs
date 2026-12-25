@@ -127,7 +127,7 @@ test('worker rejection covers the inverse affine, rounding, clamp and a wet ledg
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');
   const {posedFloorBounds}=await import('./surgicalFieldOptics.ts');
   const field=new NativeCorticalMotion(shape,[[0,-2,0,5],[.5,0,0,0],[0,0,.25,4],[0,0,0,1]],{},()=>true);
-  const buffer=new WetFloorBuffer(),block=tile([5,4,5]),margin=field.motionBound(Float64Array.of(2,1,-1),0);
+  const buffer=new WetFloorBuffer(),block=tile([5,4,5]),margin=field.motionBound(Float64Array.of(2/3,1/3,-1/3),0);
   const bounds=posedFloorBounds(block.positions);
   assert.ok(margin>4&&margin<4.01);
   assert.equal(buffer.outsideWetLedger(bounds,ledger([[17,4,5],1]),shape,margin),true);

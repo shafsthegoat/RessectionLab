@@ -25,8 +25,9 @@ exercise the two frusta, masked paths, shared-depth ties and picking.
 
 **Native cut frames.** The [floor worker](../nativeBandPose.ts) skips a rest
 box only when it remains outside the wet ledger after expansion by the
-largest possible motion, including the actual sliver clamps. The tent
-and trilinear weights are nonnegative. The absolute inverse affine
+largest possible motion, including the actual sliver clamps. A centre
+continued into the opening moves at most three times the largest
+row. The absolute inverse affine
 maps the RAS displacement envelope to voxel axes. See the
 [bound tests](../wetFloorBounds.test.mjs). A mask edit can change the
 [tumour rim's signal ownership](../acceptedSurfaceMotion.test.mjs) at

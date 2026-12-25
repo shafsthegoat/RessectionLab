@@ -197,10 +197,16 @@ export function changedCells(a?:readonly number[],b?:readonly number[]){
   return changed;
 }
 
-/** A single continuous extension of the native cell-centre field into the
- * opening. A missing row in retained tissue is zero. Removed cells and other
- * layers cannot anchor a cut to rest. Cache the extension at integer centres
- * so all tiles and the weld interpolate exactly the same eight vectors. */
+/** The 26 directions out of a cell, with integer weights: 6 across a face, 3 across an edge, 2 across a corner. */
+const steps:[number,number,number,number][]=[];
+for(let x=-1;x<=1;x++)for(let y=-1;y<=1;y++)for(let z=-1;z<=1;z++)
+  if(x||y||z)steps.push([x,y,z,6/(Math.abs(x)+Math.abs(y)+Math.abs(z))]);
+
+/** The native cell-centre field, continued into the opening. A retained centre
+ * has the engine's own displacement (a missing row is zero). Removed cells and
+ * other layers cannot anchor a cut to rest: their centres continue the retained
+ * cells beside them. Cache the field at integer centres so all tiles and the
+ * weld interpolate exactly the same eight vectors. */
 export class NativeCorticalMotion {
   private readonly cache=new Map<number,Vector3>();
   // The tent-filtered corners depend on this FIELD only. Many fine
@@ -223,6 +229,8 @@ export class NativeCorticalMotion {
   private rows:Record<string,readonly number[]>;
   private packed?:VectorRows;
   private readonly readRow:[number,number,number]=[0,0,0];
+  // The former field: every centre, retained or not, was the tent average of the retained cells around it.
+  private readonly tent=useReference('native-cortical-tent');
   constructor(shape:readonly number[],affine:readonly (readonly number[])[],rows:Record<string,readonly number[]>,
     retained:(cell:number)=>boolean,fullReductions=useReference('native-full-reductions')){
     if(!fullReductions)this.pages=new Int32Array((shape[0]*shape[1]*shape[2]>>>8)+1);
@@ -292,10 +300,10 @@ export class NativeCorticalMotion {
       for(let i=0;i<keys.length;i++)if(far(v[3*i],v[3*i+1],v[3*i+2]))visit(keys[i]);
     }else for(const key in this.rows){const [x,y,z]=this.rows[key];if(far(x,y,z))visit(+key);}
   }
-  /** Each retained tent stencil and trilinear blend has nonnegative
-   * weights summing to one or zero. Bound even as-yet uncached centres
-   * by the absolute inverse linear map of the incoming vector envelope.
-   * Explicit clamp displacements can exceed that hull. */
+  /** Tent and trilinear weights are nonnegative and sum to one or zero; a
+   * continued centre averages 2a-b, at most three times the envelope. Bound
+   * even as-yet uncached centres by the absolute inverse linear map of the
+   * incoming vectors. Explicit clamp displacements can exceed that bound. */
   motionBound(values:Float64Array,clamped:number){
     let x=0,y=0,z=0;
     for(let i=0;i<values.length;i+=3){
@@ -303,9 +311,9 @@ export class NativeCorticalMotion {
       y=Math.max(y,Math.abs(values[i+1]));
       z=Math.max(z,Math.abs(values[i+2]));
     }
-    const m=this.inverse.elements;
+    const m=this.inverse.elements,reach=this.tent?1:3;
     let extent=clamped;
-    for(let j=0;j<3;j++)extent=Math.max(extent,x*Math.abs(m[j])+y*Math.abs(m[3+j])+z*Math.abs(m[6+j]));
+    for(let j=0;j<3;j++)extent=Math.max(extent,reach*(x*Math.abs(m[j])+y*Math.abs(m[3+j])+z*Math.abs(m[6+j])));
     return extent+32*2**-23*(extent+Math.max(...this.shape)+1);
   }
   private centre(x:number,y:number,z:number){
@@ -319,32 +327,49 @@ export class NativeCorticalMotion {
     this.cache.set(key,stencil.value);
     return stencil.value;
   }
-  /** Normalized tent filter. Use the same support on both sides of
-   * the last retained centre, including the quarter-cell gap samples. */
+  /** A retained centre reads its own row: an average with its neighbours missed the engine by up to 1.3 mm at
+   * the edges of a cut, and a thin strap pushed by a tool was drawn inside the tool. Another centre continues in a straight
+   * line every pair of retained cells that leads to it (2a-b, nearer directions weighing more), and without a pair it
+   * is the normalized tent average of the retained cells around it. */
   private weigh(stencil:{value:Vector3;weights:number[];total:number},x:number,y:number,z:number){
     const [nx,ny,nz]=this.shape,{value}=stencil,weights:number[]=[];
     value.set(0,0,0);
     let total=0;
-    for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++)for(let k=z-1;k<=z+1;k++){
-      if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
-      const cell=(i*ny+j)*nz+k;
-      if(!this.retained(cell))continue;
-      const w=(i===x?2:1)*(j===y?2:1)*(k===z?2:1);
-      total+=w;weights.push(cell,w);
+    const add=(cell:number,w:number)=>{
+      weights.push(cell,w);
       const d=this.packed?this.packed.read(cell,this.readRow):this.rows[cell];
       if(d){value.x+=w*d[0];value.y+=w*d[1];value.z+=w*d[2];}
+    };
+    const kept=(i:number,j:number,k:number)=>{
+      if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)return -1;
+      const cell=(i*ny+j)*nz+k;
+      return this.retained(cell)?cell:-1;
+    };
+    if(!this.tent){
+      const own=kept(x,y,z);
+      if(own>=0){add(own,1);total=1;}
+      else for(const [i,j,k,w] of steps){
+        const a=kept(x+i,y+j,z+k),b=a<0?-1:kept(x+2*i,y+2*j,z+2*k);
+        if(b>=0){add(a,2*w);add(b,-w);total+=w;}
+      }
+    }
+    if(!total)for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++)for(let k=z-1;k<=z+1;k++){
+      const cell=kept(i,j,k);
+      if(cell<0)continue;
+      const w=(i===x?2:1)*(j===y?2:1)*(k===z?2:1);
+      total+=w;add(cell,w);
     }
     if(total)value.multiplyScalar(1/total).applyMatrix3(this.inverse);
     stencil.weights=weights;stencil.total=total;
   }
-  /** A cut changed the retained cells: rebuild only the stencils within one cell of a changed cell (A12). Every other
+  /** A cut changed the retained cells: rebuild only the stencils within two cells of a changed cell, their support (A12). Every other
    * stencil has the same support and weights; values follow the next `update`. */
   retain(retained:(cell:number)=>boolean,changed:Iterable<number>){
     this.retained=retained;
-    const [,ny,nz]=this.shape,seen=new Set<number>();
+    const [,ny,nz]=this.shape,seen=new Set<number>(),n=this.tent?1:2;
     for(const cell of changed){
       const x=Math.floor(cell/(ny*nz)),y=Math.floor(cell/nz)%ny,z=cell%nz;
-      for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++)for(let k=z-1;k<=z+1;k++){
+      for(let i=x-n;i<=x+n;i++)for(let j=y-n;j<=y+n;j++)for(let k=z-n;k<=z+n;k++){
         const key=((i+1)*(ny+2)+j+1)*(nz+2)+k+1;
         if(seen.has(key))continue;
         seen.add(key);

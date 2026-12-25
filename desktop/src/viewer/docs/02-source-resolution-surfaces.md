@@ -60,8 +60,14 @@ reads the resting point. The residual texture above poses a tumour surface only 
 (no registered pia, or `native-display-cpu`). It carries at most half a cell, because the Python engine's own raster
 carries the rest. Used alone in a native world it left the tumour surface at rest wherever tissue moved further.
 
+The cut wall follows [NativeCorticalMotion](../nativeCorticalMotion.ts): a retained cell's centre has the engine's
+own displacement, and an emptied cell's centre continues, in a straight line, the pairs of retained cells that lead
+to it (without a pair, their weighted average). `RESECTIONLAB_REFERENCE_PATHS=native-cortical-tent` selects the
+former field, an average over the 27 cells round every centre. It fell short where the push is steep, so a strap
+less than a cell thick that the engine held in front of an instrument was drawn inside it.
+
 A cut keeps the cortical stencil field (`NativeCorticalMotion.retain`). Only
-stencils within one cell of a changed cell are re-weighed
+stencils within two cells of a changed cell are re-weighed
 (`native-cortical-fresh-field` builds a fresh field). The sliver correction index
 survives tile changes. Per-unit hot loops pass the array holding a position, not
 its coordinates: `sampleIn`, `correctionIn`, `rayMeetsBox`, `poseVertex` with
@@ -192,7 +198,7 @@ reuse rules. See [the pixel checks](../../../../docs/rehearsal-performance/30-fi
 
 The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
 retains the installation credit through a second worker reply ([NativeBandPose](../nativeBandPose.ts)). It keeps
-the ordered rest blocks, filters the V5 field and applies the coupled
+the ordered rest blocks, continues the V5 field into the opening and applies the coupled
 edge guard. Each corrected rest point carries the foot, bend and length
 limit of its last projection. The shader applies that limit at every
 copy of the point, including welded patch vertices and wet faces. The
