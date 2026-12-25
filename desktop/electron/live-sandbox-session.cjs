@@ -361,17 +361,18 @@ async function sandboxSession(ctx) {
   /** --operation: the drawn surface on a fixed grid of the working view (29 x 29 rays about half a millimetre apart round the cavity's middle). The first
    * one is taken before any cut; from then on `bedInView` says what the picture shows of the cavity: cut faces (the cavity wall as drawn; uncut tumour is drawn like cortex and counts as such) more than
    * 2 mm behind that first surface, uncut tissue pressed that far in, and the cavity's width in its middle 4 mm. The picks do not see the instruments, so what the
-   * retractor hides as it is drawn (a blade 6 mm wide and 8.5 mm long, a 3 mm shaft) is left out. */
+   * retractor hides is left out, by the shape the page draws it from (the engine's own: a blade 6 mm wide and 5 mm long on a 1 mm shaft). */
   const surfaceGrid = async (half = 14, apartMm = .55) => {
     const cam = await camera(), at = siteState.middle, step = Math.max(3, Math.round(apartMm * siteState.scale));
     const left = await pose('left'), turn = ([x, y, z, w], [a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]]; };
-    const solid = left?.inserted && left.instrument === 'brain_retractor' ? [[0, 3, 43, 1.5], ...[-2.5, -1.5, -.5, .5, 1.5, 2.5].map(x => [x, 0, 8.5, .5])]
-      .map(([x, a, b, radius]) => [...[a, b].map(z => sub3(left.position.map((v, i) => v + turn(left.quaternion, [x, 0, -z])[i]), cam.position)), radius]) : [];
+    const drawn = left?.inserted && left.instrument === 'brain_retractor' ? await js(`(()=>{const r=globalThis.__resectionlabEpisode,s=r?.slotGeometry.left?.slot??r?.base.slots.left;return s?.instrument==='brain_retractor'?s.contactGeometry??null:null})()`) : [];
+    if (!drawn) throw new Error('the page has no shape for the retractor in the left hand');
+    const solid = drawn.map(({a, b, radiusMm}) => [...[a, b].map(p => sub3(left.position.map((v, i) => v + turn(left.quaternion, p)[i]), cam.position)), radiusMm, Math.ceil(2 * norm3(sub3(b, a)) / radiusMm) || 1]);
     const rows = await js(`(async()=>{const c=${q(cam)},solid=${q(solid)},rows=[],k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
       for(let j=-${half};j<=${half};j++)for(let i=-${half};i<=${half};i++){if(${half < 14}&&rows.length%5===4)await new Promise(r=>setTimeout(r,16));const x=${Math.round(at.x)}+${step}*i,y=${Math.round(at.y)}+${step}*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
-        // The ray passes a strip or shaft nearer than its radius: 40 points along each.
-        const u=d.map(v=>v/l),hidden=solid.some(([a,b,r])=>{for(let n=0;n<=40;n++){const p=a.map((v,m)=>v+(b[m]-v)*n/40),t=p.reduce((s,v,m)=>s+v*u[m],0);if(t>0&&(!hit||t<hit.distance)&&Math.hypot(...p.map((v,m)=>v-t*u[m]))<r)return true}return false});
+        // The ray passes a part of the retractor nearer than its radius: points half a radius apart along each.
+        const u=d.map(v=>v/l),hidden=solid.some(([a,b,r,N])=>{for(let n=0;n<=N;n++){const p=a.map((v,m)=>v+(b[m]-v)*n/N),t=p.reduce((s,v,m)=>s+v*u[m],0);if(t>0&&(!hit||t<hit.distance)&&Math.hypot(...p.map((v,m)=>v-t*u[m]))<r)return true}return false});
         rows.push(hit&&!hidden?[hit.distance,/cavity-wall/.test(hit.object)?1:['soft_tissue','tumor','functional_region'].includes(hit.material)?0:-1,c.position.map((v,m)=>v+u[m]*hit.distance)]:null);}
       return rows;})()`);
     return {rows, stepMm: step / siteState.scale, px: n => ({x: Math.round(at.x) + step * (n % (2 * half + 1) - half), y: Math.round(at.y) + step * (Math.floor(n / (2 * half + 1)) - half)})};
