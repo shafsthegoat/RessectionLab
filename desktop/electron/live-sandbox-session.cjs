@@ -634,7 +634,7 @@ async function sandboxSession(ctx) {
   };
   /** --operation: a press cut when the hand card says it removed at least 1 mm3; how much it says, or 0. */
   const removedMm3 = text => Number(/Removed about ([\d.]+) mm/.exec(text ?? '')?.[1] ?? 0), cutMm3 = text => removedMm3(text) >= 1 ? removedMm3(text) : 0;
-  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleUpDeg: 40, handleLowestDeg: -20, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3, wideMm: 6, thickMm: 1, clearMm: .75};   // an operator's choices at this exposure, not laws
+  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleUpDeg: -10, handleLowestDeg: -20, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3, wideMm: 6, thickMm: 1, clearMm: .75};   // an operator's choices at this exposure, not laws
   /** --operation: a cavity long enough for the retractor's blade (6 mm) to lie along its wall. W and Space take the tip in, then it goes from side to side
    * with the arrow keys, a little deeper at each turn, in rows up the exposed strip, close enough together to leave no bridge between them. A row where the card says the cutter cannot cut is
    * left out. The rows lie where the picture shows the strip (`stripRows`); the hands' keys and the clock are all it uses besides. */
@@ -970,12 +970,12 @@ async function sandboxSession(ctx) {
             // The native world's tools are solid against each other: at 9 mm the cutter still works beside the blade without touching it.
             const holdOffsetMm = operation ? 0 : native ? 9 : 6;
             row.holdOffsetMm = holdOffsetMm;
-            // The handle starts leaned up out of the view and is turned straight at the eye, so that the blade shows its edge. Where the picture shows that it does not turn there it is lowered 10 degrees
-            // and turned again, past the line of sight, where it would stand before the bed. Where the card names scalp or bone against the shaft on the way in,
-            // the other wall is tried. A timed run or a film starts with the way that held in the verification run.
+            // The handle is leaned 10 degrees below the line of sight (on it, it would stand before the bed; leaned up first, it came against the folded scalp) and turned
+            // straight at the eye, so that the blade shows its edge. Where the picture shows that it does not turn there it is lowered 10 degrees more and turned again.
+            // Where the card names scalp or bone against the shaft on the way in, the other wall is tried. A timed run or a film starts with the way that held in the verification run.
             const earlier = operation ? knownPlaces?.find(at => at.name === 'wall drawn aside')?.place : null, met = text => /(scalp|galea|bone)[^·]* against the shaft/i.exec(text ?? '')?.[0] ?? null;
             let way = earlier?.handle ?? {upDeg: BLADE.handleUpDeg};
-            const lower = ({upDeg}) => ({upDeg: upDeg === 10 ? -10 : upDeg - 10});
+            const lower = ({upDeg}) => ({upDeg: upDeg - 10});
             const holdAt = async ([right, up]) => {
               const target = workSurface(siteState.A0).map((v, i) => v + holdOffsetMm * (right * cam.right[i] + up * cam.up[i]));
               const cavity = operation ? siteState.middle : null, aimed = cavity ? {px: cavity} : await aimAt(target, siteState.A0);
@@ -989,7 +989,7 @@ async function sandboxSession(ctx) {
               place.reach = await advanceToTouching('left', 12000);
               if (operation) {
                 // The cavity is longer than wide (3 to 5 mm between dura and bone here): a 6 mm blade across it presses both rims in and opens nothing. So the
-                // blade's handle is leaned up out of the view, the blade turned with E until its face lies along the long wall and its edge toward the eye, and only then taken in.
+                // blade's handle is leaned below the line of sight, the blade turned with E until its face lies along the long wall and its edge toward the eye, and only then taken in.
                 await moveBy('left', 'KeyS', 3);
                 const lean = async () => handleLean((await freshPose('left', 5000)).quaternion, cam);
                 for (place.turns = [];; way = lower(way)) {

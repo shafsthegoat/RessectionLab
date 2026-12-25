@@ -119,10 +119,10 @@ does not fall away over the edge of the gyrus, and cuts a trough there, six rows
 1.6 mm apart with side-to-side sweeps of 2 mm (site A). Each row lies where the picture of the uncut strip shows soft tissue and no vessel, dura, bone or
 flap within 1.5 mm of the line the shaft will take, at the end away from the wall drawn aside first, which has to carry the hold. (Runs through opv2 swept
 8 mm about A in every row; with the flaps solid those rows ran into the folded dura.) The retractor's handle is leaned
-40° up out of the view and turned straight at the eye (Shift and the arrows). Where the picture shows that it does not turn there it is lowered 10° and
-turned again, past the line of sight to 20° below it at most; where the card names scalp or bone against the shaft on the way in,
+10° below the line of sight and turned straight at the eye (Shift and the arrows); through cp8 it was leaned 40° up first and lowered from there, and at
+1440 × 900 came against the folded scalp. Where the picture shows that it does not turn there it is lowered to 20° below the line of sight and turned again; where the card names scalp or bone against the shaft on the way in,
 the other wall is tried (the folded scalp is outside the pane at this zoom; an operator sees it in the opening view before zooming in).
-A timed run or a film starts with the rows and the way that held. The 2 mm and the lowering below the line of sight were chosen from trials on a recording of
+A timed run or a film starts with the rows and the way that held. The 2 mm and the lean below the line of sight were chosen from trials on recordings of
 this exposure; everything the driver decides during the run it reads from the picture, the drawn handle and the card. The blade, its tip under the trough's middle, is rolled with E
 until its face lies along the trough's long wall. Its line is moved by the shortest step in the view, at most 2 mm across the
 trough and 1.5 mm along it, that keeps every vessel, dura, bone or flap drawn before the first cut 0.75 mm clear of the blade's outline
