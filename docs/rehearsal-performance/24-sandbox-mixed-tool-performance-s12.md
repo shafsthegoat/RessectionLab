@@ -239,8 +239,35 @@ The driver that reads only what an operator sees, 60 s, 1050 × 720. From opv2 o
 | opv2, `e20c4b71` | c, d failed: "galea against the shaft" at 40° and 30°; at 20°, handle to the side, "loaded, but it does not open the bed"; other wall, no load on the card | 7.5 → 3.4, other wall 8.4 | none kept | – (one stroke, 5.2 mm³) |
 | opv3, `e20c4b71`, rows inside the strip | c, d failed: "Stopped on Subcutaneous tissue and galea against the shaft" at each height; f failed: "Cannot cut here" on nine lines within 3 mm of B | 7.2, no hold | none kept | – (one stroke, 7.7 mm³) |
 | opv4, `fd249526`, driver of opv3 | c, d failed: handle at the eye, "loaded, but it does not open the bed" (0.02 N); other wall, no load on the card. f, k failed: "Cannot cut here"; g failed: F ended 5.6 mm from A | 2.2 → 3.8, other wall 2.5 | none kept | – (one stroke, 7.4 mm³) |
+| cp6-verify, `fd249526` | c, d failed: "stopped on Vein at the tip" 0.2 mm in, then "no load on the card" on both walls | 5.0 → 0.6, other wall 5.0 | none kept | – (one stroke, 7.8 mm³) |
+| cp6-timed | f failed: "Cannot cut here" | – | 10.6 → 8.7 mN | 47 mm³ in 61.5 s |
+| cp6-film | 9 of 9 | – | 14.0 → 11.4 mN | 51.3 mm³ in 64.2 s |
+| cp6-verify1440, 1440 × 900 | c, d failed: "galea against the shaft"; other wall, Bring stopped 4 mm short on dura and galea | 7.5, no hold | none kept | – (one stroke, 4 mm³) |
+| cp6-film1440, 1440 × 900 | 9 of 9 | – | 8.3 → 7.6 mN | 42.2 mm³ in 61.8 s |
+| cp6b-timed | c, d, g failed: "no load on the card" on both walls; the way back to A ended 5.5 mm from it | – | none kept | – (one stroke, 9 mm³) |
+| cp6c-timed | c, d failed: "no load on the card" on both walls | – | none kept | – (one stroke, 8 mm³) |
 
-**The hold and the loaded cuts are not shown on this exposure with solid flaps: FAIL.** The passes above opv2 do not show them either. In opv1, replayed against the
+**Shown with solid flaps: a loaded hold kept for a minute while the other hand cuts beside it, in three of the five runs that do not read the bed (cp6-timed and both films; in cp6b-timed and cp6c-timed the card showed no load).
+Not shown: a hold that opens the bed by 3 mm² in the app's view. No verification run passed that step (opv2, opv3, opv4, cp6-verify, cp6-verify1440): FAIL.**
+A timed run or a film counts a hold as formed on its load alone, so opv4's hold, 15 mN, would have passed there.
+
+The two film recordings, replayed (same digest): over the 3,077 and 3,102 ticks of the hold only soft tissue touches the blade, and no tool goes past the 0.05 mm skin of a flap on any tick of either run.
+Bed by the method of the table below, in mm²; opv4 is read the same way to compare it with the app, which gave 2.2 → 3.8 for it:
+
+| Recording | Trough → held | Blade eased 0.1 mm more, held 2 s | Uncut cortex pressed in | Soft load, min / median / max | Removed under the hold, of it labelled tumour |
+| --- | --- | --- | --- | --- | --- |
+| cp6-film | 0.1 → 5.1 | 5.0 | 22.1 | 10.3 / 12.0 / 15.3 mN | 51 mm³, 45 % |
+| cp6-film1440 | 0.3 → 3.3 | 2.9 | 14.8 | 4.9 / 8.0 / 9.7 mN | 42 mm³, 50 % |
+| opv4 | 0.2 → 8.0 | 7.9 | 29.2 | 14.8 mN when held | – |
+
+The films gain less by this reading than opv4, whose gain in the app was 1.6 mm², so the app would probably have read less than 3 mm² in them; it was not measured. In the films' pictures the pits widen a
+little and slits open under the draw; the driver found no cut face in sight that the cutter could reach. All the loaded cuts lie at the lowest pit, within about 2.5 mm of A along the strip; some of
+them (mostly in cp6-film) lean on the folded dura, which stops them.
+The verification runs and the films start alike: the same wall, handle 40° up, lowered to 10° below the eye by the same rule. In cp6-verify the blade met a vein 0.2 mm in, its tip within about 0.3 mm of where the
+film's went past; in cp6-verify1440 Bring set the blade 2.5 mm beside the place, the handle came to stand above the scalp flap and the flap rightly stopped it from being lowered.
+Why this met both verification runs and neither film is not explained; the pits differ in shape from run to run.
+
+The passes above opv2 do not show the hold with solid flaps. In opv1, replayed against the
 flaps' places, the retractor's shaft stood 0.5 mm inside the scalp flap from the end of its turn to its release, and the shaft lines of all 12 loaded cuts met the
 dura flap (an estimate); the runs before it were not checked.
 opv3's handle was stopped by a defect, not by the exposure: a tool leaning on a flap stayed wound up into it, and was refused a turn that went 1 to 3 µm deeper at its start. `7c236018` corrects both.
