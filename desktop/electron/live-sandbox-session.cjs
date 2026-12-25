@@ -566,7 +566,7 @@ async function sandboxSession(ctx) {
         if (gone > best + .1) { best = gone; moved = Date.now(); }
         text = await card(cap(slot), 'depth') ?? '';
         // A cutter sweeping along bone goes on while it slides (`slide`): it is stopped when it also stands still.
-        if ((!slide || Date.now() - moved > 250) && Number(/stopped on [^·]*· ([\d.]+) N/.exec(text)?.[1] ?? 0) >= .1 || enough(text)) break;
+        if ((!slide || Date.now() - moved > 250) && stopN(text) >= .1 || enough(text)) break;
       }
     } finally { await key(code, false); }
     return {movedMm: gone, stopped: text};
@@ -634,7 +634,7 @@ async function sandboxSession(ctx) {
   };
   /** --operation: a press cut when the hand card says it removed at least 1 mm3; how much it says, or 0. */
   const removedMm3 = text => Number(/Removed about ([\d.]+) mm/.exec(text ?? '')?.[1] ?? 0), cutMm3 = text => removedMm3(text) >= 1 ? removedMm3(text) : 0;
-  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleUpDeg: 40, handleLowestDeg: -20, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3};   // an operator's choices at this exposure, not laws
+  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleUpDeg: 40, handleLowestDeg: -20, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3, wideMm: 6, thickMm: 1, clearMm: .75};   // an operator's choices at this exposure, not laws
   /** --operation: a cavity long enough for the retractor's blade (6 mm) to lie along its wall. W and Space take the tip in, then it goes from side to side
    * with the arrow keys, a little deeper at each turn, in rows up the exposed strip, close enough together to leave no bridge between them. A row where the card says the cutter cannot cut is
    * left out. The rows lie where the picture shows the strip (`stripRows`); the hands' keys and the clock are all it uses besides. */
@@ -676,6 +676,8 @@ async function sandboxSession(ctx) {
   };
   /** The load the hand card reads on a tool from tissue, N. */
   const tissueN = text => Number(/tissue ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
+  /** The force the hand card gives a stop by something stiff, N, whether or not it names the thing. */
+  const stopN = text => Number(/stopped on [^·]*· ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
   /** Draw a hand's tool with a key for `mm`, or until its card says it is stopped on something stiff. */
   const drawAside = async (slot, code, mm, enough) => {
     const from = (await freshPose(slot, 5000)).position, {stopped: text} = await moveBy(slot, code, mm, enough);
@@ -712,6 +714,16 @@ async function sandboxSession(ctx) {
   };
   /** The way across a tool's shaft that Q and E turn. */
   const acrossShaft = ([x, y, z, w]) => [1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w)];
+  /** --operation: how far to move the retractor's line in the view (mm right, up) so that no vessel, dura, bone or flap drawn before the first cut comes within 0.75 mm of the blade on its way to
+   * `goal`: the arrow keys place it to 0.4 mm and the picture was read every 0.55 mm. The shortest such move that keeps the blade over the trough, up to 2 mm across it and 1.5 mm along it; null when there is none. */
+  const bladeMove = (quaternion, goal, cam) => {
+    const axis = shaft(quaternion), across = acrossShaft(quaternion), near = siteState.solid.map(p => sub3(p, goal)).filter(p => dot3(p, axis) < 0), steps = n => Array.from({length: 2 * n + 1}, (_, i) => (i - n) / 4);
+    const clear = ([right, up]) => near.every(p => {
+      const side = lateralOf(p.map((v, i) => v - right * cam.right[i] - up * cam.up[i]), axis), wide = dot3(side, across);
+      return Math.hypot(Math.max(0, Math.abs(wide) - BLADE.wideMm / 2), Math.max(0, Math.sqrt(Math.max(0, dot3(side, side) - wide * wide)) - BLADE.thickMm / 2)) >= BLADE.clearMm;
+    });
+    return steps(8).flatMap(right => steps(6).map(up => [right, up])).sort((a, b) => Math.hypot(...a) - Math.hypot(...b)).find(clear) ?? null;
+  };
   /** Where a tool's handle points in the view, degrees from straight at the eye. */
   const handleLean = (quaternion, cam) => {
     const handle = shaft(quaternion).map(v => -v), out_ = -dot3(handle, cam.forward), deg = axis => Math.atan2(dot3(handle, axis), out_) * 180 / Math.PI;
@@ -918,6 +930,7 @@ async function sandboxSession(ctx) {
       siteState.A0 = await freshPose('right', 6000);
       out.sites.push({cycle: out.cycles.at(-1)?.index, chosen: place, A0: {position: siteState.A0.position, quaternion: siteState.A0.quaternion}});
       siteState.lanes = place.rows ??= stripRows();   // kept with the place, for a timed run or a film
+      siteState.solid = place.solid ??= siteState.uncut?.rows.filter(row => row?.[1] === -1).map(row => row[2].map(v => Math.round(v * 100) / 100)) ?? [];   // the drawn vessels, dura, bone and flaps
       if (!siteState.lanes.length) throw new Error('the picture shows no tissue the cutter could reach clear of vessels, dura, bone and flaps');
       return cutAround(spec.holdCut, 'cavity at A', openCavity);
     });
@@ -992,8 +1005,10 @@ async function sandboxSession(ctx) {
                 if (Math.abs(from) > .1) await turnTool('left', 'KeyE', now_ => faceOff(now_) * from <= 0 || Math.abs(faceOff(now_)) < .04);
                 const turned = (await freshPose('left', 5000)).quaternion;
                 place.turned = {faceOffDeg: Math.asin(faceOff(turned)) * 180 / Math.PI, handle: handleLean(turned, cam)};
-                // Turned and leaned, the blade is no longer over the cavity: the arrow keys bring it to the line that ends 3.5 mm under the place first pointed at.
-                const goal = siteState.entry.map((v, i) => v + BLADE.deepMm * cam.forward[i]), offLine = async () => {
+                // Turned and leaned, the blade is no longer over the cavity: the arrow keys bring it to the line that ends 3.5 mm under the place first pointed at, moved clear of what
+                // the picture shows of vessels, dura, bone and flaps where such a line is found.
+                const under = siteState.entry.map((v, i) => v + BLADE.deepMm * cam.forward[i]), [toRight, toUp] = (place.moved = bladeMove(turned, under, cam)) ?? [0, 0];
+                const goal = under.map((v, i) => v + toRight * cam.right[i] + toUp * cam.up[i]), offLine = async () => {
                   const now_ = await freshPose('left', 5000), in_ = shaft(now_.quaternion), rest = sub3(goal, now_.position), mm = dot3(rest, cam.forward) / dot3(in_, cam.forward);
                   return {right: dot3(rest, cam.right) - mm * dot3(in_, cam.right), up: dot3(rest, cam.up) - mm * dot3(in_, cam.up), mm};
                 };
@@ -1014,7 +1029,7 @@ async function sandboxSession(ctx) {
                     for (const [mm, plus, minus] of [[step[0], 'ArrowRight', 'ArrowLeft'], [step[1], 'ArrowUp', 'ArrowDown']]) if (mm) await moveBy('left', mm > 0 ? plus : minus, Math.abs(mm));
                   }
                   // A blade that stands on the floor (0.3 N on the card) is not pressed in: it is lifted until the card says the tissue has let it go.
-                  const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = /stopped on something stiff/.test(into.stopped ?? ''), shortMm = (await offLine()).mm;
+                  const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = stopN(into.stopped) >= .1, shortMm = (await offLine()).mm;
                   place.lines.push({at: line, stiff, card: into.card, insertedMm: into.movedMm, shortMm});
                   if (shortMm > 1.5) {
                     await delay_(700);
@@ -1028,7 +1043,7 @@ async function sandboxSession(ctx) {
                 // The wall is drawn away from the cavity's middle, 5 mm and then on a millimetre at a time, 3 mm at most, until the card reads a load.
                 const wall = right > 0 ? 'ArrowRight' : 'ArrowLeft';
                 place.aside = [await drawAside('left', wall, BLADE.asideMm)];
-                while (place.aside.length < 4 && tissueN(place.aside.at(-1).card) < BLADE.loadN && !/stopped on something stiff/.test(place.aside.at(-1).stopped ?? '')) place.aside.push(await drawAside('left', wall, 1));
+                while (place.aside.length < 4 && tissueN(place.aside.at(-1).card) < BLADE.loadN && stopN(place.aside.at(-1).stopped) < .1) place.aside.push(await drawAside('left', wall, 1));
                 // The hold rests on soft tissue only: while the card gives a stop force in newtons the blade is let back by the shortest press, about 0.3 mm. The
                 // card goes on naming what the hand was stopped on for 0.8 mm after that, without a force; that name alone does not send the blade further back.
                 const ease = right > 0 ? 'ArrowLeft' : 'ArrowRight', pushed = async () => {

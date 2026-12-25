@@ -124,7 +124,10 @@ turned again, past the line of sight to 20° below it at most; where the card na
 the other wall is tried (the folded scalp is outside the pane at this zoom; an operator sees it in the opening view before zooming in).
 A timed run or a film starts with the rows and the way that held. The 2 mm and the lowering below the line of sight were chosen from trials on a recording of
 this exposure; everything the driver decides during the run it reads from the picture, the drawn handle and the card. The blade, its tip under the trough's middle, is rolled with E
-until its face lies along the trough's long wall; it goes in with W, draws that
+until its face lies along the trough's long wall. Its line is moved by the shortest step in the view, at most 2 mm across the
+trough and 1.5 mm along it, that keeps every vessel, dura, bone or flap drawn before the first cut 0.75 mm clear of the blade's outline
+(the arrow keys place it to 0.4 mm, the picture was read every 0.55 mm; the margin was checked in replay on this exposure, where 0.5 to 1.25 mm did equally
+well). A blade the card says is stopped, whatever it names, more than 1.5 mm short is drawn back and tried beside that line. It goes in with W, draws that
 wall aside with the left arrow until the card names a stop, is let back in 0.3 mm
 presses until the card gives no stop force in newtons (let back below the 0.01 N the hold must carry, it is drawn by one such press
 and let back again, three times at most), and is held there with G (a
