@@ -275,9 +275,9 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             !(number(entry.numbers,"gripStiffnessNPerMm",0.) > 0.)) invalid("aperture declaration");
         apertureLaw_ = true;
     }
-    params_.projectionRevision = 3;   // a new world; an archive keeps its own
+    params_.projectionRevision = 4;   // a new world; an archive keeps its own
     if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
-        for (std::uint32_t r : {1u, 2u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
+        for (std::uint32_t r : {1u, 2u, 3u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
     }
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
@@ -316,7 +316,8 @@ void Contact::set_parameters(const ContactParameters& p) {
         invalid("parameters");
     if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
         invalid("recoveryMmPerS must be in [0, 10]");
-    if (p.projectionRevision < 1 || p.projectionRevision > 3 || (!moved_.empty() && p.projectionRevision != 3)) invalid("projection revision");
+    if (p.projectionRevision < 1 || p.projectionRevision > 4 ||
+        (!moved_.empty() && (p.projectionRevision < 3 || (movedRevision_ == 2 && p.projectionRevision > 3)))) invalid("projection revision");
     if (p.projectionRevision >= 2 || p.recoveryMmPerS != params_.recoveryMmPerS) {
         if (!unloadOnly_) invalid("recovery parameter requires the unloading law");
         declaredRecovery_ = true;
@@ -335,7 +336,8 @@ void Contact::set_moved_bodies(std::vector<MovedCell> cells, std::uint32_t revis
     const auto& shape = scene_->shape();
     for (const auto& m : cells)
         if (m.cell < 0 || m.cell >= shape[0] * shape[1] * shape[2] || !std::isfinite(norm(m.centre))) invalid("moved body cell");
-    if (!cells.empty() && params_.projectionRevision != 3) invalid("moved bodies need contact projection 3");
+    if (!cells.empty() && params_.projectionRevision < 3) invalid("moved bodies need contact projection 3");
+    if (!cells.empty() && revision == 2) params_.projectionRevision = 3;   // the first day's law never leaves by lifting
     moved_ = std::move(cells);
     movedGroups_.clear();
     for (std::size_t i = 0; i < moved_.size();) {
@@ -433,7 +435,7 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
-    p.projectionRevision = version >= 12 ? 3 : version == 11 ? 2 : 1;
+    p.projectionRevision = version == 15 ? 4 : version >= 12 ? 3 : version == 11 ? 2 : 1;
     declaredRecovery_ = version >= 9;
     unloadOnly_ = version >= 8;
     bodyReaction_ = version >= 7;
@@ -872,9 +874,11 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
         diverged = true;
         if (pr.toolGap < allowedTool - 1e-12) c.tool = true;
         if (pr.depth > allowed) c.stiff = true;
-        if (movedRevision_ >= 3 && pr.moved && pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed && any_nonzero(pr.normal)) {
-            // Over the sub-samples a turn or a draw that leaves a flap first goes microns deeper: lift it out along the normal, at
-            // most the skin's depth off the place the hand holds, so that a turn into the flap still stops.
+        const bool leaves = dot(cand.position - cur.position, pr.normal) >= 0. || angle_between(cur.quaternion, cand.quaternion) > 1e-9;
+        if (((params_.projectionRevision >= 4 && leaves) || (movedRevision_ >= 3 && pr.moved)) && pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed && any_nonzero(pr.normal)) {
+            // Over the sub-samples a turn or a draw that leaves bone, a vessel or a flap first goes microns deeper: lift it out along the
+            // normal, at most the skin's depth off the place the hand holds, so that a turn into it still stops. A straight
+            // push into bone or a vessel is not lifted.
             const Pose lifted{cand.position + pr.normal * (pr.depth - allowed + .1 * params_.stiffToleranceMm), cand.quaternion};
             if (dot(lifted.position - held, pr.normal) <= params_.stiffToleranceMm && fits(lifted)) {
                 cur = lifted;
@@ -1665,9 +1669,10 @@ void Contact::after_hands(World& world, double dt) {
             const auto solids = tool_solids(world.tool_shape(slot), c.actual, h.aperture(world.tool_shape(slot)));
             return probe(solids, stiff_samples(world, solids, 0.), nullptr);
         };
-        if (movedRevision_ >= 3 && !moved_.empty() && c.offsetAngle > 1e-8 && h.goal->spec.hasPose && !h.goal->spec.hasPivot && touched().moved) {
-            // Against a flap the lean of the turn keeps only its part along the turn now asked for. A turn does not slide, so the
-            // shaft would not leave the flap any other way, nor roll on it.
+        if (c.offsetAngle > 1e-8 && h.goal->spec.hasPose && !h.goal->spec.hasPivot &&
+            (params_.projectionRevision >= 4 ? c.stiff : movedRevision_ >= 3 && !moved_.empty() && touched().moved)) {
+            // Against stiff anatomy or a flap the lean of the turn keeps only its part along the turn now asked for. A turn does not slide, so the
+            // shaft would not leave it any other way, nor roll on it.
             const auto turn = [&](Quat q) {
                 const Quat d = qmul(unit(q), Quat{-c.actual.quaternion.x, -c.actual.quaternion.y, -c.actual.quaternion.z, c.actual.quaternion.w});
                 return Vec3{d.x, d.y, d.z} * (d.w < 0. ? -2. : 2.);

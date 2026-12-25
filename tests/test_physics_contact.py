@@ -358,6 +358,44 @@ def pushed_and_held():
     return world
 
 
+@pytest.mark.parametrize('projection', [3, 4])
+def test_a_shaft_leaned_on_bone_rolls_and_turns_along_the_edge(monkeypatch, projection):
+    """Contact 15 (projectionRevision 4): a shaft wound up against a bone edge rolls about itself and turns along the edge, and still
+    stops when turned on into it. Under revision 3 the lean holds it."""
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PROJECTION', str(projection))
+    world, top = bone_world()
+    beside = [-2., 10., top - 6.]
+
+    def shaft(across, along):           # the handle's slope over the edge and along it
+        want = np.array([across, along, 1.])
+        turn, _ = Rotation.align_vectors([want / np.linalg.norm(want)], [[0., 0., 1.]])
+        return turn * Rotation.from_quat(DOWN)
+
+    def asked(p, q, ticks=60):          # the hand and the degrees it stays short of what was asked
+        world.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose(p, q.as_quat()), 'speedMmPerSecond': 15.,
+                        'angularDegPerSecond': 30., 'parameters': {'releasePush': 1.}})
+        for _ in range(ticks):
+            world.tick()
+            assert world.contact.hand('right')['deepestStiffMm'] <= .05 + 1e-9
+        hand = world.contact.hand('right')
+        return hand, np.degrees((Rotation.from_quat(hand['quaternion']) * q.inv()).magnitude())
+
+    for p in ([-6., 10., top + 10.], [-6., 10., top - 6.], beside):
+        asked(p, shaft(0., 0.))
+    hand, short = asked(beside, shaft(1.2, .05), 120)
+    assert hand['stiff'] and short > 20.
+    at, q, held = hand['position'], Rotation.from_quat(hand['quaternion']), world.snapshot()
+    handle = q.apply([0., 0., -1.])
+    across, along = handle[:2] / handle[2]
+    for goal, turn in ((q * Rotation.from_euler('z', 30., degrees=True), 29.), (shaft(across, along + .4), 20.)):
+        world.restore(held)
+        short = asked(at, goal)[1]
+        assert short < 1. if projection == 4 else short > turn
+    world.restore(held)
+    hand, short = asked(at, shaft(across + .4, along))
+    assert hand['stiff'] and short > 10. and np.linalg.norm(np.subtract(hand['position'], at)) < .15
+
+
 @pytest.mark.parametrize('goal, waits', [
     (dict(kind='withdraw'), 14), (dict(kind='steer', velocityMmPerSecond=[0., 0., 5.]), 41),
     (dict(kind='move', pose=pose((10., 10., 20.)), speedMmPerSecond=5.), 41)])

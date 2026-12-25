@@ -634,8 +634,8 @@ reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
 opening for repeated closure. The last sweep's `apertureForceN` is a
 diagnostic. Earlier scenes keep the commanded opening.
 
-`nativeWorld.contactParameters.projectionRevision` is 3 for a new world (Contact 12), 1 for the
-original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2` selects
+`nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
+original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects
 the earlier laws for a new world. Under revision 2 Contact 11 bounds the reaction-driven target before the obstacle
 sweep. At excess load the travel budget is the command distance plus
 `recoveryMmPerS` times the step. Below the cap it is at least the
@@ -652,16 +652,27 @@ Revision 3 adds four rules, so that a tool never moves further in a tick than it
 - A tool stopped by a loose piece it cannot move goes on along the piece (`rigid.cpp`). Before, a retractor drawn out
   past one stood for six ticks and then followed its hand 2.3 mm in one.
 
+Revision 4 (Contact 15) lets a tool leave stiff anatomy (bone, a vessel, stiff dura) the way it leaves a flap. A tool that leans on
+it can roll, turn along it and draw back along its shaft: a `releasePush` goal with a pose keeps only the part of the turned lean
+along the turn it asks for, and a turning or outgoing step that is microns too deep over the 0.25 mm samples is lifted out, at
+most 0.05 mm off the place the goal holds. A straight push in is not lifted and stops as before, with the same force. Under revision 3
+a shaft on a generated bone edge refused a pure roll and a turn along the edge, and a cutter leaning on a vein came 2.6 mm of the
+50 mm back. A turn into bone now gives about 0.8 degrees before it stops, no deeper than 0.05 mm (none under revision 3, same
+edge). Stiff intact dura is NOT MEASURED: in the prepared exposure the dura is soft or a moved flap.
+
+A withdrawal counts the distance commanded, under every revision, so a tool that is truly held (a cutter placed 0.82 mm inside a vein
+in the prepared exposure) is taken out of the field once that distance has been counted, without having moved. Two gaps stand beside
+it: a raw `place` 0.82 mm inside a vein is accepted, and a tool embedded like that does not come out under revision 4 either.
+
 `contactParameters.movedBodyRevision` is 3 for a new world with a folded scalp or dura flap or a parked bone flap
-(Contact 14): the body is a fixed, stiff obstacle where it is posed, met as bone is by tips and shafts and by the
+(Contact 14, carried in 15): the body is a fixed, stiff obstacle where it is posed, met as bone is by tips and shafts and by the
 stroke, way, working-space and placement checks. It does not bend, slide or get pushed aside. In such a world a
 sweep step that gains under 2 % of what it asked for ends that tick's sweep, and the tool goes on in the next tick.
 A tool leaning on such a body can turn away, roll and slide on it: a `releasePush` goal with a pose keeps only the part of
 the turned lean along the turn it asks for, and a step that is microns too deep over the 0.25 mm samples is lifted out, at
 most 0.05 mm off the place the goal holds, so a turn into the body still stops. Revision 2 (Contact 13, December 25, 2026
-only; `RESECTIONLAB_NATIVE_MOVED_BODIES=2`) lacks both and can hold a tool that is asked to turn or draw along a flap.
-Stiff anatomy in place still holds it that way under every revision: a shaft resting on bone may refuse a pure roll or a turn
-along the bone until the goal also turns a degree or two away (measured on the edge of a generated bone block).
+only; `RESECTIONLAB_NATIVE_MOVED_BODIES=2`) lacks both, can hold a tool that is asked to turn or draw along a flap, and keeps
+`projectionRevision` 3.
 Its pose is authored (ASSUMED), so a stop on it is a limit of this prepared exposure, not patient evidence. Under 1
 (`RESECTIONLAB_NATIVE_MOVED_BODIES=1` and every earlier recording) it stops nothing.
 
