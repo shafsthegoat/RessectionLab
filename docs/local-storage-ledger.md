@@ -451,9 +451,9 @@ the Mac.
 
 ## Sandbox foundation evidence copied on December 25, 2026
 
-The evidence of the foundation goal of December 22 is copied to `qc/sandbox-20261222/handoff-20261225/`: seven tar
-archives (the lead's runs with the films, clips, stills and native recordings of the checkpoints; the three
-independent reviews, the code review and the two audits; one archive for each unit's runs, recordings and probes),
-12 GiB in all. `README.md` there lists each archive's paths, file count and restore command; `SHA256SUMS` holds the
+The evidence of the foundation goal of December 22 is copied to `qc/sandbox-20261222/handoff-20261225/`: nine tar
+archives (the lead's runs with the films, clips, stills and native recordings of the checkpoints; the independent
+reviews, the code review and the two audits; one archive for each unit's runs, recordings and probes; and
+`final-set.tar` with the runs, films and last review on the final binary), 14 GiB in all. `README.md` there lists each archive's paths, file count and restore command; `SHA256SUMS` holds the
 checksums. The local copies under `testcases/outputs/sandbox-20261222/` were kept. The Sandbox status page as it
 stood before its rewrite is beside them, `qc/sandbox-20261222/01-sandbox-status-page-at-46694dee.md`.
