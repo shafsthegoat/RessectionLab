@@ -246,9 +246,17 @@ The driver that reads only what an operator sees, 60 s, 1050 × 720. From opv2 o
 | cp6-film1440, 1440 × 900 | 9 of 9 | – | 8.3 → 7.6 mN | 42.2 mm³ in 61.8 s |
 | cp6b-timed | c, d, g failed: "no load on the card" on both walls; the way back to A ended 5.5 mm from it | – | none kept | – (one stroke, 9 mm³) |
 | cp6c-timed | c, d failed: "no load on the card" on both walls | – | none kept | – (one stroke, 8 mm³) |
+| opv5, the reading's mask corrected (`5c51a0c6`) | f failed: "Cannot cut here" | 5.6 → 9.4 → 12.5 → 8.1 | 12.8 → 10.9 mN | 39.3 mm³ in 60.9 s |
+| opv5-1440, 1440 × 900 | c, d, g, k failed: "no load on the card" on both walls | 3.0, no hold | none kept | – |
+| cp7-1050-verify1 to 3, `eb493522` (contact revision 4) | c, d failed in all three: "no load on the card" on both walls | 6.6 / 4.4 / 3.1, no hold | none kept | – |
+| cp7-1050-timed (machine not quiet) | 9 of 9 | – | 11.8 → 10.8 mN | 51.4 mm³ in 61.1 s |
+| cp7b-timed (quiet machine) | 9 of 9 | – | 9.3 → 7.9 mN | 46.7 mm³ in 60.0 s |
+| cp7-1050-film | c, d failed: "no load on the card" on both walls | – | none kept | – |
+| cp7-1440-verify1 to 3, 1440 × 900 | c, d failed in all three: "no load on the card" (two), "galea against the shaft" (one) | 5.4 / 8.1 / 4.2, no hold | none kept | – |
+| cp7-1440-film, 1440 × 900 | c, d failed: "galea against the shaft" | – | none kept | – |
 
-**Shown with solid flaps: a loaded hold kept for a minute while the other hand cuts beside it, in three of the five runs that do not read the bed (cp6-timed and both films; in cp6b-timed and cp6c-timed the card showed no load).
-The bed under such a hold: NOT MEASURED.** Up to these runs the driver left out of its reading what a 3 mm shaft and an 8.5 mm blade would hide; the retractor in contact and in the
+**Shown with solid flaps: a loaded hold kept for a minute while the other hand cuts beside it, in six of the twenty runs since the law was corrected (cp6-timed, both cp6 films, opv5, cp7-1050-timed, cp7b-timed); in the others the card showed no load, the scalp flap stopped the blade, or (opv4) a loaded hold was let go on the wrong reading. On the final binary it formed in two of ten runs, both timed.
+The bed under such a hold has been read once with the retractor's real shape: 5.6 → 9.4 mm² in opv5, 3.8 mm² more against the 3 mm² asked and within the grid's scatter of that line. On the final binary no verification run formed a hold, so the bed there is NOT MEASURED. A repeatable opening is not shown.** Up to these runs the driver left out of its reading what a 3 mm shaft and an 8.5 mm blade would hide; the retractor in contact and in the
 picture has a 1 mm shaft and a 5 mm blade. So every bed read with the blade in the field, here and in the tables above, can only be too low (a pass stands, a failure on the bed does not), and the look for a place to cut under the
 hold passed over tissue in sight. The driver now takes the shape the page draws. opv3, cp6-verify and cp6-verify1440 kept no load and fail as before.
 A timed run or a film counts a hold as formed on its load alone, so opv4's hold, 15 mN, would have passed there.
