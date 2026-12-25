@@ -389,6 +389,23 @@ async function sandboxSession(ctx) {
     (out.loadedPlaces ??= []).push({at: await now(), place, fromFirstMm: place && mm(place, near), inSight: seen.length, spent: siteState.spent.length});
     return place;
   };
+  /** --operation: where the trough's rows lie, read from the picture before any cut: in each row the stretch of soft tissue in sight, nearest to the place chosen, where no drawn vessel,
+   * dura, bone or flap comes within 1.5 mm of the line of the cutter's shaft (radius 1 mm). A row is swept at that stretch's right end: the wall drawn aside first is the left one, and the
+   * tissue left standing there has to carry it. A row without such a stretch is left out. */
+  const stripRows = () => {
+    if (!siteState.uncut) throw new Error('these places have no rows for the trough, and there is no picture of the uncut strip');
+    const {rows, stepMm} = siteState.uncut, axis = shaft(siteState.A0.quaternion), solid = rows.filter(row => row?.[1] === -1).map(row => row[2]);
+    const open = n => rows[n]?.[1] >= 0 && !solid.some(p => dot3(sub3(rows[n][2], p), axis) > 0 && norm3(lateralOf(sub3(p, rows[n][2]), axis)) < 1.5);
+    return Array.from({length: CAVITY.rows}, (_, row) => {
+      const first = 29 * (14 + Math.round(((CAVITY.rows - 1) / 2 - row) * CAVITY.stepMm / stepMm)), columns = Array.from({length: 29}, (_, i) => i).filter(i => open(first + i));
+      if (!columns.length) return null;
+      let left = columns.reduce((a, b) => Math.abs(b - 14) < Math.abs(a - 14) ? b : a), right = left;
+      while (columns.includes(right + 1)) right++;
+      while (columns.includes(left - 1)) left--;
+      const sweepMm = Math.min(CAVITY.sweepMm, (right - left) * stepMm);
+      return {point: rows[first + Math.round(right - sweepMm / 2 / stepMm)][2], sweepMm, openMm: (right - left) * stepMm};
+    }).filter(Boolean);
+  };
   /** Three seconds of picks, so only the run that chooses the places takes them: a film or a timed run says nothing about the bed (null). */
   const bedInView = async label => {
     if (placesFrom || !siteState.middle) return null;
@@ -616,21 +633,23 @@ async function sandboxSession(ctx) {
   };
   /** --operation: a press cut when the hand card says it removed at least 1 mm3; how much it says, or 0. */
   const removedMm3 = text => Number(/Removed about ([\d.]+) mm/.exec(text ?? '')?.[1] ?? 0), cutMm3 = text => removedMm3(text) >= 1 ? removedMm3(text) : 0;
-  const CAVITY = {rows: 6, stepMm: 1.6}, BLADE = {handleUpDeg: 40, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3};   // an operator's choices at this exposure, not laws
+  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleUpDeg: 40, handleLowestDeg: -20, deepMm: 3.5, asideMm: 5, loadN: .01, openedMm2: 3};   // an operator's choices at this exposure, not laws
   /** --operation: a cavity long enough for the retractor's blade (6 mm) to lie along its wall. W and Space take the tip in, then it goes from side to side
    * with the arrow keys, a little deeper at each turn, in rows up the exposed strip, close enough together to leave no bridge between them. A row where the card says the cutter cannot cut is
-   * left out. The hands' keys and the clock are all it uses. */
+   * left out. The rows lie where the picture shows the strip (`stripRows`); the hands' keys and the clock are all it uses besides. */
   const openCavity = async (spec, label) => {
-    const before = await removal(), began = await now(), leftOut = [], half = 4, by = (code, mm) => moveBy('right', code, mm, undefined, true);
+    const before = await removal(), began = await now(), leftOut = [], lanes = siteState.lanes, by = (code, mm) => moveBy('right', code, mm, undefined, true);
     let onCard = 0;
     try {
-      for (let row = 0; row < CAVITY.rows; row++) {
+      for (let row = 0; row < lanes.length; row++) {
         guard();
-        if (row) { await by('KeyS', 9); await by('ArrowUp', CAVITY.stepMm); }
+        if (row) await by('KeyS', 9);
+        const half = lanes[row].sweepMm / 2, at = await freshPose('right', 5000);
+        await steerOver(lanes[row].point, at.position, shaft(at.quaternion), await camera(), 10);
         await advanceToTouching('right', spec.approachMs, true);
         try { await startCut(); await delay_(300); }
         catch (error) {
-          if (!row || error instanceof SessionOver) throw error;
+          if (leftOut.length === lanes.length - 1 || error instanceof SessionOver) throw error;
           await key('Space', false);
           leftOut.push({row, card: await card('Right', 'tool change stopped') ?? String(error.message ?? error).split('\n')[0]});
           continue;
@@ -674,10 +693,19 @@ async function sandboxSession(ctx) {
   /** Turn a hand's tool with held keys until `done(quaternion)`, 6 s at most: Q or E rolls it, an arrow with Shift leans its handle that way. */
   const turnTool = async (slot, code, done) => {
     const began = Date.now();
+    let turned = began, last = null;
     if (done((await freshPose(slot, 5000)).quaternion)) return;
     if (code.startsWith('Arrow')) await key('ShiftLeft', true);
     await key(code, true);
-    try { do { guard(); await delay_(50); } while (Date.now() - began < 6000 && !done((await pose(slot)).quaternion)); }
+    try {
+      for (let at; Date.now() - began < 6000 && Date.now() - turned < 700;) {   // a tool that no longer turns is stopped
+        guard();
+        await delay_(50);
+        at = (await pose(slot)).quaternion;
+        if (done(at)) break;
+        if (!last || at.some((v, i) => Math.abs(v - last[i]) > .002)) { last = at; turned = Date.now(); }
+      }
+    }
     finally { await key(code, false); if (code.startsWith('Arrow')) await key('ShiftLeft', false); }
     await delay_(200);
   };
@@ -882,12 +910,14 @@ async function sandboxSession(ctx) {
       siteState.chosen = place;
       siteState.scale = pxPerMm(await camera());   // one scale for every grid, so that later looks fall on the pixels of the uncut one
       siteState.middle = {x: place.x, y: place.y - (CAVITY.rows - 1) / 2 * CAVITY.stepMm * siteState.scale};   // the blade is pointed at the cavity's middle
-      siteState.entry = await surfaceAt(place.x, place.y);   // the surface before any cut, where the blade's tip goes in
+      siteState.entry = await surfaceAt(siteState.middle.x, siteState.middle.y);   // the surface before any cut over the trough's middle, where the blade's tip goes in
       await bedInView('uncut');
       const arrival = await cutBring('b', place, workSurface(siteState.A0));
       if (!arrival.ok) throw new Error(arrival.stopped ?? 'the cutter did not reach the place pointed at');
       siteState.A0 = await freshPose('right', 6000);
       out.sites.push({cycle: out.cycles.at(-1)?.index, chosen: place, A0: {position: siteState.A0.position, quaternion: siteState.A0.quaternion}});
+      siteState.lanes = place.rows ??= stripRows();   // kept with the place, for a timed run or a film
+      if (!siteState.lanes.length) throw new Error('the picture shows no tissue the cutter could reach clear of vessels, dura, bone and flaps');
       return cutAround(spec.holdCut, 'cavity at A', openCavity);
     });
     record('b', true, null);
@@ -926,10 +956,12 @@ async function sandboxSession(ctx) {
             // The native world's tools are solid against each other: at 9 mm the cutter still works beside the blade without touching it.
             const holdOffsetMm = operation ? 0 : native ? 9 : 6;
             row.holdOffsetMm = holdOffsetMm;
-            // The handle's way starts leaned up and turned at the eye. Where the card names scalp or bone against the shaft the handle has met it, not the wall: the blade comes out and the same
-            // wall is tried 10 degrees lower with the handle on the side it was brought in from, twice at most. A timed run or a film starts with the way that held in the verification run.
+            // The handle starts leaned up out of the view and is turned straight at the eye, so that the blade shows its edge. Where the picture shows that it does not turn there it is lowered 10 degrees
+            // and turned again, past the line of sight, where it would stand before the bed. Where the card names scalp or bone against the shaft on the way in, the blade
+            // comes out and the same wall is tried lower again, twice at most. A timed run or a film starts with the way that held in the verification run.
             const earlier = operation ? knownPlaces?.find(at => at.name === 'wall drawn aside')?.place : null, met = text => /(scalp|galea|bone)[^·]* against the shaft/i.exec(text ?? '')?.[0] ?? null;
-            let way = earlier?.handle ?? {upDeg: BLADE.handleUpDeg, turned: true}, lowered = 0;
+            let way = earlier?.handle ?? {upDeg: BLADE.handleUpDeg}, lowered = 0;
+            const lower = ({upDeg}) => ({upDeg: upDeg === 10 ? -10 : upDeg - 10});
             const holdAt = async ([right, up]) => {
               const target = workSurface(siteState.A0).map((v, i) => v + holdOffsetMm * (right * cam.right[i] + up * cam.up[i]));
               const cavity = operation ? siteState.middle : null, aimed = cavity ? {px: cavity} : await aimAt(target, siteState.A0);
@@ -945,12 +977,16 @@ async function sandboxSession(ctx) {
                 // The cavity is longer than wide (3 to 5 mm between dura and bone here): a 6 mm blade across it presses both rims in and opens nothing. So the
                 // blade's handle is leaned up out of the view, the blade turned with E until its face lies along the long wall and its edge toward the eye, and only then taken in.
                 await moveBy('left', 'KeyS', 3);
-                await turnTool('left', 'ArrowUp', now_ => handleLean(now_, cam).up >= way.upDeg);
-                const right_ = handleLean((await freshPose('left', 5000)).quaternion, cam).right, back = Math.sign(right_);
-                if (way.turned && Math.abs(right_) > 3) await turnTool('left', back > 0 ? 'ArrowLeft' : 'ArrowRight', now_ => handleLean(now_, cam).right * back <= 0);
-                place.way = way;
-                await delay_(700);   // the card names what a tool at rest touches
-                if (place.met = met(await effectText('left')) ?? met(await card('Left', 'depth'))) return place;
+                const lean = async () => handleLean((await freshPose('left', 5000)).quaternion, cam);
+                for (place.turns = [];; way = lower(way)) {
+                  const up_ = Math.sign(way.upDeg - (await lean()).up);
+                  await turnTool('left', up_ > 0 ? 'ArrowUp' : 'ArrowDown', now_ => (handleLean(now_, cam).up - way.upDeg) * up_ >= 0);
+                  const {right: right_} = await lean(), back = Math.sign(right_);
+                  if (Math.abs(right_) > 3) await turnTool('left', back > 0 ? 'ArrowLeft' : 'ArrowRight', now_ => handleLean(now_, cam).right * back <= 0);
+                  place.way = way;
+                  place.turns.push({...way, handle: await lean(), card: await effectText('left')});
+                  if (Math.abs(place.turns.at(-1).handle.right) <= 5 || way.upDeg <= BLADE.handleLowestDeg) break;
+                }
                 const faceOff = quaternion => dot3(acrossShaft(quaternion), cam.right), from = faceOff((await freshPose('left', 5000)).quaternion);
                 if (Math.abs(from) > .1) await turnTool('left', 'KeyE', now_ => faceOff(now_) * from <= 0 || Math.abs(faceOff(now_)) < .04);
                 const turned = (await freshPose('left', 5000)).quaternion;
@@ -1033,9 +1069,9 @@ async function sandboxSession(ctx) {
             row.places = [];
             for (const at of places) {
               row.places.push(await holdAt(at));
-              for (; row.places.at(-1).met && lowered < 2; lowered++) {
+              for (; row.places.at(-1).met && lowered < 2 && way.upDeg > BLADE.handleLowestDeg; lowered++) {
                 await clearHand('left');
-                way = {upDeg: way.upDeg - 10, turned: false};
+                way = lower(way);
                 row.places.push(await holdAt(at));
               }
               if (native ? row.places.at(-1).press?.state === 'loaded' : row.places.at(-1).ok) break;
