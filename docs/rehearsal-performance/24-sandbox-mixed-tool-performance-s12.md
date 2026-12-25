@@ -257,9 +257,19 @@ The driver that reads only what an operator sees, 60 s, 1050 × 720. From opv2 o
 | cp7-1050-film | c, d failed: "no load on the card" on both walls | – | none kept | – |
 | cp7-1440-verify1 to 3, 1440 × 900 | c, d failed in all three: "no load on the card" (two), "galea against the shaft" (one) | 5.4 / 8.1 / 4.2, no hold | none kept | – |
 | cp7-1440-film, 1440 × 900 | c, d failed: "galea against the shaft" | – | none kept | – |
+| cp8-1050-verify1, `c0261368` (the blade's line kept clear of what is drawn) | 9 of 9 | 7.2 → 11.3 → 15.0 → 9.4 | 11.1 → 10.0 mN | 51 mm³ in 63.5 s |
+| cp8-1050-verify2 | 9 of 9 | 2.2 → 5.6 → 10.0 → 5.3 | 14.0 → 11.7 mN | 49.2 mm³ in 65.1 s |
+| cp8-1050-verify3 | 9 of 9 | 2.5 → 8.1 → 10.9 → 6.9 | 12.0 → 10.1 mN | 44.6 mm³ in 62.5 s |
+| cp8-1050-timed (quiet machine) | 9 of 9 | – | 10.6 → 9.4 mN | 43.1 mm³ in 65.2 s |
+| cp8-1050-film | 9 of 9 | – | 12.6 → 10.4 mN | 34.9 mm³ in 60.0 s |
+| cp8-1440-verify1, 1440 × 900 | c, d failed: "no load on the card" on both walls | 1.8 → 3.9, other wall 1.5 | none kept | – (one stroke) |
+| cp8-1440-verify2, 1440 × 900 | 9 of 9 | 1.8 → 8.1 → 11.4 → 4.8 | 12.2 → 10.5 mN | 36.8 mm³ in 63.4 s |
+| cp8-1440-verify3, 1440 × 900 | c, d failed: "galea against the shaft"; other wall, Bring stopped 4 mm short on it | 4.2, no hold | none kept | – (one stroke) |
+| cp8-1440-film, 1440 × 900 | 9 of 9 | – | 14.6 → 11.3 mN | 43.3 mm³ in 63.8 s |
 
-**Shown with solid flaps: a loaded hold kept for a minute while the other hand cuts beside it, in six of the twenty runs since the law was corrected (cp6-timed, both cp6 films, opv5, cp7-1050-timed, cp7b-timed); in the others the card showed no load, the scalp flap stopped the blade, or (opv4) a loaded hold was let go on the wrong reading. On the final binary it formed in two of ten runs, both timed.
-The bed under such a hold has been read once with the retractor's real shape: 5.6 → 9.4 mm² in opv5, 3.8 mm² more against the 3 mm² asked and within the grid's scatter of that line. On the final binary no verification run formed a hold, so the bed there is NOT MEASURED. A repeatable opening is not shown.** Up to these runs the driver left out of its reading what a 3 mm shaft and an 8.5 mm blade would hide; the retractor in contact and in the
+**Shown with solid flaps at 1050 × 720, on `c0261368` with native `eb493522`: a loaded hold kept for a minute while the other hand cuts beside it, in five of five runs, and a bed opened by 4.1, 3.4 and 5.6 mm² (3 asked) in the three that read it.
+Not shown as repeatable at 1440 × 900: two of four runs held. In the other two the folded scalp stopped the retractor's handle.** Before the blade's line was kept clear of the drawn vessels, six of twenty runs held, two of ten on this binary.
+Up to opv4 and the cp6 runs the driver left out of its reading what a 3 mm shaft and an 8.5 mm blade would hide; the retractor in contact and in the
 picture has a 1 mm shaft and a 5 mm blade. So every bed read with the blade in the field, here and in the tables above, can only be too low (a pass stands, a failure on the bed does not), and the look for a place to cut under the
 hold passed over tissue in sight. The driver now takes the shape the page draws. opv3, cp6-verify and cp6-verify1440 kept no load and fail as before.
 A timed run or a film counts a hold as formed on its load alone, so opv4's hold, 15 mN, would have passed there.
@@ -283,6 +293,27 @@ The two film recordings, replayed (same digest): over the 3,077 and 3,102 ticks 
 | --- | --- | --- |
 | cp6-film | 10.3 / 12.0 / 15.3 mN | 51 mm³, 45 % |
 | cp6-film1440 | 4.9 / 8.0 / 9.7 mN | 42 mm³, 50 % |
+
+The six cp8 recordings with a hold, replayed (same digest). Only soft tissue touches the blade or its shaft on any tick of a hold, the load never reaches zero, and no tool goes past the skin of a flap.
+Bed on the 0.1 mm surface with the retractor's shape; "eased" is the blade let back 0.11 mm more and held 2 s:
+
+| Recording | Soft load, min / median / max | Bed before → held → eased | Removed, of it labelled tumour | Cutter leaning on the folded dura |
+| --- | --- | --- | --- | --- |
+| cp8-1050-verify1 | 8.4 / 10.4 / 13.9 mN | 5.3 → 11.6 → 11.4 | 51 mm³, 46 % | 303 ticks, to 3.4 N |
+| cp8-1050-verify2 | 8.8 / 12.4 / 16.5 mN | 1.4 → 5.1 → 5.0 | 49 mm³, 54 % | 351 ticks, to 10 N |
+| cp8-1050-verify3 | 7.6 / 10.3 / 14.2 mN | 1.2 → 5.1 → 4.9 | 47 mm³, 41 % | 125 ticks, to 3.7 N |
+| cp8-1050-film | 7.4 / 10.9 / 13.8 mN | 4.3 → 11.4 → 11.1 | 35 mm³, 50 % | 52 ticks, to 0.03 N |
+| cp8-1440-verify2 | 8.2 / 10.7 / 14.0 mN | 1.3 → 4.1 → 4.0 | 37 mm³, 37 % | none |
+| cp8-1440-film | 9.1 / 12.0 / 15.9 mN | 1.4 → 3.7 → 3.7 | 43 mm³, 48 % | none |
+
+At 1050 × 720 this surface gives gains of 3.7 to 7.1 mm², at 1440 × 900 2.8 and 2.3, under the 3 mm² asked, where the app read 6.3 in cp8-1440-verify2: the opening at that size is not settled.
+The blade's line was moved 0.25 to 0.5 mm across and 0.25 to 0.75 mm along the trough in the seven runs that held. It then went in fully without a stop. The draw still ended on cortex at the tip and the vein against the shaft, at 0.1 to 2.1 N;
+one or two presses back took that force off before G, so the hold itself is on soft tissue. About half of what is removed under the hold is uncut cortex and white matter, and in three runs the cutter was pushed hard against the folded dura.
+
+The two failures at 1440 × 900 are the scalp flap and not the vein. In both the handle, leaned up to 40° first, came against the folded scalp and stayed 28 to 35° up and 29° to the side however far it was then lowered, so the draw met the flap
+(cp8-1440-verify1 carried 7 to 8 mN, under the 10 asked). The second wall failed on its own: the draw stopped on dura at the tip in verify1, Bring stopped on the scalp in verify3.
+Nine recordings replayed from just before the first turn (eight at 1440 × 900, five of them stuck in the app): up to 40° first and then lowered leaves the handle stuck in six (the replay sticks or comes free as the app did in six of the nine, so this way is marginal there); turned straight to 10° below the line of sight it comes to the eye in nine of nine and touches nothing.
+Only the turn was tried, not the hold after it, and the driver has not been changed.
 
 In the films' pictures the pits widen and slits open under the draw. All the loaded cuts lie at the lowest pit, within about 2.5 mm of A along the strip; some of
 them (mostly in cp6-film) lean on the folded dura, which stops them.
