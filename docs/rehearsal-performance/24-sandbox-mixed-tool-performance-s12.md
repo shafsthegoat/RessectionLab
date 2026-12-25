@@ -120,8 +120,8 @@ does not fall away over the edge of the gyrus, and cuts a trough there, six rows
 flap within 1.5 mm of the line the shaft will take, at the end away from the wall drawn aside first, which has to carry the hold. (Runs through opv2 swept
 8 mm about A in every row; with the flaps solid those rows ran into the folded dura.) The retractor's handle is leaned
 40° up out of the view and turned straight at the eye (Shift and the arrows). Where the picture shows that it does not turn there it is lowered 10° and
-turned again, past the line of sight to 20° below it at most; where the card names scalp or bone against the shaft on the way in, the blade comes out and
-the same wall is tried lower again, twice at most (the folded scalp is outside the pane at this zoom; an operator sees it in the opening view before zooming in).
+turned again, past the line of sight to 20° below it at most; where the card names scalp or bone against the shaft on the way in,
+the other wall is tried (the folded scalp is outside the pane at this zoom; an operator sees it in the opening view before zooming in).
 A timed run or a film starts with the rows and the way that held. The 2 mm and the lowering below the line of sight were chosen from trials on a recording of
 this exposure; everything the driver decides during the run it reads from the picture, the drawn handle and the card. The blade, its tip under the trough's middle, is rolled with E
 until its face lies along the trough's long wall; it goes in with W, draws that

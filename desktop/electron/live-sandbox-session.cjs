@@ -266,7 +266,7 @@ async function sandboxSession(ctx) {
     for (let k = 0; operation && k < 10 && /still moving/.test(result.stopped ?? ''); k++) { await sleep(1500); result = await bringAt('right', px); }
     // Stopped on the way: the card says to clear the tool by hand and press F again, so it is withdrawn and the same place pointed at once more. Where the
     // card still says to point at another place, 2 mm to either side and then below it is tried.
-    const blocked = () => operation && !result.ok && /stopped (against something|[\d.]+ mm short)|no clear way/.test(result.stopped ?? '');
+    const blocked = () => operation && !result.ok && /stopped (against something|[\d.]+ mm short)/.test(result.stopped ?? '');
     if (blocked()) {
       const first = result.stopped, step2 = 2 * pxPerMm(await camera());
       for (const [right, down] of [[0, 0], [1, 0], [-1, 0], [0, 1]]) {
@@ -957,10 +957,10 @@ async function sandboxSession(ctx) {
             const holdOffsetMm = operation ? 0 : native ? 9 : 6;
             row.holdOffsetMm = holdOffsetMm;
             // The handle starts leaned up out of the view and is turned straight at the eye, so that the blade shows its edge. Where the picture shows that it does not turn there it is lowered 10 degrees
-            // and turned again, past the line of sight, where it would stand before the bed. Where the card names scalp or bone against the shaft on the way in, the blade
-            // comes out and the same wall is tried lower again, twice at most. A timed run or a film starts with the way that held in the verification run.
+            // and turned again, past the line of sight, where it would stand before the bed. Where the card names scalp or bone against the shaft on the way in,
+            // the other wall is tried. A timed run or a film starts with the way that held in the verification run.
             const earlier = operation ? knownPlaces?.find(at => at.name === 'wall drawn aside')?.place : null, met = text => /(scalp|galea|bone)[^·]* against the shaft/i.exec(text ?? '')?.[0] ?? null;
-            let way = earlier?.handle ?? {upDeg: BLADE.handleUpDeg}, lowered = 0;
+            let way = earlier?.handle ?? {upDeg: BLADE.handleUpDeg};
             const lower = ({upDeg}) => ({upDeg: upDeg === 10 ? -10 : upDeg - 10});
             const holdAt = async ([right, up]) => {
               const target = workSurface(siteState.A0).map((v, i) => v + holdOffsetMm * (right * cam.right[i] + up * cam.up[i]));
@@ -1054,7 +1054,6 @@ async function sandboxSession(ctx) {
                 place.press = {state: place.loadN < BLADE.loadN ? 'no load on the card' : opened ? 'loaded' : 'loaded, but it does not open the bed'};
                 if (place.press.state === 'loaded') out.places.push({name: 'wall drawn aside', at: await now(), place: {side: [right, up], handle: way}});
                 else {
-                  if (place.loadN < BLADE.loadN) place.met = [...place.aside, ...place.letBack].map(row => met(row.card)).find(Boolean) ?? null;
                   await letHoldGo();
                   await drawAside('left', siteState.ease.code, siteState.ease.mm);
                   await moveBy('left', 'KeyS', 8);
@@ -1069,11 +1068,6 @@ async function sandboxSession(ctx) {
             row.places = [];
             for (const at of places) {
               row.places.push(await holdAt(at));
-              for (; row.places.at(-1).met && lowered < 2 && way.upDeg > BLADE.handleLowestDeg; lowered++) {
-                await clearHand('left');
-                way = lower(way);
-                row.places.push(await holdAt(at));
-              }
               if (native ? row.places.at(-1).press?.state === 'loaded' : row.places.at(-1).ok) break;
               // A loaded hold that uncovered less than it should: the blade comes out and the operator looks. A shelf across the trough is cut away and the same wall drawn
               // once more, judged against the bed as it is after that cut. A second failure is the step's.
