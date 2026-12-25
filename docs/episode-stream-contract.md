@@ -162,6 +162,12 @@ the input nor any accepted hand of its command is inserted) whose drawn hand is
 tool. An inserted tool that is not drawn, a hand with no stated reason, or any
 other kind of input (a move, an apply) stays `unexplained`.
 
+**Drawn under the next command.** A steer can have one tick of its own and be replaced by the hand's next command
+before any frame draws that tick. The tool did move, so the steer counts as `applied`, with the reason `drawn under
+the next command`, and is timed to the first completed frame that shows the tool nearer to where the steer left it
+than to where it was. That frame's POSE must be later than the steer's own tick. Without such a frame it stays
+`unexplained`.
+
 ### Native wet-field fields (P5a)
 
 On `started.engine === "native"` the fluid family publishes keyed F64 fields (changed rows only, FULL after a

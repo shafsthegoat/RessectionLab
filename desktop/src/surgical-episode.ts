@@ -569,6 +569,8 @@ export class EpisodeResponseMeter {
       let response:typeof engineResponse[number]|undefined;
       // R2: the drawn heat of a delivered bipolar dose, the engine response of an apply whose only matched frame is a passive pose change.
       let heatResponse:typeof engineResponse[number]|undefined;
+      // The steer's motion was drawn, first by a frame of the hand's next command.
+      let underNext=false;
       const fieldOrCardStart=fieldOrCard.length;
       const fieldStart=firstVisible.length;
       // A placement, withdrawal or exchange whose accepted POSE and installed hand agree and that the viewer itself says lies outside the frame ('tip off
@@ -634,7 +636,7 @@ export class EpisodeResponseMeter {
           const exchange=this.native&&kind==='exchange'&&firstPoseEffect?.toolStateChanged;
           const until=this.native?later.find(x=>
             (exchange?x.goal?.kind==='exchange':x.command!=='cancelGoal'))?.seq:undefined;
-          miss='effect without a fenced pose in its command window';
+          const undrawn=miss='effect without a fenced pose in its command window';
           const drawn=fenced.find(f=>{
             const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
             if(f.at<s.at||f.poseRevision<(firstPoseEffect?.revision??0)||!pose||!hand||!sample)return false;
@@ -660,6 +662,25 @@ export class EpisodeResponseMeter {
             return showsGoalChange(hand);
           });
           if(drawn)add(drawn,effect,this.native?firstPoseEffect?.revision??drawn.poseRevision:drawn.poseRevision);
+          // A steer that had a tick of its own, and whose pose the hand's next command replaced before any frame could draw it. The tool did
+          // move: the input is timed to the first completed frame that has the tool nearer to where the steer left it than to where it was.
+          const steered=engineEffects.at(-1),place=steered?.acceptedHand;
+          if(this.native&&kind==='steer'&&miss===undrawn&&next&&place&&steered.revision!=null&&toolMoved(place,before)&&
+            engineEffects.every(e=>(e.status==='accepted'||e.status==='partial')&&!e.noEffectReason)){
+            const end=later.filter(x=>x.command!=='cancelGoal')[1]?.seq??Infinity;
+            const apart=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>translated(place,before)?Math.hypot(...a.position.map((p,i)=>p-b.position[i])):
+              1-Math.abs(a.quaternion.reduce((sum,v,i)=>sum+v*b.quaternion[i],0));
+            const under=fenced.find(f=>{
+              const pose=this.poses.get(f.poseRevision)?.pose,hand=f.slots?.[slot],sample=pose?.slots[slot];
+              return f.at>=s.at&&f.poseRevision>steered.revision!&&!!pose&&pose.loopId===episodeId&&pose.inputSeq>=next.seq&&pose.inputSeq<end&&
+                !!hand&&!!sample&&hand.visible===true&&hand.instrument===place.instrument&&hand.inserted===place.inserted&&!toolMoved(hand,sample)&&
+                apart(hand,place)<apart(hand,before);
+            });
+            if(under){
+              underNext=true;
+              add(under,effect,steered.revision);addFirst(under,effect,steered.revision);
+            }
+          }
           if(this.native){
             const first=firstVisibleSearch(firstPoseEffect,!!exchange,until);
             if(first)addFirst(first,effect,firstPoseEffect?.revision??first.poseRevision);
@@ -849,7 +870,8 @@ export class EpisodeResponseMeter {
       const atTarget=this.native&&!!goalPose&&!!before&&engineEffects.some(e=>e.noEffectReason==='TARGET_ALREADY_REACHED')&&
         engineEffects.every(e=>!cutsMaterial(e)&&!e.toolStateChanged&&!(e.liquidChanged??e.aspiratedMm3)&&
           (!e.acceptedHand||!rotated(e.acceptedHand,before)&&offTarget(before)-offTarget(e.acceptedHand)<=.001));
-      const classificationEvidence=ms!==null?{classification:'applied',reason:'matching physical change in a completed frame'}:
+      const drawnAs=underNext?'drawn under the next command: no frame drew the tick in which only this steer moved the tool':'matching physical change in a completed frame';
+      const classificationEvidence=ms!==null?{classification:'applied',reason:drawnAs}:
         refused||s.refused&&!s.disposition?{classification:'refused',reason:refused?.noEffectReason??s.refusalReason??'MAILBOX_REFUSED'}:
         disposition||s.disposition?{classification:disposition?.status??s.disposition,reason:disposition?.noEffectReason??'RENDERER_SAFETY_QUEUE'}:
         stopped?{classification:'no-effect-by-law',reason:'CONTACT_FORCE_LIMIT'}:
@@ -866,7 +888,7 @@ export class EpisodeResponseMeter {
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
-      const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?'matching physical change in a completed frame':
+      const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?drawnAs:
         'first visible response: the accepted change drawn with the tool in view (tip off screen) or leaving the view'}:classificationEvidence;
       const earlier=card&&(firstMs===null||card.ms<firstMs)?card:undefined;
       if(earlier)fieldOrCard.push(earlier);
@@ -883,7 +905,7 @@ export class EpisodeResponseMeter {
       // An apply that delivered heat and moved the tool only passively answers with its drawn heat (R2).
       if(!response&&heatResponse&&cuttingGoal(s))response=heatResponse;
       if(this.native&&response)engineResponse.push(response);
-      const responseEvidence=response?{classification:'applied',reason:'first presented engine change: '+response.via}:
+      const responseEvidence=response?{classification:'applied',reason:underNext?drawnAs:'first presented engine change: '+response.via}:
         fieldOrCardEvidence.classification!=='applied'?fieldOrCardEvidence:
         // The tissue carried an applying tool, against or across the asked direction, and every tick says why it removed nothing.
         cuttingGoal(s)&&engineEffects.length>0&&engineEffects.every(effect=>!cutsMaterial(effect)&&!!effect.noRemovalReason)?

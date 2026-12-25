@@ -1182,6 +1182,30 @@ test('a move the engine refused in the same tick does not take the drawn motion 
   }
 });
 
+test('a steer the next command replaced before a frame drew it is timed to the frame that first shows the tool there',()=>{
+  const shown={visible:true,inView:true},answer=(...frames)=>{
+    const {sender,meter,effect,draw}=nativeMeter('steer',{velocityMmPerSecond:[0,0,5]});
+    sender.once({slot:'right',kind:'move',pose:{position:[0,0,-9],quaternion:[0,0,0,1]}},10);
+    draw(0,0,{inserted:true},shown);
+    effect({movedMm:.02,acceptedHand:{instrument:'cusa',position:[0,0,.02],quaternion:[0,0,0,1],active:false,inserted:true}});
+    for(const [revision,at,drawn=at] of frames)draw(revision,2,{position:[0,0,at],inserted:true},{...shown,position:[0,0,drawn]});
+    const result=meter.summary(),row=result.commandEvidence[0];
+    return {row,response:result.engineResponse.filter(m=>m.seq===1).map(m=>m.ms)};
+  };
+  // The next command took the hand one tick after the steer moved it.
+  const under=answer([2,.021]);
+  assert.deepEqual([under.row.ms,under.row.firstVisibleMs,under.row.fieldOrCardMs,under.row.responseMs,under.response],[60,60,60,60,[60]]);
+  for(const evidence of [under.row.classificationEvidence,under.row.firstVisibleEvidence,under.row.responseEvidence]){
+    assert.equal(evidence.classification,'applied');
+    assert.match(evidence.reason,/^drawn under the next command/);
+  }
+  // No frame of the session drew it.
+  assert.equal(answer().row.classificationEvidence.classification,'unexplained');
+  assert.deepEqual(answer([2,0]).response,[],'the next command had already taken the tool back');
+  // A completed frame that still shows the old place is not the answer: the later one that shows the new place is.
+  assert.deepEqual(answer([2,.02,0],[3,.02]).response,[85]);
+});
+
 test('native motion can survive cancellation but a later move cannot lend its pose to an earlier command',()=>{
   for(const replacement of [true,false]){
     const {meter,sender,effect,draw}=nativeMeter('move');
