@@ -140,7 +140,7 @@ soft solve 9–14 ms with the suction tube or the CUSA's 1,000–2,000 unmerged 
 `scripts/native_tick_trace.py RUN --out R.json --replay --repeat 3`, four workers, default linear law.
 Use S4's `s3/recordings/workload` (the two app captures in `s4/recordings` already differ in C1),
 `s5/recordings/t1440-a` and A4 full1050 episode `d816655b` on the owner's drive. The
-[gate table](../current-status/01-sandbox.md#sandbox-december-13-2026) uses the median-p95 pass of each triple,
+[gate table](../current-status/01-sandbox.md#sandbox) uses the median-p95 pass of each triple,
 so every count and excess can be traced to the same ticks. In `s6/before/`, `classified.json`
 joins the family, region, round and contact reports to a separate timer build by recording and tick.
 On the 350 slow unheld cuts with a topology change and no install, V-cycles took 2,758 of 3,770 ms

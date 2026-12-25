@@ -238,7 +238,7 @@ one-minute load and used swap in MiB at start → finish). No check was relaxed.
 Each native check's bipolar Space also recorded NYN (input 4264 / 4502). An earlier native launch with
 the old renderer (`index-DV_Xasaq.js`) ended after one tick: `sessionCompleted`, “Timed out waiting for
 viewer settled” (1.40 / 2045 → 1.26 / 1989). The complete runs used the rebuilt reader and writer.
-See the [Native tick gate](../current-status/01-sandbox.md#sandbox-december-13-2026) for the separate traces.
+See the [Native tick gate](../current-status/01-sandbox.md#sandbox) for the separate traces.
 
 ##### First visible response and geometry with its pose, A4 (December 15)
 

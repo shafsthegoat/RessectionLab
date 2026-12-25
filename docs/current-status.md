@@ -47,7 +47,7 @@ Open the one file you need; each is a dated or topical part of this record.
 
 | File | Covers |
 | --- | --- |
-| [01-sandbox](current-status/01-sandbox.md) | Sandbox (December 13, 2026) |
+| [01-sandbox](current-status/01-sandbox.md) | Sandbox |
 | [02-real-time-engine-work](current-status/02-real-time-engine-work.md) | Real-time engine work (November 30, 2026); Operative realism gap ledger |
 | [03-solid-tissue-and-vessel-wall-inspection](current-status/03-solid-tissue-and-vessel-wall-inspection.md) | Solid tissue and vessel wall inspection |
 | [04-interactive-operative-practice](current-status/04-interactive-operative-practice.md) | Interactive operative practice; Continuous operative rehearsal; Fixed-target procedure comparison; Acquired scan-to-procedure demonstration |
