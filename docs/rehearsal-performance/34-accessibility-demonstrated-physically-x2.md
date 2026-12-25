@@ -16,7 +16,7 @@ Part of [Rehearsal performance](../rehearsal-performance.md).
 
 The working view draws the band. It did not: the source vessel tubes had replaced every vessel layer, and they do not reach this sinus (nearest tube 9–13 mm; the angiography's field of view ends below it). The tubes now stand in for a vessel region only where they draw at least 90 % of its voxels (angiography 100 %, `Artery` 67 %, `Vein` 21 %), so the last two keep their own surfaces. Of the field's sight lines on which a `Vein` cell is the first thing a tool can be stopped by, the view draws vein there on 401 of 428 (1440×900) and 448 of 486 (1050×720); on the rest, dura or pia is drawn a median 2.7 mm behind it.
 
-**Result at C1.** With ordinary keys and pointer from the same start, the unpowered CUSA stops on the sinus 4.6–5.6 mm short going straight and arrives leaned 60° under it (0.5–1.7 mm), against the modelled tumour rim and the vein. No tissue was removed and no injury was recorded. Powered removal at C1 is NOT MEASURED. Both places were run in the hidden app at 1050×720 and 1440×900 with the folded flaps as obstacles (`2a436b13`, movedBodyRevision 2, December 25). Six of the driver's seven checks pass; *one trial is stopped by its shaft* fails at both sizes, because both P2 trials now stop tip-first on the folded dura.
+**Result at C1.** With ordinary keys and pointer from the same start, the unpowered CUSA stops on the sinus 4.6 mm short going straight and arrives leaned 60° under it (0.2–1.5 mm), against the modelled tumour rim and the vein. No tissue was removed and no injury was recorded. Powered removal at C1 is NOT MEASURED. Both places were run in the hidden app at 1050×720 and 1440×900 with the folded flaps as obstacles (`7c236018`, movedBodyRevision 3, December 25). With C1 and P3 six of the driver's seven checks pass and *one trial is stopped by its shaft* fails at both sizes (below); run with P2 alone, *one trial reaches* fails too.
 
 **Run it.** `desktop/electron/verify-live-practice.cjs … --sandbox --access-check angles --access-options @FILE`, driver `desktop/electron/live-sandbox-access.cjs`. Each trial starts from **Reset** (same removal, holds and tool pose, checked), lines the tool up with the keys and feeds with **W**. The verdict is read from the engine: the accepted pose and forces, and what the posed tool touches at its tip and against its shaft. The Bring query's answer is never the verdict. The driver lines the tool up from the engine's accepted tip pose and the tissue's displacement rows, having orbited until it looks along the shaft: an operator does this by eye. It fails unless the starts match, every stop has a named cause, at least one angle reaches, one is blocked, one is stopped by its shaft, and the hand card names that cause. The options used:
 
@@ -43,29 +43,29 @@ The same stage is run on C1 and P3 (the third place below) by putting this targe
 
 | Place and angle | 1050×720 | 1440×900 | Met at the end |
 | --- | --- | --- | --- |
-| C1, down the corridor | not reached, 5.56 mm, 10 N | not reached, 4.61 mm, 10 N | vein at the tip |
-| C1, leaned 60° | reached, 1.70 mm | reached, 0.54 mm | tumour rim and vein |
-| P2, down the corridor | not reached, 7.78 mm, 10 N | not reached, 7.77 mm, 10 N | folded dura flap at the tip |
-| P2, leaned toward the rim | not reached, 7.89 mm; turn stops 55° short | not reached, 7.94 mm; turn stops 53° short | folded dura flap at the tip; at 1440×900 also the folded scalp flap against the shaft |
+| C1, down the corridor | not reached, 4.61 mm, 10 N | not reached, 4.61 mm, 10 N | vein at the tip |
+| C1, leaned 60° | reached, 1.49 mm | reached, 0.18 mm | tumour rim and vein |
+| P2, down the corridor | not reached, 7.76 mm, 10 N | not reached, 7.76 mm, 10 N | folded dura flap at the tip |
+| P2, leaned toward the rim | not reached, 8.77 mm; turn stops 52° short | not reached, 8.30 mm; turn stops 52° short | folded dura flap at the tip, folded scalp flap against the shaft |
 
-P2 is closed by the folded dura flap as prepared: the tool stops on it 7.8 mm short both ways. The P2 lean starts where the feed stopped, so it turns only 5–7° of the 60. The bone-rim limit measured at P2 before the flaps were obstacles was reached through them. The C1 distances depend on how the driver lines the tool up on screen: the straight feed ends about 1 mm apart between the sizes, and which size is shorter has differed between builds (cause not separated).
+P2 is closed by the folded dura flap as prepared: the tool stops on it 7.8 mm short going straight, and the lean, which starts there, ends 8.3–8.8 mm short. It turns about 11° from the corridor, toward the venous side rather than the rim, and stops. The bone-rim limit measured at P2 before the flaps were obstacles was reached through them. The C1 distances depend on how the driver lines the tool up on screen: over December 25's runs the straight feed stopped 4.6–5.6 mm short and the leaned one arrived at 0.2–2.0 mm (cause not separated).
 
-The hand card names the stop: *Touching · stopped on Vein at the tip · 10.0 N* (C1, corridor) and *… stopped on Dura (assumed) at the tip · 10.0 N* (P2); where the 1440×900 lean stops it adds *Subcutaneous tissue and galea against the shaft*. A folded flap is named by its tissue, not as a flap. On December 24, **F** on C1 read *The right instrument stopped 6 mm short of the working point, on Vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.*, and the Bring query still answered `site` for C1.
+The hand card names the stop: *Touching · stopped on Vein at the tip · 10.0 N* (C1, corridor) and *… stopped on Dura (assumed) at the tip · 10.0 N* (P2); where the P2 lean stops it adds *Subcutaneous tissue and galea against the shaft*. A folded flap is named by its tissue, not as a flap. On December 24, **F** on C1 read *The right instrument stopped 6 mm short of the working point, on Vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.*, and the Bring query still answered `site` for C1.
 
 **A third place, in the open strip (P3).** Chosen from the picture alone: the cortex between the sinus and the folded dura, pointed at (pixel 590, 430 at 1050×720; the same place at 1440×900) and brought with **F**.
 
-With the repository's stage and P3 in P2's place (run line above), at both sizes: C1 again stops short going straight (5.5 and 4.6 mm) and arrives leaned (2.0 and 1.9 mm); straight down the corridor P3 is reached (1.6 and 1.4 mm short, inside the 2 mm tolerance, nothing touched); asked to lean 60° toward the front about the place, the shaft turns 20°, toward the venous band rather than the front, and stops: *… stopped on Vein at the tip and Subcutaneous tissue and galea against the shaft* (the galea named there is the folded scalp flap). Six checks pass and *one trial is stopped by its shaft* fails again: the vein is at the tip as well as against the shaft, and that check counts only a stop with nothing stiff at the tip. The driver turns sideways first and then forward, so an angle's name says what was asked, not where the shaft went.
+With the repository's stage and P3 in P2's place (run line above), at both sizes: the table's C1 rows come from that run; straight down the corridor P3 is reached (1.5 and 1.6 mm short, inside the 2 mm tolerance, nothing touched); asked to lean 60° toward the front about the place, the shaft turns 20°, toward the venous band rather than the front, and stops: *… stopped on Vein at the tip and Subcutaneous tissue and galea against the shaft* (the galea named there is the folded scalp flap). Six checks pass and *one trial is stopped by its shaft* fails again: the vein is at the tip as well as against the shaft, and that check counts only a stop with nothing stiff at the tip. The driver turns sideways first and then forward, so an angle's name says what was asked, not where the shaft went.
 
-To measure each direction, a driver step not kept in the repository fed straight to P3 (0.4–0.6 mm short) and then held one Shift + arrow from **Reset**:
+To measure each direction, a driver step not kept in the repository fed straight to P3 (0.3–0.7 mm short) and then held one Shift + arrow from **Reset**:
 
 | Key held | Handle turns toward | 1050×720 | 1440×900 | What stops the shaft |
 | --- | --- | --- | --- | --- |
 | Shift+Up | the front | 16° | 16° | folded scalp flap (named *Subcutaneous tissue and galea*) |
-| Shift+Down | the back | 17° | 15° | vein |
-| Shift+Left | the left, over the venous band | 25° | 25° | vein |
-| Shift+Right | the right, toward the folded dura | 75° | 75° | folded dura flap |
+| Shift+Down | the back | 17° | 13° | vein |
+| Shift+Left | the left, over the venous band | 24° | 25° | vein |
+| Shift+Right | the right, toward the folded dura | 76° | 75° | folded dura flap |
 
-No injury line appeared and no tissue was removed. Leaning by hand, no bone limit was met at the places tried with the flaps as obstacles: the vein and the folded flaps stop the shaft first (the working-space query below, which leans a copy of the tool about the place, does meet skull bone at C1). One place in the strip was tried, so this says nothing about a bone limit elsewhere.
+The front and right leans are where they were before revision 3 let a tool turn away from a folded flap; the few degrees' difference on the vein is between runs. No injury line appeared and no tissue was removed. Leaning by hand, no bone limit was met at the places tried with the flaps as obstacles: the vein and the folded flaps stop the shaft first (the working-space query below, which leans a copy of the tool about the place, does meet skull bone at C1). One place in the strip was tried, so this says nothing about a bone limit elsewhere.
 
 **Where on the modelled margin the tip can stand at all.** Over the whole tumour outline below the opening, not just C1: 1,502 places, *Tumour rim* cells at least 3 mm apart whose line back along the prepared corridor crosses no bone (the raised flap not counted), each tried from 25 directions (the corridor and 20, 40 and 60 degrees from it at eight azimuths) with the CUSA's solid stopped by bone, dura and vessels only. Soft tissue is taken to yield, so this is geometry of access, not of removal: most places lie under tissue that would have to be removed first.
 
@@ -90,7 +90,7 @@ At 39 of the 73 some direction is stopped by the vein alone, and at 63 some dire
 | Place, about which approach | Hard limits only | Touch-free |
 | --- | --- | --- |
 | C1, down the corridor | none: the tip cannot stand there, the vein is against the shaft | none, the same |
-| C1, leaned 60° | 142 mm³ (angles of attack 57° along anterior, 34° across); skull bone and vein on 3 of 8 directions each, dura on 2 | 139 mm³ (57°, 32°); tumour rim on 1 |
+| C1, leaned 60° | 143–144 mm³ (angles of attack 57° along anterior, 34° across); skull bone and vein on 3 of 8 directions each, dura on 2 | 139–140 mm³ (57°, 31–32°); tumour rim on 1 or 2 |
 | P2, down the corridor | none: the folded dura is against the tool | none, the same |
 | P2, leaned toward the rim | none: flaps, diploe, skull bone and vein are against it | none: cortex and tumour rim too |
 
@@ -98,7 +98,7 @@ These are the driver's queries at the place in the December 25 runs (the two siz
 
 A surgeon asks for it with **Measure working space**, which the card of a tool resting switched off against something offers: it then says *Working space at the tip N mm³, M mm³ without leaning on tissue · limited most by …*. It is never measured on its own (the question a resting tip asks stays the contact names): it runs beside the frame publisher, so it is given up after 1.5 s or at the next goal, and the card says it was not measured. It is taken where the tip rests, which is not the place pointed at when the tool stopped short (on top of the sinus at C1 app runs have read 5,581 to 17,492 mm³, stopped 4.6 to 5.5 mm short of a place that itself has none), and it is measured on a copy of the world of its own, so a Bring does not wait for it.
 
-In the December 25 runs the card read 240 and 165 mm³ for C1 leaned (1050×720, 1440×900) and 1,347 and 846 mm³ where the tool stopped on the sinus.
+In the December 25 runs the card read 150–277 mm³ for C1 leaned and 840–1,350 mm³ where the tool stopped on the sinus.
 
 **It is sensitive to where the tip is.** The limits lie within millimetres of the pivot, and the cone's volume grows with the square of the tangent of the lean (leans are capped at 80°). Without the flaps (December 24), at P2 a 0.7 mm difference between the resting tip and the place changed the hard-limit reading from 838 to 1127 mm³; at C1 1.6 mm changed the touch-free one from 184 to 548 mm³. Compare two approaches at one declared place, as in the table, not two card readings taken at different tips. These are offline queries on the prepared start through the bridge command the app sends. Cost at load 4 (about 1 GB of swap in use): the hard reading 128–148 ms (114–117 pose checks of about 1 ms), the touch-free one 205–250 ms (91–107 of about 2 ms), about 0.4 s for both; the second world is built once (42 ms) and added under 10 MB to the process's 1.2 GB peak. With the brain held 6 mm aside on a copy the hard reading is unchanged and the touch-free one takes 1.4–1.8 s, so the card's 1.5 s budget can end it as *not measured*; what a resting tip asks on its own (the contact names) is 1 ms after an 11 ms copy. The measure is geometry on the model: no head fixation, no second hand unless one is in the field, and the paper's own limits (fixed tissue, one probe) do not carry over.
 
