@@ -157,7 +157,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const handNotes=useRef(new HandNotes());
   const contactAsked=useRef<Record<string,{at:number;pos:number[];axis:number[]}>>({});   // when and where each hand's contact was last asked (once per stop: `contactAskNeeded`)
   // what each hand was last found stopped on (`on`: in a few words)
-  const contactNames=useRef<Record<string,{text:string;on:string|null;at:number;pos:number[];axis:number[];stiff:boolean}>>({});
+  const contactNames=useRef<Record<string,{text:string;on:string|null;at:number;pos:number[];axis:number[];stiff:boolean;tool:boolean}>>({});
   // The working space each hand's user asked for, with the pose it is of: of the field as it was, so any goal either hand posts drops it.
   const spaces=useRef<Record<string,{state:'measuring'|'measured'|'notMeasured';text:string;pos:number[];axis:number[]}>>({});
   const restPose=useRef<Record<string,{pos:number[];axis:number[];at:number}>>({});   // since when each hand's tool has not moved
@@ -165,6 +165,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const overloadsTold=useRef(0);   // cells past what they bear that the hands have been told of: a carried world keeps them across episodes
   /** What was found about a pose belongs to the world it was found in. */
   function forgetContacts(){contactAsked.current={};contactNames.current={};spaces.current={};restPose.current={};overloadsTold.current=0;}
+  /** A tool that leaves the field takes along what it was found stopped on, and the other hand's name where that names a tool: both are asked again. */
+  function forgetLeft(slot:string){
+    delete restPose.current[slot];
+    for(const name of [slot,mateOf(slot)])if(name===slot||contactNames.current[name]?.tool){delete contactAsked.current[name];delete contactNames.current[name];}
+  }
   const [toolChanges,setToolChanges]=useState<Record<string,ToolChangeStatus>>({});
   const toolBusy=useRef(new Set<string>());
   // Native Sandbox: the instrument a hand left in the field when it changed tool (a placed hold stays) and the pose it holds there.
@@ -705,7 +710,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(current.current.sandbox!==false){
           const memory=handMemory.current;
           for(const [name,hand] of Object.entries(pose.slots)){
-            if(!hand.inserted)continue;
+            if(!hand.inserted){if(restPose.current[name])forgetLeft(name);continue;}
             if(owner.run.log.started?.engine==='native'&&handNotes.current.reconcileGrasp(name,hand,now))setNotesVersion(n=>n+1);
             // A tool at rest in contact is asked what it is against (once per rest pose): a lean stopped by turning reports no stop.
             const axis=shaftAxis(hand),rest=restPose.current[name];
@@ -1073,7 +1078,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     try{reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...pos],slot,touching:space?{freedomAxis:[...axis]}:true});}catch{return null;}
     if(reply?.status!=='touching')return null;
     const text=contactText(reply.contacts);
-    if(text)contactNames.current[slot]={text,on:stoppedOnWords(reply.contacts),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft')};
+    if(text&&handNow(owner,slot)?.inserted)contactNames.current[slot]={text,on:stoppedOnWords(reply.contacts),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft'),tool:reply.contacts.some(c=>c.kind==='tool')};
+    else delete contactNames.current[slot];
     return {reply,text};
   }
   /** What the hand is touching now, as the card words it; null when the engine names nothing. */

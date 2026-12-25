@@ -16,7 +16,7 @@ function hookHarness() {
     useLayoutEffect(fn,deps){const i=index++;if(!slots[i]||!same(slots[i].deps,deps)){const old=slots[i];slots[i]={deps,cleanup:old?.cleanup};layout.push(()=>{old?.cleanup?.();slots[i].cleanup=fn();});}},
     useEffect(fn,deps){const i=index++;if(!slots[i]||!same(slots[i].deps,deps)){const old=slots[i];slots[i]={deps,cleanup:old?.cleanup};effects.push(()=>{old?.cleanup?.();slots[i].cleanup=fn();});}},
   };
-  return {flushEffects(){for(const effect of effects.splice(0))effect();},render(source,api,{passive=true,initialArchivePreview=false}={}){let result;do{dirty=false;index=0;internals.H=dispatcher;try{result=useSurgical(source,api,true,initialArchivePreview);}finally{internals.H=previous;}for(const effect of layout.splice(0))effect();if(passive)for(const effect of effects.splice(0))effect();}while(dirty);return result;},close(){for(const item of slots)item?.cleanup?.();internals.H=previous;}};
+  return {flushEffects(){for(const effect of effects.splice(0))effect();},render(source,api,{passive=true,initialArchivePreview=false,sandbox=false}={}){let result;do{dirty=false;index=0;internals.H=dispatcher;try{result=useSurgical(source,api,true,initialArchivePreview,false,false,sandbox);}finally{internals.H=previous;}for(const effect of layout.splice(0))effect();if(passive)for(const effect of effects.splice(0))effect();}while(dirty);return result;},close(){for(const item of slots)item?.cleanup?.();internals.H=previous;}};
 }
 test('reopening the same patient invalidates in-flight rehearsal state and inspects the new workspace',async()=>{
   const harness=hookHarness(),calls=[];let resolveOld;
@@ -596,4 +596,41 @@ test('approach preview route, seal and source substitutions fail before display 
     try{let c=await f.open();const baseline=c.view;assert.equal(await c.run('previewApproach',{candidateId:'route-a',expectedPlanSeal:'seal-a'}),false);c=f.render();assert.equal(c.view,baseline);assert.equal(c.preview,null);assert.equal(c.approachPreview,null);assert.match(c.error,/selected route or accepted source checkpoint/);}
     finally{f.harness.close();}
   }
+});
+
+function poseFrame(seq,payload,loop){
+  const out=Buffer.alloc(32+Math.ceil(loop.length/8)*8+payload.length),start=out.length-payload.length;
+  out.write('RLS1',0,'latin1');out.writeUInt16LE(1,4);out.writeUInt16LE(start,6);out.writeUInt32LE(payload.length,8);
+  out.writeUInt32LE(seq,12);out.writeUInt32LE(seq,16);out.writeUInt16LE(loop.length,20);out.write(loop,32);payload.copy(out,start);
+  return new Uint8Array(out);
+}
+test('a kept contact name ends with its tool, and with an answer that names nothing',async()=>{
+  const first=await replayFixture().api.surgicalRehearsal({command:'inspect'}),slot=()=>({position:[0,0,0],quaternion:[0,0,0,1],parameters:{}}),asked=[];
+  const f=replayFixture(()=>({...first,branches:[{id:'main',steps:0}],practiceEpisode:{episodeId:'main'},
+    view:{...first.view,steppingModelV1:{revision:3},scene:{...first.view.scene,sceneId:'scene'},slots:{left:slot(),right:slot()}}}),{sandbox:'away'});
+  let event,stream,finish,seq=0,contacts=[{what:'left instrument (brain retractor)',kind:'tool',depthMm:0,part:'shaft'}];
+  Object.assign(f.api,{surgicalEpisode:()=>new Promise(resolve=>{finish=resolve;}),episodeInput:async a=>({episodeId:a.episodeId,accepted:true,inputSeq:1}),episodeFieldConsumed(){},
+    onEvent:cb=>{event=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};},sandboxWorkingSite:async request=>{asked.push(request.slot);return {status:'touching',contacts};}});
+  const before=globalThis.document;globalThis.document={dispatchEvent(){},documentElement:{dataset:{}},addEventListener(){},removeEventListener(){}};
+  try{
+    let c=await f.open();
+    assert.equal(c.sandbox.startIdle(),true);c=f.render();
+    const id=c.episode.episodeId,live=value=>event({id,event:'live',live:value});live({kind:'started',engine:'native'});
+    // the hands as the engine publishes them, both at one place throughout: the instrument in each, or null for a hand out of the field
+    const pose=(left,right)=>{
+      const p=Buffer.alloc(88+2*112);p[47]=2;
+      [['left',left],['right',right]].forEach(([name,tool],k)=>{const o=88+112*k;p.write(name,o);p.write(tool??'cusa',o+16);p.writeDoubleLE(1,o+96);p[o+104]=tool?2|16|32:0;p[o+105]=255;});
+      stream({loopId:id,kind:'pose',seq:++seq,quantum:seq,inputSeq:0,bytes:poseFrame(seq,p,id)});
+    };
+    const stop=async()=>{live({kind:'goal',revision:seq,slot:'right',goal:'steer',status:'done',outcomeClass:'contact-stop',setSeq:1,inputSeq:1});await f.flush();};
+    pose('brain_retractor','cusa');await stop();
+    assert.equal(c.sandbox.stoppedOn('right').on,'the left instrument (brain retractor) against the shaft');
+    pose('brain_retractor','cusa');await stop();assert.equal(asked.length,1,'the same stop is not asked about twice');
+    pose(null,'cusa');assert.equal(c.sandbox.stoppedOn('right'),null,'the retractor left the field');
+    await stop();assert.ok(c.sandbox.stoppedOn('right'));
+    pose(null,null);contacts=[{what:'Cerebral cortex',kind:'soft',depthMm:0,part:'tip'}];pose(null,'frazier_suction');
+    assert.equal(c.sandbox.stoppedOn('right'),null,'another tool at the same place has not been asked about');
+    await stop();assert.equal(c.sandbox.stoppedOn('right').on,'Cerebral cortex at the tip');
+    contacts=[];await c.sandbox.measureSpace('right');assert.equal(c.sandbox.stoppedOn('right'),null,'an answer that names nothing ends the name');
+  }finally{finish?.({status:'stopped',stateId:'editable'});await f.flush();f.harness.close();globalThis.document=before;}
 });
