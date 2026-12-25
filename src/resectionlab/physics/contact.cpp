@@ -316,7 +316,7 @@ void Contact::set_parameters(const ContactParameters& p) {
         invalid("parameters");
     if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
         invalid("recoveryMmPerS must be in [0, 10]");
-    if (p.projectionRevision < 1 || p.projectionRevision > 3) invalid("projection revision");
+    if (p.projectionRevision < 1 || p.projectionRevision > 3 || (!moved_.empty() && p.projectionRevision != 3)) invalid("projection revision");
     if (p.projectionRevision >= 2 || p.recoveryMmPerS != params_.recoveryMmPerS) {
         if (!unloadOnly_) invalid("recovery parameter requires the unloading law");
         declaredRecovery_ = true;
@@ -327,6 +327,43 @@ void Contact::set_parameters(const ContactParameters& p) {
         planes_.clear();
     }
     params_ = p;
+}
+
+void Contact::set_moved_bodies(std::vector<MovedCell> cells) {
+    const auto& shape = scene_->shape();
+    for (const auto& m : cells)
+        if (m.cell < 0 || m.cell >= shape[0] * shape[1] * shape[2] || !std::isfinite(norm(m.centre))) invalid("moved body cell");
+    if (!cells.empty() && params_.projectionRevision != 3) invalid("moved bodies need contact projection 3");
+    moved_ = std::move(cells);
+    movedGroups_.clear();
+    for (std::size_t i = 0; i < moved_.size();) {
+        const std::size_t end = std::min(moved_.size(), i + 64);
+        Vec3 sum;
+        for (auto k = i; k < end; ++k) sum = sum + moved_[k].centre;
+        MovedGroup g{sum * (1. / static_cast<double>(end - i)), 0., end};
+        for (; i < end; ++i) g.radius = std::max(g.radius, norm(moved_[i].centre - g.centre));
+        movedGroups_.push_back(g);
+    }
+}
+
+std::vector<Contact::MovedCell> Contact::moved_near(const std::vector<std::pair<Vec3, Vec3>>& segments,
+                                                    const std::vector<double>& radii) const {
+    const auto& sp = scene_->spacing();
+    const double cell = .87 * std::max({sp.x, sp.y, sp.z});   // half a cell's diagonal
+    const auto near = [&](Vec3 p, double more) {
+        for (std::size_t i = 0; i < segments.size(); ++i)
+            if (point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i] + cell + more) return true;
+        return false;
+    };
+    std::vector<MovedCell> out;
+    std::size_t i = 0;
+    for (const auto& g : movedGroups_) {
+        if (near(g.centre, g.radius))
+            for (auto k = i; k < g.end; ++k)
+                if (near(moved_[k].centre, 0.)) out.push_back(moved_[k]);
+        i = g.end;
+    }
+    return out;
 }
 
 Pose Contact::tool_pose(const Hand& hand, int slot) const {
@@ -382,6 +419,12 @@ void Contact::save(Writer& w) const {
             w.vec3(q.normal);
             w.f64(q.offset);
         }
+    }
+    if (version() < 13) return;
+    w.u64(moved_.size());
+    for (const auto& m : moved_) {
+        w.vec3(m.centre);
+        w.i64(m.cell);
     }
 }
 
@@ -459,7 +502,13 @@ void Contact::load(Reader& r, std::uint32_t version) {
             planes[{owner, region}] = std::move(set);
         }
     }
+    std::vector<MovedCell> moved(version >= 13 ? r.count(32) : 0);
+    for (auto& m : moved) {
+        m.centre = r.vec3();
+        m.cell = r.i64();
+    }
     params_ = p;
+    set_moved_bodies(std::move(moved));
     planes_ = std::move(planes);
     hands_ = hands;
     boxDeclared_ = declared;
@@ -615,20 +664,22 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
         radii.push_back(s.radius + margin);
     }
     std::vector<Sample> out;
-    for (const auto cell : cells_near(segments, radii, nullptr)) {
+    const auto gather = [&](std::int64_t cell, const Vec3* posed) {
         const auto bits = grid.mask(cell);
-        if (!bits || grid.owner(cell) != 0 || any_soft_active(cell, soft, grid)) continue;
         const int cls = grid.material_class(cell);
         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
             if (!(bits >> sub & 1u)) continue;
-            const Vec3 p = grid.sample_centre(cell, sub);
+            const Vec3 p = posed ? grid.posed_sample(cell, sub, *posed) : grid.sample_centre(cell, sub);
             std::uint32_t mask = 0;
             for (std::size_t i = 0; i < solids.size(); ++i)
                 if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
                     mask |= i >= 32 ? ~0u : 1u << i;
             if (mask) out.push_back({p, cls, mask});
         }
-    }
+    };
+    for (const auto cell : cells_near(segments, radii, nullptr))
+        if (grid.mask(cell) && grid.owner(cell) == 0 && !any_soft_active(cell, soft, grid)) gather(cell, nullptr);
+    for (const auto& m : moved_near(segments, radii)) gather(m.cell, &m.centre);
     return out;
 }
 
@@ -1759,7 +1810,11 @@ void Contact::after_hands(World& world, double dt) {
             if (same(cur, goal) && stiff.empty() && !otherSolids) break;
             bool stopped = false;
             const Pose next = sweep(shape, aperture, cur, goal, stiff, otherSolids, c, &timing_.substeps, &stopped, unloading_[slot]);
-            const bool progressed = !same(next, cur);
+            // Among moved bodies a chunk that gains under 2 % of what it asked for ends the tick's sweep: a shaft whose
+            // turn a flap blocks crept by microns through all 64 chunks (18 ms).
+            const double asked = moved_.empty() ? 0. : .02 * std::min(travel, SWEEP_CHUNK_MM);
+            const bool progressed = !same(next, cur) &&
+                norm(next.position - cur.position) + reach * angle_between(next.quaternion, cur.quaternion) >= asked;
             cur = next;
             if (stopped || same(cur, target) || !progressed) break;
         }

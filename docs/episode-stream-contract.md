@@ -652,6 +652,13 @@ Revision 3 adds four rules, so that a tool never moves further in a tick than it
 - A tool stopped by a loose piece it cannot move goes on along the piece (`rigid.cpp`). Before, a retractor drawn out
   past one stood for six ticks and then followed its hand 2.3 mm in one.
 
+`contactParameters.movedBodyRevision` is 2 for a new world with a folded scalp or dura flap or a parked bone flap
+(Contact 13): the body is a fixed, stiff obstacle where it is posed, met as bone is by tips and shafts and by the
+stroke, way, working-space and placement checks. It does not bend, slide or get pushed aside. In such a world a
+sweep step that gains under 2 % of what it asked for ends that tick's sweep, and the tool goes on in the next tick.
+Its pose is authored (ASSUMED), so a stop on it is a limit of this prepared exposure, not patient evidence. Under 1
+(`RESECTIONLAB_NATIVE_MOVED_BODIES=1` and every earlier recording) it stops nothing.
+
 A tool pressed on stiff, clamped tissue can still step back and forth by up to its own 0.125 mm a tick.
 A tool stopped by a force cap as low as the tissue's own push tries a further 0.125 mm about every two seconds. Under
 failure revision 7 the tissue then pushes back with about twice the cap for one tick and settles within 20 ticks.

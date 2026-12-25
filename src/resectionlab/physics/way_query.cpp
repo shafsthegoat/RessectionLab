@@ -1,7 +1,7 @@
 // The way query (way_query.hpp): a straight way swept against the tissue as it is now. See the header for what it answers.
 //
 // Samples: the retained samples of every cell with material near the swept tube (cells without a class and cells owned by a displaced body
-// are left out, as ``stroke_query`` leaves them), soft ones moved to their deformed position by ``Soft::deformed`` region by region, stiff ones
+// are left out, as ``stroke_query`` leaves them; contact's moved bodies are stiff where they are posed), soft ones moved to their deformed position by ``Soft::deformed`` region by region, stiff ones
 // at rest. They are sorted by their coordinate along the way, so a row of the posed tool at a step looks only at the samples whose coordinate
 // lies within its own extent. The sweep runs from the outer end of the way toward the tissue, so the first thing it meets is what the tool
 // meets first.
@@ -237,6 +237,10 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
             }
         }
     }
+    if (const auto* contact = world.find<Contact>())
+        for (const auto& m : contact->moved_near({{tube_from, tube_to}}, {tube}))
+            for (std::uint64_t rest = grid->mask(m.cell); rest; rest &= rest - 1)
+                samples.push_back({grid->posed_sample(m.cell, __builtin_ctzll(rest), m.centre), 0., m.cell, grid->label(m.cell), true});
     answer.phaseMs[0] = ms_since(began);
     const auto t_deform = Steady::now();
     if (request.deformed && !plans.empty() && !soft_candidates.empty()) {

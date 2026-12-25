@@ -264,6 +264,44 @@ def test_a_tool_driven_into_bone_stops_at_the_cap_and_backs_out_at_once(speed):
           f'force {forces[-1]:.3f} N, next tick after backing out {-after["forceN"][2]:.3f} N')
 
 
+def test_a_moved_body_stops_a_tool_where_it_is_posed():
+    """Contact 13 (movedBodyRevision 2): bone cells owned by an exposure body and posed 6 mm above their bed stop the tip there and the
+    shaft from the side, block the straight way, and survive a snapshot. A world without the declaration keeps contact 12 and passes."""
+    world, top = bone_world()
+    cells = world.grid.cells_with_material([0, 0, 0], [200, 200, 200])
+    cells = cells[[round(world.grid.sample_centre(int(c), 0)[2] + .375, 6) == top - .5 for c in cells]]
+    for c in cells:
+        world.grid.set_owner(int(c), 1)
+    lifted = np.array([np.add(world.grid.sample_centre(int(c), 0), .375) for c in cells]) + [0., 0., 6.]
+    move(world, 'right', (10., 10., top + 10.))
+    for _ in range(20):
+        world.tick()
+    before = world.snapshot()
+    world.contact.set_moved_bodies(lifted, cells)
+    assert world.contact.moved_body_revision == 2
+    way = world.way_query('right', (10., 10., top + 10.), (0., 0., -1.), tuple(DOWN), 10.)
+    assert not way['clear'] and way['blockKind'] == 'stiff' and way['label'] == 2
+    move(world, 'right', (10., 10., top))
+    for _ in range(60):
+        world.tick()
+    hand = world.contact.hand('right')
+    assert hand['stiff'] and hand['deepestStiffMm'] <= .1 and top + 5.875 - .1 <= hand['position'][2] <= top + 6.
+    again = bone_world()[0]
+    again.restore(world.snapshot())
+    for w in (world, again):
+        move(w, 'right', (10., 30., top + 5.))      # pushed on and across: the slab's face still carries it
+        for _ in range(30):
+            w.tick()
+    assert again.digest() == world.digest() and world.contact.hand('right')['deepestStiffMm'] <= .1
+    free = bone_world()[0]
+    free.restore(before)
+    assert free.contact.moved_body_revision == 1
+    move(free, 'right', (10., 10., top))
+    for _ in range(60):
+        free.tick()
+    assert free.contact.hand('right')['position'][2] < top + 5.
+
+
 def pushed_and_held():
     """A probe pushed 8 mm into bone, then let go for a second: the hand still leans on it at its 10 N cap."""
     world, top = bone_world()

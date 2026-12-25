@@ -574,6 +574,17 @@ def test_a_flap_moved_off_its_bed_is_a_surface_at_its_posed_place_and_its_restin
     assert top['kind'] == 'tissue' and np.allclose(top['normal'], UP, atol=.2) and 10.3 < top['site'][2] < 11.2, top
     chosen, _, why = _choose(scene, geometry, world, [0.2, 0.1, 10.9])
     assert why is None and np.allclose(chosen['axis'], -UP, atol=.1)
+    # a tool set through it touches nothing in a world whose contact does not hold moved bodies, and is inside it, as stiff matter, in one that does
+    through = {'position': [0., 0., 6.], 'quaternion': DOWN}
+    rows, space = scene.posed_tool('cusa', through, 0.)['capsules'], lambda: pc.surgical_freedom(scene, geometry, world, 'right', 'cusa', [0., 0., 6.], -UP)
+    assert pc.tool_contacts(scene, geometry, world, 'right', 0., pose=through) == [] and pc.anatomy_penetration(world, rows, np.array([0., 0., 6.])) == 0.
+    assert space()['defined']
+    world.contact = SimpleNamespace(moved_body_revision=2, moved_samples=lambda grid, a, b, reach: geometry._displaced_bodies.samples_inside(
+        geometry, {'a': a, 'b': b, 'radius': reach}))
+    inside = pc.tool_contacts(scene, geometry, world, 'right', 0., pose=through)
+    assert [(c['what'], c['part'], c['kind']) for c in inside] == [('Scalp skin', 'shaft', 'stiff')] and inside[0]['depthMm'] > .7, inside
+    assert pc.anatomy_penetration(world, rows, np.array([0., 0., 6.])) > pc.ROUTE_PENETRATION_MM
+    assert not space()['defined']
     # without the posed cells the same point is nowhere near material: the answer before this change
     geometry._displaced_bodies = None
     chosen, tried, why = _choose(scene, geometry, world, [0.2, 0.1, 10.9])
@@ -584,7 +595,8 @@ def test_a_flap_moved_off_its_bed_is_a_surface_at_its_posed_place_and_its_restin
                     reason='native physics world or the prepared exposure absent (optional local data)')
 def test_on_the_exposed_start_the_scalp_bone_and_dura_flaps_are_surfaces_where_they_lie(tmp_path):
     """The prepared exposure has its scalp and dural flaps folded and its bone flap parked: the grid holds their cells where they lay, owned by the body, and the
-    engine's state poses them. A pointer on any of them is a Bring target at the posed place (before, 'no tissue surface within 6 mm')."""
+    engine's state poses them. A pointer on any of them is a Bring target at the posed place (before, 'no tissue surface within 6 mm'),
+    and an instrument is not set down inside one."""
     from sandbox_start import SANDBOX_START
     from resectionlab import surgical_exposure_geometry as exposure
     session, identity, runner, thread = _open_native(SANDBOX_START, tmp_path)
@@ -602,6 +614,9 @@ def test_on_the_exposed_start_the_scalp_bone_and_dura_flaps_are_surfaces_where_t
             # the site is on the posed flap, far from where its cells rest
             rest = exposure.rest(engine, name)[1]
             assert np.min(np.linalg.norm(rest - np.array(answer['siteRasMm']), axis=1)) > 5.
+            # and contact holds it there: an instrument set through it would be inside it
+            through = {'position': posed[np.argmin(np.linalg.norm(posed - posed.mean(0), axis=1))].tolist(), 'quaternion': [0., 1., 0., 0.]}
+            assert named[name] & set(runner._publication.place_obstruction('left', through)), name
     finally:
         runner.post('stopEpisode')
         thread.join(60)

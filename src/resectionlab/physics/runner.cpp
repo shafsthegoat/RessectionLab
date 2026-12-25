@@ -160,6 +160,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
     if (const auto* c = world_->find<Contact>(); c && c->version() >= 8) {
         recoverySpeed_ = c->parameters().recoveryMmPerS;
         projectionRevision_ = c->parameters().projectionRevision;
+        movedBodyRevision_ = c->moved_body_revision();
     }
     if (const auto* soft = world_->find<Soft>()) {
         sheetRevision_ = soft->parameters().sheetRevision;

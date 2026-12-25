@@ -198,7 +198,7 @@ private:
 // The stiff samples of the sweep's rows, gathered once per row for a capsule STIFF_MARGIN_MM wider (``_StiffRows``).
 class StiffRows {
 public:
-    StiffRows(const World& world, const MaterialGrid* grid) : scene_(world.scene()), grid_(grid) {
+    StiffRows(const World& world, const MaterialGrid* grid) : scene_(world.scene()), grid_(grid), contact_(world.find<Contact>()) {
         if (!grid_) return;
         std::vector<std::string> names;
         for (const char* wanted : {"bone", "vessel", "membrane"})
@@ -312,12 +312,21 @@ private:
                         }
                     }
                 }
+        if (contact_)
+            for (const auto& m : contact_->moved_near({{a, b}}, {reach}))
+                for (std::uint64_t rest = grid_->mask(m.cell); rest; rest &= rest - 1) {
+                    const Vec3 c = grid_->posed_sample(m.cell, __builtin_ctzll(rest), m.centre);
+                    const double u = span < 1e-12 ? 0. : clip(dot3(c - a, ab) / span, 0., 1.);
+                    const double near = seq_norm(c - (a + ab * u));
+                    if (near <= reach) held.samples.push_back({near, c});
+                }
         std::sort(held.samples.begin(), held.samples.end(), [](const Sample& x, const Sample& y) { return x.near < y.near; });
         gatherMs += std::chrono::duration<double, std::milli>(Steady::now() - began).count();
     }
 
     const Scene& scene_;
     const MaterialGrid* grid_;
+    const Contact* contact_;       // its moved bodies are stiff where they are posed
     std::uint32_t classes_ = 0;
     double cell_ = 1.;
     std::map<std::size_t, Held> held_;

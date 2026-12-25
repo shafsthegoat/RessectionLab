@@ -10,7 +10,9 @@
 //
 // STIFF ANATOMY: every retained sub-sample of a static cell (grid owner 0) that is not soft tissue of an active soft
 // region (bone, dura, scalp, vessels, soft tissue outside the active set). Cells owned by a moved body are not where
-// the grid holds them (a folded flap, a parked bone flap) and are no obstacle until rigid bodies carry them. Each tick
+// the grid holds them. movedBodyRevision 2 (archive 13): an exposure body moved off its rest pose (a folded flap, a
+// parked bone flap) is a fixed stiff obstacle where it is posed, its retained samples about each posed cell centre (the
+// cell's own turn is not followed). It does not bend, slide or get pushed. 1: it stops nothing. Each tick
 // the tool moves from its actual pose toward its target in substeps of at most min(r_min / 4, 0.1 mm) of the farthest
 // tool point's travel; at a substep that would push a sub-sample deeper than the tolerance into a tool solid, the
 // motion component into the contact normal is removed (frictionless sliding), else the step is bisected and the sweep
@@ -134,11 +136,11 @@ struct HandContact {
 class Contact : public Family {
     friend class Rigid;
 public:
-    static constexpr std::uint32_t VERSION = 12;  // 12: first-touch tangent, 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
+    static constexpr std::uint32_t VERSION = 13;  // 13: moved exposure bodies, 12: first-touch tangent, 11: bounded overload, 10: admitted working aperture, 9: explicit recovery speed, 8: unloading only, 7: rigid reaction, 6: speed-limited recovery  // 5: solver revision 3  // 4: mesh pressure, 3: surface quadrature, 2: the still tools' contact planes (S5)
     explicit Contact(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "contact"; }
-    std::uint32_t version() const override { return params_.projectionRevision == 3 ? 12 : params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
+    std::uint32_t version() const override { return !moved_.empty() ? 13 : params_.projectionRevision == 3 ? 12 : params_.projectionRevision == 2 ? 11 : apertureLaw_ ? 10 : declaredRecovery_ ? 9 : unloadOnly_ ? 8 : bodyReaction_ ? 7 : recover_ ? 6 : factorSolver_ ? 5 : params_.lawRevision == 1 ? 2 : params_.lawRevision == 4 ? 4 : 3; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;
@@ -154,6 +156,12 @@ public:
     const HandContact& hand(int slot) const { return hands_.at(static_cast<std::size_t>(slot)); }
     // The tool's actual pose (the command when the hand is not tracked).
     Pose tool_pose(const Hand& hand, int slot) const;
+    // The source cells of the exposure bodies moved off rest, at their posed centres (movedBodyRevision 2; fresh world).
+    struct MovedCell { Vec3 centre; std::int64_t cell = 0; };
+    void set_moved_bodies(std::vector<MovedCell> cells);
+    // Those with a sample that can lie within ``radii[i]`` of segment i.
+    std::vector<MovedCell> moved_near(const std::vector<std::pair<Vec3, Vec3>>& segments, const std::vector<double>& radii) const;
+    std::uint32_t moved_body_revision() const { return moved_.empty() ? 1 : 2; }
     // Diagnostics of the last tick (not state): Contact family wall time (ms), the rows per hand, the stiff samples
     // considered and the substeps run.
     struct Timing {
@@ -244,6 +252,9 @@ private:
     PlaneSet* planes_for(std::uint64_t owner, int region);
 
     std::shared_ptr<const Scene> scene_;
+    std::vector<MovedCell> moved_;                                        // state
+    struct MovedGroup { Vec3 centre; double radius; std::size_t end; };   // derived: a ball about each run of 64
+    std::vector<MovedGroup> movedGroups_;
     bool apertureLaw_ = false;
     bool declaredRecovery_ = true;
     bool factorSolver_ = false, recover_ = true, bodyReaction_ = true, unloadOnly_ = true;

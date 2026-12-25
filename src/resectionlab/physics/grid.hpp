@@ -119,6 +119,11 @@ public:
     // A bit per material class; ``classes_mask({"tumor"})``; ~0u is every class.
     std::uint32_t classes_mask(const std::vector<std::string>& names) const;
     Vec3 sample_centre(std::int64_t cell, int sub) const;
+    // The same sample of a cell whose centre stands at ``centre`` (a moved body's cell; its own turn is not followed).
+    Vec3 posed_sample(std::int64_t cell, int sub, Vec3 centre) const {
+        const auto at = index(cell);
+        return centre + (sample_centre(cell, sub) - scene_->to_ras({double(at[0]), double(at[1]), double(at[2])}));
+    }
     // Cells with material whose index lies in the inclusive box [lo, hi] (clipped to the grid), ascending.
     std::vector<std::int64_t> cells_with_material(std::array<std::int64_t, 3> lo, std::array<std::int64_t, 3> hi) const;
     // The retained sub-sample nearest ``point`` within ``radius`` (ties: lower cell, then lower sub-sample).

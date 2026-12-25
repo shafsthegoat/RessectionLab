@@ -344,6 +344,7 @@ def _rebuild_reset():
 
 
 BODY_SOFT_ENV = 'RESECTIONLAB_NATIVE_BODY_SOFT'
+MOVED_BODIES_ENV = 'RESECTIONLAB_NATIVE_MOVED_BODIES'
 
 
 def _body_soft_revision():
@@ -353,12 +354,23 @@ def _body_soft_revision():
     return int(value)
 
 
-def _edited_start(native, scene, hands, rate, owned=None):
+def _moved_bodies(engine):
+    """The exposure bodies off rest that contact holds as fixed obstacles (movedBodyRevision 2); None under ``RESECTIONLAB_NATIVE_MOVED_BODIES=1``
+    or an earlier projection law, where they stop nothing."""
+    from . import physics_clearance
+    law = os.environ.get(MOVED_BODIES_ENV, '2')
+    if law not in ('1', '2'):
+        raise ValueError(f'PHYSICS_CONTACT_INVALID: {MOVED_BODIES_ENV} is 1 or 2')
+    current = law == '2' and os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '3') == '3'
+    return physics_clearance.displaced_bodies(engine) if current else None
+
+
+def _edited_start(native, scene, hands, rate, owned=None, moved=None):
     """The baseline the Runner restores before retaining its own Reset snapshot (None: the built world as it is).
 
     ``owned`` ({body: cells}, ``physics_world.moved_body_cells``): the cells of exposure bodies moved off their rest
     pose (a folded dura or scalp flap, a parked bone flap) are owned by their body, so contact does not meet material
-    the grid still holds where the body lay. Development only: the solids of ``RESECTIONLAB_NATIVE_START_EDITS``
+    the grid still holds where the body lay; ``moved`` (``_moved_bodies``) poses them as its obstacles. Development only: the solids of ``RESECTIONLAB_NATIVE_START_EDITS``
     cleared."""
     edits = json.loads(os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'))
     if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
@@ -375,6 +387,8 @@ def _edited_start(native, scene, hands, rate, owned=None):
     for body, cells in (owned or {}).items():
         for cell in cells:
             world.grid.set_owner(int(cell), int(body))
+    if owned and moved is not None:
+        world.contact.set_moved_bodies(moved.centres, moved.cells)
     for edit in edits:
         if edit.get('kind') in ('capsule', 'box'):
             world.grid.clear_solid(edit, edit.get('classes'))
@@ -890,7 +904,8 @@ class NativeEpisodeRunner:
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
-                     os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '3'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''))
+                     os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '3'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
+                     os.environ.get(MOVED_BODIES_ENV, '2'))
         kept = None if _rebuild_reset() else starts.get(identity)
         if kept is not None and kept['key'] != start_key:
             kept = None
@@ -934,7 +949,7 @@ class NativeEpisodeRunner:
             baseline, start_edits = kept['baseline'], kept['startEdits']
         elif snapshot is None:
             owned = physics_world.moved_body_cells(engine)
-            baseline, start_edits = _edited_start(native, scene, hands, rate, owned)
+            baseline, start_edits = _edited_start(native, scene, hands, rate, owned, _moved_bodies(engine))
         else:
             baseline, start_edits = snapshot, 0
         timings['startMs'] = (self.clock() - mark) * 1e3
@@ -952,7 +967,8 @@ class NativeEpisodeRunner:
                 carried.pop(identity, None)
                 starts.pop(identity, None)
                 kept = None
-                baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine))
+                baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine),
+                                                        _moved_bodies(engine))
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).

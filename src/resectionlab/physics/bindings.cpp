@@ -1826,6 +1826,31 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 }
                 return d;
             })
+            .def_property_readonly("moved_body_revision", &Contact::moved_body_revision)
+            .def("set_moved_bodies", [](Contact& c, py::array_t<double, py::array::c_style | py::array::forcecast> centres,
+                                        py::array_t<std::int64_t, py::array::c_style | py::array::forcecast> cells) {
+                if (centres.ndim() != 2 || centres.shape(1) != 3 || centres.shape(0) != cells.size())
+                    throw py::value_error("PHYSICS_CONTACT_INVALID: one posed centre per cell");
+                std::vector<Contact::MovedCell> moved;
+                for (py::ssize_t i = 0; i < cells.size(); ++i)
+                    moved.push_back({{centres.at(i, 0), centres.at(i, 1), centres.at(i, 2)}, cells.data()[i]});
+                c.set_moved_bodies(std::move(moved));
+            }, py::arg("centres"), py::arg("cells"))
+            // The moved bodies' retained samples within ``reach`` of the segment (points, source cells), for the Python queries.
+            .def("moved_samples", [](const Contact& c, const MaterialGrid& grid, std::array<double, 3> a, std::array<double, 3> b, double reach) {
+                std::vector<double> points;
+                std::vector<std::int64_t> cells;
+                const ToolSolid solid{false, {a[0], a[1], a[2]}, {b[0], b[1], b[2]}, reach, 0.};
+                for (const auto& m : c.moved_near({{solid.a, solid.b}}, {reach}))
+                    for (std::uint64_t rest = grid.mask(m.cell); rest; rest &= rest - 1) {
+                        const Vec3 p = grid.posed_sample(m.cell, __builtin_ctzll(rest), m.centre);
+                        if (clearance(solid, p, nullptr) > 0.) continue;
+                        points.insert(points.end(), {p.x, p.y, p.z});
+                        cells.push_back(m.cell);
+                    }
+                const auto n = static_cast<py::ssize_t>(cells.size());
+                return py::make_tuple(py::array_t<double>({n, py::ssize_t(3)}, points.data()), as_array(cells));
+            }, py::arg("grid"), py::arg("a"), py::arg("b"), py::arg("reach"))
             .def("set_parameters", [vec_of](Contact& c, py::dict d) {
                 auto p = c.parameters();
                 for (auto item : d) {
@@ -2357,6 +2382,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
             py::dict d;
             if (r.recovery_speed() >= 0.) {
                 d["projectionRevision"] = r.projection_revision();
+                d["movedBodyRevision"] = r.moved_body_revision();
                 d["recoveryMmPerS"] = r.recovery_speed();
                 d["recoveryRangeMmPerS"] = py::make_tuple(0., ContactParameters::maxRecoveryMmPerS);
                 d["recoveryProvenance"] = "ASSUMED: research sensitivity range, hand unloading rate not measured";

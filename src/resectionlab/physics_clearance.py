@@ -152,6 +152,18 @@ def _words(instrument):
     return str(instrument).replace('_', ' ')
 
 
+def holds_moved_bodies(world):
+    """Whether contact holds the exposure bodies moved off rest (a folded flap, a parked bone flap) as fixed stiff obstacles (movedBodyRevision 2)."""
+    return getattr(getattr(world, 'contact', None), 'moved_body_revision', 1) >= 2
+
+
+def moved_samples(world, a, b, radius):
+    """``(points, cells)`` of those bodies within ``radius`` of the segment; none in a world whose tools they do not stop."""
+    if not holds_moved_bodies(world):
+        return np.zeros((0, 3)), np.zeros(0, np.int64)
+    return world.contact.moved_samples(world.grid, [float(v) for v in a], [float(v) for v in b], float(radius))
+
+
 def anatomy_penetration(world, rows, tip, classes=STIFF_CLASSES):
     """How far the posed capsules reach into the material grid's samples of ``classes`` (mm: the capsule radius less the distance of a sample's centre
     from its axis, the largest over the samples inside); 0 when none is inside or the world has no grid. Only capsules within ``DISTAL_MM`` of ``tip``."""
@@ -177,6 +189,9 @@ def anatomy_penetration(world, rows, tip, classes=STIFF_CLASSES):
                     centre = np.asarray(grid.sample_centre(int(cell), sub), float)
                     t = 0. if span < 1e-12 else float(np.clip((centre - a) @ ab / span, 0., 1.))
                     worst = max(worst, float(row[6]) - float(np.linalg.norm(centre - (a + ab * t))))
+        for centre in moved_samples(world, a, b, row[6])[0]:
+            t = 0. if span < 1e-12 else float(np.clip((centre - a) @ ab / span, 0., 1.))
+            worst = max(worst, float(row[6]) - float(np.linalg.norm(centre - (a + ab * t))))
     return worst
 
 
@@ -384,8 +399,10 @@ def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM, *, pose=N
         ab = b - a
         span = float(ab @ ab)
         solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': float(row[6]) + skin_mm}
-        # Moved flaps are left out: contact does not meet them (``DisplacedBodies``), so they stop nothing.
+        # A moved flap counts where contact holds it as an obstacle (``moved_samples``), as stiff, whatever its material.
         centres, cells = _occupied_centres(grid, geometry, solid, posed_flaps=False) if grid is not None else (np.zeros((0, 3)), np.zeros(0, np.int64))
+        flap, own = moved_samples(world, a, b, float(solid['radius']))
+        centres, cells = np.concatenate([centres, flap]), np.concatenate([cells, own])
         if not len(centres):
             continue
         t = np.zeros(len(centres)) if span < 1e-12 else np.clip((centres - a) @ ab / span, 0., 1.)
@@ -396,7 +413,7 @@ def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM, *, pose=N
             name = region_name(geometry, cell)
             kind = 'tissue'
             if classify is not None and names:
-                kind = 'stiff' if names[int(classify(int(cell)))] in STIFF_CLASSES else 'soft'
+                kind = 'stiff' if cell in own or names[int(classify(int(cell)))] in STIFF_CLASSES else 'soft'
             for part, chosen in (('tip', at_tip), ('shaft', ~at_tip)):
                 mask = (cells == cell) & chosen
                 if not mask.any():
@@ -426,7 +443,7 @@ def tool_contacts(scene, geometry, world, slot, skin_mm=TOUCH_SKIN_MM, *, pose=N
 # * touch-free: soft material (brain, tumour, scalp), where it lies now, limits too once the tool overlaps it by more than the contact skin
 #   (``TOUCH_SKIN_MM``), except within ``FREEDOM_SPARE_MM`` of the target: where the instrument can work without leaning on tissue. This is the closer
 #   analogue of the paper's fixed cadaver corridor, and the reading that a retraction or a removal changes.
-# Moved flaps are met by neither (contact does not meet them). Every instrument is its real solid: a capsule thinner than the tolerance is not skipped.
+# Moved flaps are a hard limit where contact holds them as obstacles (``moved_samples``). Every instrument is its real solid: a capsule thinner than the tolerance is not skipped.
 FREEDOM_HEIGHT_MM = 10.
 FREEDOM_MAX_DEG = 80.
 FREEDOM_STEP_DEG = 5.
@@ -526,6 +543,9 @@ def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, othe
             if len(cells):
                 points, row = _sample_points(geometry, cells, masks)
                 found |= _met(geometry, points, cells[row], a, b, radius, target, axis)
+            points, cells = moved_samples(world, a, b, radius)
+            if len(cells):
+                found |= _met(geometry, points, cells, a, b, radius, target, axis)
     if soft is not None:
         for a, b, radius in capsules(TOUCH_SKIN_MM):
             points, cells = soft.samples_near(a, b, radius)
@@ -667,7 +687,7 @@ OPEN_SEPARATION_DEG = 6.
 
 class DisplacedBodies:
     """Exposure bodies (a folded scalp or dura flap, a parked bone flap) moved off their rest pose, as the engine's state poses them: the native grid keeps their
-    cells where they lay, owned by the body, so contact does not meet them, and the world holds no pose for them. Each cell is a 1 mm cube at its posed centre
+    cells where they lay, owned by the body, and a world with movedBodyRevision 2 carries them as contact's obstacles (``moved_samples``) in the same samples. Each cell is a 1 mm cube at its posed centre
     (the cube's orientation is not followed), taken as the grid's 4 x 4 x 4 samples; ``cells`` are the source cells, which name the region and class."""
 
     def __init__(self, centres, cells):
@@ -941,6 +961,7 @@ def _penetration_split(world, geometry, rows, tip):
         return stiff, soft
     names = list(getattr(grid, 'material_classes', ()))
     classify = getattr(grid, 'material_class', None)
+    flaps = holds_moved_bodies(world)   # a moved flap is stiff there, whatever its material
     for row in rows:
         if row[6] <= 0.:
             continue
@@ -959,7 +980,7 @@ def _penetration_split(world, geometry, rows, tip):
         if classify is None or not names:
             stiff_mask = np.ones(len(cells), bool)
         else:
-            by_cell = {int(c): names[int(classify(int(c)))] in STIFF_CLASSES for c in np.unique(cells)}
+            by_cell = {int(c): names[int(classify(int(c)))] in STIFF_CLASSES or (flaps and bool(grid.owner(int(c)))) for c in np.unique(cells)}
             stiff_mask = np.fromiter((by_cell[int(c)] for c in cells), bool, len(cells))
         for mask, current in ((stiff_mask, 'stiff'), (~stiff_mask, 'soft')):
             if not mask.any():
@@ -1392,11 +1413,12 @@ class _StiffRows:
         if hasattr(grid, 'owner') and len(cells):
             free = np.array([not grid.owner(int(c)) for c in cells], dtype=bool)
             cells, bits = cells[free], bits[free]
+        flap = moved_samples(self.world, a, b, solid['radius'])[0]
         if not len(cells):
-            return np.empty((0, 3))
+            return flap
         centre0, _ = self.table.lookup(grid, cells)
         rows, subs = np.nonzero((np.asarray(bits)[:, None] >> np.arange(64, dtype=np.uint64)) & 1)
-        return centre0[rows] + self.table.delta[subs]
+        return np.concatenate([centre0[rows] + self.table.delta[subs], flap])
 
     def exceeds(self, rows, tip):
         if self.grid is None:
