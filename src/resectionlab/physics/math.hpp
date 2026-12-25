@@ -8,6 +8,14 @@
 #include <algorithm>
 #include <cmath>
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+// The GCC/Clang bit builtins this world uses; as there, the argument of a ctz is never zero.
+inline int __builtin_ctzll(unsigned long long v) { unsigned long i; _BitScanForward64(&i, v); return static_cast<int>(i); }
+inline int __builtin_ctz(unsigned v) { return __builtin_ctzll(v); }
+inline int __builtin_popcountll(unsigned long long v) { return static_cast<int>(__popcnt64(v)); }
+#endif
+
 namespace resectionlab::physics {
 
 struct Vec3 {

@@ -35,8 +35,10 @@ MODULE = 'resectionlab._physics_cpp'
 SOURCE_DIR = 'physics'
 BINDINGS = 'bindings.cpp'
 RECEIPT = '_physics_cpp.build.json'
+MSVC = os.name == 'nt'
 # Same arithmetic contract as the other extensions: no fast math, no implicit fused multiply-add.
-FLAGS = ('-O3', '-fno-fast-math', '-ffp-contract=off')
+FLAGS = (('/O2', '/fp:precise', '/GL-', '/utf-8', '/D_USE_MATH_DEFINES') if MSVC else
+         ('-O3', '-fno-fast-math', '-ffp-contract=off'))
 _PYTHON_SYMBOL = re.compile(r'^_*Py|pybind11')
 
 
@@ -57,6 +59,10 @@ def source_digests(package=None):
 def _python_symbols(objects):
     found = {}
     for obj in objects:
+        if MSVC:                                     # no nm; COFF keeps its import and mangled names as plain text
+            if bad := re.findall(rb'__imp__?Py\w*|pybind11', obj.read_bytes()):
+                found[obj.name] = bad
+            continue
         listing = subprocess.run(['nm', '-u', str(obj)], check=True, capture_output=True, text=True).stdout
         names = [line.split()[-1] for line in listing.splitlines() if line.strip()]
         bad = [name for name in names if _PYTHON_SYMBOL.search(name)]
@@ -86,7 +92,7 @@ def build(*, verbose=False):
     sources = [p for p in source_files(package) if p.suffix == '.cpp']
     physics_units = [p for p in sources if p.name != BINDINGS]
     for unit in source_files(package):
-        if unit.name != BINDINGS and re.search(r'#\s*include\s*[<"](Python\.h|pybind11)', unit.read_text()):
+        if unit.name != BINDINGS and re.search(r'#\s*include\s*[<"](Python\.h|pybind11)', unit.read_text(encoding='utf-8')):
             raise SystemExit(f'{unit.name} includes Python; only {BINDINGS} may')
     extension = Pybind11Extension(MODULE, [str(p) for p in sources], cxx_std=17, extra_compile_args=list(FLAGS),
                                   include_dirs=[str(package / SOURCE_DIR)])
@@ -100,8 +106,8 @@ def build(*, verbose=False):
         command.build_lib = staged
         command.ensure_finalized()
         command.run()
-        compiler = command.compiler.compiler_cxx[0]
-        objects = {p.stem: p for p in Path(scratch).rglob('*.o')}
+        compiler = command.compiler.cc if MSVC else command.compiler.compiler_cxx[0]
+        objects = {p.stem: p for p in Path(scratch).rglob('*' + command.compiler.obj_extension)}
         missing = [p.stem for p in physics_units if p.stem not in objects]
         if missing:
             raise SystemExit(f'object files not found for {missing}')
@@ -109,7 +115,7 @@ def build(*, verbose=False):
         symbols = _python_symbols(physics_objects)
         if symbols:
             raise SystemExit(f'physics objects reference Python symbols: {symbols}')
-        standalone = _standalone(compiler, physics_units)
+        standalone = {} if MSVC else _standalone(compiler, physics_units)
         if standalone:
             raise SystemExit(f'physics units do not compile without Python: {standalone}')
         built = Path(command.get_ext_fullpath(MODULE)).resolve()
@@ -120,7 +126,7 @@ def build(*, verbose=False):
                 'recipeSha256': _digest(__file__), 'binaryName': binary.name, 'binarySha256': digest,
                 'flags': list(FLAGS), 'cppStandard': 17, 'pybind11': pybind11.__version__,
                 'physicsObjects': sorted(p.name for p in physics_objects), 'physicsObjectsPythonSymbols': 0,
-                'physicsStandaloneCompile': 'ok',
+                'physicsStandaloneCompile': 'not run' if MSVC else 'ok',
                 'compiler': shutil.which(compiler) or compiler,
                 'python': {'version': platform.python_version(), 'abi': sysconfig.get_config_var('SOABI')},
                 'platform': {'system': platform.system(), 'machine': platform.machine()}}

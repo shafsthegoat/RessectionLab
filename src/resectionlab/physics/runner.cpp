@@ -17,6 +17,9 @@
 #elif defined(__linux__)
 #include <sys/syscall.h>
 #include <unistd.h>
+#elif defined(_WIN32)
+#pragma comment(lib, "winmm")
+extern "C" __declspec(dllimport) unsigned __stdcall timeBeginPeriod(unsigned);  // windows.h would bring its macros
 #endif
 
 namespace resectionlab::physics {
@@ -149,6 +152,9 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
             soft->set_parameters(parameters);
         }
     }
+#endif
+#if defined(_WIN32)
+    if (real_time_) timeBeginPeriod(1);  // paced waits otherwise end on Windows' 15.6 ms timer
 #endif
     rate_ = world_->clock().rateHz;
     if (prime) {
