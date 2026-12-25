@@ -5,6 +5,7 @@ from importlib import metadata
 import json
 import os
 from pathlib import Path
+import sys
 
 import nibabel as nib
 import numpy as np
@@ -19,7 +20,9 @@ ASSETS = {
 }
 RUNTIME = {"torch": "2.14.1", "nnunetv2": "2.5.2", "dynamic-network-architectures": "0.3.1",
            "numpy": "2.0.1", "scipy": "1.15.3", "nibabel": "5.4.2"}
-PARAMETERS = {"fold": 1, "configuration": "3d_fullres", "device": "mps", "network_precision": "float32",
+GPU = "mps" if sys.platform == "darwin" else "cuda"
+PARAMETERS = {"fold": 1, "configuration": "3d_fullres", "device": GPU,
+              "network_precision": "float32" if GPU == "mps" else "nnU-Net CUDA autocast",
               "logit_accumulator": "nnU-Net float16 CPU",
               "tile_zyx": [128, 128, 128], "tile_step_fraction": 0.75, "gaussian_blend": True,
               "mirroring": False, "max_working_voxels": 45_000_000}
@@ -86,23 +89,24 @@ def restore_orientation(canonical_zyx, original):
 
 def predict(source, output, folder):
     validate_assets(folder)
-    versions = {name: metadata.version(name) for name in RUNTIME}
+    versions = {name: metadata.version(name).split("+")[0] for name in RUNTIME}  # torch 2.14.1+cu126
     if versions != RUNTIME:
         raise ValueError(f"SIAM requires the pinned POC runtime; found {versions}")
     os.environ.update(nnUNet_compile="false", nnUNet_def_n_proc="1", PYTORCH_ENABLE_MPS_FALLBACK="1")
     import torch
     from nnunetv2.inference.predict_from_raw_data import nnUNetPredictor
 
-    if not torch.backends.mps.is_available():
-        raise ValueError("The SIAM single-fold adapter requires the Metal runtime")
+    if not torch.accelerator.is_available():
+        raise ValueError(f"The SIAM single-fold adapter requires a GPU ({GPU})")
     torch.set_num_threads(2)
-    torch.mps.set_per_process_memory_fraction(0.55)
+    if GPU == "mps":
+        torch.mps.set_per_process_memory_fraction(0.55)
     original = nib.load(source)
     canonical = nib.as_closest_canonical(original)
     spacing = nib.affines.voxel_sizes(canonical.affine)[::-1]
     predictor = nnUNetPredictor(tile_step_size=PARAMETERS["tile_step_fraction"], use_gaussian=True,
                                 use_mirroring=False, perform_everything_on_device=False,
-                                device=torch.device("mps"), allow_tqdm=True)
+                                device=torch.device(GPU), allow_tqdm=True)
     predictor.initialize_from_trained_model_folder(str(folder), [PARAMETERS["fold"]])
     plans, config = predictor.plans_manager, predictor.configuration_manager
     if plans.image_reader_writer_class.__name__ not in {"SimpleITKIO", "NibabelIO"}:
@@ -123,7 +127,7 @@ def predict(source, output, folder):
     with torch.inference_mode():
         logits = predictor.predict_sliding_window_return_logits(torch.from_numpy(data))
     del predictor, data
-    torch.mps.empty_cache()
+    torch.accelerator.empty_cache()
     labels = restore_orientation(restore_logits(logits, props, plans, config), original)
     saved = nib.Nifti1Image(labels, original.affine, original.header.copy())
     saved.set_data_dtype(np.uint8)

@@ -10,6 +10,7 @@ import numpy as np
 from . import siam_worker as siam
 from .data_root import atomic_json, checked_root
 from .patient_anatomy import digest, file_hash, reconstruction_lock
+from .poc_models import RUNTIME, site_packages
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -18,19 +19,19 @@ def assets():
     home = Path(os.environ.get("RESECTIONLAB_SIAM_HOME", ROOT / "data/models/siam-v2/DS715_NODA")).resolve()
     if home.is_relative_to("/Volumes") and not home.is_relative_to(checked_root()):
         raise ValueError("External SIAM assets must be in the verified data root")
-    python = Path(os.environ.get("RESECTIONLAB_SIAM_PYTHON", ROOT / ".tools/poc-model-runtime/venv/bin/python"))
+    python = Path(os.environ.get("RESECTIONLAB_SIAM_PYTHON", RUNTIME))
     return python, home
 
 
 def runtime_files(python):
     """Read installed package versions without starting the GPU runtime during planning."""
-    package_dirs = list(python.parent.parent.glob("lib/python*/site-packages"))
+    package_dirs = site_packages(python)
     records = {}
     for dist in distributions(path=package_dirs):
         name = dist.metadata.get("Name", "").lower().replace("_", "-")
         if name not in siam.RUNTIME:
             continue
-        if dist.version != siam.RUNTIME[name]:
+        if dist.version.split("+")[0] != siam.RUNTIME[name]:
             raise ValueError(f"SIAM needs {name} {siam.RUNTIME[name]}; installed {dist.version}")
         for entry in dist.files or ():
             if entry.name == "RECORD" and entry.parent.name.endswith(".dist-info"):

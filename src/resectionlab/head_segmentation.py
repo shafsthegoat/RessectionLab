@@ -17,6 +17,7 @@ import time
 import types
 import numpy as np
 from .data_root import atomic_json,sha256_file
+from .poc_models import GPU
 
 MODEL_VERSION='FreeSurfer v8.2.0 / SuperSynth August 2025'
 MODEL_SHA='7f75926757070f53e1e43c4bf31dafe2e599ef56438ce60347f12e9133bffd1d'
@@ -25,7 +26,7 @@ ASSETS={'SuperSynth_August_2025.pth':MODEL_SHA,
  'utils.py':'9939ccfb9438b5d12011d5904496a162d4456c8ea3558b53e8753107cfffe006',
  'FreeSurferColorLUT.txt':'da55c6a47d316ee16d2609afd5c93cb8078e08e7e3afec5bb6283027d7c33e7b'}
 PARAMETERS={'mode':'invivo','spacing_mm':1.,'patch':128,'stride':80,'blend':'Gaussian sigma0.38 normalized patch coordinates, floor0.001',
- 'inference_dtype':'float16_MPS','logit_accumulator':'float16_CPU','test_time_flipping':False,
+ 'inference_dtype':'float16_'+GPU.upper(),'logit_accumulator':'float16_CPU','test_time_flipping':False,
  'whole_volume_equivalence':False,'unused_heads':['MNI_registration','synthetic_T1','synthetic_T2','synthetic_FLAIR','cortical_ribbon','automated_QC']}
 
 
@@ -55,18 +56,19 @@ def _worker(request):
     source=Path(request['source']);out=Path(request['output']);model_root=load_assets(request['model_root'])
     inspect_nifti(source);source_sha=sha256_file(source)
     if source_sha!=request['source_sha256']:raise ValueError('Source changed before inference')
-    if not torch.backends.mps.is_available():
-        raise RuntimeError('The pinned tiled SuperSynth worker requires MPS')
-    torch.set_num_threads(2);torch.mps.set_per_process_memory_fraction(.5)
+    if not torch.accelerator.is_available():
+        raise RuntimeError('The pinned tiled SuperSynth worker requires a GPU ('+GPU+')')
+    torch.set_num_threads(2)
+    if GPU=='mps':torch.mps.set_per_process_memory_fraction(.5)
     module=types.ModuleType('SuperSynth');module.__path__=[str(model_root)];sys.modules['SuperSynth']=module
     utils=importlib.import_module('SuperSynth.utils');upstream=importlib.import_module('SuperSynth.frugal_models')
     labels=np.asarray(utils.get_label_lists_etc()[0],np.uint16)
     checkpoint=torch.load(model_root/'SuperSynth_August_2025.pth',map_location='cpu',weights_only=True,mmap=True)
     net=upstream.frugal_models.__new__(upstream.frugal_models)
-    net.ssynth_bbone={k:v.to(device='mps',dtype=torch.float16)for k,v in checkpoint['backbone_state_dict'].items()}
+    net.ssynth_bbone={k:v.to(device=GPU,dtype=torch.float16)for k,v in checkpoint['backbone_state_dict'].items()}
     net.ssynth_final_conv_names=['seg']
-    net.ssynth_final_conv_weight={'seg':checkpoint['seg_state_dict']['weight'].to(device='mps',dtype=torch.float16)}
-    net.ssynth_final_conv_bias={'seg':checkpoint['seg_state_dict']['bias'].to(device='mps',dtype=torch.float16)}
+    net.ssynth_final_conv_weight={'seg':checkpoint['seg_state_dict']['weight'].to(device=GPU,dtype=torch.float16)}
+    net.ssynth_final_conv_bias={'seg':checkpoint['seg_state_dict']['bias'].to(device=GPU,dtype=torch.float16)}
     if net.ssynth_final_conv_weight['seg'].shape[0]!=len(labels):raise ValueError('Model class-order mismatch')
     del checkpoint
     image=nib.load(source);values=np.asarray(image.dataobj,dtype=np.float32)
@@ -80,7 +82,7 @@ def _worker(request):
     if int(np.prod(padded)) > 28_000_000:
         raise MemoryError('Resampled SuperSynth field exceeds the local logit workspace limit')
     roi=tuple(slice(int(a),int(a+b))for a,b in zip(offset,shape))
-    field=torch.zeros(tuple(padded),dtype=torch.float16,device='mps');field[roi]=torch.tensor(values,device='mps',dtype=torch.float16)
+    field=torch.zeros(tuple(padded),dtype=torch.float16,device=GPU);field[roi]=torch.tensor(values,device=GPU,dtype=torch.float16)
     del input,values,canonical
     scores=np.zeros((len(labels),*map(int,padded)),np.float16);coverage=np.zeros(tuple(padded),np.float32)
     patch=PARAMETERS['patch'];stride=PARAMETERS['stride']
@@ -94,7 +96,7 @@ def _worker(request):
                 destination=scores[(slice(c,c+prediction.shape[0]),*r)]
                 np.add(destination,prediction*weight,out=destination,casting='unsafe')
             del prediction,destination,output
-            torch.mps.empty_cache();coverage[r]+=weight
+            torch.accelerator.empty_cache();coverage[r]+=weight
             print(json.dumps({'tile':index+1,'tiles':len(tiles)}),flush=True)
     if not np.all(coverage>0):raise ValueError('Incomplete inference field coverage')
     indices=np.empty(tuple(padded),np.uint8)
@@ -106,7 +108,7 @@ def _worker(request):
     atomic_json(out/'worker.json',{'status':'succeeded','seconds':time.monotonic()-started,'source_sha256':source_sha,
         'output_sha256':sha256_file(out/'labels_1mm.nii.gz'),'shape':list(result.shape),'affine_ras_mm':affine.tolist(),
         'labels_present':list(map(int,np.unique(result))),'complete_input_FOV_coverage':True,'tiles':[list(map(int,t))for t in tiles],
-        'parameters':PARAMETERS,'clinical_validation':False,'mps_driver_bytes_after_release':torch.mps.driver_allocated_memory()})
+        'parameters':PARAMETERS,'clinical_validation':False,GPU+'_driver_bytes_after_release':torch.accelerator.memory_reserved()})
 
 
 def segment_head(source, output, model_root, *, timeout=600, cancelled=lambda: False, retry=False):

@@ -2,7 +2,6 @@
 from importlib.metadata import distributions
 import json
 import os
-import sys
 from pathlib import Path
 
 import nibabel as nib
@@ -10,6 +9,7 @@ import numpy as np
 
 from .data_root import atomic_json, checked_root
 from .patient_anatomy import digest, file_hash, reconstruction_lock
+from .poc_models import GPU, RUNTIME, site_packages
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "monai-brats-0.5.4"
@@ -26,8 +26,6 @@ PARTS = (
 
 def assets():
     from .anatomy_model_registry import _identities
-    if sys.platform != "darwin":
-        raise ValueError("The pinned MONAI BraTS runtime requires MPS")
     bundle = ROOT / "data/models/poc-monai-brats-0.5.4"
     if os.environ.get("RESSECTIONLAB_MODEL_ROOT"):
         bundle = Path(os.environ["RESSECTIONLAB_MODEL_ROOT"]).resolve() / bundle.name
@@ -45,17 +43,16 @@ def assets():
         if _identities([path])[str(path)] != entry["sha256"]:
             raise ValueError(f"Pinned MONAI BraTS file changed: {name}")
         files[name] = path
-    python = ROOT / ".tools/poc-model-runtime/venv/bin/python"
     expected = manifest["runtime"]["package_versions"]
-    package_dirs = list(python.parent.parent.glob("lib/python*/site-packages"))
+    package_dirs = site_packages(RUNTIME)
     packages = {dist.metadata["Name"].lower(): dist for dist in distributions(path=package_dirs)}
     for name, version in expected.items():
         dist = packages.get(name)
-        if not dist or dist.version != version:
+        if not dist or dist.version.split("+")[0] != version:
             raise ValueError(f"MONAI BraTS runtime requires {name} {version}")
         record = next(item for item in dist.files if item.name == "RECORD" and item.parent.name.endswith(".dist-info"))
         files["runtime/" + name] = Path(dist.locate_file(record))
-    return {**files, "python": python}, manifest["model"]
+    return {**files, "python": RUNTIME}, manifest["model"]
 
 
 def inputs(c):
@@ -162,7 +159,7 @@ def run(c, stage, cancelled):
     receipt = directory / "inference.json"
     with reconstruction_lock():
         if not receipt.exists():
-            request = {"inputs": paths, "device": "mps", "weights": {"path": str(files["models/model.pt"])}, "output": str(directory)}
+            request = {"inputs": paths, "device": GPU, "weights": {"path": str(files["models/model.pt"])}, "output": str(directory)}
             atomic_json(directory / "request.json", request)
             stats = run_bounded([str(files["python"]), str(WORKER), "--worker", str(directory / "request.json")],
                                 directory, cancelled=cancelled, memory_bytes=7 * 1024**3, timeout=1800)
