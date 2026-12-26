@@ -127,7 +127,6 @@ by the preparation scripts for one patient (EDEN2020 PTNT_9458); the intact vari
 preparation. Vessels and the tumour rim are stiff labels that nothing moves; the brain's stiffness, viscosity and
 injury limit are assumed, not measured on this patient; the flaps stand where the prepared start folds them and stop
 a tool there. The hand's card, not the working view, names what is touched, why a stroke is refused and that an
-injury was recorded, and it names a folded flap only by its tissue. The view fades the unselected tool while it stands near the selected tip, also when
-something touches it. Where a leftover of the pial layer is cleared, the drawn edge of the opening can stand up to 0.1 mm behind the supported one. Films from the hidden window hold about 10 frames
+injury was recorded, and it names a folded flap only by its tissue. Where a leftover of the pial layer is cleared, the drawn edge of the opening can stand up to 0.1 mm behind the supported one. Films from the hidden window hold about 10 frames
 a second. The operation's hidden driver decides only from the hand cards, the drawn view and the tools as drawn; the
 engine's values in its record are checks. Timing measured while another heavy job runs on this machine is not valid.

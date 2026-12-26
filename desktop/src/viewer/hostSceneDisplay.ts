@@ -49,32 +49,6 @@ export function presentParkedTool(group: THREE.Object3D, parked: boolean, _surge
   group.visible = !parked;
 }
 
-/** The faint drawing of an instrument that hides the selected hand's working point (Sandbox, docs/desktop-workflow.md): the existing ghost
- * treatment of an instrument (translucent, no depth write; `operativeInstrument` ghost = opacity .2), applied to the accepted tool's own
- * materials and undone when it no longer lies between the camera and the working point. Materials belong to one tool group. */
-export const FAINT_TOOL_OPACITY = 0.2;
-export function presentFaintTool(group: THREE.Object3D, faint: boolean): boolean {
-  if (!!group.userData.faintTool === faint) return false;
-  group.userData.faintTool = faint;
-  group.traverse((object) => {
-    const mesh = object as THREE.Mesh;
-    if (!mesh.isMesh) return;
-    for (const material of Array.isArray(mesh.material) ? mesh.material : [mesh.material]) {
-      const standard = material as THREE.MeshStandardMaterial;
-      if (faint) {
-        standard.userData.faintSaved ??= {transparent: standard.transparent, opacity: standard.opacity, depthWrite: standard.depthWrite};
-        standard.transparent = true; standard.opacity = FAINT_TOOL_OPACITY; standard.depthWrite = false;
-      } else if (standard.userData.faintSaved) {
-        const saved = standard.userData.faintSaved as {transparent: boolean; opacity: number; depthWrite: boolean};
-        standard.transparent = saved.transparent; standard.opacity = saved.opacity; standard.depthWrite = saved.depthWrite;
-        delete standard.userData.faintSaved;
-      }
-      standard.needsUpdate = true;
-    }
-  });
-  return true;
-}
-
 /** The planned bone flap outline carried out to the skin along the exterior
  * normal: the line a surgeon marks before the incision. Ray-marches the
  * undeformed owner grid; returns RAS points of a closed loop, or nothing. */

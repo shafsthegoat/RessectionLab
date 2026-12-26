@@ -61,25 +61,6 @@ test('activation updates material and recorded transform; parameter and tool exc
   r.setSurgical({...input,view,parameters:{radiusMm:3}});assert.notEqual(r.surgicalGhost.children[0],ghost);assert.equal(r.surgicalSlots.get('left').group,left);
   r.setSurgical({...input,view,selectedSlot:'right'});assert.equal(r.surgicalGhost.children[0].name,'instrument:micro_scissors');assert.equal(r.surgicalSlots.get('right').group,right);
 });
-test('a tool that holds tissue stays solid beside the working point; one that holds nothing is drawn faint',()=>{
-  // The poses of a loaded cut in the app: a brain retractor in the left hand, the CUSA beside its blade in the selected right hand.
-  const r=renderer(),input=interaction(),camera=[-24.7056,40.5391,237.9807],target=[8.3558,11.5713,84.1373];
-  const inField=(id,position,quaternion)=>({...slot(id),inserted:true,position,quaternion});
-  const slots={left:inField('cusa',[6.42,17.72,92.82],[.99,.01,.1,.12]),right:inField('micro_scissors',[1.62,15.38,116.36],[.93,.36,.08,.06])};
-  r.camera.fov=24;r.camera.position.set(...camera);r.camera.up.set(.038,.9835,-.177);r.controls.target.set(...target);
-  const none={grip:false,held:false,contact:true,contactLimited:false,outcomeClass:null};
-  r.setSurgical({...input,selectedSlot:'right',view:{...input.view,slots}});
-  const drawn=(left,selectedSlot='right')=>{
-    r.surgicalInteraction={...input,selectedSlot,view:{...input.view,slots,episodeDisplay:{hands:{left:{...none,...left},right:none}}}};
-    r.fadeOccludingTools(479,598);
-    const materials=[];r.surgicalSlots.get('left').group.traverse(o=>{if(o.isMesh)materials.push(...[o.material].flat());});
-    return Math.max(...materials.map(m=>m.transparent?m.opacity:1));
-  };
-  assert.equal(drawn({}),.2,'nothing held: the tool in front of the working point is faint');
-  for(const hold of [{held:true},{grip:true},{placed:true}])assert.equal(drawn(hold),1,JSON.stringify(hold));
-  assert.equal(drawn({}),.2,'let go: faint again');
-  assert.equal(drawn({},'left'),1,'the selected hand is never faint');
-});
 test('scene navigation pointer uses accepted capsules and stays hidden when withdrawn from the operative field',()=>{
   const r=renderer(),input=interaction(),id='navigation_pointer';
   const pointer={...tool(id),radiusMm:1};

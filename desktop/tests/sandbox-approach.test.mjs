@@ -1,12 +1,11 @@
-// Sandbox batch of December 13 (m4h2): the approach that keeps the field visible (G1), the faint instrument between the camera and the working
-// point, the grip of an exposure body (G3), the compact hand card (G2). Pure geometry and sequences against a fake engine port (src/sandbox.ts).
+// Sandbox batch of December 13 (m4h2): the approach that keeps the field visible (G1), the grip of an exposure body (G3), the compact hand card (G2). Pure geometry and sequences against a fake engine port (src/sandbox.ts).
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 const require_=createRequire(import.meta.url);
 import test from 'node:test';
 import {Vector3} from 'three';
 import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardModel,handKeys,handKeysText,
-  occlusionRule,occludesWorkingPoint,fillsView,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
+  fillsView,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const pane={width:800,height:600};
@@ -128,18 +127,6 @@ test('a refusal that is not about the approach (a hold, a stop) ends the attempt
   assert.equal(out.ok,false);assert.equal(out.tried,1);assert.match(out.message,/still holds tissue/);
 });
 
-// --- the faint instrument ------------------------------------------------------------------------------------------------------------------
-test('an instrument between the camera and the working point is drawn faint; one off to the side or behind it is not',()=>{
-  const view={camera:cameras.above,pane},working=[0,0,0];
-  // the other hand comes straight down from the camera side onto a point 8 mm to one side: its handle crosses the line of sight
-  assert.equal(occludesWorkingPoint(view,working,{tip:[8,0,6],axis:[0,0,-1]}),true,'a shaft right above the working point');
-  assert.equal(occludesWorkingPoint(view,working,{tip:[8,0,6],axis:[-.2,0,-1]}),true,'tilted toward it');
-  // nearly horizontal and 60 mm off to the side: no section projects onto the working point
-  assert.equal(occludesWorkingPoint(view,working,{tip:[60,0,5],axis:[-1,0,-.05]}),false,'a shaft lying off to the side');
-  // behind the working point (below it, the shaft comes from below): not between the camera and it
-  assert.equal(occludesWorkingPoint(view,working,{tip:[0,0,-30],axis:[0,0,1]}),false,'a shaft from behind the working point');
-  assert.ok(occlusionRule.radiusFraction<clearanceRule.centreRadiusFraction&&occlusionRule.depthMarginMm>0);
-});
 test('an instrument fills the view only while the camera passes its body',()=>{
   const eye=cameras.above.position,tool={tip:[0,0,6],axis:[0,0,-1]};
   const at=(...position)=>({camera:{...cameras.above,position,verticalFovDeg:12},pane});
