@@ -45,7 +45,7 @@ from .native_resection import NATIVE_GENERIC_TOOLS
 from .imaging import create_synthetic_case, inspect_nifti, load_case, load_nifti_case, read_case_artifacts, save_case
 from .planning import SearchConfig, generate_candidate_routes
 from .rehearsal_bridge import OPERATIONS as REHEARSAL_OPERATIONS
-from .rehearsal_timing import RehearsalTimingMonitor, RequestTiming
+from .rehearsal_timing import RehearsalTimingMonitor, RequestTiming, monotonic_ns
 
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 1024 * 1024
@@ -2570,7 +2570,7 @@ class BridgeRuntime:
                 request.timer.start()
                 self.emit({"id": request_id, "event": "started"})
                 if request.rehearsal_timing is not None:
-                    request.rehearsal_timing.queued_ns = time.monotonic_ns()
+                    request.rehearsal_timing.queued_ns = monotonic_ns()
                 if operation == "surgicalEpisode":
                     from .surgical_live_loop import runtime_episode_job
                     self._episode = episode_runner
@@ -2604,7 +2604,7 @@ class BridgeRuntime:
         writer = self.stream if args.get("stateStream") is True else None
         timing = request.rehearsal_timing
         if timing is not None:
-            timing.add('queue', time.monotonic_ns() - timing.queued_ns)
+            timing.add('queue', monotonic_ns() - timing.queued_ns)
 
         def emit_binary(kind: int, job) -> None:
             # Never blocks the simulation: the writer thread encodes and writes (surgical_state_stream).
@@ -2624,12 +2624,12 @@ class BridgeRuntime:
                 # per-quantum and per-shown-state split in the summary rows (``stagesMs``).
                 loop.stage_sampler = lambda: timing.durations
                 with self._rehearsal_timing.sample(timing):
-                    started_ns = time.monotonic_ns()
+                    started_ns = monotonic_ns()
                     try:
                         summary = loop.run(self.session, args, lambda index: _Request(f"{request.request_id}:{index}"),
                                            emit_live, **run_kwargs)
                     finally:
-                        timing.add('dispatch', time.monotonic_ns() - started_ns)
+                        timing.add('dispatch', monotonic_ns() - started_ns)
             if writer is not None:
                 # The terminal result follows every frame of this loop on the other pipe.
                 writer.flush()
@@ -2659,7 +2659,7 @@ class BridgeRuntime:
     def _work(self, operation: str, args: dict, request: _Request) -> None:
         timing = request.rehearsal_timing
         if timing is not None:
-            timing.add('queue', time.monotonic_ns() - timing.queued_ns)
+            timing.add('queue', monotonic_ns() - timing.queued_ns)
 
         def progress(fraction: float, message: str, details: dict | None = None) -> None:
             with self._lock:
@@ -2680,12 +2680,12 @@ class BridgeRuntime:
                 request.check()
             else:
                 with self._rehearsal_timing.sample(timing):
-                    started_ns = time.monotonic_ns()
+                    started_ns = monotonic_ns()
                     try:
                         result = self.session.execute(operation, args, request, progress)
                         request.check()
                     finally:
-                        timing.add('dispatch', time.monotonic_ns() - started_ns)
+                        timing.add('dispatch', monotonic_ns() - started_ns)
             self._terminal(request, "result", result=result)
         except Exception as exc:
             if request.cancelled.is_set() or getattr(exc, "code", None) == "CANCELLED":
@@ -2790,17 +2790,17 @@ def main() -> int:
     sys.stdout = sys.stderr
     output_lock = threading.Lock()
     def emit(event: dict, *, timing: RequestTiming | None = None) -> None:
-        started_ns = time.monotonic_ns() if timing is not None else 0
+        started_ns = monotonic_ns() if timing is not None else 0
         encoded = json.dumps(event, separators=(",", ":"), allow_nan=False)
-        serialized_ns = time.monotonic_ns() if timing is not None else 0
+        serialized_ns = monotonic_ns() if timing is not None else 0
         with output_lock:
-            locked_ns = time.monotonic_ns() if timing is not None else 0
+            locked_ns = monotonic_ns() if timing is not None else 0
             protocol_output.write(encoded + "\n")
             protocol_output.flush()
         if timing is not None:
             # ensure_ascii is the wire encoder default, so each character is one byte.
             timing.record_response(event, len(encoded) + 1, started_ns, serialized_ns,
-                                   locked_ns, time.monotonic_ns())
+                                   locked_ns, monotonic_ns())
     timings = RehearsalTimingMonitor(live=True) if args.rehearsal_timing else None
     if timings is not None:
         _count_physical_updates(timings)
