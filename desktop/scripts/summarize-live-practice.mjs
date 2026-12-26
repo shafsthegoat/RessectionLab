@@ -329,7 +329,7 @@ function summarizeSession(dir, run) {
     bringOutcomes: s.bringOutcomes ?? [], programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
     sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
     total: s.total ?? null, windows: s.windows ?? [], phases: s.phaseMetrics ?? {}, thirds: s.thirds ?? [], backlog: s.backlog ?? null,
-    resolutionMeasured: Array.isArray(trace?.reduced), resetRetainedMiB: s.resetRetainedMiB ?? null,
+    resolutionMeasured: Array.isArray(trace?.reduced), resetVerdict: s.resetVerdict ?? null, resetGrowthMiB: s.resetGrowthMiB ?? null,
     memory: s.memory ?? null, workingSet: s.workingSet ?? null, footprintPeakMiB: s.footprints?.length ? Math.max(...s.footprints.map(row => row.sumMiB)) : null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
     gates, gateLines: scenarioLib.sessionGateText(gates), gatesWithoutProbe: s.gatesWithoutProbe ?? null, probeWindows: s.probeWindows ?? null,
     gateTable: scenarioLib.sessionGateTable(gates, s.windows ?? [], {size: (run.viewport ?? []).join(' × '), withoutProbe: s.gatesWithoutProbe ?? null}),
@@ -390,7 +390,7 @@ function sessionText(row) {
   lines.push(`  memory${row.workingSet ? ' (footprint, low points)' : ' (working set)'}: ${growth(row.memory)}`);
   if (row.workingSet) lines.push(`  working set: ${growth(row.workingSet)}`);
   if (row.footprintPeakMiB) lines.push(`  highest physical footprint, app and engine together: ${f(row.footprintPeakMiB, 0)} MiB`);
-  if (row.resetRetainedMiB) lines.push(`  retained by the ten Resets, MiB: ${JSON.stringify(row.resetRetainedMiB)}`);
+  if (row.resetGrowthMiB) lines.push(`  reset memory ${row.resetVerdict}, growth over ten warmed Resets, MiB: ${JSON.stringify(row.resetGrowthMiB.all)}`);
   lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);
   for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   if (row.firstVisibleAccounting) {
@@ -403,6 +403,7 @@ function sessionText(row) {
     for (const u of a.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   }
   for (const u of row.units) lines.push(`  UNIT window ${u.window} · ${u.units} sends · ${f(u.hz, 2)}/s · ${f(u.ticksPerUnit, 3)} ticks/unit · occupied before send decision (0 through full) ${u.occupancy.join('/')}`);
+  if (row.total?.drawnPose) lines.push('  DRAWN TICKS ' + JSON.stringify(Object.fromEntries(Object.entries(row.total.drawnPose).map(([k, {long, ...v}]) => [k, v]))));
   if (row.total?.poseHold) lines.push('  PRESENTATION HOLD ' + JSON.stringify(row.total.poseHold));
   if (row.delivery) {
     lines.push('  WALL AT DRAWN POSE ' + JSON.stringify(row.delivery.wallAtPose));

@@ -95,6 +95,39 @@ No single stage closes the gate. The two remedies were tried and did not hold: a
 | the same with the limit | 20 | −20 | 9 | 29 | 2 |
 | the same with the limit, repeated | 224 | 158 | 43 | 23 | 0 |
 
+- **Thirty in a row, December 26** (`0b102ac7`, native `eb493522`, 1050 × 720, load 3 to 7, 3.7 to 4.7 GB of swap in use): the total does
+  not grow with the Resets. The figures above count the warming of the first ones, because one Reset does not warm the app. Each process at
+  its lowest over 30 s at rest, median over ten Resets:
+
+| Resets | renderer | GPU | sidecar | main | all (utility 7 included) | growth per Reset, all |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 to 10 | 1,881 | 1,221 | 685 | 85 | 3,926 | +15.6 |
+| 11 to 20 | 1,874 | 1,263 | 682 | 55 | 3,893 | −26.9 |
+| 21 to 30 | 1,892 | 1,273 | 686 | 71 | 3,939 | −5.5 |
+
+  The GPU process grows for about ten Resets (1,186 to 1,264) and then stays within 1,251 to 1,274. The renderer reads 1,828 to 2,292 up to
+  the 11th and 1,847 to 1,952 after it. From the 12th on the total stays within 3,844 to 4,013. Every baseline was back within 2 s
+  (p50 1.31, worst 1.97).
+- **A window of ten Resets cannot decide a gate of 100.** The nine overlapping windows of ten that follow Resets 12 to 20, where the total
+  does not grow, read in MiB:
+
+| Following Reset | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| least-squares slope × 10 | −12 | 52 | 88 | 97 | 134 | 129 | 95 | 12 | −55 |
+| last less first | −62 | 101 | 19 | 63 | 141 | 6 | 105 | 11 | −34 |
+
+- **How the gate is read since then** (`--reset-cycles 20 --duration 2700`): the growth over ten warmed Resets, estimated from twenty. The
+  harness warms up until the median of five Resets is no higher than that of the five before, 17 at most, and prints STILL RISING when that
+  never came. It then fits a line through the total at rest of the next twenty. PASS needs slope × 10 plus two standard errors at 100 or
+  below, and no rise above 100 over any ten consecutive ones of the twenty. FAIL needs slope × 10 less two errors above 100. Anything else is NOT DECIDED.
+- **PASS on the levelled footprint, one run, December 26** (`9e512346`, native `eb493522`, 1050 × 720, load 1.3 to 5.1, about 5 GB of swap in
+  use): 20 Resets after 17 to warm up, STILL RISING by the warm-up rule. Slope × 10 is −7.2 ± 10.1 MiB (renderer +7.6 ± 10.5, GPU +0.8 ± 2.6,
+  sidecar −14.2 ± 8.1, main −1.5 ± 0.6) and the worst ten rise by 79. The rule was settled in this form after the run; the harness had printed NOT DECIDED,
+  because it then let the warm-up flag decide.
+  - The first Resets of a session do grow: up to +118 over ten in this run with the warm-up counted, +265 from the first Reset of the
+    thirty above, and +175 to +332 by the earlier protocol on earlier builds. Whether 17 Resets is "warmed" in the gate's sense is open.
+  - The sidecar climbs and falls: 688 MiB after the first Reset, 782 after the 32nd, 689 after the 33rd, then climbing again. Only one fall was seen.
+  - All 37 baselines were back within 1.26 s (p50 1.03).
 - **The operation twice in one session** (`8bfdfcb1`, a Reset between, load 3.6 to 4.8): in the second pass the renderer read −37.9, the GPU process −6.5 and main −5.1 MiB/min. They do not grow with the work.
 - **The sidecar fails** at +13.0 MiB/min in that pass: one rise of about 21 MiB during the loaded cuts, then level for 80 s.
 

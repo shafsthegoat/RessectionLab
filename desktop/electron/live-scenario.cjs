@@ -204,6 +204,25 @@ function gestureSchedule(ms, {act = true, seed = 1, axialMmPerS = 5, netAdvanceM
 
 const round = n => n === null || n === undefined || !Number.isFinite(n) ? null : Math.round(n * 100) / 100;
 
+/** The picture's own advance: intervals between completed frames that drew a newer tick, over `ranges`. For each above 100 ms, how long
+ * the first newer pose had already been received when the picture showed it: `stalls` waited over 100 ms, in the others none had come. */
+function drawnPoses(drawn, poses, ranges) {
+  const steps = [], long = [], inside = (a, b) => ranges.some(([x, y]) => a >= x && b <= y);
+  let last = null, next = 0;
+  for (const [at, episode, tick, wall] of drawn) {
+    if (last && last.episode === episode && tick <= last.tick) continue;
+    if (last?.episode === episode && inside(last.at, at)) {
+      steps.push(at - last.at);
+      if (at - last.at > 100) {
+        while (next < poses.length && !(poses[next][1] === episode && poses[next][2] > last.tick)) next++;
+        long.push({at: round(at), ms: round(at - last.at), waitedMs: next < poses.length ? round(at - poses[next][0]) : null, ticks: [last.tick, tick], walls: [last.wall, wall]});
+      }
+    }
+    last = {at, episode, tick, wall};
+  }
+  return {intervals: steps.length, ms: stats(steps), over50: steps.filter(x => x > 50).length, over100: long.length, stalls: long.filter(x => x.waitedMs > 100).length, long};
+}
+
 /** Shown geometry age: for each fenced frame, how long the engine had already committed a newer geometry-changing
  * live state than the one whose geometry the frame shows (0 when the frame shows the newest). */
 function staleGeometry(trace, toRenderer) {
@@ -744,4 +763,4 @@ function sessionGateTable(gates, windows, {size = '', withoutProbe = null} = {})
 module.exports = {judgeDeepCut, worstWindows, sessionGateTable, SESSION_PACE, strokeSeconds, deepStrokeSeconds, cycleEstimateS, SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
   evaluateSessionGates, sessionGateText, GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
   memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
-  staleGeometry, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};
+  staleGeometry, drawnPoses, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};

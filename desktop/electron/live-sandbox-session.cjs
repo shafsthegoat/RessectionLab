@@ -25,7 +25,6 @@ async function sandboxSession(ctx) {
   // Without it the operation is the leaned way with no such reading.
   const retractor = process.argv.includes('--retractor') ? process.argv[process.argv.indexOf('--retractor') + 1] : null;
   if (process.argv.includes('--retractor') && !(operation && ['leaned', 'upright'].includes(retractor))) throw Error('--retractor leaned|upright goes with --operation');
-  if (retractor === 'upright') throw Error('the upright way has no handle angles yet');
   if (placesFrom && (JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession.retractor ?? null) !== retractor) throw Error('--places-from and --retractor name different ways');
   const knownPlaces = placesFrom ? JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession.places : null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
@@ -640,10 +639,11 @@ async function sandboxSession(ctx) {
   };
   /** --operation: a press cut when the hand card says it removed at least 1 mm3; how much it says, or 0. */
   const removedMm3 = text => Number(/Removed about ([\d.]+) mm/.exec(text ?? '')?.[1] ?? 0), cutMm3 = text => removedMm3(text) >= 1 ? removedMm3(text) : 0;
-  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleLowestDeg: -20, deepMm: 3.5, loadN: .01, openedMm2: 3, wideMm: 6, thickMm: 1, clearMm: .75},   // an operator's choices at this exposure, not laws
-    // Where the retractor's handle leans in the view, degrees from straight at the eye, and how far the wall is asked aside. Leaned: under the line of sight. Upright: nearly along the
-    // corridor, short of where the cutter's own handle leaned over A (28 right, 2 up), and drawn on until the card names a stop.
-    WAYS = {leaned: {rightDeg: 0, upDeg: -10, asideMm: 5}};
+  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleLowestDeg: -20, loadN: .01, openedMm2: 3, wideMm: 6, thickMm: 1, clearMm: .75},   // an operator's choices at this exposure, not laws
+    // Where the retractor's handle leans in the view, degrees from straight at the eye, how far under the place pointed at the blade is taken, and how far the wall is asked aside.
+    // Leaned: under the line of sight. Upright: nearly along the corridor, as the placement study found it (record 24), and drawn on until the card names a stop. There the arrow that draws
+    // the wall also takes the blade deeper, 0.3 mm a millimetre, so it starts less deep.
+    WAYS = {leaned: {rightDeg: 0, upDeg: -10, deepMm: 3.5, asideMm: 5}, upright: {rightDeg: 17.5, upDeg: -2.5, deepMm: 1.6, asideMm: 10}};
   /** --operation: a cavity long enough for the retractor's blade (6 mm) to lie along its wall. W and Space take the tip in, then it goes from side to side
    * with the arrow keys, a little deeper at each turn, in rows up the exposed strip, close enough together to leave no bridge between them. A row where the card says the cutter cannot cut is
    * left out. The rows lie where the picture shows the strip (`stripRows`); the hands' keys and the clock are all it uses besides. */
@@ -823,7 +823,7 @@ async function sandboxSession(ctx) {
             row.compares = row.fromFirst.mm <= .8 && row.fromFirst.deg <= 5;
           }
         }
-      } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; }
+      } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; row.touch ??= await card('Right', 'depth'); }
       note(`working space ${when}, ${place}:`, row.line ?? row.stopped ?? row.error, row.touch ?? '', row.fromFirst ? `${row.fromFirst.mm.toFixed(1)} mm and ${row.fromFirst.deg.toFixed(0)}° from the first reading` : '');
     }
   });
@@ -1047,9 +1047,9 @@ async function sandboxSession(ctx) {
                 if (Math.abs(from) > .1) await turnTool('left', 'KeyE', now_ => faceOff(now_) * from <= 0 || Math.abs(faceOff(now_)) < .04);
                 const turned = (await freshPose('left', 5000)).quaternion;
                 place.turned = {faceOffDeg: Math.asin(faceOff(turned)) * 180 / Math.PI, handle: handleLean(turned, cam)};
-                // Turned and leaned, the blade is no longer over the cavity: the arrow keys bring it to the line that ends 3.5 mm under the place first pointed at, moved clear of what
+                // Turned and leaned, the blade is no longer over the cavity: the arrow keys bring it to the line that ends under the place first pointed at, as deep as the way asks, moved clear of what
                 // the picture shows of vessels, dura, bone and flaps where such a line is found.
-                const under = siteState.entry.map((v, i) => v + BLADE.deepMm * cam.forward[i]), [toRight, toUp] = (place.moved = bladeMove(turned, under, cam)) ?? [0, 0];
+                const under = siteState.entry.map((v, i) => v + way.deepMm * cam.forward[i]), [toRight, toUp] = (place.moved = bladeMove(turned, under, cam)) ?? [0, 0];
                 const goal = under.map((v, i) => v + toRight * cam.right[i] + toUp * cam.up[i]), offLine = async () => {
                   const now_ = await freshPose('left', 5000), in_ = shaft(now_.quaternion), rest = sub3(goal, now_.position), mm = dot3(rest, cam.forward) / dot3(in_, cam.forward);
                   return {right: dot3(rest, cam.right) - mm * dot3(in_, cam.right), up: dot3(rest, cam.up) - mm * dot3(in_, cam.up), mm};
@@ -2019,7 +2019,28 @@ async function sandboxSession(ctx) {
     return result;
   };
 
-  // ---- ten warmed resets (--reset-cycles N): the same short scripted cut (step b) before each Reset, every process measured after each one ----
+  // ---- warmed resets (--reset-cycles N, 20 for the memory gate): the same short scripted cut (step b) before each Reset, every process measured after each one ----
+  // Warm: the footprint has stopped rising, the median of the last five Resets no higher than that of the five before. 17 at most fit in a
+  // session with the twenty; a run still rising then says so. Fewer than ten Resets are a diagnostic and take one to warm up.
+  const MOST_WARM_UPS = 17;
+  const median = v => { v.sort((a, b) => a - b); return (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2; };
+  const warmedUp = (rows, count) => {
+    const all = rows.slice(-10).map(r => r.lowest.all);
+    return count < 10 || (all.length === 10 && median(all.slice(5)) <= median(all.slice(0, 5)));
+  };
+  // Growth over ten Resets, from all the counted ones: least squares through each one's lowest at rest, and its standard error. Beside it the
+  // largest rise over ten consecutive ones, the last less the last warm-up, and the median of the second half less that of the first. On a level
+  // footprint a line through only ten Resets reads -55 to +134.
+  const growthOf = (warm, rows) => Object.fromEntries(Object.keys(warm).map(key => {
+    const v = rows.map(r => r.lowest[key]), n = v.length, mid = (n - 1) / 2, mean = v.reduce((a, y) => a + y, 0) / n;
+    const spread = v.reduce((a, _, x) => a + (x - mid) ** 2, 0), slope = v.reduce((a, y, x) => a + (x - mid) * y, 0) / spread;
+    const error = Math.sqrt(v.reduce((a, y, x) => a + (y - mean - slope * (x - mid)) ** 2, 0) / (n - 2) / spread);
+    return [key, Object.fromEntries(Object.entries({perTen: 10 * slope, error: 10 * error,
+      worstTen: n > 10 ? Math.max(...v.slice(10).map((y, i) => y - v[i])) : NaN, endLessStart: v.at(-1) - warm[key],
+      halves: median(v.slice(n >> 1)) - median(v.slice(0, n >> 1))}).map(([name, value]) => [name, Math.round(value * 10) / 10]))];
+  }));
+  // The gate: at most 100 MiB over ten warmed Resets. The counted ones show whether the footprint still rises; the warm-up's flag is printed beside it.
+  const resetVerdict = ({perTen, error, worstTen}) => perTen + 2 * error <= 100 && worstTen <= 100 ? 'PASS' : perTen - 2 * error > 100 ? 'FAIL' : 'NOT DECIDED';
   // Sampling every process synchronously stopped the Electron relay
   // (including install credits) for the full duration of each sample.
   const footprint = require('node:util').promisify(require('node:child_process').execFile);
@@ -2055,9 +2076,10 @@ async function sandboxSession(ctx) {
     siteState.A0 = await pose('right');
     const still = async name => (await shot?.(name).catch(() => null))?.field ?? null;
     out.resetStills = {baseline: await still('reset-baseline')};
-    for (let i = 0; i <= count; i++) {          // cycle 0 is the warm-up: its growth is not counted
+    let warm = null;          // the last warm-up: growth counts from it
+    for (let i = 0; !warm || i <= warm.cycle + count; i++) {
       guard();
-      const row = {cycle: i, warmUp: i === 0};
+      const row = {cycle: i, warmUp: !warm};
       try {
         await stepB(spec);
         row.holdN = (await stepC(spec))?.holdN ?? null;
@@ -2072,29 +2094,37 @@ async function sandboxSession(ctx) {
       await delay_(2500);
       await sampling;
       row.footprint = await processFootprints();
-      // What the Resets retained: each process at its lowest over the same 40 s at rest after the warm-up and after the last one, so a heap
-      // that collects on its own is not read at the top of its climb.
-      if (i === 0 || i === count) for (let k = 0; k < 8; k++) {
+      // Each process at its lowest over 30 s at rest, so a heap that collects on its own is not read at the top of its climb.
+      for (let k = 0; k < 6; k++) {
         await delay_(5000);
         const rest = await processFootprints();
-        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB').map(([key, v]) => [key, Math.min(v, row.lowest?.[key] ?? Infinity)]));
+        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB').map(([key, v]) => [key, Math.min(v ?? Infinity, row.lowest?.[key] ?? Infinity)]));
       }
+      row.lowest.all = Object.values(row.lowest).reduce((a, v) => a + v, 0);
+      row.load = loadavg()[0];
       row.workingSet = appMetrics();
       row.retained = await retained();
+      out.resetCycles.push(row);
+      let ends = !!warm && i === warm.cycle + count;          // of the warm-up, or of the count
+      if (!warm) {
+        const rising = !warmedUp(out.resetCycles, count);
+        if (!rising || i + 1 === MOST_WARM_UPS) { ends = true; warm = row; out.resetWarmUps = i + 1; out.resetStillRising = rising; }
+      }
       // Snapshotting forces collection. Only a separate diagnostic run may do this.
-      if (ctx.heapSnapshot && (i === 0 || i === count)) {
+      if (ctx.heapSnapshot && ends) {
         out.heapDiagnostics = true;
         out.indicative = true;
         await ctx.heapSnapshot(i);
       }
-      if (i === 0 || i === count) out.resetStills[i] = await still('reset-' + i);
-      out.resetCycles.push(row);
+      if (ends) out.resetStills[i] = await still('reset-' + i);
       note('reset-cycle', i, row.error ?? `visible ${Math.round(row.resetToVisibleMs)} ms, footprint ${row.footprint.sumMiB} MiB`);
       persist(out);
     }
-    const [first, last] = [out.resetCycles[0].lowest, out.resetCycles.at(-1).lowest];
-    out.resetRetainedMiB = Object.fromEntries(Object.keys(last).map(key => [key, Math.round((last[key] - first[key]) * 10) / 10]));
-    note('ten Resets retained, MiB', out.resetRetainedMiB);
+    out.resetGrowthMiB = growthOf(warm.lowest, out.resetCycles.slice(-count));
+    const {perTen, error, worstTen, endLessStart, halves} = out.resetGrowthMiB.all;
+    out.resetVerdict = resetVerdict(out.resetGrowthMiB.all);
+    note(`${out.resetVerdict} reset memory: ${perTen} ± ${error} MiB over ten Resets, worst ten ${worstTen} (gate 100, the first at two errors), from ${count} after ${out.resetWarmUps} to warm up${out.resetStillRising ? ' (STILL RISING)' : ''}; last less warm-up ${endLessStart}, medians of the halves ${halves}`);
+    for (const [key, growth] of Object.entries(out.resetGrowthMiB)) note('reset memory', key, growth);
   };
 
   // ---- run ----
@@ -2256,7 +2286,7 @@ async function sandboxSession(ctx) {
     clearInterval(pageTimer);
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
-    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,drawn:s.drawn,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
     let archived;
     if (pages) {
       const {EpisodeResponseMeter} = await import('../src/surgical-episode.ts');
@@ -2287,6 +2317,8 @@ async function sandboxSession(ctx) {
     // POSE waited for its geometry, and how long each released POSE waited.
     { const waits = (trace.poseHolds ?? []).map(r => r[3]).filter(Number.isFinite).sort((a, b) => a - b), q = p => waits.length ? waits[Math.min(waits.length - 1, Math.ceil(p * waits.length) - 1)] : null;
       out.total.poseHold = {frames: (trace.held ?? []).length, of: trace.fences.length, released: waits.length, heldMs: {p50: q(.5), p95: q(.95), max: q(1)}}; }
+    const cutting = out.phases.filter(p => p.start >= t0 && ['cut', 'hold-cut'].includes(p.phase)).map(p => [p.start, p.end]);
+    out.total.drawnPose = {session: scenarioLib.drawnPoses(trace.drawn, trace.poses, [[t0, t1]]), cutting: scenarioLib.drawnPoses(trace.drawn, trace.poses, cutting)};
     out.backlog = metricsLib.backlogTrend(out.windows);
     out.memorySamples = memory;
     // Retained growth is the trend of the physical footprint's low points between collections. The working set also moves with what the
