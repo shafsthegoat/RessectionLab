@@ -1,5 +1,9 @@
 #include "fluid.hpp"
 
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+#include <intrin.h>
+#include <immintrin.h>
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -96,7 +100,14 @@ Quanta split(std::int64_t amount, const Quanta& from) {
         if (from[s] == total) { out[s] = amount; return out; }
     std::int64_t given = 0;
     for (int s = 0; s < SPECIES; ++s) {
+#if defined(_MSC_VER) && defined(_M_X64) && !defined(__clang__)
+        // The product needs 128 bits, but the quotient is bounded by amount.
+        std::int64_t high, remainder;
+        const auto low = _mul128(amount, from[s], &high);
+        out[s] = _div128(high, low, total, &remainder);
+#else
         out[s] = static_cast<std::int64_t>((static_cast<__int128>(amount) * from[s]) / total);
+#endif
         given += out[s];
     }
     for (int s = 0; s < SPECIES && given < amount; ++s)

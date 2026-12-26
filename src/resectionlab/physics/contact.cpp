@@ -1314,7 +1314,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     }
     const auto& centres = scan.centres;
     auto& pool = soft.pool();
-    constexpr std::size_t CHUNK = 256;
+    static constexpr std::size_t CHUNK = 256;
     const auto tasks = [](std::size_t n) { return (n + CHUNK - 1) / CHUNK; };
     const auto deform = [&](const Vec3* src, Vec3* dst, std::size_t count) {
         if (copySamples_) {

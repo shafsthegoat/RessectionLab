@@ -19,6 +19,7 @@
 #include <unistd.h>
 #elif defined(_WIN32)
 #pragma comment(lib, "winmm")
+extern "C" __declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
 extern "C" __declspec(dllimport) unsigned __stdcall timeBeginPeriod(unsigned);  // windows.h would bring its macros
 #endif
 
@@ -33,6 +34,8 @@ std::uint64_t os_thread_id() {
     return id;
 #elif defined(__linux__)
     return static_cast<std::uint64_t>(::syscall(SYS_gettid));
+#elif defined(_WIN32)
+    return static_cast<std::uint64_t>(::GetCurrentThreadId());
 #else
     return 0;
 #endif

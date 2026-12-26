@@ -571,7 +571,8 @@ class BinaryTransfers:
             if not destination.exists():
                 with destination.open("xb") as output:
                     output.write(content)
-                destination.chmod(0o400)
+                if os.name != 'nt':  # Windows cannot delete a read-only file
+                    destination.chmod(0o400)
             self._entries[key] = {
                 "path": str(destination), "dtype": converted.dtype.name,
                 "shape": list(converted.shape), "byteOrder": "little", "order": "C",

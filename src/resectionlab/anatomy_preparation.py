@@ -448,7 +448,7 @@ def prepared_source(collection, start, sha256):
     scan = next((row for row in collection.document["series"]
                  if row["id"] == collection.document.get("reference_series")), {})
     label = str(scan.get("label") or scan.get("modality") or "Source imaging")[:256]
-    return {"studyRoot": str(collection.root), "start": str(start.relative_to(collection.root)),
+    return {"studyRoot": str(collection.root), "start": start.relative_to(collection.root).as_posix(),
             "sha256": sha256, "scanLabel": label}
 
 

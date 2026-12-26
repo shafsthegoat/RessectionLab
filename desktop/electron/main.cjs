@@ -29,7 +29,7 @@ const { CaseLibrarySelection } = require('./case-library-selection.cjs');
 const { SurgicalEpisodeIpc } = require('./surgical-episode-ipc.cjs');
 
 // A Windows laptop otherwise gives the window its integrated GPU.
-if (process.platform === 'win32') app.commandLine.appendSwitch('force_high_performance_gpu');
+if (process.platform === 'win32') app.commandLine?.appendSwitch('force_high_performance_gpu');
 
 let log = message => process.stderr.write(String(message) + '\n');
 let window;

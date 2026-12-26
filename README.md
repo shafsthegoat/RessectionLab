@@ -174,8 +174,8 @@ the [developer guide](docs/developer-guide.md#evidence-and-interpretation).
 
 ## Local development
 
-Tested on Apple Silicon with Python 3.12 and Node with pnpm. Windows support is
-new and has not run on a Windows machine yet.
+Tested with Python 3.12 and Node with pnpm on Apple Silicon and on Windows 11
+with a GTX 1070 Ti.
 
 ```sh
 python3.12 -m venv .venv
