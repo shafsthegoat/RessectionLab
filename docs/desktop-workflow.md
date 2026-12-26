@@ -717,6 +717,10 @@ compare display surfaces at the same camera and engine state. Inspect a legend
 entry or double-click a surface for its layer and linked source coordinates.
 An entry's swatch is the colour its surface is drawn in; the smaller **slices**
 swatch is the label's colour on the MRI slices.
+**Cut face colours, by model label** names the colours a cut leaves (white matter,
+grey matter, tumour rim or core, vessel, as the case has them), with *estimated*
+on an estimated tumour label or vessel. A colour is the head model's label of the
+tissue at that face. It does not say what was removed or whether tumour remains.
 On the historical UCSF preparation the violet source label is supplied contrast
 enhancement. Magenta on the MRI slices identifies the experimental vesselFM
 estimate. The microscope shows that estimate in muted rose with a separate

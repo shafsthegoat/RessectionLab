@@ -332,7 +332,8 @@ count and pick:
   is the tissue at the cut (`cavityTissue.ts`): each class (grey matter, white matter, tumour rim, tumour
   core, vessel) is a smoothed indicator of the engine labels (σ 0.8 cell, which removes a 1 mm label
   staircase), read 0.35 cell inside the wall and sharpened about its half level, so a boundary lies where
-  the label boundary lies and is about 0.4 mm wide (`CAVITY_TUMOUR_PROVENANCE`). The wall casts no shadow (a narrow pit
+  the label boundary lies and is about 0.4 mm wide (`CAVITY_TUMOUR_PROVENANCE`). The Layers legend lists these colours for the classes
+  the case has (`cutFaceKey`). The wall casts no shadow (a narrow pit
   self-shadowed into dark seams); its depth term shades it.
 - The dura is also withheld where the engine's *current* occupancy holds nothing
   (`VacancyClip`; brain surfaces keep only its under-pia rule, the cavity field

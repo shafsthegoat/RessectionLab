@@ -4,6 +4,8 @@ import type {Point3} from './coordinates.ts';
 import {layerAppearance} from './workspaceSettings.ts';
 import type {ViewerWorkspaceSettings} from './workspaceSettings.ts';
 import {operativeSurfaceStyle} from './operativeMaterial.ts';
+import {TISSUE_CLASSES, WALL_TISSUE_SRGB, wallTissueOf} from './cavityTissue.ts';
+import type {WallTissue} from './cavityTissue.ts';
 
 function object(value:unknown):Record<string,unknown> {
   return value && typeof value==='object' && !Array.isArray(value) ? value as Record<string,unknown> : {};
@@ -37,6 +39,20 @@ export function operativeLegend(scene:SurgicalView['scene'],settings:ViewerWorks
       series:text(acquisition?.modality)??text(layer?.source_series),sampling:text(record.sampling),
       sourceColor:color,fieldColor:operativeSurfaceStyle(drawn,settings)?.color??color,
       registeredAffine:record.registeredAffine,shape:object(record.sourceArray).shape};
+  });
+}
+
+const cutFaceWords:Record<WallTissue,string>={white:'white matter',grey:'grey matter',rim:'tumour rim',core:'tumour core',vessel:'vessel'};
+
+/** What the colours of a cut face mean: the classes this case's labels can paint a cut wall with, in the wall's own colours (`cavityTissue.ts`). A colour is
+ * the model's label of the tissue at that face. The tumour label and a vessel say estimated where every layer of the class is an estimate, as the hand cards do. */
+export function cutFaceKey(regions:ReadonlyArray<{name:string;material:string}>,layers:ReadonlyArray<{name:string;provenance?:string}>=[]) {
+  return TISSUE_CLASSES.flatMap(tissue=>{
+    const members=regions.filter(region=>wallTissueOf(region.name,region.material)===tissue);
+    if(!members.length)return [];
+    const estimated=(tissue==='rim'||tissue==='core'||tissue==='vessel')&&
+      members.every(region=>layers.find(layer=>layer.name===region.name)?.provenance==='estimated');
+    return [{tissue,words:(estimated?'estimated ':'')+cutFaceWords[tissue],color:WALL_TISSUE_SRGB[tissue]}];
   });
 }
 
