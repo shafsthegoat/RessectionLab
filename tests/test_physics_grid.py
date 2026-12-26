@@ -279,10 +279,11 @@ def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
     # The registered pia over the block, for the wall the engine builds itself (physics/wall.hpp) and for the page's. The
     # patient's grid is oblique: both take the sheet from RAS to voxels in their own code.
     affine = [[.96, -.28, 0., 12.5], [.28, .96, 0., -31.7], [0., 0., 1., 4.1]]
-    ras = np.array([[0, 0, 6], [14, 0, 6], [14, 13, 6], [0, 13, 6]]) @ np.array(affine)[:, :3].T + np.array(affine)[:, 3]
+    ras = np.array([[-1, -1, 6], [15, -1, 6], [15, 14, 6], [-1, 14, 6]]) @ np.array(affine)[:, :3].T + np.array(affine)[:, 3]
     pial = dict(positions=ras.tolist(), normals=[[0, 0, 1]]*4, triangles=[[0, 1, 2], [0, 2, 3]])
     cavity = native.CavityWall(labels, affine, .001, [1, 2], [1, 2], [(1, 1), (2, 2)], *(
         np.array(pial[key], kind) for key, kind in (('positions', np.float32), ('normals', np.float32), ('triangles', np.uint32))))
+    assert cavity.fits(labels.shape) and not cavity.fits((400, 400, 400))   # sample indices are 32 bits wide
     builds = []
 
     def body(record):
@@ -290,8 +291,9 @@ def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
         return base64.b64encode(section[16:16+int.from_bytes(section[4:8], 'little')]).decode()
 
     # Overlapping, then crossing cuts. The second donor cannot erase a nearer first donor. After the Reset, a cut that
-    # leaves one wall tile a vertex and no triangle.
-    for revision, (a, b, y, radius) in enumerate([(5, 5, 7, 2.42), (8, 8, 7, 2.35), (4, 10, 8, 1.9), (0, 0, 0, 0), (4, 4, 7.5, 2.2)], 1):
+    # leaves one wall tile a vertex and no triangle, and one at each x face of the grid, where a sample's neighbour is no cell.
+    for revision, (a, b, y, radius) in enumerate([(5, 5, 7, 2.42), (8, 8, 7, 2.35), (4, 10, 8, 1.9), (0, 0, 0, 0), (4, 4, 7.5, 2.2),
+                                                  (0, 4, 7.5, .7), (10, 14, 7.5, 1.3)], 1):
         if radius:
             world.grid.clear_solid(dict(kind='capsule', a=[a, y, 5.2], b=[b, y, 5.2], radius=radius),
                                    ['soft_tissue', 'tumor'])

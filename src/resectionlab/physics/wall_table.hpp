@@ -43,7 +43,6 @@ public:
         if (size_) std::fill(values_.begin(), values_.end(), -1);
         size_ = 0;
     }
-    std::size_t size() const { return size_; }
 
 private:
     std::size_t slot(Key key) const {
@@ -100,6 +99,9 @@ inline double hypot3(double a, double b, double c) {
     }
     return std::sqrt(sum) * m;
 }
+
+// Math.floor(a / b) for b > 0.
+inline int floor_div(int a, int b) { return a / b - (a % b < 0); }
 
 // Math.round: halves go up.
 inline double js_round(double x) {

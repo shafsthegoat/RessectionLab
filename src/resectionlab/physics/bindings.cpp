@@ -1328,6 +1328,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def(py::init<CavityWall::Labels, const std::array<std::array<double, 4>, 3>&, double, std::vector<int>, std::vector<int>, const std::vector<std::pair<int, int>>&,
                       const CavityWall::Floats&, const CavityWall::Floats&, CavityWall::Triangles>(),
              "labels"_a, "affine"_a, "quantumMm"_a, "pialLabels"_a, "brainLabels"_a, "tissues"_a, "positions"_a, "normals"_a, "triangles"_a)
+        .def_static("fits", &wall::Wall::fits, "shape"_a)
         .def("build", &CavityWall::build, "keys"_a, "rows"_a, "dropped"_a)
         .def("restart", [](CavityWall& w) { w.wall->restart(); });
 

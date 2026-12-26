@@ -359,7 +359,7 @@ The body is little endian: i32 version (1), reset, rim, 17 counts, 5 numbers of 
 columns and their lengths, then the columns, each padded to four bytes. [`wall.cpp`](../src/resectionlab/physics/wall.cpp)
 (`columns`, `wall_record`) gives their order and [`nativeWallRecord.ts`](../desktop/src/viewer/nativeWallRecord.ts) reads
 them. It holds the tiles and clip cells that changed since the unit before and the rims' new slots. A unit whose
-predecessor had no wall rows starts anew (`reset`). A page that missed a unit, or draws scalp, bone or dura cuts, builds
+FIELD 6 record is FULL, or whose predecessor had no wall rows, starts anew (`reset`). A page that missed a unit, or draws scalp, bone or dura cuts, builds
 from FIELD 6 until the next `reset`.
 
 ### Preparation and reader backpressure

@@ -50,7 +50,7 @@ struct WallCounts {
 // What changed since the build before. Tile arrays are one after another in the order of `tiles`.
 struct WallBuild {
     struct Tile {
-        std::int32_t key = 0, vertices = 0, nodes = 0, triangles = 0;   // no triangles: the tile is gone
+        std::int32_t key = 0, vertices = 0, nodes = 0, triangles = 0;   // no vertices: the tile is gone
     };
     struct Vertices {
         std::vector<float> positions, normals, vertexWeights, nodePositions, tint, tissue, depth;
@@ -79,6 +79,7 @@ std::vector<std::uint8_t> wall_record(const WallBuild& build);
 class Wall {
 public:
     explicit Wall(const WallScene& scene);
+    static bool fits(const std::array<int, 3>& shape);   // a sample's index, one step off the grid too, is an int
     void restart();   // no rows again; the scene's own tables stay
     // Row edits in the order of the record: dropped cells, then rows set. A negative key is a gap row.
     void stage(const std::int32_t* keys, const std::uint32_t* rows, std::size_t count, const std::int32_t* dropped, std::size_t drops);
@@ -97,15 +98,15 @@ private:
         void take(Field& field, std::vector<std::int32_t>& cubes);
         bool matches(const Field& field, const std::vector<std::int32_t>& cubes) const;
     };
-    std::array<int, 3> point(int cell) const { return {cell / plane_, cell / shape_[2] % shape_[1], cell % shape_[2]}; }
+    // A step off the grid's x faces gives a cell outside it: the page's arithmetic, and no brain.
+    std::array<int, 3> point(int cell) const { return {floor_div(cell, plane_), floor_div(cell, shape_[2]) % shape_[1], cell % shape_[2]}; }
     int id(int x, int y, int z) const { return (x * shape_[1] + y) * shape_[2] + z; }
     const Cell* find(int cell) const {
         const int at = cellAt_.get(cell);
         return at < 0 ? nullptr : &cells_[at];
     }
     Cell& cell(int id);
-    bool brain(int cell) const { return brain_[labels_[cell]] != 0; }
-    bool drawn(int cell) const;
+    bool brain(int cell) const { return cell >= 0 && cell < shape_[0] * plane_ && brain_[labels_[cell]] != 0; }
     bool gap(int cell) const;
     Bytes gap_front(int cell) const;
     void update(int key, const std::uint32_t* row);
@@ -146,7 +147,6 @@ private:
     };
     std::vector<Boundary> boundary_;
     struct Live {
-        int key = 0;
         std::unique_ptr<Stencil> stencil;
         TissueTable tissue;
     };

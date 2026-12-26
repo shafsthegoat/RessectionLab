@@ -4,6 +4,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <stdexcept>
 
 namespace resectionlab::physics::wall {
 namespace {
@@ -138,12 +139,15 @@ VoxelPia voxel_pia(const std::array<std::array<double, 4>, 3>& m, const float* p
     return out;
 }
 
+bool Wall::fits(const std::array<int, 3>& s) { return 16. * s[1] * s[2] * (4. * s[0] + 1.) <= std::numeric_limits<int>::max(); }
+
 Wall::Wall(const WallScene& scene)
     : shape_(scene.shape), plane_(scene.shape[1] * scene.shape[2]), spacing_(scene.spacing), quantum_(scene.quantum),
       half_(scene.quantum * 127.), labels_(scene.labels), pial_(65536), brain_(65536),
-      depth_(scene.positions, scene.normals, scene.vertices, scene.triangles, scene.faces),
+      depth_(scene.positions, scene.normals, scene.triangles, scene.faces),
       tissue_(scene.labels, scene.shape, scene.tissues), rimBuilder_(pia_, depth_, scene.shape, scene.spacing),
       edge_(8 * POINTS), node_(POINTS), slopes_(3 * POINTS), sloped_(POINTS) {
+    if (!fits(shape_)) throw std::invalid_argument("PHYSICS_SCENE_INVALID: grid too large for the cavity wall");
     for (const int label : scene.pialLabels) pial_[label] = 1;
     for (const int label : scene.brainLabels) brain_[label] = 1;
     for (int v = -128; v < 128; ++v) distance_[v + 128] = static_cast<float>(v * quantum_);
@@ -175,10 +179,6 @@ Wall::Cell& Wall::cell(int id) {
         cellAt_.set(id, at);
     }
     return cells_[at];
-}
-bool Wall::drawn(int cell) const {
-    const Cell* c = find(cell);
-    return (c && c->row) || brain(cell);
 }
 bool Wall::gap(int cell) const {
     const int at = gapAt_.get(cell);
@@ -291,8 +291,8 @@ const std::int8_t* Wall::front(int cell) {
 // face, tissue the engine holds or gap no tool has touched. Returns the fronts with the other samples cut.
 std::vector<std::pair<int, Bytes>> Wall::leftovers() {
     const int nz = shape_[2], X = 16 * plane_, Y = 4 * nz, steps[7] = {0, 1, -1, Y, -Y, X, -X};
-    const auto cell_of = [&](int i) { return id((i / X) >> 2, i / Y % (4 * shape_[1]) >> 2, i % Y >> 2); };
-    const auto bit_of = [&](int i) { return ((i / X & 3) * 4 + (i / Y & 3)) * 4 + (i % Y & 3); };
+    const auto cell_of = [&](int i) { return id(floor_div(i, X) >> 2, floor_div(i, Y) % (4 * shape_[1]) >> 2, i % Y >> 2); };
+    const auto bit_of = [&](int i) { return ((floor_div(i, X) & 3) * 4 + (floor_div(i, Y) & 3)) * 4 + (i % Y & 3); };
     const auto beyond = [&](int cell, int k) {
         const std::int8_t* p = rest_pia(cell);
         return p && p[k] <= 0;

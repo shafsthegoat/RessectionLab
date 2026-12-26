@@ -253,7 +253,7 @@ struct PialDepth::Tree {
     }
 };
 
-PialDepth::PialDepth(const float* positions, const float* normals, std::size_t, const std::uint32_t* triangles, std::size_t faces)
+PialDepth::PialDepth(const float* positions, const float* normals, const std::uint32_t* triangles, std::size_t faces)
     : tree_(new Tree(positions, normals, triangles, faces)) {}
 PialDepth::~PialDepth() = default;
 
@@ -276,18 +276,13 @@ double PialDepth::depth(double x, double y, double z, double reach) const {
     return first->side * std::sqrt(s.distance2);
 }
 
-void PialDepth::in_box(const double lo[3], const double hi[3], std::vector<std::uint32_t>& vertices, std::vector<std::uint32_t>& faces) const {
-    vertices.clear();
+void PialDepth::in_box(const double lo[3], const double hi[3], std::vector<std::uint32_t>& faces) const {
     faces.clear();
     tree_->collect(0, lo, hi, faces);
     std::sort(faces.begin(), faces.end());
-    vertices.reserve(3 * faces.size());
-    for (const std::uint32_t f : faces) vertices.insert(vertices.end(), tree_->triangles + 3 * std::size_t(f), tree_->triangles + 3 * std::size_t(f) + 3);
-    std::sort(vertices.begin(), vertices.end());
-    vertices.erase(std::unique(vertices.begin(), vertices.end()), vertices.end());
 }
 
-// ---- parcel 2: tissue attributes ----
+// ---- tissue attributes ----
 
 namespace {
 
@@ -403,8 +398,8 @@ TissueField::TissueField(const std::uint16_t* labels, std::array<int, 3> shape, 
 TissueField::~TissueField() = default;
 
 // A row is reused when its position and normal have the same six words as a row of the last call. The hash only selects a starting slot, so it can
-// change neither a value nor the count.
-int TissueTable::update(TissueField& field, const float* positions, const float* normals, std::size_t count, std::vector<float>& tint, std::vector<float>& tissue) {
+// change no value.
+void TissueTable::update(TissueField& field, const float* positions, const float* normals, std::size_t count, std::vector<float>& tint, std::vector<float>& tissue) {
     tint.resize(3 * count);
     tissue.resize(4 * count);
     const auto key_of = [&](std::size_t v, std::int32_t key[6]) {
@@ -417,7 +412,6 @@ int TissueTable::update(TissueField& field, const float* positions, const float*
         }
         return std::size_t(h ^ (h >> 16));
     };
-    int hits = 0;
     std::int32_t key[6];
     for (std::size_t v = 0; v < count; v++) {
         const float* found = nullptr;
@@ -430,7 +424,6 @@ int TissueTable::update(TissueField& field, const float* positions, const float*
         }
         float *rgb = &tint[3 * v], *classes = &tissue[4 * v];
         if (found) {
-            hits++;
             std::copy_n(found, 3, rgb);
             std::copy_n(found + 3, 4, classes);
             continue;
@@ -463,10 +456,9 @@ int TissueTable::update(TissueField& field, const float* positions, const float*
         std::copy_n(&tint[3 * v], 3, &values_[7 * v]);
         std::copy_n(&tissue[4 * v], 4, &values_[7 * v + 3]);
     }
-    return hits;
 }
 
-// ---- parcel 3: rim slot order ----
+// ---- rim slot order ----
 
 // Payload rows keep their slot while the weld renumbers the vertices. A hash only selects a candidate, every word is then compared (so -0 and 0
 // differ); the slots of lost rows are free only for the next call. The hash and its probing decide which copy of a coincident row owns which slot.

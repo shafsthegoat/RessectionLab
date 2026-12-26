@@ -229,12 +229,14 @@ class _WallSheets:
 
 def _cavity_wall(session, engine, metadata):
     """The builder of the cavity wall the page draws (``physics/wall.hpp``), or None where the page has to build its own:
-    without gap rows, or without the registered pia it was given. A Reset takes the last one up again."""
+    without gap rows, without the registered pia it was given, or on a grid too large for the builder's indices. A Reset
+    takes the last one up again."""
     from .surgical_pial_boundary import PROPERTY
     from .surgical_source_surfaces import VIEWER_PIA
     digests = (engine.scene.properties.get(PROPERTY) or {}).get('digests') or {}
     key = digests.get('positions'), digests.get('triangles')
-    if key not in VIEWER_PIA or not (metadata.get('nativeCutFront') and metadata.get('nativeGapRows')):
+    if (key not in VIEWER_PIA or not (metadata.get('nativeCutFront') and metadata.get('nativeGapRows')) or
+            not physics_world.module().CavityWall.fits(engine.scene.labels.shape)):
         return None
     held = session.__dict__.get('native_cavity_wall')
     if held is None or held[0] != key or held[1] is not engine.scene.labels:

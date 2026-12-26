@@ -142,7 +142,7 @@ private:
     std::vector<std::vector<std::int32_t>> pialLoops_;
     std::vector<std::pair<const Walk*, std::size_t>> spanAt_;
     bool spansReady_ = false;
-    std::vector<std::uint32_t> boxVertices_, boxFaces_;
+    std::vector<std::uint32_t> boxFaces_;
 };
 
 }  // namespace resectionlab::physics::wall

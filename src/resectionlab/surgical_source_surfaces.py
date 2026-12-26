@@ -41,6 +41,8 @@ from scipy import ndimage, sparse
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from . import reference_paths
+
 SCHEMA = 'resectionlab.operative-source-surfaces.v1'
 ASSET_NAME = 'operative-source-surfaces.npz'
 HEADER_KEY = 'header.json'
@@ -1665,8 +1667,9 @@ def bridge_result(case, *, encode, case_path=None, asset_path=None, check=lambda
             return unavailable('SOURCE_PIAL_BOUNDARY_UNKNOWN', 'Source pia differs from the rehearsal contact surface')
         asset['header']['pialContactBound'] = True
         VIEWER_PIA.clear()
-        VIEWER_PIA[digests['positions'], digests['triangles']] = (
-            grid['affine'], *(asset['arrays'][keys[name]] for name in ('positions', 'normals', 'triangles')))
+        if reference_paths.use_reference('episode-engine-wall'):   # held for the engine's wall only: 12 MiB on the recorded head
+            VIEWER_PIA[digests['positions'], digests['triangles']] = (
+                grid['affine'], *(asset['arrays'][keys[name]] for name in ('positions', 'normals', 'triangles')))
     check()
     arrays = {}
     for key, value in sorted(asset['arrays'].items()):

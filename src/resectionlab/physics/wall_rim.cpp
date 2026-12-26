@@ -582,7 +582,7 @@ void RimBuilder::patch(const Field& field, RimState& state, RimSurface& surface)
         lo[a] = double(field.g0[a]) / SAMPLES - .5;
         hi[a] = double(field.g0[a] + field.size[a]) / SAMPLES - .5;
     }
-    depth_.in_box(lo, hi, boxVertices_, boxFaces_);
+    depth_.in_box(lo, hi, boxFaces_);
     std::vector<std::int32_t> global;
     for (const std::uint32_t id : boxFaces_) {
         const int f = static_cast<int>(id);
