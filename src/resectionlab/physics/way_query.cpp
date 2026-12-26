@@ -61,8 +61,9 @@ double rows_gap(const Rows& a, const Rows& b) {
     return best;
 }
 
-// A posed tool as contact stops it: its capsules, its flat tube as the capsule inside it, and the points of the tube's rim (``physics_clearance._tool_solid``).
-constexpr int RIM_POINTS = 24;
+// A posed tool as contact stops it: its capsules, its flat tube as the capsule inside it, and rings of points on the tube's flat face (``physics_clearance._tool_solid``).
+constexpr int FACE_POINTS = 24;
+constexpr std::array<double, 3> FACE_RINGS{1., .75, .5};
 Rows solid(const ToolShape& shape, const Pose& pose, double aperture, bool capsules_only) {
     Rows rows = posed(shape, pose, aperture);
     if (shape.flatTube && !capsules_only) {
@@ -73,11 +74,12 @@ Rows solid(const ToolShape& shape, const Pose& pose, double aperture, bool capsu
         rows.push_back({tube.start, tube.end - u * std::min(tube.outerRadius, .5 * length), tube.outerRadius});
         const Vec3 off = cross(u, std::fabs(u.x) < .9 ? Vec3{1., 0., 0.} : Vec3{0., 1., 0.});
         const Vec3 side = off * (1. / norm(off)), over = cross(u, side);
-        for (int i = 0; i < RIM_POINTS; ++i) {
-            const double turn = 2. * 3.14159265358979323846 * i / RIM_POINTS;
-            const Vec3 rim = tube.end + (side * std::cos(turn) + over * std::sin(turn)) * tube.outerRadius;
-            rows.push_back({rim, rim, 0.});
-        }
+        for (const double share : FACE_RINGS)
+            for (int i = 0; i < FACE_POINTS; ++i) {
+                const double turn = 2. * 3.14159265358979323846 * i / FACE_POINTS;
+                const Vec3 point = tube.end + (side * std::cos(turn) + over * std::sin(turn)) * (tube.outerRadius * share);
+                rows.push_back({point, point, 0.});
+            }
     }
     return rows;
 }

@@ -374,14 +374,16 @@ TOUCH_SKIN_MM = .6
 TIP_MM = 3.
 
 
-# Points on the rim of a flat tip: the rim lies at most .009 mm outside the chord between two of them at a radius of 1 mm.
-RIM_POINTS = 24
+# Points on each ring that stands for the flat face of a tip, and the rings' shares of its radius: the first is the rim, which lies at most .009 mm outside the
+# chord between two of its points at a radius of 1 mm; within the last the round end lies less than .14 mm behind the face.
+FACE_POINTS = 24
+FACE_RINGS = (1., .75, .5)
 
 
 def _tool_solid(posed):
     """The posed capsules, and the CUSA's solid flat tube (kept apart from them by the world) as a capsule inside it. The capsule reaches back to the tube's
-    start, where its round end lies in the shaft, so the tool has no waist there. Its other end leaves out the rim of the flat face, up to .41 mm from it: the
-    rim's points join as rows of no radius, which count in the gap to another tool (``rows_gap``). The sample queries skip them: a sample in the corner left out
+    start, where its round end lies in the shaft, so the tool has no waist there. Its other end leaves out the flat face, up to .41 mm at the rim: rings of
+    points on the face join as rows of no radius, which count in the gap to another tool (``rows_gap``). The sample queries skip them: a sample in the corner left out
     is less than .3 mm deep, inside both tolerances. ``way_query.cpp`` builds the same rows."""
     rows = np.asarray(posed['capsules'], float).reshape(-1, 7)
     tube = posed.get('flatTube')
@@ -389,10 +391,11 @@ def _tool_solid(posed):
         start, end, radius = np.asarray(tube['start'], float), np.asarray(tube['end'], float), float(tube['outerRadius'])
         axis = _unit(end - start)
         side = _unit(np.cross(axis, [1., 0., 0.] if abs(axis[0]) < .9 else [0., 1., 0.]))
-        turn = 2. * math.pi * np.arange(RIM_POINTS)[:, None] / RIM_POINTS
-        rim = end + radius * (np.cos(turn) * side + np.sin(turn) * np.cross(axis, side))
+        turn = 2. * math.pi * np.arange(FACE_POINTS)[:, None] / FACE_POINTS
+        rim = radius * (np.cos(turn) * side + np.sin(turn) * np.cross(axis, side))
+        face = np.concatenate([end + share * rim for share in FACE_RINGS])
         inner = end - axis * min(radius, .5 * float(np.linalg.norm(end - start)))
-        rows = np.vstack([rows, [*start, *inner, radius], np.hstack([rim, rim, np.zeros((RIM_POINTS, 1))])])
+        rows = np.vstack([rows, [*start, *inner, radius], np.hstack([face, face, np.zeros((len(face), 1))])])
     return rows
 
 
@@ -506,11 +509,84 @@ def _met(geometry, points, cells, a, b, radius, target, axis):
     return {(region_name(geometry, cell), part) for part, chosen in (('tip', at_tip), ('shaft', ~at_tip)) for cell in np.unique(cells[inside & chosen])}
 
 
+class _NearCells:
+    """The material cells of the scene a capsule may reach, so that the working space asks no more of the grid: the cells lie in blocks of ``BLOCK`` along each
+    axis, and only the blocks near the capsule that hold a label are read (the box of the grid's own query about the handle is mostly empty). Indices into
+    ``cells`` and ``centres`` (RAS mm, at rest), which grow as blocks are first read. ``RESECTIONLAB_REFERENCE_PATHS=working-space-whole-capsules`` keeps the
+    grid's query of each whole capsule; the samples tested, and so the answers, are the same."""
+    BLOCK = 8
+
+    def __init__(self, geometry, grid):
+        self.grid, self.labels, self.shape = grid, np.asarray(geometry.labels), geometry.shape
+        self.affine, size = np.asarray(geometry.affine, float), self.BLOCK
+        held = np.pad(self.labels != 0, [(0, -n % size) for n in self.shape])
+        for axis in range(3):
+            held = held.reshape(*held.shape[:axis], -1, size, *held.shape[axis + 1:]).any(axis + 1)
+        self.blocks = np.argwhere(held)
+        self.middle = (self.blocks * size + (size - 1) / 2.) @ self.affine[:3, :3].T + self.affine[:3, 3]
+        corners = np.stack(np.meshgrid(*[(-.5, .5)] * 3, indexing='ij'), -1).reshape(-1, 3) @ self.affine[:3, :3].T
+        self.reach = float(np.linalg.norm(corners, axis=1).max())        # from a cell's centre to its corner
+        self.read, self.stiff_of = {}, {}
+        self.cells, self.centres, self.stiff = np.zeros(0, np.int64), np.zeros((0, 3)), np.zeros(0, bool)
+
+    def _stiff(self, label, cell):
+        """Whether the grid's class of a label (one of its cells is given) is stiff; ``None`` for a label of no class."""
+        if label not in self.stiff_of:
+            kind = int(self.grid.material_class(int(cell)))
+            self.stiff_of[label] = None if kind < 0 else self.grid.material_classes[kind] in STIFF_CLASSES
+        return self.stiff_of[label]
+
+    def _read(self, block):
+        low = self.blocks[block] * self.BLOCK
+        part = self.labels[tuple(slice(n, n + self.BLOCK) for n in low)]
+        ijk = np.argwhere(part)
+        labels = part[tuple(ijk.T)]
+        ijk = ijk + low
+        cells = np.ravel_multi_index(ijk.T, self.shape)
+        names, first, which = np.unique(labels, return_index=True, return_inverse=True)
+        kinds = [self._stiff(int(name), cells[i]) for name, i in zip(names, first)]
+        known = np.array([kind is not None for kind in kinds])[which]
+        start = len(self.cells)
+        self.cells = np.concatenate([self.cells, cells[known]])
+        self.centres = np.concatenate([self.centres, ijk[known] @ self.affine[:3, :3].T + self.affine[:3, 3]])
+        self.stiff = np.concatenate([self.stiff, np.array([bool(kind) for kind in kinds])[which][known]])
+        self.read[block] = np.arange(start, len(self.cells))
+
+    def near(self, a, b, radius, stiff):
+        """The cells of stiff (or of soft) classes with a sample at rest that may lie within ``radius`` of the segment."""
+        blocks = np.flatnonzero(_near_segment(self.middle, a, b, radius + self.BLOCK * self.reach)).tolist()
+        for block in blocks:
+            if block not in self.read:
+                self._read(block)
+        if not blocks:
+            return np.zeros(0, np.int64)
+        found = np.concatenate([self.read[block] for block in blocks])
+        found = found[self.stiff[found] == stiff]
+        return found[_near_segment(self.centres[found], a, b, radius + self.reach)]
+
+    def masks(self, found):
+        """The retained samples of those cells, none of a cell a displaced body owns."""
+        cells = self.cells[found]
+        masks = np.array(self.grid.mask(cells), np.uint64)
+        if hasattr(self.grid, 'owner'):
+            masks[np.fromiter((bool(self.grid.owner(c)) for c in cells.tolist()), bool, len(cells))] = np.uint64(0)
+        return cells, masks
+
+
+def _near_segment(points, a, b, reach):
+    """Which points lie within ``reach`` (one, or one each) of the segment, or up to a micrometre farther: it only chooses what is then tested (``_met``)."""
+    ab, off = b - a, points - a
+    along, span = off @ ab, float(ab @ ab)
+    t = np.clip(along / max(span, 1e-12), 0., 1.)
+    return np.einsum('ij,ij->i', off, off) + t * (t * span - 2. * along) <= np.maximum(reach + 1e-3, 0.) ** 2
+
+
 class _SoftNow:
     """The soft tissue's retained samples where they lie now (moved with their region's nodes), asked capsule by capsule. A sample is placed once,
     the first time a capsule asks for it: the grid names only the samples of a cell that one capsule may reach, so the next capsule can add to a cell."""
 
-    def __init__(self, geometry, world, target):
+    def __init__(self, geometry, world, target, near=None):
+        self.near, self.balls = near, (np.zeros((0, 3)), np.zeros(0))       # of the cells ``near`` has read: where their samples now are, once placed
         self.geometry, self.grid, self.soft = geometry, world.grid, getattr(world, 'soft', None)
         self.names = [c for c in self.grid.material_classes if c not in STIFF_CLASSES]
         self.target, self.placed, self.asked, self.regions, self.pad = target, {}, {}, [], 0.
@@ -541,6 +617,8 @@ class _SoftNow:
 
     def samples_near(self, a, b, radius):
         """``(points, cells)``: where the samples now are of every cell that may reach into the capsule."""
+        if self.near is not None:
+            return self._samples_of_near_cells(a, b, radius)
         solid = {'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius + self.pad}
         cells, masks = self.grid.samples_inside(solid, self.names)
         cells, masks = np.asarray(cells, np.int64), np.asarray(masks, np.uint64)
@@ -558,7 +636,33 @@ class _SoftNow:
         return np.concatenate(points), np.repeat(cells, [len(p) for p in points])
 
 
-def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, others, soft=None):
+    def _samples_of_near_cells(self, a, b, radius):
+        """``samples_near`` by the ball about each cell's samples where they now lie: a cell is placed whole, the first time its place at rest is within the
+        largest displacement of the capsule, and is left out when its ball does not reach the capsule."""
+        found = self.near.near(a, b, radius + self.pad, False)
+        middles, reaches = self.balls
+        more = len(self.near.cells) - len(reaches)
+        if more:
+            middles, reaches = self.balls = np.concatenate([middles, np.zeros((more, 3))]), np.concatenate([reaches, np.full(more, np.nan)])
+        new = found[np.isnan(reaches[found])]
+        if len(new):
+            cells, masks = self.near.masks(new)
+            self._place(cells, masks)
+            for i, cell in zip(new.tolist(), cells.tolist()):
+                points = self.placed[cell]
+                reaches[i] = -np.inf
+                if len(points):
+                    middles[i] = points.mean(0)
+                    reaches[i] = math.sqrt(float(((points - middles[i]) ** 2).sum(1).max()))
+        found = found[_near_segment(middles[found], a, b, radius + reaches[found])]
+        cells = self.near.cells[found]
+        if not len(cells):
+            return np.zeros((0, 3)), cells
+        points = [self.placed[c] for c in cells.tolist()]
+        return np.concatenate(points), np.repeat(cells, [len(p) for p in points])
+
+
+def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, others, soft=None, near=None):
     """What the tool, posed with its tip on ``target`` and its shaft along ``axis``, is stopped by: ``[{'what', 'part'}]``, empty when it stands there."""
     pose = {'position': list(target), 'quaternion': quaternion_about(axis, roll).tolist()}
     rows = _tool_solid(scene.posed_tool(instrument, pose, float(scene.tool_shape(instrument)['defaultAperture'])))
@@ -574,11 +678,14 @@ def _freedom_limits(scene, geometry, world, instrument, target, axis, roll, othe
     if grid is not None:
         stiff = [c for c in STIFF_CLASSES if c in grid.material_classes]
         for a, b, radius in capsules(ROUTE_PENETRATION_MM):
-            cells, masks = grid.samples_inside({'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius}, stiff)
-            cells, masks = np.asarray(cells, np.int64), np.asarray(masks, np.uint64)
-            if hasattr(grid, 'owner') and len(cells):
-                free = np.array([not grid.owner(int(c)) for c in cells], bool)
-                cells, masks = cells[free], masks[free]
+            if near is not None:
+                cells, masks = near.masks(near.near(a, b, radius, True))
+            else:
+                cells, masks = grid.samples_inside({'kind': 'capsule', 'a': tuple(float(v) for v in a), 'b': tuple(float(v) for v in b), 'radius': radius}, stiff)
+                cells, masks = np.asarray(cells, np.int64), np.asarray(masks, np.uint64)
+                if hasattr(grid, 'owner') and len(cells):
+                    free = np.array([not grid.owner(int(c)) for c in cells], bool)
+                    cells, masks = cells[free], masks[free]
             if len(cells):
                 points, row = _sample_points(geometry, cells, masks)
                 found |= _met(geometry, points, cells[row], a, b, radius, target, axis)
@@ -653,13 +760,15 @@ def surgical_freedom(scene, geometry, world, slot, instrument, target, approach_
     hand = next((h for h in world.hands() if h['slot'] == slot), None)
     roll = hand.get('quaternion') if hand else None
     others = other_tools(scene, world, slot, _tool_solid)
-    soft = _SoftNow(geometry, world, target) if touch_free and getattr(world, 'grid', None) is not None else None
+    grid = getattr(world, 'grid', None)
+    near = _NearCells(geometry, grid) if hasattr(grid, 'mask') and hasattr(grid, 'material_class') and not reference_paths.use_reference('working-space-whole-capsules') else None
+    soft = _SoftNow(geometry, world, target, near) if touch_free and grid is not None else None
 
     def limits(direction):
         why = stop() if stop else None
         if why:
             raise _Unmeasured(why)
-        return _freedom_limits(scene, geometry, world, instrument, target, -direction, roll, others, soft)
+        return _freedom_limits(scene, geometry, world, instrument, target, -direction, roll, others, soft, near)
 
     try:
         blocked = limits(handle)

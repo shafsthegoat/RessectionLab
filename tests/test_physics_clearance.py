@@ -687,6 +687,15 @@ class HoledPlate:
         keep = soft | ((rho >= radius) & (rho <= outer - 1.))
         self.points, self.cells, self.bits = points[keep], np.repeat(cell, 64)[keep], np.tile(np.arange(64), len(cell))[keep]
         self.classes = np.where(soft[keep], 'soft_tissue', 'bone')
+        self.whole = {}
+        for held, bit in zip(self.cells.tolist(), self.bits.tolist()):
+            self.whole[held] = self.whole.get(held, 0) | 1 << bit
+
+    def mask(self, cells):
+        return np.array([self.whole.get(int(c), 0) for c in cells], np.uint64)
+
+    def material_class(self, cell):
+        return int(self.geometry.labels.ravel()[cell]) - 1
 
     def samples_inside(self, solid, names):
         a, b = np.asarray(solid['a']), np.asarray(solid['b'])
@@ -800,6 +809,24 @@ def test_the_tissue_a_second_capsule_reaches_in_a_cell_the_first_already_asked_a
         axis = [-math.sin(lean), 0., -math.cos(lean)]                       # azimuth 270 leans the handle toward the sheet
         [row] = scene.posed_tool('cusa', {'position': target, 'quaternion': pc.quaternion_about(axis).tolist()}, 0.)['capsules']
         assert not len(inside(sheet, row[:3], row[3:6], row[6] - pc.TOUCH_SKIN_MM))
+
+
+@pytest.mark.parametrize('by', [0., 2.5])
+def test_the_working_space_reads_only_near_cells_and_answers_as_the_query_of_whole_capsules(monkeypatch, by):
+    scene, plate = FakeScene(), HoledPlate(20.)
+    world = FakeWorld(scene, {'position': [6., 0., 25.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()})
+    world.grid, world.soft, read = plate, SheetRetracted(by), []
+    places = [([0., 0., 0.], [0., 0., -1.]), ([4., -3., 10.], [.2, .1, -.97]), ([21., 0., 39.], [0., 0., -1.])]
+
+    def answers(*names):
+        monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(names))
+        return [pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', target, axis, touch_free=touch, azimuths=4, tolerance_deg=1.) for target, axis in places for touch in (False, True)]
+    whole = answers('working-space-whole-capsules')
+    mask = plate.mask
+    monkeypatch.setattr(plate, 'samples_inside', lambda *a: pytest.fail('the grid was asked about a whole capsule'))
+    monkeypatch.setattr(plate, 'mask', lambda cells: read.extend(cells) or mask(cells))
+    assert answers() == whole and [a['defined'] for a in whole] == [True, True, True, True, False, False]
+    assert 0 < len(set(read)) < .6 * len(plate.whole)
 
 
 def test_a_working_space_measure_that_runs_long_or_fails_says_it_was_not_measured_and_changes_nothing_else(monkeypatch):
@@ -959,7 +986,7 @@ def test_a_straight_way_that_only_the_flat_tube_meets_is_blocked_and_the_hand_co
     assert chosen['viaExterior'] is True and direct['blocker'] == pc.OPENING_ANATOMY and short < .2
 
 
-def test_the_rim_of_the_flat_tip_and_the_join_of_the_tube_and_the_shaft_meet_another_tool():
+def test_the_flat_face_its_rim_and_the_join_of_the_tube_and_the_shaft_meet_another_tool():
     contact, scene, world = _ledge_world((0, 1), (10., 10., 20.))
     tool, nothing = scene.posed_tool('flat', {'position': [0., 0., 0.], 'quaternion': DOWNWARD}, 0.), SimpleNamespace(grid=None)
     rod = lambda x, z, radius: np.array([[x, -5., z, x, 5., z, radius]])   # noqa: E731  (across the tool, whose flat face is z = 0, beside its corner at x = 1)
@@ -969,6 +996,11 @@ def test_the_rim_of_the_flat_tip_and_the_join_of_the_tube_and_the_shaft_meet_ano
         met = pc._freedom_limits(scene, None, nothing, 'flat', [0., 0., 0.], np.array([0., 0., -1.]), None, [('rod', rod(x, z, radius))])
         assert met == [{'what': 'rod', 'part': 'tip' if z < 3. else 'shaft'}]
         assert pc.rows_gap(pc._tool_solid(tool), rod(x + radius + 1., z, radius)) > 0.
+    # a round end .1 mm into the face between its axis and its rim, .04 mm clear of the tube's round end and .03 of the rim
+    blade = np.array([[.65, 0., -5., .65, 0., -.4, .5]])
+    assert pc.rows_gap(pc._tool_solid(tool), blade) == pytest.approx(-.1, abs=.02)
+    assert pc._freedom_limits(scene, None, nothing, 'flat', [0., 0., 0.], np.array([0., 0., -1.]), None, [('blade', blade)]) == [{'what': 'blade', 'part': 'tip'}]
+    assert pc.rows_gap(pc._tool_solid(tool), blade - [0., 0., .12, 0., 0., .12, 0.]) > 0.
     # the other hand's flat tube, which none of its capsules covers, limits the working space where the tip stands .3 mm in it
     world = contact.native.World(scene, contact.hands(right=('flat', (10., 10., 60.)), left=('flat', (10., 10., 8.))))
     geometry = SimpleNamespace(shape=tuple(scene.shape), affine=np.asarray(scene.affine, float), labels=np.full(tuple(scene.shape), 2), regions=[{'id': 2, 'name': 'bone'}])
