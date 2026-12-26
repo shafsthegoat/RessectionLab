@@ -230,9 +230,10 @@ export class NativeCorticalMotion {
   private packed?:VectorRows;
   private readonly readRow:[number,number,number]=[0,0,0];
   // The former field: every centre, retained or not, was the tent average of the retained cells around it.
-  private readonly tent=useReference('native-cortical-tent');
+  private readonly tent:boolean;
   constructor(shape:readonly number[],affine:readonly (readonly number[])[],rows:Record<string,readonly number[]>,
-    retained:(cell:number)=>boolean,fullReductions=useReference('native-full-reductions')){
+    retained:(cell:number)=>boolean,fullReductions=useReference('native-full-reductions'),tent=useReference('native-cortical-tent')){
+    this.tent=tent;
     if(!fullReductions)this.pages=new Int32Array((shape[0]*shape[1]*shape[2]>>>8)+1);
     this.shape=shape;this.rows=rows;this.packed=vectorRows(rows);this.retained=retained;
     const [a,b,c]=affine;

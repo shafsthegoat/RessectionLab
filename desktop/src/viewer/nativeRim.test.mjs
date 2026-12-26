@@ -966,6 +966,10 @@ test('a strap one cell thick is drawn where the engine moved it, and an emptied 
   edge.sample(9,8,8,out);
   assert.equal(out.x,3);
   assert.ok(edge.motionBound(Float64Array.of(1,0,0,-1,0,0),0)>=out.x);
+  // `native-cortical-tent`: a worker has no launch selectors, so the pose guard is told which field to use.
+  const {NativeBandPose}=await import('./nativeBandPose.ts');
+  const worker=tent=>new NativeBandPose({shape,affine:identity,rest:new Float32Array(),triangles:new Uint32Array(),labels:init.labels,regions:[7],tent}).field.tent;
+  assert.deepEqual([worker(true),worker(false)],[true,false]);
 });
 
 test('ordered motion worker returns the serial clamp and tapered sheet across a cut, motion and reset',async()=>{

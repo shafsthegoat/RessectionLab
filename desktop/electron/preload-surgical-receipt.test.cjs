@@ -31,6 +31,13 @@ test('only known viewer comparisons cross the preload boundary', () => {
   assert.equal(Object.isFrozen(api.viewerReferencePaths), true);
   assert.deepEqual([...load().api.viewerReferencePaths], []);
 });
+test('every comparison the viewer reads can be selected in the app', () => {
+  const viewer = path.join(__dirname, '../src/viewer'), names = new Set();
+  for (const file of fs.readdirSync(viewer)) if (file.endsWith('.ts'))
+    for (const [, name] of fs.readFileSync(path.join(viewer, file), 'utf8').matchAll(/useReference\('([^']+)'\)/g)) names.add(name);
+  assert.ok(names.size > 15);
+  assert.deepEqual([...load({ referencePaths: [...names].join() }).api.viewerReferencePaths].sort(), [...names].sort());
+});
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
