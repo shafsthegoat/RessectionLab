@@ -380,8 +380,8 @@ async function sandboxSession(ctx) {
    * one is taken before any cut; from then on `bedInView` says what the picture shows of the cavity: cut faces (the cavity wall as drawn; uncut tumour is drawn like cortex and counts as such) more than
    * 2 mm behind that first surface, uncut tissue pressed that far in, and the cavity's width in its middle 4 mm. The picks do not see the instruments, so what the
    * retractor hides is left out, by the shape the page draws it from (the engine's own: a blade 6 mm wide and 5 mm long on a 1 mm shaft). */
-  const surfaceGrid = async (half = 14, apartMm = .55) => {
-    const cam = await camera(), at = siteState.middle, step = Math.max(3, Math.round(apartMm * siteState.scale));
+  const surfaceGrid = async (half = 14, apartMm = .55, at = siteState.middle) => {
+    const cam = await camera(), step = Math.max(3, Math.round(apartMm * siteState.scale));
     const left = await pose('left'), turn = ([x, y, z, w], [a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]]; };
     const drawn = left?.inserted && left.instrument === 'brain_retractor' ? await js(`(()=>{const r=globalThis.__resectionlabEpisode,s=r?.slotGeometry.left?.slot??r?.base.slots.left;return s?.instrument==='brain_retractor'?s.contactGeometry??null:null})()`) : [];
     if (!drawn) throw new Error('the page has no shape for the retractor in the left hand');
@@ -400,13 +400,25 @@ async function sandboxSession(ctx) {
    * drawn at A: the eye looks from beside the shaft, so a place in sight can lie under a folded flap. Nearest to the place first cut at and 1.5 mm or more from every place where a cut took
    * nothing. The rays are few and a few at a time, so that looking does not hold up a timed run's frames. Null when no such place is in sight. */
   const tissueInView = async () => {
-    const {rows, stepMm, px} = await surfaceGrid(5, 1), near = siteState.chosen, axis = shaft(siteState.A0.quaternion), mm = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) * stepMm / (px(1).x - px(0).x);
-    const seen = rows.map((row, n) => ({n, ...px(n)})).filter(({n, x, y}) => rows[n]?.[1] === 1 && n % 11 % 10 && n > 10 && n < 110
-      && [-12, -11, -10, -1, 1, 10, 11, 12].every(d => rows[n + d]?.[1] >= 0) && siteState.spent.every(at => mm(at, {x, y}) >= 1.5)
-      && !rows.some(row => row?.[1] === -1 && dot3(sub3(rows[n][2], row[2]), axis) > 0 && norm3(lateralOf(sub3(row[2], rows[n][2]), axis)) < 1.5));
-    const best = seen.sort((a, b) => mm(a, near) - mm(b, near))[0], place = best ? {x: best.x, y: best.y} : null;
-    (out.loadedPlaces ??= []).push({at: await now(), place, fromFirstMm: place && mm(place, near), inSight: seen.length, spent: siteState.spent.length});
-    return place;
+    const found = scenarioLib.nextPlace(await surfaceGrid(5, 1), {near: siteState.chosen, refused: siteState.spent, axis: shaft(siteState.A0.quaternion), cutOnly: true});
+    (out.loadedPlaces ??= []).push({at: await now(), ...found, spent: siteState.spent.length});
+    return found.place;
+  };
+  /** --operation: the cutter pointed at another place when its card refuses the cut at `refused[0]` and says to point nearby: withdrawn for a look, then F at the nearest place to the first that the picture shows as
+   * tissue the cutter can work (`nextPlace`), cut or uncut, within 4 mm to each side and 1.5 mm or more from every place already refused, a refused F included. Nine places in all; false when there is no other. */
+  const pointNearby = async (step, refused) => {
+    while (refused.length < 9) {
+      await cutterOut();
+      const grid = await surfaceGrid(5, 1, refused[0]), found = scenarioLib.nextPlace(grid, {near: refused[0], refused, axis: shaft(siteState.A0.quaternion)});
+      const row = {step, at: await now(), ...found, refused: refused.length, picks: grid.rows.map(pick => pick ? '#01'[pick[1] + 1] : '.').join('')};   // the view as it was read, row by row: 0 uncut, 1 cut, # vessel, dura, bone or flap, . nothing or metal
+      (out.nearbyPlaces ??= []).push(row);
+      if (!found.place) return false;
+      refused.push(found.place);
+      const {ok, stopped, effect, besideMm, steered} = await cutterTo(step, found.place, [[0, 0]]);
+      Object.assign(row, {ok, card: stopped ?? effect, besideMm, steered});
+      if (ok) return true;
+    }
+    return false;
   };
   /** --operation: where the trough's rows lie, read from the picture before any cut: in each row the stretch of soft tissue in sight, nearest to the place chosen, where no drawn vessel,
    * dura, bone or flap comes within 1.5 mm of the line of the cutter's shaft (radius 1 mm). A row is swept at that stretch's right end: the wall drawn aside first is the left one, and the
@@ -1564,7 +1576,7 @@ async function sandboxSession(ctx) {
       result.move = {ok: moved.ok, errorMm: moved.errorMm, reason: moved.reason, viaF: true};
       if (native && !moved.ok) throw new Error(moved.reason ?? 'the cutter did not reach B');
       if (!moved.ok) return;
-      const r = operation ? await cutAround({...spec.revisit, azimuthDeg: spec.siteB.strokes[0].azimuthDeg}, 'B strokes')
+      const pointed = [aimed.px], r = operation ? await cutAround({...spec.revisit, azimuthDeg: spec.siteB.strokes[0].azimuthDeg}, 'B strokes', deepStrokes, undefined, () => pointNearby('f', pointed))
         : await cutAround(spec.siteB.strokes, 'B strokes', strokes);
       result.gain = r.gain;
     });

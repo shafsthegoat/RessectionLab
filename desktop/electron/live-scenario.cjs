@@ -736,6 +736,17 @@ function nextLine(lines, {from, mate, kept = {}, asked = [], tried = [], clearMm
   const other = line => asked.every(row => apart(line, row) >= 15) && tried.every(row => apart(line, row) >= 15 && (!mate || line.side !== row.side));
   return {line: !asked.length && near(kept[mate ? 'in' : 'out']) || (free.filter(other).sort(by(from))[0] ?? near(kept[mate ? 'out' : 'in']) ?? null), free: free.length};
 }
+/** --operation: the next place to point the cutter at, from a square grid of picks over the working view as `surfaceGrid` reads it (`rows`: [distance, class, point] or null; class 1 a cut face, 0 uncut soft tissue, -1 a
+ * vessel, dura, bone or flap). A place counts where it and the eight picks round it show soft tissue, no -1 pick lies within 1.5 mm of the line the cutter's shaft (radius 1 mm, along `axis`) takes to it, and it is 1.5 mm
+ * or more from every place `refused`; with `cutOnly` it must be a cut face. Of these the one nearest to `near` in the picture, or null. `inSight`: how many there are. */
+function nextPlace({rows, stepMm, px}, {near, refused = [], axis, cutOnly = false}) {
+  const wide = Math.sqrt(rows.length), mm = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) * stepMm / (px(1).x - px(0).x), inner = n => n % wide % (wide - 1) && n >= wide && n < rows.length - wide;
+  const onShaft = at => rows.some(row => row?.[1] === -1 && (d => { const along = d.reduce((s, v, i) => s + v * axis[i], 0); return along > 0 && norm(add(d, axis, -along)) < 1.5; })(sub(at, row[2])));
+  const seen = rows.map((row, n) => ({n, ...px(n)})).filter(({n, x, y}) => inner(n) && (cutOnly ? rows[n]?.[1] === 1 : rows[n]?.[1] >= 0)
+    && [-1, 0, 1].every(j => [-1, 0, 1].every(i => rows[n + j * wide + i]?.[1] >= 0)) && refused.every(at => mm(at, {x, y}) >= 1.5) && !onShaft(rows[n][2]));
+  const best = seen.sort((a, b) => mm(a, near) - mm(b, near))[0];
+  return {place: best ? {x: best.x, y: best.y} : null, fromFirstMm: best ? mm(best, near) : null, inSight: seen.length};
+}
 /** --target: the pixel of a BGRA bitmap in the moss green of a cut tumour face that is nearest to [cx, cy], at most a quarter of `reach` from it and with green on all four sides where there is such a one, or null;
  * `count`: the green pixels within `reach`. */
 function nearestGreen(bits, width, height, [cx, cy], reach) {
@@ -777,7 +788,7 @@ function sessionGateTable(gates, windows, {size = '', withoutProbe = null} = {})
   return lines.join('\n');
 }
 
-module.exports = {judgeDeepCut, nextLine, nearestGreen, worstWindows, sessionGateTable, SESSION_PACE, strokeSeconds, deepStrokeSeconds, cycleEstimateS, SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
+module.exports = {judgeDeepCut, nextLine, nextPlace, nearestGreen, worstWindows, sessionGateTable, SESSION_PACE, strokeSeconds, deepStrokeSeconds, cycleEstimateS, SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
   evaluateSessionGates, sessionGateText, GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
   memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
   staleGeometry, drawnPoses, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};

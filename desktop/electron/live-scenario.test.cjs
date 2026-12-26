@@ -452,6 +452,25 @@ test('steering by hand: the next line is the one that arrived before, then anoth
   assert.deepEqual(s.nextLine([{...clearest, clear: .7}], held), {line: null, free: 0});
 });
 
+test('the next place is the nearest workable tissue in the picture, away from every place refused', () => {
+  // 11 x 11 picks a millimetre and 20 pixels apart round pixel [600, 500], on a flat face; the shaft comes straight down on it. `picture`: class by [right, up] in mm from the middle; made up, no case's.
+  const grid = picture => ({stepMm: 1, px: n => ({x: 600 + 20 * (n % 11 - 5), y: 500 + 20 * (Math.floor(n / 11) - 5)}), rows: Array.from({length: 121}, (_, n) => {
+    const right = n % 11 - 5, up = 5 - Math.floor(n / 11), [kind, z = 0] = [picture(right, up)].flat(); return kind === null ? null : [50 - z, kind, [right, up, z]]; })});
+  const near = {x: 600, y: 500}, axis = [0, 0, -1], look = (picture, refused = [near], more = {}) => s.nextPlace(grid(picture), {near, refused, axis, ...more});
+  const open = look(() => 0);
+  assert.equal(open.fromFirstMm, 2, 'a neighbour nearer than 1.5 mm is the same place');
+  assert.deepEqual(look(right => right <= 0 ? -1 : 0).place, {x: 640, y: 500}, 'a vessel to the left: 2 mm right, off its edge by more than the shaft is wide');
+  assert.deepEqual(look((right, up) => up >= -1 ? -1 : 1).place, {x: 600, y: 560}, 'whichever side is open; a cut face counts too');
+  const second = look(right => right <= 0 ? -1 : 0, [near, {x: 640, y: 500}]);
+  assert.ok(Math.hypot(second.place.x - 640, second.place.y - 500) >= 30 && second.place.x >= 640, JSON.stringify(second));
+  // A flap that hangs 3 mm nearer the eye than the tissue beside it stands in the shaft's way; the same edge 3 mm deeper does not, but its own picks are no tissue.
+  assert.equal(look((right, up) => right === 4 ? [-1, 3] : right >= 2 ? 0 : null).place, null);
+  assert.deepEqual(look(right => right === 5 ? [-1, -3] : right >= 1 ? 0 : null).place, {x: 640, y: 500});
+  assert.deepEqual(look(() => -1), {place: null, fromFirstMm: null, inSight: 0});
+  assert.equal(look(() => 0, [near], {cutOnly: true}).place, null, 'under the hold only a cut face');
+  assert.equal(look(() => null).place, null, 'behind metal nothing is known');
+});
+
 test('the target is the green nearest to the first pixel, never another hole', () => {
   const picture = (...patches) => { const bits = Buffer.alloc(1050 * 720 * 4, 90); for (const [cx, cy, r] of patches) for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) bits.set([30, 70, 70, 255], 4 * (y * 1050 + x)); return bits; };
   const look = (...patches) => s.nearestGreen(picture(...patches), 1050, 720, [600, 395], 60);   // about 20 pixels a mm; the places are the runs', the sizes of the patches made up
