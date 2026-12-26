@@ -148,8 +148,6 @@ const RETIRED_SURFACE_BUDGET_BYTES=256*1024*1024;
 export const CONTINUOUS_IDLE_MS=750;
 /** Start-to-start time of frames that repeat an unchanged live native field (at least 30 a second). */
 export const NATIVE_REST_FRAME_MS=28;
-/** Longest wait of a native frame for the unit being prepared: past it the older picture is drawn again (and counts as stale). */
-const UNIT_HOLD_MS=250;
 /** Main-thread time per admission-slice task before the rest waits for the next presented frame. */
 export const ADMISSION_SLICE_MS=4;
 const CONTEXT_SURFACES = new Set(['brain', 'head-envelope', 'outer-head-tissue', 'bone', 'skull']);
@@ -4149,32 +4147,11 @@ export class VolumeRenderer {
     });
   }
 
-  /** A unit in preparation is newer than anything this frame could draw, and the frame would keep the GPU from the unit's own. Its install
-   * draws at once, so wait for it. `native-repeat-redraw`: draw the older picture meanwhile, as before. */
-  private unitHold:{revision:number;since:number}|null=null;
-  private unitHoldTimer?:ReturnType<typeof setTimeout>;
-  private waitsForUnit(){
-    const interaction=this.surgicalInteraction,view=interaction?.view,display=view?.episodeDisplay;
-    clearTimeout(this.unitHoldTimer);
-    if(!view?.nativeWorldV1||!display||interaction?.preview||this.resultInspection||this.modelStage||!this.episodeWaits(view)||
-      useReference('native-repeat-redraw')){this.unitHold=null;return false;}
-    const now=performance.now();
-    if(this.unitHold?.revision!==display.revision)this.unitHold={revision:display.revision,since:now};
-    const left=this.unitHold.since+UNIT_HOLD_MS-now;
-    if(left<=0)return false;
-    this.unitHoldTimer=setTimeout(()=>this.requestRender(false,true),left);
-    return true;
-  }
-  /** The drawn geometry is older than a state the page already holds. */
-  private episodeWaits(view:SurgicalView|null){
-    return episodeGeometryPending(view?.episodeDisplay,this.episodeGeometryDemand)||!!this.sourceScene?.episodeWallStatus?.pending||
-      !!(view?.episodeDisplay&&this.sourceScene?.episodePialPending);
-  }
   private harnessExposed=false;
   private render(): void {
     // Measured hidden sessions (episode field timing) expose the renderer to the harness's diagnostics (A12).
     if(!this.harnessExposed&&episodeFieldTimingEnabled()){(globalThis as {rlFrozenRenderer?:unknown}).rlFrozenRenderer=this;this.harnessExposed=true;}
-    if (this.disposed||this.graphicsLost||this.anatomyExport||this.waitsForUnit()) return;
+    if (this.disposed||this.graphicsLost||this.anatomyExport) return;
     const frameStarted=performance.now();
     if(!this.paneBounds)this.paneBounds={root:this.container.getBoundingClientRect(),panes:new Map(Object.values(this.panes).map(pane=>[pane,pane.getBoundingClientRect()]))};
     const root = this.paneBounds.root,
@@ -4196,7 +4173,9 @@ export class VolumeRenderer {
     // Capture before any synchronous telemetry listener can replace the view.
     const publication=this.pendingSurgicalPublication,renderedView=this.surgicalInteraction?.preview??this.surgicalInteraction?.view??null;
     const wallStatus=this.sourceScene?.episodeWallStatus??null;
-    const episodeWaiting=!this.surgicalInteraction?.preview&&this.episodeWaits(renderedView);
+    const episodeWaiting=!this.surgicalInteraction?.preview&&
+      (episodeGeometryPending(renderedView?.episodeDisplay,this.episodeGeometryDemand)||!!wallStatus?.pending||
+        !!(renderedView?.episodeDisplay&&this.sourceScene?.episodePialPending));
     const poseRevision=wallStatus&&this.posePacket?.loopId===wallStatus.episodeId?this.posePacket.quantum:null;
     const episodeWall=wallStatus?{...wallStatus,pending:episodeWaiting||wallStatus.pending,
       ageTicks:wallStatus.wallRevision!==null&&poseRevision!==null?
@@ -4465,7 +4444,6 @@ export class VolumeRenderer {
   }
 
   dispose(): void {
-    clearTimeout(this.unitHoldTimer);
     this.restoreEpisodeUploads?.();
     this.clearModelStage();
     this.exposure?.clear();this.exposure?.group.removeFromParent();
