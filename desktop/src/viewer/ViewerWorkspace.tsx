@@ -1332,7 +1332,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
           </div>}
-          {surgicalView&&!fieldPresentation&&<OperativeLegend scene={surgicalView.scene} settings={settings} cursor={currentCursor} collapsible={settings.operativeView==='surgeon'}
+          {surgicalView&&!fieldPresentation&&<OperativeLegend scene={surgicalView.scene} layers={caseData.compartments} settings={settings} cursor={currentCursor} collapsible={settings.operativeView==='surgeon'}
             visible={visibleLayers} picked={pickedLayer?.sceneId===surgicalView.scene.sceneId?pickedLayer.name:null}
             onPick={inspectRegion} onSmooth={setSmoothSurfaces} sourceVolumeBoundary={sourceVolumeBoundary||acquiredBrainSection||undefined}
             unknownVesselColor={sourceSurfaces?.status==='available'&&sourceSurfaces.asset.vessels&&!sourceRefusal?SOURCE_VESSEL_COLORS.unknown:undefined}/>}

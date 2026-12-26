@@ -8,14 +8,16 @@ import type {ViewerWorkspaceSettings} from './workspaceSettings';
 /** Layer keys and contour comparison. In the microscope view they fold into
  * one "Layers" disclosure so the operative image keeps the space; a picked
  * layer's inspection stays visible outside the fold. */
-export function OperativeLegend({scene,settings,cursor,picked,onPick,onSmooth,visible,sourceVolumeBoundary,collapsible,unknownVesselColor}:{
+export function OperativeLegend({scene,layers,settings,cursor,picked,onPick,onSmooth,visible,sourceVolumeBoundary,collapsible,unknownVesselColor}:{
   scene:SurgicalView['scene'];settings:ViewerWorkspaceSettings;cursor:Point3;
+  /** The case layers the surfaces are drawn from (the swatch takes each one's colour). */
+  layers?:Parameters<typeof operativeLegend>[2];
   picked:string|null;onPick:(name:string|null)=>void;onSmooth:(smooth:boolean)=>void;visible:Record<string,boolean>;
   sourceVolumeBoundary?:boolean;collapsible?:boolean;
   /** Source-surface vessel tubes without an artery or vein class: their drawn colour (the kind stays UNKNOWN). */
   unknownVesselColor?:string;
 }){
-  const rows=useMemo(()=>operativeLegend(scene,settings),[scene.sceneId,settings.layerColor,settings.operativeView,settings.microscope?.tissueStyle]);
+  const rows=useMemo(()=>operativeLegend(scene,settings,layers),[scene.sceneId,layers,settings.layerColor,settings.operativeView,settings.microscope?.tissueStyle]);
   const selected=rows.find(r=>r.name===picked);
   const primary=rows.filter(r=>r.target||r.isVessel||r===selected);
   const smooth=settings.smoothSurfaces!==false;

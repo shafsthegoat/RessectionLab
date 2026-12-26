@@ -715,6 +715,8 @@ approaches to the same supplied tumor, use the [UCSF fixed-target comparison](#c
 Choose **Source edges** or **Conditioned edges** in the operative legend to
 compare display surfaces at the same camera and engine state. Inspect a legend
 entry or double-click a surface for its layer and linked source coordinates.
+An entry's swatch is the colour its surface is drawn in; the smaller **slices**
+swatch is the label's colour on the MRI slices.
 On the historical UCSF preparation the violet source label is supplied contrast
 enhancement. Magenta on the MRI slices identifies the experimental vesselFM
 estimate. The microscope shows that estimate in muted rose with a separate

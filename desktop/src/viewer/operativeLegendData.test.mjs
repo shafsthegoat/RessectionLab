@@ -38,6 +38,24 @@ test('registered label identity and color distinguish the supplied target from t
   const sourceStyle=operativeLegend(scene,{operativeView:'surgeon',microscope:{tissueStyle:'labels'}});
   assert.equal(sourceStyle[1].fieldColor,sourceStyle[1].sourceColor);
 });
+test('a swatch is the colour its surface is drawn with: the case layer kind, not the engine material class',()=>{
+  // name, engine material, case layer kind
+  const rows=[['Tumour rim','tumor','tumor'],['Vein','vessel','vein'],['Artery','vessel','artery'],['Cerebral cortex','soft_tissue','grayMatter'],['Dura (assumed)','membrane','dura']];
+  const scene={regions:rows.map(([name,material])=>({name,material,color:'#123456',target:false}))};
+  const layers=rows.map(([name,,kind])=>({name,kind}));
+  const optics={operativeView:'surgeon',microscope:{tissueStyle:'operative'}};
+  const legend=operativeLegend(scene,optics,layers);
+  for(const [i,row] of legend.entries()){
+    const material=new MeshStandardMaterial({color:'#123456'});
+    applyOperativeSurface(material,layers[i].kind,optics);
+    assert.equal(row.fieldColor,'#'+material.color.getHexString(),row.name);
+    material.dispose();
+  }
+  assert.notEqual(legend[1].fieldColor,legend[2].fieldColor,'a vein and an artery are told apart');
+  // A declared display kind is what is drawn; a region without a case layer keeps its material class.
+  const [shown,bare]=operativeLegend({regions:scene.regions.slice(1,3)},optics,[{name:'Vein',kind:'vein',displayKind:'artery'}]);
+  assert.equal(shown.fieldColor,legend[2].fieldColor);assert.equal(bare.fieldColor,'#ac6579');
+});
 test('unmapped tissue has no attributed patient method, source voxel or provenance',()=>{
   const [row]=operativeLegend({regions:[{name:'phantom insert',material:'tumor',color:'#ffffff',target:true}]},{});
   assert.equal(row.method,undefined);assert.equal(row.layerId,undefined);
