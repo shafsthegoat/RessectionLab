@@ -846,3 +846,190 @@ def test_a_working_space_measure_that_runs_long_or_fails_says_it_was_not_measure
     monkeypatch.setattr(physics_episode, 'WORKING_SPACE_BUDGET_S', 60.)
     assert ask()['freedom']['defined']                  # nothing was left behind by the ones given up
 
+
+# --- a Bring's sweeps test the solid contact stops: the flat tube, and the stiff anatomy on the way to a registered site (W3) -------------------
+
+def _ledge_world(ledge, start, heights=(10,)):
+    """A bone floor (top at z = 3 mm) and bone ledges 1 mm thick over the cells ``ledge`` of x, from each of ``heights`` up, with a CUSA-shaped tool: the working
+    sphere at the tip, a shaft that begins 12 mm behind it, the closed flat tube between them, which no capsule covers, and a handle 6 mm in radius from 75 mm behind.
+    Returns ``(contact test module, scene, world)``."""
+    import test_physics_contact as contact
+
+    def labels(lab, m):
+        lab[lab == 1] = 0
+        lab[m:m + 30, m:m + 20, m:m + 3] = 2
+        for z in heights:
+            lab[m + ledge[0]:m + ledge[1], m:m + 20, m + z:m + z + 1] = 2
+    part = lambda a, b, role, form, radius=1.: dict(a0=[0, 0, a], a1=[0, 0, 0], b0=[0, 0, b], b1=[0, 0, 0], radius=radius, role=role, form=form)   # noqa: E731
+    shape = dict(profileId='flat', parts=[part(-60, -12, 'shaft', 'shaft'), part(-1, -1, 'working', 'flat-annular-tip'),
+                                          part(-110, -75, 'shaft', 'ultrasonic-handpiece', 6.)], distalCount=2, minAperture=0.,
+                 maxAperture=0., defaultAperture=0., flatTube=dict(start=[0, 0, -12], end=[0, 0, 0], innerRadius=.785, outerRadius=1., openBore=False))
+    scene = contact.scene_of((30, 20, heights[-1] + 4), tools=[dict(id='flat', toolShape=shape, couplingForceCapN=10.)], shape_labels=labels)
+    return contact, scene, contact.native.World(scene, contact.hands(right=('flat', start)))
+
+
+def _go(contact, world, position, quaternion, place_at=None):
+    """The ``move`` a Bring ends with, under contact (drawn out and placed at ``place_at`` first when given): how far short of ``position`` it stops, mm."""
+    if place_at is not None:
+        world.set_goal({'kind': 'withdraw', 'slot': 'right'})
+        for _ in range(400):
+            world.tick()
+            if not world.hands()[1]['inserted']:
+                break
+        contact.place(world, 'right', place_at, quaternion)
+        world.tick()
+    contact.move(world, 'right', position, q=quaternion)
+    for _ in range(200):
+        world.tick()
+    return float(np.linalg.norm(np.subtract(world.contact.hand('right')['position'], position)))
+
+
+def _sweeps(monkeypatch, *names):
+    """Select reference paths for the Python and the native sweeps alike."""
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset(names))
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(names))
+
+
+DOWNWARD = pc.quaternion_about([0., 0., -1.]).tolist()
+UPWARD = np.array([0., 0., 1.])
+
+
+@pytest.mark.parametrize('ledge, height, x', [(10, 10, 10.3), (14, 87, 12.)], ids=['tip', 'handle'])
+def test_a_way_to_a_registered_site_under_a_ledge_leans_past_it_and_contact_completes_it(monkeypatch, ledge, height, x):
+    contact, scene, world = _ledge_world((ledge, 30), (4., 10., 20.), (height,))
+    site, start = _site([x, 10., 3.]), world.snapshot()
+
+    def ask():
+        world.restore(start)
+        chosen, tried, why = pc.choose_site(scene, world, 'right', [site], np.array(site['site']), UPWARD, DOWNWARD)
+        assert why is None
+        axis = np.array(chosen['axis'])
+        stand, q = np.array(chosen['site']) - axis * pc.STANDOFF_MM, pc.quaternion_about(axis, DOWNWARD).tolist()
+        return chosen, tried, _go(contact, world, stand, q, stand - axis * 15.)
+    _sweeps(monkeypatch, 'bring-capsules-only')
+    chosen, _, short = ask()
+    assert chosen['tiltDeg'] == 0. and short > 2.          # offered, and stopped on the ledge
+    _sweeps(monkeypatch)
+    chosen, tried, short = ask()
+    assert chosen['tiltDeg'] == 10. and short < 1.
+    assert tried[0]['tiltDeg'] == 0. and tried[0]['blocker'] == pc.OPENING_ANATOMY
+    # Python's own steps, the reference and the fallback, take the same way
+    _sweeps(monkeypatch, 'bring-clearance-python')
+    world.restore(start)
+    again, steps, _ = pc.choose_site(scene, world, 'right', [site], np.array(site['site']), UPWARD, DOWNWARD)
+    assert again['axis'] == chosen['axis'] and [s['clear'] for s in steps] == [s['clear'] for s in tried]
+
+
+def test_a_way_to_any_surface_whose_handle_alone_meets_bone_is_blocked_and_names_it(monkeypatch):
+    _, scene, world = _ledge_world((14, 30), (4., 10., 20.), (87,))
+    shape = tuple(scene.shape)
+    geometry = SimpleNamespace(shape=shape, affine=np.asarray(scene.affine, float), labels=np.full(shape, 2), regions=[{'id': 2, 'name': 'bone'}])
+    pose = {'position': [12., 10., 7.], 'quaternion': DOWNWARD}
+    for soft in ('block', 'yield'):
+        _sweeps(monkeypatch, 'bring-capsules-only')
+        assert pc.surface_clearance(scene, geometry, world, 'flat', pose, [0., 0., -1.], [], soft=soft)['clear'] is True
+        _sweeps(monkeypatch)
+        found = pc.surface_clearance(scene, geometry, world, 'flat', pose, [0., 0., -1.], [], soft=soft)
+        assert (found['clear'], found['blocker'], found['blockerClass']) == (False, 'bone', 'stiff')
+
+
+def test_a_registered_site_no_way_reaches_stays_refused_and_says_what_is_in_the_way(monkeypatch):
+    _, scene, world = _ledge_world((0, 30), (4., 10., 20.))
+    _sweeps(monkeypatch)
+    chosen, tried, why = pc.choose_site(scene, world, 'right', [_site([15., 10., 3.])], np.array([15., 10., 3.]), UPWARD, DOWNWARD)
+    assert chosen is None and len(tried) == 25 and why == 'the way to every site near that point is blocked by the bone, vessel or dura of the opening'
+
+
+def test_a_straight_way_that_only_the_flat_tube_meets_is_blocked_and_the_hand_comes_in_from_outside(monkeypatch):
+    # the hand stands beside the ledge with its tip 3 mm below it: between the tip's sphere and the shaft only the tube meets the ledge on the way across
+    contact, scene, world = _ledge_world((12, 14), (8., 10., 7.))
+    site, start = _site([18., 10., 3.]), world.snapshot()
+    stand = np.array([18., 10., 7.])
+
+    def ask():
+        world.restore(start)
+        chosen, tried, why = pc.choose_site(scene, world, 'right', [site], np.array(site['site']), UPWARD, DOWNWARD)
+        assert why is None and chosen['tiltDeg'] == 0.
+        return chosen, tried[0]['direct'], _go(contact, world, stand, DOWNWARD, stand + [0., 0., 15.] if chosen['viaExterior'] else None)
+    _sweeps(monkeypatch, 'bring-capsules-only')
+    chosen, _, short = ask()
+    assert chosen['viaExterior'] is False and short > 5.
+    _sweeps(monkeypatch)
+    chosen, direct, short = ask()
+    assert chosen['viaExterior'] is True and direct['blocker'] == pc.OPENING_ANATOMY and short < .2
+
+
+def test_the_rim_of_the_flat_tip_and_the_join_of_the_tube_and_the_shaft_meet_another_tool():
+    contact, scene, world = _ledge_world((0, 1), (10., 10., 20.))
+    tool, nothing = scene.posed_tool('flat', {'position': [0., 0., 0.], 'quaternion': DOWNWARD}, 0.), SimpleNamespace(grid=None)
+    rod = lambda x, z, radius: np.array([[x, -5., z, x, 5., z, radius]])   # noqa: E731  (across the tool, whose flat face is z = 0, beside its corner at x = 1)
+    # .424 mm from the corner, 1.838 from the sphere behind the face; and 11.5 mm up, .04 mm from the wall, where the round ends of the tube and the shaft met
+    for (x, z, radius), gap in (((1.3, -.3, .6), math.hypot(.3, .3) - .6), ((1.04, 11.5, .1), -.06)):
+        assert pc.rows_gap(pc._tool_solid(tool), rod(x, z, radius)) == pytest.approx(gap, abs=.01)
+        met = pc._freedom_limits(scene, None, nothing, 'flat', [0., 0., 0.], np.array([0., 0., -1.]), None, [('rod', rod(x, z, radius))])
+        assert met == [{'what': 'rod', 'part': 'tip' if z < 3. else 'shaft'}]
+        assert pc.rows_gap(pc._tool_solid(tool), rod(x + radius + 1., z, radius)) > 0.
+    # the other hand's flat tube, which none of its capsules covers, limits the working space where the tip stands .3 mm in it
+    world = contact.native.World(scene, contact.hands(right=('flat', (10., 10., 60.)), left=('flat', (10., 10., 8.))))
+    geometry = SimpleNamespace(shape=tuple(scene.shape), affine=np.asarray(scene.affine, float), labels=np.full(tuple(scene.shape), 2), regions=[{'id': 2, 'name': 'bone'}])
+    found = pc.surgical_freedom(scene, geometry, world, 'right', 'flat', [9.3, 10., 14.], [1., 0., 0.])
+    assert found == {'defined': False, 'blockedBy': [{'what': 'left instrument (flat)', 'part': 'tip'}]}
+
+
+def test_the_python_and_the_native_sweep_read_the_same_depth_and_gap_with_the_tube_and_the_handle_and_without(monkeypatch):
+    contact, scene, _ = _ledge_world((10, 30), (4., 10., 20.), (10, 86))
+    rng, solid_only = np.random.default_rng(5), {'tube': 0, 'handle': 0}
+    for trial in range(60):
+        part, steep = ('tube', .6) if trial % 2 else ('handle', .08)      # an upright tool brings its handle to the upper ledge
+        axis = np.array([rng.uniform(-steep, steep), rng.uniform(-steep, steep), -1.])
+        q = pc.quaternion_about(axis / np.linalg.norm(axis))
+        at = np.array([rng.uniform(6., 14.), rng.uniform(6., 14.), rng.uniform(3.2, 10.)])
+        lean = np.array([rng.uniform(-.6, .6), rng.uniform(-.6, .6), -1.])
+        world = contact.native.World(scene, contact.hands(right=('flat', at, q), left=('flat', at + rng.uniform(-4., 4., 3), pc.quaternion_about(lean / np.linalg.norm(lean)))))
+        read = {}
+        for names in ((), ('bring-capsules-only',)):
+            _sweeps(monkeypatch, *names)
+            rows = pc.tool_rows(scene, 'flat', {'position': at.tolist(), 'quaternion': q.tolist()})
+            depth, gap = pc.anatomy_penetration(world, rows, at, distal_mm=pc.DISTAL_MM if names else math.inf), pc.rows_gap(rows, pc.other_tools(scene, world, 'right', pc._bring_solid)[0][1])
+            native = world.way_query('right', tuple(at), tuple(pc.shaft_axis(q)), tuple(q), 0., .5, -1000., 20., .1, True, False)
+            assert native['maxStiffMm'] == pytest.approx(depth, abs=1e-9) and native['minGapMm'] == pytest.approx(gap, abs=1e-9)
+            read[names] = depth, gap
+        assert read[()][0] >= read['bring-capsules-only',][0] and read[()][1] <= read['bring-capsules-only',][1]
+        solid_only[part] += read[()][0] > pc.ROUTE_PENETRATION_MM >= read['bring-capsules-only',][0]
+    assert min(solid_only.values()) > 3, solid_only        # places only the tube or only the handle reaches
+
+
+# Two places of the 500 ways measured on the prepared start (RAS mm): the straight way stops 4 mm short on the folded dura at the first and on the vein at the second.
+PREPARED_PLACES = ([17.4, 17.4, 89.3], [-.5, 14.3, 93.7])
+
+
+def test_on_the_prepared_start_a_registered_site_is_offered_by_a_way_contact_completes(monkeypatch):
+    import test_physics_contact as contact
+    from resectionlab import desktop_bridge, physics_world
+    engine, scene = contact._start('prepared')
+    engine = engine.fork()
+    hands = physics_world.hands_from_engine(engine)
+    data, _ = physics_episode._edited_start(contact.native, scene, hands, 40., physics_world.moved_body_cells(engine), physics_episode._moved_bodies(engine))
+    world = contact.native.World(scene, hands, 40.)
+    world.restore(data)
+    roll = world.hands()[1]['quaternion']
+    session = SimpleNamespace(surgical_sessions={'case': (None, engine)})
+
+    def bring(place):
+        """How far short contact stops on the way Bring offers to the registered site at ``place``; the question leaves the world as it was."""
+        world.restore(data)
+        before = world.digest()
+
+        def clearance(found, point, outward, slot, turn, *, surface=False, **_):
+            assert not surface, 'no registered site is offered'
+            chosen, tried, why = pc.choose_site(scene, world, slot, pc.sites_on_the_pointed_surface(point, found, outward), np.asarray(point, float), outward, turn)
+            return {'status': 'refused', 'code': 'NO_CLEAR_APPROACH', 'reason': why} if chosen is None else {
+                'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'veins': chosen['veins'], 'clearance': {}}
+        answer = desktop_bridge.sandbox_working_site(session, dict(caseHash='case', pointRasMm=place, slot='right', rollQuaternion=list(roll)), clearance)
+        assert answer['status'] == 'site' and world.digest() == before
+        stand, back = np.array(answer['standoffRasMm']), np.array(answer['approachRasUnit'])
+        return _go(contact, world, stand, pc.quaternion_about(-back, roll).tolist(), stand + back * 30.)
+    _sweeps(monkeypatch, 'bring-capsules-only')
+    assert min(bring(place) for place in PREPARED_PLACES) > 3.
+    _sweeps(monkeypatch)
+    assert max(bring(place) for place in PREPARED_PLACES) < 1.5       # the distance the card calls arrived

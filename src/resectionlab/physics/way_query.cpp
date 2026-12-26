@@ -11,6 +11,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -60,23 +61,56 @@ double rows_gap(const Rows& a, const Rows& b) {
     return best;
 }
 
+// A posed tool as contact stops it: its capsules, its flat tube as the capsule inside it, and the points of the tube's rim (``physics_clearance._tool_solid``).
+constexpr int RIM_POINTS = 24;
+Rows solid(const ToolShape& shape, const Pose& pose, double aperture, bool capsules_only) {
+    Rows rows = posed(shape, pose, aperture);
+    if (shape.flatTube && !capsules_only) {
+        const Tube tube = posed(*shape.flatTube, pose);
+        const Vec3 along = tube.end - tube.start;
+        const double length = norm(along);
+        const Vec3 u = length > 1e-12 ? along * (1. / length) : Vec3{0., 0., 1.};
+        rows.push_back({tube.start, tube.end - u * std::min(tube.outerRadius, .5 * length), tube.outerRadius});
+        const Vec3 off = cross(u, std::fabs(u.x) < .9 ? Vec3{1., 0., 0.} : Vec3{0., 1., 0.});
+        const Vec3 side = off * (1. / norm(off)), over = cross(u, side);
+        for (int i = 0; i < RIM_POINTS; ++i) {
+            const double turn = 2. * 3.14159265358979323846 * i / RIM_POINTS;
+            const Vec3 rim = tube.end + (side * std::cos(turn) + over * std::sin(turn)) * tube.outerRadius;
+            rows.push_back({rim, rim, 0.});
+        }
+    }
+    return rows;
+}
+
+// RESECTIONLAB_REFERENCE_PATHS=bring-capsules-only: the sweep before the flat tube and the handle joined it. Asked at every query, so a test can compare the two.
+bool capsules_only() {
+    const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+    if (!paths) return false;
+    std::string names = "," + std::string(paths) + ",";
+    names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+    return names.find(",bring-capsules-only,") != std::string::npos;
+}
+
 struct Other {
     std::string name;
     Rows rows;
 };
 
-std::vector<Other> other_tools(const World& world, int slot) {
+std::vector<Other> other_tools(const World& world, int slot, bool bare) {
     std::vector<Other> found;
     const int mate = slot == RIGHT ? LEFT : RIGHT;
     const auto& other = world.hands().hand.at(mate);
-    if (other.inserted) found.push_back({std::string(slot_name(mate)) + " instrument (" + words(other.instrument) + ")", world.posed_tool(mate)});
+    if (other.inserted) {
+        const auto& shape = world.tool_shape(mate);
+        found.push_back({std::string(slot_name(mate)) + " instrument (" + words(other.instrument) + ")", solid(shape, world.tool_pose(mate), other.aperture(shape), bare)});
+    }
     if (const auto* grasp = world.find<Grasp>())
         for (const auto& tool : grasp->placed()) {
             if (tool.owner == slot && tool.attached) continue;
             if (tool.owner == mate && tool.attached) continue;
             const auto* entry = world.scene().instrument(tool.instrument);
             if (!entry) throw std::out_of_range("WAY_QUERY: placed instrument");
-            found.push_back({std::string(slot_name(tool.owner)) + " " + words(tool.instrument) + " left in the field", posed(entry->shape, tool.pose, tool.aperture)});
+            found.push_back({std::string(slot_name(tool.owner)) + " " + words(tool.instrument) + " left in the field", solid(entry->shape, tool.pose, tool.aperture, bare)});
         }
     return found;
 }
@@ -129,19 +163,23 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
     const auto* soft = world.find<Soft>();
     const Quat q = request.quaternion;
     const double length = request.lengthMm;
+    const bool bare = capsules_only();
 
     // The tool's extent about the way: along it (behind and ahead of its position) and across it.
     double s_low = 0., s_high = 0., across = 0.;
+    double far_low = 1e300, far_high = -1e300, far_across = 0.;   // the parts beyond DISTAL_MM (the handle), which meet stiff samples only
     {
-        const Rows rows = posed(shape, Pose{request.start, q}, aperture);
+        const Rows rows = solid(shape, Pose{request.start, q}, aperture, bare);
         for (const auto& row : rows) {
-            if (row.radius <= 0. || segment_distance(request.start, row.a, row.b) > DISTAL_MM) continue;
+            const bool far = segment_distance(request.start, row.a, row.b) > DISTAL_MM;
+            if (row.radius <= 0. || (far && bare)) continue;
+            double &low = far ? far_low : s_low, &high = far ? far_high : s_high, &wide = far ? far_across : across;
             for (const Vec3 e : {row.a, row.b}) {
                 const Vec3 rel = e - request.start;
                 const double along = dot(rel, axis);
-                s_low = std::min(s_low, along - row.radius);
-                s_high = std::max(s_high, along + row.radius);
-                across = std::max(across, norm(rel - axis * along) + row.radius);
+                low = std::min(low, along - row.radius);
+                high = std::max(high, along + row.radius);
+                wide = std::max(wide, norm(rel - axis * along) + row.radius);
             }
         }
     }
@@ -181,15 +219,15 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
     const Vec3 tube_from = request.start + axis * (s_low - cell_reach - moved - 1.);
     const Vec3 tube_to = request.start + axis * (length + s_high + cell_reach + moved + 1.);
     std::set<std::int64_t> cells;
-    {
-        const Vec3 ab = tube_to - tube_from;
+    const auto gather = [&](Vec3 from, Vec3 to, double radius, std::set<std::int64_t>& found) {
+        const Vec3 ab = to - from;
         const double total = norm(ab);
         const long pieces = std::max<long>(1, static_cast<long>(std::ceil(total / 8.)));
         const auto& dims = scene.shape();
         for (long piece = 0; piece < pieces; ++piece) {
-            const Vec3 pa = tube_from + ab * (static_cast<double>(piece) / pieces), pb = tube_from + ab * (static_cast<double>(piece + 1) / pieces);
-            const Vec3 lo{std::min(pa.x, pb.x) - tube, std::min(pa.y, pb.y) - tube, std::min(pa.z, pb.z) - tube};
-            const Vec3 hi{std::max(pa.x, pb.x) + tube, std::max(pa.y, pb.y) + tube, std::max(pa.z, pb.z) + tube};
+            const Vec3 pa = from + ab * (static_cast<double>(piece) / pieces), pb = from + ab * (static_cast<double>(piece + 1) / pieces);
+            const Vec3 lo{std::min(pa.x, pb.x) - radius, std::min(pa.y, pb.y) - radius, std::min(pa.z, pb.z) - radius};
+            const Vec3 hi{std::max(pa.x, pb.x) + radius, std::max(pa.y, pb.y) + radius, std::max(pa.z, pb.z) + radius};
             std::array<double, 3> vmin{1e300, 1e300, 1e300}, vmax{-1e300, -1e300, -1e300};
             for (int corner = 0; corner < 8; ++corner) {
                 const Vec3 v = scene.to_voxel({corner & 4 ? hi.x : lo.x, corner & 2 ? hi.y : lo.y, corner & 1 ? hi.z : lo.z});
@@ -206,11 +244,16 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
                 if (hi_i[i] < lo_i[i]) lo_i[i] = hi_i[i] + 1;
             }
             if (lo_i[0] > hi_i[0] || lo_i[1] > hi_i[1] || lo_i[2] > hi_i[2]) continue;
-            for (const std::int64_t id : grid->cells_with_material(lo_i, hi_i)) cells.insert(id);
+            for (const std::int64_t id : grid->cells_with_material(lo_i, hi_i))
+                // A cell none of whose samples can come within the tube, moved ones included (1.5 reaches: from its first sample to its last), answers nothing.
+                if (bare || segment_distance(grid->sample_centre(id, 0), from, to) <= radius + moved + 1.5 * cell_reach) found.insert(id);
             // A tool posed obliquely to its way (or a way through a block of tissue) makes a tube of more cells than a query on the tick thread may read: refuse instead of holding the tick.
-            if (cells.size() > MAX_CELLS) return refuse("WAY_QUERY_TOO_LARGE: the tube holds more than " + std::to_string(MAX_CELLS) + " cells");
+            if (found.size() > MAX_CELLS) return false;
         }
-    }
+        return true;
+    };
+    const std::string too_large = "WAY_QUERY_TOO_LARGE: the tube holds more than " + std::to_string(MAX_CELLS) + " cells";
+    if (!gather(tube_from, tube_to, tube, cells)) return refuse(too_large);
     answer.cells = cells.size();
 
     // Samples of those cells, soft ones deformed, those inside the tube kept.
@@ -237,10 +280,13 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
             }
         }
     }
-    if (const auto* contact = world.find<Contact>())
-        for (const auto& m : contact->moved_near({{tube_from, tube_to}}, {tube}))
-            for (std::uint64_t rest = grid->mask(m.cell); rest; rest &= rest - 1)
-                samples.push_back({grid->posed_sample(m.cell, __builtin_ctzll(rest), m.centre), 0., m.cell, grid->label(m.cell), true});
+    const auto add_moved = [&](Vec3 from, Vec3 to, double radius) {
+        if (const auto* contact = world.find<Contact>())
+            for (const auto& m : contact->moved_near({{from, to}}, {radius}))
+                for (std::uint64_t rest = grid->mask(m.cell); rest; rest &= rest - 1)
+                    samples.push_back({grid->posed_sample(m.cell, __builtin_ctzll(rest), m.centre), 0., m.cell, grid->label(m.cell), true});
+    };
+    add_moved(tube_from, tube_to, tube);
     answer.phaseMs[0] = ms_since(began);
     const auto t_deform = Steady::now();
     if (request.deformed && !plans.empty() && !soft_candidates.empty()) {
@@ -261,58 +307,80 @@ WayAnswer way_query(const World& world, const WayRequest& request) {
         if (segment_distance(s.p, tube_from, tube_to) <= tube) samples.push_back(s);
     answer.softSamples = soft_candidates.size();
     answer.phaseMs[1] = ms_since(t_deform);
-    for (auto& s : samples) s.s = dot(s.p - request.start, axis);
-    std::sort(samples.begin(), samples.end(), [](const Sample& x, const Sample& y) { return x.s < y.s; });
-    answer.samples = samples.size();
+    const auto order = [&] {
+        for (auto& s : samples) s.s = dot(s.p - request.start, axis);
+        std::sort(samples.begin(), samples.end(), [](const Sample& x, const Sample& y) { return x.s < y.s; });
+        answer.samples += samples.size();
+    };
+    order();
 
-    // The sweep, from the outer end toward the tissue.
+    // The sweep, from the outer end toward the tissue: the working part and the other tools, then, on a way they leave clear, the handle.
     const auto t_sweep = Steady::now();
-    const auto others = other_tools(world, slot);
+    const auto others = other_tools(world, slot, bare);
     const long n = std::max<long>(1, static_cast<long>(std::ceil(length / request.stepMm)));
     answer.status = WayAnswer::Status::Ok;
-    for (long i = 0; i <= n; ++i) {
-        const double t = length * static_cast<double>(i) / static_cast<double>(n);
-        const Vec3 position = request.start + axis * t;
-        const Rows rows = posed(shape, Pose{position, q}, aperture);
-        ++answer.steps;
-        for (const auto& other : others) {
-            const double gap = rows_gap(rows, other.rows);
-            answer.minGapMm = std::min(answer.minGapMm, gap);
-            if (gap < request.toolMarginMm && answer.clear) {
-                answer.clear = false;
-                answer.blockKind = "tool";
-                answer.name = other.name;
-                answer.blockedAtMm = t;
-            }
-        }
-        if (!answer.clear) break;
-        double stiff_depth = 0., soft_depth = 0.;
-        std::uint16_t stiff_label = 0, soft_label = 0;
-        for (const auto& row : rows) {
-            if (row.radius <= 0. || segment_distance(position, row.a, row.b) > DISTAL_MM) continue;
-            const double sa = dot(row.a - request.start, axis), sb = dot(row.b - request.start, axis);
-            const double low = std::min(sa, sb) - row.radius, high = std::max(sa, sb) + row.radius;
-            auto it = std::lower_bound(samples.begin(), samples.end(), low, [](const Sample& s, double v) { return s.s < v; });
-            for (; it != samples.end() && it->s <= high; ++it) {
-                const double depth = row.radius - segment_distance(it->p, row.a, row.b);
-                if (it->stiff) {
-                    if (depth > stiff_depth) { stiff_depth = depth; stiff_label = it->label; }
-                } else if (depth > soft_depth) {
-                    soft_depth = depth;
-                    soft_label = it->label;
+    const auto sweep = [&](bool handle) {
+        for (long i = 0; i <= n; ++i) {
+            const double t = length * static_cast<double>(i) / static_cast<double>(n);
+            const Vec3 position = request.start + axis * t;
+            const Rows rows = solid(shape, Pose{position, q}, aperture, bare);
+            if (!handle) ++answer.steps;
+            if (!handle) for (const auto& other : others) {
+                const double gap = rows_gap(rows, other.rows);
+                answer.minGapMm = std::min(answer.minGapMm, gap);
+                if (gap < request.toolMarginMm && answer.clear) {
+                    answer.clear = false;
+                    answer.blockKind = "tool";
+                    answer.name = other.name;
+                    answer.blockedAtMm = t;
                 }
             }
+            if (!answer.clear) break;
+            double stiff_depth = 0., soft_depth = 0.;
+            std::uint16_t stiff_label = 0, soft_label = 0;
+            for (const auto& row : rows) {
+                const bool far = segment_distance(position, row.a, row.b) > DISTAL_MM;
+                if (row.radius <= 0. || far != handle) continue;
+                const double sa = dot(row.a - request.start, axis), sb = dot(row.b - request.start, axis);
+                const double low = std::min(sa, sb) - row.radius, high = std::max(sa, sb) + row.radius;
+                auto it = std::lower_bound(samples.begin(), samples.end(), low, [](const Sample& s, double v) { return s.s < v; });
+                for (; it != samples.end() && it->s <= high; ++it) {
+                    const double depth = row.radius - segment_distance(it->p, row.a, row.b);
+                    if (it->stiff) {
+                        if (depth > stiff_depth) { stiff_depth = depth; stiff_label = it->label; }
+                    } else if (depth > soft_depth) {
+                        soft_depth = depth;
+                        soft_label = it->label;
+                    }
+                }
+            }
+            answer.maxStiffMm = std::max(answer.maxStiffMm, stiff_depth);
+            answer.maxSoftMm = std::max(answer.maxSoftMm, soft_depth);
+            if (stiff_depth > request.touchMm && (answer.firstStiffMm < 0. || t < answer.firstStiffMm)) { answer.firstStiffMm = t; answer.firstStiffLabel = stiff_label; }
+            if (soft_depth > request.touchMm && answer.firstSoftMm < 0.) { answer.firstSoftMm = t; answer.firstSoftLabel = soft_label; }
+            if (stiff_depth > request.blockMm) {
+                answer.clear = false; answer.blockKind = "stiff"; answer.label = stiff_label; answer.blockedAtMm = t;
+            } else if (!request.softYields && soft_depth > request.blockMm) {
+                answer.clear = false; answer.blockKind = "soft"; answer.label = soft_label; answer.blockedAtMm = t;
+            }
+            if (!answer.clear) break;
         }
-        answer.maxStiffMm = std::max(answer.maxStiffMm, stiff_depth);
-        answer.maxSoftMm = std::max(answer.maxSoftMm, soft_depth);
-        if (stiff_depth > request.touchMm && answer.firstStiffMm < 0.) { answer.firstStiffMm = t; answer.firstStiffLabel = stiff_label; }
-        if (soft_depth > request.touchMm && answer.firstSoftMm < 0.) { answer.firstSoftMm = t; answer.firstSoftLabel = soft_label; }
-        if (stiff_depth > request.blockMm) {
-            answer.clear = false; answer.blockKind = "stiff"; answer.label = stiff_label; answer.blockedAtMm = t;
-        } else if (!request.softYields && soft_depth > request.blockMm) {
-            answer.clear = false; answer.blockKind = "soft"; answer.label = soft_label; answer.blockedAtMm = t;
+    };
+    sweep(false);
+    if (answer.clear && far_across > 0.) {
+        const Vec3 from = request.start + axis * (far_low - cell_reach), to = request.start + axis * (length + far_high + cell_reach);
+        cells.clear();
+        samples.clear();
+        if (!gather(from, to, far_across, cells)) return refuse(too_large);
+        for (const std::int64_t id : cells) {
+            const int cls = grid->material_class(id);
+            if (cls < 0 || grid->owner(id) || ((stiff_classes >> cls) & 1u) == 0) continue;
+            for (std::uint64_t rest = grid->mask(id); rest; rest &= rest - 1)
+                samples.push_back({grid->sample_centre(id, __builtin_ctzll(rest)), 0., id, grid->label(id), true});
         }
-        if (!answer.clear) break;
+        add_moved(from, to, far_across);
+        order();
+        sweep(true);
     }
     answer.phaseMs[2] = ms_since(t_sweep);
     answer.ms = ms_since(began);
