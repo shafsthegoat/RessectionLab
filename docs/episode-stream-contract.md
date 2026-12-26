@@ -178,6 +178,12 @@ disagrees with its POSE, or no frame past that tick leaves it `unexplained`.
 whose other command was drawn counts too. The classes are listed by press (one key press or pointer input), which is
 also the unit of the response clocks.
 
+**What stays unexplained in the recorded sessions of December 26.** On the reading that wants the tip in view, a
+command whose frame drew the shaft with the tip outside the picture has no class and reads `unexplained` (sixteen
+presses in seventeen comparison sessions, three in forty-three plain runs); the other readings count it as applied.
+Eighteen commands read "frame without the requested change": the frame shows the command's pose and not the change its
+goal asked for; why is not traced. Neither is hidden by the rule above.
+
 ### Native wet-field fields (P5a)
 
 On `started.engine === "native"` the fluid family publishes keyed F64 fields (changed rows only, FULL after a
