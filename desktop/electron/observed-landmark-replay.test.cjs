@@ -191,7 +191,7 @@ test('packaged main and packaged sidecar omit new arguments for the existing bun
   vm.runInContext(fs.readFileSync(mainFile, 'utf8'), context);
   await vm.runInContext('startEngine()', context);
   assert.equal(Object.hasOwn(config, 'observedSourceRoot'), false);
-  assert.equal(config.executable, '/packaged/resources/research-engine/ressectionlab-engine');
+  assert.equal(config.executable, path.join('/packaged/resources', 'research-engine', 'ressectionlab-engine'));
   const child = new EventEmitter();
   child.stdin = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
   child.stdout.setEncoding = () => {};

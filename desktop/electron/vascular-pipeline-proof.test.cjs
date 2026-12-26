@@ -1,11 +1,13 @@
 'use strict';
 const test = require('node:test'), assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
+const path = require('node:path');
 const { VascularPipelineProof } = require('./vascular-pipeline-proof.cjs');
 const { MAX_RSS } = require('./prefix-resources.cjs');
 const tick = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
 const deferred = () => { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; };
 const D = 'sha256:' + 'a'.repeat(64), SHA = 'b'.repeat(64), MB = 1024 ** 2;
+const SOURCE = path.resolve('/original.saved'), CACHE = path.resolve('/cache');   // absolute on this system
 const BINDING = { schema: 'resectionlab.prepared-prefix-binding.v1', sceneId: D,
   originSnapshotHash: D, actionLogHash: D, protectionContractHash: D,
   implementation: 'c'.repeat(64), prefixImplementation: 'd'.repeat(64) };
@@ -24,7 +26,7 @@ function result(role, index = null, frameIndex = 0, counts = [2, 1]) {
   if (role !== 'normal') value.prefixWorker = { schema: 'resectionlab.prefix-worker.v1', role, binding: { ...BINDING },
     sceneId: D, sourceArchiveSha256: SHA, verifiedThrough: verified, totalActions: counts.length, cache,
     maxStagedActionBytes: 64 * MB, actionFrameBytes: index === null ? 0 : 4096,
-    store: { directory: '/cache', namespaceDirectory: '/cache/prepared-prefix-v1', maxDiskBytes: 512 * MB,
+    store: { directory: CACHE, namespaceDirectory: path.join(CACHE, 'prepared-prefix-v1'), maxDiskBytes: 512 * MB,
       maxActionBytes: 64 * MB, diskBytes: 8192, hits: role === 'consumer' ? verified : 0,
       publications: producer ? verified : 0, misses: 0, lastSkip: null } };
   if (index !== null) value.playback = { branchId: 'branch', position: index, actionIndex: index, frameIndex,
@@ -37,8 +39,8 @@ function harness(counts = [2, 1]) {
   h.sample = () => h.customSample ? h.customSample() : Promise.resolve([
     `${process.pid} 1 1`, ...h.workers.filter(worker => !worker.exited).map(worker => `${worker.child.pid} ${process.pid} 100`)
   ].join('\n'));
-  h.proof = new VascularPipelineProof({ archivePath: '/original.saved', sourceArchiveSha256: SHA, branchId: 'branch',
-    frameCounts: counts, cacheDirectory: '/cache', onFailure: error => h.failures.push(error), now: () => h.clock,
+  h.proof = new VascularPipelineProof({ archivePath: SOURCE, sourceArchiveSha256: SHA, branchId: 'branch',
+    frameCounts: counts, cacheDirectory: CACHE, onFailure: error => h.failures.push(error), now: () => h.clock,
     sample: h.sample, _killPid: (pid, signal) => h.kills.push([pid, signal]) });
   h.worker = role => {
     const child = new EventEmitter(); child.pid = 20000 + h.workers.length;
@@ -48,7 +50,7 @@ function harness(counts = [2, 1]) {
       worker.stopping = expected; worker.exited = true; child.emit('exit', code, signal);
     };
     h.workers.push(worker);
-    h.proof.register(worker, role === 'normal' ? {} : { prefixWorker: { role, sourcePath: '/original.saved', sourceSha256: SHA, branchId: 'branch' } });
+    h.proof.register(worker, role === 'normal' ? {} : { prefixWorker: { role, sourcePath: SOURCE, sourceSha256: SHA, branchId: 'branch' } });
     return worker;
   };
   h.begin = (worker, op, args) => {
@@ -63,13 +65,13 @@ function harness(counts = [2, 1]) {
 
 async function bootstrap(h) {
   const normal = h.worker('normal'); await h.proof.startResources();
-  await h.finish(h.begin(normal, 'loadCase', { path: '/original.saved' }), { caseHash: D });
+  await h.finish(h.begin(normal, 'loadCase', { path: SOURCE }), { caseHash: D });
   await h.finish(h.begin(normal, 'surgicalRehearsal', { ...start }), result('normal', null, 0, h.counts));
   normal.exit();
   const consumer = h.worker('consumer'), producer = h.worker('producer');
   await h.proof.checkResources();
   for (const [role, worker] of [['consumer', consumer], ['producer', producer]])
-    await h.finish(h.begin(worker, 'loadCase', { path: '/original.saved' }),
+    await h.finish(h.begin(worker, 'loadCase', { path: SOURCE }),
       { caseHash: D, prefixWorker: { schema: 'resectionlab.prefix-worker.v1', role, sourceArchiveSha256: SHA } });
   await h.finish(h.begin(producer, 'surgicalRehearsal', { ...start }), result('producer', null, 0, h.counts));
   await h.finish(h.begin(producer, 'surgicalRehearsal', frame(0, 0)), result('producer', 0, 0, h.counts));
@@ -121,7 +123,7 @@ test('complete bounded proof preserves result/args/cancel identity and accepted 
 
 test('lease observer retains original ID and cancel function and no full result graph', async () => {
   const h = harness(), normal = h.worker('normal');
-  const args = { path: '/original.saved' }, pending = h.begin(normal, 'loadCase', args);
+  const args = { path: SOURCE }, pending = h.begin(normal, 'loadCase', args);
   assert.equal(pending.args, args); assert.equal(pending.observed.id, pending.lease.id);
   assert.equal(pending.observed.cancel, pending.lease.cancel); pending.observed.cancel(); assert.equal(h.cancelled, pending.lease.id);
   const value = { caseHash: D, largeFixture: { untouched: true } }; assert.equal(await h.finish(pending, value), value);
@@ -170,7 +172,7 @@ test('exit failure or unexpected clean exit is terminal, even when membership le
 
 test('normal departure/new pair during pending sample ignores old PID reuse and samples new pair next', async () => {
   const h = harness(), normal = h.worker('normal'); const sample = deferred();
-  await h.finish(h.begin(normal, 'loadCase', { path: '/original.saved' }), { caseHash: D });
+  await h.finish(h.begin(normal, 'loadCase', { path: SOURCE }), { caseHash: D });
   await h.finish(h.begin(normal, 'surgicalRehearsal', { ...start }), result('normal'));
   h.customSample = () => sample.promise; const checking = h.proof.checkResources(); normal.exit();
   const consumer = h.worker('consumer'), producer = h.worker('producer');
@@ -195,7 +197,7 @@ test('early rejected/no-ID malformed lease is observed without unhandled rejecti
   const early = Promise.reject(new Error('early original refusal'));
   const observed = h.proof.observeLease(normal, 'ping', {}, { id: null, promise: early }, h.clock);
   await assert.rejects(observed.promise, /LEASE_API/); await tick(); assert.equal(h.failures.length, 1);
-  const h2 = harness(), worker = h2.worker('normal'), pending = h2.begin(worker, 'loadCase', { path: '/original.saved' });
+  const h2 = harness(), worker = h2.worker('normal'), pending = h2.begin(worker, 'loadCase', { path: SOURCE });
   worker.exit(1); pending.resolve({ caseHash: D }); await assert.rejects(pending.observed.promise, /UNEXPECTED_WORKER_EXIT/); await tick();
 });
 
