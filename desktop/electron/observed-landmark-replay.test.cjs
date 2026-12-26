@@ -10,18 +10,19 @@ const { createRequire } = require('node:module');
 const { execFileSync } = require('node:child_process');
 const { EventEmitter } = require('node:events');
 const { Sidecar, OPERATIONS } = require('./sidecar.cjs');
+const { python, sourcePath } = require('./python.cjs');
 const { validateObservedResult, transportDigest, PINS } = require('./observed-landmark-contract.cjs');
 
 const repo = path.resolve(__dirname, '../..');
 const studyId = 'resect-case4-sparse-update-v1';
 
 function actualFrames() {
-  return JSON.parse(execFileSync(path.join(repo, '.venv/bin/python'), ['-c',
+  return JSON.parse(execFileSync(python, ['-c',
     'import json; from pathlib import Path; from resectionlab.observed_landmark_replay import ObservedLandmarkReplay,B_IDS,transport_digest; '
     + 'r=ObservedLandmarkReplay.load(Path.cwd()); '
     + 'frames=[r.advance(phase,row).frame() for phase in ("before","during") for row in B_IDS]; '
     + 'print(json.dumps([{"result":f,"digest":transport_digest(f)} for f in frames]))'],
-  { cwd: repo, env: { ...process.env, PYTHONPATH: path.join(repo, 'src') }, encoding: 'utf8' }));
+  { cwd: repo, env: { ...process.env, PYTHONPATH: sourcePath, PYTHONUTF8: '1' }, encoding: 'utf8' }));
 }
 
 function mainHandlers(engine) {
@@ -46,8 +47,8 @@ function mainHandlers(engine) {
 
 test('actual six-B replay traverses Electron main, sidecar and Python without an anatomical case', async () => {
   const transferDir = fs.mkdtempSync(path.join(os.tmpdir(), 'observed-replay-'));
-  const sidecar = new Sidecar({ python: path.join(repo, '.venv/bin/python'), cwd: repo,
-    sourcePath: path.join(repo, 'src'), transferDir, observedSourceRoot: repo });
+  const sidecar = new Sidecar({ python, cwd: repo,
+    sourcePath, transferDir, observedSourceRoot: repo });
   try {
     assert.equal(OPERATIONS.has('inspectObservedLandmarkUpdate'), true);
     const main = mainHandlers(sidecar);

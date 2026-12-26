@@ -2,7 +2,7 @@
 const test = require('node:test'), assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const fs = require('node:fs'), path = require('node:path');
-const root = path.resolve(__dirname, '../..'), python = path.join(root, '.venv/bin/python');
+const root = path.resolve(__dirname, '../..'), { python, sourcePath } = require('./python.cjs');
 
 test('pipeline vascular role guards and metadata-only proof reject generated tampering without patient physics',
   { skip: !fs.existsSync(python), timeout: 65000 }, () => {
@@ -229,7 +229,7 @@ result=unittest.TextTestRunner(verbosity=2).run(suite)
 if not result.wasSuccessful():sys.exit(1)
 print('generated pipeline monitor checks passed; no patient actions or state decode')
 `], { cwd: root, encoding: 'utf8', timeout: 60000, maxBuffer: 8 * 1024 * 1024,
-        env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+        env: { ...process.env, PYTHONPATH: sourcePath, PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' } });
     assert.equal(probe.status, 0, probe.stderr || probe.stdout || String(probe.error));
     assert.match(probe.stdout, /generated pipeline monitor checks passed/);
   });

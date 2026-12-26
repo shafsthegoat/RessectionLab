@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
 const path=require('node:path'),fs=require('node:fs');
-const root=path.resolve(__dirname,'../..'),python=path.join(root,'.venv/bin/python');
+const root=path.resolve(__dirname,'../..'),{python,sourcePath}=require('./python.cjs');
 const monitor=path.join(root,'scripts/rehearsal_support');
 
 test('prefix audit permits only three ordered preparations and forbids warm/fourth steps before entry',
@@ -41,7 +41,7 @@ for args in ({'command':'seekPrefixFrame','position':2,'frameIndex':1},
     else: raise AssertionError('unexpected physics admitted')
     assert len(s.engine.actions)==3 and len(g.forbidden)==1
 print('generated audit checks passed')
-`],{cwd:root,encoding:'utf8'});
+`],{cwd:root,encoding:'utf8',env:{...process.env,PYTHONPATH:sourcePath,PYTHONUTF8:'1'}});
   assert.equal(probe.status,0,probe.stderr||probe.stdout);
   assert.match(probe.stdout,/generated audit checks passed/);
 });
