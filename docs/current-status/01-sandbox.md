@@ -20,7 +20,12 @@ here is clinical validation.
 1. **Response and memory (outcome 4).** In the 180 s workload on a quiet machine both response clocks miss
    100 ms at the 95th percentile (131 and 141 ms) and 2,867 of 10,904 frames draw a cavity wall older than the
    engine delivered. Ten warmed Resets retain 228 MiB against 100, and the one warmed second pass with a hold reads
-   the renderer over the growth limit, on a weak fit and with swap in use.
+   the renderer over the growth limit, on a weak fit and with swap in use. No single stage closes the clocks: a
+   pose is drawn only with the wall of its own tick, so that drawing, contact and cutting agree on the screen, and
+   by the estimate of December 23 a cut in contact would still take 104 ms at the 95th percentile with no wall
+   work at all ([chain and estimate](../rehearsal-performance/33-contact-round-trip-on-the-default-renderer-r2.md)).
+   Two remedies were tried and did not hold. Passing needs a decision this goal does not make: draw the tool ahead
+   of its wall, or take input faster than the 40 Hz tick.
 2. **Independent review of the final films fails one question of five at both window sizes (outcome 3).** The
    parked cutter is drawn as glass while the blade is brought back at release, although it is solid and still; a
    shred of cortex is drawn where the engine has none (corrected since, the films not reviewed again). What stops a tool, and how
