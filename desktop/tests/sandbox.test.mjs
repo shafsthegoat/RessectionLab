@@ -378,6 +378,19 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space at the tip 400 mm³, none without leaning on tissue');
   assert.equal(workingSpaceText({defined:false,blockedBy:[{what:'Vein',part:'tip'}]},{defined:false,blockedBy:[]}),'No working space at the tip: Vein at the tip');
   assert.equal(workingSpaceText(undefined,undefined),null);
+  // A vessel the case declares an estimate is said to be one, wherever a card names it; bone is an estimate too and keeps its name.
+  const {estimatedWords}=await import('../src/sandbox.ts');
+  const layer=(name,kind,provenance='estimated')=>({name,kind,provenance}),refusal='Cannot cut here. a vessel blocks the cutter before it can reach tissue it can fragment. Point nearby and press F.';
+  const case_=[layer('Vein','vein'),layer('Artery','artery'),layer('Vessel (angiography)','artery'),layer('Skull cortical bone','skull')],said=estimatedWords(case_);
+  assert.equal(said(stoppedOnWords([at('Vein','tip'),at('Skull cortical bone','shaft')])),'estimated vein at the tip and Skull cortical bone against the shaft');
+  assert.equal(said(stoppedOnWords([at('Vessel (angiography)','shaft'),at('Artery','tip')])),'estimated artery at the tip and estimated vessel (angiography) against the shaft');
+  assert.equal(said(workingSpaceText(space(727.7,['Vein']),space(183.6,['Cerebral cortex']))),'Working space at the tip 728 mm³, 184 mm³ without leaning on tissue · limited most by estimated vein');
+  assert.equal(said('in the way: Vein (3 of 12 ways)'),'in the way: estimated vein (3 of 12 ways)');
+  assert.equal(said(refusal),'Cannot cut here. an estimated vessel blocks the cutter before it can reach tissue it can fragment. Point nearby and press F.');
+  // A supplied vessel is not called an estimate, and the refusal that names no vessel then says nothing about which it met.
+  const mixed=estimatedWords([...case_,layer('Sinus','sinus','source-provided')]);
+  assert.equal(mixed('Vein against the shaft, Sinus at the tip'),'estimated vein against the shaft, Sinus at the tip');
+  assert.equal(mixed(refusal),refusal);assert.equal(estimatedWords(undefined)(refusal),refusal);assert.equal(said(null),null);
   const {cardDepthText}=await import('../src/sandbox.ts');
   const touching={words:'Touching',atLimit:true};
   assert.equal(cardDepthText(touching,'stopped on Vein at the tip · 10.0 N',true),'Touching · stopped on Vein at the tip · 10.0 N');

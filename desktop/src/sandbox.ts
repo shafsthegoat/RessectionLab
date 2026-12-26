@@ -2,6 +2,7 @@
 // with a `sandbox` flag: one useSurgical hook, one episode controller, one LiveManipulation, one viewer. Nothing here
 // touches React, the DOM or the bridge; the hook injects the port that does.
 import {Quaternion,Vector3} from 'three';
+import {surfaceKind} from './viewer/surfacePolicy.ts';
 import {microscopeBasis,projectToPane} from './live-manipulation.ts';
 import type {SurgicalResponse,SurgicalTool,SurgicalView,WorkingSpace} from './surgical-types';
 import type {EpisodeGoal,EpisodeInputEffect,EpisodeSlot} from './surgical-episode';
@@ -1189,14 +1190,14 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   if (plan && reply?.status === 'site' && !reply.surface) plan.offsetMm = reply.distanceFromPointMm;
   return plan ? {plan} : null;
 }
-/** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel under it. */
+/** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel on the way to it. */
 export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number): string {
   // `offsetMm`: how far the registered site taken lies from the place the user pointed at. Past about one grid cell the tool is not at that place.
-  if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to the nearest registered site, ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+  if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to the nearest registered site, ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
   const where = `At the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
   // A way that meets soft tissue ends at the first touch (the way in is narrower than the tool): it says what it touched and how far short of the point it stopped.
-  if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
-  return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated under it (${vesselVoxels} voxels)` : ''}`;
+  if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
+  return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
 }
 /** What a hand's memory keeps of where it worked, and what a failed Bring leaves of it: nothing a later action (a tool change, F) could reuse. */
 export function forgetWorking(memory: {last: Record<string, unknown>; anchor: Record<string, unknown>}, slot: string): void {
@@ -1238,6 +1239,18 @@ type Contact = {what: string; kind: string; depthMm: number; part?: string};
 function namedContacts(contacts: ReadonlyArray<Contact> | null | undefined) {
   const all = [...contacts ?? []].sort((x, y) => Number(x.kind === 'soft') - Number(y.kind === 'soft'));
   return [...all.filter(c => c.part !== 'shaft').slice(0, 3), ...all.filter(c => c.part === 'shaft').slice(0, 2)];
+}
+/** The card's words for a vessel the case declares an estimate: `estimated vein`, in a contact's name and in an engine refusal that names it. The stroke
+ * refusal names no body (`a vessel`), so it says `estimated` only where every vessel layer of the case is an estimate. */
+export function estimatedWords(layers: ReadonlyArray<{name: string; kind?: string; provenance?: string}> = []) {
+  const vessels = layers.filter(l => surfaceKind(l.kind) === 'vessel'), estimates = vessels.filter(l => l.provenance === 'estimated').map(l => l.name);
+  const all = vessels.length > 0 && estimates.length === vessels.length;
+  return <T extends string | null | undefined>(text: T): T => {
+    if (!text) return text;
+    let said: string = all ? text.replace('a vessel blocks the cutter', 'an estimated vessel blocks the cutter') : text;
+    for (const name of estimates) said = said.split(name).join(`estimated ${name[0].toLowerCase()}${name.slice(1)}`);
+    return said as T;
+  };
 }
 const contactPlace = (c: {what: string; kind?: string; part?: string}) =>
   `${c.kind === 'tool' ? 'the ' : ''}${c.what}${c.part === 'tip' ? ' at the tip' : c.part === 'shaft' ? ' against the shaft' : ''}`;

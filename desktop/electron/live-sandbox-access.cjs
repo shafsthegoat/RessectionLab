@@ -713,7 +713,7 @@ async function accessAngles(a) {
       // The shaft limits where stiff anatomy is against it and not at the tip: where the lean stopped, or where the tool stopped short of the place.
       const shaftOnly = s => !s.atTip.some(n => STIFF_NAMES.test(n)) && s.atShaft.some(n => STIFF_NAMES.test(n));
       trial.shaftLimited = !!(trial.turnStop && shaftOnly(trial.turnStop)) || (!trial.reached && shaftOnly(trial));
-      const names = (s, list) => list.some(n => (s.card ?? []).join(' ').includes(n)), whats = list => list.map(c => c.what);
+      const names = (s, list) => list.some(n => (s.card ?? []).join(' ').toLowerCase().includes(n.toLowerCase())), whats = list => list.map(c => c.what);
       // where the shaft limits the lean, the card must name the stiff structure the shaft met, not only something the tool touches
       const limiter = !trial.turnStop ? [] : shaftOnly(trial.turnStop) ? trial.turnStop.atShaft.filter(n => STIFF_NAMES.test(n)) : whats(trial.turnStop.touches);
       trial.cardNames = (trial.reached || names(facts, whats(touches))) && (!trial.turnStop || names(trial.turnStop, limiter));

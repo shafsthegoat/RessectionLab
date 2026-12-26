@@ -1,7 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,contactList,contactText,stoppedOnWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,contactList,contactText,stoppedOnWords,estimatedWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -744,7 +744,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(!ownsEpisode(owner))return;
         liveDetail('surgical-episode-stroke',{slot,answer,at:performance.now()});
         const message=strokeCard(answer,toolBusy.current.has(slot));
-        if(message!==undefined)setToolChange(slot,message===null?null:{stage:null,to:'',message});
+        if(message!==undefined)setToolChange(slot,message===null?null:{stage:null,to:'',message:estimatedWords(source.compartments)(message)});
       },
       onGoal:event=>{
         if(!ownsEpisode(owner))return;
@@ -1069,7 +1069,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(failure!==null){liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,error:failure,at:performance.now()});return siteFailure(slot,failure);}
     if(reply?.status==='touching')return null;
     liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,yielding:reply.yielding??null,snappedMm:reply.snappedMm??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
-    return siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
+    const outcome=siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
+    return outcome&&'refused' in outcome?{refused:estimatedWords(owner.source.compartments)(outcome.refused)}:outcome;
   }
   /** Ask the engine what the hand is touching, and with `space` (the user's request) the working space about its axis at its tip; what it names is kept under the pose asked in. */
   async function askTouching(owner:EpisodeOwner,slot:string,space=false){
@@ -1079,16 +1080,16 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     let reply:Awaited<ReturnType<typeof ask>>;
     try{reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...pos],slot,touching:space?{freedomAxis:[...axis]}:true});}catch{return null;}
     if(reply?.status!=='touching')return null;
-    const text=contactText(reply.contacts),tool=reply.contacts.some(c=>c.kind==='tool'),other=handNow(owner,mate);
+    const said=estimatedWords(owner.source.compartments),text=said(contactText(reply.contacts)),tool=reply.contacts.some(c=>c.kind==='tool'),other=handNow(owner,mate);
     // An answer that was still on its way when the other tool left can name it: that name is not kept (a tool left holding tissue is still there).
     const gone=tool&&mateWasIn&&!other?.inserted&&!other?.placed&&!placedLeft.current[mate]&&!placedLeft.current[slot];
-    if(text&&!gone&&handNow(owner,slot)?.inserted)contactNames.current[slot]={text,on:stoppedOnWords(reply.contacts),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft'),tool};
+    if(text&&!gone&&handNow(owner,slot)?.inserted)contactNames.current[slot]={text,on:said(stoppedOnWords(reply.contacts)),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft'),tool};
     else delete contactNames.current[slot];
     return {reply,text};
   }
   /** What the hand is touching now, as the card words it; null when the engine names nothing. */
   async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
-    return contactList((await askTouching(owner,slot))?.reply.contacts);
+    return estimatedWords(owner.source.compartments)(contactList((await askTouching(owner,slot))?.reply.contacts));
   }
   /** What the hand was last found stopped on, while it keeps that pose (within 0.8 mm and 5 degrees): the card names it after its note has faded. */
   function stoppedOn(slot:string):{text:string;on:string|null;stiff:boolean}|null{return atPose(slot,contactNames.current[slot]);}
@@ -1109,7 +1110,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!found)return;
     const {reply,text}=found;
     liveDetail('surgical-episode-contact',{slot,contacts:reply.contacts,text,restoreMs:reply.clearance?.restoreMs??null,queryMs:reply.clearance?.queryMs??null,askedMs:performance.now()-now,at:performance.now()});
-    const note=resting?restContactNote(reply.contacts):text;
+    const note=resting?estimatedWords(owner.source.compartments)(restContactNote(reply.contacts)):text;
     if(note&&handNotes.current.take(slot,{text:note,tone:'effect',stop:true},performance.now()))setNotesVersion(n=>n+1);
     else if(resting&&text)setNotesVersion(n=>n+1);   // the name alone: the depth line reads it, and the working space can be asked for
   }
@@ -1122,7 +1123,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const asking:(typeof spaces.current)[string]={state:'measuring',text:measuringText,pos:[...hand.position],axis:shaftAxis(hand)};
     spaces.current[slot]=asking;setNotesVersion(n=>n+1);
     const asked=performance.now(),found=await askTouching(owner,slot,true),hard=found?.reply.freedom;
-    const line=workingSpaceText(hard,found?.reply.freedomTouchFree);
+    const line=estimatedWords(owner.source.compartments)(workingSpaceText(hard,found?.reply.freedomTouchFree));
     liveDetail('surgical-episode-working-space',{slot,text:line,spaceMs:found?.reply.clearance?.spaceMs??null,askedMs:performance.now()-asked,at:performance.now()});
     if(spaces.current[slot]!==asking||episode.current!==owner)return;
     spaces.current[slot]={...asking,state:hard&&!('notMeasured' in hard)?'measured':'notMeasured',text:line??notMeasuredText+'.'};
