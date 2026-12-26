@@ -391,7 +391,7 @@ function sessionText(row) {
   if (row.workingSet) lines.push(`  working set: ${growth(row.workingSet)}`);
   if (row.footprintPeakMiB) lines.push(`  highest physical footprint, app and engine together: ${f(row.footprintPeakMiB, 0)} MiB`);
   if (row.resetGrowthMiB) lines.push(`  reset memory ${row.resetVerdict}, growth over ten warmed Resets, MiB: ${JSON.stringify(row.resetGrowthMiB.all)}`);
-  lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained}; by kind ${JSON.stringify(row.accounting?.kinds)}`);
+  lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained} (commands ${row.accounting?.unexplainedCommands ?? 'not counted'}); by kind ${JSON.stringify(row.accounting?.kinds)}`);
   for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   if (row.firstVisibleAccounting) {
     lines.push(`  accounting by first visible response: ${JSON.stringify(row.firstVisibleAccounting.counts)} lost ${row.firstVisibleAccounting.lost}, unexplained ${row.firstVisibleAccounting.unexplained}`);

@@ -2536,13 +2536,16 @@ async function sandboxSession(ctx) {
     // A4: the accounting by first visible response (the owner's gate); `accounting` keeps A3's tip-in-view classification.
     if (rows.some(row => row.firstVisibleClassification !== undefined))
       out.firstVisibleAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.firstVisibleClassification ?? row.classification,
-        evidence: row.firstVisibleEvidence ?? row.evidence, ms: row.firstVisibleMs ?? null})));
+        evidence: row.firstVisibleEvidence ?? row.evidence, ms: row.firstVisibleMs ?? null,
+        unexplainedCommands: row.firstVisibleUnexplainedCommands})));
     if (rows.some(row => row.fieldOrCardClassification !== undefined))
       out.fieldOrCardAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.fieldOrCardClassification ?? row.classification,
-        evidence: row.fieldOrCardEvidence ?? row.evidence, ms: row.fieldOrCardMs ?? null})));
+        evidence: row.fieldOrCardEvidence ?? row.evidence, ms: row.fieldOrCardMs ?? null,
+        unexplainedCommands: row.fieldOrCardUnexplainedCommands})));
     if (rows.some(row => row.responseClassification !== undefined))
       out.responseAccounting = sessionAccounting(rows.map(row => ({...row, classification: row.responseClassification ?? row.classification,
-        evidence: row.responseEvidence ?? row.evidence, ms: row.responseMs ?? null})));
+        evidence: row.responseEvidence ?? row.evidence, ms: row.responseMs ?? null,
+        unexplainedCommands: row.responseUnexplainedCommands})));
     out.inputKinds = out.accounting.kinds;
     out.engineReports = sessionEpisodes.map(e => ({episodeId: e.episodeId, label: e.label, sent: e.sent, poses: e.poses, behindPoses: e.behindPoses, meter: {inputs: e.meter.inputs, measured: e.meter.measured, staleGeometry: e.meter.staleGeometry, displayFps: e.meter.displayFps, tickRate: e.meter.tickRate, simulatedOverWall: e.meter.simulatedOverWall}, summarizeMs: e.summarizeMs}));
     out.trace = {poses: poses.length, fences: trace.fences.length, stale: trace.stale.length, longTasks: trace.longTasks.length, rates: rates.length, inputs: rows.length};

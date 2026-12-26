@@ -323,6 +323,7 @@ test('a measurement outside its bound fails the gate', () => {
   fails('input-latency', {total: goodMetrics({inputs: {n: 30, matched: 30, responseMs: {p50: 40, p95: 140, max: 400}}})});
   fails('input-accounting', {accounting: {n: 30, counts: {unexplained: 1}, lost: 0, unexplained: 1}});
   fails('input-accounting', {accounting: {n: 30, counts: {refused: 1}, lost: 1, unexplained: 0}});
+  fails('input-accounting', {accounting: {n: 30, counts: {applied: 30}, lost: 0, unexplained: 0, unexplainedCommands: 1}});
   fails('stale-geometry', {total: goodMetrics({staleFrames: 1})});
   fails('memory', {memory: {spanS: 260, renderer: {slopeMiBPerMin: 40, startMiB: 500, endMiB: 650}}});
 });

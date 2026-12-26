@@ -670,9 +670,11 @@ function evaluateSessionGates(session, limits = SESSION_LIMITS) {
   if (response && first) latencyRow('input-latency-field', 'First field response (A4)', first);
   if (total.inputs?.fieldOrCard) latencyRow('input-latency-field-or-card', 'First visible response, field or card (A7)', total.inputs.fieldOrCard);
   if (first) latencyRow('input-latency-tip', 'p95 input-to-visible response with the tool tip in view (A3 meter)', total.inputs);
-  const accountingRow = (id, gate, acc) => add(id, gate, 'unexplained = 0 and lost = 0',
-    acc.n > 0 ? decide(true, acc.unexplained > 0 || acc.lost > 0) : 'NOT MEASURED',
-    `${acc.n} inputs: ` + Object.entries(acc.counts ?? {}).map(([k, v]) => `${k} ${v}`).join(', ') + `, lost ${acc.lost}`, note);
+  // Counted by command: every command the engine was sent has to be accounted, also one inside a press another command of which was drawn. The line
+  // keeps the presses by class beside it.
+  const accountingRow = (id, gate, acc) => add(id, gate, 'unexplained commands = 0 and lost = 0',
+    acc.n > 0 ? decide(true, acc.unexplainedCommands > 0 || acc.unexplained > 0 || acc.lost > 0) : 'NOT MEASURED',
+    `${acc.n} inputs: ` + Object.entries(acc.counts ?? {}).map(([k, v]) => `${k} ${v}`).join(', ') + `, lost ${acc.lost}, unexplained commands ${acc.unexplainedCommands ?? 'not counted'}`, note);
   const acc = session.accounting ?? {counts: {}, lost: 0, unexplained: 0, n: 0};
   accountingRow('input-accounting', 'Every input accounted: no lost or unexplained input', session.responseAccounting ?? session.firstVisibleAccounting ?? acc);
   if (session.responseAccounting && session.firstVisibleAccounting)

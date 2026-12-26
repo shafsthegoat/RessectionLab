@@ -66,7 +66,9 @@ function classifyEpisodeInputs(evidence) {
     const matched = group.filter(row => row.classification === 'applied').sort((a, b) => a.ms - b.ms)[0];
     const selected = matched ?? group.find(row => row.classification === 'unexplained') ?? group[0];
     const {seq, slot, kind, inputAt, classification, evidence} = selected;
-    return {seq, slot, kind, inputAt, classification, evidence, commandSeqs: group.map(row => row.seq)};
+    // The press is the unit of the response clocks; the command is the unit of accounting: a press with one command drawn can hold another that nothing explains.
+    return {seq, slot, kind, inputAt, classification, evidence, commandSeqs: group.map(row => row.seq),
+      unexplainedCommands: group.filter(row => row.classification === 'unexplained').length};
   });
   const counts = list => Object.fromEntries(classes.map(key => [key, list.filter(row => row.classification === key).length]));
   return {counts: counts(rows), commandCounts: counts(commands), inputs: rows, commands,
@@ -91,11 +93,13 @@ function sessionInputRows(episodes) {
     };
     for (const [i, input] of inputs.entries()) {
       const row = {episode: episode.episodeId, seq: input.seq, slot: input.slot, kind: input.kind, inputAt: input.inputAt,
-        classification: input.classification, evidence: input.evidence, ms: elapsed(input, 'ms')};
+        classification: input.classification, evidence: input.evidence, ms: elapsed(input, 'ms'),
+        commands: input.commandSeqs.length, unexplainedCommands: input.unexplainedCommands};
       for (const [key, readings] of meters) {
         row[key + 'Classification'] = readings[i].classification;
         row[key + 'Evidence'] = readings[i].evidence;
         row[key + 'Ms'] = elapsed(readings[i], key + 'Ms');
+        row[key + 'UnexplainedCommands'] = readings[i].unexplainedCommands;
       }
       rows.push(row);
     }
@@ -109,7 +113,8 @@ function sessionAccounting(rows) {
   const lost = rows.filter(row => row.classification === 'refused' && LOST_REASONS.test(String(row.evidence ?? '')));
   const unexplained = rows.filter(row => row.classification === 'unexplained');
   const kinds = Object.entries(rows.reduce((a, row) => ({...a, [row.kind]: (a[row.kind] ?? 0) + 1}), {}));
-  return {n: rows.length, counts, lost: lost.length, unexplained: unexplained.length, kinds: Object.fromEntries(kinds),
+  const unexplainedCommands = rows.reduce((total, row) => total + (row.unexplainedCommands ?? 0), 0);
+  return {n: rows.length, counts, lost: lost.length, unexplained: unexplained.length, unexplainedCommands, kinds: Object.fromEntries(kinds),
     lostRows: lost.slice(0, 20), unexplainedRows: unexplained.slice(0, 40)};
 }
 

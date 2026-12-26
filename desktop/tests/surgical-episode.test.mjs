@@ -1206,6 +1206,48 @@ test('a steer the next command replaced before a frame drew it is timed to the f
   assert.deepEqual(answer([2,.02,0],[3,.02]).response,[85]);
 });
 
+test('a move or steer replaced before any frame drew it is superseded, from the recorded cases of held lean keys; a command the engine never accepted is not',()=>{
+  // Three held presses of 2026-12-26 that lean the cutter's handle while it stands out of the picture: command, the next command, the tick that took it,
+  // the accepted pose's quaternion by POSE revision, and the revisions the completed frames drew. No frame drew the command's own tick.
+  const cases={
+    'stiff-leaned 293.5 s':{seq:11472,next:11474,revision:11020,quaternions:{11019:[.846217,.515742,.126122,.044943],11020:[.84524,.516261,.129511,.047651],11021:[.844269,.516758,.132818,.050294]},drawn:[11019,11021]},
+    'long-leaned2 197.0 s':{seq:7395,next:7397,revision:7119,quaternions:{7118:[.924981,.34474,.059745,.14831],7119:[.924058,.344863,.06548,.151323],7120:[.923377,.344942,.069562,.153465]},drawn:[7118,7120]},
+    'long-leaned2 333.7 s':{seq:12779,next:12781,revision:12588,quaternions:{12587:[.923356,.341738,.07737,.156981],12588:[.922666,.341795,.081202,.158968],12589:[.921932,.341847,.085171,.161023]},drawn:[12587,12589]},
+  };
+  const answer=({seq,next,revision,quaternions,drawn},{kind='move',effect={},status='replaced',shown={visible:false,hidden:'tip off screen',inView:false},frames=drawn}={})=>{
+    const numbers=[seq,next],sender=new EpisodeGoalSender((_,entry)=>{entry.seq=numbers[sender.sent.length];return true;},()=>1);
+    // Recorded to six places: made unit again, as the engine's are.
+    const unit=q=>q.map(v=>v/Math.hypot(...q)),hand=r=>({instrument:'cusa',position:[4.03055,6.643776,120.631622],quaternion:unit(quaternions[r]),active:false,inserted:true});
+    const meter=new EpisodeResponseMeter(sender,{right:hand(revision-1)},'ep');
+    meter.hasInputEffects=true;meter.native=true;
+    sender.once({kind,slot:'right'},0);sender.once({kind,slot:'right'},12);
+    for(const r of [revision-1,revision,revision+1])meter.pose({loopId:'ep',quantum:r,inputSeq:r<revision?seq-1:r>revision?next:seq,slots:{right:hand(r)},simulatedS:r/40},(r-revision+1)*25);
+    if(effect)meter.effect({inputSeq:seq,revision,slot:'right',status:'accepted',operation:kind,movedMm:0,rotated:true,acceptedHand:hand(revision),noRemovalReason:'NO_TISSUE_IN_CUTTING_REGION',...effect});
+    meter.goal({inputSeq:seq,setSeq:seq,slot:'right',goal:kind,status,revision:revision+1});
+    for(const [i,r] of frames.entries()){
+      meter.frame(i+1,{episodeId:'ep',at:30+i*25,poseRevision:r,fieldRevision:r,slots:{right:{...hand(r),...shown}},removal:null});
+      meter.fence(i+1,38+i*25);
+    }
+    return meter.summary().commandEvidence[0];
+  };
+  for(const [name,recorded] of Object.entries(cases))for(const kind of ['move','steer']){
+    const row=answer(recorded,{kind});
+    for(const evidence of [row.classificationEvidence,row.firstVisibleEvidence,row.fieldOrCardEvidence,row.responseEvidence]){
+      assert.equal(evidence.classification,'superseded',`${name} ${kind}`);
+      assert.match(evidence.reason,/^REPLACED_BEFORE_DRAWN/);
+    }
+    assert.deepEqual([row.ms,row.responseMs],[null,null],'no response time: nothing drew it');
+  }
+  const recorded=cases['stiff-leaned 293.5 s'],classOf=options=>answer(recorded,options).classificationEvidence.classification;
+  assert.equal(classOf({effect:null}),'unexplained','the engine never accepted it');
+  assert.equal(classOf({effect:{status:'partial',noEffectReason:'TARGET_ALREADY_REACHED'}}),'unexplained','an effect row without effect');
+  assert.equal(classOf({status:'done'}),'unexplained','the record does not show a later command replaced it');
+  assert.equal(classOf({frames:[recorded.drawn[0]]}),'unexplained','the picture never went past its tick');
+  assert.equal(classOf({shown:{visible:false,hidden:'hidden mesh'}}),'unexplained','a tool the viewer failed to draw');
+  assert.equal(classOf({shown:{visible:true,inView:true}}),'superseded','drawn where the later command put it');
+  assert.equal(classOf({shown:{visible:true,inView:true,quaternion:[.846217,.515742,.126122,.044943].map((v,_,q)=>v/Math.hypot(...q))}}),'unexplained','the frame disagrees with its pose');
+});
+
 test('native motion can survive cancellation but a later move cannot lend its pose to an earlier command',()=>{
   for(const replacement of [true,false]){
     const {meter,sender,effect,draw}=nativeMeter('move');

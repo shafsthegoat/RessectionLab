@@ -210,6 +210,12 @@ test('session inputs: an applied input takes its shortest time, and every class 
   assert.equal(accounting.unexplained, 1);
   assert.equal(accounting.counts['no-effect-by-law'], 1);
   assert.equal(accounting.unexplainedRows[0].seq, 4);
+  assert.equal(accounting.unexplainedCommands, 1);
+  // A command nothing explains is counted although another command of its press was drawn.
+  const held = sessionInputRows([{episodeId: 'e2', meter: {commandEvidence: [row(1, 'right', 'move', 100, 60, 'applied', 'ok'),
+    row(2, 'right', 'move', 100, null, 'superseded', 'REPLACED_BEFORE_DRAWN'), row(3, 'right', 'move', 100, null, 'unexplained', 'no frame')]}}]);
+  assert.deepEqual([held[0].classification, held[0].commands, held[0].unexplainedCommands], ['applied', 3, 1]);
+  assert.deepEqual([sessionAccounting(held).unexplained, sessionAccounting(held).unexplainedCommands], [0, 1]);
   assert.equal(sessionAccounting([]).n, 0);
   // arrow keys: solve the key times that move the tip by a lateral vector
   const solved = arrowSolve([2, 0, 0], [0, 3, 0], [4, -6, 0]);

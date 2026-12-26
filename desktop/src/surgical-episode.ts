@@ -386,6 +386,17 @@ type ResponseMatch={episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;s
 const translated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>Math.hypot(...a.position.map((p,i)=>p-b.position[i]))>.001;
 const rotated=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>1-Math.abs(a.quaternion.reduce((sum,v,i)=>sum+v*b.quaternion[i],0))>1e-9;
 const toolMoved=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>translated(a,b)||rotated(a,b);
+/** A move or steer the engine applied, whose pose the hand's next command replaced before any frame drew it: superseded, not lost. The record has to show all of it:
+ * the engine accepted every tick of it and moved the tool, its goal ended `replaced`, and a completed frame went past its last tick with a later command's pose, the
+ * tool drawn where the engine had it there, or off screen. A mesh the viewer failed to draw, a frame that disagrees with its pose, or a picture that never went past
+ * stays unexplained. */
+export function poseReplaced(kind:string,effects:readonly EpisodeInputEffect[],goalStatus:string|undefined,nextSeq:number|undefined,
+  past:{inputSeq:number;drawn:EpisodeFrameSlot|undefined;accepted:EpisodeFrameSlot|undefined}|undefined){
+  if(!(kind==='move'||kind==='steer')||goalStatus!=='replaced'||nextSeq===undefined||!effects.some(movesTool)||
+    !effects.every(e=>(e.status==='accepted'||e.status==='partial')&&!e.noEffectReason))return false;
+  const drawn=past?.drawn,accepted=past?.accepted;
+  return !!past&&!!drawn&&!!accepted&&past.inputSeq>=nextSeq&&!toolMoved(drawn,accepted)&&(drawn.visible===true||drawn.hidden==='tip off screen');
+}
 function lastMatching<T>(rows:readonly T[],matches:(row:T)=>boolean){
   for(let i=rows.length-1;i>=0;i--)if(matches(rows[i]))return rows[i];
 }
@@ -575,6 +586,8 @@ export class EpisodeResponseMeter {
       let heatResponse:typeof engineResponse[number]|undefined;
       // The steer's motion was drawn, first by a frame of the hand's next command.
       let underNext=false;
+      // The move's or steer's pose was replaced before any frame drew it (`poseReplaced`).
+      let replaced=false;
       const fieldOrCardStart=fieldOrCard.length;
       const fieldStart=firstVisible.length;
       // A placement, withdrawal or exchange whose accepted POSE and installed hand agree and that the viewer itself says lies outside the frame ('tip off
@@ -684,6 +697,12 @@ export class EpisodeResponseMeter {
               underNext=true;
               add(under,effect,steered.revision);addFirst(under,effect,steered.revision);
             }
+          }
+          const last=engineEffects.at(-1);
+          if(this.native&&miss===undrawn&&!underNext&&last?.revision!=null){
+            const past=fenced.find(f=>f.at>=s.at&&f.poseRevision>=last.revision!),pose=past&&this.poses.get(past.poseRevision)?.pose;
+            replaced=poseReplaced(kind,engineEffects,outcome?.status,next?.seq,
+              pose&&pose.loopId===episodeId?{inputSeq:pose.inputSeq,drawn:past!.slots?.[slot],accepted:pose.slots[slot]}:undefined);
           }
           if(this.native){
             const first=firstVisibleSearch(firstPoseEffect,!!exchange,until);
@@ -890,6 +909,7 @@ export class EpisodeResponseMeter {
         steerOutside?{classification:'outside-view',reason:'the tool moved wholly outside the view (tip and mesh off screen in every completed frame)'}:
         atTarget?{classification:'no-effect-by-law',reason:'TARGET_ALREADY_REACHED: the tool was at its target, and contact held it there'}:
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
+        replaced?{classification:'superseded',reason:'REPLACED_BEFORE_DRAWN: the engine applied it, and the next command of this hand replaced its pose before a frame drew it'}:
         {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?drawnAs:

@@ -165,8 +165,18 @@ other kind of input (a move, an apply) stays `unexplained`.
 **Drawn under the next command.** A steer can have one tick of its own and be replaced by the hand's next command
 before any frame draws that tick. The tool did move, so the steer counts as `applied`, with the reason `drawn under
 the next command`, and is timed to the first completed frame that shows the tool nearer to where the steer left it
-than to where it was. That frame's POSE must be later than the steer's own tick. Without such a frame it stays
-`unexplained`.
+than to where it was. That frame's POSE must be later than the steer's own tick.
+
+**Replaced before drawn.** A held key sends a command every 12 to 20 ms, so a `move` or `steer` can be replaced before
+any frame draws it. Such a command is `superseded` (`REPLACED_BEFORE_DRAWN`), with no response time, when the record
+shows all of it: every effect row accepted or partial and none without effect, the tool moved, the goal ended
+`replaced`, a later command of the hand, and a completed frame that went past its last tick with a later command's
+POSE and the tool drawn there as the engine had it, or off screen. A mesh the viewer failed to draw, a frame that
+disagrees with its POSE, or no frame past that tick leaves it `unexplained`.
+
+**The unit of the accounting.** The session's input-accounting gates count unexplained commands: one inside a press
+whose other command was drawn counts too. The classes are listed by press (one key press or pointer input), which is
+also the unit of the response clocks.
 
 ### Native wet-field fields (P5a)
 
