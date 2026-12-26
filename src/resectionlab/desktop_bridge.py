@@ -2783,6 +2783,8 @@ def main() -> int:
         'source_sha256': args.prefix_worker_sha256, 'branch_id': args.prefix_worker_branch}
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
     protocol_output = sys.stdout
+    if os.name == "nt":
+        protocol_output.reconfigure(newline="\n")   # LF replies: a response is the bytes its timing receipt counts
     # Imported numerical libraries may print diagnostics; reserve stdout for
     # the wire protocol and route all incidental prints to stderr.
     sys.stdout = sys.stderr
