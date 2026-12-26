@@ -1854,7 +1854,7 @@ export default function App() {
         >
           <FolderOpen size={15} />
           <span>Open</span>
-          <kbd>⌘O</kbd>
+          <kbd>{navigator.platform.startsWith('Mac') ? '⌘O' : 'Ctrl+O'}</kbd>
         </button>
         {!sandboxShowing&&<button
           className="header-button"
