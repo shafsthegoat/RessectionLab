@@ -845,7 +845,6 @@ async function sandboxSession(ctx) {
   const steerIn = async px => {
     const legs = [], point = await surfaceAt(px.x, px.y), cam = await camera();
     await clearHand('right');
-    siteState.wide ??= (await surfaceGrid(13, 2)).rows.filter(row => row?.[1] === -1).map(row => row[2]);   // first read before the retractor enters
     const brought = await cutterTo('c', siteState.chosen), left = await pose('left');
     legs.push({did: 'F at A', stopped: brought.stopped ?? null, card: await card('Right', 'depth'), tip: (await freshPose('right', 5000))?.position});
     if (!brought.ok || !point) return {ok: false, legs, stopped: brought.stopped ?? 'nothing is drawn under the target'};
@@ -965,6 +964,7 @@ async function sandboxSession(ctx) {
     const when = unheld ? UNHELD.when[stage] ?? stage : stage;
     await takeHand('right');
     const aim = target && await targetInView();
+    if (target) siteState.wide ??= (await surfaceGrid(13, 2)).rows.filter(row => row?.[1] === -1).map(row => row[2]);   // the stiff parts of the whole view, once: at the first reading, before the retractor enters
     for (const [place, at] of target ? [['target', aim]] : [['A', siteState.chosen], ['trough middle', siteState.middle]]) {
       const row = {when, place, at: await now(), px: {x: Math.round(at.x), y: Math.round(at.y)}}, first = out.spaces.find(r => r.place === place && r.tip);
       out.spaces.push(row);
