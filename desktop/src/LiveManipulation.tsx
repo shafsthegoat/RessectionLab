@@ -288,7 +288,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       s.wheel = 0;
       s.rebase = false;
     }
-    if (!finish && s.request && now - s.ghostAt >= 33) {
+    // The asked pose is previewed for Rehearse's live steering only: the Sandbox's surgeon view draws it small beside the field, not where the tool is asked to go.
+    if (armed === undefined && !finish && s.request && now - s.ghostAt >= 33) {
       s.ghostAt = now;
       const gap = steerGap(s.request, pose);
       const ghost = gap.mm >= .001 || gap.deg >= .01 ? s.request : null;

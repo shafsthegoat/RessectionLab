@@ -292,7 +292,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const name=card?view.catalog.find(t=>t.id===card.instrument)?.name:tool?.name;
       // What the card says of the force: without the limit flag where only a soft touch raised it (`depthWords`).
       const pushed=forces&&(words.limited?forces:{...forces,contactLimited:false});
-      const depthText=cardDepthText(words,pushed?handForceText(pushed,touched):null,!!pushed&&namesStop(pushed,touched));
+      const depthText=cardDepthText(words,pushed?handForceText(pushed,touched):null,!!pushed&&namesStop(pushed));
       const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active||sandbox.applying(slot),holding,progress:change?.stage?toolChangeText[change.stage]:null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depthText:null,
         space:space?.text??null,

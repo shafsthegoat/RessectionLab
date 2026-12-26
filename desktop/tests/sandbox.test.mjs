@@ -381,7 +381,7 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   const {cardDepthText}=await import('../src/sandbox.ts');
   const touching={words:'Touching',atLimit:true};
   assert.equal(cardDepthText(touching,'stopped on Vein at the tip · 10.0 N',true),'Touching · stopped on Vein at the tip · 10.0 N');
-  assert.equal(cardDepthText(touching,'tissue 0.07 N',false),'Touching · contact limit reached · tissue 0.07 N');
+  assert.equal(cardDepthText(touching,'tissue 0.07 N',false),'Touching · held at the contact limit · tissue 0.07 N');
   assert.equal(cardDepthText({words:null,atLimit:false},null,false),null);
   const unmeasured=why=>({defined:false,notMeasured:why});
   assert.equal(workingSpaceText(unmeasured('budget'),unmeasured('budget')),'Working space not measured: it took too long here.');
@@ -395,8 +395,8 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:0},null),'tissue 0.01 N');
   assert.equal(handForceText({contact:false,softReactionN:0,stopForceN:0},null),null);
   assert.equal(handForceText({contact:true,softReactionN:.0002,stopForceN:0},null),null,'a grazing touch says no force');
-  // A stop force too small to show is never worded as 0.000 N: the name alone at the contact limit, else the tissue's reaction.
-  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0002,stopForceN:0},'Vein against the shaft'),'stopped on Vein against the shaft');
+  // With no stop force nothing is stopped: at the contact limit the card says what the hand is against, else the tissue's reaction.
+  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0002,stopForceN:0},'Vein against the shaft'),'in contact with Vein against the shaft');
   assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0007,stopForceN:.0002},null),'tissue 0.001 N');
   // A revision 2 stream: its one reaction.
   assert.equal(handForceText({contact:true,reactionN:.013},null),'tissue 0.01 N');
@@ -408,18 +408,42 @@ test('the tag beside the tip names what stops the tool as the card does, not onl
   const vein={contact:true,contactLimited:true,softReactionN:.013,stopForceN:.85};
   assert.equal(tag(vein,'Vein at the tip').text,'Stopped on Vein at the tip · 0.85 N');
   assert.equal(handForceText(vein,'Vein at the tip'),'stopped on Vein at the tip · 0.85 N · tissue 0.01 N','the same words as the card');
-  assert.equal(tag({...vein,stopForceN:0},'Dura (assumed) against the shaft').text,'Stopped on Dura (assumed) against the shaft','a lean held by its turning has no force to say');
+  assert.equal(tag({...vein,stopForceN:0},'Dura (assumed) against the shaft').text,'Held at the contact limit · in contact with Dura (assumed) against the shaft','a lean held by its turning is no stop');
   assert.equal(tag(vein,null).text,'Stopped on something stiff · 0.85 N');
   assert.equal(depthTag(depthCue({inserted:true,contact:false,aboveMm:9}),'9.0 mm above the surface',vein,'Vein against the shaft').state,'touching');
   assert.equal(tag({contact:true,softReactionN:.004,stopForceN:0},null).text,'Touching','a soft touch is no stop: the depth words stay');
   assert.equal(tag(undefined,'Vein').text,cue.text,'a stream without the split keeps the depth words');
 });
 
+test('a stop is said only when it carries force of its own: the tissue load is never worded as a stop',async()=>{
+  const {handForceText,depthTag,depthWords,depthCue}=await import('../src/sandbox.ts');
+  // The CUSA grazing something stiff (film of December 26): the hand's whole force is reported as the stop's, and it is the tissue's load.
+  const inside=depthCue({inserted:true,contact:true,aboveMm:-1.8,trustInside:true});
+  for(const [softReactionN,stopForceN,said] of [[.01,.01,'tissue 0.01 N'],[.0076,.0099,'tissue 0.008 N'],[.016,.0205,'tissue 0.02 N']]){
+    const h={contact:true,softReactionN,stopForceN};
+    assert.equal(handForceText(h,null),said);
+    assert.equal(handForceText(h,'Vein at the tip'),said,'a kept name does not make it a stop');
+    assert.equal(depthTag(inside,inside.text,h,'Vein at the tip').text,'1.8 mm past the drawn surface along the shaft');
+    assert.equal(depthWords(inside,h,false).text,'1.8 mm past the drawn surface along the shaft','nothing stops the hand, so the depth is still said');
+  }
+  assert.equal(handForceText({contact:true,softReactionN:.02,stopForceN:2.1},'Vein at the tip'),'stopped on Vein at the tip · 2.1 N · tissue 0.02 N');
+  assert.equal(depthTag(inside,inside.text,{contact:true,softReactionN:.02,stopForceN:2.1},null).text,'Stopped on something stiff · 2.1 N');
+});
+
+test('at the contact limit the words say the hand is held, with no distance to the surface ahead beside them',async()=>{
+  const {depthCue,depthWords,depthTag,cardDepthText}=await import('../src/sandbox.ts');
+  const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:6.8}),none={contact:true,contactLimited:true,softReactionN:0,stopForceN:0};
+  assert.equal(depthTag(cue,depthWords(cue,none,false).text,none,null).text,'Touching · held at the contact limit');
+  assert.equal(cardDepthText(cue,'tissue 0.01 N',false),'Touching · held at the contact limit · tissue 0.01 N');
+  assert.equal(cue.words,'Touching at the side · surface 6.8 mm ahead','without the limit, as before');
+  assert.equal(depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:-1,trustInside:true}).text,'1.0 mm past the drawn surface along the shaft · held at the contact limit');
+});
+
 test('the depth words defer to the engine forces: nothing is inside tissue on a stiff stop, and a soft touch is not a limit',async()=>{
   const {depthWords,depthCue}=await import('../src/sandbox.ts');
   const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:-7.4,trustInside:true});
   const said=(...args)=>{const {text,limited}=depthWords(...args);return {text,limited};};
-  assert.deepEqual(said(cue,{stopForceN:10,softReactionN:.02},true),{text:'Touching · contact limit reached',limited:true});
+  assert.deepEqual(said(cue,{stopForceN:10,softReactionN:.02},true),{text:'Touching · held at the contact limit',limited:true});
   const touch=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:null});
   assert.deepEqual(said(touch,{stopForceN:0,softReactionN:.004},false),{text:'Touching',limited:false});
   assert.deepEqual(said(touch,{stopForceN:0,softReactionN:.004},true),{text:touch.text,limited:true},'a turn held by something stiff is a limit');

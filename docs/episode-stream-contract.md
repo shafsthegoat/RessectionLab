@@ -82,7 +82,7 @@ G, or left in the field when the hand took another tool; grasp's `placed.reactio
 record leaves `POSE_REACTION` clear, so a revision 2 decoder sees no reaction rather than a wrong one; the revision 3
 decoders derive `reactionN` as the stop's force when the tool is stopped, else the soft reaction. Only a build whose hand
 view carries the split (`HandView.softReaction`, `stopForce`) publishes it; older builds stay revision 2. The hand card
-words it: a stop by stiff anatomy says what it is stopped on and the force (*stopped on Vein · 2.50 N*, then *tissue
+words it: a stop by stiff anatomy that carries at least 5 mN more than the soft reaction says what it is stopped on and the force (*stopped on Vein · 2.50 N*, then *tissue
 0.013 N* if the soft reaction is at least 1 mN); soft contact alone says *tissue 0.013 N*; under R the set force comes
 first (*pressing 1.00 N*). A placed retractor carrying under 5 mN of soft load says *placed, resting on Vein · carrying no
 load*, and above it *holding tissue · 0.80 N*, updated as the tissue relaxes (`placedHoldText`, `handForceText` in
