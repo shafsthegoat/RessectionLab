@@ -21,6 +21,18 @@ def test_a_job_records_start_end_exit_and_its_last_lines(tmp_path):
     assert (tmp_path / 'probe.log').read_text() == 'one\ntwo\n'
 
 
+def test_asking_whether_a_process_lives_does_not_signal_it():
+    import subprocess
+    child = subprocess.Popen([sys.executable, '-c', 'input()'], stdin=subprocess.PIPE)
+    try:
+        assert dev_job._alive(child.pid) and dev_job._alive(child.pid)
+        # On Windows os.kill(pid, 0) sends Ctrl+C; the child still waits for its line and ends normally.
+        child.communicate(b'\n', timeout=10)
+        assert child.returncode == 0 and not dev_job._alive(child.pid)
+    finally:
+        child.kill()
+
+
 def test_a_second_expensive_job_refuses_with_the_holder(tmp_path):
     held = dev_job.acquire('replay-one', directory=tmp_path)
     try:

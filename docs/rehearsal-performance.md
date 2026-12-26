@@ -105,6 +105,13 @@ The hard stop ends every agent hosted by the matched process, including ones
 of another session. An edit in progress at that moment may be left incomplete;
 the two checkpoints show exactly what the tree held.
 
+**On Windows** the commands and locks are the same. A job object takes the
+place of the process group, so an expired lease ends the whole tree at once,
+and the watchdog ends processes without a warning signal (it needs `git` on
+`PATH`). The status line counts the CPU time of the tree and gives
+`peakCommitMb`, the largest committed memory of any one process;
+`peakRssMb` is null, because Windows does not report it for a tree.
+
 **Implementation epoch of the proof caches.** `surgical_proof_cache.implementation_epoch()`
 fingerprints every global of the modules a cached planning, strategy,
 preparation or sensitivity verdict depends on. A global it cannot fingerprint

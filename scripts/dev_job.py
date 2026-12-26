@@ -24,6 +24,11 @@ writes its hand-back. A job that is running when the lease expires is
 terminated (its whole process group) and ends with exit 75. Without the file
 nothing changes.
 
+On Windows the same commands and locks apply. A job object stands in for the
+process group and counts the CPU time of the whole tree. Windows does not give
+the tree's peak resident memory there: ``peakRssMb`` is null and
+``peakCommitMb`` is the largest committed memory of any one process.
+
 ``watchdog`` is the part that does not depend on anyone's cooperation: a
 detached process that waits for the lease to expire, saves a checkpoint of the
 working tree (status, diff, untracked source files), waits a grace period for
@@ -35,30 +40,107 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
-import fcntl
 import json
 import os
 from pathlib import Path
 import re
-import resource
 import signal
 import subprocess
 import sys
 import threading
 import time
 
+if os.name == 'nt':
+    import ctypes
+    from ctypes import wintypes
+    import msvcrt
+else:
+    import fcntl
+    import resource
+
 ROOT = Path(__file__).resolve().parents[1]
 STATUS_DIR = ROOT / 'testcases' / 'outputs' / 'dev-jobs'
 EXPENSIVE = ('replay', 'capture')
+# Output of a job may hold anything; a Windows code page must not end the run over one character.
+TEXT = {'encoding': 'utf-8', 'errors': 'replace'} if os.name == 'nt' else {}
+
+
+def _lock(stream, *, wait=False):
+    """Take the exclusive lock of an open file; closing the file releases it. False: held, and not waiting."""
+    if os.name == 'nt':
+        while True:
+            # A Windows byte lock also bars reading those bytes, so it sits far past the holder's text.
+            os.lseek(stream.fileno(), 1 << 30, os.SEEK_SET)
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                return True
+            except OSError:
+                if not wait:
+                    return False
+                time.sleep(.01)
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+if os.name == 'nt':
+    _kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    for _name, _result, _arguments in (
+            ('OpenProcess', wintypes.HANDLE, (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)),
+            ('WaitForSingleObject', wintypes.DWORD, (wintypes.HANDLE, wintypes.DWORD)),
+            ('CloseHandle', wintypes.BOOL, (wintypes.HANDLE,)),
+            ('CreateJobObjectW', wintypes.HANDLE, (ctypes.c_void_p, wintypes.LPCWSTR)),
+            ('AssignProcessToJobObject', wintypes.BOOL, (wintypes.HANDLE, wintypes.HANDLE)),
+            ('TerminateJobObject', wintypes.BOOL, (wintypes.HANDLE, wintypes.UINT)),
+            ('QueryInformationJobObject', wintypes.BOOL, (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                                          wintypes.DWORD, ctypes.c_void_p))):
+        getattr(_kernel, _name).restype = _result
+        getattr(_kernel, _name).argtypes = _arguments
+
+    class _Accounting(ctypes.Structure):    # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, times in 100 ns
+        _fields_ = [('user', ctypes.c_int64), ('system', ctypes.c_int64), ('periodUser', ctypes.c_int64),
+                    ('periodSystem', ctypes.c_int64), ('faults', wintypes.DWORD), ('processes', wintypes.DWORD),
+                    ('active', wintypes.DWORD), ('terminated', wintypes.DWORD)]
+
+    class _Limits(ctypes.Structure):        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        _fields_ = [('processTime', ctypes.c_int64), ('jobTime', ctypes.c_int64), ('flags', wintypes.DWORD),
+                    ('minimumSet', ctypes.c_size_t), ('maximumSet', ctypes.c_size_t), ('activeLimit', wintypes.DWORD),
+                    ('affinity', ctypes.c_size_t), ('priority', wintypes.DWORD), ('scheduling', wintypes.DWORD),
+                    ('io', ctypes.c_uint64 * 6), ('processMemory', ctypes.c_size_t), ('jobMemory', ctypes.c_size_t),
+                    ('peakProcessMemory', ctypes.c_size_t), ('peakJobMemory', ctypes.c_size_t)]
+
+    def _job_of(process):
+        """A job object holding ``process`` and every process it starts from now on."""
+        job = _kernel.CreateJobObjectW(None, None)
+        if not job or not _kernel.AssignProcessToJobObject(job, int(process._handle)):
+            error = ctypes.WinError(ctypes.get_last_error())
+            if process.poll() is None:      # it cannot be stopped or counted as a tree: do not run it
+                process.kill()
+                raise error
+        return job
+
+    def _job_usage(job):
+        accounting, limits = _Accounting(), _Limits()
+        usage = {'peakRssMb': None, 'peakCommitMb': None, 'userCpuSeconds': None, 'systemCpuSeconds': None}
+        if not _kernel.QueryInformationJobObject(job, 1, ctypes.byref(accounting), ctypes.sizeof(accounting), None) \
+                or not accounting.processes:        # the job never held the process: nothing was measured
+            return usage
+        usage['userCpuSeconds'] = round(accounting.user / 1e7, 1)
+        usage['systemCpuSeconds'] = round(accounting.system / 1e7, 1)
+        if _kernel.QueryInformationJobObject(job, 9, ctypes.byref(limits), ctypes.sizeof(limits), None):
+            usage['peakCommitMb'] = round(limits.peakProcessMemory / 2**20, 1)
+        return usage
 
 
 def _append(row, directory=None):
     directory = Path(directory or STATUS_DIR)
     directory.mkdir(parents=True, exist_ok=True)
     with open(directory / 'status.jsonl', 'a') as stream:
-        fcntl.flock(stream, fcntl.LOCK_EX)
+        _lock(stream, wait=True)
         stream.write(json.dumps(row, separators=(',', ':')) + '\n')
-        fcntl.flock(stream, fcntl.LOCK_UN)
+        stream.flush()
 
 
 def _queue(directory):
@@ -87,18 +169,16 @@ def acquire(name, *, wait=False, directory=None, poll_seconds=.5):
     stream = open(directory / 'expensive.lock', 'a+')
     ticket = None
     if wait:
-        ticket = directory / 'queue' / f'{time.time_ns():020d}-{os.getpid()}'
+        # The Windows wall clock steps in 16 ms, within which two tickets of one process would share a name.
+        stamp = time.perf_counter_ns() if os.name == 'nt' else time.time_ns()
+        ticket = directory / 'queue' / f'{stamp:020d}-{os.getpid()}'
         ticket.write_text(name)
     try:
         while True:
             queue = _queue(directory)
             first = not queue or queue[0] == ticket
-            if first:
-                try:
-                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    pass
+            if first and _lock(stream):
+                break
             if not wait:
                 stream.seek(0)
                 holder = stream.read().strip() or 'unknown holder'
@@ -158,8 +238,12 @@ def lease(directory=None, *, extend_minutes=None, holder=None, clear=False, now=
     return True, f"supervision lease of {row.get('holder')} valid for {left:.0f} more min"
 
 
-def _stop_group(pid, grace_seconds=10.):
-    """Terminate a process group: SIGTERM, then SIGKILL for what is left after ``grace_seconds``."""
+def _stop_group(pid, grace_seconds=10., job=None):
+    """Terminate a process group: SIGTERM, then SIGKILL for what is left after ``grace_seconds``.
+    Windows has no signal to ask with: the job object ends its whole tree at once."""
+    if job is not None:
+        _kernel.TerminateJobObject(job, 1)
+        return
     for sign in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(pid, sign)
@@ -191,11 +275,12 @@ def run(name, kind, command, *, wait=False, log=None, directory=None, lease_poll
     tail = deque(maxlen=3)
     stopped = threading.Event()
     done = threading.Event()
-    with open(log_path, 'a') as out:
+    with open(log_path, 'a', **TEXT) as out:
         environment = {**os.environ, 'DEV_JOB_PROGRESS': str(progress_path), 'PYTHONUNBUFFERED': '1'}
         # Its own process group, so that an expired lease stops the job and everything it started.
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-                                   env=environment, start_new_session=True)
+                                   env=environment, start_new_session=True, **TEXT)
+        job = _job_of(process) if os.name == 'nt' else None
         _append({'event': 'start', 'name': name, 'kind': kind, 'pid': process.pid, 'start': start,
                  'command': command, 'log': str(log_path), 'progress': str(progress_path)}, directory)
 
@@ -203,7 +288,7 @@ def run(name, kind, command, *, wait=False, log=None, directory=None, lease_poll
             while not done.wait(lease_poll_seconds):
                 if not lease(directory)[0]:
                     stopped.set()
-                    _stop_group(process.pid)
+                    _stop_group(process.pid, job=job)
                     return
 
         threading.Thread(target=watch, daemon=True).start()
@@ -218,13 +303,18 @@ def run(name, kind, command, *, wait=False, log=None, directory=None, lease_poll
             code = LEASE_EXPIRED
             out.write('dev_job: stopped, the supervision lease expired\n')
             tail.append('dev_job: stopped, the supervision lease expired')
-    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    if os.name != 'nt':
+        usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+        # ru_maxrss is bytes on macOS and kilobytes on Linux.
+        peak = usage.ru_maxrss if sys.platform == 'darwin' else usage.ru_maxrss * 1024
+        cost = {'peakRssMb': round(peak / 2**20, 1),
+                'userCpuSeconds': round(usage.ru_utime, 1), 'systemCpuSeconds': round(usage.ru_stime, 1)}
+    else:
+        cost = _job_usage(job)
+        _kernel.CloseHandle(job)
     end = time.time()
-    # ru_maxrss is bytes on macOS and kilobytes on Linux.
-    peak = usage.ru_maxrss if sys.platform == 'darwin' else usage.ru_maxrss * 1024
     _append({'event': 'end', 'name': name, 'kind': kind, 'pid': process.pid, 'start': start, 'end': end,
-             'exit': code, 'wallSeconds': round(end - start, 1), 'peakRssMb': round(peak / 2**20, 1),
-             'userCpuSeconds': round(usage.ru_utime, 1), 'systemCpuSeconds': round(usage.ru_stime, 1),
+             'exit': code, 'wallSeconds': round(end - start, 1), **cost,
              'lastLines': list(tail), 'lastProgress': _latest_progress(progress_path),
              **({'stoppedByLease': True} if stopped.is_set() else {})}, directory)
     if lock is not None:
@@ -251,11 +341,18 @@ def checkpoint(target, root=ROOT):
 
 def _matching(patterns):
     """(pid, command) of live processes whose command line matches one of ``patterns``; never this process."""
-    rows = subprocess.run(['ps', '-axo', 'pid=,command='], capture_output=True, text=True, check=False).stdout
+    listing = ['ps', '-axo', 'pid=,command=']
+    if os.name == 'nt':
+        listing = ['powershell', '-NoProfile', '-Command',
+                   'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }']
+    rows = subprocess.run(listing, capture_output=True, text=True, check=False, **TEXT).stdout
+    # A Windows virtual environment's python.exe is a launcher: the parent with this command line is this process.
+    own = {os.getpid()} if os.name != 'nt' else {os.getpid(), os.getppid()}
     found = []
     for row in rows.splitlines():
         pid, _, command = row.strip().partition(' ')
-        if pid.isdigit() and int(pid) != os.getpid() and any(re.search(p, command) for p in patterns):
+        mine = pid.isdigit() and int(pid) in own and (int(pid) == os.getpid() or 'watchdog' in command)
+        if pid.isdigit() and not mine and any(re.search(p, command) for p in patterns):
             found.append((int(pid), command.strip()))
     return found
 
@@ -313,13 +410,23 @@ def status(last=20, directory=None):
         latest = job.get('lastProgress') if job['event'] == 'end' else _latest_progress(job.get('progress', ''))
         done = f"{latest['action']}/{latest['total']}" if latest and 'action' in latest else ''
         eta = latest.get('etaSeconds', '') if latest and state == 'running' else ''
+        peak = job.get('peakRssMb')
         lines.append(f"{job['name'][:24]:24} {job['kind']:8} {job['pid']:>7} {state:8} {wall:>9} "
-                     f"{job.get('peakRssMb', ''):>8} {str(job.get('exit', '')):>4} {done:>15} {eta!s:>7}  "
+                     f"{'' if peak is None else peak:>8} {str(job.get('exit', '')):>4} {done:>15} {eta!s:>7}  "
                      f"{(job.get('lastLines') or [''])[-1][:50]}")
     return '\n'.join(lines)
 
 
 def _alive(pid):
+    if os.name == 'nt':
+        # os.kill(pid, 0) is Ctrl+C on Windows: ask the process itself whether it has ended.
+        handle = _kernel.OpenProcess(0x00100000, False, pid)       # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 5                    # access denied: it exists
+        try:
+            return _kernel.WaitForSingleObject(handle, 0) == 0x102  # timeout: still running
+        finally:
+            _kernel.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except OSError:
@@ -356,6 +463,8 @@ def main(argv=None):
         print(message)
         return 0 if valid else LEASE_EXPIRED
     if args.command == 'status':
+        if os.name == 'nt':
+            sys.stdout.reconfigure(errors='replace')
         print(status(args.last))
         return 0
     command = args.cmd[1:] if args.cmd[:1] == ['--'] else args.cmd
