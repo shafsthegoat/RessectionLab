@@ -50,6 +50,13 @@ double percentile(std::vector<double> values, double q) {
     return values[low] + (values[high] - values[low]) * (at - static_cast<double>(low));
 }
 
+bool reference_path(const std::string& name) {
+    const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+    std::string names = "," + std::string(paths ? paths : "") + ",";
+    names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+    return names.find("," + name + ",") != std::string::npos;
+}
+
 }  // namespace
 
 const char* command_name(Command::Kind kind) {
@@ -144,10 +151,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
     if (auto* soft = world_->find<Soft>(); real_time_ && soft && soft->parameters().workers == 4) {
         int performanceCores = 0;
         std::size_t size = sizeof(performanceCores);
-        const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
-        std::string names = "," + std::string(paths ? paths : "") + ",";
-        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
-        if (names.find(",runner-four-workers,") == std::string::npos &&
+        if (!reference_path("runner-four-workers") &&
             sysctlbyname("hw.perflevel0.physicalcpu", &performanceCores, &size, nullptr, 0) == 0 &&
             performanceCores >= 6) {
             auto parameters = soft->parameters();
@@ -159,6 +163,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
 #if defined(_WIN32)
     if (real_time_) timeBeginPeriod(1);  // paced waits otherwise end on Windows' 15.6 ms timer
 #endif
+    dwell_waits_ = reference_path("native-dwell-waits");
     rate_ = world_->clock().rateHz;
     if (prime) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -339,11 +344,15 @@ bool Runner::apply(std::vector<Item>& items) {
             continue;
         }
         if (stop) continue;   // nothing after a stop is applied (or logged)
-        const auto& c = item.command;
+        auto& c = item.command;
         const auto now = clock::now();
         bool reset = false;
         switch (c.kind) {
-            case Command::Kind::SetGoal: world_->set_goal(c.goal, item.seq); break;
+            case Command::Kind::SetGoal:
+                // Noted in the log, so a replay drops the same dwell and a log without the note replays as it ran.
+                if (!dwell_waits_ && world_->hands().over_dwell(c.goal)) c.goal.overDwell = true;
+                world_->set_goal(c.goal, item.seq);
+                break;
             case Command::Kind::CancelGoal: world_->cancel_goal(c.slot, item.seq, c.reason); break;
             case Command::Kind::Pause:
                 if (!paused_) {

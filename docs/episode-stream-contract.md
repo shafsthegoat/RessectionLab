@@ -777,13 +777,17 @@ requires a confirmed release after Resume and a subsequent tick.
   `QUANTUM_CONTROL_REJECTED:<slot>: UNSUPPORTED_OPERATION_FOR_TOOL`; an extraction by one is rejected
   `UNSUPPORTED_EXTRACTION` (or `UNSUPPORTED_OPERATION_FOR_TOOL` when the mechanics revision has no extraction path).
 
-**Order of input** (December 13). The goals of one hand keep their mailbox order and none is dropped before a tick
-sampled it. A newer goal takes the hand at once only from a goal that yields: one a tick already sampled and that is a
+**Order of input** (December 13). The goals of one hand keep their mailbox order and only the two
+named below are dropped before a tick sampled them. A newer goal takes the hand at once only from a goal that yields: one a tick already sampled and that is a
 pose target (`move`, `steer`), an open-ended `apply`, or a one-tick goal whose control ran; that goal ends `replaced`
 (a one-tick goal `done`), as before. Otherwise the newer goal waits in the hand's queue: behind a goal no tick has
-sampled, behind a `withdraw` or an `apply` for `seconds` until it ends, and behind every goal already waiting. The only
-coalescing is of a stale pose target: a `move` or `steer` that no tick sampled is replaced by a newer `move` or `steer`
-of the same hand, and only it gets the `superseded` row (`REPLACED_BEFORE_TICK`). A one-tick goal hands its ending tick
+sampled, behind a `withdraw` or an `apply` for `seconds` until it ends, and behind every goal already waiting. Two goals
+are dropped before a tick, each with its own `superseded` row (`REPLACED_BEFORE_TICK`): a `move` or `steer` that no tick
+sampled, by a newer `move` or `steer` of the same hand; and, in a live native episode, an open-ended `apply` that no tick
+sampled, by a `move` or `steer` right behind it with the device on (`apply: true`), which does what the dwell asked for
+and moves too. The runner notes the second kind in its log (`overDwell: true` on the newer goal): a replay drops the same
+dwell, and a recording without the note replays as it ran. `RESECTIONLAB_REFERENCE_PATHS=native-dwell-waits` keeps the
+newer goal waiting one tick behind the dwell. A one-tick goal hands its ending tick
 to the next waiting goal, so a burst such as activate, move, move, deactivate, exchange runs as the activate's tick, the
 newest move (one tick, then it yields), the deactivate's tick and the exchange, each with its own `inputEffects` row,
 in that order. An exchange or extraction that waited is reported when it runs, between the goal events of the goals that

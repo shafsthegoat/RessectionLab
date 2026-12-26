@@ -513,13 +513,20 @@ Goal* Hands::promote(int slot, World& world, HandsOutput& out) {
     }
 }
 
+bool Hands::over_dwell(const GoalSpec& spec) const {
+    const auto& h = hand[spec.slot];
+    const Goal* tail = !h.queue.empty() ? &h.queue.back() : (h.goal ? &*h.goal : nullptr);
+    return pose_target(spec.kind) && spec.apply && tail && !tail->sampled && tail->spec.kind == GoalKind::Apply && !tail->spec.hasSeconds;
+}
+
 void Hands::set_goal(const GoalSpec& spec, std::int64_t seq, double rate, World& world, HandsOutput& out) {
     const int slot = spec.slot;
     auto& h = hand[slot];
     Goal fresh(spec, rate, seq);
     Goal* tail = !h.queue.empty() ? &h.queue.back() : (h.goal ? &*h.goal : nullptr);
-    if (tail && !tail->sampled && pose_target(spec.kind) && pose_target(tail->spec.kind)) {
-        // A stale pose target that no tick sampled: the newer target takes its place.
+    if (tail && !tail->sampled && pose_target(spec.kind) &&
+        (pose_target(tail->spec.kind) || (spec.overDwell && over_dwell(spec)))) {
+        // A stale pose target (or, live, a dwell) that no tick sampled: the newer target takes its place.
         if (!h.queue.empty()) {
             tail->finish(GoalStatus::Replaced);
             out.events.push_back(event_of(slot, *tail));

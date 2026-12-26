@@ -208,6 +208,7 @@ private:
     std::unique_ptr<World> world_;
     const bool real_time_;
     double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
+    bool dwell_waits_ = false;        // RESECTIONLAB_REFERENCE_PATHS=native-dwell-waits: a move or steer waits behind an unsampled dwell
     std::uint64_t baselineRejectedSettles_ = 0;
     std::uint32_t projectionRevision_ = 1, movedBodyRevision_ = 1;
     double recoverySpeed_ = -1.;    // absent before Contact 8

@@ -1484,6 +1484,62 @@ def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
     assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'
 
 
+DWELL, STEER = {'kind': 'apply', 'slot': 'right'}, {'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., 4.], 'apply': True}
+
+
+@pytest.mark.parametrize('first, sampled, second, dropped', [
+    (DWELL, 0, STEER, True),
+    (DWELL, 0, {'kind': 'move', 'slot': 'right', 'pose': pose(6., 0., 5.), 'apply': True}, True),
+    (DWELL, 1, STEER, False),                                      # a tick ran it: ended as before, not dropped
+    (dict(DWELL, seconds=.05), 0, STEER, False),
+    ({'kind': 'withdraw', 'slot': 'right', 'distanceMm': .5}, 0, STEER, False),
+    (DWELL, 0, dict(STEER, apply=False), False),                   # the device off
+    (DWELL, 0, STEER, None),                                       # native-dwell-waits
+])
+def test_a_live_feed_takes_the_place_of_a_dwell_no_tick_sampled(monkeypatch, first, sampled, second, dropped):
+    """The contract's Order of input, with the effect rows a client sees; the log replays to the same state under either selection."""
+    import test_physics_world as free
+    native = physics_world.module()
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'native-dwell-waits' if dropped is None else '')
+    runner = native.Runner(free._scene(), free._hands(), 40., real_time=False)
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(), _pending_cancels={}, _seqmap={},
+                                _apply_only=set())
+    pub.sampled, pub.goal_ends, pub.emit = set(), [], (events := []).append
+
+    def tick():
+        runner.step(1)
+        pub._report(runner.frame())
+        return [r['inputSeq'] for e in events[-9:] if e['kind'] == 'inputEffects' and e['revision'] == runner.revision for r in e['effects']
+                if r['status'] == 'accepted']
+    runner.post({'command': 'setGoal', 'goal': {'kind': 'place', 'slot': 'right', 'pose': pose(6., 0., -5.)}})
+    tick()
+    one = runner.post({'command': 'setGoal', 'goal': first})
+    for _ in range(sampled):
+        assert tick() == [one]
+    two = runner.post({'command': 'setGoal', 'goal': second})
+    ran = [tick() for _ in range(6)]
+    rows = [r for e in events if e['kind'] == 'inputEffects' for r in e['effects'] if r['inputSeq'] == one]
+    ends = [(e['status'], e['revision']) for e in events if e['kind'] == 'goal' and e['setSeq'] == one]
+    assert len(ends) == 1 and [two] in ran           # each input ends once and the feed runs
+    if dropped:
+        assert ran[0] == [two] and ends == [('replaced', 2)]
+        assert rows == [{'inputSeq': one, 'slot': 'right', 'status': 'superseded', 'noEffectReason': 'REPLACED_BEFORE_TICK'}]
+    else:
+        assert rows and all(r['status'] == 'accepted' for r in rows) and (ran[0] == [two]) == bool(sampled)
+    log = runner.command_log()
+    assert [c['goal'].get('overDwell', False) for _, _, c in log] == [False] * (len(log) - 1) + [bool(dropped)]
+    for paths in ('', 'native-dwell-waits'):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        again = native.World(free._scene(), free._hands(), 40.)
+        for revision in range(runner.revision):
+            for at, seq, command in log:
+                if at == revision:
+                    again.set_goal(command['goal'], seq)
+            again.tick()
+        assert again.digest() == runner.digest()
+
+
 def test_native_dry_suction_keeps_the_fluid_reason_during_passive_contact_motion():
     pub = _Publication.__new__(_Publication)
     pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(),
