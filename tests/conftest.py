@@ -1,5 +1,20 @@
 """Isolate regression caches and keep learning tests explicitly opt-in."""
+import os
+
 import pytest
+
+
+if not hasattr(os, 'getloadavg'):
+    class _NoLoadAverage:
+        """Windows keeps no load average: a timing line says so where it would print the number."""
+
+        def __format__(self, spec):
+            return 'not available'
+
+        def __repr__(self):
+            return 'not available'
+
+    os.getloadavg = lambda: (_NoLoadAverage(),) * 3
 
 
 def pytest_addoption(parser):
