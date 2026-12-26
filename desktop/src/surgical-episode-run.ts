@@ -10,10 +10,12 @@ import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
+import {engineWalls,startsAnew} from './viewer/nativeWallRecord.ts';
+import {useReference} from './viewer/referencePaths.ts';
 import {indexNativeMoves,indexNativeDisplacements,NativeFluidSlabs,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
 export interface EpisodeApi {
-  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true}):Promise<EpisodeSummary|null>;
+  surgicalEpisode(args:{requestId:string;caseHash:string;expectedStateId:string;expectedEpisodeId:string;practiceHistory:'selected';realTime:boolean;stateStream:true;sandbox?:true;cavityWall?:true}):Promise<EpisodeSummary|null>;
   episodeInput(args:{episodeId:string;command:EpisodeCommand['command']}&Record<string,unknown>):Promise<EpisodeInputReceipt>;
   episodeFieldConsumed?(args:{episodeId:string;revision:number}):Promise<boolean>;
   onEvent(callback:(event:{id:string;event:string;live?:Record<string,unknown>})=>void):()=>void;
@@ -118,7 +120,7 @@ export class EpisodeRun {
     }));
     try{
       const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true,
-        ...(this.sandbox?{sandbox:true as const}:{})});
+        ...(this.sandbox?{sandbox:true as const,...(useReference('episode-engine-wall')?{cavityWall:true as const}:{})}:{})});
       this.log.summary=summary;
       if(summary?.status!=='failed'&&this.log.started)this.flush();
       return summary;
@@ -600,7 +602,7 @@ export class EpisodeRun {
     else this.pendingFieldAt=unit.at;
     // Geometry refreshes and the wall digest ride the next complete unit.
     if(this.orderedUnits&&!frame)return;
-    let acknowledgement:number|undefined,cut=false,motionOnly=false;
+    let acknowledgement:number|undefined,cut=false,motionOnly=false,cavityWall:ArrayBuffer|undefined;
     if(frame){
       try{
       const started=performance.now(),message=decodeEpisodeField(frame,this.wallWidth);
@@ -611,6 +613,7 @@ export class EpisodeRun {
       const orderedNative=this.orderedUnits&&this.nativeFront;
       const taken=this.consumer.take(message,orderedNative);
       if(taken){
+        if(useReference('episode-engine-wall'))cavityWall=message.cavityWall;
         const sampled=new Set(taken.changed),sparsePial=this.log.started.pialRows==='sparse-packet';
         const cortex=this.consumer.cortex;
         const newCortex=cortex!==undefined&&cortex.revision!==previousCortex?.revision;
@@ -675,7 +678,9 @@ export class EpisodeRun {
       const started=performance.now();
       const revision=captured.revision;
       const digest=this.wallDigest?.revision===revision?this.wallDigest.digest:`episode:${this.id}:wall:${revision}`;
-      this.fieldsView.materialBoundaryV1=this.wall.view(captured,digest);
+      const before=this.fieldsView.materialBoundaryV1 as {bandDigest:string}|undefined,wall=this.wall.view(captured,digest);
+      this.fieldsView.materialBoundaryV1=wall;
+      if(cavityWall)engineWalls.set(wall,{base:startsAnew(cavityWall)?null:before?.bandDigest,record:cavityWall});
       measureEpisodeField('wall-row-view',started,{episodeId:this.id,revision,family:FIELD_MATERIAL_WALL,rows:captured.rows});
     }else if('materialBoundaryV1' in this.fieldsView){
       this.fieldsView.materialBoundaryV1=undefined;

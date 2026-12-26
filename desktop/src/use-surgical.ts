@@ -17,6 +17,7 @@ import type {Point3} from './viewer/coordinates';
 import {SurgicalRequestQueue} from './surgical-request-queue.ts';
 import {sameNativeControls,SurgicalDisplayAdmission} from './surgical-display-admission.ts';
 import {nativeFirstSurface} from './viewer/referencePaths.ts';
+import {engineWalls} from './viewer/nativeWallRecord.ts';
 import {FullCaseComputation} from './full-case-computation.ts';
 import {boundFullCaseReadiness,fullCaseScenarioAvailable} from './full-case-readiness.ts';
 import {checkedPrefixResponse,checkedPrefixWireResponse,checkedPrefixStartMode,frameCommand,prefixCommand,reconstructedPrefix,replayAuthorityKey,surgicalAuthorityIssue} from './surgical-authority.ts';
@@ -812,7 +813,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // raster checks as a motion update. A successor dequeued from inside
     // submission always goes through normal React admission.
     const resident=ordered&&queuedAt===undefined;
-    const installed=resident&&(motionOnly||nativeFirstSurface())&&motion.current?.(next);
+    const wall=materialBoundaryOf(view),wallHere=!!wall&&engineWalls.has(wall);   // nothing is left to wait for
+    const installed=resident&&(motionOnly||wallHere||nativeFirstSurface())&&motion.current?.(next);
     if(!installed){
       if(resident&&motionOnly)flushSync(()=>setDesiredResult(next));
       else if(episodeGeometryPending(displayed,episodeDisplay??null))setDesiredResult(next);

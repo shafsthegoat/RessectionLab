@@ -25,14 +25,16 @@ import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 
 export const EPISODE_STREAM_SCHEMA='resectionlab.episode-stream.v1';
 export type EpisodeSlot='left'|'right';
-const HEADER_BYTES=32,FIELD_BYTES=64,SECTION_BYTES=16,REPLY_JSON=1,RECORD=32,FIELD_FINAL=2;
+const HEADER_BYTES=32,FIELD_BYTES=64,SECTION_BYTES=16,REPLY_JSON=1,RECORD=32,CAVITY_WALL=33,FIELD_FINAL=2;
 const fail=(why:string):never=>{throw Error('EPISODE_STREAM_INVALID: '+why);};
 const pad8=(n:number)=>(8-n%8)%8;
 const utf8=new TextDecoder('utf-8',{fatal:true});
 
 // --- FIELD messages -------------------------------------------------------------------------------------------------
 export interface EpisodeFieldMessage {revision:number;base:number;final:boolean;inputSeq:number;
-  fieldRevisions:Record<string,number>;records:FieldRecord[];cortex?:CorticalSample}
+  fieldRevisions:Record<string,number>;records:FieldRecord[];cortex?:CorticalSample;
+  /** The cavity wall the engine built from these records (viewer/nativeWallRecord.ts), for an episode that asked for it. */
+  cavityWall?:ArrayBuffer}
 
 export const corticalJsonFields=['brainShiftV1','sourceVacancyV1','cutBoundaryTransportV1'] as const;
 type CorticalSample={revision:number;fields:Partial<Record<typeof corticalJsonFields[number],Record<string,unknown>|null>>};
@@ -66,6 +68,7 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
   if(!Number.isInteger(revision)||revision!==seq||revision!==frame.seq||!Number.isInteger(base)||base<0)fail('revision tokens');
   let json:{schema?:string;revision?:number;base?:number;fieldRevisions?:Record<string,number>;cortex?:unknown}|null=null;
   const records:FieldRecord[]=[];
+  let cavityWall:ArrayBuffer|undefined;
   for(let i=0;i<count;i++){
     if(o+SECTION_BYTES>p.byteLength)fail('section header');
     const code=v.getUint16(o,true),n=v.getUint32(o+4,true),bytes=Number(v.getBigUint64(o+8,true));
@@ -82,12 +85,13 @@ export function decodeEpisodeField(frame:StreamFrame,wallWidth?:number):EpisodeF
       measureEpisodeField('record-decode',started,{episodeId:frame.loopId,revision,family:rec.field,bytes:n});
       if(records.some(r=>r.field===rec.field))fail('repeated record');
       records.push(rec);
-    }else fail('section '+code);
+    }else if(code===CAVITY_WALL)cavityWall=body.slice(0,n).buffer as ArrayBuffer;
+    else fail('section '+code);
   }
   if(o!==p.byteLength||!json||json.schema!==EPISODE_STREAM_SCHEMA||json.revision!==revision||json.base!==base)return fail('message body');
   const cortex=decodeCorticalSample(json.cortex,revision);
   return {revision,base,final:!!(flags&FIELD_FINAL),inputSeq,fieldRevisions:json.fieldRevisions??{},records,
-    ...(cortex?{cortex}: {})};
+    ...(cortex?{cortex}: {}),...(cavityWall?{cavityWall}:{})};
 }
 
 const cloneBuffer=(b:FieldBuffer):FieldBuffer=>({...b,data:b.data.slice(0,b.rows*b.width) as FieldBuffer['data'],

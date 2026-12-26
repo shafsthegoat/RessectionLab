@@ -260,6 +260,7 @@ def _section(code, dtype, values):
     return _raw_section(code, dtype, int(array.size), array.tobytes())
 
 REPLY_JSON, REMOVED_ADDED, REMOVED_DROPPED, REMOVAL_ROWS, RECORD = 1, 19, 20, 23, 32
+CAVITY_WALL = 33                                  # physics/wall.hpp `wall_record`, only to an episode that asked for it
 FULL, RANGES, KEYED, ABSENT = 0, 1, 2, 3
 _RECORD = struct.Struct('<HBBIIIIII4x')          # 32 bytes
 # Typed fields: id -> (view field, kind, dtype, width).
@@ -733,6 +734,8 @@ def decode_field(payload):
             sections[code] = json.loads(body[:n].decode('utf-8'))
         elif code in (REMOVED_ADDED, REMOVED_DROPPED, REMOVAL_ROWS):
             sections[code] = np.frombuffer(body[:n * 4], '<i4')
+        elif code == CAVITY_WALL:
+            sections[code] = body[:n]
         else:
             raise ValueError(f'STATE_STREAM_INVALID: unknown section {code}')
     if offset != len(payload):

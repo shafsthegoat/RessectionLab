@@ -276,15 +276,23 @@ def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
     fields = physics_episode.NativeFields(SimpleNamespace(labels=labels, regions=regions))
     publisher, consumer = FieldPublisher(), EpisodeConsumer()
     frames, old = [], {}
+    # The registered pia over the block, for the wall the engine builds itself (physics/wall.hpp) and for the page's. The
+    # patient's grid is oblique: both take the sheet from RAS to voxels in their own code.
+    affine = [[.96, -.28, 0., 12.5], [.28, .96, 0., -31.7], [0., 0., 1., 4.1]]
+    ras = np.array([[0, 0, 6], [14, 0, 6], [14, 13, 6], [0, 13, 6]]) @ np.array(affine)[:, :3].T + np.array(affine)[:, 3]
+    pial = dict(positions=ras.tolist(), normals=[[0, 0, 1]]*4, triangles=[[0, 1, 2], [0, 2, 3]])
+    cavity = native.CavityWall(labels, affine, .001, [1, 2], [1, 2], [(1, 1), (2, 2)], *(
+        np.array(pial[key], kind) for key, kind in (('positions', np.float32), ('normals', np.float32), ('triangles', np.uint32))))
+    builds = []
 
     def body(record):
         section = stream._record_section(record)
         return base64.b64encode(section[16:16+int.from_bytes(section[4:8], 'little')]).decode()
 
-    # Overlapping, then crossing cuts. The second donor cannot erase a nearer first donor.
-    for revision, (a, b, radius) in enumerate([(5, 5, 2.42), (8, 8, 2.35), (4, 10, 1.9), (0, 0, 0)], 1):
+    # Overlapping, then crossing cuts. The second donor cannot erase a nearer first donor. After the Reset, a cut that
+    # leaves one wall tile a vertex and no triangle.
+    for revision, (a, b, y, radius) in enumerate([(5, 5, 7, 2.42), (8, 8, 7, 2.35), (4, 10, 8, 1.9), (0, 0, 0, 0), (4, 4, 7.5, 2.2)], 1):
         if radius:
-            y = 8 if a != b else 7
             world.grid.clear_solid(dict(kind='capsule', a=[a, y, 5.2], b=[b, y, 5.2], radius=radius),
                                    ['soft_tissue', 'tumor'])
         else:
@@ -317,13 +325,20 @@ def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
             assert record['op'] == stream.KEYED
             assert set(record['keys']) == {k for k, r in current.items() if old.get(k) != r}
         old = current
-        frames.append([body(stream.record(stream.WALL, revision, (full_keys, full_rows))), body(record)])
-    # The desktop reader must produce the same installed meshes as the unreduced rows.
+        edits = *(record['buffer'] if record['op'] == stream.FULL else (record['keys'], record['data'])), record.get('deleted', [])
+        built = cavity.build(*edits)
+        builds.append((edits, built))
+        frames.append([body(stream.record(stream.WALL, revision, (full_keys, full_rows))), body(record),
+                       base64.b64encode(built).decode()])
+    cavity.restart()
+    assert [cavity.build(*edits) for edits, _ in builds] == [built for _, built in builds]
+    # The desktop reader must produce the same installed meshes as the unreduced rows, and the engine's own wall must
+    # be the page's incremental one bit for bit.
     node = shutil.which('node')
     if node:
         subprocess.run([node, '--experimental-strip-types', 'desktop/src/viewer/nativeWallCrossStack.mjs'],
                        input=json.dumps(dict(labels=labels.ravel().tolist(), shape=labels.shape, regions=regions,
-                                             frames=frames)), text=True, cwd=ROOT, check=True)
+                                             affine=[*affine, [0, 0, 0, 1]], pial=pial, frames=frames)), text=True, cwd=ROOT, check=True)
 
 
 def test_pre_gap_grid_archives_load_without_companions():

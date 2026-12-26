@@ -24,6 +24,7 @@
 #include "soft.hpp"
 #include "runner.hpp"
 #include "stroke_query.hpp"
+#include "wall.hpp"
 #include "way_query.hpp"
 
 namespace py = pybind11;
@@ -856,6 +857,54 @@ Solid parse_solid(py::handle h) {
     return s;
 }
 
+// The cavity wall (wall.hpp) with the arrays it borrows.
+struct CavityWall {
+    using Floats = py::array_t<float, py::array::c_style>;
+    using Triangles = py::array_t<std::uint32_t, py::array::c_style>;
+    using Labels = py::array_t<std::uint16_t, py::array::c_style>;
+    Labels labels;
+    Triangles triangles;
+    wall::VoxelPia pia;
+    std::unique_ptr<wall::Wall> wall;
+
+    CavityWall(Labels l, const std::array<std::array<double, 4>, 3>& affine, double quantumMm, std::vector<int> pial, std::vector<int> brain,
+               const std::vector<std::pair<int, int>>& tissues, const Floats& positions, const Floats& normals, Triangles t)
+        : labels(std::move(l)), triangles(std::move(t)) {
+        const auto columns = [](const py::array& a) { return a.ndim() == 2 && a.shape(1) == 3 && a.shape(0) > 0; };
+        if (labels.ndim() != 3 || !columns(positions) || !columns(normals) || !columns(triangles) || normals.shape(0) != positions.shape(0) ||
+            *std::max_element(triangles.data(), triangles.data() + triangles.size()) >= static_cast<std::uint32_t>(positions.shape(0)))
+            throw py::value_error("PHYSICS_SCENE_INVALID: cavity wall arrays");
+        wall::WallScene s;
+        for (int a = 0; a < 3; ++a) s.shape[a] = static_cast<int>(labels.shape(a));
+        pia = wall::voxel_pia(affine, positions.data(), normals.data(), static_cast<std::size_t>(positions.shape(0)));
+        s.spacing = pia.spacing;
+        s.quantum = quantumMm;
+        s.labels = labels.data();
+        s.pialLabels = std::move(pial);
+        s.brainLabels = std::move(brain);
+        for (const auto& [label, tissue] : tissues) s.tissues.push_back({label, tissue});
+        s.positions = pia.positions.data();
+        s.normals = pia.normals.data();
+        s.triangles = triangles.data();
+        s.vertices = static_cast<std::size_t>(positions.shape(0));
+        s.faces = static_cast<std::size_t>(triangles.shape(0));
+        py::gil_scoped_release release;
+        wall = std::make_unique<wall::Wall>(s);
+    }
+    using Keys = py::array_t<std::int32_t, py::array::c_style | py::array::forcecast>;
+    py::bytes build(const Keys& keys, const Triangles& rows, const Keys& dropped) {
+        if (rows.ndim() != 2 || rows.shape(1) != static_cast<py::ssize_t>(wall::ROW_WORDS) || rows.shape(0) != keys.size())
+            throw py::value_error("PHYSICS_INPUT_INVALID: wall rows");
+        std::vector<std::uint8_t> record;
+        {
+            py::gil_scoped_release release;
+            wall->stage(keys.data(), rows.data(), static_cast<std::size_t>(keys.size()), dropped.data(), static_cast<std::size_t>(dropped.size()));
+            record = wall::wall_record(wall->build());
+        }
+        return py::bytes(reinterpret_cast<const char*>(record.data()), record.size());
+    }
+};
+
 }  // namespace
 
 PYBIND11_MODULE(_physics_cpp, m) {
@@ -1274,6 +1323,13 @@ PYBIND11_MODULE(_physics_cpp, m) {
         std::copy(out.piaValues.begin(), out.piaValues.end(), values.mutable_data());
         return py::make_tuple(as_array(out.piaCells), values);
     });
+
+    py::class_<CavityWall>(m, "CavityWall")
+        .def(py::init<CavityWall::Labels, const std::array<std::array<double, 4>, 3>&, double, std::vector<int>, std::vector<int>, const std::vector<std::pair<int, int>>&,
+                      const CavityWall::Floats&, const CavityWall::Floats&, CavityWall::Triangles>(),
+             "labels"_a, "affine"_a, "quantumMm"_a, "pialLabels"_a, "brainLabels"_a, "tissues"_a, "positions"_a, "normals"_a, "triangles"_a)
+        .def("build", &CavityWall::build, "keys"_a, "rows"_a, "dropped"_a)
+        .def("restart", [](CavityWall& w) { w.wall->restart(); });
 
     py::class_<MaterialGrid>(m, "MaterialGrid")
         .def_property_readonly("revision", &MaterialGrid::revision)

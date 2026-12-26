@@ -227,6 +227,40 @@ class _WallSheets:
         return np.concatenate((unique, keys[n:])), np.concatenate((merged, rows[n:]))
 
 
+def _cavity_wall(session, engine, metadata):
+    """The builder of the cavity wall the page draws (``physics/wall.hpp``), or None where the page has to build its own:
+    without gap rows, or without the registered pia it was given. A Reset takes the last one up again."""
+    from .surgical_pial_boundary import PROPERTY
+    from .surgical_source_surfaces import VIEWER_PIA
+    digests = (engine.scene.properties.get(PROPERTY) or {}).get('digests') or {}
+    key = digests.get('positions'), digests.get('triangles')
+    if key not in VIEWER_PIA or not (metadata.get('nativeCutFront') and metadata.get('nativeGapRows')):
+        return None
+    held = session.__dict__.get('native_cavity_wall')
+    if held is None or held[0] != key or held[1] is not engine.scene.labels:
+        affine, positions, normals, triangles = VIEWER_PIA[key]
+        # `brainRegions` of operativeSourceScene.ts, `brainLabelsOf` and `wallTissueOf` (white, grey, rim, core, vessel).
+        pial, brain, tissues = [], [], []
+        for region in engine.scene.regions:
+            label, name, material = int(region['id']), region.get('name', ''), region['material']
+            named = lambda words: re.search(words, name, re.I) is not None
+            head, solid = named('scalp|galea|subcutaneous|head tissue|skin'), material in ('soft_tissue', 'functional_region')
+            if material == 'vessel':
+                tissues.append((label, 4))
+            elif material == 'tumor':
+                tissues.append((label, 3 if named('core') else 2))
+            elif solid and not head and not named('csf|ventric|fluid'):
+                tissues.append((label, 0 if named('white|tract|brainstem|callos|capsule') else 1))
+            if (solid or material == 'tumor') and not head:
+                pial.append(label)
+            if (solid or material in ('tumor', 'vessel')) and not head and not named('muscle|fat|fascia'):
+                brain.append(label)
+        wall = physics_world.module().CavityWall(np.ascontiguousarray(engine.scene.labels, np.uint16), affine[:3],
+                                                 metadata['pialDistanceQuantumMm'], pial, brain, tissues, positions, normals, triangles)
+        held = session.__dict__['native_cavity_wall'] = key, engine.scene.labels, wall
+    return held[2]
+
+
 class NativeFields:
     """The keyed field rows the native world published, as the stream encoder's buffers.
 
@@ -556,6 +590,7 @@ class NativeEpisodeRunner:
         self.fields = NativeFields()
         self._arrivals = {}
         self.continued = False              # the world began from the snapshot the previous episode of this practice ended with
+        self.cavity = None                  # builds the page's cavity wall from the rows of each unit (None: the page does)
         self.wall = None                    # the MaterialWall that describes the published wall rows (None: no wall)
         self._epoch_start = time.time()
 
@@ -933,6 +968,8 @@ class NativeEpisodeRunner:
             self.fields = NativeFields(engine.scene)
             self.wall = started_event.pop('materialBoundary')
             started_event['materialBoundary'] = self.wall.metadata
+            if args.get('cavityWall') and self.unit_window:
+                self.cavity = _cavity_wall(session, engine, self.wall.metadata)
         # A Sandbox visit that ends (leaving the tab, a pause that the app ends the episode for) continues in the next
         # episode of the same practice episode: the world's snapshot is kept in the session, keyed by the practice
         # episode and the committed state it started from. A Reset is a new practice episode, so it starts fresh.
@@ -1124,6 +1161,7 @@ class _Publication:
         self.outstanding = set()
         self.occupancy = [0] * (self.unit_window + 1)
         self.envelope_bytes = 0
+        self.cavity_rows = 0           # wall rows of the unit before (0: the page starts its wall anew)
 
     def _retained_fields(self):
         # Acknowledged and sent bases often share the very same arrays.
@@ -1607,6 +1645,21 @@ class _Publication:
                     publisher.last_tissue_change = publisher.last_change
         return changed
 
+    def _cavity(self, records):
+        """The wall of these records' rows, as what changed since the unit before: units are ordered, none is skipped."""
+        rows, wall = next((r for r in records if r['field'] == stream.WALL), None), getattr(self.owner, 'cavity', None)
+        if wall is None or rows is None:
+            return None
+        started = self.owner.clock()
+        full = rows['op'] == stream.FULL
+        if full or not self.cavity_rows:
+            wall.restart()
+        self.cavity_rows = len(self.publisher.current[stream.WALL][1][0])
+        built = wall.build(*(rows['buffer'] if full else (rows['keys'], rows['data'])), () if full else rows['deleted'])
+        if self.owner._measure_latency and self.timings:
+            self.timings[-1].update(cavityMs=(self.owner.clock() - started) * 1e3, cavityBytes=len(built))
+        return built
+
     def _send_fields(self, revision, *, final=False, bundled=False):
         owner, publisher = self.owner, self.publisher
         if owner._measure_latency:
@@ -1615,7 +1668,7 @@ class _Publication:
         encode_ms = {} if sizes is not None else None
         base, records = publisher.records(revision, encode_ms=encode_ms)
         revisions = {stream.TYPED[f][0]: rev for f, (rev, _, _) in publisher.current.items()}
-        payload = _field_payload(revision, base, records, revisions, final, sizes, encode_ms)
+        payload = _field_payload(revision, base, records, revisions, final, sizes, encode_ms, self._cavity(records))
         published_ms = time.time() * 1000. if owner._measure_latency else None
         data = stream.frame(stream.FIELD, owner.episode_id, revision, revision, self.input_seq, payload,
                             published_epoch_ms=published_ms)
@@ -1978,7 +2031,8 @@ def _equal(a, b):
             and a[1].tobytes() == b[1].tobytes())
 
 
-def _field_payload(revision, base, records, revisions, final, sizes, encode_ms=None):
+def _field_payload(revision, base, records, revisions, final, sizes, encode_ms=None, cavity=None):
     from .surgical_live_loop import episode_field_payload
     return episode_field_payload(revision, base, records, field_revisions=revisions, final=final, record_bytes=sizes,
-                                 encode_ms=encode_ms, direct=not reference_paths.use_reference('episode-copy-fields'))
+                                 encode_ms=encode_ms, direct=not reference_paths.use_reference('episode-copy-fields'),
+                                 cavity=cavity)

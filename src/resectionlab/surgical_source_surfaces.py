@@ -1613,6 +1613,9 @@ def declaration_host_id(metadata):
 
 # ----------------------------------------------------------------------------- desktop bridge
 
+VIEWER_PIA = {}   # the registered pia last given to the viewer (affine, positions, normals, triangles), by its two digests
+
+
 def bridge_result(case, *, encode, case_path=None, asset_path=None, check=lambda: None):
     """The ``operativeSourceSurfaces`` bridge result for an open case: the header and every array encoded.
 
@@ -1661,6 +1664,9 @@ def bridge_result(case, *, encode, case_path=None, asset_path=None, check=lambda
                 for name in ('positions', 'triangles', 'ownerCells')):
             return unavailable('SOURCE_PIAL_BOUNDARY_UNKNOWN', 'Source pia differs from the rehearsal contact surface')
         asset['header']['pialContactBound'] = True
+        VIEWER_PIA.clear()
+        VIEWER_PIA[digests['positions'], digests['triangles']] = (
+            grid['affine'], *(asset['arrays'][keys[name]] for name in ('positions', 'normals', 'triangles')))
     check()
     arrays = {}
     for key, value in sorted(asset['arrays'].items()):

@@ -194,7 +194,7 @@ export function materialBandRecorder(init: MaterialBandInit): MaterialBandRecord
   ((globalThis as {__rlMaterialBandRecords?: MaterialBandRecord[]}).__rlMaterialBandRecords ??= []).push(record);
   return record;
 }
-export type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean; wallRevision?:number; cortical?:boolean};
+export type BandSent = {at: number; stateId: string; edited?: number | null; reference?: boolean; engine?: boolean; wallRevision?:number; cortical?:boolean};
 export type BandPoseTarget = {deformation?:SurgicalView['deformation'];removed?:SurgicalView['removed'];result:MaterialBandResult;packet:SurgicalView['cutBoundaryTransportV1'];
   grid:BrainShiftGrid|null|undefined;pia?:SourcePialBoundaryView;moved?:SurgicalView['moved']};
 export const sameBandPose = (a: BandPoseTarget | undefined, b: BandPoseTarget) => !!a &&
@@ -214,6 +214,8 @@ export type MaterialBandState = {
   ahead: string[]; held?: {seq: number; result: MaterialBandResult; build: MaterialBandCore['lastBuild']; merge?: MaterialBandMerge; at: number};
   /** The rows the worker's incremental builder holds after the last job sent (null: send the next job whole). */
   sentRows?: Map<number, MaterialBoundaryRow> | null;
+  /** While the engine builds the wall: its rim arrays, whose changes the next unit carries. */
+  engineRims?: RimReader;
   /** A/B rebuild (`rebuildMaterialBand`): pending until a job is sent, then that job's seq. */
   rebuild?: {seq: number | null};
   target: {view: SurgicalView; material: MaterialBoundaryView} | null; sentDigest: string | null; result?: MaterialBandResult;

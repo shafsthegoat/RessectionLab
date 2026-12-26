@@ -349,6 +349,19 @@ For an owned mask wall the cursor also reads the removal store's per-source revi
 
 For a KEYED row, pad the key group and the deleted-key group independently to eight bytes. Row data immediately precedes the deleted-key group. With an odd U32 row width, deletions can begin at a four-byte boundary. The outer SECTION's byte count excludes its final alignment padding.
 
+**Cavity wall built by the engine.** With `cavityWall: true` in `surgicalEpisode` the Sandbox also sends the wall the
+page would build from a unit's FIELD 6 rows, as section **33** (U8) of the same FIELD payload, only when those rows
+changed. FIELD 6 itself is unchanged. The page asks for it with `RESECTIONLAB_REFERENCE_PATHS=episode-engine-wall` (off by
+default) and then leaves its band worker idle. Without the request, on the separate lanes, or where the engine does not
+hold the registered pia it gave the page, no section 33 is sent and the page builds the wall as before.
+
+The body is little endian: i32 version (1), reset, rim, 17 counts, 5 numbers of the rim's slot order, the number of
+columns and their lengths, then the columns, each padded to four bytes. [`wall.cpp`](../src/resectionlab/physics/wall.cpp)
+(`columns`, `wall_record`) gives their order and [`nativeWallRecord.ts`](../desktop/src/viewer/nativeWallRecord.ts) reads
+them. It holds the tiles and clip cells that changed since the unit before and the rims' new slots. A unit whose
+predecessor had no wall rows starts anew (`reset`). A page that missed a unit, or draws scalp, bone or dura cuts, builds
+from FIELD 6 until the next `reset`.
+
 ### Preparation and reader backpressure
 
 Before the pacing clock starts, the episode validates the scene source and prepares the pial table for the admitted Hex8 owners, the rest-space owner binding, and the stable pial-band rows. Motion and new topology still use the current state. The rest-space binding is reusable only with the same scene table, ordered owners and removed cells. The band reads exact projected voxel coordinates without constructing the dense RAS contact projection. The patch overlays base motion at fixed row indices, including vertices it returns to rest. `episode-publication-cold`, `episode-pial-binding`, `episode-pial-display-rows` and `episode-pial-band-overlay` select the respective reference paths.

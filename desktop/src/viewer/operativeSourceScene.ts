@@ -44,6 +44,8 @@ import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeH
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, nativeBodyCells, nativeBodyPoses, NativeDeformation, DeformationIndex, nativePose, nativeRestCentre, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose, type Vec3 as NativeVec3} from './nativeWorld.ts';
+import {RimReader} from './nativeRimSlots.ts';
+import {engineWalls,readNativeWall} from './nativeWallRecord.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
 import {hidePialTriangles, materialWallGeometry, reuseNativeWallBuffers, poseMaterialWallInPlace, posePialPatch, posePialWeldInPlace, wallPoseInput,
   type EpisodeWallPoseRequest, type MaterialWallPose, type PialSource} from './materialBoundaryDisplay.ts';
@@ -2457,7 +2459,8 @@ export class OperativeSourceScene {
         const init:PoseInit={labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],rest,triangles,
           persistent:!useReference('native-temporary-buffers'),fullReductions:useReference('native-full-reductions'),
           tent:useReference('native-cortical-tent')};
-        if(mb.direct)mb.guard={direct:new NativeBandPose(init),seq:0};
+        // Beside the engine's wall the pose is prepared here too: a unit is drawn in the frame that receives it.
+        if(mb.direct||mb.engineRims)mb.guard={direct:new NativeBandPose(init),seq:0};
         else{
           const worker=new Worker(new URL('./nativeBandPose.worker.ts',import.meta.url),{type:'module'});
           mb.guard={worker,seq:0};
@@ -2547,6 +2550,8 @@ export class OperativeSourceScene {
         if(mb.held?.result.digest!==material.bandDigest)throw Error('Native first surface does not match its unit');
         return this.prepareNativePose(mb,view,mb.held.result);
       }
+      const held=mb.held as MaterialBandState['held'];   // the engine's wall is there already
+      if(mb.engineRims&&held?.result.digest===material.bandDigest)return this.prepareNativePose(mb,view,held.result);
     }
     return false;
   }
@@ -2594,7 +2599,16 @@ export class OperativeSourceScene {
     const reference = mb.head&&!material.nativeCutFront || !!material.labelBoundary||materialBandReference();
     // Incremental protocol: edits go to the worker as they come (it merges those arriving during a build into the
     // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
-    if (mb.inFlight && (reference || !mb.sentRows)) return;
+    // The engine's own wall for this view needs no job: it is the changes from the wall before it, or a new wall.
+    let built: MaterialBandResult | undefined;
+    const engine = mb.head || mb.direct || reference ? undefined : engineWalls.get(material);
+    if (engine && (engine.base === null || mb.engineRims && engine.base === mb.sentDigest)) try {
+      if (engine.base === null) mb.engineRims = new RimReader();
+      built = readNativeWall(engine.record, bandDigest);
+      mb.engineRims!.install(built);
+    } catch { built = undefined; }
+    if (!built) mb.engineRims = undefined;
+    if (!built && mb.inFlight && (reference || !mb.sentRows)) return;
     const nativeFront=!!material.nativeCutFront&&material.subSamplesPerAxis===4;
     // A Reset returns to the wall its episode started from. Draw that result again: building it takes the worker
     // about half a second, and the first unit of the new episode waits for the job in flight.
@@ -2614,7 +2628,8 @@ export class OperativeSourceScene {
       uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
     const delta=nativeBandEdits.get(material);
     let edit: MaterialBandEdit | undefined;
-    if (!reference && mb.sentRows && nativeFront && delta && mb.sentDigest===delta.base) {
+    if (built) mb.sentRows = null;
+    else if (!reference && mb.sentRows && nativeFront && delta && mb.sentDigest===delta.base) {
       const {set,drop}=delta;
       for(const c of drop)mb.sentRows.delete(c);
       for(const row of set)mb.sentRows.set(row[0],row);
@@ -2636,8 +2651,9 @@ export class OperativeSourceScene {
     mb.inFlight = ++mb.seq;
     if (mb.rebuild && mb.rebuild.seq === null) mb.rebuild.seq = mb.seq;
     this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: view?.stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null,
-      reference,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0,
+      reference,engine:!!built,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0,
       cortical:view?.episodeDisplay?.corticalRevision!==undefined||!!(nativeFront&&view?.episodeDisplay)});
+    if (built) { this.applyMaterialBand(mb.seq, built); return; }
     mb.backend.build({seq: mb.seq, request, edit, reference});
     mb.record?.requests.push({rows:material.rows, nativeFront, nativeGapRows:!!material.nativeGapRows, quantumMm: pialDistanceQuantumMm, uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
   }
@@ -2735,7 +2751,7 @@ export class OperativeSourceScene {
       mb.held = {seq, result, build, merge, at: performance.now()};
       this.bandHeld.clear();
       this.bandHeld.set(seq, {sent, firstSentAt, baseSeq});
-      if(sent?.cortical&&!mb.direct)this.onAsyncChange?.();
+      if(sent?.cortical&&!mb.direct&&!sent.engine)this.onAsyncChange?.();
       return;
     }
     if (superseded && mb.target.material.nativeCutFront) {
@@ -2789,7 +2805,7 @@ export class OperativeSourceScene {
       mainMs: performance.now() - started, vertices: stats.vertices, triangles: stats.wallTriangles, cells: stats.rows, rebuilt: 'mesh',
       latticePoints: stats.latticePoints, shellCells: stats.shellCells, depthQueries: stats.depthQueries, superseded, digest: result.digest,
       ...(stats.nativeCache ? {nativeCache: stats.nativeCache} : {}),
-      edited: sent?.edited ?? null, build: sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole',
+      edited: sent?.edited ?? null, build: sent?.engine ? 'engine' : sent?.reference ? 'reference' : build ? `${build.mode}:${build.cells}:${build.regionPoints}` : 'whole',
       ...(heldAt !== undefined ? {heldMs: started - heldAt} : {}),
       ...(merge ? {merge: {...merge, firstSentAt}} : {})};
     this.logAsync(entry);
