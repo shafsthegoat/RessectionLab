@@ -678,6 +678,24 @@ test('an ordered native unit replaces the installed one directly, never by way o
     if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
   }
 });
+test('a native frame waits for the unit the page is preparing, for a bounded time, and other frames do not wait',t=>{
+  const refs=process.env.RESECTIONLAB_REFERENCE_PATHS;delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+  t.mock.timers.enable({apis:['setTimeout']});let now=1000;t.mock.method(performance,'now',()=>now);
+  try{
+    const r=renderer(),display={episodeId:'live',revision:3,fieldRevisions:{removed:3}},wall={pending:true};let asked=0;
+    r.requestRender=()=>asked++;r.sourceScene={episodePialPending:false,get episodeWallStatus(){return wall;}};
+    r.surgicalInteraction={view:{nativeWorldV1:{},episodeDisplay:display}};
+    assert.equal(r.waitsForUnit(),true);
+    now+=200;assert.equal(r.waitsForUnit(),true);
+    t.mock.timers.tick(50);assert.equal(asked,1,'one frame is asked for when the wait has lasted 250 ms');
+    now+=50;assert.equal(r.waitsForUnit(),false,'a build that never arrives does not stop the picture');
+    display.revision=4;assert.equal(r.waitsForUnit(),true,'each drawn unit starts its own wait');
+    wall.pending=false;assert.equal(r.waitsForUnit(),false);
+    r.episodeGeometryDemand={...display,fieldRevisions:{removed:5}};assert.equal(r.waitsForUnit(),true,'a decoded unit is newer too');
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-repeat-redraw';assert.equal(r.waitsForUnit(),false);delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    r.surgicalInteraction.view.nativeWorldV1=undefined;assert.equal(r.waitsForUnit(),false);
+  }finally{if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;}
+});
 test('an endpoint requires a fence for a submission that captured settled geometry',()=>{
   const r=renderer(),ready=[],view={stateId:'endpoint'},interaction={view,requireSettledGeometry:true,onDisplayReady:v=>ready.push(v)};
   r.surgicalInteraction=interaction;
