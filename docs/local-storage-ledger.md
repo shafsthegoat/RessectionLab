@@ -458,3 +458,11 @@ the `final-set` archives, each holding what was made after the one before (the f
 three reviews are in `final-set-2.tar`), 19 GiB in all. `README.md` there lists each archive's paths, file count and restore command; `SHA256SUMS` holds the
 checksums. The local copies under `testcases/outputs/sandbox-20261222/` were kept. The Sandbox status page as it
 stood before its rewrite is beside them, `qc/sandbox-20261222/01-sandbox-status-page-at-46694dee.md`.
+
+## Retractor-placement comparison of December 26, 2026
+
+The films and reviews behind [the two placements in the app, at one target](rehearsal-performance/24-sandbox-mixed-tool-performance-s12.md)
+are in `Dec 26 Sandbox materials/` at the data root, not packed: `00-START-HERE-debrief.md` lists every film with its
+length, the build and controls, the target and the prediction written beforehand, the four independent reviews, the
+second machine's check and what remains failing; `SHA256SUMS` covers the folder. De-identified patient media: keep
+it local.
