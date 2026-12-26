@@ -608,9 +608,9 @@ test('a kept contact name ends with its tool, and with an answer that names noth
   const first=await replayFixture().api.surgicalRehearsal({command:'inspect'}),slot=()=>({position:[0,0,0],quaternion:[0,0,0,1],parameters:{}}),asked=[];
   const f=replayFixture(()=>({...first,branches:[{id:'main',steps:0}],practiceEpisode:{episodeId:'main'},
     view:{...first.view,steppingModelV1:{revision:3},scene:{...first.view.scene,sceneId:'scene'},slots:{left:slot(),right:slot()}}}),{sandbox:'away'});
-  let event,stream,finish,seq=0,contacts=[{what:'left instrument (brain retractor)',kind:'tool',depthMm:0,part:'shaft'}];
+  let event,stream,finish,seq=0,gate=null,contacts=[{what:'left instrument (brain retractor)',kind:'tool',depthMm:0,part:'shaft'}];
   Object.assign(f.api,{surgicalEpisode:()=>new Promise(resolve=>{finish=resolve;}),episodeInput:async a=>({episodeId:a.episodeId,accepted:true,inputSeq:1}),episodeFieldConsumed(){},
-    onEvent:cb=>{event=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};},sandboxWorkingSite:async request=>{asked.push(request.slot);return {status:'touching',contacts};}});
+    onEvent:cb=>{event=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};},sandboxWorkingSite:async request=>{asked.push(request.slot);await gate;return {status:'touching',contacts};}});
   const before=globalThis.document;globalThis.document={dispatchEvent(){},documentElement:{dataset:{}},addEventListener(){},removeEventListener(){}};
   try{
     let c=await f.open();
@@ -632,5 +632,10 @@ test('a kept contact name ends with its tool, and with an answer that names noth
     assert.equal(c.sandbox.stoppedOn('right'),null,'another tool at the same place has not been asked about');
     await stop();assert.equal(c.sandbox.stoppedOn('right').on,'Cerebral cortex at the tip');
     contacts=[];await c.sandbox.measureSpace('right');assert.equal(c.sandbox.stoppedOn('right'),null,'an answer that names nothing ends the name');
+    // asked while the retractor was in, answered after it left
+    let answer;gate=new Promise(resolve=>{answer=resolve;});contacts=[{what:'left instrument (brain retractor)',kind:'tool',depthMm:0,part:'shaft'}];
+    const asks=asked.length;pose(null,null);pose('brain_retractor','cusa');await stop();assert.equal(asked.length,asks+1,'asked with the retractor in');
+    pose(null,'cusa');answer();await f.flush();
+    assert.equal(c.sandbox.stoppedOn('right'),null,'an answer still on its way does not name a tool that has left');
   }finally{finish?.({status:'stopped',stateId:'editable'});await f.flush();f.harness.close();globalThis.document=before;}
 });

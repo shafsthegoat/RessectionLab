@@ -402,6 +402,19 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   assert.equal(handForceText({contact:true,reactionN:.013},null),'tissue 0.01 N');
 });
 
+test('the tag beside the tip names what stops the tool as the card does, not only that a limit was reached',async()=>{
+  const {depthTag,depthWords,depthCue,handForceText}=await import('../src/sandbox.ts');
+  const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:null}),tag=(forces,on)=>depthTag(cue,depthWords(cue,forces,!!on).text,forces,on);
+  const vein={contact:true,contactLimited:true,softReactionN:.013,stopForceN:.85};
+  assert.equal(tag(vein,'Vein at the tip').text,'Stopped on Vein at the tip · 0.85 N');
+  assert.equal(handForceText(vein,'Vein at the tip'),'stopped on Vein at the tip · 0.85 N · tissue 0.01 N','the same words as the card');
+  assert.equal(tag({...vein,stopForceN:0},'Dura (assumed) against the shaft').text,'Stopped on Dura (assumed) against the shaft','a lean held by its turning has no force to say');
+  assert.equal(tag(vein,null).text,'Stopped on something stiff · 0.85 N');
+  assert.equal(depthTag(depthCue({inserted:true,contact:false,aboveMm:9}),'9.0 mm above the surface',vein,'Vein against the shaft').state,'touching');
+  assert.equal(tag({contact:true,softReactionN:.004,stopForceN:0},null).text,'Touching','a soft touch is no stop: the depth words stay');
+  assert.equal(tag(undefined,'Vein').text,cue.text,'a stream without the split keeps the depth words');
+});
+
 test('the depth words defer to the engine forces: nothing is inside tissue on a stiff stop, and a soft touch is not a limit',async()=>{
   const {depthWords,depthCue}=await import('../src/sandbox.ts');
   const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:-7.4,trustInside:true});
@@ -431,11 +444,19 @@ test('tissue loaded past what it bears is counted from injuryV1 and told to the 
 });
 
 test('the depth tag beside the tip stays whole inside the field, however near the edge the tip is',async()=>{
-  const {depthChipPosition,depthChipBox}=await import('../src/sandbox.ts');
+  const {depthChipPosition,depthChipBox,drawnTip}=await import('../src/sandbox.ts');
   const field={left:300,right:780,top:90,bottom:690};
   for(const tip of [[310,95],[775,685],[900,900],[0,0],[500,300]]){
-    const {x,y}=depthChipPosition(field,tip);
-    assert.ok(x>=field.left&&x+depthChipBox.width<=field.right&&y>=field.top&&y+depthChipBox.height<=field.bottom,String(tip));
+    const {x,y,before}=depthChipPosition(field,tip),left=before?x-depthChipBox.width:x;
+    assert.ok(left>=field.left&&left+depthChipBox.width<=field.right&&y>=field.top&&y+depthChipBox.height<=field.bottom,String(tip));
   }
-  assert.deepEqual(depthChipPosition(field,[400,300]),{x:446,y:330},'down and to the right of the tip where there is room');
+  assert.deepEqual(depthChipPosition(field,[400,300]),{before:false,x:446,y:330},'down and to the right of the tip where there is room');
+  assert.deepEqual(depthChipPosition(field,[760,300]),{before:true,x:736,y:330},'its right edge stays by a tip near the right of the field');
+  // The tag follows its tool: none where the pane draws no tip.
+  const drawn=(ndc,shown=true)=>({ndc,drawn:shown});
+  assert.deepEqual(drawnTip(drawn([0,.5]),null,480,600),[240,150],'where the viewer drew the tip');
+  assert.equal(drawnTip(drawn([1.2,0]),[100,100],480,600),null,'the tool has left the pane, whatever a newer pose projects to');
+  assert.equal(drawnTip(drawn([0,0],false),[100,100],480,600),null,'not drawn');
+  assert.deepEqual(drawnTip(undefined,[100,100],480,600),[100,100],'a world that publishes no drawn tips');
+  assert.equal(drawnTip(undefined,[500,100],480,600),null);assert.equal(drawnTip(undefined,null,480,600),null);
 });

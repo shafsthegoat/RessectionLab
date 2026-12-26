@@ -1,14 +1,14 @@
 import {useEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
-import {depthChipBox,depthChipPosition,depthCue,latchContact,shaftAxis} from './sandbox';
+import {depthChipBox,depthChipPosition,depthCue,drawnTip,latchContact,shaftAxis} from './sandbox';
 import type {ContactLatch,DepthCue} from './sandbox';
 import {depthRayBackMm,surfaceAlong} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
 
 /** The selected hand's depth cue, about seven times a second: the engine's per-hand contact flags (POSE) and the distance of the
- * accepted tip to the displayed operative surface along the shaft (viewer ray, read-only). Also where the tip is on screen. */
+ * accepted tip to the displayed operative surface along the shaft (viewer ray, read-only). Also where the tip is drawn in the pane. */
 export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
   type Reading={cue:DepthCue;tip:[number,number]|null;material:string|null;engine?:{id:string;revision:number;inputSeq:number}};
   const nativeId=c.view?.nativeWorldV1?c.view.episodeDisplay?.episodeId:undefined;
@@ -37,7 +37,8 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
         const field=fieldElement();
         if(field?.dataset.steerProjection){
           const projection=JSON.parse(field.dataset.steerProjection),basis=microscopeBasis(projection),rect=field.getBoundingClientRect();
-          const at=basis&&projectToPane(basis,hand.position,projection.verticalFovDeg,rect.width,rect.height);
+          const drawn=nativeId&&field.dataset.toolTips?JSON.parse(field.dataset.toolTips)[slot]:undefined;
+          const at=drawnTip(drawn,basis&&projectToPane(basis,hand.position,projection.verticalFovDeg,rect.width,rect.height),rect.width,rect.height);
           if(at)next.tip=[rect.left+at[0],rect.top+at[1]];
         }
       }
@@ -71,11 +72,11 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
   return state;
 }
 
-/** A small label beside the selected tip, offset away from the working point (down and to the right, kept inside the field). */
+/** A small label beside the selected tip, offset away from the working point (down and to the right, or to the left of a tip near the field's right edge). */
 export function DepthChip({cue,tip}:{cue:DepthCue;tip:[number,number]|null}) {
   const field=fieldElement();
   if(!cue.text||!tip||!field)return null;
-  const {x,y}=depthChipPosition(field.getBoundingClientRect(),tip);
+  const {x,y,before}=depthChipPosition(field.getBoundingClientRect(),tip);
   return createPortal(<div className="sandbox-depth-chip" role="status" aria-label="Tip depth" data-depth-state={cue.state}
-    style={{left:x,top:y,maxWidth:depthChipBox.width}}>{cue.text}</div>,document.body);
+    style={{left:x,top:y,maxWidth:depthChipBox.width,...(before?{transform:'translateX(-100%)'}:{})}}>{cue.text}</div>,document.body);
 }
