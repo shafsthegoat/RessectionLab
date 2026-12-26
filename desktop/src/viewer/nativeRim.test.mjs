@@ -1100,3 +1100,26 @@ test('a retained tent checks cell identity through page holes, permutations, rem
     assert.deepEqual(read(kept),read(new NativeCorticalMotion(shape,affine,raw,i=>!removed.has(i))));
   }
 });
+
+test('what a cut leaves of the layer over the cortex goes when the last tissue the engine held under it goes',()=>{
+  const labels=init.labels.slice();
+  for(let c=0;c<labels.length;c++)if(c%16>=8)labels[c]=6;
+  // An opening of 5 x 5 cells. Six samples of the layer were missed over its middle; one brain sample touches them from below.
+  const row=(x,y,z,kept)=>{
+    const front=new Int8Array(64).fill(-60),words=[0,0];
+    for(const s of kept){front[s]=60;words[s>>5]|=1<<(s&31);}
+    const text=Buffer.from(front).toString('base64');
+    return z<8?[id(x,y,z),7,words.map(w=>w>>>0),null,text]:[-1-id(x,y,z),7,null,null,text];
+  };
+  const rows=[],kept={8:[20,21,22,36,37,38],7:[23]};
+  for(let x=6;x<=10;x++)for(let y=6;y<=10;y++)for(let z=5;z<=8;z++)rows.push(row(x,y,z,x===8&&y===8&&kept[z]||[]));
+  const core=new MaterialBandCore({...init,labels}),over=band=>band.patch.face.reduce((n,_,v)=>{
+    const [x,y]=patchPoint(band.patch,v);return n+(Math.hypot(x-8,y-8)<.7);
+  },0);
+  assert.ok(over(core.build({...request(rows),nativeGapRows:true}))>0,'one sample of tissue holds it');
+  const after=core.apply({set:[row(8,8,7,[])],drop:[],quantumMm,digest:'gone'});
+  assert.ok(after.nativeUpdate.rim,'the opening is drawn again though no layer row changed');
+  assert.equal(over(after),0,'nothing holds it');
+  const whole=new MaterialBandCore({...init,labels}).build({...request(rows.map(r=>r[0]===id(8,8,7)?row(8,8,7,[]):r)),nativeGapRows:true});
+  for(const key of ['wall','positions','patch','hidden'])assert.deepEqual(after[key],whole[key],key);
+});

@@ -237,6 +237,43 @@ export class NativeFrontTiles {
     }
     this.exteriorPia.set(cell,p);return p;
   }
+  /** The gap under the registered pia holds no engine tissue. What a cut left of
+   * it is drawn only while it reaches, face to face, tissue the engine holds or
+   * gap no tool has touched. Returns the fronts with the other samples cut. */
+  private leftovers(){
+    const [,ny,nz]=this.base.shape,X=16*ny*nz,steps=[1,-1,4*nz,-4*nz,X,-X];
+    const fronts=new Map<number,Int8Array>(),out=new Map<number,Int8Array>();
+    const near=new Set<number>(),seen=new Set<number>(),held=new Set<number>();
+    const cellOf=(i:number)=>((Math.floor(i/X)>>2)*ny+(Math.floor(i/(4*nz))%(4*ny)>>2))*nz+(i%(4*nz)>>2);
+    const bitOf=(i:number)=>((Math.floor(i/X)&3)*4+(Math.floor(i/(4*nz))&3))*4+(i%(4*nz)&3);
+    const beyond=(cell:number,k:number)=>(this.restPia(cell)?.[k]??127)<=0;
+    const frontOf=(cell:number)=>{
+      const gap=this.gaps.get(cell);
+      if(gap&&!fronts.has(cell))fronts.set(cell,unionFront(gap.values())!);
+      return gap?fronts.get(cell)!:this.cells.get(cell)?.front;
+    };
+    for(const cell of this.affected)for(const d of [0,1,-1,nz,-nz,ny*nz,-ny*nz])if(this.gaps.has(cell+d))near.add(cell+d);
+    for(const cell of near)for(let k=0,[x,y,z]=point(cell,this.base.shape);k<64;k++){
+      const start=(4*x+(k>>4))*X+(4*y+(k>>2&3))*4*nz+4*z+(k&3),piece=[start];
+      if(frontOf(cell)![k]<=0||seen.has(start)||beyond(cell,k))continue;
+      let hangs=false;
+      seen.add(start);
+      for(let n=0;n<piece.length&&!hangs;n++)for(const step of steps){
+        const i=piece[n]+step,c=cellOf(i),b=bitOf(i);
+        if(!held.has(i)&&(seen.has(i)||(frontOf(c)?.[b]??127)<=0||beyond(c,b)))continue;
+        if(hangs=held.has(i)||!this.gaps.has(c))break;
+        seen.add(i);piece.push(i);
+      }
+      // The sheet passes between a sample and the one beyond the pia: both go.
+      for(const i of piece)if(hangs)held.add(i);else for(const step of [0,...steps]){
+        const c=cellOf(i+step),b=bitOf(i+step);
+        if(!this.gaps.has(c)||step&&!beyond(c,b))continue;
+        if(!out.has(c))out.set(c,(!this.affected.has(c)&&this.projected.get(c)||frontOf(c)!).slice());
+        out.get(c)![b]=-Math.abs(out.get(c)![b]);
+      }
+    }
+    return out;
+  }
   /** Extend a mouth across the undrawn gap between labelled tissue and
    * registered pia. The first physical sample decides, on BOTH sides of
    * the zero crossing. A retained overhang stops the ray. */
@@ -266,11 +303,13 @@ export class NativeFrontTiles {
           }
       }
     }
+    const cut=this.gapRows&&this.base.pial?this.leftovers():undefined;
+    for(const cell of cut?.keys()??[])candidates.add(cell);
     this.affected.clear();
     for(const cell of candidates){
       const row=this.cells.get(cell);
       const gap=this.gaps.get(cell);
-      if(gap){this.mark(cell,unionFront(gap.values())!);continue;}
+      if(gap){this.mark(cell,cut?.get(cell)??unionFront(gap.values())!);continue;}
       if(this.gapRows&&this.base.pial&&row?.sampled&&row.front&&!row.pia){
         this.mark(cell,this.interiorFront(cell,row.front));continue;
       }
