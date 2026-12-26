@@ -90,6 +90,7 @@ struct GoalSpec {
     bool hasSeconds = false;
     double seconds = 0., distance = 0.;
     std::string instrument;
+    bool overDwell = false;  // takes the place of an ``apply`` no tick sampled: the runner's note for its log, not archived
 
     bool stroke() const { return stroke_kind(kind) && hasPose; }
     bool steering() const;    // carries speed and angular caps
@@ -227,6 +228,8 @@ public:
     // Commands, applied at a tick boundary. A goal for a hand runs at once, waits behind the current goal or
     // replaces an unsampled pose target (see surgical_episode_loop, *Order of input*).
     void set_goal(const GoalSpec& spec, std::int64_t seq, double rate, World& world, HandsOutput& out);
+    // The live rule behind ``overDwell``: a move or steer with the device on, right behind an open-ended apply no tick sampled.
+    bool over_dwell(const GoalSpec& spec) const;
     bool cancel_goal(int slot, std::int64_t seq, const std::string& reason, HandsOutput& out);
 
     // Stage 2 of the tick: every hand's goal gives at most one control (sampled left then right), then the controls

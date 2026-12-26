@@ -4,8 +4,10 @@
 // Pacing follows the declared catch-up policy of surgical_episode_loop (CATCH_UP_POLICY, run-owed-ticks): tick n is
 // due at anchor + n / rateHz on std::chrono::steady_clock; a tick is never shortened, skipped or rescaled; owed ticks
 // run back to back without sleeping; a pause freezes simulated time and its resume re-anchors pacing so nothing is
-// owed. Commands are applied only at tick boundaries, and each applied command is logged with the runner revision
-// (ticks run so far) at which it was applied: baseline snapshot + command log replays to the same state. ``reset``
+// owed. An idle runner starts the next tick at once for a fresh input, at most one period before it is due; the ticks
+// after it keep the schedule, so simulated time leads the wall by one tick at most. Commands are applied only at tick
+// boundaries, and each applied command is logged with the runner revision (ticks run so far) at which it was applied:
+// baseline snapshot + command log replays to the same state. ``reset``
 // restores the baseline snapshot taken when the runner started (no replay, no rebuild) and keeps running.
 //
 // Unpaced mode (``real_time`` false) has no thread: ``step(n)`` drains the mailbox and runs a tick n times on the
@@ -200,6 +202,7 @@ private:
     void answer_read(Item& item);
     void timed_read(const std::function<void(const World&)>& read, bool paced);
     clock::time_point due() const;
+    clock::duration period() const;
     void publish(std::shared_ptr<Frame> frame);
     void publish_control();
     void publish_fields(std::uint64_t revision, bool full);
@@ -208,6 +211,7 @@ private:
     std::unique_ptr<World> world_;
     const bool real_time_;
     double rate_ = DEFAULT_RATE_HZ;   // constant: a restore refuses another rate
+    bool dwell_waits_ = false;        // RESECTIONLAB_REFERENCE_PATHS=native-dwell-waits: a move or steer waits behind an unsampled dwell
     std::uint64_t baselineRejectedSettles_ = 0;
     std::uint32_t projectionRevision_ = 1, movedBodyRevision_ = 1;
     double recoverySpeed_ = -1.;    // absent before Contact 8
@@ -241,6 +245,8 @@ private:
     // Tick-thread state (or caller-thread state in unpaced mode).
     clock::time_point start_, anchor_, pause_start_;
     std::uint64_t anchor_revision_ = 0;
+    bool on_schedule_ = false;  // RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule: no tick starts before it is due
+    bool fresh_ = false;        // a goal no tick has answered; a dwell alone asks for nothing new and may be about to be replaced
     double pendingReadMs_ = 0., pendingReadLateMs_ = 0.;
     std::mutex offline_mu_;   // unpaced reads and stepping, and reads after a stop, share the caller-owned world
     std::int64_t last_applied_ = 0;

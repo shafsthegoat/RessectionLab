@@ -60,6 +60,8 @@ ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per d
 ``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
 ``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
 machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.
+``native-dwell-waits`` keeps a native ``move`` or ``steer`` waiting one tick behind an open-ended ``apply`` no tick sampled.
+``native-tick-on-schedule`` starts no native tick before it is due, also for a fresh input to an idle engine.
 Earlier controls include ``soft-scalar-kernels``,
 ``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
 ``cutting-per-row-puncture``, ``cutting-scan-heat`` and ``fluid-damage-lookup`` for the previous paths.

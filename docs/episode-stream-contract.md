@@ -82,7 +82,7 @@ G, or left in the field when the hand took another tool; grasp's `placed.reactio
 record leaves `POSE_REACTION` clear, so a revision 2 decoder sees no reaction rather than a wrong one; the revision 3
 decoders derive `reactionN` as the stop's force when the tool is stopped, else the soft reaction. Only a build whose hand
 view carries the split (`HandView.softReaction`, `stopForce`) publishes it; older builds stay revision 2. The hand card
-words it: a stop by stiff anatomy says what it is stopped on and the force (*stopped on Vein · 2.50 N*, then *tissue
+words it: a stop by stiff anatomy that carries at least 5 mN more than the soft reaction says what it is stopped on and the force (*stopped on Vein · 2.50 N*, then *tissue
 0.013 N* if the soft reaction is at least 1 mN); soft contact alone says *tissue 0.013 N*; under R the set force comes
 first (*pressing 1.00 N*). A placed retractor carrying under 5 mN of soft load says *placed, resting on Vein · carrying no
 load*, and above it *holding tissue · 0.80 N*, updated as the tissue relaxes (`placedHoldText`, `handForceText` in
@@ -777,13 +777,17 @@ requires a confirmed release after Resume and a subsequent tick.
   `QUANTUM_CONTROL_REJECTED:<slot>: UNSUPPORTED_OPERATION_FOR_TOOL`; an extraction by one is rejected
   `UNSUPPORTED_EXTRACTION` (or `UNSUPPORTED_OPERATION_FOR_TOOL` when the mechanics revision has no extraction path).
 
-**Order of input** (December 13). The goals of one hand keep their mailbox order and none is dropped before a tick
-sampled it. A newer goal takes the hand at once only from a goal that yields: one a tick already sampled and that is a
+**Order of input** (December 13). The goals of one hand keep their mailbox order and only the two
+named below are dropped before a tick sampled them. A newer goal takes the hand at once only from a goal that yields: one a tick already sampled and that is a
 pose target (`move`, `steer`), an open-ended `apply`, or a one-tick goal whose control ran; that goal ends `replaced`
 (a one-tick goal `done`), as before. Otherwise the newer goal waits in the hand's queue: behind a goal no tick has
-sampled, behind a `withdraw` or an `apply` for `seconds` until it ends, and behind every goal already waiting. The only
-coalescing is of a stale pose target: a `move` or `steer` that no tick sampled is replaced by a newer `move` or `steer`
-of the same hand, and only it gets the `superseded` row (`REPLACED_BEFORE_TICK`). A one-tick goal hands its ending tick
+sampled, behind a `withdraw` or an `apply` for `seconds` until it ends, and behind every goal already waiting. Two goals
+are dropped before a tick, each with its own `superseded` row (`REPLACED_BEFORE_TICK`): a `move` or `steer` that no tick
+sampled, by a newer `move` or `steer` of the same hand; and, in a live native episode, an open-ended `apply` that no tick
+sampled, by a `move` or `steer` right behind it with the device on (`apply: true`), which does what the dwell asked for
+and moves too. The runner notes the second kind in its log (`overDwell: true` on the newer goal): a replay drops the same
+dwell, and a recording without the note replays as it ran. `RESECTIONLAB_REFERENCE_PATHS=native-dwell-waits` keeps the
+newer goal waiting one tick behind the dwell. A one-tick goal hands its ending tick
 to the next waiting goal, so a burst such as activate, move, move, deactivate, exchange runs as the activate's tick, the
 newest move (one tick, then it yields), the deactivate's tick and the exchange, each with its own `inputEffects` row,
 in that order. An exchange or extraction that waited is reported when it runs, between the goal events of the goals that
@@ -792,6 +796,13 @@ event; the cancel's row names the running goal). `pauseEpisode` cancels waiting 
 `EPISODE_TRANSITION_PENDING` refusal (a goal posted behind a pending `deactivate` or `release`) is now a wait.
 `RESSECTIONLAB_REFERENCE_PATHS=episode-goal-replace` restores the earlier rule (the newest goal replaces any goal,
 sampled or not, with that refusal) for differential runs of recorded mailbox traces.
+
+**When a tick starts** (native, December 25). A tick is due every 25 ms. A fresh input (any `setGoal` but an open-ended
+`apply`) starts the next tick at once if the engine is idle, at most one period before it is due; the ticks after it keep
+the schedule. Simulated time therefore leads the wall clock by at most one tick and the lead never accumulates; the step,
+the order of input and the ticks of a hand without input are unchanged. A dwell alone waits for its time, because the
+feed that replaces it usually follows within 3 ms, and so does a `cancelGoal`.
+`RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule` starts every tick when it is due.
 
 ## Pause, resume and reset
 
@@ -836,7 +847,7 @@ While paused no tick runs and simulated time does not advance. `episodeAck`, `re
 `inputSeq` and the same `revision`, `simSeconds`, `stateId` and `deactivated`.
 
 **`resumeEpisode`** (no arguments) re-anchors the pacing (`EpisodeLoop.rebase`): no tick is owed and nothing catches up
-for the paused wall time. It emits `{kind: 'resumed', inputSeq, revision}`; when the episode is not paused it emits the
+for the paused wall time. A native tick that a fresh input started early before the pause stays paid for. It emits `{kind: 'resumed', inputSeq, revision}`; when the episode is not paused it emits the
 same event and does nothing else. The paused wall time (from the pause to the resume, or to the stop) is added to the
 summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the
 resume). `CATCH_UP_POLICY.rebasedPauses` lists `save` and `pause`.

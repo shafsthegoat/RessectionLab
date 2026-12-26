@@ -315,7 +315,7 @@ The eight cp10 recordings, replayed whole (same digest). Bed on the 0.1 mm surfa
 | cp10-1440-film | 8.4 / 11.7 / 15.0 mN | 1.1 → 3.8 → 3.8 | 40 mm³, 52 % | none |
 
 Tissue under the held blade is soft only, no tool goes past the 0.05 mm skin of a flap, and the load never reaches zero. On this surface every hold opened the bed, the two let go by 4.7 and 3.2 mm² (the app read 1.9 and 0.3); the 1440 film's kept hold gained 2.7, under the 3 asked (3.0 on the driver's own ray spacing).
-On the other wall the draw met dura and no tissue, as in every run before. The draw ends on a stop in all nine runs, at 0.3 to 2.9 N; one or two presses back take that off before G. About half of what is removed under the hold is not labelled tumour.
+On the other wall the draw met dura and no tissue, as in every run before (with the lean mirrored it carries 2 to 4 mN of tissue before the dura, see the placements below). The draw ends on a stop in all nine runs, at 0.3 to 2.9 N; one or two presses back take that off before G. About half of what is removed under the hold is not labelled tumour.
 The cutter does not lean on the held retractor in any of the eight (it did, to 2.7 N, in two cp9 and two cp8 runs). The easing back at the release pushes the blade against the parked cutter in one (cp10-1440-film, 0.25 N for 0.9 s; to 1.8 N in three cp9 runs).
 
 **How far the bed reading can be trusted.** All 22 holds of cp8, cp9 and cp10 that carried the load asked, the three the driver let go included, read again from replays with the depth line at 1.5, 2.0 and 2.5 mm, the rays 0.1, 0.55 (the driver's) and 1 mm apart, the grid shifted half a ray each way, at the start, middle and end of the hold before the first loaded cut.
@@ -334,7 +334,60 @@ At 1050 × 720 the bed in sight, as the driver defines it and at its own ray spa
 Rays 1 mm apart, each worth 1 mm² of bed, are too coarse to show it at either size. Which of the two readings is right in the holds let go cannot be told, since no picture of them was kept.
 About two fifths to three fifths of the mean gain is not new sight: with no depth line at all the cut face in sight grows by 1.4 to 5.1 mm² at 1050 and 0.4 to 4.1 at 1440 (under 1 in five of ten); the rest was in sight before and is pushed past the 2 mm line. A further hold, cp8-1440-verify1, carried 7 mN, was let go, and gains 0.4 here, below zero in some variations.
 The camera stands in the same place at both sizes. What differs is the trough: at 1440 the driver lays its rows 0.3 to 0.4 mm lower, the same rows in every run of a size, and the blade follows by as much; that this makes the smaller gain is not proven. So these are repeats at one place in one case, not places of their own.
-**Room for the cutter does not grow; it shrinks.** Of the driver's 121 lines of sight, those that pass its clear-shaft rule, counted by this reader and averaged over the grid shifts, go from 3.9 before the blade to 2.3 under the hold at 1050 and from 2.9 to 1.1 at 1440, down in every one of the 22 holds. The blade stands in front of or beside the places it opens. The driver's own counts under the hold (0 to 5 at 1050, 0 to 2 at 1440) are mostly lower still; it makes none before the blade.
+**With the blade placed as recorded, room for the cutter does not grow; it shrinks.** Of the driver's 121 lines of sight, those that pass its clear-shaft rule, counted by this reader and averaged over the grid shifts, go from 3.9 before the blade to 2.3 under the hold at 1050 and from 2.9 to 1.1 at 1440, down in every one of the 22 holds. The blade stands in front of or beside the places it opens. The driver's own counts under the hold (0 to 5 at 1050, 0 to 2 at 1440) are mostly lower still; it makes none before the blade.
+
+**Where the second instrument fits, by placement of the retractor.** The eight cp10 recordings, replayed under MSVC x64 and measured from the engine's own geometry, with no camera.
+A pose is the CUSA's whole solid (tip, tube, shaft, handle) with its tip on a place, in one of 25 directions up to 60° from the corridor. It is clear when it reaches no more than 0.7 mm into anything stiff, no more than 0.6 mm into soft tissue where that lies now (tissue within 3 mm of the place left out), and does not touch the retractor.
+Places: 175 to 204 a recording on the wall of the slot cut before the retractor, 55 to 72 % of them labelled tumour rim, and 95 to 102 cells of tumour rim within 10 mm of the slot and more than 1.5 mm from what was cut ("margin"). They are carried with the tissue.
+Spread: the same state asked twice gives the same count, one second earlier 0 to 2 poses differ, and the lattice of places shifted by half its spacing moves a net change by 2 to 6 points on average, 13 at most (8 for the recorded holds).
+
+The recorded holds, clear poses of 4,400 to 5,100 asked, first lattice / shifted lattice; the split adds both:
+
+| Recording | Before → held | Lost to the retractor | Lost to moved tissue | Gained from moved tissue |
+| --- | --- | --- | --- | --- |
+| cp10-1050-verify1 | 501 → 329 / 575 → 401 | 302 | 180 | 136 |
+| cp10-1440-verify1 | 459 → 364 / 490 → 348 | 225 | 143 | 131 |
+| cp10-1050-verify2 | 581 → 401 / 679 → 477 | 355 | 178 | 151 |
+| cp10-1440-verify2 | 586 → 372 / 597 → 334 | 425 | 187 | 135 |
+| cp10-1050-verify3 | 506 → 417 / 576 → 442 | 209 | 144 | 130 |
+| cp10-1440-verify3 | 603 → 458 / 735 → 526 | 314 | 172 | 132 |
+| cp10-1050-film | 559 → 413 / 666 → 482 | 281 | 198 | 149 |
+| cp10-1440-film | 392 → 269 / 406 → 277 | 202 | 124 | 74 |
+
+Every recorded hold costs the cutter room, 18 to 44 %, in both lattices, with the tool's edge on the wall instead of its tip, and at every contact tolerance tried.
+Before → held → after the loaded cuts → released, first lattice, places that survive the cuts, in the order of the table: 426 → 259 → 289 → 477, 324 → 234 → 264 → 413, 581 → 401 → no cut → 581, 586 → 372 → no cut → 586, 422 → 336 → 365 → 432, 493 → 348 → 383 → 519, 466 → 326 → 365 → 487, 257 → 138 → 174 → 294. Without a cut the release gives back exactly what the hold took; with the cuts it ends higher, because tissue is gone.
+
+The same eight states before the retractor, the blade placed in other ways by the engine's ordinary commands, one thing changed at a time from the recorded placement (shaft 31° from the corridor). Net change of clear poses, mean over the eight with the lowest and highest recording; the other pose columns are means per reading:
+
+| Placement | Net change | Retractor takes | Tissue closes | Tissue gives | Soft load | What ended the draw |
+| --- | --- | --- | --- | --- | --- | --- |
+| Recorded, driven again | −27 % (−36 to −20) | 131 | 84 | 64 | 14 to 16 mN | vein on the shaft at 2.6 mm, eased back |
+| Drawn 1.2 mm only | −41 % (−50 to −33) | 188 | 69 | 29 | 8 to 11 mN | the length asked |
+| Held at the vein stop | −25 % (−34 to −19) | 122 | 87 | 71 | 15 to 17 mN | vein on the shaft |
+| 2 mm shallower | −11 % (−20 to −5) | 56 | 59 | 56 | 11 to 12 mN | vein on the shaft |
+| 3 mm deeper | −48 % (−57 to −41) | 185 | 124 | 42 | 18 to 22 mN | vein on the shaft |
+| 2.5 mm along the trough, one way | −25 % (−31 to −18) | 115 | 84 | 60 | 13 to 19 mN | vein on the shaft |
+| 2.5 mm along the trough, the other way | refused, 8 of 8 | – | – | – | – | vein at the tip |
+| Upright (11°), drawn 2.4 mm | −32 % (−40 to −24) | 161 | 76 | 57 | 11 to 13 mN | the length asked |
+| Upright, drawn 5 mm | −8 % (−18 to +4) | 77 | 110 | 142 | 20 to 23 mN | the length asked |
+| † Upright, drawn 6.5 mm | +1 % (−6 to +10) | 47 | 119 | 171 | 26 to 28 mN | vein on the shaft, eased back |
+| † Upright, drawn 5 mm, 2 mm shallower | −1 % (−8 to +5) | 35 | 72 | 103 | 15 to 16 mN | the length asked |
+| Leaned to 38°, and to 46° | both refused, 8 of 8 | – | – | – | – | vein on the shaft |
+| Opposite wall, lean mirrored | −45 % (−49 to −37) | 209 | 53 | 8 | 2 to 4 mN | dura in place at 1.6 to 1.9 mm |
+| Opposite wall, straight | −45 % (−50 to −36) | 247 | 3 | 0 | about 0 | dura in place: a hard stop, not retraction |
+| Nothing placed, the same time | 0 | 0 | 0 | 0 | – | – |
+
+† Added after the first results were seen, because the upright blade was the one that came near even; not part of the first choice.
+
+- **Where the blade stands decides how much room the cutter keeps.** Upright and drawn 6.5 mm keeps 21 to 40 points more than the recorded placement in every one of the eight. The lean sets how far the wall can be drawn: at 31° the vein stops the shaft at 2.6 mm, at 11° at 6.5.
+- **No placement gives more than it takes, reliably.** The two best are even within the spread. The rest cost room on average.
+- **What a surgeon gets.** Retraction closes ways at the mouth of the slot and opens them half-way down: upright at 6.5 mm the upper third goes from 1,026 to 973 clear poses and the middle third from 82 to 148 (both lattices), for about 1.8 times the recorded load. On the first lattice it opens 5 to 18 closed wall places a recording and closes 7 to 22; 49 of the 90 opened have two or more ways. The recorded hold opens 51, 45 of them by one way only.
+- **What stays closed whatever the placement.** 57 to 108 of the wall places and 81 to 88 of the margin places have no clear pose before or under any placement. Uncut tissue stands against essentially all of them, often with folded scalp, vein or dura as well. The margin gains nothing that repeats: 20 to 31 clear poses before, −5 to +7 with the upright blade at 6.5 mm and −4 to −9 with the recorded one; on a second, separate set of 95 to 103 margin places 38 to 41 before, −3 to −7 and −7 to −15.
+- **What the loaded cuts add at the margin.** In the six recordings that cut under the hold (38 to 52 mm³), the margin's clear poses after release stand 1 to 6 above the count before the blade, on both sets of places; in the two that cut nothing, release changes nothing. Under the hold the retractor still costs more than the cuts add (0 to +5). Eleven margin places across both sets, none in cp10-1440-verify1, were closed before and under either hold and opened only by cutting, each by one or two ways and 0.5 to 2.2 mm from the new cut. Cutting under the upright hold is NOT MEASURED.
+- **If the cutter may push soft tissue aside**, every wall place is within reach without a retractor, and retraction only takes ways away.
+- **Vein outline and flaps.** With the vein's outline 1 mm smaller, the blades left where they stood, the upright 6.5 mm goes to +9 % (−2 to +21) and the recorded placement stays at −25 %. With no folded flaps at all they read −2 % and −22 %. The order of the two does not change. The stops and refusals themselves follow the vein's outline, a model estimate, and were not driven again; a larger outline, other places for the flaps and another brain stiffness were not measured.
+- **With the plain arrow key.** Added after the table. The upright handle leans 17 to 18° to the right of the line of sight, so the left arrow, which draws in the plane of the view, also pushes the blade 0.3 mm deeper for every millimetre: from the same depth it ends 2 mm deeper and costs 10 % (−18 to +5). Started 2 mm shallower it ends within 0.6 mm of the upright placement at 6.5 mm (drawn 7.0 to 7.3 mm to the same stop, 26 to 28 mN held) and changes the room by +3 % (−3 to +11), 23 to 41 points more than the recorded placement in every one of the eight.
+- **Limits.** A clear pose is not a way in, and no powered cut was made from one. All eight recordings are one patient and one site: they show that the result repeats, not that it holds elsewhere.
 
 **The cutter on the edge of the folded dura.** Bring can set the tip down on that edge, 3 to 4 mm beside the place pointed at, and a stopped tool's arrow presses end at once; in cp9 that cost the first six and the first four loaded strokes of two runs, with 1,691 and 1,449 ticks on the dura at 10 N. The driver now draws back 3 mm first where the card reads a stop:
 needed in two of the nine cp10 runs, after which the tip came free and the first stroke cut (8.8 and 7.3 mm³). What the model does there is unchanged: pressed on with W and Space the tip stands on the edge at up to 10 N, slides off it and runs 5 mm in about a second, at up to 7 mm/s where the key asks 5, never more than 0.050 mm into the flap. A surgeon would call it a slip.
@@ -406,8 +459,9 @@ state with the blade left out. Tumour is the model's label, an estimate.
   the share of the floor's own material in sight rises 2.5 times, the area 3.4 times.
 - The loaded cuts remove 34 mm³, 89 % of it labelled tumour, and add about 2 mm² of sight.
   Release takes the sight back and keeps the removal.
-- **The second instrument gains no room.** The blade takes back what the opening gives (60
-  points resolve about ±3). A landmark on the trough's rim ends under the blade's tip and
+- **The second instrument gains no room in op35.** The blade takes back what the opening gives (60
+  points resolve about ±3); the cp10 holds take more than they give, and how much depends on
+  where the blade stands (record above, by placement). A landmark on the trough's rim ends under the blade's tip and
   loses its cone (4154 mm³ to none). In op28 a deeper one keeps its cone (2114 → 2147).
 
 **What holds the wall.** A vessel stops the draw (0.31 N of hand push, 17 mN of tissue). After
@@ -458,7 +512,8 @@ piece cut loose from its support.
 
 For this exposure: in a trough 2 to 3 mm wide a 6 mm blade mostly hides and presses. Sight is
 gained only with the blade on edge along the long wall and held where it stands; a vessel
-limits the draw to under 3 mm; and what is gained is sight, not room for a second instrument.
+limits the draw to under 3 mm at the recorded lean (6.5 mm with the blade upright); and what is
+gained is sight, not net room for a second instrument, though some closed places open.
 
 The offline summary also sweeps both endpoints of every fully active
 10 s interval, including view probes. It uses clock-aligned native tick

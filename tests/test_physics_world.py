@@ -415,6 +415,49 @@ def test_pause_freezes_simulated_time_and_resume_owes_nothing():
         assert after <= 0.25 * RATE + 4   # no catch-up burst for the 0.5 s pause (20 ticks)
         stats = runner.stats()
         assert stats['pausedWallSeconds'] >= 0.5
+        # The tick a fresh input started early is not given again by the resume (a resume's own tick is due at once).
+        for _ in range(10):
+            time.sleep(0.05)
+            runner.post(FEED)
+            time.sleep(0.004)
+            runner.post({'command': 'pause'})
+            time.sleep(0.01)
+            held = runner.revision
+            time.sleep(0.03)
+            assert runner.revision == held
+            runner.post({'command': 'resume'})
+        stats = runner.stats()
+        assert stats['ticks'] <= (stats['wallSeconds'] - stats['pausedWallSeconds']) * RATE + 11 + 2
+
+
+FEED = {'command': 'setGoal', 'goal': {'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., .1], 'apply': True}}
+
+
+@pytest.mark.parametrize('early', [True, False])
+def test_a_fresh_input_starts_an_idle_runners_next_tick_and_later_ticks_keep_the_schedule(monkeypatch, early):
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', '' if early else 'native-tick-on-schedule')
+    posted, dwell = {}, {'command': 'setGoal', 'goal': {'kind': 'apply', 'slot': 'right'}}
+    with native.Runner(_scene(), _hands(), RATE, real_time=True, measure_latency=True) as runner:
+        for index in range(60):
+            runner.wait_frame(runner.revision + 1, 1.)
+            time.sleep(.004)
+            at = runner.stats()['wallSeconds']
+            posted[runner.post(dwell if index % 3 == 2 else FEED)] = (at, index % 3 == 2)
+        for _ in range(200):                       # input faster than the ticks: one tick ahead, never more
+            runner.post(FEED)
+            time.sleep(.004)
+        runner.stop()
+        start = {int(t['revision']): t['endWall'] - t['workMs'] / 1000. for t in runner.take_timings()}
+        log, stats = runner.command_log(), runner.stats()
+    due = {n: (n - 1) / RATE for n in start}       # tick n of a run never paused
+    assert all(start[n] >= due[n] - (1. / RATE if early else 0.) - 1e-4 for n in start)
+    assert stats['ticks'] <= stats['wallSeconds'] * RATE + 2 and list(start) == list(range(1, stats['ticks'] + 1))
+    fed = {revision + 1 for revision, _, c in log if c['command'] == 'setGoal' and c['goal']['kind'] == 'steer'}
+    assert all(start[n] >= due[n] - 1e-4 for n in start if n not in fed)    # idle and dwelling ticks wait for their time
+    waits = sorted(1000. * (start[revision + 1] - posted[seq][0]) for revision, seq, _ in log
+                   if seq in posted and not posted[seq][1] and revision + 1 in start)
+    print(f'input to tick start, early={early}: p50 {waits[len(waits) // 2]:.1f} ms, p95 {waits[int(.95 * len(waits))]:.1f} ms')
+    assert (waits[len(waits) // 2] < 5.) == early
 
 
 def test_paced_idle_run_keeps_real_time():

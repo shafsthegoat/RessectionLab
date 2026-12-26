@@ -100,7 +100,7 @@ NumericMap parse_parameters(py::handle h, const std::string& label, bool goal) {
 }
 
 const std::set<std::string> GOAL_FIELDS = {"kind", "slot", "pose", "parameters", "apply", "speedMmPerSecond",
-    "angularDegPerSecond", "pivot", "velocityMmPerSecond", "seconds", "distanceMm", "instrument"};
+    "angularDegPerSecond", "pivot", "velocityMmPerSecond", "seconds", "distanceMm", "instrument", "overDwell"};
 
 GoalSpec parse_goal(py::handle h) {
     if (!py::isinstance<py::dict>(h)) goal_invalid("fields or kind");
@@ -158,7 +158,12 @@ GoalSpec parse_goal(py::handle h) {
         in.instrument = d["instrument"].cast<std::string>();
     }
     try {
-        return validate_goal(in);
+        GoalSpec goal = validate_goal(in);
+        if (d.contains("overDwell")) {
+            if (!py::isinstance<py::bool_>(d["overDwell"])) goal_invalid("overDwell");
+            goal.overDwell = d["overDwell"].cast<bool>();
+        }
+        return goal;
     } catch (const std::invalid_argument& error) {
         throw py::value_error(error.what());
     }
@@ -190,6 +195,7 @@ py::dict goal_dict(const GoalSpec& g) {
     if (g.hasSeconds) d["seconds"] = g.seconds;
     if (kind == GoalKind::Withdraw) d["distanceMm"] = g.distance;
     if (kind == GoalKind::Exchange) d["instrument"] = g.instrument;
+    if (g.overDwell) d["overDwell"] = true;
     return d;
 }
 

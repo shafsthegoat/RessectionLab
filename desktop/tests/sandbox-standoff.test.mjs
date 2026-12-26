@@ -242,7 +242,7 @@ test('the depth cue says above, touching and inside from the engine contact flag
   assert.equal(cue({aboveMm:-2.26,trustInside:false,contact:true}).mm,0);
   assert.equal(cue({}).state,'unknown');assert.equal(cue({}).text,null);
   assert.equal(cue({contact:true}).text,'Touching');assert.equal(cue({contact:true}).mm,null,'no number without a measure');
-  assert.equal(cue({contact:true,contactLimited:true}).text,'Touching · contact limit reached');
+  assert.equal(cue({contact:true,contactLimited:true}).text,'Touching · held at the contact limit');
   assert.equal(cue({aboveMm:40.3}).text,'Surface 40.3 mm ahead','a far tool still shows that it moves');
   assert.deepEqual(said(depthCue({inserted:false,contact:true,aboveMm:3})),{state:'unknown',text:null,mm:null},'a withdrawn hand has no depth');
 });
