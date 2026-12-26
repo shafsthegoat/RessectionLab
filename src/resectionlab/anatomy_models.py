@@ -26,7 +26,7 @@ from .anatomy_model_registry import (
     SYNTHSEG_MAX_PADDED_CELLS, synthseg_requires_roi, synthseg_working_shape, tumor_assets,
 )
 from .poc_models import GPU, RUNTIME
-from .poc_worker_supervision import _terminate_group
+from .poc_worker_supervision import _start_group, _terminate_group
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -60,13 +60,7 @@ def run_bounded(
     if log_path.exists():
         log_path.rename(directory / ("attempt-" + uuid.uuid4().hex + ".log"))
     with log_path.open("w") as log:
-        process = subprocess.Popen(
-            command,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            env=environment,
-            start_new_session=True,
-        )
+        process = _start_group(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
             while process.poll() is None:
                 if cancelled():

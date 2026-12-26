@@ -113,9 +113,25 @@ def _family_memory(worker_pid, measure_footprint):
     return rss, footprint
 
 
+def _start_group(command, **options):
+    """Start a worker so that _terminate_group also ends every helper it leaves behind."""
+    if os.name != "nt":
+        return subprocess.Popen(command, start_new_session=True, **options)
+    import psutil
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    process = subprocess.Popen(command, creationflags=4, **options)  # suspended until it is in the job
+    process.job = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    if not kernel.AssignProcessToJobObject(process.job, ctypes.c_void_p(int(process._handle))):
+        process.kill()
+        raise ctypes.WinError(ctypes.get_last_error())
+    psutil.Process(process.pid).resume()
+    return process
+
+
 def _terminate_group(process):
     if os.name == "nt":
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        ctypes.WinDLL("kernel32").TerminateJobObject(process.job, 1)
         process.wait(timeout=5)
         return
     try:
@@ -157,8 +173,7 @@ def supervise_worker(command, environment, log_path, *, timeout, cancelled, meas
     failure = None
     with log_path.open("wb") as stream:
         attempt_log = _AttemptLog(stream)
-        process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, start_new_session=True)
+        process = _start_group(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
             with process.stdout as pipe, (_PipeSelector if os.name == "nt" else selectors.DefaultSelector)() as log_ready:
                 os.set_blocking(pipe.fileno(), False)
