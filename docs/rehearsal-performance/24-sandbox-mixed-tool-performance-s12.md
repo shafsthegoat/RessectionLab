@@ -315,9 +315,26 @@ The eight cp10 recordings, replayed whole (same digest). Bed on the 0.1 mm surfa
 | cp10-1440-film | 8.4 / 11.7 / 15.0 mN | 1.1 → 3.8 → 3.8 | 40 mm³, 52 % | none |
 
 Tissue under the held blade is soft only, no tool goes past the 0.05 mm skin of a flap, and the load never reaches zero. On this surface every hold opened the bed, the two let go by 4.7 and 3.2 mm² (the app read 1.9 and 0.3); the 1440 film's kept hold gained 2.7, under the 3 asked (3.0 on the driver's own ray spacing).
-The two readings differ by up to 4 mm² on one state, either way. The app repeats its own within 0.3 mm² seconds later, so it is not a late picture. Before the blade much of the cut face lies near 2 mm deep and counts or not by small differences of surface; under the hold it is slits a few rays wide beside the blade, partly behind it. No picture was kept of the holds let go, so which reading is right there cannot be told.
 On the other wall the draw met dura and no tissue, as in every run before. The draw ends on a stop in all nine runs, at 0.3 to 2.9 N; one or two presses back take that off before G. About half of what is removed under the hold is not labelled tumour.
 The cutter does not lean on the held retractor in any of the eight (it did, to 2.7 N, in two cp9 and two cp8 runs). The easing back at the release pushes the blade against the parked cutter in one (cp10-1440-film, 0.25 N for 0.9 s; to 1.8 N in three cp9 runs).
+
+**How far the bed reading can be trusted.** All 22 holds of cp8, cp9 and cp10 that carried the load asked, the three the driver let go included, read again from replays with the depth line at 1.5, 2.0 and 2.5 mm, the rays 0.1, 0.55 (the driver's) and 1 mm apart, the grid shifted half a ray each way, at the start, middle and end of the hold before the first loaded cut.
+The spread is what the same reading varies by with no blade at work: the state before the blade read at every shift of the grid, and twice, 90 to 100 ticks apart (settled tissue reads the same).
+
+| Window, bed before → held (mean) | Rays | Lowest gain in a hold, over the holds | Highest gain, over the holds | Gain above zero in every variation | Above the spread too |
+| --- | --- | --- | --- | --- | --- |
+| 1050 × 720, 12 holds, 3.3 → 8.4 mm² | 0.1 mm | 3.3 to 6.6 | 4.0 to 7.1 | 12 | 12 |
+| | 0.55 mm | 2.2 to 5.3 | 4.4 to 9.4 | 12 | 12 |
+| | 1 mm | 0.0 to 4.1 | 4.1 to 11.4 | 11 | 5 |
+| 1440 × 900, 10 holds, 2.5 → 6.1 mm² | 0.1 mm | 1.8 to 6.2 | 2.7 to 6.9 | 10 | 10 |
+| | 0.55 mm | 0.9 to 5.1 | 3.3 to 8.1 | 10 | 8 |
+| | 1 mm | −2.1 to 2.1 | 3.1 to 7.2 | 3 | 1 |
+
+At 1050 × 720 the bed in sight, as the driver defines it and at its own ray spacing or finer, opens under every hold by more than the reading's own spread. At 1440 × 900 it opens on average, but that is not shown hold by hold: two of ten do not clear the spread, and the app's own gains, read in seven, differ from these by 2.5 mm² (s.d.) and are 0.3 in two (1.7 at 1050, read in nine, least gain 1.9).
+Rays 1 mm apart, each worth 1 mm² of bed, are too coarse to show it at either size. Which of the two readings is right in the holds let go cannot be told, since no picture of them was kept.
+About two fifths to three fifths of the mean gain is not new sight: with no depth line at all the cut face in sight grows by 1.4 to 5.1 mm² at 1050 and 0.4 to 4.1 at 1440 (under 1 in five of ten); the rest was in sight before and is pushed past the 2 mm line. A further hold, cp8-1440-verify1, carried 7 mN, was let go, and gains 0.4 here, below zero in some variations.
+The camera stands in the same place at both sizes. What differs is the trough: at 1440 the driver lays its rows 0.3 to 0.4 mm lower, the same rows in every run of a size, and the blade follows by as much; that this makes the smaller gain is not proven. So these are repeats at one place in one case, not places of their own.
+**Room for the cutter does not grow; it shrinks.** Of the driver's 121 lines of sight, those that pass its clear-shaft rule, counted by this reader and averaged over the grid shifts, go from 3.9 before the blade to 2.3 under the hold at 1050 and from 2.9 to 1.1 at 1440, down in every one of the 22 holds. The blade stands in front of or beside the places it opens. The driver's own counts under the hold (0 to 5 at 1050, 0 to 2 at 1440) are mostly lower still; it makes none before the blade.
 
 **The cutter on the edge of the folded dura.** Bring can set the tip down on that edge, 3 to 4 mm beside the place pointed at, and a stopped tool's arrow presses end at once; in cp9 that cost the first six and the first four loaded strokes of two runs, with 1,691 and 1,449 ticks on the dura at 10 N. The driver now draws back 3 mm first where the card reads a stop:
 needed in two of the nine cp10 runs, after which the tip came free and the first stroke cut (8.8 and 7.3 mm³). What the model does there is unchanged: pressed on with W and Space the tip stands on the edge at up to 10 N, slides off it and runs 5 mm in about a second, at up to 7 mm/s where the key asks 5, never more than 0.050 mm into the flap. A surgeon would call it a slip.
