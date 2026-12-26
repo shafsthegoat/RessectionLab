@@ -2318,7 +2318,7 @@ async function sandboxSession(ctx) {
     { const waits = (trace.poseHolds ?? []).map(r => r[3]).filter(Number.isFinite).sort((a, b) => a - b), q = p => waits.length ? waits[Math.min(waits.length - 1, Math.ceil(p * waits.length) - 1)] : null;
       out.total.poseHold = {frames: (trace.held ?? []).length, of: trace.fences.length, released: waits.length, heldMs: {p50: q(.5), p95: q(.95), max: q(1)}}; }
     const cutting = out.phases.filter(p => p.start >= t0 && ['cut', 'hold-cut'].includes(p.phase)).map(p => [p.start, p.end]);
-    out.total.drawnPose = {session: metricsLib.drawnPoses(trace.drawn, trace.poses, [[t0, t1]]), cutting: metricsLib.drawnPoses(trace.drawn, trace.poses, cutting)};
+    out.total.drawnPose = {session: scenarioLib.drawnPoses(trace.drawn, trace.poses, [[t0, t1]]), cutting: scenarioLib.drawnPoses(trace.drawn, trace.poses, cutting)};
     out.backlog = metricsLib.backlogTrend(out.windows);
     out.memorySamples = memory;
     // Retained growth is the trend of the physical footprint's low points between collections. The working set also moves with what the
