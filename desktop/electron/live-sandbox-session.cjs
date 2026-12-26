@@ -24,7 +24,12 @@ async function sandboxSession(ctx) {
   // `--retractor leaned|upright`: which of two ways the retractor is placed (`WAYS`), and the cutter's working space read from its card at two places before, under and after the hold.
   // Without it the operation is the leaned way with no such reading.
   const retractor = process.argv.includes('--retractor') ? process.argv[process.argv.indexOf('--retractor') + 1] : null;
-  if (process.argv.includes('--retractor') && !(operation && ['leaned', 'upright'].includes(retractor))) throw Error('--retractor leaned|upright goes with --operation');
+  // `--retractor none` with --target is the baseline of the two: the same operation with the left hand empty. The hold and its release are pauses as long as they took (26 and 12 s), the readings and attempts stay, and
+  // the cuts of the loaded step are made with nothing held: twelve, as many as either way made in its film, at the places the same rule finds in the picture as it stands.
+  const unheld = retractor === 'none', UNHELD = {cuts: 12, holdS: 26, releaseS: 12, when: {'before the retractor': 'nothing held, first attempt', 'under the hold': 'nothing held, second attempt', 'after the loaded cuts': 'after the unheld cuts',
+    'after the release': 'after the second pause'}};
+  if (process.argv.includes('--retractor') && !(operation && ['leaned', 'upright', 'none'].includes(retractor))) throw Error('--retractor leaned|upright|none goes with --operation');
+  if (unheld && (!process.argv.includes('--target') || process.argv.includes('--cross'))) throw Error('--retractor none goes with --target and without --cross');
   // `--target X,Y` with --retractor: the two ways compared at one place of the working view, a pixel chosen before the first run: a cut face drawn in the colour of the tumour label. At every reading the
   // cutter is brought there (nowhere beside it), its card read and a powered cut tried; the session ends after a last look instead of going on with late cavity work.
   const target = process.argv.includes('--target') ? (([x, y]) => ({x, y}))(process.argv[process.argv.indexOf('--target') + 1].split(',').map(Number)) : null;
@@ -969,7 +974,8 @@ async function sandboxSession(ctx) {
   /** --retractor: the cutter's working space as its card gives it, at the same two places of the trough each time (pixels chosen before the retractor enters): the tip is brought to
    * each, rested on it switched off, and the card's button pressed. What the card answers is kept as it stands, a refusal too. The pose beside it says whether two readings compare: the page's
    * own rule for one pose, 0.8 mm and 5 degrees. */
-  const readSpaces = when => !retractor ? null : phase('space', null, async () => {
+  const readSpaces = stage => !retractor ? null : phase('space', null, async () => {
+    const when = unheld ? UNHELD.when[stage] ?? stage : stage;
     await takeHand('right');
     const aim = target && await targetInView();
     for (const [place, at] of target ? [['target', aim]] : [['A', siteState.chosen], ['trough middle', siteState.middle]]) {
@@ -1161,8 +1167,10 @@ async function sandboxSession(ctx) {
       return {tool: before.instrument, frazierDown: grip.on};
     }
     if (first) await readSpaces('before the retractor');
+    if (unheld) tried.push({tool: 'nothing held'});
     await phase('hold', 'c', async () => {
-      for (const tool of operation ? spec.hold.tools.slice(0, 1) : spec.hold.tools) {
+      if (unheld) { await cutterOut(); await sleep(UNHELD.holdS * 1000); }
+      for (const tool of unheld ? [] : operation ? spec.hold.tools.slice(0, 1) : spec.hold.tools) {
         guard();
         const row = {tool};
         tried.push(row);
@@ -1351,7 +1359,7 @@ async function sandboxSession(ctx) {
     });
     out.holds.push({cycle: out.cycles.at(-1)?.index, tried, formed: formed?.tool ?? null});
     if (formed) out.holdKind = formed.tool;
-    if (formed) { await contactStill('under-load'); if (cross) await bedInView(`under the ${siteState.way} hold`, true);
+    if (formed || unheld) { await contactStill('under-load'); if (cross) await bedInView(`under the ${siteState.way} hold`, true);
     await readSpaces('under the hold' + (cross ? ', ' + siteState.way : '')); }
     // Pointed at the cut: F without a pointer aims at the withdrawn tip, in the open.
     if (native && siteState.A0) await phase('hold', 'c', async () => {
@@ -1359,6 +1367,7 @@ async function sandboxSession(ctx) {
       const aim = opening ? {px: opening} : await aimAt(at, siteState.A0), {ok, stopped, ms, besideMm, steered} = opening ? await cutterTo('c', opening) : await cutBring('c', aim.px, at);
       tried.at(-1).cutterBack = {ok, stopped, ms, opening, besideMm, steered};
     });
+    if (unheld) return null;
     const slack = native && formed?.tool === 'brain_retractor' && !(formed.holdN >= .005) ? `the hold carries no load: ${tried.at(-1).holding ?? formed.holdN}` : null;
     record('c', !!formed && !slack, formed ? slack : 'no hold formed: ' + tried.map(t => `${t.tool} ${t.error ?? t.holding ?? t.effect ?? 'nothing held'}`).join('; '));
     return formed;
@@ -1389,7 +1398,7 @@ async function sandboxSession(ctx) {
       const tryStrokes = async (spec_, label) => {
         try { return await cutAround(spec_, label, deepStrokes, enoughCut, operation ? lookAgain : null); }
         catch (error) {
-          if (error instanceof SessionOver || !formed || !loadedMs) throw error;
+          if (error instanceof SessionOver || !(formed || unheld) || !loadedMs) throw error;
           (out.refusedStrokes ??= []).push({label, reason: String(error.message ?? error).split('\n')[0]});
           return {rows: [], gain: 0};
         }
@@ -1398,18 +1407,18 @@ async function sandboxSession(ctx) {
       const began = Date.now(), elapsed = () => Date.now() - began, cutting = () => elapsed() - lookingMs;
       // Enough was cut under the load: --operation then looks for no further line beside a closed one.
       const enoughCut = () => operation && !!first && cutting() >= loadedMs && cardMm3(first) >= 10;
-      first = await tryStrokes(spec.holdCut, 'cut deeper with the hold');
+      first = await tryStrokes(spec.holdCut, unheld ? 'cut deeper with nothing held' : 'cut deeper with the hold');
       loads.push(await load());
       // Loaded cutting: deeper CUSA strokes beside the holding retractor from the first one, for 60 s (--operation) or 30 s (--contact-steps), seeded from this cycle's stroke.
       if (!loadedMs) return first;
       // --operation goes on until the card has counted the 10 mm3 the step asks for, for 120 s at most, looks included.
-      for (let k = 1; (cutting() < loadedMs || operation && cardMm3(first) < 10) && (!operation || elapsed() < 2 * loadedMs) && loads.every(row => row.held); k++) {   // a stroke takes 8 to 12 s
+      for (let k = 1; (unheld ? first.rows.length < UNHELD.cuts : cutting() < loadedMs || operation && cardMm3(first) < 10) && (!operation || elapsed() < 2 * loadedMs) && (unheld || loads.every(row => row.held)); k++) {   // a stroke takes 8 to 12 s
         guard();
-        const extra = await tryStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, 'loaded cut ' + k);
+        const extra = await tryStrokes({...spec.holdCut, azimuthDeg: (spec.holdCut.azimuthDeg + 137 * k) % 360}, (unheld ? 'unheld cut ' : 'loaded cut ') + k);
         first.rows.push(...extra.rows); first.gain += extra.gain;
         loads.push(await load());
       }
-      (out.contactSteps ??= []).push({step: 'loaded cut', cycle: out.cycles.at(-1)?.index, strokes: first.rows.length, seconds: loadedS = cutting() / 1000, lookingS: lookingMs / 1000});
+      (out.contactSteps ??= []).push({step: unheld ? 'unheld cut' : 'loaded cut', cycle: out.cycles.at(-1)?.index, strokes: first.rows.length, seconds: loadedS = cutting() / 1000, lookingS: lookingMs / 1000});
       await contactStill('loaded-cut');
       return first;
     });
@@ -1417,7 +1426,8 @@ async function sandboxSession(ctx) {
     // --operation: less than 60 s of loaded cutting, or a card that adds up to less than 10 mm3, is not the cutting under a hold that the step asks for.
     const removedMm3 = cardMm3(r), enough = !operation || removedMm3 >= 10 && loadedS >= 60;
     if (operation) out.loadedCutMm3 = removedMm3;
-    if (formed && still) await readSpaces('after the loaded cuts');
+    if (formed && still || unheld) await readSpaces('after the loaded cuts');
+    if (unheld) { record('d', r.rows.length >= UNHELD.cuts, `${r.rows.length} of ${UNHELD.cuts} cuts were made with nothing held`); return r; }
     record('d', !!formed && still && enough, !formed ? 'there was no retained hold' : !still ? 'the hold was lost during the cut' : enough ? null : `only ${removedMm3.toFixed(1)} mm³ removed in ${loadedS.toFixed(0)} s of cutting under the hold`);
     return {...r, holdKept: still};
   };
@@ -1673,6 +1683,7 @@ async function sandboxSession(ctx) {
   // --operation: the hold is let go (G), the blade drawn out of the field and the tissue watched for 6 s. What comes back is read from the displayed
   // surface under the place the blade pressed.
   const stepR = async () => {
+    if (unheld) { await phase('hold', 'r', () => sleep(UNHELD.releaseS * 1000)); return void await readSpaces('after the release'); }
     const result = {surface: []};
     await phase('hold', 'r', async () => {
       await takeHand('left');
@@ -1736,7 +1747,7 @@ async function sandboxSession(ctx) {
    * a pixel of the working view beside where the operator's own tool worked, and every decision is read from the hand cards, the drawn surfaces and the tools as drawn; the engine's
    * values in the record only check it (`readings`). */
   const OPERATION_STEPS = [['a', 'idle'], ['b', 'CUSA strokes at site A'], ['c', 'retractor pressed and held with G'], ['d', 'at least 60 s of CUSA cuts beside the loaded hold'],
-    ['r', 'hold released, tissue watched'], ['t', 'CUSA, suction, CUSA in one hand'], ['f', 'cut at site B'], ['g', 'return to A and cut deeper'], ['k', 'late cavity work']].map(([id, name]) => ({id, name}));
+    ['r', 'hold released, tissue watched'], ['t', 'CUSA, suction, CUSA in one hand'], ['f', 'cut at site B'], ['g', 'return to A and cut deeper'], ['k', 'late cavity work']].filter(([id]) => !(unheld && 'cr'.includes(id))).map(([id, name]) => ({id, name: unheld && id === 'd' ? `${UNHELD.cuts} CUSA cuts with nothing held` : name}));
   const operate = async (spec, run, views) => {
     await phase('view', null, comeCloser);
     await run('b', () => stepB(spec));
