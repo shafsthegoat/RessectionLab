@@ -230,10 +230,10 @@ test('a tray change refused because the other hand is in the way names it on the
 // --- depth -------------------------------------------------------------------------------------------------------------
 test('the depth cue says above, touching and inside from the engine contact flag and the measured surface; with no measure it says only what the flag knows',()=>{
   const cue=input=>depthCue({inserted:true,contact:false,aboveMm:null,...input}),said=({state,mm,text})=>({state,mm,text});
-  assert.deepEqual(said(cue({aboveMm:3.04})),{state:'above',mm:3.04,text:'3.0 mm above the surface'});
+  assert.deepEqual(said(cue({aboveMm:3.04})),{state:'above',mm:3.04,text:'Surface 3.0 mm ahead'});
   assert.equal(cue({aboveMm:.2}).state,'touching','within half a millimetre of the displayed surface');
   assert.equal(cue({aboveMm:5,contact:true}).state,'touching','the engine\'s contact flag wins');
-  assert.equal(cue({aboveMm:5,contact:true}).text,'Touching · surface 5.0 mm ahead','what is touched is not at the surface ahead');
+  assert.equal(cue({aboveMm:5,contact:true}).text,'Touching at the side · surface 5.0 mm ahead','what is touched is not at the surface ahead');
   assert.equal(cue({aboveMm:1.2,contact:true}).text,'Touching');
   assert.deepEqual(said(cue({aboveMm:-2.26,trustInside:true,contact:true})),{state:'inside',mm:2.26,text:'2.3 mm past the drawn surface along the shaft'});
   assert.equal(cue({aboveMm:-2.26,trustInside:false}).state,'unknown','without a trustworthy surface, inside is never invented');
@@ -243,7 +243,7 @@ test('the depth cue says above, touching and inside from the engine contact flag
   assert.equal(cue({}).state,'unknown');assert.equal(cue({}).text,null);
   assert.equal(cue({contact:true}).text,'Touching');assert.equal(cue({contact:true}).mm,null,'no number without a measure');
   assert.equal(cue({contact:true,contactLimited:true}).text,'Touching · contact limit reached');
-  assert.equal(cue({aboveMm:40.3}).text,'40.3 mm above the surface','a far tool still shows that it moves');
+  assert.equal(cue({aboveMm:40.3}).text,'Surface 40.3 mm ahead','a far tool still shows that it moves');
   assert.deepEqual(said(depthCue({inserted:false,contact:true,aboveMm:3})),{state:'unknown',text:null,mm:null},'a withdrawn hand has no depth');
 });
 
@@ -256,6 +256,11 @@ test('the contact flags of a tool that does not move are kept, so the tag beside
   }
   assert.equal(latchContact(held.latch,hand(false),3300).contact,false,'off for three seconds: let go');
   assert.equal(latchContact(held.latch,hand(false,[0,0,.5]),2500).contact,false,'the tool moved: what it touched is asked again');
+  const moving=latchContact(latchContact(null,hand(true),0).latch,hand(false,[0,0,.5]),500);
+  assert.equal(moving.contact,true,'a contact dropped for a moment does not flip the words of a moving tool');
+  const gone=latchContact(moving.latch,hand(false,[0,0,1]),1100);
+  assert.equal(gone.contact,false,'a second after it was last on, the moving tool is free');
+  assert.equal(latchContact(gone.latch,hand(false),1200).contact,false,'coming back to where it was does not bring the contact back');
 });
 
 // --- what a hold took --------------------------------------------------------------------------------------------------

@@ -532,6 +532,10 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
  * a plain move does not, because the stopped change itself reports moves. */
 export const answersAppliedTool = (effect: EpisodeInputEffect, note: {text: string} | null) =>
   !!note && (effect.operation === 'apply' || effect.operation === 'activate');
+/** A retractor's hold let go by G: the grip is gone, the blade has not moved. Both are said. */
+const retractorReleased = 'Hold released. The blade still stands against the tissue: draw it back to let the tissue settle.';
+/** The note of a hold the engine reports ended (`holdEnded`). `inHand`: the retractor it names is the instrument this hand has. */
+export const holdEndText = (reason: string, inHand: boolean) => inHand && reason === 'RELEASED' ? retractorReleased : `Hold ended · ${plainReason(reason)}.`;
 /** What a finished discrete goal did, in plain words, for the hand's card; null for steering goals that ended normally. */
 export function goalNote(event: {goal: string; status: string; outcomeClass: string | null; reason?: string | null}, noPurchase = false, toolEffect?: string): Note | null {
   const discrete = ['hold', 'release', 'grasp', 'extract', 'activate', 'deactivate', 'exchange', 'withdraw', 'letGo'].includes(event.goal);
@@ -557,7 +561,7 @@ export function goalNote(event: {goal: string; status: string; outcomeClass: str
   }
   if (event.goal === 'activate' && toolEffect === 'suction') return null;
   // A released retractor is given back to the hand where it stands, still in the tissue (the engine's hand-back).
-  if (event.goal === 'release' && toolEffect === 'retract') return {text: 'Hold released. The retractor is still in this hand, where it was: draw it back to let the tissue settle.', tone: 'effect'};
+  if (event.goal === 'release' && toolEffect === 'retract') return {text: retractorReleased, tone: 'effect'};
   const why = noPurchase && event.reason ? `: ${plainReason(event.reason)}.` : '.';
   const done: Record<string, string> = {hold: noPurchase ? `Hold requested · nothing was held${why}` : 'Hold taken.', grasp: noPurchase ? `Grasp requested · nothing was grasped${why}` : 'Grasp taken.',
     release: 'Released.', extract: 'Extracted.', activate: 'Activated.', deactivate: 'Deactivated.', exchange: 'Instrument exchanged.', withdraw: 'Withdrawn.', letGo: 'Instrument released.'};
@@ -575,18 +579,21 @@ export class HandNotes {
   /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
    * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
   private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; aspiratedMm3: number; irrigatedMm3: number}>();
-  /** `applying`: the hand's tool is being applied. A press opens when it starts and closes when it ends. */
+  /** Whether the hand's tool is being applied now: an open press. The press is checked and powered tick by tick, so the engine's latched
+   * `active` flag stays off through it. */
+  applying(slot: string) { return this.presses.get(slot)?.closedAt === null; }
+  /** `applying`: the hand's tool is being applied. A press opens when it starts and closes when it ends. True when the card has to be said again. */
   press(slot: string, applying: boolean, now: number) {
     const press = this.presses.get(slot);
     if (applying) {
-      if (!press || press.closedAt !== null) this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0, aspiratedMm3: 0, irrigatedMm3: 0});
-      return false;
+      if (press && press.closedAt === null) return false;
+      this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0, aspiratedMm3: 0, irrigatedMm3: 0});
+      return true;
     }
     if (!press || press.closedAt !== null) return false;
     press.closedAt = now;
     const note = this.notes.get(slot);
-    if (!note?.pending) return false;
-    this.notes.set(slot, {...note, pending: false, text: sentence('Nothing happened: ' + note.nothing)});
+    if (note?.pending) this.notes.set(slot, {...note, pending: false, text: sentence('Nothing happened: ' + note.nothing)});
     return true;
   }
   /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known. */
@@ -1416,15 +1423,16 @@ export const depthLimits = {
   /** Touching with the surface along the shaft further off than this: the card and the tag give that distance too. */
   besideMm: 2,
 };
-/** The engine's contact flags, kept while the tool does not move: a tool at rest against something flickers between the two, and the words beside the
- * tip must not. A flag is let go once it has been off for ``holdMs`` or the tool has moved (0.2 mm or 5 degrees). */
+/** The engine's contact flags as the words beside the tip use them: a tool against something drops them for a few ticks at a time, and the words must not.
+ * A flag stays for ``minMs`` after it was last on, and up to ``holdMs`` while the tool has not moved (0.2 mm or 5 degrees) from where it was last on. */
 export interface ContactLatch {pos: readonly number[]; axis: readonly number[]; contactAt: number; limitedAt: number}
 export function latchContact(held: ContactLatch | null, hand: {pos: readonly number[]; axis: readonly number[]; contact: boolean; limited: boolean}, now: number,
-  holdMs = 3000): {latch: ContactLatch; contact: boolean; limited: boolean} {
-  const same = held && !toolMoved(held, hand.pos, hand.axis, .2) ? held : null;
-  const latch = {pos: same?.pos ?? [...hand.pos], axis: same?.axis ?? [...hand.axis],
-    contactAt: hand.contact ? now : same?.contactAt ?? -Infinity, limitedAt: hand.limited ? now : same?.limitedAt ?? -Infinity};
-  return {latch, contact: now - latch.contactAt < holdMs, limited: now - latch.limitedAt < holdMs};
+  holdMs = 3000, minMs = 1000): {latch: ContactLatch; contact: boolean; limited: boolean} {
+  const still = !!held && !toolMoved(held, hand.pos, hand.axis, .2);
+  const keep = (on: boolean, at = -Infinity) => on ? now : now - at < (still ? holdMs : minMs) ? at : -Infinity;
+  const seen = hand.contact || hand.limited || !held ? hand : held;
+  const latch = {pos: [...seen.pos], axis: [...seen.axis], contactAt: keep(hand.contact, held?.contactAt), limitedAt: keep(hand.limited, held?.limitedAt)};
+  return {latch, contact: latch.contactAt > -Infinity, limited: latch.limitedAt > -Infinity};
 }
 /** A cue of `words`, with the contact limit said after them when the engine's flag is on. */
 const cueOf = (state: DepthState, mm: number | null, words: string | null, atLimit = false): DepthCue =>
@@ -1439,11 +1447,12 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
   const s = input.aboveMm !== null && Number.isFinite(input.aboveMm) ? input.aboveMm : null;
   if (s !== null && s < -depthLimits.touchMm && input.trustInside)
     return cueOf('inside', -s, input.contact ? `${(-s).toFixed(1)} mm past the drawn surface along the shaft` : null, !!input.contactLimited);
-  // The flag says the tool touches something; the measure is along the shaft. With surface well ahead of the tip, what is touched is elsewhere on the tool.
-  const ahead = s !== null && s > depthLimits.besideMm ? ` · surface ${s.toFixed(1)} mm ahead` : '';
+  // The flag says some part of the tool touches something; the measure is from the tip along the shaft. With the drawn surface well ahead of the tip,
+  // what is touched is at the tool's side. The distance reads the same with and without contact, so a contact that comes and goes only adds or drops its own words.
+  const distance = s === null ? '' : `${s.toFixed(1)} mm ahead`;
   if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm))
-    return cueOf('touching', s === null ? null : Math.max(0, s), `Touching${ahead}`, !!input.contactLimited);
-  if (s !== null && s > depthLimits.touchMm) return cueOf('above', s, `${s.toFixed(1)} mm above the surface`);
+    return cueOf('touching', s === null ? null : Math.max(0, s), s !== null && s > depthLimits.besideMm ? `Touching at the side · surface ${distance}` : 'Touching', !!input.contactLimited);
+  if (s !== null && s > depthLimits.touchMm) return cueOf('above', s, `Surface ${distance}`);
   return cueOf('unknown', null, null);
 }
 
@@ -1475,10 +1484,19 @@ export function overloadNotes(hands: Record<string, {inserted: boolean; contact:
   return (to.length ? to : all).map(([slot]) => ({slot, text}));
 }
 
+/** Where the tag's tool is in the pane (CSS px from its corner): the tip as the viewer drew it (`data-tool-tips`; without that the projected accepted tip),
+ * or null when the pane draws no tip there: no tool, no tag. */
+export function drawnTip(drawn: {ndc: readonly number[]; drawn: boolean} | undefined, projected: [number, number] | null, width: number, height: number): [number, number] | null {
+  const at: [number, number] | null = !drawn ? projected : drawn.drawn ? [(drawn.ndc[0] + 1) / 2 * width, (1 - drawn.ndc[1]) / 2 * height] : null;
+  return at && at[0] >= 0 && at[0] <= width && at[1] >= 0 && at[1] <= height ? at : null;
+}
+
 /** The tag beside the tip wraps within this box, so its whole sentence stays inside the field at either window size. */
-export const depthChipBox = {width: 180, height: 44};
-export function depthChipPosition(field: {left: number; right: number; top: number; bottom: number}, tip: readonly [number, number]): {x: number; y: number} {
-  return {x: Math.max(field.left + 6, Math.min(field.right - depthChipBox.width - 6, tip[0] + 46)),
+export const depthChipBox = {width: 180, height: 58};
+export function depthChipPosition(field: {left: number; right: number; top: number; bottom: number}, tip: readonly [number, number]): {x: number; y: number; before: boolean} {
+  // Right of the tip where the widest tag fits there, else left of it (`x` is then the tag's right edge): a tag slid back to fit would stand away from its tool.
+  const before = tip[0] + 46 + depthChipBox.width > field.right - 6;
+  return {before, x: before ? Math.max(field.left + 6 + depthChipBox.width, Math.min(field.right - 6, tip[0] - 24)) : Math.max(field.left + 6, tip[0] + 46),
     y: Math.max(field.top + 6, Math.min(field.bottom - depthChipBox.height, tip[1] + 30))};
 }
 
@@ -1553,16 +1571,24 @@ export function cardDepthText(said: {words: string | null; atLimit: boolean}, fo
 export function namesStop(h: {softReactionN?: number; stopForceN?: number; contactLimited?: boolean}, stoppedOn: string | null): boolean {
   return h.softReactionN !== undefined && ((h.stopForceN ?? 0) >= SOFT_DISPLAY_THRESHOLD_N || !!(h.contactLimited && stoppedOn));
 }
+/** What stops a tool, as the card and the tag both say it. */
+const stopText = (stopForceN: number | undefined, stoppedOn: string | null) =>
+  `stopped on ${stoppedOn ?? 'something stiff'}${(stopForceN ?? 0) >= SOFT_DISPLAY_THRESHOLD_N ? ` · ${newtons(stopForceN!)}` : ''}`;
+/** The tag beside the tip: what stops the tool, in the card's words, when the engine reports a stop; else the card's depth words (`text`). */
+export function depthTag(cue: DepthCue, text: string | null, h: {softReactionN?: number; stopForceN?: number; contactLimited?: boolean} | undefined, stoppedOn: string | null): DepthCue {
+  if (!h || !namesStop(h, stoppedOn)) return {...cue, text};
+  const stop = stopText(h.stopForceN, stoppedOn);
+  return {...cue, state: 'touching', text: stop.charAt(0).toUpperCase() + stop.slice(1)};
+}
 /** What pushes back on a hand's tool (POSE revision 3): a stop by stiff anatomy or the other tool says what it is stopped on
  * and the force the stop balances, with the soft reaction after it when there is one worth saying; soft contact alone says
  * the tissue's reaction. A stop force too small to show (a lean held by its turning, not by a push) names what the hand is stopped on with no
  * force, or is left unsaid. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing. */
 export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
-  const stop = h.stopForceN ?? 0, soft = h.softReactionN;
-  const shown = stop >= SOFT_DISPLAY_THRESHOLD_N;
+  const soft = h.softReactionN;
   if (namesStop(h, stoppedOn))
-    return [`stopped on ${stoppedOn ?? 'something stiff'}${shown ? ` · ${newtons(stop)}` : ''}`, soft >= SOFT_DISPLAY_THRESHOLD_N ? `tissue ${newtons(soft)}` : null].filter(Boolean).join(' · ');
+    return [stopText(h.stopForceN, stoppedOn), soft >= SOFT_DISPLAY_THRESHOLD_N ? `tissue ${newtons(soft)}` : null].filter(Boolean).join(' · ');
   return soft >= SOFT_DISPLAY_THRESHOLD_N / 2 ? `tissue ${newtons(soft)}` : null;   // never "tissue 0.000 N"
 }
 /** What the tissue pushes back on a hand's tool, shown whenever it touches something (POSE revision 2); null otherwise. */

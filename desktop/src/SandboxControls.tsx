@@ -3,7 +3,7 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,cardDepthText,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,namesStop,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,cardDepthText,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,namesStop,depthTag,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
@@ -230,8 +230,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const params=carrying?{...trayParams,jawOpeningMm:0}:trayParams;
   const freeContact=view.nativeWorldV1?.bodySoftRevision;
   const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2||freeContact===3?'Experimental tissue loading.':null;
-  // The selected hand's depth words, corrected by the engine's forces: the card and the chip beside the tip say the same.
-  const words=depthWords(depth.cue,reactionRef.current.slots[c.slot],!!sandbox.stoppedOn(c.slot)?.stiff);
+  // The selected hand's depth words, corrected by the engine's forces; the tag beside the tip names a stop as the card does.
+  const pushedBack=reactionRef.current.slots[c.slot],stoppedAt=sandbox.stoppedOn(c.slot);
+  const words=depthWords(depth.cue,pushedBack,!!stoppedAt?.stiff);
+  const tag=depthTag(depth.cue,words.text,words.limited?pushedBack:pushedBack&&{...pushedBack,contactLimited:false},stoppedAt?.on??null);
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
@@ -291,7 +293,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       // What the card says of the force: without the limit flag where only a soft touch raised it (`depthWords`).
       const pushed=forces&&(words.limited?forces:{...forces,contactLimited:false});
       const depthText=cardDepthText(words,pushed?handForceText(pushed,touched):null,!!pushed&&namesStop(pushed,touched));
-      const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active,holding,progress:change?.stage?toolChangeText[change.stage]:null,
+      const model=handCardModel({slot,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active||sandbox.applying(slot),holding,progress:change?.stage?toolChangeText[change.stage]:null,
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depthText:null,
         space:space?.text??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
@@ -342,7 +344,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     </div>
     <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
-    {mounted?<>{!inspecting&&<DepthChip cue={{...depth.cue,text:words.text}} tip={depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */}
+    {mounted?<>{!inspecting&&<DepthChip cue={tag} tip={depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */}
       <LiveManipulation key={c.slot+':'+(view.slots[c.slot]?.instrument??'')} c={c} blocked={blocked} params={params} armed={steering}/></>
       :<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">

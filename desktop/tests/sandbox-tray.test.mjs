@@ -2,7 +2,7 @@
 // that decides what a person sees at the hand, without the engine.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
+import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,holdEndText,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
   sandboxHotkey,refusalSentence,SessionClock,PLACED_LOAD_THRESHOLD_N,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
 const catalog=[
@@ -364,6 +364,17 @@ test('the card says what a whole press did: a stroke whose earlier ticks cut nev
   assert.equal(say(row({operation: 'move', contactStop: 'CONTACT_FORCE_LIMIT'}), 8000), 'Stopped at contact.');
 });
 
+test('a press of a tool is open from the first applied input to the release, and the card is said again at both ends',()=>{
+  const notes=new HandNotes();
+  assert.equal(notes.applying('right'),false);
+  assert.equal(notes.press('right',false,0),false,'a move alone opens none');
+  assert.equal(notes.press('right',true,10),true);assert.equal(notes.applying('right'),true);
+  assert.equal(notes.press('right',true,20),false,'the next input of the same press changes nothing');
+  assert.equal(notes.applying('left'),false);
+  assert.equal(notes.press('right',false,30),true);assert.equal(notes.applying('right'),false);
+  assert.equal(notes.press('right',true,40),true);notes.clear();assert.equal(notes.applying('right'),false,'a Reset ends it');
+});
+
 test('the card says what a whole suction press drew, not one tick of it',()=>{
   const notes=new HandNotes();
   const row=more=>({inputSeq:9,slot:'right',revision:1,status:'accepted',operation:'apply',...more});
@@ -381,7 +392,12 @@ test('the card says what a whole suction press drew, not one tick of it',()=>{
 });
 
 test('releasing and letting go of a loaded retractor are said truthfully',()=>{
-  assert.match(goalNote({goal:'release',status:'done',outcomeClass:'accepted'},false,'retract').text,/^Hold released\. The retractor is still in this hand/);
+  const released='Hold released. The blade still stands against the tissue: draw it back to let the tissue settle.';
+  assert.equal(goalNote({goal:'release',status:'done',outcomeClass:'accepted'},false,'retract').text,released);
+  // The engine's report of the same hold ending replaces that note on the card: it says the same two facts, not only "released".
+  assert.equal(holdEndText('RELEASED',true),released);
+  assert.equal(holdEndText('RELEASED',false),'Hold ended · released.','another tool, or one no longer in this hand');
+  assert.equal(holdEndText('PICKED_UP',true),'Hold ended · picked up.');
   assert.equal(goalNote({goal:'release',status:'done',outcomeClass:'accepted'},false,'grasp').text,'Released.');
   assert.equal(goalNote({goal:'release',status:'refused',outcomeClass:'refused-other',reason:'ON_ITS_ARM'}).text,
     'Refused: the retractor holding the tissue stays on its arm; choose it again in this hand, bring it there, then release.');
