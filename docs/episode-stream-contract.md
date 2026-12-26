@@ -797,6 +797,13 @@ event; the cancel's row names the running goal). `pauseEpisode` cancels waiting 
 `RESSECTIONLAB_REFERENCE_PATHS=episode-goal-replace` restores the earlier rule (the newest goal replaces any goal,
 sampled or not, with that refusal) for differential runs of recorded mailbox traces.
 
+**When a tick starts** (native, December 25). A tick is due every 25 ms. A fresh input (any `setGoal` but an open-ended
+`apply`) starts the next tick at once if the engine is idle, at most one period before it is due; the ticks after it keep
+the schedule. Simulated time therefore leads the wall clock by at most one tick and the lead never accumulates; the step,
+the order of input and the ticks of a hand without input are unchanged. A dwell alone waits for its time, because the
+feed that replaces it usually follows within 3 ms, and so does a `cancelGoal`.
+`RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule` starts every tick when it is due.
+
 ## Pause, resume and reset
 
 The mailbox takes two more commands, and the bridge one more request. All three work on the one existing writer and the
@@ -840,7 +847,7 @@ While paused no tick runs and simulated time does not advance. `episodeAck`, `re
 `inputSeq` and the same `revision`, `simSeconds`, `stateId` and `deactivated`.
 
 **`resumeEpisode`** (no arguments) re-anchors the pacing (`EpisodeLoop.rebase`): no tick is owed and nothing catches up
-for the paused wall time. It emits `{kind: 'resumed', inputSeq, revision}`; when the episode is not paused it emits the
+for the paused wall time. A native tick that a fresh input started early before the pause stays paid for. It emits `{kind: 'resumed', inputSeq, revision}`; when the episode is not paused it emits the
 same event and does nothing else. The paused wall time (from the pause to the resume, or to the stop) is added to the
 summary's `pausedSeconds`: it is outside the wall budget and the rate statistics (the rate window restarts at the
 resume). `CATCH_UP_POLICY.rebasedPauses` lists `save` and `pause`.

@@ -164,6 +164,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
     if (real_time_) timeBeginPeriod(1);  // paced waits otherwise end on Windows' 15.6 ms timer
 #endif
     dwell_waits_ = reference_path("native-dwell-waits");
+    on_schedule_ = reference_path("native-tick-on-schedule");
     rate_ = world_->clock().rateHz;
     if (prime) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -252,6 +253,10 @@ Runner::clock::time_point Runner::due() const {
     return anchor_ + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(owed));
 }
 
+Runner::clock::duration Runner::period() const {
+    return std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1. / rate_));
+}
+
 void Runner::loop() {
     thread_id_ = os_thread_id();
     for (;;) {
@@ -268,7 +273,7 @@ void Runner::loop() {
                     continue;
                 }
                 // Tick n is due at anchor + n / rate (n counted from the anchor): owed ticks run back to back.
-                const auto next = due();
+                const auto next = due() - (fresh_ ? period() : clock::duration{});
                 if (clock::now() >= next) break;
                 mail_cv_.wait_until(lock, next);
             }
@@ -352,6 +357,7 @@ bool Runner::apply(std::vector<Item>& items) {
                 // Noted in the log, so a replay drops the same dwell and a log without the note replays as it ran.
                 if (!dwell_waits_ && world_->hands().over_dwell(c.goal)) c.goal.overDwell = true;
                 world_->set_goal(c.goal, item.seq);
+                fresh_ |= !on_schedule_ && (c.goal.kind != GoalKind::Apply || c.goal.hasSeconds);
                 break;
             case Command::Kind::CancelGoal: world_->cancel_goal(c.slot, item.seq, c.reason); break;
             case Command::Kind::Pause:
@@ -360,18 +366,21 @@ bool Runner::apply(std::vector<Item>& items) {
                     pause_start_ = now;
                 }
                 break;
-            case Command::Kind::Resume:
+            case Command::Kind::Resume: {
+                clock::duration ahead{};   // a tick that ran early stays paid for
                 if (paused_) {
                     paused_ = false;
+                    ahead = std::max(ahead, due() - pause_start_ - period());
                     const double paused_for = std::chrono::duration<double>(now - pause_start_).count();
                     std::lock_guard<std::mutex> lock(log_mu_);
                     stats_.pausedWallSeconds += paused_for;
                 }
                 // Re-anchor: the next tick is due now; neither the pause nor any earlier lag is owed.
-                anchor_ = now;
+                anchor_ = now + ahead;
                 anchor_revision_ = revision_.load();
                 pendingReadMs_ = pendingReadLateMs_ = 0.;
                 break;
+            }
             case Command::Kind::Reset:
                 world_->restore(baseline_);
                 {
@@ -401,6 +410,7 @@ bool Runner::apply(std::vector<Item>& items) {
 
 void Runner::run_tick() {
     const auto t0 = clock::now();
+    fresh_ = false;
     TickTiming timing;
     auto previous = t0;
     World::StageObserver completed;
