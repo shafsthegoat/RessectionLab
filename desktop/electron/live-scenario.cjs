@@ -727,6 +727,23 @@ function judgeDeepCut({reach, subSamples = 0, cells = 0}) {
   if (!(subSamples > 0 || cells > 0)) return {ok: false, reason: 'the engine reported no removal for the deeper cut'};
   return {ok: true, reason: null};
 }
+/** --target, steering by hand: the next line of the handle to try, of `lines` ({right, up, clear, side}: degrees of lean, mm free along the shaft in the picture, side of the retractor). Free is what has the first
+ * of `clearMm` that any line has. First the line that last arrived with the retractor in, or out, as it is now (`kept`, `mate`); else the free one nearest to the present lean, 15 degrees or more from those asked for
+ * and on another side of the retractor than those tried; else the line that arrived in the other case. No line when none is left. `free`: how many lines are free. */
+function nextLine(lines, {from, mate, kept = {}, asked = [], tried = [], clearMm}) {
+  const free = clearMm.map(mm => lines.filter(line => line.clear >= mm)).find(rows => rows.length) ?? [], apart = (a, b) => Math.hypot(a.right - b.right, a.up - b.up);
+  const by = goal => (a, b) => apart(a, goal) - apart(b, goal), near = goal => goal && free.filter(line => apart(line, goal) <= 5 && !asked.includes(line)).sort(by(goal))[0];
+  const other = line => asked.every(row => apart(line, row) >= 15) && tried.every(row => apart(line, row) >= 15 && (!mate || line.side !== row.side));
+  return {line: !asked.length && near(kept[mate ? 'in' : 'out']) || (free.filter(other).sort(by(from))[0] ?? near(kept[mate ? 'out' : 'in']) ?? null), free: free.length};
+}
+/** --target: the pixel of a BGRA bitmap in the moss green of a cut tumour face that is nearest to [cx, cy], at most a quarter of `reach` from it and with green on all four sides where there is such a one, or null;
+ * `count`: the green pixels within `reach`. */
+function nearestGreen(bits, width, height, [cx, cy], reach) {
+  const seen = [], green = (x, y) => { const n = 4 * (y * width + x), [b, g, r] = [bits[n], bits[n + 1], bits[n + 2]]; return g > 25 && g > .88 * r && b < .75 * g; }, far = at => Math.hypot(at[0] - cx, at[1] - cy);
+  for (let y = Math.max(3, cy - reach); y <= Math.min(height - 4, cy + reach); y++) for (let x = cx - reach; x <= cx + reach; x++) if (green(x, y)) seen.push([x, y, [[-3, 0], [3, 0], [0, -3], [0, 3]].every(([i, j]) => green(x + i, y + j))]);
+  const close = seen.filter(at => far(at) <= reach / 4), inside = close.filter(at => at[2]), best = (inside.length ? inside : close).sort((a, b) => far(a) - far(b))[0];
+  return {best: best?.slice(0, 2) ?? null, count: seen.length};
+}
 /** Short names and targets for the status page (the full words stay in `gates`). */
 const GATE_SHORT = {
   programme: ['Programme', 'every step, Resets, leave/return, full duration'],
@@ -760,7 +777,7 @@ function sessionGateTable(gates, windows, {size = '', withoutProbe = null} = {})
   return lines.join('\n');
 }
 
-module.exports = {judgeDeepCut, worstWindows, sessionGateTable, SESSION_PACE, strokeSeconds, deepStrokeSeconds, cycleEstimateS, SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
+module.exports = {judgeDeepCut, nextLine, nearestGreen, worstWindows, sessionGateTable, SESSION_PACE, strokeSeconds, deepStrokeSeconds, cycleEstimateS, SESSION_STEPS, SESSION_PHASES, SESSION_LIMITS, sandboxCycle, sandboxProgramme, resetPlan, resetsDue, evaluatePersistence, combinePersistence,
   evaluateSessionGates, sessionGateText, GATES, MAX_GESTURE_S, WINDOW_MS, REQUIRED, random, shaft, eulerXYZDegrees, helperCandidates, requiredSegments, unionMs, regress,
   memoryBreakdown, deriveTargets, scenarioPlan, gestureSchedule,
   staleGeometry, drawnPoses, memorySlopes, lateralLatency, sessionInputs, sessionMetrics, evaluateGates, gateText, strictP95};

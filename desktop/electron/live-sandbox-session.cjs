@@ -816,12 +816,9 @@ async function sandboxSession(ctx) {
   const targetInView = async () => {
     await cutterOut();
     const still = await shot(`target-${out.attempts.length + 1}`), image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app));
-    const bits = image.toBitmap(), {width, height} = image.getSize(), k = width / size[0], reach = Math.round(3 * pxPerMm(await camera()) * k), near = target, seen = [];
-    const green = (x, y) => { const n = 4 * (y * width + x), [b, g, r] = [bits[n], bits[n + 1], bits[n + 2]]; return g > 25 && g > .88 * r && b < .75 * g; };
-    const cx = Math.round(near.x * k), cy = Math.round(near.y * k);
-    for (let y = Math.max(3, cy - reach); y <= Math.min(height - 4, cy + reach); y++) for (let x = cx - reach; x <= cx + reach; x++) if (green(x, y)) seen.push([x, y, [[-3, 0], [3, 0], [0, -3], [0, 3]].every(([i, j]) => green(x + i, y + j))]);
-    const close = seen.filter(at => Math.hypot(at[0] - cx, at[1] - cy) <= reach / 4), inside = close.filter(at => at[2]), best = (inside.length ? inside : close).sort((a, b) => Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy))[0];
-    return {...(best ? {x: Math.round(best[0] / k), y: Math.round(best[1] / k)} : target), inSight: !!best, greenMm2: Math.round(seen.length / (pxPerMm(await camera()) * k) ** 2 * 100) / 100, still: still.app};
+    const {width, height} = image.getSize(), k = width / size[0], reach = Math.round(3 * pxPerMm(await camera()) * k);
+    const {best, count} = scenarioLib.nearestGreen(image.toBitmap(), width, height, [Math.round(target.x * k), Math.round(target.y * k)], reach);
+    return {...(best ? {x: Math.round(best[0] / k), y: Math.round(best[1] / k)} : target), inSight: !!best, greenMm2: Math.round(count / (pxPerMm(await camera()) * k) ** 2 * 100) / 100, still: still.app};
   };
   /** --target: the view pulled back with Navigate and the wheel until the cutter's tip and the place where something stops it are both in the picture, 3 s there, and the working view again. */
   const pullBack = async (places, always = true, least = 0) => {
@@ -842,8 +839,8 @@ async function sandboxSession(ctx) {
    * of the opening and further while the card still names something against it. There its handle is leaned (Shift and an arrow) to a line on which the picture shows 1.5 mm free all along the shaft (the blade's 0.75 where there is none), past the
    * vessels, dura, bone and flaps in the whole view and past the retractor as drawn now: first the line that last reached the target in this session with the retractor in, or out, as it is now, else the nearest, and
    * the line that worked in the other case before giving up; then it is steered over the target and taken
-   * in with W. For a line on another side of the retractor it goes in at the open place on that side. It has arrived within 1.5 mm of the target, or where the card names tissue the cutter can cut at its tip and the target
-   * lies at most 5 mm ahead. Otherwise the card is kept and another line tried, three in all, each 15 degrees or more from those before and past another side of the retractor. A line the handle did not
+   * in with W. For a line on another side of the retractor it goes in at the open place on that side. It has arrived within 1.5 mm of the target.
+   * Otherwise the card is kept and another line tried, three in all, each 15 degrees or more from those before and past another side of the retractor. A line the handle did not
    * reach within 5 degrees is no try; it is kept as a side not reached. The same rule whichever way the retractor is held. */
   const steerIn = async px => {
     const legs = [], point = await surfaceAt(px.x, px.y), cam = await camera();
@@ -858,18 +855,17 @@ async function sandboxSession(ctx) {
       const toHand = on(on(cam.forward.map(v => -v), cam.right, Math.tan(right * Math.PI / 180)), cam.up, Math.tan(up * Math.PI / 180)), axis = toHand.map(v => v / norm3(toHand));
       return Math.min(...[...metal, ...solid].map(at => sub3(at, point)).filter(at => dot3(at, axis) > 0).map(at => norm3(lateralOf(at, axis)))) - 1;   // the cutter's shaft is 2 mm thick
     };
-    const mate = blade.length ? handleLean(left.quaternion, cam) : null, apart = (a, b) => Math.hypot(a.right - b.right, a.up - b.up);
+    const mate = blade.length ? handleLean(left.quaternion, cam) : null;
     const sideOf = line => !mate ? null : Math.abs(line.right - mate.right) > Math.abs(line.up - mate.up) ? line.right > mate.right ? 'right of it' : 'left of it' : line.up > mate.up ? 'above it' : 'below it';
-    const lines = Array.from({length: 21 * 21}, (_, n) => ({right: 2.5 * (n % 21) - 10, up: 2.5 * Math.floor(n / 21) - 25})).map(line => ({...line, clear: clearMm(line.right, line.up), side: sideOf(line)})), free = [1.5, BLADE.clearMm].map(mm => lines.filter(line => line.clear >= mm)).find(rows => rows.length) ?? [], asked = [], tried = [], kept = siteState.wayIn ??= {};
+    const lines = Array.from({length: 21 * 21}, (_, n) => ({right: 2.5 * (n % 21) - 10, up: 2.5 * Math.floor(n / 21) - 25})).map(line => ({...line, clear: clearMm(line.right, line.up), side: sideOf(line)})), asked = [], tried = [], kept = siteState.wayIn ??= {};
     const places = [siteState.chosen, siteState.middle, knownPlaces?.find(row => row.name === 'B')?.place].filter(Boolean), blunt = async () => /against the shaft|at the tip|stopped on/.test(await card('Right', 'depth') ?? '');
     // The open place that lies furthest to the line's side of the retractor: to get there from the other side the cutter would have to pass through the retractor's shaft.
     const entry = line => { if (!mate) return siteState.chosen; const at = pixelOf(cam, left.position), far = px_ => (px_.x - at.x) * (line.right - mate.right) - (px_.y - at.y) * (line.up - mate.up); return places.reduce((a, b) => far(b) > far(a) ? b : a); };
     let stands = siteState.chosen;
     const from = handleLean((await freshPose('right', 5000)).quaternion, cam);
     for (let k = 0; k < 6 && tried.length < 3; k++) {
-      const by = goal => (a, b) => apart(a, goal) - apart(b, goal), near = goal => goal && free.filter(line => apart(line, goal) <= 5 && !asked.includes(line)).sort(by(goal))[0], again = !k && near(kept[mate ? 'in' : 'out']);
-      const line = again || (free.filter(line => asked.every(other => apart(line, other) >= 15) && tried.every(other => apart(line, other) >= 15 && (!mate || line.side !== other.side))).sort(by(from))[0] ?? near(kept[mate ? 'out' : 'in']) ?? (k ? null : lines.sort((a, b) => b.clear - a.clear)[0]));
-      if (!line) { legs.push({did: `line ${k + 1}`, none: `the picture shows no free line 15 degrees from those tried${mate ? ' on another side of the retractor' : ''}`, freeLines: free.length}); break; }
+      const {line, free} = scenarioLib.nextLine(lines, {from, mate: !!mate, kept, asked, tried, clearMm: [1.5, BLADE.clearMm]});
+      if (!line) { legs.push({did: `line ${k + 1}`, none: `the picture shows no free line 15 degrees from those tried${mate ? ' on another side of the retractor' : ''}`, freeLines: free}); break; }
       asked.push(line);
       if (entry(line) !== stands) {
         await clearHand('right');
@@ -887,7 +883,7 @@ async function sandboxSession(ctx) {
       }
       let at = await freshPose('right', 5000);
       const lean = handleLean(at.quaternion, cam);
-      if (apart(lean, line) > 5) {   // the handle did not get there: no try of that line
+      if (Math.hypot(lean.right - line.right, lean.up - line.up) > 5) {   // the handle did not get there: no try of that line
         const words = await card('Right', 'depth') ?? '';
         legs.push({did: `line ${k + 1}`, line, lean, clearBefore: free_, none: 'side not reached: ' + words, pulledBack: await pullBack([at.position], false)});
         note('steered by hand:', `asked for the handle ${line.right}° right, ${line.up}° up, it stands ${lean.right.toFixed(0)}° right, ${lean.up.toFixed(0)}° up`, words);
@@ -898,12 +894,11 @@ async function sandboxSession(ctx) {
       at = await freshPose('right', 5000);
       const {stopped: text} = await moveBy('right', 'KeyW', dot3(sub3(point, at.position), shaft(at.quaternion)) + .5, undefined, true);
       at = await freshPose('right', 5000);
-      const to = sub3(point, at.position), aheadMm = dot3(to, shaft(at.quaternion)), words = await card('Right', 'depth') ?? text ?? '', atTip = /([^·]*?) at the tip/.exec(words)?.[1].split(/ and | on | with /).at(-1) ?? null;
-      const leg = {did: `line ${k + 1}`, line, freeLines: free.length, lean, steered: steered?.offset ?? null, shortMm: norm3(to), aheadMm, tip: at.position, axis: shaft(at.quaternion), tick: (await episode())?.newest?.revision ?? null, card: words};
+      const to = sub3(point, at.position), aheadMm = dot3(to, shaft(at.quaternion)), words = await card('Right', 'depth') ?? text ?? '';
+      const leg = {did: `line ${k + 1}`, line, freeLines: free, lean, steered: steered?.offset ?? null, shortMm: norm3(to), aheadMm, tip: at.position, axis: shaft(at.quaternion), tick: (await episode())?.newest?.revision ?? null, card: words};
       legs.push(leg);
       note('steered by hand:', `handle ${lean.right.toFixed(0)}° right, ${lean.up.toFixed(0)}° up${line.side ? ', ' + line.side : ''}, ${line.clear.toFixed(1)} mm free in the picture`, `${leg.shortMm.toFixed(1)} mm from the target`, words);
-      const soft = atTip ? /cortex|white matter|tumou?r/i.test(atTip) : stopN(words) < .1;
-      if (leg.shortMm <= 1.5 || soft && aheadMm > 0 && leg.shortMm <= 5) { kept[mate ? 'in' : 'out'] = lean; return {ok: true, legs, point, shortMm: leg.shortMm, aheadMm}; }
+      if (leg.shortMm <= 1.5) { kept[mate ? 'in' : 'out'] = lean; return {ok: true, legs, point, shortMm: leg.shortMm}; }
       // The tip can stand behind the retractor in the picture: then the view is pulled back too, so that both shafts show, and the leg says whether it still is.
       const behind = cam_ => { const ray = sub3(at.position, cam_.position), far = norm3(ray), dir = ray.map(v => v / far); return metal.some(p => { const rel = sub3(p, cam_.position); return dot3(rel, dir) < far - 1 && norm3(lateralOf(rel, dir)) < 1; }); };
       const least = (leg.tipHidden = behind(cam)) ? 5 : 0;
@@ -917,7 +912,7 @@ async function sandboxSession(ctx) {
     if (!last) return {ok: false, legs, shortMm: null, stopped: 'steered by hand, no free line could be reached: ' + legs.at(-1).none};
     return {ok: false, legs, shortMm: last.shortMm, stopped: `steered by hand, ${last.shortMm.toFixed(1)} mm short at the nearest: ${last.card}`};
   };
-  /** --target: the powered attempt after the card was read there: W and Space, then Space with the arrow toward the side where the picture shows the wall rise, each until the card says a cut, the tool stands still for 1.5 s or 4 s have gone; then 4 mm back. A bring that stopped short is no
+  /** --target: the powered attempt after the card was read there: W and Space until the card says a cut, the tool stands still for 1.5 s or 4 s have gone; then 4 mm back. A bring that stopped short is no
    * place to cut from: its card is the answer. The engine's own count and the poses only check the record. */
   const tryTarget = async (row, aim) => {
     const from = await now(), tick = async () => (await episode())?.newest?.revision ?? null, tried = {when: row.when, ticks: [row.tick], way: siteState.way ?? retractor, at: row.at, sessionS: Math.round((Date.now() - start.wall) / 100) / 10, px: row.px, inSight: aim.inSight, greenMm2: aim.greenMm2, still: aim.still, brought: !!row.ok, offered: row.offered ?? null, hand: row.hand ?? null, stopped: row.stopped,
@@ -925,27 +920,20 @@ async function sandboxSession(ctx) {
     out.attempts.push(tried);
     if (row.ok) {
       await delay_(1000);
-      const told = await effectText('right'), rest = (await freshPose('right', 5000)).position, cam = await camera(), sides = [];
-      for (const [code, x, y] of [['ArrowLeft', -8, 0], ['ArrowRight', 8, 0], ['ArrowUp', 0, -8], ['ArrowDown', 0, 8]]) { const at = await surfaceAt(row.px.x + x, row.px.y + y); if (at) sides.push([code, dot3(sub3(at, cam.position), cam.forward)]); }
+      const told = await effectText('right'), rest = (await freshPose('right', 5000)).position;
       let said = null, best = 0;
-      const ahead = row.hand?.aheadMm > 1.5 ? row.hand.aheadMm : 0, done = () => ahead ? best >= ahead : cutMm3(said) > 0;   // tissue between the tip and the target is cut through
-      tried.pressed = [];
       try {
-        for (const code of ['KeyW', sides.sort((a, b) => a[1] - b[1])[0]?.[0] ?? 'ArrowLeft']) {
-          let still = Date.now();
-          await key(code, true);
-          tried.pressed.push(code);
-          if (!tried.powered) await startCut();
-          tried.powered = true;
-          for (const began = Date.now(); Date.now() - began < (ahead ? 10000 : 4000) && Date.now() - still < 1500 && !done(); await delay_(100)) {
-            const gone = norm3(sub3((await pose('right')).position, rest)), text = await effectText('right');
-            if (gone > best + .1) { best = gone; still = Date.now(); }
-            tried.atStop = await card('Right', 'depth');
-            if (text && text !== told) said = text;
-          }
-          await key(code, false);
-          if (cutMm3(said)) break;
+        let still = Date.now();
+        await key('KeyW', true);
+        await startCut();
+        tried.powered = true;
+        for (const began = Date.now(); Date.now() - began < 4000 && Date.now() - still < 1500 && !cutMm3(said); await delay_(100)) {
+          const gone = norm3(sub3((await pose('right')).position, rest)), text = await effectText('right');
+          if (gone > best + .1) { best = gone; still = Date.now(); }
+          tried.atStop = await card('Right', 'depth');
+          if (text && text !== told) said = text;
         }
+        await key('KeyW', false);
       } catch (error) { if (error instanceof SessionOver) throw error; tried.refused = await card('Right', 'tool change stopped') ?? String(error.message ?? error).split('\n')[0]; }
       finally { await releaseAll(); }
       const tip = await freshPose('right', 5000);
@@ -953,7 +941,6 @@ async function sandboxSession(ctx) {
       const text = await effectText('right');
       if (text && text !== told) said = text;
       Object.assign(tried, {advancedMm: best, effect: said, cardMm3: removedMm3(said)});
-      row.tip ??= rest;
       tried.tip = tip.position; tried.shaft = shaft(tip.quaternion); tried.endMm = row.hand ? norm3(sub3(row.hand.point, tip.position)) : null;   // from where the target was drawn before the cut
       const engine = await enginePose('right');
       tried.check = {...await js(`window.__sandboxSession.removedSince(${from},'right')`), stopN: engine?.stopForceN ?? null, softN: engine?.softReactionN ?? null};

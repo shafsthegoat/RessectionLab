@@ -436,3 +436,27 @@ test('first engine response keeps the field, card and tip verdicts independent',
   for(const key of ['input-latency-field','input-latency-field-or-card','input-latency-tip'])
     assert.equal(byId(gates,key).status,'FAIL');
 });
+
+test('steering by hand: the next line is the one that arrived before, then another side; 0.75 mm free will do where nothing has 1.5', () => {
+  const clearMm = [1.5, .75], from = {right: 28, up: 2};   // the lean the app's own way in gives the cutter
+  // cross-lu-1, under the upright hold: the remembered line stopped 17 mm short, the one below the retractor arrived. The third row is made up: nearest to the present lean, but not free.
+  const [above, below, tight] = [{right: 15, up: 2.5, clear: 1.9, side: 'above it'}, {right: 17.5, up: -15, clear: 1.6, side: 'below it'}, {right: 27.5, up: 2.5, clear: .8, side: 'right of it'}];
+  const hold = {from, mate: true, kept: {in: {right: 14.9, up: 2.2}}, clearMm};
+  assert.deepEqual(s.nextLine([above, below, tight], hold), {line: above, free: 2});
+  assert.equal(s.nextLine([above, below, tight], {...hold, asked: [above], tried: [{right: 16.3, up: 2.2, side: 'above it'}]}).line, below);
+  // cross-ul-2, under the leaned hold: no line had 1.5 mm, only the clearest was asked for, the handle did not reach it and nothing else was tried. The run kept only that line; `flown` is the line the other sessions
+  // arrived on, with a clearance made up below it.
+  const clearest = {right: -2.5, up: 25, clear: 1.05, side: 'above it'}, flown = {right: 15, up: 2.5, clear: .9, side: 'right of it'}, held = {from, mate: true, clearMm};
+  assert.deepEqual(s.nextLine([clearest, flown], held), {line: flown, free: 2});
+  assert.equal(s.nextLine([clearest, flown], {...held, asked: [clearest]}).line, flown, 'a line not reached leaves the others');
+  assert.deepEqual(s.nextLine([{...clearest, clear: .7}], held), {line: null, free: 0});
+});
+
+test('the target is the green nearest to the first pixel, never another hole', () => {
+  const picture = (...patches) => { const bits = Buffer.alloc(1050 * 720 * 4, 90); for (const [cx, cy, r] of patches) for (let y = cy - r; y <= cy + r; y++) for (let x = cx - r; x <= cx + r; x++) bits.set([30, 70, 70, 255], 4 * (y * 1050 + x)); return bits; };
+  const look = (...patches) => s.nearestGreen(picture(...patches), 1050, 720, [600, 395], 60);   // about 20 pixels a mm; the places are the runs', the sizes of the patches made up
+  assert.deepEqual(look([594, 395, 4]), {best: [595, 395], count: 81}, 'cross-lu-1, under the leaned hold: 0.3 mm to the left; the nearest pixel with green all round');
+  // cmp-trial-leaned2: green 1.4 mm above the place was taken for it, and the next looks started from there.
+  assert.deepEqual(look([597, 367, 2]), {best: null, count: 25});
+  assert.deepEqual(look([597, 367, 2], [606, 395, 0]).best, [606, 395]);
+});
