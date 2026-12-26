@@ -35,7 +35,7 @@ Evidence build `85ffc195` (engine `93ae8435`, viewer `d03af0aa`, the operation's
 exposure of PTNT_9458, default app, ordinary keys and pointer in a hidden window; runs of December 24 and 25. The final set was made while other work used the
 machine, so its timed run does not qualify and the quiet timed run of the set before, on the same binary, is the one quoted. The later commits of the Windows port
 (`4c3fa837` to `f4fb7094`) leave the native library the same file; on `f4fb7094` the smoke tests pass and one operation run completes all nine steps with its hold.
-One page correction came after the films and is checked by a page test only (`f395f4de`, a hand's kept contact name).
+One page correction came after the films (`f395f4de`, a hand's kept contact name): it has a page test, and on `9ddca581` one operation run at each window size completes all nine steps with its hold.
 Films, stills and receipts are local under `testcases/outputs/sandbox-20261222/lead/runs/` and on the owner's drive under `qc/sandbox-20261222/`
 ([storage ledger](../local-storage-ledger.md)).
 
