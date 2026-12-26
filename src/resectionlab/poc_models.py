@@ -80,6 +80,8 @@ def worker(request):
         raise RuntimeError(f"{device.upper()} unavailable; choose explicit CPU fallback")
     if device == "mps":
         torch.mps.set_per_process_memory_fraction(0.55)
+    if device == "cuda":  # nnU-Net turns on a search over algorithms that costs more than one scan can win back
+        type(torch.backends.cudnn).benchmark = False
     source = Path(request["image"])
     destination = Path(request["output"])
     reference = nib.load(source)
@@ -150,6 +152,9 @@ def worker(request):
         if device == "mps":
             runner = destination / "synthstrip_mps.py"
             runner.write_text(mps_runner_source(original.read_text(), 6*1024**3))
+        elif device == "cuda":
+            runner = destination / "synthstrip_cuda.py"
+            runner.write_text(original.read_text().replace("cudnn.benchmark = True", "cudnn.benchmark = False"))
         command = [str(RUNTIME), str(runner), "-i", str(source), "-m",
                    str(destination / "brain_mask.nii.gz"), "--model", request["weights"][0]["path"], "--threads", "2"]
         if device != "cpu":

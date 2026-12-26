@@ -12,7 +12,7 @@ AUDITED_SUPERVISOR_SHA = "f4f43e1962894a14737298993e6ea01ca630dd45fb807237063f40
 AUDITED_CT_RECOVERY_SHA = "4a52194e8c722b8aa8660897da0406512f23dc10b9069100716b50b28113a2da"
 # Adding CUDA left Metal and CPU inference unchanged: each file keeps the identity it had before.
 BEFORE_CUDA = {
-    "d26d185faabd969ee1a61f099e9610973342909d0efdd4f55c2008e390f27650": "37daaec45a62bc64ee64a5a0b89620a85883f5dede9e06d6640b68d067a124dc",  # poc_models.py
+    "5a1a3aa1636072a9cdcdce01fe795aac2678208884ba08829b576461e0cc18a8": "37daaec45a62bc64ee64a5a0b89620a85883f5dede9e06d6640b68d067a124dc",  # poc_models.py
     "4261c08d8b166d7a9391781ede59d1004ce1c7ead3a152e9dab8fee25cba9617": "f4f43e1962894a14737298993e6ea01ca630dd45fb807237063f40f391fb5a0a",  # poc_worker_supervision.py
     "881aca5d84286f93704b322f056cefd945d1d425cc54db52cf62f1cdab1ef54a": "6593e2cca605d832298118eeda38a3db89f06e1c7a9bc4218d9f6321a4d0246b",  # anatomy_models.py
     "b2ebe7496ddfebc654f3c4e4dd39c04c0131cb655f9c5c7a847bde4d64d1183f": "228ca8ba264f2824c6f771121961df07cc232b895260a4aafeb1fc8fe7e1322a",  # anatomy_model_registry.py
