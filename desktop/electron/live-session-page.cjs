@@ -180,8 +180,13 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
     // A4: a frame presented while a newer POSE waits for its geometry (both held at the older tick), and each held POSE's wait when released.
     const hold = e.detail.episodePoseHold;
     if (hold?.held) s.heldSerials.set(e.detail.serial, hold.held);
+    // Every frame's drawn tick and wall revision, with the episode they count in (a Reset starts both again).
+    const tick = e.detail.engineFrame;
+    if (tick?.poseRevision && tick.poseStateId?.startsWith('episode:'))
+      s.drawnSerials.set(e.detail.serial, [loopIndex(tick.poseStateId.split(':')[1]), tick.poseRevision, e.detail.episodeWall?.wallRevision ?? null]);
     for (const r of hold?.released ?? []) s.poseHolds.push([r.at, r.quantum, r.geometryRevision, r.heldMs]); });
   s.heldSerials = new Map(); s.held = []; s.poseHolds = [];
+  s.drawnSerials = new Map(); s.drawn = [];
   // Each episode's first frame that draws it whole (wall, liquid and removal of one revision, nothing pending), at its GPU fence. After a
   // Reset this is when the baseline is back on the screen; `running` comes earlier.
   s.firstComplete = {};
@@ -204,6 +209,8 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
     if (s.staleSerials.has(d.serial)) s.stale.push(d.completionAt);
     s.staleSerials.delete(d.serial);
     if (s.reducedSerials.delete(d.serial)) s.reduced.push(d.completionAt);
+    const drawn = s.drawnSerials.get(d.serial);
+    if (drawn) { s.drawn.push([d.completionAt, ...drawn]); s.drawnSerials.delete(d.serial); }
     const held = s.heldSerials.get(d.serial);
     if (held) { s.held.push([d.completionAt, held.quantum, held.drawn, held.geometryRevision, held.settled]); s.heldSerials.delete(d.serial); }
   });

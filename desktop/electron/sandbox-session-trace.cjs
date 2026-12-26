@@ -10,7 +10,7 @@ const {serialize, deserialize} = require('node:v8');
 function takePage(harvest) {
   const h = window.__episodeHarness, s = window.__sandboxSession;
   const run = s.ending ?? globalThis.__resectionlabEpisode;
-  const trace = {poses: s.poses.splice(0), fences: s.fences.splice(0), held: s.held.splice(0),
+  const trace = {poses: s.poses.splice(0), fences: s.fences.splice(0), held: s.held.splice(0), drawn: s.drawn.splice(0),
     stale: s.stale.splice(0), reduced: s.reduced.splice(0), poseHolds: s.poseHolds.splice(0), longTasks: h.longTasks.splice(0)};
   const tasks = {work: s.work?.splice(0) ?? [], stages: h.fieldStages.splice(0),
     render: h.renderTasks.splice(0), bands: h.bandTasks.splice(0)};

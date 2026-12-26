@@ -70,6 +70,14 @@ test('shown geometry age is the time a newer committed geometry was not yet draw
   assert.deepEqual(s.staleGeometry(trace, at => at - 1000).map(r => r.ageMs), [0, 100, 0], 'a pose-only state is not geometry');
 });
 
+test('the picture advances with the ticks it draws, and only a pose that had come makes a long interval a stall', () => {
+  const poses = [[0, 0, 1], [25, 0, 2], [50, 0, 3], [400, 0, 4], [900, 1, 1]];
+  const row = s.drawnPoses([[10, 0, 1, 1], [40, 0, 1, 1], [200, 0, 3, 2], [420, 0, 4, 2], [910, 1, 1, 1]], poses, [[0, 1000]]);
+  assert.deepEqual([row.intervals, row.over100, row.stalls], [2, 2, 1], 'a repeat is not an advance, nor is a new episode');
+  assert.deepEqual(row.long.map(x => [x.ms, x.waitedMs]), [[190, 175], [220, 20]]);
+  assert.equal(s.drawnPoses([[10, 0, 1, 1], [40, 0, 2, 1]], poses, [[20, 50]]).intervals, 0, 'an interval counts only inside its range');
+});
+
 test('gates: a stall or an unmatched input is never averaged away', () => {
   assert.equal(s.strictP95([10, 20, 30], 0), 30);
   assert.equal(s.strictP95(Array(19).fill(10), 1), 10, 'one unmatched in twenty is the 5% tail');

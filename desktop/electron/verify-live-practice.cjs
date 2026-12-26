@@ -169,7 +169,8 @@ assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan 
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
-assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= 1800), 'Use --duration between 30 and 1800 seconds');
+const longestSession = Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
+assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= longestSession), `Use --duration between 30 and ${longestSession} seconds`);
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
 assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmo'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid) or o (the skull opening on the intact head, --opening SPEC.json)');
