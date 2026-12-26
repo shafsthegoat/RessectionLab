@@ -145,21 +145,17 @@ async function steerByHand(a, slot, target, {maxAdvanceMs = 40000, tolMm = 1.2, 
   const {keyTo, holdKey, pose, dist} = a;
   await a.selectHand(slot);
   const sub = (u, v) => u.map((x, i) => x - v[i]), dot = (u, v) => u.reduce((s, x, i) => s + x * v[i], 0);
-  const cal = {};
-  for (const [name, plus, minus] of [['right', 'ArrowRight', 'ArrowLeft'], ['up', 'ArrowUp', 'ArrowDown']]) {
-    const before = (await pose(slot)).position;
-    await holdKey(plus, 300); await delay(150);
-    const mid = (await pose(slot)).position;
-    await holdKey(minus, 300); await delay(150);
-    cal[name] = sub(mid, before).map(v => v / .3);
-  }
+  // The arrows move the tip along the view's right and up at 5 mm/s (live-manipulation heldVelocity). Read from the camera: a tool resting on something slides when an arrow is
+  // pressed, so a press does not measure what that arrow does once the tool is clear.
+  const cam = await a.camera(), cal = {right: cam.right.map(v => v * 5), up: cam.up.map(v => v * 5)};
   const trace = [];
   const lateralOf = (delta, axis) => { const d = dot(delta, axis); return delta.map((v, i) => v - d * axis[i]); };
   for (let i = 0; i < 14; i++) {
     const p = await pose(slot), axis = axisOfPose(p), delta = lateralOf(sub(target, p.position), axis);
     const err = Math.hypot(...delta);
     trace.push({phase: 'align', i, tip: p.position, lateralErrMm: err, dist: dist(p.position, target), contact: !!p.contact});
-    if (err <= alignMm) break;
+    // A try that brought it no closer ends the lining up: the tool is held off, or is not going where it is sent.
+    if (err <= alignMm || i && err > trace[i - 1].lateralErrMm - .1) break;
     const t = arrowSolve(cal.right, cal.up, delta);
     if (!t) break;
     for (const [code, seconds] of [[t.right >= 0 ? 'ArrowRight' : 'ArrowLeft', Math.abs(t.right)], [t.up >= 0 ? 'ArrowUp' : 'ArrowDown', Math.abs(t.up)]]) {
