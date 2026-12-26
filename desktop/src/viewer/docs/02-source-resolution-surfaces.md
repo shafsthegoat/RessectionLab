@@ -184,12 +184,8 @@ commits in the same step when nothing is left to prepare. A pose is a
 change of the scene, so the microscope never reuses its last picture for
 it. While nothing new has arrived, the live picture repeats every
 28 ms instead of back to back: a repeat holds the GPU for 10–15 ms and
-the next unit would wait for it. From the arrival of a unit until its
-installation nothing is drawn, for at most 250 ms: the older picture would
-be stale and would keep the GPU from the unit's own frame. Select
-`native-timer-only` to compare the prior schedule, `native-repeat-redraw`
-to draw the older picture meanwhile. Tests: [schedule](../anatomyWorkspace.test.mjs),
-[wait](../surgicalRenderer.test.mjs).
+the next unit would wait for it. Select `native-timer-only` to compare
+the prior schedule. [Tests](../anatomyWorkspace.test.mjs).
 
 Both native paths keep [slice textures](../sliceFrameCache.ts) through
 3D-only changes. A volume commit, cursor, fusion, layout, framing
