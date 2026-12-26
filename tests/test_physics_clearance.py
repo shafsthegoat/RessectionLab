@@ -774,6 +774,34 @@ def test_the_volume_of_surgical_freedom_through_a_circular_opening_is_the_known_
     assert [d['limit'] for d in thin['directions']] == [[{'what': 'bone plate', 'part': 'shaft'}]] * 8
 
 
+@pytest.mark.parametrize('by', [0., 12.])
+def test_the_tissue_a_second_capsule_reaches_in_a_cell_the_first_already_asked_about_limits_the_room(by):
+    scene, plate, target = FakeScene(), HoledPlate(20.), np.zeros(3)
+    world = FakeWorld(scene, {'position': [200., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()})
+    world.grid, world.soft = plate, SheetRetracted(by)
+    sheet = plate.points[plate.classes == 'soft_tissue'] + [by, 0., 0.]
+
+    def inside(points, a, b, radius):
+        t = np.clip((points - a) @ (b - a) / float((b - a) @ (b - a)), 0., 1.)
+        return points[np.linalg.norm(points - a - t[:, None] * (b - a), axis=1) <= radius]
+
+    # the far face of the 1 mm sheet, then the near face of the same cells: the second capsule meets samples the first did not
+    soft = pc._SoftNow(plate.geometry, world, target)
+    for x in (8.9 + by, 8.1 + by):
+        a, b = np.array([x, 0., 22.]), np.array([x, 0., 28.])
+        points, cells = soft.samples_near(a, b, .4)
+        met, there = np.unique(inside(points, a, b, .4), axis=0), np.unique(inside(sheet, a, b, .4), axis=0)
+        assert len(points) == len(cells) and len(there) and met.shape == there.shape and np.allclose(met, there), x
+
+    # so no lean is reported free where the shaft stands in the sheet deeper than the contact skin
+    if not by:
+        found = pc.surgical_freedom(scene, plate.geometry, world, 'right', 'cusa', target, [0., 0., -1.], touch_free=True)
+        lean = math.radians(next(d['leanDeg'] for d in found['directions'] if d['azimuthDeg'] == 270.))
+        axis = [-math.sin(lean), 0., -math.cos(lean)]                       # azimuth 270 leans the handle toward the sheet
+        [row] = scene.posed_tool('cusa', {'position': target, 'quaternion': pc.quaternion_about(axis).tolist()}, 0.)['capsules']
+        assert not len(inside(sheet, row[:3], row[3:6], row[6] - pc.TOUCH_SKIN_MM))
+
+
 def test_a_working_space_measure_that_runs_long_or_fails_says_it_was_not_measured_and_changes_nothing_else(monkeypatch):
     scene, plate = FakeScene(), HoledPlate(20.)
     world = FakeWorld(scene, {'position': [200., 0., 0.], 'quaternion': pc.quaternion_about([0., 0., -1.]).tolist()})

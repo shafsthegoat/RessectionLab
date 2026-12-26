@@ -471,12 +471,13 @@ def _met(geometry, points, cells, a, b, radius, target, axis):
 
 
 class _SoftNow:
-    """The soft tissue's retained samples where they lie now (moved with their region's nodes), asked capsule by capsule; a cell is placed once."""
+    """The soft tissue's retained samples where they lie now (moved with their region's nodes), asked capsule by capsule. A sample is placed once,
+    the first time a capsule asks for it: the grid names only the samples of a cell that one capsule may reach, so the next capsule can add to a cell."""
 
     def __init__(self, geometry, world, target):
         self.geometry, self.grid, self.soft = geometry, world.grid, getattr(world, 'soft', None)
         self.names = [c for c in self.grid.material_classes if c not in STIFF_CLASSES]
-        self.target, self.placed, self.regions, self.pad = target, {}, [], 0.
+        self.target, self.placed, self.asked, self.regions, self.pad = target, {}, {}, [], 0.
         for region in (self.soft.regions if self.soft else ()):
             active = self.soft.active(region)
             if not len(active):
@@ -486,7 +487,7 @@ class _SoftNow:
             self.pad = max(self.pad, float(np.linalg.norm(np.asarray(self.soft.nodes(region)['u'], float).reshape(-1, 3), axis=1).max(initial=0.)))
 
     def _place(self, cells, masks):
-        """Each cell's retained samples, deformed, without those within ``FREEDOM_SPARE_MM`` of the target."""
+        """Add to each cell the samples of ``masks``, deformed, without those within ``FREEDOM_SPARE_MM`` of the target."""
         shape = self.geometry.shape
         points, row = _sample_points(self.geometry, cells, masks)
         ijk = np.stack(np.unravel_index(cells, shape), axis=1)
@@ -499,8 +500,8 @@ class _SoftNow:
         keep = np.linalg.norm(points - self.target, axis=1) > FREEDOM_SPARE_MM
         # ``row`` is in order: one split, not a scan of every sample for every cell (a held brain asks thousands of cells at once).
         counts = np.bincount(row[keep], minlength=len(cells))
-        for cell, held in zip(cells, np.split(points[keep], np.cumsum(counts)[:-1])):
-            self.placed[int(cell)] = held
+        for cell, held in zip(cells.tolist(), np.split(points[keep], np.cumsum(counts)[:-1])):
+            self.placed[cell] = np.concatenate([self.placed[cell], held]) if cell in self.placed else held
 
     def samples_near(self, a, b, radius):
         """``(points, cells)``: where the samples now are of every cell that may reach into the capsule."""
@@ -510,12 +511,14 @@ class _SoftNow:
         if hasattr(self.grid, 'owner') and len(cells):
             free = np.array([not self.grid.owner(int(c)) for c in cells], bool)
             cells, masks = cells[free], masks[free]
-        new = np.array([int(c) not in self.placed for c in cells], bool)
-        if new.any():
-            self._place(cells[new], masks[new])
         if not len(cells):
             return np.zeros((0, 3)), cells
-        points = [self.placed[int(c)] for c in cells]
+        asked = np.array([self.asked.get(c, 0) for c in cells.tolist()], np.uint64)
+        new = (masks & ~asked) != 0
+        if new.any():
+            self._place(cells[new], masks[new] & ~asked[new])
+            self.asked.update(zip(cells[new].tolist(), (masks[new] | asked[new]).tolist()))
+        points = [self.placed[c] for c in cells.tolist()]
         return np.concatenate(points), np.repeat(cells, [len(p) for p in points])
 
 
