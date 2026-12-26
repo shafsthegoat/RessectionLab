@@ -25,7 +25,6 @@ async function sandboxSession(ctx) {
   // Without it the operation is the leaned way with no such reading.
   const retractor = process.argv.includes('--retractor') ? process.argv[process.argv.indexOf('--retractor') + 1] : null;
   if (process.argv.includes('--retractor') && !(operation && ['leaned', 'upright'].includes(retractor))) throw Error('--retractor leaned|upright goes with --operation');
-  if (retractor === 'upright') throw Error('the upright way has no handle angles yet');
   if (placesFrom && (JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession.retractor ?? null) !== retractor) throw Error('--places-from and --retractor name different ways');
   const knownPlaces = placesFrom ? JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession.places : null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
@@ -640,10 +639,11 @@ async function sandboxSession(ctx) {
   };
   /** --operation: a press cut when the hand card says it removed at least 1 mm3; how much it says, or 0. */
   const removedMm3 = text => Number(/Removed about ([\d.]+) mm/.exec(text ?? '')?.[1] ?? 0), cutMm3 = text => removedMm3(text) >= 1 ? removedMm3(text) : 0;
-  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleLowestDeg: -20, deepMm: 3.5, loadN: .01, openedMm2: 3, wideMm: 6, thickMm: 1, clearMm: .75},   // an operator's choices at this exposure, not laws
-    // Where the retractor's handle leans in the view, degrees from straight at the eye, and how far the wall is asked aside. Leaned: under the line of sight. Upright: nearly along the
-    // corridor, short of where the cutter's own handle leaned over A (28 right, 2 up), and drawn on until the card names a stop.
-    WAYS = {leaned: {rightDeg: 0, upDeg: -10, asideMm: 5}};
+  const CAVITY = {rows: 6, stepMm: 1.6, sweepMm: 2}, BLADE = {handleLowestDeg: -20, loadN: .01, openedMm2: 3, wideMm: 6, thickMm: 1, clearMm: .75},   // an operator's choices at this exposure, not laws
+    // Where the retractor's handle leans in the view, degrees from straight at the eye, how far under the place pointed at the blade is taken, and how far the wall is asked aside.
+    // Leaned: under the line of sight. Upright: nearly along the corridor, as the placement study found it (record 24), and drawn on until the card names a stop. There the arrow that draws
+    // the wall also takes the blade deeper, 0.3 mm a millimetre, so it starts less deep.
+    WAYS = {leaned: {rightDeg: 0, upDeg: -10, deepMm: 3.5, asideMm: 5}, upright: {rightDeg: 17.5, upDeg: -2.5, deepMm: 1.6, asideMm: 10}};
   /** --operation: a cavity long enough for the retractor's blade (6 mm) to lie along its wall. W and Space take the tip in, then it goes from side to side
    * with the arrow keys, a little deeper at each turn, in rows up the exposed strip, close enough together to leave no bridge between them. A row where the card says the cutter cannot cut is
    * left out. The rows lie where the picture shows the strip (`stripRows`); the hands' keys and the clock are all it uses besides. */
@@ -823,7 +823,7 @@ async function sandboxSession(ctx) {
             row.compares = row.fromFirst.mm <= .8 && row.fromFirst.deg <= 5;
           }
         }
-      } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; }
+      } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; row.touch ??= await card('Right', 'depth'); }
       note(`working space ${when}, ${place}:`, row.line ?? row.stopped ?? row.error, row.touch ?? '', row.fromFirst ? `${row.fromFirst.mm.toFixed(1)} mm and ${row.fromFirst.deg.toFixed(0)}° from the first reading` : '');
     }
   });
@@ -1047,9 +1047,9 @@ async function sandboxSession(ctx) {
                 if (Math.abs(from) > .1) await turnTool('left', 'KeyE', now_ => faceOff(now_) * from <= 0 || Math.abs(faceOff(now_)) < .04);
                 const turned = (await freshPose('left', 5000)).quaternion;
                 place.turned = {faceOffDeg: Math.asin(faceOff(turned)) * 180 / Math.PI, handle: handleLean(turned, cam)};
-                // Turned and leaned, the blade is no longer over the cavity: the arrow keys bring it to the line that ends 3.5 mm under the place first pointed at, moved clear of what
+                // Turned and leaned, the blade is no longer over the cavity: the arrow keys bring it to the line that ends under the place first pointed at, as deep as the way asks, moved clear of what
                 // the picture shows of vessels, dura, bone and flaps where such a line is found.
-                const under = siteState.entry.map((v, i) => v + BLADE.deepMm * cam.forward[i]), [toRight, toUp] = (place.moved = bladeMove(turned, under, cam)) ?? [0, 0];
+                const under = siteState.entry.map((v, i) => v + way.deepMm * cam.forward[i]), [toRight, toUp] = (place.moved = bladeMove(turned, under, cam)) ?? [0, 0];
                 const goal = under.map((v, i) => v + toRight * cam.right[i] + toUp * cam.up[i]), offLine = async () => {
                   const now_ = await freshPose('left', 5000), in_ = shaft(now_.quaternion), rest = sub3(goal, now_.position), mm = dot3(rest, cam.forward) / dot3(in_, cam.forward);
                   return {right: dot3(rest, cam.right) - mm * dot3(in_, cam.right), up: dot3(rest, cam.up) - mm * dot3(in_, cam.up), mm};
