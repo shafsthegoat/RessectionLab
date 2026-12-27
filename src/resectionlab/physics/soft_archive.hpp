@@ -3,6 +3,7 @@
 // unit with the same code and inlining.
 
 void Soft::save(Writer& w) const {
+    if (params_.farFieldRevision >= 2) w.u32(params_.farFieldRevision);
     if (params_.failureRevision >= 2) {
         w.u32(params_.failureRevision);
         w.u32(model_version());
@@ -141,6 +142,11 @@ void Soft::save(Writer& w) const {
             w.u64(R.pending.ids.size());
             for (auto gid : R.pending.ids) w.i64(gid);
         }
+        if (params_.farFieldRevision >= 2)
+            for (const auto* far : {&R.far, &R.pending.far}) {
+                w.u64(far->size());
+                for (auto gid : *far) w.i64(gid);
+            }
         if (params_.failureRevision >= 7) {
             w.boolean(R.support.has_value());
             if (R.support) w.vec3(*R.support);
@@ -157,7 +163,12 @@ void Soft::save(Writer& w) const {
 void Soft::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft version");
     SoftParameters params = params_;   // execution parameters (workers, task order) are not archived
-    params.failureRevision = 1;
+    params.failureRevision = params.farFieldRevision = 1;
+    if (version == 21) {
+        params.farFieldRevision = r.u32();
+        if (params.farFieldRevision != 2) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: far field revision");
+        version = 18;
+    }
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
@@ -396,6 +407,14 @@ void Soft::load(Reader& r, std::uint32_t version) {
                 R.pending.ids.push_back(gid);
             }
         }
+        R.far.clear();
+        if (params.farFieldRevision >= 2)
+            for (auto* far : {&R.far, &R.pending.far})
+                for (auto n = r.count(8); n; --n) {
+                    const auto gid = r.i64();
+                    if (gid < 0 || gid >= R.E[0] * R.E[1] * R.E[2] || (!far->empty() && gid <= far->back())) invalid("far element");
+                    far->push_back(gid);
+                }
         R.leaving.clear();
         R.support.reset();
         if (params.failureRevision >= 7 && r.boolean()) R.support = r.vec3();

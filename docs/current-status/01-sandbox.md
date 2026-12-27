@@ -103,7 +103,10 @@ withdrawal counts the distance commanded: a tool that is truly held (placed insi
 still accepts) is taken out of the field when that distance has been counted
 ([contract](../episode-stream-contract.md)). A tool pressed on the edge of a folded flap at the 10 N contact limit can slide
 off it and then runs ahead for about a second at up to 7 mm/s where the key asks 5; it does not pass through the
-flap. The hold under failure revision 7 is about 2 mN lighter than under revision 6.
+flap. The hold under failure revision 7 is about 2 mN lighter than under revision 6. The soft solve grows with the
+length of shaft that presses on tissue, so a deep tool leaves the 25 ms tick; the opt-in
+[far field 2](../rehearsal-performance/31-combined-build-on-a-quiet-machine-i1.md#far-field-2-a-bounded-solve-around-a-long-shaft-t2-december-27)
+halves that solve and still misses the tick on this patient.
 
 **Patient-specific findings on this exposure.**
 

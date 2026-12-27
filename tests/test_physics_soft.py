@@ -1815,6 +1815,111 @@ def test_tissue_recovers_after_the_tool_has_left_instead_of_going_to_rest_in_one
     assert left[6] > .1 and left[7] <= .04, left
 
 
+def _shaft_in_a_slot(far, **parameters):
+    """A probe 24 mm deep in an open slot in brain on bone (elements of 2 mm)."""
+    def slot(labels):
+        labels[4:-4, 4:-4, 3] = 2
+        labels[14:22, 16:32, 10:36] = 0
+
+    part = dict(a0=[0, 0, -60], a1=[0, 0, 0], b0=[0, 0, -1], b1=[0, 0, 0], radius=1.5, role='working', form='probe-tip')
+    shape = dict(profileId='sphere', parts=[part], distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.)
+    empty = dict(instrument='', position=[0., 0., 900.], quaternion=[0., 0., 0., 1.], inserted=False, active=False, parameters={})
+    held = dict(position=[15., 20., 8.], quaternion=[1., 0., 0., 0.], instrument='probe', inserted=True, active=False, parameters={})
+    world, soft = coupon((40, 40, 32), prony=PRONY, extra_labels=slot, tools=[dict(id='probe', toolShape=shape)],
+                         hands=dict(left=empty, right=held))
+    soft.set_parameters(dict(parameters, farFieldRevision=far))
+    return world
+
+
+def _lean(world, n):
+    """The hand presses the shaft 2 mm into the wall of the slot for a second, then leans 1 mm in and out of it."""
+    t = max(0., (n - 40) / 40.)
+    at = [18.5 - math.sin(2 * math.pi * .5 * t), 20. + math.sin(2 * math.pi * .35 * t), 8.]
+    world.set_goal(dict(kind='move', slot='right', pose=dict(position=at, quaternion=[1., 0., 0., 0.]), speedMmPerSecond=15.))
+    world.tick()
+
+
+def test_the_far_wall_in_cells_follows_a_leaning_shaft_as_the_elements_do():
+    """The wrong answer that solving the far tissue more cheaply could give is a wall that is too stiff and lags behind the
+    shaft (a first version that kept far nodes in place doubled the force). Both laws feel the same command."""
+    wall = np.stack(np.meshgrid(np.arange(25., 31., 2.), np.arange(15., 27., 2.), np.arange(11., 31., 4.), indexing='ij'), -1).reshape(-1, 3)
+    force, moved, solved = {}, {}, {}
+    for far in (1, 2):
+        world = _shaft_in_a_slot(far)
+        force[far], moved[far], solved[far] = [], [], []
+        for n in range(120):
+            _lean(world, n)
+            if n < 40: continue
+            report = world.soft.report('brain')
+            assert report['converged'] and not report['fallback']
+            force[far].append(world.contact.hand('right')['forceN'])
+            moved[far].append(world.soft.displacement_at('brain', wall))
+            solved[far].append((report['solvedPieces'], report['elements'], report['farElements']))
+    force, moved, solved = ({far: np.array(v) for far, v in x.items()} for x in (force, moved, solved))
+    size = np.linalg.norm(force[1], axis=1)
+    assert size.max() > .02
+    assert np.median(np.linalg.norm(force[2] - force[1], axis=1) / size) < .05
+    swing = {far: np.ptp(moved[far][..., 0], axis=0) for far in moved}
+    # Points 3 to 8 mm behind the wall that follow the shaft. The elements' cover reaches a few only during the lean: until
+    # then it shows them at rest, and they jump by up to 1.1 mm. They say nothing about how stiff the cells are.
+    held = (swing[1] > .2) & (np.linalg.norm(moved[1], axis=2) > 0.).all(axis=0)
+    assert held.sum() >= 20
+    assert np.all(np.abs(swing[2][held] / swing[1][held] - 1.) < .15)
+    assert (solved[1][:, 0] >= solved[1][:, 1]).all() and (solved[1][:, 2] == 0).all()
+    assert solved[2][:, 2].min() > 500 and np.median(solved[2][:, 0]) < .55 * np.median(solved[2][:, 1])
+
+
+def test_cells_of_the_far_field_do_not_glue_tissue_across_a_cut():
+    """A slit parallel to the shaft, 5 to 14 mm behind the wall, along faces that blocks share."""
+    near = np.array([[x, 18.6, z] for x in (25.5, 27.5) for z in (13., 17.)])
+    beyond, jump, report = near + [0., 2., 0.], {}, {}
+    for cut in (False, True):
+        for far in (1, 2):
+            world, seen = _shaft_in_a_slot(far), []
+            if cut:
+                world.grid.clear_solid({'kind': 'box', 'centre': [27., 19.625, 20.], 'axes': np.eye(3).tolist(), 'half': [4.6, .13, 9.]}, None)
+            for n in range(120):
+                _lean(world, n)
+                seen.append([world.soft.displacement_at('brain', side) for side in (near, beyond)])
+            seen, report[cut, far] = np.array(seen)[40:], world.soft.report('brain')
+            jump[cut, far] = np.linalg.norm(seen[:, 1] - seen[:, 0], axis=2)
+            jump[cut, far][:, (np.linalg.norm(seen, axis=3) == 0.).any(axis=(0, 1))] = np.nan    # not solved throughout
+    held = ~np.isnan(sum(jump.values())).any(axis=0)
+    assert held.sum() >= 2
+    peak = {key: value[:, held].max(axis=0) for key, value in jump.items()}
+    assert np.all(peak[True, 1] > 1.7 * peak[False, 1])            # the slit opens and slides in elements,
+    assert np.all(np.abs(peak[True, 2] / peak[True, 1] - 1.) < .1)  # and as far with blocks on both sides of it
+    assert report[True, 2]['farElements'] > .8 * report[False, 2]['farElements'] > 0
+
+
+def test_the_coarse_far_field_is_declared_archived_and_restores_at_any_tick_for_any_worker_count():
+    assert coupon()[1].parameters['farFieldRevision'] == 1   # not the default of a new world
+    world = _shaft_in_a_slot(2)
+    plain = _shaft_in_a_slot(1)
+    snapshots = []
+    for n in range(70):
+        if n in (6, 24, 45):
+            snapshots.append((n, world.snapshot()))
+        if n == 50:   # an edit in the far tissue takes its block out of the cells
+            world.grid.clear_solid({'kind': 'capsule', 'a': [27., 20., 24.], 'b': [27., 20., 33.], 'radius': 1.2}, None)
+        _lean(world, n)
+    assert world.soft.report('brain')['farElements'] > 0
+    for (start, snapshot), workers in zip(snapshots, (1, 2, 3)):
+        other = _shaft_in_a_slot(1)             # the archive carries the declaration
+        other.restore(snapshot)
+        other.soft.set_parameters({'workers': workers, 'permuteTasks': True})
+        assert other.soft.parameters['farFieldRevision'] == 2
+        for n in range(start, 70):
+            if n == 50:
+                other.grid.clear_solid({'kind': 'capsule', 'a': [27., 20., 24.], 'b': [27., 20., 33.], 'radius': 1.2}, None)
+            _lean(other, n)
+        assert other.digest() == world.digest(), start
+    with pytest.raises(ValueError, match='far field'):
+        plain.soft.set_parameters({'farFieldRevision': 3})
+    with pytest.raises(ValueError, match='far field 2 requires'):
+        plain.soft.set_parameters({'farFieldRevision': 2, 'failureRevision': 6})
+
+
 def test_a_point_that_carried_load_starts_the_next_tick_in_contact():
     """The tool draws back 0.001 mm from tissue it holds down. The tissue follows it, and revision 7 finds that in one round."""
     point, normal, at, rounds = np.array([[4., 4., 16.]]), np.array([[0., 0., -1.]]), {}, {}

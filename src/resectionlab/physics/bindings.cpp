@@ -1554,6 +1554,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["couplingNormalNPerMm3"] = p.couplingNormalNPerMm3;
                 d["couplingTangentialNPerMm3"] = p.couplingTangentialNPerMm3;
                 d["failureRevision"] = p.failureRevision;
+                d["farFieldRevision"] = p.farFieldRevision;
                 d["contactRevision"] = p.contactRevision;
                 d["maxElements"] = p.maxElements;
                 d["workers"] = p.workers;
@@ -1571,6 +1572,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "lawRevision") p.lawRevision = item.second.cast<std::uint32_t>();
                     else if (key == "contactRevision" && item.second.cast<std::uint32_t>() == p.contactRevision) continue;
                     else if (key == "failureRevision") p.failureRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "farFieldRevision") p.farFieldRevision = item.second.cast<std::uint32_t>();
                     else if (key == "sheetRevision") p.sheetRevision = item.second.cast<std::uint32_t>();
                     else if (key == "couplingRevision") p.couplingRevision = item.second.cast<std::uint32_t>();
                     else if (key == "couplingNormalNPerMm3") p.couplingNormalNPerMm3 = item.second.cast<double>();
@@ -1796,6 +1798,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 ms["topology"] = r.topologyMs; ms["setup"] = r.setupMs; ms["project"] = r.projectMs; ms["cg"] = r.cgMs;
                 ms["step"] = r.stepMs; ms["fringe"] = r.fringeMs;
                 ms["prepare"] = r.prepareMs; ms["wait"] = r.waitMs;
+                d["farElements"] = r.farElements; d["solvedPieces"] = r.solvedPieces;
                 d["ms"] = ms;
                 d["unconvergedTicks"] = s.unconverged_ticks(region_of(s, region));
                 d["fallback"] = r.fallback;

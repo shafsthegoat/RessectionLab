@@ -331,9 +331,14 @@
         return s;
     }
 
-    void solver_topology(Region& R, Pool& workers) const {
+    // ``whole`` (far field 2): the settle, a trial or a declared displacement is solved without cells.
+    void solver_topology(Region& R, Pool& workers, bool whole = false) const {
         const auto P = R.pieces.size(), N = R.nodeLattice.size();
-        if (!R.solverTopo) {
+        whole = whole && !R.far.empty();
+        if (!R.solverTopo || R.solvedWhole != whole) {
+            if (whole) R.cells.clear(), R.cellOf.assign(P, -1);
+            else coarse_cells(R);
+            R.solvedWhole = whole;
             std::vector<std::array<std::int32_t, 8>> pn(P);
             std::vector<std::array<std::int64_t, 3>> pe(P), np(N);
             for (std::size_t q = 0; q < P; ++q) {
@@ -345,7 +350,7 @@
                 np[n] = {id / (R.NL[1] * R.NL[2]), (id / R.NL[2]) % R.NL[1], id % R.NL[2]};
             }
             R.solver->topology(R.ref, std::move(pn), std::move(pe), std::move(np), R.component,
-                               static_cast<std::int32_t>(R.compNodes.size()), workers, fullRebuild);
+                               static_cast<std::int32_t>(R.compNodes.size()), workers, fullRebuild, R.cells);
             R.solverTopo = true;
         }
     }

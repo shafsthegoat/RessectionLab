@@ -92,6 +92,8 @@ struct Values {
     const std::vector<Rank>* ranks = nullptr;
     const std::vector<std::uint8_t>* fixed = nullptr;   // per dof
     const std::vector<double>* previous = nullptr;
+    const std::vector<Mat24>* matrix = nullptr;             // explicit piece matrices ...
+    const std::vector<std::int32_t>* matrixOf = nullptr;    // ... and per piece its own, or -1
     std::vector<const std::vector<std::int32_t>*> floating;  // small unsupported components with contact
     bool powerBounds = false;  // reference: six power steps from a fixed start
     bool reference = false;   // separate sparse products and row updates for differential tests
@@ -125,10 +127,15 @@ public:
     Solver& operator=(const Solver&) = delete;
 
     // The pieces (8 node indices each), their element lattice coordinates, the nodes' lattice coordinates and their
-    // connected components. Builds the block pattern and the hierarchy's topology.
+    // connected components. Builds the block pattern and the hierarchy's topology. ``cells`` (far field 2, soft_cells.hpp):
+    // the 2x2x2 blocks of pieces, by position in the block, that move as one element of twice the edge. Every vector below
+    // keeps the region's nodes.
     void topology(const hex8::Reference& ref, std::vector<std::array<std::int32_t, 8>> pieces,
                   std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
-                  std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference = false);
+                  std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference = false,
+                  std::vector<std::array<std::int32_t, 8>> cells = {});
+    // The unknown nodes and the pieces of the solve (fewer than the region's with ``cells``).
+    std::array<std::size_t, 2> size() const;
     bool ready() const;
     bool factored() const;
     bool project_contact(Compliance& dual, FactorStats& stats, const std::vector<PressurePoint>& rows,
@@ -156,6 +163,11 @@ public:
     struct Impl;
 
 private:
+    SolveReport solve_mesh(const std::vector<double>& b, std::vector<double>& x,
+                           const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
+                           Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
+                           const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals,
+                           std::vector<std::array<double,3>>* cgSteps, bool coldRestart, double falling);
     std::unique_ptr<Impl> impl_;
 };
 

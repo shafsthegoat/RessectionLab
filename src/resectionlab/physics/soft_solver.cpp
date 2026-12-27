@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numeric>
 #include <limits>
+#include <map>
 #include <type_traits>
 #include <utility>
 
@@ -125,6 +126,8 @@ inline void block_row(const double* val, const std::int32_t* col, int begin, int
 }
 #endif
 
+#include "soft_cells.hpp"
+
 }  // namespace
 
 struct Level {
@@ -138,7 +141,8 @@ struct Level {
     std::vector<std::int32_t> mPtr, mPiece;             // per node: the pieces holding it (ascending)
     std::vector<std::int32_t> ptr, col, slot, diagSlot;  // BSR rows, columns, per piece 64 block indices
     std::vector<std::int32_t> colorPieces;              // pieces grouped by element colour
-    std::vector<std::array<std::size_t, 2>> tasks[8];   // per colour: ranges of colorPieces (whole elements)
+    std::vector<std::array<std::size_t, 2>> tasks[16];  // per colour: ranges of colorPieces (whole elements)
+    std::vector<std::uint8_t> odd;                      // far field 2: pieces with corners of their 2x2x2 block (or empty)
     // values
     std::vector<double> val;
     std::vector<float> valf;                            // S8: the blocks rounded to float for the V-cycle (revision 2)
@@ -185,6 +189,7 @@ void run_level(const Level& L, Pool& pool, std::size_t tasks, F&& f) {
 
 struct Solver::Impl {
     hex8::Reference ref;
+    Cells cells;
     bool inCycle = false;   // S8: inside the preconditioner (products may read the float blocks)
     std::vector<Level> levels;
     std::array<Mat24, 8> refDev{}, refVol{};   // unit-modulus Galerkin projections of a child at each position
@@ -342,6 +347,7 @@ struct Solver::Impl {
             std::int32_t cols[27];
             std::fill_n(cols, shape.count, -1);
             bool simple = !reference;
+            for (auto k = L.mPtr[n]; !L.odd.empty() && k < L.mPtr[n + 1]; ++k) simple = simple && !L.odd[L.mPiece[k]];
             for (auto k = L.mPtr[n]; simple && k < L.mPtr[n + 1]; ++k) {
                 const auto p = L.mPiece[k];
                 const int a = corners[k];
@@ -406,20 +412,29 @@ struct Solver::Impl {
         L.dinv.assign(N, M3{});
         // Colours: elements of one colour share no node, so their pieces scatter without conflict; the pieces of one
         // element (adjacent in piece order) stay in one task.
+        // An odd piece shares nodes with all pieces around its block: colour it by the block, and keep a block in one task.
         L.colorPieces.clear();
-        std::size_t start[9] = {};
-        for (int c = 0; c < 8; ++c) {
+        std::size_t start[17] = {};
+        const auto place = [&](std::size_t p) {
+            auto e = L.elem[p];
+            if (!L.odd.empty() && L.odd[p]) for (auto& x : e) x >>= 1;
+            return e;
+        };
+        for (int c = 0; c < (L.odd.empty() ? 8 : 16); ++c) {
             start[c] = L.colorPieces.size();
             for (std::size_t p = 0; p < P; ++p)
-                if (color_of(L.elem[p]) == c) L.colorPieces.push_back(static_cast<std::int32_t>(p));
+                if (color_of(place(p)) + (!L.odd.empty() && L.odd[p] ? 8 : 0) == c) L.colorPieces.push_back(static_cast<std::int32_t>(p));
+            if (c >= 8)
+                std::stable_sort(L.colorPieces.begin() + static_cast<std::ptrdiff_t>(start[c]), L.colorPieces.end(),
+                                 [&](std::int32_t a, std::int32_t b) { return place(static_cast<std::size_t>(a)) < place(static_cast<std::size_t>(b)); });
             L.tasks[c].clear();
             std::size_t i = start[c];
             const std::size_t end = L.colorPieces.size();
             while (i < end) {
                 std::size_t j = i, elements = 0;
                 while (j < end && elements < ELEM_CHUNK) {
-                    const auto e = L.elem[static_cast<std::size_t>(L.colorPieces[j])];
-                    while (j < end && L.elem[static_cast<std::size_t>(L.colorPieces[j])] == e) ++j;
+                    const auto e = place(static_cast<std::size_t>(L.colorPieces[j]));
+                    while (j < end && place(static_cast<std::size_t>(L.colorPieces[j])) == e) ++j;
                     ++elements;
                 }
                 L.tasks[c].push_back({i, j});
@@ -832,6 +847,13 @@ struct Solver::Impl {
 
     // ------------------------------------------------------------------------------------------------ assembly
 
+    const Mat24* own(std::size_t p) const {
+        const auto m = values.matrixOf ? (*values.matrixOf)[p] : -1;
+        return m < 0 ? nullptr : &(*values.matrix)[static_cast<std::size_t>(m)];
+    }
+
+    bool cell(std::size_t p) const { return own(p) && cells.merged[static_cast<std::size_t>((*values.matrixOf)[p])].cell >= 0; }
+
     void zero_values(Level& L, Pool& pool) {
         run_level(L, pool, ntasks(L.N, NODE_CHUNK), [&](std::size_t t) {
             const std::size_t end = std::min(L.N, (t + 1) * NODE_CHUNK);
@@ -862,12 +884,13 @@ struct Solver::Impl {
         const auto& mu = *values.mu;
         const auto& kappa = *values.kappa;
         zero_values(L, pool);
-        for (int c = 0; c < 8; ++c)
+        for (int c = 0; c < 16; ++c)
             pool.run(L.tasks[c].size(), [&](std::size_t t) {
                 Mat24 A;
                 for (std::size_t i = L.tasks[c][t][0]; i < L.tasks[c][t][1]; ++i) {
                     const auto p = static_cast<std::size_t>(L.colorPieces[i]);
                     if (values.tangent) A = (*values.tangent)[p];
+                    else if (own(p)) A = *own(p);
                     else element_matrix(ref, rot[p], mu[p], kappa[p], A);
                     if (values.spin) (*values.spin)[p].assemble(A);
                     scatter_matrix(L, p, A);
@@ -949,7 +972,7 @@ struct Solver::Impl {
                 bool any = false;
                 for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
                     const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
-                    if (pieceFixed[p] || values.spin || values.tangent) continue;
+                    if (pieceFixed[p] || values.spin || values.tangent || cell(p)) continue;
                     any = true;
                     const auto& e = F.elem[p];
                     const int s = static_cast<int>((e[0] & 1) * 4 + (e[1] & 1) * 2 + (e[2] & 1));
@@ -973,14 +996,16 @@ struct Solver::Impl {
                 }
                 for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
                     const auto p = static_cast<std::size_t>(F.grp[static_cast<std::size_t>(k)]);
-                    if (!pieceFixed[p] && !values.spin && !values.tangent) continue;
+                    if (!pieceFixed[p] && !values.spin && !values.tangent && !cell(p)) continue;
                     if (values.tangent) E = (*values.tangent)[p];
+                    else if (own(p)) E = *own(p);
                     else element_matrix(ref, rot[p], mu[p], kappa[p], E);
                     if (values.spin) (*values.spin)[p].assemble(E);
                     for (int a = 0; a < 24; ++a)
                         if (fixed[3 * static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a / 3)]) + static_cast<std::size_t>(a % 3)])
                             for (int b = 0; b < 24; ++b) E[static_cast<std::size_t>(24 * a + b)] = E[static_cast<std::size_t>(24 * b + a)] = 0.;
-                    project(E, F.W[p], Q);
+                    if (cell(p)) for (std::size_t i = 0; i < 576; ++i) Q[i] += E[i];   // a cell is its own coarse piece
+                    else project(E, F.W[p], Q);
                 }
                 for (auto k = F.qnPtr[q]; k < F.qnPtr[q + 1]; ++k) {
                     const auto n = static_cast<std::size_t>(F.qn[static_cast<std::size_t>(k)]);
@@ -1228,9 +1253,18 @@ bool Solver::ready() const { return impl_->ready; }
 
 void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::int32_t, 8>> pieces,
                       std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
-                      std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference) {
+                      std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference,
+                      std::vector<std::array<std::int32_t, 8>> cells) {
     auto& I = *impl_;
     I.ref = ref;
+    Cells before;
+    std::swap(before, I.cells);
+    I.cells.reuse(before);
+    std::vector<std::uint8_t> odd;
+    if (!cells.empty()) {
+        I.cells.cells = std::move(cells);
+        odd = I.cells.build(ref, pieces, elements, nodes, component);
+    }
     // Unit-modulus Galerkin projections of a child element at each of the 8 positions of its coarse element.
     Mat24 kd, kv;
     for (std::size_t i = 0; i < 576; ++i) kd[i] = ref.kdev[i];
@@ -1260,6 +1294,7 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
     L0.pos = std::move(nodes);
     L0.comp = std::move(component);
     L0.ncomp = components;
+    L0.odd = std::move(odd);
     Impl::pattern(L0, reference, pool);
     // Coarsen while it pays: stop at a small problem, a weak reduction, or the level limit.
     while (I.levels.size() < static_cast<std::size_t>(MAX_LEVELS) && 3 * I.levels.back().N > COARSEST_DOFS) {
@@ -1422,9 +1457,10 @@ bool Solver::project_contact( Compliance& dual, FactorStats& stats,
     return true;
 }
 
-void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput* patch) {
+void Solver::setup(const Values& given, Pool& pool, bool ranksOnly, PatchInput* patch) {
     auto& I = *impl_;
-    I.values = values;
+    I.values = I.cells.on ? I.cells.take(given, I.ref, I.refDev, I.levels[0].pieces, pool, ranksOnly) : given;
+    const Values& values = I.values;
     const auto& fixed = *values.fixed;
     const std::size_t D = 3 * I.levels[0].N;
     bool anyFixed = false;
@@ -1495,8 +1531,20 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
     }
 }
 
+std::array<std::size_t, 2> Solver::size() const { return {impl_->levels[0].N, impl_->levels[0].pieces.size()}; }
+
 void Solver::apply(const std::vector<double>& x, std::vector<double>& y, Pool& pool) const {
     y.assign(x.size(), 0.);
+    if (const auto& cells = impl_->cells; cells.on) {
+        // The rows of the unknowns, at their nodes: a product with any displacement that the cells allow is exact.
+        const auto w = cells.besides(x);
+        auto rest = cells.pieces_load(cells.values, impl_->ref, w, pool);
+        cells.ranks_load(w, rest);
+        std::vector<double> out(rest.size());
+        impl_->spmv(impl_->levels[0], nullptr, cells.sample(x), out, false, pool);
+        for (std::size_t i = 0; i < out.size(); ++i) y[3 * static_cast<std::size_t>(cells.node[i / 3]) + i % 3] = out[i] + rest[i];
+        return;
+    }
     impl_->spmv(impl_->levels[0], nullptr, x, y, false, pool);
 }
 
@@ -1580,6 +1628,31 @@ SolveReport Solver::solve(const std::vector<double>& b, std::vector<double>& x,
                           Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
                           const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals,
                           std::vector<std::array<double,3>>* cgSteps, bool coldRestart, double falling) {
+    const auto& cells = impl_->cells;
+    if (!cells.on)
+        return solve_mesh(b, x, history, tolerance, maxIterations, pool, restart, exactUnloaded, milestones, predictorRound,
+                          residuals, cgSteps, coldRestart, falling);
+    auto U = cells.sample(x);
+    std::vector<std::vector<double>> past;
+    for (const auto* h : history) if (h && h->size() == x.size()) past.push_back(cells.sample(*h));
+    std::vector<const std::vector<double>*> recent;
+    for (const auto& h : past) recent.push_back(&h);
+    std::function<bool()> ask;
+    if (restart) ask = [&] {
+        cells.prolong(U, x);
+        return restart();
+    };
+    const auto out = solve_mesh(cells.load(b), U, recent, tolerance, maxIterations, pool, ask, exactUnloaded, milestones,
+                                predictorRound, residuals, cgSteps, coldRestart, falling);
+    cells.prolong(U, x);
+    return out;
+}
+
+SolveReport Solver::solve_mesh(const std::vector<double>& b, std::vector<double>& x,
+                               const std::vector<const std::vector<double>*>& history, double tolerance, int maxIterations,
+                               Pool& pool, const std::function<bool()>& restart, bool exactUnloaded,
+                               const std::vector<double>* milestones, bool predictorRound, std::vector<double>* residuals,
+                               std::vector<std::array<double,3>>* cgSteps, bool coldRestart, double falling) {
     auto& I = *impl_;
     SolveReport out;
     out.levels = static_cast<std::int32_t>(I.levels.size());

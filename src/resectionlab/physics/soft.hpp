@@ -78,6 +78,23 @@
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
 // A new world takes the scene's soft ``failureRevision`` (1 to 7; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
+// FAR FIELD 2 (``farFieldRevision``, Soft archive 21, opt-in; RESECTIONLAB_NATIVE_FAR_FIELD=2 on a world of failure 7 and
+// linear law, solver, contact and coupling 1). Failure 7 (b) keeps every element that a pressed shaft holds displaced, so
+// the solve grew with the length of shaft under load. The same tissue stays, but away from the tools it is solved in
+// cells: 2x2x2 blocks of elements that move with their eight corners (soft_cells.hpp).
+// (a) Which: whole covered blocks with every point more than FINE_MM from every tool and from where the tools will be when
+//     the cover is installed (soft_far.hpp). A shaft's field varies as the logarithm of the distance r from it, so an
+//     element of edge h misses a part of it that goes with (h / r)^2. A cell 3 mm from a shaft misses less than the
+//     elements that touch the shaft. The elements of a block come, stay and leave the cover together.
+// (b) How: the pieces of a cell share one rotation and one mean dilatation (eight would lock at a Poisson's ratio of .495).
+//     All else stays per element: moduli, creep, masses, supports, loads and rows. A node inside a cell keeps what it held
+//     besides the corners' field when the cell was formed, so forming one moves nothing at once.
+// (c) Which blocks are cells is state (archived), because it follows from where the tools have been.
+// A cut or partly removed block, one with virtual nodes, or one that is partly being led back is solved in elements. A
+// settle, a trial, a declared displacement and the scalp are too.
+// The answer it can give wrongly is a wall that is too stiff and lags behind the shaft, because a cell can only add
+// stiffness (test_the_far_wall_in_cells_follows_a_leaning_shaft_as_the_elements_do looks for it).
+//
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
 // keys and resident element ids are archived. The latter follow the automatic cover by set union even
@@ -226,6 +243,9 @@ struct SoftParameters {
     std::uint32_t couplingRevision = 1;
     double couplingNormalNPerMm3 = 0.0126;      // Benko 2021: normal traction modulus 12.6 kPa over the assumed 1 mm gap
     double couplingTangentialNPerMm3 = 0.0117;  // Jin 2011: bovine PAC shear modulus 11.73 kPa at 0.8/s over an ASSUMED 1 mm
+    // 2 (Soft archive 21): covered tissue away from the tools is solved in cells of twice the element's edge
+    // (FAR FIELD 2 in the header comment).
+    std::uint32_t farFieldRevision = 1;
     double tolerance = 1e-8;       // relative residual of the linear solve
     std::int32_t maxIterations = 1000;
     std::int32_t contactRounds = 24;  // at most six predictors, then settle the pressure set
@@ -340,6 +360,8 @@ struct RegionReport {
     bool installed = false, lateInstall = false, preparedGraph = false;
     std::int64_t elements = 0, pieces = 0, nodes = 0, splitElements = 0, heldNodes = 0, fixedDofs = 0;
     double maxDisplacementMm = 0.;
+    // Far field 2: the elements solved in cells, and the pieces of the solve (a cell counts once).
+    std::int64_t farElements = 0, solvedPieces = 0;
     // The region's last settle (at activation or ``settle``): fixed-point passes, largest displacement, wall time.
     std::int32_t settlePasses = 0;
     double settleMaxMm = 0., settleMs = 0.;
@@ -389,7 +411,7 @@ class Pool;
 
 class Soft : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 20;  // 20: S18 joint coupling, 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
+    static constexpr std::uint32_t VERSION = 21;  // 21: declared far field around 18, 20: S18 joint coupling, 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
     // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
     explicit Soft(std::shared_ptr<const Scene> scene);
@@ -397,7 +419,7 @@ public:
 
     std::string name() const override { return "soft"; }
     std::uint32_t version() const override {
-        return params_.failureRevision >= 2 ? 18 : model_version();
+        return params_.farFieldRevision >= 2 ? 21 : params_.failureRevision >= 2 ? 18 : model_version();
     }
     std::uint32_t model_version() const {
         if (params_.couplingRevision == 3) return 20;

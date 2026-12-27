@@ -15,6 +15,7 @@
         next->submerged = R.submerged;
         next->immersed = R.immersed;
         next->candidates = R.pending.ids;
+        next->far = R.pending.far;
         next->syncedRevision = grid.revision();
         std::set_symmetric_difference(R.candidates.begin(), R.candidates.end(), next->candidates.begin(),
                                       next->candidates.end(), std::back_inserter(next->supportDirty));
@@ -151,6 +152,8 @@
             R.centre = d.centre;
             R.half = d.half;
             R.candidates = std::move(d.ids);
+            R.far = std::move(d.far);
+            R.solverTopo = false;
             R.pending = {};
             R.fullCheck = true;
             if (sync_region(R, grid)) R.pendingTopologyChange = true;

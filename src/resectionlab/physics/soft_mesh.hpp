@@ -330,7 +330,8 @@
 
     // Conservative centre test: the farthest corner encloses the whole element, including on a sheared grid.
     void cover(Region& R, const MaterialGrid& grid, const std::vector<Capsule>& tools,
-               const std::vector<Capsule>& ahead, const std::vector<std::int64_t>& old, bool keepRecovering) const {
+               const std::vector<Capsule>& ahead, const std::vector<std::int64_t>& old, bool keepRecovering, bool blocks = false) const {
+        // Far field 2 (``blocks``): the elements of a 2x2x2 block come, stay and leave together, so that a cell can hold them.
         for (auto& entry : R.leaving) entry.out = false;
         R.heldOut = false;
         // S5: elements holding none of the region's labels are left out from the start (the emptiness filter below
@@ -452,6 +453,14 @@
             return value;
         };
         const auto compact = [&] {
+            if (blocks) {
+                std::vector<std::int64_t> seen;
+                for (auto gid : ids) seen.push_back(block_of(R, gid));
+                std::sort(seen.begin(), seen.end());
+                seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+                for (auto block : seen)
+                    for (auto gid : elements_of(R, block)) if (gid >= 0 && labelled(R, gid)) ids.push_back(gid);
+            }
             std::sort(ids.begin(), ids.end());
             ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
             ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
@@ -488,16 +497,28 @@
             const auto x = element_centre(R, gid);
             return std::any_of(points.begin(), points.end(), [&](Vec3 p) { return norm(x - p) <= LOADED_MM; });
         };
+        // For a block the answer of any of its elements, asked once.
+        std::unordered_map<std::int64_t, std::array<std::int8_t, 4>> asked;
+        const auto any = [&](int question, std::int64_t gid, const auto& test) {
+            if (!blocks) return test(gid);
+            const auto block = block_of(R, gid);
+            auto& answer = asked.try_emplace(block, std::array<std::int8_t, 4>{-1, -1, -1, -1}).first->second[static_cast<std::size_t>(question)];
+            if (answer < 0) {
+                const auto elements = elements_of(R, block);
+                answer = std::any_of(elements.begin(), elements.end(), [&](auto g) { return g >= 0 && test(g); });
+            }
+            return answer != 0;
+        };
         const bool collect = tick % COLLECT <= LEAD;
         std::vector<Leaving> added;
         for (auto gid : trailing) {
-            if (covered(gid)) {
+            if (any(0, gid, covered)) {
                 ids.push_back(gid);
                 continue;
             }
             auto* entry = leaving_entry(R, gid);
-            const bool shown = keepRecovering && R.topoValid && displaced(gid, RECOVERED_MM);
-            if (shown && displaced(gid, LOADED_BY_MM) && loaded(gid)) R.heldOut = true;   // the state of loaded tissue is the load's, not the cover's
+            const bool shown = keepRecovering && R.topoValid && any(1, gid, [&](auto g) { return displaced(g, RECOVERED_MM); });
+            if (shown && any(2, gid, [&](auto g) { return displaced(g, LOADED_BY_MM); }) && any(3, gid, loaded)) R.heldOut = true;   // the state of loaded tissue is the load's, not the cover's
             else if (entry) {
                 entry->out = true;
                 if (entry->age >= LEAVE && collect && !shown) continue;
@@ -537,7 +558,7 @@
         std::vector<std::pair<double, std::int64_t>> ranked;
         for (auto gid : ids) {
             double nearest = std::numeric_limits<double>::infinity();
-            const auto x = element_centre(R, gid);
+            const auto x = blocks ? block_centre(R, block_of(R, gid)) : element_centre(R, gid);
             for (const auto& tool : tools) nearest = std::min(nearest, distance(x, tool));
             ranked.emplace_back(nearest, gid);
         }

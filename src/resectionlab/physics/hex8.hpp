@@ -365,6 +365,25 @@ inline void internal_force(const Reference& ref, const M3& r, double mu_eff, dou
     rotate(r, t, f);
 }
 
+// What the last tick puts on the right side of a step: minus the internal force at rest, plus v R Kdev R^T last, the
+// viscous force of the last displacement. All of it in one product with Kdev.
+inline void resting_load(const Reference& ref, const M3& r, double mu_eff, double kappa, int branches, const double* gamma,
+                         const double* mu_b, const double* z, double v, const double last[24], double f[24]) {
+    const double zero[24] = {};
+    double d[24], back[24], s[24], t[24], dv = 0.;
+    corotated(ref, r, zero, d);
+    rotate_t(r, last, back);
+    for (int k = 0; k < 24; ++k) {
+        s[k] = v * back[k] - mu_eff * d[k];
+        dv += ref.div[k] * d[k];
+    }
+    for (int b = 0; b < branches; ++b)
+        for (int k = 0; k < 24; ++k) s[k] += gamma[b] * mu_b[b] * z[24 * b + k];
+    kdev_apply(ref, s, t);
+    for (int k = 0; k < 24; ++k) t[k] -= kappa * ref.volume * dv * ref.div[k];
+    rotate(r, t, f);
+}
+
 // z_b <- gamma_b z_b + (1 - gamma_b) corotated(u).
 inline void prony_update(const Reference& ref, const M3& r, const double u[24], int branches, const double* gamma,
                          double* z) {

@@ -668,6 +668,8 @@ id is the empty string. A successful input reports `toolStateChanged`.
 
 New worlds report `nativeWorld.failureRevision=7` with Soft archive 18
 ([what each revision changes](rehearsal-performance/31-combined-build-on-a-quiet-machine-i1.md)).
+A world that declares `farFieldRevision` 2 (opt-in, `RESECTIONLAB_NATIVE_FAR_FIELD=2`) writes Soft archive 21: the
+declaration, the archive it wraps, and per region the elements it solves in cells.
 Revision 7 gives brain tissue an ASSUMED viscosity, 0.1 s times its shear
 modulus. It removes the jumps of released tissue (up to 1.45 mm in a tick)
 and leaves the hold at rest as it was (56.0 mN before and 41.1 mN after the

@@ -57,6 +57,17 @@
             return;
         }
         rep.solved = true;
+        if (params.farFieldRevision >= 2) {
+            const double start = now_ms();
+            solver_topology(R, lane(R), statics || trial || reactions || guarded || sweep || block || R.paired || !R.dirichlet.empty());
+            rep.topologyMs = now_ms() - start;
+            rep.farElements = 8 * static_cast<std::int64_t>(R.cells.size());
+        }
+        // Far field 2: the eight pieces of a cell turn together and share the mean of their bulk moduli.
+        const auto cell_of_piece = [&](std::size_t p) -> const std::array<std::int32_t, 8>* {
+            return R.cells.empty() || R.cellOf[p] < 0 ? nullptr : &R.cells[static_cast<std::size_t>(R.cellOf[p])];
+        };
+        std::vector<M3> turned(R.cells.size());
         std::vector<double> gamma(B);
         double gsum = 0.;
         for (std::size_t b = 0; b < B && !statics; ++b) {
@@ -75,13 +86,26 @@
         // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
         std::vector<double> force(24 * P);
         const auto linearize = [&](const std::vector<double>& at) {
+            lane(R).run((R.cells.size() + 31) / 32, [&](std::size_t t) {
+                for (std::size_t c = 32 * t; c < std::min(R.cells.size(), 32 * (t + 1)); ++c) {
+                    M3 f{};
+                    double local[24];
+                    for (auto p : R.cells[c]) {
+                        gather(R, R.pieces[static_cast<std::size_t>(p)], at, local);
+                        const auto part = hex8::deformation_gradient(R.ref, local);
+                        for (std::size_t k = 0; k < 9; ++k) f[k] += part[k] / 8.;
+                    }
+                    turned[c] = hex8::polar(f);
+                }
+            });
             lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 double local[24];
                 std::vector<double> mu_b(B);
                 for (std::size_t p = t * PIECE_CHUNK; p < std::min(P, (t + 1) * PIECE_CHUNK); ++p) {
                     const auto& piece = R.pieces[p];
                     gather(R, piece, at, local);
-                    R.rot[p] = hex8::rotation(R.ref, local);
+                    const auto* cell = cell_of_piece(p);
+                    R.rot[p] = cell ? turned[static_cast<std::size_t>(R.cellOf[p])] : hex8::rotation(R.ref, local);
                     S.pmu[p] = piece.mu + gsum * piece.mu;
                     S.pkappa[p] = piece.kappa;
                     for (std::size_t b = 0; b < B; ++b) mu_b[b] = R.ratios[b] * piece.mu;
@@ -90,9 +114,23 @@
                         S.pkappa[p] *= softer[p];
                         for (auto& x : mu_b) x *= softer[p];
                     }
+                    if (cell) {
+                        S.pkappa[p] = 0.;
+                        for (auto q : *cell)
+                            S.pkappa[p] += R.pieces[static_cast<std::size_t>(q)].kappa * (softer.empty() ? 1. : softer[static_cast<std::size_t>(q)]) / 8.;
+                    }
                     // b_e = -(internal force at u = 0): R K (X - R^T X) + sum_b gamma_b mu_b R Kdev z_b.
                     const double zero[24] = {};
                     double* f = &force[24 * p];
+                    if (params.farFieldRevision >= 2) {   // the same load in a fifth of the products
+                        const double v = viscous * S.pmu[p];
+                        double last[24];
+                        gather(R, piece, R.u, last);
+                        hex8::resting_load(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], static_cast<int>(B), gamma.data(), mu_b.data(),
+                                           piece.z.data(), v, last, f);
+                        S.pmu[p] += v;
+                        continue;
+                    }
                     hex8::internal_force(R.ref, R.rot[p], S.pmu[p], S.pkappa[p], zero, static_cast<int>(B), gamma.data(),
                                          mu_b.data(), piece.z.data(), f);
                     for (int k = 0; k < 24; ++k) f[k] = -f[k];
@@ -294,8 +332,11 @@
         for (auto f : S.fixed) rep.fixedDofs += f;
         // The solver's topology (pieces, element and node lattice coordinates, components) when it changed.
         const double tTopo = now_ms();
-        solver_topology(R, lane(R));
-        rep.topologyMs = now_ms() - tTopo;
+        if (params.farFieldRevision < 2) {
+            solver_topology(R, lane(R));
+            rep.topologyMs = now_ms() - tTopo;
+        }
+        rep.solvedPieces = static_cast<std::int64_t>(R.solver->size()[1]);
         std::vector<M3> nodeMatrix(N);
         for (std::size_t n = 0; n < N; ++n)
             for (int k = 0; k < 9; ++k) nodeMatrix[n][static_cast<std::size_t>(k)] = S.supportScale * R.slide[n][static_cast<std::size_t>(k)];

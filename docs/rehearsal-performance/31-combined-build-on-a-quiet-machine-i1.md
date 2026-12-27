@@ -382,6 +382,78 @@ grid, episode, fluid and Bring suites; the 33 frozen reference checks at their
 statuses; twenty recordings byte for byte under their recorded law; one digest for
 `op12` with 1, 2, 4 and 6 workers, in reversed order and after a restore.
 
+#### Far field 2, a bounded solve around a long shaft (T2, December 27)
+
+**Opt-in, not a default.** Rule (b) of revision 7 keeps every element that a
+pressed shaft holds displaced, so the solve grew with the length of shaft
+under load. `farFieldRevision: 2` (`soft.set_parameters`, or
+`RESECTIONLAB_NATIVE_FAR_FIELD=2` on creation; Soft archive 21) keeps the
+same tissue and solves the part away from the tools in cells of twice the
+element's edge. It needs failure revision 7 and the linear law, solver,
+contact and coupling 1. Recordings without it replay unchanged.
+
+**The rule.** A 2 × 2 × 2 block of whole elements with every point more than
+3 mm (ASSUMED; 1, 2, 3 and 5 mm gave the same differences) from every tool
+moves with its eight corners. A shaft's field varies as the logarithm of the
+distance *r*, so an element of edge *h* misses a part of it that goes with
+(*h*/*r*)²; a 4 mm cell 3 mm from a shaft misses less than the 2 mm elements
+that touch it. The eight elements keep their own moduli, creep, mass, supports
+and loads and share one rotation and one mean dilatation, because eight
+separate ones would lock at a Poisson's ratio of 0.495. Forming a cell moves
+nothing: its inner nodes keep what they held besides the corners' field.
+Cut elements, and blocks beside a cut whose corners differ, stay fine.
+
+Measured on a Windows PC (Core i5-8600K, about half as fast as the Mac) with four
+workers, one run per case, INDICATIVE; the walls of 10, 20, 30 and 40 mm and the
+tunnel past 40 mm on a build that still made a new topology on one thread. *Wall*: the CUSA works
+the last 6 mm at the tip while its shaft is pressed 2 mm into the wall of a
+slot. *Tunnel*: it works itself down from the surface, loaded all round.
+*Patient*: worked in along its axis from the recorded start of a prepared
+exposure. Before is failure revision 7, after is far field 2.
+
+| Case | Pieces solved | Soft step p50/p95 ms | Tick p50/p95 ms |
+| --- | --- | --- | --- |
+| Wall, 10 mm | 1,443 → 603 | 13.9/18.8 → 8.6/12.4 | 17.4/22.5 → 12.6/20.4 |
+| Wall, 20 mm | 2,039 → 913 | 27.0/37.9 → 12.3/16.8 | 32.2/43.7 → 17.2/26.5 |
+| Wall, 30 mm | 2,145 → 969 | 28.2/46.1 → 14.6/24.3 | 34.0/54.8 → 21.5/32.6 |
+| Wall, 34 mm | 2,189 → 1,016 | 28.3/51.0 → 14.4/19.7 | 34.4/59.8 → 21.2/28.1 |
+| Wall, 40 mm | 2,255 → 1,118 | 28.8/61.3 → 15.5/21.8 | 36.1/75.1 → 22.5/37.1 |
+| Tunnel, 30 to 35 mm | 2,880 → 1,407 | 33.9/42.0 → 18.9/24.8 | 43.3/53.0 → 29.3/36.5 |
+| Tunnel, 35 to 40 mm | 3,312 → 1,554 | 39.3/50.8 → 19.9/28.4 | 50.7/63.9 → 31.9/45.8 |
+| Tunnel, 40 to 45 mm | 3,744 → 1,729 | 50.1/63.3 → 24.0/32.0 | 62.1/79.0 → 36.0/54.9 |
+| Tunnel, 45 to 50 mm | 3,888 → 1,806 | 51.0/58.1 → 40.4/55.3 | 62.9/71.2 → 57.5/80.8 |
+| Patient, 20 to 25 mm | 2,613 → 1,769 | 32.5/41.7 → 33.1/54.2 | 46.2/59.7 → 49.7/75.6 |
+| Patient, 25 to 30 mm | 2,964 → 1,982 | 42.8/47.1 → 34.2/39.9 | 57.8/69.1 → 50.6/63.4 |
+| Patient, 30 to 35 mm | 3,568 → 2,128 | 51.2/58.3 → 36.4/53.9 | 69.1/85.7 → 55.5/82.9 |
+
+The pieces solved are about halved; they still grow with depth, at half the
+rate. On the patient the tick's p95 does **not** improve, and at half this PC's
+time it would miss the 25 ms gate at 34 mm (about 41 ms).
+
+| Difference from failure revision 7 | Force median / largest | Tissue, largest | Tip | Sub-samples removed |
+| --- | --- | --- | --- | --- |
+| Wall, 34 mm | 1.3 % / 21.9 mN | 0.76 mm in the press, 0.36 mm in the work | 0.011 mm | 1,518 / 1,520 |
+| Tunnel, 40 mm | 1.4 % / 8.6 mN | 0.12 mm | 0.004 mm | 8,447 / 8,434 |
+| Sweep of ±7 mm, 34 mm | 7.0 % / 210 mN | 2.38 mm | not compared | 5,882 / 5,776 |
+| Patient, 34 mm | 12.9 % / 28.2 mN | 0.78 mm | 0.086 mm | 4,580 / 4,578 |
+
+Revision 7 differs from itself when the hand is moved 0.02 mm: 1.7 % and
+0.10 mm on the wall, 1.1 % and 0.07 mm in the tunnel, 5.8 % and 4.44 mm in the
+sweep. On the patient that comparison is NOT MEASURED, so 12.9 % cannot be read
+as scatter. In 1 of 12 shifted tunnels far field 2 gave a peak of 148 mN for
+four ticks that revision 7 did not give in 12; its cause is UNKNOWN.
+
+NOT MEASURED: repeats, the Mac, contact stops, a session in the app, and the
+physics suites on this law and on the build that carries it.
+
+**The wrong answer it could give** is a wall that is too stiff and lags
+behind the shaft, because a cell can only add stiffness. A first version that
+left the far nodes where they were and solved them a block at a time gave
+exactly that: the force of a tunnel was off by 26 % (median) and up to twice as
+large. `test_the_far_wall_in_cells_follows_a_leaning_shaft_as_the_elements_do`
+leans a shaft in and out of a wall under both laws and compares the force and
+the swing of the tissue 3 to 8 mm behind it.
+
 #### Item 1, the brain-dura interface
 
 **Reading before building.** Today the two sides of the

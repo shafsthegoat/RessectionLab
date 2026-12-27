@@ -84,6 +84,7 @@ struct Soft::Impl {
     static constexpr double RECOVERED_MM = .03;    // ASSUMED: the largest last step to rest that is not seen
     static constexpr double LOADED_MM = 20.;       // ASSUMED: how far from a pressing tool the field belongs to its load
     static constexpr double LOADED_BY_MM = .2;     // ASSUMED: and how far it is displaced by that load
+    static constexpr double FINE_MM = 3.;          // ASSUMED: how far from a tool every element is solved (far field 2); 1 to 5 mm measured alike
     static constexpr double VISCOUS_S = .1;        // ASSUMED: viscosity of tissue with creep over its shear modulus
     struct Leaving {
         std::int64_t gid;
@@ -99,7 +100,7 @@ struct Soft::Impl {
     struct Decision {
         std::uint64_t due = 0;
         Vec3 centre, half;
-        std::vector<std::int64_t> ids;
+        std::vector<std::int64_t> ids, far;
         // A cache of the decision. The worker has no pointer to live grid, solver or tissue state.
         std::shared_future<std::shared_ptr<Region>> prepared;
     };
@@ -200,6 +201,10 @@ struct Soft::Impl {
         std::vector<std::int64_t> candidates;   // box elements, sorted
         bool heldOut = false;           // (derived) the last cover kept loaded elements outside its windows
         std::vector<Leaving> leaving;   // failure 7: elements that left the cover displaced, sorted by gid
+        std::vector<std::int64_t> far;  // far field 2: the elements to solve in cells, sorted
+        std::vector<std::array<std::int32_t, 8>> cells;   // derived with the solver's topology: the cells' pieces ...
+        std::vector<std::int32_t> cellOf;                 // ... and per piece its cell or -1
+        bool solvedWhole = false;                         // the topology leaves the cells out
         std::optional<Vec3> support;    // failure 7: where the far field's support is centred, on its way to ``centre``
         Vec3 support_centre() const { return support.value_or(centre); }
         // S5 (derived): the inputs of the last ``cover`` that left the candidates unchanged; the same inputs and the
@@ -274,6 +279,8 @@ struct Soft::Impl {
     // ---------------------------------------------------------------------------------------------- lattice helpers
 
 #include "soft_mesh.hpp"
+
+#include "soft_far.hpp"
 
 #include "soft_supports.hpp"
 
@@ -581,6 +588,12 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         params.couplingTangentialNPerMm3 = input->couplingTangentialNPerMm3.value_or(params.couplingTangentialNPerMm3);
         set_parameters(params);
     }
+    if (const char* law = std::getenv("RESECTIONLAB_NATIVE_FAR_FIELD"); law && *law) {
+        if ((law[0] != '1' && law[0] != '2') || law[1]) invalid("far field revision");
+        auto params = params_;
+        params.farFieldRevision = static_cast<std::uint32_t>(law[0] - '0');
+        set_parameters(params);
+    }
 }
 
 Soft::~Soft() = default;
@@ -644,6 +657,16 @@ void Soft::set_parameters(const SoftParameters& p) {
         for (auto& R : impl_->regions) R.atRest = R.restHeld = R.restAdopt = false;
     if (params_.maxElements != p.maxElements)
         for (auto& R : impl_->regions) R.pending = {};
+    if (p.farFieldRevision < 1 || p.farFieldRevision > 2) invalid("far field revision");
+    if (p.farFieldRevision == 2 && (p.failureRevision != 7 || nonlinear_ || freeSoft_ || p.lawRevision != 1 || p.solverRevision != 1 ||
+                                    p.contactRevision != 1 || p.couplingRevision != 1))
+        invalid("far field 2 requires failure 7 and the linear law, solver, contact and coupling 1");
+    if (p.farFieldRevision != params_.farFieldRevision)
+        for (auto& R : impl_->regions) {
+            R.coverKey.known = false;
+            R.pending = {};
+            Impl::forget_far(R);
+        }
     if (p.failureRevision < 7)
         for (auto& R : impl_->regions) {
             R.leaving.clear();
@@ -708,6 +731,7 @@ void Soft::retain(int region, const MaterialGrid& grid, const std::vector<std::i
     if (!added) return;
     R.pending = {};
     R.leaving.clear();
+    Impl::forget_far(R);
     R.declared = true;
     R.include_pins();
     R.fullCheck = R.pendingTopologyChange = true;
@@ -722,6 +746,7 @@ void Soft::declare(int region, Vec3 centre, Vec3 half) {
     R.declared = true;
     R.pending = {};
     R.leaving.clear();
+    Impl::forget_far(R);
     R.support.reset();
     if (Impl::keeps_state(R, params_)) R.support = centre;
     R.automatic = false;
@@ -785,6 +810,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                            p.b.z == q.b.z && p.radius == q.radius;
                 });
             };
+            auto far = R.far;
             auto& key = R.coverKey;
             const bool known = key.known && key.grid == grid.revision() && key.margin == impl_->margin &&
                                key.maxElements == impl_->maxElements && key.centre.x == centre.x && key.centre.y == centre.y &&
@@ -792,9 +818,11 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                                same_capsules(key.tools, tools) && same_capsules(key.ahead, ahead) && key.result == old;
             if (known) R.candidates = old;
             else {
-                impl_->cover(R, grid, tools, ahead, old, Impl::keeps_state(R, params_));
+                const bool cells = params_.farFieldRevision == 2 && Impl::keeps_state(R, params_);
+                impl_->cover(R, grid, tools, ahead, old, Impl::keeps_state(R, params_), cells);
                 R.include_pins();
-                key.known = old == R.candidates && R.leaving.empty() && !R.heldOut;
+                if (cells) far = impl_->coarse_choice(R, tools, ahead);
+                key.known = old == R.candidates && R.leaving.empty() && !R.heldOut && far == R.far;
                 if (key.known) {
                     key.tools = tools;
                     key.ahead = ahead;
@@ -806,12 +834,20 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                     key.result = old;
                 }
             }
+            if (old == R.candidates && far != R.far) {   // the same mesh, solved in other cells
+                R.far = std::move(far);
+                R.solverTopo = false;
+            }
             if (old != R.candidates) {
                 changed = true;
                 if (initial || swept || impl_->immediate || R.elements > params_.maxElements) {
                     std::vector<std::int64_t> dirty;
                     std::set_difference(R.candidates.begin(), R.candidates.end(), old.begin(), old.end(), std::back_inserter(dirty));
                     R.added = dirty.size();
+                    if (far != R.far) {
+                        R.far = std::move(far);
+                        R.solverTopo = false;
+                    }
                     std::set_difference(old.begin(), old.end(), R.candidates.begin(), R.candidates.end(), std::back_inserter(dirty));
                     R.removed = dirty.size() - R.added;
                     if (!initial && !impl_->fullRebuild && R.topoValid && !R.fullCheck) {
@@ -822,7 +858,7 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                         }
                     } else R.fullCheck = true;
                 } else {
-                    R.pending = {impl_->tick + Impl::LEAD, centre, half, std::move(R.candidates), {}};
+                    R.pending = {impl_->tick + Impl::LEAD, centre, half, std::move(R.candidates), std::move(far), {}};
                     R.candidates = std::move(old);
                     R.centre = oldCentre;
                     R.half = oldHalf;
@@ -844,6 +880,7 @@ void Soft::clear_active(int region) {
     auto& R = region_at(impl_->regions, region);
     R.pending = {};
     R.leaving.clear();
+    Impl::forget_far(R);
     R.support.reset();
     R.declared = R.automatic = false;
     R.candidates.clear();
