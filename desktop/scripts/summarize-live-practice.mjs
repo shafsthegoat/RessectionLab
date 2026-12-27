@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 
+const {activeWindows} = createRequire(import.meta.url)('../electron/live-render-metrics.cjs');
 const scenarioLib = createRequire(import.meta.url)('../electron/live-scenario.cjs');
 
 const rank = (values, p) => {
@@ -162,25 +163,28 @@ function scenarioText(row) {
 // episode with the same revision. Worker and install spans may overlap.
 function deliveryStages(trace, meter = 'matches') {
   if (!trace?.latency?.episodes?.some(e => e[meter])) return;
-  const {latency, inputs} = trace;
+  const {latency, inputs = []} = trace;
   const key = name => meter === 'matches' ? name : (meter === 'engineResponse' ? 'response' : meter) +
     name[0].toUpperCase() + name.slice(1);
   const rows = [], wallLag = [];
   let additional = 0, compared = 0;
   for (const e of latency.episodes) {
-    const publications = [...(e.native ?? []), e.tail].flatMap(batch => batch?.frames ?? []);
+    const batches = [...(e.native ?? []), e.tail];
+    const publications = batches.flatMap(batch => batch?.frames ?? []);
     // A coalesced tick has no POSE packet. Its original committed timestamp still
     // exists in the native trace. Attribute only missing spans, never a new match.
     const tickEnd = new Map();
-    for (const batch of [...(e.native ?? []), e.tail]) for (const tick of batch?.ticks ?? [])
+    for (const batch of batches) for (const tick of batch?.ticks ?? [])
       tickEnd.set(tick.revision, batch.epochMs + tick.endWall * 1000);
     const units = publications.filter(f => f.unitBytes);
-    const creditAt = new Map([...(e.native ?? []), e.tail].flatMap(b => b?.credits ?? []).map(([r, at]) => [r, at]));
+    const creditAt = new Map(batches.flatMap(b => b?.credits ?? []).map(([r, at]) => [r, at]));
     const precedingCredit = new Map(units.map((u, i) => [u.revision, creditAt.get(units[i - 1]?.revision)]));
     const frames = new Map(publications.filter(f => !f.control).map(f => [f.revision, f]));
     // A busy reader may not have received the next edit yet. Compare with
     // the publisher at the drawn POSE as well as the ordinary stale flag.
+    const offscreen = [];
     for (const f of e.completed ?? []) {
+      if (Object.values(f.slots ?? {}).some(s => s?.hidden === 'tip off screen')) offscreen.push(f);
       const wanted = frames.get(f.poseRevision)?.wallRevision;
       if (wanted == null || f.wallRevision == null) continue;
       compared++;
@@ -189,17 +193,20 @@ function deliveryStages(trace, meter = 'matches') {
         if (!f.geometryStale) additional++;
       }
     }
-    const installs = latency.stages.filter(s => s.stage === 'viewer-install' && s.episodeId === e.episodeId);
-    const directPoses = latency.stages.filter(s => s.stage === 'native-pose-ready' && s.family === 'direct' && s.episodeId === e.episodeId);
-    const installed = new Map(latency.stages.filter(s => s.stage === 'unit-install' && s.episodeId === e.episodeId)
+    const stages = [];
+    for (const s of latency.stages ?? []) if (s.episodeId === e.episodeId &&
+      ['viewer-install','native-pose-ready','unit-install'].includes(s.stage)) stages.push(s);
+    const installs = stages.filter(s => s.stage === 'viewer-install');
+    const directPoses = stages.filter(s => s.stage === 'native-pose-ready' && s.family === 'direct');
+    const installed = new Map(stages.filter(s => s.stage === 'unit-install')
       .map(s => [s.revision, s.at + s.ms]));
     for (const input of inputs.filter(i => i.episode === e.episodeId && i[key('classification')] === 'applied')) {
       // Several commands can share an input. Each meter chooses its own winner.
       const match = e[meter]?.find(m => m.slot === input.slot && m.inputAt === input.inputAt &&
         m.ms === input[key('ms')] && (meter !== 'matches' || m.seq === input.seq));
-      if (!match) continue;
+      if (!match?.timing?.stamps || !match.timing.hops) continue;
       const {hops: h, stamps: s, fieldRevision, poseRevision} = match.timing;
-      const field = match.effect === 'removal' || match.effect === 'liquid';
+      const field = match.effect === 'removal' || match.effect === 'liquid' || match.effect === 'heat';
       // readyToFrame starts at decoder apply for a FIELD. The install credit
       // follows both worker preparation and admission. A credit issued in
       // render() itself has no intervening wait for that same frame.
@@ -212,9 +219,9 @@ function deliveryStages(trace, meter = 'matches') {
       // of it. A view installed inside this frame has no intervening wait.
       const preparedToFrame = install && s.frameStartedAt != null && install.at + install.ms <= s.submittedAt
         ? Math.max(0, s.frameStartedAt - install.at - install.ms) : null;
-      const band = field && latency.bands.find(b => b.kind === 'band' && b.outcome === 'applied' &&
+      const band = field && latency.bands?.find(b => b.kind === 'band' && b.outcome === 'applied' &&
         b.stateId?.startsWith(`episode:${e.episodeId}:${fieldRevision}:`) && b.doneAt <= s.submittedAt);
-      const command = e.commands.find(c => c.seq === match.seq);
+      const command = e.commands?.find(c => c.seq === match.seq);
       const family = match.effect === 'removal' ? 'materialBoundaryV1' : 'fluid';
       const first = field && publications.find(f => f.fields?.[family]?.revision >= match.revision);
       const laterField = first && s.field?.publishedEpochMs != null ? s.field.publishedEpochMs - first.fieldPublishedEpochMs : null;
@@ -226,7 +233,7 @@ function deliveryStages(trace, meter = 'matches') {
         ? Math.max(0, credit - effectEnd) : null;
       const laterUnit = coverage && !field && s.drawnPose?.publishedEpochMs != null
         ? s.drawnPose.publishedEpochMs - coverage.fieldPublishedEpochMs : null;
-      const hidden = !field && e.completed?.filter(f => f.poseRevision >= match.revision && f.at >= command?.sentAt &&
+      const hidden = !field && offscreen.filter(f => f.poseRevision >= match.revision && f.at >= command?.sentAt &&
         f.serial < match.frameSerial && f.slots?.[input.slot]?.hidden === 'tip off screen').length;
       // Hold can itself remove material. Keep its approach in the same
       // class as A4 even when an earlier motion wins on A8.
@@ -257,74 +264,26 @@ function deliveryStages(trace, meter = 'matches') {
   return {classes, rows, wallAtPose: {compared, older: wallLag.length, withoutStaleFlag: additional, lagTicks: stat(wallLag)}};
 }
 
-// Evaluate every fully active half-open 10 s window. A count changes only
-// immediately after an event crosses either endpoint. Advance both pointers
-// on a tie, so a regular 40 Hz stream always has exactly 400 completions.
-function rollingRates(times, spans) {
-  if (!times?.length) return null;
-  const sorted = times.slice().sort((a, b) => a - b);
-  let left = 0, right = 0, min = Infinity, max = 0;
-  for (const [start, end] of spans) {
-    if (end - start < 10000) continue;
-    while (sorted[left] < start) left++;
-    while (sorted[right] < start + 10000) right++;
-    for (;;) {
-      min = Math.min(min, right - left);
-      max = Math.max(max, right - left);
-      const next = Math.min(sorted[left] ?? Infinity, (sorted[right] ?? Infinity) - 10000);
-      if (next >= end - 10000) break;
-      while (sorted[left] === next) left++;
-      while (sorted[right] - 10000 === next) right++;
-    }
-  }
-  return Number.isFinite(min) ? {min: min / 10, max: max / 10} : null;
-}
-
-function activeWindows(session, trace) {
-  if (!trace || !Number.isFinite(session.startedAt) || !Number.isFinite(session.end?.at)) return null;
-  const spans = [];
-  let start = session.startedAt;
-  for (const [a, b] of [...(session.excluded ?? [])].sort(([a], [b]) => a - b)) {
-    if (a > start) spans.push([start, Math.min(a, session.end.at)]);
-    start = Math.max(start, b);
-  }
-  spans.push([start, session.end.at]);
-  const {clock, episodes} = trace.latency ?? {};
-  const times = [], durations = [], coverage = [];
-  for (const e of episodes ?? []) {
-    const ticks = new Map();
-    for (const batch of [...(e.native ?? []), e.tail]) for (const t of batch?.ticks ?? []) {
-      ticks.set(t.revision, {at: batch.epochMs - clock?.offset + 1000 * t.endWall, ms: t.tickMs});
-    }
-    const expected = session.ends?.find(row => row.episodeId === e.episodeId)?.summary?.ticks;
-    coverage.push({episodeId: e.episodeId, ticks: ticks.size, expected: expected ?? null});
-    for (const {at, ms} of ticks.values()) {
-      if (!clock?.valid || !spans.some(([a, b]) => a <= at && at < b)) continue;
-      times.push(at);
-      durations.push(ms);
-    }
-  }
-  return {ticksPerSecond: rollingRates(times, spans), completedFps: rollingRates(trace.fences, spans),
-    tickMs: stat(durations), coverage};
-}
-
 function summarizeSession(dir, run) {
   const s = run.sandboxSession;
   const gates = s.gates ?? scenarioLib.evaluateSessionGates({completed: false, error: 'no gate block in the receipt', programme: {steps: {}}});
   const env = [s.environmentStart, s.environmentEnd];
-  const quiet = !s.indicative;
+  const quiet = s.indicative === false && env.every(x => x?.loadAverage?.[0] <= 4 && x?.swap?.usedMiB <= 2048);
   const units = (s.ends ?? []).flatMap(({summary: e}) => e?.unitWindow ? [{
     window: e.unitWindow, units: e.poses, hz: e.unitRateHz,
     ticksPerUnit: e.poses ? e.ticks / e.poses : null, occupancy: e.unitOccupancy,
   }] : []);
-  const file = path.join(dir, 'session-trace.json');
-  const trace = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
-  return {dir, units, activeWindows: activeWindows(s, trace), mixedCoverage: s.mixedCoverage,
+  const trace = createRequire(import.meta.url)('../electron/sandbox-session-trace.cjs').readSessionTrace(dir, true);
+  const responseLinks = [], active = activeWindows({...s, windowShown: run.windowShown}, trace, responseLinks);
+  const machine = {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null};
+  if (args.includes('--windows')) return {activeWindows: active};
+  if (args.includes('--budget')) return {activeWindows: active, responseLinks, machine, firstDelivery: deliveryStages(trace, 'firstVisible')};
+  return {dir, units, activeWindows: active, responseLinks, mixedCoverage: s.mixedCoverage,
     delivery: deliveryStages(trace), firstDelivery: deliveryStages(trace, 'firstVisible'),
     cardDelivery: deliveryStages(trace, 'fieldOrCard'), responseDelivery: deliveryStages(trace, 'engineResponse'),
     responseAccounting: s.responseAccounting, firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
     passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
-    machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
+    machine, recordingOverhead: 'NOT MEASURED',
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToVisibleMs: r.visibleMs ?? null, clickToSettledMs: r.settledMs}))},
     bringOutcomes: s.bringOutcomes ?? [], programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
     sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
@@ -346,7 +305,7 @@ function sessionText(row) {
   lines.push(`  load average start ${row.machine.start?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.start?.swap?.usedMiB ?? '-'} MiB; end ${row.machine.end?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.end?.swap?.usedMiB ?? '-'} MiB`);
   lines.push(`  launch to a running field ${f(row.timings.launchToRunningS)} s; resets to a running field: ${row.timings.resets.map(r => `${r.name} ${f(r.clickToRunningMs / 1000)} s (visible ${r.clickToVisibleMs === null ? 'NOT MEASURED' : f(r.clickToVisibleMs / 1000) + ' s'}, settled ${f(r.clickToSettledMs / 1000)} s)`).join(', ') || 'none'}`);
   if (row.recording) lines.push(`  recording ${row.recording.file}: ${row.recording.frames} frames over ${f(row.recording.seconds)} s, ${row.recording.missed} missed, ${row.recording.failures} failures`);
-  lines.push('  GATE TABLE (paste into the status page)', ...row.gateTable.split('\n').map(l => '    ' + l));
+  lines.push('  LEGACY DIAGNOSTICS (fixed buckets, not the endurance gates)', ...row.gateTable.split('\n').map(l => '    ' + l));
   lines.push(`  persistence views fall in ${row.probeWindows ?? '-'} of the 10 s windows; the last column shows each gate without those windows`);
   lines.push('  GATES');
   lines.push(...row.gateLines.map(l => '    ' + l));
@@ -382,8 +341,12 @@ function sessionText(row) {
     f(Math.min(...row.windows.filter(w => !w.partial).map(w => w.fullResolutionFps)))}`);
   lines.push('  THIRDS', ...row.thirds.map(t => `    ${t.name}: ${metric(t)}`));
   lines.push('  PHASES', ...Object.entries(row.phases).map(([name, m]) => `    ${name} (${m.intervals}): ${metric(m)}`));
-  lines.push('  WINDOWS (10 s)', ...row.windows.map(w => `    @${f(w.start / 1000, 0)}${w.partial ? ' (partial)' : ''} ${w.phase ?? '-'}: ${metric(w)}`));
-  if (row.activeWindows) lines.push('  ACTIVE ROLLING WINDOWS (10 s) ' + JSON.stringify(row.activeWindows));
+  lines.push('  DIAGNOSTIC BUCKETS (10 s)', ...row.windows.map(w => `    @${f(w.start / 1000, 0)}${w.partial ? ' (partial)' : ''} ${w.phase ?? '-'}: ${metric(w)}`));
+  if (row.activeWindows) {
+    const a = row.activeWindows;
+    lines.push('  ACTIVE SLIDING WINDOWS (10 s) ' + JSON.stringify(a),
+      '  GPU fences only. Presentation and worst display gap NOT MEASURED.');
+  }
   if (row.backlog) lines.push(`  backlog: ${JSON.stringify(row.backlog)}`);
   const growth = memory => memory ? JSON.stringify(Object.fromEntries(Object.entries(memory).map(([k, v]) => [k, v && typeof v === 'object' ? {slope: v.slopeMiBPerMin, from: v.startMiB, to: v.endMiB} : v]))) : '-';
   // Receipts before the footprint trend carry the working set as `memory`.
@@ -627,6 +590,6 @@ function summarize(dir) {
 }
 
 const args = process.argv.slice(2), text = args.includes('--text');
-const rows = args.filter(arg => arg !== '--text').map(summarize);
+const rows = args.filter(arg => !['--text', '--windows', '--budget'].includes(arg)).map(summarize);
 if (text) console.log(rows.map(row => row.kind === 'scenario' ? scenarioText(row) : row.kind === 'sandboxSession' ? sessionText(row) : JSON.stringify(row)).join('\n'));
-else console.log(JSON.stringify(rows, (key, value) => typeof value === 'number' && Number.isFinite(value) ? +value.toFixed(2) : value, 1));
+else console.log(JSON.stringify(rows, null, 1));

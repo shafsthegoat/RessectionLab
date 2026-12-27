@@ -96,7 +96,7 @@ function stats(values) {
   return {n: v.length, median: round(quantile(v, .5)), p95: round(quantile(v, .95)), max: round(v.at(-1) ?? null)};
 }
 const tail = values => ({...stats(values), over16_7: values.filter(n => n > 1000 / 60).length, over33_3: values.filter(n => n > 1000 / 30).length});
-const perSecond = (count, seconds) => seconds > 0 ? round(count / seconds) : null;
+const perSecond = (count, seconds) => seconds > 0 ? count / seconds : null;
 
 /** Shaft direction (tool +Z) of a quaternion [x, y, z, w]. */
 function shaft([x, y, z, w]) { return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]; }
@@ -336,11 +336,13 @@ function mergeRanges(ranges) {
   return out;
 }
 function subtractRanges(ranges, excluded) {
-  const out = [];
+  const out = [], omit = mergeRanges(excluded);
+  let first = 0;
   for (const [a, b] of mergeRanges(ranges)) {
     let from = a;
-    for (const [x, y] of mergeRanges(excluded)) {
-      if (y <= from || x >= b) continue;
+    while (first < omit.length && omit[first][1] <= a) first++;
+    for (let i = first; i < omit.length && omit[i][0] < b; i++) {
+      const [x, y] = omit[i];
       if (x > from) out.push([from, x]);
       from = Math.max(from, y);
     }
@@ -349,30 +351,33 @@ function subtractRanges(ranges, excluded) {
   return out;
 }
 const rangesLength = ranges => ranges.reduce((total, [a, b]) => total + Math.max(0, b - a), 0);
-const inRanges = (t, ranges) => ranges.some(([a, b]) => t >= a && t < b);
+// Callers supply sorted disjoint intervals from mergeRanges/subtractRanges.
+function inRanges(t, ranges) {
+  let low=0, high=ranges.length;
+  while (low<high) {
+    const i=(low+high)>>>1;
+    if (ranges[i][1]<=t) low=i+1; else high=i;
+  }
+  return low<ranges.length && t>=ranges[low][0];
+}
 
 /**
  * Metrics of one set of ranges. `poses`: {at, episode, quantum, simulatedS, lagS}, `fences`: completion times of GPU-fenced frames,
  * `longTasks`: {at, ms}, `stale`: frame times drawing older geometry, `reduced`: frame times at a moving view's reduced resolution, `rates`: the engine's one-second rate rows {at, tickMs, behindTicks},
- * `inputs`: {inputAt, classification, ms}. Ticks and simulated seconds are counted between the first and last pose received in a range
- * (inside one episode), so a window's edge never costs a tick.
+ * Diagnostic POSE rates use the whole active span. Only activeWindows uses the complete native tick stream.
  */
-function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [], reduced = null, rates = [], inputs = []}, ranges, excluded = []) {
+function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [], reduced = null, rates = [], inputs = [], rawTicks}, ranges, excluded = []) {
   const active = subtractRanges(ranges, excluded), seconds = rangesLength(active) / 1000;
-  let ticks = 0, wallMs = 0, simulatedS = 0, received = 0;
+  let ticks = 0, simulatedS = 0, received = 0;
   const owed = [];
   for (const [a, b] of active) {
     const rows = poses.filter(p => p.at >= a && p.at < b);
     received += rows.length;
-    let first = 0;
-    for (let i = 1; i <= rows.length; i++) {
-      if (i < rows.length && rows[i].episode === rows[first].episode) continue;
-      if (i - first >= 2) {
-        ticks += rows[i - 1].quantum - rows[first].quantum;
-        wallMs += rows[i - 1].at - rows[first].at;
-        simulatedS += rows[i - 1].simulatedS - rows[first].simulatedS;
-      }
-      first = i;
+    for (let i = 0; i < rows.length; i++) {
+      const prev = rows[i-1], p = rows[i];
+      const first = !prev || prev.episode !== p.episode;
+      ticks += first ? 1 : p.quantum - prev.quantum;
+      simulatedS += first ? 1 / SESSION_RATE_HZ : p.simulatedS - prev.simulatedS;
     }
     for (const p of rows) if (Number.isFinite(p.lagS)) owed.push(p.lagS * SESSION_RATE_HZ);
   }
@@ -380,7 +385,8 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
   const reducedFrames = reduced ? reduced.filter(t => inRanges(t, active)).length : null;   // null: the driver did not record it
   const rows = rates.filter(r => inRanges(r.at, active));
   const tasks = longTasks.filter(t => inRanges(t.at, active));
-  const own = inputs.filter(row => inRanges(row.inputAt, ranges));
+  const own = inputs.filter(row => inRanges(row.inputAt, active));
+  const tickMs = rawTicks?.filter(t => inRanges(t.at, active)).map(t => t.tickMs);
   const matched = own.filter(row => row.classification === 'applied' && Number.isFinite(row.ms)).map(row => row.ms);
   // A4: the first visible response (rows carry it beside A3's tip-in-view quantity; older rows have only the latter).
   const firstClass = row => row.firstVisibleClassification ?? row.classification;
@@ -389,13 +395,12 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
   const card = own.filter(row => row.fieldOrCardClassification === 'applied' && Number.isFinite(row.fieldOrCardMs)).map(row => row.fieldOrCardMs);
   const first = own.filter(row => firstClass(row) === 'applied' && Number.isFinite(firstMs(row))).map(firstMs);
   return {seconds: round(seconds), fenced, fps: perSecond(fenced, seconds), reducedFrames, fullResolutionFps: reduced ? perSecond(fenced - reducedFrames, seconds) : null,
-    posesReceived: received, ticks, ticksPerSecond: wallMs > 0 ? round(ticks / (wallMs / 1000)) : null,
-    simulatedS: round(simulatedS), simulatedOverWall: wallMs > 0 ? round(simulatedS / (wallMs / 1000)) : null,
+    posesReceived: received, ticks, ticksPerSecond: perSecond(ticks, seconds),
+    simulatedS: round(simulatedS), simulatedOverWall: perSecond(ticks / SESSION_RATE_HZ, seconds),
     owedTicks: {n: owed.length, mean: owed.length ? round(owed.reduce((a, v) => a + v, 0) / owed.length) : null,
       p95: round(quantile(owed, .95)), max: owed.length ? round(owed.reduce((m, v) => Math.max(m, v), -Infinity)) : null},
     behindTicksMax: rows.length ? Math.max(...rows.map(r => r.behindTicks ?? 0)) : null,
-    tickMs: rows.length ? {rows: rows.length, p50: round(quantile(rows.map(r => r.tickMs?.p50), .5)),
-      p95: round(quantile(rows.map(r => r.tickMs?.p95), .95)), max: round(Math.max(...rows.map(r => r.tickMs?.max ?? 0)))} : null,
+    tickMs: tickMs?.length ? distribution(tickMs) : null,
     longTasks: {n: tasks.length, totalMs: round(tasks.reduce((a, t) => a + t.ms, 0)), maxMs: round(tasks.reduce((m, t) => Math.max(m, t.ms), 0))},
     staleFrames: stale.filter(t => inRanges(t, active)).length,
     inputs: {n: own.length, counts: Object.fromEntries(INPUT_CLASSES.map(k => [k, own.filter(row => row.classification === k).length])),
@@ -410,7 +415,436 @@ function sessionRangeMetrics({poses = [], fences = [], longTasks = [], stale = [
         matched: first.length, responseMs: {p50: round(quantile(first, .5)), p95: round(quantile(first, .95)), max: round(first.length ? Math.max(...first) : null)}}}};
 }
 
-/** Ten-second windows from `start` to `end`; `labelOf(range)` names the phase that covers most of a window. */
+// [a,a+10000) changes just AFTER a completion leaves or enters. Use the
+// midpoint of that constant interval for a reproducible worst window. Do not
+// stitch across a pause or a reset. Empty windows inside a measured span count.
+function slidingRates(times, spans, visit) {
+  if (!Array.isArray(times) || !times.every(Number.isFinite)) return null;
+  const sorted = times.slice().sort((a, b) => a - b);
+  let left = 0, right = 0, min = null, max = null;
+  for (const [start, end] of spans) {
+    const last = end - SESSION_WINDOW_MS;
+    if (start > last) continue;
+    while (sorted[left] < start) left++;
+    while (sorted[right] - SESSION_WINDOW_MS < start) right++;
+    let at = start;
+    for (;;) {
+      const count = right - left;
+      if (visit) visit(at,left,right);
+      if (!min || count < min.count) min = {at, count};
+      if (!max || count > max.count) max = {at, count};
+      const crossing = () => Math.min(sorted[left] ?? Infinity, (sorted[right] ?? Infinity) - SESSION_WINDOW_MS);
+      const next = crossing();
+      if (next >= last) break;
+      while (sorted[left] === next) left++;
+      while (sorted[right] - SESSION_WINDOW_MS === next) right++;
+      at = (next + Math.min(last, crossing())) / 2;
+    }
+  }
+  return min && {min: min.count / 10, max: max.count / 10, minAt: min.at, maxAt: max.at};
+}
+
+// Apply the same half-open window sweep to latency distributions. Preserve
+// the witness count: a single input may constitute a whole activity window.
+function worstP95(events, spans) {
+  const ordered=events.slice().sort((a,b)=>a[0]-b[0]), values=[];
+  const index=ms=>{
+    let a=0,b=values.length;
+    while(a<b){const m=(a+b)>>>1;if(values[m]<ms)a=m+1;else b=m;}
+    return a;
+  };
+  let first=0,end=0,worst=null;
+  slidingRates(ordered.map(e=>e[0]),spans,(at,left,right)=>{
+    if(left>=end){values.length=0;first=end=left;}
+    while(first<left)values.splice(index(ordered[first++][1]),1);
+    while(end<right){const ms=ordered[end++][1];values.splice(index(ms),0,ms);}
+    const n=values.length, p95=values[Math.ceil(.95*n)-1];
+    if(n && (!worst || worst.p95<p95))worst={at,n,p95};
+  });
+  return worst;
+}
+
+function distribution(ms) {
+  const v = sorted(ms);
+  const rank = p => v[Math.ceil(p * v.length) - 1] ?? null;
+  return {n: v.length, p50: rank(.5), p95: rank(.95), p99: rank(.99), max: v.at(-1) ?? null};
+}
+
+// Electron's time origin and the native runner's epoch come from different
+// samples of the adjustable system clock. Both durations are monotonic. A tick
+// must start after its command was sent and finish before its field arrived.
+// Intersect those bounds once per episode instead of correcting individual
+// negative hops, or assuming Python time.time() does not drift over 30 min.
+function tickClock(e, renderer, batches) {
+  if (!renderer?.valid || !Number.isFinite(renderer.offset)) return {valid: false};
+  let low = -Infinity, high = Infinity;
+  for (const c of e.commands ?? []) {
+    const start = e.inputs?.[c.seq]?.tickStartEpochMs;
+    if (Number.isFinite(start) && Number.isFinite(c.sentAt))
+      high = Math.min(high, start - (c.dispatchAt ?? c.sentAt));
+  }
+  const receipts = new Map(e.receipts ?? []);
+  for (const batch of batches) for (const t of batch?.ticks ?? []) {
+    const arrived = receipts.get(t.revision)?.rendererAt;
+    if (Number.isFinite(arrived)) low = Math.max(low, batch.epochMs + 1000*t.endWall - arrived);
+  }
+  if (!Number.isFinite(high) || !Number.isFinite(low))
+    return {valid: true, offset: renderer.offset, maxErrorMs: renderer.maxErrorMs, source: 'renderer only'};
+  // Chromium can quantize performance.now() to 0.1 ms.
+  low -= .2;
+  high += .2;
+  return {valid: low <= high, offset: (high+low)/2, maxErrorMs: (high-low)/2, low, high, source: 'native bracket'};
+}
+
+// One record per event and hand per clock. A command can both move a tool and
+// cut. A change of text, including the depth card, never supplies a tool frame.
+function responseLinks(episode, clock, ticks) {
+  const commands = new Map((episode.commands ?? []).map(c => [c.seq, c]));
+  const frames = new Map(), wanted = new Set();
+  for (const m of [...(episode.drawnTool ?? []), ...(episode.firstVisible ?? [])]) wanted.add(m.frameSerial);
+  for (const frame of episode.completed ?? []) if (wanted.has(frame.serial)) frames.set(frame.serial, frame);
+  const links = [];
+  for (const [kind, matches] of [['tool', episode.drawnTool], ['physical', episode.firstVisible]]) {
+    const winners = new Map();
+    for (const m of matches ?? []) {
+      const c = commands.get(m.seq), first = c?.first;
+      // Releasing feed with a powered CUSA held requests removal, no travel.
+      if (kind === 'tool' && c?.kind === 'apply' && first?.acceptedHand?.instrument === 'cusa') continue;
+      const contact = !!first?.contactStop || /contact/.test(first?.outcomeClass ?? '');
+      if (kind === 'physical' && !['removal', 'heat', 'liquid'].includes(m.effect) &&
+          !(contact || ['grasp', 'release', 'hold', 'extract'].includes(c?.kind))) continue;
+      const k = m.slot + '/' + m.inputAt;
+      if (!winners.has(k) || m.ms < winners.get(k).ms) winners.set(k, m);
+    }
+    for (const m of winners.values()) {
+      const command = commands.get(m.seq), timing = m.timing, stamp = timing?.stamps;
+      const frame = frames.get(m.frameSerial), tick = ticks.get(timing?.consumedRevision);
+      const fenceAt = frame?.fenceAt, ms = fenceAt - m.inputAt;
+      const tickStartAt = clock?.valid ? stamp?.input?.tickStartEpochMs - clock.offset : null;
+      const field = frame?.contentRevision ?? frame?.fieldRevision;
+      const installed = !['removal','liquid','heat'].includes(m.effect) || field >= m.revision &&
+        (m.effect !== 'removal' || frame?.wallRevision >= m.revision);
+      const linked = command?.eventTimed === true && command.slot === m.slot && command.inputAt === m.inputAt &&
+        !!tick && ticks.has(m.revision) && stamp?.fenceAt === fenceAt && Number.isFinite(ms) && ms >= 0 &&
+        stamp?.inputAt === m.inputAt && m.inputAt <= stamp.intentAt && stamp.intentAt <= stamp.dispatchAt &&
+        Number.isFinite(tickStartAt) && tickStartAt + clock.maxErrorMs >= stamp.dispatchAt && tickStartAt <= tick.at &&
+        timing.consumedRevision <= m.revision && ticks.get(m.revision).at <= frame.at + clock.maxErrorMs &&
+        installed && frame.poseRevision >= m.revision && frame.frameStartedAt <= frame.at && frame.at <= fenceAt &&
+        Math.abs(ms - m.ms) < .001;
+      links.push({kind, episode: episode.episodeId, slot: m.slot, seq: m.seq, inputAt: m.inputAt,
+        intentAt: stamp?.intentAt, dispatchAt: stamp?.dispatchAt, tick: timing?.consumedRevision,
+        tickStartAt, tickEndAt: tick?.at,
+        effect: m.effect, effectTick: m.revision, effectAt: ticks.get(m.revision)?.at,
+        frameSerial: m.frameSerial, frameStartedAt: frame?.frameStartedAt, submittedAt: frame?.at,
+        pose: frame?.poseRevision, field, wall: frame?.wallRevision,
+        fenceAt, ms, linked});
+    }
+  }
+  return links;
+}
+
+function sessionFootprint(session, spans) {
+  const samples = session.footprints ?? [], warm = session.warmUpMs;
+  const peak = samples.reduce((m, s) => {
+    const values = Object.values(s.processes ?? {}).filter(Number.isFinite);
+    const total = values.length ? values.reduce((a,b) => a+b,0) : s.sumMiB;
+    return Number.isFinite(total) ? Math.max(m ?? 0, total) : m;
+  }, null);
+  const offset = session.startEpochMs - session.startedAt;
+  const processes = [...new Set(samples.flatMap(s => Object.keys(s.processes ?? {})))];
+  const complete = samples.length > 0 && ['renderer', 'sidecar', 'main', 'gpu'].every(k => processes.some(p => p.startsWith(k + '/'))) &&
+    samples.every(s => Number.isFinite(s.sumMiB) && processes.every(p => Number.isFinite(s.processes?.[p])));
+  const peaks = processes.map(p=>session.highWater?.[p.split('/')[1]]?.peakBytes);
+  const peakBoundMiB = complete && peaks.every(v=>Number.isFinite(v) && v>0)
+    ? peaks.reduce((a,b)=>a+b,0)/2**20 : null;
+  const cases = spans.map(([a, b]) => {
+    const start = offset + a;
+    const rows = samples.filter(s => s.at >= start && s.at <= offset + b).map(s => ({at: s.at, ...s.processes}));
+    return memorySlopes(rows, start, {keys: processes, excludeMs: warm, lowPointMs: 30000});
+  });
+  const ready = complete && Number.isFinite(warm) && warm >= 0 && cases.length > 0 &&
+    cases.every(c => c.spanS >= 120 && processes.every(p => c[p]?.fitSpanS >= 120 &&
+      // A collection cycle longer than the fit may reverse the sign. Never
+      // certify a low-point fit contradicted by the raw fit or the endpoints.
+      (c[p].slopeMiBPerMin > 10 || Math.max(c[p].rawSlopeMiBPerMin, c[p].endpointMiBPerMin) <= 10)));
+  const resets = session.resetCycles ?? [];
+  const baseline = resets[0]?.afterReset?.baselineDigest;
+  const rest = resets.map(r => r.restSamples?.length === 6 && complete && r.restSamples.every(s =>
+    processes.every(p => Number.isFinite(s[p]))) ? Math.min(...r.restSamples.map(s => processes.reduce((sum,p) => sum+s[p],0))) : null);
+  const growth = rest.length === 11 && rest.every(Number.isFinite) ? rest[10] - rest[0] : null;
+  const resetReady = resets.length === 11 && baseline && resets[0].warmUp && !resets[0].error &&
+    resets[0].baselineDrawn && Number.isFinite(growth) &&
+    resets.slice(1).every(r => !r.warmUp && Number.isFinite(r.resetToVisibleMs) && r.resetToVisibleMs >= 0);
+  return {peakMiB: peak, peakBoundMiB, complete, warmUpMs: warm, processes, cases, ready,
+    within: ready && cases.every(c => processes.every(p => c[p].slopeMiBPerMin <= 10)),
+    resets: {growthMiB: Number.isFinite(growth) ? growth : null, visibleMs: resets.slice(1).map(r => r.resetToVisibleMs),
+      ready: !!resetReady, within: !!resetReady && growth <= 100 && resets.slice(1).every(r => !r.error &&
+        r.resetToVisibleMs <= 2000 && r.baselineDrawn && r.afterReset?.baselineDigest === baseline)}};
+}
+
+// Use verified step results and the linked physical events from this case.
+// A prepared exposure exercises deep work but cannot demonstrate an opening.
+function caseProgramme(session, links, start, end) {
+  const inside = row => start <= row.start && row.start < row.end && row.end <= end;
+  const phases = (session.phases ?? []).filter(inside);
+  const steps = (session.stepRuns ?? []).filter(inside);
+  const removed = step => steps.some(s => s.id === step && s.ok && s.removed > 0);
+  const opened = name => phases.some(p => p.phase?.startsWith('opening-' + name) &&
+    links.some(l => l.linked && l.kind === 'physical' && l.inputAt >= p.start && l.inputAt < p.end));
+  return {
+    opening: opened('incision') && opened('burr') && opened('dura'),
+    loadedCuts: removed('d') && steps.some(s => s.id === 'c' && s.ok),
+    exchanges: !!session.exchanges?.some(e => e.at >= start && e.at < end && e.instrument && !e.stopped),
+    revisit: removed('g'),
+  };
+}
+
+function activeWindows(session, trace, links = []) {
+  const start = session.startedAt, end = session.end?.at;
+  if (!trace || !Number.isFinite(start) || !Number.isFinite(end) || end <= start ||
+      !Array.isArray(session.excluded) || session.excluded.some(p => !Array.isArray(p) || p.length !== 2 ||
+        !p.every(Number.isFinite) || p[1] < p[0])) return null;
+  // A case can consist of many active spans. Keep full running-case rates
+  // beside the active rates so short bursts cannot hide late slowdowns.
+  const declared = session.caseSpans?.map(p => Array.isArray(p) ? p : [p.start,p.end]);
+  if (declared && !declared.every(([a,b],i) => Number.isFinite(a) && Number.isFinite(b) &&
+      a >= (declared[i-1]?.[1] ?? start) && a < b && b <= end)) return null;
+  const decisions = new Set((session.decision ?? []).map(pair=>pair.join()));
+  const breaks = session.excluded.filter(pair=>!decisions.has(pair.join()));
+  const caseSpans = declared ?? subtractRanges([[start,end]],session.excluded);
+  const cases = caseSpans.map(([a,b]) => ({start:a,end:b,samples:{},
+    active:subtractRanges([[a,b]],session.excluded),running:subtractRanges([[a,b]],breaks)}));
+  const spans = cases.flatMap(c => c.active), running = cases.flatMap(c=>c.running);
+  const casesMatch = !declared || !session.active || !subtractRanges(spans,session.active).length;
+  const {clock, episodes = []} = trace.latency ?? {};
+  const aligned = clock?.valid === true && Number.isFinite(clock.offset);
+  const groups = new Map(), times = [], coverage = [], series = {};
+  // Phases are appended when they finish. Prefer the most specific phase
+  // for nested activities such as an exchange in a loaded hold.
+  const phases = (session.phases ?? []).slice().sort((a,b) => a.end - a.start - (b.end - b.start));
+  const collect = (at, key, ms) => {
+    const response = key === 'toolMs' || key === 'physicalMs';
+    if (!inRanges(at, response ? running : spans) || !Number.isFinite(ms)) return;
+    if (key !== 'gpuGapMs') (series[key] ??= []).push([at,ms]);
+    const region = cases.find(c => c.start <= at && at < c.end);
+    if (cases.length > 1) (region.samples[key] ??= []).push(ms);
+    const phase = phases.find(p => p.start <= at && p.end > at)?.phase ?? 'other';
+    for (const name of new Set(['all', phase])) {
+      if (!groups.has(name)) groups.set(name, {});
+      (groups.get(name)[key] ??= []).push(ms);
+    }
+  };
+  let staleFrames = 0, unknownFieldAge = 0, activeFrames = 0, fallbacks = 0, staleWall = 0, wallsCompared = 0;
+  let deliveredCompared = 0, olderDeliveredWall = 0;
+  let lostCommands = 0, unexplainedCommands = 0, commands = 0;
+  const eventKey = (id,row)=>id + '/' + row.slot + '/' + row.inputAt;
+  const sent = new Set(), untimed = new Set(), ready = new Map();
+  for (const s of trace.latency?.stages ?? []) if (s.stage === 'native-content-ready') {
+    if (!ready.has(s.episodeId)) ready.set(s.episodeId, []);
+    ready.get(s.episodeId).push(s);
+  }
+  for (const e of episodes) {
+    const batches = [...(e.native ?? []), e.tail];
+    const nativeClock = tickClock(e, clock, batches), ticks = new Map();
+    let invalid = 0;
+    for (const batch of batches) for (const t of batch?.ticks ?? []) {
+      const at = batch.epochMs - nativeClock.offset + 1000 * t.endWall, old = ticks.get(t.revision);
+      if (!(Number.isInteger(t.revision) && t.revision > 0 && Number.isFinite(at) && Number.isFinite(t.tickMs) &&
+          t.tickMs >= 0 && t.endWall >= 0) || old && (old.at !== at || old.ms !== t.tickMs)) invalid++;
+      ticks.set(t.revision, {at, ms: t.tickMs});
+    }
+    const summary = session.ends?.find(row => row.episodeId === e.episodeId)?.summary;
+    const expected = summary?.ticks;
+    let previous = -Infinity;
+    for (let i = 1; i <= ticks.size; i++) {
+      const t = ticks.get(i);
+      if (!t || !(t.at > previous)) { invalid++; continue; }
+      previous = t.at;
+      if (!aligned || !inRanges(t.at, running)) continue;
+      times.push(t.at);
+      collect(t.at, 'tickMs', t.ms);
+    }
+    const complete = nativeClock.valid && !invalid && expected > 0 && ticks.size === expected && summary?.engine === 'native' && summary.rateHz === 40;
+    coverage.push({episodeId: e.episodeId, clock: nativeClock, ticks: ticks.size, expected: expected ?? null, invalid, complete});
+    const walls = new Map();
+    for (const batch of batches) for (const f of batch?.frames ?? [])
+      if (!f.control && Number.isInteger(f.wallRevision)) walls.set(f.revision, f.wallRevision);
+    const admissions = (ready.get(e.episodeId) ?? []).sort((a,b) => a.at-b.at);
+    const receipts = (e.receipts ?? []).filter(([,r]) => Number.isFinite(r.rendererAt)).sort((a,b) => a[1].rendererAt-b[1].rendererAt);
+    let next = 0, admitted = -1, seen = 0, delivered = -1;
+    for (const cmd of e.commands ?? []) {
+      commands++;
+      if (inRanges(cmd.inputAt,running)) {
+        sent.add(eventKey(e.episodeId, cmd));
+        if (!cmd.eventTimed) untimed.add(eventKey(e.episodeId, cmd));
+      }
+      const outcomes = [cmd.responseEvidence, cmd.classificationEvidence];
+      if (outcomes.some(c => c?.classification === 'refused' && /MAILBOX_REFUSED|no mailbox sequence/.test(c.reason))) lostCommands++;
+      if (cmd.responseEvidence?.classification === 'unexplained') unexplainedCommands++;
+    }
+    for (const f of e.completed ?? []) {
+      if (!inRanges(f.fenceAt ?? f.frameStartedAt, spans)) continue;
+      while (next < admissions.length && admissions[next].at < f.frameStartedAt)
+        admitted = Math.max(admitted, admissions[next++].revision);
+      while (seen < receipts.length && receipts[seen][1].rendererAt < f.frameStartedAt)
+        delivered = Math.max(delivered, receipts[seen++][0]);
+      const requested = walls.get(delivered);
+      if (Number.isInteger(requested) && Number.isInteger(f.wallRevision)) {
+        deliveredCompared++;
+        if (f.wallRevision < requested) olderDeliveredWall++;
+      }
+      const needed = Math.max(walls.get(admitted) ?? -1, walls.get(f.poseRevision) ?? -1);
+      if (needed >= 0 && Number.isInteger(f.wallRevision)) {
+        wallsCompared++;
+        if (f.wallRevision < needed) staleWall++;
+      }
+      activeFrames++;
+      if (f.geometryStale) staleFrames++;
+      const age = f.fenceAt - ticks.get(f.contentRevision ?? f.fieldRevision)?.at;
+      if (aligned && age >= 0) collect(f.fenceAt, 'fieldAgeMs', age);
+      else unknownFieldAge++;
+    }
+    for (const link of responseLinks(e, nativeClock, ticks)) {
+      if (!inRanges(link.inputAt, running)) continue;
+      links.push(link);
+      if (link.linked) collect(link.inputAt, link.kind + 'Ms', link.ms);
+    }
+  }
+  const wallBuilds = Object.create(null);
+  const engineIds = new Set(session.ends?.filter(row => row.summary?.engineWall).map(row => row.episodeId));
+  let localWalls = 0;
+  for (const band of trace.latency?.bands ?? []) {
+    if (!inRanges(band.doneAt, running)) continue;
+    if (band.outcome === 'engine-refused') fallbacks++;
+    if (band.kind !== 'band' || band.outcome !== 'applied' || !band.stateId?.startsWith('episode:')) continue;
+    const path = band.build?.split(':')[0] ?? 'unknown';
+    wallBuilds[path] = (wallBuilds[path] ?? 0) + 1;
+    if (path !== 'engine' && engineIds.has(band.stateId.split(':')[1])) localWalls++;
+  }
+  const validFences = Array.isArray(trace.fences) && trace.fences.every(t => Number.isFinite(t) && t >= 0);
+  const fences = validFences ? trace.fences.slice().sort((a,b) => a-b) : [];
+  let frame=0;
+  for (const [a, b] of spans) {
+    let previous = a;
+    while (fences[frame]<a) frame++;
+    while (fences[frame]<b) {
+      const t=fences[frame++];
+      collect(t, 'gpuGapMs', t - previous);
+      previous = t;
+    }
+    // The right-censored gap also exposes a hang at the very end.
+    if (validFences) collect(previous, 'gpuGapMs', b - previous);
+  }
+  const ticks = aligned && coverage.length ? slidingRates(times, spans) : null;
+  const gpu = validFences ? slidingRates(fences, spans) : null;
+  const range = r => r && ({min: r.min, max: r.max});
+  const byActivity = Object.fromEntries([...groups].map(([name, data]) => [name, Object.fromEntries(
+    Object.entries(data).map(([key, values]) => [key, distribution(values)]))]));
+  const all = groups.get('all') ?? {}, tick = byActivity.all?.tickMs;
+  const perCase = cases.map(({start, end, samples, active, running}) => ({
+    start, end, activeS:rangesLength(active)/1000, programme: caseProgramme(session,links,start,end),
+    // Keep comparable early, middle and late diagnostics without replacing
+    // full-case windows that straddle those boundaries.
+    thirds: end-start < 30000 ? [] : [0,1,2].map(i => {
+      const a = start+(end-start)*i/3, b = start+(end-start)*(i+1)/3;
+      const part = active.map(([x,y])=>[Math.max(x,a),Math.min(y,b)]).filter(([x,y])=>x<y);
+      return {start:a, end:b, ticksPerSecond:slidingRates(times,part), completedFps:validFences ? slidingRates(fences,part) : null,
+        ...Object.fromEntries(Object.entries(series).map(([name,rows])=>[name,
+          distribution(rows.filter(([at])=>a<=at && at<b).map(([,ms])=>ms))]))};
+    }),
+    ticksPerSecond: slidingRates(times,active), completedFps: validFences ? slidingRates(fences,active) : null,
+    ...(declared ? {runningHz:slidingRates(times,running),runningFps:validFences ? slidingRates(fences,running) : null} : {}),
+    ...(cases.length === 1 ? byActivity.all : Object.fromEntries(Object.entries(samples).map(([k,v]) => [k,distribution(v)]))),
+  }));
+  const complete = aligned && clock.maxErrorMs >= 0 && Number.isFinite(clock.maxErrorMs) && coverage.length > 0 &&
+    coverage.length === session.ends?.length && new Set(coverage.map(e => e.episodeId)).size === coverage.length &&
+    coverage.every(e => e.complete);
+  const fencesComplete = validFences && session.trace?.fences === fences.length;
+  const events = (trace.inputs ?? []).filter(e=>inRanges(e.inputAt,running));
+  const observed = new Set(events.map(e=>eventKey(e.episode ?? episodes[0]?.episodeId,e)));
+  const accounted = events.length === observed.size && observed.size === sent.size &&
+    [...observed].every(key=>sent.has(key));
+  const inputComplete = complete && accounted && !untimed.size && session.trace?.inputs > 0 && trace.inputs?.length === session.trace.inputs &&
+    episodes.every(e => Array.isArray(e.drawnTool) && Array.isArray(e.firstVisible) && Array.isArray(e.commands)) &&
+    links.every(l => l.linked);
+  const gates = {}, breaches = [];
+  const environment = [session.environmentStart, session.environmentEnd];
+  const machine = environment.every(env =>
+    Number.isFinite(env?.loadAverage?.[0]) && Number.isFinite(env?.swap?.usedMiB));
+  const loaded = environment.some(env => env?.loadAverage?.[0] > 4 || env?.swap?.usedMiB > 2048);
+  const timing = !loaded && !session.windowShown && !session.record && !session.recording && !session.nativeRecording && !session.heapDiagnostics &&
+    !session.referencePaths && !session.indicative && (!session.runKind || session.runKind === 'timed');
+  const gate = (name, ready, within) => {
+    if (ready && !within) breaches.push(name);
+    gates[name] = !ready || !timing ? 'NOT MEASURED' : !within ? 'FAIL' :
+      session.completed && session.gates?.some(g => g.id === 'programme' && g.status === 'PASS') ? 'PASS' : 'NOT MEASURED';
+  };
+  gate('tickRate', complete && ticks, ticks?.min >= 39.6 && ticks?.max <= 40.4);
+  gate('tickP95', complete && tick, tick?.p95 <= 25 && perCase.every(c => !c.tickMs || c.tickMs.p95 <= 25));
+  gate('completedFps', fencesComplete && gpu, gpu?.min >= 30);
+  for (const key of ['toolMs', 'physicalMs']) {
+    const stat = byActivity.all?.[key];
+    gate(key, inputComplete && stat?.n, stat?.p95 < 100 && perCase.every(c => !c[key] || c[key].p95 < 100));
+  }
+  const accounts = [session.responseAccounting, session.firstVisibleAccounting];
+  const inputLoss = accounts.some(a => a?.lost || a?.unexplained || a?.lostCommands || a?.unexplainedCommands);
+  gate('wallRevision', staleWall || wallsCompared && wallsCompared === activeFrames, staleWall === 0);
+  gate('inputs', inputLoss || lostCommands || unexplainedCommands || accounts.every(a => a?.n > 0 && a.n === trace.inputs?.length && Number.isInteger(a.unexplainedCommands)),
+    accounted && !lostCommands && !unexplainedCommands && accounts.every(a => a?.lost === 0 && !a.lostCommands && a.unexplained === 0 && a.unexplainedCommands === 0));
+  gate('backlog', typeof session.backlog?.growing === 'boolean', !session.backlog?.growing);
+  gate('resolution', Array.isArray(trace.reduced), !trace.reduced?.some(t => inRanges(t, spans)));
+  const footprint = sessionFootprint(session, caseSpans);
+  const peakKnown = footprint.peakBoundMiB !== null && footprint.peakBoundMiB <= 8192;
+  gate('peakFootprint', peakKnown || footprint.peakMiB > 8192, footprint.peakMiB <= 8192);
+  gate('retainedGrowth', footprint.ready, footprint.within);
+  const softFallbacks = session.ends?.map(e => e.summary?.softFallbackTicks ?? e.summary?.softFallbacks) ?? [];
+  const engineWalls = session.ends?.map(e => e.summary?.engineWall) ?? [];
+  const refused = session.ends?.reduce((n,e) => n + (e.summary?.wallRefusals ?? 0), 0);
+  gate('fallback', fallbacks || localWalls || refused || softFallbacks.some(n => n>0) || engineWalls.includes(false) ||
+    complete && softFallbacks.every(Number.isInteger) && engineWalls.every(v => v === true) && typeof trace.latency?.bands?.[Symbol.iterator] === 'function' && session.ends.every(e => Number.isInteger(e.summary?.wallRefusals)),
+    !fallbacks && !localWalls && !refused && !engineWalls.includes(false) && softFallbacks.every(n => !n));
+  // The programme may be a short diagnostic. Never infer an endurance pass
+  // from average duration across resets or from four different processes.
+  const durationS = perCase.map(c => c.activeS);
+  const resets = session.resets ?? [];
+  const timedResets = session.resetCycles?.[0]?.warmUp ? resets.slice(1) : resets;
+  const restored = r => r.visible?.baseline && r.replyStateId && r.replyStateId === r.baselineStateId;
+  const goodResets = resets.every(restored) && timedResets.every(r =>
+    Number.isFinite(r.visibleMs) && r.visibleMs >= 0 && r.visibleMs <= 2000);
+  if (timedResets.length) gate('resetVisible', timedResets.every(r => Number.isFinite(r.visibleMs)), goodResets);
+  if (session.resetCycles?.length) gate('resetGrowth', footprint.resets.ready, footprint.resets.within && !session.resetStillRising);
+  const status = (cases, n) => {
+    if (durationS.length !== n || episodes.length !== n || resets.length !== n-1 || !casesMatch || !cases) return 'NOT MEASURED';
+    if (!timing) return 'NOT MEASURED';
+    if (!goodResets || Object.values(gates).includes('FAIL')) return 'FAIL';
+    const origins = episodes.every((e,i) => perCase[i].toolMs?.n && perCase[i].physicalMs?.n && perCase[i].ticksPerSecond && perCase[i].completedFps &&
+      coverage[i].clock.source === 'native bracket' && (e.commands ?? []).every(c => c.eventTimed));
+    const covered = perCase.every(c => Object.values(c.programme).every(Boolean));
+    return session.size?.[0] === 1050 && session.size?.[1] === 720 && machine && origins && covered &&
+      session.windowShown === false && session.record === false && session.indicative === false &&
+      Object.values(gates).every(v => v === 'PASS') ? 'PASS' : 'NOT MEASURED';
+  };
+  const fourCases = status(durationS.every(t => t >= 1800), 4);
+  const endurance = {durationS, single: fourCases === 'PASS' ? 'PASS' : status(durationS[0] >= 1800, 1),
+    fourCases,
+    tenResets: !footprint.resets.ready || !machine || !timing || !session.completed || session.record !== false ||
+      session.indicative !== false || session.windowShown !== false || session.size?.join('x') !== '1050x720'
+      ? 'NOT MEASURED' : resets.length === 11 && goodResets && footprint.resets.within && !session.resetStillRising ? 'PASS' : 'FAIL'};
+  return {gates, breaches, endurance, machineMeasured:machine, indicative:!!session.indicative || loaded, footprint, softFallbacks, engineWalls, wallBuilds, localWalls, spans, activeSeconds: rangesLength(spans) / 1000, ticksPerSecond: range(ticks), completedFps: range(gpu),
+    worstP95: Object.fromEntries(Object.entries(series).map(([key,samples])=>[key,worstP95(samples,spans)])),
+    worst: {minTickAt: ticks?.minAt, maxTickAt: ticks?.maxAt, minFpsAt: gpu?.minAt},
+    tickMs: tick ? {n: tick.n, median: tick.p50, p95: tick.p95, max: tick.max} : null,
+    coverage, complete, fencesComplete, inputComplete, activeInputs:events.length, groupedCommands:sent.size, untimedInputs:untimed.size,
+    byActivity, perCase, casesMatch, staleFrames, activeFrames, staleWall, wallsCompared, olderDeliveredWall, deliveredCompared, commands, lostCommands, unexplainedCommands, unknownFieldAge, fallbacks, unlinkedResponses: links.filter(l => !l.linked).length,
+    tickOver25Ms: all.tickMs?.filter(v => v > 25).length ?? null,
+    gpuGapsOverOneFrame: all.gpuGapMs?.filter(v => v > 1000 / 30).length ?? null,
+    toolAtLeast100Ms: all.toolMs?.filter(v => v >= 100).length ?? null,
+    physicalAtLeast100Ms: all.physicalMs?.filter(v => v >= 100).length ?? null,
+    reducedFrames: trace.reduced?.filter(t => inRanges(t, spans)).length ?? null,
+    presentation: 'NOT MEASURED', worstDisplayGapMs: 'NOT MEASURED'};
+}
+
+/** Diagnostic buckets for backlog trends. Ten-second windows from `start` to `end`; `labelOf(range)` names the phase that covers most of a window. */
 function sessionWindows(data, start, end, excluded = [], labelOf = () => null, windowMs = SESSION_WINDOW_MS) {
   const out = [];
   for (let a = start, index = 0; a < end; a += windowMs, index++) {
@@ -445,7 +879,11 @@ function backlogTrend(windows, {slopeLimitTicksPerMin = 1, riseLimitTicks = 2} =
   const mean = list => list.reduce((a, w) => a + w.owedTicks.mean, 0) / list.length;
   const rise = mean(rows.slice(-third)) - mean(rows.slice(0, third));
   return {windows: rows.length, slopeTicksPerMin: round(fit?.slope ?? null), riseTicks: round(rise),
-    growing: !!fit && fit.slope > slopeLimitTicksPerMin && rise > riseLimitTicks};
+    // An abrupt, bounded step alone is not a sustained trend. Also check
+    // the two halves so a steady short climb cannot hide behind a small rise.
+    growing: !fit ? null : rise > riseLimitTicks || fit.slope > slopeLimitTicksPerMin &&
+      [rows.slice(0, Math.ceil(rows.length / 2)), rows.slice(Math.floor(rows.length / 2))].every(part =>
+        part.at(-1).owedTicks.mean > part[0].owedTicks.mean)};
 }
 
 /** Least-squares slope and Pearson r of y on x. */
@@ -461,12 +899,15 @@ function leastSquares(rows) {
 /** MiB per minute of each process kind over the session, leaving out the first `excludeMs` after `start`. `samples`: {at, renderer, gpu, main, sidecar}.
  * `lowPointMs` fits only the lowest sample of each such window: a process with a garbage collector climbs until it collects, so what it
  * retains is the trend of the low points between collections, not of the climb a sample happens to fall on. */
-function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys = ['renderer', 'gpu', 'main', 'sidecar']} = {}) {
-  const rows = samples.filter(s => s.at >= start + excludeMs);
+function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys = ['renderer', 'gpu', 'main', 'sidecar', 'utility']} = {}) {
+  const rows = samples.filter(s => s.at >= start + excludeMs).sort((a,b) => a.at-b.at);
   const spanS = rows.length > 1 ? (rows.at(-1).at - rows[0].at) / 1000 : 0;
-  return {spanS: round(spanS), samples: rows.length, ...Object.fromEntries(keys.map(key => {
+  return {spanS, samples: rows.length, ...Object.fromEntries(keys.map(key => {
     let points = rows.filter(s => Number.isFinite(s[key]));
-    if (lowPointMs) {
+    const peakMiB = points.reduce((peak, s) => Math.max(peak, s[key]), -Infinity);
+    const raw = leastSquares(points.map(s => [(s.at - start) / 60000, s[key]]));
+    const endpoint = points.length < 2 ? null : 60000 * (points.at(-1)[key] - points[0][key]) / (points.at(-1).at - points[0].at);
+    if (lowPointMs && rows.length) {
       const lowest = new Map(), window = s => Math.floor((s.at - rows[0].at) / lowPointMs);
       for (const s of points) if (!(lowest.get(window(s))?.[key] <= s[key])) lowest.set(window(s), s);
       // A last window the run cut short can hold a single sample at the top of a climb: only complete windows count.
@@ -474,12 +915,13 @@ function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys =
       points = [...lowest].filter(([i]) => i < complete).map(([, s]) => s);
     }
     const fit = leastSquares(points.map(s => [(s.at - start) / 60000, s[key]]));
-    return [key, fit ? {slopeMiBPerMin: round(fit.slope), r: round(fit.r), startMiB: round(points[0][key]), endMiB: round(points.at(-1)[key]),
-      peakMiB: round(Math.max(...points.map(s => s[key])))} : null];
+    return [key, fit ? {slopeMiBPerMin: fit.slope, r: round(fit.r), startMiB: round(points[0][key]), endMiB: round(points.at(-1)[key]),
+      peakMiB, rawSlopeMiBPerMin: raw.slope, endpointMiBPerMin: endpoint,
+      fitSpanS: (points.at(-1).at - points[0].at) / 1000} : null];
   }))};
 }
 
 module.exports = {installLiveRenderTrace, resetLiveRenderTrace, takeLiveRenderTrace, summarizeLiveRender, classifyInputs,
   inputLatency, sampleMemory, summarizeMemory, trialSchedule, quantile, stats, shaft,
   SESSION_RATE_HZ, SESSION_WINDOW_MS, INPUT_CLASSES, mergeRanges, subtractRanges, rangesLength, sessionRangeMetrics, sessionWindows,
-  sessionPhaseMetrics, sessionThirds, backlogTrend, leastSquares, memorySlopes};
+  sessionPhaseMetrics, sessionThirds, backlogTrend, leastSquares, memorySlopes, activeWindows, slidingRates, worstP95, sessionFootprint};
