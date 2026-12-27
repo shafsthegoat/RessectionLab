@@ -79,3 +79,55 @@ test('a stop turns the pass, the picture keeps the tip short of hard tissue, and
   assert.equal(refused.log.filter(row => row.code === 'KeyS' && row.down).length, 3);
   assert.equal(refused.held.size, 0);
 });
+
+test('a stopped step across lifts the key that went down, and a refusal during a step ends the pass with the pedal up', async () => {
+  // The tip cannot go up: the step across stops.
+  const blocked = field(), key = blocked.p.key, after = [];
+  let ups = 0;
+  blocked.p.card = async (_, what) => {
+    if (what === 'tool change stopped') return null;
+    if (what === 'depth') return blocked.held.has('ArrowUp') ? 'Touching · stopped on something stiff · 0.50 N' : 'Touching';
+    return 'Removed about 9 mm³: tumour.';
+  };
+  blocked.p.key = async (code, down) => { await key(code, down); if (code === 'ArrowUp' && down) ups++; after.push([...blocked.held]); };
+  await sweepCut(blocked.p, {ms: 4000});
+  assert.ok(ups > 0);
+  assert.ok(after.every(held => !(held.includes('ArrowUp') && held.includes('ArrowDown'))), 'no key is left down beside its opposite');
+  assert.equal(blocked.held.size, 0);
+  // The card refuses as soon as a step across begins: nothing more is pressed under power.
+  const refused = field(), press = refused.p.key;
+  let stepping = false;
+  refused.p.card = async (_, what) => what === 'tool change stopped' ? stepping ? 'Cannot cut here: a vessel blocks the cutter.' : null : what === 'depth' ? 'Touching' : null;
+  refused.p.key = async (code, down) => { if (code === 'ArrowUp' && down) stepping = true; await press(code, down); };
+  const result = await sweepCut(refused.p, {ms: 6000, again: async () => false});
+  assert.match(result.rows[0].ended, /^refused: Cannot cut/);
+  const downs = refused.log.filter(row => row.down).map(row => row.code);
+  assert.deepEqual(downs.slice(downs.indexOf('ArrowUp') + 1), ['KeyS'], 'only the draw back follows');
+  assert.equal(refused.held.size, 0);
+});
+
+test('the pedal is not pressed where the picture shows no clear way, and its time is that of the key alone', async () => {
+  const shut = field();
+  shut.p.clear = async () => false;
+  const none = await sweepCut(shut.p, {ms: 2000});
+  assert.equal(shut.log.some(row => row.code === 'Space' && row.down), false);
+  assert.deepEqual([none.rows[0].ended, none.rows[0].seconds], ['no clear way to either side', 0]);
+  // A slow view read before the press is not pedal time.
+  const slow = field(), view = slow.p.view;
+  let down = null, up = null;
+  const key = slow.p.key;
+  slow.p.view = async () => { await slow.p.delay_(5000); return view(); };
+  slow.p.key = async (code, isDown) => { if (code === 'Space') { const t = await slow.p.now(); if (isDown) down = t; else up ??= t; } await key(code, isDown); };
+  const result = await sweepCut(slow.p, {ms: 3000});
+  assert.ok(Math.abs(result.rows[0].seconds * 1000 - (up - down)) < 20, `${result.rows[0].seconds} ${up - down}`);
+});
+
+test('the way ahead is looked at again as the tip goes: what comes into view stops the pass short', async () => {
+  const f = field();
+  let seenHard = false;
+  f.p.clear = async point => !(seenHard && point[0] > 2);
+  const delay = f.p.delay_, reached = [];
+  f.p.delay_ = async ms => { await delay(ms); reached.push(f.position()[0]); if (f.position()[0] >= 1) seenHard = true; };
+  await sweepCut(f.p, {ms: 3000});
+  assert.ok(Math.max(...reached) <= 2, `${Math.max(...reached)}`);
+});
