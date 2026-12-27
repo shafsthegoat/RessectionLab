@@ -4,6 +4,7 @@
 const {loadavg} = require('node:os');
 const {shaft} = require('./live-scenario.cjs');
 const twoHandLib = require('./live-sandbox-two-hand.cjs'), {twoHandRecord, twoHandRound} = twoHandLib;
+const {warmedUp, resetMemory} = require('./live-sandbox-memory.cjs');
 const {sweepCut} = require('./live-sandbox-sweep.cjs');
 const {sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
@@ -2290,24 +2291,6 @@ async function sandboxSession(ctx) {
   // Warm: the footprint has stopped rising, the median of the last five Resets no higher than that of the five before. 17 at most fit in a
   // session with the twenty; a run still rising then says so. Fewer than ten Resets are a diagnostic and take one to warm up.
   const MOST_WARM_UPS = 17;
-  const median = v => { v.sort((a, b) => a - b); return (v[(v.length - 1) >> 1] + v[v.length >> 1]) / 2; };
-  const warmedUp = (rows, count) => {
-    const all = rows.slice(-10).map(r => r.lowest.all);
-    return count < 10 || (all.length === 10 && median(all.slice(5)) <= median(all.slice(0, 5)));
-  };
-  // Growth over ten Resets, from all the counted ones: least squares through each one's lowest at rest, and its standard error. Beside it the
-  // largest rise over ten consecutive ones, the last less the last warm-up, and the median of the second half less that of the first. On a level
-  // footprint a line through only ten Resets reads -55 to +134.
-  const growthOf = (warm, rows) => Object.fromEntries(Object.keys(warm).map(key => {
-    const v = rows.map(r => r.lowest[key]), n = v.length, mid = (n - 1) / 2, mean = v.reduce((a, y) => a + y, 0) / n;
-    const spread = v.reduce((a, _, x) => a + (x - mid) ** 2, 0), slope = v.reduce((a, y, x) => a + (x - mid) * y, 0) / spread;
-    const error = Math.sqrt(v.reduce((a, y, x) => a + (y - mean - slope * (x - mid)) ** 2, 0) / (n - 2) / spread);
-    return [key, Object.fromEntries(Object.entries({perTen: 10 * slope, error: 10 * error,
-      worstTen: n > 10 ? Math.max(...v.slice(10).map((y, i) => y - v[i])) : NaN, endLessStart: v.at(-1) - warm[key],
-      halves: median(v.slice(n >> 1)) - median(v.slice(0, n >> 1))}).map(([name, value]) => [name, Math.round(value * 10) / 10]))];
-  }));
-  // The gate: at most 100 MiB over ten warmed Resets. The counted ones show whether the footprint still rises; the warm-up's flag is printed beside it.
-  const resetVerdict = ({perTen, error, worstTen}) => perTen + 2 * error <= 100 && worstTen <= 100 ? 'PASS' : perTen - 2 * error > 100 ? 'FAIL' : 'NOT DECIDED';
   // Sampling every process synchronously stopped the Electron relay
   // (including install credits) for the full duration of each sample.
   const footprint = require('node:util').promisify(require('node:child_process').execFile);
@@ -2330,7 +2313,8 @@ async function sandboxSession(ctx) {
     for (const proc of p.app) add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
     for (const pid of p.sidecar) add('sidecar', pid);
     const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
-    return {...rounded, processes, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
+    return {...rounded, processes, // A sum that leaves a process out is no sum: null unless every one was read.
+      sumMiB: Object.keys(processes).length && Object.values(processes).every(v => v !== null) ? Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10 : null};
   };
   // Physical footprint (macOS proc_pid_rusage, the owner's gate: app plus engine) of every process, at the start, every 10 s and at the end.
   out.footprints = [];
@@ -2397,11 +2381,14 @@ async function sandboxSession(ctx) {
       note('reset-cycle', i, row.error ?? `visible ${Math.round(row.resetToVisibleMs)} ms, footprint ${row.footprint.sumMiB} MiB`);
       persist(out);
     }
-    out.resetGrowthMiB = growthOf(warm.lowest, out.resetCycles.slice(-count));
-    const {perTen, error, worstTen, endLessStart, halves} = out.resetGrowthMiB.all;
-    out.resetVerdict = resetVerdict(out.resetGrowthMiB.all);
-    note(`${out.resetVerdict} reset memory: ${perTen} ± ${error} MiB over ten Resets, worst ten ${worstTen} (gate 100, the first at two errors), from ${count} after ${out.resetWarmUps} to warm up${out.resetStillRising ? ' (STILL RISING)' : ''}; last less warm-up ${endLessStart}, medians of the halves ${halves}`);
-    for (const [key, growth] of Object.entries(out.resetGrowthMiB)) note('reset memory', key, growth);
+    const memory = resetMemory(warm, out.resetCycles.slice(-count));
+    out.resetVerdict = memory.verdict;
+    out.resetGrowthMiB = memory.growth;
+    if (memory.growth) {
+      const {perTen, error, worstTen, endLessStart, halves} = memory.growth.all;
+      note(`${memory.verdict} reset memory: ${perTen} ± ${error} MiB over ten Resets, worst ten ${worstTen} (gate 100, the first at two errors), from ${count} after ${out.resetWarmUps} to warm up${out.resetStillRising ? ' (STILL RISING)' : ''}; last less warm-up ${endLessStart}, medians of the halves ${halves}`);
+      for (const [key, growth] of Object.entries(memory.growth)) note('reset memory', key, growth);
+    } else note(`NOT MEASURED reset memory: the footprint of ${memory.unread} of ${count + 1} counted Resets was not read`);
   };
 
   // ---- both hands: rounds, and cases of them with an ordinary Reset between ----
