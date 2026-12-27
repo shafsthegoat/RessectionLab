@@ -1801,6 +1801,10 @@ async function sandboxSession(ctx) {
     const recover = process.argv.includes('--recover');
     const basal = process.argv.includes('--free-first');
     const supportCut = process.argv.includes('--under-load');
+    // --lump HX,HY,LAPS,DZ,OPEN,GRAB[,OX,OY]: cut first. A square trench HX x HY mm either side of the pointed place in the picture's axes,
+    // LAPS laps DZ mm apart, then forceps OPEN mm wide over the lump and G, whose own 4 mm stroke ends GRAB mm below the pointed surface.
+    const lump = process.argv.includes('--lump') ? process.argv[process.argv.indexOf('--lump') + 1].split(',').map(Number) : null;
+    if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
     let framing = 0, retries = 0;
     let working = 'right';
@@ -1855,6 +1859,7 @@ async function sandboxSession(ctx) {
     };
     await mark('start');
     await move('KeyS', 9);
+    await move('ArrowRight', 5);   // the idle cutter's shaft lies over the entry pixel: aside before looking at the tissue
     // Anatomy rays exclude instruments and text. Check the composited screen first, including at
     // ordinary pointed Bring after the tray exchange. Never accept steel, dark occlusion or a tag.
     const visiblePixel = async (point, name, entry = false) => {
@@ -1978,7 +1983,57 @@ async function sandboxSession(ctx) {
         }
         log.id=requestAnimationFrame(watch)
       }watch()})()`);
+    /** Cut a lump round, then take it. Every step is decided from the drawn tip, the pointed surface and the card's words. */
+    const cutFirst = async ([hx, hy, laps, dz, open, grab, ox = 0, oy = 0]) => {
+      await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5);
+      await press('right hand');
+      const ring = [[-hx, hy], [hx, hy], [hx, -hy], [-hx, -hy], [-hx, hy]];
+      await aim(...ring[0], -1);
+      await mark('approach');
+      report.laps = [];
+      for (let lap = 1; lap <= laps; lap++) {
+        const row = {lap, corners: 0, stopped: null};
+        await power(true);
+        try {
+          await sleep(400);
+          for (const [a, b] of ring) {
+            await aim(a, b, lap * dz);
+            if (await refused()) { row.stopped = await words(); break; }
+            row.corners++;
+          }
+        } catch (error) {
+          if (!/^Card refused/.test(error.message)) throw error;
+          row.stopped = await words();
+        } finally { await power(false); }
+        report.laps.push(row);
+        await mark('trench-' + lap);
+        if (row.stopped) {   // the card names what stopped the tip: power stays off until it no longer does
+          await move('KeyS', 2);
+          if (await refused()) throw Error('The card still names the stop after backing off');
+        }
+      }
+      await move('KeyS', laps * dz + 7);
+      await mark('trenched');
+      await trayExchange('right', 'tumor_forceps');
+      point = await visiblePixel(pixelOf(cam, centre), 'bring', true);
+      const brought = await bringAt('right', point);
+      await mark('bring');
+      if (!brought.ok) throw Error(brought.stopped ?? 'Bring failed');
+      await move('KeyS', 3);
+      await ctx.number('Jaw opening · mm', open);
+      await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+      await aim(ox, oy, Math.min(-1, grab - 4));
+      await mark('open-jaws');
+      if (await refused()) throw Error('The card names a stop before the grasp');
+      if (grab > 3) { await aim(ox, oy, grab - 4); await mark('jaws'); }
+      await holdKey('KeyG', 100); await sleep(2900);
+      await mark('grasp');
+      if (!(await tip())?.held) throw Error('Card shows no grip');
+      await move('KeyS', 2); await mark('loaded');
+    };
     try {
+      if (lump) await cutFirst(lump);
+      else {
       if (!process.argv.includes('--grip-only')) {
         await ctx.number("CUSA amplitude fraction", .5); await ctx.number("CUSA vacuum fraction", .5);
         await press("right hand");
@@ -2157,8 +2212,9 @@ async function sandboxSession(ctx) {
           await releaseAll(); await clearHand('left'); await takeHand('right'); working = 'right';
         }
       }
+      }
       if ((await tip())?.held) { await move('KeyS', 4); await mark('pull'); }
-      if (recover && !(await tip())?.held) await regrasp();
+      if (recover && !lump && !(await tip())?.held) await regrasp();
       if (!(await tip())?.held) throw Error('Grip lost under load');
       if (process.argv.includes('--grip-only') || (process.argv.includes('--test-pull') && !process.argv.includes('--under-load'))) {
         await holdKey('KeyG', 100); await mark('release-test'); return;
@@ -2184,6 +2240,7 @@ async function sandboxSession(ctx) {
             if (rise(await tip()) < 22) throw Error('Gripping but unable to raise the tip clear');
             break;
           }
+          if (lump) throw Error('Grip lost in withdrawal');
           await regrasp();
         }
       } else {
