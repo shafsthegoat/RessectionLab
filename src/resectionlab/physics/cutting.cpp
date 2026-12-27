@@ -283,6 +283,8 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         }
     }
     for (const auto& entry : scene_->instruments()) {
+        const double closing = number(entry.numbers, "closingEdgeRevision", 1.);
+        if (closing != 1. && closing != 2.) invalid("closingEdgeRevision of " + entry.id);
         if (!(edge_radius(&entry) > 0.)) invalid("edgeRadiusMm of " + entry.id);
         const double angle = number(entry.numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG);
         if (!(angle > 0. && angle < 180.)) invalid("edgeIncludedAngleDeg of " + entry.id);
@@ -887,6 +889,79 @@ void Cutting::blunt_edges(World& world, int slot) {
     }
 }
 
+// Query the current sub-sample centres and then the retained mask in the reference frame.
+// The older translating edge indexes only displaced centres and falls back to the rest grid.
+// Closing revision 2 also indexes stationary active centres. A query with no nearby active
+// sample sees an empty site where a sheet has moved away. Static barriers keep priority.
+struct Cutting::EdgeProbe {
+    enum class Frame { Static, Displaced, Current };
+    const Cutting& cutting;
+    const MaterialGrid& grid;
+    const std::vector<Point>& points;
+    const Frame frame;
+    const double bin, radius2;
+    const int span;
+    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> buckets;
+    std::unordered_set<std::int64_t> softCells;
+    std::vector<Vec3> displacement;
+    Vec3 lo{INF, INF, INF}, hi{-INF, -INF, -INF};
+
+    std::uint64_t key(Vec3 q) const {
+        const auto ix = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.x / bin)) + (1 << 20));
+        const auto iy = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.y / bin)) + (1 << 20));
+        const auto iz = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.z / bin)) + (1 << 20));
+        return (ix << 42) | (iy << 21) | iz;
+    }
+
+    EdgeProbe(const Cutting& c, const MaterialGrid& g, const std::vector<Point>& p, double hs, Frame f)
+        : cutting(c), grid(g), points(p), frame(f), bin(c.fineBuckets_ ? hs : 2. * hs),
+          radius2(4. * hs * hs), span(c.fineBuckets_ ? 2 : 1) {
+        if (frame == Frame::Static) return;
+        displacement.resize(points.size());
+        for (std::size_t n = 0; n < points.size(); ++n) {
+            const auto& pt = points[n];
+            if (!pt.soft) continue;
+            softCells.insert(pt.cell);
+            displacement[n] = pt.p - grid.sample_centre(pt.cell, pt.sub);
+            if (frame == Frame::Displaced && !(norm(displacement[n]) > 1e-9)) continue;
+            buckets[key(pt.p)].push_back(static_cast<std::uint32_t>(n));
+            lo = {std::min(lo.x,pt.p.x), std::min(lo.y,pt.p.y), std::min(lo.z,pt.p.z)};
+            hi = {std::max(hi.x,pt.p.x), std::max(hi.y,pt.p.y), std::max(hi.z,pt.p.z)};
+        }
+    }
+
+    bool locate(Vec3 q, std::int64_t& cell, int& sub) const {
+        const bool hit = cutting.lookup(grid, q, &cell, &sub);
+        if (frame == Frame::Static || (hit && !softCells.count(cell))) return hit;
+        if (buckets.empty() || (!cutting.fineBuckets_ &&
+            (q.x < lo.x-bin || q.x > hi.x+bin || q.y < lo.y-bin || q.y > hi.y+bin ||
+             q.z < lo.z-bin || q.z > hi.z+bin))) return frame == Frame::Displaced && hit;
+        double best = radius2;
+        std::int64_t found = -1;
+        const auto base = key(q);
+        for (int dx = -span; dx <= span; ++dx)
+            for (int dy = -span; dy <= span; ++dy)
+                for (int dz = -span; dz <= span; ++dz) {
+                    const auto kk = base + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
+                                    (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
+                                    static_cast<std::uint64_t>(static_cast<std::int64_t>(dz));
+                    const auto it = buckets.find(kk);
+                    if (it == buckets.end()) continue;
+                    for (const auto n : it->second) {
+                        const Vec3 d = points[n].p - q;
+                        const double dd = dot(d, d);
+                        if (dd < best || (dd == best && static_cast<std::int64_t>(n) < found)) {
+                            best = dd;
+                            found = n;
+                        }
+                    }
+                }
+        if (found < 0) return frame == Frame::Displaced && hit;
+        if (!cutting.lookup(grid, q - displacement[static_cast<std::size_t>(found)], &cell, &sub)) return false;
+        return frame == Frame::Displaced || softCells.count(cell);
+    }
+};
+
 void Cutting::sharp_edges(World& world, int slot) {
     const auto* contact = world.find<Contact>();
     const auto& grid = *world.find<MaterialGrid>();
@@ -957,70 +1032,15 @@ void Cutting::sharp_edges(World& world, int slot) {
     const auto points = gather(world, segments, radius + 2. * hs + MAX_ADVANCE_MM);
     timing_.candidates += static_cast<std::int64_t>(points.size());
     if (points.empty()) return;
-    // Soft-active samples by current position (a probe near one reads the lattice at its rest position).
-    std::vector<std::size_t> moved;
-    std::vector<Vec3> displacement(points.size());
-    for (std::size_t n = 0; n < points.size(); ++n) {
-        displacement[n] = points[n].p - grid.sample_centre(points[n].cell, points[n].sub);
-        if (norm(displacement[n]) > 1e-9) moved.push_back(n);
-    }
-    std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> buckets;
-    // Only centres strictly within 2 hs can win. Use that as the bin width, so 27 probes cover the
-    // search instead of 125. Keep the same distance calculation and original sample index on ties.
-    const double bin = fineBuckets_ ? hs : 2. * hs;
-    const int span = fineBuckets_ ? 2 : 1;
-    auto key = [&](Vec3 q) {
-        const auto ix = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.x / bin)) + (1 << 20));
-        const auto iy = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.y / bin)) + (1 << 20));
-        const auto iz = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.z / bin)) + (1 << 20));
-        return (ix << 42) | (iy << 21) | iz;
-    };
-    Vec3 lo{INF, INF, INF}, hi{-INF, -INF, -INF};
-    for (const auto n : moved) {
-        const auto p = points[n].p;
-        buckets[key(p)].push_back(static_cast<std::uint32_t>(n));
-        lo = {std::min(lo.x,p.x), std::min(lo.y,p.y), std::min(lo.z,p.z)};
-        hi = {std::max(hi.x,p.x), std::max(hi.y,p.y), std::max(hi.z,p.z)};
-    }
+    const EdgeProbe probe(*this, grid, points, hs, EdgeProbe::Frame::Displaced);
     std::unordered_set<std::uint64_t> cleared;   // cell * 64 + sub, this tick
-    std::unordered_set<std::int64_t> softCells;
-    for (const auto& pt : points)
-        if (pt.soft) softCells.insert(pt.cell);
-    bool onSoft = false;   // an edge row lies on soft-active tissue (the contact family's admittance moves the tool)
-    auto rest_of = [&](Vec3 q) {
-        if (moved.empty()) return q;
-        if (!fineBuckets_ && (q.x < lo.x-bin || q.x > hi.x+bin || q.y < lo.y-bin || q.y > hi.y+bin ||
-                              q.z < lo.z-bin || q.z > hi.z+bin)) return q;
-        double best = 4. * hs * hs;
-        std::int64_t found = -1;
-        const auto base = key(q);
-        for (int dx = -span; dx <= span; ++dx)
-            for (int dy = -span; dy <= span; ++dy)
-                for (int dz = -span; dz <= span; ++dz) {
-                    const auto kk = base + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
-                                    (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
-                                    static_cast<std::uint64_t>(static_cast<std::int64_t>(dz));
-                    const auto it = buckets.find(kk);
-                    if (it == buckets.end()) continue;
-                    for (const auto n : it->second) {
-                        const Vec3 d = points[n].p - q;
-                        const double dd = dot(d, d);
-                        if (dd < best || (dd == best && static_cast<std::int64_t>(n) < found)) {
-                            best = dd;
-                            found = n;
-                        }
-                    }
-                }
-        return found < 0 ? q : q - displacement[static_cast<std::size_t>(found)];
-    };
+    bool onSoft = false;   // contact admittance moves the tool on active tissue
     auto material = [&](Vec3 q) -> std::uint16_t {
         std::int64_t cell;
         int sub;
-        // A moving neighbour cannot displace a static interface in the inverse map.
-        if ((!lookup(grid, q, &cell, &sub) || softCells.count(cell)) &&
-            !lookup(grid, rest_of(q), &cell, &sub)) return 0;
+        if (!probe.locate(q, cell, sub)) return 0;
         if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
-        if (softCells.count(cell)) onSoft = true;
+        if (probe.softCells.count(cell)) onSoft = true;
         return grid.label(cell);
     };
     auto flank = [&](Vec3 q) {
@@ -1189,11 +1209,13 @@ void Cutting::closing_jaws(World& world, int slot) {
     }
     const auto points = gather(world, segments, radius + 2. * hs + travel);
     timing_.candidates += static_cast<std::int64_t>(points.size());
+    const bool current = entry && number(entry->numbers, "closingEdgeRevision", 1.) == 2.;
+    const EdgeProbe probe(*this, grid, points, hs, current ? EdgeProbe::Frame::Current : EdgeProbe::Frame::Static);
     std::unordered_set<std::uint64_t> cleared;
     auto material = [&](Vec3 q) -> std::uint16_t {
         std::int64_t cell;
         int sub;
-        if (!lookup(grid, q, &cell, &sub)) return 0;
+        if (!probe.locate(q, cell, sub)) return 0;
         if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
         return grid.label(cell);
     };

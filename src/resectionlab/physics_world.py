@@ -210,6 +210,11 @@ def _instrument_input(engine, name, tool):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):
             entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
+            closing = os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')
+            if closing not in ('1', '2'):
+                raise ValueError('RESECTIONLAB_NATIVE_CLOSING_EDGE must be 1 or 2')
+            if closing == '2':
+                entry['closingEdgeRevision'] = 2
     return entry
 
 

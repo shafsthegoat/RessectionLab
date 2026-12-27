@@ -199,6 +199,7 @@ private:
     bool fineBuckets_ = false;    // cutting-fine-buckets: original 5 x 5 x 5 moving-sample search
     bool perRowPuncture_ = false;
     bool fullBridgeFlood_ = false;
+    struct EdgeProbe;  // inverse map shared by translating blades and closing jaws
     struct Point {
         std::int64_t cell = 0;
         int sub = 0;
