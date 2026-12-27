@@ -188,7 +188,7 @@ public:
     bool stepped() const { return advanced_; }
     bool touches_tool(int slot, std::uint32_t id) const;
     // The static cells (ascending) within ``margin`` of a body where it stands, overlapped ones included.
-    std::vector<std::int64_t> cells_touched(std::uint32_t id, double margin) const;
+    std::vector<std::int64_t> cells_touched(std::uint32_t id, double margin, const std::vector<std::int64_t>* among = nullptr) const;
     // Grip revision 1: the grip owns a free body's kinematic target until release. Preserve its release velocity.
     void set_gripped(std::uint32_t id, bool held) {
         auto& b = bodies_.at(id);
@@ -213,6 +213,11 @@ private:
         OrientedBox box;   // of a tissue piece's part
         bool valid = false;
         std::vector<std::size_t> cells;
+        // Of a tissue piece's part: a lower bound for each of ``cells`` with the part at ``box``, and the exact gaps at ``pose``.
+        struct Exact { bool known = false; double distance = 0.; Vec3 normal, point; };
+        std::vector<double> gaps;
+        std::vector<Exact> exact;
+        Pose pose;
     };
     // Within a tick only. Keys in tool order for this same pair of assemblies.
     std::map<std::pair<std::uint32_t,std::size_t>, std::vector<Neighbours>> toolNeighbours_;

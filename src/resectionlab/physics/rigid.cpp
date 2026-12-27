@@ -951,21 +951,30 @@ void Rigid::drive(std::uint32_t id, int slot, const GripDrive& grip) {
     drives_[{id,slot}] = grip;
 }
 
-std::vector<std::int64_t> Rigid::cells_touched(std::uint32_t id, double margin) const {
+// The cells whose static material lies within ``margin`` of the body: of ``among``, the first one alone; of all without it.
+std::vector<std::int64_t> Rigid::cells_touched(std::uint32_t id, double margin, const std::vector<std::int64_t>* among) const {
     const auto& a = body(id);
     const auto& grid = *world_.find<MaterialGrid>();
-    Index lo, hi;
-    anatomy_box(a,0.,lo,hi);
     std::vector<Solid> parts;
     for (const auto& part : a.parts) parts.push_back(posed_part(part,a.pose));
-    std::vector<std::int64_t> out;
-    for (auto cell : grid.cells_with_material(lo,hi)) {
-        if (grid.owner(cell)) continue;
-        for (const auto& y : voxel_parts(world_.scene(),grid,{{cell,grid.mask(cell)}}))
-            if (std::any_of(parts.begin(),parts.end(),[&](const auto& x) { return separation(x,y).distance <= margin; })) {
-                out.push_back(cell);
-                break;
-            }
+    std::vector<std::int64_t> cells, out;
+    if (!among) {
+        Index lo, hi;
+        anatomy_box(a,0.,lo,hi);
+        cells = grid.cells_with_material(lo,hi);
+    }
+    for (auto cell : among ? *among : cells) {
+        if (grid.owner(cell) || !grid.mask(cell)) continue;
+        const auto whole = voxel_parts(world_.scene(),grid,{{cell,GRID_FULL}});
+        std::vector<Solid> near;
+        for (const auto& x : parts) if (face_gap_bound(x,whole.front()) <= margin) near.push_back(x);
+        if (near.empty()) continue;
+        const auto solids = voxel_parts(world_.scene(),grid,{{cell,grid.mask(cell)}});
+        if (std::none_of(solids.begin(),solids.end(),[&](const auto& y) {
+                return std::any_of(near.begin(),near.end(),[&](const auto& x) { return separation(x,y).distance <= margin; });
+            })) continue;
+        out.push_back(cell);
+        if (among) break;
     }
     std::sort(out.begin(),out.end());
     return out;
@@ -1352,16 +1361,38 @@ void Rigid::collide(double remaining) {
                         if (!near.valid || cull+moved >= margin) {
                             near.box = x.box;
                             near.cells.clear();
-                            for (std::size_t k = 0; k < b.parts.size(); ++k)
-                                if (b.parts[k].kind != SolidKind::Box || standing_gap(x.box,b.parts[k].box) <= margin)
-                                    near.cells.push_back(k);
+                            near.gaps.clear();
+                            near.exact.clear();
+                            for (std::size_t k = 0; k < b.parts.size(); ++k) {
+                                const double gap = b.parts[k].kind == SolidKind::Box ? standing_gap(x.box,b.parts[k].box) : -1e300;
+                                if (gap > margin) continue;
+                                near.cells.push_back(k);
+                                near.gaps.push_back(gap);
+                            }
                             near.valid = true;
+                            moved = 0.;
+                        }
+                        // Several iterations look at one pose: impulses change the velocities only.
+                        const auto& p = a.pose;
+                        const auto& q = near.pose;
+                        if (near.exact.size() != near.cells.size() || any_nonzero(p.position-q.position) ||
+                            p.quaternion.x != q.quaternion.x || p.quaternion.y != q.quaternion.y ||
+                            p.quaternion.z != q.quaternion.z || p.quaternion.w != q.quaternion.w) {
+                            near.exact.assign(near.cells.size(),{});
+                            near.pose = a.pose;
                         }
                         work_.culled += b.parts.size()-near.cells.size();
-                        for (const auto k : near.cells) {
-                            const auto posed = posed_part(b.parts[k],b.pose);
-                            if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
-                            visit(separation(x,posed),mine,k);
+                        for (std::size_t n = 0; n < near.cells.size(); ++n) {
+                            if (near.gaps[n]-moved > cull) { ++work_.culled; continue; }
+                            const auto k = near.cells[n];
+                            auto& e = near.exact[n];
+                            if (!e.known) {
+                                const auto posed = posed_part(b.parts[k],b.pose);
+                                if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
+                                const auto g = separation(x,posed);
+                                e = {true,g.distance,g.normal,g.point};
+                            }
+                            visit({e.distance,e.normal,e.point},mine,k);
                         }
                     } else for (const auto& y : b.parts) {
                         const auto posed = posed_part(y,b.pose);
@@ -1962,8 +1993,7 @@ void Rigid::after_hands(World& world, double dt) {
     if (grid) for (const auto& [id,b] : bodies_) {
         const auto* bed = grid->bed(id);
         if (!bed || b.asleep) continue;
-        const auto touched = cells_touched(id,skin);
-        if (std::any_of(touched.begin(),touched.end(),[bed](auto cell) { return std::binary_search(bed->begin(),bed->end(),cell); })) continue;
+        if (!cells_touched(id,skin,bed).empty()) continue;
         grid->lay(id,{});
         anatomy_.erase(id);
     }
