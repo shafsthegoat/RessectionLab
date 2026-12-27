@@ -10,6 +10,7 @@ const WIDER_MM = 4;   // how much wider than asked a layer may grow while the si
 const SIDE = /at the side|against the shaft/;
 const OTHER = {ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft', ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp'};
 const removedMm3 = text => Number(/Removed about ([\d.]+) mm/.exec(text ?? '')?.[1] ?? 0);
+class Refused extends Error {}
 const stopN = text => Number(/stopped on [^·]*· ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
 const minus = (a, b) => a.map((v, i) => v - b[i]), along = (a, b) => a.reduce((s, v, i) => s + v * b[i], 0);
 
@@ -21,7 +22,14 @@ const minus = (a, b) => a.map((v, i) => v - b[i]), along = (a, b) => a.reduce((s
 async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, feedMm = 1, approachMs = 8000, again = null, pressed = null}) {
   const {key, delay_, guard, card, pose, now} = p;
   const rows = [], down = new Set();
-  const press = async code => { if (!down.has(code)) { down.add(code); await key(code, true); } };
+  const refusal = async () => { const text = await card('Right', 'tool change stopped'); return /^Cannot cut/.test(text ?? '') ? text : null; };
+  /** A key goes down only after the card has been read for a refusal: after one, nothing more is sent under power. */
+  const press = async code => {
+    if (down.has(code)) return;
+    const why = await refusal();
+    if (why) throw new Refused(why);
+    down.add(code); await key(code, true);
+  };
   const lift = async code => { if (down.delete(code)) await key(code, false); };
   const effect = () => card('Right', 'last effect');
   const began = await now();
@@ -35,6 +43,9 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
     const start = await now();
     let best = 0, moved = start, side = false;
     for (;;) {
+      // The refusal is read before anything else the card says and before the pass is called done.
+      const why = await refusal();
+      if (why) return {gone: best, side, stopped: why, refused: true};
       if (best >= mm) return {gone: best, side};
       guard();
       await delay_(60);
@@ -45,8 +56,6 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
       const depth = await card('Right', 'depth');
       side ||= SIDE.test(depth ?? '');
       if (t - start > 250 && stopN(depth) >= .1) return {gone: best, side, stopped: depth};
-      const refused = await card('Right', 'tool change stopped');
-      if (/^Cannot cut/.test(refused ?? '')) return {gone: best, side, stopped: refused, refused: true};
       if (t - moved > 500) return {gone: best, side, stopped: 'standing still'};
     }
   };
@@ -78,58 +87,63 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
       // steered. From here to the pedal's release a steering key stays down, and W goes down only beside one.
       let reach = await room(wayOf(side));
       if (reach < 1) { side = OTHER[side]; reach = await room(wayOf(side)); }
-      let from = await now();
-      if (reach < 1) row.ended = 'no clear way to either side';
-      else { await press(side); from = await now(); await press('Space'); }
-      while (!row.ended && await due(await now() - from)) {
-        guard();
-        const pass = await travel(view.right, reach ?? await room(wayOf(side)), wayOf(side));
-        reach = null;
-        row.passes++;
-        touched ||= pass.side;
-        const text = await effect();
-        if (text && text !== told) said = text;
-        if (pass.refused) { row.ended = 'refused: ' + pass.stopped; break; }
-        // Stopped at once both ways: this place gives no room to sweep.
-        stuck = pass.stopped && pass.gone < 1 ? stuck + 1 : 0;
-        if (stuck > 1) { row.ended = 'stopped both ways: ' + pass.stopped; break; }
-        const turn = OTHER[side];
-        if (++inLayer < count) {
-          const stepKey = await clearStep();
-          if (stepKey) {
-            await press(stepKey); await lift(side);
-            const step = await travel(view.up, stepMm, wayOf(stepKey));
-            touched ||= step.side;
-            if (step.refused) { row.ended = 'refused: ' + step.stopped; break; }
-            if (step.stopped) across = OTHER[across];
-            await press(turn); await lift(stepKey);   // the key that went down, not the one due next
-          } else { await press(turn); await lift(side); }
-        } else {
-          // Deeper only when nothing touched at the side through the layer; otherwise a wider one here.
-          if (touched) {
-            row.widened = (row.widened ?? 0) + 1;
-            if (width < widthMm + WIDER_MM) { width += 2; count++; }
-            await press(turn); await lift(side);
+      let from = await now(), pedalled = false;
+      try {
+        if (reach < 1) row.ended = 'no clear way to either side';
+        else { await press(side); from = await now(); await press('Space'); pedalled = true; }
+        while (!row.ended && await due(await now() - from)) {
+          guard();
+          const pass = await travel(view.right, reach ?? await room(wayOf(side)), wayOf(side));
+          reach = null;
+          row.passes++;
+          touched ||= pass.side;
+          const text = await effect();
+          if (text && text !== told) said = text;
+          if (pass.refused) { row.ended = 'refused: ' + pass.stopped; break; }
+          // Stopped at once both ways: this place gives no room to sweep.
+          stuck = pass.stopped && pass.gone < 1 ? stuck + 1 : 0;
+          if (stuck > 1) { row.ended = 'stopped both ways: ' + pass.stopped; break; }
+          const turn = OTHER[side];
+          if (++inLayer < count) {
+            const stepKey = await clearStep();
+            if (stepKey) {
+              await press(stepKey); await lift(side);
+              const step = await travel(view.up, stepMm, wayOf(stepKey));
+              touched ||= step.side;
+              if (step.refused) { row.ended = 'refused: ' + step.stopped; break; }
+              if (step.stopped) across = OTHER[across];
+              await press(turn); await lift(stepKey);   // the key that went down, not the one due next
+            } else { await press(turn); await lift(side); }
           } else {
-            await press('KeyW'); await lift(side);
-            const feed = await travel(p.axis(await pose('right')), feedMm);
-            await press(turn); await lift('KeyW');
-            if (feed.refused) { row.ended = 'refused: ' + feed.stopped; side = turn; break; }
+            // Deeper only when nothing touched at the side through the layer; otherwise a wider one here.
+            if (touched) {
+              row.widened = (row.widened ?? 0) + 1;
+              if (width < widthMm + WIDER_MM) { width += 2; count++; }
+              await press(turn); await lift(side);
+            } else {
+              await press('KeyW'); await lift(side);
+              const feed = await travel(p.axis(await pose('right')), feedMm);
+              if (feed.refused) { row.ended = 'refused: ' + feed.stopped; break; }   // read before the turn is pressed
+              await press(turn); await lift('KeyW');
+            }
+            inLayer = 0; touched = false;
+            across = OTHER[across];
+            const total = removedMm3(said);
+            if (total - counted < 1) row.ended = 'a layer removed nothing';
+            counted = total;
           }
-          inLayer = 0; touched = false;
-          across = OTHER[across];
-          const total = removedMm3(said);
-          if (total - counted < 1) row.ended = 'a layer removed nothing';
-          counted = total;
+          side = turn;
         }
-        side = turn;
+      } catch (error) {
+        if (!(error instanceof Refused)) throw error;
+        row.ended = 'refused: ' + error.message;
       }
       await lift('Space');
       const up = await now();
       for (const code of [...down]) await lift(code);
       const text = await effect();
       if (text && text !== told) said = text;
-      const downMs = row.ended === 'no clear way to either side' ? 0 : up - from;
+      const downMs = pedalled ? up - from : 0;
       pedalMs += downMs;
       Object.assign(row, {effect: said, seconds: downMs / 1000});
       rows.push(row);

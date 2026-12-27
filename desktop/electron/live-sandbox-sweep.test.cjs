@@ -80,6 +80,31 @@ test('a stop turns the pass, the picture keeps the tip short of hard tissue, and
   assert.equal(refused.held.size, 0);
 });
 
+test('after a refusal no key goes down under power: not the turn after a refused feed, not the pedal over one already standing', async () => {
+  // The card refuses as the feed goes in (AU-D1c).
+  const fed = field(), key = fed.p.key;
+  let feeding = false;
+  fed.p.card = async (_, what) => what === 'tool change stopped' ? feeding ? 'Cannot cut here: blocked' : null : what === 'depth' ? 'Touching' : null;
+  fed.p.key = async (code, down) => { if (code === 'KeyW' && down) feeding = true; await key(code, down); };
+  const result = await sweepCut(fed.p, {ms: 420, widthMm: 4, stepMm: 1, rows: 1, again: async () => false});
+  assert.match(result.rows[0].ended, /^refused: Cannot cut/);
+  assert.deepEqual(fed.log.slice(fed.log.findIndex(row => row.code === 'KeyW' && row.down) + 1).filter(row => row.down).map(row => row.code), ['KeyS'], 'only the draw back');
+  assert.equal(fed.held.size, 0);
+  // A refusal already on the card: neither a side key nor the pedal goes down.
+  const standing = field({refuse: true});
+  const none = await sweepCut(standing.p, {ms: 420, again: async () => false});
+  assert.deepEqual(standing.log.filter(row => row.down).map(row => row.code), ['KeyS']);
+  assert.equal(none.rows[0].seconds, 0);
+  // The same reading says stopped and refused: the refusal is the one acted on.
+  const both = field(), press = both.p.key;
+  let on = false;
+  both.p.card = async (_, what) => what === 'tool change stopped' ? on ? 'Cannot cut here: blocked' : null : what === 'depth' && on ? 'Touching · stopped on something stiff · 0.50 N' : 'Touching';
+  both.p.key = async (code, down) => { await press(code, down); if (code === 'Space' && down) on = true; };
+  const stopped = await sweepCut(both.p, {ms: 3000, again: async () => false});
+  assert.match(stopped.rows[0].ended, /^refused: Cannot cut/);
+  assert.deepEqual(both.log.filter(row => row.down).map(row => row.code), ['ArrowRight', 'Space', 'KeyS']);
+});
+
 test('a stopped step across lifts the key that went down, and a refusal during a step ends the pass with the pedal up', async () => {
   // The tip cannot go up: the step across stops.
   const blocked = field(), key = blocked.p.key, after = [];
