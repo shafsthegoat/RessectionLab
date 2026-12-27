@@ -380,6 +380,11 @@ end with both tools asleep on tissue that stands like bone and carries no load. 
 deformable and takes 102 s in one tick. With no free body the law costs nothing: a held handpiece
 pressed 3 mm in takes 5.4 ms (p95 11.9).
 
+**FAIL on a held block** (independent review, December 27; not reproduced by this unit). With revision 4 on, 256 of 256 sampled tissue
+centres lay inside the held block on the first loaded tick, and 196 were still inside by up to 0.142 mm after settling, while the rigid
+contact reported a depth of zero. That is over the 0.1 mm that the rods above keep, and the reported depth cannot be trusted to show it.
+The cause is UNKNOWN.
+
 Tick ms, median and p95, over up to 60 ticks from the first touch on a 64 × 64 mm brain block (25 ms gate). At revision 4 the 5 rods
 ran 9 ticks and the 50 chips 3 before the 12 s limit of a case:
 
