@@ -719,6 +719,8 @@ std::vector<std::int64_t> MaterialGrid::band() const {
     sites.reserve(edits_.size() + emptied_.size());
     for (const auto& entry : edits_) sites.push_back(entry.first);
     sites.insert(sites.end(), emptied_.begin(), emptied_.end());
+    for (const auto& [cell, body] : owners_)
+        if (body >= LOOSE_BODY) sites.push_back(cell);
     std::sort(sites.begin(), sites.end());
     sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
     std::vector<std::int64_t> out;
@@ -758,7 +760,8 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
             continue;
         }
         if (!valid(cell)) throw std::invalid_argument("MATERIAL_QUERY_INVALID: cell");
-        const auto m = mask(cell);
+        const bool gone = loose(cell);
+        const auto m = gone ? 0 : mask(cell);
         w[0] = label(cell);
         if (m == GRID_FULL) {
             w[0] |= WALL_FULL;
@@ -780,9 +783,42 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
             w[0] |= WALL_NO_UNCUT;
             std::fill(w + 19, w + 35, WALL_NULL_WORD);
         } else {
-            pack_samples(w + 19, front->second.data());
+            auto uncut = front->second;
+            if (gone)
+                for (auto& v : uncut)
+                    if (v > 0) v = -127;
+            pack_samples(w + 19, uncut.data());
         }
     }
+}
+
+// Every free body's cells (``changed`` null), or those of the changed cells that joined or left one.
+void MaterialGrid::publish_body_cells(Publication& out, std::uint64_t revision, const std::vector<std::int64_t>* changed) {
+    if (owners_.empty() && published_loose_.empty()) return;
+    std::vector<std::int64_t> keys, gone;
+    if (changed) {
+        for (auto cell : *changed)
+            if (loose(cell)) keys.push_back(cell);
+            else if (published_loose_.count(cell)) gone.push_back(cell);
+    } else
+        for (const auto& [cell, body] : owners_)
+            if (body >= LOOSE_BODY) keys.push_back(cell);
+    std::sort(keys.begin(), keys.end());
+    std::vector<std::uint32_t> rows;
+    rows.reserve(3 * keys.size());
+    for (auto cell : keys) {
+        const auto m = mask(cell);
+        rows.insert(rows.end(), {owner(cell), static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(m >> 32)});
+    }
+    if (changed) {
+        out.upsert(FIELD_BODY_CELLS, RowType::U32, 3, keys.data(), rows.data(), keys.size(), revision);
+        out.erase(FIELD_BODY_CELLS, RowType::U32, 3, gone.data(), gone.size(), revision);
+        for (auto cell : gone) published_loose_.erase(cell);
+    } else if (!keys.empty() || !published_loose_.empty()) {
+        out.replace(FIELD_BODY_CELLS, RowType::U32, 3, keys.data(), rows.data(), keys.size(), revision);
+        published_loose_.clear();
+    }
+    published_loose_.insert(keys.begin(), keys.end());
 }
 
 void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
@@ -792,6 +828,8 @@ void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
     for (const auto& entry : edits_) band_add_site(entry.first, &band_);
     for (auto cell : emptied_)
         if (!site_[static_cast<std::size_t>(cell)]) band_add_site(cell, &band_);
+    for (const auto& [cell, body] : owners_)
+        if (body >= LOOSE_BODY && !site_[static_cast<std::size_t>(cell)]) band_add_site(cell, &band_);
     for (const auto& entry : gaps_) band_.push_back(entry.first);
     std::sort(band_.begin(), band_.end());
     std::vector<std::uint32_t> rows(band_.size() * WALL_WIDTH);
@@ -803,6 +841,7 @@ void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
     std::vector<std::int32_t> order(keys.size());
     for (std::size_t i = 0; i < keys.size(); ++i) order[i] = static_cast<std::int32_t>(emptied_at_.at(keys[i]));
     out.replace(FIELD_REMOVED, RowType::I32, 1, keys.data(), order.data(), keys.size(), revision);
+    publish_body_cells(out, revision, nullptr);
 
     front_dirty_.clear();
     published_ = true;
@@ -823,6 +862,8 @@ void MaterialGrid::publish(World&, Publication& out, std::uint64_t revision, boo
         for (std::size_t i = 0; i < keys.size(); ++i) order[i] = static_cast<std::int32_t>(emptied_at_.at(keys[i]));
         out.upsert(FIELD_REMOVED, RowType::I32, 1, keys.data(), order.data(), keys.size(), revision);
     }
+
+    publish_body_cells(out, revision, &since.cells);
 
     // Edits only clear material, so the set of edit sites and with it the band only grow between restores; a
     // restore republishes in full.
