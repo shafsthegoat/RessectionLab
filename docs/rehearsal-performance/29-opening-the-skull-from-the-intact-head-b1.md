@@ -65,6 +65,22 @@ can cut the synthetic 0.1 N/mm material. The 17 N/mm dural proxy
 still stops it. A cut on a displaced synthetic sheet gives no
 evidence of opening the dura in the intact start.
 
+**Which side of the scissors cuts.** With the original profile,
+either side of each edge can cut as the hand moves, even with
+the jaws wide open. A vessel touched by the back of the blade
+can be recorded as severed. For a separate research assumption set
+`RESECTIONLAB_NATIVE_CLOSING_EDGE=3` at scene creation. This
+retains revision 2's treatment of displaced tissue, with cutting
+confined to the inward sweep during closure, outside the blunt toe.
+Contact and overload remain active on the backs. Closing at the
+last admitted pose spends the same grip budget before contact.
+The tool keeps the gap the edges reached when it runs out of work.
+This is an idealised shear, with
+no measured sharpness or injury threshold for a particular pair of
+scissors. A contact without removal can still register tissue injury.
+See the open-back and closure tests in
+[the cutting suite](../../tests/test_physics_cutting.py).
+
 The [opening driver](../../desktop/electron/sandbox-opening.cjs) takes
 `incisionPixels`, an ordered list of at least two [x,y] points in
 viewport CSS pixels, as an alternative to the arc. Set `incisionPasses`

@@ -981,13 +981,16 @@ def test_blunt_pressure_is_the_force_over_the_tool_section():
 # --- closing jaws --------------------------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize('cap', [1., physics_world.SHARP_CAPACITY['gripForceCapN'][0]])
-def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip(cap):
+@pytest.mark.parametrize('revision', [None, 3])
+def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip(cap, revision):
     """The dural scissors lying flat with a 1 mm sheet between the open blades: closing the jaws (the aperture
     parameter) sweeps each edge through the sheet; a step is taken while its cost (Gc x the area swept) is at most the
     grip x the edges' travel: the grip cuts the Gc 0.1 sheet and stops on the Gc 5 one."""
     from resectionlab import surgical_tool_profiles as profiles
     shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=12.)
     tool = dict(id='scissors', gripForceCapN=cap, toolShape=shape)
+    if revision:
+        tool['closingEdgeRevision'] = revision
     q = [math.sqrt(.5), 0., math.sqrt(.5), 0.]   # local Z (tips) -> RAS +x, local X (opening) -> RAS +z, local Y -> RAS -y
     from scipy.spatial.transform import Rotation as R
     np.testing.assert_allclose(R.from_quat(q).as_matrix(), [[0, 0, 1], [0, -1, 0], [1, 0, 0]], atol=1e-12)
@@ -1004,6 +1007,10 @@ def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip(cap):
         world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': 0.}})
         world.tick()
         cut = world.cutting.hand('right')
+        if revision == 3:
+            assert world.hands()[1]['jawOpeningMm'] == pytest.approx(cut['jawAperture'])
+            if gc == dura:
+                assert cut['jawAperture'] > 0.
         out[gc] = cut, world.cutting.ledger()['removedByLabel'].get(1, 0)
         print(f'[P2b scissors] grip {cap} N, Gc {gc} N/mm: removed {out[gc][1]} sub-samples; engaged {cut["edgeLengthMm"]:.2f} mm, '
               f'line load {cut["lineLoadNPerMm"]:.3f} N/mm vs required {cut["requiredNPerMm"]:.3f}; law {cut["law"]}, '
@@ -1049,8 +1056,9 @@ def test_closing_edge_follows_a_displaced_sheet_and_leaves_the_old_site_empty(mo
     assert shifted[:3] == stationary[:3]
     assert close(7., 5., 2)[:2] == (0, 0.)
     assert close(7., 12., 2, physics_world.CUTTING_PARAMETERS['dura']['cuttingToughnessNPerMm'][0])[0] == 0
+    assert close(7., 12., 3)[0] > 0 and close(7., 5., 3)[:2] == (0, 0.)
     with pytest.raises(ValueError, match='closingEdgeRevision'):
-        close(7., 12., 3)
+        close(7., 12., 4)
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'cutting-fine-buckets')
     assert close(7., 12., 2) == shifted
 
@@ -1437,6 +1445,39 @@ def vessel_scene(d, *, h=1., gc_wall=GC_WALL, ratio=WALL_RATIO, grip=2., revisio
 
 
 SCISSORS_ACROSS = [math.sqrt(.5), 0., math.sqrt(.5), 0.]   # tips -> RAS +x, opening -> RAS z, blade normal -> RAS -y
+
+
+@pytest.mark.parametrize('vessel', [False, True])
+def test_back_of_open_scissors_loads_a_sheet_or_vessel_without_cutting(vessel):
+    """Keep the 2 mm aperture. Move the back of the lower blade into the material."""
+    from resectionlab import surgical_tool_profiles as profiles
+    shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=2.)
+
+    def press(revision):
+        tool = dict(id='back', gripForceCapN=2., closingEdgeRevision=revision, toolShape=shape)
+        if vessel:
+            scene = vessel_scene(1., tools=[tool])[0]
+        else:
+            scene = coupon_scene(dict(cuttingToughnessNPerMm=.1), size=(20., 10., 1.), plate=0, tools=[tool])
+        world = native.World(scene, hands(right=('back', (7.5, 4., 3.), SCISSORS_ACROSS),
+                                          parameters={'jawOpeningMm': 2.}))
+        world.tick()
+        assert not world.grid.removed_sub_samples
+        steer(world, 'right', (0., 0., -4.))
+        peak = 0.
+        for _ in range(48):
+            world.tick()
+            assert world.hands()[1]['jawOpeningMm'] == 2.
+            peak = max(peak, np.linalg.norm(world.contact.hand('right')['forceN']))
+        print('open scissors', 'vessel' if vessel else 'sheet', revision, 'load', peak,
+              'removed', world.grid.removed_sub_samples, 'vessels', len(world.cutting.ledger()['vesselCut']))
+        return world, peak
+
+    old, _ = press(2)
+    assert old.grid.removed_sub_samples > 0
+    new, force = press(3)
+    assert force > 0. and not new.grid.removed_sub_samples
+    assert not new.cutting.ledger()['vesselCut']
 
 
 def close_scissors_on(d, *, h=1., grip=2., revision=1, ticks=4, **kw):

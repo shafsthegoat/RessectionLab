@@ -47,6 +47,8 @@
 //    (``edges``), from the cut front (state: the continuous pose up to which the cut is paid, kept while the tool stays
 //    within a sub-sample of it) toward this tick's command; on static material the contact sweep then takes the tool to
 //    the trial pose in the blade plane (``Contact::set_target``), so the hand feels the law's force without latency.
+//    Scissor closingEdgeRevision 3 is the exception to a two-sided cutting edge: translation, opening and
+//    the outer faces are blunt. Only closure cuts with the inside edge outside the blunt toe's cover.
 //    Closing jaws (sharp parts that move with the aperture): the aperture closes in steps of half a sub-sample of
 //    edge travel; a step is taken while its cost is at most the grip (``gripForceN`` on the hand, else the
 //    instrument's ``gripForceCapN``, else 1 N) times the edges' travel; the aperture the edges reached is state.

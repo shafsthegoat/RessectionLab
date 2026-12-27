@@ -37,6 +37,17 @@ double number(const NumericMap& map, const char* key, double fallback) {
         if (k == key) return v;
     return fallback;
 }
+// Scissor revision 3: only closure pays fracture work. A stroke with
+// either back or the blunt toe still meets the normal contact law.
+bool guarded_scissors(const InstrumentEntry* entry) {
+    return entry && number(entry->numbers, "closingEdgeRevision", 1.) == 3.;
+}
+
+bool translating_edge(const ToolPart& part, const InstrumentEntry* entry) {
+    return tool_flag(part.form) == ToolFlag::SharpEdge &&
+           !(part.form == Form::ScissorEdge && guarded_scissors(entry));
+}
+
 bool has(const NumericMap& map, const char* key) {
     for (const auto& [k, v] : map)
         if (k == key) return true;
@@ -284,7 +295,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     }
     for (const auto& entry : scene_->instruments()) {
         const double closing = number(entry.numbers, "closingEdgeRevision", 1.);
-        if (closing != 1. && closing != 2.) invalid("closingEdgeRevision of " + entry.id);
+        if (closing != 1. && closing != 2. && closing != 3.) invalid("closingEdgeRevision of " + entry.id);
         if (!(edge_radius(&entry) > 0.)) invalid("edgeRadiusMm of " + entry.id);
         const double angle = number(entry.numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG);
         if (!(angle > 0. && angle < 180.)) invalid("edgeIncludedAngleDeg of " + entry.id);
@@ -971,11 +982,11 @@ void Cutting::sharp_edges(World& world, int slot) {
     const auto& c = contact->hand(slot);
     if (!c.tracking || c.instrument != hand.instrument) return;
     const auto& shape = world.tool_shape(slot);
+    const auto* entry = scene_->instrument(hand.instrument);
     std::vector<std::size_t> sharp;
     for (std::size_t i = 0; i < shape.parts.size(); ++i)
-        if (tool_flag(shape.parts[i].form) == ToolFlag::SharpEdge) sharp.push_back(i);
+        if (translating_edge(shape.parts[i], entry)) sharp.push_back(i);
     if (sharp.empty()) return;
-    const auto* entry = scene_->instrument(hand.instrument);
     const Coupling k = coupling_of(entry);
     const double tol = contact->parameters().stiffToleranceMm;
     const auto& sp = scene_->spacing();
@@ -1209,7 +1220,14 @@ void Cutting::closing_jaws(World& world, int slot) {
     }
     const auto points = gather(world, segments, radius + 2. * hs + travel);
     timing_.candidates += static_cast<std::int64_t>(points.size());
-    const bool current = entry && number(entry->numbers, "closingEdgeRevision", 1.) == 2.;
+    const double revision = entry ? number(entry->numbers, "closingEdgeRevision", 1.) : 1.;
+    const bool current = revision >= 2.;
+    const auto guarded = [&](const auto& caps, Vec3 p) {
+        for (std::size_t i = 0; i < shape.parts.size(); ++i)
+            if (shape.parts[i].form == Form::BluntToe &&
+                capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, p, nullptr) <= 0.) return true;
+        return false;
+    };
     const EdgeProbe probe(*this, grid, points, hs, current ? EdgeProbe::Frame::Current : EdgeProbe::Frame::Static);
     std::unordered_set<std::uint64_t> cleared;
     auto material = [&](Vec3 q) -> std::uint16_t {
@@ -1251,6 +1269,7 @@ void Cutting::closing_jaws(World& world, int slot) {
                 Vec3 m = da * (1. - u) + db * u;
                 m = m - P.nb * dot(m, P.nb);
                 const double gd = dot(row.n, m);
+                if (revision >= 3. && (gd <= 0. || guarded(c0, row.x))) continue;
                 any = true;
                 if (row.wall) {
                     if (gd > 0.) wall = true;
@@ -1281,6 +1300,10 @@ void Cutting::closing_jaws(World& world, int slot) {
             if (done[n] || !materials_[grid.label(points[n].cell)].edgeCuttable) continue;
             for (const auto i : moving)
                 if (capsule_clearance(c1[i].a, c1[i].b, c1[i].radius, points[n].p, nullptr) < 0.) {
+                    // Only newly swept material on the advancing side can
+                    // spend this work, never a back or the shielded tip.
+                    if (revision >= 3. && (guarded(c1, points[n].p) ||
+                        capsule_clearance(c0[i].a, c0[i].b, c0[i].radius, points[n].p, nullptr) < 0.)) continue;
                     auto& volume = paidVolume[grid.label(points[n].cell)];
                     if (volume < sample) break;
                     volume -= sample;
@@ -1293,6 +1316,8 @@ void Cutting::closing_jaws(World& world, int slot) {
         }
     }
     h.jawAperture = reached;
+    if (revision == 3. && reached > now)
+        world.find<Grasp>()->set_opening(world, slot, reached);
     if (!any) return;
     h.edgeLengthMm = std::max(h.edgeLengthMm, engaged);
     h.lineLoadNPerMm = std::max(h.lineLoadNPerMm, engaged > 0. ? load / engaged : 0.);
@@ -1404,15 +1429,15 @@ void Cutting::failure(World& world) {
     std::array<bool, 2> sharp{}, dissects{}, turning{};
     std::array<std::vector<Capsule>, 2> drivenParts;
     for (int slot : {LEFT, RIGHT}) {
+        const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
         for (const auto& part : world.tool_shape(slot).parts) {
-            sharp[slot] |= tool_flag(part.form) == ToolFlag::SharpEdge;
+            sharp[slot] |= translating_edge(part, entry);
             turning[slot] |= tool_flag(part.form) == ToolFlag::RotaryCutter;
         }
         bool driven = world.hands().hand[slot].active;
         for (const auto& o : world.pending().outcomes)
             driven |= o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused";
         turning[slot] = turning[slot] && driven;
-        const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
         dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
         if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
             const auto& tool = world.tool_shape(slot);
@@ -1708,12 +1733,16 @@ void Cutting::edges(World& world) {
         if (rigid && !rigid->bodies().empty() && entry &&
             (number(entry->numbers,"bluntSeparation",0.) || number(entry->numbers,"rotaryRevision",0.) ||
              std::any_of(entry->shape.parts.begin(),entry->shape.parts.end(),
-                         [](const auto& p){return tool_flag(p.form) == ToolFlag::SharpEdge;}))) {
+                         [entry](const auto& p){return translating_edge(p, entry);}))) {
             const auto admitted = rigid->edge_limit(slot,requested);
             hand.position = admitted.position;
             hand.quaternion = admitted.quaternion;
         }
         sharp_edges(world, slot);
+        // Resolve the closing stroke at the last admitted pose, before
+        // building contact solids. Unpaid closure cannot squeeze through
+        // intact material or leave the shown jaws ahead of the cut.
+        if (guarded_scissors(entry)) closing_jaws(world, slot);
         if (revision_ >= 7) blunt_edges(world, slot);
         rotary(world, slot);
         hand.position = requested.position;
@@ -1727,7 +1756,10 @@ void Cutting::after_families(World& world, double dt) {
     const double t0 = now_ms();
     if (!world.find<MaterialGrid>()) return;
     double t = now_ms();
-    for (int slot = LEFT; slot <= RIGHT; ++slot) closing_jaws(world, slot);
+    for (int slot = LEFT; slot <= RIGHT; ++slot) {
+        const auto& hand = world.hands().hand[slot];
+        if (!hand.inserted || !guarded_scissors(scene_->instrument(hand.instrument))) closing_jaws(world, slot);
+    }
     timing_.edgeMs += now_ms() - t;
     t = now_ms();
     for (int slot = LEFT; slot <= RIGHT; ++slot) fragmentation(world, slot, dt);
@@ -1750,7 +1782,7 @@ void Cutting::after_families(World& world, double dt) {
         const auto& shape = world.tool_shape(slot);
         const auto* entry = scene_->instrument(hand.instrument);
         bool law = shape.flatTube && entry && number(entry->numbers, "ultrasonicBaseRateMm3PerSecond", 0.) > 0.;
-        for (const auto& part : shape.parts) law |= tool_flag(part.form) == ToolFlag::SharpEdge;
+        for (const auto& part : shape.parts) law |= translating_edge(part, entry);
         if (law) h.reason = contact && contact->hand(slot).contact ? BELOW_CUTTING_LOAD : NO_TISSUE_IN_CUTTING_REGION;
         else if (revision_ >= 7 && entry && number(entry->numbers, "bluntSeparation", 0.))
             h.reason = "NO_INTERFACE_SWEPT";
