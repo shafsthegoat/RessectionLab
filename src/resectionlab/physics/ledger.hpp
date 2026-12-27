@@ -5,24 +5,34 @@
 // frame, so neither deformation nor a body's motion changes an amount. Counts are integers: the identity
 // start = attached + looseInside + extractedOutside + aspirated + inTransit + unresolved is exact or wrong.
 //
-// TWO SOURCES. What is still represented comes from the grid's masks and owners; what left the grid comes from the
-// running counters (grid, grasp and cutting). ``identityResidual`` is their disagreement.
+// TWO SOURCES. What is still represented comes from the grid's masks; what left the grid comes from the running
+// counters (grid, grasp and cutting). ``identityResidual`` is their disagreement.
 //
-// PLACES. attached: static anatomy, a body hinged or bonded to it, and a start flap the caller declares attached.
-// looseInside / extractedOutside: a freed piece wholly within, or wholly beyond, the intact skull; extractedOutside
-// also holds what ``extract`` took out. aspirated: what the CUSA took. inTransit: a freed piece a hand holds, one cut
-// free while held, and one lying across the skull. unresolved: everything else (the reasons below), never dropped:
+// CONNECTED. Static material is split into face-connected fragments of retained sub-samples: within one bond group (a
+// soft region, else a material class) and across a tie not yet released, plus the static bonds. The reader makes them
+// itself on every call; the detachment law's own lists (which forget a held piece after one tick) are not read. A
+// fragment is ANCHORED when it reaches the grid's edge or holds more than half of what is still there of a time-zero
+// component, and, if it lies wholly beyond the skull, only when it did so at rest. A piece a rigid body carries is
+// anchored only by a hinge or bond. Known limit: an isolated bond group whose larger part is cut away while still
+// within the skull reads as attached until it is outside.
+//
+// PLACES. attached: anchored material, and a start flap the caller declares attached. looseInside / extractedOutside:
+// a separated piece wholly within, or wholly beyond, the intact skull, where its body or the soft mesh has put it;
+// extractedOutside also holds what ``extract`` took out. aspirated: what the CUSA took. inTransit: a separated piece a
+// hand holds, and one lying across the skull. unresolved: everything else (the reasons below), never dropped:
 //   cutByOtherLaw      a sharp edge, burr, fracture, puncture, tear or peel cleared it: no instrument took it away
 //   unbooked           cleared outside the cutting and grasp counters (debris of a freed component, a scripted clear)
 //   splitUnknown       the CUSA took from this label, but its share among the labels of one fragmentation kind was not
 //                      kept (several labels of the kind also lost material another way)
-//   noSkull            a freed piece in a scene without rest bone: inside or outside cannot be told
+//   anchorUnknown      a fragment of a time-zero component none of whose fragments is anchored
+//   noSkull            a separated piece in a scene without rest bone: inside or outside cannot be told
 //   undeclaredStartBody a start flap or parked bone nobody declared attached or extracted
 //
-// INSIDE THE SKULL. Seen from the centroid of the rest bone, a point is outside only when rest bone lies between the
-// two and none lies beyond the point. Removed, drilled and parked bone is still rest bone, so an opening is closed by
-// the bone that was there, whatever its shape. Where the rule is unsure it says inside: down an open neck, under
-// facial bone, and in front of an outer wall seen past an inner ridge.
+// INSIDE THE SKULL. A point beyond the rest bone's box is outside. Within it, seen from the centroid of the rest bone,
+// a point is outside only when rest bone lies between the two and none lies beyond the point. Removed, drilled and
+// parked bone is still rest bone, so an opening is closed by the bone that was there, whatever its shape. Where the
+// rule is unsure it says inside: down an open neck as far as the box, under facial bone, and in front of an outer wall
+// seen past an inner ridge.
 #pragma once
 
 #include <array>
@@ -53,7 +63,7 @@ private:
     bool meets(Vec3 from, Vec3 direction, double until) const;
     const Scene* scene_;
     std::vector<std::uint8_t> bone_;
-    std::int64_t count_ = 0;
+    std::int64_t count_ = 0, low_[3] = {}, high_[3] = {};    // the rest bone's box, in cells
     Vec3 centre_, voxelCentre_;
 };
 
@@ -69,9 +79,16 @@ struct LedgerBody {
     std::string state;                       // attached, held, inside, outside, crossing, unknown
 };
 
+struct LedgerPiece {
+    std::int64_t cell = -1;                  // its lowest node's cell
+    std::uint64_t samples = 0;
+    std::string state;                       // held, inside, outside, crossing, unknown, anchorUnknown
+};
+
 struct MaterialLedger {
     std::map<std::uint16_t, LabelLedger> labels;
-    // By reason, then label: the unresolved reasons above, and held, cutFreeWhileHeld, crossing (all inTransit).
+    std::vector<LedgerPiece> pieces;         // static material that is not anchored
+    // By reason, then label: the unresolved reasons above, and held and crossing (both inTransit).
     std::map<std::string, std::map<std::uint16_t, std::uint64_t>> reasons;
     std::map<std::int32_t, std::uint64_t> unsplitByKind;    // CUSA sub-samples of a kind whose label split is unknown
     std::uint64_t aspiratedTotal = 0;                        // every sub-sample the CUSA took, split or not

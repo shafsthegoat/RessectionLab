@@ -52,7 +52,7 @@ def head(kinds=(3., 2.)):
                               cellsPerElement=2, slidingLabels=[], tensileTearStrain=0.)])
     affine = np.eye(4)
     tools = [jaws(), tube_tool()]
-    arrays = dict(labels=labels, affine=affine, label_table=regions, material=material)
+    arrays = dict(labels=labels, affine=affine, label_table=regions, material=material, soft=soft)
     return native.Scene(labels, affine, regions, tools, material, soft), arrays
 
 
@@ -92,6 +92,13 @@ def carry(world, to):
     move(world, 'right', to, speed=10.)
     for _ in range(int(40 * abs(to[2] - world.hands()[1]['position'][2]) / 10.) + 8):
         world.tick()
+
+
+def test_inside_is_judged_by_the_skull_and_nothing_beyond_its_box_is_inside():
+    scene, _ = head()
+    points = [[14., 14., 10.], [14., 14., 4.], [14., 14., 30.], [30., 14., 14.], [14., 14., -100.]]
+    # cavity, down the open neck, above the closed window, beyond a side wall, fallen out of the bottom
+    assert list(make_world(scene).skull_side(np.asarray(points))) == [1, 1, 2, 2, 2]
 
 
 def test_every_step_of_cut_free_carry_return_and_aspirate_conserves_each_label():
@@ -168,6 +175,107 @@ def test_every_step_of_cut_free_carry_return_and_aspirate_conserves_each_label()
     assert check(other, arrays)['labels'] == gone['labels']
 
 
+_OFFSETS = (np.stack([np.arange(64) // 16, (np.arange(64) // 4) % 4, np.arange(64) % 4], 1) + .5) / 4 - .5
+_PIECE_REST = np.concatenate([np.asarray(c, float) + _OFFSETS for c in PIECE])
+
+
+def where_the_piece_is(world):
+    """The test's own class of the two-cell piece, from its height alone: the skull's outer face is z = 25.5."""
+    hand = world.grasp.hand('right')
+    owners = {int(c): int(b) for c, b in world.grid.owners().items()}
+    body = owners.get(cell(PIECE[0]))
+    if body is not None:
+        held = hand['body'] == body
+        centre = world.rigid.state(body)['position'][2]
+        low, high = centre - .875, centre + .875
+    else:
+        held = any(c in (cell(PIECE[0]), cell(PIECE[1])) for c, _ in hand['gripSamples'])
+        z = np.asarray(world.soft.deformed('block', _PIECE_REST))[:, 2]
+        low, high = z.min(), z.max()
+    if held:
+        return 'inTransit'
+    return 'extractedOutside' if low > 25.5 else 'looseInside' if high < 25.5 else 'inTransit'
+
+
+@pytest.mark.parametrize('auto', (False, True), ids=('static', 'soft'))
+@pytest.mark.parametrize('cut_first', (False, True), ids=('grasp-then-cut', 'cut-then-grasp'))
+def test_the_piece_is_classed_by_where_it_is_on_every_tick_out_and_back(cut_first, auto):
+    scene, arrays = head()
+    world = make_world(scene)
+    world.contact.set_parameters(dict(autoRegion=auto))
+    seen = []
+
+    def watch(ticks):
+        for _ in range(ticks):
+            world.tick()
+            ledger = check(world, arrays)
+            now = where_the_piece_is(world)
+            tumour = ledger['labels'][TUMOUR]['start']
+            assert amounts(ledger, TUMOUR) == {'attached': tumour - 192, now: 128, 'unresolved': 64}, (world.ticks, seen)
+            assert set(amounts(ledger, BRAIN)) == {'attached'}
+            if not seen or seen[-1] != now:
+                seen.append(now)
+
+    def carry_to(z):
+        move(world, 'right', [14., 14., z], speed=10.)
+        watch(int(40 * abs(z - world.hands()[1]['position'][2]) / 10.) + 8)
+
+    place(world, 'right', [14., 14., 16.])
+    world.tick()
+    cut = lambda: world.external_cut([cell(STALK)], np.array([FULL], np.uint64))
+    if cut_first:
+        cut()
+        watch(100)
+        goal(world, 'grasp', parameters={'jawOpeningMm': 0.})
+    else:
+        goal(world, 'grasp', parameters={'jawOpeningMm': 0.})
+        cut()
+    watch(100)
+    carry_to(31.)
+    watch(100)
+    goal(world, 'release')
+    watch(100)
+    goal(world, 'grasp', parameters={'jawOpeningMm': 0.})
+    watch(100)
+    carry_to(18.)
+    goal(world, 'release')
+    watch(100)
+    carried = cut_first or auto   # a static piece outside the soft mesh cannot be moved by the grip
+    out_and_back = ['inTransit', 'extractedOutside', 'inTransit', 'looseInside']
+    assert seen == (['looseInside'] if cut_first else []) + (out_and_back if carried else ['inTransit', 'looseInside'])
+
+
+def test_the_larger_part_of_an_isolated_group_reads_attached_until_it_is_outside():
+    """The known limit, pinned: a tumour that is its own bond group (a one-cell base, stalk and two-cell piece) which
+    the engine takes for supported anatomy (here by a far-field limit below its size). With the stalk cut the piece is
+    the larger part; it counts as the patient until it lies beyond the skull."""
+    scene, arrays = head()
+    labels = arrays['labels'].copy()
+    labels[labels == TUMOUR] = BRAIN
+    base = (14, 14, 13)
+    for at in (base, STALK, *PIECE):
+        labels[at] = TUMOUR
+    one = dict(youngPa=[1000.], poissonRatio=.45, prony=[], cellsPerElement=2, slidingLabels=[], tensileTearStrain=0.)
+    soft = dict(regions=[dict(one, name='block', labels=[BRAIN]), dict(one, name='tumour', labels=[TUMOUR])])
+    arrays = dict(arrays, labels=labels, soft=soft)
+    world = make_world(native.Scene(labels, arrays['affine'], arrays['label_table'], [jaws(), tube_tool()],
+                                    arrays['material'], soft))
+    world.contact.set_parameters(dict(autoRegion=True))
+    world.attach.set_parameters(dict(farSamples=100))
+    place(world, 'right', [14., 14., 16.])
+    world.tick()
+    goal(world, 'grasp', parameters={'jawOpeningMm': 0.})
+    world.external_cut([cell(STALK)], np.array([FULL], np.uint64))
+    world.tick()
+    ledger = check(world, arrays)
+    # The engine clears the one-cell base as debris; the piece, all that is left of the group, reads attached.
+    assert ledger['bodies'] == {} and amounts(ledger, TUMOUR) == {'attached': 128, 'unresolved': 128}
+    carry(world, [14., 14., 31.])
+    goal(world, 'release')
+    ledger = check(world, arrays)
+    assert ledger['bodies'] == {} and amounts(ledger, TUMOUR) == {'extractedOutside': 128, 'unresolved': 128}
+
+
 def test_a_cusa_share_two_labels_of_one_kind_cannot_be_told_apart_is_unresolved():
     scene, arrays = head(kinds=(3., 3.))
     world = make_world(scene)
@@ -193,10 +301,14 @@ def test_a_piece_cut_free_while_held_is_in_transit_and_a_start_flap_needs_a_decl
     goal(world, 'grasp', parameters={'jawOpeningMm': 0.})
     assert world.grasp.hand('right')['holding'] and not world.grasp.hand('right')['body']
     world.external_cut([cell(STALK)], np.array([FULL], np.uint64))
-    world.tick()
-    held = check(world, arrays)
-    assert held['bodies'] == {} and held['reasons']['cutFreeWhileHeld'] == {TUMOUR: 128}
-    assert held['labels'][TUMOUR]['inTransit'] == 128
+    # The detachment law defers the held piece for one tick only; the ledger must not forget it with the law.
+    for _ in range(120):
+        world.tick()
+        held = check(world, arrays)
+        assert world.grasp.hand('right')['holding']
+        assert held['bodies'] == {} and held['pieces'] == [{'cell': cell(PIECE[0]), 'samples': 128, 'state': 'held'}]
+        assert amounts(held, TUMOUR) == {'attached': held['labels'][TUMOUR]['start'] - 192, 'inTransit': 128,
+                                         'unresolved': 64}
     # A flap the start moved (cells a body id owns that is no rigid body): unresolved until the caller says what it is.
     flap = [cell((3, 10, k)) for k in range(8, 12)]
     for c in flap:

@@ -136,7 +136,6 @@ public:
     const AttachParameters& parameters() const { return params_; }
     void set_parameters(const AttachParameters& p);
     const std::vector<Detachment>& detachments() const { return ledger_; }
-    std::vector<CellBits> held_free_material(World&) const;   // cut free while held, still in the grid (ledger.cpp)
     const AttachReport& report() const { return report_; }
     // Run the check now (between ticks; the tick runs it at the end of every tick).
     void check(World& world);

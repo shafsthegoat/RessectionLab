@@ -1255,6 +1255,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 for (const auto& b : a.bonds()) {
                     py::dict d;
                     d["id"] = b.id; d["body"] = b.body; d["strengthN"] = b.strength; d["loadN"] = b.load;
+                    d["a"] = py::make_tuple(b.a.cell, b.a.sub); d["b"] = py::make_tuple(b.b.cell, b.b.sub);
                     result.append(d);
                 }
                 return result;
@@ -1303,11 +1304,6 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["unweighted"] = r.unweighted; d["held"] = r.held; d["preexisting"] = r.preexisting; d["ms"] = r.ms;
                 d["entering"] = r.entering; d["adopted"] = r.adopted; d["shared"] = r.shared; d["adoptMs"] = r.adoptMs;
                 return d;
-            })
-            .def("bonded_bodies", [](const Attach& a) {
-                std::vector<std::uint32_t> out;   // bodies a bond locks to retained anatomy
-                for (const auto& b : a.bonds()) if (b.body) out.push_back(b.body);
-                return out;
             });
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
         world_class.def_property_readonly("attach", [](World& w) { return w.find<Attach>(); },
@@ -1496,12 +1492,15 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     cells[py::int_(label)] = places(t.at, py::dict("start"_a = t.start, "removed"_a = t.removed));
                 for (const auto& b : ledger.bodies)
                     bodies[py::int_(b.id)] = py::dict("samples"_a = b.samples, "state"_a = b.state);
+                py::list pieces;
+                for (const auto& p : ledger.pieces)
+                    pieces.append(py::dict("cell"_a = p.cell, "samples"_a = p.samples, "state"_a = p.state));
                 const auto& grid = *w.find<MaterialGrid>();
                 const auto& a = w.scene().affine();
                 const double volume = std::fabs(a[0] * (a[5] * a[10] - a[6] * a[9]) - a[1] * (a[4] * a[10] - a[6] * a[8]) +
                                                 a[2] * (a[4] * a[9] - a[5] * a[8])) / GRID_SAMPLES;
                 return py::dict("sampleVolumeMm3"_a = volume, "tick"_a = w.clock().ticks, "gridRevision"_a = grid.revision(),
-                                "labels"_a = labels, "reasons"_a = ledger.reasons, "bodies"_a = bodies,
+                                "labels"_a = labels, "reasons"_a = ledger.reasons, "bodies"_a = bodies, "pieces"_a = pieces,
                                 "aspiratedTotal"_a = ledger.aspiratedTotal, "unsplitByKind"_a = ledger.unsplitByKind,
                                 "labelsWithoutDensity"_a = ledger.labelsWithoutDensity, "target"_a = cells,
                                 "skullCells"_a = ledger.skullCells, "skullCentreRasMm"_a = xyz(ledger.skullCentre));
@@ -1905,6 +1904,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["holding"] = g.holding(); d["kind"] = g.kind; d["instrument"] = g.instrument;
                 d["material"] = g.material; d["body"] = g.body; d["reason"] = g.reason;
                 d["reactionN"] = vec_tuple(g.reaction); d["samples"] = g.points.size();
+                py::list gripped;   // the grip's material points, (cell, sub-sample)
+                for (const auto& p : g.points) gripped.append(py::make_tuple(p.cell, p.sub));
+                d["gripSamples"] = gripped;
                 d["thicknessMm"] = g.thickness; d["stiffnessNPerMm"] = g.stiffness;
                 d["clampN"] = g.clamp; d["friction"] = g.friction; d["tangentialN"] = g.tangential;
                 d["vacuumLimitN"] = g.vacuumLimit; d["leakFraction"] = g.leak;
