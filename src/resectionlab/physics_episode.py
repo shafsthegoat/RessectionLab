@@ -947,6 +947,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY', '2'),
+                     os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'),
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
                      os.environ.get(MOVED_BODIES_ENV, '3'))
