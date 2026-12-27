@@ -99,7 +99,7 @@ def test_a_target_is_seen_only_through_a_hole_and_each_lattice_counts_its_face()
 def test_the_opening_is_measured_from_its_own_rim():
     labels = head()
     a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
-    start = S.State(World(labels), a, {})
+    start = S.State(w, a, {}, rest=True)
     assert S.opening(S.State(w, a, {}), start, [10, 10, 15], [0, 0, -1], (4, 5), half=8.)['open'] is False
     for i in range(20):
         for j in range(20):

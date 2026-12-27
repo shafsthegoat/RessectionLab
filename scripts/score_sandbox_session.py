@@ -169,13 +169,15 @@ class Target:
 
 
 class State:
-    """One posed state of a restored world: every sample where it is, by its tissue's displacement or its body's pose."""
+    """One posed state of a restored world: every sample where it is, by its tissue's displacement or its body's pose.
+    ``rest`` gives the head as it was imaged, whole and unmoved."""
 
-    def __init__(self, world, anatomy, bodies, tick=0):
+    def __init__(self, world, anatomy, bodies, tick=0, rest=False):
         self.world, self.a, self.bodies, self.tick = world, anatomy, bodies, int(tick)
         a, grid = anatomy, world.grid
-        self.mask = np.asarray(grid.mask(a.cells), np.uint64)
-        self.owner = np.fromiter((grid.owner(int(c)) for c in a.cells), np.int64, len(a.cells))
+        self.rest = rest
+        self.mask = np.asarray((grid.rest_mask if rest else grid.mask)(a.cells), np.uint64)
+        self.owner = np.zeros(len(a.cells), np.int64) if rest else np.fromiter((grid.owner(int(c)) for c in a.cells), np.int64, len(a.cells))
         self.slot = np.full(a.labels.size, -1, np.int64)
         self.slot[a.cells] = np.arange(len(a.cells))
         self.pose = {}
@@ -189,6 +191,8 @@ class State:
         self.flaps = sorted(int(b) for b in np.unique(self.owner[self.mask != 0]) if b and int(b) not in self.pose)
         self.centre = self.move(np.arange(len(a.cells)), a.centres)
         self.instruments = []
+        if rest:
+            return
         hands = world.hands()
         for h in hands:
             if h['inserted'] and h['instrument'] in a.tools:
@@ -204,7 +208,7 @@ class State:
         owner, region = self.owner[slots], self.a.region[self.a.labels[self.a.cells[slots]]]
         for k, (name, _) in enumerate(self.a.regions):
             here = (owner == 0) & (region == k)
-            if here.any() and self.world.soft is not None:
+            if here.any() and self.world.soft is not None and not self.rest:
                 out[here] += np.asarray(self.world.soft.displacement_at(name, points[here]))
         for b, (centre, position, turn) in self.pose.items():
             here = owner == b
@@ -668,52 +672,50 @@ def visibility(state, target, view_of, radius, fates, fine=True):
 
 
 # --- the opening ------------------------------------------------------------------------------------------------------------
-def opening(state, start, centre, inward, labels, half=40., step=.25, depth=22.):
-    """The hole through one layer, seen along its own rim's normal: where rays that met the layer at the start pass now.
+def opening(state, whole, centre, inward, labels, half=40., step=.25, depth=22.):
+    """The hole cut in one layer, seen along its own rim's normal: where the layer's outer face, met by a ray in the whole
+    head, is gone or more than 1 mm deeper now. ``clear`` is the part of it a ray passes without meeting the layer.
 
-    ``start``: the same world's first state. Returns the largest hole's area in its rim plane, centre, normal, chords and
-    the rim points on the outer face."""
+    ``whole``: the same head at rest. Folded flaps are left out here (they are cover, scored with the views). Returns the
+    largest hole's area in its rim plane, centre, normal, longest chord, and the rim on the outer face."""
     from scipy.ndimage import binary_dilation, label
+    from scipy.spatial import ConvexHull
     inward = unit(inward)
-    for _ in range(3):
+    for turn in range(6):
         up = np.array([0., 1., 0.]) if abs(inward[1]) < .9 else np.array([0., 0., 1.])
         view = View(centre, inward, up, half, step)
         view.c = view.c + .37 * step * (view.r + view.u)     # off the sample edges, which a view along the grid would graze
-        now, was = (Hits(s, view, half * 1.45, depth, labels, tools=False, flaps=s is state) for s in (state, start))
-        limit = depth
-        met = np.isfinite(was.depth) & (was.depth < limit)
-        gone = met & ~(np.isfinite(now.depth) & (now.depth < limit))
-        image = gone.reshape(view.side, view.side)
-        parts, count = label(image)
+        now, was = (Hits(s, view, half * 1.45, depth, labels, tools=False, flaps=False).depth.reshape(view.side, view.side) for s in (state, whole))
+        with np.errstate(invalid='ignore'):
+            met = was < depth
+            gone = met & ~(now < was + 1.)
+        parts, count = label(gone)
         if not count:
-            return dict(areaMm2=0., open=False)
+            return dict(open=False, areaMm2=0., clearMm2=0.)
         sizes = np.bincount(parts.ravel())[1:]
         hole = parts == 1 + int(sizes.argmax())
-        rim = binary_dilation(hole, np.ones((3, 3))) & ~hole & np.isfinite(now.depth.reshape(hole.shape)) & (now.depth.reshape(hole.shape) < limit)
-        j, i = np.nonzero(rim)
-        if len(j) < 8:
-            return dict(areaMm2=float(sizes.max() * step ** 2), open=True, rim=None, reason='too few rim points for a plane')
-        points = view.c + ((i - view.n) * step)[:, None] * view.r + ((j - view.n) * step)[:, None] * view.u + now.depth.reshape(hole.shape)[j, i][:, None] * view.f
+        y, x = np.nonzero(hole)
+        j, i = np.nonzero(binary_dilation(hole, np.ones((3, 3))) & met & ~gone)
+        if len(j) < 8 or not np.ptp(x) or not np.ptp(y):
+            return dict(open=True, areaMm2=float(sizes.max() * step ** 2), reason='too small for a rim plane')
+        points = view.c + ((i - view.n) * step)[:, None] * view.r + ((j - view.n) * step)[:, None] * view.u + was[j, i][:, None] * view.f
         middle = points.mean(0)
         normal = np.linalg.svd(points - middle, full_matrices=False)[2][2]
         normal = normal if normal @ inward > 0 else -normal
-        done = normal @ inward > math.cos(math.radians(.5))
-        inward = normal
-        if done:
+        if turn and normal @ inward > math.cos(math.radians(.5)):
             break
-    y, x = np.nonzero(hole)
+        inward = normal
     cos = abs(view.f @ normal)
     flat = view.c + ((x.mean() - view.n) * step) * view.r + ((y.mean() - view.n) * step) * view.u
     flat = flat + view.f * (((middle - flat) @ normal) / (view.f @ normal))
-    from scipy.spatial import ConvexHull
-    pixel = np.stack([x, y], 1)[ConvexHull(np.stack([x, y], 1)).vertices] * step if len(x) > 3 and np.ptp(x) and np.ptp(y) else np.stack([x, y], 1) * step
     tilt = np.stack([view.r - view.f * (view.r @ normal) / (view.f @ normal), view.u - view.f * (view.u @ normal) / (view.f @ normal)])
-    hull = pixel @ tilt         # the hole's own pixels, laid on the rim plane
-    chord = float(np.linalg.norm(hull[:, None] - hull[None], axis=-1).max()) + step
+    pixel = np.stack([x, y], 1)
+    hull = pixel[ConvexHull(pixel).vertices] * step @ tilt          # the hole's own pixels, laid on the rim plane
     area = float(hole.sum() * step ** 2 / cos)
-    return dict(open=True, areaMm2=area, otherHolesMm2=float((sizes.sum() - sizes.max()) * step ** 2), holes=int(count), centreRasMm=flat, inwardNormal=normal,
-                maxChordMm=chord, equivalentDiameterMm=2 * math.sqrt(area / math.pi), rimPlaneRmsMm=float(np.sqrt((((points - middle) @ normal) ** 2).mean())),
-                rimRasMm=points[::max(1, len(points) // 200)], latticeMm=step, clipped=bool(hole[[0, -1]].any() or hole[:, [0, -1]].any()))
+    return dict(open=True, areaMm2=area, clearMm2=float((hole & ~(now < depth)).sum() * step ** 2 / cos), otherHolesMm2=float((sizes.sum() - sizes.max()) * step ** 2),
+                centreRasMm=flat, inwardNormal=normal, maxChordMm=float(np.linalg.norm(hull[:, None] - hull[None], axis=-1).max()) + step,
+                equivalentDiameterMm=2 * math.sqrt(area / math.pi), rimPlaneRmsMm=float(np.sqrt((((points - middle) @ normal) ** 2).mean())),
+                rimRasMm=points[::max(1, len(points) // 400)], latticeMm=step, viewsTried=turn + 1, clipped=bool(hole[[0, -1]].any() or hole[:, [0, -1]].any()))
 
 
 def contour_distance(rim, outline):
@@ -1490,7 +1492,7 @@ def score(args):
         out['bedReadings'].append(row)
     if route and t0 is not None:
         state = get(t0)
-        out['opening'] = opening_report(session, state, start, route, clock, t0)
+        out['opening'] = opening_report(session, state, route, clock, t0)
     out['holds'] = out_holds
     for h in out['holds']:
         h['tissue'] = retraction(session, h)
@@ -1580,12 +1582,13 @@ def series(session, get, route, case, clock, t0, end):
     return rows
 
 
-def opening_report(session, state, start, route, clock, t0):
+def opening_report(session, state, route, clock, t0):
     line = unit(route['inwardNormal'] if 'inwardNormal' in route else -np.asarray(route['outwardNormal'], float))
     centre = np.asarray(route['boneCentreRasMm'], float)
     out = dict(openingActiveSeconds=clock.seconds(t0) - clock.seconds(0), priorLoss=session.lost(0, t0))
+    whole = State(state.world, session.a, {}, rest=True)
     for name, labels in (('bone', (4, 5)), ('dura', (6,)), ('scalp', (1, 2, 3))):
-        out[name] = opening(state, start, centre, line, labels, half=float(route.get('openingHalfMm', 40.)))
+        out[name] = opening(state, whole, centre, line, labels, half=60. if name == 'scalp' else 40.)
     b = out['bone']
     if b.get('centreRasMm') is not None:
         d = np.asarray(b['centreRasMm']) - centre

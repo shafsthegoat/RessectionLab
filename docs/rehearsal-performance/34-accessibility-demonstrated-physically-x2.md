@@ -118,3 +118,34 @@ In the December 25 runs the card read 150–277 mm³ for C1 leaned and 840–1,3
 - **Retraction at C1** is not shown to change access: a blade there meets the same rigid vein.
 - **Injury note.** The stream does not say which tool loaded a cell; with two candidate hands the card says *A tool pressed past …*.
 - **Tumour** is not coloured apart from cortex in the working view.
+
+<a id="scoring-a-recorded-session"></a>
+
+### Scoring a recorded session after it has ended
+
+`scripts/score_sandbox_session.py` measures one recorded Sandbox session from its replay, and compares two. It reads engine state that nobody at the controls saw, so its output is evidence about a finished run and must never be read by an operator, a policy or a driver.
+
+```sh
+PY=".venv/bin/python scripts/score_sandbox_session.py"
+$PY trace RECORDING TRACE --case CASE.json          # heavy: through dev_job.py; run again to continue after 420 s
+$PY score RECORDING TRACE --case CASE.json --route A --t0-tick N --session RUN/live.json --out A.json [--series]
+$PY compare A.json B.json --repeat-a A2.json --repeat-b B2.json --out TABLE.json
+$PY stress-band RECORDING TRACE --case CASE.json --ticks FIRST LAST --out BAND.json
+$PY trace RECORDING TRACE-SOFT --case CASE.json --stiffness 0.5
+$PY stress-order --first TRACE:FROM:TO --second TRACE:FROM:TO --out ORDER.json
+```
+
+The case file holds what a study fixes in advance: each target's original samples (grid cell and bits), each route's bone centre, inward line and proposed outline, the windows and moments in active seconds after t0, and the shifts of the estimated vein. It belongs to the study, not to this repository.
+
+| Score | How it is obtained | Resolution |
+| --- | --- | --- |
+| Opening | Where the layer's outer face, met by a ray in the whole head, is gone; read along the rim's own normal. Centre, normal, area, longest chord, distance from the proposed outline, active seconds, and what was lost before by tissue and by cause | 0.25 mm lattice; compare contours at 1 mm |
+| Visible part of the original material | Parallel rays on the moved quarter-millimetre samples, with folds, tools and loose pieces in the way; the samples hit, over the original count. Two pitches and four origins of each. Fluid and light are not in it | 1 sample (1/64 mm³) |
+| Bed in sight | The driver's rule on engine geometry (cut faces over 2 mm behind the uncut surface, the blade masked) beside the app's own reading, and their difference | 0.1 mm pixel; the driver's grid is about 0.56 mm |
+| Tip reach | Every tick: from the aspirator's annulus to the nearest attached original sample. Reached means 0.25 mm or less for 0.25 s with the engine's contact on that material | 0.25 mm |
+| What stopped it | The engine's `stopBodies`, `stiffForceN` and stop force, beside a distance from the tool's declared solid to the samples that uses no contact code; both are printed | 0.05 mm for a tie |
+| Room | Directions of the aspirator that did reach the target, in 5° bins held 0.25 s, alone and beside a loaded blade. `clear_directions` counts straight leans free of stiff matter, which is not a path | 1 bin |
+| Retraction | How far the tissue within 1 mm of the held blade lies from where it lay before the blade came in, with the load on every tick | 0.25 mm, 0.001 N |
+| Material | Each original sample is attached inside, loose inside, delivered outside, aspirated, in transit or unresolved; the six add up to the original count or the score says so. An edge, a puncture, a tear or a scrap the engine clears is unresolved, with its cause | 1 sample |
+
+**Verdicts.** `compare` calls a difference only when it is strictly larger than the quantity's floor, than the spread of repeats within a route and than both measurement ranges added, with one sign in every order. Without repeats it prints raw observations. The three stress tests say something about this model only: the vein moved at the recorded poses, the recorded commands on a brain of another stiffness (nobody reacts to what differs), and the same two manoeuvres run in either order. Rerunning a log is not a repeat; that needs a new session from the same saved state.
