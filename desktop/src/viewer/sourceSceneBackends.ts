@@ -37,7 +37,7 @@ export type FieldWallState = {n: number; owner: Uint16Array; regions: SurgicalVi
   timing: boolean; seq: number; inFlight: number; sentAt: Map<number, {at: number; diffMs: number; cells: number; stateId?: string}>};
 export type FieldWorkerTrace = {startedAtEpochMs: number; finishedAtEpochMs: number};
 /** One entry of `OperativeSourceScene.asyncLog` (times are `performance.now()` of the renderer). */
-export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: 'applied' | 'stale' | 'failed'; seq?: number; stateId?: string;
+export type SourceAsyncEntry = {kind: 'band' | 'band-pose' | 'field'; outcome: 'applied' | 'stale' | 'failed' | 'engine-refused'; seq?: number; stateId?: string;
   sentAt?: number; doneAt: number; firstSurfaceMs?:number; workerMs?: number; mainMs?: number; vertices?: number; triangles?: number; chunks?: number; cells?: number;
   rebuilt?: 'mesh' | 'ranges'; cause?: string; phases?: Record<string, number>; latticePoints?: number; shellCells?: number; depthQueries?: number;
   superseded?: boolean; digest?: string; edited?: number | null; build?: string;
@@ -159,9 +159,11 @@ export function materialBandBackend(init: MaterialBandInit, direct:boolean,
       worker.postMessage({type: 'init', init, persistent:!useReference('native-temporary-buffers')});
     } catch { stopWorker(); }
   }
+  const started = !!worker;
   return {attachHead(...args) {
-    if (!worker) return inline?.attachHead(...args) ?? false;
-    try { worker.postMessage({type: 'head', args}); } catch { return false; }
+    if (inline) return inline.attachHead(...args);
+    if (started && !worker) return false;   // it died: a new band starts another
+    try { worker?.postMessage({type: 'head', args}); } catch { return false; }
     init.head = args[0];
     return true;
   }, build(job) {
@@ -216,6 +218,9 @@ export type MaterialBandState = {
   sentRows?: Map<number, MaterialBoundaryRow> | null;
   /** While the engine builds the wall: its rim arrays, whose changes the next unit carries. */
   engineRims?: RimReader;
+  /** The engine's wall whose scalp, bone and dura openings the backend is building (job `seq`), and the cells of those
+   * layers the backend holds. */
+  engineWall?: {seq: number; result: MaterialBandResult}; headCells?: Set<number>;
   /** A/B rebuild (`rebuildMaterialBand`): pending until a job is sent, then that job's seq. */
   rebuild?: {seq: number | null};
   target: {view: SurgicalView; material: MaterialBoundaryView} | null; sentDigest: string | null; result?: MaterialBandResult;

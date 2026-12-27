@@ -36,7 +36,7 @@ self.onmessage = (event: MessageEvent<Message>) => {
   const message = event.data;
   try {
     if (message.type === 'init') { core = new MaterialBandCore(message.init,true,false,false,message.persistent); scheduler = new MaterialBandScheduler({core, post, fail, yieldTask}); return; }
-    // The sender asks only while idle. A refusal makes it build the next job whole, with these layers.
+    // The sender asks while idle, or beside the engine's wall, when no build here spans two messages. A refusal makes it build the next job whole, with these layers.
     if (message.type === 'head') { if (!core!.attachHead(...message.args)) fail(-1, 'head layers not attached'); return; }
     if (message.type === 'apply') scheduler!.apply(message.seq, message.edit);
     else scheduler!.build(message.seq, message.request, !!message.reference);

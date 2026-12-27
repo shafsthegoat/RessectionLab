@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import tempfile
 import time
+from collections import defaultdict, deque
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -334,13 +336,51 @@ def test_native_wall_wire_matches_the_archived_band_through_overlap_and_reset():
                        base64.b64encode(built).decode()])
     cavity.restart()
     assert [cavity.build(*edits) for edits, _ in builds] == [built for _, built in builds]
+    # The same wall through a page: its units, a page that receives one without a record and asks for a wall from nothing,
+    # an opening in the skull, a record it rejects while that opening is there, and a Reset (a new episode).
+    class Units(physics_episode._Publication):
+        def __init__(self, episode):
+            self.publisher, self.input_seq, self.emit_binary, self.cavity_rows = FieldPublisher(), 0, None, 0
+            self.unit_window, self.outstanding, self.frame, self.rate = 1, set(), None, 40
+            self.stats, self.window = defaultdict(int), defaultdict(int)
+            self.owner = SimpleNamespace(episode_id=episode, cavity=cavity, clock=time.monotonic, _measure_latency=False,
+                                         _lock=nullcontext(), _pymail=deque())
+
+    units = []
+    for episode, cuts in (('first', [(5, 7, 'brain'), (8, 7, 'brain'), (4, 10, 'brain'), (6, 4, 'brain'),
+                                     (6, 6, 'bone'), (8, 8, 'bone'), (9, 9, 'brain'), (10, 9, 'bone')]), ('second', [(6, 7, 'brain')])):
+        world.restore(start)
+        out, pub = Units(episode), native.Publication()
+        fields = physics_episode.NativeFields(SimpleNamespace(labels=labels, regions=regions))
+        for revision, (x, y, kind) in enumerate(cuts, 1):
+            z = 10 if kind == 'bone' else 5.2
+            world.grid.clear_solid(dict(kind='capsule', a=[x, y, z-2], b=[x, y, z+2 if kind == 'bone' else z], radius=2.12),
+                                   ['bone'] if kind == 'bone' else ['soft_tissue', 'tumor'])
+            world.publish(pub, revision, revision == 1)
+            for delta in pub.take():
+                if fields.take(delta) == stream.WALL:
+                    out.publisher.current[stream.WALL] = (revision, fields.buffer(stream.WALL), None)
+            lost = episode == 'first' and revision == 2
+            out.owner.cavity = None if lost else cavity
+            pose = out._pose(dict(revision=revision, hands=[], outcomes=[], worldTicks=revision, simSeconds=revision/40,
+                                  behindTicks=0), 0, 0)
+            unit = stream.frame(stream.UNIT, episode, revision, revision, 0, pose + out._send_fields(revision, bundled=True))
+            units.append([episode, revision, base64.b64encode(unit).decode()])
+            assert out.publisher.ack(revision)
+            out.outstanding.add(revision)
+            # The page finds the lost one out at the next record, whose wall before it is not there, and rejects record 7.
+            reason = dict(reason='refused') if episode == 'first' and revision in (3, 7) else {}
+            out.owner._pymail.append((revision, 'episodeAck', dict(revision=revision, **reason), None))
+            out._mail()
+            assert not out.outstanding
+            assert (out.cavity_rows == 0) == bool(reason)
     # The desktop reader must produce the same installed meshes as the unreduced rows, and the engine's own wall must
     # be the page's incremental one bit for bit.
     node = shutil.which('node')
     if node:
         subprocess.run([node, '--experimental-strip-types', 'desktop/src/viewer/nativeWallCrossStack.mjs'],
                        input=json.dumps(dict(labels=labels.ravel().tolist(), shape=labels.shape, regions=regions,
-                                             affine=[*affine, [0, 0, 0, 1]], pial=pial, frames=frames)), text=True, cwd=ROOT, check=True)
+                                             affine=[*affine, [0, 0, 0, 1]], pial=pial, frames=frames, units=units)), text=True, cwd=ROOT, check=True)
 
 
 def test_pre_gap_grid_archives_load_without_companions():

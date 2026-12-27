@@ -199,7 +199,7 @@ export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'releas
   speedMmPerSecond?:number;angularDegPerSecond?:number;pivot?:[number,number,number]|null;seconds?:number;distanceMm?:number;instrument?:string;
   /** A `move` without a pose: the engine checks the stroke in the applying tick and chooses its end, or refuses it. */
   stroke?:'touch'|'feed'}
-export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
+export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number;reason?:string}
   |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string}|{command:'pauseEpisode'}|{command:'resumeEpisode'};
 export interface SentCommand {seq:number|null;at:number;inputAt:number;eventTimed?:boolean;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
   refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number}
@@ -247,7 +247,8 @@ export class EpisodeGoalSender {
     if(entry)this.held.set(goal.slot,{key:canonical(goal),entry});
     return entry;
   }
-  ack(revision:number){return this.push({command:'episodeAck',revision});}
+  /** `reason`: why the engine's wall could not be drawn. The engine then starts its wall anew. */
+  ack(revision:number,reason?:string){return this.push({command:'episodeAck',revision,...(reason?{reason}:{})});}
   /** Other mailbox commands share the same sequence space. */
   send(command:EpisodeCommand){return this.push(command,'slot' in command?{slot:command.slot}:{});}
   numbered(entry:SentCommand,seq:number){entry.seq=seq;}

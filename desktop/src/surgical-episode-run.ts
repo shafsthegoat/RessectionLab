@@ -11,6 +11,7 @@ import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIEL
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {engineWalls,startsAnew} from './viewer/nativeWallRecord.ts';
+import {materialBoundaryOf} from './viewer/materialBoundarySurface.ts';
 import {useReference} from './viewer/referencePaths.ts';
 import {indexNativeMoves,indexNativeDisplacements,NativeFluidSlabs,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
@@ -80,6 +81,7 @@ export class EpisodeRun {
   private pendingField:StreamFrame|null=null;
   private earlyUnits:StreamFrame[]=[];
   private installingUnits=new Map<number,number>();
+  private wallRefusals=0;
   get orderedUnits(){return this.log.started?.engine==='native'&&!!this.log.started.unitWindow;}
   private pendingFieldAt=0;
   private drawnHands='';
@@ -590,7 +592,10 @@ export class EpisodeRun {
     if(at===undefined||this.installingUnits.keys().next().value!==revision)return false;
     this.installingUnits.delete(revision);
     measureEpisodeField('unit-install',at,{episodeId:this.id,revision});
-    this.sender.ack(revision);
+    // Ask at the first refusal, then once in 40 units (1 s) while none can be used.
+    const wall=materialBoundaryOf(view),engine=wall&&engineWalls.get(wall);
+    this.sender.ack(revision,engine?.refused&&this.wallRefusals++%40===0?engine.refused:undefined);
+    if(engine&&!engine.refused)this.wallRefusals=0;
     return true;
   }
   private flush(unit?:{pose:StreamFrame;field:StreamFrame;at:number}){

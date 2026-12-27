@@ -10,6 +10,7 @@ import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
 import {summarizeEpisode} from '../electron/live-episode-session.cjs';
 import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
+import {engineWalls} from '../src/viewer/nativeWallRecord.ts';
 
 const pad=n=>(8-n%8)%8;
 function frame(kind,seq,inputSeq,payload,loop='episode-t'){
@@ -1360,6 +1361,28 @@ test('native units before started and during a cut install in order, one credit 
     await new Promise(r=>setTimeout(r,0));
     assert.equal(f.run.consumer.revision,5);
     assert.deepEqual(f.consumed,[5]);
+  }finally{await f.stop();}
+});
+
+test('a refused cavity wall is reported at once, then once in 40 units until one can be used',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started',engine:'native',unitWindow:1});
+    const wall=refused=>{
+      const view={schema:'resectionlab.material-boundary-view.v2',materialBoundary:'pia-clipped-v2',wordBits:32,shape:[1,1,1],affine:[],bandDigest:'d',
+        subSamplesPerAxis:4,rows:[]};
+      engineWalls.set(view,{base:'x',record:new ArrayBuffer(0),refused});
+      return view;
+    };
+    const reasons=[];
+    for(let i=1;i<=85;i++){
+      f.field(nativeUnit(i,i-1,[]));
+      const view=f.views.at(-1);
+      view.materialBoundaryV1=wall(i===83?undefined:'broken');
+      assert.ok(f.run.unitInstalled(view));
+      if(f.posted.at(-1).reason)reasons.push([i,f.posted.at(-1).reason]);
+    }
+    assert.deepEqual(reasons,[1,41,81,84].map(i=>[i,'broken']));
   }finally{await f.stop();}
 });
 

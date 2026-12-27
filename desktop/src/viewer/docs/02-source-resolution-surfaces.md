@@ -235,7 +235,9 @@ and [shared texture tests](../acceptedSurfaceMotion.test.mjs) exercise these pat
 A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
 bone or dura edit beyond the baseline. That edit joins the band that is drawn: `attachHead`
 gives the worker the three layers against the rows it already holds, and the worker, the walls
-and their shader programs stay. With a build still in flight, another baseline or
+and their shader programs stay. Beside the engine's wall (`episode-engine-wall`) the worker builds the three
+layers alone (`headOnly`), and a unit that cut them is drawn when they have been joined
+to its wall. With a build still in flight, another baseline or
 `RESECTIONLAB_REFERENCE_PATHS=native-head-rebuild`, a whole new band is made. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result
 draws; `dropRetiringBand` then removes it in the same task. A Reset still keeps or drops the band as before.
