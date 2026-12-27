@@ -1136,6 +1136,23 @@ def test_a_nick_beside_a_transection_stays_its_stump():
     assert [w['sealed'] for w in world.fluid.wounds()] == [True, True]
 
 
+@pytest.mark.parametrize('key', ['electrodeBloodSPerM', 'electrodeSalineSPerM', 'electrodeTissueSPerM', 'electrodeWallSPerM'])
+def test_the_electrode_law_refuses_a_conductivity_that_is_not_positive(key):
+    """A conductivity of -0.01 S/m once put 2.63 W into tissue from a 2 W source. Without the law the numbers are unread."""
+    for value in (0., -.01, math.nan, math.inf):
+        with pytest.raises(ValueError, match=f'PHYSICS_SCENE_INVALID: .*{key}'):
+            vessel_world(numbers={**SEAL, key: value})
+    vessel_world(numbers={**SEAL, 'electrodeRevision': 0., key: -.01})
+    hand = hands(right=('bipolar', (8., 8., 7.83)), parameters={'right': {'electrodePowerW': 2.}})
+    for value in (1e-6, 1e3):
+        world, _ = vessel_world(tools=[bipolar()], hand=hand, numbers={**SEAL, key: value})
+        world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 12., 'irrigant')
+        world.tick()
+        report = world.fluid.hand('right')
+        assert 0. <= report['electrodePowerW'] <= 2. and 0. <= report['electrodeLostW'] <= 2.
+        assert report['electrodePowerW'] + report['electrodeLostW'] == pytest.approx(2., rel=1e-9)
+
+
 def test_electrodes_resting_on_the_surface_deliver_heat_and_a_wet_field_takes_its_share():
     """electrodeRevision 1. Tips laid on the surface: nothing under revision 0, the declared 2 W in the tissue under 1. Under
     saline the two shares add up to the declared power and no cell passes 100 C. One tip in the air, or the tips touching,

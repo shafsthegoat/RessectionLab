@@ -473,6 +473,10 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     const auto electrode = number("electrodeRevision"), stump = number("sealStumpRevision");
     if ((electrode != 0. && electrode != 1.) || (stump != 0. && stump != 1.))
         throw std::invalid_argument("PHYSICS_SCENE_INVALID: electrode or seal revision");
+    if (electrode == 1.)
+        for (const char* key : {"electrodeBloodSPerM", "electrodeSalineSPerM", "electrodeTissueSPerM", "electrodeWallSPerM"})
+            if (!std::isfinite(number(key)) || !(number(key) > 0.))
+                throw std::invalid_argument(std::string("PHYSICS_SCENE_INVALID: ") + key);
     electrodeRevision_ = static_cast<int>(electrode);
     sealStumpRevision_ = static_cast<int>(stump);
     const auto steady = number("fluidSteadyRevision");
