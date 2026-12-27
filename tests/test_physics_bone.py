@@ -906,6 +906,22 @@ def test_guard_enters_a_drilled_hole_from_air_on_the_intact_start(x, y, floor):
     assert end[0] > 1. and w.cutting.ledger()['removedByLabel'][4] > drilled
 
 
+@pytest.mark.parametrize('revision', [2, 3])
+def test_a_powered_guard_can_overload_without_puncturing(revision):
+    # Keep the flute well above the block. Only the blunt foot loads the soft surface.
+    bit = tool(.75, side=True, rotaryRevision=revision, couplingForceCapN=.05, couplingStiffnessNPerMm=2.)
+    bit['toolShape']['parts'].append(dict(a0=[1., 0., 2.], b0=[0., 0., 2.], a1=[0]*3, b1=[0]*3,
+                                           radius=1., role='shaft', form='guard-foot'))
+    scene = cut.soft_block(dict(punctureStrengthMPa=5.e-5, bluntRevision=2.), tools=[bit], tear=0.)
+    w = start(scene, [8., 8., 13.6])
+    w.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+    advance(w, (0., 0., -3.), 40)
+    ledger = w.cutting.ledger()
+    assert bool(ledger['removedByLabel']) == (revision == 2)
+    if revision == 3:
+        assert set(ledger['lacerated'].values()) == {256}
+
+
 @pytest.mark.parametrize('volume', [1, 5])
 def test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one(volume):
     """Isolate the guard's contact with a 1 or 5 mm³ piece in zero gravity. No anatomical edits or disposal."""
