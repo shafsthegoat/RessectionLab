@@ -584,6 +584,7 @@ Rigid::Rigid(World& world) : world_(world) {
         names.erase(std::remove(names.begin(),names.end(),' '),names.end());
         allPairs_ = names.find(",rigid-instrument-pairs,") != std::string::npos;
         movingPairs_ = names.find(",rigid-moving-pairs,") != std::string::npos;
+        freshCavity_ = allPairs_ || names.find(",rigid-fresh-cavity,") != std::string::npos;
     }
     steps_ = static_cast<std::uint32_t>(std::clamp(std::ceil(1000./world.clock().rateHz), 1., 1000000.));
 }
@@ -687,7 +688,8 @@ public:
     bool erase(Index p) { occupied_[index(p)] = 0; return true; }
 };
 
-void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, std::vector<Solid>& out) {
+void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, std::vector<Solid>& out,
+                 bool compact = true) {
     if (points.empty()) return;
     auto lo = points.front(), hi = lo;
     for (const auto& p : points) for (int j = 0; j < 3; ++j) {
@@ -697,7 +699,7 @@ void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, st
     Index size;
     double bytes = 1.;
     for (int j = 0; j < 3; ++j) bytes *= (size[j] = hi[j]-lo[j]+1);
-    if (bytes <= 4*1024*1024 && bytes <= 64.*points.size()) {
+    if (compact && bytes <= 4*1024*1024 && bytes <= 64.*points.size()) {
         PackedSites sites(lo,size,points);
         pack(sites,scene,n,out);
     } else {
@@ -706,17 +708,19 @@ void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, st
     }
 }
 
-std::vector<Solid> voxel_parts(const Scene& scene, const MaterialGrid& grid, const std::vector<CellBits>& cells) {
-    std::set<Index> full, partial;
+std::vector<Solid> voxel_parts(const Scene& scene, const MaterialGrid& grid, const std::vector<CellBits>& cells,
+                               bool compact = false) {
+    std::vector<Index> full, partial;
+    full.reserve(cells.size());
     for (auto [cell,mask] : cells) {
         const auto ijk = grid.index(cell);
-        if (mask == GRID_FULL) full.insert(ijk);
+        if (mask == GRID_FULL) full.push_back(ijk);
         else for (int s = 0; s < GRID_SAMPLES; ++s) if ((mask >> s) & 1u)
-            partial.insert({4*ijk[0]+s/16,4*ijk[1]+(s/4)%4,4*ijk[2]+s%4});
+            partial.push_back({4*ijk[0]+s/16,4*ijk[1]+(s/4)%4,4*ijk[2]+s%4});
     }
     std::vector<Solid> parts;
-    if (!full.empty()) pack(full,scene,1,parts);
-    if (!partial.empty()) pack(partial,scene,GRID_N,parts);
+    pack_nearby(scene,1,full,parts,compact);
+    pack_nearby(scene,GRID_N,partial,parts,compact);
     return parts;
 }
 
@@ -801,8 +805,13 @@ void Rigid::anatomy_box(const RigidBody& a, double h, std::array<std::int64_t,3>
 bool Rigid::grid_supported(const RigidBody& b, const MaterialGrid& grid) {
     const auto& floor = anatomy(b,0.,grid);
     // Within WAKE_BAND: the work budget can stop a body a few micrometres above its support.
-    for (const auto& x : b.parts) for (const auto& y : floor.parts)
-        if (separation(posed_part(x,b.pose),y).distance <= WAKE_BAND) return true;
+    for (const auto& x : b.parts) {
+        const auto posed = posed_part(x,b.pose);
+        for (const auto& y : floor.parts) {
+            if (!freshCavity_ && face_gap_bound(posed,y) > WAKE_BAND+1e-9) continue;
+            if (separation(posed,y).distance <= WAKE_BAND) return true;
+        }
+    }
     return false;
 }
 
@@ -818,6 +827,20 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
         if (patch == surfaces_.end()) return;
         const auto& samples = patch->second.samples;
         solids.insert(solids.end(),samples.begin(),samples.end());
+    };
+    // Gravity, impact and the zero-time check repeatedly alternate between
+    // slightly different envelopes on the same step. Each exact grid query
+    // retains its own ordered neighbourhoods. Edits invalidate all.
+    const auto recall = [&](GridCache& cached, auto matches) {
+        auto& current = static_cast<GridCover&>(cached);
+        auto& recent = cached.recent;
+        const auto hit = std::find_if(recent.begin(), recent.end(), matches);
+        if (hit != recent.end()) std::swap(current,*hit);
+        else {
+            if (recent.size() < 8) recent.push_back(std::move(current));
+            else recent[cached.replace++ % recent.size()] = std::move(current);
+            current = {};
+        }
     };
     // A long instrument's bounding sphere can enclose most of a head. Cover
     // the actual segments in short boxes, enlarged by the conservative travel
@@ -869,23 +892,8 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
                 return cells.empty();
             }),boxes.end());
         }
-        // Gravity, impact and the zero-time check repeatedly alternate
-        // between slightly different envelopes on the same step. Reuse
-        // only a byte-for-byte equivalent grid query. Each packed cover
-        // retains its own ordered neighbourhoods. Edits invalidate all.
-        if (!allPairs_ && cached.valid && cached.revision == grid.revision() && cached.cover != boxes) {
-            auto& current = static_cast<GridCover&>(cached);
-            auto& recent = cached.recent;
-            const auto hit = std::find_if(recent.begin(), recent.end(), [&](const auto& cover) {
-                return cover.cover == boxes;
-            });
-            if (hit != recent.end()) std::swap(current,*hit);
-            else {
-                if (recent.size() < 8) recent.push_back(std::move(current));
-                else recent[cached.replace++ % recent.size()] = std::move(current);
-                current = {};
-            }
-        }
+        if (!allPairs_ && cached.valid && cached.revision == grid.revision() && cached.cover != boxes)
+            recall(cached, [&](const auto& cover) { return cover.cover == boxes; });
         if (!cached.valid || cached.cover != boxes || cached.revision != grid.revision()) {
             if (cached.valid && cached.revision != grid.revision()) cached.recent.clear();
             cached.body.motion = Motion::Static;
@@ -921,12 +929,15 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
     Index lo, hi;
     anatomy_box(a, h, lo, hi);
     auto& cache = anatomy_[a.id];
+    if (!freshCavity_ && cache.valid && cache.revision == grid.revision() && (cache.lo != lo || cache.hi != hi))
+        recall(cache, [&](const auto& cover) { return cover.lo == lo && cover.hi == hi; });
     if (!cache.valid || cache.lo != lo || cache.hi != hi || cache.revision != grid.revision()) {
+        if (cache.valid && cache.revision != grid.revision()) cache.recent.clear();
         std::vector<CellBits> samples;
         for (auto cell : grid.cells_with_material(lo,hi))
             if (fixed(cell)) samples.push_back({cell,grid.mask(cell)});
         cache.body.motion = Motion::Static;
-        cache.body.parts = voxel_parts(scene,grid,samples);
+        cache.body.parts = voxel_parts(scene,grid,samples,!freshCavity_);
         append(cache.body.parts);
         cache.neighbours.clear();
         cache.lo = lo; cache.hi = hi;
