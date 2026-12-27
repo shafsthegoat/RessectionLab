@@ -647,7 +647,8 @@ def test_a_bone_island_cut_free_falls_in_free_flight():
 
 def test_a_free_body_is_published_with_its_cells_and_its_place_is_published_empty():
     """What the page draws a piece from: its cells and masks once (``bodyCellsV1``), and from the same tick nothing where
-    it was (``materialBoundaryV1``). A prepared start's folded flap (a small owner id) is neither."""
+    it was (``materialBoundaryV1``), nor over it, where the page draws the tissue's registered surface beside its cells. A
+    prepared start's folded flap (a small owner id) is neither."""
     world = plate(below='air')
     world.tick()
     world.grid.set_owner(2 * 576 + 2 * 24 + 12, 3)
@@ -658,7 +659,7 @@ def test_a_free_body_is_published_with_its_cells_and_its_place_is_published_empt
         world.publish(pub, revision, full)
         return {delta['name']: delta for delta in pub.take() if fields.take(delta) is not None}
 
-    def compare():
+    def compare(world):
         full, held = native.Publication(), physics_episode.NativeFields()
         world.publish(full, 1, True)
         for delta in full.take():
@@ -690,13 +691,25 @@ def test_a_free_body_is_published_with_its_cells_and_its_place_is_published_empt
     # Everything around it is published as before, and the grid still holds the piece's material.
     assert all(np.array_equal(row, after[cell]) for cell, row in before.items() if cell not in set(island))
     assert world.grid.removed_sub_samples == 1 + 64 * 32 * 3
-    compare()
+
+    def opened(rows, i, j, k):
+        cell = (i * 24 + j) * 24 + k
+        return any(key < 0 and (-1 - key) % 24 ** 3 == cell and (row[19:].view(np.int8) < 0).all() for key, row in rows.items())
+    for i in range(9, 16):
+        for j in range(9, 16):
+            assert opened(after, i, j, 10) and opened(after, i, j, 14) and opened(after, i, j, 16)
+    assert not opened(before, 12, 12, 14) and not any(opened(after, 4, j, k) for j in range(24) for k in (10, 14))
+    compare(world)
+    again = plate(below='air')
+    again.restore(world.snapshot())
+    compare(again)
     world.tick()
     assert not {'bodyCellsV1', 'materialBoundaryV1'} & set(publish(4))
     # Reset: the piece is gone from the stream and its place is whole.
     world.restore(start)
     publish(5)
     assert not len(fields.rows[stream.BODY_CELLS][0]) and not set(island) & set(fields.rows[stream.WALL][0].tolist())
+    assert not len(fields.rows[stream.WALL][0])
 
 
 def test_a_bridged_island_stays_until_the_bridge_is_cleared():
