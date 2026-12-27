@@ -82,6 +82,7 @@ public:
     void exchanged(World&, int slot);
     void set_grip_revision(std::uint32_t revision);
     std::uint32_t grip_revision() const { return revision_ >= 6 ? 2 : 1; }
+    bool whole_jaw() const { return revision_ >= 6; }
     // The jaws of ``slot`` do not collide with the body they hold, nor with the one they let go until they are clear of it.
     bool passes(int slot, std::uint32_t body) const { return body && (grips_[slot].body == body || leaving_[slot] == body); }
     // Whether jaws alone hold these samples (a component by source cell), and the hand-over of that grip to their new body.
@@ -114,6 +115,8 @@ private:
     bool deploy(World&, int slot, Outcome&);
     void release(World&, int slot, const std::string& reason, const char* ending = "RELEASED");
     std::string close(World&, int slot, double previous, bool bodiesOnly = false);
+    // The contact step's pressure stops the jaws on this patch (apertureRevision 2), not the patch's own size.
+    bool admitted(const Grip&) const;
     void suction(World&, int slot);
     void constrain(World&, int slot, double dt);
     bool pick_up(World&, int slot);

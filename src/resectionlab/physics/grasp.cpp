@@ -241,7 +241,7 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     const double half = std::max(radius, .5*norm(b-a));
     const double reach = std::hypot(half, radius);
     // Revision 2: the gap between the jaws at every station from their roots to their tips, as closing_load sees it.
-    const bool whole = revision_ >= 6;
+    const bool whole = whole_jaw();
     const auto ar = jaws[0]->a0 + opened*jaws[0]->a1, br = jaws[1]->a0 + opened*jaws[1]->a1;
     const Vec3 root = whole ? .5*(ar+br) : mid, run = mid-root, middle = .5*(root+mid);
     const double searched = whole ? std::hypot(std::max(half, .5*norm(br-ar)), radius)+.5*norm(run) : reach;
@@ -327,14 +327,30 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     const auto sp = world.scene().spacing();
     const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N;
     g.thickness = hi-lo+ds;
+    if (whole && !admitted(g)) {
+        // Revision 2: closing brings the patch to the middle between the jaws and stops with their inside faces on it. This
+        // opening is the hand's while the grip lasts, whatever smaller one is commanded.
+        g.thickness = shape.minAperture;
+        for (auto& p : g.points) {
+            p.local = p.local-(.5*(lo+hi))*axis;
+            const double t = station(p.local);
+            const double slope = dot((1.-t)*(jaws[1]->a1-jaws[0]->a1)+t*(jaws[1]->b1-jaws[0]->b1), axis);
+            const double base = dot((1.-t)*(jaws[1]->a0-jaws[0]->a0)+t*(jaws[1]->b0-jaws[0]->b0), axis);
+            const double faces = 2.*std::fabs(dot(p.local-root-t*run, axis))+ds+jaws[0]->radius+jaws[1]->radius;
+            g.thickness = std::max(g.thickness, slope > 0. ? (faces-base)/slope : opened);
+        }
+        g.thickness = std::min(g.thickness, opened);
+        g.relative.position = g.relative.position-(.5*(lo+hi))*axis;
+    }
     // With pressure admission the hand reports centre-line distance.
     // Compare the two inside faces, then retain that same seated distance.
-    const bool seated = !g.body && number(params,"apertureRevision",1.) == 2.;
+    const bool seated = admitted(g);
     if (seated) g.thickness += jaws[0]->radius+jaws[1]->radius;
     if (aperture > g.thickness || lo > .5*ds || hi < -.5*ds) return "NO_MATERIAL_BETWEEN_JAWS";
     if (seated) g.thickness = aperture;
+    if (whole && !seated) set_aperture(world.hands().hand[slot], g.thickness);
     if (g.body) { if (!whole) rigid.set_gripped(g.body, true); leaving_[slot] = 0; }
-    else if (const auto* soft = world.find<Soft>(); !seated && soft && soft->free_soft()) {
+    else if (const auto* soft = world.find<Soft>(); !whole && !seated && soft && soft->free_soft()) {
         // Aperture drives jaw centre lines. Stop their inside faces at the
         // measured patch, without exceeding the sweep that captured it.
         const auto slope = dot(jaws[1]->b1-jaws[0]->b1,axis);
@@ -425,7 +441,12 @@ void Grasp::prepare_carry(World& world, double dt) {
     }
 }
 
+bool Grasp::admitted(const Grip& g) const {
+    return !g.body && number(scene_.instrument(g.instrument)->numbers,"apertureRevision",1.) == 2.;
+}
+
 bool Grasp::seat_jaws(World& world, int slot) {
+    if (!whole_jaw() && !world.find<Soft>()->free_soft()) return false;
     const auto* o = control(world,slot);
     auto& h = world.hands().hand[slot];
     if (!o || !h.inserted || (o->operation != "grasp" && o->operation != "apply")) return false;
@@ -436,11 +457,12 @@ bool Grasp::seat_jaws(World& world, int slot) {
     const auto& g = grips_[slot];
     const auto& soft = *world.find<Soft>();
     if (!g.holding()) {
-        for (int r=0; r<int(soft.region_count()); ++r) if (soft.has_mobile(r)) {
+        if (whole_jaw()) close(world,slot,previous_[slot]);
+        else for (int r=0; r<int(soft.region_count()); ++r) if (soft.has_mobile(r)) {
             close(world,slot,previous_[slot]);
             break;
         }
-    } else if (g.kind == "jaw" && !g.body && !g.points.empty()) {
+    } else if (!whole_jaw() && g.kind == "jaw" && !g.body && !g.points.empty()) {
         const auto& p = g.points.front();
         if (p.region >= 0 && soft.mobile_component(p.region,world.find<MaterialGrid>()->sample_centre(p.cell,p.sub)) >= 0)
             set_aperture(h,g.thickness);
@@ -570,6 +592,10 @@ void Grasp::prepare_contact(World& world, double dt) {
     for (int slot : {LEFT, RIGHT}) {
         auto& h = world.hands().hand[slot];
         auto* o = control(world, slot);
+        // The held patch keeps the jaws apart (revision 2) before the hand's sweep and the tissue rows see them.
+        const auto& g = grips_[slot];
+        if (whole_jaw() && g.kind == "jaw" && g.instrument == h.instrument && !admitted(g) &&
+            h.aperture(world.tool_shape(slot)) < g.thickness) set_aperture(h, g.thickness);
         if (o && o->operation == "place" && pick_up(world, slot)) continue;
         auto it = std::find_if(placed_.begin(), placed_.end(), [slot](const auto& p) {
             return p.attached && p.owner == slot;

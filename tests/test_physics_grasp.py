@@ -164,6 +164,27 @@ def test_grip_revision_2_holds_along_the_whole_jaw():
     assert held[1] > 2.5 * held[0] > 0   # 2 mm of jaw against the two tip discs
 
 
+def test_the_jaws_stop_on_what_they_hold_and_draw_it_to_their_middle():
+    w = block(coupon(jaws()), p=CENTRE - [0, 0, 1.])
+    w.grasp.set_grip_revision(2)
+    for x, half in ((10.5, 1.), (14., 1.)):            # a ridge from x = 11.5 to 13, a quarter off the middle of the jaws
+        w.grid.clear_solid(dict(kind='box', centre=[x, 12., 14.5], axes=np.eye(3).tolist(), half=[half, 4., 1.6]))
+    goal(w, 'activate', parameters={'jawOpeningMm': 3.})
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    opening = lambda: w.hands()[1]['jawOpeningMm']
+    assert grasp(w)['holding'] and opening() == pytest.approx(1.5 + 2 * .35)      # its width between two faces of .35
+    snap, digests = w.snapshot(), []
+    for _ in range(2):
+        for _ in range(4):
+            goal(w, 'move', pose=pose(CENTRE - [0, 0, 1.]), speedMmPerSecond=15., parameters={'jawOpeningMm': 0.})
+        digests.append(w.digest())
+        assert grasp(w)['holding'] and opening() == pytest.approx(2.2)
+        assert -.26 < w.soft.displacement_at('block', np.array([[12.25, 12., 15.]]))[0, 0] < -.1
+        w.restore(snap)
+    assert digests[0] == digests[1]
+    assert goal(w, 'activate', parameters={'jawOpeningMm': 3.})['holdEnds'][0]['reason'] == 'JAWS_OPENED'
+
+
 def test_a_held_piece_that_comes_free_is_handed_to_its_body_in_that_tick():
     w = held_block()
     move(w, 'right', CENTRE + [0, 0, 1.5])
