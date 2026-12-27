@@ -1,5 +1,7 @@
 'use strict';
 
+const NO_PAYLOAD=new Set(['pauseEpisode','resumeEpisode']);
+
 // The owner of the numerical request is the document that started it. FIELD delivery is acknowledged
 // independently of the engine's reconstruction base, so a slow renderer cannot queue copies over IPC.
 class SurgicalEpisodeIpc {
@@ -45,17 +47,28 @@ class SurgicalEpisodeIpc {
     if(payload.op!=='surgicalEpisode')return false;
     const run=this.current;
     if(!run||payload.id!==run.id)return true;
-    if(payload.event==='live'&&payload.live?.kind==='started')run.started=true;
+    if(payload.event==='live'&&payload.live?.kind==='started'){
+      run.started=true;
+      run.native=payload.live.engine==='native';
+    }
     if(payload.event==='live'&&payload.live?.kind==='commit')this.markDirty(run);
     this.deliver(run,'research:event',payload);
     return true;
   }
 
-  frame(frame){
+  frame(frame,onUnitCopied){
     const run=this.current;
     if(!run||frame.loopId!==run.id)return false;
     if(!this.canSend(run))return true;
-    if(frame.kind==='pose')this.deliver(run,'research:stream',frame);
+    if(run.discardDisplay&&frame.kind!=='end')return true;
+    // Native UNITs form a reliable delta chain bounded by install credits at the publisher.
+    // Neither the one-waiter FIELD lane nor a decode acknowledgement may retire one.
+    if(frame.kind==='pose'||frame.kind==='unit'){
+      const sent=this.deliver(run,'research:stream',frame);
+      // The owned UNIT lane queues no bytes. A successful Electron send
+      // has copied the frame synchronously before returning.
+      if(sent&&frame.kind==='unit')onUnitCopied?.();
+    }
     else if(frame.kind==='end'){
       run.end=frame;
       this.pump(run);
@@ -71,7 +84,19 @@ class SurgicalEpisodeIpc {
     if(run?.owner!==owner||run.id!==args.episodeId||!this.canSend(run)||
       run.stopping&&!['episodeAck','stopEpisode'].includes(args.command))
       return Promise.resolve({episodeId:args.episodeId,accepted:false,inputSeq:null});
-    if(args.command==='stopEpisode')return this.requestStop(run,args.reason);
+    if(args.command==='stopEpisode'){
+      // A discarded native Sandbox will never install another FIELD. Retire even a delivery in transit.
+      // The sidecar still flushes END and returns the recorded summary before run.done resolves.
+      if(run.native&&args.discardDisplay===true){
+        run.discardDisplay=true;
+        this.releaseFields(run);
+        this.pump(run);
+      }
+      return this.requestStop(run,args.reason);
+    }
+    if('discardDisplay' in args)throw Error('Only a stop can discard episode display work.');
+    // pauseEpisode and resumeEpisode take no payload: only the episode and the command reach the engine's mailbox.
+    if(NO_PAYLOAD.has(args.command))args={episodeId:args.episodeId,command:args.command};
     return this.request('episodeInput',args,10000);
   }
 
@@ -115,11 +140,16 @@ class SurgicalEpisodeIpc {
     }
   }
 
-  clearDelivery(run){
-    run.attached=false;
+  releaseFields(run){
     clearTimeout(run.timer);
+    run.timer=null;
     run.outstanding=null;
     run.waiting=null;
+  }
+
+  clearDelivery(run){
+    run.attached=false;
+    this.releaseFields(run);
     run.flushed();
   }
 

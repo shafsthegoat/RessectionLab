@@ -1,4 +1,7 @@
 import {PracticeControls} from './PracticeControls';
+import {SandboxControls,SandboxFault} from './SandboxControls';
+import type {SandboxWorldControl} from './SandboxControls';
+import type {SandboxStartInfo} from './sandbox';
 import {cusaPassiveConfigureAction,cutBoundarySetupIssue,fluidLawOption,integratedCentreUnknown,integratedLabels,integratedNextAction,integratedSetupIssue,integratedStatus,integratedStepping,localTissueConfigureAction,practiceConfigurations,practiceFieldTargets,practiceSolverReading,practiceStartIssue,practiceStartRequest,removalFieldOption,steppingChoices,supportsPassiveBluntContact} from './practice-input';
 import type {IntegratedItem,PracticeConfiguration,PracticeFluidLaw,SteppingChoice} from './practice-input';
 import {SelectedPlanResult} from './SelectedPlanResult';
@@ -297,7 +300,7 @@ function SteppingSelect({value,onChange,removalField,onRemovalField,fluidLaw,onF
       <option value={3}>Revision 3 · local fluid transport</option></select></label>}</>;
 }
 
-export function SurgicalPanel({c,preparedEntry=false,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor}:{preparedEntry?:boolean;studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
+export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecording=false,onFixture,onImport,available,anatomyControls,onFrameField,fieldDisplayControls,microscopeControls,learningReport,executionReport,cusaLearning,onRunFrozenCusa,onRunFrozenSector,frozenCusaPending=false,inspectionNotice,planningCursor,onPlanningCursor,onLeaveSandbox,onRestartSandboxEngine,start=null,world=null}:{start?:SandboxStartInfo|null;world?:SandboxWorldControl|null;onLeaveSandbox?:()=>void;onRestartSandboxEngine?:()=>void;preparedEntry?:boolean;sandbox?:boolean;studyRecording?:boolean;planningCursor?:Point3|null;onPlanningCursor?:(p:Point3)=>void;inspectionNotice?:string|null;onRunFrozenCusa?:(branchId:string)=>Promise<void>;onRunFrozenSector?:(method:string)=>Promise<void>;frozenCusaPending?:boolean;cusaLearning?:unknown;executionReport?:unknown;learningReport?:unknown;anatomyControls?:ReactNode;onFrameField?:()=>void;fieldDisplayControls?:ReactNode;microscopeControls?:ReactNode;c:SurgicalController;onFixture:()=>void;onImport?:(options:SurgicalImportOptions)=>Promise<void>|void;available:boolean}){
   const [importOptions,setImportOptions]=useState<SurgicalImportOptions>({frame:'RAS+',units:'mm',material:'unknown',resolution:1,topology:'solid',thicknessMm:1});
   const [importing,setImporting]=useState(false),[importError,setImportError]=useState<string|null>(null);
   const [search,setSearch]=useState(''),[duration,setDuration]=useState(1),[operation,setOperation]=useState('apply'),[playing,setPlaying]=useState(false),[playbackSpeed,setPlaybackSpeed]=useState(1);
@@ -379,6 +382,34 @@ export function SurgicalPanel({c,preparedEntry=false,studyRecording=false,onFixt
     {v.physics?.brain?.declaration?.cutBoundaryRevision===1&&<p aria-label="Cut boundary transport" className="surgical-note">Cut boundary transport · revision 1</p>}
     {practice&&r?.savedStateResume&&<p aria-label="Saved state resume" className="surgical-warning">{r.savedStateResume.label} · parent action {r.savedStateResume.position}. Save and reopen to replay-verify; seeking is unavailable.</p>}
   </>;
+  if(sandbox){
+    // The Sandbox: the same hook, episode, steering and viewer; a short panel (docs/desktop-workflow.md, "Sandbox").
+    const view=v;
+    return <section className="surgical-panel sandbox-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position}
+      data-practice-active={practice} data-sandbox="">
+      {!view||!practice?<>
+        <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
+        {c.sandbox.fault?<SandboxFault c={c} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine}/>:<p role="status">Opening the prepared field…</p>}
+      </>:<>
+        {r?.preparedViewOnlyReason?<>
+          <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
+          <p role="status" className="surgical-warning" aria-label="View-only opening"><strong>View only.</strong> {cusaAccessMessage(r.preparedViewOnlyReason)} Choose another corridor in Plan to use instruments.</p>
+        </>:<SandboxControls c={c} params={params} world={world} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
+        {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry start={start}/>}
+        <details className="sandbox-tool-settings"><summary>Tool settings</summary>
+          <fieldset disabled={c.pending||readOnly} className="surgical-controls">
+            <p className="surgical-note">{tool?.name}{tool?.materials.length?` · compatible: ${tool.materials.join(', ')}`:''}</p>
+            {keys.map(k=><label key={k}>{specs[k].label}<Numeric label={specs[k].label} min={specs[k].min} max={specs[k].max} value={params[k]} onChange={n=>c.setParameters({...params,[k]:n})}/></label>)}
+          </fieldset></details>
+        {microscopeControls}
+        <details className="rehearsal-anatomy"><summary>Field and anatomy display</summary>{onFrameField&&<button onClick={onFrameField}>Frame operative field</button>}{fieldDisplayControls}{anatomyControls}</details>
+        <details><summary>Source and model details</summary>
+          <p className="surgical-note">The prepared exposure is assumed from the reconstruction, not recorded surgery. Volumes use the engine source grid. Missing anatomy, vessels, tracts and function stay UNKNOWN, never zero risk. Uncalibrated research model; not a medical device.</p>
+          <RecordedDetails summary="Source provenance and research assumptions">{()=><SceneResearchDetails view={displayed??view} preview={false}/>}</RecordedDetails>
+        </details>
+      </>}
+    </section>;
+  }
   return <section className="surgical-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position} data-practice-active={practice}>
     <header className="rehearsal-heading"><h2>{practice?'Operative practice':studyRecording?'Engine playback':'Case planning and rehearsal'}</h2><span className="surgical-note">Research model · uncalibrated</span></header>
     {v&&<section className="rehearsal-state" aria-label="Current rehearsal state" role="status"
@@ -435,7 +466,7 @@ export function SurgicalPanel({c,preparedEntry=false,studyRecording=false,onFixt
         {!practice&&!v.operativeExposureV1&&v.holds?.[s]&&<small>{v.holds[s].cells.length?`Holding ${v.holds[s].cells.length} source cell${v.holds[s].cells.length===1?'':'s'}`:'Hold empty · no retained tissue'}</small>}
       </button>;
     })}</div>
-    {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry={preparedEntry}
+    {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry={preparedEntry} start={start}
       draft={c.pending||readOnly||playing||c.preview?undefined:point=>c.setPose({...c.pose,position:[...point]})}/>}
     {r?.preparedViewOnlyReason&&<p role="status" className="surgical-warning" aria-label="View-only opening">
       <strong>View only.</strong> {cusaAccessMessage(r.preparedViewOnlyReason)} Choose another corridor in Plan to use instruments.

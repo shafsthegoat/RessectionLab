@@ -388,23 +388,25 @@ def apply_effect(engine, key, op, cells, p, q, dt):
         return [{'kind': 'local_energy', 'exposure': exposure, 'controlledBleedingSources': changed},
                 *heat_events, *bleeding, *unknown]
     if effect == 'probe':
-        probe = name.removesuffix('_probe')
-        evidence = [e for e in engine.scene.properties.get('functionalEvidence', []) if e['probe'] == probe and e['cell'] in cells]
-        stimulus = {k: params[k] for k in ('amplitudeMa', 'frequencyHz', 'pulseWidthUs') if k in params}
-        if not evidence and 'functionalMappingV1' in engine.scene.properties:
-            # Opt-in labelled model estimate; supplied site evidence still wins.
-            from .surgical_functional_mapping import stimulation_observation
-            observation = stimulation_observation(engine, probe, p, cells, stimulus)
-        else:
-            observation = {'kind': 'mapping', 'probe': probe, 'position': p.tolist(), 'cells': sorted(cells),
-                           'parameters': stimulus,
-                           'coverage': 'supplied sites only' if evidence else 'unknown',
-                           'evidence': copy.deepcopy(evidence), 'result': 'supplied_evidence' if evidence else 'unknown',
-                           'uncertainty': 'source supplied' if evidence else 'no matching supplied functional evidence'}
+        observation = probe_observation(engine, name, p, cells, params)
         if not state['observations'] or state['observations'][-1] != observation: state['observations'].append(observation)
         # The ledger entry is shared with forks and the rollback copy: the event is a detached copy.
         return [copy.deepcopy(observation)]
     raise ValueError('UNSUPPORTED_MECHANISM')
+
+
+def probe_observation(engine, name, p, cells, params):
+    """Read site evidence without writing the action ledger. Supplied evidence wins."""
+    probe = name.removesuffix('_probe')
+    evidence = [e for e in engine.scene.properties.get('functionalEvidence', []) if e['probe'] == probe and e['cell'] in cells]
+    stimulus = {k: params[k] for k in ('amplitudeMa', 'frequencyHz', 'pulseWidthUs') if k in params}
+    if not evidence and 'functionalMappingV1' in engine.scene.properties:
+        from .surgical_functional_mapping import stimulation_observation
+        return stimulation_observation(engine, probe, p, cells, stimulus)
+    return {'kind': 'mapping', 'probe': probe, 'position': p.tolist(), 'cells': sorted(cells),
+            'parameters': stimulus, 'coverage': 'supplied sites only' if evidence else 'unknown',
+            'evidence': copy.deepcopy(evidence), 'result': 'supplied_evidence' if evidence else 'unknown',
+            'uncertainty': 'source supplied' if evidence else 'no matching supplied functional evidence'}
 
 
 def _aperture_suction(engine, state, name, p, orientation, params, budget, spatial, flow):

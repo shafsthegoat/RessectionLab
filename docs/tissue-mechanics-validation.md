@@ -61,7 +61,7 @@ Verify near-incompressible behavior using the actual element/formulation; a “m
 ### Controls of the engine's local Hex8 patch, revision 4 (December 3, 2026)
 
 These are numerical controls of the in-engine corotational Hex8 patch
-([tissue mechanics revision 4](surgical-physics-v2.md#tissue-mechanics-revision-4)),
+([tissue mechanics revision 4](surgical-physics-v2/01-opt-in-and-patient-identity.md#tissue-mechanics-revision-4)),
 not of the FEM package above. Analytic solutions are small-strain linear
 elasticity; the Hertz reference is the frictionless rigid sphere on a half-space.
 They pass none of the physical gates of this contract.

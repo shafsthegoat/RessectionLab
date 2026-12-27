@@ -1,0 +1,183 @@
+"""Unit Q1: the fast cases of the one reference qualification run (``scripts/physics_reference.py``).
+
+Asserts the gate STATUS each frozen case has today (PASS, FAIL or NOT MEASURED), not that everything passes: a
+regression or an improvement changes a status and fails here, and the expected value is then updated on purpose with
+the qualification table in docs/simulator-qualification.md. Slow cases (A1d, A2b, A5, D1 and the analytic
+indentation block) stay in the script. The tensile cases include refinement. Skipped when the extension is not built.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+from resectionlab import physics_world
+
+if not physics_world.available():
+    pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}', allow_module_level=True)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import physics_reference as Q  # noqa: E402
+
+PASS, FAIL, NM = Q.PASS, Q.FAIL, Q.NM
+STATUS_TODAY = {
+    'A1a': FAIL, 'A1b': PASS, 'A1c': FAIL, 'A2a': FAIL, 'A3': FAIL, 'A4a': NM, 'A4b': NM,
+    'B1': PASS, 'B2 (a)': PASS, 'B2 (b)': FAIL,
+    'C1': PASS, 'C2': PASS, 'C3': PASS, 'C4': PASS,
+    'D2': FAIL, 'E1': PASS, 'E2': PASS, 'E3': PASS, 'E4a': PASS, 'E4b': Q.NG,
+}
+
+
+@pytest.fixture(scope='module')
+def results():
+    keys = {k.split()[0] for k in STATUS_TODAY}
+    # Dura passes at baseline but fails under spatial refinement.
+    strips = {'A2a', 'A3'}
+    rows = Q.run(keys - strips, fast=True, log=lambda *_: None)
+    rows += Q.run(strips, log=lambda *_: None)
+    return {r['id']: r for r in rows}
+
+
+@pytest.mark.parametrize('key', sorted(STATUS_TODAY))
+def test_status_is_the_recorded_one(results, key):
+    r = results[key]
+    print(f'[Q1] {key}: {r["status"]} ({r["metric"]}: {r["value"]}); {r["reason"][:240]}')
+    assert r['status'] == STATUS_TODAY[key]
+    if r.get('converged') is not None:
+        assert r['converged'], 'an unconverged run is not a result'
+
+
+def test_every_manifest_case_has_a_runner():
+    assert set(Q.CASES) <= set(Q.RUNNERS)
+
+
+def test_a1_reference_points_follow_the_quoted_strain_energy():
+    """The manifest's A1 curves are dW/dlambda (uniaxial) and dW/dgamma (simple shear) of its quoted W."""
+    import numpy as np
+    for key in ('A1a', 'A1b', 'A1c'):
+        case = Q.CASES[key]
+        fit = case['material']['simultaneousFit_protocol1_Table7']
+        mode = case['loading']['mode']
+        for region, points in case['reference']['allRegionsPoints'].items():
+            mu, a = fit[region]['mu'], fit[region]['alpha']
+            for x, y in points:
+                if mode == 'shear':
+                    lam = (x + np.sqrt(x * x + 4)) / 2
+                    value = 2 * mu / a * (lam ** a - lam ** -a) / np.sqrt(x * x + 4)
+                else:
+                    lam = 1 + x
+                    value = 2 * mu / a * (lam ** (a - 1) - lam ** (-a / 2 - 1))
+                assert abs(value - y) < 1e-5
+
+
+@pytest.mark.parametrize('key, limit', [('A2a', .11), ('A3', .183)])
+def test_strip_tears_then_unloads(results, key, limit):
+    assert results[key]['refinement']['status'] == (FAIL if key == 'A2a' else PASS)
+    r = results[key]['response']
+    assert (max(map(abs, r['errorPercent'].values())) <= Q.gates()['peak']) == (key == 'A2a')
+    assert limit < r['firstTear']['principalStrain'] < limit + .002
+    assert abs(r['strainAtPeak'] / limit - 1.) < .2
+    assert r['outOfPlaneOnsetStrain'] is None
+    assert abs(r['finalStressMPa']) < .01 * r['strengthMPa']
+
+
+@pytest.mark.parametrize('young, compression', [(1000., .1), (70e6, .1), (70e6, -.1)])
+def test_two_layer_series_agrees_with_analytic_force_and_releases(young, compression):
+    result = Q.layer_series(young, compression, restore=True)
+    assert result['layerRows'] == 16 and result['converged']
+    assert result['layerResidualMm'] < 2e-6
+    assert result['transmittedN'] == pytest.approx(result['analyticN'], rel=.01)
+    for key in ('topReactionN', 'baseReactionN'):
+        assert result[key] == pytest.approx(result['transmittedN'], abs=1e-10)
+
+
+def test_bridge_unloads_and_only_the_in_plane_scalpel_gates(results):
+    run = results['B1']['response']['runs']['baseline']
+    assert run['converged']
+    assert abs(run['firstThreeN'][2]) <= .01 * run['preN']
+    assert results['B2 (a)']['gating']
+    assert not results['B2 (b)']['gating']
+
+
+@pytest.mark.parametrize('bad, reached', [(1, True), (0, False)])
+def test_stack_requires_valid_solves_and_a_measured_bone_peak(monkeypatch, bad, reached):
+    """A plausible scalp trend cannot validate a missing bone comparison or a failed sensitivity solve."""
+    def stack(*, depth, overrides=None, drop=()):
+        scalp = (overrides or {}).get('scalp', {})
+        peak = scalp.get('youngPa', Q.physics_world.LAYER_PARAMETERS['scalp']['youngPa'][0])
+        return {'trace': [(1., peak)], 'events': [], 'deepestTipMm': 3. if 'tensileTearStrain' in scalp else 4.,
+                'unconvergedTicks': bad if drop else 0, 'interface': {'layerForceN': 0.}, 'capped': False,
+                'perLayer': {'3:bone': {'reached': reached, 'peakN': float(reached), 'plateau': {'repeatShare': 0.}}}}
+
+    monkeypatch.setattr(Q, 'a5_run', stack)
+    row = Q.a5_case()
+    assert row['status'] == NM and row['converged'] == (not bad)
+    assert not row['response']['materialSpecificByEventForce']
+    if not reached:
+        assert row['response']['attribution']['baseline']['bonePeakN'] is None
+
+
+def test_ogden_frozen_shear_moduli_and_anatomical_assignment():
+    import numpy as np
+    native = Q.native()
+    frozen = next(a for a in Q.MANIFEST['amendments'] if a.get('id') == 'q4OgdenDec15')
+    fits = Q.CASES['A1a']['material']['simultaneousFit_protocol1_Table7']
+    for site, (mu, alpha) in physics_world.OGDEN_1.items():
+        assert [mu, alpha] == frozen['muKPa_alpha'][site] == [fits[site]['mu'], fits[site]['alpha']]
+        edges = np.eye(3)
+        rest = native.hex8_reference(edges)['rest']
+        _, k = native.hex8_ogden(edges, rest * 0, mu, alpha, 100 * mu, np.zeros((8, 3, 3)))
+        shear = np.zeros_like(rest)
+        shear[:, 0] = rest[:, 2]
+        assert shear.ravel() @ k @ shear.ravel() == pytest.approx(mu, rel=1e-12)
+    labels = [{'id': i, 'material': 'tumor' if i == 4 else 'brain', 'name': name}
+              for i, name in enumerate(('Cortex', 'White matter', 'Basal ganglia', 'Corpus callosum', 'Tumour'))]
+    region = physics_world.ogden_brain({'labels': range(5), 'poissonRatio': .495}, labels)
+    assert region['ogdenAlpha'] == [-19., -24.3, -18.7, -25.3, -19.]
+    assert np.asarray(region['youngPa']) / 2990 == pytest.approx([1.43, .66, .7, .35, 1.43 * 1038 / 866])
+
+
+def test_ogden_brain_and_linear_dura_share_load_and_restore(monkeypatch):
+    monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-1')
+    dura, _ = Q.layer_region('dura', label=1, slidingLabels=[2])
+    brain = Q.brain_region([2], slidingLabels=[1])
+    scene, _, _ = Q.column_scene([(label, 2., {'material': 'soft_tissue'}) for label in (1, 2)],
+                                  lateral=4., h=1., tools=[], soft_regions=[dura, brain])
+    world = Q.native().World(scene)
+    world.soft.set_parameters({'lawRevision': 4})
+    for name, z in [('dura', 0.), ('brain', -4.)]:
+        world.soft.declare(name, (0., 0., -2.), (3., 3., 3.))
+        world.soft.set_dirichlet(name, 1, (0., 0., z), (3., 3., .001), (0., 0., -.02 if z == 0. else 0.))
+    world.tick()
+    snap = world.snapshot()
+    world.tick()
+    other = Q.native().World(scene)
+    other.restore(snap)
+    other.soft.set_parameters({'workers': 3, 'permuteTasks': True})
+    other.tick()
+    assert other.snapshot() == world.snapshot()
+    top, base = (world.soft.report(name) for name in ('dura', 'brain'))
+    assert (top['materialLaw'], base['materialLaw']) == ('linear-corotational', 'ogden-1')
+    assert top['converged'] and base['converged'] and top['layerForceN'] > 0
+    assert -top['dirichlet'][1][2] == pytest.approx(base['dirichlet'][1][2], rel=1e-5)
+
+    # The hard and soft regions must either both advance or both stop,
+    # including an interface whose hard partner solved successfully.
+    before = {name: world.soft.nodes(name)['u'].copy() for name in ('dura', 'brain')}
+    world.soft.set_parameters({'maxIterations': 1})
+    world.soft.set_dirichlet('dura', 1, (0., 0., 0.), (3., 3., .001), (0., 0., -.04))
+    world.tick()
+    for name, u in before.items():
+        report = world.soft.report(name)
+        assert report['fallback'] and report['fallbackTicks'] == 1 and not report['converged']
+        assert report['layerForceN'] == 0. and not report['dirichlet']
+        assert (world.soft.nodes(name)['u'] == u).all() and not world.soft.nodes(name)['v'].any()
+
+
+def test_ogden_relaxation_and_static_vessel_neighbour(monkeypatch):
+    monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-1')
+    hold = Q.block_checks('HOLD')
+    assert hold['converged'] and hold['rows'][0]['maxDiscreteErrorPercent'] < 1e-8
+    vessel = Q.vessel_hold()
+    assert vessel['status'] == PASS and not vessel['invalidTrials']

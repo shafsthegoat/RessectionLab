@@ -3,7 +3,7 @@ import type {SurgicalView} from '../surgical-types';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
 import {BRAIN_SHIFT_GLSL,brainShiftUniforms} from './brainShiftField.ts';
-import {POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
+import {CLEAR_FLUID,CLEAR_POOL,POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
   WHOLE_BLOOD_REFLECTANCE,WHOLE_BLOOD_SCATTERING_PER_MM,poolLampDirection} from './liquidOptics.ts';
 
 /** Liquid under the hydrostatic fluid law (`fluidBodiesV2`, docs/surgical-physics-v2.md "Fluid law revision 2"):
@@ -24,7 +24,8 @@ import {POOL_LAMP_RADIUS_MM,WHOLE_BLOOD_ABSORPTION_PER_MM,
  *
  * Bodies that are wall films (not settled and under half full: fresh deposits on a wall that the law has not yet
  * moved into a basin) are not drawn as a level: their cells are reported in `filmCells` for the wall's liquid film
- * (`SurgicalWetting`), with the recorded inflow cells (`inflowCells`), where fresh blood runs down the wall.
+ * (`SurgicalWetting`), with the recorded inflow cells (`inflowCells`), where fresh blood runs down the wall. So are the
+ * cells of any other unsettled body that stand above its level: liquid still running down to the pool.
  *
  * Optics, from the recorded state only: below the surface the shader marches the view ray through the liquid and
  * applies Beer-Lambert extinction of the body's own blood share, down and back up, plus the light the red cells
@@ -98,9 +99,20 @@ export const LEVEL_SURROUND_RADIANCE=.3,LEVEL_WALL_MIRROR=[.07,.03,.025] as cons
 /** Share of whole blood over an inflow site's cell (the fresh blood entering there; display choice). */
 export const LEVEL_INFLOW_SHARE=.85;
 
+/** Native display parameters. Clear solution reflects the illuminated surround
+ * through the same cool tint as the field liquid. The underlying wall stays in
+ * the framebuffer. Whole blood uses the existing red-cell extinction and
+ * backscatter, attenuated further with optical path through a deep pool. */
+export function nativeLevelFinish(share:number) {
+  const clear=1-share;
+  const mirror=new THREE.Color(CLEAR_POOL).multiplyScalar(14*clear*clear);
+  const floor=new THREE.Color(CLEAR_FLUID).lerp(new THREE.Color(1,1,1),share);
+  return {mirror,floor,depthLoss:.24*share};
+}
+
 type Surface={mesh:THREE.Mesh;surface:THREE.Mesh};
-type BodyMesh={id:number;quads:Surface[];mask:THREE.Data3DTexture;
-  uniforms:{uShift:{value:number};uSubShift:{value:number};uShare:{value:number};uMask:{value:THREE.Data3DTexture};uMaskOrigin:{value:THREE.Vector3};uMaskSize:{value:THREE.Vector3}};
+type BodyMesh={nativeMask?:NativePoolMask;id:number;native:boolean;quads:Surface[];mask:THREE.Data3DTexture;
+  uniforms:{uNativeMirror:{value:THREE.Color};uNativeFloor:{value:THREE.Color};uDepthLoss:{value:number};uShift:{value:number};uSubShift:{value:number};uShare:{value:number};uMask:{value:THREE.Data3DTexture};uMaskOrigin:{value:THREE.Vector3};uMaskSize:{value:THREE.Vector3}};
   key:string;hasSub:boolean;lower:number};
 export type LevelDomain={data:Uint8Array;size:[number,number,number];origin:[number,number,number];lower:number};
 
@@ -154,16 +166,71 @@ export function levelDomain(cells:readonly number[],inflow:readonly number[],sha
   return {data,size,origin,lower:lower.size};
 }
 
+/** Native revision 4 has no dilation or filtering. Each material cell
+ * owns exactly 2³ RGBA texels. Keep a CPU mirror for context restore,
+ * and a CPU-only source for Three's sub-volume copy on the next draw. */
+class NativePoolMask {
+  private cells:Map<number,number>;
+  private box=new THREE.Box3();
+  private source:THREE.Data3DTexture;
+  private domain:LevelDomain;
+  constructor(domain:LevelDomain,cells:number[],inflow:number[]){
+    this.domain=domain;
+    this.cells=this.tags(cells,inflow);
+    const [x,y,z]=domain.size;
+    this.source=new THREE.Data3DTexture(domain.data,z,y,x);
+  }
+  private tags(cells:number[],inflow:number[]){
+    const tags=new Map<number,number>();
+    for(const cell of cells)tags.set(cell,1);
+    for(const cell of inflow)if(tags.has(cell))tags.set(cell,2);
+    return tags;
+  }
+  patch(cells:number[],inflow:number[],shape:readonly number[]){
+    const [,ny,nz]=shape,{data,origin,size}=this.domain;
+    const next=this.tags(cells,inflow);
+    const pad=Math.ceil(LEVEL_DOMAIN_MM)+2;
+    const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+    for(const c of cells){
+      const ijk=[Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz];
+      for(let a=0;a<3;a++){lo[a]=Math.min(lo[a],ijk[a]);hi[a]=Math.max(hi[a],ijk[a]);}
+    }
+    if(lo.some((v,a)=>v-pad-.25!==origin[a]||(hi[a]-v+1+2*pad)*2!==size[a]))return false;
+    const set=(c:number,tag:number)=>{
+      const x=2*(Math.floor(c/(ny*nz))-lo[0]+pad),y=2*(Math.floor(c/nz)%ny-lo[1]+pad),z=2*(c%nz-lo[2]+pad);
+      for(let i=x;i<x+2;i++)for(let j=y;j<y+2;j++)for(let k=z;k<z+2;k++){
+        const p=4*((i*size[1]+j)*size[2]+k);
+        data[p]=tag?255:0;data[p+1]=tag===2?255:0;
+      }
+      this.box.expandByPoint(new THREE.Vector3(z,y,x));
+      this.box.expandByPoint(new THREE.Vector3(z+2,y+2,x+2));
+    };
+    for(const c of this.cells.keys())if(!next.has(c))set(c,0);
+    for(const [c,tag] of next)if(this.cells.get(c)!==tag)set(c,tag);
+    this.cells=next;
+    return true;
+  }
+  upload(renderer:THREE.WebGLRenderer,target:THREE.Data3DTexture){
+    if(this.box.isEmpty())return;
+    renderer.copyTextureToTexture(this.source,target,this.box,this.box.min);
+    this.box.makeEmpty();
+  }
+}
+
 export class LevelLiquid {
   readonly group=new THREE.Group();
   /** Every wet cell drawn by a body or a wall film (so none is drawn again as free liquid). */
   covered=new Set<number>();
-  /** Cells of film bodies and recorded inflow cells: drawn on the wall by the liquid film (`SurgicalWetting`). */
+  /** Cells of film bodies, cells above an unsettled body's level and recorded inflow cells: drawn on the wall by the
+   * liquid film (`SurgicalWetting`). */
   filmCells:number[]=[];inflowCells:number[]=[];
   /** True when the last update rebuilt a mask or a quad (a new cell set); false for a level/share update. */
   remeshed=false;
   stats:Array<{id:number;cells:number;levelMm:number;bloodShare:number|null;inflowCells:number;settled:boolean|null;drawn:'level'|'film';lowerBasinCells?:number}>=[];
   private bodies=new Map<number,BodyMesh>();
+  // The last body dropped, off the scene. The next one takes its materials: a pool that spreads is rebuilt every few
+  // units, and disposing the only user of a WebGL program makes the next frame link it again (about 5 ms each).
+  private spare?:BodyMesh;
   private readonly unshifted=brainShiftUniforms();
   private readonly shared={uCamIndex:{value:new THREE.Vector3()},uViewIndex:{value:new THREE.Vector3(0,0,-1)},uOrtho:{value:0},uSpacing:{value:1},uUpIndex:{value:new THREE.Vector3(0,0,1)},
     uCavityOn:{value:false},uCavity:{value:null as THREE.Data3DTexture|null},uCavityOrigin:{value:new THREE.Vector3()},uCavityStep:{value:.5},uCavityLevel:{value:.5}};
@@ -202,17 +269,32 @@ export class LevelLiquid {
       if(film(b)){filmCells.push(...cells);this.stats.push({id:b.id,cells:cells.length,levelMm:b.levelMm,bloodShare:b.bloodShare,inflowCells:inflow.length,settled:b.settled??null,drawn:'film'});continue;}
       seen.add(b.id);
       const shift=(b.levelMm-offset)/nLength,sub=b.subLevelMm!==null&&Number.isFinite(b.subLevelMm)?(b.subLevelMm-offset)/nLength:null;
+      if(b.settled===false)for(const c of cells)if(heightOf(Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz)>shift)filmCells.push(c);
       // The domain changes with the cell set, the inflow set and (for a spilling body) which cells are the basin.
-      const bodyKey=`${v4?'c4':'c2'}:${cells.length}:${cells[0]}:${cells[cells.length-1]}:${checksum(cells)}:${inflow.length}:${checksum(inflow)}:${sub===null?'-':Math.round(sub)}`;
+      const native=!!view.nativeWorldV1 && Number.isFinite(b.bloodShare);
+      const bodyKey=`${native?'native:':''}${v4?'c4':'c2'}:${cells.length}:${cells[0]}:${cells[cells.length-1]}:${checksum(cells)}:${inflow.length}:${checksum(inflow)}:${sub===null?'-':Math.round(sub)}`;
       let entry=this.bodies.get(b.id);
       if(!entry||entry.key!==bodyKey){
-        if(entry)this.dropBody(b.id);
-        const domain=levelDomain(cells,inflow,view.scene.shape,heightOf,sub,reach,filter);
-        entry=this.buildBody(b.id,cells,domain,bodyKey,nUnit,[nx,ny,nz],view.scene.affine);this.remeshed=true;
+        if(native&&v4&&sub===null&&entry?.nativeMask?.patch(cells,inflow,view.scene.shape)){
+          this.updateQuad(entry.quads[0].mesh.geometry,cells,nUnit,view.scene.shape);
+          entry.key=bodyKey;
+        }else{
+          if(entry)this.dropBody(b.id);
+          const domain=levelDomain(cells,inflow,view.scene.shape,heightOf,sub,reach,filter);
+          entry=this.buildBody(b.id,cells,domain,bodyKey,nUnit,[nx,ny,nz],view.scene.affine,native);
+          if(native&&v4&&sub===null)entry.nativeMask=new NativePoolMask(domain,cells,inflow);
+        }
+        this.remeshed=true;
       }
       // Level: n.p = (levelMm - up.t) / |n| along the unit normal (index units).
       entry.uniforms.uShift.value=shift;entry.uniforms.uSubShift.value=entry.hasSub&&sub!==null?sub:shift;
       entry.uniforms.uShare.value=share;
+      if(native){
+        const finish=nativeLevelFinish(share);
+        entry.uniforms.uNativeMirror.value.copy(finish.mirror);
+        entry.uniforms.uNativeFloor.value.copy(finish.floor);
+        entry.uniforms.uDepthLoss.value=finish.depthLoss;
+      }
       this.stats.push({id:b.id,cells:cells.length,levelMm:b.levelMm,bloodShare:b.bloodShare,inflowCells:inflow.length,settled:b.settled??null,drawn:'level',...(entry.hasSub?{lowerBasinCells:entry.lower}:{})});
     }
     for(const id of [...this.bodies.keys()])if(!seen.has(id)){this.dropBody(id);this.remeshed=true;}
@@ -231,7 +313,7 @@ export class LevelLiquid {
     material.uniformsNeedUpdate=true;
     return wall;
   }
-  private buildBody(id:number,cells:readonly number[],domain:LevelDomain,key:string,nUnit:THREE.Vector3,shape:readonly number[],affine:number[][]):BodyMesh{
+  private updateQuad(geometry:THREE.BufferGeometry,cells:readonly number[],nUnit:THREE.Vector3,shape:readonly number[]){
     const [,ny,nz]=shape;
     const e1=new THREE.Vector3(1,0,0).cross(nUnit);if(e1.lengthSq()<1e-6)e1.set(0,1,0).cross(nUnit);e1.normalize();
     const e2=new THREE.Vector3().crossVectors(nUnit,e1).normalize();
@@ -239,21 +321,43 @@ export class LevelLiquid {
     for(const c of cells){p.set(Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz);const u=p.dot(e1),v=p.dot(e2);a0=Math.min(a0,u);a1=Math.max(a1,u);b0=Math.min(b0,v);b1=Math.max(b1,v);}
     // The quad covers the whole domain (cells plus its reach plus the filter): its edge is never drawn.
     const m=LEVEL_DOMAIN_MM+2.5,corners=[[a0-m,b0-m],[a1+m,b0-m],[a1+m,b1+m],[a0-m,b1+m]];
-    const positions=new Float32Array(12);
+    const position=geometry.getAttribute('position') as THREE.BufferAttribute;
+    const positions=position.array;
     corners.forEach(([u,v],i)=>{const q=e1.clone().multiplyScalar(u).addScaledVector(e2,v);positions.set([q.x,q.y,q.z],3*i);});
-    const geometry=new THREE.BufferGeometry();
-    geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
-    geometry.setIndex([0,1,2,0,2,3]);
+    position.needsUpdate=true;
+    geometry.boundingSphere=null;
+  }
+  private buildBody(id:number,cells:readonly number[],domain:LevelDomain,key:string,nUnit:THREE.Vector3,shape:readonly number[],affine:number[][],native:boolean):BodyMesh{
     const mask=new THREE.Data3DTexture(domain.data,domain.size[2],domain.size[1],domain.size[0]);
     mask.format=THREE.RGBAFormat;mask.unpackAlignment=1;mask.minFilter=mask.magFilter=THREE.LinearFilter;
     mask.wrapS=mask.wrapT=mask.wrapR=THREE.ClampToEdgeWrapping;mask.needsUpdate=true;
-    const uniforms={uShift:{value:0},uSubShift:{value:0},uShare:{value:0},uMask:{value:mask},uMaskOrigin:{value:new THREE.Vector3(...domain.origin)},uMaskSize:{value:new THREE.Vector3(...domain.size)}};
+    const kept=this.spare;
+    if(kept&&kept.native===native&&kept.quads.length===(domain.lower?2:1)){
+      this.spare=undefined;
+      const {uniforms}=kept;
+      uniforms.uMask.value=mask;uniforms.uMaskOrigin.value.fromArray(domain.origin);uniforms.uMaskSize.value.fromArray(domain.size);
+      Object.assign(kept,{id,mask,key,hasSub:domain.lower>0,lower:domain.lower,nativeMask:undefined});
+      this.updateQuad(kept.quads[0].mesh.geometry,cells,nUnit,shape);
+      for(const {mesh,surface} of kept.quads){placeInSourceFrame(mesh,affine);placeInSourceFrame(surface,affine);this.group.add(mesh,surface);}
+      this.bodies.set(id,kept);
+      return kept;
+    }
+    const geometry=new THREE.BufferGeometry();
+    geometry.setAttribute('position',new THREE.BufferAttribute(new Float32Array(12),3));
+    this.updateQuad(geometry,cells,nUnit,shape);
+    geometry.setIndex([0,1,2,0,2,3]);
+    const uniforms={uNativeMirror:{value:new THREE.Color()},uNativeFloor:{value:new THREE.Color()},uDepthLoss:{value:0},
+      uShift:{value:0},uSubShift:{value:0},uShare:{value:0},uMask:{value:mask},uMaskOrigin:{value:new THREE.Vector3(...domain.origin)},uMaskSize:{value:new THREE.Vector3(...domain.size)}};
     const quads:Surface[]=[];
     for(const sub of domain.lower?[false,true]:[false]){
       const own={uIsSub:{value:sub?1:0}};
       const absorption=new THREE.Mesh(geometry,levelAbsorptionMaterial({...this.shared,...this.unshifted},uniforms,own));
       absorption.name='field:level-absorption';absorption.raycast=()=>{};absorption.renderOrder=3;absorption.frustumCulled=false;
       const surface=new THREE.Mesh(geometry,levelSurfaceMaterial({...this.shared,...this.unshifted},uniforms,own));
+      if(native){
+        absorption.material.defines.NATIVE_POOL=1;
+        surface.material.defines.NATIVE_POOL=1;
+      }
       surface.name='field:level-surface';surface.raycast=()=>{};surface.renderOrder=4;surface.frustumCulled=false;
       quads.push({mesh:absorption,surface});
     }
@@ -264,9 +368,11 @@ export class LevelLiquid {
       this.shared.uOrtho.value=(camera as THREE.OrthographicCamera).isOrthographicCamera?1:0;
       camera.getWorldDirection(this.shared.uViewIndex.value).transformDirection(inverse);
     };
+    const entry:BodyMesh={id,native,quads,mask,uniforms,key,hasSub:domain.lower>0,lower:domain.lower};
     for(const {mesh,surface} of quads){
-      mesh.onBeforeRender=(_r,scene,camera)=>{place(mesh,camera);this.bindCavity(scene,mesh.material as THREE.ShaderMaterial);};
+      mesh.onBeforeRender=(_r,scene,camera)=>{entry.nativeMask?.upload(_r,entry.mask);place(mesh,camera);this.bindCavity(scene,mesh.material as THREE.ShaderMaterial);};
       surface.onBeforeRender=(_r,scene,camera)=>{
+        entry.nativeMask?.upload(_r,entry.mask);
         place(surface,camera);
         const material=surface.material as THREE.ShaderMaterial,wall=this.bindCavity(scene,material);
         const u=material.uniforms;
@@ -280,18 +386,26 @@ export class LevelLiquid {
       placeInSourceFrame(mesh,affine);placeInSourceFrame(surface,affine);
       this.group.add(mesh,surface);
     }
-    const entry={id,quads,mask,uniforms,key,hasSub:domain.lower>0,lower:domain.lower};
     this.bodies.set(id,entry);
     return entry;
   }
   private dropBody(id:number){
     const e=this.bodies.get(id);if(!e)return;
-    for(const {mesh,surface} of e.quads){mesh.removeFromParent();surface.removeFromParent();(mesh.material as THREE.Material).dispose();(surface.material as THREE.Material).dispose();}
-    e.quads[0]?.mesh.geometry.dispose();e.mask.dispose();
+    for(const {mesh,surface} of e.quads){mesh.removeFromParent();surface.removeFromParent();}
+    e.mask.dispose();
     this.bodies.delete(id);
+    this.dropSpare();
+    this.spare=e;
+  }
+  private dropSpare(){
+    if(!this.spare)return;
+    for(const {mesh,surface} of this.spare.quads){(mesh.material as THREE.Material).dispose();(surface.material as THREE.Material).dispose();}
+    this.spare.quads[0].mesh.geometry.dispose();
+    this.spare=undefined;
   }
   dispose(){
     for(const id of [...this.bodies.keys()])this.dropBody(id);
+    this.dropSpare();
     this.covered=new Set();this.filmCells=[];this.inflowCells=[];this.group.removeFromParent();
   }
 }
@@ -323,7 +437,13 @@ export function containerDrawnVolumeMm3(record:FluidBodiesV2,body:FluidBodyV2,sh
 function checksum(cells:readonly number[]){let h=0;for(const c of cells)h=(Math.imul(h,31)+c)|0;return h;}
 
 const f3=(v:number)=>v.toFixed(4);
-const LEVEL_COMMON=`uniform highp sampler3D uMask;uniform vec3 uMaskOrigin;uniform vec3 uMaskSize;uniform vec3 uCamIndex;uniform vec3 uViewIndex;
+const LEVEL_COMMON=`
+  #ifdef NATIVE_POOL
+    uniform vec3 uNativeFloor;
+    uniform vec3 uNativeMirror;
+    uniform float uDepthLoss;
+  #endif
+  uniform highp sampler3D uMask;uniform vec3 uMaskOrigin;uniform vec3 uMaskSize;uniform vec3 uCamIndex;uniform vec3 uViewIndex;
   uniform float uOrtho;uniform float uSpacing;uniform vec3 uUpIndex;uniform float uShare;uniform float uShift;uniform float uSubShift;uniform float uIsSub;
   uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;
   varying vec3 vIndex;varying vec3 vWorld;
@@ -365,7 +485,12 @@ const LEVEL_COMMON=`uniform highp sampler3D uMask;uniform vec3 uMaskOrigin;unifo
       float f=mix(uShare,max(uShare,${f3(LEVEL_INFLOW_SHARE)}),m.g);
       back+=exp(-2.*tau)*(1.-exp(-2.*sigma*f*ds*w))*albedo;
       tau+=ext*f*ds*w;path+=ds*w;
+      #ifdef NATIVE_POOL
+      // Even opaque blood needs the path length for the depth finish.
+      if(w<1.)break;
+      #else
       if(w<1.||max(max(exp(-2.*tau.r),exp(-2.*tau.g)),exp(-2.*tau.b))<${f3(LEVEL_MARCH_FLOOR)})break;
+      #endif
     }}
   // This quad's surface covers p: inside the domain and in this quad's basin (the drawn surfaces hide the rest).
   bool surfaceCovered(vec3 p){vec4 m=maskAt(p);if(m.r<=${f3(LEVEL_EDGE_FADE[0])})return false;if((m.b>.5)!=(uIsSub>.5))return false;
@@ -404,7 +529,11 @@ function levelAbsorptionMaterial(shared:Record<string,THREE.IUniform>,body:Recor
         if(!surfaceCovered(vIndex))discard;
         vec3 tau,back;float path;marchLiquid(vIndex,uExtinction,${f3(WHOLE_BLOOD_SCATTERING_PER_MM)},vec3(0.),tau,back,path);
         ${MENISCUS}
-        gl_FragColor=vec4(pow(mix(vec3(1.),exp(-2.*tau)*meniscus,edgeWeight(vIndex)),vec3(1./2.2)),1.);
+        vec3 floorLight=exp(-2.*tau)*meniscus;
+        #ifdef NATIVE_POOL
+        floorLight*=uNativeFloor;
+        #endif
+        gl_FragColor=vec4(pow(mix(vec3(1.),floorLight,edgeWeight(vIndex)),vec3(1./2.2)),1.);
       }`});
 }
 function levelSurfaceMaterial(shared:Record<string,THREE.IUniform>,body:Record<string,THREE.IUniform>,own:Record<string,THREE.IUniform>){
@@ -446,6 +575,12 @@ function levelSurfaceMaterial(shared:Record<string,THREE.IUniform>,body:Record<s
         float Fv=.02+.98*pow(1.-abs(dot(n,v)),5.);
         // What the surface mirrors: the corridor and the microscope, and next to the wall the dark wall itself.
         vec3 mirror=mix(vec3(${LEVEL_WALL_MIRROR.map(f3).join(',')}),vec3(uSurround),smoothstep(0.,${f3(LEVEL_WALL_MIRROR_MM)},dWall));
+        #ifdef NATIVE_POOL
+        // The broad reflection is visible even off the narrow lamp axis.
+        float broad=.8+.55*exp(-t*t/.045);
+        mirror+=uNativeMirror*broad*mix(.22,1.,smoothstep(0.,${f3(LEVEL_WALL_MIRROR_MM)},dWall));
+        body*=exp(-uDepthLoss*path);
+        #endif
         vec3 surround=shade*mirror*Fv;
         gl_FragColor=vec4((shade*specular+body+surround)*edgeWeight(vIndex),1.);
         #include <tonemapping_fragment>

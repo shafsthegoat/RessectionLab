@@ -25,3 +25,18 @@ test('case and request generations invalidate completed work even when view obje
   gate.invalidate();assert.equal(gate.commit(other,view),false);
   assert.equal(gate.commit(gate.expect('other-source',3,null),null),false);
 });
+
+test('native motion may bypass controls only while raster and displayed hand state agree',async()=>{
+  const {sameNativeControls}=await import('../src/surgical-display-admission.ts');
+  const hand={instrument:'cusa',inserted:true,active:false,position:[1,2,3],parameters:{power:.4}};
+  const display={episodeId:'a',revision:1,hands:{left:{held:false}},slotGeometryPending:[],slotGeometryRevisions:{left:1}};
+  const a={scene:{},moved:[],slots:{left:hand},episodeDisplay:display};
+  const b={...a,slots:{left:{...hand,position:[5,2,3]}},episodeDisplay:{...display,revision:2}};
+  assert.equal(sameNativeControls(a,b),true);
+  for(const delta of [{inserted:false},{instrument:'bipolar'},{active:true},{parameters:{power:.3}}])
+    assert.equal(sameNativeControls(a,{...b,slots:{left:{...hand,...delta}}}),false);
+  for(const delta of [{episodeId:'b'},{hands:{left:{held:true}}},{slotGeometryPending:['left']},{slotGeometryRevisions:{left:2}}])
+    assert.equal(sameNativeControls(a,{...b,episodeDisplay:{...display,...delta}}),false);
+  for(const delta of [{moved:[]},{scene:{}},{removed:[1]},{operativeExposureV1:{}},{vesselMechanics:{}}])
+    assert.equal(sameNativeControls(a,{...b,...delta}),false);
+});

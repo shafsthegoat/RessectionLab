@@ -7,6 +7,26 @@ variable ``RESECTIONLAB_REFERENCE_PATHS`` holds comma-separated path names
 must look the function up through this module (``reference_paths.use_reference``)
 so that tests can substitute it.
 
+Sandbox stroke query (physics_clearance, units Q1 and Q1b): the native episode answers the query from the running world on the tick thread
+(``stroke_query.cpp``, through ``choose_stroke_native``). ``stroke-query`` answers a press in Python on a restored copy of the world
+(``choose_stroke``) and then posts an ordinary move, as before the one-tick press, and ``stroke-query-reference`` runs the original ``choose_stroke_reference`` there, which builds every retained
+sample of the capsule around the stroke, tests them for each axis, and asks the grid for the stiff samples of every row of every step,
+instead of building the cells near each axis tried, reading the cells' constants from the scene's table and gathering the stiff samples once
+for a wider capsule. Both answer number for number.
+
+Sandbox Bring on any surface (``physics_clearance.choose_surface``): ``bring-soft-yield`` keeps the first version, in which soft material (brain, tumour, scalp)
+blocks a way like any other and a pointed place no clear way reaches is refused; the default lets a way press soft material aside and names it (the contact law
+stops the tool where the tissue resists), while bone, dura and vessel still refuse.
+``bring-soft-cap`` keeps the W1b version of a pointed Bring (the way goes on to the 4 mm stand-off and the hand's cap stops it) instead of ending it at the first touch of the soft
+material; a Bring the user did not point never takes a soft way (``press=False``).
+With ``bring-first-contact-stop`` a Bring's move ends (``NativeEpisodeRunner.contact_stop``) when the hand's first contact is more than a graze: the tool is deeper than the planner's own 0.7 mm in the tissue as it is now,
+or in the grid at rest, or another tool is within the 1 mm margin (the contact family's own report is its skin, 0.0009 N, inside that tolerance, and refused ordinary approaches).
+``bring-first-contact-stop`` (off by default) declares the stop to the renderer, ``bring-first-contact-skin`` ends the move on that first report instead, and ``bring-clearance-python`` plans a Bring's
+way on the undeformed grid only, without the native way query (``way_query.cpp``) against the tissue as it is now.
+
+Sandbox Bring: ``sandbox-working-sites`` gathers registered sites one anchor at a time
+instead of using the native column index. Both paths run the same live clearance query.
+
 Live-loop paths (surgical_live_loop): ``live-transaction`` runs every quantum as a
 full bridge request with fork and step instead of the admitted transaction with
 ``SurgicalEngine.step_detached`` and deferred metrics; ``live-metadata-chain``
@@ -23,8 +43,40 @@ rest model with deepcopy instead of using the engine's exact detached graph copi
 ``episode-pial-band-overlay`` merges sparse voxel positions before packing the band.
 ``episode-wall-owned-rows`` uses the existing mask-wall snapshot comparison instead of owned-row revisions.
 ``episode-field-coalescing`` sends every changed FIELD sample before the reader acknowledges the prior one.
+``episode-coagulation-merge`` uses the generic keyed-row join for native coagulation upserts.
 ``episode-first-cut-wall`` samples the material wall at its regular interval.
 ``episode-frame-fence`` makes the episode viewer poll submitted GPU fences on display refresh.
+``episode-pose-geometry-hold`` sends native POSE frames without the field revision they depend on (A4), so the viewer
+installs every POSE on receipt over whatever geometry it holds.
+``episode-goal-replace`` lets the newest goal of a hand replace any goal, sampled or not (surgical_episode_loop).
+``episode-dwell-ends-goal`` ends a held CUSA goal on the aspiration dwell partial (surgical_episode_loop).
+``episode-copy-fields`` builds native record bodies and concatenates the pose and field before framing.
+``episode-retain-mail`` retains the original input sequence history, goal metadata and static views.
+Native Sandbox kernel controls are read when the world is built. Use ``soft-cycle-passes``
+for separate smoother and reduction passes and the old sparse row partitions,
+``pool-locked-dispatch`` for the worker mutex and unconditional wake, and
+``cutting-serial-front`` for the original cut sampling. Use ``fluid-scalar-pressure`` for the original
+ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per deposit.
+``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
+``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
+machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.
+``native-dwell-waits`` keeps a native ``move`` or ``steer`` waiting one tick behind an open-ended ``apply`` no tick sampled.
+``native-tick-on-schedule`` starts no native tick before it is due, also for a fresh input to an idle engine.
+``bring-capsules-only`` sweeps a Bring's way without the flat tube, the handle and, to a registered site, the anatomy (``physics_clearance``, ``way_query.cpp``).
+Earlier controls include ``soft-scalar-kernels``,
+``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
+``cutting-per-row-puncture``, ``cutting-scan-heat`` and ``fluid-damage-lookup`` for the previous paths.
+F7 (``fluid-wounds-awake``, ``fluid-no-hold``, ``fluid-cold-start``): any unsealed wound keeps the fluid field awake; the pool is never
+carried (``fluidSteadyRevision`` 0); the pressure solve starts without the carried conduit set (``fluidSolveRevision`` 0).
+``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
+``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
+``attach-materialize-supported`` builds the cell rows after every global attachment flood.
+``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
+``episode-engine-wall`` (off by default) has the Sandbox build the page's cavity wall from each unit's wall rows
+(``physics/wall.hpp``) and send it with them; the page's band worker is not used.
+``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
+``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
+aggregates (surgical_episode_loop.TickRows; no id depends on the rows).
 
 Hex8 revision-4 coupling paths: ``membrane-block`` recomputes the arachnoid block
 (tangent with its eigen projection, internal force, in-situ support, outward side,
@@ -43,7 +95,18 @@ row; ``hex-build-inputs`` rebuilds the Hex8 model key on every reader call, even
 same stamped owned field and patch inputs. ``hex-strain-batch-certificate`` measures every moving element (det and SVD) when the strain
 certificate of the whole batch fails instead of certifying element by element (surgical_tissue_mechanics_v4).
 ``tube-witness-rebuild`` builds the cut transport and the tube witnesses at every ask instead of once per
-transport, pose, tool and retained material (surgical_passive_contact).
+transport, pose, tool and retained material (surgical_passive_contact). ``tube-cells-batch`` gathers the tube's
+candidate cells as Python sets of every covered voxel instead of one array pass restricted to the patch's cells;
+``tube-witness-reject`` computes the retained points of the candidate cells even when every cell centre is beyond
+the reach of the tube's capsules plus half a cell diagonal and the transport's motion bound;
+``tube-compliant-memo`` computes the compliant cells at every ask instead of once per transport, pose, slot pose,
+tool and retained material. ``tube-witness-geometry-key`` keys the tube witnesses on the requested pose
+and start pose instead of the tube geometry, position, axis and start cylinder they produce (a start through the
+pose's own cylinder then reads as no start; the Frazier keeps its start). ``tube-witness-transport`` builds the cut
+transport again for equal offsets in another array and drops the witnesses of a transport of the same patch build
+with equal corners and motion bound. ``shaft-held-lazy`` asks each hand's held and compliant cells before the
+post-deformation shaft recheck of stepping revision 3 instead of at its first shaft contact (surgical_world_clock),
+and for a stationary instrument's shaft that touches nothing (surgical_clock).
 ``hex-background-shift-projection`` deduplicates float64 triplets of background lattice nodes instead of
 their packed integer keys (surgical_tissue_mechanics_v3).
 
@@ -83,8 +146,26 @@ separate steps instead of the fused native pass. ``material-cube-corner-reuse`` 
 individually when refreshing the moved geometry.
 ``episode-pial-sparse`` publishes the episode stream's pial positions as the view's sparse packet rows instead of
 the PialBand's stable rows (surgical_live_loop).
+``occupancy-rounded-key`` rebuilds the shifted occupancy owner (surgical_brain_shift.occupancy) whenever the
+displacement field differs instead of reusing the keyed owner while its rounded raster pairs, removed cells and
+every other key input are unchanged (surgical_engine._keyed_occupancy).
+``shifted-material-ids-batch`` resolves every cover cell of a shifted owner's ``material_ids`` in the Python loop
+instead of only its overridden, moved and shared cells (surgical_brain_shift.ShiftedOccupancy).
+``cut-transport-sorted-cover`` intersects the cut transport's patch with a capsule cover by ``np.intersect1d``
+instead of searching the strictly increasing cover (surgical_removal_field._cut_transport).
+``cut-transport-reject`` builds the motion-widened capsule cover of every cut-transport query even when no patch
+cell centre lies within the reach plus a cell's half diagonal (surgical_removal_field._cut_transport).
+``shifted-overlay-soft-replace`` rebuilds the whole shifted overlay when the rounded soft pairs change instead of
+resolving only the soft claims again while the operative pairs, the sources at their targets and their bodies are
+unchanged (surgical_brain_shift._BodyOverlay.replace_soft_pairs; the full build then reads its operative targets'
+sources in a separate pass).
 ``fluid-container-locations`` locates displaced edited sources of the fluid container with one occupancy pass over
 every raster cell (surgical_removal_field.locations) instead of over the cells that can hold them.
+Released instrument collision (physics/rigid.cpp): ``rigid-instrument-pairs`` packs anatomical boxes in ordered
+sets and scans them all at each advance, retaining the same visit order as the neighbourhood cache.
+It also compares every box of a loose tissue piece with every box of the cavity around it and with both tools.
+Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
+station box before sorting the labelled cells, including those already read by the previous box.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of

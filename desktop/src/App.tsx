@@ -3,6 +3,9 @@ import {NativeApproachPanel} from './NativeApproachPanel';
 import {NativeRehearsalPlan,useNativeRehearsalPlan} from './NativeRehearsalPlan';
 import {NativeVesselFieldDialog, NativeWallSourceDialog} from './NativeWallSourceDialog';
 import {useSurgical} from "./use-surgical";
+import {isSandboxStart,retryAfterEngineExit,sandboxEntryWorld,sandboxStartInfo,sandboxWorld,sandboxWorldOptions} from "./sandbox";
+import type {SandboxWorldId} from "./sandbox";
+import {scalpOverviewSettings} from "./SurgeonViewControls";
 import {caseImageEvidence,caseLayerEvidence,conditionalRehearsalNotice} from './data-case-evidence';
 import {SurgicalPanel} from "./SurgicalPanel";
 import {EnvironmentPreparationPanel} from './EnvironmentPreparationPanel';
@@ -57,6 +60,7 @@ import {
   Scan,
   ShieldCheck,
   SlidersHorizontal,
+  Shapes,
   Sparkles,
   Target,
   Waypoints,
@@ -590,6 +594,22 @@ export default function App() {
   const preparedSelection=JSON.stringify([rehearsalPlan.key,preparedCorridor]);
   const [preparedField,setPreparedField]=useState<{selection:string;caseHash:string}|null>(null);
   const [openingPrepared,setOpeningPrepared]=useState(false);
+  // Sandbox: the Rehearse tab in its free-practice mode. `sandbox` is the session (it outlives a visit to another tab);
+  // the tab it shows on is still `rehearsal`. See docs/desktop-workflow.md, "Sandbox".
+  const [sandbox,setSandbox]=useState(false);
+  const [preparedMissing,setPreparedMissing]=useState(false);
+  const [endSandboxAsk,setEndSandboxAsk]=useState(false);
+  const [discardRehearsalAsk,setDiscardRehearsalAsk]=useState(false);
+  // Why the Sandbox could not be opened or ended (the Sandbox stays and offers Retry and Leave).
+  const [sandboxOpenError,setSandboxOpenError]=useState<string|null>(null),[endSandboxError,setEndSandboxError]=useState<string|null>(null);
+  const sandboxLaunch=useRef(!!(typeof window!=='undefined'&&(window as unknown as {resectionApi?:{sandboxLaunch?:boolean}}).resectionApi?.sandboxLaunch));
+  const sandboxHeld=useRef<NonNullable<typeof displayedCase>|null>(null);
+  // The other worlds of this patient's Sandbox (an intact head beside a prepared exposure), found beside the open start; a world switch
+  // loads the sibling as another case without ending the Sandbox.
+  const [worldInfo,setWorldInfo]=useState<{caseHash:string;current:SandboxWorldId;siblings:SandboxWorldId[]}|null>(null);
+  const [openingWorld,setOpeningWorld]=useState<SandboxWorldId|null>(null),[worldError,setWorldError]=useState<string|null>(null);
+  const keepSandboxOnInstall=useRef(false);
+  const introViewFor=useRef<string|null>(null);
   const [preparedOpenError,setPreparedOpenError]=useState(false);
   const [preparedOpenAttempt,retryPreparedOpen]=useState(0);
   const [operativeKey,setOperativeKey]=useState<string|null>(null);
@@ -609,7 +629,7 @@ export default function App() {
   // The native study stays resident while its separate, source-bound engine case owns the playback controls.
   const viewingPrepared=workbenchTab==='rehearsal'&&!!payload&&(study.binding?
     preparedField?.selection===preparedSelection&&preparedField.caseHash===payload.caseHash:
-    (payload.metadata.integrated_rehearsal as {stage?:string}|undefined)?.stage==='prepared_exposure_assumed');
+    isSandboxStart(payload.metadata));
   const native=viewingStudyRecording||viewingPrepared?{...study,binding:null}:study;
   const replayReceipt=payload?.verifiedStudyReplay??payload?.artifacts?.nativeStudyReplay as VerifiedStudyReplay|undefined;
   const showEngineRecording=workbenchTab==='rehearsal'&&!native.binding&&!!replayReceipt&&replayReceipt.caseHash===payload?.caseHash;
@@ -767,6 +787,12 @@ export default function App() {
   const display = workspaceDisplay(viewerCase, imaging.selected);
   const diagnostic = useDiagnosticLayer(imaging.selected, api);
   const displayedCase = native.binding ? native.volume : display.caseData;
+  // A Sandbox session keeps its prepared source (and its engine state) while another tab is showing.
+  if (!sandbox) sandboxHeld.current = null;
+  else if (viewingPrepared && displayedCase) sandboxHeld.current = displayedCase;
+  const sandboxSource = sandbox ? sandboxHeld.current : null;
+  const sandboxAway = !!sandboxSource && workbenchTab !== "rehearsal";
+  const surgicalBinding = sandboxSource ? null : native.binding;
   const displayedSource = imaging.selected?.descriptor.volume ?? payload;
   const displayedCursor = native.binding ? native.state.cursor : imaging.selected ? imaging.cursor : cursor;
   const displayedLayers = native.binding ? native.state.visible : imaging.selected ? imaging.visibleLayers : visibleLayers;
@@ -785,16 +811,30 @@ export default function App() {
     volume:fusionSeries.volume,label:fusionSeries.descriptor.modality,
   }:null,[fusionSeries,payload]);
   const surgicalApi = useMemo(()=>api?.surgicalRehearsal ? {
-    surgicalRehearsal:(input:import('./surgical-types').SurgicalRequest)=>api.surgicalRehearsal!({...input,...(native.binding?{source:{collectionId:native.binding.collectionId,snapshotId:native.binding.document.snapshot_id,seriesId:native.series}}:{})}),
+    surgicalRehearsal:(input:import('./surgical-types').SurgicalRequest)=>api.surgicalRehearsal!({...input,...(surgicalBinding?{source:{collectionId:surgicalBinding.collectionId,snapshotId:surgicalBinding.document.snapshot_id,seriesId:native.series}}:{})}),
     inspectMaterialSection:api.inspectMaterialSection,
     cancel:(requestId:string)=>api.cancel(requestId),
-    ...(api.surgicalLiveLoop&&api.liveInput&&!native.binding?{surgicalLiveLoop:api.surgicalLiveLoop,liveInput:api.liveInput,
+    ...(api.surgicalLiveLoop&&api.liveInput&&!surgicalBinding?{surgicalLiveLoop:api.surgicalLiveLoop,liveInput:api.liveInput,...(api.sandboxWorkingSite?{sandboxWorkingSite:api.sandboxWorkingSite}:{}),
       onEvent:(callback:(event:import('./surgical-live-loop').LiveEvent)=>void)=>api.onEvent(event=>callback(event as unknown as import('./surgical-live-loop').LiveEvent)),
       ...(api.onStream?{onStream:api.onStream}:{}),
       ...(api.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput,episodeFieldConsumed:api.episodeFieldConsumed}:{})}:{}),
-  }:null,[api,native.binding?.collectionId,native.binding?.document.snapshot_id,native.series]);
-  const surgical = useSurgical(displayedCase, surgicalApi, workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected),
-    !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay,viewingPrepared);
+  }:null,[api,surgicalBinding?.collectionId,surgicalBinding?.document.snapshot_id,surgicalBinding?native.series:null]);
+  const startInfo = payload ? sandboxStartInfo(payload.metadata) : null;
+  const openingPlan = startInfo?.kind === 'intact' ? (payload!.metadata.integrated_rehearsal as {openingPlan?: import('./sandbox-line').OpeningPlan}).openingPlan ?? null : null;
+  const surgical = useSurgical(sandboxSource ?? displayedCase, surgicalApi,
+    !!sandboxSource || (workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected)),
+    !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay,
+    viewingPrepared || !!sandboxSource, sandbox ? (workbenchTab === "rehearsal" ? 'visible' : 'away') : false, openingPlan);
+  // A native pose replaces the view but retains the scene and its annotations.
+  const panelRegions=surgical.view?.scene.regions;
+  const rehearsalAnatomy=useMemo(()=>panelRegions&&(
+    <AnatomyPanel layers={panelRegions.map(r=>({name:r.name,kind:r.material,color:r.color,provenance:regionProvenance((payload?.metadata.anatomy_layers as Record<string,{provenance?:unknown;review_status?:unknown}>|undefined)?.[r.name],r.material,r.target)}))} visibleLayers={displayedLayers} onVisibilityChange={setDisplayedLayers} settings={viewerSettings} onSettingsChange={setViewerSettings}/>
+  ),[panelRegions,payload?.metadata.anatomy_layers,displayedLayers,setDisplayedLayers,viewerSettings,setViewerSettings]);
+  // Leaving the Sandbox tab pauses the session; coming back shows it paused with Resume.
+  const leaveSandbox = surgical.sandbox.leave;
+  useEffect(()=>{if(sandbox&&workbenchTab!=="rehearsal")leaveSandbox();},[sandbox,workbenchTab]);
+  useEffect(()=>{if(workbenchTab!=='rehearsal')setDiscardRehearsalAsk(false);},[workbenchTab]);
+  useEffect(()=>{void api?.setSandboxActive?.(sandbox);if(!sandbox){setEndSandboxAsk(false);setEndSandboxError(null);setSandboxOpenError(null);}},[sandbox,api]);
   const nativeReference=viewingStudyRecording&&study.patientFrameReady&&!study.original?study.volume:null;
   const recordingReferenceSettings=useMemo(()=>rehearsalPresentation(surgical.view?.scene.regions??[]),[surgical.view?.scene.sceneId]);
   const presentedScene=useRef<string|null>(null);
@@ -895,6 +935,8 @@ export default function App() {
         imaging.invalidate();
         diagnostic.clear();
         setEpisodeVisible(false);
+        // Another case replaces a Sandbox session; its own prepared start (same case, opened for the Sandbox) does not.
+        if(!keepNativeStudy&&!keepSandboxOnInstall.current&&source.caseHash!==activeCaseHash.current)setSandbox(false);
         activeCaseHash.current = source.caseHash;
         setRehearsalModel('standard');
         await runtime.workspaceInstalled?.({caseHash:source.caseHash,caseId:source.caseId});
@@ -907,6 +949,10 @@ export default function App() {
         const opensFullCase=!!source.artifacts?.surgical_toolbox&&(!!source.artifacts.nativeStudyReplay||hasSavedFullCaseBranch(source.artifacts)||savedPracticeEpisode(source.artifacts));
         setWorkbenchTab(opensFullCase?'rehearsal':'anatomy');
         if(opensFullCase)setCameraMode('instruments');
+        // `--sandbox`: a prepared start opened at launch lands in the Sandbox.
+        if(sandboxLaunch.current&&isSandboxStart(source.metadata)){
+          sandboxLaunch.current=false;setSandbox(true);setWorkbenchTab('rehearsal');setCameraMode('instruments');
+        }
         setCertifiedReplay(null);
         const saved = source.artifacts?.workspace as
           | Record<string, unknown>
@@ -1034,11 +1080,13 @@ export default function App() {
     const generation=++caseGeneration.current;
     setOpeningPrepared(true);
     setPreparedOpenError(false);
+    setPreparedMissing(false);
     void (async()=>{
       try{
         const prepared=await nativeApi.anatomyPrepare({action:'rehearsalOpen',collectionId:binding.collectionId,
           snapshotId:binding.document.snapshot_id,targetLayerId:study.planning.activeTargetLayerId??undefined,
           vesselLayerId:rehearsalPlan.vesselLayerId,corridorId:preparedCorridor});
+        if(!prepared&&current&&generation===caseGeneration.current)setPreparedMissing(true);
         if(!prepared||!current||generation!==caseGeneration.current)return;
         setPreparedField({selection:preparedSelection,caseHash:prepared.caseHash});
         setOperativeKey(null);
@@ -1213,8 +1261,16 @@ export default function App() {
         setEngineOperations(new Set());
         setOperation(null);
         setError(
-          "The local computation engine stopped. Your visible case is preserved. Reopen the app to reconnect.",
+          "The local computation engine stopped. Restarting it; your visible case is preserved.",
         );
+        // Any request starts a fresh engine (a crash loop is refused after three restarts in a minute: then the app must be reopened).
+        void api.ping().then((value) => {
+          const operations = (value as { operations?: unknown }).operations;
+          stoppedEngine.current = false;
+          setEngineStopped(false);
+          setEngineOperations(new Set(Array.isArray(operations) ? operations.filter((name): name is string => typeof name === "string") : []));
+          setError("The local computation engine stopped and was restarted. Your visible case is preserved; open it again to continue.");
+        }).catch(() => setError("The local computation engine stopped and could not be restarted. Your visible case is preserved. Reopen the app to reconnect."));
         return;
       }
       if (["cancel", "ping", "inspectEvidence", "operativeSourceSurfaces", "surgicalEpisode", "episodeInput"].includes(event.op ?? ""))
@@ -1647,15 +1703,130 @@ export default function App() {
   }
 
   const hasStudy = !!(native.binding || caseData);
+  useEffect(()=>{
+    const hash=payload?.caseHash;
+    if(!hash||!api?.sandboxWorlds||!isSandboxStart(payload.metadata)){setWorldInfo(null);return;}
+    let live=true;
+    api.sandboxWorlds({caseHash:hash}).then(info=>{if(live)setWorldInfo(info?{caseHash:hash,...info}:null);}).catch(()=>{if(live)setWorldInfo(null);});
+    return()=>{live=false;};
+  },[payload?.caseHash,api]);
+  // The first view of an intact head is from outside, on the planned opening and both parked instruments: the existing
+  // "External scalp overview" preset, once per world.
+  useEffect(()=>{
+    const view=surgical.view,hash=payload?.caseHash;
+    if(startInfo?.kind!=='intact'){introViewFor.current=null;return;}
+    if(!sandbox||workbenchTab!=='rehearsal'||!view?.operativeExposureV1||!hash||introViewFor.current===hash||!displayedCase)return;
+    const next=scalpOverviewSettings(view,viewerSettings,surgical.previewVolume??surgical.volume??displayedCase);
+    if(!next)return;
+    introViewFor.current=hash;
+    setViewerSettings(next.settings);
+    if(next.fit){setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}
+  });
+  const sandboxWorldState = sandbox ? sandboxWorld({hasCase:!!payload,viewingPrepared,studyBound:!!study.binding,opening:openingPrepared,notCached:preparedMissing,openFailed:preparedOpenError,
+    savedPackage:!!payload?.artifacts?.surgical_toolbox&&(hasSavedFullCaseBranch(payload.artifacts)||!!savedPracticeEpisode(payload.artifacts))}) : null;
+  const sandboxBlocked = sandboxWorldState !== null && sandboxWorldState.kind !== 'ready';
+  async function enterSandbox(discardUnsaved = false) {
+    setEndSandboxAsk(false); setDiscardRehearsalAsk(false);
+    if (sandbox) { setWorkbenchTab('rehearsal'); setCasePanel(true); return; }
+    // Rehearse holds the user's own unsaved steps of this field: ask in the app before the Sandbox returns it to the prepared start.
+    if (!discardUnsaved && surgical.sandbox.practiceResumed() && payload && api?.sandboxReopen && await api.rehearsalUnsaved?.()) {
+      setWorkbenchTab('rehearsal'); setCasePanel(true); setDiscardRehearsalAsk(true); return;
+    }
+    // A case with an intact head beside its prepared exposure opens the intact head first; any failure falls back to the field in hand.
+    const entry = sandboxEntryWorld(worldInfo?.current ?? null, worldInfo?.siblings ?? []);
+    if (entry && payload && api?.sandboxSwitchWorld) {
+      setMessage('Opening the intact head…');
+      keepSandboxOnInstall.current = true;
+      try {
+        const source = await api.sandboxSwitchWorld({caseHash: payload.caseHash, world: entry}).catch(() => null);
+        if (source && await installCase(source, api, ++caseGeneration.current, undefined, undefined, !!study.binding)) {
+          if (study.binding) setPreparedField(field => field && {...field, caseHash: source.caseHash});
+          resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments'); setPreparedMissing(false);
+          surgical.sandbox.begin(); setSandbox(true); setWorkbenchTab('rehearsal'); setCasePanel(true); setMessage('');
+          return;
+        }
+        setMessage('The intact head could not be opened. The Sandbox opens the prepared exposure instead.');
+      } finally { keepSandboxOnInstall.current = false; }
+    }
+    resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments');
+    setPreparedMissing(false);
+    surgical.sandbox.begin();
+    setSandbox(true); setWorkbenchTab('rehearsal'); setCasePanel(true);
+    // Rehearse already resumed this prepared field: the Sandbox needs a fresh resume that retains the prepared start.
+    if (surgical.sandbox.practiceResumed() && payload && api?.sandboxReopen) await reopenForSandbox(discardUnsaved);
+  }
+  /** Switch to the other world of this patient: the session ends (its state is discarded), the sibling start loads and its idle episode starts. */
+  async function switchSandboxWorld(world: SandboxWorldId) {
+    if (!payload || !api?.sandboxSwitchWorld || openingWorld) return;
+    setWorldError(null); setOpeningWorld(world);
+    try {
+      const why = await surgical.sandbox.end();
+      if (why) { setWorldError(`The world was not switched: ${why}`); return; }
+      keepSandboxOnInstall.current = true;
+      let failure: string | null = null;
+      try {
+        const source = await api.sandboxSwitchWorld({caseHash: payload.caseHash, world});
+        if (source && await installCase(source, api, ++caseGeneration.current, undefined, undefined, !!study.binding)) {
+          if (study.binding) setPreparedField(field => field && {...field, caseHash: source.caseHash});
+          setWorkbenchTab('rehearsal');
+          return;
+        }
+        failure = source ? 'It could not be shown.' : 'The open workspace changed.';
+      } catch (cause) { failure = String(cause); }
+      keepSandboxOnInstall.current = false;
+      setWorldError(`The ${world === 'intact' ? 'intact head' : 'prepared exposure'} could not be opened. ${failure} This session was discarded; the current world is open again.`);
+      await reopenForSandbox();
+    } finally { keepSandboxOnInstall.current = false; setOpeningWorld(null); }
+  }
+  /** Retry after the research engine stopped: restart it, then open the same prepared field again (resumed, its start retained). */
+  async function restartSandboxEngine() {
+    const failure = await retryAfterEngineExit({restart: () => api!.ping(), reopen: reopenForSandbox});
+    if (failure) setSandboxOpenError(failure);
+  }
+  async function reopenForSandbox(discardUnsaved = false) {
+    if (!payload || !api?.sandboxReopen) return;
+    setSandboxOpenError(null);
+    const generation = ++caseGeneration.current;
+    try {
+      const reopened = await api.sandboxReopen({caseHash: payload.caseHash, ...(discardUnsaved ? {discardUnsaved: true} : {})});
+      if (!reopened) { setSandbox(false); return; }
+      if (await installCase(reopened, api, generation, undefined, undefined, !!study.binding)) setWorkbenchTab('rehearsal');
+      else if (generation === caseGeneration.current) setSandboxOpenError('The prepared field could not be opened.');
+    } catch (cause) { setSandboxOpenError('The prepared field could not be opened. ' + String(cause)); }
+  }
+  /** Rehearse opens only once the Sandbox ended: the episode stopped and the prepared start restored. A failure keeps the Sandbox. */
+  async function endSandboxForRehearse() {
+    setEndSandboxError(null);
+    const why = await surgical.sandbox.end();
+    if (why) { setEndSandboxError(why); return; }
+    await api?.setSandboxActive?.(false);
+    setEndSandboxAsk(false);
+    setSandbox(false);
+    resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments');
+  }
+  /** Leave the Sandbox and discard its session: the case is loaded again, so Rehearse starts from the prepared field. */
+  async function leaveSandboxDiscarding() {
+    setEndSandboxError(null); setSandboxOpenError(null);
+    let reopened: CasePayload | null = null, failure: string | null = null;
+    const canReopen = !!payload && !!api?.sandboxReopen;
+    try { reopened = canReopen ? await api!.sandboxReopen!({caseHash: payload!.caseHash}) : null; } catch (cause) { failure = String(cause); }
+    if (canReopen && !reopened && !failure) return; // the unsaved-work prompt was declined: the Sandbox stays
+    await api?.setSandboxActive?.(false);
+    setEndSandboxAsk(false); setSandbox(false);
+    resetDisplayToPrimary(); setEpisodeVisible(false); setCertifiedReplay(null); setCameraMode('instruments');
+    if (reopened && api) await installCase(reopened, api, ++caseGeneration.current, undefined, undefined, !!study.binding);
+    else setMessage(failure ? `Left the Sandbox. The case could not be reloaded (${failure}); open it again from Cases.` : 'Left the Sandbox.');
+  }
   const libraryOpen = workbenchTab === 'cases' || (!hasStudy && (workbenchTab === 'anatomy' || workbenchTab === 'data'));
-  const activeTab = libraryOpen ? 'cases' : workbenchTab;
+  const sandboxShowing = sandbox && workbenchTab === 'rehearsal';
+  const activeTab = libraryOpen ? 'cases' : sandboxShowing ? 'sandbox' : workbenchTab;
   const preparedReference=viewingPrepared?study.binding?.document.series.find(scan=>scan.id===study.binding?.document.reference_series):undefined;
   const savedPreparedScan=viewingPrepared?payload?.artifacts?.preparedStudyScan:undefined;
   const patientId = (viewingPrepared?study.binding:native.binding)?.document.patient_id ?? replayReceipt?.patientId ??
     (viewingPrepared&&typeof payload?.metadata.patient_id==='string'?payload.metadata.patient_id:caseData?.caseId) ?? null;
   const scanName = preparedReference?scanLabel(preparedReference):typeof savedPreparedScan==='string'?savedPreparedScan:showEngineRecording?'Engine playback':native.binding ? scanLabel(native.binding.document.series.find(s => s.id === native.series) ?? {id: '', modality: 'Study'})
     : displayedSource ? String(displayedSource.metadata.selected_modality ?? 'Source imaging') : '';
-  const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: 'Rehearsal'}[workbenchTab];
+  const inspectorName = {cases: 'Cases', data: 'Scans', anatomy: 'Anatomy', research: native.binding ? 'Planning' : 'Case evidence', rehearsal: sandbox ? 'Sandbox' : 'Rehearsal'}[workbenchTab];
 
   return (
     <div data-native-series={native.binding?native.series:undefined} data-native-view-state={native.binding?JSON.stringify(native.viewState):undefined} className={`app-shell poc-workbench ${native.binding?"native-workspace":""} ${libraryOpen?"library-open":""} ${workbenchTab === "research" && !native.binding ? "research-open" : "anatomy-only"} ${casePanel ? "" : "case-panel-collapsed"}`}>
@@ -1683,18 +1854,18 @@ export default function App() {
         >
           <FolderOpen size={15} />
           <span>Open</span>
-          <kbd>⌘O</kbd>
+          <kbd>{navigator.platform.startsWith('Mac') ? '⌘O' : 'Ctrl+O'}</kbd>
         </button>
-        <button
+        {!sandboxShowing&&<button
           className="header-button"
           onClick={addData}
           disabled={fileNavigationBlocked||native.binding?.readOnlyStudy}
         >
           <ArrowUpFromLine size={15} />
           <span>Add data</span>
-        </button>
+        </button>}
         </>}
-        {hasStudy && <button
+        {hasStudy && !sandboxShowing && <button
           className="header-button save-button"
           onClick={native.binding?()=>native.save():save}
           title={showEngineRecording?'Save recorded procedure and playback position':native.binding?'Save native study and plan':undefined}
@@ -1711,15 +1882,22 @@ export default function App() {
           {id: 'data', label: 'Scans', name: 'Scans', icon: Scan},
           {id: 'anatomy', label: 'Anatomy', name: '3D workspace', icon: Layers3},
           ...(study.binding&&!native.binding?.readOnlyStudy ? [{id: 'research' as const, label: 'Plan', name: 'Plan & compare', icon: Waypoints}] : []),
-          ...(!native.binding?.readOnlyStudy ? [{id: 'rehearsal' as const, label: 'Rehearse', name: 'Rehearse', icon: Orbit}] : []),
+          ...(!native.binding?.readOnlyStudy ? [{id: 'rehearsal' as const, label: 'Rehearse', name: 'Rehearse', icon: Orbit},
+            {id: 'sandbox' as const, label: 'Sandbox', name: 'Sandbox', icon: Shapes}] : []),
         ] as const).map(item => <button key={item.id}
           className={`rail-button ${activeTab === item.id ? 'selected' : ''}`}
           aria-label={item.name} aria-current={activeTab === item.id ? 'page' : undefined}
           title={planningEditsPending && workbenchTab==='research' && item.id!=='research' ? 'Save or discard the approach edits first' : item.name}
           disabled={(!hasStudy && (item.id === 'data' || item.id === 'anatomy')) ||
-            (native.scanPreview && (item.id==='research'||item.id==='rehearsal')) ||
+            (native.scanPreview && (item.id==='research'||item.id==='rehearsal'||item.id==='sandbox')) ||
             (planningEditsPending && workbenchTab==='research' && item.id!=='research')}
           onClick={() => {
+            if (item.id === 'sandbox') { void enterSandbox(); return; }
+            if (item.id === 'rehearsal' && sandbox && !sandboxSource) setSandbox(false);
+            else if (item.id === 'rehearsal' && sandbox) {
+              // One mode at a time: the Sandbox session ends first, so none of its state or controls leak into Rehearse.
+              setWorkbenchTab('rehearsal'); setCasePanel(true); setEndSandboxAsk(true); return;
+            }
             if (item.id === 'rehearsal') {
               if(native.binding && workbenchTab!=='rehearsal')setOperativeKey(operativeIssue?null:routeKey);
               resetDisplayToPrimary();
@@ -1779,7 +1957,25 @@ export default function App() {
         {conditionalNotice&&<p className="poc-caution" role="status">{conditionalNotice}</p>}
         {alignmentUncertain&&<p className="poc-caution" role="status">Derived MRA alignment is reviewed for overlays with unresolved quantitative accuracy. Precise navigation and clinical vascular clearance are unsupported; skull CT is unavailable.</p>}
         {workbenchTab==='rehearsal'?<>
-          {openingPrepared&&!viewingPrepared?<section className="operative-inspector"><p role="status">Opening the rehearsal field…</p></section>:native.binding ? <>
+          {!sandbox&&discardRehearsalAsk&&<section className="operative-inspector sandbox-end-ask" role="alert" aria-label="Open the Sandbox">
+            <p>Opening the Sandbox returns this field to its prepared start. Your unsaved rehearsal steps will be discarded.</p>
+            <div className="surgical-actions"><button className="primary-button" onClick={()=>void enterSandbox(true)}>Discard and open Sandbox</button>
+              <button onClick={()=>setDiscardRehearsalAsk(false)}>Keep rehearsing</button></div></section>}
+          {sandbox&&endSandboxAsk&&sandboxSource&&<section className="operative-inspector sandbox-end-ask" role="alert" aria-label="End the Sandbox">
+            <p>Rehearse and the Sandbox do not share a session. Ending the Sandbox returns its prepared start and discards everything done in it.</p>
+            {endSandboxError&&<p role="alert" className="surgical-error">The Sandbox could not be ended: {endSandboxError}</p>}
+            <div className="surgical-actions"><button className="primary-button" disabled={surgical.sandbox.ending} onClick={()=>void endSandboxForRehearse()}>{endSandboxError?'Try again':'End Sandbox and open Rehearse'}</button>
+              {endSandboxError&&<button disabled={surgical.sandbox.ending} onClick={()=>void leaveSandboxDiscarding()}>Leave anyway (discard the Sandbox session)</button>}
+              <button onClick={()=>{setEndSandboxAsk(false);setEndSandboxError(null);}}>Keep Sandbox</button></div></section>}
+          {sandboxBlocked&&sandboxWorldState?<section className="operative-inspector sandbox-empty" aria-label="Sandbox"><h2>Sandbox</h2>
+            <p role={sandboxWorldState.kind==='failed'?'alert':'status'}>{sandboxWorldState.message}</p>
+            {sandboxWorldState.kind==='empty'&&sandboxWorldState.offersPlan&&<button className="outline-button" onClick={()=>{setSandbox(false);setWorkbenchTab('research');setCasePanel(true);}}>Open Plan</button>}
+            {sandboxWorldState.kind==='failed'&&<div className="surgical-actions"><button onClick={()=>retryPreparedOpen(attempt=>attempt+1)}>Retry</button>
+              <button onClick={()=>setSandbox(false)}>Leave Sandbox</button></div>}
+          </section>:sandbox&&sandboxOpenError?<section className="operative-inspector sandbox-fault" role="alert" aria-label="Sandbox problem"><h2>Sandbox</h2>
+            <p><strong>{sandboxOpenError}</strong></p>
+            <div className="surgical-actions"><button onClick={()=>void reopenForSandbox()}>Retry</button><button onClick={()=>void leaveSandboxDiscarding()}>Leave Sandbox</button></div>
+          </section>:openingPrepared&&!viewingPrepared?<section className="operative-inspector"><p role="status">Opening the rehearsal field…</p></section>:native.binding ? <>
             {preparedOpenError&&<section className="operative-inspector"><p role="status">The prepared field could not be opened.</p>
               <button onClick={()=>retryPreparedOpen(attempt=>attempt+1)}>Try again</button></section>}
             {!showOperative&&<EnvironmentPreparationPanel key={native.binding.collectionId+"/"+native.binding.document.snapshot_id+"/"+!!native.planning.rehearsalOptions+"/"+routeKey}
@@ -1828,7 +2024,7 @@ export default function App() {
               compare={api.compareBoundSurgicalReplays} disabled={busy||!!native.draft||planningEditsPending||native.planning.pending}
               request={{collectionId:currentSelection.collectionId,snapshotId:currentSelection.snapshotId,targetLayerId:currentSelection.targetLayerId}}/>}
           </> : <>
-            {nativeApi?.inspectNativeWallSource&&nativeWallSource?.schema==='resectionlab.patient-native-wall.v1'&&
+            {!sandbox&&nativeApi?.inspectNativeWallSource&&nativeWallSource?.schema==='resectionlab.patient-native-wall.v1'&&
               <button className="outline-button" disabled={fileNavigationBlocked||!surgical.view||surgical.displayPending} onClick={()=>{
                 surgical.pausePlayback();surgical.pauseFullCase();setSourceInspectionOpen(true);
               }}>Inspect source study</button>}
@@ -1852,8 +2048,8 @@ export default function App() {
             </section>}
             {!viewingPrepared&&!payload?.artifacts?.nativeStudyReplay&&<details className="rehearsal-environment"><summary>Environment · {rehearsalModel==='standard'?'standard':'legacy'}</summary><label className="rehearsal-model">Rehearsal model<select aria-label="Rehearsal model" value={rehearsalModel} onChange={e=>{rehearsal.pause();surgical.cancel();setRehearsalModel(e.target.value as typeof rehearsalModel)}}><option value="standard">Standard instrument environment</option><option value="legacy">Legacy bounded episode</option></select></label></details>}
             {rehearsalModel==='standard'?<>
-              {frozenCusaRunning&&<button onClick={()=>void api?.cancelFrozenCusa?.()}>Cancel frozen policy execution</button>}<fieldset disabled={frozenCusaPending} style={{border:0,padding:0,margin:0,minWidth:0}}><SurgicalPanel c={surgical} preparedEntry={viewingPrepared} studyRecording={!!payload?.artifacts?.nativeStudyReplay} planningCursor={displayedCursor} onPlanningCursor={point=>{if(imaging.selected)imaging.setCursor(point);else setCursor(point);}} inspectionNotice={inspectionNotice(viewerSettings)} onRunFrozenCusa={api?.executeFrozenCusa?executeFrozenCusa:undefined} onRunFrozenSector={api?.executeFrozenCusa?(method=>executeFrozenCusa(method,'sector')):undefined} frozenCusaPending={frozenCusaPending} learningReport={payload?.artifacts?.patient_rescue_learning} executionReport={payload?.artifacts?.patient_rescue_ppo_bc??payload?.artifacts?.patient_rescue_bc} cusaLearning={payload?.artifacts?.surgical_toolbox} microscopeControls={<><SurgeonViewControls c={surgical} sourceVolume={surgical.previewVolume??surgical.volume??displayedCase} settings={viewerSettings} onSettings={setViewerSettings} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>{viewerSettings.operativeView!=='surgeon'&&<SurgicalCloseViewControls c={surgical} source={displayedCase} settings={viewerSettings} cursor={displayedCursor} onSettings={setViewerSettings} onCursor={point=>{if(imaging.selected&&point)imaging.setCursor(point);else setCursor(point);}} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>}</>} fieldDisplayControls={<label><input type="checkbox" checked={viewerSettings.smoothSurfaces!==false} onChange={e=>setViewerSettings({...viewerSettings,smoothSurfaces:e.target.checked})}/>Smooth 3D surfaces</label>} onFrameField={()=>{if(surgical.view){const field=operativeFieldFrame(surgical.view,imaging.selected?null:annotationCenterMm,viewerSettings,displayedCase);if(field){if(imaging.selected)imaging.setCursor(field.center);else setCursor(field.center);setViewerSettings(field.settings);setMessage(field.anchor==='target'?'Framed supplied annotation.':'Framed accepted instrument in source scan.');}else setMessage('No accepted instrument or supplied annotation lies within this source scan.');}}} anatomyControls={!!surgical.view&&<details className="rehearsal-anatomy"><summary>Anatomy visibility and appearance</summary><button onClick={()=>setViewerSettings(rehearsalPresentation(surgical.view!.scene.regions,viewerSettings))}>Reference appearance</button>
-                <AnatomyPanel layers={surgical.view.scene.regions.map(r=>({name:r.name,kind:r.material,color:r.color,provenance:regionProvenance((payload?.metadata.anatomy_layers as Record<string,{provenance?:unknown;review_status?:unknown}>|undefined)?.[r.name],r.material,r.target)}))} visibleLayers={displayedLayers} onVisibilityChange={setDisplayedLayers} settings={viewerSettings} onSettingsChange={setViewerSettings}/>
+              {frozenCusaRunning&&<button onClick={()=>void api?.cancelFrozenCusa?.()}>Cancel frozen policy execution</button>}<fieldset disabled={frozenCusaPending} style={{border:0,padding:0,margin:0,minWidth:0}}><SurgicalPanel c={surgical} preparedEntry={viewingPrepared} sandbox={sandbox&&viewingPrepared} start={startInfo} world={sandbox&&startInfo?{options:worldInfo&&worldInfo.caseHash===payload?.caseHash?sandboxWorldOptions(worldInfo.current,worldInfo.siblings):[],start:startInfo,opening:openingWorld,error:worldError,onSwitch:world=>void switchSandboxWorld(world)}:null} onLeaveSandbox={()=>void leaveSandboxDiscarding()} onRestartSandboxEngine={()=>void restartSandboxEngine()} studyRecording={!!payload?.artifacts?.nativeStudyReplay} planningCursor={displayedCursor} onPlanningCursor={point=>{if(imaging.selected)imaging.setCursor(point);else setCursor(point);}} inspectionNotice={inspectionNotice(viewerSettings)} onRunFrozenCusa={api?.executeFrozenCusa?executeFrozenCusa:undefined} onRunFrozenSector={api?.executeFrozenCusa?(method=>executeFrozenCusa(method,'sector')):undefined} frozenCusaPending={frozenCusaPending} learningReport={payload?.artifacts?.patient_rescue_learning} executionReport={payload?.artifacts?.patient_rescue_ppo_bc??payload?.artifacts?.patient_rescue_bc} cusaLearning={payload?.artifacts?.surgical_toolbox} microscopeControls={<><SurgeonViewControls c={surgical} sourceVolume={surgical.previewVolume??surgical.volume??displayedCase} settings={viewerSettings} onSettings={setViewerSettings} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>{viewerSettings.operativeView!=='surgeon'&&<SurgicalCloseViewControls c={surgical} source={displayedCase} settings={viewerSettings} cursor={displayedCursor} onSettings={setViewerSettings} onCursor={point=>{if(imaging.selected&&point)imaging.setCursor(point);else setCursor(point);}} onFitAnatomy={()=>{setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}}/>}</>} fieldDisplayControls={<label><input type="checkbox" checked={viewerSettings.smoothSurfaces!==false} onChange={e=>setViewerSettings({...viewerSettings,smoothSurfaces:e.target.checked})}/>Smooth 3D surfaces</label>} onFrameField={()=>{if(surgical.view){const field=operativeFieldFrame(surgical.view,imaging.selected?null:annotationCenterMm,viewerSettings,displayedCase);if(field){if(imaging.selected)imaging.setCursor(field.center);else setCursor(field.center);setViewerSettings(field.settings);setMessage(field.anchor==='target'?'Framed supplied annotation.':'Framed accepted instrument in source scan.');}else setMessage('No accepted instrument or supplied annotation lies within this source scan.');}}} anatomyControls={!!surgical.view&&<details className="rehearsal-anatomy"><summary>Anatomy visibility and appearance</summary><button onClick={()=>setViewerSettings(rehearsalPresentation(surgical.view!.scene.regions,viewerSettings))}>Reference appearance</button>
+                {rehearsalAnatomy}
               </details>} onImport={async options=>{if(api?.importSurgicalScene){const imported=await api.importSurgicalScene(options);if(imported&&await installCase(imported,api))setWorkbenchTab('rehearsal')}}} available={!!displayedCase} onFixture={()=>void act(async()=>{if(api?.createSurgicalFixture){const fixture=await api.createSurgicalFixture();if(fixture&&await installCase(fixture,api))setWorkbenchTab('rehearsal')}})}/></fieldset>
 
             </>:<RehearsalPanel controller={rehearsal} unavailableReason={rehearsalUnavailable}/>}
@@ -2193,7 +2389,7 @@ export default function App() {
               generatedSignalLabel={syntheticOnAcquired?'acquired image · generated tumour signal':undefined}
               segmentationOnly={!native.binding && displayedSource?.metadata.generated_signal===true}
               publicGoal={!native.binding && display.primaryOverlaysPermitted ? publicGoalMarker : null}
-              caseData={linkedOperative?native.volume:surgical.previewVolume??surgical.volume??displayedCase}
+              caseData={linkedOperative?native.volume:sandboxAway?displayedCase:surgical.previewVolume??surgical.volume??displayedCase}
               visibleLayers={native.binding?withVesselReviewVisibility(displayedLayers,native.volume?.compartments,native.binding.document.layers as ReadonlyArray<{id:string;rooted_parent?:string}>):displayedLayers}
               overlayOpacity={overlayOpacity}
               cursor={displayedCursor}

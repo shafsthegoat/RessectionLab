@@ -154,6 +154,48 @@ def test_pose_frame_layout_and_outcome_classes():
     assert pose['outcomeClass'] == 'contact-limit' and pose['status'] == 'partial' and pose['operation'] == 'apply'
     assert list(pose['slots']) == ['left', 'right'] and pose['slots']['right']['position'] == [1.5, -2.25, 3.125]
     assert pose['slots']['right']['active'] and not pose['slots']['left']['inserted']
+    assert pose['geometryRevision'] == 0      # undeclared: the viewer never holds this POSE
+    # A4: a native POSE names the newest field revision of its tick in the formerly reserved word.
+    declared = stream.pose_payload(Engine, {'stateId': state_id, 'geometryRevision': 4321})
+    assert len(declared) == len(payload) and stream.decode_pose(declared)['geometryRevision'] == 4321
+    # POSE layout revision 2 (O1): a slot's reactionN rides in revision 1's zero padding, flagged; same size. A record
+    # without it is byte-identical to revision 1 and decodes without the field.
+    assert not pose['flags'] & stream.POSE_REACTION and 'reactionN' not in pose['slots']['right']
+    assert payload[88 + 112 + 106:88 + 2 * 112] == b'\0' * 6
+    Engine.state['slots']['right']['reactionN'] = .0125
+    Engine.state['slots']['left']['reactionN'] = 0.
+    reacting = stream.pose_payload(Engine, {'stateId': state_id})
+    decoded = stream.decode_pose(reacting)
+    assert len(reacting) == len(payload) and decoded['flags'] & stream.POSE_REACTION
+    assert decoded['slots']['right']['reactionN'] == pytest.approx(.0125, rel=1e-7)
+    assert decoded['slots']['left']['reactionN'] == 0. and 'placedReactionN' not in decoded['slots']['left']
+    # Revision 3: three half floats in bytes 106-111 (soft reaction, stop force, placed load); same size, POSE_REACTION
+    # clear, so a revision 2 decoder ignores them; reactionN is derived (the stop's force when stopped, else the soft).
+    Engine.state['slots']['right'].update(softReactionN=.0125, stopForceN=2.5, placedReactionN=.8)
+    split = stream.pose_payload(Engine, {'stateId': state_id})
+    placed = stream.decode_pose(split)
+    assert len(split) == len(payload) and placed['flags'] & stream.POSE_SPLIT and not placed['flags'] & stream.POSE_REACTION
+    right, left = placed['slots']['right'], placed['slots']['left']
+    assert (right['softReactionN'], right['stopForceN'], right['placedReactionN']) == pytest.approx((.0125, 2.5, .8), rel=1e-3)
+    assert (left['softReactionN'], left['stopForceN'], left['placedReactionN']) == (0., 0., 0.)
+    assert right['reactionN'] == 2.5 and right['position'] == [1.5, -2.25, 3.125]
+    # Revision 4: the stiff contacts' own force and what stops the tool, in the unused end of the slot's name; same size.
+    assert not placed['flags'] & stream.POSE_STOP and 'stopTip' not in right
+    Engine.state['slots']['right'].update(stiffForceN=1.5, stopBodies=(0, 5, 0, 7))
+    Engine.state['slots']['left'].update(stiffForceN=0., stopBodies=(9, 0, 0, 0))
+    named = stream.pose_payload(Engine, {'stateId': state_id})
+    slots = stream.decode_pose(named)['slots']
+    assert len(named) == len(payload) and list(slots) == ['left', 'right']
+    assert slots['right'] == {**right, 'stiffForceN': 1.5, 'stopTip': None, 'stopShaft': 'vein', 'instrumentTip': None, 'instrumentShaft': 'otherInstrument'}
+    Engine.state['slots']['right']['stiffForceN'] = float('nan')
+    unknown = stream.decode_pose(stream.pose_payload(Engine, {'stateId': state_id}))['slots']['right']
+    assert unknown['stiffForceN'] is None and unknown['stopShaft'] == 'vein'
+    assert slots['left'] == {**left, 'stiffForceN': 0., 'stopTip': 'contactLimit', 'stopShaft': None, 'instrumentTip': None, 'instrumentShaft': None}
+    for slot in Engine.state['slots'].values():
+        for key in ('softReactionN', 'stopForceN', 'placedReactionN', 'stiffForceN', 'stopBodies'):
+            slot.pop(key, None)
+    for slot in Engine.state['slots'].values():
+        del slot['reactionN']
     with pytest.raises(ValueError):
         stream.parse_header(b'XXXX' + data[4:])
     assert stream.outcome_class({'status': 'accepted', 'events': [{'kind': 'contact_stop'}]}) == stream.CONTACT_STOP
@@ -188,7 +230,9 @@ def test_field_records_round_trip_pial_rows_and_typed_fields():
             'viewToken': 'a'}
     header, sections = stream.decode_field(encoder.payload(full, seq=1, skipped=0, build_ms=1.))
     assert header['full'] and {r['op'] for r in sections[stream.RECORD]} == {stream.FULL}
-    assert {r['field'] for r in sections[stream.RECORD]} == set(stream.BY_NAME.values())
+    # The six native-only families have their own round trip in test_physics_episode.py.
+    assert {r['field'] for r in sections[stream.RECORD]} == {
+        stream.PIAL_POSITIONS, stream.REMOVED_CELLS, stream.MOVED_PAIRS, stream.DEFORMATION_ROWS, stream.FLUID_CELLS}
     assert 'removed' not in sections[stream.REPLY_JSON]['view']  # bulk fields travel only as typed records
     reply, held = stream.wire_reply(sections)
     assert canonical(reply['view']) == canonical(json.loads(json.dumps(full['view'])))
@@ -384,3 +428,26 @@ def test_wall_records_encode_full_and_keyed_rows_at_each_declared_width(width):
     assert revision == 2 and both['width'] == width
     np.testing.assert_array_equal(actual_keys, next_keys)
     np.testing.assert_array_equal(actual_rows, next_rows)
+
+
+def test_native_wall_changed_indices_require_the_exact_sent_snapshot():
+    rng = np.random.default_rng(907)
+    rows = {}
+    history = [stream.NativeWallBuffer((np.empty(0, '<i4'), np.empty((0, 35), '<u4')))]
+    for revision in range(1, 32):
+        keys = np.unique(rng.integers(-80, 80, size=revision % 11, dtype='<i4'))
+        update = rng.integers(0, 2**32, (len(keys), 35), dtype='<u4')
+        for i, key in enumerate(keys):
+            if i % 2 and key in rows:
+                update[i] = rows[key]
+            rows[key] = update[i]
+        current = stream.NativeWallBuffer.patch(history[-1], keys, update)
+        expected = stream.NativeWallBuffer((np.array(sorted(rows), '<i4'), np.stack([rows[k] for k in sorted(rows)])))
+        for actual, wanted in zip(current, expected):
+            np.testing.assert_array_equal(actual, wanted)
+        for offset in {1, min(3, revision)}:
+            held = (revision - offset, history[-offset])
+            actual = stream.record(stream.WALL, revision, current, held)
+            reference = stream.record(stream.WALL, revision, expected, held)
+            assert stream._record_section(actual) == stream._record_section(reference)
+        history.append(current)

@@ -160,9 +160,9 @@ def worker(request: dict) -> None:
     torch.set_num_threads(2)
     torch.manual_seed(0)
     device = request["device"]
+    if device != "cpu" and not torch.accelerator.is_available():
+        raise RuntimeError(f"{device.upper()} unavailable; rerun with --device cpu for explicit fallback")
     if device == "mps":
-        if not torch.backends.mps.is_available():
-            raise RuntimeError("MPS unavailable; rerun with --device cpu for explicit fallback")
         torch.mps.set_per_process_memory_fraction(0.50)
     started = time.monotonic()
     images = [nib.load(item["path"]) for item in request["inputs"]]
@@ -185,10 +185,10 @@ def worker(request: dict) -> None:
 
     def sample(*_):
         samples["tiles_completed"] += 1
-        if device == "mps":
-            torch.mps.synchronize()
-            samples["tensor_bytes_max_sampled"] = max(samples["tensor_bytes_max_sampled"], torch.mps.current_allocated_memory())
-            samples["driver_bytes_max_sampled"] = max(samples["driver_bytes_max_sampled"], torch.mps.driver_allocated_memory())
+        if device != "cpu":
+            torch.accelerator.synchronize()
+            samples["tensor_bytes_max_sampled"] = max(samples["tensor_bytes_max_sampled"], torch.accelerator.memory_allocated())
+            samples["driver_bytes_max_sampled"] = max(samples["driver_bytes_max_sampled"], torch.accelerator.memory_reserved())
         print(json.dumps({"tile": samples["tiles_completed"], "elapsed_seconds": time.monotonic()-started}), flush=True)
 
     model.register_forward_hook(sample)
@@ -203,7 +203,7 @@ def worker(request: dict) -> None:
     for name, data in zip(OUTPUTS, (labels, labels > 0, np.isin(labels, [1, 4]), labels == 4)):
         save_mask(data, images[0], output / name)
     write_json(output / "worker.json", {
-        "compute_seconds": time.monotonic()-started, "mps_allocator_samples": samples,
+        "compute_seconds": time.monotonic()-started, f"{device}_allocator_samples": samples,
         "raw_channel_foreground_voxels": {name: int(np.count_nonzero(data)) for name, data in zip(("TC", "WT", "ET"), channels)},
         "nested_channel_violations_before_upstream_label_priority": {
             "TC_outside_WT": int(np.count_nonzero(channels[0] & ~channels[1])),

@@ -8,7 +8,7 @@
 export const STATE_STREAM_SCHEMA='resectionlab.state-stream.v1';
 // A FIELD frame is handed to the live-state path under the live loop's own schema (surgical-live-loop.ts).
 export const LIVE_STREAM_SCHEMA_CHECK='resectionlab.live-loop.v1';
-export const STREAM_POSE=1,STREAM_FIELD=2,STREAM_END=3;
+export const STREAM_POSE=1,STREAM_FIELD=2,STREAM_END=3,STREAM_UNIT=4;
 const HEADER_BYTES=32,POSE_BYTES=88,SLOT_BYTES=112,FIELD_BYTES=64,SECTION_BYTES=16;
 const REPLY_JSON=1,REMOVED_ADDED=19,REMOVED_DROPPED=20,REMOVAL_ROWS=23,RECORD=32;
 const STATUS=['accepted','partial','rejected'] as const;
@@ -16,18 +16,54 @@ const OPERATION=['move','apply','activate','deactivate'] as const;
 export const OUTCOME_CLASSES:Record<number,string>={0:'accepted',1:'contact-stop',2:'contact-limit',3:'cutting-dwell',4:'refused-tool',
   5:'refused-workspace',6:'refused-guard',7:'engine-limit',8:'grip-release-unavailable',255:'refused-other'};
 export const POSE_FINAL=1,POSE_RELEASE_CHECKED=2,POSE_BEHIND=4,POSE_CONTACT=8;
+/** POSE layout revision 2 (O1, December 21): each slot carries reactionN as f32 at slot byte 108 (revision 1's zero padding,
+ * same size). A record without the flag is revision 1 and decodes without the field. */
+export const POSE_REACTION=256;
+/** POSE layout revision 3 (O1, December 21): under this flag a slot's bytes 106-111 are three IEEE half floats,
+ * softReactionN, stopForceN and placedReactionN (same 112-byte slot). A revision 3 record leaves POSE_REACTION clear;
+ * reactionN is derived: the stop's force when the tool is stopped, else the soft reaction. */
+export const POSE_SPLIT=512;
+/** POSE layout revision 4 (December 26): under this flag a slot's bytes 8-13 (the unused end of its name) are stiffForceN (half float)
+ * and four STOP_BODIES codes: the anatomy met at the tip and along the shaft, then the other instrument met there. */
+export const POSE_STOP=1024;
+/** What stops a tool. 'vessel': whether a vein or an artery is UNKNOWN; 'tissue': stiff anatomy without a class of its own (brain outside the computed region,
+ * falx); 'placedInstrument': one that holds tissue (a retractor under G or left in the field). 'contactLimit' and 'looseBody' come as the tip's and have no place. */
+export const STOP_BODIES=[null,'bone','dura','foldedDura','foldedScalp','vein','artery','otherInstrument','placedInstrument','contactLimit','vessel','scalp','tissue','looseBody'] as const;
+export type StopBody=NonNullable<typeof STOP_BODIES[number]>;
+const known=(n:number)=>Number.isNaN(n)?null:n;
+/** An IEEE 754 half float (little-endian u16 bits). */
+export function half(bits:number):number{
+  const sign=bits&0x8000?-1:1,exponent=(bits>>10)&0x1f,fraction=bits&0x3ff;
+  if(exponent===0)return sign*fraction*2**-24;
+  if(exponent===31)return fraction?NaN:sign*Infinity;
+  return sign*(1+fraction/1024)*2**(exponent-15);
+}
 const PIAL='sourcePialBoundaryV1',PIAL_FIELD='positionsByVertexLE';
 
 /** A frame as the main process forwards it (desktop/electron/sidecar.cjs StreamFrameReader). */
-export interface StreamFrame {loopId:string;kind:'pose'|'field'|'end';seq:number;quantum:number;inputSeq:number;bytes:Uint8Array;mainReceivedEpochMs?:number;publishedEpochMs?:number}
+export interface StreamFrame {loopId:string;kind:'pose'|'field'|'end'|'unit';seq:number;quantum:number;inputSeq:number;bytes:Uint8Array;mainReceivedEpochMs?:number;publishedEpochMs?:number}
 export interface AcceptedSlotPose {instrument:string;position:[number,number,number];quaternion:[number,number,number,number];
   active:boolean;inserted:boolean;grip:boolean;held:boolean;
+  /** Native episodes: an instrument of this hand was left in the field (a placed hold survives the hand changing tool). */
+  placed?:boolean;
   // Gesture streams report state contact. Persistent episodes report the slot's control outcome.
-  contact:boolean;contactLimited?:boolean;outcomeClass?:string|null}
+  contact:boolean;contactLimited?:boolean;outcomeClass?:string|null;
+  /** POSE revision 2 (native episode): what the world pushes back on the tool this tick, N; 0 when it touches nothing. */
+  reactionN?:number;
+  /** POSE revision 3 (native episode), N: the soft solve's reaction plus free bodies' impulse while the tool touches anything;
+   * the hand's force a stop by stiff anatomy or the other tool balances (0 when nothing stops it); the load on this hand's
+   * placed instruments (held by G or left in the field; 0 when none). */
+  softReactionN?:number;stopForceN?:number;placedReactionN?:number;
+  /** POSE revision 4 (native episode): what the stiff contacts named here push with together, N (null: UNKNOWN), the anatomy they are at the tip and along the
+   * shaft, and the other instrument there (null: nothing; absent: a code this page does not know). */
+  stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
 export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;inputSeq:number;stateId:string;simulatedS:number;
   elapsedSeconds:number;lagS:number;committedEpochMs:number;startEpochMs:number;worldTicks:number;status:string|null;operation:string;outcomeClass:string;
-  flags:number;slots:Record<string,AcceptedSlotPose>;mainReceivedEpochMs?:number}
+  flags:number;slots:Record<string,AcceptedSlotPose>;mainReceivedEpochMs?:number;
+  /** Episode POSE (native world, A4): the newest field revision published at or before this tick; 0 when not declared. The viewer installs
+   * the POSE only over the geometry of a FIELD at least this revision (docs/episode-stream-contract.md). */
+  geometryRevision?:number}
 /** Typed bulk fields of a FIELD frame for the viewer (the same values are also in the reconstructed view). */
 export interface FieldArrays {pialRowsChanged?:Uint32Array;pialRows?:Uint32Array;
   // pialRows as float32: element 4r is the vertex index bits, 4r+1..4r+3 the x y z voxel position (same buffer).
@@ -52,6 +88,33 @@ function header(frame:StreamFrame){
     inputSeq:Number(view.getBigUint64(24,true))};
 }
 
+/** Native UNIT contains exactly two ordinary frames in order. Slice views of the IPC
+ * allocation and retain the envelope's publication/receipt times for both meters. */
+export function decodeEpisodeUnit(frame:StreamFrame){
+  const outer=header(frame);
+  if(outer.kind!==STREAM_UNIT||frame.seq!==outer.seq||frame.quantum!==frame.seq||
+    outer.quantum!==frame.seq||outer.inputSeq!==frame.inputSeq)fail('unit header');
+  const size=new DataView(frame.bytes.buffer,frame.bytes.byteOffset,frame.bytes.byteLength).getUint16(20,true);
+  if(size>128||text.decode(frame.bytes.subarray(HEADER_BYTES,HEADER_BYTES+size))!==frame.loopId)fail('unit episode');
+  let offset=0;
+  const part=(kind:'pose'|'field',code:number):StreamFrame=>{
+    const bytes=outer.payload.subarray(offset);
+    if(bytes.length<HEADER_BYTES)return fail('truncated unit');
+    const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+    const start=v.getUint16(6,true),end=start+v.getUint32(8,true),n=v.getUint16(20,true);
+    if(n>128||start<HEADER_BYTES+n||start%8||end>bytes.length||
+      text.decode(bytes.subarray(HEADER_BYTES,HEADER_BYTES+n))!==frame.loopId)return fail('unit size or episode');
+    const inner={...frame,kind,bytes:bytes.subarray(0,end)},h=header(inner);
+    if(h.kind!==code||h.seq!==frame.seq||h.quantum!==frame.seq||h.inputSeq!==frame.inputSeq)
+      return fail('unit tick');
+    offset+=end;
+    return inner;
+  };
+  const pose=part('pose',STREAM_POSE),field=part('field',STREAM_FIELD);
+  if(offset!==outer.payload.length)fail('unit tail');
+  return {pose,field};
+}
+
 /** The accepted pose of a POSE frame. */
 export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const h=header(frame);
@@ -59,18 +122,24 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const p=h.payload,view=new DataView(p.buffer,p.byteOffset,p.byteLength);
   const count=p[47];
   if(p.byteLength!==POSE_BYTES+count*SLOT_BYTES)fail('pose size');
-  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT);
+  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION),split=!!(flags&POSE_SPLIT),stop=!!(flags&POSE_STOP);
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
     slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
       active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
       contact:episode?!!(bits&16):contact,
-      ...(episode?{contactLimited:!!(bits&32),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{})};
+      ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{}),
+      ...(reaction&&!split?{reactionN:view.getFloat32(o+108,true)}:{}),
+      ...(split?(()=>{const soft=half(view.getUint16(o+106,true)),stop=half(view.getUint16(o+108,true));
+        return {reactionN:stop>0?stop:soft,softReactionN:soft,stopForceN:stop,placedReactionN:half(view.getUint16(o+110,true))};})():{}),
+      ...(stop?{stiffForceN:known(half(view.getUint16(o+8,true))),stopTip:STOP_BODIES[p[o+10]],stopShaft:STOP_BODIES[p[o+11]],
+        instrumentTip:STOP_BODIES[p[o+12]],instrumentShaft:STOP_BODIES[p[o+13]]}:{})};
   }
   return {loopId:frame.loopId,poseSeq:h.seq,quantum:h.quantum,inputSeq:h.inputSeq,simulatedS:view.getFloat64(0,true),
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),
     startEpochMs:view.getFloat64(32,true),worldTicks:view.getUint32(40,true),status:STATUS[p[44]]??null,operation:OPERATION[p[45]]??'other',
     outcomeClass:OUTCOME_CLASSES[p[46]]??'refused-other',stateId:'sha256:'+hex(p.subarray(48,80)),flags,slots,
+    ...(episode?{geometryRevision:view.getUint32(84,true)}:{}),
     ...(frame.mainReceivedEpochMs!==undefined?{mainReceivedEpochMs:frame.mainReceivedEpochMs}:{})};
 }
 
@@ -88,6 +157,9 @@ export const FIELD_RECORDS_SCHEMA='resectionlab.field-records.v1';
 export const RECORD_FULL=0,RECORD_RANGES=1,RECORD_KEYED=2,RECORD_ABSENT=3;
 export const FIELD_PIAL_POSITIONS=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
 export const FIELD_MATERIAL_WALL=6;
+/** Native-world families (physics_episode.py), under their native publication names and row layouts. */
+export const FIELD_FLUID_SPECIES=8,FIELD_WOUNDS=9,FIELD_COAGULATION=10,FIELD_RIGID_BODIES=11,FIELD_DETACHED_CELLS=12,FIELD_TEMPERATURE=13;
+export const FIELD_FLUID_LEDGER=14,FIELD_INJURY=15,FIELD_RELEASED_INSTRUMENTS=16;
 const RECORD_BYTES=32,DTYPE_U32=3,DTYPE_I32=2,DTYPE_F64=5;
 type Kind='dense'|'keyed';
 type Rows=Uint32Array|Int32Array|Float64Array;
@@ -97,7 +169,16 @@ const SPEC:Record<number,{name:string;kind:Kind;dtype:number;width:number}>={
   [FIELD_MOVED]:{name:'moved',kind:'dense',dtype:DTYPE_I32,width:2},
   [FIELD_DEFORMATION]:{name:'deformation',kind:'keyed',dtype:DTYPE_F64,width:3},
   [FIELD_FLUID]:{name:'fluid',kind:'keyed',dtype:DTYPE_F64,width:1},
-  [FIELD_MATERIAL_WALL]:{name:'materialBoundaryV1',kind:'keyed',dtype:DTYPE_U32,width:-1}};
+  [FIELD_MATERIAL_WALL]:{name:'materialBoundaryV1',kind:'keyed',dtype:DTYPE_U32,width:-1},
+  [FIELD_FLUID_SPECIES]:{name:'fluidSpeciesV1',kind:'keyed',dtype:DTYPE_F64,width:3},
+  [FIELD_WOUNDS]:{name:'woundsV1',kind:'keyed',dtype:DTYPE_F64,width:12},
+  [FIELD_COAGULATION]:{name:'coagulationV1',kind:'keyed',dtype:DTYPE_F64,width:1},
+  [FIELD_RIGID_BODIES]:{name:'rigidBodies',kind:'keyed',dtype:DTYPE_F64,width:13},
+  [FIELD_DETACHED_CELLS]:{name:'detachedCells',kind:'keyed',dtype:DTYPE_U32,width:1},
+  [FIELD_TEMPERATURE]:{name:'temperatureV1',kind:'keyed',dtype:DTYPE_F64,width:3},
+  [FIELD_FLUID_LEDGER]:{name:'fluidLedgerV1',kind:'keyed',dtype:DTYPE_F64,width:12},
+  [FIELD_INJURY]:{name:'injuryV1',kind:'keyed',dtype:DTYPE_U32,width:2},
+  [FIELD_RELEASED_INSTRUMENTS]:{name:'releasedInstrumentsV1',kind:'keyed',dtype:DTYPE_F64,width:5}};
 const ITEM:Record<number,number>={[DTYPE_U32]:4,[DTYPE_I32]:4,[DTYPE_F64]:8};
 function typed(dtype:number,n:number):Rows{return dtype===DTYPE_U32?new Uint32Array(n):dtype===DTYPE_I32?new Int32Array(n):new Float64Array(n);}
 function view(dtype:number,buffer:ArrayBuffer):Rows{return dtype===DTYPE_U32?new Uint32Array(buffer):dtype===DTYPE_I32?new Int32Array(buffer):new Float64Array(buffer);}
@@ -111,24 +192,47 @@ export interface FieldBuffer {field:number;revision:number;width:number;rows:num
 export function parseRecord(body:Uint8Array,wallWidth?:number):FieldRecord {
   if(body.byteLength<RECORD_BYTES)fail('record header');
   const v=new DataView(body.buffer,body.byteOffset,body.byteLength);
-  const field=v.getUint16(0,true),op=body[2],dtype=body[3],width=v.getUint32(4,true),rows=v.getUint32(8,true);
+  const field=v.getUint16(0,true),packed=body[2]&128,op=body[2]&127,dtype=body[3],width=v.getUint32(4,true),rows=v.getUint32(8,true);
   const revision=v.getUint32(12,true),base=v.getUint32(16,true),count=v.getUint32(20,true),deleted=v.getUint32(24,true);
   const spec=SPEC[field];
+  if(packed&&(field!==FIELD_MATERIAL_WALL||width!==35||(op!==RECORD_FULL&&op!==RECORD_KEYED)))fail('packed wall');
   const declaredWidth=field===FIELD_MATERIAL_WALL&&wallWidth!==undefined?(op===RECORD_ABSENT?0:wallWidth):spec?.width;
   if(!spec||spec.dtype!==dtype||declaredWidth!==width||op>RECORD_ABSENT||
     (field===FIELD_MATERIAL_WALL&&op===RECORD_RANGES))fail('record header');
   const item=ITEM[dtype];let o=RECORD_BYTES;
   const take=(n:number,size:number)=>{const b=own(body,o,n*size);if(b.byteLength!==n*size)fail('record size');o+=n*size;return b;};
   const align=()=>{o+=pad8(o);};
+  // Native mask walls omit null blocks and all-negative clamped distances.
+  // Expand once, before the ordinary revision and key merge.
+  const keyedData=()=>{
+    if(!packed)return view(dtype,take(count*width,item));
+    const flags=new Uint32Array(take(count,4)),data=new Uint32Array(count*width);
+    for(let i=0;i<count;i++){
+      if(flags[i]>=(1<<20)||(flags[i]&(3<<18))===(3<<18))fail('packed wall flags');
+      data[i*width]=flags[i]&0x7ffff;
+    }
+    for(const [skip,lo,hi] of [[1<<16,1,3],[1<<17,3,19],[3<<18,19,35]]){
+      for(let i=0;i<count;i++){
+        const at=i*width;
+        if(flags[i]&skip){
+          if(lo!==1)data.fill(lo===19&&(flags[i]&(1<<19))?0x81818181:0x7f7f7f7f,at+lo,at+hi);
+        }else{
+          if(o+4*(hi-lo)>body.byteLength)fail('record size');
+          for(let j=lo;j<hi;j++,o+=4)data[at+j]=v.getUint32(o,true);
+        }
+      }
+    }
+    return data;
+  };
   const rec:FieldRecord={field,op,width,rows,revision,base};
   if(op===RECORD_FULL&&spec.kind==='dense')rec.data=view(dtype,take(rows*width,item));
-  else if(op===RECORD_FULL){rec.keys=new Int32Array(take(count,4));align();rec.data=view(dtype,take(count*width,item));}
+  else if(op===RECORD_FULL){rec.keys=new Int32Array(take(count,4));align();rec.data=keyedData();}
   else if(op===RECORD_RANGES){
     rec.ranges=new Uint32Array(take(2*count,4));
     let n=0;for(let i=0;i<count;i++)n+=rec.ranges[2*i+1];
     rec.data=view(dtype,take(n*width,item));
   }else if(op===RECORD_KEYED){
-    rec.keys=new Int32Array(take(count,4));align();rec.data=view(dtype,take(count*width,item));
+    rec.keys=new Int32Array(take(count,4));align();rec.data=keyedData();
     rec.deleted=new Int32Array(take(deleted,4));o+=pad8(deleted*4);
   }
   if(o!==body.byteLength)fail('record size');
@@ -141,7 +245,7 @@ function withCapacity(data:Rows,elements:number,dtype:number):Rows{
 }
 
 /** Applies ``rec`` to ``held`` in place where it can (the persistent buffer); returns the buffer, or null for ABSENT. */
-export function applyRecord(held:FieldBuffer|undefined,rec:FieldRecord):FieldBuffer|null {
+export function applyRecord(held:FieldBuffer|undefined,rec:FieldRecord,spareWall?:Uint32Array):FieldBuffer|null {
   const spec=SPEC[rec.field],w=rec.width;
   if(rec.op===RECORD_ABSENT)return null;
   if(rec.op===RECORD_FULL){
@@ -165,18 +269,36 @@ export function applyRecord(held:FieldBuffer|undefined,rec:FieldRecord):FieldBuf
   }
   // KEYED: merge the ascending upserts into the ascending held keys, then drop the deleted keys.
   const oldKeys=held.keys!,oldRows=held.data,up=rec.keys!,rows=rec.data!,del=rec.deleted!;
-  const n=held.rows,keys=new Int32Array(n+up.length),data=typed(spec.dtype,(n+up.length)*w);
+  const n=held.rows;
+  // Bound a malformed advertised count before allocating. An upsert often
+  // replaces almost every key, so n + up.length can be twice the live size.
+  if(rec.rows>n+up.length)fail('record key count');
+  // Ordered native delivery can return a retired mask for this merge.
+  // Every live word is overwritten. Never write either of the merge inputs.
+  const spare=rec.field===FIELD_MATERIAL_WALL&&w===35&&spareWall&&
+    spareWall.buffer!==oldRows.buffer&&spareWall.buffer!==rows.buffer?spareWall:undefined;
+  const keys=new Int32Array(rec.rows),data=spare
+    ?(spare.length>=rec.rows*w?spare:new Uint32Array(Math.max(2*spare.length,rec.rows*w)))
+    :typed(spec.dtype,rec.rows*w);
   let i=0,j=0,d=0,k=0;
   const deleted=(key:number)=>{while(d<del.length&&del[d]<key)d++;return d<del.length&&del[d]===key;};
   while(i<n||j<up.length){
     const takeUp=j<up.length&&(i>=n||up[j]<=oldKeys[i]);
     const key=takeUp?up[j]:oldKeys[i];
     if(takeUp){if(i<n&&oldKeys[i]===key)i++;}
-    if(!deleted(key)){keys[k]=key;data.set(takeUp?rows.subarray(j*w,(j+1)*w):oldRows.subarray(i*w,(i+1)*w),k*w);k++;}
+    if(!deleted(key)){
+      if(k===rec.rows)fail('record key count');
+      keys[k]=key;
+      // Keep acknowledged bases immutable without allocating a typed view
+      // for every surviving row of the displacement and material tables.
+      const source=takeUp?rows:oldRows,offset=(takeUp?j:i)*w;
+      for(let c=0;c<w;c++)data[k*w+c]=source[offset+c];
+      k++;
+    }
     if(takeUp)j++;else i++;
   }
   if(k!==rec.rows)fail('record key count');
-  held.keys=keys.subarray(0,k);held.data=data.subarray(0,k*w) as Rows;held.rows=k;held.revision=rec.revision;return held;
+  held.keys=keys;held.data=data;held.rows=k;held.revision=rec.revision;return held;
 }
 
 /** One record equal to ``first`` then ``second`` (same field; ``second`` edits ``first``'s revision): union of

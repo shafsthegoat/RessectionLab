@@ -30,13 +30,6 @@ def download(url, path, maximum_bytes, expected_sha256=None):
 
 
 def main():
-    vessel = ROOT / "data/models/poc-vesselfm-base"
-    base = f"https://huggingface.co/bwittmann/vesselFM/resolve/{HF_REVISION}"
-    files = [download(f"{base}/vesselFM_base.pt", vessel / "vesselFM_base.pt", 126_000_000,
-                      "6da4fbd06dd9c3b597e5d50cc628deb3026919ff126d01afbd13ac8fe22ee10c")]
-    for name in ("LICENSE", "README.md", "meta.yaml"):
-        files.append(download(f"{base}/{name}", vessel / name, 100_000))
-    (vessel / "acquisition.json").write_text(json.dumps({"revision": HF_REVISION, "files": files}, indent=2)+"\n")
     total = ROOT / "data/models/poc-totalsegmentator"
     name = "Dataset297_TotalSegmentator_total_3mm_1559subj.zip"
     url = f"https://github.com/wasserth/TotalSegmentator/releases/download/v2.0.0-weights/{name}"
@@ -57,6 +50,14 @@ def main():
     }
     records = [download(url, synthstrip/name, 40*1024**2, digest) for name, (url,digest) in synth_assets.items()]
     (synthstrip / "poc-acquisition.json").write_text(json.dumps({"files": records}, indent=2)+"\n")
+    # Last, because its publisher has removed this revision: without a saved copy the download stops here.
+    vessel = ROOT / "data/models/poc-vesselfm-base"
+    base = f"https://huggingface.co/bwittmann/vesselFM/resolve/{HF_REVISION}"
+    files = [download(f"{base}/vesselFM_base.pt", vessel / "vesselFM_base.pt", 126_000_000,
+                      "6da4fbd06dd9c3b597e5d50cc628deb3026919ff126d01afbd13ac8fe22ee10c")]
+    for name in ("LICENSE", "README.md", "meta.yaml"):
+        files.append(download(f"{base}/{name}", vessel / name, 100_000))
+    (vessel / "acquisition.json").write_text(json.dumps({"revision": HF_REVISION, "files": files}, indent=2)+"\n")
     print(json.dumps({"vessel": str(vessel), "total": str(total), "synthstrip": str(synthstrip)}, indent=2))
 
 

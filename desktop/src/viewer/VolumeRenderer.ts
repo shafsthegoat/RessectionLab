@@ -9,7 +9,8 @@ import {generatedTissueFinish} from './generatedTissueFinish';
 import {displayRemovalCells,maskCells,SCAN_SHADED_KINDS,scanTissueWindow} from './scanRemoval';
 import {MicroscopeOpticsPass,openingFromCells} from './microscopeOptics';
 import {OperativeExposureScene} from './operativeExposureScene';
-import {OperativeSourceScene,releaseTextureBoxUpload,setTextureBoxUpload,type PreparedSceneVessels,type TextureBoxUpload,type SourceRole} from './operativeSourceScene';
+import {materialBoundaryOf} from './materialBoundarySurface';
+import {clipNativeSurface,materialBoundaryEnabled,OperativeSourceScene,releaseTextureBoxUpload,setTextureBoxUpload,type PreparedSceneVessels,type TextureBoxUpload,type SourceRole} from './operativeSourceScene';
 import {SourceMotionPreparation} from './sourceMotionPreparation';
 import {analyticShift,type BrainShiftGrid} from './brainShiftField';
 import type {OperativeSourceAsset} from '../operative-source-surfaces';
@@ -20,6 +21,7 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {cachedSurface,retainSurface} from './surfaceCache';
 import type {SurfaceDiagnostics} from './surfacePolicy';
 import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,SurgicalWetting} from "./surgicalFieldOptics";
+import {ReleasedInstruments} from "./releasedInstruments";
 import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
 import {OperativeScenarioScene} from './operativeScenarioScene';
@@ -29,7 +31,7 @@ import {SliceFrameCache} from './sliceFrameCache';
 import {GpuFrameTimer} from './gpuFrameTimer';
 import {EngineFrameTrace,type DrawnSlot,type EngineChangeKind} from './engineFrameTrace';
 import {renderAnatomyPng} from './anatomyExport';
-import {geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate';
+import {GeometryByteCounter,geometryBufferBytes,renderTargetBytes} from './renderResourceEstimate';
 import {SurfaceInteractionRenderer} from './surfaceInteractionRenderer';
 import {VesselSlabContext} from './vesselSlabContext';
 import {VesselDepthSeparation} from './vesselDepthSeparation';
@@ -38,10 +40,12 @@ import {MAX_ENGINE_REFERENCE_BYTES} from './engineImplicitSurface';
 import type {EnginePartitionRequest,EngineSurfaceReference} from './engineImplicitSurface';
 import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
 import {installCropSection,presentParkedTool} from './hostSceneDisplay';
+import {fillsView} from '../sandbox.ts';
 import {SectionCap} from './sectionCap';
-import {modeledAnatomy} from './modeledAnatomy';
+import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
+import {maskCell} from './nativeMaskRows';
 import {maskSurface} from './surface';
-import {SourcePickingBvh} from './sourcePickingBvh';
+import {nativeProbeHits, SourcePickingBvh} from './sourcePickingBvh';
 import {prepareOperativeVessel,type PreparedSurface} from './prepareSurface';
 import type {PreparedDisplaySurface} from './displaySurfaceNormals';
 import type {IncrementalSurfaceRequest} from './incrementalSurface';
@@ -55,7 +59,7 @@ import {advectScoreWallLighting,displaySurfaceNormals,scoreWallLighting} from '.
 import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDepthAppearance,createVesselInspectionFocus,setVesselInspectionFocus,
   vesselInspectionContains,vesselWallFinish,type VesselInspectionFocus} from './anatomySurfaceMaterial';
 import {microscopeFov} from './microscope';
-import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance} from './operativeMaterial';
+import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance,SourcePalette} from './operativeMaterial';
 /** The wet coat follows cavity floors of up to this many displayed triangles (a large debulking cavity). */
 /** Floor triangles the wet coat copies at most: a removal-field wall (sub-sample lattice) of a stage-4 cavity has
  * about 90 000; a whole-cell wall about 20 000. */
@@ -101,7 +105,8 @@ import { validateDiagnosticLayer } from "./diagnosticLayer";
 import type { CheckedDiagnosticLayer, LoadedDiagnosticLayer } from "./diagnosticLayer";
 import { physicalBounds, placeInSourceFrame } from "./sceneGeometry";
 import { surfaceCameraDistance } from './surfaceCameraFit';
-import {AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
+import {holdAcceptedMotion,acceptedRayGeometry,acceptedRayRanges,AcceptedResidualAtlas,acceptedRestPosition,AcceptedSurfaceMotion,acceptedVesselSurfaceMotion,applyAcceptedSurfaceMotion,sameAcceptedMotion} from './acceptedSurfaceMotion';
+import {nativeFirstSurface,useReference} from './referencePaths';
 import {deformOperativeVessel} from './operativeVesselSurface';
 import {installCorticalSignal,type CorticalSignal} from './cranialDepth';
 import { ScanVolumeRenderer } from './ScanVolumeRenderer';
@@ -141,6 +146,8 @@ const SLICE_PLANES: SlicePlane[] = ["axial", "coronal", "sagittal"];
 const RETIRED_SURFACE_BUDGET_BYTES=256*1024*1024;
 /** Continuous frames continue this long after the last held input or accepted engine state (ms). */
 export const CONTINUOUS_IDLE_MS=750;
+/** Start-to-start time of frames that repeat an unchanged live native field (at least 30 a second). */
+export const NATIVE_REST_FRAME_MS=28;
 /** Main-thread time per admission-slice task before the rest waits for the next presented frame. */
 export const ADMISSION_SLICE_MS=4;
 const CONTEXT_SURFACES = new Set(['brain', 'head-envelope', 'outer-head-tissue', 'bone', 'skull']);
@@ -258,6 +265,9 @@ export function interactionOnlyChange(previous:SurgicalInteraction|null,next:Sur
     previous.materialSection?.identity.stateId===next.materialSection?.identity.stateId&&
     previous.materialSection?.identity.caseHash===next.materialSection?.identity.caseHash;
 }
+type PosePacket={loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
+  pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];geometryRevision?:number;
+  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean}>};
 export class VolumeRenderer {
   readonly bounds: Bounds3;
   private readonly sourceClipBounds: Bounds3;
@@ -381,9 +391,11 @@ export class VolumeRenderer {
   private pendingFit: "anatomy" | "instruments" | null = null;
   private readonly pickRay = new THREE.Raycaster();
   private sliceRevision=0;
+  private sceneRevision=0;
   private readonly sliceCaches=new Map<SlicePlane,SliceFrameCache>();
   private paneBounds: {root:DOMRect;panes:Map<HTMLElement,DOMRect>} | null=null;
   private gpuSync:WebGLSync|null=null;
+  private checkNativeFence?:()=>void;
   private gpuPoll=0;
   private refineTimer:ReturnType<typeof setTimeout>|undefined;
   private needsFrame=false;
@@ -440,32 +452,81 @@ export class VolumeRenderer {
    * kept over older full states until a full state of that id arrives or the loop ends. */
   private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
-  private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;};
+  private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;this.heldPoses=[];this.settledEpisode=null;};
+  // A4 presentation rule (README "Pose and geometry of one tick"): a native POSE declares the newest field revision of its tick; it is installed
+  // only over drawn geometry of a FIELD at least that revision. Until then pose and geometry both stay at the older tick (a counted hold).
+  private heldPoses:Array<PosePacket&{receivedAt:number}>=[];
+  private settledEpisode:{episodeId:string;revision:number}|null=null;
+  private poseHoldsReleased:{at:number;quantum:number;geometryRevision:number;heldMs:number}[]=[];
+  /** The FIELD revision whose geometry is completely drawn for `episodeId` (the installed view's when nothing of it is pending; else the last such). */
+  private settledEpisodeRevision(episodeId:string):number|null{
+    const display=this.surgicalInteraction?.view?.episodeDisplay;
+    if(display?.episodeId===episodeId&&!this.surgicalInteraction?.preview){
+      const wall=this.sourceScene?.episodeWallStatus;
+      const drawn=!(wall&&wall.episodeId===episodeId&&(wall.pending||wall.fieldRevision>display.revision))&&!this.sourceScene?.episodePialPending&&
+        !this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
+      if(drawn&&(this.settledEpisode?.episodeId!==episodeId||this.settledEpisode.revision<display.revision)){
+        this.settledEpisode={episodeId,revision:display.revision};
+        // A14's eligibility clock. This is the first fully installed
+        // revision. A decoded successor waiting for its worker cannot
+        // change what an already started frame was obliged to draw.
+        if(this.surgicalInteraction?.view?.nativeWorldV1)
+          measureEpisodeField('native-content-ready',performance.now(),this.settledEpisode);
+      }
+    }
+    return this.settledEpisode?.episodeId===episodeId?this.settledEpisode.revision:null;
+  }
+  /** Install the newest held POSE whose geometry is now drawn (at the start of a frame, so that frame draws both). */
+  private releaseHeldPoses(){
+    const first=this.heldPoses?.[0];
+    if(!first)return;
+    const settled=this.settledEpisodeRevision(first.loopId);
+    if(settled===null)return;
+    const ready=this.heldPoses.filter(p=>(p.geometryRevision??0)<=settled);
+    if(!ready.length)return;
+    const at=performance.now(),newest=ready.at(-1)!;
+    for(const p of ready)this.poseHoldsReleased.push({at,quantum:p.quantum,geometryRevision:p.geometryRevision??0,heldMs:at-p.receivedAt});
+    this.heldPoses=this.heldPoses.filter(p=>p.quantum>newest.quantum);
+    this.installPosePacket(newest);
+  }
   // A live state's material band goes to the band worker on receipt; its result waits for the state's install.
   private episodeGeometryDemand:EpisodeDisplay|null=null;
   private pendingCorticalState:{next:ViewerVolume;interaction:SurgicalInteraction;sourceOnly:boolean}|null=null;
   private readonly onEpisodeGeometryDemand=(event:Event)=>{
-    const {display,sceneId,view}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView}>).detail;
+    const {display,sceneId,view,queued,ordered}=(event as CustomEvent<{display:EpisodeDisplay;sceneId:string;view:SurgicalView;queued?:boolean;ordered?:boolean}>).detail;
     if(this.surgicalInteraction?.view?.scene.sceneId!==sceneId)return;
     this.episodeGeometryDemand=display;
-    if(display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view);
+    this.checkNativeFence?.();
+    if((!queued||ordered)&&display?.corticalRevision===undefined)this.sourceScene?.prefetchMaterialBand(view,ordered);
+    this.checkNativeFence?.();
   };
   private restoreEpisodeUploads?:()=>void;
   private readonly onAcceptedField=(event:Event)=>{
-    const view=(event as CustomEvent<{view?:SurgicalView}>).detail?.view;
+    const {view,queuedUnit}=(event as CustomEvent<{view?:SurgicalView;queuedUnit?:boolean}>).detail??{};
     if(!view)return;
     if(view.episodeDisplay&&episodeFieldTimingEnabled()&&!this.restoreEpisodeUploads)
       this.restoreEpisodeUploads=traceEpisodeUploads(this.renderer.getContext(),()=>{
         const display=this.surgicalInteraction?.view?.episodeDisplay;
         return {episodeId:display?.episodeId,revision:display?.revision};
       });
-    if(!view.episodeDisplay)this.sourceScene?.prefetchMaterialBand(view);
+    if(!view.episodeDisplay||queuedUnit)this.sourceScene?.prefetchMaterialBand(view,queuedUnit);
   };
   /** Hidden A/B check of the material band build (verify-live-practice --band-ab): rebuild the held band. */
   private readonly onRebuildBand=()=>{if(this.sourceScene?.rebuildMaterialBand())this.requestRender();};
-  acceptPosePacket(packet:{loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
-    pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];
-    slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean}>}|null|undefined){
+  acceptPosePacket(packet:PosePacket|null|undefined){
+    if(packet?.persistentEpisode&&packet.slots&&this.heldPoses){
+      if(this.heldPoses.length&&this.heldPoses[0].loopId!==packet.loopId)this.heldPoses=[];
+      const geometry=packet.geometryRevision??0;
+      if(this.heldPoses.length||geometry>0&&(this.settledEpisodeRevision(packet.loopId)??-1)<geometry){
+        // Held with its tick until the FIELD covering `geometry` is drawn; a newer POSE of the same loop is held behind it.
+        if(!this.heldPoses.length||packet.quantum>this.heldPoses.at(-1)!.quantum)this.heldPoses.push({...packet,receivedAt:performance.now()});
+        if(this.heldPoses.length>256)this.heldPoses.splice(0,this.heldPoses.length-256);
+        return;
+      }
+    }
+    this.installPosePacket(packet);
+  }
+  private installPosePacket(packet:PosePacket|null|undefined){
     const interaction=this.surgicalInteraction,installed=interaction?.view;
     if(!packet?.slots||!installed||!interaction?.practiceHud||interaction.preview||installed.stateId===packet.stateId)return;
     if(packet.caseHash&&packet.caseHash!==this.volume?.caseHash||packet.sceneId&&packet.sceneId!==installed.scene?.sceneId)return;
@@ -486,10 +547,13 @@ export class VolumeRenderer {
     }
     this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
     this.showAcceptedPoses({...interaction,view:{...installed,stateId:packet.stateId,slots}},false,packet.persistentEpisode,pending);
-    this.posePacket.admittedAt=performance.now();
+    const pose=this.posePacket;
+    pose.admittedAt=performance.now();
+    // A pose is a change of the scene: without a new scene revision the microscope could reuse its previous picture.
+    if(installed.nativeWorldV1){this.requestSurgicalRender(installed);this.drawInstalled(()=>this.posePacket===pose);}
   }
   private refinementStarted=0;
-  private readonly onControlsStart = () => { this.interaction.start(); };
+  private readonly onControlsStart = () => { if (this.flight) { cancelAnimationFrame(this.flight.frame); this.flight = undefined; this.showInstruments(); } this.interaction.start(); };
   private readonly onControlsEnd = () => {
     this.interaction.end();
     this.refinementStarted=performance.now();
@@ -501,7 +565,7 @@ export class VolumeRenderer {
     event.preventDefault();
     this.anatomyExport?.abort(new Error('The graphics context was lost during the 3D export.'));
     this.graphicsLost=true;cancelAnimationFrame(this.frame);this.frame=0;cancelAnimationFrame(this.gpuPoll);this.gpuPoll=0;clearTimeout(this.refineTimer);
-    this.gpuSync=null;this.needsFrame=false;this.lastSubmittedSurgicalView=null;
+    this.gpuSync=null;this.checkNativeFence=undefined;this.needsFrame=false;this.lastSubmittedSurgicalView=null;
     const requested=this.requestedSourceMotion?.interaction??this.modelStage?.interaction??this.initialSurgicalInteraction??this.pendingSurgicalPublication??this.surgicalInteraction;
     this.stopSourceMotion(true);
     this.pendingSurgicalPublication=null;
@@ -1102,16 +1166,47 @@ export class VolumeRenderer {
     const interaction=this.initialSurgicalInteraction;this.initialSurgicalInteraction=null;
     this.setSurgical(interaction);this.queueSurgicalPublication(interaction);
   }
+  private creditInstalledUnit(submitted?:SurgicalInteraction|null){
+    const interaction=this.pendingSurgicalPublication,view=interaction?.view,display=view?.episodeDisplay;
+    if(!interaction?.onUnitInstalled||!view||!display||interaction.preview||this.surgicalInteraction?.view!==view||
+      (this.settledEpisodeRevision(display.episodeId)??-1)<display.revision)return;
+    // On the direct path installation can precede the next frame by a
+    // whole refresh. Keep this slot through the upload and draw. A
+    // synchronous listener can change the pending view during submission.
+    if(view.nativeWorldV1&&nativeFirstSurface()){
+      if(!submitted||submitted!==interaction||this.lastSubmittedSurgicalView!==view)return;
+    }else if(submitted!==undefined)return;
+    // Install the corresponding hands in the same turn, before accepting a successor.
+    this.releaseHeldPoses();
+    interaction.onUnitInstalled(view);
+  }
   private queueSurgicalPublication(interaction:SurgicalInteraction|null){
     if(!interaction){this.pendingSurgicalPublication=null;this.publishedSurgicalView=null;this.publishedSurgicalInteraction=null;this.publishedSettledGeometry=false;return;}
     const target=interaction.preview??interaction.view;
     if(target===this.publishedSurgicalView&&target===this.lastSubmittedSurgicalView&&!this.pendingSurgicalPublication&&!this.graphicsLost&&
       (!interaction.requireSettledGeometry||this.publishedSettledGeometry)){this.publishedSurgicalInteraction=interaction;interaction.onDisplayReady?.(target);return;}
-    this.pendingSurgicalPublication=interaction;this.requestRender();
+    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestSurgicalRender(target);
+    this.checkNativeFence?.();
+    if(target?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview&&target!==this.lastSubmittedSurgicalView)
+      this.drawInstalled(()=>this.pendingSurgicalPublication===interaction&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion);
+  }
+  /** Draw a native unit or pose as soon as it is installed, not at the next display refresh. Consumes the queued refresh
+   * after the install stack has unwound; one frame and one fence stay in flight. */
+  private drawInstalled(current:()=>boolean){
+    if(!this.frame||this.gpuSync||useReference('native-timer-only'))return;
+    const scheduled=this.frame;
+    queueMicrotask(()=>{
+      if(this.frame!==scheduled||this.gpuSync||this.rendering||this.disposed||this.graphicsLost||this.anatomyExport||!current())return;
+      cancelAnimationFrame(scheduled);this.frame=0;
+      this.controls.update();this.render();
+    });
   }
   /** Only a successfully fenced submission may publish its captured request.
    * Never certify a newer pending view with an older frame's completion. */
   private publishedSettledGeometry=false;
+  /** When a completed frame last drew the state accepted at its submission. A running world replaces that state before a slow frame (a moving
+   * view) is fenced, so it is never published, yet the picture keeps up. */
+  acceptedFrameAt=0;
   private publishedEpisodeWall='';
   private finishSurgicalFrame(interaction:SurgicalInteraction|null=this.pendingSurgicalPublication,frameSerial?:number,settledGeometry=false){
     if(!interaction||interaction!==this.pendingSurgicalPublication||this.disposed||this.graphicsLost)return;
@@ -1212,6 +1307,8 @@ export class VolumeRenderer {
     const mesh=this.surfaces.get(layer.name),geometry=this.surfaceGeometry.get(layer.name);
     this.surfaces.delete(layer.name);this.surfaceGeometry.delete(layer.name);if(!mesh||!geometry)return;
     this.anatomy.remove(mesh);const pair={mesh,...geometry},bytes=geometryBufferBytes([geometry.source,geometry.smooth])+layer.mask.byteLength;
+    const rim=this.nativeRims?.get(mesh);
+    if(rim){rim.release();this.nativeRims?.delete(mesh);retain=false;}
     if(!retain){this.disposeSurfacePair(pair);return;}
     const reference=modeledAnatomy(this.volume)?.surfaceReference;
     this.retiredSurfaces.push({layer:{name:layer.name,kind:layer.kind,mask:layer.surfaceMask??layer.mask},pair,bytes,partitionId:layer.cavity?this.modelIdentity(layer.cavity):reference?this.modelIdentity(reference):undefined});let total=this.retiredSurfaces.reduce((sum,e)=>sum+e.bytes,0);
@@ -1220,7 +1317,7 @@ export class VolumeRenderer {
   private clearModelStage(){
     if(this.modelStage)for(const pair of this.modelStage.prepared.values())if(pair)this.disposeSurfacePair(pair);
     const stagedSource=this.modelStage?.sourceScene;
-    if(stagedSource&&stagedSource!==this.sourceScene)stagedSource.dispose();
+    if(stagedSource&&stagedSource!==this.sourceScene&&stagedSource!==this.parkedSource?.scene)stagedSource.dispose();
     this.modelStage=null;
   }
   private installedModelGeneration=0;
@@ -1281,6 +1378,19 @@ export class VolumeRenderer {
    * commit in one task. The source MRI/context and unaffected meshes survive.
    * True admits a request (which may be pending); false leaves it failed. */
   installSurgicalState(next:ViewerVolume,interaction:SurgicalInteraction|null,allowSourceOnly=false):boolean {
+    // Ordered motion can reach us directly before React commits its effect
+    // for the *previous*, already credited unit. Replaying that effect used
+    // to cancel a newer worker request and strand the outstanding credit.
+    // This applies only to repeats within the same live native stream.
+    const display=interaction?.view?.episodeDisplay;
+    if(display&&interaction?.view?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview){
+      const olderThan=(other?:SurgicalInteraction|null)=>{
+        const prior=other?.view?.episodeDisplay;
+        return other?.onUnitInstalled&&!other.preview&&prior?.episodeId===display.episodeId&&prior.revision>display.revision;
+      };
+      if(olderThan(this.pendingCorticalState?.interaction)||olderThan(this.modelStage?.interaction))return true;
+      if(olderThan(this.surgicalInteraction))return false;
+    }
     return this.installAcceptedSurgicalState(next,interaction,allowSourceOnly);
   }
   private installAcceptedSurgicalState(next:ViewerVolume,interaction:SurgicalInteraction|null,allowSourceOnly:boolean,
@@ -1294,23 +1404,24 @@ export class VolumeRenderer {
     // exact failed request stopped; an explicit new view/seek may retry it.
     if(this.failedModelState?.next===next&&this.failedModelState.target===target)return false;
     this.failedModelState=null;
-    if(preparedMotion===undefined&&interaction?.view&&!interaction.preview)this.showAcceptedPoses(interaction);
+    if(preparedMotion===undefined&&interaction?.view&&!interaction.preview&&!interaction.onUnitInstalled)this.showAcceptedPoses(interaction);
     try{
       const a=modeledAnatomy(this.volume),b=modeledAnatomy(next),owner=a?.source??this.volume,nextOwner=b?.source??next;
       if(owner!==nextOwner||next.mri!==this.volume.mri||next.caseHash!==this.volume.caseHash||
-        JSON.stringify([next.shape,next.affine,next.frame])!==JSON.stringify([this.volume.shape,this.volume.affine,this.volume.frame]))throw Error('Modeled display source changed without a new renderer');
+        next!==this.volume&&JSON.stringify([next.shape,next.affine,next.frame])!==JSON.stringify([this.volume.shape,this.volume.affine,this.volume.frame]))throw Error('Modeled display source changed without a new renderer');
       const smoothing=this.surfaceSmoothing!==false;
       const sourceOnly=allowSourceOnly&&!this.pendingFallbackFit&&!!b&&!!interaction?.practiceHud&&!!interaction.view?.operativeExposureV1&&
         !interaction.preview&&!interaction.view.planarBladeManeuver&&!interaction.readOnly;
       const sourceChange=!!this.sourceScene&&this.sourceScene.asset!==this.sourceAsset;
       this.pendingCorticalState=null;
-      if(episode?.corticalRevision&&target&&interaction&&this.sourceScene&&!sourceChange&&
-        !this.sourceScene.prepareCorticalBand(target)){
+      if(episode&&target&&(episode.corticalRevision||materialBoundaryOf(target)?.nativeCutFront)&&interaction&&this.sourceScene&&!sourceChange&&
+        !this.sourceScene.prepareCorticalBand(target,this.checkNativeFence)){
         this.stopSourceMotion();
         this.pendingCorticalState={next,interaction,sourceOnly:allowSourceOnly};
         this.requestRender();
         return true;
       }
+      this.checkNativeFence?.();
       const staged=this.modelStage;
       const sameStage=staged?.next===next&&staged.smoothing===smoothing&&staged.sourceAsset===this.sourceAsset&&staged.sourceOnly===sourceOnly;
       const stagedView=staged?.interaction?.preview??staged?.interaction?.view??null;
@@ -1331,12 +1442,14 @@ export class VolumeRenderer {
       if(this.modelStage){this.modelWorker?.terminate();this.modelWorker=null;this.modelWorkerStates.clear();this.clearModelStage();}
       // An accepted tool-only state may still be waiting behind a GPU fence.
       // Restore the published tools/effects while a newer tissue state prepares.
-      if(this.pendingSurgicalPublication){this.pendingSurgicalPublication=null;this.setSurgical(this.publishedSurgicalInteraction);}
+      // An ordered native unit on screen is complete and newer than the published one: it stays until its successor is ready.
+      const orderedUnit=!!target?.nativeWorldV1&&!!interaction?.onUnitInstalled&&!interaction.preview&&!useReference('native-timer-only');
+      if(this.pendingSurgicalPublication){this.pendingSurgicalPublication=null;if(!orderedUnit)this.setSurgical(this.publishedSurgicalInteraction);}
       ++this.sourceSurfaceGeneration;this.worker.terminate();this.sourceWorkerActive=false;this.sourceRemaining=0;this.initialSurgicalInteraction=null;
       const sameLayout=!!a&&!!b&&a.mappingKey===b.mappingKey&&!next.labelSets&&!this.volume.labelSets&&this.labelTexture.image.data?.length===next.mri.length*4&&
         this.labelCodes.slice(0,next.compartments.length).every(([,code])=>code<0)&&
         next.compartments.length===this.volume.compartments.length&&next.compartments.every((l,i)=>l.name===this.volume.compartments[i].name&&l.kind===this.volume.compartments[i].kind);
-      const candidates=sameLayout?[...new Set([...a!.modifiedIndices,...b!.modifiedIndices])].sort((x,y)=>x-y):null;
+      const candidates=sameLayout?modeledCandidates(a!,b!):null;
       const omitted=new Set<string>();
       const stage:ModelStage={generation:++this.modelGeneration,next,interaction,sourceMotion,prepared:new Map(),jobs:[],pack:!sameLayout,changedLayers:0,changedIndices:0,
         initialMapping:!a&&!!b&&!b.modifiedIndices.length,smoothing,requestedAt,sourceAsset:this.sourceAsset,sourceOnly,omitted};
@@ -1364,8 +1477,11 @@ export class VolumeRenderer {
           continue;
         }
         const needsSmoothing=smoothing&&this.surfaceGeometry.get(layer.name)?.smoothingPrepared===false;
+        const mesh=this.surfaces.get(layer.name),rim=mesh&&this.nativeRims?.get(mesh);
+        if(rim&&!sourceChange&&!needsSmoothing&&layer.kind==='tumor'&&rim.scene===this.sourceScene&&
+          rim.episode===episode?.episodeId&&materialBoundaryOf(target)?.nativeCutFront&&materialBoundaryEnabled())continue;
         let indices:Uint32Array|undefined,values:Uint8Array|undefined;
-        if(!oldVessel&&a?.surfaceReference===b?.surfaceReference&&old&&old.kind===layer.kind&&this.preparedSourceLayers.has(layer.name)){
+        if(!rim&&!oldVessel&&a?.surfaceReference===b?.surfaceReference&&old&&old.kind===layer.kind&&this.preparedSourceLayers.has(layer.name)){
           if(old.cavity===layer.cavity&&(old.surfaceMask??old.mask)===(layer.surfaceMask??layer.mask)&&!old.labelSet&&!layer.labelSet&&!needsSmoothing)continue;
           if(candidates&&!old.surfaceMask&&!layer.surfaceMask){const changed=candidates.filter(i=>old.mask[i]!==layer.mask[i]);if(!changed.length&&!needsSmoothing&&old.cavity===layer.cavity)continue;indices=Uint32Array.from(changed);values=Uint8Array.from(changed,i=>layer.mask[i]);stage.changedIndices+=changed.length;}
         }
@@ -1380,8 +1496,19 @@ export class VolumeRenderer {
       for(const old of this.volume.compartments)if(!next.compartments.some(l=>l.name===old.name)){stage.prepared.set(old.name,null);stage.changedLayers++;}
       if(candidates){
         const indices:number[]=[],values:number[]=[],current=this.labelTexture.image.data as Uint8Array;
-        for(const index of candidates){const row=[0,0,0,0];next.compartments.forEach((layer,i)=>{const [channel,flag]=this.labelCodes[i];if(flag>=0)throw Error('Modeled label layout requires independent source masks');if(layer.mask[index])row[channel]|=-flag;});
-          if(row.some((value,c)=>value!==current[index*4+c])){indices.push(index);values.push(...row);}}
+        const row=[0,0,0,0];
+        for(const index of candidates){
+          row.fill(0);
+          for(let i=0;i<next.compartments.length;i++){
+            const [channel,flag]=this.labelCodes[i];
+            if(flag>=0)throw Error('Modeled label layout requires independent source masks');
+            if(maskCell(next.compartments[i],index))row[channel]|=-flag;
+          }
+          const offset=index*4;
+          if(row[0]!==current[offset]||row[1]!==current[offset+1]||row[2]!==current[offset+2]||row[3]!==current[offset+3]){
+            indices.push(index);values.push(...row);
+          }
+        }
         stage.patch={indices:Uint32Array.from(indices),values:Uint8Array.from(values)};
       }else if(next.packedLabels){stage.packed=next.packedLabels;stage.pack=false;}
       this.canvas?.dispatchEvent(new CustomEvent('anatomy-work',{bubbles:true,detail:{kind:'modeled-state-admission',...this.surgicalDisplayIdentity(next,interaction,stage.generation),
@@ -1390,6 +1517,8 @@ export class VolumeRenderer {
       if(this.modelStage!==stage)return true;
       this.onSurfaceStatus(stage.jobs.length+Number(stage.pack));
       this.sendModelJob();
+      // Nothing is left to prepare: commit now, beside the frame on the GPU, not at the start of the next one.
+      if(orderedUnit&&stage.ready&&this.modelStage===stage&&!this.rendering&&!this.graphicsLost&&!this.anatomyExport)this.commitModelStage(stage);
       return true;
     }catch(cause){this.failModelStage(cause instanceof Error?cause.message:String(cause),interaction,next);return false;}
   }
@@ -1476,7 +1605,7 @@ export class VolumeRenderer {
     this.volume=stage.next;this.motionVolume=undefined;this.installedModelGeneration=stage.generation;
     this.omittedModelLayers=stage.omitted;
     const swapSource=stage.sourceScene!==undefined&&stage.sourceScene!==this.sourceScene;
-    if(swapSource)this.attachSourceScene(stage.sourceScene??undefined);
+    if(swapSource)this.attachSourceScene(stage.sourceScene??undefined,oldVolume);
     if(stage.packed){
       if(replacement)this.labelTexture=replacement;
       else this.labelTexture.image.data=stage.packed.data;
@@ -1821,17 +1950,29 @@ export class VolumeRenderer {
 
   /** The lamp's shadow box follows the view: the visible receivers inside the craniotomy window, to the cavity's depth. */
   shadowFit?:ShadowFit;
+  private shadowInputs?:{light:THREE.DirectionalLight;opening:unknown;values:number[]};
   private fitOperativeShadowCamera(){
     const light=this.operativeLight;
     if(!light||!light.castShadow||this.workspaceSettings?.operativeView!=='surgeon')return;
     const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
-    const field=this.sourceScene?.cavity.field;let corners:Vec3[]|null=null;
+    const field=this.sourceScene?.cavity.field,opening=this.microscopeOpening(view)??null;
+    // Pose and displacement alone change neither the lamp frustum nor
+    // the opening. Test the actual camera and light, including a refit
+    // after navigation while the episode is paused.
+    if(view?.nativeWorldV1&&view.episodeDisplay){
+      const old=this.shadowInputs,values=[...this.camera.position.toArray(),...this.controls.target.toArray(),
+        this.camera.fov,this.camera.aspect,...light.position.toArray(),light.shadow.mapSize.x,
+        ...(field?[...field.origin,...field.size,field.step,...this.sourceScene!.group.matrixWorld.elements]:[])];
+      if(old?.light===light&&old.opening===opening&&old.values.length===values.length&&values.every((v,i)=>v===old.values[i]))return;
+      this.shadowInputs={light,opening,values};
+    }else this.shadowInputs=undefined;
+    let corners:Vec3[]|null=null;
     if(field&&this.sourceScene){
       const m=this.sourceScene.group.matrixWorld,p=new THREE.Vector3();corners=[];
       for(let k=0;k<8;k++){p.set(...[0,1,2].map(a=>field.origin[a]+((k>>a)&1)*(field.size[a]-1)*field.step) as [number,number,number]).applyMatrix4(m);corners.push(p.toArray() as Vec3);}
     }
     const fit=fitOperativeShadow({camera:{position:this.camera.position.toArray() as Vec3,target:this.controls.target.toArray() as Vec3,fovDeg:this.camera.fov,aspect:this.camera.aspect},
-      light:light.position.toArray() as Vec3,opening:this.microscopeOpening(view)??null,cavityCorners:corners,mapSize:light.shadow.mapSize.x});
+      light:light.position.toArray() as Vec3,opening,cavityCorners:corners,mapSize:light.shadow.mapSize.x});
     const c=light.shadow.camera;
     if(c.right===fit.extent&&c.far===fit.far)return;
     c.left=-fit.extent;c.right=fit.extent;c.top=fit.extent;c.bottom=-fit.extent;c.near=fit.near;c.far=fit.far;c.updateProjectionMatrix();
@@ -2066,6 +2207,52 @@ export class VolumeRenderer {
 
   private exposure?:OperativeExposureScene;
   private sourceScene?:OperativeSourceScene;
+  // The 3D workspace temporarily replaces a paused native field with the
+  // original anatomy. Keep at most this episode's detached scene until return.
+  private parkedSource?:{scene:OperativeSourceScene;episode:string;mapping:string};
+  episodeSource(episode:string,caseHash:string){
+    const saved=this.parkedSource;
+    if(saved?.episode===episode&&saved.scene.asset.caseHash===caseHash)return saved.scene.asset;
+    // A quick return may precede the fallback commit that detaches the group.
+    const view=this.surgicalInteraction?.view;
+    if(view?.nativeWorldV1&&view.episodeDisplay?.episodeId===episode&&this.sourceScene?.asset.caseHash===caseHash)
+      return this.sourceScene.asset;
+  }
+  releaseEpisodeSource(episode?:string){
+    const saved=this.parkedSource;
+    if(!saved||episode!==undefined&&saved.episode!==episode)return;
+    this.parkedSource=undefined;
+    if(this.modelStage?.sourceScene!==saved.scene)saved.scene.dispose();
+  }
+  // The launch mesh already has full smoothing. The band supplies the new interior
+  // surface, including the tissue mixture. Rebuilding a second, whole-cell wall
+  // here would hide it behind an independently smoothed tumour cap.
+  private nativeRims?:Map<THREE.Mesh,{scene:OperativeSourceScene;episode:string;release:()=>void}>;
+  private syncNativeRims(view?:SurgicalView|null){
+    const scene=this.sourceScene,episode=view?.episodeDisplay?.episodeId;
+    const active=!!episode&&!!scene&&materialBoundaryEnabled()&&materialBoundaryOf(view)?.nativeCutFront;
+    if(!active&&!this.nativeRims)return;
+    this.nativeRims??=new Map();
+    for(const [mesh,rim] of this.nativeRims)if(!active||rim.scene!==scene||rim.episode!==episode){
+      rim.release();this.nativeRims.delete(mesh);
+      holdAcceptedMotion(mesh.geometry,false);
+    }
+    if(!active||!scene||!episode)return;
+    for(const layer of this.volume.compartments){
+      if(layer.kind!=='tumor'||scene.replaced.has(layer.name))continue;
+      const mesh=this.surfaces.get(layer.name),pair=this.surfaceGeometry.get(layer.name);
+      if(!mesh||!pair)continue;
+      if(!this.nativeRims.has(mesh)){
+        for(const geometry of [pair.source,pair.smooth])geometry.setAttribute('nativeCutRest',acceptedRestPosition(geometry));
+        const clip=clipNativeSurface(mesh,scene.cavity);
+        this.nativeRims.set(mesh,{scene,episode,release:()=>{scene.nativeAtlas?.unfollow(mesh);clip();}});
+      }
+      // Inside the brain it is one more sheet of the tissue the walls are cut from.
+      const follow=!!scene.nativeAtlas&&mesh.geometry===pair.smooth&&!useReference('accepted-surface-cpu-pose');
+      if(follow)scene.nativeAtlas!.follow(mesh);
+      holdAcceptedMotion(pair.smooth,follow);
+    }
+  }
   private sourceAsset:OperativeSourceAsset|null=null;
   private omittedModelLayers?:Set<string>;
   private pendingFallbackFit?:{mode:'anatomy'|'instruments';preset?:'oblique'|'anterior'|'left'|'superior'};
@@ -2092,6 +2279,9 @@ export class VolumeRenderer {
       asset.grid.shape.every((n,i)=>n===volume.shape[i])&&asset.grid.affine.length===this.affine.length&&
       asset.grid.affine.every((row,i)=>row.length===this.affine[i].length&&row.every((v,j)=>Math.abs(v-this.affine[i][j])<1e-4));
     if(!same){this.sourceRefusal='the asset was built for another case or working grid';return null;}
+    const saved=this.parkedSource;
+    if(saved&&saved.scene.asset===asset&&view.nativeWorldV1&&view.episodeDisplay?.episodeId===saved.episode&&
+      saved.mapping===modeledAnatomy(volume)?.mappingKey)return saved.scene;
     const outward=(view.operativeExposureV1?.exteriorNormalRas??[this.affine[0][2],this.affine[1][2],this.affine[2][2]]) as Point3;
     try{
       let building=true;
@@ -2109,16 +2299,27 @@ export class VolumeRenderer {
     this.attachSourceScene(scene);
     this.afterSourceSceneChange();
   }
-  private attachSourceScene(scene:OperativeSourceScene|undefined){
+  private attachSourceScene(scene:OperativeSourceScene|undefined,previous=this.volume){
     if(scene!==this.sourceScene)this.stopSourceMotion(true);
-    this.sourceScene?.dispose();
-    this.sourceScene=scene;
+    this.syncNativeRims();
+    if(scene&&scene===this.parkedSource?.scene)this.parkedSource=undefined;
+    else this.releaseEpisodeSource();
+    const current=this.surgicalInteraction?.view,episode=current?.nativeWorldV1&&current.episodeDisplay?.episodeId;
+    const mapping=modeledAnatomy(previous)?.mappingKey;
+    if(this.sourceScene&&!scene&&!this.sourceAsset&&episode&&mapping){
+      this.sourceScene.group.removeFromParent();
+      this.parkedSource={scene:this.sourceScene,episode,mapping};
+    }else this.sourceScene?.dispose();
+    this.sourceScene=scene;this.sourceStyle=undefined;
+    // The incoming source asset changes which registered layers can draw.
+    this.motionVolume=undefined;
     if(!scene)return;
     this.scene.add(scene.group);
     // The removal-field wall arrives from its worker after the state is admitted: redraw, and re-sync the
     // layers drawn on the cavity floor (pool, wet coat).
     let warmedWall=false;
     scene.onMaterialBandError = message => this.onError(message);
+    scene.onLightChange=()=>{if(this.sourceScene===scene)this.requestSurgicalRender(this.surgicalInteraction?.view);};
     scene.onAsyncChange=()=>{
       if(this.sourceScene!==scene)return;
       const cortical=this.pendingCorticalState;
@@ -2191,9 +2392,9 @@ export class VolumeRenderer {
     const anatomy=modeledAnatomy(this.volume);
     const cortex=[...scene.replaced].find(n=>/cortex/i.test(n));
     const shift=cortex&&this.scenarios?.shifts(cortex)?this.scenarios.brainShift:undefined;
-    if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions);scene.update(view,preparedVessels,shift);}
+    if(view){scene.setOwner(anatomy?.surfaceReference?.owner,view.scene.regions,!!view.nativeWorldV1&&!!view.episodeDisplay);scene.update(view,preparedVessels,shift);}
     const appearanceStarted=performance.now();
-    this.applySourceAppearance();
+    this.applySourceAppearance(true);
     const surfaces=this.scenarioSurfaces();
     this.scenarios?.syncSurfaces(surfaces,this.affine);
     scene.syncCavityShift(shift);
@@ -2211,22 +2412,34 @@ export class VolumeRenderer {
     return settings?.operativeView==='surgeon'&&!settings.microscope?.inspectionTransparency&&
       !settings.microscope?.inspectionCutaway&&!this.extraClipPlanes?.length&&!this.clipPlane;
   }
-  private applySourceAppearance(){
+  private sourceStyle?:{scene:OperativeSourceScene;episode:string;volume:ViewerVolume;style:string|ViewerWorkspaceSettings;visibility:string|null;
+    ordinary:boolean;accepted:boolean;signal:boolean;sharedPia:boolean;planes:THREE.Plane[]};
+  private applySourceAppearance(afterUpdate=false){
     const scene=this.sourceScene,settings=this.workspaceSettings;if(!scene||!settings)return;
     const signal=this.microscopeScanContrast(),ordinary=this.ordinaryOpaqueMicroscope();
     const accepted=ordinary&&!!this.surgicalInteraction?.view&&!this.surgicalInteraction?.preview;
+    const view=this.surgicalInteraction?.view;
+    const episode=view?.nativeWorldV1&&!this.surgicalInteraction?.preview?view.episodeDisplay?.episodeId:undefined;
+    const planes=[...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])];
+    const prior=this.sourceStyle,sharedPia=scene.sharedPia;
+    const style=this.appearanceSignature??settings,visibility=this.visibilitySignature;
+    const additionsOnly=afterUpdate&&!!episode&&prior?.episode===episode&&prior.scene===scene&&prior.volume===this.volume&&
+      prior.style===style&&prior.visibility===visibility&&prior.ordinary===ordinary&&prior.accepted===accepted&&prior.signal===signal&&
+      prior.sharedPia===sharedPia&&prior.planes.length===planes.length&&planes.every((p,i)=>p===prior.planes[i]);
+    const palette=view?.nativeWorldV1?new SourcePalette():undefined;
     scene.appearance(name=>this.sourceLayerVisible(name),(mesh,layerName,kind)=>{
       const material=mesh.material as THREE.MeshStandardMaterial,layer=this.volume.compartments.find(l=>l.name===layerName);
       const appearance=layerAppearance(layerName,layer?.color??'#c8a49a',settings,kind);
       // The assumed arachnoid is a translucent membrane over the sulci in every view.
       const opacity=kind==='arachnoid'?Math.min(appearance.opacity,ARACHNOID_OPACITY):appearance.opacity;
-      material.color.set(appearance.color);material.opacity=opacity;
+      material.color.set(palette?.resolve(appearance.color)??appearance.color);material.opacity=opacity;
       const transparent=opacity<1;if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
       material.depthWrite=!transparent;
-      applyOperativeSurface(material,kind,settings,accepted&&mesh.userData.sharedPialBoundary===true);
+      applyOperativeSurface(material,kind,settings,accepted&&mesh.userData.sharedPialBoundary===true,palette);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
     },settings.microscope?.tissueStyle==='labels'||!!settings.microscope?.inspectionTransparency||!!settings.microscope?.inspectionCutaway,
-    [...this.extraClipPlanes,...(this.clipPlane?[this.clipPlane]:[])],ordinary);
+    planes,ordinary,palette,additionsOnly);
+    this.sourceStyle=episode?{scene,episode,volume:this.volume,style,visibility,ordinary,accepted,signal,sharedPia,planes}:undefined;
   }
   /** Layer meshes for the scenario display: source surfaces stand in for the layers they replace. */
   private scenarioSurfaces():ReadonlyMap<string,THREE.Mesh>{
@@ -2253,6 +2466,7 @@ export class VolumeRenderer {
   private planarDeclaration?:string;
   private planarRemainder=new Map<string,THREE.Mesh>();
   private motionView?:SurgicalView;
+  private nativeMoved?:{bodies:object;source:SurgicalView['moved'];filtered:SurgicalView['moved']};
   private motionVolume?:ViewerVolume;
   private scanRemovalView?:SurgicalView;
   private scanRemovalVolume?:ViewerVolume;
@@ -2266,20 +2480,37 @@ export class VolumeRenderer {
       prior.operativeExposureV1===view.operativeExposureV1&&prior.planarBladeManeuver===view.planarBladeManeuver&&
       prior.vesselMechanics===view.vesselMechanics&&prior.physics===view.physics&&
       prior.cutEdges===view.cutEdges&&prior.transectedEdges===view.transectedEdges;
-    const sameInputs=prior===view||sameEpisodeInputs||(!!owner&&!anatomy?.vesselSurfaces?.size&&sameAcceptedMotion(prior,view));
+    // The native consumer retains unchanged records. Comparing two new deformation
+    // dictionaries would enumerate both full volumes before reapplying the field.
+    const sameInputs=prior===view||sameEpisodeInputs||(!view?.nativeWorldV1&&!!owner&&!anatomy?.vesselSurfaces?.size&&sameAcceptedMotion(prior,view));
     if(this.motionVolume===this.volume&&sameInputs){this.motionView=view;return false;}
     this.motionView=view;this.motionVolume=this.volume;
     let motion=view;
     if(view?.operativeExposureV1&&view.moved.length){
       // These retained bodies have their own continuous surfaces. Their
       // raster destinations must not deform or texture neighboring brain.
-      const bodySources=new Set(Object.values(view.operativeExposureV1.bodies).flatMap(body=>body.cells));
-      motion={...view,moved:view.moved.filter(([source])=>!bodySources.has(source))};
+      const bodies=view.operativeExposureV1.bodies,prior=this.nativeMoved;
+      if(view.nativeWorldV1&&prior?.bodies===bodies&&prior.source===view.moved){
+        motion={...view,moved:prior.filtered};
+      }else{
+        const bodySources=new Set(Object.values(bodies).flatMap(body=>body.cells));
+        const filtered=view.moved.filter(([source])=>!bodySources.has(source));
+        if(view.nativeWorldV1)this.nativeMoved={bodies,source:view.moved,filtered};
+        motion={...view,moved:filtered};
+      }
     }
-    const field=owner&&motion&&!motion.planarBladeManeuver&&(motion.moved.length||Object.keys(motion.deformation??{}).length)
+    if(!view?.nativeWorldV1)this.nativeMoved=undefined;
+    const fieldStart=performance.now();
+    const field=owner&&motion&&!motion.planarBladeManeuver&&(motion.moved.length||(motion.nativeWorldV1?!!motion.deformation:Object.keys(motion.deformation??{}).length))
       ?new AcceptedSurfaceMotion(motion,owner):null;
+    if(view?.nativeWorldV1)measureEpisodeField('accepted-field-build',fieldStart,
+      {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision,rows:field?.rowCount});
+    let gpuField:AcceptedSurfaceMotion|undefined;
     for(const layer of this.volume?.compartments??[]){
       const pair=this.surfaceGeometry?.get(layer.name);if(!pair)continue;
+      // Replaced layers have no draw or pick pass (surfaceVisible). Their
+      // source-resolution equivalents are posed by OperativeSourceScene.
+      if(view?.nativeWorldV1&&this.sourceScene?.replaced?.has(layer.name))continue;
       const mesh=this.surfaces.get(layer.name),signal=mesh?.userData.corticalSignalEnabled;
       const vessel=anatomy?.vesselSurfaces?.get(layer.name);
       if(vessel){
@@ -2319,9 +2550,22 @@ export class VolumeRenderer {
       const soft=['brain','soft_tissue','tumor'].includes(layer.kind??'');
       const vesselRegion=layer.kind==='vessel'?motion?.scene.regions.find(r=>r.name===layer.name&&r.material==='vessel')?.id:undefined;
       const movingVessel=vesselRegion!==undefined&&field?.movingVesselRegions.has(vesselRegion)===true;
-      if(registered)applyAcceptedSurfaceMotion(pair.source,field,layer.mask,false,true);
-      if(pair.smooth!==pair.source&&(soft||registered||vesselRegion!==undefined))
-        applyAcceptedSurfaceMotion(pair.smooth,field,layer.mask,soft||movingVessel,registered,movingVessel?vesselRegion:undefined);
+      const scope={episodeId:view?.episodeDisplay?.episodeId,revision:view?.episodeDisplay?.revision};
+      let surfaceAt=performance.now();
+      if(registered){
+        const rows=applyAcceptedSurfaceMotion(pair.source,field,layer.mask,false,true);
+        if(view?.nativeWorldV1)measureEpisodeField('accepted-surface',surfaceAt,{...scope,family:layer.name+':registered',rows});
+      }
+      if(pair.smooth!==pair.source&&(soft||registered||vesselRegion!==undefined)){
+        surfaceAt=performance.now();
+        // A12: the direct native path is posed in the vertex stage (reference path `accepted-surface-cpu-pose`).
+        const gpu=!!view?.nativeWorldV1&&soft&&!movingVessel&&!useReference('accepted-surface-cpu-pose');
+        if(gpu&&mesh?.geometry===pair.smooth)this.installAcceptedGpu(mesh);
+        const rows=applyAcceptedSurfaceMotion(pair.smooth,field,layer.mask,soft||movingVessel,registered,movingVessel?vesselRegion:undefined,gpu);
+        if(gpu&&field)gpuField=field;
+        if(view?.nativeWorldV1)measureEpisodeField('accepted-surface',surfaceAt,{...scope,
+          family:layer.name+(movingVessel?':vessel':soft?':moved':':registered-smooth'),rows});
+      }
       if(generatedTissue)for(const g of [pair.source,pair.smooth]){
         if(g.hasAttribute('corticalRestOffset')){
           g.setAttribute('finishRestOffset',g.getAttribute('corticalRestOffset'));
@@ -2330,7 +2574,36 @@ export class VolumeRenderer {
       }
       if(signal?.transport)signal.transport.value=mesh!.geometry.hasAttribute('corticalRestOffset');
     }
+    if(gpuField)this.acceptedAtlas.publish(gpuField,this.sourceScene?.nativeAtlas);
     return true;
+  }
+  private readonly acceptedAtlas=new AcceptedResidualAtlas();
+  private readonly acceptedGpuMeshes=new WeakSet<THREE.Mesh>();
+  /** The vertex stage on the mesh's material and shadow depth material; rays use the posed positions. */
+  private installAcceptedGpu(mesh:THREE.Mesh){
+    if(this.acceptedGpuMeshes.has(mesh))return;
+    this.acceptedGpuMeshes.add(mesh);
+    for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])this.acceptedAtlas.install(material);
+    if(!mesh.customDepthMaterial)mesh.customDepthMaterial=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking});
+    this.acceptedAtlas.install(mesh.customDepthMaterial);
+    const raycast=mesh.raycast,sphere=new THREE.Sphere(),localRay=new THREE.Ray(),inverse=new THREE.Matrix4();
+    mesh.raycast=function(this:THREE.Mesh,caster,hits){
+      const original=this.geometry;
+      // The rest bounds are expanded by the largest stencil shift: a ray that misses them misses the posed surface,
+      // so it needs no posed copy (A12).
+      if(original.boundingSphere&&!caster.ray.intersectsSphere(sphere.copy(original.boundingSphere).applyMatrix4(this.matrixWorld)))return;
+      if(this.matrixWorld.determinant()!==0){
+        localRay.copy(caster.ray).applyMatrix4(inverse.copy(this.matrixWorld).invert());
+        if(acceptedRayRanges(original,localRay,g=>{
+          this.geometry=g;
+          try{raycast.call(this,caster,hits);}finally{this.geometry=original;}
+        }))return;
+      }
+      const posed=acceptedRayGeometry(original);
+      if(posed===original){raycast.call(this,caster,hits);return;}
+      this.geometry=posed;
+      try{raycast.call(this,caster,hits);}finally{this.geometry=original;}
+    };
   }
   private displayedVesselMotion(view:SurgicalView|null){
     if(view?.physics?.brain?.assignment?.vesselMotionModel!=='retained-source-segments-v1')return null;
@@ -2383,7 +2656,8 @@ export class VolumeRenderer {
   private surgicalFlowSource: SurgicalInteraction['flowDisplay'];
   private surgicalAnimation:{key:string;startedAt:number;speed:number;startSeconds:number;endSeconds:number}|null=null;
   private surgicalAnimationKey:string|null=null;
-  private surgicalSlots = new Map<string,{key:string;group:THREE.Group}>();
+  private releasedInstruments?:ReleasedInstruments;
+  private surgicalSlots = new Map<string,{key:string;group:THREE.Group;instrument?:string}>();
   /** What the engine changed in the drawn picture since the last submitted frame (`engineFrameTrace.ts`). */
   private engineTraceState?:EngineFrameTrace;
   private engineTracedView?:SurgicalView;
@@ -2413,7 +2687,7 @@ export class VolumeRenderer {
       this.surgicalInteraction=interaction;this.displayWork.ghostOnlyUpdates++;
       this.presentParkedTools();
       this.updateSurgicalGhost(interaction!,view,cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA);
-      this.requestRender();return;
+      this.requestSurgicalRender(view);return;
     }
     const incomingView=interaction?.preview??interaction?.view;
     const fieldDisplay=incomingView?.episodeDisplay;
@@ -2425,8 +2699,16 @@ export class VolumeRenderer {
     // leave both the previous endpoint and its transfer evidence installed.
     const preparedFlow=incomingFlow!==this.surgicalFlowSource?(incomingFlow?surgicalFlowGroup(incomingView!,incomingFlow):null):undefined;
     this.surgicalInteraction=interaction;
+    // Both roots are fixed in RAS. Avoid forcing all source children to
+    // multiply their world matrices every draw. Tools still auto-update,
+    // and placeInSourceFrame marks each newly assigned affine dirty.
+    const fixedRoots=!!incomingView?.nativeWorldV1&&!!incomingView.episodeDisplay;
+    if(this.scene)this.scene.matrixAutoUpdate=!fixedRoots;
+    if(this.sourceScene?.group)this.sourceScene.group.matrixAutoUpdate=!fixedRoots;
     if(this.surgicalEffectsView!==incomingView)this.updateCorticalSignalAppearance();
     const motionStarted=performance.now(),motionApplied=this.updateAcceptedSurfaces(incomingView??undefined),motionMs=performance.now()-motionStarted;
+    const traceInstall=fieldScope&&globalThis.document?.documentElement.dataset.episodeLatency!==undefined;
+    if(traceInstall)measureEpisodeField('accepted-surfaces',motionStarted,fieldScope);
     const prepared=sourceMotion&&sourceMotion.scene===this.sourceScene&&sourceMotion.ordinary===this.ordinaryOpaqueMicroscope()?sourceMotion:undefined;
     const scenarioStarted=performance.now();
     this.updateScenarios(incomingView??undefined,prepared?.shift);
@@ -2439,7 +2721,8 @@ export class VolumeRenderer {
         prior.removed===incomingView.removed;
       if(!sameRemoval){
         const scanStarted=performance.now();
-        this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null);
+        this.scanVolume?.setRemoval?.(incomingView?displayRemovalCells(incomingView):null,
+          !!incomingView?.nativeWorldV1&&!!incomingView.episodeDisplay);
         if(fieldScope)measureEpisodeField('scan-removal',scanStarted,{...fieldScope,family:'removed'});
       }
       this.scanRemovalView=incomingView??undefined;this.scanRemovalVolume=this.volume;
@@ -2468,6 +2751,8 @@ export class VolumeRenderer {
     if(this.exposure)this.exposure.setSourceSurfaces(!!this.sourceScene);
     const sourceStarted=performance.now();
     if(this.sourceScene&&incomingView)this.refreshSourceScene(prepared?.vessels);
+    this.acceptedAtlas?.rebind(this.sourceScene?.nativeAtlas);
+    this.syncNativeRims(incomingView);
     const sourceMs=performance.now()-sourceStarted;
     const frame=interaction?.recordedFrame,display=interaction?.preview?undefined:interaction?.playbackDisplay;
     const animationKey=frame?JSON.stringify([frame.branchId,frame.position,frame.frameIndex,incomingView?.stateId]):null;
@@ -2481,10 +2766,10 @@ export class VolumeRenderer {
     // geometry resident while the ghost and recorded tools move by transforms.
     if(!interaction?.view){
       this.surgicalFieldResources?.clear();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
-      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();
+      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=undefined;
       if(this.panes?.anatomy){
         const data=this.panes.anatomy.dataset;
-        for(const key of ['renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
+        for(const key of ['releasedTools','renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
       }
       this.surgicalEffects=null;this.surgicalEffectsView=null;this.surgicalEffectsOutcome=undefined;
       this.engineTrace.clear();this.engineTracedView=undefined;
@@ -2526,16 +2811,28 @@ export class VolumeRenderer {
     const effectStarted=performance.now();
     if(appearanceChanged){
       if(interaction.preview)this.displayWork.previewStateInstalls++;
-      const effects=surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
+      const previous=this.surgicalEffectsView;
+      const reuse=!!this.surgicalEffects&&!!view.nativeWorldV1&&!!view.episodeDisplay&&
+        previous?.episodeDisplay?.episodeId===view.episodeDisplay.episodeId&&!interaction.preview&&!this.surgicalEffectsPreview&&
+        this.surgicalEffectsOutcome===interaction.outcome&&previous.scene===view.scene&&previous.physics===view.physics&&
+        previous.operativeExposureV1===view.operativeExposureV1&&previous.planarBladeManeuver===view.planarBladeManeuver&&
+        previous.moved===view.moved&&previous.removed===view.removed&&previous.contact===view.contact&&
+        previous.thermal===view.thermal&&previous.fluid===view.fluid&&previous.debris===view.debris&&
+        previous.drillingV2===view.drillingV2&&previous.cutEdges===view.cutEdges&&previous.cuts===view.cuts&&
+        previous.transectedEdges===view.transectedEdges&&previous.meshSeams===view.meshSeams&&previous.history===view.history;
+      const effects=reuse?this.surgicalEffects!:surgicalEffectGroup(effectsOutsideExposure(view),!!interaction.preview,interaction.outcome);
       const previousField=this.fieldOptics;
       try{
+        const floorStart=performance.now();
         this.fieldOptics=interaction.preview?null:this.fieldResources().update(
           view,this.volume?.caseHash,this.scenarioAudit,
           !this.scenarioAudit&&view.fieldFilmSupportV1?this.sourceScene?.fluidFloorGeometry():undefined,
           !this.scenarioAudit?this.wetCoatFloor():undefined);
-      }catch(error){disposeObject(effects);throw error;}
+        if(traceInstall)measureEpisodeField('liquid-surface-and-floor',floorStart,fieldScope);
+      }catch(error){if(!reuse)disposeObject(effects);throw error;}
       previousField?.group.removeFromParent();
-      if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}
+      if(reuse){effects.name='surgical-effects:'+view.stateId;effects.userData.stateId=view.stateId;}
+      else if(this.surgicalEffects){disposeObject(this.surgicalEffects);this.surgicalGroup.remove(this.surgicalEffects);}
       this.surgicalEffects=effects;
       if(this.fieldOptics){
         this.surgicalEffects.add(this.fieldOptics.group);
@@ -2544,11 +2841,12 @@ export class VolumeRenderer {
       this.surgicalEffects.traverse(object=>{if(object.name==='field:debris'||object.name==='effect:debris'){object.userData.sourceHidden=!!this.sourceScene;if(object.name==='field:debris')object.visible=!this.sourceScene;}});
       const body=this.surgicalEffects.getObjectByName('effect:planar-blade-q1-surface');
       if(body&&this.planarBladeSurfaceLayers?.size===1)body.userData.compartment=[...this.planarBladeSurfaceLayers][0];
-      this.surgicalGroup.add(this.surgicalEffects);this.displayWork.effectBuilds++;
+      if(!reuse){this.surgicalGroup.add(this.surgicalEffects);this.displayWork.effectBuilds++;}
       this.surgicalEffectsView=view;this.surgicalEffectsOutcome=interaction.outcome;this.surgicalEffectsPreview=!!interaction.preview;
     }
     this.updateFieldAppearance();
     const effectMs=performance.now()-effectStarted;
+    if(traceInstall)measureEpisodeField('field-effects',effectStarted,fieldScope);
     if(interaction.planningOverlay!==this.planningOverlaySource){
       if(this.planningGroup){disposeObject(this.planningGroup);this.surgicalGroup.remove(this.planningGroup);}
       this.planningOverlaySource=interaction.planningOverlay;
@@ -2563,10 +2861,17 @@ export class VolumeRenderer {
     }
     this.clipSurgicalFieldEffects();
     const selectiveCusa=cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA;
+    if(view.releasedInstrumentsV1||this.releasedInstruments){
+      const released=this.releasedInstruments??=new ReleasedInstruments();
+      released.update(this.surgicalGroup,view,disposeObject,selectiveCusa);
+      if(this.panes?.anatomy)this.panes.anatomy.dataset.releasedTools=JSON.stringify([...released.drawn].map(([id,{group,slot}])=>
+        ({id,instrument:slot.instrument,position:group.position.toArray(),quaternion:group.quaternion.toArray(),revision:view.episodeDisplay?.fieldRevisions.rigidBodies})));
+    }
     const override=!interaction.preview&&interaction.practiceHud?this.posePacket:null;
     const retained=new Set<string>();
     for(const [name,stateSlot] of Object.entries(view.slots)){
       const newest=override?.persistentEpisode?override.slots[name]:null;
+      if(!(newest??stateSlot).instrument)continue;
       const old=this.surgicalSlots.get(name);
       const pending=view.episodeDisplay?.slotGeometryPending?.includes(name)||newest&&newest.instrument!==stateSlot.instrument;
       if(pending&&old){
@@ -2589,7 +2894,7 @@ export class VolumeRenderer {
       if(old?.key===key)updateSurgicalToolMesh(old.group,slot);
       else {
         if(old){disposeObject(old.group);this.surgicalGroup.remove(old.group);}
-        const group=surgicalToolMesh(tool,slot,false,selectiveCusa);this.surgicalSlots.set(name,{key,group});this.surgicalGroup.add(group);this.displayWork.toolBuilds++;
+        const group=surgicalToolMesh(tool,slot,false,selectiveCusa);this.surgicalSlots.set(name,{key,group,instrument:slot.instrument});this.surgicalGroup.add(group);this.displayWork.toolBuilds++;
       }
       // Latched slot activation alone does not prove that the observed
       // microstep applied a working part. Animate only explicit evidence.
@@ -2611,7 +2916,7 @@ export class VolumeRenderer {
     if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs,sourceMs};
     if(view.episodeDisplay)measureEpisodeField('viewer-install',startedAt,{episodeId:view.episodeDisplay.episodeId,revision:view.episodeDisplay.revision});
     if(!interaction.preview){this.admitDeferred(view.stateId);if(interaction.practiceHud)this.extendContinuous();}
-    this.requestRender();
+    this.requestSurgicalRender(view);
   }
   private instrumentFor(view:SurgicalView,id:string){
     const navigationInstrument=view.navigationV1?.instrument;
@@ -2678,6 +2983,26 @@ export class VolumeRenderer {
   /** Draw the instruments at a newly accepted state's poses and activation at once, before its tissue geometry is
    * admitted (which may wait for workers): the next frame shows the engine's accepted instrument. Only transforms
    * of the installed tool meshes change; a tool whose geometry would change waits for the full admission. */
+  /** Whether some vertex of the slot's drawn tool mesh lies inside the main camera's view volume (meter only; occlusion is not tested,
+   * as for the tip). */
+  private toolMeshInView(name:string):boolean{
+    const group=this.surgicalSlots?.get(name)?.group;
+    if(!group?.visible)return false;
+    const frustum=new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix,this.camera.matrixWorldInverse));
+    const v=new THREE.Vector3(),sphere=new THREE.Sphere();
+    let seen=false;
+    group.updateWorldMatrix(true,true);
+    group.traverseVisible(object=>{
+      if(seen||!(object instanceof THREE.Mesh))return;
+      const position=object.geometry?.getAttribute('position') as THREE.BufferAttribute|undefined;
+      if(!position)return;
+      // A mesh whose bounding sphere misses the view has no vertex in it: skip its vertices.
+      if(!object.geometry.boundingSphere)object.geometry.computeBoundingSphere();
+      if(object.geometry.boundingSphere&&!frustum.intersectsSphere(sphere.copy(object.geometry.boundingSphere).applyMatrix4(object.matrixWorld)))return;
+      for(let i=0;i<position.count&&!seen;i++)if(frustum.containsPoint(v.fromBufferAttribute(position,i).applyMatrix4(object.matrixWorld)))seen=true;
+    });
+    return seen;
+  }
   private showAcceptedPoses(interaction:SurgicalInteraction,restore=false,persistentEpisode=false,pendingGeometry:ReadonlySet<string>=new Set()){
     if(this.posePacket?.persistentEpisode&&!persistentEpisode)return;
     const view=interaction.view!,installed=this.surgicalInteraction?.view;
@@ -2694,7 +3019,7 @@ export class VolumeRenderer {
         if(!persistentEpisode||!this.surgicalGroup)return;
         const group=surgicalToolMesh(tool,slot,false,selectiveCusa);
         disposeObject(entry.group);this.surgicalGroup.remove(entry.group);
-        this.surgicalGroup.add(group);entry.group=group;entry.key=key;this.displayWork.toolBuilds++;
+        this.surgicalGroup.add(group);entry.group=group;entry.key=key;entry.instrument=slot.instrument;this.displayWork.toolBuilds++;
       }
       updates.push([entry.group,slot]);
     }
@@ -2705,8 +3030,8 @@ export class VolumeRenderer {
     }
     this.displayWork.acceptedPoseUpdates++;
     const slots:Record<string,DrawnSlot>={};
-    for(const [name,{group}] of this.surgicalSlots){const slot=view.slots[name],effective=interaction.effectiveActivation?.[name];
-      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:slot.instrument,visible:group.visible};}
+    for(const [name,{group,instrument}] of this.surgicalSlots){const slot=view.slots[name],effective=interaction.effectiveActivation?.[name];
+      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:view.nativeWorldV1?instrument??slot.instrument:slot.instrument,visible:group.visible};}
     for(const [name,slot] of Object.entries(view.slots))slots[name]??={position:slot.position,quaternion:slot.quaternion,active:!!slot.active,inserted:!!slot.inserted,instrument:slot.instrument,visible:false};
     this.engineTrace.setPoses(view.stateId,slots,this.posePacket?.quantum??null);
     this.extendContinuous();
@@ -2720,7 +3045,8 @@ export class VolumeRenderer {
     for(const [name,slot] of Object.entries(pose?.slots??view.slots)){
       const effective=interaction.effectiveActivation?.[name];
       slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,
-        instrument:slot.instrument,visible:this.surgicalSlots.get(name)?.group.visible??false};
+        instrument:view.nativeWorldV1?this.surgicalSlots.get(name)?.instrument??slot.instrument:slot.instrument,
+        visible:this.surgicalSlots.get(name)?.group.visible??false};
     }
     const field=(view as {cusaV4?:{removalFieldV1?:{removedSubSamples?:number}}}).cusaV4?.removalFieldV1;
     // An episode view (surgical-episode.ts episodeView) names the POSE revision of its hands.
@@ -3530,6 +3856,105 @@ export class VolumeRenderer {
     return layer;
   }
 
+  /** The objects a pick ray may hit (displayed anatomy, the exposure and source surfaces, replay geometry). */
+  private pickTargets(): THREE.Object3D[] {
+    return [
+        ...(this.sourcePlane.visible ? [this.sourcePlane] : []),
+        ...(this.sectionCap?.mesh.visible?[this.sectionCap.mesh]:[]),
+        ...(this.anatomy.visible
+          ? Array.from(this.surfaces.values()).filter((mesh) => mesh.visible && (mesh.material as THREE.MeshStandardMaterial).opacity > 0)
+          : []),
+        ...(this.anatomy.visible?(this.exposure?.picks??[]):[]),
+        ...(this.anatomy.visible?(this.sourceScene?.picks??[]).filter(mesh=>(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
+        ...(this.anatomy.visible?[...(this.planarRemainder?.values()??[])].filter(mesh=>mesh.visible&&(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
+        ...(this.anatomy.visible?(this.surgicalEffects?.children??[]).filter(object=>object.name==='effect:planar-blade-q1-surface'&&object.visible):[]),
+        ...this.replayGroup.children.filter((mesh) => mesh.visible &&
+          (!(mesh instanceof THREE.Mesh)||Array.isArray(mesh.material)||mesh.material.opacity>0)),
+    ];
+  }
+  /** Sandbox, read-only: the first displayed operative surface under a screen point, in RAS mm (no cursor event, no selection). */
+  surfaceUnder(clientX: number, clientY: number): Point3 | null {
+    const rect = this.panes.anatomy.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return null;
+    this.pickRay.setFromCamera(new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, (-(clientY - rect.top) / rect.height) * 2 + 1), this.camera);
+    const hit = this.firstSurfaceHit();
+    return hit ? hit.point.toArray() as Point3 : null;
+  }
+  /** Sandbox, read-only: the first displayed operative surface along a ray from `origin` (RAS mm, unit `direction`): its distance and
+   * the material of the region it belongs to, or null. The caller decides what a distance means. */
+  surfaceAlong(origin: Point3, direction: Point3): {distance: number; material: string | null; object: string} | null {
+    // R1: the same ray against the same installed scene has the same answer. Every installation, pose,
+    // pending admission, clip and camera change bumps `sceneRevision` (requestRender); only the fence poll
+    // does not, and it changes no geometry. A source motion or model stage in progress always recomputes.
+    // `native-depth-ray-every-call` recomputes every call.
+    const planes = [...(this.extraClipPlanes ?? []), ...(this.clipPlane ? [this.clipPlane] : [])];
+    const key = [...origin, ...direction, ...planes.flatMap(p => [p.normal.x, p.normal.y, p.normal.z, p.constant])].join(',');
+    const held = this.surfaceAlongHeld;
+    const reusable = !this.requestedSourceMotion && !this.modelStage && !useReference('native-depth-ray-every-call');
+    if (reusable && held && held.key === key && held.revision === this.sceneRevision) return held.hit && {...held.hit};
+    this.pickRay.set(new THREE.Vector3(...origin), new THREE.Vector3(...direction).normalize());
+    const hit = this.firstSurfaceHit();
+    let answer: {distance: number; material: string | null; object: string} | null = null;
+    if (hit) {
+      const name = hit.object?.userData?.compartment;
+      const material = typeof name === 'string' ? this.surgicalInteraction?.view?.scene?.regions?.find(region => region.name === name)?.material ?? null : null;
+      answer = {distance: hit.distance, material, object: hit.object.name};
+    }
+    this.surfaceAlongHeld = reusable ? {key, revision: this.sceneRevision, hit: answer && {...answer}} : undefined;
+    return answer;
+  }
+  private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
+  /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
+  inspectionGeometry() { return this.sourceScene?.inspectionGeometry() ?? null; }
+  /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
+   * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
+  setInstrumentsHidden(hidden: boolean): void {
+    this.instrumentsHidden = hidden;
+    this.showInstruments();
+    this.requestRender(false);
+  }
+  private instrumentsHidden = false;
+  /** A flight past an instrument's body draws the instruments again as soon as none of them fills the view, at the latest when it ends. */
+  private showInstruments(): void {
+    if (!this.surgicalGroup) return;
+    const pane = this.panes.anatomy, view = {camera: {position: this.camera.position.toArray(), target: this.controls.target.toArray(), up: this.camera.up.toArray(),
+      verticalFovDeg: this.camera.fov}, pane: {width: pane.clientWidth, height: pane.clientHeight}};
+    this.surgicalGroup.visible = !this.instrumentsHidden && !(this.flight && [...this.surgicalSlots?.values() ?? []].some(({group}) =>
+      fillsView(view, {tip: group.position.toArray(), axis: new THREE.Vector3(0, 0, 1).applyQuaternion(group.quaternion).toArray()})));
+  }
+  /** Move the camera, target, up and field of view to a state over `ms` (ease in-out); `done` runs once at the end. Any other camera
+   * change, a drag or a new flight, ends the flight where it is. */
+  flyCamera(state: ViewerCameraState, fovDeg: number, ms: number, done?: () => void): void {
+    if (this.flight) cancelAnimationFrame(this.flight.frame);
+    this.interaction.start();   // frames of the flight are interaction frames; the settled frame follows its end (as after a drag)
+    const from = {position: this.camera.position.clone(), target: this.controls.target.clone(), up: this.camera.up.clone(), fov: this.camera.fov};
+    const to = {position: new THREE.Vector3(...state.position), target: new THREE.Vector3(...state.target), up: new THREE.Vector3(...state.up).normalize(), fov: fovDeg};
+    const start = performance.now(), flight = {frame: 0};
+    this.flight = flight;
+    const step = () => {
+      if (this.flight !== flight || this.disposed) return;
+      const t = Math.min(1, (performance.now() - start) / ms), e = t < .5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+      this.camera.position.lerpVectors(from.position, to.position, e); this.controls.target.lerpVectors(from.target, to.target, e);
+      this.camera.up.lerpVectors(from.up, to.up, e).normalize(); this.camera.fov = from.fov + (to.fov - from.fov) * e;
+      this.camera.updateProjectionMatrix(); this.controls.update(); this.requestRender(false); this.updateOperativeLight();
+      if (t < 1) { flight.frame = requestAnimationFrame(step); this.showInstruments(); }
+      else { this.flight = undefined; this.showInstruments(); this.cameraRestored = true; this.endInteraction(); done?.(); }
+    };
+    flight.frame = requestAnimationFrame(step);
+  }
+  private flight?: {frame: number};
+  private firstSurfaceHit(): THREE.Intersection | null {
+    const planes = [...(this.extraClipPlanes ?? []), ...(this.clipPlane ? [this.clipPlane] : [])];
+    const view=this.surgicalInteraction?.view,started=performance.now();
+    // On return from Anatomy, depth probes start while the first native
+    // wall is still building. Accelerate the ray on the *displayed* meshes
+    // then too, without using the pending geometry for the answer.
+    const native=view?.nativeWorldV1?view:this.pendingCorticalState?.interaction.view??this.modelStage?.interaction?.view;
+    const hits=native?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets()):this.pickRay.intersectObjects(this.pickTargets(), false);
+    if(native?.nativeWorldV1)measureEpisodeField('native-surface-ray',started,
+      {episodeId:native.episodeDisplay?.episodeId,revision:native.episodeDisplay?.revision,rows:hits.length});
+    return hits.find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;
+  }
   /** A click on displayed source MRI/surfaces updates the same RAS cursor. */
   pick(clientX: number, clientY: number, onLayer?: (name: string | null) => void): Point3 | null {
     const started=performance.now();
@@ -3555,22 +3980,10 @@ export class VolumeRenderer {
     }
     this.exposure?.useSourceForPick(displayed);
     let hits: THREE.Intersection[];
-    try { hits = this.pickRay.intersectObjects(
-      [
-        ...(this.sourcePlane.visible ? [this.sourcePlane] : []),
-        ...(this.sectionCap?.mesh.visible?[this.sectionCap.mesh]:[]),
-        ...(this.anatomy.visible
-          ? Array.from(this.surfaces.values()).filter((mesh) => mesh.visible && (mesh.material as THREE.MeshStandardMaterial).opacity > 0)
-          : []),
-        ...(this.anatomy.visible?(this.exposure?.picks??[]):[]),
-        ...(this.anatomy.visible?(this.sourceScene?.picks??[]).filter(mesh=>(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
-        ...(this.anatomy.visible?[...(this.planarRemainder?.values()??[])].filter(mesh=>mesh.visible&&(mesh.material as THREE.MeshStandardMaterial).opacity>0):[]),
-        ...(this.anatomy.visible?(this.surgicalEffects?.children??[]).filter(object=>object.name==='effect:planar-blade-q1-surface'&&object.visible):[]),
-        ...this.replayGroup.children.filter((mesh) => mesh.visible &&
-          (!(mesh instanceof THREE.Mesh)||Array.isArray(mesh.material)||mesh.material.opacity>0)),
-      ],
-      false,
-    ); } finally { displayed.forEach((geometry, mesh) => { mesh.geometry = geometry; }); }
+    try {
+      const targets=this.pickTargets();
+      hits=this.surgicalInteraction?.view?.nativeWorldV1?nativeProbeHits(this.pickRay,targets):this.pickRay.intersectObjects(targets,false);
+    } finally { displayed.forEach((geometry, mesh) => { mesh.geometry = geometry; }); }
     const planes=[...(this.extraClipPlanes??[]),...(this.clipPlane?[this.clipPlane]:[])];
     let resolved:{cell:number;point:Point3;layer:string}|null=null;
     let sectionLayer:string|null=null;
@@ -3615,8 +4028,10 @@ export class VolumeRenderer {
     return transformPoint(this.affine,[Math.floor(cell/(ny*nz)),Math.floor(cell/nz)%ny,cell%nz]);
   }
 
+  private readonly geometryCounter=new GeometryByteCounter();
   private estimateAllocation(){
-    const geometries=new Set<THREE.BufferGeometry>();
+    const geometries=this.geometryCounter;
+    geometries.reset();
     const instances=new Set<THREE.BufferAttribute>();
     const gather=(root:THREE.Object3D)=>root.traverse(object=>{const geometry=(object as THREE.Mesh).geometry;if(geometry)geometries.add(geometry);
       if(object instanceof THREE.InstancedMesh){instances.add(object.instanceMatrix);if(object.instanceColor)instances.add(object.instanceColor);}
@@ -3631,7 +4046,7 @@ export class VolumeRenderer {
     const corticalTextures=Array.from(this.corticalSignals.values(),signal=>signal.texture);
     const textures=[...(retainedField?.texture?[retainedField.texture]:[]),...corticalTextures,...(this.scanVolume.supportTexture?[this.scanVolume.supportTexture]:[]),this.mriTexture,this.labelTexture,this.fusionTexture,this.removedTexture,this.proposalTexture,
       this.diagnosticStateTexture,this.diagnosticCoverageTexture,this.priorTexture,this.priorCoverageTexture];
-    const geometryBytes=geometryBufferBytes(geometries),textureBytes=[...new Set(textures)].reduce((sum,texture)=>{
+    const geometryBytes=geometries.bytes,textureBytes=[...new Set(textures)].reduce((sum,texture)=>{
       const data=texture.image?.data as ArrayBufferView|undefined;return sum+(data?.byteLength??0);
     },0);
     const targetBytes=this.scanVolume.estimatedTargetBytes+this.surfaceInteraction.estimatedTargetBytes+this.vesselDepthSeparation.bytes+
@@ -3705,10 +4120,18 @@ export class VolumeRenderer {
     }
   }
 
-  private requestRender(slicesChanged=true): void {
+
+  private requestSurgicalRender(view?:SurgicalView|null){
+    // Surgical overlays, pose and field lighting live in the 3D scene.
+    // Raster commits, cursor, layers, framing, layout and fusion have
+    // independent slice invalidations even in the same installation.
+    this.requestRender(!(view?.nativeWorldV1&&view.episodeDisplay&&!useReference('native-full-redraw')));
+  }
+  private requestRender(slicesChanged=true,continuousRefresh=false): void {
     this.scanVolume?.invalidate?.();
     clearTimeout(this.refineTimer);this.refineTimer=undefined;
     if(slicesChanged)this.sliceRevision++;
+    if(!continuousRefresh)this.sceneRevision++;
     if(this.disposed||this.graphicsLost)return;
     if(this.anatomyExport){
       this.anatomyExport.abort(new Error('The 3D view changed during export. Export again when it settles.'));
@@ -3724,7 +4147,10 @@ export class VolumeRenderer {
     });
   }
 
+  private harnessExposed=false;
   private render(): void {
+    // Measured hidden sessions (episode field timing) expose the renderer to the harness's diagnostics (A12).
+    if(!this.harnessExposed&&episodeFieldTimingEnabled()){(globalThis as {rlFrozenRenderer?:unknown}).rlFrozenRenderer=this;this.harnessExposed=true;}
     if (this.disposed||this.graphicsLost||this.anatomyExport) return;
     const frameStarted=performance.now();
     if(!this.paneBounds)this.paneBounds={root:this.container.getBoundingClientRect(),panes:new Map(Object.values(this.panes).map(pane=>[pane,pane.getBoundingClientRect()]))};
@@ -3741,6 +4167,8 @@ export class VolumeRenderer {
     const installMs=performance.now()-installStart;
     // After the stage commit: the cavity box the shadow covers is the one drawn in this frame.
     this.fitOperativeShadowCamera();
+    this.creditInstalledUnit();
+    this.releaseHeldPoses();
     const surgicalAnimationActive=this.advanceSurgicalAnimation(performance.now());
     // Capture before any synchronous telemetry listener can replace the view.
     const publication=this.pendingSurgicalPublication,renderedView=this.surgicalInteraction?.preview??this.surgicalInteraction?.view??null;
@@ -3805,7 +4233,11 @@ export class VolumeRenderer {
       if(!this.interacting&&!this.scanVolume.active&&microscope&&this.microscopeTissueView())
         // Settled surgeon view: illustrative depth of field about the focus plane and field falloff.
         surfaceQuality=this.microscopeOptics.render(this.renderer,this.scene,this.camera,main.w,main.h,
-          {focusDistanceMm:this.camera.position.distanceTo(this.controls.target),fieldMm:microscope.fieldMm,opening:this.microscopeOpening(renderedView)},()=>{viewport(this.panes.anatomy);},slabContext);
+          {focusDistanceMm:this.camera.position.distanceTo(this.controls.target),fieldMm:microscope.fieldMm,opening:this.microscopeOpening(renderedView)},()=>{viewport(this.panes.anatomy);},
+          slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
+          renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
+          !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
+          !this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.sceneRevision:undefined);
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,this.interacting,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,this.interacting,()=>{viewport(this.panes.anatomy);},
@@ -3839,15 +4271,43 @@ export class VolumeRenderer {
     this.renderer.setScissorTest(false);
     this.gpuTimer?.end();
     this.queueAdmissionSlices();
+    // Replaced wall materials stay alive until their successors have been drawn (one shared program).
+    this.sourceScene?.releaseRetiredMaterials();
     this.lastSubmittedSurgicalView=renderedView;
-    const settledGeometry=!episodeWaiting&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
+    // A newer queued FIELD still counts as stale for the latency meter.
+    // It cannot prevent the admitted geometry from releasing its own slot.
+    const ready=!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion;
+    const settledGeometry=!episodeWaiting&&ready;
+    const admittedReady=ready&&!!renderedView?.episodeDisplay&&!!materialBoundaryOf(renderedView)?.nativeCutFront&&
+      !wallStatus?.pending&&!this.sourceScene?.episodePialPending;
+    // R2: on the worker-first path a successor is nearly always pending. The drawn view's own content is complete
+    // when its band, displacement, removal and transport are the ones drawn and no liquid, slice or source motion of it
+    // is outstanding (`native-content-admitted-only`: only the stricter admission above).
+    const drawnReady=!admittedReady&&!useReference('native-content-admitted-only')&&!this.modelStage&&!this.requestedSourceMotion&&
+      !this.surgicalFieldResources?.pending&&!this.admissionSlices?.size&&!!renderedView?.episodeDisplay&&
+      !!renderedView.nativeWorldV1&&renderedView===this.surgicalInteraction?.view&&!!this.sourceScene?.drawnBandIs(renderedView);
     const engineFrame=this.surgicalInteraction?.view&&!this.surgicalInteraction.preview?this.engineTrace.take(settledGeometry):null;
     if(engineFrame?.poseStateId?.startsWith('episode:')&&engineFrame.slots){
       const tip=new THREE.Vector3();
       engineFrame.slots=Object.fromEntries(Object.entries(engineFrame.slots).map(([name,slot])=>{
         tip.set(slot.position[0],slot.position[1],slot.position[2]).project(this.camera);
-        return [name,{...slot,visible:!!main&&slot.visible!==false&&[tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)}];
+        const hidden=!main?'no main pass':slot.visible===false?'hidden mesh':
+          ![tip.x,tip.y,tip.z].every(value=>Math.abs(value)<=1)?'tip off screen':null;
+        // A4: with the tip off screen, whether any vertex of the drawn tool mesh is inside the view (the first visible response).
+        const inView=hidden==='tip off screen'&&renderedView?.nativeWorldV1?this.toolMeshInView(name):undefined;
+        return [name,{...slot,visible:!hidden,...(renderedView?.nativeWorldV1&&hidden?{hidden}:{}),...(inView===undefined?{}:{inView})}];
       }));
+    }
+    // R2: each drawn tool's tip on screen (normalised device coordinates) and whether its mesh is drawn, for the hidden app's tool-pixel
+    // check; written to the pane only when it changes.
+    if(main&&this.surgicalSlots?.size&&this.panes?.anatomy&&this.surgicalInteraction?.view?.nativeWorldV1){
+      const tips:Record<string,{ndc:[number,number];drawn:boolean}>={},at=new THREE.Vector3();
+      for(const [name,{group}] of this.surgicalSlots){
+        group.getWorldPosition(at).project(this.camera);
+        tips[name]={ndc:[+at.x.toFixed(3),+at.y.toFixed(3)],drawn:group.visible&&!!this.surgicalGroup?.visible&&Math.abs(at.z)<=1};
+      }
+      const text=JSON.stringify(tips);
+      if(this.panes.anatomy.dataset.toolTips!==text)this.panes.anatomy.dataset.toolTips=text;
     }
     const interactive=this.interacting,submittedAt=performance.now(),cpuMs=submittedAt-frameStarted,cameraState=this.getCameraState(),renderedTractIds=this.tractObjects?[...this.tractObjects].filter(([,object])=>object.visible&&(object.geometry.getAttribute('position')?.count??0)>0).map(([id])=>id):[];
     if(this.surgicalInteraction?.view){
@@ -3878,7 +4338,15 @@ export class VolumeRenderer {
       operativeVesselSurfaces:this.displayedOperativeVessels(),
       sourceSurfaces:this.sourceScene?this.sourceScene.summary():this.sourceAsset?{refused:this.sourceRefusal}:null,
       picking:this.picking?.stats()??null,
-      episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
+      episodeFluidRevision:renderedView?.nativeWorldV1?renderedView.episodeDisplay?.fieldRevisions.fluid:undefined,
+      episodeWall,episodeGeometryStale:episodeWaiting,engineFrame,
+      // Keep the legacy settled-state marker intact. A newer geometry
+      // demand may suppress it even when this drawn pair is complete.
+      episodeContent:(admittedReady||drawnReady)&&main&&renderedView?.nativeWorldV1&&renderedView.episodeDisplay?
+        {episodeId:renderedView.episodeDisplay.episodeId,revision:renderedView.episodeDisplay.revision}:null,
+      ...(this.heldPoses?.length||this.poseHoldsReleased?.length?{episodePoseHold:{released:this.poseHoldsReleased.splice(0),
+        ...(this.heldPoses.length?{held:{quantum:this.heldPoses.at(-1)!.quantum,geometryRevision:this.heldPoses.at(-1)!.geometryRevision??0,
+          drawn:this.posePacket?.quantum??null,settled:this.settledEpisode?.revision??null}}:{})}}:{}),episodePoseAdmittedAt:this.posePacket?.quantum===engineFrame?.poseRevision?this.posePacket?.admittedAt:undefined}}));
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());
     if(pulse!=null&&!this.scenarioPulse)this.scenarioPulse=setTimeout(()=>{this.scenarioPulse=undefined;this.requestRender(false);},pulse);
@@ -3905,15 +4373,19 @@ export class VolumeRenderer {
     const pollEpisodeFence=this.posePacket?.pollEpisodeFence===true;
     const pollFenceSoon=pace==='fast'||pace==='motion'||pollEpisodeFence;
     if(pace==='motion'){this.motionSerials.add(serial);if(this.motionSerials.size>16)this.motionSerials.delete(this.motionSerials.values().next().value!);}
-    const poll=(time?:number)=>{
-      this.gpuPoll=0;
+    const poll=(time?:number,duringInstall=false)=>{
       if(this.disposed||this.graphicsLost||this.gpuSync!==sync)return;
+      if(!duringInstall)this.gpuPoll=0;
       if(pace==='motion'&&time!==undefined)this.motionBudget.frame(time);
       let status:number;try{status=gl.clientWaitSync(sync,0,0);}catch{status=gl.WAIT_FAILED;}
       if(status===gl.TIMEOUT_EXPIRED){
+        // A checkpoint shares the ordinary poll. It never schedules a second one.
+        if(duringInstall)return;
         if(pace==='fast'&&this.restFence.eager(performance.now()-frameStarted))nextTask(poll);
         else if(pollFenceSoon)pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
         return;}
+      if(duringInstall&&this.gpuPoll){cancelAnimationFrame(this.gpuPoll);this.gpuPoll=0;}
+      this.checkNativeFence=undefined;
       gl.deleteSync(sync);this.gpuSync=null;
       const completionAt=performance.now(),elapsed=completionAt-frameStarted;
       if(pace==='fast')this.restFence.completed(elapsed);else if(interactive)this.restFence.reset();
@@ -3928,7 +4400,8 @@ export class VolumeRenderer {
           this.publishedEpisodeWall=wallKey;
           this.canvas.dispatchEvent(new CustomEvent('surgical-episode-wall',{bubbles:true,detail:episodeWall}));
         }
-        this.finishSurgicalFrame(publication,serial,settledGeometry);
+        if(publication&&(publication.preview??publication.view)===renderedView)this.acceptedFrameAt=completionAt;
+        this.finishSurgicalFrame(publication,serial,settledGeometry||admittedReady);
       }
       else this.failSurgicalFrame(publication,'The GPU did not complete the requested image frame. Reopen the source before continuing.');
       if(this.disposed||this.graphicsLost)return;
@@ -3937,10 +4410,19 @@ export class VolumeRenderer {
         this.refinementStarted=0;
         this.canvas.dispatchEvent(new CustomEvent('anatomy-refined',{bubbles:true,detail:{completed,milliseconds:performance.now()-refinement,volume:this.scanVolume.active}}));
       }
-      if(this.needsFrame||this.continuousActive()){this.needsFrame=false;if(!this.frame){
+      if(this.needsFrame||this.continuousActive()){const requested=this.needsFrame;this.needsFrame=false;if(!this.frame){
+        // Do not re-enter render in the middle of an install. The next
+        // frame can read the new buffers only after the whole swap.
+        if(duringInstall){this.requestRender(false);return;}
         const newerAccepted=this.posePacket?.quantum!==engineFrame?.poseRevision||this.surgicalInteraction?.view!==renderedView;
         const refreshIntervalMs=1000/60;
-        if(pollEpisodeFence&&!newerAccepted&&elapsed<refreshIntervalMs){this.requestRender(false);return;}
+        // Drawing an unchanged native field again would only make the next unit or pose wait for the GPU.
+        if(pollEpisodeFence&&renderedView?.nativeWorldV1&&!newerAccepted&&!requested&&!useReference('native-timer-only')){
+          this.refineTimer=setTimeout(()=>{this.refineTimer=undefined;if(!this.frame&&!this.gpuSync)this.requestRender(false,true);},
+            Math.max(0,NATIVE_REST_FRAME_MS-elapsed));
+          return;
+        }
+        if(pollEpisodeFence&&!newerAccepted&&elapsed<refreshIntervalMs){this.requestRender(false,true);return;}
         if(pace==='paced'&&this.scanVolume.cinematicPace==='paced')this.refineTimer=setTimeout(()=>{
           this.refineTimer=undefined;
           if(!this.disposed&&!this.graphicsLost&&!this.frame&&!this.rendering&&!this.gpuSync){this.controls.update();this.render();}
@@ -3949,8 +4431,16 @@ export class VolumeRenderer {
       }}
     };
     this.rendering=false;
-    if(pollEpisodeFence)setTimeout(poll,4);
+    if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&nativeFirstSurface()&&!useReference('native-timer-only'))
+      this.checkNativeFence=()=>poll(undefined,true);
+    // The first look at a live frame's fence is after 4 ms, then about every
+    // millisecond: a later first look would report a finished frame late.
+    if(pollEpisodeFence)setTimeout(poll,renderedView?.nativeWorldV1&&useReference('native-timer-only')?10:4);
     else if(pace==='fast')pollSoon(poll);else this.gpuPoll=requestAnimationFrame(poll);
+    // Commands and their fence have now been flushed. Completion and
+    // display publication still require a successful clientWaitSync.
+    if(publication&&publication.view===renderedView&&ready&&!wallStatus?.pending&&!this.sourceScene?.episodePialPending)
+      this.creditInstalledUnit(publication);
   }
 
   dispose(): void {
@@ -3958,7 +4448,9 @@ export class VolumeRenderer {
     this.clearModelStage();
     this.exposure?.clear();this.exposure?.group.removeFromParent();
     this.stopSourceMotion(true);
-    this.sourceScene?.dispose();this.sourceScene=undefined;
+    this.syncNativeRims();
+    this.releaseEpisodeSource();
+    this.sourceScene?.dispose();this.sourceScene=undefined;this.sourceStyle=undefined;
     this.resultInspection?.dispose();
     this.picking?.dispose();
     if (this.disposed) return;
@@ -3978,6 +4470,7 @@ export class VolumeRenderer {
     if(this.admissionSliceTimer!==null){clearTimeout(this.admissionSliceTimer);this.admissionSliceTimer=null;}this.admissionSlices?.clear();
     if(this.gpuSync)(this.renderer.getContext() as WebGL2RenderingContext).deleteSync(this.gpuSync);
     this.gpuSync=null;
+    this.checkNativeFence=undefined;
     this.interaction.dispose();
     this.sliceCaches.forEach(cache=>cache.dispose());this.sliceCaches.clear();
     window.removeEventListener('scroll',this.onScroll,true);

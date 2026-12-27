@@ -1,0 +1,55 @@
+"""W3: the Bring's ladder proposes on the undeformed grid and the native way query (``physics_clearance.NativeWay``) decides on the tissue as it is now. Fake native answers."""
+import numpy as np
+
+from test_physics_surface_bring import UP, Q0, _choose, _flat, _slot_world, _world
+from resectionlab import physics_clearance as pc
+
+
+def answer(clear=True, kind=None, label=1, name='', at=10., gap=None):
+    return {'status': 'ok', 'clear': clear, 'blockKind': kind, 'label': label, 'name': name, 'blockedAtMm': at, 'minGapMm': gap, 'ms': 1.}
+
+
+def test_a_way_the_undeformed_grid_calls_clear_is_confirmed_by_the_tissue_as_it_is_now_and_rejected_when_that_blocks_it():
+    geometry = _flat()
+    scene, world = _world(geometry)
+    plain = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., 0.]), UP, Q0)[0]
+    asked = []
+
+    def blocks_the_first(start, axis, quaternion, length, yields):
+        asked.append(np.asarray(axis, float))
+        return answer(False, 'soft', label=1, at=length - 2.) if len(asked) == 1 else answer(True, gap=9.)
+    native = pc.NativeWay(blocks_the_first)
+    chosen, tried, why = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., 0.]), UP, Q0, native_way=native)
+    assert why is None and native.rejected == 1 and native.confirmed >= 1
+    # the first rung (the surface normal) was rejected by the native sweep and the next one chosen; the card names what it met
+    assert not np.allclose(chosen['axis'], plain['axis']) and tried[0]['blocker'] == 'Scalp skin' and tried[0]['deformed'] is True and tried[0]['blockerClass'] == 'soft'
+    assert tried[0]['at'] == 2.
+    assert native.sweeps == len(asked) and native.budget == pc.NativeWay.MAX_SWEEPS - len(asked)
+
+
+def test_a_way_the_undeformed_grid_blocks_only_by_soft_material_is_offered_when_the_tissue_now_leaves_it_open():
+    scene, geometry, world = _slot_world(7)
+    asked = []
+
+    def open_now(start, axis, quaternion, length, yields):
+        asked.append((np.asarray(axis, float), yields))
+        return answer(True, gap=5.)
+    # no native sweep: a strict Bring finds no way (the walls are soft, a tool change is refused); with it the way along the slot is offered, strict, pressing nothing
+    chosen, tried, why = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., -9.8]), UP, Q0, press=False)
+    assert chosen is None and why.code == 'SURFACE_BLOCKED'
+    native = pc.NativeWay(open_now)
+    chosen, tried, why = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., -9.8]), UP, Q0, press=False, native_way=native)
+    assert why is None and native.opened >= 1 and not chosen.get('yields') and float(np.dot(chosen['axis'], -UP)) > .9
+    assert all(yields is False for _, yields in asked)
+
+
+def test_the_native_sweeps_of_a_question_are_bounded_and_a_failed_sweep_leaves_the_undeformed_answer():
+    geometry = _flat()
+    scene, world = _world(geometry)
+    native = pc.NativeWay(lambda *a: answer(False, 'stiff', label=4, at=1.), budget=2)
+    chosen, tried, why = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., 0.]), UP, Q0, native_way=native)
+    assert native.sweeps == 2 and native.budget == 0
+    assert sum(1 for t in tried if t.get('deformed')) == 2 and chosen is not None        # past the budget the undeformed grid's answer stands
+    broken = pc.NativeWay(lambda *a: (_ for _ in ()).throw(RuntimeError('runner stopping')))
+    chosen2, tried2, why2 = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., 0.]), UP, Q0, native_way=broken)
+    assert chosen2 is not None and not any(t.get('deformed') for t in tried2)

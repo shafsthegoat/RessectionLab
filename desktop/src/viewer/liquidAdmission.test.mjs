@@ -227,12 +227,49 @@ test('under fluid law 2 a body is its level surface: a level change is a uniform
   assert.equal(mesh.material.uniforms.uMask.value, mask);
   for (const h of height(mesh, mesh.material.uniforms)) assert.ok(Math.abs(h - 5.7) < 1e-4, String(h));
   assert.equal(mesh.material.uniforms.uShare.value, .14);
-  // A new cell set: the mask and that body's quad are rebuilt.
+  // A new cell set: the mask and that body's quad are rebuilt, under the same material (its shader program stays linked).
+  let disposed = 0;
+  const kept = mesh.material;
+  kept.addEventListener('dispose', () => disposed++);
   level.update(lawTwo(5.7, cells.slice(4)), fluidBodiesV2(lawTwo(5.7, cells.slice(4))), null);
   assert.equal(level.remeshed, true);
   assert.equal(level.covered.size, cells.length - 4 + 1);
+  const rebuilt = level.group.children.find(o => o.name === 'field:level-surface');
+  assert.equal(rebuilt.material, kept);
+  assert.notEqual(kept.uniforms.uMask.value, mask);
+  // A pool that dries and comes back takes it too, with the position and mask a first build gives.
+  level.update(lawTwo(5.7, []), fluidBodiesV2(lawTwo(5.7, [])), null);
+  assert.equal(level.drawn, false);
+  level.update(lawTwo(4.2, cells), fluidBodiesV2(lawTwo(4.2, cells)), null);
+  const again = level.group.children.find(o => o.name === 'field:level-surface'), first = new LevelLiquid();
+  first.update(view, record, null);
+  const fresh = first.group.children.find(o => o.name === 'field:level-surface');
+  assert.equal(again.material, kept);
+  assert.equal(disposed, 0);
+  assert.deepEqual(again.geometry.getAttribute('position').array, fresh.geometry.getAttribute('position').array);
+  for (const name of ['uShift', 'uSubShift', 'uShare', 'uMaskOrigin', 'uMaskSize']) assert.deepEqual(kept.uniforms[name].value, fresh.material.uniforms[name].value, name);
+  assert.deepEqual(kept.uniforms.uMask.value.image.data, fresh.material.uniforms.uMask.value.image.data);
+  first.dispose();
   level.dispose();
+  assert.equal(disposed, 1);
   assert.equal(level.group.children.length, 0);
+});
+
+test('liquid above the level of a full but unsettled body is a wall film, so blood running down to a pool shows', () => {
+  const pool = [], stream = [];
+  for (let x = 3; x < 7; x++) for (let y = 3; y < 7; y++) for (let z = 1; z < 3; z++) pool.push(Number(id(x, y, z)));
+  for (let z = 3; z < 9; z++) stream.push(Number(id(3, 3, z)));
+  const cells = [...pool, ...stream], view = lawTwo(5.9, cells), [body] = view.fluidBodiesV2.bodies, level = new LevelLiquid();
+  // Physical height up . (A p + t) of each cell centre, against the level.
+  const [, ny, nz] = shape, above = cells.filter(c => .6 * (Math.floor(c / (ny * nz)) - 5) + .8 * (c % nz + 2) > 5.9);
+  assert.ok(above.length && above.length < cells.length && above.includes(stream.at(-1)));
+  level.update(view, fluidBodiesV2(view), null);
+  assert.deepEqual(level.filmCells, [Number(id(10, 10, 2))], 'a settled body has no film');
+  body.settled = false;
+  level.update(view, fluidBodiesV2(view), null);
+  assert.equal(level.stats.find(b => b.id === 1).drawn, 'level', 'the pool keeps its surface');
+  assert.deepEqual(level.filmCells, [...above, Number(id(10, 10, 2))]);
+  level.dispose();
 });
 
 test('liquid samples the displayed wall shift without moving the engine level', () => {
@@ -299,6 +336,31 @@ test('the field resources draw law-2 liquid as level surfaces and no other liqui
   resources.dispose();
 });
 
+test('a wall film is tinted by its own body\'s blood when the world records no whole-case share', () => {
+  const cells = []; for (let x = 3; x < 7; x++) for (let y = 3; y < 7; y++) for (let z = 1; z < 3; z++) cells.push(Number(id(x, y, z)));
+  const blood = Number(id(10, 10, 2)), saline = Number(id(10, 4, 2)), view = lawTwo(4.2, cells);
+  const drop = (at, cell, bloodShare) => ({id: at, cells: [cell], volumeMm3: .4, bloodShare, levelMm: 3.1, subLevelMm: null, bloodInflowCells: []});
+  const v = {...view, fluid: Object.fromEntries([...cells, blood, saline].map(c => [c, .4])),
+    fluidBodiesV2: {...view.fluidBodiesV2, bodies: [view.fluidBodiesV2.bodies[0], drop(4, blood, 1), drop(5, saline, 0)]}};
+  const resources = new SurgicalFieldResources({liquid: () => ({request: () => {}, dispose() {}})});
+  const films = state => {
+    const field = resources.update(state, 'c', false, undefined, floor), {data, width, height} = field.texture.image;
+    return {look: field.films, at: cell => {
+      const [x, y, z] = [Math.floor(cell / 140), Math.floor(cell / 10) % 14, cell % 10].map((n, a) => n - field.origin.getComponent(a));
+      return Array.from(data.slice(((x * height + y) * width + z) * 4 + 2, ((x * height + y) * width + z) * 4 + 4));
+    }};
+  };
+  const native = films(v);
+  assert.ok(native.look.backscatter.x > .1 && native.look.transmittance.y < .01, 'the film colour is whole blood');
+  assert.deepEqual(native.at(blood), [102, 102], 'the blood drop takes all of it');
+  assert.deepEqual(native.at(saline), [102, 0], 'the saline drop stays clear');
+  // With a recorded whole-case share every film is that one mixture, as before.
+  const mixed = films({...v, stateId: 'mixed', fluid: {...v.fluid, [blood]: .5}, fieldBloodFractionV1: {stateId: 'mixed', fraction: 0}});
+  assert.deepEqual(mixed.at(saline), [102, 102]);
+  assert.equal(mixed.look.backscatter.x, 0);
+  resources.dispose();
+});
+
 test('a level body\'s domain reaches past its cells to the drawn wall with rounded edges, and finds the lower basin', () => {
   const sh = [20, 20, 20], cell = (i, j, k) => (i * 20 + j) * 20 + k, cells = [];
   // A lake (k 8-9) and, not face-connected to it, a lower basin (k 2-3) that it spills into.
@@ -327,4 +389,179 @@ test('a retained dressing is a sheet over its recorded footprint; retrieved ones
   assert.ok(at([4, 4, 4], 0) > .5 && at([5, 5, 4], 0) > .5, 'the lining covers its cells');
   assert.ok(at([4, 4, 7], 0) < .2, 'and not three cells away');
   assert.ok(at([7, 7, 7], 1) > .5 && at([7, 7, 7], 0) === 0, 'the patty is its own channel');
+});
+
+test('native wet coats keep the shader and geometry across floor changes and release on clear', () => {
+  const resources = new SurgicalFieldResources();
+  const view = {...poolView(1),nativeWorldV1:{},displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]}};
+  const draw = x => {
+    const floor = {triangles:[[[x,4,.5,4,4,.5,0,0,-1],[5,4,.5,5,4,.5,0,0,-1],[4,5,.5,4,5,.5,0,0,-1]]],destination:()=>null};
+    return resources.update({...view,stateId:String(x)},'c',false,undefined,floor).group.getObjectByName('field:wet-coat');
+  };
+  const first = draw(4);
+  let releases=0,disposed=0;
+  first.material.addEventListener('dispose',()=>releases++);
+  first.geometry.addEventListener('dispose',()=>disposed++);
+  const before=first.geometry.attributes.position.array.slice();
+  const next = draw(4.2);
+  assert.equal(next.material,first.material);
+  assert.equal(next.geometry,first.geometry);
+  assert.notDeepEqual(next.geometry.attributes.position.array,before);
+  assert.equal(disposed,0);
+  assert.equal(releases,0);
+  resources.clear();
+  resources.dispose();
+  assert.equal(disposed,1);
+  assert.equal(releases,1);
+});
+
+test('a receding wet coat shrinks the draw buffer and releases it when the ledger dries',()=>{
+  const resources=new SurgicalFieldResources();
+  const view={...poolView(1),nativeWorldV1:{},displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]}};
+  const tri=[[4,4,.5,4,4,.5,0,0,-1],[5,4,.5,5,4,.5,0,0,-1],[4,5,.5,4,5,.5,0,0,-1]];
+  const draw=(n,v=view)=>resources.update({...v,stateId:String(n)},'c',false,undefined,
+    {triangles:Array(n).fill(tri),destination:()=>null})?.group.getObjectByName('field:wet-coat');
+  const large=draw(24);
+  let disposed=0;
+  large.geometry.addEventListener('dispose',()=>disposed++);
+  const small=draw(1);
+  assert.equal(disposed,1);
+  assert.equal(small.material,large.material);
+  assert.equal(small.geometry.attributes.position.count,3);
+  small.geometry.addEventListener('dispose',()=>disposed++);
+  assert.equal(draw(0,{...view,fluid:{}}),undefined);
+  assert.equal(disposed,2);
+  resources.dispose();
+});
+
+test('native level admission follows the body record independently of pose and resets',()=>{
+  const resources=new SurgicalFieldResources();
+  const view={...lawTwo(4,[Number(id(3,4,5))]),nativeWorldV1:{},episodeDisplay:{episodeId:'e'}};
+  resources.update(view);
+  const posed=resources.update({...view,stateId:'pose',deformation:{128:[0,0,.2]}});
+  assert.equal(resources.work.levelUpdates,1);
+  assert.equal(posed.group.userData.fieldSummary.stateId,'pose');
+  resources.update({...view,fluidBodiesV2:{...view.fluidBodiesV2}});
+  assert.equal(resources.work.levelUpdates,2);
+  resources.clear();
+  resources.update(view);
+  assert.equal(resources.work.levelUpdates,3);
+  resources.dispose();
+});
+
+const wetCell=Number(id(4,4,1));
+function nativeWetView(amount){
+  const view=lawTwo(4,[wetCell]);
+  view.nativeWorldV1={};
+  view.episodeDisplay={episodeId:'wet'};
+  view.fluid={[wetCell]:amount};
+  view.fluidBodiesV2.bodies=[{...view.fluidBodiesV2.bodies[0],volumeMm3:.5}];
+  return view;
+}
+function posedWetFloor(x){
+  return {triangles:[[[x,4,.5,4,4,.5,0,0,-1],[5,4,.5,5,4,.5,0,0,-1],[4,5,.5,4,5,.5,0,0,-1]]],destination:()=>null};
+}
+function wetResources(reference=false){
+  const name='RESECTIONLAB_REFERENCE_PATHS',prior=process.env[name];
+  if(reference)process.env[name]='native-wet-texture';
+  else delete process.env[name];
+  try{return new SurgicalFieldResources();}
+  finally{if(prior===undefined)delete process.env[name];else process.env[name]=prior;}
+}
+function wetImage(field){
+  const {data,width,height,depth}=field.texture.image;
+  return {data,width,height,depth,origin:field.origin.toArray(),format:field.texture.format,filter:field.texture.minFilter};
+}
+
+test('a native posed floor updates the coat while retaining the exact wet texture',()=>{
+  const view=nativeWetView(.5),resources=wetResources(),reference=wetResources(true);
+  try{
+    const first=posedWetFloor(4);
+    const start=resources.update(view,'c',false,undefined,first);
+    const refStart=reference.update(view,'c',false,undefined,first);
+    const before=start.group.getObjectByName('field:wet-coat').geometry.attributes.position.array.slice();
+    const posed={...view,stateId:'pose',fluid:{...view.fluid}},next=posedWetFloor(4.2);
+    const actual=resources.update(posed,'c',false,undefined,next),expected=reference.update(posed,'c',false,undefined,next);
+    assert.equal(actual.texture,start.texture);
+    assert.notEqual(expected.texture,refStart.texture);
+    assert.deepEqual(wetImage(actual),wetImage(expected));
+    assert.notDeepEqual(actual.group.getObjectByName('field:wet-coat').geometry.attributes.position.array,before);
+    assert.equal(resources.work.coatBuilds,2);
+    assert.equal(resources.work.wetTextureBuilds,1);
+    assert.equal(resources.work.wetTextureReuses,1);
+    assert.equal(reference.work.wetTextureBuilds,2);
+  }finally{resources.dispose();reference.dispose();}
+});
+
+test('unchanged texture ownership follows the source field through intervening subthreshold updates',()=>{
+  const view=nativeWetView(.4998),resources=wetResources(),reference=wetResources(true);
+  let ground=posedWetFloor(4);
+  const draw=(v,source='c')=>{
+    const actual=resources.update(v,source,false,undefined,ground),expected=reference.update(v,source,false,undefined,ground);
+    assert.deepEqual(wetImage(actual),wetImage(expected));
+    return actual.texture;
+  };
+  try{
+    const initial=draw(view);
+    const tiny={...view,fluid:{[wetCell]:.5002}};
+    assert.equal(draw(tiny),initial,'a subthreshold update with the same floor keeps the old texture');
+    ground=posedWetFloor(4.1);
+    const refreshed=draw(tiny);
+    assert.notEqual(refreshed,initial);
+    const centre=4*13; // Middle texel of the one-cell box with one dry cell on either side.
+    assert.equal(initial.image.data[centre],127);
+    assert.equal(refreshed.image.data[centre],128);
+    assert.equal(refreshed.image.data[centre+1],255);
+
+    const noInflow={...tiny,fluidBodiesV2:{...tiny.fluidBodiesV2,
+      bodies:tiny.fluidBodiesV2.bodies.map(body=>({...body,bloodInflowCells:[]}))}};
+    assert.equal(draw(noInflow),refreshed,'the level was updated, but its prior texture was left in place');
+    ground=posedWetFloor(4.2);
+    const freshRecord=draw(noInflow);
+    assert.notEqual(freshRecord,refreshed);
+    assert.equal(freshRecord.image.data[centre+1],0);
+
+    const newEpisode={...noInflow,episodeDisplay:{episodeId:'wet-reset'}};
+    ground=posedWetFloor(4.3);
+    const fromReset=draw(newEpisode);
+    assert.notEqual(fromReset,freshRecord);
+    ground=posedWetFloor(4.4);
+    assert.notEqual(draw(newEpisode,'another-source'),fromReset);
+  }finally{resources.dispose();reference.dispose();}
+});
+
+test('native wet texture respects contact mode and releases its binding on clear and disposal',()=>{
+  const view={...nativeWetView(.73),fluidLawModelV1:{revision:3},
+    cutBoundaryTransportV1:{schema:'resectionlab.cut-boundary-transport.v1',sceneId:'liq'}};
+  const resources=wetResources(),reference=wetResources(true);
+  const draw=(v,x)=>{
+    const ground=posedWetFloor(x);
+    const actual=resources.update(v,'c',false,undefined,ground),expected=reference.update(v,'c',false,undefined,ground);
+    assert.deepEqual(wetImage(actual),wetImage(expected));
+    return actual;
+  };
+  try{
+    const first=draw(view,4);
+    assert.equal(first.texture.minFilter,THREE.NearestFilter);
+    let released=0;
+    first.texture.addEventListener('dispose',()=>released++);
+    const posed=draw({...view,stateId:'contact-pose'},4.1);
+    assert.equal(posed.texture,first.texture);
+    assert.equal(posed.contactStateId,'contact-pose');
+    assert.equal(released,0);
+
+    const unbound={...view,cutBoundaryTransportV1:undefined};
+    const ordinary=draw(unbound,4.2);
+    assert.equal(ordinary.texture.minFilter,THREE.LinearFilter);
+    assert.notEqual(ordinary.texture,first.texture);
+    assert.equal(released,1);
+    ordinary.texture.addEventListener('dispose',()=>released++);
+    resources.clear();
+    assert.equal(released,2);
+    const restored=draw(unbound,4.3);
+    assert.notEqual(restored.texture,ordinary.texture);
+    restored.texture.addEventListener('dispose',()=>released++);
+    resources.dispose();
+    assert.equal(released,3);
+  }finally{resources.dispose();reference.dispose();}
 });

@@ -7,7 +7,6 @@ MRI and retains its model's 1 mm output grid. Neither implies reviewed anatomy.
 from pathlib import Path
 import json
 import os
-import signal
 import subprocess
 import time
 import sys
@@ -26,6 +25,8 @@ from .anatomy_model_registry import (
     head_coverage, matching_layer, source_volume, supersynth_home, synthseg_assets,
     SYNTHSEG_MAX_PADDED_CELLS, synthseg_requires_roi, synthseg_working_shape, tumor_assets,
 )
+from .poc_models import GPU, RUNTIME
+from .poc_worker_supervision import _start_group, _terminate_group
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,13 +60,7 @@ def run_bounded(
     if log_path.exists():
         log_path.rename(directory / ("attempt-" + uuid.uuid4().hex + ".log"))
     with log_path.open("w") as log:
-        process = subprocess.Popen(
-            command,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            env=environment,
-            start_new_session=True,
-        )
+        process = _start_group(command, stdout=log, stderr=subprocess.STDOUT, env=environment)
         try:
             while process.poll() is None:
                 if cancelled():
@@ -94,18 +89,7 @@ def run_bounded(
                 )
         finally:
             if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGTERM)
-                except ProcessLookupError:
-                    pass
-                try:
-                    process.wait(5)
-                except subprocess.TimeoutExpired:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait()
+                _terminate_group(process)
     return {
         "elapsed_seconds": time.monotonic() - started,
         "peak_sampled_rss_bytes": peak,
@@ -165,7 +149,7 @@ def reconstruct(
         python = Path(
             os.environ.get(
                 "RESECTIONLAB_FASTSURFER_PYTHON",
-                ROOT / ".tools/poc-model-runtime/venv/bin/python",
+                RUNTIME,
             )
         ).absolute()
         weights = sorted((home / "checkpoints").glob("*.pkl"))
@@ -251,7 +235,7 @@ def reconstruct(
                 "--segfile",
                 str(output),
                 "--device",
-                "mps",
+                GPU,
                 "--viewagg_device",
                 "cpu",
                 "--threads",

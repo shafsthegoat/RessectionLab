@@ -215,7 +215,7 @@ function editedNativeWall(wall:EditedWall,rest:RestVessel,owner:Uint16Array,remo
     scoreLighting:retainedScoreLighting(rest,positions,cells,triangles,sourceCells.length)};
 }
 
-export function acceptedVesselSurfaces(rests:Map<string,RestVessel>,owner:Uint16Array,overrides:Map<number,number>,view:SurgicalView,
+export function acceptedVesselSurfaces(rests:Map<string,RestVessel>,owner:Uint16Array,overrides:ReadonlyMap<number,number>,view:SurgicalView,
   prior:Map<string,{topology:string;surface:OperativeVesselSurface}>){
   const result=new Map<string,OperativeVesselSurface>();
   const moved=new Map(view.moved),edges=[...view.cutEdges??[],...view.transectedEdges??[]];

@@ -22,7 +22,9 @@ import nibabel as nib
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
-RUNTIME = ROOT / ".tools/poc-model-runtime/venv/bin/python"
+GPU = "mps" if sys.platform == "darwin" else "cuda"
+PYTHON = "Scripts/python.exe" if os.name == "nt" else "bin/python"  # within a virtual environment
+RUNTIME = ROOT / ".tools/poc-model-runtime/venv" / PYTHON
 MODEL_CONFIG = {
     "totalsegmentator-skull": {
         "name": "TotalSegmentator", "version": "2.12.0 / Dataset297 v2.0.0-weights",
@@ -56,6 +58,11 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def site_packages(python: Path) -> list[Path]:
+    home = python.parent.parent
+    return [home / "Lib/site-packages"] if os.name == "nt" else list(home.glob("lib/python*/site-packages"))
+
+
 def write_mask(data, reference, destination):
     header = reference.header.copy()
     header.set_data_dtype(np.uint8)
@@ -69,10 +76,12 @@ def worker(request):
     import torch
     torch.set_num_threads(2)
     device = request["device"]
+    if device != "cpu" and not torch.accelerator.is_available():
+        raise RuntimeError(f"{device.upper()} unavailable; choose explicit CPU fallback")
     if device == "mps":
-        if not torch.backends.mps.is_available():
-            raise RuntimeError("MPS unavailable; choose explicit CPU fallback")
         torch.mps.set_per_process_memory_fraction(0.55)
+    if device == "cuda":  # nnU-Net turns on a search over algorithms that costs more than one scan can win back
+        type(torch.backends.cudnn).benchmark = False
     source = Path(request["image"])
     destination = Path(request["output"])
     reference = nib.load(source)
@@ -81,9 +90,9 @@ def worker(request):
     memory = {"tensor_bytes_max_sampled": 0, "driver_bytes_max_sampled": 0}
 
     def sample(*_):
-        if device == "mps":
-            memory["tensor_bytes_max_sampled"] = max(memory["tensor_bytes_max_sampled"], torch.mps.current_allocated_memory())
-            memory["driver_bytes_max_sampled"] = max(memory["driver_bytes_max_sampled"], torch.mps.driver_allocated_memory())
+        if device != "cpu":
+            memory["tensor_bytes_max_sampled"] = max(memory["tensor_bytes_max_sampled"], torch.accelerator.memory_allocated())
+            memory["driver_bytes_max_sampled"] = max(memory["driver_bytes_max_sampled"], torch.accelerator.memory_reserved())
 
     if model_id == "totalsegmentator-skull":
         model_root = Path(os.environ.get("RESSECTIONLAB_MODEL_ROOT") or ROOT / "data/models")
@@ -93,8 +102,8 @@ def worker(request):
         setup_totalseg()
         set_config_key("send_usage_stats", False)
         from totalsegmentator.python_api import totalsegmentator
-        prediction = totalsegmentator(source, output=None, task="total", fast=True, device=device,
-                                     nr_thr_resamp=1, nr_thr_saving=1, quiet=False)
+        prediction = totalsegmentator(source, output=None, task="total", fast=True,
+                                     device="gpu" if device == "cuda" else device, nr_thr_resamp=1, nr_thr_saving=1, quiet=False)
         labels = np.asanyarray(prediction.dataobj)
         if prediction.shape != reference.shape or not np.allclose(prediction.affine, reference.affine, atol=1e-5):
             raise ValueError("TotalSegmentator did not restore native geometry")
@@ -143,9 +152,12 @@ def worker(request):
         if device == "mps":
             runner = destination / "synthstrip_mps.py"
             runner.write_text(mps_runner_source(original.read_text(), 6*1024**3))
+        elif device == "cuda":
+            runner = destination / "synthstrip_cuda.py"
+            runner.write_text(original.read_text().replace("cudnn.benchmark = True", "cudnn.benchmark = False"))
         command = [str(RUNTIME), str(runner), "-i", str(source), "-m",
                    str(destination / "brain_mask.nii.gz"), "--model", request["weights"][0]["path"], "--threads", "2"]
-        if device == "mps":
+        if device != "cpu":
             command.append("--gpu")
         subprocess.run(command, check=True)
     else:
@@ -158,10 +170,10 @@ def worker(request):
             pass
     (destination / "worker.json").write_text(json.dumps({"compute_seconds": time.monotonic()-started,
                                                            "runtime_versions": versions,
-                                                           "mps_allocator_samples": memory}, indent=2)+"\n")
+                                                           f"{device}_allocator_samples": memory}, indent=2)+"\n")
 
 
-def _run(image: Path, case: str, model_id: str, modality: str, device: str="mps", timeout: int=1800,
+def _run(image: Path, case: str, model_id: str, modality: str, device: str=GPU, timeout: int=1800,
         *, experimental_t1ce=False, blend="constant", threshold=.5, cancelled=lambda: False,
         output_root: Path | None = None):
     from .data_root import atomic_json
@@ -280,7 +292,7 @@ def _run(image: Path, case: str, model_id: str, modality: str, device: str="mps"
               "cache_key": key, "identity": identity, "launcher_sha256": launcher_hash, "device": device,
               "elapsed_seconds": time.monotonic()-start,
               "peak_process_family_rss_bytes_sampled": process.peak_rss, "log_truncated": process.log_truncated,
-              "memory_caveat": "RSS sampled every 0.5 s; MPS allocated memory separately sampled where available; neither is exact peak",
+              "memory_caveat": "RSS sampled every 0.5 s; GPU allocated memory separately sampled where available; neither is exact peak",
               "host": platform.platform(), "probability": None, "clinical_validation": "none", "command": command}
     outputs = []
     if model_id == "totalsegmentator-skull" and process.exit_code == 0 and not failure:
@@ -345,7 +357,7 @@ def main():
     parser.add_argument("--case")
     parser.add_argument("--model", choices=MODEL_CONFIG)
     parser.add_argument("--modality")
-    parser.add_argument("--device", choices=["cpu", "mps"], default="mps")
+    parser.add_argument("--device", choices=["cpu", GPU], default=GPU)
     parser.add_argument("--timeout", type=int, default=1800)
     parser.add_argument("--experimental-t1ce", action="store_true")
     parser.add_argument("--blend", choices=["constant","gaussian"], default="gaussian")

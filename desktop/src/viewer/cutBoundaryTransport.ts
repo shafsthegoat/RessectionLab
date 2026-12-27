@@ -1,3 +1,5 @@
+import {nativeTileAtlas,syncNativeTile} from './nativeDisplacement.ts';
+import {useReference} from './referencePaths.ts';
 /** Display transport of the documented retained cut support, in source IJK and RAS mm. */
 import * as THREE from 'three';
 import {sampleBrainShiftGrid,WallBackgroundShift,type BrainShiftGrid,type WallBackgroundShiftPacket} from './brainShiftField.ts';
@@ -498,17 +500,23 @@ function installCutWallMaterial(material:THREE.Material) {
 
 const posed=new WeakMap<THREE.BufferGeometry,{
   geometry:THREE.BufferGeometry; offsetVersion:number; positionVersion:number; indexVersion:number; count:number;
+  nativeStamp?:number;
 }>();
 
 /** Use the same Float32 offsets as the vertex shader for geometry queries.
  * The mesh's usual position buffer remains the immutable rest geometry. */
-export function posedCutWallGeometry(source:THREE.BufferGeometry) {
+export function posedCutWallGeometry(source:THREE.BufferGeometry,fullNativePose=useReference('native-probe-full-wall-pose')) {
+  // Ray geometry carries only positions and indices. The read stamp changes
+  // when a tile's publication or registration changes, even if its full CPU
+  // mirror has never been read.
+  const nativeStamp=syncNativeTile(source,!fullNativePose);
   const offset=source.getAttribute(CUT_WALL_MOTION) as THREE.BufferAttribute|undefined;
   if(!offset)return undefined;
   const position=source.getAttribute('position') as THREE.BufferAttribute,index=source.getIndex()!;
-  const cached=posed.get(source), count=source.drawRange.count;
-  if(cached&&cached.offsetVersion===offset.version&&cached.positionVersion===position.version&&
-    cached.indexVersion===index.version&&cached.count===count)return cached.geometry;
+  const cached=posed.get(source),count=source.drawRange.count;
+  const revision=offset.version+(nativeStamp===undefined?(source.userData.nativePoseVersion??0):0);
+  if(cached&&cached.offsetVersion===revision&&cached.positionVersion===position.version&&
+    cached.indexVersion===index.version&&cached.count===count&&cached.nativeStamp===nativeStamp)return cached.geometry;
   const geometry=cached?.geometry??new THREE.BufferGeometry();
   if(!cached){
     geometry.setIndex(index);
@@ -520,17 +528,25 @@ export function posedCutWallGeometry(source:THREE.BufferGeometry) {
   vertices.needsUpdate=true;
   geometry.setDrawRange(source.drawRange.start,count);
   geometry.computeBoundingSphere();
-  posed.set(source,{geometry,offsetVersion:offset.version,positionVersion:position.version,indexVersion:index.version,count});
+  posed.set(source,{geometry,offsetVersion:revision,positionVersion:position.version,indexVersion:index.version,count,nativeStamp});
   return geometry;
 }
 
-export function installCutWallMesh(mesh:THREE.Mesh) {
-  for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])installCutWallMaterial(material);
+export function installCutWallMesh(mesh:THREE.Mesh,texturePose=false) {
+  if(!texturePose)for(const material of Array.isArray(mesh.material)?mesh.material:[mesh.material])installCutWallMaterial(material);
   // The display geometry can extend beyond the source mesh's bounding sphere.
   mesh.frustumCulled=false;
   const original=mesh.geometry,raycast=mesh.raycast;
+  const fullNativePose=useReference('native-probe-full-wall-pose');
+  const local=new THREE.Ray(),inverse=new THREE.Matrix4(),box=new THREE.Box3();
   mesh.raycast=(caster,hits)=>{
-    const geometry=posedCutWallGeometry(original);
+    const atlas=nativeTileAtlas(original);
+    if(atlas&&original.boundingBox&&Number.isFinite(atlas.margin)&&mesh.matrixWorld.determinant()!==0){
+      local.copy(caster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
+      if(!local.intersectsBox(box.copy(original.boundingBox).expandByScalar(atlas.margin)))return;
+      if(!fullNativePose){atlas.castWall(mesh,raycast,caster,hits);return;}
+    }
+    const geometry=posedCutWallGeometry(original,fullNativePose);
     if(!geometry)return;
     mesh.geometry=geometry;
     try{raycast.call(mesh,caster,hits);}finally{mesh.geometry=original;}

@@ -555,9 +555,3 @@ this intake does not create them or certify estimates as acquired truth.
 - Pass a distinct downstream case/evidence contract before any opt-in
   post-exposure simulation. Keep acquired images, inferred anatomy, assumed
   exposure and simulator-generated actions/rewards explicitly distinguished.
-
-Reproduce the bounded generated controls:
-
-```sh
-.venv/bin/python -m pytest -q tests/test_eden2020.py
-```

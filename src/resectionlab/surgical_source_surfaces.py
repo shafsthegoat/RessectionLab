@@ -41,6 +41,8 @@ from scipy import ndimage, sparse
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
+from . import reference_paths
+
 SCHEMA = 'resectionlab.operative-source-surfaces.v1'
 ASSET_NAME = 'operative-source-surfaces.npz'
 HEADER_KEY = 'header.json'
@@ -1613,6 +1615,9 @@ def declaration_host_id(metadata):
 
 # ----------------------------------------------------------------------------- desktop bridge
 
+VIEWER_PIA = {}   # the registered pia last given to the viewer (affine, positions, normals, triangles), by its two digests
+
+
 def bridge_result(case, *, encode, case_path=None, asset_path=None, check=lambda: None):
     """The ``operativeSourceSurfaces`` bridge result for an open case: the header and every array encoded.
 
@@ -1661,6 +1666,10 @@ def bridge_result(case, *, encode, case_path=None, asset_path=None, check=lambda
                 for name in ('positions', 'triangles', 'ownerCells')):
             return unavailable('SOURCE_PIAL_BOUNDARY_UNKNOWN', 'Source pia differs from the rehearsal contact surface')
         asset['header']['pialContactBound'] = True
+        VIEWER_PIA.clear()
+        if reference_paths.use_reference('episode-engine-wall'):   # held for the engine's wall only: 12 MiB on the recorded head
+            VIEWER_PIA[digests['positions'], digests['triangles']] = (
+                grid['affine'], *(asset['arrays'][keys[name]] for name in ('positions', 'normals', 'triangles')))
     check()
     arrays = {}
     for key, value in sorted(asset['arrays'].items()):

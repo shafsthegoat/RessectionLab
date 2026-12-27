@@ -29,6 +29,9 @@ src/resectionlab/_contact_cpp.build.json
 src/resectionlab/_material_cpp*.so
 src/resectionlab/_material_cpp*.pyd
 src/resectionlab/_material_cpp.build.json
+src/resectionlab/_physics_cpp*.so
+src/resectionlab/_physics_cpp*.pyd
+src/resectionlab/_physics_cpp.build.json
 .DS_Store
 ._*
 *.swp

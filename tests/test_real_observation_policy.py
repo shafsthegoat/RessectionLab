@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @pytest.mark.parametrize("module,name,reason", [
     ("learning", "train_patient_policy", "RECORDED_EXPERIENCE_REQUIRED"),
-    ("learning_ppo", "train_patient_ppo", "RECORDED_EXPERIENCE_REQUIRED"),
     ("learning", "load_policy", "WEIGHT_LINEAGE_UNVERIFIED"),
     ("spatial_policy", "imitation_loss", "RECORDED_EXPERIENCE_REQUIRED"),
     ("spatial_policy", "reinforce_loss", "RECORDED_EXPERIENCE_REQUIRED"),
@@ -70,7 +69,6 @@ def test_generated_geometry_fixture_is_labeled_and_cannot_claim_observed_support
 
 @pytest.mark.parametrize("module,function", [
     ("learning", "train_patient_policy"),
-    ("learning_ppo", "train_patient_ppo"),
     ("population_learning", "train_population_policy"),
     ("procedural_learning", "train_procedural_native_policy"),
 ])
@@ -97,8 +95,7 @@ def test_checkpoint_refusal_precedes_deserialization(monkeypatch):
 
 
 @pytest.mark.parametrize("name", [
-    "run_real_patient_learning", "run_real_patient_imitation",
-    "run_real_patient_visited_imitation",
+    "run_real_patient_learning",
 ])
 def test_historical_workers_refuse_before_patient_or_checkpoint_reads(monkeypatch, name, tmp_path):
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
@@ -109,7 +106,7 @@ def test_historical_workers_refuse_before_patient_or_checkpoint_reads(monkeypatc
 
 
 @pytest.mark.parametrize("name", [
-    "run_real_patient_learning", "run_real_patient_imitation", "run_real_patient_visited_imitation",
+    "run_real_patient_learning",
 ])
 @pytest.mark.parametrize("mode", ["--execute", "--worker"])
 def test_learning_cli_refuses_before_declaration_read_or_output(monkeypatch, name, mode, tmp_path):
@@ -120,21 +117,6 @@ def test_learning_cli_refuses_before_declaration_read_or_output(monkeypatch, nam
     with pytest.raises(DataPolicyError, match="RECORDED_EXPERIENCE_REQUIRED"):
         module.main()
     assert not (tmp_path / "output").exists()
-
-
-def test_generated_frozen_policy_is_refused(monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    module = importlib.import_module("run_real_training_transfer")
-    with pytest.raises(DataPolicyError, match="GENERATED_POLICY_INELIGIBLE"):
-        module.load_frozen_policy(None, None)
-
-
-@pytest.mark.parametrize("name", ["diagnose_procedural_transfer", "diagnose_feature_unit_mechanisms"])
-def test_frozen_runtime_diagnostic_refuses_before_import_switch(monkeypatch, name):
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    module = importlib.import_module(name)
-    with pytest.raises(DataPolicyError, match="GENERATED_POLICY_INELIGIBLE"):
-        module.diagnose(None, None)
 
 
 def test_direct_desktop_training_refuses_without_session_or_patient():

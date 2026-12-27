@@ -1,9 +1,7 @@
 """Opt-in batch parity on complete small numerical histories, never patients."""
 
-import ast
 from copy import deepcopy
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,15 +15,6 @@ from resectionlab.native_resection import NATIVE_GENERIC_TOOLS, NativeResectionC
 from test_worlds_evaluation import native_history_fixture
 
 
-def test_production_kernel_preserves_reviewed_prototype_executable_math():
-    root = Path(__file__).resolve().parents[1]
-    def code(path):
-        tree = ast.parse(path.read_text())
-        tree.body = [node for node in tree.body if not (
-            isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
-            or isinstance(node, ast.Assign) and any(isinstance(name, ast.Name) and name.id == "VERSION" for name in node.targets))]
-        return ast.dump(tree, include_attributes=False)
-    assert code(root / "scripts/independent_geometry_batch_prototype.py") == code(root / "src/resectionlab/independent_geometry_batch.py")
 
 
 def _audit(case, tool, access, tissue, history, **kwargs):

@@ -1,0 +1,109 @@
+# Rehearsal performance · Opening the skull from the intact head (B1, December 20)
+
+Part of [Rehearsal performance](../rehearsal-performance.md).
+
+### Opening the skull from the intact head (B1, December 20)
+
+**What a user can do today on the intact PTNT_9458 head, through the ordinary controls only.** The hidden harness
+`--sandbox --session --steps o --opening SPEC.json` (`desktop/electron/sandbox-opening.cjs`) does each step through
+the controls: F with the pointer on the field, W and S, the arrows, Q and E, Space, G, L and the tray. Nothing is
+authored in the engine. The arc, holes and kerf are places the driver picks on the displayed surface, off the planned
+line (its centre is 5 mm from the planned one, its radii are its own). Window 1440 × 900, hidden.
+
+| Step (o1440d, 1440 × 900, hidden; load 4.0, swap 2.2 GiB) | Result | Seconds | Published-frame tick p50 / p95 / max ms | What the app said | Still (opened) |
+| --- | --- | ---: | --- | --- | --- |
+| Scalpel arc, 24 mm, 270° off the planned line: 2 passes, blade turned into the cut (Q/E), W tapped, drawn with the arrows | **FAIL**: nicks only; nothing reaches bone | 459 | 0.45 / 30 / 415; the world fell 913 ticks behind for ~30 s (worst 10 s window 2.5 ticks/s) | *Nothing happened: no tissue in the cutting region*; *2.2 mm above the surface* | `o-incision`: a few nicks along the arc and planned line, the blade above the skin |
+| Scalp flap: tumor forceps at the flap's edge, G, pull back | **FAIL**: no grip (nothing incised) | 30 | 0.75 / 410 / 414 | no holding line | `o-scalp-flap` |
+| Burr holes 1 and 2: cranial drill, F to the chosen place, Space and W | **through scalp and bone** (the scalp is not reflected); 18.9 mm of travel in 5.3 s | 21, 16 | 0.77 / 82 / 117; 2.0 / 60 / 150 | *At the working point · pointed surface (Scalp skin) · 4 mm clear*; 8 freed fragments; bone up to 70 °C | `o-burr-1`: a 4 mm hole with a brown floor, no black margin at this zoom; `o-burr-1-inspect`: Inspect cut showed only skin |
+| Craniotome kerf from hole 1, the long way round, guard post kept trailing (Q/E) | **FAIL**: the cutter could not enter the hole through the scalp (1.7 mm, oscillating); then steered on the arc within 0.1–1.5 mm with no bone in reach | 124 | 7.3 / 65 / 145 | *Nothing happened: no tissue in the cutting region* (`NO_CUTTER_FEED` 25, `NO_TISSUE_IN_CUTTING_REGION` 26) | `o-kerf` |
+| The bridge | **FAIL** (no kerf to join) | 7 | 5.3 / 12 / 19 | as above | `o-bridge` |
+| Flap holder at the flap, G, lift | **FAIL**: nothing to hold | 15 | 4.8 / 23 / 47 | *Grasp requested · nothing was grasped* | `o-lift` |
+| Let go (L) | released: the holder became a body | 4 | 4.8 / 10 / 44 | *Instrument released.* | `o-let-go` |
+| Dura (scalpel point, short draw) | not reached (the driver lacked the tray's "Scalpel" name; fixed after this run) | 20 | 4.7 / 7 / 26 | | |
+| Reach: CUSA brought to the middle of the opening | brought to the **scalp** there (no opening exists) | 3 | 5.2 / 12 / 25 | *At the working point · pointed surface (Scalp skin) · 4 mm clear*; *Touching · contact limit reached* | `o-reach` |
+
+Session: 29,454 ticks, runner tick p50 5.0, p95 20.7, p99 25.1, max 47.0 ms; simulated over wall 1.00. Earlier runs on the
+HEAD pin (`a9f28e65`): o1440b had a held-W incision that cut scattered skin flecks only, burr holes through the scalp
+(bone to 98 °C), and three tool changes the driver could not make. In o1440c the tray changes were refused with
+*There is no clear way to the working point: no tissue surface within 6 mm of that place (it is in the open or inside
+tissue)*, because the pointer had been left over open space; the driver now points at the next place before a change, as
+a user must. o1440c's timings are not used: probes ran on the machine during it.
+
+
+**The same opening at 1050 × 720 (o1050, pin2 build with the driver's fixes; load 7.2, swap 2.1 GiB).** Same outcome
+step by step. The incision makes nicks only (*no tissue in the cutting region*, 1.4 mm above the surface, 458 s). Both
+burr holes go through scalp and bone (21 and 20 s; published-frame tick p95 174 and 58 ms). The craniotome cuts a curved
+groove in the scalp beside hole 1 and stops at contact (`o-bridge`: the groove's tan rim under the handpiece; kerf
+78 s, bridge 74 s, `BELOW_CUTTING_LOAD` 40 and `CONTACT_FORCE_LIMIT` 8). The flap holder holds nothing. The scalpel at
+the dura step punctured 19 sub-samples of scalp, not dura. The CUSA brought to the middle reaches scalp. Session:
+29,950 ticks, runner tick p50 5.7, p95 35.0, p99 109.1, max 676.2 ms. Worst 10 s window 24.8 ticks/s (0.62×), in the
+bridge step. Simulated over wall 1.00.
+
+**What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
+*At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an
+incision can be pressed lightly and a flap can be held (hand-off items 7 and 9).
+
+**Breakthrough.** Measured natively on the same start with the cranial drill fed at 3 mm/s through 5.25 mm of bone.
+Thrust rises from 0.1 to 4.87 N while the 4 mm ball engages the table. It falls to 2.2 N over the last 1.7 mm and to
+0 at exit, while feed surges from 2.6 to 8.4 mm/s: the drill plunges as the inner table goes. The hand then meets what
+lies under the bone (dura, tumour rim or a freed fragment) and loads to its 10 N cap. Trace:
+`testcases/outputs/sandbox-20261220/b1/explore/breakthrough.json`.
+
+**Where the opening can be placed.** F and the tray's bring take any pointed surface. Burr holes go where the user
+points: two at the driver's chosen places on run o1440b, through the scalp, removed bone and heated it (peak
+98 °C tint). A craniotome kerf away from the planned line stalls in the native probe. Two causes, neither a placement
+rule: vein and dura flecks cut free in the burr hole become 1–5 mm³ rigid bodies that hold the tool, and soft tissue
+under the inner table is stiff where no soft region is active. A flap wider than about 60 mm would never detach:
+`farMm` makes it "supported".
+
+**What the owner's five questions say about heat.** The volumetric thermal field costs 0.127 ms per tick at p50
+(p95 0.22, max 0.51 ms, 1.8 % of the tick) over 660 ticks of a drilling episode. (1) It gives the bone's temperature
+and dose by place, the kerf tint, and what reaches the dura. (2) It could matter to a surgeon through irrigation and
+the dura's exposure. (3) A lumped per-site accumulate-and-dissipate model would cost about nothing but would lose
+the spread into neighbouring bone and dura; the field already costs under 2 % of the tick. (4) D3T shows the missing
+physics is the heat source, which has no speed-dependent rubbing term, not the diffusion. (5) Replacing the field is
+not worth it. The next step is a rubbing source as a new `rotaryRevision`, evaluated on a fresh case. The
+liquid-cooling coupling added today costs nothing on a scene that does not declare it and one set lookup per hot cell
+on one that does.
+
+**Gaps and who owns them.** See `testcases/outputs/sandbox-20261220/b1/handoff-lead.md`:
+- the soft solve's 46–85 ms ticks when a bone tool reaches the dura (D2);
+- freed fragments jamming the craniotome (attach);
+- a tool thrown 57 mm at the bone in D1's mixed session (contact);
+- the scalpel's card blaming force when the blade's flat is across the cut;
+- dural scissors with no native law;
+- the 60 mm far-field limit of flap size.
+
+Fixed here: the mixed session's powered-drill row is judged on its own target, rotary removal after the unpowered
+bone contact (the matched stop or the recorded touch). Bone wetted by liquid cools.
+
+**The flap comes free and the native tick gate.** On the same start, natively, the cranial drill cuts through the
+last 14° bridge of a 12 mm ring. The ring's kerf and the scalp clearing are development start edits
+(`RESECTIONLAB_NATIVE_START_EDITS`), not a user path. The 24 mm flap becomes one rigid body: 1,598 cells, 2.75 g, about
+2 s after the drill reaches the bridge. It rests on what lies below (deepest contact 0.17 mm). The flap holder cannot
+take it: its 12 mm jaws close on the flap's flat top. In the real process (`NativeEpisodeRunner`, every Python call
+traced per thread, as `native_tick_trace.py --native`), the episode that drills and frees that flap passes the gate:
+0 Python calls on the C++ tick thread, `pythonEntries` 0, the flap freed at tick 157. Its ticks were p50 5.1, p95 140,
+p99 253, max 303 ms: 183 ticks in about 8 s, slower than real time while the drill met the dura and the flap was
+made. Script and report: `testcases/outputs/sandbox-20261220/b1/gate/`.
+
+**The mixed session's bone rows: PASS.** 240 s, 1050 × 720, hidden, recording on (load 5.5, swap 2.1 GiB,
+indicative). The unpowered drill's force limit matched at the probed bone (2 stop rows). The powered feed then removed
+2,403 sub-samples and 20 cells over 32 rotary rows. The feed ran at 14.3 ticks/s, with published-frame ticks p50 65 ms
+and max 103 ms; bone approach p95 207 ms. The harness now judges the powered row on its own target (rotary removal
+after the unpowered bone contact: the matched stop, else the recorded touch). Here it matched the stop itself. The
+session's liquid and bleeding rows failed (not bone). The drawn bore at 1050 × 720 (`mixed-drill-bore`): the drilled
+groove in the bone rim has no black margin. Thin dark rims follow the upper edges of the cavities, where their walls are
+seen edge-on; a still cannot say whether that is shading or a gap, so this is evidence for the renderer's owner, not a
+finding. D1's earlier `record300` failure of the same row was the engine throwing the drill 57 mm in one tick at the
+touch (hand-off item 3), not the harness.
+
+**Replays and the incision's stall.** The six frozen recordings, D1's two (`record300`, `record480`) and the three B1
+openings replay to their recorded digests exactly on the B1 build (HEAD `cdeca739` with liquid cooling; four
+workers; load 2.6–6.4): cea67453 `1f0512dc`, 4c1647b9 `93f1938e`, 02d3d177 `1e624a95`, 94347450 `c7b0d883`,
+bda8d72f `3b1edce2`, afa3872c `c2a73c18`, r300 `15188e40`, r480 `f9872c3c`, o1440b `d00381c7`, o1440c `644a01a0`,
+o1440d `f2ea3dab`. The scenes they recorded declare no `liquidCoolingPerS`, so their heat is unchanged. The replay of
+o1440d names the stall at the end of the incision: for 105 consecutive ticks the soft family takes 386–392 ms per tick.
+All of it is the scalp region's anatomy stage (`anatomyMs` 389.7, 589 elements); the solve itself takes about 3 ms.
+Over the whole replay, ticks are p95 17.6 ms and 263 exceed 25 ms. The recordings, runs, stills and replay reports are
+on the HDD under `qc/sandbox-20261220/b1/`.

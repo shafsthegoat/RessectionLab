@@ -1,6 +1,6 @@
 import {surgicalFieldAmounts} from '../full-case-presentation';
 import type {SurgicalInteraction, SurgicalView} from '../surgical-types';
-import {observedSlots,practiceStatus,type ScenarioLine} from '../operative-scenarios';
+import {nativeBlood,observedSlots,practiceStatus,type ScenarioLine} from '../operative-scenarios';
 import {ScenarioReadout} from './ScenarioReadout';
 
 const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
@@ -36,7 +36,7 @@ export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,
   const outcome=interaction.outcome;
   const status=view.episodeDisplay?'Live episode':interaction.recordedFrame?'Recorded frame':outcome?`${outcome.status} action`:'Verified checkpoint';
   const liveOutcome=!interaction.recordedFrame&&!interaction.readOnly?outcome:null;
-  const line=practiceStatus(view,hud.originalTargetVolumeMm3,audit,liveOutcome,hand);
+  const line=practiceStatus(view,hud.originalTargetVolumeMm3,audit,liveOutcome,hand),blood=nativeBlood(view);
   const seconds=view.episodeDisplay?.elapsedSeconds;
   const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:line.elapsed;
   const handActive=view.episodeDisplay?view.slots[hand]?.active:active;
@@ -45,18 +45,19 @@ export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,
   const suction=scenarios.filter(scenario=>scenario.tone==='suction');
   return <details className="operative-readout practice-hud" aria-label="Practice metrics" data-operative-readout-state={view.stateId}
     onDoubleClick={event=>event.stopPropagation()} onPointerDown={event=>event.stopPropagation()}>
-    <summary title={audit?'Teaching audit of simulated state':'Show operative observations'} data-urgent={line.urgent?.tone}
-      data-cusa-proximity={line.urgent?.cusaEffectProximity}>
+    <summary title={audit?'Teaching audit of simulated state':'Show operative observations'} data-urgent={line.vessel?.flowing?'bleeding':line.urgent?.tone}
+      data-vessel={line.vessel&&(line.vessel.flowing?'bleeding':'still')} data-cusa-proximity={line.urgent?.cusaEffectProximity}>
       {contact&&urgent}{audit&&<b>Teaching audit</b>}<span>{elapsed}</span><span>{line.removed}</span>{line.bloodLoss&&<span>{line.bloodLoss}</span>}
       {!contact&&urgent}
       {line.urgent?.detail&&<small data-tone={line.urgent.tone}>{line.urgent.detail}</small>}
       {suction.map(scenario=><small key={scenario.key} title={scenario.text}>{scenario.text}</small>)}
+      {line.vessel&&<span className="practice-vessel">{line.vessel.text}</span>}
     </summary>
     <div className="practice-hud-body">
       <strong>{status} · {hand} {handActive===undefined?'activation UNKNOWN':handActive?'active':'inactive'}</strong>
       {contact&&<span>{elapsed} · {line.removed}</span>}
       {audit&&membrane&&<span>{membrane}</span>}
-      {!audit&&<span>Patient functional response UNKNOWN · blood loss unmeasured</span>}
+      {!audit&&<span>Patient functional response UNKNOWN · {blood?`modelled blood loss ${blood.loss}`:'blood loss unmeasured'}</span>}
       <ScenarioReadout lines={scenarios.filter(scenario=>scenario.tone!=='suction')}/>
       {auditControl}
       {audit&&<AuditMetrics view={view} total={hud.originalTargetVolumeMm3} other={hud.nonTargetBrainRemovedMm3}/>}

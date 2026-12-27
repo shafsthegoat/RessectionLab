@@ -45,7 +45,7 @@ from .native_resection import NATIVE_GENERIC_TOOLS
 from .imaging import create_synthetic_case, inspect_nifti, load_case, load_nifti_case, read_case_artifacts, save_case
 from .planning import SearchConfig, generate_candidate_routes
 from .rehearsal_bridge import OPERATIONS as REHEARSAL_OPERATIONS
-from .rehearsal_timing import RehearsalTimingMonitor, RequestTiming
+from .rehearsal_timing import RehearsalTimingMonitor, RequestTiming, monotonic_ns
 
 PROTOCOL_VERSION = 1
 MAX_REQUEST_BYTES = 1024 * 1024
@@ -64,7 +64,7 @@ MAX_AXIS_INSPECTION_METADATA_BYTES = 256 * 1024
 MAX_AXIS_INSPECTION_RESULT_BYTES = 2 * 1024 * 1024
 OPERATIONS = frozenset({'anatomyInspectIntake','anatomyImportBatch','anatomyDiffusionBaseline','anatomyCtaArterialCoverage','anatomyPrepare','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyExport',"ping", "surgicalLiveLoop", "liveInput", "surgicalLiveDebrief", "surgicalEpisode", "episodeInput", "executeDevelopmentEpisode", "executePersistentPassiveEpisode", "executePublicSurfaceContactEpisode", "publicContactFamilyAvailability", "executePublicContactFamilyEpisode", "inspectDevelopmentEpisodeComparison", "evaluateDevelopmentEpisodeVascular", "loadCase", "importNifti", "importDisplaySeries", "importDiagnosticLayer", "importStructuralEvidence", "importPriorProposals", "saveCase", "generateRoutes", "generateNativeRoutes", "inspectRefinement", "inspectAxisPlanning", "inspectObservedLandmarkUpdate", "cancel", "inspectEvidence", "operativeSourceSurfaces", "createSyntheticCase", "nativeTraining", "trainPatient", "listRuns", "replayTraining", "evaluateCandidate", "exportCandidate", "shutdown"})
 from .surgical_bridge import OPERATIONS as SURGICAL_OPERATIONS
-OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS
+OPERATIONS = OPERATIONS | REHEARSAL_OPERATIONS | SURGICAL_OPERATIONS | {'sandboxWorkingSite'}
 MAX_RUN_JSON_BYTES = 32 * 1024 * 1024
 TRANSFER_SUPERVISOR_SHA256 = "5491f528bada7a0ca569f0254c0659144b40bce95b4a6daa9552ae17c0bf43bd"
 RESEARCH_TOOLS = GENERIC_TOOLS + NATIVE_GENERIC_TOOLS
@@ -90,6 +90,220 @@ def _keys(args: dict, allowed: set[str]) -> None:
     extra = set(args) - allowed
     if extra:
         raise BridgeError("INVALID_ARGUMENT", "Unsupported argument(s): " + ", ".join(sorted(extra)))
+
+
+SANDBOX_SITE_REACH_MM = 12.
+SANDBOX_SITE_RADII_MM = (0., 2., 4., 6., 8., 10., SANDBOX_SITE_REACH_MM)
+SANDBOX_SITE_STANDOFF_MM = 4.
+# Native episodes also look for sites above the point along the corridor's axis (the point may lie on a cavity floor): heights of the anchors, mm.
+SANDBOX_SITE_NATIVE_LIFTS_MM = (0., 4., 8., 12., 16.)
+# With another instrument standing in the opening, the approach leans away from its tip by this much (the engine tests' hold axis, `holdAxis`):
+# measured on the prepared start with the CUSA at its stand-off, parallel shafts 6 and 10 mm apart were refused TOOL_COLLISION, 10-25 degrees away admitted.
+SANDBOX_SITE_TILT_AWAY_DEG = 15.
+SANDBOX_SURFACE_SOURCE = ('the pointed place on the surface the native world holds there (physics_clearance.choose_surface: material grid samples and '
+                          'tools in the field now; no registered site is offered)')
+SANDBOX_SITE_SOURCE = ('registered pia within the dural opening (surgical_patch_centre.registered_sites on the open session\'s scene; '
+                       'rest positions, brain shift not applied: the tip stops at contact)')
+
+
+def _sandbox_point(value: Any, name: str) -> np.ndarray:
+    if not isinstance(value, (list, tuple)) or len(value) != 3 or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in value):
+        raise BridgeError("INVALID_ARGUMENT", f"{name} must be three finite numbers")
+    return np.asarray(value, float)
+
+
+def _approach_axis(site: np.ndarray, outward: np.ndarray, avoid: np.ndarray | None) -> np.ndarray:
+    """The outward axis, leaning ``SANDBOX_SITE_TILT_AWAY_DEG`` away from ``avoid`` when another instrument is in the opening."""
+    if avoid is None:
+        return outward
+    away = site - avoid
+    away = away - (away @ outward) * outward
+    if np.linalg.norm(away) < 1e-6:
+        return outward
+    axis = outward + np.tan(np.radians(SANDBOX_SITE_TILT_AWAY_DEG)) * away / np.linalg.norm(away)
+    return axis / np.linalg.norm(axis)
+
+
+def choose_working_site(candidates: list, point: np.ndarray, avoid: np.ndarray | None, separation: float) -> dict | None:
+    """The registered site nearest ``point`` that is at least ``separation`` from ``avoid``, a site with no vessel
+    estimate on its axis before one with. ``candidates``: dicts with ``site`` (RAS mm) and ``veins`` (voxel count)."""
+    usable = [c for c in candidates if avoid is None or np.linalg.norm(c['site'] - avoid) >= separation]
+    if not usable:
+        return None
+    return min(usable, key=lambda c: (c['veins'] > 0, float(np.linalg.norm(c['site'] - point))))
+
+
+def _scalar_working_sites(scene, point, outward, e1, e2, vessel_xyz, lifts, native):
+    from . import surgical_patch_centre as centre
+
+    found, seen = [], set()
+    for lift in lifts:
+        for radius in SANDBOX_SITE_RADII_MM:
+            for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
+                direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
+                anchor = point + lift * outward + radius * direction
+                hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
+                if hit is None:
+                    continue
+                site = np.asarray(hit[0], float)
+                key = tuple(np.round(site, 1))
+                offset = site - point
+                reach = np.linalg.norm(offset - (offset @ outward) * outward) if native else np.linalg.norm(offset)
+                if key in seen or reach > SANDBOX_SITE_REACH_MM:
+                    continue
+                seen.add(key)
+                rel = vessel_xyz - site
+                height = rel @ outward
+                lateral = np.linalg.norm(rel - np.outer(height, outward), axis=1)
+                found.append({"site": site, "normal": np.asarray(hit[1], float),
+                              "veins": int(np.sum((lateral < 4.5) & (height > -1.) & (height < 40.)))})
+    return found
+
+
+def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any, args: dict, otherwise: dict) -> dict:
+    """The pointed place as the working point (``physics_clearance.choose_surface``, asked of the native episode), or ``otherwise`` (the refusal the
+    registered sites gave) when the query is unavailable. A surface answer is the ``site`` shape of the registered one."""
+    roll = args.get("rollQuaternion")
+    if roll is not None and (not isinstance(roll, (list, tuple)) or len(roll) != 4
+                             or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in roll)):
+        raise BridgeError("INVALID_ARGUMENT", "rollQuaternion must be four finite numbers")
+    axis = np.asarray(outward, float) if outward is not None else None
+    answer = native_clearance([], point, axis, args["slot"], roll, surface=True, press=not bool(args.get("noPress")))
+    if answer is None:
+        return otherwise
+    if answer["status"] == "refused":
+        # Both refused: the pointed place's reason, and the registered sites' when they were asked and had one.
+        if otherwise.get("code") == "NO_CLEAR_APPROACH":
+            return {**answer, "reason": f"{answer['reason']}; also, {otherwise['reason']}"}
+        return answer
+    approach = -np.asarray(answer["axis"], float)
+    site = np.asarray(answer["site"], float)
+    # A way that meets soft tissue ends where the tool first touches it: its stand-off is that much farther back (``touchBackMm``), so the hand stops at the touch, never at its cap.
+    stand = SANDBOX_SITE_STANDOFF_MM + float(answer.get("touchBackMm") or 0.)
+    return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": (axis if axis is not None else np.asarray(answer["normal"], float)).tolist(),
+            "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
+            "standoffRasMm": (site + approach * stand).tolist(), "standoffMm": stand, "touchBackMm": float(answer.get("touchBackMm") or 0.),
+            "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
+            "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
+            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+
+
+def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:
+    """The Sandbox's one question to the engine: where can a tool work on the exposed cortex?
+
+    Read-only. It reads the open practice session's scene (labels, regions and the declared registered pia: immutable
+    for the life of a session) and one string of the dura body's state; it never touches the engine's writer, the
+    numerical worker or the episode mailbox, so a running episode is neither stopped nor slowed beyond this thread's
+    own work. The answer is the registered pial site (``surgical_patch_centre.registered_sites``) nearest ``pointRasMm``
+    within ``SANDBOX_SITE_REACH_MM`` and at least ``minSeparationMm`` from ``avoidRasMm``, with the corridor's own
+    outward axis, the approach axis (the outward axis, leaning ``SANDBOX_SITE_TILT_AWAY_DEG`` away from ``avoidRasMm``
+    when given) and the stand-off point on the approach axis. A refusal is named, never a guess: the caller keeps its own rule.
+
+    On a native episode (``native_clearance``: ``NativeEpisodeRunner.working_site``) the choice among the registered sites is the
+    world's own: the nearest site from which the asking hand's tool has a clear approach given every other tool in the field now
+    (``physics_clearance``), the corridor's own axis first; there is no fixed separation from the other tool's tip, and when no
+    site near the point has a clear approach the refusal ``NO_CLEAR_APPROACH`` says what is in the way.
+    With ``stroke`` the native query starts at the hand in the restored world and returns the clear inward
+    feed and first actionable depth, or ``NO_CLEAR_STROKE``. Neither query posts a world goal.
+
+    Where no registered site is offered (no registered pia, the dura not open, no site within reach, or no clear way to any), a native query
+    with a ``slot`` takes the pointed place itself as the working point whatever surface the world holds there (``physics_clearance.choose_surface``):
+    the answer is a ``site`` that names its ``surface`` (region or instrument), its normal and the ``rule`` of its approach axis, or ``NO_CLEAR_APPROACH``
+    saying which obstacle is in the way. Registered sites within reach are always preferred, so their answers are unchanged.
+    """
+    from . import reference_paths, surgical_pial_boundary as pial
+    from .surgical_exposure_geometry import PROPERTY as EXPOSURE
+    _keys(args, {"caseHash", "pointRasMm", "avoidRasMm", "minSeparationMm", "slot", "rollQuaternion", "stroke", "touching", "noPress"})
+    identity = _string(args.get("caseHash"), "caseHash", maximum=128)
+    point = _sandbox_point(args.get("pointRasMm"), "pointRasMm")
+    avoid = _sandbox_point(args["avoidRasMm"], "avoidRasMm") if args.get("avoidRasMm") is not None else None
+    separation = float(args.get("minSeparationMm", 6. if avoid is not None else 0.))
+    if not math.isfinite(separation) or not 0. <= separation <= 100.:
+        raise BridgeError("INVALID_ARGUMENT", "minSeparationMm must be between 0 and 100")
+
+    def refused(code: str, reason: str) -> dict:
+        return {"status": "refused", "code": code, "reason": reason}
+
+    cached = getattr(session, "surgical_sessions", {}).get(identity)
+    if cached is None:
+        return refused("NO_OPEN_SESSION", "no practice session is open for this case")
+    engine = cached[1]
+    scene = engine.scene
+    exposure = scene.properties.get(EXPOSURE) or {}
+    dura = (exposure.get("bodies") or {}).get("dura") or {}
+    outward = dura.get("outward")
+    if args.get("touching"):
+        # What the hand's tool touches now (the card of a hand stopped at contact names it): native episodes only.
+        asked = args["touching"]
+        if asked is not True:
+            axis = asked.get("freedomAxis") if isinstance(asked, dict) and set(asked) == {"freedomAxis"} else None
+            if not (isinstance(axis, (list, tuple)) and len(axis) == 3 and math.hypot(*(v if isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                                                         else math.nan for v in axis)) > 1e-6):
+                raise BridgeError("INVALID_ARGUMENT", "touching is true or {freedomAxis: three finite numbers, not all zero}")
+        if native_clearance is None or args.get("slot") not in ("left", "right"):
+            return refused("NO_NATIVE_HAND", "the native hand is unavailable")
+        return native_clearance([], point, None, args["slot"], None, touching=args["touching"]) or refused("NO_NATIVE_HAND", "the native hand is unavailable")
+    surfaced = native_clearance is not None and args.get("slot") in ("left", "right")
+    if pial.PROPERTY not in scene.properties or not dura.get("cells") or outward is None:
+        refusal = refused("NO_REGISTERED_PIA", "this start declares no registered pia under a dural opening")
+        return _surface_working_site(native_clearance, point, outward, args, refusal) if surfaced else refusal
+    status = ((engine.state.get(EXPOSURE) or {}).get("bodies") or {}).get("dura", {}).get("status")
+    if status in ("attached", "incised", "closed", "seated"):
+        refusal = refused("CORTEX_NOT_EXPOSED", f"the dura is {status}: the cortex is not exposed")
+        return _surface_working_site(native_clearance, point, outward, args, refusal) if surfaced else refusal
+    outward = np.asarray(outward, float)
+    outward /= np.linalg.norm(outward)
+    axes = np.asarray(scene.affine, float)[:3, :3]
+    e1 = np.cross(outward, [0., 0., 1.])
+    e1 = e1 / np.linalg.norm(e1) if np.linalg.norm(e1) > 1e-6 else axes[:, 0] / np.linalg.norm(axes[:, 0])
+    e2 = np.cross(outward, e1)
+    vessel_xyz = getattr(scene, "_sandbox_vessel_xyz", None)
+    if vessel_xyz is None:
+        vessel = [r["id"] for r in scene.regions if r.get("material") == "vessel"]
+        vessel_xyz = scene.points(np.flatnonzero(np.isin(scene.labels.ravel(), vessel))) if vessel else np.zeros((0, 3))
+        scene._sandbox_vessel_xyz = vessel_xyz
+    # A point on a cavity floor can lie well below its registered site. Native queries lift the
+    # anchors along the corridor and measure reach across it. Only the static search is indexed.
+    native = native_clearance is not None
+    lifts = SANDBOX_SITE_NATIVE_LIFTS_MM if native else (0.,)
+    found = None
+    if native and not reference_paths.use_reference('sandbox-working-sites'):
+        from .physics_sites import indexed_sites
+        found = indexed_sites(scene, point, outward, e1, e2, vessel_xyz, dura["cells"], lifts, SANDBOX_SITE_RADII_MM)
+    if found is None:
+        found = _scalar_working_sites(scene, point, outward, e1, e2, vessel_xyz, lifts, native)
+    if native_clearance is not None and found and args.get("slot") in ("left", "right"):
+        roll = args.get("rollQuaternion")
+        if roll is not None and (not isinstance(roll, (list, tuple)) or len(roll) != 4
+                                 or not all(isinstance(v, (int, float)) and math.isfinite(v) for v in roll)):
+            raise BridgeError("INVALID_ARGUMENT", "rollQuaternion must be four finite numbers")
+        answer = native_clearance(found, point, outward, args["slot"], roll)
+        if answer is not None:
+            if answer["status"] == "refused":
+                # No clear way to any registered site: the pointed place itself may have one (or says what is in the way).
+                return _surface_working_site(native_clearance, point, outward, args, answer)
+            site = np.asarray(answer["site"], float)
+            approach = -np.asarray(answer["axis"], float)
+            return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": outward.tolist(),
+                    "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
+                    "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
+                    "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": answer["veins"],
+                    "source": SANDBOX_SITE_SOURCE, "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+    chosen = choose_working_site(found, point, avoid, separation)
+    if chosen is None and surfaced:
+        return _surface_working_site(native_clearance, point, outward, args,
+                                     refused("NO_SITE_NEAR", f"no registered pia within {SANDBOX_SITE_REACH_MM:g} mm of the point"))
+    if chosen is None:
+        return refused("NO_SITE_NEAR", f"no registered pia within {SANDBOX_SITE_REACH_MM:g} mm of the point"
+                       + (f" that is {separation:g} mm from the other instrument" if avoid is not None else ""))
+    site = chosen["site"]
+    approach = _approach_axis(site, outward, avoid)
+    return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": outward.tolist(), "approachRasUnit": approach.tolist(),
+            "normalRasUnit": chosen["normal"].tolist(),
+            "standoffRasMm": (site + approach * SANDBOX_SITE_STANDOFF_MM).tolist(), "standoffMm": SANDBOX_SITE_STANDOFF_MM,
+            "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": chosen["veins"],
+            "source": SANDBOX_SITE_SOURCE}
 
 
 _BUDGET_JSON_MODULE = json
@@ -357,7 +571,8 @@ class BinaryTransfers:
             if not destination.exists():
                 with destination.open("xb") as output:
                     output.write(content)
-                destination.chmod(0o400)
+                if os.name != 'nt':  # Windows cannot delete a read-only file
+                    destination.chmod(0o400)
             self._entries[key] = {
                 "path": str(destination), "dtype": converted.dtype.name,
                 "shape": list(converted.shape), "byteOrder": "little", "order": "C",
@@ -2072,6 +2287,11 @@ class BridgeSession:
         raise BridgeError("UNSUPPORTED_OPERATION", "Unknown sidecar operation")
 
     def close(self) -> None:
+        # An episode its client never stopped runs on that client's thread; left running it keeps the process alive.
+        for runner in list(self.__dict__.get('surgical_episode_runners', {}).values()):
+            if runner.thread is not threading.current_thread():
+                runner.stop('Session closing')
+                runner.wait_finished(30.)
         self.cases.clear()
         self.__dict__.pop('surgical_prefix_session', None)
         self.observed_replay = None
@@ -2156,9 +2376,13 @@ class BridgeRuntime:
                 if request_id in self._seen:
                     self.emit({"id": None, "rejectedRequestId": request_id, "event": "error", "error": {"code": "DUPLICATE_REQUEST_ID", "message": "Request IDs cannot be reused"}})
                     return
-                if len(self._seen) >= 100000:
-                    raise BridgeError("SESSION_LIMIT", "Restart the local bridge after 100000 requests")
-                self._seen.add(request_id)
+                # A running episode sends dozens of mailbox commands a second (unit acknowledgements, hand goals), each
+                # answered at once with nothing pending. Their ids are not kept: kept, they would reach this limit
+                # within the hour, and the bridge would then refuse every request.
+                if operation not in ("episodeInput", "liveInput"):
+                    if len(self._seen) >= 100000:
+                        raise BridgeError("SESSION_LIMIT", "Restart the local bridge after 100000 requests")
+                    self._seen.add(request_id)
                 if operation == "ping":
                     _keys(args, set())
                     from .native_backend import backend_identity
@@ -2195,18 +2419,48 @@ class BridgeRuntime:
                     _keys(args, {"episodeId", "command", "goal", "slot", "revision", "path", "reason", "fields"})
                     episode_id = _string(args.get("episodeId"), "episodeId", maximum=128)
                     runner = self._episode
-                    sequence = False
+                    sequence, answered = False, []
+
+                    def answer(sequence):
+                        # inputSeq: the mailbox sequence the command was assigned; the episode's goal events and the
+                        # POSE/FIELD frame headers carry the newest one it applied.
+                        answered.append(sequence)
+                        self.emit({"id": request_id, "event": "result",
+                                   "result": {"episodeId": episode_id, "accepted": sequence is not False,
+                                              "inputSeq": None if sequence is False else sequence}})
+
                     if runner is not None and runner.episode_id == episode_id:
                         payload = {key: value for key, value in args.items() if key not in ("episodeId", "command")}
+                        goal = args.get("goal")
                         try:
-                            sequence = runner.post(args.get("command"), **payload)
+                            if getattr(runner, "engine", None) == "native" and isinstance(goal, dict) and "stroke" in goal:
+                                # A powered press waits for tick boundaries while the world chooses its end: not under
+                                # this lock, which the publisher's events take. It is answered as soon as it has its
+                                # sequence, ahead of its own events.
+                                self._lock.release()
+                                try:
+                                    sequence = runner.post(args.get("command"), admitted=answer, **payload)
+                                finally:
+                                    self._lock.acquire()
+                            else:
+                                sequence = runner.post(args.get("command"), **payload)
                         except ValueError as exc:
                             raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
-                    # inputSeq: the mailbox sequence the command was assigned; the episode's goal events and the
-                    # POSE/FIELD frame headers carry the newest one it applied.
-                    self.emit({"id": request_id, "event": "result",
-                               "result": {"episodeId": episode_id, "accepted": sequence is not False,
-                                          "inputSeq": None if sequence is False else sequence}})
+                    if not answered:
+                        answer(sequence)
+                    return
+                if operation == "sandboxWorkingSite":
+                    # A read of the scene, answered on its own thread: no engine writer, no mailbox, no episode stop.
+                    def answer(session=self.session, args=copied_args, request_id=request_id, episode=self._episode):
+                        try:
+                            # A native episode answers from its own world (physics_episode.NativeEpisodeRunner.working_site).
+                            clearance = getattr(episode, "working_site", None) if getattr(episode, "engine", None) == "native" else None
+                            self.emit({"id": request_id, "event": "result", "result": sandbox_working_site(session, args, clearance)})
+                        except BridgeError as exc:
+                            self.emit({"id": request_id, "event": "error", "error": {"code": exc.code, "message": str(exc)}})
+                        except Exception as exc:  # a failed query is a refusal, never a stopped sidecar
+                            self.emit({"id": request_id, "event": "result", "result": {"status": "refused", "code": "QUERY_FAILED", "reason": str(exc)[:200]}})
+                    threading.Thread(target=answer, name="sandbox-working-site", daemon=True).start()
                     return
                 if operation == "surgicalLiveDebrief":
                     # The privileged summary of an operator-projected live loop, released once on explicit request
@@ -2219,16 +2473,14 @@ class BridgeRuntime:
                         raise BridgeError("NOT_FOUND", "No debrief is held for this live loop")
                     self.emit({"id": request_id, "event": "result", "result": {"loopId": loop_id, "debrief": debrief}})
                     return
-                if self._live_loop is not None:
-                    # Any other request stops the live loop first; it runs on the numerical worker after the loop's
-                    # current quantum and the loop's job have finished, so the engine never has two writers.
-                    self._live_loop.stop("Superseded by " + operation)
-                if self._episode is not None:
-                    # The same for a persistent episode: it commits what ran and returns before this request runs.
-                    self._episode.stop("Superseded by " + operation)
                 if operation == "cancel":
                     _keys(args, {"requestId"})
                     target_id = _string(args.get("requestId"), "requestId", maximum=128)
+                    # The desktop cancels whatever outlives its budget: only the loop's or episode's own id ends it.
+                    if self._live_loop is not None and self._live_loop.loop_id == target_id:
+                        self._live_loop.stop("Superseded by cancel")
+                    if self._episode is not None and self._episode.episode_id == target_id:
+                        self._episode.stop("Superseded by cancel")
                     target = self._requests.get(target_id)
                     active = target is not None and not target.terminal
                     if active:
@@ -2239,6 +2491,10 @@ class BridgeRuntime:
                     return
                 if operation == "shutdown":
                     _keys(args, set())
+                    if self._live_loop is not None:
+                        self._live_loop.stop("Superseded by shutdown")
+                    if self._episode is not None:
+                        self._episode.stop("Superseded by shutdown")
                     for target in self._requests.values():
                         if not target.terminal:
                             if target.cancel():
@@ -2272,18 +2528,39 @@ class BridgeRuntime:
                 if operation == "surgicalEpisode":
                     from .surgical_live_loop import EpisodeRunner
                     _keys(copied_args, {"caseHash", "expectedStateId", "expectedEpisodeId", "practiceHistory", "realTime",
-                                        "maxWallSeconds", "stateStream"})
+                                        "maxWallSeconds", "stateStream", "sandbox", "cavityWall"})
+                    sandbox = copied_args.pop("sandbox", False)
+                    if type(sandbox) is not bool or type(copied_args.get("cavityWall", False)) is not bool:
+                        raise BridgeError("INVALID_ARGUMENT", "sandbox and cavityWall must be booleans")
                     if "stateStream" in copied_args and (copied_args["stateStream"] is not True or self.stream is None):
                         raise BridgeError("INVALID_ARGUMENT", "The binary state stream is unavailable")
                     if copied_args.get("practiceHistory") != "selected" or not isinstance(copied_args.get("expectedEpisodeId"), str):
                         raise BridgeError("INVALID_ARGUMENT", "A persistent episode runs on an indexed practice episode")
                     if "realTime" in copied_args and type(copied_args["realTime"]) is not bool:
                         raise BridgeError("INVALID_ARGUMENT", "realTime must be a boolean")
+                    # The very same practice state can be opened in Rehearse. Only Sandbox opts into this choice.
+                    from . import physics_world
+                    from .physics_episode import NativeEpisodeRunner, selected
+                    native = sandbox and selected()
+                    if native and not physics_world.available():
+                        raise BridgeError("PHYSICS_WORLD_UNAVAILABLE",
+                                          f"The Sandbox's native physics is unavailable ({physics_world.unavailable_reason()}). "
+                                          "Rebuild it with `python -m resectionlab.build_physics_native`, or select the "
+                                          "Python engine explicitly with RESECTIONLAB_SANDBOX_WORLD=python.")
                     try:
-                        episode_runner = EpisodeRunner(request_id, real_time=copied_args.get("realTime", True),
-                                                       max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
+                        episode_runner = (NativeEpisodeRunner if native else EpisodeRunner)(
+                            request_id, real_time=copied_args.get("realTime", True),
+                            max_wall_seconds=copied_args.get("maxWallSeconds", 3600.))
                     except ValueError as exc:
                         raise BridgeError("INVALID_ARGUMENT", str(exc)) from None
+                # Admitted (a refusal above leaves them running). This job needs the numerical worker they hold, so the
+                # live loop stops first and the episode commits what ran: the engine never has two writers.
+                if self._live_loop is not None:
+                    self._live_loop.stop("Superseded by " + operation)
+                if self._episode is not None:
+                    # A reset of the practice endpoint names its own reason (and saves nothing).
+                    resets = operation == "surgicalRehearsal" and args.get("command") == "resetPractice"
+                    self._episode.stop("reset" if resets else "Superseded by " + operation)
                 self._requests[request_id] = request
                 if replay_admission:
                     # Replay admission: timeoutMs is a stall window renewed by progress.
@@ -2293,7 +2570,7 @@ class BridgeRuntime:
                 request.timer.start()
                 self.emit({"id": request_id, "event": "started"})
                 if request.rehearsal_timing is not None:
-                    request.rehearsal_timing.queued_ns = time.monotonic_ns()
+                    request.rehearsal_timing.queued_ns = monotonic_ns()
                 if operation == "surgicalEpisode":
                     from .surgical_live_loop import runtime_episode_job
                     self._episode = episode_runner
@@ -2327,7 +2604,7 @@ class BridgeRuntime:
         writer = self.stream if args.get("stateStream") is True else None
         timing = request.rehearsal_timing
         if timing is not None:
-            timing.add('queue', time.monotonic_ns() - timing.queued_ns)
+            timing.add('queue', monotonic_ns() - timing.queued_ns)
 
         def emit_binary(kind: int, job) -> None:
             # Never blocks the simulation: the writer thread encodes and writes (surgical_state_stream).
@@ -2347,12 +2624,12 @@ class BridgeRuntime:
                 # per-quantum and per-shown-state split in the summary rows (``stagesMs``).
                 loop.stage_sampler = lambda: timing.durations
                 with self._rehearsal_timing.sample(timing):
-                    started_ns = time.monotonic_ns()
+                    started_ns = monotonic_ns()
                     try:
                         summary = loop.run(self.session, args, lambda index: _Request(f"{request.request_id}:{index}"),
                                            emit_live, **run_kwargs)
                     finally:
-                        timing.add('dispatch', time.monotonic_ns() - started_ns)
+                        timing.add('dispatch', monotonic_ns() - started_ns)
             if writer is not None:
                 # The terminal result follows every frame of this loop on the other pipe.
                 writer.flush()
@@ -2382,7 +2659,7 @@ class BridgeRuntime:
     def _work(self, operation: str, args: dict, request: _Request) -> None:
         timing = request.rehearsal_timing
         if timing is not None:
-            timing.add('queue', time.monotonic_ns() - timing.queued_ns)
+            timing.add('queue', monotonic_ns() - timing.queued_ns)
 
         def progress(fraction: float, message: str, details: dict | None = None) -> None:
             with self._lock:
@@ -2403,12 +2680,12 @@ class BridgeRuntime:
                 request.check()
             else:
                 with self._rehearsal_timing.sample(timing):
-                    started_ns = time.monotonic_ns()
+                    started_ns = monotonic_ns()
                     try:
                         result = self.session.execute(operation, args, request, progress)
                         request.check()
                     finally:
-                        timing.add('dispatch', time.monotonic_ns() - started_ns)
+                        timing.add('dispatch', monotonic_ns() - started_ns)
             self._terminal(request, "result", result=result)
         except Exception as exc:
             if request.cancelled.is_set() or getattr(exc, "code", None) == "CANCELLED":
@@ -2506,22 +2783,24 @@ def main() -> int:
         'source_sha256': args.prefix_worker_sha256, 'branch_id': args.prefix_worker_branch}
     logging.basicConfig(stream=sys.stderr, level=logging.WARNING)
     protocol_output = sys.stdout
+    if os.name == "nt":
+        protocol_output.reconfigure(newline="\n")   # LF replies: a response is the bytes its timing receipt counts
     # Imported numerical libraries may print diagnostics; reserve stdout for
     # the wire protocol and route all incidental prints to stderr.
     sys.stdout = sys.stderr
     output_lock = threading.Lock()
     def emit(event: dict, *, timing: RequestTiming | None = None) -> None:
-        started_ns = time.monotonic_ns() if timing is not None else 0
+        started_ns = monotonic_ns() if timing is not None else 0
         encoded = json.dumps(event, separators=(",", ":"), allow_nan=False)
-        serialized_ns = time.monotonic_ns() if timing is not None else 0
+        serialized_ns = monotonic_ns() if timing is not None else 0
         with output_lock:
-            locked_ns = time.monotonic_ns() if timing is not None else 0
+            locked_ns = monotonic_ns() if timing is not None else 0
             protocol_output.write(encoded + "\n")
             protocol_output.flush()
         if timing is not None:
             # ensure_ascii is the wire encoder default, so each character is one byte.
             timing.record_response(event, len(encoded) + 1, started_ns, serialized_ns,
-                                   locked_ns, time.monotonic_ns())
+                                   locked_ns, monotonic_ns())
     timings = RehearsalTimingMonitor(live=True) if args.rehearsal_timing else None
     if timings is not None:
         _count_physical_updates(timings)

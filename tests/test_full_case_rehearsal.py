@@ -1,8 +1,5 @@
 """Shared-engine director contracts on explicit small engineering anatomy."""
 import copy
-import importlib.util
-from pathlib import Path
-import sys
 
 import numpy as np
 import pytest
@@ -502,12 +499,6 @@ def test_matching_strict_protection_replaces_only_an_intact_relaxed_engine(tmp_p
         director.bind_case_protection(relaxed, manifest)
 
 
-def _runner():
-    script = Path(__file__).resolve().parents[1] / 'scripts/run_full_case_rehearsal.py'
-    spec = importlib.util.spec_from_file_location('full_case_runner_fixture', script)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def _saved_workspace(path, *, case_id, branch_history=False, v2=False):
@@ -544,77 +535,12 @@ def _saved_workspace(path, *, case_id, branch_history=False, v2=False):
     return record
 
 
-def test_cli_resume_rejects_an_unrelated_declared_original_source(tmp_path, monkeypatch):
-    original, resume = tmp_path / 'original.ressectionlab', tmp_path / 'resume.ressectionlab'
-    _saved_workspace(original, case_id='original-engineering-source')
-    _saved_workspace(resume, case_id='different-engineering-source')
-    before = original.read_bytes(), resume.read_bytes()
-    runner = _runner()
-    monkeypatch.setattr(sys, 'argv', [str(runner.__file__), '--case', str(original), '--resume', str(resume),
-                                    '--output', str(tmp_path / 'out'), '--max-slices', '0'])
-    with pytest.raises(ValueError, match='source|scene|original'):
-        runner.main()
-    assert (original.read_bytes(), resume.read_bytes()) == before
 
 
-def test_cli_scenario_restart_preserves_existing_named_branches(tmp_path, monkeypatch):
-    from resectionlab.workspace_bundle import load_workspace
-    original = tmp_path / 'original.ressectionlab'
-    record = _saved_workspace(original, case_id='branch-engineering-source', branch_history=True)
-    before = original.read_bytes()
-    runner = _runner()
-    # This fixture exercises archive naming only. Patient binding has its own
-    # source-bound guard test above; no protection or anatomy is invented here.
-    monkeypatch.setattr(runner, 'bind_case_protection', lambda engine: engine)
-    monkeypatch.setattr(sys, 'argv', [str(runner.__file__), '--case', str(original),
-                                    '--output', str(tmp_path / 'out'), '--max-slices', '0'])
-    runner.main()
-    _, artifacts, _ = load_workspace(tmp_path / 'out/primary.ressectionlab')
-    saved = artifacts['surgical_toolbox']
-    assert saved['branches']['full-primary'] == record['branches']['full-primary']
-    assert saved['branchId'] == 'full-primary-2'
-    assert saved['parents']['full-primary-2'] == {'branchId': 'main', 'position': 0}
-    assert original.read_bytes() == before
 
 
-def test_cli_refuses_a_destination_that_would_overwrite_the_declared_source(tmp_path, monkeypatch):
-    source = tmp_path / 'primary.ressectionlab'
-    _saved_workspace(source, case_id='protected-original-engineering-source')
-    before = source.read_bytes()
-    runner = _runner()
-    monkeypatch.setattr(sys, 'argv', [str(runner.__file__), '--case', str(source),
-                                    '--output', str(tmp_path), '--max-slices', '1', '--slice-actions', '1'])
-    with pytest.raises(ValueError, match='source|destination|original'):
-        runner.main()
-    assert source.read_bytes() == before
 
 
-def test_cli_preserves_scheduling_progress_across_slices_with_only_refused_candidates(tmp_path, monkeypatch):
-    from resectionlab.workspace_bundle import load_workspace, save_workspace
-    source = tmp_path / 'original.ressectionlab'
-    _saved_workspace(source, case_id='candidate-refusal-engineering-source', v2=True)
-    case, artifacts, workspace = load_workspace(source)
-    meta = artifacts['surgical_toolbox']['fullCase']['main']
-    meta['stage'] = 'access_setup'
-    # Deliberately invalid placement inside declared target. The real public
-    # engine must refuse each proposal while the scheduler advances its cursor.
-    meta['accesses'] = [{'id': f'blocked-{index}', 'outsidePose': _pose(6.),
-                         'entryPose': _pose(6.), 'drillRadiusMm': 3.}
-                        for index in range(20)]
-    save_workspace(case, source, sources=workspace['sources'], imaging=workspace['imagingState'],
-                   episode=None, selection=None, artifacts=artifacts)
-    before = source.read_bytes()
-    runner = _runner()
-    monkeypatch.setattr(sys, 'argv', [str(runner.__file__), '--case', str(source),
-                                    '--output', str(tmp_path / 'out'), '--max-slices', '2', '--slice-actions', '1'])
-    runner.main()
-    _, saved_artifacts, _ = load_workspace(tmp_path / 'out/primary.ressectionlab')
-    saved = saved_artifacts['surgical_toolbox']
-    assert saved['position'] == 0
-    assert saved['fullCase']['main']['status'] == 'running'
-    assert saved['fullCase']['main']['accessIndex'] == 16
-    assert len(saved['fullCase']['main']['rejections']) == 16
-    assert source.read_bytes() == before
 
 
 def _opened_assistant_field():

@@ -379,7 +379,18 @@ export class OperativeExposureScene {
     // same objects), a state whose exposure, removed and moved fields did not change changes nothing here.
     const inputs = this.inputs;
     this.inputs = {state, removed: view.removed, moved: view.moved, volume, owner};
-    if (inputs && inputs.volume === volume && inputs.owner === owner && inputs.state === state) {
+    // A cortical cut replaces the volume wrapper and affected masks. The
+    // native host's exposure meshes read source labels, layer identity and
+    // the body's own removals. Appearance still runs on the new volume.
+    const sameHost = this.hostHead && view.nativeWorldV1 && view.episodeDisplay &&
+      this.view?.episodeDisplay?.episodeId === view.episodeDisplay.episodeId && this.view.scene === view.scene &&
+      inputs?.volume.compartments.length === volume.compartments.length &&
+      inputs.volume.compartments.every((prior,i) => {
+        const layer=volume.compartments[i];
+        return prior.name===layer.name && prior.displayKind===layer.displayKind && prior.kind===layer.kind &&
+          prior.generatedFinish===layer.generatedFinish && prior.provenance===layer.provenance;
+      });
+    if (inputs && (inputs.volume === volume || sameHost) && inputs.owner === owner && inputs.state === state) {
       const sameGeometry = inputs.removed === view.removed && inputs.moved === view.moved &&
         (!!view.episodeDisplay || unchangedFields(view, ['operativeExposureV1', 'removed', 'moved']));
       // Host heads use their native scalp surface. Only removed members of an exposure body affect
@@ -396,6 +407,7 @@ export class OperativeExposureScene {
       }
       if (sameGeometry || sameBodyRemoval) {
         this.view = view;
+        this.volume = volume;
         return;
       }
     }

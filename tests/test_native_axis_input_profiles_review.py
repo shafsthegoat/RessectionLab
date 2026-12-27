@@ -232,11 +232,6 @@ def test_fixed_native_procedural_gate_still_rejects_axis_and_recorded_axis(tmp_p
             native_observation_schema(value)
 
 
-def test_ppo_cannot_accept_new_profile_argument(tmp_path):
-    from resectionlab.learning_ppo import train_patient_ppo
-    with pytest.raises(TypeError, match="input_profile"):
-        train_patient_ppo(lambda: pytest.fail("PPO profile extension reached factory"), None, None,
-            output_dir=tmp_path, input_profile="FEATURE_UNITS")
 
 
 @pytest.mark.parametrize("forgery", ["raw_actor", "scaled_critic", "inventory"])

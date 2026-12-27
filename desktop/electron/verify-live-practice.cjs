@@ -33,6 +33,8 @@
 //                   ticks, simulated seconds per wall second; reply bytes, whether it was a live view delta, and
 //                   (viewDeltaEvents) the renderer's IPC receipt, delta merge and hand-over to the view.
 // The window is never shown; show(), showInactive() and focus() throw.
+// A hidden verifier never shows a window: without this, a failed option check below raises Electron's error box on the primary display and the process stays alive.
+process.on('uncaughtException', error => { console.error(error?.stack ?? error); process.exit(2); });
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -53,12 +55,21 @@ const output = path.resolve(argv[1]);
 const stepping = option('--stepping') ?? 'legacy';
 const [width, height] = (option('--size') ?? '1440x900').split('x').map(Number);
 const stills = argv.includes('--stills');
+// Sandbox only: a JSON list of {name, focus [R,A,S], fieldMm, angle, azimuth, waitMs}: after the episode settles, aim the
+// microscope at each point (production controls) and save the app and field stills, with frame rate, memory, the
+// episode's FIELD latency and the native records the view holds (unit D2 stills).
+const stillsPlan = option('--stills-plan') === undefined ? null : JSON.parse(fs.readFileSync(option('--stills-plan'), 'utf8'));
 const heldTicks = Number(option('--held-ticks') ?? 8);
 // --removal-field: the episode also declares the sub-cell removal field (revision 2 only), through the same control group.
 const removalField = argv.includes('--removal-field');
 // The measurement is of the production source-surface scene; the 1 mm cell fallback is measured only when asked.
 const allowFallback = argv.includes('--allow-fallback');
 // --cpu-profile: a renderer CPU profile (Chrome DevTools protocol) of each held sequence or continuous gesture. Continuous profiles use profile-steer-<kind>.cpuprofile.
+// --heap-sampling-from S (with --sandbox --session): the renderer's sampling heap profile from S seconds to the end (session.heapprofile).
+// --heap-sampling-collected (with --heap-sampling-from): the profile also counts objects collected since, so it gives the allocation rate by site.
+// --heap-sampling-workers (with --heap-sampling-from): the same in every worker isolate (worker-N.heapprofile, listed in live.json).
+// --draw-census-at S1,S2 (with --sandbox --session): every draw of one frame after each time (draw-census.json).
+// --memory-dumps-at S1,S2 (with --sandbox --session): memory-infra dumps and worker heaps at those session seconds (memory-dumps.json, memory-trace.json).
 const cpuProfile = argv.includes('--cpu-profile');
 const loopMode = argv.includes('--loop');
 const holdMs = option('--hold-ms') === undefined ? null : Number(option('--hold-ms'));
@@ -109,6 +120,24 @@ const trialSeed = Number(option('--seed') ?? 20261203);
 const scenario = argv.includes('--scenario');
 // --episode: one persistent stepping revision-3 episode through the production controls (live-episode-session.cjs).
 const episodeMode = argv.includes('--episode');
+// --sandbox: the Sandbox mode of Rehearse on a prepared start, driven through its production controls (live-sandbox-check.cjs sandbox()).
+const sandboxMode = argv.includes('--sandbox');
+// --sandbox --session --duration S [--seed N] [--record] [--steps b,c,...]: a free Sandbox session of minutes on the production controls,
+// measured with the episode meter and judged against the owner's gates (live-sandbox-session.cjs sandboxSession, live-scenario.cjs
+// evaluateSessionGates). --record writes one normal-speed MP4 of the window and is never a timed run. --steps runs only the named
+// programme steps of each cycle (a development aid: the gates then say what was not run).
+const sessionMode = argv.includes('--session');
+// --mixed-session adds a bounded unpowered bone impact and powered drill feed to the full Sandbox programme.
+const mixedSession = argv.includes('--mixed-session');
+// --sandbox --usability: bring to the working point (F), the depth cue and the two-hand sentences on the production controls
+// (live-sandbox-bring.cjs sandboxUsability); a short run with stills, not a gate block.
+const usabilityMode = argv.includes('--usability');
+// --sandbox --bring-check intact|exposed: F (Bring) to places that are not registered cortex sites, timed, with stills (live-sandbox-bring.cjs sandboxBring).
+const bringCheck = option('--bring-check');
+// --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (live-sandbox-access.cjs sandboxAccess).
+const accessCheck = option('--access-check');
+const sessionRecord = argv.includes('--record');
+const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
 const cutRevisit = argv.includes('--cut-revisit');
 const untimedRevisit = argv.includes('--untimed-cut-revisit');
 const saveReopen = argv.includes('--save-reopen');
@@ -139,6 +168,13 @@ assert(['legacy', 'r2-20', 'r2-40', 'r3-40'].includes(stepping), 'Choose --stepp
 assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan && !trials && !loopMode), '--episode needs --stepping r3-40 and no other session');
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
+assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
+const longestSession = Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
+assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= longestSession), `Use --duration between 30 and ${longestSession} seconds`);
+assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
+assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
+assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmo'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid) or o (the skull opening on the intact head, --opening SPEC.json)');
+assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
 assert(Number.isInteger(width) && Number.isInteger(height), 'Use --size WIDTHxHEIGHT');
@@ -193,12 +229,14 @@ const engineFolder = path.join(root, 'src/resectionlab');
 const engineModules = ['surgical_engine.py', 'surgical_bridge.py', 'surgical_live_loop.py', 'surgical_world_clock.py',
   ...(episodeMode ? ['desktop_bridge.py','surgical_episode_loop.py','surgical_state_stream.py',
     'surgical_material_boundary.py','surgical_label_boundary.py','surgical_view_delta.py'] : []),
-  ...fs.readdirSync(engineFolder).filter(name => /^_(world|material)_cpp\..*\.(so|pyd)$/.test(name))];
+  ...fs.readdirSync(engineFolder).filter(name => /^_(world|material|physics)_cpp\..*\.(so|pyd)$/.test(name))];
 const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, continuous, scenario: scenario ? {configuration, durationS: scenarioSeconds, seed: trialSeed} : null, gripPlan, stepping, removalField, fluidLaw, cavityCamera, tipCamera, loop: loopMode, holdMs, cusaSettings, viewport: [width, height], source,
   sourceSha256: hashFile(source), windowShown: false, provenance: 'Resumed from a saved state, not replay-verified',
   machine: {model: os.cpus()[0].model, totalGiB: os.totalmem() / 2 ** 30, os: os.release()},
   harnessSha256: hashFile(__filename),
-  ...(episodeMode ? {episodeHarnessSha256: hashFile(path.join(__dirname,'live-episode-session.cjs'))} : {}),
+  // The drivers this run may use: the episode and Sandbox parts, and the scenario and metric modules.
+  harnessParts: Object.fromEntries(fs.readdirSync(__dirname).filter(name => /^(live|sandbox)-.*\.cjs$/.test(name) && !name.endsWith('.test.cjs'))
+    .map(name => [name, hashFile(path.join(__dirname, name))])),
   engineModules: Object.fromEntries(engineModules.map(name => [name, hashFile(path.join(engineFolder, name))])),
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
@@ -426,7 +464,10 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
     report.sourceSurfaces = {status: result?.status, code: result?.code ?? null, reason: result?.reason ?? null,
       assetName: result?.assetName ?? null, assetFolder: result?.assetFolder ?? null, ms: wall() - started};
   if (channel === 'research:surgicalRehearsal') {
-    const row = {requestId: request?.requestId ?? null, command: request?.command, expectedStateId: request?.expectedStateId,
+    const wire = result;
+    const nativeResetJson = request?.command === 'resetPractice' && typeof result?.view === 'string';
+    if (nativeResetJson) result = {...wire, view: JSON.parse(wire.view)};
+    const row = {...(nativeResetJson ? {nativeResetJson: true} : {}), requestId: request?.requestId ?? null, command: request?.command, expectedStateId: request?.expectedStateId,
       operation: request?.action?.operation, slot: request?.action?.slot, action: request?.action ?? null, started, received: wall(),
       stateId: result?.view?.stateId, position: result?.position, caseHash: result?.caseHash,
       status: result?.outcome?.status ?? null, reason: result?.outcome?.reason ?? null,
@@ -438,6 +479,7 @@ ipcMain.handle = (channel, handler) => handle(channel, async (...args) => {
       patchedFields: result?.viewDelta?.patches ? Object.keys(result.viewDelta.patches) : null,
       viewFieldsSent: result?.view ? Object.keys(result.view).length : null};
     report.ipc.push(row); receipts.push(row);
+    return wire;
   }
   if (channel === 'research:surgicalLiveLoop')
     report.loops.push({requestId: request?.requestId, started, received: wall(), intent: request?.intent, request: request ?? null, reason: result?.reason ?? null,
@@ -451,7 +493,7 @@ fs.mkdirSync(scratchParent, {recursive: true});
 const scratch = fs.mkdtempSync(path.join(scratchParent, 'rslab-live-'));
 app.setPath('userData', path.join(scratch, 'profile'));
 if (process.platform === 'darwin') app.setActivationPolicy('accessory');
-process.argv.push('--case', source, '--automation-hidden');
+process.argv.push('--case', source, '--automation-hidden', ...(sandboxMode ? ['--sandbox'] : []));
 delete process.env.RESSECTIONLAB_DEV_URL;
 dialog.showMessageBox = async (...args) => { throw Error('Unexpected dialog ' + args.at(-1)?.title); };
 if (saveReopen) {
@@ -460,7 +502,19 @@ if (saveReopen) {
   dialog.showOpenDialog = async () => ({canceled: false, filePaths: [savePath]});
 }
 
+const relay = [];
 app.on('browser-window-created', (_, win) => {
+  if (sessionMode && process.env.RESSECTIONLAB_EPISODE_LATENCY === '1') {
+    const wc = win.webContents, send = wc.send.bind(wc);
+    wc.send = (channel, frame, ...args) => {
+      if (channel !== 'research:stream') return send(channel, frame, ...args);
+      const start = wall();
+      const result = send(channel, frame, ...args);
+      relay.push({episodeId: frame.loopId, revision: frame.seq, kind: frame.kind, bytes: frame.bytes.byteLength,
+        at: start, queueMs: start - frame.mainReceivedEpochMs, sendMs: wall() - start});
+      return result;
+    };
+  }
   if (episodeMode) {
     const wc = win.webContents, send = wc.send.bind(wc);
     report.episodeGoalDiagnostics = [];
@@ -487,9 +541,9 @@ app.on('browser-window-created', (_, win) => {
       e.getAttribute('aria-label')===${q(name)}||(e.matches('button,summary')&&(e.textContent.trim()===${q(name)}
       ||e.querySelector('strong')?.textContent.trim()===${q(name)})))`;
     const send = (method, payload) => wc.debugger.sendCommand('Input.' + method, payload);
-    const startCpuProfile = async () => {
+    const startCpuProfile = async (interval = 500) => {
       await wc.debugger.sendCommand('Profiler.enable');
-      await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval: 500});
+      await wc.debugger.sendCommand('Profiler.setSamplingInterval', {interval});
       await wc.debugger.sendCommand('Profiler.start');
     };
     const saveCpuProfile = async name => {
@@ -503,8 +557,14 @@ app.on('browser-window-created', (_, win) => {
       for (;;) {
         const p = await js(`(()=>{const e=${expr};let s=null;for(let p=e.parentElement;p;p=p.parentElement)
           if(p.tagName==='DETAILS'&&!p.open&&p.querySelector(':scope > summary')!==e)s=p.querySelector(':scope > summary');
-          const t=s??e;t.scrollIntoView({block:'center',inline:'nearest',behavior:'instant'});const r=t.getBoundingClientRect();
-          const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);return {x,y,expand:!!s,visible:t.contains(document.elementFromPoint(x,y))};})()`);
+          const t=s??e;let out=null;
+          // A sticky band can cover the centre of the view (the hand cards over the tool tray at 1050 x 720): the control is brought to the first
+          // alignment at which the point under its centre is the control itself, as a person scrolling the tray would.
+          for(const block of ['center','end','start','nearest']){
+            t.scrollIntoView({block,inline:'nearest',behavior:'instant'});const r=t.getBoundingClientRect();
+            const x=Math.round(r.x+r.width/2),y=Math.round(r.y+r.height/2);out={x,y,expand:!!s,visible:t.contains(document.elementFromPoint(x,y))};
+            if(out.visible)break;}
+          return out;})()`);
         assert(p.visible, 'Control is obscured: ' + expr);
         if (!p.expand) return p;
         await click(p);
@@ -1657,6 +1717,8 @@ app.on('browser-window-created', (_, win) => {
       if (bandBuild === 'reference') await js(`localStorage.setItem('rl.materialBandBuild','reference');null`);
       else await js(`localStorage.removeItem('rl.materialBandBuild');null`);
       await js('window.practicePerformance.active=true');
+      // The Sandbox episode starts by itself once the prepared state resumes: its record must be in the page first.
+      if (sandboxMode) await js(require('./live-episode-session.cjs').installScript);
       await js(`(${liveRender.installLiveRenderTrace.toString()})()`);
       // Renderer side of each reply that took part in the live view delta: IPC receipt, merge, hand-over to the view.
       await js("window.viewDeltaEvents=[];document.addEventListener('surgical-view-delta',e=>window.viewDeltaEvents.push(e.detail));null");
@@ -1679,17 +1741,24 @@ app.on('browser-window-created', (_, win) => {
       report.gpu = app.getGPUFeatureStatus();
       await until("!!document.querySelector('.rl-viewer canvas') && !document.querySelector('.viewer-loading')", 300000);
       const enterAt = wall();
-      await press('Rehearse');
+      // --sandbox lands in the Sandbox at launch; everything else enters Rehearse from the rail. The words shown while the
+      // prepared field opens are sampled, so a stretch with nothing to say would show.
+      if (sandboxMode) await js(`(()=>{const seen=window.__openingSeen=[];const t0=performance.now();window.__openingTimer=setInterval(()=>{
+        const e=document.querySelector('.sandbox-panel, .sandbox-empty');
+        const text=[...(e?.querySelectorAll('[role=status]')??[])].map(n=>n.textContent.trim()).join(' | ').slice(0,120);
+        if(seen.at(-1)?.text!==text)seen.push({atMs:Math.round(performance.now()-t0),text});},100);return true})()`);
+      if (!sandboxMode) await press('Rehearse');
       // A prepared package resumes on entry. Other checkpoints and verified sources have explicit controls.
       const resumeLabel = 'Resume saved state for practice', verifiedLabel = 'Practice from this verified state';
-      const prepared = `document.querySelector('.surgical-panel .rehearsal-state strong')?.textContent==='Prepared field' && !!document.querySelector('[data-practice-episode]')`;
+      const prepared = sandboxMode ? `!!document.querySelector('.surgical-panel[data-sandbox] [aria-label="Sandbox controls"]')`
+        : `document.querySelector('.surgical-panel .rehearsal-state strong')?.textContent==='Prepared field' && !!document.querySelector('[data-practice-episode]')`;
       await until(`(${prepared}) || !!(${byName(resumeLabel)}) || (!!(${byName(verifiedLabel)}) && !(${byName(verifiedLabel)}).disabled)`, 300000);
       const automatic = await js(prepared);
       const resumeButton = automatic || await js(`!!(${byName(resumeLabel)})`) ? resumeLabel : verifiedLabel;
       const startCommand = resumeButton === resumeLabel ? 'resumeSavedState' : 'practice';
       let resumeAt = enterAt;
       if (automatic) {
-        assert(episodeMode && configuration === 'current' && !removalField && !fluidLaw,
+        assert((episodeMode || sandboxMode) && configuration === 'current' && !removalField && !fluidLaw,
           'Prepared fields run with their saved declarations in episode mode');
       } else {
         await choose('Practice stepping law', stepping);
@@ -1710,8 +1779,12 @@ app.on('browser-window-created', (_, win) => {
       report.provenance = startCommand === 'practice' ? 'Practice from a verified state' : 'Resumed from a saved state, not replay-verified';
       report.resume = {automatic, bridgeMs: resumed.received - resumed.started, clickToResponseMs: resumed.received - resumeAt,
         position: resumed.position, stateId: resumed.stateId, stepping: resumed.stepping};
-      await ready(resumed.stateId);
+      // A Sandbox episode starts by itself, so the resumed state is shown only briefly: it is ready when the episode runs.
+      if (!sandboxMode) await ready(resumed.stateId);
+      else await until("document.querySelector('[aria-label=\"Sandbox controls\"]')?.dataset.sandboxRun==='running'", 300000);
       report.resume.clickToVisibleMs = wall() - resumeAt;
+      if (sandboxMode) report.sandboxOpening = await js('(()=>{clearInterval(window.__openingTimer);return window.__openingSeen})()');
+      if (sandboxMode) report.launchToRunningS = (wall() - performance.timeOrigin) / 1000;
       console.log('saved state', report.resume.position, 'admitted in', Math.round(report.resume.clickToVisibleMs), 'ms');
       persist();
       report.labels = await js(`({stepping:document.querySelector('[aria-label="Stepping law"]')?.textContent,
@@ -1721,14 +1794,14 @@ app.on('browser-window-created', (_, win) => {
       const surgeon = "document.querySelector('[aria-label=\"Surgeon microscope view\"]')?.dataset.operativeView==='surgeon'";
       if (!await js(surgeon)) await press('Surgeon / Microscope');
       await until(surgeon, 60000);
-      await ready((await accepted()).stateId);
+      if (!sandboxMode) await ready((await accepted()).stateId);
       await wait(() => report.sourceSurfaces?.status, 'source-surface reply', 180000);
       report.scene = report.sourceSurfaces.status === 'available' ? 'source surfaces' : '1 mm engine-cell fallback';
       assert(allowFallback || report.sourceSurfaces.status === 'available',
         'Source surfaces unavailable (' + report.sourceSurfaces.code + '); set RESSECTIONLAB_SOURCE_SURFACE_DIRS or pass --allow-fallback');
       if (report.sourceSurfaces.status !== 'available')
         await until("!!document.querySelector('[data-source-surfaces=unavailable]')", 30000);
-      await ready((await accepted()).stateId);
+      if (!sandboxMode) await ready((await accepted()).stateId);
       await delay(1500);
       // The warm-only refusal leaves an app error notice over the field; dismiss it with its own control.
       if (await js(`!!(${byName('Dismiss error')})`)) await press('Dismiss error');
@@ -1776,7 +1849,233 @@ app.on('browser-window-created', (_, win) => {
         (report.planStills ??= []).push(await operativeCapture(file, crop, wallProbe));
       };
       const tools = () => js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'{}')`);
-      if (episodeMode) {
+      if (sandboxMode) {
+        const suffix = width + 'x' + height;
+        // Stills of one moment: the whole window (panel and field) and the operative field alone.
+        const shot = async name => {
+          await send('dispatchMouseEvent', {type: 'mouseMoved', x: 5, y: height - 5});
+          await js('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))'); await delay(400);
+          const pane = await js(`document.querySelector('[data-accepted-tools]').getBoundingClientRect().toJSON()`);
+          const appImage = await wc.capturePage(undefined, {stayHidden: true, stayAwake: true});
+          const fieldImage = await wc.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
+          fs.mkdirSync(path.join(output, 'stills'), {recursive: true});
+          const app = `stills/${name}-app-${suffix}.png`, field = `stills/${name}-field-${suffix}.png`;
+          fs.writeFileSync(path.join(output, app), appImage.toPNG()); fs.writeFileSync(path.join(output, field), fieldImage.toPNG());
+          return {name, app, field, controls: await js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
+            text:s.querySelector('.sandbox-status')?.textContent}:null})()`), removal: await js('window.__episodeHarness.lastDrawnFrame?.removal??null')};
+        };
+        const hand = async slot => {
+          const selected = `[...document.querySelectorAll('.surgical-slots button')].some(b=>b.getAttribute('aria-pressed')==='true'&&b.querySelector('strong')?.textContent.trim()===${q(slot + ' hand')})`;
+          if (!await js(selected)) await press(slot + ' hand');
+          await until(selected, 10000);
+        };
+        if (sessionMode) {
+          // One normal-speed MP4 of the whole window (never frame dumps). A recorded session is not a timed run.
+          let video = null;
+          if (sessionRecord) {
+            const intervalMs = Number(option('--record-ms') ?? 100);
+            const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '1000',
+              '-vcodec', 'mjpeg', '-i', 'pipe:0', '-fps_mode', 'vfr', '-threads', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
+              '-movflags', '+faststart', path.join(output, 'session.mp4')], {stdio: ['pipe', 'ignore', 'inherit']});
+            const encoded = new Promise(resolve => { ffmpeg.once('close', resolve); ffmpeg.once('error', () => resolve(1)); });
+            video = {stop: false, frames: [], failures: 0, missed: 0, intervalMs};
+            ffmpeg.stdin.on('error', () => { video.failures++; video.stop = true; });
+            video.done = (async () => {
+              try {
+                let deadline = performance.now();
+                while (!video.stop) {
+                  const requestedAt = wall();
+                  const image = await wc.capturePage(undefined, {stayHidden: true, stayAwake: true});
+                  if (!ffmpeg.stdin.write(image.toJPEG(87))) await new Promise(resolve => {
+                    const ready = () => { ffmpeg.stdin.off('drain', ready); ffmpeg.stdin.off('error', ready); resolve(); };
+                    ffmpeg.stdin.once('drain', ready); ffmpeg.stdin.once('error', ready);
+                  });
+                  video.frames.push(requestedAt);
+                  deadline += intervalMs;
+                  while (deadline < performance.now()) { deadline += intervalMs; video.missed++; }
+                  await delay(Math.max(0, deadline - performance.now()));
+                }
+              } finally { ffmpeg.stdin.end(); if (await encoded !== 0) video.failures++; }
+            })();
+          }
+          const slim = ({rawTrace, ...rest}) => rest;
+          if (cpuProfile) {
+            await startCpuProfile(4000);
+            report.profile = {startedRenderer: await js('performance.now()')};
+          }
+          // --heap-sampling-from S: V8's sampling heap profiler from S seconds into the session to its end. The saved
+          // profile keeps only allocations still live at the end, by call stack (retained growth after warm-up).
+          // --memory-dumps-at S1,S2,...: Chromium memory-infra dumps (all processes, detailed) and every worker isolate's heap at
+          // those session seconds, written to memory-trace.json and memory-dumps.json (diagnostic; no forced collection).
+          const dumpAt = (option('--memory-dumps-at') ?? '').split(',').filter(Boolean).map(Number).filter(Number.isFinite);
+          const dumpRows = [], dumpTimers = [], workers = new Map();
+          if (dumpAt.length) {
+            const {contentTracing} = require('electron');
+            wc.debugger.on('message', (_, method, params) => {
+              if (method === 'Target.attachedToTarget') workers.set(params.sessionId, params.targetInfo);
+              if (method === 'Target.detachedFromTarget') workers.delete(params.sessionId);
+            });
+            await wc.debugger.sendCommand('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
+            await contentTracing.startRecording({included_categories: ['disabled-by-default-memory-infra'], excluded_categories: ['*'],
+              memory_dump_config: {allowed_dump_modes: ['background', 'light', 'detailed'], triggers: []}, recording_mode: 'record-until-full',
+              trace_buffer_size_in_kb: 131072});
+            for (const at of dumpAt) dumpTimers.push(setTimeout(async () => {
+              const row = {at, renderer: await js('performance.now()').catch(() => null)};
+              row.workers = await Promise.all([...workers].map(async ([id, w]) => ({url: w.url, type: w.type,
+                heap: await wc.debugger.sendCommand('Runtime.getHeapUsage', {}, id).catch(String)})));
+              row.page = await wc.debugger.sendCommand('Runtime.getHeapUsage').catch(String);
+              row.dump = await wc.debugger.sendCommand('Tracing.requestMemoryDump', {deterministic: false, levelOfDetail: 'detailed'}).catch(String);
+              row.app = app.getAppMetrics();
+              dumpRows.push(row);
+            }, at * 1000));
+          }
+          // --draw-census-at S1,S2: for the next frame after each time, every draw (object name, render target pass,
+          // program attribute count), then one second of draw calls and their wall time per pass, written to draw-census.json (diagnostic, A12).
+          const censusAt = (option('--draw-census-at') ?? '').split(',').filter(Boolean).map(Number).filter(Number.isFinite);
+          const census = [], censusTimers = censusAt.map(at => setTimeout(async () => {
+            census.push(await js(`new Promise(resolve=>{const r=globalThis.rlFrozenRenderer?.renderer;if(!r)return resolve(null);
+              const original=r.renderBufferDirect,draws=[];let frame=r.info.render.frame;
+              r.renderBufferDirect=function(camera,scene,geometry,material,object,group){
+                const target=r.getRenderTarget();draws.push([object.name||object.type,target?(target.width+'x'+target.height):'screen',
+                  Object.keys(geometry.attributes).length,material.type,object.isInstancedMesh?object.count:1]);
+                return original.apply(this,arguments);};
+              const window_=()=>{
+                // Then one second of every draw: calls and wall time inside renderBufferDirect and render, per pass.
+                const render=r.render,passes={};let frames=0,renders=0,renderMs=0,inRender=false,ended=false;
+                r.renderBufferDirect=function(){const t=performance.now();try{return original.apply(this,arguments);}finally{
+                  const target=r.getRenderTarget(),k=target?(target.width+'x'+target.height):'screen',row=passes[k]??={draws:0,ms:0};
+                  row.draws++;row.ms+=performance.now()-t;}};
+                r.render=function(){const t=performance.now();renders++;try{return render.apply(this,arguments);}finally{renderMs+=performance.now()-t;}};
+                const tick=()=>{if(ended)return;frames++;requestAnimationFrame(tick);};requestAnimationFrame(tick);
+                setTimeout(()=>{ended=true;r.renderBufferDirect=original;r.render=render;
+                  resolve({at:${at},frame:r.info.render.frame,draws,second:{frames,renders,renderMs,passes}});},1000);
+              };
+              let finished=false;const done=()=>{if(finished)return;finished=true;window_();};
+              const wait=()=>r.info.render.frame>frame+1?done():requestAnimationFrame(wait);requestAnimationFrame(wait);
+              setTimeout(done,3000);})`).catch(String));
+          }, at * 1000));
+          const heapFrom = Number(option('--heap-sampling-from') ?? NaN);
+          let heapTimer = null;
+          // --heap-sampling-workers (with --heap-sampling-from): the same sampling in every worker isolate (the material band,
+          // liquid and inspection workers), from the same second or the worker's start if later, one profile per worker.
+          const heapSettings = {samplingInterval: 32768, ...(argv.includes('--heap-sampling-collected') ? {includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true} : {})};
+          const heapWorkers = new Map(), attachedWorkers = new Map(), sampleWorkers = Number.isFinite(heapFrom) && argv.includes('--heap-sampling-workers');
+          const sampleWorker = (id, info) => wc.debugger.sendCommand('HeapProfiler.enable', {}, id)
+            .then(() => wc.debugger.sendCommand('HeapProfiler.startSampling', heapSettings, id))
+            .then(() => heapWorkers.set(id, {url: info.url, type: info.type, startedAt: Date.now()})).catch(() => null);
+          if (sampleWorkers) {
+            wc.debugger.on('message', (_, method, params) => {
+              if (method === 'Target.attachedToTarget') {
+                attachedWorkers.set(params.sessionId, params.targetInfo);
+                if (heapTimer === 'started') void sampleWorker(params.sessionId, params.targetInfo);
+              }
+              if (method === 'Target.detachedFromTarget') { attachedWorkers.delete(params.sessionId); heapWorkers.delete(params.sessionId); }
+            });
+            await wc.debugger.sendCommand('Target.setAutoAttach', {autoAttach: true, waitForDebuggerOnStart: false, flatten: true});
+          }
+          if (Number.isFinite(heapFrom)) heapTimer = setTimeout(() => {
+            heapTimer = 'started';
+            if (sampleWorkers) for (const [id, info] of attachedWorkers) void sampleWorker(id, info);
+            void wc.debugger.sendCommand('HeapProfiler.enable').then(() => wc.debugger.sendCommand('HeapProfiler.startSampling',
+              heapSettings)).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
+              .catch(error => { report.heapSampling = {error: String(error)}; });
+          }, heapFrom * 1000);
+          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
+            ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
+            durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
+            opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
+            // The bleeding step's vessel candidates from the scene (read only, before the session clock starts).
+            sceneVessels: mixedSession ? (() => { try { return JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
+              ['-m', 'resectionlab.physics_vessel_targets', source], {encoding: 'utf8', timeout: 120000})); } catch { return []; } })() : [],
+            heapUsage: () => wc.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null),
+            resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
+            heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
+            launch: {toRunningS: report.launchToRunningS}, persist: partial => { report.sandboxSession = slim(partial); persist(); }});
+          if (video) {
+            video.stop = true; await video.done;
+            const f = video.frames;
+            report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0, intervalMs: video.intervalMs,
+              missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
+          }
+          if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});
+          if (censusAt.length) { censusTimers.forEach(clearTimeout); fs.writeFileSync(path.join(output, 'draw-census.json'), JSON.stringify(census)); }
+          if (dumpAt.length) {
+            dumpTimers.forEach(clearTimeout);
+            fs.writeFileSync(path.join(output, 'memory-dumps.json'), JSON.stringify(dumpRows));
+            await require('electron').contentTracing.stopRecording(path.join(output, 'memory-trace.json')).catch(() => null);
+          }
+          if (heapTimer === 'started' && report.heapSampling?.startedRenderer) {
+            const {profile} = await wc.debugger.sendCommand('HeapProfiler.stopSampling');
+            fs.writeFileSync(path.join(output, 'session.heapprofile'), JSON.stringify(profile));
+            const workerProfiles = [];
+            for (const [id, w] of heapWorkers) {
+              const result = await wc.debugger.sendCommand('HeapProfiler.stopSampling', {}, id).catch(String);
+              if (typeof result === 'string' || !result?.profile) { workerProfiles.push({...w, error: result}); continue; }
+              const file = `worker-${workerProfiles.length}.heapprofile`;
+              fs.writeFileSync(path.join(output, file), JSON.stringify(result.profile));
+              workerProfiles.push({...w, file, seconds: (Date.now() - w.startedAt) / 1000});
+            }
+            if (sampleWorkers) report.heapSamplingWorkers = workerProfiles;
+            Object.assign(report.heapSampling, {stoppedRenderer: await js('performance.now()'), file: 'session.heapprofile'});
+          } else if (heapTimer && heapTimer !== 'started') clearTimeout(heapTimer);
+          const {rawTrace} = report.sandboxSession;
+          if (rawTrace?.latency) rawTrace.latency.relay = (rawTrace.latency.relay ?? []).concat(relay);
+          delete report.sandboxSession.rawTrace;
+          if (rawTrace) fs.writeFileSync(path.join(output, 'session-trace.json'), JSON.stringify(rawTrace));
+          // What `scripts/live_tick_profile.py --recorded` reads (G4d): the terminal summary of the episode, with its control trace
+          // (RESECTIONLAB_EPISODE_CONTROL_TRACE=1) and publication profile (RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1), in the fields the --episode session
+          // writes: `episode.ends[].summary`. A session has one episode per Reset, so `episode.ends` holds the last one (it starts from the prepared
+          // start, as a replay must); every episode's end is in `sandboxSession.ends`, and every control trace is also its own file, which the profiler
+          // accepts directly.
+          {
+            const ends = report.sandboxSession.ends ?? [];
+            const withTrace = ends.filter(e => e.summary?.controlTrace);
+            report.episode = {ends: ends.length ? [ends.at(-1)] : [], sessionEpisodes: ends.length,
+              note: 'the last episode of the Sandbox session; sandboxSession.ends holds every episode, control-trace-N.json each trace'};
+            withTrace.forEach((e, i) => fs.writeFileSync(path.join(output, `control-trace-${i + 1}.json`), JSON.stringify(e.summary.controlTrace)));
+            report.sandboxSession.controlTraceFiles = withTrace.map((e, i) => ({file: `control-trace-${i + 1}.json`, episodeId: e.episodeId, ticks: e.summary.controlTrace.ticks, status: e.summary.controlTrace.status}));
+          }
+          persist();
+        } else if (stillsPlan) {
+          const rows = report.sandboxStills = [];
+          await wait(() => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');const r=globalThis.__resectionlabEpisode;return s?.dataset.sandboxRun==='running'&&!!r&&!r.finished&&!!r.poses.newest})()`), 'Sandbox running', 300000);
+          await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")'), 'viewer settled', 180000);
+          const native = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r)return null;const f=r.fieldsView??{};
+            const body=f.fluidBodiesV2,w=f.vesselBleedingV1;
+            return {engine:r.log.started?.engine,revision:r.consumer?.revision,gravity:f.nativeWorldV1?.gravityRasUnit??null,
+              liquid:body?.bodies?.map(b=>({cells:b.cells.length,mm3:b.volumeMm3,level:b.levelMm,blood:b.bloodShare,settled:b.settled,inflow:b.bloodInflowCells?.length}))??null,
+              wounds:w?Object.values(w.wounds).map(x=>({id:x.id,rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null,
+              bodies:f.rigidBodies?Array.from(f.rigidBodies.keys).map((id,i)=>({id,at:Array.from(f.rigidBodies.rows.slice(13*i,13*i+3))})):null,
+              detached:f.detachedCells?.keys.length??0,deformed:f.deformation?Object.keys(f.deformation).length:0,
+              coagulated:f.coagulationV1?Array.from(f.coagulationV1.rows).filter(o=>o>=1).length:0,
+              hotCells:f.temperatureV1?f.temperatureV1.keys.length:0,
+              latency:r.meter?.summary?.()?.fieldToFrame??null}})()`);
+          for (const item of stillsPlan) {
+            await delay(item.waitMs ?? 0);
+            if (item.focus) await aim(item);
+            const f0 = await js('window.__episodeHarness?.frames??0'), t0 = wall();
+            await delay(2000);
+            const fps = ((await js('window.__episodeHarness?.frames??0')) - f0) / ((wall() - t0) / 1000);
+            const row = await shot(item.name);
+            rows.push({...row, plan: item, fps, memory: liveRender.sampleMemory(app, sidecar.pids()), native: await native(),
+              load: os.loadavg()});
+            persist();
+          }
+          report.sandboxStillsEpisode = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?{engine:r.log.started?.engine,meter:r.meter?.summary?.()??null}:null})()`);
+        } else if (accessCheck) {
+          report.sandboxAccess = await require('./live-episode-session.cjs').sandboxAccess({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], stage: accessCheck,
+            options: option('--access-options') ? JSON.parse(option('--access-options').startsWith('@') ? fs.readFileSync(option('--access-options').slice(1), 'utf8') : option('--access-options')) : {}});
+        } else if (bringCheck) {
+          report.sandboxBring = await require('./live-episode-session.cjs').sandboxBring({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], world: bringCheck});
+        } else if (usabilityMode) {
+          report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,
+            ipcRows: () => report.ipc, log: (...a) => console.log(...a), size: [width, height]});
+        } else {
+          report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
+            ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
+        }
+        persist();
+      } else if (episodeMode) {
         if(tipCamera!==null){
           const initial=await tools();
           if(initial.right?.position)report.camera=await aim({focus:initial.right.position,fieldMm:tipCamera,
@@ -2232,6 +2531,29 @@ app.on('browser-window-created', (_, win) => {
           gripNeutralized: grip.grip.neutralized,
           allSentStatesFenced: grip.delivery.sent > 0 && grip.delivery.sent === grip.delivery.fenced};
         report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode && sessionMode) {
+        // The harness ran to its end. Whether the gates hold is the gate block's answer, not this run's exit code.
+        report.manipulationChecks = {sessionCompleted: !report.sandboxSession.error && report.sandboxSession.completed === true,
+          gatesEvaluated: Array.isArray(report.sandboxSession.gates) && report.sandboxSession.gates.length > 0,
+          // A cut that removed nothing, or a step that was blocked, fails the run and not only its row.
+          stepsDone: Object.values(report.sandboxSession.steps ?? {}).every(step => step.ok !== false)};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode && stillsPlan) {
+        report.manipulationChecks = {stillsTaken: (report.sandboxStills ?? []).length === stillsPlan.length,
+          nativeEngine: report.sandboxStills?.every(r => r.native?.engine === 'native') ?? false};
+        report.passed &&= report.manipulationChecks.stillsTaken;
+      } else if (sandboxMode && accessCheck) {
+        report.manipulationChecks = {accessCheckCompleted: !report.sandboxAccess.error};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode && bringCheck) {
+        report.manipulationChecks = {bringCheckCompleted: !report.sandboxBring.error};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode && usabilityMode) {
+        report.manipulationChecks = {usabilityCompleted: !report.sandboxUsability.error};
+        report.passed &&= Object.values(report.manipulationChecks).every(Boolean);
+      } else if (sandboxMode) {
+        report.manipulationChecks = {...report.sandbox.checks, sessionCompleted: !report.sandbox.error};
+        report.passed &&= report.sandbox.passed === true;
       } else if (episodeMode) {
         const e = report.episode, m = e.measured;
         const acceptedGoal=(goal,slot)=>e.outcomes.some(o=>o.episodeId===m?.episodeId&&o.setSeq!==null&&o.goal===goal&&o.slot===slot&&o.outcomeClass==='accepted');

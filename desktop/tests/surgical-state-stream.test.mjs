@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {FieldStreamDecoder,decodePose,POSE_CONTACT,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
+import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,POSE_SPLIT,POSE_STOP,STOP_BODIES,half,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
   FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID} from '../src/surgical-state-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from '../src/surgical-view-delta.ts';
 
@@ -46,6 +46,39 @@ test('a POSE frame carries the engine pose bit for bit',()=>{
   assert.equal(pose.committedEpochMs,1700000000000.5);assert.equal(pose.startEpochMs,1699999999800.25);
 });
 
+test('a POSE record of layout revision 1 decodes unchanged and revision 2 adds each slot\'s reaction (O1)',()=>{
+  // The golden frame is revision 1 (no POSE_REACTION flag), as every recorded unit stream before December 21.
+  const old=decodePose(frames[2],true);
+  assert.equal(old.flags&POSE_REACTION,0);assert.equal('reactionN' in old.slots.right,false);
+  // Revision 2: the flag in the POSE word at 80 and an f32 at slot byte 108 (revision 1's zero padding); same size.
+  const bytes=frames[2].bytes.slice(),view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength),payload=view.getUint16(6,true);
+  view.setUint32(payload+80,view.getUint32(payload+80,true)|POSE_REACTION,true);
+  const slots=bytes[payload+47];
+  for(let i=0;i<slots;i++)view.setFloat32(payload+88+i*112+108,.0125*(i+1),true);
+  const pose=decodePose({...frames[2],bytes},true);
+  assert.equal(bytes.byteLength,frames[2].bytes.byteLength);
+  assert.deepEqual(Object.values(pose.slots).map(s=>s.reactionN),Array.from({length:slots},(_,i)=>Math.fround(.0125*(i+1))));
+  assert.deepEqual({...pose.slots.right,reactionN:undefined},{...old.slots.right,reactionN:undefined});
+  assert.equal('placedReactionN' in pose.slots.right,false);
+  // Revision 3: under POSE_SPLIT bytes 106-111 of a slot are three half floats (soft reaction, stop force, placed load);
+  // same size, POSE_REACTION clear (a revision 2 decoder ignores them), reactionN derived.
+  view.setUint32(payload+80,(view.getUint32(payload+80,true)|POSE_SPLIT)&~POSE_REACTION,true);
+  view.setUint16(payload+88+106,0x2266,true);view.setUint16(payload+88+108,0x4100,true);view.setUint16(payload+88+110,0x3a66,true);
+  const placed=decodePose({...frames[2],bytes},true),first=Object.values(placed.slots)[0];
+  assert.deepEqual([first.softReactionN,first.stopForceN,first.placedReactionN,first.reactionN],[half(0x2266),2.5,half(0x3a66),2.5]);
+  assert.ok(Math.abs(first.softReactionN-.0125)<1e-5&&Math.abs(first.placedReactionN-.8)<1e-3);
+  // Revision 4: under POSE_STOP the unused end of a slot's name (bytes 8-13) is the stiff contacts' force and what stops the tool; a record
+  // without the flag, with or without those bytes, reads as before.
+  view.setUint16(payload+88+8,0x3e00,true);bytes[payload+88+10]=STOP_BODIES.indexOf('bone');bytes[payload+88+11]=STOP_BODIES.indexOf('vein');bytes[payload+88+13]=STOP_BODIES.indexOf('otherInstrument');
+  assert.deepEqual(decodePose({...frames[2],bytes},true).slots,placed.slots);
+  view.setUint32(payload+80,view.getUint32(payload+80,true)|POSE_STOP,true);
+  const stops=decodePose({...frames[2],bytes},true).slots;
+  assert.deepEqual(Object.values(stops)[0],{...first,stiffForceN:1.5,stopTip:'bone',stopShaft:'vein',instrumentTip:null,instrumentShaft:'otherInstrument'});assert.deepEqual(Object.keys(stops),Object.keys(placed.slots));
+  view.setUint16(payload+88+8,0x7e00,true);assert.equal(Object.values(decodePose({...frames[2],bytes},true).slots)[0].stiffForceN,null,'UNKNOWN');
+  bytes[payload+88+10]=200;assert.equal(Object.values(decodePose({...frames[2],bytes},true).slots)[0].stopTip,undefined,'an unknown code is not nothing');
+  assert.equal(half(0x3c00),1);assert.equal(half(0),0);assert.equal(half(0x0001),2**-24);
+});
+
 test('typed field records edit one persistent buffer per field in place, by range and by key',()=>{
   const decoder=new FieldStreamDecoder();
   const first=decoder.decode(frames[0]);
@@ -62,6 +95,22 @@ test('typed field records edit one persistent buffer per field in place, by rang
   assert.equal(pial.data,storage);                                      // ... edited in its own storage
   assert.equal(pial.revision,2);
   assert.deepEqual(Array.from(decoder.buffers.get(FIELD_REMOVED).keys),[3,5,8]);
+});
+
+test('keyed replacements allocate only the live rows and preserve their acknowledged base',()=>{
+  const field=FIELD_DEFORMATION,width=3;
+  const base=applyRecord(undefined,{field,width,op:RECORD_FULL,revision:1,base:0,rows:2,
+    keys:Int32Array.of(4,9),data:Float64Array.of(1,2,3,4,5,6)});
+  const edit={field,width,op:RECORD_KEYED,revision:2,base:1,rows:2,keys:Int32Array.of(4,8),
+    data:Float64Array.of(9,8,7,6,5,4),deleted:Int32Array.of(9)};
+  const next=applyRecord({...base},edit);
+  assert.deepEqual(next.keys,edit.keys);
+  assert.deepEqual(next.data,edit.data);
+  assert.equal(next.keys.buffer.byteLength,8);
+  assert.equal(next.data.buffer.byteLength,48);
+  assert.deepEqual(base.keys,Int32Array.of(4,9));
+  assert.deepEqual(base.data.subarray(0,6),Float64Array.of(1,2,3,4,5,6));
+  for(const rows of [1,3,0xffffffff])assert.throws(()=>applyRecord({...base},{...edit,rows}),/record key count/);
 });
 
 test('coalesced records equal applying them in order (union of ranges or keys, latest rows)',()=>{

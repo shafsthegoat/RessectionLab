@@ -1,0 +1,502 @@
+// The Sandbox mode of Rehearse (src/sandbox.ts): which worlds open, what an exchange waits for, the status line, the
+// retained baseline and, above all, the order of every transition: a hand input always ends before the engine is asked
+// to pause, reset or end, so no instrument stays energised and no steering goal outlives its state.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import test from 'node:test';
+import {exchangeBlock,isSandboxStart,plainReason,plannedOpeningSite,sandboxEntryWorld,sandboxStartInfo,sandboxWorldOptions,workingPoint,keepEngineFault,matchesResetBaseline,retryAfterEngineExit,sandboxEngineStopped,SandboxLifecycle,sandboxBaselineOf,sandboxHotkey,sandboxStatus,sandboxWorld,withinMs} from '../src/sandbox.ts';
+
+const world=patch=>sandboxWorld({hasCase:true,viewingPrepared:false,studyBound:false,opening:false,notCached:false,savedPackage:false,...patch});
+
+test('a prepared start opens; every other case says what is missing and offers Plan only for a study',()=>{
+  assert.equal(world({viewingPrepared:true}).kind,'ready');
+  assert.equal(world({hasCase:false}).reason,'no-case');
+  assert.equal(world({studyBound:true,notCached:true}).offersPlan,true);
+  assert.match(world({studyBound:true,notCached:true}).message,/Prepare it for rehearsal in Plan/);
+  assert.equal(world({studyBound:true}).kind,'opening');
+  assert.equal(world({opening:true}).kind,'opening');
+  const saved=world({savedPackage:true});
+  assert.equal(saved.reason,'saved-package');assert.equal(saved.offersPlan,false);
+  assert.match(saved.message,/prepared starts only/);
+  assert.equal(world({}).reason,'no-prepared-start');
+});
+
+test('an exchange names what blocks it instead of failing silently',()=>{
+  assert.equal(exchangeBlock({inserted:false,active:false},{grip:false,held:false}),null);
+  assert.match(exchangeBlock({inserted:true,active:false},{grip:false,held:false}),/withdraw it/);
+  assert.match(exchangeBlock({inserted:true,active:true},{grip:false,held:true}),/deactivate it, release the held tissue, withdraw it/);
+  assert.match(exchangeBlock({inserted:false,active:false},{grip:true,held:false}),/release the held tissue/);
+  assert.match(exchangeBlock(undefined,undefined),/unavailable/);
+});
+
+test('hotkeys belong to the Sandbox only when no field owns the key',()=>{
+  const key=(code,extra={})=>({code,ctrlKey:false,metaKey:false,altKey:false,repeat:false,target:{tagName:'DIV'},...extra});
+  assert.equal(sandboxHotkey(key('KeyM')),'mode');
+  assert.equal(sandboxHotkey(key('KeyK')),'pause');
+  assert.equal(sandboxHotkey(key('KeyI')),'inspect');
+  assert.equal(sandboxHotkey(key('KeyL')),'letGo');
+  assert.equal(sandboxHotkey(key('KeyL',{repeat:true})),null);
+  assert.equal(sandboxHotkey(key('KeyL',{target:{tagName:'input'}})),null);
+  assert.equal(sandboxHotkey(key('KeyI',{target:{tagName:'INPUT'}})),null);
+  assert.equal(sandboxHotkey(key('KeyM',{metaKey:true})),null);
+  assert.equal(sandboxHotkey(key('KeyK',{repeat:true})),null);
+  assert.equal(sandboxHotkey(key('KeyK',{target:{tagName:'SELECT'}})),null);
+  assert.equal(sandboxHotkey(key('KeyK',{target:{tagName:'input'}})),null);
+  for(const steering of ['Space','KeyW','KeyS','KeyQ','KeyE','KeyP','KeyG','Escape','ArrowUp'])assert.equal(sandboxHotkey(key(steering)),null,steering);
+});
+
+test('the status line follows the engine state and is honest about time',()=>{
+  const status=(episode,over={})=>sandboxStatus({episode,intent:'run',pausing:false,resetting:false,ending:false,...over});
+  assert.deepEqual(status(null),{run:'starting',text:'Starting…',clock:null});
+  assert.equal(status({paused:false,behind:false,simulatedS:12.34}).text,'Running · real time');
+  assert.equal(status({behind:false},{started:{}}).text,'Running · real time · Python engine');
+  assert.equal(status({paused:true,behind:false},{started:{engine:'native'}}).text,'Paused · C++ engine');
+  assert.equal(status({paused:false,behind:false,simulatedS:12.34}).clock,'12.3 s simulated');
+  assert.equal(status({paused:false,behind:true,simulatedS:1}).text,'Running · slower than real time');
+  assert.equal(status({paused:true,behind:false,simulatedS:3}).run,'paused');
+  assert.equal(status({paused:false,behind:false,simulatedS:3},{pausing:true}).run,'pausing');
+  assert.equal(status({paused:false,behind:false,simulatedS:3},{pausing:true}).text,'Pausing…');
+  assert.equal(status(null,{intent:'paused'}).text,'Paused','a stopped episode reads simply Paused');
+  assert.equal(status(null,{intent:'paused',clockS:41.26}).clock,'41.3 s simulated','and keeps the session clock');
+  assert.equal(status({paused:true,behind:false,simulatedS:2},{clockS:41.26}).clock,'41.3 s simulated','the session clock wins over the episode clock');
+  assert.equal(status(null,{resetting:true}).text,'Resetting…');
+  assert.equal(status({paused:false,behind:false,simulatedS:3},{resetting:true}).clock,null);
+  assert.equal(status({paused:false,behind:false,simulatedS:null}).clock,null);
+});
+
+const prepared=(episodeId,over={})=>({caseHash:'case',branchId:episodeId,position:7,readOnly:false,
+  practiceEpisode:{episodeId,parent:{checkpointSeal:'seal',branchId:'main',position:7,stateId:'start'}},
+  savedStateResume:{replayVerified:false,episodeId,position:7,stateId:'start',sourceBranchId:'main'},
+  practiceMetrics:{originalTargetVolumeMm3:12,nonTargetBrainRemovedMm3:0},view:{stateId:'start'},...over});
+
+test('a reset reply must be the retained start under a new episode id',()=>{
+  const baseline=sandboxBaselineOf(prepared('episode-1'));
+  assert.deepEqual(baseline,{caseHash:'case',stateId:'start',position:7,checkpointSeal:'seal',originalTargetVolumeMm3:12});
+  assert.equal(sandboxBaselineOf({...prepared('e'),savedStateResume:undefined}),null);
+  assert.equal(sandboxBaselineOf(prepared('e',{savedStateResume:{replayVerified:true}})),null);
+  assert.equal(matchesResetBaseline(baseline,'episode-1',prepared('episode-2')),true);
+  assert.equal(matchesResetBaseline(baseline,'episode-1',prepared('episode-1')),false,'the same episode id is not a reset');
+  assert.equal(matchesResetBaseline(baseline,'episode-1',prepared('episode-2',{view:{stateId:'later'}})),false,'a different state id');
+  assert.equal(matchesResetBaseline(baseline,'episode-1',prepared('episode-2',{position:9})),false);
+  assert.equal(matchesResetBaseline(baseline,'episode-1',prepared('episode-2',{caseHash:'other'})),false);
+  assert.equal(matchesResetBaseline(baseline,'episode-1',prepared('episode-2',{practiceMetrics:{originalTargetVolumeMm3:99}})),false,'another target');
+  assert.equal(matchesResetBaseline(baseline,'episode-1',{...prepared('episode-2'),practiceEpisode:{...prepared('episode-2').practiceEpisode,parent:{checkpointSeal:'x'}}}),false);
+  assert.equal(matchesResetBaseline(baseline,'episode-1',prepared('episode-2',{readOnly:true})),false);
+});
+
+// A port that records the order of what the lifecycle asks of the hook and the engine.
+function port({running=true,resetOk=true}={}){
+  const calls=[];
+  const out={calls,
+    endHands:reason=>calls.push('endHands:'+reason),
+    pauseEngine:()=>{calls.push('pause');return running;},
+    resumeEngine:()=>{calls.push('resume');return running;},
+    discardAndStop:async reason=>{calls.push('stop:'+reason);},
+    resetToBaseline:async()=>{calls.push('reset');return resetOk;},
+    startIdle:()=>{calls.push('startIdle');return true;}};
+  return out;
+}
+
+test('pause, leaving the tab and navigate end the hands before anything else',()=>{
+  for(const [name,act,expected] of [
+    ['pause',l=>l.pause(),['endHands:Paused.','pause']],
+    ['leave the tab',l=>l.leave(),['endHands:Left the Sandbox.','pause']],
+    ['navigate',l=>l.navigate(),['endHands:Navigate mode.']],
+    ['exchange',l=>l.exchange('left'),['endHands:Exchange left.']]]){
+    const p=port(),lifecycle=new SandboxLifecycle(p);
+    act(lifecycle);
+    assert.deepEqual(p.calls,expected,name);
+  }
+});
+
+test('resume asks the engine, and starts a fresh idle episode when none is running',()=>{
+  let p=port(),lifecycle=new SandboxLifecycle(p);
+  assert.equal(lifecycle.resume(),true);assert.deepEqual(p.calls,['resume']);
+  p=port({running:false});lifecycle=new SandboxLifecycle(p);
+  assert.equal(lifecycle.resume(),true);assert.deepEqual(p.calls,['resume','startIdle']);
+});
+
+test('reset ends the hands, stops the episode without inspecting it, restores the baseline, then runs idle again',async()=>{
+  const p=port(),lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.reset(),true);
+  assert.deepEqual(p.calls,['endHands:Reset.','stop:Reset.','reset','startIdle']);
+  // repeatedly, and while paused or with a goal active (the hands end first in every case)
+  assert.equal(await lifecycle.reset(),true);
+  assert.equal(await lifecycle.reset(),true);
+  assert.equal(p.calls.filter(c=>c==='reset').length,3);
+  assert.deepEqual(p.calls.filter(c=>c.startsWith('endHands')),['endHands:Reset.','endHands:Reset.','endHands:Reset.']);
+});
+
+test('a failed reset does not start an episode on a state it did not restore, and the lifecycle stays usable',async()=>{
+  const p=port({resetOk:false}),lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.reset(),false);
+  assert.ok(!p.calls.includes('startIdle'));
+  assert.equal(lifecycle.working,false);
+  assert.equal(await lifecycle.reset(),false);
+});
+
+test('transitions never overlap',async()=>{
+  const p=port();let release;
+  p.discardAndStop=()=>new Promise(resolve=>{release=resolve;});
+  const lifecycle=new SandboxLifecycle(p);
+  const first=lifecycle.reset();
+  assert.equal(lifecycle.working,true);
+  assert.equal(await lifecycle.reset(),false);
+  assert.equal(await lifecycle.end(),false);
+  release();
+  assert.equal(await first,true);
+  assert.equal(lifecycle.working,false);
+});
+
+test('ending the session returns the baseline and starts nothing',async()=>{
+  const p=port(),lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.end(),true);
+  assert.deepEqual(p.calls,['endHands:Sandbox ended.','stop:Sandbox ended.','reset']);
+});
+
+import {sandboxAutoStart} from '../src/sandbox.ts';
+const start=(over={})=>sandboxAutoStart({visible:true,intent:'run',running:false,resetting:false,ending:false,baselineRetained:true,lastEnd:null,restarts:[],now:100000,...over});
+
+test('the idle episode starts by itself once the prepared state is resumed and visible, with no goal',()=>{
+  assert.equal(start().start,true);
+  assert.equal(start({running:true}).start,false,'one episode at a time');
+  assert.equal(start({visible:false}).start,false,'a hidden Sandbox does not run');
+  assert.equal(start({intent:'paused'}).start,false,'the user paused');
+  assert.equal(start({resetting:true}).start,false);
+  assert.equal(start({ending:true}).start,false);
+  assert.equal(start({baselineRetained:false}).start,false,'no prepared start was resumed yet');
+});
+
+test('an episode that ends on its own (wall budget) restarts on the same state; a failed one or a loop does not',()=>{
+  assert.equal(start({lastEnd:{at:5000,clean:true}}).start,true);
+  assert.equal(start({lastEnd:{at:5000,clean:false}}).start,false,'a failed episode is shown, not retried');
+  const recent=[95000,96000,97000,98000];
+  assert.equal(start({lastEnd:{at:5000,clean:true},restarts:recent}).start,false,'four restarts in ten seconds');
+  assert.equal(start({lastEnd:{at:5000,clean:true},restarts:[50000,51000,52000,53000]}).start,true,'old restarts expire');
+  assert.deepEqual(start({lastEnd:{at:5000,clean:true},restarts:[50000,99000]}).restarts,[99000]);
+});
+
+// --- milestone A: a stable lifecycle -----------------------------------------------------------------------------------
+test('D1: a failed open, a stopped episode and a wait that never ends are stated, not shown as "Starting…"',async()=>{
+  assert.equal(world({studyBound:true,openFailed:true}).kind,'failed','the open failed: no more "Opening…"');
+  assert.equal(world({studyBound:true,openFailed:true,opening:true}).kind,'opening','a retry in flight is opening again');
+  const status=sandboxStatus({episode:null,intent:'run',pausing:false,resetting:false,ending:false,fault:true});
+  assert.deepEqual([status.run,status.text],['failed','Stopped']);
+  assert.equal(start({fault:true}).start,false,'a fault is not restarted behind the message');
+  await assert.rejects(withinMs(new Promise(()=>{}),20,'The reset state did not appear in time.'),/did not appear in time/);
+  assert.equal(await withinMs(Promise.resolve(7),1000,'late'),7);
+  const panel=readFileSync(new URL('../src/SandboxControls.tsx',import.meta.url),'utf8');
+  assert.match(panel,/role="alert" aria-label="Sandbox problem"/);
+  assert.match(panel,/>Retry<\/button>/);assert.match(panel,/>Leave Sandbox<\/button>/);
+});
+
+test('D2: one owner holds the transition for the session; a second request is refused or coalesced, never concurrent',async()=>{
+  const p=port();let release;
+  p.discardAndStop=()=>new Promise(resolve=>{release=resolve;});
+  const lifecycle=new SandboxLifecycle(p);
+  const first=lifecycle.reset();
+  lifecycle.bind(port());   // a render rebinds the closures; it must not drop the transition
+  assert.equal(lifecycle.working,true);
+  p.calls.length=0;
+  assert.equal(lifecycle.resume(),false);assert.equal(lifecycle.exchange('left'),false);assert.equal(lifecycle.bring('left'),false);assert.equal(lifecycle.navigate(),false);
+  assert.equal(await lifecycle.end(),false);assert.equal(await lifecycle.reset(),false);
+  assert.equal(lifecycle.pause(),true,'a pause or leaving the tab meanwhile is coalesced');
+  assert.deepEqual(p.calls,[],'nothing reached the engine');
+  release();
+  assert.equal(await first,true);
+  assert.ok(!p.calls.includes('startIdle'),'the reset finishes paused: no idle episode behind the user\'s pause');
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
+  assert.doesNotMatch(hook,/lifecycle\.current=new SandboxLifecycle/,'not recreated in the render');
+  assert.match(hook,/lifecycle\.current\?\?=new SandboxLifecycle\(/);
+});
+
+test('D3: ending needs the episode stopped and the prepared start restored, and says why when it cannot',async()=>{
+  let p=port({resetOk:false}),lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.end(),false);
+  assert.equal(lifecycle.failure.step,'restore');
+  p=port();p.discardAndStop=async()=>false;lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.end(),false);
+  assert.equal(lifecycle.failure.step,'stop');assert.ok(!p.calls.includes('reset'),'nothing is restored under a running episode');
+  assert.equal(lifecycle.working,false,'Retry can run again');
+  p=port();lifecycle=new SandboxLifecycle(p);
+  assert.equal(await lifecycle.end(),true);assert.equal(lifecycle.failure,null);
+  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+  const end=app.slice(app.indexOf('async function endSandboxForRehearse'),app.indexOf('async function leaveSandboxDiscarding'));
+  assert.ok(end.indexOf('if (why)')>0&&end.indexOf('if (why)')<end.indexOf('setSandbox(false)'),'Rehearse only after a successful end');
+  assert.match(app,/Leave anyway \(discard the Sandbox session\)/);
+  assert.match(app,/await api!\.sandboxReopen!\(/,'the case is loaded again');
+});
+
+test('D4: a reset that fails anywhere ends in a stated failure, with nothing left running and Retry possible',async()=>{
+  for(const [name,patch,step] of [['refused',{resetToBaseline:async()=>{throw new Error('PRACTICE_BASELINE_MISSING');}},'restore'],
+    ['display never installs',{resetToBaseline:async()=>{throw new Error('The reset state could not be displayed.');}},'restore'],
+    ['old episode would not stop',{discardAndStop:async()=>false},'stop'],
+    ['idle episode will not start',{startIdle:()=>false},'start']]){
+    const p={...port(),...patch},lifecycle=new SandboxLifecycle(p);
+    assert.equal(await lifecycle.reset(),false,name);
+    assert.equal(lifecycle.failure.step,step,name);
+    assert.equal(lifecycle.working,false,name+': not stuck');
+  }
+  const lifecycle=new SandboxLifecycle({...port(),resetToBaseline:async()=>{throw new Error('The reset returned no state.');}});
+  await lifecycle.reset();
+  assert.match(lifecycle.failure.message,/returned no state/,'the engine\'s words reach the panel');
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
+  assert.match(hook,/leaveEpisode\('Display failed\.'\);installing\.current\?\.settle\(false\)/,'a display that fails settles the waiting reset');
+  assert.match(hook,/setFault\(null\);installing\.current\?\.settle\(false\);installing\.current=null;lifecycle\.current=null;/,'a new source drops the session\'s transition');
+});
+
+test('D5: a pause, reset or end moves the epoch, so a bring or tool change begun before it sends nothing more',async()=>{
+  const lifecycle=new SandboxLifecycle(port());
+  const at=lifecycle.epoch;
+  lifecycle.navigate();lifecycle.exchange('left');assert.equal(lifecycle.epoch,at,'ending hand inputs does not end a sequence');
+  lifecycle.pause();assert.equal(lifecycle.epoch,at+1);
+  await lifecycle.reset();assert.equal(lifecycle.epoch,at+2);
+  await lifecycle.end();assert.equal(lifecycle.epoch,at+3);
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8');
+  assert.match(hook,/if\(stale\(\)\|\|episode\.current!==owner\|\|owner\.run\.paused\)\{resolve\(\{ok:false,status:'cancelled',reason:null\}\);return;\}/);
+  assert.match(hook,/if\(!fromLifecycle&&lifecycle\.current\?\.working\)return null;/,'no episode starts under a reset or end');
+});
+
+test('an engine exit is its own fault with its own words; no later failure replaces it',()=>{
+  assert.equal(sandboxEngineStopped,'The research engine stopped. Retry restarts it and reopens the prepared field; what you did in this Sandbox session is lost.');
+  const engine={kind:'engine',message:sandboxEngineStopped},later={kind:'start',message:'The episode ended and its last state could not be shown.'};
+  assert.equal(keepEngineFault(engine,later),engine);
+  assert.equal(keepEngineFault(null,later),later);
+  assert.equal(keepEngineFault(engine,null),null,'Retry clears it');
+  assert.equal(keepEngineFault(later,engine),engine);
+});
+
+test('Retry after an engine exit restarts the engine first, then reopens the prepared field; a restart that fails stops there',async()=>{
+  const steps=[];
+  assert.equal(await retryAfterEngineExit({restart:async()=>{steps.push('restart');},reopen:async()=>{steps.push('reopen');}}),null);
+  assert.deepEqual(steps,['restart','reopen']);
+  const failed=[];
+  const message=await retryAfterEngineExit({restart:async()=>{throw new Error('The local research engine keeps stopping (3 restarts within 60 seconds); restart RessectionLab to retry.');},reopen:async()=>{failed.push('reopen');}});
+  assert.match(message,/could not be restarted\. .*keeps stopping.*restart RessectionLab/);
+  assert.deepEqual(failed,[]);
+  const hook=readFileSync(new URL('../src/use-surgical.ts',import.meta.url),'utf8'),app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
+  assert.match(hook,/\.event==='engineStopped'&&current\.current\.sandbox!==false\)setFault\(\{kind:'engine',message:sandboxEngineStopped\}\)/,'the exit is shown at once');
+  assert.match(app,/retryAfterEngineExit\(\{restart: \(\) => api!\.ping\(\), reopen: reopenForSandbox\}\)/);
+});
+
+const intactMetadata={integrated_rehearsal:{stage:'intact_opening_planned',label:'Intact head · opening planned, not performed · 0 opening actions',openingActions:0,
+  openingPlan:{performed:false,boneRadiusMm:24,duralMarginMm:7,pilotCenterRasMm:[-17,-6,102.5]}}};
+
+test('both starts are Sandbox starts; an intact head names what is planned and not done, never opened',()=>{
+  assert.equal(isSandboxStart(intactMetadata),true);
+  assert.equal(isSandboxStart({integrated_rehearsal:{stage:'prepared_exposure_assumed'}}),true);
+  assert.equal(isSandboxStart({integrated_rehearsal:{stage:'conditional_post_scalp_exposure'}}),false);
+  const info=sandboxStartInfo(intactMetadata);
+  assert.equal(info.kind,'intact');assert.equal(info.label,'Intact head · opening planned, not performed · 0 opening actions');
+  assert.match(info.planLine,/^Planned, not done: scalp incision, burr hole, bone flap and dural opening \(bone flap Ø 48 mm, dural margin 7 mm\)\. .*UNKNOWN/);
+  assert.doesNotMatch(info.label+' '+info.planLine,/\bopened\b/);
+  assert.equal(sandboxStartInfo({integrated_rehearsal:{stage:'prepared_exposure_assumed'}}).planLine,null);
+  assert.equal(sandboxStartInfo({}),null);
+});
+
+test('the World switch is offered only with a sibling, intact first, and entering opens the intact world',()=>{
+  assert.deepEqual(sandboxWorldOptions('prepared',[]),[]);
+  assert.deepEqual(sandboxWorldOptions(null,['intact']),[]);
+  assert.deepEqual(sandboxWorldOptions('prepared',['intact']).map(o=>[o.id,o.label,o.current]),[['intact','Intact head',false],['prepared','Prepared exposure (assumed)',true]]);
+  assert.equal(sandboxEntryWorld('prepared',['intact']),'intact');
+  assert.equal(sandboxEntryWorld('intact',['prepared']),null);
+  assert.equal(sandboxEntryWorld('prepared',[]),null);
+});
+
+test('an opening tool that stopped on an intact head says which layer is in the way',()=>{
+  assert.equal(plainReason('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED'),'the scalp incision is not complete here');
+  assert.equal(plainReason('Incise scalp around the calvarial contour: unexpected partial: OPERATIVE_INTRACRANIAL_ACCESS_CLOSED'),'the scalp incision is not complete here');
+  assert.equal(plainReason('OPERATIVE_SKULL_COVERED'),'the skull is still covered by scalp');
+  assert.equal(plainReason('OPERATIVE_BODY_STILL_ATTACHED'),'this flap is still attached');
+  assert.equal(plainReason('SOME_NEW_CODE'),'some new code');
+});
+
+test('F on an intact head with no pointer or tip goes to the planned opening on the scalp, before the parked hand',()=>{
+  const surface=(from,axis)=>[from[0]+axis[0]*28,from[1]+axis[1]*28,from[2]+axis[2]*28];
+  const site=plannedOpeningSite({pilotCenterRasMm:[0,0,100]},[0,0,1],surface);
+  assert.deepEqual(site,[0,0,102]);
+  assert.equal(plannedOpeningSite({pilotCenterRasMm:[0,0,100]},null,surface),null);
+  assert.equal(plannedOpeningSite({},[0,0,1],surface),null);
+  const parked={position:[50,0,150],quaternion:[0,0,0,1]};
+  assert.deepEqual(workingPoint({planned:site,site:parked}),{point:[0,0,102],source:'planned-opening'});
+  assert.equal(workingPoint({planned:site,pointer:[1,2,3],site:parked}).source,'pointer');
+  assert.equal(workingPoint({planned:null,site:parked}).source,'prepared-site');
+});
+
+test('sibling Sandbox worlds are found through their receipts beside the open start, the same patient and plan only',async()=>{
+  const {mkdtempSync,mkdirSync,writeFileSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+  const {createRequire}=await import('node:module');const {findWorlds}=createRequire(import.meta.url)('../electron/sandbox-worlds.cjs');
+  const root=mkdtempSync(join(tmpdir(),'worlds-'));
+  const make=(name,receipt,files)=>{mkdirSync(join(root,name));writeFileSync(join(root,name,'prepared-start.json'),JSON.stringify({schema:'resectionlab.prepared-start.v1',configurationDigest:'sha256:c',...receipt}));for(const f of files)writeFileSync(join(root,name,f),'x');};
+  make('ptnt1-corridor',{},['cusa-standoff.ressectionlab','editable-start.ressectionlab']);
+  make('ptnt1-intact',{kind:'intact',stage:'intact_opening_planned'},['intact-start.ressectionlab','editable-start.ressectionlab']);
+  make('ptnt2-intact',{kind:'intact'},['intact-start.ressectionlab']);
+  make('ptnt1-other-plan',{kind:'intact',configurationDigest:'sha256:d'},['intact-start.ressectionlab']);
+  const found=await findWorlds(join(root,'ptnt1-corridor','cusa-standoff.ressectionlab'));
+  assert.equal(found.current,'prepared');assert.deepEqual(found.siblings.map(s=>[s.world,s.path.slice(root.length+1)]),[['intact',join('ptnt1-intact','intact-start.ressectionlab')]]);
+  assert.equal((await findWorlds(join(root,'ptnt1-intact','intact-start.ressectionlab'))).siblings[0].path.endsWith(join('ptnt1-corridor','cusa-standoff.ressectionlab')),true);
+  assert.equal(await findWorlds(join(root,'nowhere','x.ressectionlab')).catch(()=>null),null);
+});
+
+test('the hand card says what the tissue pushes back whenever the tool touches something (POSE revision 2, O1)',async()=>{
+  const {tissueText,newtons}=await import('../src/sandbox.ts');
+  assert.equal(tissueText(undefined,true),null);            // revision 1 stream: no field, nothing said
+  assert.equal(tissueText(0,false),null);                   // touching nothing
+  assert.equal(tissueText(.013,true),'tissue 0.01 N');
+  assert.equal(tissueText(.0057,true),'tissue 0.006 N');
+  assert.equal(tissueText(0,true),'tissue 0.000 N');        // touching, nothing pushing back yet
+  assert.equal(tissueText(4.2,false),'tissue 4.2 N');
+  assert.equal(newtons(.1),'0.10 N');assert.equal(newtons(4),'4.0 N');
+});
+
+test('a placed instrument says what the engine has: its load, or no load and what it rests on (POSE revision 3, O1)',async()=>{
+  const {placedHoldText,PLACED_LOAD_THRESHOLD_N}=await import('../src/sandbox.ts');
+  // The x2 case: a brain retractor placed by G on a vein (stiff, no tissue loaded): placed reaction 2.3 mN.
+  assert.equal(placedHoldText('Brain retractor',.0023,false,'Vein'),'Brain retractor placed, resting on Vein · carrying no load');
+  assert.equal(placedHoldText('Brain retractor',0,true),'Brain retractor left in the field · carrying no load');
+  assert.equal(placedHoldText('Brain retractor',PLACED_LOAD_THRESHOLD_N/2,false),'Brain retractor placed · carrying no load');
+  // Loaded: holding, with the load as the tissue relaxes.
+  assert.equal(placedHoldText('Brain retractor',.8,false),'Holding tissue · 0.80 N · moving this hand takes it back');
+  assert.equal(placedHoldText('Brain retractor',PLACED_LOAD_THRESHOLD_N,false),'Holding tissue · 0.005 N · moving this hand takes it back','from 5 mN the user is told before moving it');
+  assert.equal(placedHoldText('Brain retractor',.35,true),'Brain retractor stays in the field holding tissue · 0.35 N');
+  // An older stream (no field): the earlier words.
+  assert.equal(placedHoldText('Brain retractor',undefined,true),'Brain retractor stays in the field holding tissue');
+  assert.equal(placedHoldText('Brain retractor',undefined,false),'Holding tissue');
+});
+
+test('the hand card says what stops the tool and what the tissue pushes back, split (POSE revision 3, O1)',async()=>{
+  const {handForceText,stoppedOnWords,workingSpaceText}=await import('../src/sandbox.ts');
+  const at=(what,part,kind='stiff')=>({what,part,kind,depthMm:.4});
+  assert.equal(stoppedOnWords([at('Cerebral cortex','tip','soft'),at('Vein','tip')]),'Vein at the tip','what does not give way comes first');
+  assert.equal(stoppedOnWords([at('Vein')]),'Vein');assert.equal(stoppedOnWords([]),null);assert.equal(stoppedOnWords(undefined),null);
+  assert.equal(stoppedOnWords([at('Vein','tip'),at('Tumour rim','tip','soft'),at('Skull cortical bone','shaft')]),'Vein at the tip and Skull cortical bone against the shaft');
+  assert.equal(stoppedOnWords([at('Vessel (angiography)','shaft')]),'Vessel (angiography) against the shaft');
+  // The working space at a resting tip: both readings and what limits the most directions.
+  const space=(volumeMm3,...limits)=>({defined:true,volumeMm3,directions:limits.map((names,i)=>({azimuthDeg:i*45,leanDeg:30,limit:names.map(what=>({what,part:'shaft'}))}))});
+  assert.equal(workingSpaceText(space(727.7,['Vein'],['Vein','Skull cortical bone'],[]),space(183.6,['Cerebral cortex'])),
+    'Working space at the tip 728 mm³, 184 mm³ without leaning on tissue · limited most by Vein');
+  assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space at the tip 400 mm³, none without leaning on tissue · nothing stiff limits a lean of up to 30°');
+  // A tool clear of everything about its tip has nothing to name, and the line says so (leans are tried to 80 degrees).
+  const open={defined:true,volumeMm3:11400,directions:[0,90,180,270].map(azimuthDeg=>({azimuthDeg,leanDeg:80,limit:[]}))};
+  assert.equal(workingSpaceText(open,open),'Working space at the tip 11400 mm³, 11400 mm³ without leaning on tissue · nothing limits a lean of up to 80°');
+  assert.equal(workingSpaceText({defined:false,blockedBy:[{what:'Vein',part:'tip'}]},{defined:false,blockedBy:[]}),'No working space at the tip: Vein at the tip');
+  assert.equal(workingSpaceText(undefined,undefined),null);
+  // A vessel the case declares an estimate is said to be one, wherever a card names it; bone is an estimate too and keeps its name.
+  const {estimatedWords}=await import('../src/sandbox.ts');
+  const layer=(name,kind,provenance='estimated')=>({name,kind,provenance}),refusal='Cannot cut here. a vessel blocks the cutter before it can reach tissue it can fragment. Point nearby and press F.';
+  const case_=[layer('Vein','vein'),layer('Artery','artery'),layer('Vessel (angiography)','artery'),layer('Skull cortical bone','skull')],said=estimatedWords(case_);
+  assert.equal(said(stoppedOnWords([at('Vein','tip'),at('Skull cortical bone','shaft')])),'estimated vein at the tip and Skull cortical bone against the shaft');
+  assert.equal(said(stoppedOnWords([at('Vessel (angiography)','shaft'),at('Artery','tip')])),'estimated artery at the tip and estimated vessel (angiography) against the shaft');
+  assert.equal(said(workingSpaceText(space(727.7,['Vein']),space(183.6,['Cerebral cortex']))),'Working space at the tip 728 mm³, 184 mm³ without leaning on tissue · limited most by estimated vein');
+  assert.equal(said('in the way: Vein (3 of 12 ways)'),'in the way: estimated vein (3 of 12 ways)');
+  assert.equal(said(refusal),'Cannot cut here. an estimated vessel blocks the cutter before it can reach tissue it can fragment. Point nearby and press F.');
+  // A supplied vessel is not called an estimate, and the refusal that names no vessel then says nothing about which it met.
+  const mixed=estimatedWords([...case_,layer('Sinus','sinus','source-provided')]);
+  assert.equal(mixed('Vein against the shaft, Sinus at the tip'),'estimated vein against the shaft, Sinus at the tip');
+  assert.equal(mixed(refusal),refusal);assert.equal(estimatedWords(undefined)(refusal),refusal);assert.equal(said(null),null);
+  const {cardDepthText}=await import('../src/sandbox.ts');
+  const touching={words:'Touching',atLimit:true};
+  assert.equal(cardDepthText(touching,'stopped on Vein at the tip · 10.0 N',true),'Touching · stopped on Vein at the tip · 10.0 N');
+  assert.equal(cardDepthText(touching,'tissue 0.07 N',false),'Touching · held at the contact limit · tissue 0.07 N');
+  assert.equal(cardDepthText({words:null,atLimit:false},null,false),null);
+  const unmeasured=why=>({defined:false,notMeasured:why});
+  assert.equal(workingSpaceText(unmeasured('budget'),unmeasured('budget')),'Working space not measured: it took too long here.');
+  assert.equal(workingSpaceText(unmeasured('input'),unmeasured('input')),'Working space not measured: a tool was used.');
+  assert.equal(workingSpaceText(space(400,[],[]),unmeasured('budget')),'Working space at the tip 400 mm³, not measured without leaning on tissue · nothing stiff limits a lean of up to 30°');
+  // A stiff stop: what it is stopped on and the force the stop balances; the soft reaction after it when worth saying.
+  assert.equal(handForceText({contact:true,softReactionN:.0004,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N');
+  assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N · tissue 0.01 N');
+  assert.equal(handForceText({contact:true,softReactionN:0,stopForceN:.8},null),'stopped on something stiff · 0.80 N');
+  // Soft contact alone: the tissue's reaction.
+  assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:0},null),'tissue 0.01 N');
+  assert.equal(handForceText({contact:false,softReactionN:0,stopForceN:0},null),null);
+  assert.equal(handForceText({contact:true,softReactionN:.0002,stopForceN:0},null),null,'a grazing touch says no force');
+  // With no stop force nothing is stopped: at the contact limit the card says what the hand is against, else the tissue's reaction.
+  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0002,stopForceN:0},'Vein against the shaft'),'in contact with Vein against the shaft');
+  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0007,stopForceN:.0002},null),'tissue 0.001 N');
+  // A revision 2 stream: its one reaction.
+  assert.equal(handForceText({contact:true,reactionN:.013},null),'tissue 0.01 N');
+});
+
+test('the tag beside the tip names what stops the tool as the card does, not only that a limit was reached',async()=>{
+  const {depthTag,depthWords,depthCue,handForceText}=await import('../src/sandbox.ts');
+  const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:null}),tag=(forces,on)=>depthTag(cue,depthWords(cue,forces,!!on).text,forces,on);
+  const vein={contact:true,contactLimited:true,softReactionN:.013,stopForceN:.85};
+  assert.equal(tag(vein,'Vein at the tip').text,'Stopped on Vein at the tip · 0.85 N');
+  assert.equal(handForceText(vein,'Vein at the tip'),'stopped on Vein at the tip · 0.85 N · tissue 0.01 N','the same words as the card');
+  assert.equal(tag({...vein,stopForceN:0},'Dura (assumed) against the shaft').text,'Held at the contact limit · in contact with Dura (assumed) against the shaft','a lean held by its turning is no stop');
+  assert.equal(tag(vein,null).text,'Stopped on something stiff · 0.85 N');
+  assert.equal(depthTag(depthCue({inserted:true,contact:false,aboveMm:9}),'9.0 mm above the surface',vein,'Vein against the shaft').state,'touching');
+  assert.equal(tag({contact:true,softReactionN:.004,stopForceN:0},null).text,'Touching','a soft touch is no stop: the depth words stay');
+  assert.equal(tag(undefined,'Vein').text,cue.text,'a stream without the split keeps the depth words');
+});
+
+test('a stop is said only when it carries force of its own: the tissue load is never worded as a stop',async()=>{
+  const {handForceText,depthTag,depthWords,depthCue}=await import('../src/sandbox.ts');
+  // The CUSA grazing something stiff (film of December 26): the hand's whole force is reported as the stop's, and it is the tissue's load.
+  const inside=depthCue({inserted:true,contact:true,aboveMm:-1.8,trustInside:true});
+  for(const [softReactionN,stopForceN,said] of [[.01,.01,'tissue 0.01 N'],[.0076,.0099,'tissue 0.008 N'],[.016,.0205,'tissue 0.02 N']]){
+    const h={contact:true,softReactionN,stopForceN};
+    assert.equal(handForceText(h,null),said);
+    assert.equal(handForceText(h,'Vein at the tip'),said,'a kept name does not make it a stop');
+    assert.equal(depthTag(inside,inside.text,h,'Vein at the tip').text,'1.8 mm past the drawn surface along the shaft');
+    assert.equal(depthWords(inside,h,false).text,'1.8 mm past the drawn surface along the shaft','nothing stops the hand, so the depth is still said');
+  }
+  assert.equal(handForceText({contact:true,softReactionN:.02,stopForceN:2.1},'Vein at the tip'),'stopped on Vein at the tip · 2.1 N · tissue 0.02 N');
+  assert.equal(depthTag(inside,inside.text,{contact:true,softReactionN:.02,stopForceN:2.1},null).text,'Stopped on something stiff · 2.1 N');
+});
+
+test('at the contact limit the words say the hand is held, with no distance to the surface ahead beside them',async()=>{
+  const {depthCue,depthWords,depthTag,cardDepthText}=await import('../src/sandbox.ts');
+  const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:6.8}),none={contact:true,contactLimited:true,softReactionN:0,stopForceN:0};
+  assert.equal(depthTag(cue,depthWords(cue,none,false).text,none,null).text,'Touching · held at the contact limit');
+  assert.equal(cardDepthText(cue,'tissue 0.01 N',false),'Touching · held at the contact limit · tissue 0.01 N');
+  assert.equal(cue.words,'Touching at the side · surface 6.8 mm ahead','without the limit, as before');
+  assert.equal(depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:-1,trustInside:true}).text,'1.0 mm past the drawn surface along the shaft · held at the contact limit');
+});
+
+test('the depth words defer to the engine forces: nothing is inside tissue on a stiff stop, and a soft touch is not a limit',async()=>{
+  const {depthWords,depthCue}=await import('../src/sandbox.ts');
+  const cue=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:-7.4,trustInside:true});
+  const said=(...args)=>{const {text,limited}=depthWords(...args);return {text,limited};};
+  assert.deepEqual(said(cue,{stopForceN:10,softReactionN:.02},true),{text:'Touching · held at the contact limit',limited:true});
+  const touch=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:null});
+  assert.deepEqual(said(touch,{stopForceN:0,softReactionN:.004},false),{text:'Touching',limited:false});
+  assert.deepEqual(said(touch,{stopForceN:0,softReactionN:.004},true),{text:touch.text,limited:true},'a turn held by something stiff is a limit');
+  assert.deepEqual(said(touch,{stopForceN:0,softReactionN:0},false),{text:touch.text,limited:true},'nothing soft pushes back: the flag stands');
+  assert.equal(depthWords(cue,{stopForceN:0,softReactionN:.02},false).text,'7.4 mm past the drawn surface along the shaft');
+  assert.equal(depthWords(touch,undefined,false).text,touch.text,'without forces the flag stands');
+});
+
+test('tissue loaded past what it bears is counted from injuryV1 and told to the hand that can have done it',async()=>{
+  const {overloadCells,overloadNotes,handCardModel}=await import('../src/sandbox.ts');
+  assert.equal(overloadCells(undefined),0);
+  assert.equal(overloadCells({rows:Uint32Array.of(256,0, 16,0, 272,1),width:2}),2,'cause 256 alone or with others');
+  const hand=(o)=>({inserted:true,contact:true,active:false,...o});
+  assert.deepEqual(overloadNotes({left:hand({contact:false}),right:hand({})}),[{slot:'right',text:'Pressed past the modelled tissue limit · injury recorded, nothing removed'}]);
+  assert.deepEqual(overloadNotes({left:hand({inserted:false,contact:false,placed:true}),right:hand({active:true})}).map(n=>n.slot),['left']);
+  const both=overloadNotes({left:hand({}),right:hand({})});
+  assert.deepEqual(both.map(n=>n.slot),['left','right']);
+  assert.match(both[0].text,/^A tool pressed past/,'the stream does not say which');
+  assert.deepEqual(overloadNotes({left:hand({inserted:false,contact:false}),right:hand({active:true})}).map(n=>n.slot),['right']);
+  const card=handCardModel({slot:'left',tool:'t',inserted:true,active:false,holding:null,progress:null,stopped:'s',depth:null,injury:both[0].text,effect:null,selected:false});
+  assert.deepEqual(card.lines.map(l=>l.kind),['stopped','injury'],'shown on the unselected hand too');
+});
+
+test('the depth tag beside the tip stays whole inside the field, however near the edge the tip is',async()=>{
+  const {depthChipPosition,depthChipBox,drawnTip}=await import('../src/sandbox.ts');
+  const field={left:300,right:780,top:90,bottom:690};
+  for(const tip of [[310,95],[775,685],[900,900],[0,0],[500,300]]){
+    const {x,y,before}=depthChipPosition(field,tip),left=before?x-depthChipBox.width:x;
+    assert.ok(left>=field.left&&left+depthChipBox.width<=field.right&&y>=field.top&&y+depthChipBox.height<=field.bottom,String(tip));
+  }
+  assert.deepEqual(depthChipPosition(field,[400,300]),{before:false,x:446,y:330},'down and to the right of the tip where there is room');
+  assert.deepEqual(depthChipPosition(field,[760,300]),{before:true,x:736,y:330},'its right edge stays by a tip near the right of the field');
+  // The tag follows its tool: none where the pane draws no tip.
+  const drawn=(ndc,shown=true)=>({ndc,drawn:shown});
+  assert.deepEqual(drawnTip(drawn([0,.5]),null,480,600),[240,150],'where the viewer drew the tip');
+  assert.equal(drawnTip(drawn([1.2,0]),[100,100],480,600),null,'the tool has left the pane, whatever a newer pose projects to');
+  assert.equal(drawnTip(drawn([0,0],false),[100,100],480,600),null,'not drawn');
+  assert.deepEqual(drawnTip(undefined,[100,100],480,600),[100,100],'a world that publishes no drawn tips');
+  assert.equal(drawnTip(undefined,[500,100],480,600),null);assert.equal(drawnTip(undefined,null,480,600),null);
+});

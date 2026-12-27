@@ -1,4 +1,4 @@
-"""Offer one explicit CPU SynthStrip attempt after a source-bound MPS OOM."""
+"""Offer one explicit CPU SynthStrip attempt after a source-bound GPU OOM."""
 
 import hashlib
 import json
@@ -10,11 +10,14 @@ import numpy as np
 
 from .anatomy_model_registry import model_environment
 from .patient_anatomy import digest, file_hash
+from .poc_models import GPU
 
 CPU_MODEL = "synthstrip-cpu"
 CPU_TIMEOUT_SECONDS = 600
 CPU_RETRY_STATUS = "retry_available"
-_MEMORY_ERROR = re.compile(rb"^RuntimeError: MPS backend out of memory \(.*max allowed: 6\.00 GiB\)", re.MULTILINE)
+_MEMORY_LIMIT = "6 GiB MPS" if GPU == "mps" else "CUDA"
+_MEMORY_ERROR = re.compile(rb"^RuntimeError: MPS backend out of memory \(.*max allowed: 6\.00 GiB\)" if GPU == "mps" else
+                           rb"^torch\.OutOfMemoryError: CUDA out of memory", re.MULTILINE)
 _ERROR_PREFIX = "RuntimeError: worker_exit_1; inspect "
 _MAX_EVIDENCE_BYTES = 5 * 1024**2
 
@@ -81,7 +84,7 @@ def _proof(c, source, mps, environment):
                 or record["input"]["shape"] != source["data"]["shape"]
                 or not np.allclose(record["input"]["affine_ras_mm"], source["affine"], atol=1e-5)
                 or record["status"] != "failed" or record["failure"] != "worker_exit_1"
-                or record["device"] != "mps" or identity["device"] != "mps"
+                or record["device"] != GPU or identity["device"] != GPU
                 or record["case"] != case or record["model_id"] != "synthstrip-main"
                 or identity["model_id"] != "synthstrip-main" or record["input"]["modality"] != modality
                 or identity["image_sha256"] != source["original"]["sha256"]
@@ -96,7 +99,7 @@ def _proof(c, source, mps, environment):
     except (OSError, TypeError, AttributeError, KeyError, ValueError):
         return None
     return {
-        "device": "mps", "failure": "mps_memory_budget_exceeded", "inputKey": mps["inputKey"],
+        "device": GPU, "failure": GPU + "_memory_budget_exceeded", "inputKey": mps["inputKey"],
         "source_sha256": source["original"]["sha256"], "receipt_sha256": hashlib.sha256(stored).hexdigest(),
         "log_sha256": hashlib.sha256(log_bytes).hexdigest(),
     }
@@ -136,13 +139,13 @@ def offer_cpu_retry(c, mps, receipts, stage_builder):
     }, receipts)
     if fallback["status"] == "ready" and fallback["id"] not in receipts:
         fallback.update(status=CPU_RETRY_STATUS,
-                        reason="One CPU attempt is available after the recorded 6 GiB MPS memory limit failure.")
+                        reason=f"One CPU attempt is available after the recorded {_MEMORY_LIMIT} memory limit failure.")
     elif fallback["status"] != "cached":
         fallback["retryable"] = False
         if fallback["status"] == "ready":
             fallback.update(status="failed", reason="The CPU retry has already been used for this study and source.")
-    mps.update(status="failed", retryable=False, device="mps", inputKey=receipt["inputKey"],
-               reason="MPS reached its 6 GiB allocation limit. The original attempt is retained.")
+    mps.update(status="failed", retryable=False, device=GPU, inputKey=receipt["inputKey"],
+               reason=f"The model reached the {_MEMORY_LIMIT} memory limit. The original attempt is retained.")
     return fallback
 
 
@@ -152,7 +155,7 @@ def reconstruct_cpu(c, stage, *, cancelled):
     source = c.series(stage["series_id"])
     path = c.path(source["original"]["path"])
     if file_hash(path) != stage["options"]["fallback_from"]["source_sha256"]:
-        raise ValueError("SynthStrip CPU input changed after the recorded MPS failure")
+        raise ValueError("SynthStrip CPU input changed after the recorded GPU failure")
     modality = "T1c" if source["modality"] == "T1CE" else source["modality"]
     result = run(path, "anatomy-" + digest(c.document["patient_id"])[:16], "synthstrip-main",
                  modality, device="cpu", timeout=CPU_TIMEOUT_SECONDS, cancelled=cancelled)

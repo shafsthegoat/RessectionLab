@@ -1,6 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
+const path=require('node:path');
 const {frozenCusaArgs,validateFrozenResult,validateMatchingRuntimeAdmission,loadFrozenWorkspace}=require('./frozen-cusa.cjs');
 const output='/repo/testcases/run/execution';
 const valid=()=>({status:'evaluated',optimizerUpdates:0,task:{role:'DEVELOPMENT'},
@@ -10,13 +11,13 @@ const valid=()=>({status:'evaluated',optimizerUpdates:0,task:{role:'DEVELOPMENT'
     deltaTargetMm3:10,deltaNonTargetMm3:2,admittedNonStopActions:1}});
 test('desktop runner invokes only frozen DEVELOPMENT inference with separate argv',()=>{
   const args=frozenCusaArgs({repo:'/repo',source:'/repo/a case',checkpoint:'/repo/model.pt',branchId:'access-a',output});
-  assert.deepEqual(args,['/repo/scripts/run_patient_cusa_learning.py','--source','/repo/a case',
+  assert.deepEqual(args,[path.join('/repo','scripts/run_patient_cusa_learning.py'),'--source','/repo/a case',
     '--branch','access-a','--source-role','DEVELOPMENT','--frozen-model','/repo/model.pt','--output',output]);
   assert.throws(()=>frozenCusaArgs({branchId:''}),/saved access/);
 });
 test('hierarchical execution uses the selected access method and its cold companion, without fitting',()=>{
   const args=frozenCusaArgs({repo:'/repo',source:'/repo/source',checkpoint:'/repo/model.pt',branchId:'axis0-access',output,kind:'sector'});
-  assert.deepEqual(args,['/repo/scripts/execute_patient_sector_policy.py','--source','/repo/source','--access-method','axis0-access','--source-role','DEVELOPMENT','--checkpoint','/repo/model.pt','--output',output,'--allow-matching-runtime']);
+  assert.deepEqual(args,[path.join('/repo','scripts/execute_patient_sector_policy.py'),'--source','/repo/source','--access-method','axis0-access','--source-role','DEVELOPMENT','--checkpoint','/repo/model.pt','--output',output,'--allow-matching-runtime']);
   assert.equal(args.includes('--fit'),false);
 });
 test('explicit archived runtime admission binds commit, checkpoint, loaded producer and executor',()=>{
@@ -31,12 +32,12 @@ test('explicit archived runtime admission binds commit, checkpoint, loaded produ
     files:{'scripts/execute_patient_sector_policy.py':exe}};
   const admission={schema:'resectionlab.frozen-matching-runtime-admission.v1',
     reason:'current_producer_differs_from_frozen_checkpoint',sourceArchiveSha256:archive,
-    gitCommit:commit,manifestSha256:manifestSha,runtimeSource:runtime,
-    canonicalTestcases:'/repo/testcases',checkpointPath:'/repo/model.pt',
+    gitCommit:commit,manifestSha256:manifestSha,runtimeSource:path.resolve(runtime),
+    canonicalTestcases:path.resolve('/repo/testcases'),checkpointPath:path.resolve('/repo/model.pt'),
     checkpointFileSha256:checkpointSha,checkpointActorSha256:actorSha,
     executorSourceSha256:exe,currentProducerIdentity:{changed:true},matchingProducerIdentity:producer};
   const receipt={producerIdentity:producer,executorSourceSha256:exe,
-    model:{path:'/repo/model.pt',fileSha256:checkpointSha,actorSha256:actorSha}};
+    model:{path:path.resolve('/repo/model.pt'),fileSha256:checkpointSha,actorSha256:actorSha}};
   const context={repo:'/repo',checkpoint:'/repo/model.pt',checkpointSha};
   assert.equal(validateMatchingRuntimeAdmission(admission,receipt,manifest,context).gitCommit,commit);
   for(const [badAdmission,badReceipt,badManifest] of [

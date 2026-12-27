@@ -66,8 +66,16 @@ def exposed_cortex(scene, start):
     return None
 
 
-def _ray_surface(origin, outward, triangles, trusted):
-    """Return the outermost supported, outward-facing hit of a line through the local surface."""
+SITE_DEPTH_MM = 8.
+
+
+def _site_offsets(pitch):
+    return sorted(((i, j) for i in range(-3, 4) for j in range(-3, 4)),
+                  key=lambda pair: np.linalg.norm(pitch[:2] * pair))
+
+
+def _ray_hits(origin, outward, triangles):
+    """Intersect one origin or one per triangle. Retain unsupported hits for occlusion."""
     edges = triangles[:, 1:] - triangles[:, :1]
     normals = np.cross(edges[:, 0], edges[:, 1])
     area = np.linalg.norm(normals, axis=1)
@@ -75,6 +83,8 @@ def _ray_surface(origin, outward, triangles, trusted):
     usable = np.flatnonzero(np.abs(projection) > 1e-10)
     if not len(usable):
         return None
+    if origin.ndim == 2:
+        origin = origin[usable]
     relative = origin - triangles[usable, 0]
     depth = -np.einsum('ij,ij->i', normals[usable], relative) / projection[usable]
     hit = origin + depth[:, None] * outward
@@ -90,11 +100,20 @@ def _ray_surface(origin, outward, triangles, trusted):
     inside = np.flatnonzero((u >= -1e-8) & (v >= -1e-8) & (u + v <= 1. + 1e-8))
     if not len(inside):
         return None
-    first = max(inside, key=lambda i: depth[i])
-    face = usable[first]
-    if not trusted[face] or projection[face] <= 0.:
+    faces = usable[inside]
+    return faces, depth[inside], hit[inside], normals[faces] / area[faces, None], projection[faces]
+
+
+def _ray_surface(origin, outward, triangles, trusted):
+    """Return the outermost supported, outward-facing hit of a line through the local surface."""
+    hits = _ray_hits(origin, outward, triangles)
+    if hits is None:
         return None
-    return hit[first], normals[face] / area[face]
+    faces, depth, points, normals, projection = hits
+    first = max(range(len(depth)), key=lambda i: depth[i])
+    if not trusted[faces[first]] or projection[first] <= 0.:
+        return None
+    return points[first], normals[first]
 
 
 def registered_sites(scene, landmarks=None, *, engine=None):
@@ -120,8 +139,7 @@ def registered_sites(scene, landmarks=None, *, engine=None):
     # Use source columns that actually belong to the authored dural flap.
     flap = set(zip(*np.unravel_index(opening, scene.shape)[:2]))
     origin = np.rint(scene.inverse[:3, :3] @ anchor + scene.inverse[:3, 3]).astype(int)
-    offsets = sorted(((i, j) for i in range(-3, 4) for j in range(-3, 4)),
-                     key=lambda pair: np.linalg.norm(pitch[:2] * pair))
+    offsets = _site_offsets(pitch)
     projection = pial._motion_result(engine, surface) if engine is not None else None
     bound = (projection.bound if isinstance(projection, pial._PackedMotion) else projection[3]
              if projection is not None else 0.)
@@ -129,7 +147,7 @@ def registered_sites(scene, landmarks=None, *, engine=None):
         if (origin[0] + i, origin[1] + j) not in flap:
             continue
         point = anchor + i * axes[:, 0] + j * axes[:, 1]
-        near = pial._candidates(surface.tree, point - outward * 8., point + outward * 8.,
+        near = pial._candidates(surface.tree, point - outward * SITE_DEPTH_MM, point + outward * SITE_DEPTH_MM,
                                 surface.extent + bound, 0.)
         if not len(near):
             continue
@@ -138,7 +156,7 @@ def registered_sites(scene, landmarks=None, *, engine=None):
         else:
             _, triangles, trusted = pial._cached_face_witnesses(engine, surface, projection, near, (), None, bound)
         site = _ray_surface(point, outward, triangles, trusted)
-        if site is not None and abs((site[0] - point) @ outward) <= 8.:
+        if site is not None and abs((site[0] - point) @ outward) <= SITE_DEPTH_MM:
             yield site
 
 

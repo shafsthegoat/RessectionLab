@@ -3,15 +3,21 @@ import type {SurgicalRegion,SurgicalView} from './surgical-types';
 import {rasAffine} from './viewer/coordinates.ts';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
 import {displacedBodies,partitionExposureSurfaces} from './viewer/exposureAnatomy.ts';
-import {registerModeledAnatomy} from './viewer/modeledAnatomy.ts';
+import type {ExposurePartition} from './viewer/exposureAnatomy.ts';
+import {LayeredChanges,nativeMask,withLayerFields} from './viewer/nativeMaskRows.ts';
+import {useReference} from './viewer/referencePaths.ts';
+import {modeledAnatomy,registerModeledAnatomy} from './viewer/modeledAnatomy.ts';
 import {acceptedVesselSurfaces,bindNativeVesselSurfaces,vesselGeometryToken} from './viewer/operativeVesselSurface.ts';
 import type {OperativeVesselSurface} from './viewer/operativeVesselSurface';
 
 type Layer=ViewerVolume['compartments'][number];
 type Base={surfaceReference:import('./viewer/engineImplicitSurface').EngineSurfaceReference;owner:Uint16Array;regions:SurgicalRegion[];originals:Array<{layer:Layer|undefined;labels:Uint8Array|Uint16Array|undefined}>;priority:Map<number,number>;
   vessels:ReturnType<typeof bindNativeVesselSurfaces>;vesselTopology:Map<string,{topology:string;surface:OperativeVesselSurface}>};
-type State={volume:ViewerVolume;overrides:Map<number,number>;differences:number[]};
-type Cache={mappingKey:string;base:Base;current:State;frames:Map<string,State>};
+type State={volume:ViewerVolume;overrides:ReadonlyMap<number,number>;differences:number[];from?:Pick<SurgicalView,'scene'|'removed'|'moved'|'operativeExposureV1'>;partition?:ExposurePartition};
+/** `ledger`: the removed and the moved cells of `state`, so that a follow-up state is read by its new removals only. */
+type Ledger={state:State;removed:Set<number>;moved:ReadonlySet<number>};
+type Cache={mappingKey:string;base:Base;current:State;frames:Map<string,State>;ledger?:Ledger};
+const emptyMask=new Uint8Array(0);
 const caches=new WeakMap<ViewerVolume,Cache>();
 export interface ModeledVolumeWork {fullBuild:boolean;sourceCellsScanned:number;copiedMaskBytes:number;patchedCells:number;baseOwnerBytes:number}
 const work=new WeakMap<ViewerVolume,ModeledVolumeWork>();
@@ -142,6 +148,23 @@ function overrides(base:Base,view:SurgicalView,coupled:boolean):Map<number,numbe
   for(const [i,value]of values)if(value===base.owner[i])values.delete(i);
   return values;
 }
+/** The new removals of a native state that only removed cells since `previous`, none of them moved. Undefined: rebuild. */
+function newRemovals(cache:Cache,view:SurgicalView):number[]|undefined {
+  const {current,base}=cache,prior=current.from;
+  if(!prior||prior.moved!==view.moved||prior.scene!==view.scene||prior.operativeExposureV1!==view.operativeExposureV1)return;
+  const ledger=cache.ledger?.state===current?cache.ledger:cache.ledger={state:current,removed:new Set(prior.removed),
+    moved:cache.ledger?.state.from?.moved===prior.moved?cache.ledger.moved:new Set(prior.moved.flat())};
+  const added=new Set<number>();let kept=0;
+  for(const index of view.removed){
+    if(ledger.removed.has(index)){kept++;continue;}
+    if(!Number.isInteger(index)||index<0||index>=base.owner.length)throw Error('Invalid removed cell');
+    if(ledger.moved.has(index))return;
+    added.add(index);
+  }
+  // A cell listed twice or put back: the counts differ, and the whole state is read again.
+  if(kept!==ledger.removed.size||current.overrides instanceof LayeredChanges&&current.overrides.extra.size+added.size>4096)return;
+  return [...added];
+}
 /** Accept only vacant cells from the removal ledger. Displaced tissue keeps
  * its ordinary surface wherever a moved source or destination enters the
  * filter footprint. Sparse supports never allocate another full patient grid. */
@@ -177,18 +200,19 @@ function attachCavitySupport(state:State,base:Base,view:SurgicalView){
     });
   state.volume.compartments=state.volume.compartments.map((layer,r)=>{
     const region=base.regions[r]?.id,indices=byRegion.get(region);
-    if(!indices||indices.length<3)return layer.cavity?{...layer,cavity:undefined}:layer;
+    if(!indices||indices.length<3)return layer.cavity?withLayerFields(layer,{cavity:undefined}):layer;
     const cells=Uint32Array.from(new Set(indices)).sort(),old=layer.cavity;
     const rows=(pending.get(region)??[]).sort((a,b)=>a[0]-b[0]);
     const worked=rows.length?{cells:Uint32Array.from(rows,row=>row[0]),fraction:Float32Array.from(rows,row=>row[1])}:undefined;
     const sameProgress=(old?.progress?.cells.length??0)===rows.length&&rows.every(([cell,f],i)=>old!.progress!.cells[i]===cell&&old!.progress!.fraction[i]===Math.fround(f));
     if(old?.region===region&&old.cells.length===cells.length&&cells.every((value,i)=>value===old.cells[i])&&sameProgress)return layer;
-    return {...layer,cavity:{region,cells,...(worked?{progress:worked}:{})}};
+    return withLayerFields(layer,{cavity:{region,cells,...(worked?{progress:worked}:{})}});
   });
 }
 /** Source ownership is built once per mapping. Follow-up states inspect only
  * the sparse old/new effect union; only changed layer masks receive a private
- * full-length copy. No writable mask or override map is shared across frames.
+ * full-length copy (deferred until requested in native episodes). No
+ * writable mask or override map is shared across changed frames.
  * One mapping/source plus three demanded frames bounds retained ownership. */
 export function modeledVolume(source:ViewerVolume,view:SurgicalView):ViewerVolume {
   validateGrid(source,view);
@@ -202,6 +226,8 @@ export function modeledVolume(source:ViewerVolume,view:SurgicalView):ViewerVolum
   }}
   else cache=undefined;
   let state:State,measurement:ModeledVolumeWork;
+  const sparse=view.nativeWorldV1&&view.episodeDisplay&&!useReference('native-temporary-buffers');
+  let delta:{from:object;indices:number[]}|undefined,added:number[]|undefined,partition:ExposurePartition|undefined;
   if(!cache){
     let base!:Base,differences!:number[];
     const volume=referenceModeledVolume(source,view,(value,diff)=>{base=value;differences=diff;});
@@ -209,32 +235,58 @@ export function modeledVolume(source:ViewerVolume,view:SurgicalView):ViewerVolum
     cache={mappingKey,base,current:state,frames:new Map()};caches.set(source,cache);
     measurement={fullBuild:true,sourceCellsScanned:base.owner.length*(base.regions.length+base.originals.filter(original=>original.layer).length),copiedMaskBytes:base.owner.length*view.scene.regions.length,patchedCells:0,baseOwnerBytes:base.owner.byteLength};
   }else{
-    const base=cache.base,previous=cache.current,next=overrides(base,view,coupled),changed=new Set([...previous.overrides.keys(),...next.keys()]);
+    const base=cache.base,previous=cache.current;
+    added=sparse?newRemovals(cache,view):undefined;
+    const vacated=added?.filter(index=>base.owner[index]!==0);
+    const next=vacated?LayeredChanges.add(previous.overrides,vacated.map(index=>[index,0])):overrides(base,view,coupled);
+    const from=sparse&&modeledAnatomy(previous.volume)?.token;
+    if(from)delta={from,indices:[]};
     const patches=new Map<number,Array<[number,number]>>(),differences=[...previous.differences];let changedCells=0;
-    for(const index of changed){const before=previous.overrides.get(index)??base.owner[index],after=next.get(index)??base.owner[index];if(before===after)continue;changedCells++;
+    const patch=(index:number)=>{const before=previous.overrides.get(index)??base.owner[index],after=next.get(index)??base.owner[index];if(before===after)return;changedCells++;delta?.indices.push(index);
       base.regions.forEach((region,r)=>{if(region.id!==before&&region.id!==after)return;const old=Number(before===region.id),value=Number(after===region.id),{layer,labels}=base.originals[r];
         if(layer){const sourceValue=Number(labels?labels[index]===layer.labelValue:!!layer.mask[index]);differences[r]+=Number(value!==sourceValue)-Number(old!==sourceValue);}
         const cells=patches.get(r)??[];cells.push([index,value]);patches.set(r,cells);
       });
-    }
+    };
+    if(vacated){
+      vacated.forEach(patch);
+      delta?.indices.sort((a,b)=>a-b);
+    }else if(delta){
+      for(const index of previous.overrides.keys())patch(index);
+      for(const index of next.keys())if(!previous.overrides.has(index))patch(index);
+      delta.indices.sort((a,b)=>a-b);
+    }else for(const index of new Set([...previous.overrides.keys(),...next.keys()]))patch(index);
     let copiedMaskBytes=0;
     const compartments=previous.volume.compartments.map((layer,r)=>{
       const cells=patches.get(r);if(!cells)return layer;
       const original=base.originals[r],restoreSource=!!original.layer&&!original.labels&&differences[r]===0;
+      if(sparse&&!restoreSource){
+        const region=base.regions[r];
+        return nativeMask(compartment(region,original,emptyMask,differences[r]),region.id,base.owner,next,
+          vacated&&{layer,cells:cells.map(([index])=>index)});
+      }
       const mask=restoreSource?original.layer!.mask:layer.mask.slice();if(!restoreSource){copiedMaskBytes+=mask.byteLength;for(const [index,value]of cells)mask[index]=value;}
       return compartment(base.regions[r],original,mask,differences[r]);
     });
-    const volume=displayVolume(source,compartments,key);state={volume,overrides:next,differences};cache.current=state;
+    const volume=displayVolume(source,compartments,key);state={volume,overrides:next,differences};
+    if(added){
+      partition=previous.partition;
+      const {removed,moved}=cache.ledger!;
+      for(const index of added)removed.add(index);
+      cache.ledger={state,removed,moved};
+    }
+    cache.current=state;
     measurement={fullBuild:false,sourceCellsScanned:0,copiedMaskBytes,patchedCells:changedCells,baseOwnerBytes:base.owner.byteLength};
   }
   attachCavitySupport(state,cache.base,view);
   if(view.operativeExposureV1)state.volume.compartments=state.volume.compartments.map((layer,i)=>{
     const kind=exposureDisplayKind(cache.base.originals[i]?.layer?.kind);
-    return kind&&(!layer.generatedFinish||layer.displayKind!==kind)?{...layer,generatedFinish:true,displayKind:kind}:layer;
+    return kind&&(!layer.generatedFinish||layer.displayKind!==kind)?withLayerFields(layer,{generatedFinish:true,displayKind:kind}):layer;
   });
-  partitionExposureSurfaces(state.volume,view,cache.base.owner,state.overrides);
+  state.partition=partitionExposureSurfaces(state.volume,view,cache.base.owner,state.overrides,added&&partition?{partition,added}:undefined);
+  if(sparse)state.from={scene:view.scene,removed:view.removed,moved:view.moved,operativeExposureV1:view.operativeExposureV1};
   const base=cache.base,vessels=acceptedVesselSurfaces(base.vessels,base.owner,state.overrides,view,base.vesselTopology);
-  registerModeledAnatomy(source,state.volume,mappingKey,[...view.removed,...view.moved.flat()],base.surfaceReference,vessels);
+  registerModeledAnatomy(source,state.volume,mappingKey,added?()=>[...view.removed,...view.moved.flat()]:[...view.removed,...view.moved.flat()],base.surfaceReference,vessels,delta);
   cache.frames.set(key,state);if(cache.frames.size>3)cache.frames.delete(cache.frames.keys().next().value!);
   work.set(state.volume,measurement);return state.volume;
 }

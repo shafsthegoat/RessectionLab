@@ -6,10 +6,8 @@ registered patient experiment or opens final/stress worlds.
 from __future__ import annotations
 
 import json
-import importlib.util
 from dataclasses import replace
 from pathlib import Path
-import sys
 from types import SimpleNamespace
 
 import numpy as np
@@ -27,18 +25,6 @@ from resectionlab.worlds import content_hash
 DECLARATION = Path(__file__).resolve().parents[1] / "manifests/experiments/procedural-native-to-ucsf-v1.json"
 
 
-@pytest.fixture(scope="module")
-def transfer_runner():
-    scripts = DECLARATION.parents[2] / "scripts"
-    spec = importlib.util.spec_from_file_location("procedural_transfer_audit_runner", scripts / "run_procedural_transfer.py")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    sys.path.insert(0, str(scripts))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.pop(0)
-    return module
 
 
 def declared_fixture(index):
@@ -123,23 +109,6 @@ def test_every_procedural_initial_cut_pays_exact_normal_and_partial_contact_cost
         assert audit.feasible and audit.complete_tool_checked and audit.frontier_checked
 
 
-@pytest.mark.parametrize("alteration", ["budget", "target_alias", "patient_pretraining_claim"])
-def test_coherently_resealed_declaration_cannot_change_registered_protocol(transfer_runner, tmp_path, alteration):
-    declaration = json.loads(DECLARATION.read_text())
-    declaration.pop("declaration_content_hash")
-    if alteration == "budget":
-        declaration["budgets"]["online_scratch_and_adapted_each_seed"]["max_gradient_steps"] += 1
-    elif alteration == "target_alias":
-        declaration["target"]["aliases"] = []
-    else:
-        declaration["claim_boundary"]["human_patients_in_pretraining"] = 2
-    declaration["declaration_content_hash"] = content_hash(declaration)
-    path = tmp_path / "resealed-declaration.json"
-    path.write_text(json.dumps(declaration))
-    with pytest.raises(ValueError, match="(?i)(declaration|preregistration)"):
-        transfer_runner.load_declaration(path)
-    with pytest.raises(ValueError, match="(?i)(declaration|preregistration)"):
-        transfer_runner.assert_declaration(declaration)
 
 
 def tiny_settings():

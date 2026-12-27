@@ -398,6 +398,14 @@ test('ordinary stock exterior preserves native gaps and requires checked host de
   owner[host]=5;
   owner[wallOwner]=4;
   scene.setOwner(owner,regions);
+  const last={owner,vesselRegions:new Set([4])};
+  const same=(before,after)=>scene.sameVesselRemoval(last,new Set(before),new Set(after));
+  assert.equal(same([],[host]),true,'a non-vessel removal cannot erase a registered vessel wall');
+  assert.equal(same([wallOwner],[host,wallOwner]),true);
+  assert.equal(same([host],[wallOwner]),false,'the stock exterior has a separate owner');
+  assert.equal(same([sourceCells[0]],[]),false,'restoring support on a seek changes a station');
+  assert.equal(scene.sameVesselRemoval({...last,owner:owner.slice()},new Set(),new Set()),false);
+  assert.equal(scene.sameVesselRemoval({...last,vesselRegions:new Set([5])},new Set(),new Set()),false);
   const row={id:'transition',sourcePathIndex:0,pointsRasMm:sourcePoints.map(([x,y,z])=>[x,y+.25,z+.75]),
     lumenRadiiMm:[.6,.6,.6,.6,.6],wallThicknessMm:.15,sourceCells:[sourceCells[0],sourceCells[1],null,null,null],
     cut:null,unresolvedSourceSpans:[1,2,3]};
@@ -532,11 +540,23 @@ test('operative source walls bind to the verified fitted paths, show intact bore
   assert.equal(legacyMesh.geometry.index.count,0);
   const staticWall=scene.group.getObjectByName('operative-vessel-lumen:also-verified');
   const originalWall=scene.group.getObjectByName('operative-vessel-lumen:verified');
+  assert.notEqual(originalWall.material,staticWall.material);
+  Object.assign(view,{nativeWorldV1:{},episodeDisplay:{episodeId:'e',revision:1,fieldRevisions:{}}});
+  update([row,second]);
+  assert.equal(originalWall.material,staticWall.material);
+  let releases=0;
+  staticWall.material.addEventListener('dispose',()=>releases++);
   update([{...row,pointsRasMm:row.pointsRasMm.map(([x,y,z])=>[x,y,z+.2])},second]);
   assert.equal(legacyMesh.geometry.index.count,0,'the displaced fit does not restore an obsolete duplicate exterior');
   assert.equal(scene.group.getObjectByName(staticWall.name),staticWall);
   assert.notEqual(scene.group.getObjectByName(originalWall.name),originalWall);
   assert(!originalWall.parent);
+  assert.equal(releases,0,'replacement of one lumen leaves its sibling material alive');
+  delete view.nativeWorldV1;
+  delete view.episodeDisplay;
+  update([row,second]);
+  assert.equal(releases,1);
+  assert.notEqual(scene.group.getObjectByName(originalWall.name).material,staticWall.material);
   const lateralBreach={id:'accepted-side-entry',station:{segmentIndex:1,fraction:0},innerRasMm:[6,7,6],outerRasMm:[6,7.3,6],
     openingRadiusMm:.11,sourceCell:sourceCells[2],flowStatus:'assumed-research',sealFraction:0};
   update([{...row,lateralBreach},second]);
@@ -1000,4 +1020,21 @@ test('the flap band is a smooth union of discs around its columns, zero on its e
   const edge = [];
   for (let x = 10; x <= 12; x += .25) { let lo = 10, hi = 16; for (let k = 0; k < 30; k++) { const m = (lo + hi) / 2; band(x, m) > 0 ? lo = m : hi = m; } edge.push(lo); }
   assert.ok(Math.max(...edge) - Math.min(...edge) < .1);
+});
+
+test('source vessel tubes stand in for a vessel region only where they draw nearly all of it, whatever the region is called', () => {
+  const empty = new Float32Array(0), index = new Uint32Array(0), cells = shape[0] * shape[1] * shape[2];
+  const at = (i, j, k) => (i * shape[1] + j) * shape[2] + k;
+  const mask = (...inside) => { const m = new Uint8Array(cells); for (const cell of inside) m[cell] = 1; return m; };
+  const vessels = {origin: 'estimated', mmByKind: {}, centrelinePoints: empty, centrelineRadii: empty, centrelineOffsets: new Uint32Array(1),
+    segmentKind: new Uint8Array(0), segmentInsideBox: new Uint8Array(0), wallPositions: empty, wallNormals: empty, wallTriangles: index,
+    wallCells: Int32Array.of(at(2, 2, 2), at(2, 2, 3), -1), wallSegment: new Uint32Array(0)};
+  const asset = {caseHash: 'h', assetName: 'a.npz', grid: {shape, affine}, surfaces: new Map(), outlines: {}, vessels, tracts: [], loadMs: 0};
+  const layers = [
+    {name: 'Vessel (angiography)', kind: 'vessel', displayKind: 'artery', mask: mask(at(2, 2, 2), at(2, 2, 4), at(3, 3, 1))},   // on and beside the walls
+    {name: 'Vein', kind: 'vessel', displayKind: 'vein', mask: mask(at(2, 2, 2), at(0, 0, 0))},                                 // half of it far from any wall
+    {name: 'Sinus', kind: 'vessel', displayKind: 'sinus', mask: mask(at(0, 0, 1))},
+    {name: 'Packed', kind: 'vessel', displayKind: 'artery'}];                                                                  // no mask to judge by
+  const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial());
+  assert.deepEqual([...scene.replaced], ['Vessel (angiography)']);
 });

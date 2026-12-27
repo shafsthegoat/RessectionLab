@@ -3,7 +3,10 @@
 One writer per practice episode advances the world one world tick at a time for as long as the episode is open, with
 or without input. Input is a goal per slot, set or cancelled at any time:
 
-* ``place`` (pose), ``hold``, ``release``, ``activate`` and ``deactivate`` (parameters) take one tick;
+* ``place`` (pose), ``hold``, ``grasp``, ``release``, ``activate`` and ``deactivate`` (parameters) take one tick;
+* ``hold`` and ``grasp`` may carry a ``pose``: a closing stroke steered toward it as ``move`` is (the engine's hold or
+  grasp along a path, as a practice hold or grasp sends it), one hold or grasp control per tick, ending done at the
+  pose or partial at contact (a stroke to the hand's own pose is the one-tick hold or grasp in place);
 * ``move`` to a pose (optionally ``apply`` while moving, a ``pivot``) moves at most ``speedMmPerSecond`` and
   ``angularDegPerSecond`` per second, the live loop's declared steering caps (``surgical_live_loop.steer_pose``), and
   ends when the pose is reached;
@@ -12,29 +15,45 @@ or without input. Input is a goal per slot, set or cancelled at any time:
 * ``apply`` acts in place for ``seconds`` (or until cancelled);
 * ``withdraw`` retracts along the shaft by ``distanceMm`` (50 mm, as the engine's withdraw) at the steering speed cap,
   then withdraws in place;
-* ``exchange`` (instrument) is an ordinary action, recorded between runs.
+* ``exchange`` (instrument) and ``extract`` (parameters) are ordinary actions, each recorded between runs as its own
+  action (``extract`` is not a quantum control: the engine extracts as a standalone action ending on a world tick).
+
+**Order of input.** Goals of one hand keep their mailbox order; none is dropped before a tick sampled it. A newer goal
+takes the hand at once only from a goal that yields (``Goal.yields``): one that a tick already sampled and that is a
+pose target (``move``, ``steer``), an open-ended ``apply`` or a one-tick goal whose control ran (as before: a running
+drag or dwell gives way to the next input). Otherwise the newer goal waits in the hand's queue (``queued``): behind a
+goal no tick has sampled yet, behind a ``withdraw`` or an ``apply`` for ``seconds`` until it ends, and behind every
+goal already waiting. The only coalescing is of a stale pose target: a ``move`` or ``steer`` that no tick sampled is
+replaced (``superseded``) by a newer ``move`` or ``steer`` of the same hand. A one-tick goal whose control ran hands
+its ending tick to the next waiting goal, so a burst of discrete inputs runs one per tick in order. ``cancelGoal``
+ends the hand's goal and every goal waiting behind it. The reference path ``episode-goal-replace`` restores
+replacement of any goal by the newest (and the refusal of a goal behind a pending ``deactivate`` or ``release``).
 
 Each tick the goals give at most one control per slot. With a control the tick is one ``quantum`` (both hands may move
 in the same tick, left then right); without one it is a one-tick ``advance`` of the world, O(1) at rest. An open bleed
 keeps the world ticking with nothing held. A control that stops at contact ends its goal as partial with the engine's
-reason; a refused control ends its goal and the tick runs without it. What ran is what is recorded.
+reason; a refused control ends its goal and the tick runs without it. The CUSA's aspiration dwell
+(``TISSUE_ASPIRATION_IN_PROGRESS``: the tip waits on tissue it is still aspirating) is not a stop: a held ``move``
+or ``steer`` with ``apply``, or an ``apply``, continues on the next tick while the tick moved its hand or removed
+material; a dwell that did neither (tissue ahead the tip cannot take) ends it as partial (the reference path
+``episode-dwell-ends-goal`` ends it on every dwell, as before). What ran is what is recorded.
 
 **Recording.** Ticks run on the engine without a state id (``SurgicalEngine.tick_uncommitted``). At a commit boundary
 the ticks since the last one are recorded as ONE action whose execution equals them (``commit_ticks``): a run of
 quanta (``operation: 'quanta'``, one control list per tick) or a coalesced ``advance``. The canonical state id is
 computed only there. A goal set, replaced, ended or cancelled is NOT a boundary: the newest goal per hand is read at
 the start of each tick, and a pointer drag that re-targets a goal every tick records one action per checkpoint, not
-one per tick. Checkpoints (the only boundaries): the tick of an ``activate``, ``deactivate``, ``hold`` or ``release``
-control (an action of its own: committed before and after it), an exchange (its own action), a change between quanta
-and idle (the ``quanta`` action cannot hold an idle tick), every ``CHECKPOINT_PERIOD_S`` of simulated time (and at
-the latest ``ADVANCE_MAX_SECONDS``), a save, the end of the episode. Replay needs no goal logic: the ``quanta`` action
-carries the controls of every tick that ran, so a cold replay reproduces every checkpoint id. The goals themselves are
-provenance: ``goalRows`` on the history entry of the commit that holds the tick (never in the action, whose canonical
-form enters the next state id): one row ``[tickIndexInRun, slot, kind, inputSeq, targets]`` per hand and tick in which
-the hand's goal changed (at most one per tick, so at most the tick rate per second), ``targets`` holding only the
-keys of ``pose``, ``velocityMmPerSecond`` and ``parameters`` that differ from the last row of that hand (an ended goal:
-kind ``end`` and ``{status}``). Every tick carries a revision integer for publication (POSE frames); the publisher
-never makes the simulation wait.
+one per tick. Checkpoints (the only boundaries): the tick of an ``activate``, ``deactivate``, ``hold``, ``grasp`` or
+``release`` control (an action of its own: committed before and after it), an exchange or an extraction (its own
+action), a change between quanta and idle (the ``quanta`` action cannot hold an idle tick), every
+``CHECKPOINT_PERIOD_S`` of simulated time (and at the latest ``ADVANCE_MAX_SECONDS``), a save, the end of the episode.
+Replay needs no goal logic: the ``quanta`` action carries the controls of every tick that ran, so a cold replay
+reproduces every checkpoint id. The goals themselves are provenance: ``goalRows`` on the history entry of the commit
+that holds the tick (never in the action, whose canonical form enters the next state id): one row ``[tickIndexInRun,
+slot, kind, inputSeq, targets]`` per hand and tick in which the hand's goal changed (at most one per tick, so at most
+the tick rate per second), ``targets`` holding only the keys of ``pose``, ``velocityMmPerSecond`` and ``parameters``
+that differ from the last row of that hand (an ended goal: kind ``end`` and ``{status}``). Every tick carries a revision
+integer for publication (POSE frames); the publisher never makes the simulation wait.
 
 **Pacing.** With ``real_time`` the loop starts each tick no earlier than its simulated time on the wall clock; a tick
 that overruns its budget is never shortened or dropped: the loop reports how many ticks it is behind and the ratio
@@ -43,10 +62,12 @@ no idle exit.
 """
 from __future__ import annotations
 
+import array
 import contextlib
 import copy
 import math
 import time
+from collections import deque
 
 import numpy as np
 
@@ -55,12 +76,21 @@ from .surgical_suction_traction import ACQUISITION_REVISION_PARAMETER, SHIFT_REV
 
 SCHEMA = 'resectionlab.episode-loop.v1'
 # The declared catch-up policy of a real-time episode: a tick that overruns is never shortened, skipped or rescaled;
-# the owed ticks run back to back without sleeping until the loop is on time again. A deliberate pause (a save)
-# re-anchors the pacing instead of being owed (``EpisodeLoop.rebase``), and is reported as paused wall time.
+# the owed ticks run back to back without sleeping until the loop is on time again. A deliberate pause (a save, or
+# ``pauseEpisode`` until ``resumeEpisode``) re-anchors the pacing instead of being owed (``EpisodeLoop.rebase``), and is
+# reported as paused wall time.
 CATCH_UP_POLICY = {'schema': 'resectionlab.episode-catch-up.v1', 'name': 'run-owed-ticks', 'sleepWhileBehind': False,
-                   'skipPhysics': False, 'rescaleDt': False, 'rebasedPauses': ['save']}
-GOAL_KINDS = ('place', 'move', 'steer', 'apply', 'hold', 'release', 'withdraw', 'activate', 'deactivate', 'exchange')
-ONE_TICK = ('place', 'hold', 'release', 'activate', 'deactivate')
+                   'skipPhysics': False, 'rescaleDt': False, 'rebasedPauses': ['save', 'pause']}
+GOAL_KINDS = ('place', 'move', 'steer', 'apply', 'hold', 'grasp', 'release', 'withdraw', 'activate', 'deactivate',
+              'exchange', 'extract')
+ONE_TICK = ('place', 'hold', 'grasp', 'release', 'activate', 'deactivate')
+# Ordinary actions recorded between runs (their own action and checkpoint), run when they reach the head of the hand.
+BETWEEN_TICKS = ('exchange', 'extract')
+# Pose targets: the only goals an unsampled newer goal may coalesce (replace before any tick sampled them).
+POSE_TARGETS = ('move', 'steer')
+# Discrete controls that may carry a pose: a closing stroke toward it, one control of their own kind per tick.
+STROKES = ('hold', 'grasp')
+GOAL_REPLACE_REFERENCE = 'episode-goal-replace'
 WITHDRAW_DISTANCE_MM = 50.
 TICK_BUDGET_S = 0.025
 # A commit costs a canonical state id (2.9 ms on the late CTRL_1277 state) and, in the packaged sidecar, a verified-cache
@@ -71,7 +101,16 @@ SCENE_PROOF_INTERVAL_TICKS = 40
 SCENE_PROOF_REFERENCE = 'episode-scene-proof-per-tick'
 LEDGER_DIGEST_REFERENCE = 'episode-ledger-digest'
 # Controls whose tick is a checkpoint of its own: a discrete change of what the instrument does.
-CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'release')
+CHECKPOINT_OPERATIONS = ('activate', 'deactivate', 'hold', 'grasp', 'release')
+# The tick rows an episode keeps for its consumers: the newest ``ROWS_WINDOW`` (one minute at 40 Hz) and exact running
+# aggregates over all of them (count, tick ms, overruns, the largest ``behindTicks``). Rows are reports, never state:
+# no id depends on them. ``episode-rows-unbounded`` keeps every row (the earlier list).
+ROWS_WINDOW = 2400
+ROWS_UNBOUNDED_REFERENCE = 'episode-rows-unbounded'
+DWELL_ENDS_GOAL_REFERENCE = 'episode-dwell-ends-goal'
+# A held cut continues through the CUSA's aspiration dwell (the tip waits while tissue ahead is aspirated).
+CONTINUING_DWELL = frozenset(('TISSUE_ASPIRATION_IN_PROGRESS',))
+DWELL_PROGRESS_MM = 1e-6   # a dwell tick moving the hand less than this (numerical noise) and removing nothing ends the goal
 _TARGET_KEYS = ('pose', 'velocityMmPerSecond', 'parameters')
 _INTEGER_PARAMETERS = {SHIFT_REVISION_PARAMETER, ACQUISITION_REVISION_PARAMETER}
 _GOAL_FIELDS = {'kind', 'slot', 'pose', 'parameters', 'apply', 'speedMmPerSecond', 'angularDegPerSecond', 'pivot',
@@ -105,14 +144,15 @@ def validate_goal(goal):
     # Revision selectors must reach the engine in the original JSON numeric type.
     checked['parameters'] = {str(k): _number(v, 'parameter ' + str(k), keep_type=k in _INTEGER_PARAMETERS)
                              for k, v in parameters.items()}
-    if kind in ('place', 'move'):
+    stroke = kind in STROKES and 'pose' in goal
+    if kind in ('place', 'move') or stroke:
         try:
             checked['pose'] = _pose(goal.get('pose'), 'pose')
         except ValueError:
             raise ValueError('EPISODE_GOAL_INVALID: pose') from None
     elif 'pose' in goal:
-        raise ValueError('EPISODE_GOAL_INVALID: only place and move take a pose')
-    if kind in ('move', 'steer', 'withdraw'):
+        raise ValueError('EPISODE_GOAL_INVALID: only place, move, hold and grasp take a pose')
+    if kind in ('move', 'steer', 'withdraw') or stroke:
         checked['speedMmPerSecond'] = _number(goal.get('speedMmPerSecond', STEER_MAX_SPEED_MM_PER_S), 'speed', 0.,
                                               STEER_MAX_SPEED_MM_PER_S)
         checked['angularDegPerSecond'] = _number(goal.get('angularDegPerSecond', 30.), 'angular speed', 0.,
@@ -121,7 +161,7 @@ def validate_goal(goal):
         if type(goal.get('apply', False)) is not bool:
             raise ValueError('EPISODE_GOAL_INVALID: apply')
         checked['apply'] = goal.get('apply', False)
-    if kind == 'move':
+    if kind == 'move' or stroke:
         pivot = goal.get('pivot')
         if pivot is not None and (not isinstance(pivot, list) or len(pivot) != 3):
             raise ValueError('EPISODE_GOAL_INVALID: pivot')
@@ -142,6 +182,16 @@ def validate_goal(goal):
             raise ValueError('EPISODE_GOAL_INVALID: instrument')
         checked['instrument'] = goal['instrument']
     return checked
+
+
+def _holding(engine, slot):
+    """Whether the hand holds something (a grasp or hold of the engine, a suction grip or an operative body)."""
+    if slot in engine.state['holds'] or engine.state['slots'][slot].get('grip'):
+        return True
+    if getattr(engine, '_operative', False):
+        from .surgical_operative_exposure import holding
+        return holding(engine, slot)
+    return False
 
 
 def _axis(quaternion):
@@ -170,6 +220,14 @@ class Goal:
     def finish(self, status, reason=None):
         self.status, self.reason = status, reason
 
+    def yields(self):
+        """Whether a newer goal of the hand may take this one's place: only once a tick sampled it, and then a pose
+        target (``move``, ``steer``), an open-ended ``apply`` or a one-tick goal whose control ran; a ``withdraw`` and
+        an ``apply`` for ``seconds`` are transitions that finish first."""
+        kind = self.goal['kind']
+        return bool(self.sampled) and (kind in POSE_TARGETS or kind in ONE_TICK
+                                       or kind == 'apply' and 'seconds' not in self.goal)
+
     def control(self, engine):
         """This tick's control, or None (the goal has nothing to do this tick; a finished goal is then removed)."""
         from .surgical_live_loop import steer_pose
@@ -177,7 +235,7 @@ class Goal:
         goal, tick = self.goal, 1. / self.rate
         kind, slot = goal['kind'], goal['slot']
         state = engine.state['slots'][slot]
-        if kind in ONE_TICK:
+        if kind in ONE_TICK and 'pose' not in goal or kind == 'place':
             if self.ticks:
                 self.finish('done')
                 return None
@@ -213,19 +271,26 @@ class Goal:
             return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move',
                     'path': [{'position': end, 'quaternion': list(state['quaternion'])}],
                     **({'parameters': dict(goal['parameters'])} if goal['parameters'] else {})}
-        # move
+        # move, or a hold or grasp stroke
         intent = {'target': goal['pose'], 'speedMmPerSecond': goal['speedMmPerSecond'],
                   'angularDegPerSecond': goal['angularDegPerSecond'], 'pivot': goal['pivot']}
         pose, moved, blocked = steer_pose(state, intent, tick)
         if blocked is not None:
             self.finish('refused', blocked)
             return None
+        parameters = {'parameters': dict(goal['parameters'])} if goal['parameters'] else {}
+        if kind in STROKES:
+            if not moved and not self.ticks:
+                return {'slot': slot, 'operation': kind, **parameters}   # at the pose already: in place
+            if not moved or self.ticks and _holding(engine, slot):
+                self.finish('done')   # at the pose, or the jaws (blade) took hold: the stroke ends there
+                return None
+            return {'slot': slot, 'operation': kind, 'path': [pose], **parameters}
         if not moved:
             self.no_effect_reason = 'TARGET_ALREADY_REACHED'
             self.finish('done')
             return None
-        return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move', 'path': [pose],
-                **({'parameters': dict(goal['parameters'])} if goal['parameters'] else {})}
+        return {'slot': slot, 'operation': 'apply' if goal['apply'] else 'move', 'path': [pose], **parameters}
 
 
 class EpisodeLoop:
@@ -247,11 +312,13 @@ class EpisodeLoop:
         self.on_commit = on_commit
         self.report_control_effects = report_control_effects
         self.goals = {}
+        self.queued = {}          # slot -> goals waiting their turn, in mailbox order
+        self.between = []         # exchanges and extractions run between ticks: {goal, outcome, instrumentBefore, ...}
         self.ended = []
         self.revision = 0
         self.cancelled = None
         self.state_id = engine.state_id
-        self.rows = []
+        self.rows = TickRows(None if reference_paths.use_reference(ROWS_UNBOUNDED_REFERENCE) else ROWS_WINDOW)
         self.commits = []
         self._run = []
         self._run_kind = None
@@ -355,47 +422,126 @@ class EpisodeLoop:
 
     # --- commands (the bridge's setGoal / cancelGoal) -------------------------------------------------------------
     def set_goal(self, goal, input_seq=None):
+        """Start or queue ``goal`` for its hand (see *Order of input*). Returns the outcome of an exchange or an
+        extraction that ran at once (nothing unsampled was before it), else None (``between`` holds every such run)."""
         self._require_live_scene()
         goal = validate_goal(goal)
-        pending = self.goals.get(goal['slot'])
-        if pending is not None and pending.goal['kind'] in ('deactivate', 'release'):
-            raise ValueError('EPISODE_TRANSITION_PENDING: wait for the hand transition to finish')
-        previous = self.goals.pop(goal['slot'], None)
-        if previous is not None:
-            previous.finish('replaced')
-            self.ended.append(previous)
-            self._note_end(goal['slot'], previous)
-        if goal['kind'] == 'exchange':
-            self.commit()
-            self._prove_scene()
-            try:
-                outcome = self.engine.step({'slot': goal['slot'], 'operation': 'exchange',
-                                            'instrument': goal['instrument'], 'duration': self.tick})
-            except ValueError as error:
-                self._check_scene_error(str(error))
-                raise
-            self._check_scene_error(outcome.get('reason'))
-            self._prove_scene()
-            self.state_id = outcome['stateId'] if outcome['status'] != 'rejected' else self.state_id
-            self._open_run()
-            self.commits.append({'action': 'exchange', 'status': outcome['status'], 'stateId': self.state_id})
-            if outcome['status'] != 'rejected':
-                self.engine.history[-1]['goalRows'] = [[0, goal['slot'], 'exchange', input_seq,
-                                                        {'instrument': goal['instrument']}]]
-                self._notify(self.on_commit, outcome, self.engine.actions[-1])
-            return outcome
-        # Not a commit boundary: the next tick takes the newest goal of each hand (``step``).
-        self.goals[goal['slot']] = Goal(goal, self.rate, input_seq)
+        slot = goal['slot']
+        new = Goal(goal, self.rate, input_seq)
+        if reference_paths.use_reference(GOAL_REPLACE_REFERENCE):
+            pending = self.goals.get(slot)
+            if pending is not None and pending.goal['kind'] in ('deactivate', 'release'):
+                raise ValueError('EPISODE_TRANSITION_PENDING: wait for the hand transition to finish')
+            self._replace(slot)
+        else:
+            queue = self.queued.get(slot)
+            tail = queue[-1] if queue else self.goals.get(slot)
+            if (tail is not None and not tail.sampled and goal['kind'] in POSE_TARGETS
+                    and tail.goal['kind'] in POSE_TARGETS):
+                # A stale pose target that no tick sampled: the newer target takes its place.
+                if queue:
+                    queue.pop()
+                    tail.finish('replaced')
+                    self.ended.append(tail)
+                    if not queue:
+                        del self.queued[slot]
+                else:
+                    self._replace(slot)
+            current = self.goals.get(slot)
+            if self.queued.get(slot) or (current is not None and not current.yields()):
+                self.queued.setdefault(slot, []).append(new)   # waits its turn: an unsampled goal is never dropped
+                return None
+            self._replace(slot)
+        self.goals[slot] = new
+        if goal['kind'] in BETWEEN_TICKS:
+            return self._run_between_ticks(slot)
         return None
 
-    def cancel_goal(self, slot, input_seq=None):
+    def _replace(self, slot):
+        """End the hand's goal because a newer one takes its place: a one-tick goal whose control ran is done,
+        anything else is replaced."""
+        previous = self.goals.pop(slot, None)
+        if previous is not None:
+            previous.finish('done' if previous.goal['kind'] in ONE_TICK and previous.ticks else 'replaced')
+            self.ended.append(previous)
+            self._note_end(slot, previous)
+
+    def _take_next(self, slot):
+        queue = self.queued.get(slot)
+        if queue:
+            self.goals[slot] = queue.pop(0)
+            if not queue:
+                del self.queued[slot]
+
+    def _promote(self, slot):
+        """The hand's goal for this tick: exchanges and extractions at the head run first (between ticks); a goal
+        that yields (``Goal.yields``) gives way to the next waiting goal."""
+        while True:
+            current = self.goals.get(slot)
+            if current is not None and current.goal['kind'] in BETWEEN_TICKS:
+                self._run_between_ticks(slot)
+                self._take_next(slot)
+                continue
+            if self.queued.get(slot) and (current is None or current.yields()):
+                self._replace(slot)
+                self._take_next(slot)
+                continue
+            return current
+
+    def pending_slots(self):
+        """Hands with a goal running or waiting."""
+        return sorted(set(self.goals) | set(self.queued))
+
+    def _run_between_ticks(self, slot):
+        """Run the hand's exchange or extraction goal as its own recorded action, between ticks; the goal ends."""
+        goal = self.goals.pop(slot)
+        kind = goal.goal['kind']
+        self.commit()
+        self._prove_scene()
+        before = self.engine.state['slots'][slot]['instrument']
+        started = self.clock()
+        action = {'slot': slot, 'operation': kind, 'duration': self.tick}
+        if kind == 'exchange':
+            action['instrument'] = goal.goal['instrument']
+        elif goal.goal['parameters']:
+            action['parameters'] = dict(goal.goal['parameters'])
+        try:
+            outcome = self.engine.step(action)
+        except ValueError as error:
+            # A refusal of the action itself (never the episode's failure): the goal ends refused with the reason.
+            self._check_scene_error(str(error))
+            outcome = {'status': 'rejected', 'reason': str(error), 'completedFraction': 0., 'events': []}
+        self._check_scene_error(outcome.get('reason'))
+        self._prove_scene()
+        accepted = outcome['status'] != 'rejected'
+        self.state_id = outcome['stateId'] if accepted else self.state_id
+        self._open_run()
+        self.commits.append({'action': kind, 'status': outcome['status'], 'stateId': self.state_id})
+        goal.sampled += 1
+        goal.ticks += accepted
+        goal.finish('done' if accepted else 'refused', outcome.get('reason'))
+        self.between.append({'goal': goal, 'outcome': outcome, 'instrumentBefore': before,
+                             'instrumentAfter': self.engine.state['slots'][slot]['instrument'],
+                             'revision': self.revision, 'endedIndex': len(self.ended),
+                             'startedAt': started, 'endedAt': self.clock()})
+        if accepted:
+            targets = ({'instrument': goal.goal['instrument']} if kind == 'exchange'
+                       else {'parameters': dict(goal.goal['parameters'])} if goal.goal['parameters'] else {})
+            self.engine.history[-1]['goalRows'] = [[0, slot, kind, goal.input_seq, targets]]
+            self._notify(self.on_commit, outcome, self.engine.actions[-1])
+        return outcome
+
+    def cancel_goal(self, slot, input_seq=None, reason=None):
+        """End the hand's goal and every goal waiting behind it; returns the running goal (else the first waiting
+        one), or None."""
         goal = self.goals.pop(slot, None)
-        if goal is not None:
-            goal.finish('cancelled')
-            goal.end_seq = input_seq
-            self.ended.append(goal)
-            self._note_end(slot, goal)
-        return goal
+        waiting = self.queued.pop(slot, [])
+        for ended in ([goal] if goal is not None else []) + waiting:
+            ended.finish('cancelled', reason)
+            ended.end_seq = input_seq
+            self.ended.append(ended)
+            self._note_end(slot, ended)
+        return goal if goal is not None else (waiting[0] if waiting else None)
 
     def cancel(self, reason='Cancelled.'):
         self.cancelled = reason
@@ -472,6 +618,10 @@ class EpisodeLoop:
             return None
         return self._started + (self.engine.state['elapsedSeconds'] - self._sim0)
 
+    def sim_seconds(self):
+        """Simulated seconds of this run so far (the ``simSeconds`` of the newest tick's row)."""
+        return self.engine.state['elapsedSeconds'] - self._sim0
+
     def rebase(self, now=None):
         """Re-anchor real-time pacing so the next tick is due ``now``: a deliberate pause is not owed."""
         now = self.clock() if now is None else now
@@ -492,23 +642,33 @@ class EpisodeLoop:
         begin = self.clock()
         controls = {}
         sampled, effects = {}, {}
-        for slot in sorted(self.goals):
-            goal = self.goals[slot]
-            sampled[slot] = goal.input_seq
-            goal.sampled += 1
-            self._note_goal(slot, goal)
-            control = goal.control(self.engine)
-            if self.report_control_effects and goal.input_seq is not None and control is None:
-                if goal.status == 'refused':
-                    effects[slot] = {'status': 'refused', 'noEffectReason': goal.reason}
-                elif goal.no_effect_reason is not None:
-                    effects[slot] = {'status': 'accepted', 'noEffectReason': goal.no_effect_reason}
-            if goal.status != 'active' and goal.status != 'withdrawn':
-                self._end(slot)
-            elif control is not None:
-                controls[slot] = control
+        for slot in self.pending_slots():
+            goal = self._promote(slot)
+            while goal is not None:
+                sampled[slot] = goal.input_seq
+                goal.sampled += 1
+                self._note_goal(slot, goal)
+                control = goal.control(self.engine)
+                if self.report_control_effects and goal.input_seq is not None and control is None:
+                    if goal.status == 'refused':
+                        effects[slot] = {'status': 'refused', 'noEffectReason': goal.reason}
+                    elif goal.no_effect_reason is not None:
+                        effects[slot] = {'status': 'accepted', 'noEffectReason': goal.no_effect_reason}
+                if goal.status != 'active' and goal.status != 'withdrawn':
+                    self._end(slot)
+                    head = self.goals.get(slot)
+                    if (control is None and goal.goal['kind'] in ONE_TICK and goal.ticks and head is not None
+                            and head.goal['kind'] not in BETWEEN_TICKS):
+                        # A one-tick goal whose control ran on an earlier tick ends here without a control: the next
+                        # waiting goal of the hand takes this tick (a burst of discrete inputs runs one per tick).
+                        goal = head
+                        continue
+                elif control is not None:
+                    controls[slot] = control
+                break
         outcome, kind = None, None
         refusals = 0
+        progress = _progress(self.engine, controls)
         while outcome is None:
             if controls:
                 kind = 'quanta'
@@ -557,7 +717,8 @@ class EpisodeLoop:
                 goal = self.goals.get(row['slot'])
                 if goal is not None:
                     goal.ticks += 1
-                    if row['status'] == 'partial':
+                    if row['status'] == 'partial' and not _continues(goal, row['reason'], progress, self.engine,
+                                                                     row['slot']):
                         goal.finish('partial', row['reason'])
             self._run.append(([controls[s] for s in sorted(controls)], outcome))
         else:
@@ -589,6 +750,8 @@ class EpisodeLoop:
         if goal is not None:
             self.ended.append(goal)
             self._note_end(slot, goal)
+        # Keep the hand busy (``goals``) while input waits; the next tick starts it (``_promote``).
+        self._take_next(slot)
 
     def run(self, *, ticks=None, until=None):
         """Tick until ``ticks`` ticks ran, ``until()`` holds, a cancel or the watchdog; returns why it stopped."""
@@ -611,7 +774,7 @@ class EpisodeLoop:
 
     def close(self, input_seq=None):
         """End of the episode (save, leave or reopen): record what ran. ``input_seq``: the ``stopEpisode`` that ended it."""
-        for slot in list(self.goals):
+        for slot in self.pending_slots():
             self.cancel_goal(slot, input_seq)
         self.commit()
         self._goal_rows.clear()  # The episode ended without a tick to sample the final cancellations.
@@ -621,15 +784,96 @@ class EpisodeLoop:
         """Ticks per wall second, simulated over wall time, tick cost percentiles, ticks behind, overruns, actions."""
         if not self.rows:
             return {}
-        ms = np.array([row['ms'] for row in self.rows])
+        ms = np.frombuffer(self.rows.ms, dtype=float)
         last = self.rows[-1]
         return {'ticks': len(self.rows), 'ticksPerWallSecond': len(self.rows) / max(last['wallSeconds'], 1e-9),
                 'simulatedOverWall': last['simSeconds'] / max(last['wallSeconds'], 1e-9),
                 'tickMs': {'p50': float(np.percentile(ms, 50)), 'p95': float(np.percentile(ms, 95)),
                            'max': float(ms.max())},
-                'behindTicks': last['behindTicks'], 'overruns': int(sum(row['overrun'] for row in self.rows)),
+                'behindTicks': last['behindTicks'], 'overruns': self.rows.overruns,
                 'commits': len(self.commits), 'commitMs': [c.get('ms') for c in self.commits],
                 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S}
+
+
+class TickRows:
+    """The rows of an episode's ticks: the newest ``window`` rows and exact aggregates over every row appended.
+
+    Indices are absolute (row ``i`` is the episode's ``i``-th tick): ``len`` counts every row, ``rows[-1]`` is the
+    newest, and ``rows[first:]`` with ``first = len(rows)`` taken earlier gives the rows since then, while they are in
+    the window (an index older than the window raises ``IndexError``, never a silently shorter answer). Iteration
+    yields the retained window. ``ms`` holds every tick's cost (8 bytes per tick) so percentiles stay exact;
+    ``overruns`` and ``behind_max`` are running totals. With ``window=None`` every row is kept.
+    """
+
+    def __init__(self, window=ROWS_WINDOW):
+        self.window = window
+        self._rows = deque(maxlen=window)
+        self.ms = array.array('d')
+        self.overruns = 0
+        self.behind_max = 0
+
+    def append(self, row):
+        self._rows.append(row)
+        self.ms.append(row['ms'])
+        self.overruns += bool(row['overrun'])
+        self.behind_max = max(self.behind_max, row['behindTicks'])
+
+    @property
+    def dropped(self):
+        """Rows appended before the window (no longer retained)."""
+        return len(self.ms) - len(self._rows)
+
+    def __len__(self):
+        return len(self.ms)
+
+    def __bool__(self):
+        return bool(self.ms)
+
+    def __iter__(self):
+        return iter(self._rows)
+
+    def __getitem__(self, index):
+        total, dropped = len(self.ms), self.dropped
+        if isinstance(index, slice):
+            start, stop, step = index.indices(total)
+            if step != 1:
+                raise ValueError('TickRows slices are contiguous')
+            if start < dropped and stop > start:
+                raise IndexError(f'rows before {dropped} are no longer retained (window {self.window})')
+            return [self._rows[i - dropped] for i in range(start, max(start, stop))]
+        if index < 0:
+            index += total
+        if not 0 <= index < total:
+            raise IndexError('row index out of range')
+        if index < dropped:
+            raise IndexError(f'row {index} is no longer retained (window {self.window})')
+        return self._rows[index - dropped]
+
+
+def _progress(engine, controls):
+    """What a dwell's progress is measured against: the removal counters and the controlled hands' poses."""
+    from . import surgical_removal_field as removal_field
+    field = removal_field.state(engine)
+    return ((len(engine.state['removed']), field['removedSubSamples'] if field else 0),
+            {slot: (tuple(engine.state['slots'][slot]['position']), tuple(engine.state['slots'][slot]['quaternion']))
+             for slot in controls})
+
+
+def _continues(goal, reason, progress=None, engine=None, slot=None):
+    """Whether a partial control leaves its goal running: the aspiration dwell of a held cut, while the tick moved the
+    hand or removed material (``progress``, taken before the tick; omitted: assumed)."""
+    kind = goal.goal['kind']
+    held = kind == 'apply' or kind in POSE_TARGETS and goal.goal.get('apply')
+    if not (held and (reason or '').partition(':')[0] in CONTINUING_DWELL
+            and not reference_paths.use_reference(DWELL_ENDS_GOAL_REFERENCE)):
+        return False
+    if progress is None:
+        return True
+    after = _progress(engine, [slot])
+    if after[0] != progress[0]:
+        return True
+    start = progress[1].get(slot)
+    return start is None or math.dist(after[1][slot][0], start[0]) > DWELL_PROGRESS_MM or after[1][slot][1] != start[1]
 
 
 def _refused_slot(reason, controls):

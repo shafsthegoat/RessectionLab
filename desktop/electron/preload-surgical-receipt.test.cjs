@@ -10,10 +10,11 @@ const request = () => ({ command: 'seekPrefixFrame', caseHash: 'case-a', branchI
 const result = () => ({ branchId: 'boundary-branch', position: 8,
   playback: { branchId: 'main', position: 7, frameIndex: 3 },
   view: { stateId: 'sha256:exact-state', fluid: { 13: 2 } } });
-function load({ flag, noProcess = false, invoke = () => Promise.resolve(result()) } = {}) {
+function load({ flag, referencePaths, noProcess = false, invoke = () => Promise.resolve(result()) } = {}) {
   let api;
   const calls = [], requires = [], environment = {};
   if (flag !== undefined) environment.RESSECTIONLAB_PLAYBACK_RECEIPT_OBSERVER = flag;
+  if (referencePaths !== undefined) environment.RESECTIONLAB_REFERENCE_PATHS = referencePaths;
   vm.runInNewContext(source, {
     ...(noProcess ? {} : { process: { env: environment } }),
     require(name) {
@@ -24,6 +25,19 @@ function load({ flag, noProcess = false, invoke = () => Promise.resolve(result()
   });
   return { api, calls, requires, environment };
 }
+test('only known viewer comparisons cross the preload boundary', () => {
+  const { api } = load({ referencePaths: 'other, wet-floor-bounds ,native-wet-texture,native-probe-full-wall-pose,accepted-surface-cpu-pose,native-override-per-vertex,native-cortical-fresh-field,unrelated' });
+  assert.deepEqual([...api.viewerReferencePaths], ['wet-floor-bounds', 'native-wet-texture', 'native-probe-full-wall-pose', 'accepted-surface-cpu-pose', 'native-override-per-vertex', 'native-cortical-fresh-field']);
+  assert.equal(Object.isFrozen(api.viewerReferencePaths), true);
+  assert.deepEqual([...load().api.viewerReferencePaths], []);
+});
+test('every comparison the viewer reads can be selected in the app', () => {
+  const names = new Set();
+  for (const folder of ['../src', '../src/viewer']) for (const file of fs.readdirSync(path.join(__dirname, folder))) if (file.endsWith('.ts'))
+    for (const [, name] of fs.readFileSync(path.join(__dirname, folder, file), 'utf8').matchAll(/useReference\('([^']+)'\)/g)) names.add(name);
+  assert.ok(names.size > 15);
+  assert.deepEqual([...load({ referencePaths: [...names].join() }).api.viewerReferencePaths].sort(), [...names].sort());
+});
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });

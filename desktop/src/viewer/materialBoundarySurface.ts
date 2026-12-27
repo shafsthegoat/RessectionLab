@@ -43,6 +43,11 @@ export type MaterialBoundaryRow = LegacyMaterialBoundaryRow|LabelBoundaryRow;
 const LABEL_VIEW_SCHEMA='resectionlab.material-boundary-view.v3';
 export const labelBoundaryRow=(row:MaterialBoundaryRow|undefined):row is LabelBoundaryRow=>typeof row?.[2]==='boolean';
 export interface MaterialBoundaryView {
+  /** Native episode only. Already absent at the authored start, so the exposure still owns these openings. */
+  nativeBaselineRemoved?: readonly number[];
+  nativeCutFront?: 1;
+  nativeGapRows?: 1;
+  uncutDistanceQuantumMm?: number;
   schema: string; materialBoundary: string; sceneId: string; shape: Shape3; affine: number[][];
   subSamplesPerAxis: number; wordBits: number; pialDistanceQuantumMm: number; bandMm: number; bandDigest: string;
   rows: MaterialBoundaryRow[];
@@ -79,6 +84,36 @@ export const NORMAL_SIGMA = 1.0;
 /** How far (mm) a never-material sample above the cut looks down the exterior direction for carved material: the
  * uncut field is extended above the pia so its zero set crosses the pia instead of running along it. */
 export const OPENING_REACH_MM = 1.0;
+/** Opening rule (v1, v2): a never-material sample above the cut opens the registered pia when, walking down the exterior
+ * direction, it meets a carved sample before any drawn material. Samples inside the pia that the engine does not count
+ * as material (labels outside the drawn set: the assumed dura, unlabelled cells) are walked through and opened with it,
+ * at most `OPENING_UNDRAWN_MM` of them: a retained drawn sample (an overhang, a fold) stops the walk, so the pia stays
+ * over it. Without the walk the undrawn layer left a roof of positive uncut field under the pia over a cut. */
+export const OPENING_UNDRAWN_MM = 3.0;
+/** Half-sample steps of the opening walk: the exterior reach (samples outside the pia) and the whole walk. */
+export function openingSteps(spacingMm: number, n: number) {
+  return {exterior: Math.ceil(OPENING_REACH_MM / spacingMm * n * 2), total: Math.ceil((OPENING_REACH_MM + OPENING_UNDRAWN_MM) / spacingMm * n * 2)};
+}
+/** The opening walk of one start node `i` (known, never material, outside the pia): `nodeAt(t)` is the lattice index
+ * `t` half-sample steps down the exterior direction (-1 outside the box). On reaching a carved sample the start and the
+ * undrawn samples passed take its negative uncut value and the opened mark .999. */
+export function openFrom(L: {known: Uint8Array; material: Uint8Array; carved: Float32Array; pia: Float32Array; uncut: Float32Array},
+  i: number, nodeAt: (t: number) => number, steps: {exterior: number; total: number}) {
+  let outside = 0, passed: number[] | null = null;
+  for (let t = 0; t < steps.total; t++) {
+    const j = nodeAt(t);
+    if (j < 0 || !L.known[j]) return;
+    if (L.carved[j] === 1) {
+      const u = Math.min(L.uncut[j], -1e-6);
+      L.carved[i] = .999; L.uncut[i] = u;
+      if (passed) for (const k of passed) { L.carved[k] = .999; L.uncut[k] = Math.min(L.uncut[k], u); }
+      return;
+    }
+    if (L.material[j]) return;
+    if (L.pia[j] > 0) { if (L.carved[j] !== .999 && L.material[j] === 0) (passed ??= []).push(j); }
+    else if (++outside > steps.exterior) return;
+  }
+}
 /** Subdivision levels of a clipped pial triangle (edges 0.4–0.9 mm become 0.1–0.23 mm, under one sub-sample). */
 export const PIAL_CLIP_LEVELS = 2;
 /** |phi_pia| (mm) under which a wall vertex is snapped onto the restriction (no sliver triangles at the rim). */
@@ -86,6 +121,53 @@ const SNAP_MM = 1e-4;
 
 /** Corner c = 4i + 2j + k of a lattice cube, and the engine's six tetrahedra (`_TETRAHEDRA`, a Kuhn split). */
 export const TETRAHEDRA = [[0, 1, 3, 7], [0, 1, 5, 7], [0, 2, 3, 7], [0, 2, 6, 7], [0, 4, 5, 7], [0, 4, 6, 7]];
+
+// The four signs select the same edges in the same order for every
+// native crossing. Keep the original diagonal and orient by the actual
+// interpolated points below, including exact-zero endpoints.
+export const nativeSections=Array.from({length:256},(_,signs)=>TETRAHEDRA.flatMap(tet=>{
+  const inside=tet.filter(c=>signs&(1<<c)),outside=tet.filter(c=>!(signs&(1<<c)));
+  if(!inside.length||!outside.length)return [];
+  const [a,b,c]=inside,[x,y,z]=outside;
+  const edges=outside.length===1?[x,a,x,b,x,c]:inside.length===1?[a,x,a,y,a,z]:[a,x,a,y,b,x,b,y];
+  const delta=[4,2,1].map(mask=>outside.filter(i=>i&mask).length/outside.length-inside.filter(i=>i&mask).length/inside.length);
+  return [{edges,delta}];
+}));
+
+
+/** Minimum total squared bridge length along two oriented, closed loops.
+ * Each move consumes one edge. The terminal pair must close both loops,
+ * and no edge can cross the distance limit. Bound the retry allocation
+ * on malformed or very long loops. The usual nearest walk is linear. */
+export function boundedRimWalk(m:number,k:number,distance2:(i:number,j:number)=>number,limit2:number) {
+  const width=k+1;
+  if((m+1)*width>4_000_000)return null;
+  const previous=new Uint8Array((m+1)*width);
+  const cost=new Float64Array(width).fill(Infinity);
+  for(let i=0;i<=m;i++){
+    let reachable=false;
+    for(let j=0;j<=k;j++){
+      const above=cost[j],left=j?cost[j-1]:Infinity;
+      const best=i||j?Math.min(above,left):0;
+      cost[j]=Infinity;
+      if(!Number.isFinite(best))continue;
+      const d=distance2(i%m,j%k);
+      if(!(d<=limit2))continue;
+      cost[j]=best+d;
+      previous[i*width+j]=above<left?1:0;
+      reachable=true;
+    }
+    if(!reachable)return null;
+  }
+  if(!Number.isFinite(cost[k]))return null;
+  const path=new Uint8Array(m+k);
+  for(let i=m,j=k;i||j;){
+    const up=previous[i*width+j];
+    path[i+j-1]=up;
+    if(up)i--;else j--;
+  }
+  return path;
+}
 
 export interface BandInput {
   shape: Shape3;
@@ -113,11 +195,39 @@ export interface BandInput {
   /** Labels drawn by this surface (brain parenchyma, tumour, vessels). Other labelled cells (scalp, bone, dura:
    * drawn by their own layers) are outside it. Default: every non-zero label. */
   brainLabels?: ReadonlySet<number>;
+  /** Static native sheets may be wound independently of the material (both skull tables face out). */
+  sourceShell?: boolean;
+  /** Native signed cut. The sheet owns rim motion, the cut owns its lighting normal. */
+  nativeFront?: boolean;
+  walks?:RimWalkCache;
   /** The registered rest pial mesh (voxel coordinates) to clip and weld; absent: the wall alone. */
   pial?: {positions: Float32Array; normals: Float32Array; triangles: Uint32Array};
 }
 
+// Worker-local. Walks are valid only for the exact ordered pair of loops.
+// Store ring-relative indices, since another loop can renumber this one.
+export type RimWalk={rim:number[][];wall:number[][];strip:number[];greedy:number};
+export type RimWalkCache={previous:readonly RimWalk[];next:RimWalk[];hits:number;steps?:number};
+
+// Index only free greedy steps. A forced tail or a globally solved walk
+// depends on both loop lengths and must never supply a local decision.
+function bridgeKey(p:number[],w:number[],at:number){
+  return p[0]+3*p[1]+7*p[2]+13*w[at]+17*w[at+1]+23*w[at+2];
+}
+function spanIndex(previous:readonly RimWalk[]){
+  const index=new Map<number,{walk:RimWalk;at:number}>();
+  for(const walk of previous)for(let at=0;at<walk.greedy;at+=3){
+    const key=bridgeKey(walk.rim[-1-walk.strip[at]],walk.wall[walk.strip[at+1]],0);
+    index.set(key,{walk,at});
+  }
+  return index;
+}
+function samePoint(p:number[],q:number[],at=0){
+  return p[0]===q[at]&&p[1]===q[at+1]&&p[2]===q[at+2];
+}
+
 export interface BandSurface {
+  nativeFront?: boolean;
   /** The wall (with its weld strip). Rest voxel positions and rest shading normals (out of the material). */
   positions: Float32Array;
   normals: Float32Array;
@@ -140,7 +250,7 @@ export interface BandSurface {
   /** Lattice nodes used by the wall: rest voxel position and owner cell (the node is that cell's sub-sample). */
   nodes: {positions: Float32Array; owners: Int32Array};
   /** The clipped pial patch: per vertex a source pial triangle and barycentric weights; its triangles. */
-  patch: {face: Int32Array; bary: Float32Array; triangles: Uint32Array; sourceFaces: Uint32Array};
+  patch: {/** Native cortical patch vertex -> wall copy, or -1. */ wallVertex?: Int32Array; face: Int32Array; bary: Float32Array; triangles: Uint32Array; sourceFaces: Uint32Array};
   /** Source pial triangles replaced by the patch (hidden in the drawn pial mesh). */
   hidden: Uint32Array;
   /** Per pial loop: its size, the candidate wall loop's size and mean voting distance (voxels). */
@@ -153,15 +263,17 @@ export interface BandSurface {
   carvedRegion?: {lo: number[]; hi: number[]};
   stats: {rows: number; shellCells: number; latticePoints: number; vertices: number; wallTriangles: number; patchTriangles: number;
     hiddenTriangles: number; weldTriangles: number; pialLoops: number; wallLoops: number; weldedLoops: number; cappedLoops: number; capTriangles: number; flippedLoops: number;
-    depthQueries: number; carvedSamples: number;
+    depthQueries: number; carvedSamples: number; rimVertices?: number; rimFallbacks?: number; rimEstimatedNormals?: number;
+    nativeCache?: {cells:number; gaps:number; fronts:number; rims:number; tissueTiles:number; tissueBytes:number;
+      interior:number; crossings:number; depthNodes:number; exteriorNodes:number};
     /** Drawn pia (source mesh vertices in the band) against the engine's lattice pia (piecewise-linear phi_pia), mm. */
     piaVsField: {n: number; p50: number | null; p95: number | null; max: number | null};
-    ms: {lattice: number; wall: number; pia: number; weld: number; total: number; march?: number; compact?: number; tissue?: number};
+    ms: {lattice: number; wall: number; pia: number; weld: number; head?: number; total: number; march?: number; compact?: number; tissue?: number};
     /** Entries the incremental builder reused or recomputed (absent for the reference build). */
     reuse?: {cubes: [number, number]; edges: [number, number]; faces: [number, number]; tissue?: [number, number]}};
 }
 
-function decodeBase64(text: string) {
+export function decodeBase64(text: string) {
   const binary = atob(text), out = new Int8Array(binary.length);
   for (let i = 0; i < binary.length; i++) out[i] = (binary.charCodeAt(i) << 24) >> 24;
   return out;
@@ -177,7 +289,7 @@ const percentile = (values: number[], q: number) => {
 };
 
 /** The sub-sample lattice of the band box: nodes at sub-sample centres, (g + .5)/n - .5 for global index g. */
-class Lattice {
+export class Lattice {
   readonly g0: readonly number[];
   readonly size: readonly [number, number, number];
   readonly n: number;
@@ -189,9 +301,22 @@ class Lattice {
   local(p: readonly number[], out: number[]) { for (let a = 0; a < 3; a++) out[a] = (p[a] + .5) * this.n - .5 - this.g0[a]; return out; }
 }
 
+/** The minimum of two smooth cut distances has a downward jump in slope
+ * at their intersection. A chord across that crease cuts into the retained
+ * ridge. Continue the two one-sided tangents up to their intersection.
+ * Only interpolate on supported edges, never across a saturated endpoint. */
+export function creaseHeight(values:Float32Array,a:number,b:number,t:number,half:number){
+  const i=a-(b-a),j=b+(b-a);
+  const A=values[a],B=values[b],left=values[i],right=values[j];
+  if(!(Math.max(Math.abs(A),Math.abs(B),Math.abs(left),Math.abs(right))<half))return 0;
+  const up=2*A-left-B,down=2*B-right-A;
+  if(up<=half*.04||down<=half*.04)return 0;
+  return Math.min(up*t,down*(1-t),half*.25);
+}
+
 /** Piecewise-linear value on the Kuhn split at a local lattice point (null: outside or an unknown node). */
 function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: readonly number[], outside: number,
-  read: (i: number) => number = i => values[i]) {
+  read: (i: number) => number = i => values[i],crease=false) {
   const [sx, sy, sz] = lattice.size;
   const x = Math.floor(l[0]), y = Math.floor(l[1]), z = Math.floor(l[2]);
   if (x < 0 || y < 0 || z < 0 || x + 1 >= sx || y + 1 >= sy || z + 1 >= sz) return outside;
@@ -202,6 +327,16 @@ function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: 
   let i = lattice.index(x, y, z);
   if (!known[i]) return outside;
   let value = read(i);
+  // The quadratic edge weights reproduce the corrected wall on each
+  // tetrahedral edge and give adjacent tetrahedra the same face values.
+  if(crease&&x>0&&y>0&&z>0&&x+2<sx&&y+2<sy&&z+2<sz){
+    const ids=[i,i+step[order[0]],i+step[order[0]]+step[order[1]],i+step[0]+step[1]+1];
+    const [a,b,c]=order.map(j=>f[j]),w=[1-a,a-b,b-c,c];
+    for(let m=0;m<3;m++)for(let n=m+1;n<4;n++){
+      const sum=w[m]+w[n];
+      if(sum>0)value+=sum*sum*creaseHeight(values,ids[m],ids[n],w[n]/sum,outside);
+    }
+  }
   for (const axis of order) {
     const j = i + step[axis];
     if (!known[j]) return outside;
@@ -211,11 +346,48 @@ function linearAt(lattice: Lattice, values: Float32Array, known: Uint8Array, l: 
   return value;
 }
 
+/** Native fronts have known=1 throughout the padded lattice. Same stable
+ * Kuhn walk as linearAt, including ties and the six crease terms, without
+ * sorting or constructing arrays at every bisection of an opened edge. */
+function nativeUncutAt(L:BandLattice,X:number,Y:number,Z:number){
+  const {lattice:{size,g0,n},uncut:v,half}=L;
+  const u=(X+.5)*n-.5-g0[0],w=(Y+.5)*n-.5-g0[1],d=(Z+.5)*n-.5-g0[2];
+  const x=Math.floor(u),y=Math.floor(w),z=Math.floor(d),sx=size[0],sy=size[1],sz=size[2];
+  if(x<0||y<0||z<0||x+1>=sx||y+1>=sy||z+1>=sz)return half;
+  let a=u-x,b=w-y,c=d-z,da=sy*sz,db=sz,dc=1;
+  if(a<b){const f=a,s=da;a=b;da=db;b=f;db=s;}
+  if(b<c){const f=b,s=db;b=c;db=dc;c=f;dc=s;}
+  if(a<b){const f=a,s=da;a=b;da=db;b=f;db=s;}
+  const i=(x*sy+y)*sz+z,j=i+da,k=j+db,l=k+dc;
+  let value=v[i];
+  if(L.crease&&x>0&&y>0&&z>0&&x+2<sx&&y+2<sy&&z+2<sz){
+    const p=1-a,q=a-b,r=b-c;
+    value+=edgeContribution(v,i,j,p,q,half);
+    value+=edgeContribution(v,i,k,p,r,half);
+    value+=edgeContribution(v,i,l,p,c,half);
+    value+=edgeContribution(v,j,k,q,r,half);
+    value+=edgeContribution(v,j,l,q,c,half);
+    value+=edgeContribution(v,k,l,r,c,half);
+  }
+  return value+a*(v[j]-v[i])+b*(v[k]-v[j])+c*(v[l]-v[k]);
+}
+function edgeContribution(v:Float32Array,i:number,j:number,a:number,b:number,half:number){
+  const sum=a+b;
+  return sum>0?sum*sum*creaseHeight(v,i,j,b/sum,half):0;
+}
+
 /** The lattice fields of the band box that the surface stages read. */
-interface BandLattice {
+export interface BandLattice {
+  /** Native tiles have known samples throughout the halo and reusable scratch. */
+  directSamples?:boolean;
+  tileGradient?: (index:number,out:number[])=>number[];
   lattice: Lattice; rowOf: ReadonlyMap<number, MaterialBoundaryRow>; half: number;
   pia: Float32Array; uncut: Float32Array; known: Uint8Array; carved: Float32Array; material: Uint8Array; nodeOwner: Int32Array; shade: Float32Array;
   shellCells: number; carvedSamples: number; depthQueries: number;
+  /** Native only. A set byte indicates an explicit distance at the lattice node. */
+  /** One-sided reconstruction on the native companion-distance stencil. */
+  crease?: boolean;
+  sampled?: Uint8Array;
   /** Ascending base indices of the cubes whose eight nodes are known and whose uncut values change sign (absent:
    * phase (b) visits every cube of the box). */
   cubes?: Int32Array;
@@ -229,6 +401,7 @@ interface BandLattice {
   carvedDirty?: {box: [number[], number[]] | null; consumed: boolean};
   /** Phase (b) entries the incremental builder keeps between builds (see `WallCache`). */
   wallCache?: WallCache;
+  nativeCrossings?: NativeCrossings;
   carriers?:Int32Array;
   carrierBits?:Uint8Array;
 }
@@ -259,6 +432,74 @@ interface WallCache {
   /** The build's edge-to-vertex table (cleared per build). */
   vertexOf: IntTable;
 }
+/** Native blocks retain only the current crossings. A node depends on
+ * the distance gradient two samples away and on the local pia value.
+ * Records stay in double precision through restriction and welding. */
+export class NativeCrossings {
+  private old?:Float32Array;
+  private restriction?:Float32Array;
+  private invalid=new Uint8Array(0);
+  touches(box:Int32Array,ny:number,nz:number){
+    for(let x=box[0];x<=box[3];x++)for(let y=box[1];y<=box[4];y++){
+      const base=(x*ny+y)*nz;
+      for(let z=box[2];z<=box[5];z++)if(this.invalid[base+z])return true;
+    }
+    return false;
+  }
+  private prior=new IntTable(6);
+  private next=new IntTable(6);
+  private values=new Float64Array(0);
+  private writing=new Float64Array(0);
+  private count=0;
+  begin(L:BandLattice){
+    const {uncut,pia,lattice:{size:[nx,ny,nz]}}=L;
+    const old=this.old;
+    if(!old)this.invalid=new Uint8Array(uncut.length);
+    else{
+      this.invalid.fill(0);
+      // Union adjacent changed runs before expanding their gradient halo.
+      for(let x=0,i=0;x<nx;x++)for(let y=0;y<ny;y++){
+        const end=i+nz;
+        while(i<end){
+          if(uncut[i]===old[i]){
+            if(pia[i]!==this.restriction![i])this.invalid[i]=1;
+            i++;continue;
+          }
+          const first=i++;
+          while(i<end&&uncut[i]!==old[i])i++;
+          const lo=Math.max(0,first-end+nz-2),hi=Math.min(nz,i-end+nz+2);
+          for(let a=Math.max(0,x-2);a<=Math.min(nx-1,x+2);a++)
+            for(let b=Math.max(0,y-2);b<=Math.min(ny-1,y+2);b++){
+              const row=(a*ny+b)*nz;
+              this.invalid.fill(1,row+lo,row+hi);
+            }
+        }
+      }
+    }
+    this.old=uncut;this.restriction=pia;
+    this.next.clear();this.count=0;
+  }
+  find(key:number,a:number,b:number){
+    return this.invalid[a]||this.invalid[b]?-1:this.prior.get(key);
+  }
+  get records(){return this.values;}
+  write(key:number,v:number,p:number[],s:number[],n:number[],w:number[]){
+    const i=this.count;
+    this.next.set(key,i);
+    if(i+9>this.writing.length){
+      const data=new Float64Array(Math.max(288,2*this.writing.length));
+      data.set(this.writing);this.writing=data;
+    }
+    for(let k=0;k<3;k++){this.writing[i+k]=p[3*v+k];this.writing[i+4+k]=n[3*v+k];}
+    this.writing[i+3]=s[v];this.writing[i+7]=w[4*v];this.writing[i+8]=w[4*v+1];
+    this.count+=9;
+  }
+  finish(){
+    [this.prior,this.next]=[this.next,this.prior];
+    [this.values,this.writing]=[this.writing,this.values];
+  }
+}
+
 /** One source face of the pial patch: its lattice box (x0 y0 z0 x1 y1 z1, grown by one node) and, when the cut reaches
  * it, its vertices in first-reference order: kind 0 a sub-vertex (k1 its key), kind 1 a crossing (k1 < k2 the keys
  * of its segment), with barycentrics on the face; and its triangles over them. */
@@ -328,6 +569,10 @@ export function buildMaterialBand(input: BandInput): BandSurface {
 export function bandLattice(input: BandInput): BandLattice | null {
   const {shape, n, spacingMm, quantumMm, rows, labels, pialRegions} = input;
   const law = input.law ?? MATERIAL_BOUNDARY_LAW;
+  // The two zero sets intersect independently. For nativeCutFront, work
+  // in pia units throughout (multiply *all* uncut bytes, including the
+  // +/-127 defaults, by the same positive constant). Edge fractions and
+  // normalised gradients are invariant under this rescaling.
   // `half`: the int8 clamp of the law (127 quanta): h/2 under v1, 2h under v2.
   const [nx, ny, nz] = shape, half = 127 * quantumMm, count = n * n * n;
   const pialForNonPial = input.pialForNonPial !== false;
@@ -455,19 +700,15 @@ export function bandLattice(input: BandInput): BandLattice | null {
   // Above the pia over a cut the uncut field takes the value of the first carved sample down the exterior direction
   // (constant extension), so its zero set crosses the pia transversally at the rim.
   const o = input.outward, ol = Math.hypot(o[0], o[1], o[2]) || 1, du = [o[0] / ol / 2, o[1] / ol / 2, o[2] / ol / 2];
-  const steps = Math.ceil(OPENING_REACH_MM / spacingMm * n * 2);
+  const steps = openingSteps(spacingMm, n), openL = {known, material, carved, pia, uncut};
   // v3 draws the engine's own fields: its stored uncut distance already crosses the pia, and is not extended.
   if (!polytope) for (let x = 0; x < sx; x++) for (let y = 0; y < sy; y++) for (let z = 0; z < sz; z++) {
     const i = lattice.index(x, y, z);
     if (!known[i] || material[i] || carved[i] || pia[i] > 0) continue;
-    for (let t = 1; t <= steps; t++) {
-      const qx = Math.round(x - t * du[0]), qy = Math.round(y - t * du[1]), qz = Math.round(z - t * du[2]);
-      if (qx < 0 || qy < 0 || qz < 0 || qx >= sx || qy >= sy || qz >= sz) break;
-      const j = lattice.index(qx, qy, qz);
-      if (!known[j]) break;
-      if (carved[j] === 1) { carved[i] = .999; uncut[i] = Math.min(uncut[j], -1e-6); break; }
-      if (material[j]) break;
-    }
+    openFrom(openL, i, t => {
+      const qx = Math.round(x - (t + 1) * du[0]), qy = Math.round(y - (t + 1) * du[1]), qz = Math.round(z - (t + 1) * du[2]);
+      return qx < 0 || qy < 0 || qz < 0 || qx >= sx || qy >= sy || qz >= sz ? -1 : lattice.index(qx, qy, qz);
+    }, steps);
   }
   // Shading field: the binary v1 field blurred; a v2 distance field as it is.
   const shade = new Float32Array(points);
@@ -482,13 +723,13 @@ interface CellSamples {pia: Float32Array; uncut: Float32Array; carved: Uint8Arra
 /** The base inputs of a band builder (everything but the rows, the quantum and the law). */
 export type BandBase = Omit<BandInput, 'rows' | 'quantumMm' | 'law'>;
 /** One batch of row edits: rows set (new or changed, keyed by their cell) and cells dropped. */
-export interface BandEdit {set: readonly MaterialBoundaryRow[]; drop: readonly number[]; quantumMm: number; law?: string}
+export interface BandEdit {nativeCortex?: boolean; set: readonly MaterialBoundaryRow[]; drop: readonly number[]; quantumMm: number; law?: string}
 
 /** The incremental band build. It holds the rows, caches each cell's lattice samples by the cell's exact inputs (a
  * row cell by its row; a shell cell, whose samples come from the rest pia alone, by its cell), and keeps the band
  * box's fields between builds. After an edit it rewrites only the changed cells and the cells whose shell status
  * changed, then recomputes the opening extension and the shading blur over the region they can reach. When the box
- * itself changes the fields are refilled from the cache and extension and blur run over the whole box. Phases (b),
+ * itself changes the fields are refilled from the cache (native binary edits bound the work to the carve). Phases (b),
  * (a) and (c) and the compaction run whole on the result, as in `buildMaterialBand`, whose output this reproduces
  * byte for byte (it stays the reference). */
 export class MaterialBandBuilder {
@@ -579,7 +820,7 @@ export class MaterialBandBuilder {
     const box = this.box;
     const sameBox = !!box && box.c0.every((v, a) => v === c0[a]) && box.cs.every((v, a) => v === cs[a]);
     let L: BandLattice;
-    if (!sameBox) { L = this.fill(c0, cs); this.last = {mode: 'full', cells: changed.size, regionPoints: L.known.length}; }
+    if (!sameBox) { L = this.fill(c0, cs, edit.nativeCortex === true); this.last = {mode: 'full', cells: changed.size, regionPoints: L.known.length}; }
     else { L = this.update(changed); }
     done(L);
   }
@@ -701,23 +942,23 @@ export class MaterialBandBuilder {
   /** The exterior step of the opening extension and the reach of a ray along each axis (lattice nodes). */
   private extension() {
     const o = this.base.outward, ol = Math.hypot(o[0], o[1], o[2]) || 1, du = [o[0] / ol / 2, o[1] / ol / 2, o[2] / ol / 2];
-    const steps = Math.ceil(OPENING_REACH_MM / this.base.spacingMm * this.base.n * 2);
-    return {du, steps, reach: du.map(d => Math.ceil(steps * Math.abs(d)) + 1)};
+    const steps = openingSteps(this.base.spacingMm, this.base.n);
+    return {du, steps, reach: du.map(d => Math.ceil(steps.total * Math.abs(d)) + 1)};
   }
 
   /** The opening extension over the region [r0, r1) of the box (the same loop as `bandLattice`). */
   private extend(L: BandLattice, r0: readonly number[], r1: readonly number[]) {
     if (this.law === POLYTOPE_LAW) return;
     const {du, steps} = this.extension(), [, sy, sz] = L.lattice.size, lattice = L.lattice;
-    const {known, material, carved, pia, uncut} = L;
+    const {known, material, carved, pia} = L, total = steps.total;
     // Reuse the same rounded ray on each scan line. Round the actual coordinate (including its
     // integer origin) to preserve the reference's tie behaviour at half-sample boundaries.
     const ray = L.lattice.size.map((size, axis) => {
-      const offsets = new Int32Array((r1[axis] - r0[axis]) * steps);
+      const offsets = new Int32Array((r1[axis] - r0[axis]) * total);
       const stride = [sy * sz, sz, 1][axis];
-      for (let v = r0[axis]; v < r1[axis]; v++) for (let t = 0; t < steps; t++) {
+      for (let v = r0[axis]; v < r1[axis]; v++) for (let t = 0; t < total; t++) {
         const sample = Math.round(v - (t + 1) * du[axis]);
-        offsets[(v - r0[axis]) * steps + t] = sample < 0 || sample >= size ? -1 : sample * stride;
+        offsets[(v - r0[axis]) * total + t] = sample < 0 || sample >= size ? -1 : sample * stride;
       }
       return offsets;
     });
@@ -725,20 +966,32 @@ export class MaterialBandBuilder {
     for (let x = r0[0]; x < r1[0]; x++) for (let y = r0[1]; y < r1[1]; y++) for (let z = r0[2]; z < r1[2]; z++) {
       const i = lattice.index(x, y, z);
       if (!known[i] || material[i] || carved[i] || pia[i] > 0) continue;
-      const a = (x - r0[0]) * steps, b = (y - r0[1]) * steps, c = (z - r0[2]) * steps;
-      for (let t = 0; t < steps; t++) {
-        const qx = rayX[a + t], qy = rayY[b + t], qz = rayZ[c + t];
-        if (qx < 0 || qy < 0 || qz < 0) break;
-        const j = qx + qy + qz;
-        if (!known[j]) break;
-        if (carved[j] === 1) { carved[i] = .999; uncut[i] = Math.min(uncut[j], -1e-6); break; }
-        if (material[j]) break;
-      }
+      const a = (x - r0[0]) * total, b = (y - r0[1]) * total, c = (z - r0[2]) * total;
+      openFrom(L, i, t => { const qx = rayX[a + t], qy = rayY[b + t], qz = rayZ[c + t]; return qx < 0 || qy < 0 || qz < 0 ? -1 : qx + qy + qz; }, steps);
     }
   }
 
-  /** Refill a new box from the cached samples; extension and blur over the whole box. */
-  private fill(c0: number[], cs: number[]): BandLattice {
+  /** In the binary law every uncarved sample starts at +half. Only a ray that
+   * reaches a carved sample can change that. Keep the exact lattice (including
+   * distant shell rows), but limit the extension and the input to the blur
+   * to those cells plus ray reach. Each blur pass grows its own output halo. */
+  private carveBounds(c0: number[], size: readonly number[]) {
+    const {n, shape: [, ny, nz]} = this.base, {reach} = this.extension();
+    const lo = [...size], hi = [0, 0, 0];
+    for (const cell of this.rows.keys()) {
+      if (!this.samplesOf(cell)!.carvedCount) continue;
+      const xyz = [Math.floor(cell / (ny * nz)), Math.floor(cell / nz) % ny, cell % nz];
+      for (let a = 0; a < 3; a++) {
+        const start = (xyz[a] - c0[a]) * n;
+        lo[a] = Math.min(lo[a], Math.max(0, start - reach[a]));
+        hi[a] = Math.max(hi[a], Math.min(size[a], start + n + reach[a]));
+      }
+    }
+    return [lo, hi];
+  }
+
+  /** Refill a new box from the cached samples. */
+  private fill(c0: number[], cs: number[], nativeCortex: boolean): BandLattice {
     const {n} = this.base, half = this.half;
     const lattice = new Lattice(c0.map(c => c * n), cs.map(v => v * n) as [number, number, number], n);
     const [sx, sy, sz] = lattice.size, points = sx * sy * sz;
@@ -750,17 +1003,31 @@ export class MaterialBandBuilder {
     for (const cell of this.near.keys()) if (!this.rows.has(cell)) {
       const s = this.samplesOf(cell)!; this.write(L, c0, cell, s); L.carvedSamples += s.carvedCount; L.shellCells++; this.heldShell.add(cell);
     }
-    this.extend(L, [0, 0, 0], [sx, sy, sz]);
+    const sparse = nativeCortex && this.law === 'pia-clipped-v1';
+    const [lo, hi] = sparse ? this.carveBounds(c0, lattice.size) : [[0, 0, 0], [sx, sy, sz]];
     const raw = new Float32Array(points), bx = new Float32Array(points), bxy = new Float32Array(points);
-    for (let i = 0; i < points; i++) raw[i] = L.known[i] ? L.uncut[i] : half;
+    if (sparse) {
+      // A normalized blur of a constant Float32 field rounds back to the same value.
+      // Local edits read the intermediate passes too, even far from this carve.
+      raw.fill(half); bx.fill(half); bxy.fill(half); L.shade.fill(half);
+    }
+    if (hi[0] > lo[0]) {
+      this.extend(L, lo, hi);
+      for (let x = lo[0]; x < hi[0]; x++) for (let y = lo[1]; y < hi[1]; y++) {
+        const start = lattice.index(x, y, lo[2]), end = start + hi[2] - lo[2];
+        for (let i = start; i < end; i++) raw[i] = L.known[i] ? L.uncut[i] : half;
+      }
+    }
     if (this.base.pial) L.pialInBox = pialInBox(lattice, this.base.pial);
     L.pialClip = {faces: new Map(), dirty: null};
     L.carvedDirty = {box: null, consumed: false};
     L.wallCache = {build: 1, cubeAt: new Int32Array(points), edgeAt: new Int32Array(points), cubes: new Map(),
       edges: new IntTable(16), records: new Float64Array(10 * 65536), recordCount: 0, vertexOf: new IntTable(16)};
     this.box = {c0, cs, L, raw, bx, bxy, crossing: new Uint8Array(points)};
-    this.shade([0, 0, 0], [sx, sy, sz]);
-    this.crossings([0, 0, 0], [sx, sy, sz]);
+    if (hi[0] > lo[0]) {
+      this.shade(lo, hi);
+      this.crossings(lo, hi);
+    } else L.cubes = new Int32Array(0);
     return L;
   }
 
@@ -907,7 +1174,7 @@ export class MaterialBandBuilder {
 }
 
 /** The band of no rows. */
-function emptyBand(rowCount: number): BandSurface {
+export function emptyBand(rowCount: number): BandSurface {
   const emptyStats = () => ({rows: rowCount, shellCells: 0, latticePoints: 0, vertices: 0, wallTriangles: 0, patchTriangles: 0, hiddenTriangles: 0,
     weldTriangles: 0, pialLoops: 0, wallLoops: 0, weldedLoops: 0, cappedLoops: 0, capTriangles: 0, flippedLoops: 0, depthQueries: 0, carvedSamples: 0,
     piaVsField: {n: 0, p50: null, p95: null, max: null}, ms: {lattice: 0, wall: 0, pia: 0, weld: 0, total: 0}});
@@ -987,14 +1254,18 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
 
   // (b) Marching tetrahedra on phi_uncut, restricted to phi_pia > 0.
   const nodeList: number[] = [];
-  const wc = L.wallCache;
+  const wc = L.wallCache, block=L.nativeCrossings;
+  block?.begin(L);
   const reuse = {cubes: [0, 0] as [number, number], edges: [0, 0] as [number, number], faces: [0, 0] as [number, number]};
-  const nodeTable = new IntTable(16);
+  // Native tiles can contain just one crossing. Size the scratch tables
+  // for the supplied cube list. They grow on demand without changing order.
+  const bits=L.cubes?Math.max(6,Math.min(16,Math.ceil(Math.log2(1+L.cubes.length*10)))):16;
+  const nodeTable = new IntTable(bits);
   const nodeId = (i: number) => { let id = nodeTable.get(i); if (id < 0) { id = nodeList.length; nodeList.push(i); nodeTable.set(i, id); } return id; };
   // Vertex records: up to 4 (lattice index, weight) pairs; rest position; phi_pia; shading normal.
   const VN: number[] = [], VW: number[] = [], VP: number[] = [], VS: number[] = [], VNor: number[] = [];
   // Lattice edges are keyed by their lower node and one of the seven monotone directions of the Kuhn split.
-  const edgeVertex = wc ? wc.vertexOf : new IntTable(16);
+  const edgeVertex = wc ? wc.vertexOf : new IntTable(bits);
   edgeVertex.clear();
   const edgeKey = (a: number, b: number) => {
     const d = b - a, s0 = sy * sz;
@@ -1027,7 +1298,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     if (!c) { central(j, gc); c = Float32Array.of(gc[0], gc[1], gc[2]); centrals.set(j, c); }
     return c;
   };
-  const gradient = (i: number, out: number[]) => {
+  const gradient = L.tileGradient ?? ((i: number, out: number[]) => {
     if (!smoothed) return central(i, out);
     let held = smoothed.get(i);
     if (!held) {
@@ -1045,7 +1316,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     }
     out[0] = held[0]; out[1] = held[1]; out[2] = held[2];
     return out;
-  };
+  });
   const pa = [0, 0, 0], ga = [0, 0, 0];
   const addVertex = (nodes: number[], weights: number[]) => {
     const v = VS.length;
@@ -1065,9 +1336,28 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   };
   const latticeVertex = (a: number, b: number) => {
     if (a > b) [a, b] = [b, a];
-    const key = edgeKey(a, b);
+    // A native gap distance can round to exactly zero. All edges meeting there share
+    // the same vertex. Distinct coincident endpoints give zero-area triangles with
+    // arbitrary winding and break directedLoops at the restriction. Slot 7 is free.
+    const zero = input.nativeFront ? uncut[a] === 0 ? a : uncut[b] === 0 ? b : -1 : -1;
+    const key = zero >= 0 ? 8 * zero + 7 : edgeKey(a, b);
     let v = edgeVertex.get(key);
+    if (zero >= 0) {
+      if (v < 0) { v = addVertex([zero], [1]); edgeVertex.set(key, v); }
+      return v;
+    }
     if (v < 0) {
+      const prior=block?.find(key,a,b)??-1;
+      if(prior>=0){
+        const r=block!.records;
+        v=VS.length;
+        VN.push(a,b,-1,-1);VW.push(r[prior+7],r[prior+8],0,0);
+        VP.push(r[prior],r[prior+1],r[prior+2]);VS.push(r[prior+3]);
+        VNor.push(r[prior+4],r[prior+5],r[prior+6]);
+        block!.write(key,v,VP,VS,VNor,VW);
+        edgeVertex.set(key,v);reuse.edges[0]++;
+        return v;
+      }
       const slot = wc ? wc.edges.get(key) : -1, R = wc?.records;
       if (slot >= 0 && R![10 * slot + 9] >= wc!.edgeAt[a] && R![10 * slot + 9] >= wc!.edgeAt[b]) {
         reuse.edges[0]++;
@@ -1076,8 +1366,17 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         VN.push(a, b, -1, -1); VW.push(R![o + 7], R![o + 8], 0, 0);
         VP.push(R![o], R![o + 1], R![o + 2]); VS.push(R![o + 3]); VNor.push(R![o + 4], R![o + 5], R![o + 6]);
       } else {
-        const t = uncut[a] / (uncut[a] - uncut[b]);
+        let t = uncut[a] / (uncut[a] - uncut[b]);
+        if(L.crease&&creaseHeight(uncut,a,b,t,half)>0){
+          let lo=0,hi=1;
+          for(let i=0;i<18;i++){
+            const m=(lo+hi)*.5;
+            if(((1-m)*uncut[a]+m*uncut[b]+creaseHeight(uncut,a,b,m,half)>0)===(uncut[a]>0))lo=m;else hi=m;
+          }
+          t=(lo+hi)*.5;
+        }
         v = addVertex([a, b], [1 - t, t]);
+        if(block){block.write(key,v,VP,VS,VNor,VW);reuse.edges[1]++;}
         if (wc) {
           reuse.edges[1]++;
           let at = slot;
@@ -1102,8 +1401,24 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const strict = (input.law ?? MATERIAL_BOUNDARY_LAW) === POLYTOPE_LAW;
   // An entry's calls (lattice edge ends, in call order) and triangles (indices into the calls), recorded as marched.
   const calls: number[] = [], callTris: number[] = [], ids = new Int32Array(64);
-  const call = (a: number, b: number) => { calls.push(a, b); return latticeVertex(a, b); };
+  const call = (a: number, b: number) => { if (wc) calls.push(a, b); return latticeVertex(a, b); };
   const march = (base: number) => {
+    if(block){
+      let signs=0;
+      for(let k=0;k<8;k++)if(uncut[base+offsets[k]]>0)signs|=1<<k;
+      for(const {edges,delta} of nativeSections[signs]){
+        for(let k=0;k<edges.length;k+=2)ids[k/2]=latticeVertex(base+offsets[edges[k]],base+offsets[edges[k+1]]);
+        for(let j=0;j<(edges.length===8?2:1);j++){
+          const p=ids[0],q=ids[j===0?1:3],r=ids[j===0&&edges.length===8?3:2];
+          if(p===q||q===r||r===p)continue;
+          const ux=VP[3*q]-VP[3*p],uy=VP[3*q+1]-VP[3*p+1],uz=VP[3*q+2]-VP[3*p+2];
+          const wx=VP[3*r]-VP[3*p],wy=VP[3*r+1]-VP[3*p+1],wz=VP[3*r+2]-VP[3*p+2];
+          const dot=(uy*wz-uz*wy)*delta[0]+(uz*wx-ux*wz)*delta[1]+(ux*wy-uy*wx)*delta[2];
+          if(dot>=0)raw.push(p,q,r);else raw.push(p,r,q);
+        }
+      }
+      return;
+    }
     if (wc) {
       const held = wc.cubes.get(base);
       if (held && held.build >= wc.cubeAt[base]) {
@@ -1121,7 +1436,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     marchCube(base);
   };
   const marchCube = (base: number) => {
-    let negative = 0, all = true, inside = !strict;
+    let negative = 0, all = true, inside = !strict && !input.sourceShell;
     for (let c = 0; c < 8; c++) {
       const i = base + offsets[c];
       if (!known[i]) { all = false; break; }
@@ -1144,8 +1459,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         tri = [[ac, ad, bd], [ac, bd, bc]];
       }
       // The call index of each vertex of this tetrahedron (its calls are distinct edges).
-      const local = new Map<number, number>();
-      for (let k = first; k < calls.length / 2; k++) local.set(edgeVertex.get(edgeKey(Math.min(calls[2 * k], calls[2 * k + 1]), Math.max(calls[2 * k], calls[2 * k + 1]))), k);
+      const local = wc ? new Map<number, number>() : null;
+      if (local) for (let k = first; k < calls.length / 2; k++) local.set(edgeVertex.get(edgeKey(Math.min(calls[2 * k], calls[2 * k + 1]), Math.max(calls[2 * k], calls[2 * k + 1]))), k);
       // Orient out of the material: along (carved centroid - material centroid).
       let dx = 0, dy = 0, dz = 0;
       for (const i of out) { nodePosition(i, pa); dx += pa[0] / out.length; dy += pa[1] / out.length; dz += pa[2] / out.length; }
@@ -1155,8 +1470,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         const ux = VP[3 * q] - VP[3 * p], uy = VP[3 * q + 1] - VP[3 * p + 1], uz = VP[3 * q + 2] - VP[3 * p + 2];
         const wx = VP[3 * r] - VP[3 * p], wy = VP[3 * r + 1] - VP[3 * p + 1], wz = VP[3 * r + 2] - VP[3 * p + 2];
         const dot = (uy * wz - uz * wy) * dx + (uz * wx - ux * wz) * dy + (ux * wy - uy * wx) * dz;
-        if (dot >= 0) { raw.push(p, q, r); if (wc) callTris.push(local.get(p)!, local.get(q)!, local.get(r)!); }
-        else { raw.push(p, r, q); if (wc) callTris.push(local.get(p)!, local.get(r)!, local.get(q)!); }
+        if (dot >= 0) { raw.push(p, q, r); if (local) callTris.push(local.get(p)!, local.get(q)!, local.get(r)!); }
+        else { raw.push(p, r, q); if (local) callTris.push(local.get(p)!, local.get(r)!, local.get(q)!); }
       }
     }
   };
@@ -1221,6 +1536,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     }
   }else if (L.cubes) for (let k = 0; k < L.cubes.length; k++) march(L.cubes[k]);
   else for (let x = 0; x + 1 < sx; x++) for (let y = 0; y + 1 < sy; y++) for (let z = 0; z + 1 < sz; z++) march(lattice.index(x, y, z));
+  block?.finish();
   const tMarch = clock();
   // Restriction to phi_pia > 0 (marching triangles; phi_pia is linear on each tetrahedron, so a crossing is the
   // combination of its edge's two vertices' nodes).
@@ -1283,7 +1599,8 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       if(labelBoundaryRow(row)&&row[2])return pia[i]>0?uncut[i]:-half;
       return (L.carriers?labels[L.carriers[i]]:labels[nodeOwner[i]])===0?half:uncut[i];
     } : (i: number) => uncut[i];
-    const uncutAt = (x: number, y: number, z: number) => linearAt(lattice, uncut, known, lattice.local([x, y, z], local), half, cutUncut);
+    const uncutAt = L.directSamples&&!strict ? (x:number,y:number,z:number)=>nativeUncutAt(L,x,y,z) :
+      (x: number, y: number, z: number) => linearAt(lattice, uncut, known, lattice.local([x, y, z], local), half, cutUncut,L.crease);
     // Source pial vertices in the band against the lattice pia (the engine's collision term), unclamped samples only.
     const vertexInBox = (v: number) => {
       lattice.local([P[3 * v], P[3 * v + 1], P[3 * v + 2]], local);
@@ -1314,7 +1631,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
     const lo3 = [0, 0, 0], hi3 = [0, 0, 0];
     const cache = L.pialClip, dirty = cache?.dirty;
     const touched = (box: Int32Array) => !dirty || (box[0] <= dirty[1][0] && box[3] >= dirty[0][0] && box[1] <= dirty[1][1] &&
-      box[4] >= dirty[0][1] && box[2] <= dirty[1][2] && box[5] >= dirty[0][2]);
+      box[4] >= dirty[0][1] && box[2] <= dirty[1][2] && box[5] >= dirty[0][2] && (!block||block.touches(box,sy,sz)));
     const clipEntry = (f: number): PialFaceEntry => {
       const a = T[3 * f], b = T[3 * f + 1], c = T[3 * f + 2];
       for (let k = 0; k < 3; k++) {
@@ -1475,8 +1792,10 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   // (c) The weld: zipper corresponding pial and wall boundary loops (restriction crossings).
   const wallLoops = directedLoops(wallTris, v => VS[v] === 0);
   const extraFace: number[] = [], extraBary: number[] = [];
+  let rimVertices = 0, rimFallbacks = 0, rimEstimatedNormals = 0;
   const weldReport: Array<{pial: number; radius: number; wall: number; centreDistance: number; centre: number[]; flipped?: boolean}> = [];
   const firstExtra = VS.length;
+  const wallVertex = input.nativeFront && !input.sourceShell && input.pial ? new Int32Array(patchFace.length).fill(-1) : undefined;
   let weldTriangles = 0, welded = 0;
   const maxBridge = .5 / spacingMm, maxBridge2 = maxBridge ** 2;
   if (input.pial && piaLoops.length) {
@@ -1521,27 +1840,75 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         }
       return {vertex: best, distance};
     };
-    // Copies of the pial crossings in the wall: posed by the pia, with the pia's normals.
-    const copyLoop = (loop: number[], rim: number[][]) => {
+    // Measure the entire clipped edge before matching. Even an unmatched loop
+    // has a sheet rim. Its missing distances must not disappear from the count.
+    const rimGradient = (p: number[]) => {
+      const local = lattice.local(p, [0,0,0]), [x,y,z] = local.map(Math.floor);
+      const fraction = [local[0]-x,local[1]-y,local[2]-z], nn = [0,0,0];
+      let node = lattice.index(x,y,z);
+      let missing = 0;
+      for (const a of [0,1,2].sort((a,b)=>fraction[b]-fraction[a])) {
+        nn[a] = uncut[node]-uncut[node+step[a]];
+        if (!L.sampled?.[node] || !L.sampled[node+step[a]]) missing |= 1 << a;
+        node += step[a];
+      }
+      rimVertices++;
+      if (missing) {
+        // Keep the original coverage count. An absent corner can be a
+        // saturated block or a mask-only opening. Differencing against
+        // its default +127 gives a false steep facet. For shading only,
+        // use the closest parallel signed differences across this cube
+        // and its one-sample halo. Do not fill the distance or change
+        // the clipped edge, and require real support on every axis.
+        rimFallbacks++;
+        const estimate = nn.slice(), nearest = nn.map((_,a) => missing & (1 << a) ? Infinity : 0);
+        if (L.sampled) for (let i = Math.max(0,x-1); i <= Math.min(x+2,lattice.size[0]-1); i++)
+          for (let j = Math.max(0,y-1); j <= Math.min(y+2,sy-1); j++)
+            for (let k = Math.max(0,z-1); k <= Math.min(z+2,sz-1); k++) {
+              const v = lattice.index(i,j,k);
+              if (!L.sampled[v]) continue;
+              const q = [i,j,k], d = [i-local[0],j-local[1],k-local[2]];
+              for (let a = 0; a < 3; a++) {
+                if (q[a]+1 >= lattice.size[a] || !L.sampled[v+step[a]]) continue;
+                const r2 = d[0]**2+d[1]**2+d[2]**2+d[a]+.25;
+                if (r2 < nearest[a]) {
+                  nearest[a] = r2;
+                  estimate[a] = uncut[v]-uncut[v+step[a]];
+                }
+              }
+            }
+        if (nearest.every(r => r <= 4) && Math.hypot(...estimate) > 0) {
+          rimEstimatedNormals++;
+          return estimate;
+        }
+      }
+      return nn;
+    };
+    // Copies move with the sheet. Native fronts keep the gradient of the cut.
+    const copyLoop = (loop: number[], rim: number[][], gradients?: number[][]) => {
       for (let i = 0; i < loop.length; i++) {
         const v = loop[i], f = patchFace[v], w = [patchBary[3 * v], patchBary[3 * v + 1], patchBary[3 * v + 2]];
-        const nn = [0, 0, 0];
-        for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
+        const nn = gradients?.[i] ?? [0, 0, 0];
+        if (!gradients) for (let k = 0; k < 3; k++) { const i = T[3 * f + k]; for (let a = 0; a < 3; a++) nn[a] += w[k] * PN[3 * i + a]; }
         const l = Math.hypot(nn[0], nn[1], nn[2]) || 1;
         VN.push(-1, -1, -1, -1); VW.push(0, 0, 0, 0); VP.push(...rim[i]); VS.push(0); VNor.push(nn[0] / l, nn[1] / l, nn[2] / l);
+        if (wallVertex) wallVertex[v] = VS.length - 1;
         extraFace.push(f); extraBary.push(...w);
       }
     };
     const used = new Set<number>();
+    let spans:ReturnType<typeof spanIndex>|undefined;
     const ordered = [...piaLoops].sort((a, b) => b.length - a.length);
     for (const loop of ordered) {
       if (loop.length < 3) continue;
       const c = centroid(loop, patchPoint);
+      const gradients: number[][] | undefined = input.nativeFront ? [] : undefined;
       const votes = new Map<number, {count: number; distance: number}>();
       const p = [0, 0, 0];
       let radius = 0;
       for (const v of loop) {
         patchPoint(v, p);
+        gradients?.push(rimGradient(p));
         radius = Math.max(radius, Math.hypot(p[0] - c[0], p[1] - c[1], p[2] - c[2]));
         const near = nearestWall(p);
         if (near.vertex < 0) continue;
@@ -1558,15 +1925,58 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
       // The strip walks the pial loop forward and the wall loop backward (both are boundaries of one oriented surface).
       const ring = [...wallLoops[best]].reverse();
       const ap = area(loop, patchPoint), aw = area(ring, wallPoint);
-      if (ap[0] * aw[0] + ap[1] * aw[1] + ap[2] * aw[2] < 0) continue;
+      if (ap[0] * aw[0] + ap[1] * aw[1] + ap[2] * aw[2] < 0) {
+        if (!input.sourceShell && !input.nativeFront) continue;
+        // A reflected source affine or the inner table can reverse the
+        // sheet winding. Traverse its copy in the direction of the cut.
+        loop.reverse();
+        gradients?.reverse();
+        if (input.nativeFront) weldReport[weldReport.length - 1].flipped = true;
+      }
       const rim = loop.map(v => patchPoint(v, [0, 0, 0]));
       const d2 = (p: number[], v: number) => (p[0] - VP[3 * v]) ** 2 + (p[1] - VP[3 * v + 1]) ** 2 + (p[2] - VP[3 * v + 2]) ** 2;
+      const walks=input.walks;
+      const cached=walks?.previous.find(w=>w.rim.length===rim.length && w.wall.length===ring.length &&
+        rim.every((p,i)=>p.every((x,a)=>x===w.rim[i][a])) &&
+        ring.every((v,i)=>w.wall[i].every((x,a)=>x===VP[3*v+a])));
+      if(cached&&walks){
+        // Refresh lighting and barycentrics even when the strip is unchanged.
+        const offset=VS.length;
+        copyLoop(loop,rim,gradients);
+        for(const v of cached.strip)wallTris.push(v<0?offset-1-v:ring[v]);
+        weldTriangles+=cached.strip.length/3;
+        walks.next.push(cached);walks.hits++;
+        used.add(best);welded++;
+        continue;
+      }
       let start = 0, near = Infinity;
       ring.forEach((v, i) => { const d = d2(rim[0], v); if (d < near) { near = d; start = i; } });
       const m = loop.length, k = ring.length, firstCopy = VS.length, strip: number[] = [];
-      let i = 0, j = 0;
+      let i = 0, j = 0, greedy = 0, reused = 0;
       while (i < m || j < k) {
         const pi = i % m, pn = (i + 1) % m, wj = ring[(start + j) % k], wn = ring[(start + j + 1) % k];
+        if(i<m&&j<k&&walks?.previous.length){
+          // Each span is pinned to its entry and exit bridges. Match both
+          // candidates too: after a local edit the nearer one may switch.
+          spans??=spanIndex(walks.previous);
+          const hit=spans.get(bridgeKey(rim[pi],VP,3*wj));
+          if(hit){
+            const {walk,at}=hit;
+            let t=at;
+            while(t<walk.greedy&&i<m&&j<k){
+              const a=-1-walk.strip[t],b=walk.strip[t+1];
+              const w=ring[(start+j)%k],next=ring[(start+j+1)%k];
+              if(!samePoint(walk.rim[a],rim[i])||!samePoint(walk.wall[b],VP,3*w)||
+                 !samePoint(walk.rim[(a+1)%walk.rim.length],rim[(i+1)%m])||
+                 !samePoint(walk.wall[(b+1)%walk.wall.length],VP,3*next))break;
+              if(walk.strip[t+2]<0){strip.push(firstCopy+i,w,firstCopy+(i+1)%m);i++;}
+              else{strip.push(firstCopy+i,w,next);j++;}
+              t+=3;
+            }
+            if(t>at){reused+=(t-at)/3;greedy=strip.length;continue;}
+          }
+        }
+        if(i<m&&j<k)greedy=strip.length+3;
         // A split or merged rim can win the vote along only part of its edge; test every bridge before emitting
         // any triangles. An incomplete strip or a fan over the pial opening would add unsupported wall.
         if (d2(rim[pi], wj) > maxBridge2) break;
@@ -1574,8 +1984,28 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
         if (advanceP) { strip.push(firstCopy + pi, wj, firstCopy + pn); i++; }
         else { strip.push(firstCopy + pi, wj, wn); j++; }
       }
-      if (i < m || j < k) continue;
-      copyLoop(loop, rim);
+      if (i < m || j < k) {
+        if (!input.nativeFront) continue;
+        // Greedy nearest steps can jump to the far side of an indentation
+        // and then hit the bridge limit. Retry both walks as a pair.
+        const path = boundedRimWalk(m, k, (a,b) => d2(rim[a],ring[(start+b)%k]), maxBridge2);
+        if (!path) continue;
+        strip.length = 0;
+        greedy = reused = 0;
+        i = j = 0;
+        for (const advanceP of path) {
+          const p = firstCopy + i % m, w = ring[(start + j) % k];
+          if (advanceP) strip.push(p, w, firstCopy + (++i) % m);
+          else strip.push(p, w, ring[(start + ++j) % k]);
+        }
+      }
+      if(walks){
+        const ids=new Map(ring.map((v,i)=>[v,i]));
+        walks.steps=(walks.steps??0)+reused;
+        walks.next.push({rim,greedy,wall:ring.map(v=>[VP[3*v],VP[3*v+1],VP[3*v+2]]),
+          strip:strip.map(v=>v>=firstCopy?firstCopy-1-v:ids.get(v)!)});
+      }
+      copyLoop(loop, rim, gradients);
       for (const v of strip) wallTris.push(v);
       weldTriangles += strip.length / 3;
       used.add(best);
@@ -1597,22 +2027,32 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   const pialFace = new Int32Array(vertexCount).fill(-1), pialBary = new Float32Array(3 * vertexCount);
   for (let e = 0; e < extraFace.length; e++) { pialFace[firstExtra + e] = extraFace[e]; pialBary.set(extraBary.slice(3 * e, 3 * e + 3), 3 * (firstExtra + e)); }
   const owners = new Int32Array(vertexCount);
-  for (let v = 0; v < vertexCount; v++)
-    owners[v] = (Math.floor(VP[3 * v] + .5) * ny + Math.floor(VP[3 * v + 1] + .5)) * nz + Math.floor(VP[3 * v + 2] + .5);
+  for (let v = 0; v < vertexCount; v++) {
+    if (input.sourceShell) {
+      // Pick the retained side, including when the registered sheet lies outside
+      // the label. The strip's copies have no lattice nodes of their own.
+      owners[v] = -1;
+      for (let k = 0; k < 4; k++) {
+        const i = VN[4 * v + k];
+        if (i >= 0 && uncut[i] > 0 && nodeOwner[i] >= 0) { owners[v] = nodeOwner[i]; break; }
+      }
+    } else owners[v] = (Math.floor(VP[3 * v] + .5) * ny + Math.floor(VP[3 * v + 1] + .5)) * nz + Math.floor(VP[3 * v + 2] + .5);
+  }
   const latticeOrigin = [0, 1, 2].map(a => lattice.coordinate(0, a)) as [number, number, number];
   const t5 = clock();
-  return {positions: Float32Array.from(VP), normals: Float32Array.from(VNor), owners, vertexNodes, vertexWeights, pialFace, pialBary,
+  return {...(input.nativeFront ? {nativeFront:true} : {}), positions: Float32Array.from(VP), normals: Float32Array.from(VNor), owners, vertexNodes, vertexWeights, pialFace, pialBary,
     wall: Uint32Array.from(wallTris), nodes: {positions: nodePositions, owners: nodeOwners},
     ...(L.carriers?{labelSamplesPerAxis:n,labelRestPositions:Float64Array.from(VP),skin:Uint32Array.from(labelSkin),skinOwners:Int32Array.from(skinOwners),
       wallOwners:Int32Array.from(wallOwners)}:{}),
-    patch: {face: Int32Array.from(patchFace), bary: Float32Array.from(patchBary), triangles: Uint32Array.from(patchTris), sourceFaces: Uint32Array.from(patchSourceFaces)},
+    patch: {...(wallVertex ? {wallVertex} : {}), face: Int32Array.from(patchFace), bary: Float32Array.from(patchBary), triangles: Uint32Array.from(patchTris), sourceFaces: Uint32Array.from(patchSourceFaces)},
     hidden: Uint32Array.from(hidden), weldReport, carved: {values: carved, size: [sx, sy, sz], origin: latticeOrigin, step: 1 / n},
     stats: {rows: rows.length, shellCells, latticePoints: points, vertices: vertexCount, wallTriangles: wallTris.length / 3,
       patchTriangles: patchTris.length / 3, hiddenTriangles: hidden.length, weldTriangles, pialLoops: piaLoops.length, wallLoops: wallLoops.length,
-      weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: 0, depthQueries, carvedSamples,
+      ...(input.nativeFront ? {rimVertices, rimFallbacks, rimEstimatedNormals} : {}),
+      weldedLoops: welded, cappedLoops: 0, capTriangles: 0, flippedLoops: weldReport.filter(w=>w.flipped).length, depthQueries, carvedSamples,
       piaVsField: {n: piaGap.length, p50: percentile(piaGap, .5), p95: percentile(piaGap, .95), max: piaGap.length ? Math.max(...piaGap) : null},
       ms: {lattice: t1 - t0, wall: t2 - t1, pia: t3 - t2, weld: t4 - t3, total: t5 - t0, march: tMarch - t1, compact: t5 - t4},
-      ...(wc ? {reuse} : {})}};
+      ...(wc||block ? {reuse} : {})}};
 }
 
 /** Barycentric weights of point p in triangle (a, b, c) of positions P (clamped onto the triangle). */
@@ -1661,7 +2101,7 @@ function blurKernel(sigma: number) {
   for (let i = 0; i < kernel.length; i++) kernel[i] /= sum;
   return {kernel, radius};
 }
-function blur(values: Float32Array, size: readonly number[], sigma: number) {
+export function blur(values: Float32Array, size: readonly number[], sigma: number) {
   const radius = Math.ceil(3 * sigma), kernel: number[] = [];
   let sum = 0;
   for (let i = -radius; i <= radius; i++) { const w = Math.exp(-(i * i) / (2 * sigma * sigma)); kernel.push(w); sum += w; }
@@ -1681,15 +2121,28 @@ function blur(values: Float32Array, size: readonly number[], sigma: number) {
   }
 }
 
+// A local marker on a verified Reset baseline. Never serialized or used
+// to select geometry. It permits reuse of the worker's immutable index.
+export const nativeResetBands=new WeakSet<MaterialBoundaryView>();
+/** Only the checked native stream decoder supplies these deltas. Keep the
+ * complete immutable row view available to replay, recovery and audits. */
+export const nativeBandEdits=new WeakMap<MaterialBoundaryView,{base:string;rows:number;set:MaterialBoundaryRow[];drop:number[]}>();
+export const hasBandRows=(field?:MaterialBoundaryView|null)=>!!field&&(nativeBandEdits.get(field)?.rows??field.rows.length)>0;
+
+// Native episode packets own immutable rows. Validate the unedited
+// start once per packet, even when the pose arrives 40 times a second.
+const validatedNativeRows=new WeakMap<MaterialBoundaryView,MaterialBoundaryRow[]>();
 /** Decode and check a view field; null when it is absent or not a known law. */
 export function materialBoundaryOf(view: unknown): MaterialBoundaryView | null {
   const field = (view as {materialBoundaryV1?: MaterialBoundaryView} | null)?.materialBoundaryV1;
-  if (!field || !isMaterialBoundaryLaw(field.materialBoundary) || field.wordBits !== 32 || !Array.isArray(field.rows)) return null;
+  if (!field || !isMaterialBoundaryLaw(field.materialBoundary) || field.wordBits !== 32 || (!nativeBandEdits.has(field)&&!Array.isArray(field.rows))) return null;
   const labelNet=field.schema===LABEL_VIEW_SCHEMA;
   if(labelNet){
     if(field.materialBoundary!==POLYTOPE_LAW||field.labelBoundary?.law!=='label-net-v1'||
       !field.rows.every(row=>Array.isArray(row)&&row.length===6&&labelBoundaryRow(row)))return null;
   }else if(field.labelBoundary||field.schema!==MATERIAL_BOUNDARY_VIEW_SCHEMAS[field.materialBoundary]||
-    field.rows.some(labelBoundaryRow))return null;
+    (!nativeBandEdits.has(field)&&validatedNativeRows.get(field)!==field.rows&&field.rows.some(labelBoundaryRow)))return null;
+  if(!labelNet&&field.nativeCutFront&&!nativeBandEdits.has(field)&&(view as {nativeWorldV1?:unknown}).nativeWorldV1)
+    validatedNativeRows.set(field,field.rows);
   return field;
 }

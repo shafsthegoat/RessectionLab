@@ -6,7 +6,7 @@
  * - Mouth: the wall is drawn only under the pia (`cavityKeep` ≥ 0, per fragment).
  *
  * - Depth: the rim shadows the floor and the coaxial lamp falls off, so the wall darkens with depth
- *   below the cavity mouth (`cavityDepth`, mm along the exterior normal).
+ *   below the cavity mouth (`cavityDepth`, mm along the exterior normal or local depth below pia for native fronts).
  * - Wet, slightly irregular parenchyma: a band-limited rest-space relief changes shading normals and
  *   reflectance according to the existing material weights.
  * - Bleeding from the engine's ooze cells: an active site is a small glistening red spot feeding a thin
@@ -79,6 +79,12 @@ export const WALL_AO_RADII = [.7, 1.5] as const, WALL_AO_AMBIENT = .55, WALL_AO_
 /** Light the lamp leaves inside the cavity after scattering off its tissue walls (corridor fill, relative to
  * the lamp's diffuse light on a facing wall): steep walls the coaxial lamp grazes still read, never black. */
 export const CORRIDOR_FILL = .45;
+/** Native aperture transmission at depth and the wall/floor gains for direct light and fill. Under a coaxial lamp a concave floor and a ball
+ * have the same Lambert shading, so the light a bore keeps with depth has to outweigh it: walls take more of the scattered light than the
+ * floor, and nothing at the bottom is brighter than the wall above it. */
+export const NATIVE_WALL_LIGHT = {deep:.22, decayPerMm:.5, grazing:1.05, wallFill:1.2, floorFill:.8} as const;
+/** Fine relief of a native wall (fraction of `WALL_RELIEF_MM`) and its reflectance grain (multiple of `WALL_RELIEF_ALBEDO`). */
+const NATIVE_WALL_RELIEF = .6, NATIVE_WALL_GRAIN = 1.5;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
 export const OOZE_SPOT_MM = .45, OOZE_STREAK_HALF_WIDTH_MM = .28, OOZE_STREAK_LENGTH_MM = 4.5, CLOT_PATCH_MM = .6;
 
@@ -132,7 +138,7 @@ export function createResidentWallFilmScope() {
 }
 
 /** Reach of the round film terms (mm): the wet-density Gaussian (σ 1.2 mm) is below 2·10⁻⁴ of its peak. */
-const NEAR_MM = 5;
+export const NEAR_MM = 5;
 /** A streak runs at most five decay lengths downhill and is found within three half-widths laterally. */
 const STREAK_REACH_MM = OOZE_STREAK_LENGTH_MM * 5, LATERAL_MM = 3 * OOZE_STREAK_HALF_WIDTH_MM;
 const FILM_BUCKET_STRIDE = 4096, FILM_BUCKET_OFFSET = 2048;
@@ -325,11 +331,12 @@ export const LINING_PALE = [.78, .70, .55] as const, LINING_TAN = [.62, .50, .35
 export const LINING_SOAKED = [.5, .2, .16] as const;
 
 export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: CavityFieldUniforms, marks?: WallMarkUniforms,
-  lining?: WallLiningFinishUniforms, materialBoundary?: 'facet'|'field') {
+  lining?: WallLiningFinishUniforms, materialBoundary?: 'facet'|'field'|'front') {
   if (material.userData.cavityWallFinish) return;
   material.userData.cavityWallFinish = true;
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
   const ao = !!field;
+  const front = materialBoundary === 'front', light = NATIVE_WALL_LIGHT;
   const binaryBand = materialBoundary === 'field' && ao;
   const fall = `smoothstep(.3,${CAVITY_DEPTH_FALLOFF_MM.toFixed(1)},vCavityDepth)`;
   // Per-tissue parameter: weights (white, grey, rim, core) and the vessel remainder.
@@ -387,7 +394,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           float fall=${fall};
           float shade=${LAMP_DEPTH_GAIN('vCavityDepth')};
           // Neutral variation preserves the class tint. Blood colour comes from the recorded films and marks.
-          diffuseColor.rgb*=1.+dot(wallBands,vec2(${mixP(WALL_RELIEF_ALBEDO[0])},${mixP(WALL_RELIEF_ALBEDO[1])}));
+          diffuseColor.rgb*=1.+${front ? `${f(NATIVE_WALL_GRAIN)}*` : ''}dot(wallBands,vec2(${mixP(WALL_RELIEF_ALBEDO[0])},${mixP(WALL_RELIEF_ALBEDO[1])}));
           diffuseColor.rgb*=shade;
           ${marks ? `// Contused cells stay in tissue. Source-rest walls also border the source cells taken out.
           if(uWallMarksOn){
@@ -466,7 +473,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wallTissueAt(vWallRest-vec3(0,h,0))-wallTissueAt(vWallRest+vec3(0,h,0)),wallTissueAt(vWallRest-vec3(0,0,h))-wallTissueAt(vWallRest+vec3(0,0,h)));
           if(dot(g,g)>1e-6){vec3 fn=normalize(vWallToView*g);if(dot(fn,normal)<0.)fn=-fn;normal=normalize(mix(normal,fn,.6));}
         }` : ''}
-        float height=dot(wallBands,vec2(${mixP(WALL_RELIEF_MM[0])},${mixP(WALL_RELIEF_MM[1])}))${binaryBand ? '*.5' : ''};
+        float height=dot(wallBands,vec2(${mixP(WALL_RELIEF_MM[0])},${mixP(WALL_RELIEF_MM[1])}))${front ? `*${f(NATIVE_WALL_RELIEF)}` : binaryBand ? '*.5' : ''};
         vec3 reliefGradient=wallGradient(normal,-vViewPosition,height)*(1.-liningCover);
         vec3 wetNormal=normalize(normal-1.25*reliefGradient);
         normal=normalize(normal-.74*reliefGradient);`)
@@ -508,6 +515,9 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           reflectedLight.indirectDiffuse+=${CORRIDOR_FILL.toFixed(2)}*lampWhite*alb*mix(1.,.75,fall)*RECIPROCAL_PI*lampLum;
           // Light from the mouth: less on steep walls and down the corridor.
           float open=clamp(vCavityOpen,0.,1.);
+          ${front ? `// The coaxial lamp follows the viewer. Use the loaded normal
+          // for its facing, retaining the mouth direction for indirect light.
+          open=mix(open,ndv,.75);` : ''}
           reflectedLight.indirectDiffuse*=mix(${CAVITY_STEEP_AMBIENT.toFixed(2)},1.,open);
           ${ao ? `// Obscurance from the cavity field: the share of tissue in two shells of samples over the wall, on
           // the cavity side. A flat wall sees none; a crease, a pit or the wall under an overhang sees more.
@@ -548,6 +558,20 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wetSpec+=dot(directionalLights[i].color,LUM)*lampWhite*ndl*D*Vis*F;
           }
           #endif
+          ${front ? `// Occluded lamp and scattered light in a narrow opening.
+          // Suppress the coaxial specular return from a facing floor, including
+          // the clear coat and the separate narrow wet lobe. Leave the
+          // shallow, grazing lip illuminated and preserve recorded blood.
+          float apertureLight=${f(light.deep)}+${f(1-light.deep)}*exp(-${f(light.decayPerMm)}*max(vCavityDepth,0.));
+          float facing=smoothstep(.18,.9,max(open,ndv));
+          float diffuseGain=apertureLight*mix(${f(light.grazing)},1.,open);
+          float glossGain=apertureLight*mix(.18,.008,facing);
+          reflectedLight.directDiffuse*=diffuseGain;
+          reflectedLight.indirectDiffuse*=apertureLight*mix(${f(light.wallFill)},${f(light.floorFill)},open);
+          reflectedLight.directSpecular*=glossGain;
+          reflectedLight.indirectSpecular*=glossGain;
+          wetSpec*=mix(.15,1.,recordedFilm);
+          specDepth*=glossGain;` : ''}
           wetSpec*=wet*specDepth;
           float wl=dot(wetSpec,LUM);
           reflectedLight.directSpecular+=wetSpec/(1.+wl/${f(WET_LOBE_PEAK)});
@@ -555,7 +579,86 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           clearcoatSpecularDirect*=.35*specDepth;clearcoatSpecularIndirect*=.35*specDepth;
           #endif
         }`);
+    if(materialBoundary==='front'){
+      // Bound the final lamp return after Three has added sheen and clear
+      // coat. Dry facing floors show diffuse relief, with no white centre.
+      shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
+        float floorFacing=smoothstep(.28,.84,dot(normal,normalize(vViewPosition)));
+        float wetFloor=clamp(vBlood,0.,1.)*(1.-liningCover);
+        outgoingLight=mix(outgoingLight,totalDiffuse,floorFacing*(1.-.22*wetFloor));
+        #include <opaque_fragment>`);
+    }
   };
-  material.customProgramCacheKey = () => key + '/cavity-wall-finish-v12' + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v15' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
+}
+
+/** Native wounds have no scenario pool cutoff. Evaluate the two existing film
+ * terms at the same REST point as bleedingFilms, before interpolation. Large
+ * site lists use the spatially indexed CPU implementation without truncation. */
+export const siteLimit=32;
+export class NativeWallFilms {
+  readonly uniforms={
+    filmSites:{value:Array.from({length:siteLimit},()=>new THREE.Vector4())},
+    filmDense:{value:false},filmCount:{value:0},filmDown:{value:new THREE.Vector3()},filmAcross:{value:new THREE.Vector3()},
+    filmSide:{value:new THREE.Vector3()},filmSpacing:{value:1},
+  };
+  update(sites:OozeSite[],down:readonly number[],spacing:number,dense=false){
+    const u=this.uniforms;
+    u.filmDense.value=dense;
+    if(sites.length>siteLimit||sites.some(s=>s.runMm!==undefined||(!s.active&&(STOP_MARK[s.stop??1]??1)!==1))){
+      u.filmCount.value=-1;
+      return false;
+    }
+    u.filmCount.value=sites.length;
+    if(!sites.length)return true;
+    const {gravity,side,across}=prepareFilmInputs(sites,down,spacing);
+    u.filmDown.value.copy(gravity);
+    u.filmSide.value.copy(side);
+    u.filmAcross.value.copy(across);
+    u.filmSpacing.value=spacing;
+    sites.forEach(({point,active,rate},i)=>{
+      const strength=active?Math.min(1,.45+.55*Math.max(0,rate)/OOZE_FULL_RATE_MM3_PER_S):-1;
+      u.filmSites.value[i].set(point[0],point[1],point[2],strength);
+    });
+    return true;
+  }
+  readonly shader=`
+uniform vec4 filmSites[${siteLimit}];
+uniform int filmCount;
+uniform bool filmDense;
+uniform float filmSpacing;
+uniform vec3 filmDown, filmSide, filmAcross;
+vec2 filmCell(vec3 p){
+  return floor(vec2(dot(p,filmSide),dot(p,filmAcross))*filmSpacing/${f(LATERAL_MM)});
+}
+vec2 nativeFilms(vec3 p,vec2 baked){
+  if(filmCount<0)return baked;
+  if(filmCount==0)return vec2(0.,filmDense?baked.y:0.);
+  float coat=0.,dry=0.,blood=0.,clot=0.;
+  for(int i=0;i<filmCount;i++){
+    vec4 site=filmSites[i];
+    vec3 d=(p-site.xyz)*filmSpacing;
+    float r2=dot(d,d);
+    if(r2<=${f(NEAR_MM**2)}){
+      float density=${FILM_DENSITY_NORM}*exp(-r2/${f(2*OOZE_DENSITY_SIGMA_MM**2)});
+      if(site.w<0.){
+        dry=max(dry,exp(-r2/${f(CLOT_PATCH_MM**2)}));
+        clot+=density;
+      }else blood+=density;
+    }
+    if(site.w<0.)continue;
+    float along=dot(d,filmDown);
+    if(along>${f(STREAK_REACH_MM)})continue;
+    // The CPU considers the union of neighbouring 3D spot and 2D streak buckets.
+    vec3 nearDelta=abs(floor(p*filmSpacing/${f(NEAR_MM)})-floor(site.xyz*filmSpacing/${f(NEAR_MM)}));
+    if(any(greaterThan(nearDelta,vec3(1.)))&&any(greaterThan(abs(filmCell(p)-filmCell(site.xyz)),vec2(1.))))continue;
+    float side2=max(0.,r2-along*along);
+    float streak=along>0.?exp(-side2/${OOZE_STREAK_HALF_WIDTH_MM**2}-along/${f(OOZE_STREAK_LENGTH_MM)}):0.;
+    coat=max(coat,site.w*max(exp(-r2/${OOZE_SPOT_MM**2}),.8*streak));
+  }
+  float sheen=smoothstep(${f(.4*OOZE_SHEEN_DENSITY)},${f(2*OOZE_SHEEN_DENSITY)},blood);
+  return vec2(max(.4*sheen,coat*(1.-sheen)),filmDense?baked.y:max(dry,smoothstep(${f(.2*OOZE_SHEEN_DENSITY)},${f(OOZE_SHEEN_DENSITY)},clot)));
+}
+`;
 }

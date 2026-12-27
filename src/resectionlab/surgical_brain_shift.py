@@ -787,14 +787,41 @@ class ShiftedOccupancy(MaterialOccupancy):
             return dense[ids].astype(np.int64)
         return self._values(ids)
 
+    def _special_mask(self, ids):
+        """Cells of ``ids`` (sorted) that are overridden, moved or shared by the scenario shift."""
+        overrides = self._overrides
+        held = self.__dict__.get('_override_keys')
+        if held is None or held[0] is not overrides or held[1] != len(overrides):
+            held = self._override_keys = (overrides, len(overrides),
+                                          np.sort(np.fromiter(overrides, dtype=np.int64, count=len(overrides))))
+        mask = np.zeros(len(ids), bool)
+        for keys in (held[2], self._moved_keys, self._shift.member_locations):
+            if len(keys):
+                position = np.minimum(np.searchsorted(keys, ids), len(keys) - 1)
+                mask |= keys[position] == ids
+        return mask
+
     def material_ids(self, indices):
-        ids = np.unique(np.asarray(indices, dtype=np.int64).ravel())
+        ids = np.asarray(indices, dtype=np.int64).ravel()
+        # A capsule cover is already strictly increasing, which is what np.unique would return (its hashed
+        # unique costs 0.5 ms on a 7,000-cell cover).
+        if (len(ids) < 2 or not bool(np.all(ids[1:] > ids[:-1]))
+                or reference_paths.use_reference('shifted-material-ids-batch')):
+            ids = np.unique(ids)
         # values_many equals _values element for element and reads the whole
         # value array once this owner keeps one (engine-speed batch 3a;
         # RESECTIONLAB_REFERENCE_PATHS=material-ids restores _values).
         values = self._values(ids) if reference_paths.use_reference('material-ids') else self.values_many(ids)
         result = set()
         members = self._shift.members
+        if (len(ids) and len(self._moved_keys) == len(self.moved)
+                and not reference_paths.use_reference('shifted-material-ids-batch')):
+            # Only an overridden, moved or shared cell takes a branch below; every other cell adds its value - 1
+            # when it holds one. Those plain cells go in one array pass; the special ones keep the loop.
+            special = self._special_mask(ids)
+            plain = values[~special]
+            result.update((plain[plain != 0] - 1).tolist())
+            ids, values = ids[special], values[special]
         for cell, value in zip(ids.tolist(), values.tolist()):
             if cell in self._overrides:
                 result.update(self._overrides[cell])
@@ -823,8 +850,12 @@ def _shared_shift_membership(engine):
 class _BodyOverlay:
     """Private snapshot of a successful overlay, independent of every returned owner."""
 
-    def __init__(self, engine, owner, pairs, base_sources, material_ids, body_cells):
+    def __init__(self, engine, owner, pairs, base_sources, material_ids, body_cells, operative_sources=None):
         self.labels = engine.scene.labels
+        # Sources at the operative targets alone (None: not recorded): what the operative destinations read.
+        self.operative_sources = None if operative_sources is None else frozenset(operative_sources)
+        self.operative_cleared = (None if operative_sources is None
+                                  else owner.cleared.intersection(self.operative_sources))
         self.shift = owner._shift
         self.shared_shift_membership = _shared_shift_membership(engine)
         self.pairs = pairs
@@ -842,10 +873,11 @@ class _BodyOverlay:
         self.arrays = tuple(np.frombuffer(value.tobytes(), dtype=np.int64)
                             for value in (owner._moved_keys, owner._moved_owners))
 
-    def _dependencies_match(self, engine, shift, precedence, cleared):
+    def _dependencies_match(self, engine, shift, precedence, cleared, *, operative_only=False):
         if (self.labels is not engine.scene.labels or self.shift is not shift
                 or self.shared_shift_membership != _shared_shift_membership(engine)
-                or self.cleared_base != cleared.intersection(self.base_sources)
+                or (self.operative_cleared != cleared.intersection(self.operative_sources) if operative_only
+                    else self.cleared_base != cleared.intersection(self.base_sources))
                 or self.precedence != tuple(precedence.items())):
             return False
         bodies = getattr(engine, '_operative_body_for_cell', {})
@@ -893,6 +925,67 @@ class _BodyOverlay:
         # conservative for this smaller overlay and can be kept unchanged.
         refreshed = copy.copy(self)
         refreshed.pairs = pairs
+        refreshed._capture_owner(owner)
+        engine._shifted_body_overlay = refreshed
+        return owner
+
+
+    def replace_soft_pairs(self, engine, shift, precedence, cleared, pairs):
+        """Refresh the soft claims when the rounded soft pairs change, none at an operative destination.
+
+        The full build resolves the soft targets first and the operative pairs after them; an operative pair reads
+        the soft claims only at a shared target. With the operative pairs, their dependencies and their bodies
+        unchanged and no old or new soft target among the operative targets, the operative destinations are the
+        held ones and only the soft claims are resolved again. The dependency sets grow by the new soft targets'
+        sources and materials (a superset only makes a later reuse rarer).
+        """
+        operative, soft = pairs
+        if (self.operative_sources is None or operative != self.pairs[0]
+                or not self._dependencies_match(engine, shift, precedence, cleared, operative_only=True)):
+            return None
+        operative_targets = self.__dict__.get('_operative_targets')
+        if operative_targets is None:
+            operative_targets = self._operative_targets = frozenset(cell for _, cell in operative)
+        old_targets = {cell for _, cell in self.pairs[1]}
+        new_targets = {cell for _, cell in soft}
+        if not operative_targets.isdisjoint(old_targets) or not operative_targets.isdisjoint(new_targets):
+            return None
+        labels = self.labels.ravel()
+        sources, material_ids = set(), set()
+        present = _base_occupants(shift, labels, np.asarray(sorted(new_targets), dtype=np.int64), cleared, sources)
+        destinations, memberships = {}, {}
+        _soft_claims(engine, labels, soft, present, precedence, destinations, memberships, material_ids)
+        operative_destinations = self.moved.copy()
+        operative_memberships = self.memberships.copy()
+        for cell in old_targets:
+            del operative_destinations[cell]
+            del operative_memberships[cell]
+        soft_keys = np.fromiter(destinations, dtype=np.int64, count=len(destinations))
+        soft_owners = np.fromiter(destinations.values(), dtype=np.int64, count=len(destinations))
+        destinations.update(operative_destinations)
+        frozen = not reference_paths.use_reference('shifted-overlay-copy')
+        if frozen:
+            # The held operative rows are tuples already; the soft rows are new.
+            memberships = {cell: tuple(ids) for cell, ids in memberships.items()}
+            memberships.update(operative_memberships)
+        else:
+            memberships.update(operative_memberships)
+            memberships = {cell: list(ids) for cell, ids in memberships.items()}
+        # sorted(destinations) and its owners: the held sorted operative keys without the old soft targets, merged
+        # with the new soft keys (disjoint from them).
+        keys, owners = self.arrays
+        kept = ~np.isin(keys, np.fromiter(old_targets, dtype=np.int64, count=len(old_targets)))
+        keys, owners = np.concatenate([keys[kept], soft_keys]), np.concatenate([owners[kept], soft_owners])
+        order = np.argsort(keys, kind='stable')
+        owner = ShiftedOccupancy(self.labels, cleared, destinations, memberships, shift, precedence,
+                                 prepared=(keys[order], owners[order]), frozen_memberships=frozen)
+        refreshed = copy.copy(self)
+        refreshed.pairs = pairs
+        refreshed.base_sources = self.base_sources | sources
+        refreshed.cleared_base = owner.cleared.intersection(refreshed.base_sources)
+        known = dict(self.materials)
+        refreshed.materials = tuple(sorted({**known, **{i: engine.by_label[i]['material'] for i in material_ids
+                                                        if i not in known}}.items()))
         refreshed._capture_owner(owner)
         engine._shifted_body_overlay = refreshed
         return owner
@@ -976,8 +1069,11 @@ def _soft_claims(engine, labels, pairs, present, precedence, destinations, membe
         destinations[target] = max(memberships[target], key=lambda c: (precedence[int(labels[c])], c)) + 1
 
 
-def occupancy(engine):
-    """Shared occupancy with the scenario shift as its base; mirrors SurgicalEngine.occupancy."""
+def occupancy(engine, *, soft_pairs=None):
+    """Shared occupancy with the scenario shift as its base; mirrors SurgicalEngine.occupancy.
+
+    ``soft_pairs`` is ``shifted_raster(engine, include_rods=False, local_only=True)`` when the caller holds it.
+    """
     from . import surgical_vessel_rods as rods
     from . import surgical_operative_exposure as exposure
     shift = active_map(engine)
@@ -1006,7 +1102,8 @@ def occupancy(engine):
         moves.append((retained, np.ravel_multi_index(indices.T, scene.shape)))
     operative_pairs, moved_sources = _operative_pairs(engine, exposure, removed)
     cleared.update(moved_sources)
-    soft_pairs = shifted_raster(engine, include_rods=False, local_only=True)
+    if soft_pairs is None:
+        soft_pairs = shifted_raster(engine, include_rods=False, local_only=True)
     cleared.update(original for original, _ in soft_pairs)
 
     # The no-carry overlay depends on the actual rounded pairs and on whether
@@ -1026,13 +1123,29 @@ def occupancy(engine):
                 owner = memo.remove_soft_pairs(engine, shift, precedence, cleared, pairs)
                 if owner is not None:
                     return owner
+            if not reference_paths.use_reference('shifted-overlay-soft-replace'):
+                owner = memo.replace_soft_pairs(engine, shift, precedence, cleared, pairs)
+                if owner is not None:
+                    return owner
         base_sources, material_ids, body_cells = set(), set(), set()
 
     # Base occupants of every queried raster cell, resolved in one vectorized pass.
-    queried = np.unique(np.concatenate([np.asarray([t for _, t in soft_pairs], dtype=np.int64),
-                                        np.asarray([t for _, t in operative_pairs], dtype=np.int64),
-                                        *[destination for _, destination in moves]]))
-    present_by_cell = _base_occupants(shift, labels, queried, cleared, base_sources)
+    operative_sources = None
+    if cacheable and not reference_paths.use_reference('shifted-overlay-soft-replace'):
+        # The same lookups in two passes, so that the sources at the operative targets are known on their own.
+        operative_sources = set()
+        present_by_cell = _base_occupants(shift, labels, np.unique(np.asarray([t for _, t in operative_pairs],
+                                                                                 dtype=np.int64)),
+                                          cleared, operative_sources)
+        present_by_cell.update(_base_occupants(shift, labels, np.unique(np.concatenate(
+            [np.asarray([t for _, t in soft_pairs], dtype=np.int64), *[destination for _, destination in moves]])),
+            cleared, base_sources))
+        base_sources.update(operative_sources)
+    else:
+        queried = np.unique(np.concatenate([np.asarray([t for _, t in soft_pairs], dtype=np.int64),
+                                            np.asarray([t for _, t in operative_pairs], dtype=np.int64),
+                                            *[destination for _, destination in moves]]))
+        present_by_cell = _base_occupants(shift, labels, queried, cleared, base_sources)
 
     destinations = {}
     memberships = {}
@@ -1057,7 +1170,8 @@ def occupancy(engine):
         destinations[target] = original + 1
     owner = ShiftedOccupancy(scene.labels, cleared, destinations, memberships, shift, precedence)
     if cacheable:
-        engine._shifted_body_overlay = _BodyOverlay(engine, owner, pairs, base_sources, material_ids, body_cells)
+        engine._shifted_body_overlay = _BodyOverlay(engine, owner, pairs, base_sources, material_ids, body_cells,
+                                                    operative_sources)
     return owner
 
 

@@ -100,6 +100,13 @@ export function planarEndpointIsCurrent(press: PlanarEndpointBinding,
     current.stateId === press.stateId && current.context === press.context && current.projection === press.projection;
 }
 
+/** A native held translation has one velocity in RAS until the direction changes. */
+export function heldVelocity(pose: SurgicalPose, basis: MicroscopeBasis, dirs: ReturnType<typeof heldDirections>): [number, number, number] {
+  return axisOf(new Quaternion(...pose.quaternion)).multiplyScalar(dirs.axial)
+    .addScaledVector(basis.right, dirs.planar[0]).addScaledVector(basis.up, dirs.planar[1])
+    .normalize().multiplyScalar(steerLimits.speedMmPerSecond).toArray();
+}
+
 /** The next requested pose: the previous request moved by this input, then held within the leash of the accepted pose. */
 export function steerTarget(request: SurgicalPose, accepted: SurgicalPose, input: SteerInput, basis: MicroscopeBasis,
   mmPerPx: number, pivot: number[] | null): SurgicalPose {
@@ -152,8 +159,8 @@ export function defaultPivot(accepted: SurgicalPose, behindMm = steerLimits.pivo
 }
 
 export function steerIntent(slot: string, request: SurgicalPose | null, pivot: number[] | null, apply: boolean, parameters: Record<string, number>,
-  gesture?: number, kind: 'steer' | 'grip' = 'steer'): LiveIntent {
-  return {kind, slot, parameters, speedMmPerSecond: steerLimits.speedMmPerSecond, angularDegPerSecond: steerLimits.angularDegPerSecond,
+  gesture?: number, kind: 'steer' | 'grip' = 'steer', angularDegPerSecond: number = steerLimits.angularDegPerSecond): LiveIntent {
+  return {kind, slot, parameters, speedMmPerSecond: steerLimits.speedMmPerSecond, angularDegPerSecond,
     ...(request ? {target:{position: [...request.position], quaternion: [...request.quaternion]}, ...(pivot ? {pivot: [...pivot]} : {})} :
       {holdPosition: true}), apply,
     ...(gesture === undefined ? {} : {gesture})};
@@ -166,3 +173,37 @@ export function heldDirections(keys: ReadonlySet<string>) {
     axial: k('KeyW') - k('KeyS'), roll: k('KeyE') - k('KeyQ'), act: keys.has('Space')};
 }
 export const steerKeys = new Set(['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'KeyW', 'KeyS', 'KeyE', 'KeyQ', 'Space']);
+
+/** What ends a held steering input without the operator releasing it: focus leaving the operative surfaces, the window
+ * losing focus or becoming hidden, and the pointer being cancelled or losing its capture. Each calls `stop` (every
+ * goal of the hand is cancelled and a suction grip is released through the ordinary deactivation). */
+export function bindSteeringInterrupts(options: {surfaces: readonly EventTarget[]; window: EventTarget; document: EventTarget & {hidden: boolean};
+  signal: AbortSignal; stop: () => void; activePointer: () => number | null; pointerEnded?: (id: number) => void}) {
+  const {surfaces, signal, stop} = options;
+  const capture = {capture: true, signal};
+  const pointerEnd = (event: Event) => {
+    const id = (event as PointerEvent).pointerId;
+    options.pointerEnded?.(id);
+    if (options.activePointer() === id) stop();
+  };
+  for (const surface of surfaces) {
+    surface.addEventListener('focusout', event => {
+      if (!surfaces.some(other => (event as FocusEvent).relatedTarget === other)) stop();
+    }, capture);
+    surface.addEventListener('pointercancel', pointerEnd, capture);
+    surface.addEventListener('lostpointercapture', pointerEnd, capture);
+  }
+  // Element blur crosses the window during capture: focusout owns transitions between controls, this is window blur only.
+  options.window.addEventListener('blur', () => stop(), {signal});
+  options.document.addEventListener('visibilitychange', () => { if (options.document.hidden) stop(); }, capture);
+}
+
+/** The pane-relative pixel of a RAS point in the operative camera (`microscopeBasis`, vertical field of view, pane size), or null
+ * behind the camera. y grows downward. */
+export function projectToPane(basis: MicroscopeBasis, point: readonly number[], verticalFovDeg: number, width: number, height: number): [number, number] | null {
+  const rel = new Vector3(point[0], point[1], point[2]).sub(basis.position);
+  const depth = rel.dot(basis.forward);
+  if (!(depth > 0) || !(height > 0) || !(verticalFovDeg > 0 && verticalFovDeg < 180)) return null;
+  const scale = (height / 2) / Math.tan(verticalFovDeg * Math.PI / 360) / depth;
+  return [width / 2 + rel.dot(basis.right) * scale, height / 2 - rel.dot(basis.up) * scale];
+}

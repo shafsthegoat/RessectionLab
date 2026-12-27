@@ -100,6 +100,7 @@ def _checkpoint(collection, receipts):
             out.write(payload)
             out.flush()
             os.fsync(out.fileno())
+            out.close()  # Windows cannot replace an open file
             os.replace(temporary, collection.path(RECEIPTS))
         finally:
             temporary.unlink(missing_ok=True)
@@ -447,7 +448,7 @@ def prepared_source(collection, start, sha256):
     scan = next((row for row in collection.document["series"]
                  if row["id"] == collection.document.get("reference_series")), {})
     label = str(scan.get("label") or scan.get("modality") or "Source imaging")[:256]
-    return {"studyRoot": str(collection.root), "start": str(start.relative_to(collection.root)),
+    return {"studyRoot": str(collection.root), "start": start.relative_to(collection.root).as_posix(),
             "sha256": sha256, "scanLabel": label}
 
 
@@ -854,7 +855,7 @@ def prepare_for_rehearsal(collection, *, target_layer_id=None, vessel_layer_id=N
                 temporary = Path(out.name)
                 try:
                     json.dump(record, out, allow_nan=False)
-                    out.flush()
+                    out.close()
                     os.replace(temporary, proposal)
                 finally:
                     temporary.unlink(missing_ok=True)

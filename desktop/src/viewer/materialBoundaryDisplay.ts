@@ -15,6 +15,7 @@ import * as THREE from 'three';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport, latticeOwner, type CutBoundaryTransportPacket} from './cutBoundaryTransport.ts';
 import {sampleBrainShiftGrid, type BrainShiftGrid} from './brainShiftField.ts';
 import {updateRuns} from './incrementalVertexUpdate.ts';
+import type {NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import type {MaterialBandResult} from './materialBoundaryCore.ts';
 import type {Affine, Shape3} from './coordinates';
 
@@ -27,7 +28,7 @@ export interface PialSource {
 
 type RasterMoves=readonly (readonly [number,number])[];
 type WallPoseInput = Pick<MaterialBandResult, 'positions'|'normals'|'vertexNodes'|'vertexWeights'|'nodes'|
-  'pialFace'|'pialBary'|'labelRestPositions'|'labelSamplesPerAxis'>;
+  'nativeFront'|'pialFace'|'pialBary'|'labelRestPositions'|'labelSamplesPerAxis'>;
 type WeldSource = {rest:Float32Array; current:Float32Array; normals:Float32Array; triangles:Uint32Array};
 export type EpisodeWallPoseRequest = {type:'band-pose';seq:number;input:WallPoseInput;weld?:WeldSource;
   packet?:CutBoundaryTransportPacket;sceneId:string;shape:Shape3;affine:Affine;
@@ -71,7 +72,7 @@ const restPositions = (pial: PialSource) =>
 /** Copy only the pial triangles referenced by the wall's weld. Other wall arrays stay available to the renderer. */
 export function wallPoseInput(result:WallPoseInput, pial?:PialSource) {
   const {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis} = result;
-  const input:WallPoseInput = {positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis};
+  const input:WallPoseInput = {nativeFront:result.nativeFront,positions,normals,vertexNodes,vertexWeights,nodes,pialFace,pialBary,labelRestPositions,labelSamplesPerAxis};
   if(!pial)return {input,transfer:[] as ArrayBuffer[]};
   const faces = new Map<number,number>();
   input.pialFace = pialFace.map(face=>{
@@ -118,7 +119,7 @@ function pialWeldVertex(result:WallPoseInput, v:number, triangles:Uint32Array, r
     offset.x+=w*(current[i]-rest[i]);offset.y+=w*(current[i+1]-rest[i+1]);offset.z+=w*(current[i+2]-rest[i+2]);
     posed.x+=w*normals[i];posed.y+=w*normals[i+1];posed.z+=w*normals[i+2];
   }
-  if(posed.lengthSq()>0)normal.copy(posed).normalize();
+  if(!result.nativeFront&&posed.lengthSq()>0)normal.copy(posed).normalize();
   return offset.lengthSq()>0;
 }
 
@@ -249,6 +250,29 @@ export function poseMaterialWallInPlace(wall: THREE.BufferGeometry, result: Mate
   return {current: pose.current, bound: pose.bound, boundNodes: pose.boundNodes, changed};
 }
 
+/** Native cut geometry already needs its axis-aligned box. Use it for the
+ * same sphere center and farthest-vertex radius that Three computes. */
+function nativeCutBounds(geometry: THREE.BufferGeometry) {
+  geometry.computeBoundingBox();
+  const position = geometry.getAttribute('position');
+  if (!(position instanceof THREE.BufferAttribute) || !(position.array instanceof Float32Array) ||
+      position.itemSize !== 3 || position.normalized || geometry.morphAttributes.position) {
+    geometry.computeBoundingSphere();
+    return;
+  }
+  const sphere = geometry.boundingSphere ??= new THREE.Sphere();
+  const {x, y, z} = geometry.boundingBox!.getCenter(sphere.center);
+  const values = position.array;
+  let maxRadiusSq = 0;
+  for (let i = 0; i < values.length; i += 3) {
+    const dx = x - values[i], dy = y - values[i + 1], dz = z - values[i + 2];
+    maxRadiusSq = Math.max(maxRadiusSq, dx * dx + dy * dy + dz * dz);
+  }
+  // Preserve Three's diagnostic for non-finite coordinates.
+  if (Number.isNaN(maxRadiusSq)) geometry.computeBoundingSphere();
+  else sphere.radius = Math.sqrt(maxRadiusSq);
+}
+
 /** The wall of a result, posed through the cut transport (or the scenario shift). */
 export function materialWallGeometry(result: MaterialBandResult, transport: CutBoundaryTransport | undefined,
   grid: BrainShiftGrid | null | undefined, outward: readonly number[], spacing: number, shape: readonly number[], pial?: PialSource,
@@ -269,9 +293,9 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
     const v = indices[i];
     top = Math.max(top, rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2]);
   }
-  const depth = new Float32Array(count), open = new Float32Array(count);
+  const depth = result.depthMm ?? new Float32Array(count), open = new Float32Array(count);
   for (let v = 0; v < count; v++) {
-    depth[v] = Number.isFinite(top) ? (top - (rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2])) * spacing : 0;
+    if (!result.depthMm) depth[v] = Number.isFinite(top) ? (top - (rest[3 * v] * o[0] + rest[3 * v + 1] * o[1] + rest[3 * v + 2] * o[2])) * spacing : 0;
     open[v] = normals[3 * v] * o[0] + normals[3 * v + 1] * o[1] + normals[3 * v + 2] * o[2];
   }
   const wall = new THREE.BufferGeometry();
@@ -289,15 +313,55 @@ export function materialWallGeometry(result: MaterialBandResult, transport: CutB
   wall.setAttribute(CUT_WALL_MOTION, new THREE.BufferAttribute(motion, 4));
   wall.setAttribute(CUT_WALL_NORMAL, new THREE.BufferAttribute(posedNormal, 3));
   wall.setIndex(new THREE.BufferAttribute(indices, 1));
-  wall.computeBoundingBox(); wall.computeBoundingSphere();
+  if (result.nativeFront) nativeCutBounds(wall);
+  else { wall.computeBoundingBox(); wall.computeBoundingSphere(); }
   return {wall, current, top, bound, boundNodes};
 }
 
+/** Hand a same-sized native block's GL storage to its successor. The
+ * geometry itself is retired (picking and wet-floor caches key on it).
+ * Never mutate the old worker result. Attribute identity owns Three's GL
+ * allocation, so detach it before disposing the old geometry. Preserve
+ * pending ranges if two installs precede a draw. */
+export function reuseNativeWallBuffers(previous:THREE.BufferGeometry,next:THREE.BufferGeometry){
+  const adopt=(a:THREE.BufferAttribute,b:THREE.BufferAttribute)=>{
+    if(a.itemSize!==b.itemSize||a.normalized!==b.normalized||a.array.constructor!==b.array.constructor||a.array.length!==b.array.length)return false;
+    // An aliased column has no new words. Keep any uploads still queued
+    // on the previous attribute as it moves to the successor geometry.
+    if(a.array===b.array)return true;
+    const before=new Uint32Array(a.array.buffer,a.array.byteOffset,a.array.length);
+    const after=new Uint32Array(b.array.buffer,b.array.byteOffset,b.array.length);
+    let lo=0,hi=after.length;
+    while(lo<hi&&before[lo]===after[lo])lo++;
+    while(hi>lo&&before[hi-1]===after[hi-1])hi--;
+    a.array=b.array;
+    if(hi>lo){
+      a.addUpdateRange(lo,hi-lo);
+      a.needsUpdate=true;
+    }
+    return true;
+  };
+  for(const [name,b] of Object.entries(next.attributes)){
+    const a=previous.getAttribute(name);
+    if(a instanceof THREE.BufferAttribute&&b instanceof THREE.BufferAttribute&&
+        a.array instanceof Float32Array&&adopt(a,b)){
+      previous.deleteAttribute(name);
+      next.setAttribute(name,a);
+    }
+  }
+  if(previous.index?.array instanceof Uint32Array&&next.index&&adopt(previous.index,next.index)){
+    next.setIndex(previous.index);
+    previous.setIndex(null);
+  }
+}
+
 /** Write (or create) the patch geometry: each attribute of the drawn pia at the patch's barycentric points. */
-export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: PialSource, into?: THREE.BufferGeometry) {
+export function posePialPatch(result: Pick<MaterialBandResult, 'patch' | 'nativeFront'>, pial: PialSource, into?: THREE.BufferGeometry, wallCurrent?:Float32Array, field?:NativeCorticalMotion) {
   const {face, bary, triangles} = result.patch, count = face.length;
   const geometry = into ?? new THREE.BufferGeometry();
+  const resident=geometry.hasAttribute('nativeLookup');
   for (const [name, source] of Object.entries(pial.geometry.attributes)) {
+    if(name==='nativeLookup'||name==='nativeBase'||(resident&&name!=='position'&&name!=='normal'))continue;
     const attribute = source as THREE.BufferAttribute, size = attribute.itemSize, from = attribute.array as ArrayLike<number>;
     let target = geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
     if (!target || target.count !== count || target.itemSize !== size) {
@@ -307,6 +371,11 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: P
     const out = target.array as Float32Array;
     for (let v = 0; v < count; v++) {
       const f = face[v];
+      const wallVertex = result.patch.wallVertex?.[v] ?? -1;
+      if (name === 'position' && wallCurrent && wallVertex >= 0) {
+        for (let c=0;c<3;c++) out[3*v+c]=wallCurrent[3*wallVertex+c];
+        continue;
+      }
       for (let c = 0; c < size; c++) {
         let value = 0;
         for (let k = 0; k < 3; k++) value += bary[3 * v + k] * from[size * pial.triangles[3 * f + k] + c];
@@ -317,10 +386,13 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch'>, pial: P
         out[3 * v] /= l; out[3 * v + 1] /= l; out[3 * v + 2] /= l;
       }
     }
-    target.needsUpdate = true;
+    if(name==='position')field?.patch(result.patch,out);
+    if(!resident)target.needsUpdate = true;
   }
+  if(resident)geometry.userData.nativePoseVersion=(geometry.userData.nativePoseVersion??0)+1;
   if (!into) geometry.setIndex(new THREE.BufferAttribute(triangles, 1));
-  geometry.computeBoundingBox(); geometry.computeBoundingSphere();
+  if (result.nativeFront) nativeCutBounds(geometry);
+  else { geometry.computeBoundingBox(); geometry.computeBoundingSphere(); }
   return geometry;
 }
 

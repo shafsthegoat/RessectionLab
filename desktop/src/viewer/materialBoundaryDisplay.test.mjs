@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {Matrix3,Vector3} from 'three';
+import {BufferAttribute,BufferGeometry,Matrix3,Vector3} from 'three';
 import {CUT_WALL_MOTION, CUT_WALL_NORMAL, CutBoundaryTransport} from './cutBoundaryTransport.ts';
-import {labelWallOffset,materialWallGeometry, materialWallPose, poseMaterialWallInPlace, prepareEpisodeWallPose} from './materialBoundaryDisplay.ts';
+import {labelWallOffset,materialWallGeometry, materialWallPose, poseMaterialWallInPlace, posePialPatch,prepareEpisodeWallPose,reuseNativeWallBuffers} from './materialBoundaryDisplay.ts';
 
 // A generated two-element transport (as in cutBoundaryTransport.test.mjs) and a small wall whose lattice nodes lie in
 // both elements' cells; one vertex is welded to nothing (no pia), the rest follow their nodes.
@@ -137,6 +137,43 @@ test('the fluid floor of a band wall read from its arrays equals the floor read 
   const fast = floorOf(wall), slow = floorOf(interleaved);
   assert.equal(fast.length, 1);
   assert.deepEqual(fast, slow);
+});
+
+test('native wall and pial patch bounds equal the Three bounds at every pose', () => {
+  const reference = new BufferGeometry();
+  const compare = geometry => {
+    reference.setAttribute('position', geometry.getAttribute('position'));
+    reference.computeBoundingBox();
+    reference.computeBoundingSphere();
+    assert.deepEqual(geometry.boundingBox, reference.boundingBox);
+    assert.deepEqual(geometry.boundingSphere, reference.boundingSphere);
+  };
+  const {wall} = materialWallGeometry({...result,positions:result.positions.slice(),nativeFront:true}, undefined, null, [0,0,1], 1, shape);
+  compare(wall);
+  const pial = {geometry:wall,triangles:result.wall};
+  const patch = {face:Int32Array.of(0,1),bary:Float32Array.of(.5,.25,.25,.1,.3,.6),triangles:new Uint32Array()};
+  const clipped = posePialPatch({nativeFront:true,patch}, pial);
+  compare(clipped);
+  wall.getAttribute('position').setXYZ(3, -1.2, 3.5, -.1);
+  posePialPatch({nativeFront:true,patch}, pial, clipped);
+  compare(clipped);
+  compare(posePialPatch({nativeFront:true,patch:{face:new Int32Array(),bary:new Float32Array(),triangles:new Uint32Array()}},pial));
+});
+
+test('same-buffer native adoption preserves already queued position and index uploads', () => {
+  const position = result.positions, index = result.wall;
+  const previous = new BufferGeometry().setAttribute('position', new BufferAttribute(position,3)).setIndex(new BufferAttribute(index,1));
+  const next = new BufferGeometry().setAttribute('position', new BufferAttribute(position,3)).setIndex(new BufferAttribute(index,1));
+  const oldPosition = previous.getAttribute('position'), oldIndex = previous.getIndex();
+  oldPosition.addUpdateRange(0,3); oldPosition.needsUpdate = true;
+  oldIndex.addUpdateRange(3,3); oldIndex.needsUpdate = true;
+  reuseNativeWallBuffers(previous,next);
+  assert.equal(next.getAttribute('position'),oldPosition);
+  assert.equal(next.getIndex(),oldIndex);
+  assert.deepEqual(oldPosition.updateRanges,[{start:0,count:3}]);
+  assert.deepEqual(oldIndex.updateRanges,[{start:3,count:3}]);
+  assert.equal(oldPosition.version,1);
+  assert.equal(oldIndex.version,1);
 });
 
 test('the cavity clip compares only the reported region and uploads the box of the texels that changed', async () => {

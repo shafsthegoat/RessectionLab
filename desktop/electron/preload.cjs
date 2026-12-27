@@ -2,6 +2,11 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Expose only the named viewer comparisons. Other engine flags stay in the sidecar.
+const referencePaths = typeof process === 'undefined' ? [] :
+  (process.env?.RESECTIONLAB_REFERENCE_PATHS || '').split(',').map(name => name.trim())
+    .filter(name => name === 'wet-floor-bounds' || name === 'native-wet-texture' || name === 'native-probe-full-wall-pose' || name === 'accepted-surface-cpu-pose' || name === 'native-override-per-vertex' || name === 'native-cortical-fresh-field' || name === 'native-display-cpu' || name === 'native-vessel-paths' || name === 'native-worker-first' || name === 'native-first-surface' || name === 'native-timer-only' || name === 'native-full-redraw' || name === 'native-temporary-buffers' || name === 'native-full-reductions' || name === 'native-reset-rebuild' || name === 'native-head-rebuild' || name === 'native-content-admitted-only' || name === 'native-cortical-tent' || name === 'native-depth-ray-every-call' || name === 'native-head-pose-maps' || name === 'native-math-hypot' || name === 'episode-engine-wall');
+
 // Explicit benchmark startup mode only. Keep the ordinary invoke promise and
 // preload dependencies unchanged when the flag is absent (including VM tests).
 const receiptFlag = typeof process === 'undefined' ? undefined : process?.env?.RESSECTIONLAB_PLAYBACK_RECEIPT_OBSERVER;
@@ -59,6 +64,7 @@ if (receiptFlag === '1') {
 }
 
 contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
+  viewerReferencePaths: Object.freeze(referencePaths),
   openWorkspace: () => ipcRenderer.invoke('research:openWorkspace'),
   startupWorkspace: () => ipcRenderer.invoke('research:startupWorkspace'),
   openListedWorkspace: id => ipcRenderer.invoke('research:openListedWorkspace',id),
@@ -121,6 +127,12 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   importStructuralEvidence: args => ipcRenderer.invoke('research:importStructuralEvidence', args || {}),
   saveCase: args => ipcRenderer.invoke('research:saveCase', args || {}),
   workspaceInstalled: args => ipcRenderer.invoke('research:workspaceInstalled', args),
+  sandboxLaunch: typeof process !== 'undefined' && !!process.argv?.includes('--rl-sandbox'),
+  setSandboxActive: active => ipcRenderer.invoke('research:setSandboxActive', active),
+  rehearsalUnsaved: () => ipcRenderer.invoke('research:rehearsalUnsaved'),
+  sandboxWorlds: args => ipcRenderer.invoke('research:sandboxWorlds', args),
+  sandboxSwitchWorld: args => ipcRenderer.invoke('research:sandboxSwitchWorld', args),
+  sandboxReopen: args => ipcRenderer.invoke('research:sandboxReopen', args),
   compareBoundSurgicalReplays: args => ipcRenderer.invoke('research:compareBoundSurgicalReplays', args),
   openBoundSurgicalReplay: args => ipcRenderer.invoke('research:openBoundSurgicalReplay', args),
   prepareSurgicalEnvironment: args => ipcRenderer.invoke('research:prepareSurgicalEnvironment', args),
@@ -140,6 +152,7 @@ contextBridge.exposeInMainWorld('resectionApi', Object.freeze({
   cancel: requestId => ipcRenderer.invoke('research:cancel', requestId),
   surgicalLiveLoop: args => ipcRenderer.invoke('research:surgicalLiveLoop', args || {}),
   liveInput: args => ipcRenderer.invoke('research:liveInput', args || {}),
+  sandboxWorkingSite: args => ipcRenderer.invoke('research:sandboxWorkingSite', args || {}),
   ...(typeof process !== 'undefined'&&process.argv?.includes('--rl-episode-stream') ? {
     surgicalEpisode:args=>ipcRenderer.invoke('research:surgicalEpisode',args||{}),
     episodeInput:args=>ipcRenderer.invoke('research:episodeInput',args||{}),

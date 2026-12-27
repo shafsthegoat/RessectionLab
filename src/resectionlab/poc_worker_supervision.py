@@ -43,6 +43,20 @@ class _AttemptLog:
         self.stream.write(self.tail)
 
 
+class _PipeSelector(selectors.SelectSelector):
+    """Windows' select takes only sockets, so its pipes are polled."""
+    def select(self, timeout=None):
+        import msvcrt
+        deadline, waiting = time.monotonic() + timeout, ctypes.c_ulong()
+        while True:  # a broken pipe is ready too: reading it returns the end of the log
+            ready = [(key, key.events) for key in self.get_map().values()
+                     if not ctypes.windll.kernel32.PeekNamedPipe(ctypes.c_void_p(msvcrt.get_osfhandle(key.fd)), None, 0,
+                                                                 None, ctypes.byref(waiting), None) or waiting.value]
+            if ready or time.monotonic() >= deadline:
+                return ready
+            time.sleep(0.02)
+
+
 class WorkerResult(NamedTuple):
     exit_code: int
     failure: str | None
@@ -81,6 +95,13 @@ def _darwin_footprint(pid):
 
 def _family_memory(worker_pid, measure_footprint):
     # Include child SynthStrip processes. Shared Metal allocations are separate.
+    if os.name == "nt":
+        import psutil
+        try:
+            worker = psutil.Process(worker_pid)
+            return sum(process.memory_info().rss for process in [worker, *worker.children(recursive=True)]), None
+        except psutil.NoSuchProcess:  # exited while it was sampled
+            return 0, None
     listing = subprocess.run(["ps", "-axo", "pid=,ppid=,rss="], capture_output=True,
                              text=True, check=True, timeout=2)
     rows = [list(map(int, line.split())) for line in listing.stdout.splitlines() if line.strip()]
@@ -92,7 +113,27 @@ def _family_memory(worker_pid, measure_footprint):
     return rss, footprint
 
 
+def _start_group(command, **options):
+    """Start a worker so that _terminate_group also ends every helper it leaves behind."""
+    if os.name != "nt":
+        return subprocess.Popen(command, start_new_session=True, **options)
+    import psutil
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = ctypes.c_void_p
+    process = subprocess.Popen(command, creationflags=4, **options)  # suspended until it is in the job
+    process.job = ctypes.c_void_p(kernel.CreateJobObjectW(None, None))
+    if not kernel.AssignProcessToJobObject(process.job, ctypes.c_void_p(int(process._handle))):
+        process.kill()
+        raise ctypes.WinError(ctypes.get_last_error())
+    psutil.Process(process.pid).resume()
+    return process
+
+
 def _terminate_group(process):
+    if os.name == "nt":
+        ctypes.WinDLL("kernel32").TerminateJobObject(process.job, 1)
+        process.wait(timeout=5)
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
@@ -132,10 +173,9 @@ def supervise_worker(command, environment, log_path, *, timeout, cancelled, meas
     failure = None
     with log_path.open("wb") as stream:
         attempt_log = _AttemptLog(stream)
-        process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
-                                   stderr=subprocess.STDOUT, start_new_session=True)
+        process = _start_group(command, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         try:
-            with process.stdout as pipe, selectors.DefaultSelector() as log_ready:
+            with process.stdout as pipe, (_PipeSelector if os.name == "nt" else selectors.DefaultSelector)() as log_ready:
                 os.set_blocking(pipe.fileno(), False)
                 log_ready.register(pipe, selectors.EVENT_READ)
                 while process.poll() is None:

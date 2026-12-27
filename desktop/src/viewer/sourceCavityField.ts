@@ -152,13 +152,14 @@ function blur(values: Float32Array, size: [number, number, number], sigma: numbe
 /** Trilinear sample in voxel space. When supplied, sample the same R8 texels as the GPU. */
 export function sampleCavity(field: CavityField, p: readonly number[], texels?: Uint8Array) {
   const [sx, sy, sz] = field.size;
-  const g = [0, 1, 2].map((a) => (p[a] - field.origin[a]) / field.step);
-  if (g.some((v, a) => v < 0 || v > field.size[a] - 1)) return 0;
-  const b = g.map((v, a) => Math.min(Math.floor(v), field.size[a] - 2)), f = g.map((v, a) => v - b[a]);
+  const x = (p[0] - field.origin[0]) / field.step, y = (p[1] - field.origin[1]) / field.step, z = (p[2] - field.origin[2]) / field.step;
+  if (x < 0 || x > sx - 1 || y < 0 || y > sy - 1 || z < 0 || z > sz - 1) return 0;
+  const bx = Math.min(Math.floor(x), sx - 2), by = Math.min(Math.floor(y), sy - 2), bz = Math.min(Math.floor(z), sz - 2);
+  const fx = x - bx, fy = y - by, fz = z - bz;
   let out = 0;
   for (let dx = 0; dx <= 1; dx++) for (let dy = 0; dy <= 1; dy++) for (let dz = 0; dz <= 1; dz++) {
-    const w = (dx ? f[0] : 1 - f[0]) * (dy ? f[1] : 1 - f[1]) * (dz ? f[2] : 1 - f[2]);
-    const i = ((b[0] + dx) * sy + b[1] + dy) * sz + b[2] + dz;
+    const w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
+    const i = ((bx + dx) * sy + by + dy) * sz + bz + dz;
     out += w * (texels ? texels[i] / 255 : field.values[i]);
   }
   return out;

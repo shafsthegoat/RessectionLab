@@ -10,6 +10,7 @@ const {surgicalTimeoutMs}=require('./surgical-timeout.cjs');
 const {runFrozenCusa,loadFrozenWorkspace}=require('./frozen-cusa.cjs');
 const {randomUUID}=require('node:crypto');
 const path = require('node:path');
+const {findWorlds: findSandboxWorlds} = require('./sandbox-worlds.cjs');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
@@ -26,6 +27,9 @@ const { inspectAxisPlanning } = require('./axis-inspection.cjs');
 const { observedRequest, validateObservedResult } = require('./observed-landmark-contract.cjs');
 const { CaseLibrarySelection } = require('./case-library-selection.cjs');
 const { SurgicalEpisodeIpc } = require('./surgical-episode-ipc.cjs');
+
+// A Windows laptop otherwise gives the window its integrated GPU.
+if (process.platform === 'win32') app.commandLine?.appendSwitch('force_high_performance_gpu');
 
 let log = message => process.stderr.write(String(message) + '\n');
 let window;
@@ -45,6 +49,7 @@ const rehearsalUnsaved = new RehearsalUnsaved(async()=>{
     buttons:['Keep working','Discard unsaved rehearsal'],defaultId:0,cancelId:0,noLink:true});
   return answer.response === 1;
 });
+const nativeResets=new Set();
 const episodeIpc=new SurgicalEpisodeIpc({request:(...args)=>engine.request(...args),
   changed:()=>rehearsalUnsaved.changed({command:'step'},{changed:true,outcome:{status:'accepted'}}),report:error=>log(String(error))});
 const allowNavigation=()=>episodeIpc.withStopped('Workspace navigation.',()=>rehearsalUnsaved.allowNavigation());
@@ -75,6 +80,13 @@ let frozenManifest, frozenStartup;
 if (frozenStateDir) rehearsalUnsaved.changed = () => {};
 const startupCasePath = () => cliValue('--case') ?? (frozenStateDir ? path.join(frozenStateDir, 'case.ressectionlab') : undefined);
 
+/** The engine process stopped; the sidecar starts a fresh one on the next request. What main kept about the dead process's sessions no
+ * longer holds: its practice episodes, replay bindings and an admission awaiting display. Case paths and the open case's hash stay: they
+ * are how the same case is loaded into the new process (`sandboxReopen`, Leave Sandbox). The episode owner ends with its failed request. */
+function engineLost() {
+  unsavedPracticeNames.clear(); studyReplaySources.clear(); frozenCusaAdmission = null;
+}
+
 async function startEngine() {
   const bundled = path.join(process.resourcesPath, 'research-engine', 'ressectionlab-engine');
   const repo = path.resolve(__dirname, '../..');
@@ -84,7 +96,7 @@ async function startEngine() {
   const runDir = path.join(app.getPath('userData'), 'research-runs');
   let config = app.isPackaged
     ? { executable: bundled, cwd: app.getPath('userData'), runDir }
-    : { python: path.join(repo, '.venv/bin/python'), cwd: repo, sourcePath: path.join(repo, 'src'), runDir };
+    : { ...require('./python.cjs'), cwd: repo, runDir };
   if (frozenStateDir) {
     // The stand-in bridge answers from the recorded replies only; Electron's own Node runs it.
     frozenManifest = require('./frozen-state.cjs').readManifest(frozenStateDir);
@@ -97,6 +109,19 @@ async function startEngine() {
   if (!app.isPackaged && !frozenStateDir) config.observedSourceRoot = repo;
   await fs.mkdir(app.getPath('userData'), { recursive: true });
   await fs.access(config.executable || config.python);
+  // The prefix engine retains the ordinary EventEmitter stream contract.
+  const pipelineEnabled = !app.isPackaged && process.env.RESSECTIONLAB_PREFIX_PIPELINE === '1';
+  const referenceUnitAllocations = (process.env.RESECTIONLAB_REFERENCE_PATHS || '').split(',')
+    .some(name => name.trim() === 'episode-unit-allocations');
+  const forwardStream = (frame,onUnitCopied) => {
+    if(!episodeIpc.frame(frame,onUnitCopied)&&window&&!window.isDestroyed())window.webContents.send('research:stream',frame);
+  };
+  const forwardStreamSynchronously = frame => {
+    let copied=false;
+    forwardStream(frame,()=>{copied=true;});
+    return copied;
+  };
+  if (!pipelineEnabled && !referenceUnitAllocations) config.forwardStream = forwardStreamSynchronously;
   const createWorker = async ({prefixWorker} = {}) => {
     const allocateTransferDir=async root=>{
       const directory=await fs.mkdtemp(path.join(root,'ressectionlab-'));
@@ -119,9 +144,6 @@ async function startEngine() {
     try { return new Sidecar({...config, transferDir, ...(prefixWorker ? {prefixWorker} : {})}); }
     catch (error) { await fs.rm(transferDir, {recursive:true, force:true}); throw error; }
   };
-  // Qualification remains explicit while the default single-worker replay is
-  // unchanged. Existing packaged engines do not implement the fixed roles.
-  const pipelineEnabled = !app.isPackaged && process.env.RESSECTIONLAB_PREFIX_PIPELINE === '1';
   const maxWallMs = process.env.RESSECTIONLAB_PREFIX_PIPELINE_MAX_WALL_MS === undefined
     ? 7200000 : Number(process.env.RESSECTIONLAB_PREFIX_PIPELINE_MAX_WALL_MS);
   if (pipelineEnabled && (!Number.isSafeInteger(maxWallMs) || maxWallMs < 100 || maxWallMs > 7200000))
@@ -129,8 +151,16 @@ async function startEngine() {
   engine = pipelineEnabled
     ? await PrefixEngine.create({createWorker, enabled:true, sourceForHash:hash => casePaths.get(hash), maxWallMs})
     : await createWorker();
-  engine.on('event', payload => { if(!episodeIpc.event(payload)&&window&&!window.isDestroyed())window.webContents.send('research:event',payload); });
-  engine.on('stream', frame => { if(!episodeIpc.frame(frame)&&window&&!window.isDestroyed())window.webContents.send('research:stream',frame); });
+  engine.on('event', payload => {
+    if(payload.event==='engineStopped')engineLost();
+    if(episodeIpc.event(payload)||!window||window.isDestroyed())return;
+    // The operation indicator consumes the terminal identity. The request
+    // promise delivers the complete native reset view exactly once.
+    const {event,op,id}=payload;
+    window.webContents.send('research:event',event==='result'&&op==='surgicalRehearsal'&&nativeResets.has(id)
+      ?{event,op,id}:payload);
+  });
+  if (!config.forwardStream) engine.on('stream', forwardStream);
   engine.on('diagnostic', message => log(message));
 }
 
@@ -160,6 +190,46 @@ function bindOperations() {
     rememberReplayMode(result);
     currentCasePath=filename;if(result?.caseHash)casePaths.set(result.caseHash,filename);await caseLibrary.remember(filename);return result;
   };
+  // Sandbox (docs/desktop-workflow.md): free practice that is never saved, so its work never makes the workspace unsaved.
+  handle('setSandboxActive', args=>{if(typeof args!=='boolean')throw new Error('Invalid Sandbox state');rehearsalUnsaved.suspended=args;return true;});
+  // The current prepared case opened again, so the Sandbox can resume it afresh (and retain its start).
+  // Whether the workspace holds the user's own unsaved rehearsal work (the Sandbox entry asks in the app, not in a native dialog).
+  handle('rehearsalUnsaved', ()=>rehearsalUnsaved.dirty);
+  handle('sandboxReopen', async args=>{
+    args=plainArgs(args,['caseHash','discardUnsaved']);
+    const filename=casePaths.get(args.caseHash);
+    if(!filename||args.caseHash!==currentCaseHash)throw new Error('The prepared field is not the open workspace');
+    // The renderer asked in the app and the user chose to discard: stop the episode, then the work is gone.
+    if(args.discardUnsaved===true){await episodeIpc.withStopped('Workspace navigation.',async()=>{rehearsalUnsaved.saved();});}
+    else if(!await allowNavigation())return null;
+    const source=await engine.request('loadCase',{path:filename},300000);
+    rememberReplayMode(source);
+    casePaths.set(source.caseHash,filename);
+    return source;
+  });
+  // The other worlds of this Sandbox patient (an intact head and a prepared exposure), found through the receipts beside the open start.
+  const sandboxWorldPaths=new Map();
+  handle('sandboxWorlds', async args=>{
+    args=plainArgs(args,['caseHash']);
+    const filename=casePaths.get(args.caseHash);
+    sandboxWorldPaths.clear();
+    if(!filename||args.caseHash!==currentCaseHash)return null;
+    const worlds=await findSandboxWorlds(filename).catch(()=>null);
+    if(!worlds)return null;
+    for(const sibling of worlds.siblings)sandboxWorldPaths.set(sibling.world,sibling.path);
+    return {current:worlds.current,siblings:worlds.siblings.map(sibling=>sibling.world)};
+  });
+  // Open the other world's start for the Sandbox. The renderer ended the session first; this is the same load as a reopen.
+  handle('sandboxSwitchWorld', async args=>{
+    args=plainArgs(args,['caseHash','world']);
+    const filename=sandboxWorldPaths.get(args.world);
+    if(!filename||args.caseHash!==currentCaseHash)throw new Error('That world is not offered for the open Sandbox');
+    if(!await allowNavigation())return null;
+    const source=await engine.request('loadCase',{path:filename},300000);
+    rememberReplayMode(source);
+    casePaths.set(source.caseHash,filename);
+    return source;
+  });
   handle('workspaceInstalled', args=>{args=plainArgs(args,['caseHash','caseId']);currentCaseHash=args.caseHash;currentCaseName=String(args.caseId||'research-case').replace(/[^a-zA-Z0-9._-]/g,'-');unsavedPracticeNames.clear();rehearsalUnsaved.installed();return true;});
   handle('openWorkspace',async()=>{
     const filename=pendingOpenPath||await pick('Open patient workspace',['rsworkspace','ressectionlab','rslab','json']);pendingOpenPath=null;
@@ -418,7 +488,7 @@ function bindOperations() {
     }});
   });
   handle('surgicalRehearsal', async args => {
-    args=plainArgs(args, ['viewBase','pialPositionRanges','steppingRevision','worldClockHz','removalField','fluidLawRevision','expectedEpisodeId','guidedCueToken','checkpointSeal','includeSequenceOutcome','practiceHistory','requestId','caseHash','command','expectedStateId','action','mapping','position','frameIndex','cacheOnly','timelineToken','viewFieldTokens','prefixToken','prefixFieldTokens','branchId','source','sceneIndex','acknowledgeResearchUnknowns','opponent','allowModeledBrainCorridor','scenario','maxActions','initialAccessRadiusMm','exploreExteriorFaces','cumulativeReentry','planningHorizon','beamWidth','policyInput','expectedComparisonSeal','constraints','candidateId','expectedPlanSeal','phase','offsetMm','contextVoxelShift']);
+    args=plainArgs(args, ['nativeResetJson','viewBase','pialPositionRanges','steppingRevision','retainBaseline','worldClockHz','removalField','fluidLawRevision','expectedEpisodeId','guidedCueToken','checkpointSeal','includeSequenceOutcome','practiceHistory','requestId','caseHash','command','expectedStateId','action','mapping','position','frameIndex','cacheOnly','timelineToken','viewFieldTokens','prefixToken','prefixFieldTokens','branchId','source','sceneIndex','acknowledgeResearchUnknowns','opponent','allowModeledBrainCorridor','scenario','maxActions','initialAccessRadiusMm','exploreExteriorFaces','cumulativeReentry','planningHorizon','beamWidth','policyInput','expectedComparisonSeal','constraints','candidateId','expectedPlanSeal','phase','offsetMm','contextVoxelShift']);
     if(studyReplaySources.has(args.caseHash)&&!['inspect','seek','seekFrame'].includes(args.command))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     if(args.command==='attachProtection'){
       if(!currentCaseHash||args.caseHash!==currentCaseHash||typeof args.expectedStateId!=='string'||!args.expectedStateId||args.source)throw Error('Choose the accepted state in the current workspace before attaching protection');
@@ -427,14 +497,24 @@ function bindOperations() {
       if(currentCaseHash!==caseHash)throw Error('Workspace changed while choosing protection');
       args={...args,protectionPath};
     }
-    const result=await engine.request('surgicalRehearsal',args,surgicalTimeoutMs(args.command));
+    // A large nested reset view otherwise crosses both the message port
+    // and the isolated preload bridge as individual JS objects.
+    const compact=args.command==='resetPractice'&&args.nativeResetJson===true;
+    delete args.nativeResetJson;
+    const id=compact?'surgical-'+randomUUID():null;
+    if(id)nativeResets.add(id);
+    let result;
+    try{
+      result=await engine.request('surgicalRehearsal',id?{...args,requestId:id}:args,surgicalTimeoutMs(args.command));
+    }finally{if(id)nativeResets.delete(id);}
     if(['practice','resumeSavedState'].includes(args.command) && result?.practiceEpisode){
       const original=casePaths.get(args.caseHash);
       const stem=original?path.basename(original,path.extname(original)):currentCaseName;
       const suffix=String(result.practiceEpisode.episodeId).replace(/[^a-zA-Z0-9-]/g,'').slice(-8);
       unsavedPracticeNames.set(args.caseHash,path.join(original?path.dirname(original):'',`${stem}-practice-${suffix}.ressectionlab`));
     }
-    rehearsalUnsaved.changed(args,result);replayRecorder.observe(result);return result;
+    rehearsalUnsaved.changed(args,result);replayRecorder.observe(result);
+    return compact&&result?.view?{...result,view:JSON.stringify(result.view)}:result;
   });
   // Live simulation loop (src/resectionlab/surgical_live_loop.py): the sidecar steps quanta while a control is held
   // and streams shown states as 'live' research events; input, acknowledgements and release are liveInput messages.
@@ -450,15 +530,18 @@ function bindOperations() {
     return result;
   });
   handle('liveInput', async args => engine.request('liveInput', plainArgs(args, ['loopId','seq','intent','release','ack','stop']), 10000));
+  // Where a tool can work on the exposed cortex (desktop_bridge.sandbox_working_site): a read of the open session's scene, answered while an episode runs.
+  handle('sandboxWorkingSite', async args => engine.request('sandboxWorkingSite', plainArgs(args, ['caseHash','pointRasMm','avoidRasMm','minSeparationMm','slot','rollQuaternion','touching','noPress']), 20000));
   // Persistent revision-3 episode (surgical_live_loop.EpisodeRunner; docs-drafts/episode-bridge.md): one request runs
   // until stopped; its JSON events are 'live' research events and its POSE and FIELD frames the binary stream. Goals,
   // acknowledgements, save and stop are episodeInput messages to its mailbox (never waiting for the engine).
   handle('surgicalEpisode', async (owner,args) => {
-    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream']);
+    args=plainArgs(args, ['requestId','caseHash','expectedStateId','expectedEpisodeId','practiceHistory','realTime','maxWallSeconds','stateStream','sandbox','cavityWall']);
+    for(const name of ['sandbox','cavityWall'])if(name in args&&typeof args[name]!=='boolean')throw Error(name+' must be a boolean');
     if(studyReplaySources.has(args.caseHash))throw Error('STUDY_REPLAY_ONLY: use the recorded branch replay controls');
     return episodeIpc.run(owner,args);
   },true);
-  handle('episodeInput', (owner,args) => episodeIpc.input(owner,plainArgs(args, ['episodeId','command','goal','slot','revision','reason','fields'])),true);
+  handle('episodeInput', (owner,args) => episodeIpc.input(owner,plainArgs(args, ['episodeId','command','goal','slot','revision','reason','fields','discardDisplay'])),true);
   handle('episodeFieldConsumed', (owner,args) => {
     args=plainArgs(args,['episodeId','revision']);
     return episodeIpc.consumed(owner,args.episodeId,args.revision);
@@ -580,6 +663,7 @@ async function createWindow() {
   } }));
   const additionalArguments=[];
   if(engine?.streamAvailable)additionalArguments.push('--rl-episode-stream');
+  if(process.argv.includes('--sandbox'))additionalArguments.push('--rl-sandbox');
   if(frozenManifest)additionalArguments.push('--rl-frozen-state='+encodeURIComponent(JSON.stringify({
     label:frozenManifest.label,position:frozenManifest.position,stateId:frozenManifest.stateId})));
   window = new BrowserWindow({ width: 1460, height: 980, minWidth: 1050, minHeight: 720, ...secondary?.options, title: 'RessectionLab', backgroundColor: '#080909', show: false,

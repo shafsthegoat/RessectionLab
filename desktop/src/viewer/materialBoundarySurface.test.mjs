@@ -1,3 +1,4 @@
+import {syncNativeTile} from './nativeDisplacement.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
@@ -684,6 +685,20 @@ test('the incremental band build gives the reference build\'s bytes after every 
   }
 });
 
+test('native binary band keeps every reference byte over empty, distant, growing and shrinking carves', () => {
+  const base = {shape, n, spacingMm: 1, labels, pialRegions: new Set([7]), outward: normal, pialDepth: piaDepth, pial};
+  const builder = new MaterialBandBuilder(base), law = 'pia-clipped-v1';
+  let held = [];
+  for (const [centre, radius, upper] of [[[5, 5, 7], 0, 11], [[5, 5, 7], 1, 11], [[10, 9, 7], 1, 11],
+      [[10, 9, 7], 2, 13], [[6, 6, 7], 1.2, 9], [[6, 6, 7], 0, 9]]) {
+    const rows = carveRows({centre, radius, box: [[3, 3, 4], [upper, upper, 10]], law});
+    const full = buildMaterialBand({...base, rows, quantumMm: q, law});
+    const inc = builder.apply({...edits(held, rows), quantumMm: q, law, nativeCortex: true});
+    assertSameBand(full, inc, 'native v1 ' + centre);
+    held = rows;
+  }
+});
+
 test('a changed quantum or law starts the incremental build over and still matches the reference', () => {
   const base = {shape, n, spacingMm: 1, labels, pialRegions: new Set([7]), outward: normal, pialDepth: (x, y, z) => piaDepth(x, y, z), pial};
   const builder = new MaterialBandBuilder(base);
@@ -782,6 +797,27 @@ test('the carved samples outside the reported region equal those of the previous
     }
     assert.ok(changedSomewhere, `${law}: the carve changed`);
   }
+});
+
+test('native cortex prefetch survives a restore of the published view and draws only with its own state', () => {
+  const scene = materialScene(), fresh = materialScene(), base = materialView('a');
+  const view = revision => ({...base, stateId: 'v' + revision,
+    episodeDisplay: {episodeId: 'native', revision, fieldRevisions: {materialBoundaryV1: revision}},
+    materialBoundaryV1: {...base.materialBoundaryV1, nativeBaselineRemoved: [], bandDigest: 'b' + revision,
+      rows: base.materialBoundaryV1.rows.slice(revision)}});
+  const a = view(1), b = view(2), c = view(3);
+  try {
+    scene.update(a);
+    assert.equal(scene.prefetchMaterialBand(b), true);
+    scene.update(a);
+    assert.equal(scene.materialBandParts.result.digest, 'b1');
+    assert.equal(scene.prefetchMaterialBand(c), true);
+    assert.equal(scene.materialBandParts.result.digest, 'b1');
+    scene.update(c);
+    fresh.update(c);
+    assert.equal(scene.materialBandParts.result.digest, 'b3');
+    assertSameBand(fresh.materialBandParts.result, scene.materialBandParts.result, 'native prefetch');
+  } finally { scene.dispose(); fresh.dispose(); }
 });
 
 // A live state's band is sent on receipt (`prefetchMaterialBand`); its result is drawn only once that state is
@@ -902,4 +938,533 @@ test('label-boundary rows keep two independently clipped planes and give carried
   assert.equal(surface.skinOwners.length,2*surface.skin.length/3);
   assert.ok(surface.skinOwners.some((cell,i)=>i%2===0&&cell===0));
   assert.ok(surface.carved.values.some(x=>x===1),'vacant material suppresses static rest occupancy');
+});
+
+test('native signed fronts reproduce a sphere within 0.05 mm and edits equal fresh builds', async t=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const base={shape,n,spacingMm:1,labels:new Uint16Array(16**3).fill(7),pialRegions:new Set([7]),outward:[0,0,1]};
+  const law='pia-clipped-v2', builder=new MaterialBandBuilder(base);
+  const init={...base,pial:null,pialRegions:[7],regions:[{id:7,name:'brain',material:'soft_tissue'}]};
+  const core=new MaterialBandCore(init),tiles=new Map();
+  const request=rows=>({rows,quantumMm:q,law,digest:'sphere',nativeFront:true});
+  core.build(request([]));
+  let before=[], worst=0, samples=0;
+  for(const r of [1.1,1.4,1.7,2]){
+    const after=[];
+    for(let x=5;x<=11;x++) for(let y=5;y<=11;y++) for(let z=5;z<=11;z++){
+      const words=[0,0], bytes=new Int8Array(64);
+      for(let i=0;i<64;i++){
+        const d=Math.hypot(x-8+(i>>4)/4-.375,y-8+(i>>2&3)/4-.375,z-8+(i&3)/4-.375)-r;
+        if(d>0)words[i>>5]|=1<<(i&31);
+        const v=Math.round(d*127/.5);
+        bytes[i]=d>0?Math.min(127,Math.max(1,v)):Math.max(-127,Math.min(-1,v));
+      }
+      after.push([id(x,y,z),7,words.every(w=>w===-1)?null:words.map(w=>w>>>0),null,
+        bytes.every(b=>b===127)?null:Buffer.from(bytes).toString('base64')]);
+    }
+    const inc=builder.apply({...edits(before,after),quantumMm:q,law,nativeCortex:true});
+    assertSameBand(buildMaterialBand({...base,rows:after,quantumMm:q,law}),inc,'native '+r);
+    const local=core.apply({...edits(before,after),quantumMm:q,law,digest:'change'});
+    const fresh=new MaterialBandCore(init).build(request(after));
+    for(const [k,tile] of local.nativeUpdate.tiles)if(tile)tiles.set(k,tile);else tiles.delete(k);
+    const expected=new Set(Array.from(inc.wall,v=>inc.positions.slice(3*v,3*v+3).join()));
+    const actual=new Set();
+    let indexCount=0;
+    for(const [k,tile] of tiles){
+      const other=fresh.nativeUpdate.tiles.get(k);
+      assert.deepEqual(BAND_ARRAYS(tile),BAND_ARRAYS(other));
+      assert.deepEqual(tile.tissue,other.tissue);
+      for(const v of tile.wall)actual.add(tile.positions.slice(3*v,3*v+3).join());
+      indexCount+=tile.wall.length;
+    }
+    assert.equal(indexCount,inc.wall.length);
+    assert.deepEqual(actual,expected);
+    const p=inc.positions;
+    for(const v of new Set(inc.wall)){
+      worst=Math.max(worst,Math.abs(Math.hypot(p[3*v]-8,p[3*v+1]-8,p[3*v+2]-8)-r));
+      samples++;
+    }
+    before=after;
+  }
+  t.diagnostic(samples+' sphere vertices, worst error '+worst+' mm');
+  assert.ok(samples>1000 && worst<.05);
+});
+
+test('native tiles keep distant chunks resident, weld across a seam and match fresh builds',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const init={shape,n,spacingMm:1,labels,pialRegions:[7],regions:[{id:7,name:'brain',material:'soft_tissue'}],outward:normal,pial};
+  const request=rows=>({rows,quantumMm:q,law:'pia-clipped-v2',nativeFront:true,digest:'d'});
+  const core=new MaterialBandCore(init),first=rows(true);
+  let result=core.build(request(first)),before=first;
+  const held=new Map(result.nativeUpdate.tiles);
+  assert.ok(result.patch.triangles.length>0&&result.stats.weldTriangles>0);
+  const one=[id(2,2,2),7,[0,0],null,Buffer.from(new Int8Array(64).fill(-127)).toString('base64')];
+  const next=[one,...first];
+  for(const after of [next,first,first.slice(0,first.length/2),first,[]]){
+    const update=core.apply({...edits(before,after),quantumMm:q,law:'pia-clipped-v2',digest:'new'});
+    if(after===next){
+      assert.ok(update.nativeUpdate.tiles.size<=8);
+      assert.equal(update.nativeUpdate.rim,false);
+      for(const k of ['pialLoops','wallLoops','weldedLoops','rimVertices','rimFallbacks'])
+        assert.equal(update.stats[k],result.stats[k],k);
+    }
+    if(update.nativeUpdate.rim)result=update;
+    for(const [k,t] of update.nativeUpdate.tiles)held.set(k,t);
+    const full=new MaterialBandCore(init).build(request(after));
+    assert.deepEqual(BAND_ARRAYS(result),BAND_ARRAYS(full));
+    for(const k of new Set([...held.keys(),...full.nativeUpdate.tiles.keys()])){
+      const a=held.get(k),b=full.nativeUpdate.tiles.get(k);
+      assert.equal(!!a,!!b);
+      if(a){assertSameBand(a,b,String(k));assert.deepEqual(a.tissue,b.tissue);}
+    }
+    before=after;
+  }
+});
+
+test('native clip growth preserves the exact field and half floats across edits on both sides',async()=>{
+  const {CavityClip}=await import('./operativeSourceScene.ts');
+  const clip=new CavityClip(),shape=[48,32,32],key=(x,y,z)=>(x*shape[1]+y)*shape[2]+z;
+  const samples=Int8Array.from({length:64},(_,i)=>i*4-128);
+  const live=new Map();
+  for(const rows of [
+    [[key(21,14,15),samples],[key(22,15,15),samples]],
+    [[key(22,15,15),null],[key(21,14,15),samples.slice().reverse()]],
+    [[key(6,15,15),samples]],
+    [[key(39,15,15),samples],[key(6,15,15),null]],
+  ]){
+    const changes=new Map(rows);
+    for(const [cell,d] of changes)if(d)live.set(cell,d);else live.delete(cell);
+    const result=clip.patchNative(changes,shape,false);
+    if(result.upload!=='new')continue;
+    const {size:[,ny,nz],origin,values}=clip.field;
+    const expected=new Float32Array(values.length),half=new Uint16Array(values.length);
+    for(const [cell,d] of live){
+      const [x,y,z]=[cell>>10,(cell>>5)&31,cell&31].map((v,a)=>4*(v-origin[a]-.375));
+      d.forEach((v,i)=>{
+        const at=((x+(i>>4))*ny+y+((i>>2)&3))*nz+z+(i&3);
+        expected[at]=.5-v/254;
+        half[at]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,expected[at])));
+      });
+    }
+    assert.deepEqual(values,expected);
+    assert.deepEqual(clip.uniforms.uCavity.value.image.data,half);
+  }
+  clip.dispose();
+});
+
+test('native rest clip is shared by lamp, colour and picks, including growth and reset',async()=>{
+  const {CavityClip,clipNativeSurface}=await import('./operativeSourceScene.ts');
+  const clip=new CavityClip(),g=new THREE.BufferGeometry(),mesh=new THREE.Mesh(g,new THREE.MeshStandardMaterial({side:THREE.DoubleSide}));
+  const rest=new THREE.Float32BufferAttribute([1,1,2,3,1,2,2,3,2],3);
+  g.setAttribute('position',rest);g.setAttribute('nativeCutRest',rest);
+  const release=clipNativeSurface(mesh,clip);
+  assert.ok(mesh.customDepthMaterial);
+  const ray=new THREE.Raycaster(new THREE.Vector3(2,2,5),new THREE.Vector3(0,0,-1));
+  assert.equal(ray.intersectObject(mesh).length,1);
+  clip.patchNative(new Map([[id(2,2,2),new Int8Array(64).fill(-1)]]),shape,true);
+  assert.equal(ray.intersectObject(mesh).length,0);
+  clip.patchNative(new Map([[id(15,15,15),new Int8Array(64).fill(1)]]),shape,false);
+  assert.equal(ray.intersectObject(mesh).length,0);
+  assert.equal(clip.removed([15,15,15]),false);
+  clip.patchNative(new Map([[id(2,2,2),null]]),shape,false);
+  assert.equal(ray.intersectObject(mesh).length,1);
+  clip.patchNative(new Map(),shape,true);
+  assert.equal(clip.field,null);
+  release();assert.equal(mesh.customDepthMaterial,undefined);
+});
+
+// Texture addresses depend on which tiles were retained. Compare the shader
+// result at each address, in addition to every source and CPU pose attribute.
+function shadedVertices(scene,g){
+  const data=scene.displacement.uniform.value.image.data;
+  const ref=g.attributes.nativeLookup,p=g.attributes.nativeBase??g.attributes.position;
+  const a=new Float32Array(3*p.count);
+  const f=Math.fround;
+  for(let i=0;i<p.count;i++){
+    const at=ref.getX(i),override=ref.getY(i)*4;
+    for(let axis=0;axis<3;axis++){
+      let d=0;
+      if(at<0)d=data[-4*at+axis];
+      else if(data[override+3])d=data[override+axis];
+      else for(let j=0;j<8;j++){
+        let w=1;
+        for(let k=0;k<3;k++){
+          const x=p.array[i*3+k],t=x-Math.floor(x);
+          w=f(w*(j&(4>>k)?t:1-t));
+        }
+        d=f(d+f(w*data[4*(at+j)+axis]));
+      }
+      a[3*i+axis]=p.array[3*i+axis]+d;
+    }
+  }
+  return a;
+}
+
+test('late replies carry skipped native tiles and release the held band', () => {
+  const scene = materialScene(), fresh = materialScene(), base = materialView('a');
+  const view = revision => ({...base, stateId: 'v' + revision, nativeWorldV1:{},
+    episodeDisplay:{episodeId:'native',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1,bandDigest:'b'+revision,
+      rows:carveRows({centre:[6+revision,6,7],radius:1.6,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}});
+  const a = view(1), b = view(2), c = view(3);
+  try {
+    scene.update(a);
+    const clip = scene.cavity.uniforms.uCavity.value.image.data.slice();
+    assert.equal(scene.prefetchMaterialBand(b),true);
+    assert.equal(scene.materialBandParts.result.digest,'b1');
+    assert.equal(scene.episodeWallStatus.wallRevision,1);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    // At admission the newest complete successor wins, including every skipped tile.
+    const backend=scene.materialBand.backend,build=backend.build.bind(backend);
+    let answer;
+    backend.build=job=>{answer=()=>build(job);};
+    assert.equal(scene.prefetchMaterialBand(c),true);
+    scene.update(c);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    answer();
+    fresh.update(c);
+    const tiles = source => new Map([...source.materialBand.tiles].map(([key,{piece:{mesh}}]) => {
+      syncNativeTile(mesh.geometry);
+      return [
+      key, {visible:mesh.visible, index:mesh.geometry.index.array,
+        attributes:Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([name,a])=>[name,
+          name==='nativeLookup'?shadedVertices(source,mesh.geometry):a.array]))},
+    ];}));
+    assert.ok(fresh.materialBand.tiles.size);
+    assert.deepEqual(tiles(scene),tiles(fresh));
+    assert.equal(scene.materialBand.held,undefined);
+    assert.equal(scene.asyncLog.filter(r=>r.outcome==='stale'&&r.stateId===b.stateId).length,1);
+    assert.deepEqual(scene.pialSourceMesh.geometry.index.array,fresh.pialSourceMesh.geometry.index.array);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,fresh.cavity.uniforms.uCavity.value.image.data);
+  } finally {scene.dispose();fresh.dispose();}
+});
+
+test('a delayed native band holds the old wall, sheet and pose together until the next complete FIELD', () => {
+  const scene = materialScene(), base = materialView('a');
+  const view = revision => ({...base, stateId: 'v' + revision, nativeWorldV1:{},
+    episodeDisplay:{episodeId:'native',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1,nativeGapRows:1,bandDigest:'b'+revision,
+      rows:carveRows({centre:[6+revision,6,7],radius:1.6,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}});
+  const a = view(1), b = view(2), c = view(3);
+  c.materialBoundaryV1.rows=rows(true);
+  const moved=new Uint32Array(4);
+  new Float32Array(moved.buffer).set([pial.positions[0],pial.positions[1],pial.positions[2]-.45],1);
+  c.sourcePialBoundaryV1={schema:'resectionlab.source-pial-boundary.v1',positionsSha256:'p',trianglesSha256:'t',ownersSha256:'o',
+    episodeRows:{data:moved,sparse:true}};
+  const loaded=z=>Object.fromEntries(Array.from(labels.keys(),id=>[id,[0,0,z]]));
+  c.deformation=loaded(-.45);
+  const drawn=()=>[scene.pialSourceMesh.geometry,scene.materialBand.patch.geometry,scene.materialBand.wall.mesh.geometry,
+    ...Array.from(scene.materialBand.tiles.values(),t=>t.piece.mesh.geometry)].map(g=>{
+      syncNativeTile(g);return (g.attributes.cutWallMotion??g.attributes.position).array.slice();});
+  try {
+    scene.update(a);
+    const clip = scene.cavity.uniforms.uCavity.value.image.data.slice();
+    assert.equal(scene.prefetchMaterialBand(b),true);
+    assert.equal(scene.materialBandParts.result.digest,'b1');
+    assert.equal(scene.episodeWallStatus.wallRevision,1);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    // At admission the newest complete successor wins, including every skipped tile.
+    const backend=scene.materialBand.backend,build=backend.build.bind(backend);
+    let answer;
+    backend.build=job=>{answer=()=>build(job);};
+    assert.equal(scene.prefetchMaterialBand(c),true);
+    const prior=drawn();
+    scene.update(c);
+    assert.deepEqual(drawn(),prior,'a blocked band holds the entire installed pose');
+    assert.equal(scene.admittedCutWall(c),false);
+    assert.deepEqual(scene.cavity.uniforms.uCavity.value.image.data,clip);
+    answer();
+
+    assert.notDeepEqual(drawn()[0],prior[0]);
+    assert.equal(scene.admittedCutWall(c),true);
+    // A newer field may certify an unchanged wall and pial packet.
+    const relaxed={...c,stateId:'relaxed',deformation:loaded(-.15),
+      episodeDisplay:{...c.episodeDisplay,revision:4,fieldRevisions:{materialBoundaryV1:3,deformation:4}}};
+    const old=drawn(),texture=scene.displacement.uniform.value;
+    const binding=scene.materialBand.wall.mesh.geometry.attributes.nativeLookup;
+    texture.onUpdate(texture); // simulate the initial WebGL upload
+    texture.clearUpdateRanges();
+    scene.update(relaxed);
+    assert.equal(scene.displacement.uniform.value,texture);
+    assert.equal(scene.materialBand.wall.mesh.geometry.attributes.nativeLookup,binding);
+    assert.ok(texture.updateRanges.length);
+    const wall=shadedVertices(scene,scene.materialBand.wall.mesh.geometry);
+    const patch=shadedVertices(scene,scene.materialBand.patch.geometry);
+    let matches=0;
+    scene.materialBand.result.patch.wallVertex.forEach((w,i)=>{
+      if(w<0)return;
+      for(let a=0;a<3;a++)assert.equal(wall[3*w+a],patch[3*i+a]);
+      matches++;
+    });
+    assert.ok(matches>0);
+    const next=drawn();
+    assert.equal(scene.materialBandStats.weldedLoops,1);
+    for(let i=1;i<next.length;i++)if(next[i].length)assert.notDeepEqual(old[i],next[i]);
+    assert.equal(scene.admittedCutWall(relaxed),true);
+  } finally {scene.dispose();}
+});
+
+test('wet probes follow the current pose, ledger and replacement tile even with a shared index',async()=>{
+  const {WetFloorBuffer}=await import('./surgicalFieldOptics.ts');
+  const buffer=new WetFloorBuffer(),index=new THREE.BufferAttribute(Uint32Array.of(0,1,2),1);
+  const tile=sign=>{
+    const geometry=new THREE.BufferGeometry().setIndex(index);
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute([7,7,8.5,9,7,8.5,8,10,8.5],3));
+    geometry.setAttribute('cutWallMotion',new THREE.BufferAttribute(new Float32Array(12),4));
+    const mesh=new THREE.Mesh(geometry);
+    mesh.userData.cavityOwnerNormals=new THREE.Float32BufferAttribute([0,0,sign,0,0,sign,0,0,sign],3);
+    return mesh;
+  };
+  const first=tile(1),next=tile(-1);
+  const scene=Object.assign(Object.create(OperativeSourceScene.prototype),{shape,cavityPickShifts:new Map(),
+    materialBand:{tiles:new Map()},cavityWalls:[{mesh:first}],cavitySourceAt:i=>i,cavityInput:{moved:[]}});
+  const read=(values,z,expected)=>{
+    const fluid=Object.fromEntries(values.map((v,i)=>[id(8,8,7+i),v]));
+    const floor=scene.fluidFloorGeometry(10,{nativeWorldV1:{},fluid},buffer);
+    assert.equal(floor.triangles.length,1);
+    assert.equal(floor.triangles[0][0][2],z);
+    assert.equal(buffer.cells[0],id(8,8,expected));
+    assert.deepEqual(floor.triangles,scene.fluidFloorGeometry(10,{nativeWorldV1:{},fluid}).triangles);
+  };
+  try{
+    read([1,1,0,0],8.5,8); // equal fill keeps the nearer probe
+    const probe=buffer.cell;
+    buffer.cell=()=>assert.fail('unrelated fluid edit reprobed an unchanged block');
+    read([1,1,0,.25],8.5,8);
+    buffer.cell=probe;
+    read([1,.5,0,0],8.5,7);
+    for(let i=0;i<3;i++)first.geometry.attributes.cutWallMotion.setZ(i,1);
+    read([1,.5,.75,0],9.5,9);
+    scene.cavityWalls[0].mesh=next;
+    read([1,.5,.75,1],8.5,10);
+  }finally{for(const mesh of [first,next]){mesh.geometry.dispose();mesh.material.dispose();}}
+});
+
+test('native wet coat equals a full floor for successive ledgers without narrowing the supported film',async()=>{
+  const {fluidCoat,SurgicalFieldResources}=await import('./surgicalFieldOptics.ts');
+  const resources=new SurgicalFieldResources();
+  const scene=materialScene(),base=materialView('wet');
+  const view={...base,nativeWorldV1:{},episodeDisplay:{episodeId:'native',revision:1,fieldRevisions:{materialBoundaryV1:1}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1}};
+  try{
+    scene.update(view);
+    const floor=scene.fluidFloorLazy(100000);
+    const cases=[[id(8,8,7)],[id(7,8,7),id(8,9,7)],[id(2,2,2)]].map(cells=>({
+      ...view,fluid:Object.fromEntries(cells.map((cell,i)=>[cell,.25+i*.5]))}));
+    const filtered=cases.map(v=>floor.get(v));
+    let first;
+    const pooled=cases.map((v,i)=>{
+      const ledger={...v,displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]},stateId:String(i)};
+      const mesh=resources.update(ledger,'wet',false,undefined,{lazy:true,get:(view,buffer)=>{
+        const source=floor.get(view,buffer);
+        assert.equal(source.triangles,buffer.triangles);
+        if(i===0)first=source.triangles[0];
+        if(i===1)assert.equal(source.triangles[0],first);
+        return source;
+      }}).group.getObjectByName('field:wet-coat');
+      if(!mesh)return null;
+      const g=mesh.geometry;
+      return Object.fromEntries(['position','normal','color'].map(k=>[k,g.attributes[k].array.slice(0,g.drawRange.count*g.attributes[k].itemSize)]));
+    });
+    resources.dispose();
+    assert.equal(pooled[2],null);
+    const full=floor.get();
+    assert.ok(full.triangles.length>0);
+    assert.equal(filtered[2].triangles.length,0);
+    for(const [i,v] of cases.entries()){
+      const a=fluidCoat({...v,nativeWorldV1:undefined},full,1,.25),b=fluidCoat(v,filtered[i],1,.25);
+      if(i===2){assert.equal(a,null);assert.equal(b,null);continue;}
+      assert.ok(a&&b);
+      assert.deepEqual(a.attached,b.attached);
+      const reference=fluidCoat({...v,nativeWorldV1:undefined},full,1,null);
+      for(const name of ['position','normal','color']){
+        assert.deepEqual(a.mesh.geometry.attributes[name].array,b.mesh.geometry.attributes[name].array);
+        assert.deepEqual(pooled[i][name],reference.mesh.geometry.attributes[name].array);
+      }
+      for(const {mesh} of [a,b,reference]){mesh.material.dispose();mesh.geometry.dispose();}
+    }
+    assert.equal(floor.get(),full);
+  }finally{scene.dispose();}
+});
+
+test('pooled native seams match decimal keys across signed zero, ties and changing floor size',async()=>{
+  const {fluidCoat,SurgicalFieldResources}=await import('./surgicalFieldOptics.ts');
+  const resources=new SurgicalFieldResources();
+  const vertex=(x,y)=>[Math.fround(x),y,9,0,0,0,0,0,1];
+  const make=(x,i)=>[vertex(x,8),vertex(i,7),vertex(i,9)];
+  const cells=[id(4,8,8),id(6,8,8)],fluid={[cells[0]]:.25,[cells[1]]:.75};
+  try{
+    for(const [x,y,n] of [[-.0001,0,1],[.0625,.0626,18],[-.0625,-.0626,2],[-0,0,1],[.0625,.0624,1]]){
+      const view={...materialView('seams'),nativeWorldV1:{},fluid,
+        displayFieldPoolsV1:{gravityRasUnit:[0,0,-1],pools:[]}};
+      const triangles=Array.from({length:n},()=>[make(x,6),make(y,9)]).flat();
+      const floor={lazy:true,get:(_,buffer)=>{
+        buffer.reset();
+        triangles.forEach((tri,i)=>buffer.add(...tri,cells[i%2]));
+        return {triangles:buffer.triangles};
+      }};
+      const result=resources.update(view,'seams',false,undefined,floor).group.getObjectByName('field:wet-coat');
+      const full=fluidCoat({...view,nativeWorldV1:undefined},{triangles},1,null).mesh;
+      assert.equal(result.geometry.drawRange.count,triangles.length*3);
+      for(const name of ['color','normal','position']){
+        const expected=full.geometry.attributes[name].array;
+        assert.deepEqual(result.geometry.attributes[name].array.slice(0,expected.length),expected);
+      }
+      full.geometry.dispose();full.material.dispose();
+    }
+  }finally{resources.dispose();}
+});
+
+test('native tile scratch preserves every Float32 normal across the carve and its restoration',async()=>{
+  const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
+  const init={shape,n,spacingMm:1,labels,pialRegions:[7],regions:[{id:7,name:'brain',material:'soft_tissue'}],outward:normal,pial};
+  const fast=new MaterialBandCore(init),reference=new MaterialBandCore(init);
+  const request={rows:[],quantumMm:q,law:'pia-clipped-v2',nativeFront:true,digest:'empty'};
+  fast.build(request);reference.build(request);
+  // Run the general central-difference implementation on identical native cubes.
+  reference.native.normals.begin=()=>undefined;
+  let before=[],compared=0;
+  const all=rows(true);
+  for(const after of [all,all.slice(0,all.length/2),all]){
+    const edit={...edits(before,after),quantumMm:q,law:'pia-clipped-v2',digest:'carve'};
+    const actual=fast.apply(edit),expected=reference.apply(edit);
+    assert.deepEqual(actual.normals,expected.normals);
+    for(const [key,tile] of actual.nativeUpdate.tiles){
+      const other=expected.nativeUpdate.tiles.get(key);
+      assert.deepEqual(tile?.normals,other?.normals);
+      if(tile)compared+=tile.normals.length;
+    }
+    before=after;
+  }
+  assert.ok(compared>1000);
+});
+
+test('an idle native worker keeps its index across a verified Reset, never its native rows',async()=>{
+  const {nativeResetBands}=await import('./materialBoundarySurface.ts');
+  const scene=materialScene(),fresh=materialScene(),base=materialView('prepared');
+  const native={...base,stateId:'native',nativeWorldV1:{},episodeDisplay:{episodeId:'episode',revision:1,fieldRevisions:{materialBoundaryV1:1}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeCutFront:1,nativeBaselineRemoved:[],bandDigest:'edited',
+      rows:carveRows({centre:[7,7,7],radius:1.6,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}};
+  try{
+    scene.update(native);
+    const {backend}=scene.materialBand;
+    nativeResetBands.add(base.materialBoundaryV1);
+    scene.update(base);fresh.update(base);
+    assert.ok(scene.materialBand.backend===backend);
+    assert.deepEqual(BAND_ARRAYS(scene.materialBandParts.result),BAND_ARRAYS(fresh.materialBandParts.result));
+    scene.update(native);fresh.update(native);
+    assert.deepEqual(BAND_ARRAYS(scene.materialBandParts.result),BAND_ARRAYS(fresh.materialBandParts.result));
+    scene.update(materialView('ordinary'));
+    assert.ok(scene.materialBand.backend!==backend);
+  }finally{scene.dispose();fresh.dispose();}
+});
+
+test('a Reset draws the prepared wall it began from without building it again, twice in a row and with a job in flight',async()=>{
+  const {nativeResetBands}=await import('./materialBoundarySurface.ts');
+  const base=materialView('prepared'),carved=(episodeId,radius)=>({...base,stateId:episodeId+radius,nativeWorldV1:{},
+    episodeDisplay:{episodeId,revision:1,fieldRevisions:{materialBoundaryV1:1}},materialBoundaryV1:{...base.materialBoundaryV1,nativeCutFront:1,
+      nativeBaselineRemoved:[],bandDigest:episodeId+radius,rows:carveRows({centre:[7,7,7],radius,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})}});
+  const reset=()=>{const material={...base.materialBoundaryV1};nativeResetBands.add(material);return {...base,materialBoundaryV1:material};};
+  const run=reference=>{
+    const old=process.env.RESECTIONLAB_REFERENCE_PATHS;
+    if(reference)process.env.RESECTIONLAB_REFERENCE_PATHS='native-reset-rebuild';
+    const scene=materialScene(),built=[],drawn=[];
+    const step=view=>{
+      scene.update(view);
+      drawn.push(structuredClone(BAND_ARRAYS(scene.materialBandParts.result)));
+      const {backend}=scene.materialBand;
+      if(!backend.counted){const build=backend.build;backend.build=job=>{built.push(job.request.digest);build.call(backend,job);};backend.counted=true;}
+    };
+    try{
+      for(const view of [base,carved('a',1.6),carved('a',1.9),reset(),carved('b',1.6),reset(),reset(),carved('c',1.9)])step(view);
+      return {built,drawn};
+    }finally{scene.dispose();if(reference){if(old===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=old;}}
+  };
+  const kept=run(false),rebuilt=run(true);
+  assert.deepEqual(kept.drawn,rebuilt.drawn,'every state draws the same wall');
+  assert.ok(!kept.built.includes('cut'),'the prepared wall is not built again: '+kept.built);
+  assert.ok(rebuilt.built.includes('cut'));
+  // The first unit of the next episode is sent at once although the old episode's last job never answered.
+  const scene=materialScene();
+  try{
+    scene.update(base);scene.update(carved('a',1.6));
+    const {backend}=scene.materialBand,build=backend.build,sent=[];
+    backend.build=job=>{sent.push(job.request.digest);};
+    scene.update(carved('a',1.9));
+    scene.update(reset());
+    assert.ok(scene.materialBand.backend===backend,'the worker keeps its pial index');
+    assert.equal(scene.materialBandParts.result.digest,'cut');
+    backend.build=job=>{sent.push(job.request.digest);build.call(backend,job);};
+    scene.update(carved('b',1.6));
+    assert.deepEqual(sent,['a1.9','b1.6']);
+    assert.equal(scene.materialBandParts.result.digest,'b1.6');
+  }finally{scene.dispose();}
+});
+
+test('same-sized native wall buffers survive replacement, including pending subranges and signed zero',async()=>{
+  const {reuseNativeWallBuffers}=await import('./materialBoundaryDisplay.ts');
+  const make=x=>{
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.Float32BufferAttribute([0,0,0,x,1,0,2,2,0],3));
+    g.setIndex(new THREE.Uint32BufferAttribute([0,1,2],1));
+    return g;
+  };
+  const a=make(0),b=make(-0),c=make(3),attr=a.getAttribute('position'),old=attr.array,index=a.index;
+  attr.addUpdateRange(1,1);
+  reuseNativeWallBuffers(a,b);
+  assert.equal(a.hasAttribute('position'),false);
+  assert.equal(a.index,null);
+  assert.equal(b.index,index);
+  assert.equal(index.version,0);
+  assert.equal(b.getAttribute('position'),attr);
+  assert.deepEqual(attr.updateRanges,[{start:1,count:1},{start:3,count:1}]);
+  assert.ok(Object.is(attr.getX(1),-0));
+  assert.ok(Object.is(old[3],0));
+  c.setIndex(new THREE.Uint32BufferAttribute([0,1,2,0,2,1],1));
+  reuseNativeWallBuffers(b,c);
+  assert.equal(b.index,index);
+  assert.equal(c.index.count,6);
+  assert.equal(c.getAttribute('position').getX(1),3);
+});
+
+test('ordered native cut, re-pose and liquid admit the complete sample without a worker reply',()=>{
+  const previousRefs=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  process.env.RESECTIONLAB_REFERENCE_PATHS='native-first-surface';
+  const scene=materialScene(),base=materialView('native'),worker=globalThis.Worker;
+  const requests=[];
+  globalThis.Worker=class {
+    constructor(url){requests.push(url.pathname);}
+    postMessage(){}
+    terminate(){}
+  };
+  const sample=(revision,radius,offset)=>({...base,stateId:'episode:direct:'+revision+':state',
+    nativeWorldV1:{},episodeDisplay:{episodeId:'direct',revision,corticalRevision:revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{...base.materialBoundaryV1,nativeBaselineRemoved:[],nativeCutFront:1,bandDigest:'r'+radius,
+      rows:carveRows({centre:[7,7,7],radius,box:[[4,4,4],[12,12,11]],law:'pia-clipped-v2'})},
+    deformation:{[id(7,7,6)]:[offset,0,0]},fluid:{[id(7,7,7)]:.5}});
+  try{
+    let clip,old;
+    for(const view of [sample(1,1.5,.1),sample(2,1.8,.15),sample(3,1.8,.2)]){
+      assert.equal(scene.prepareCorticalBand(view),true);
+      if(old)assert.equal(scene.materialBandParts.result,old);
+      scene.update(view);
+      const result=scene.materialBandParts.result;
+      assert.equal(result.digest,view.materialBoundaryV1.bandDigest);
+      assert.equal(scene.episodeWallStatus.wallRevision,view.episodeDisplay.revision);
+      assert.ok(scene.materialBand.guard.reply);
+      assert.equal(scene.materialBand.guard.deformation,view.deformation);
+      assert.equal(scene.materialBand.guard.fluid,view.fluid);
+      assert.ok(scene.materialBand.tiles.size>0);
+      const pixels=scene.cavity.uniforms.uCavity.value.image.data.slice();
+      if(view.episodeDisplay.revision===2)assert.notDeepEqual(pixels,clip);
+      if(view.episodeDisplay.revision===3){assert.equal(result,old);assert.deepEqual(pixels,clip);}
+      clip=pixels;old=result;
+    }
+    assert.ok(requests.every(url=>url.endsWith('nativeWallLight.worker.ts')));
+  }finally{
+    scene.dispose();
+    if(previousRefs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    else process.env.RESECTIONLAB_REFERENCE_PATHS=previousRefs;
+    if(worker===undefined)delete globalThis.Worker;else globalThis.Worker=worker;
+  }
 });

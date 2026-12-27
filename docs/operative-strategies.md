@@ -118,11 +118,10 @@ the successful bounded retry uses the four-minute comparison budget.
 ## Catalog-sized skills: measured task limitation
 
 The patient archival radii and inherited time/damage budgets do not satisfy the
-raw RL contract. `scripts/probe_patient_rescue_skills.py` therefore makes an
+raw RL contract. The retired rescue probe therefore made an
 explicitly privileged native injury setup, then checks catalog-sized nominal
 skills through real public actions; it does not transplant a checkpoint into an
-RL episode or run a learner. Run with `--case` pointing to the comparison above
-and `--output` naming a new directory under `testcases/`.
+RL episode or run a learner.
 
 The bounded probe took 219.382 s, including 162.971 s of prefix admission.
 Observation, proposal and public execution together took 10.851 s for nine prompt
@@ -134,7 +133,7 @@ endpoint. During the final five-second observation, prompt-arm fluid rose from
 2.335 to 3.119 mm³. Both arms still had one active outlet.
 
 That initial catalog-sized probe was unsolved and launched no fit. The later
-[prepared patient rescue task](prepared-patient-rescue.md) supplies validated
+prepared patient rescue task (retired) supplies validated
 surface contacts, effective suction and explicit suffix observation/budget/
 exposure semantics before permitting a bounded learning comparison.
 The evidence, unchanged source hashes and coverage diagnosis are in

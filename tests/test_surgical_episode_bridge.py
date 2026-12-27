@@ -434,16 +434,21 @@ class Sidecar:
     """The real sidecar entry (``python -m resectionlab.desktop_bridge``) speaking its JSONL protocol, with the
     binary state stream on an inherited pipe, as Electron main runs it."""
 
-    def __init__(self, tmp_path):
+    def __init__(self, tmp_path, *, world='python'):
         import json
         import os
         import subprocess
         self.json = json
+        env = os.environ.copy()
+        if world is None:
+            env.pop('RESECTIONLAB_SANDBOX_WORLD', None)
+        else:
+            env['RESECTIONLAB_SANDBOX_WORLD'] = world
         self.read_fd, write_fd = os.pipe()
         self.process = subprocess.Popen(
             [sys.executable, '-u', '-m', 'resectionlab.desktop_bridge', '--transfer-dir', str(tmp_path / 'transfer'),
              '--stream-fd', str(write_fd)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            pass_fds=(write_fd,))
+            pass_fds=(write_fd,), env=env)
         os.close(write_fd)
         self.messages, self.frames, self.cond, self.seq = [], [], threading.Condition(), 0
         self.input_seqs = []      # the input seq of each frame's header, in arrival order
@@ -470,7 +475,11 @@ class Sidecar:
                 with self.cond:
                     self.frames.append((kind, seq, payload))
                     self.input_seqs.append(input_seq)
-                if kind == stream.FIELD and self.episode is not None:
+                if kind in (stream.FIELD, stream.UNIT) and self.episode is not None:
+                    if kind == stream.UNIT:     # one tick's POSE and FIELD messages in one: take the FIELD, as the app does
+                        field = payload[sum(stream.parse_header(payload)[1:3]):]
+                        _, at, length, *_ = stream.parse_header(field)
+                        payload = field[at:at + length]
                     revision = self.consumer.take(payload)
                     if revision is not None:      # the acknowledgement rule: ack every FIELD message applied
                         self.send('episodeInput', episodeId=self.episode, command='episodeAck', revision=revision)
@@ -507,6 +516,58 @@ class Sidecar:
         self.send('shutdown')
         self.process.stdin.close()
         self.process.wait(30)
+
+
+@pytest.mark.parametrize('world,sandbox', [(None, True), ('python', True), ('native', True),
+                                           ('native', None), (None, None), ('native', False)])
+def test_only_sandbox_requests_select_the_native_world(thermal, tmp_path, world, sandbox):
+    from resectionlab import physics_world
+    sidecar = Sidecar(tmp_path, world=world)
+    try:
+        identity = sidecar.call('loadCase', path=str(tmp_path / 'parent.ressectionlab'))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState',
+                             practiceHistory='selected', steppingRevision=3, worldClockHz=40)
+        args = dict(caseHash=identity, expectedEpisodeId=reply['branchId'], expectedStateId=reply['view']['stateId'],
+                    practiceHistory='selected', stateStream=True)
+        invalid = sidecar.wait(sidecar.send('surgicalEpisode', **args, sandbox=1))
+        assert invalid['error']['code'] == 'INVALID_ARGUMENT'
+        if sandbox is not None:
+            args['sandbox'] = sandbox
+        episode = sidecar.send('surgicalEpisode', **args)
+        sidecar.episode = episode
+        if sandbox and world != 'python' and not physics_world.available():
+            assert sidecar.wait(episode)['error']['code'] == 'PHYSICS_WORLD_UNAVAILABLE'
+            return
+        wait_for(lambda: any(e['kind'] == 'started' for e in sidecar.live(episode)))
+        started = next(e for e in sidecar.live(episode) if e['kind'] == 'started')
+        expected = 'native' if sandbox and world != 'python' else 'python'
+        assert started.get('engine', 'python') == expected
+        sidecar.call('episodeInput', episodeId=episode, command='stopEpisode', reason='selection test')
+        assert sidecar.wait(episode)['result'].get('engine', 'python') == expected
+    finally:
+        sidecar.close()
+
+
+def test_a_sandbox_without_native_physics_is_refused_with_the_reason_and_both_remedies(tmp_path, monkeypatch):
+    """A missing or stale build never moves a Sandbox to the Python engine behind the user's back."""
+    from resectionlab import physics_world
+    from resectionlab.desktop_bridge import BridgeRuntime
+    monkeypatch.delenv('RESECTIONLAB_SANDBOX_WORLD', raising=False)
+    monkeypatch.setattr(physics_world, 'available', lambda: False)
+    monkeypatch.setattr(physics_world, 'unavailable_reason', lambda: 'sources changed since the build')
+    events = []
+    runtime = BridgeRuntime(tmp_path / 'transfer', events.append)
+    try:
+        runtime.submit({'id': 'start', 'op': 'surgicalEpisode', 'args': {
+            'caseHash': 'sha256:any', 'expectedStateId': 'any', 'expectedEpisodeId': 'any', 'practiceHistory': 'selected',
+            'sandbox': True}})
+        error = next(e for e in events if e.get('id') == 'start')['error']
+    finally:
+        runtime.close()
+    assert error['code'] == 'PHYSICS_WORLD_UNAVAILABLE'
+    for words in ('sources changed since the build', 'python -m resectionlab.build_physics_native',
+                  'RESECTIONLAB_SANDBOX_WORLD=python'):
+        assert words in error['message'], words
 
 
 def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_request_stops_it_first(thermal, tmp_path):
@@ -549,6 +610,80 @@ def test_the_real_sidecar_runs_an_episode_from_its_protocol_and_any_other_reques
         # The stop cancelled the open-ended apply goal and committed what ran.
         assert any(e.get('kind') == 'goal' and e['goal'] == 'apply' and e['status'] == 'cancelled'
                    for e in sidecar.live(episode))
+    finally:
+        sidecar.close()
+
+
+def test_a_cancelled_or_refused_request_leaves_the_running_episode_and_its_goal_alone(thermal, tmp_path):
+    """The desktop sends ``cancel`` for a request that outlives its budget (sidecar.cjs ``expire``). Cancelling any
+    request but the episode's own, or refusing one at admission, never ends the episode."""
+    package = tmp_path / 'parent.ressectionlab'
+    sidecar = Sidecar(tmp_path)
+    try:
+        identity = sidecar.call('loadCase', path=str(package))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected',
+                             steppingRevision=3, worldClockHz=40)
+        start = {'caseHash': identity, 'expectedEpisodeId': reply['branchId'], 'expectedStateId': reply['view']['stateId'],
+                 'practiceHistory': 'selected', 'stateStream': True}
+        episode = sidecar.send('surgicalEpisode', **start)
+        sidecar.episode = episode
+        sidecar.wait(episode, ('started',))
+
+        def goals(name):
+            return [e for e in sidecar.live(episode) if e.get('kind') == 'goal' and e['goal'] == name]
+        sidecar.call('episodeInput', episodeId=episode, command='setGoal', goal={
+            'kind': 'place', 'slot': 'right', 'pose': {'position': [11., 10., -5.], 'quaternion': Q}, 'parameters': HEAT})
+        wait_for(lambda: goals('place'))
+        sidecar.call('episodeInput', episodeId=episode, command='setGoal',
+                     goal={'kind': 'apply', 'slot': 'right', 'parameters': HEAT})
+        # A slow read given up on, an unknown request, a second episode refused at admission and a malformed cancel.
+        query = sidecar.send('sandboxWorkingSite', caseHash=identity, pointRasMm=[0., 0., 0.])
+        assert sidecar.call('cancel', requestId=query) == {'requestId': query, 'cancelled': False}
+        assert sidecar.call('cancel', requestId='gone') == {'requestId': 'gone', 'cancelled': False}
+        for refused in (sidecar.send('surgicalEpisode', **start, sandbox=1), sidecar.send('cancel')):
+            assert sidecar.wait(refused)['error']['code'] == 'INVALID_ARGUMENT'
+        # Still running, the open-ended apply still held: it ends only when its own cancelGoal says so.
+        seen = len(sidecar.live(episode))
+        wait_for(lambda: any(e.get('kind') == 'rate' for e in sidecar.live(episode)[seen:]))
+        assert not goals('apply') and not any(m.get('id') == episode and m['event'] != 'live' and m['event'] != 'started'
+                                              for m in sidecar.messages)
+        cancel = sidecar.call('episodeInput', episodeId=episode, command='cancelGoal', slot='right')
+        assert cancel['accepted'] is True
+        wait_for(lambda: goals('apply'))
+        assert [(g['status'], g['inputSeq']) for g in goals('apply')] == [('cancelled', cancel['inputSeq'])]
+        # The episode's own request is still its to cancel.
+        assert sidecar.call('cancel', requestId=episode) == {'requestId': episode, 'cancelled': True}
+        assert sidecar.wait(episode)['event'] == 'cancelled'
+    finally:
+        sidecar.close()
+
+
+def test_the_sandbox_working_site_query_answers_while_an_episode_runs_and_names_its_refusals(thermal, tmp_path):
+    from resectionlab.desktop_bridge import choose_working_site
+    # The choice: nearest to the point, a site clear of vessel estimates first, at least `separation` from the other tip.
+    sites = [{'site': np.array(p, float), 'veins': v} for p, v in (((0., 0., 0.), 0), ((1., 0., 0.), 3), ((5., 0., 0.), 0), ((9., 0., 0.), 0))]
+    point = np.array([.8, 0., 0.])
+    assert choose_working_site(sites, point, None, 0.)['site'].tolist() == [0., 0., 0.]
+    assert choose_working_site(sites, point, np.array([0., 0., 0.]), 6.)['site'].tolist() == [9., 0., 0.]
+    assert choose_working_site(sites, point, np.array([0., 0., 0.]), 20.) is None
+    package = tmp_path / 'parent.ressectionlab'
+    sidecar = Sidecar(tmp_path)
+    try:
+        identity = sidecar.call('loadCase', path=str(package))['caseHash']
+        reply = sidecar.call('surgicalRehearsal', caseHash=identity, command='resumeSavedState', practiceHistory='selected',
+                             steppingRevision=3, worldClockHz=40)
+        episode = sidecar.send('surgicalEpisode', caseHash=identity, expectedEpisodeId=reply['branchId'],
+                               expectedStateId=reply['view']['stateId'], practiceHistory='selected', stateStream=True)
+        sidecar.episode = episode
+        assert sidecar.wait(episode, ('started',))['event'] == 'started'
+        # A generated start has no registered pia: a named refusal, and the episode is not stopped by the query.
+        answer = sidecar.call('sandboxWorkingSite', caseHash=identity, pointRasMm=[0., 0., 0.])
+        assert answer['status'] == 'refused' and answer['code'] == 'NO_REGISTERED_PIA'
+        assert sidecar.call('sandboxWorkingSite', caseHash='sha256:none', pointRasMm=[0., 0., 0.])['code'] == 'NO_OPEN_SESSION'
+        bad = sidecar.wait(sidecar.send('sandboxWorkingSite', caseHash=identity, pointRasMm=[0., 0.]))
+        assert bad['event'] == 'error' and bad['error']['code'] == 'INVALID_ARGUMENT'
+        assert sidecar.call('episodeInput', episodeId=episode, command='cancelGoal', slot='right')['accepted'] is True
+        wait_for(lambda: any(e.get('kind') == 'rate' for e in sidecar.live(episode)))
     finally:
         sidecar.close()
 
@@ -1233,3 +1368,46 @@ def test_scene_edit_in_foreign_hook_discards_tentative_episode_ticks(thermal):
     assert events[-1]['kind'] == 'failed'
     full = request(session, 'surgicalRehearsal', caseHash=identity, command='inspect', practiceHistory='selected')
     assert full['view']['stateId'] == initial_id
+
+
+def test_exposure_bodies_are_an_ordered_view_field_equal_to_the_full_view():
+    """`operativeExposureV1` rides the viewField lane: a full value first, then patches, equal to the full view's field."""
+    import math
+    from scripts.generated_glioma_walkthrough_case import build_glioma_case
+    from resectionlab.surgical_live_loop import EpisodeViewFields
+
+    engine = SurgicalEngine(build_glioma_case()[1])
+    fields, consumer, events = EpisodeViewFields('exposure-field'), EpisodeConsumer(), []
+
+    def emit(event):
+        event = json.loads(json.dumps(event, allow_nan=False))
+        events.append(event)
+        consumer.take_view_field(event)
+
+    def full(current):
+        return json.loads(json.dumps(current.view(include_history=False)['operativeExposureV1'], allow_nan=False))
+
+    fields.sample(engine, 1, emit)
+    exposure = [event for event in events if event['name'] == 'operativeExposureV1']
+    assert len(exposure) == 1 and 'value' in exposure[0]
+    assert consumer.view_fields['operativeExposureV1'] == full(engine)
+    fields.sample(engine, 2, emit)          # nothing changed: nothing is sent
+    assert len([event for event in events if event['name'] == 'operativeExposureV1']) == 1
+
+    cut = engine.fork()                      # an incision under way: some seam edges cut, the scalp incised
+    scalp = cut.state['operativeExposureV1']['bodies']['scalp']
+    scalp.update(status='incised', cut=list(range(12)))
+    fields.sample(cut, 3, emit)
+    cutting = [event for event in events if event['name'] == 'operativeExposureV1'][-1]
+    assert 'patch' in cutting and len(json.dumps(cutting)) < 4000     # the cut edges, not the whole field again
+    wanted = full(cut)
+    assert consumer.view_fields['operativeExposureV1'] == wanted
+    assert wanted['bodies']['scalp']['cutCount'] == 12 and len(wanted['bodies']['scalp']['seamEdges']) == 12
+
+    reflected = cut.fork()                   # a reflected, held flap: pose and holder change
+    body = reflected.state['operativeExposureV1']['bodies']['dura']
+    body.update(status='reflected', angleRad=math.radians(70), heldBy='left')
+    fields.sample(reflected, 4, emit)
+    assert consumer.view_fields['operativeExposureV1'] == full(reflected)
+    assert consumer.view_fields['operativeExposureV1']['bodies']['dura']['heldBy'] == 'left'
+    assert consumer.view_revisions['operativeExposureV1'] == 4

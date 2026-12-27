@@ -24,6 +24,8 @@ from .surgical_exposure_geometry import (
 from .surgical_motion import envelopes, pair_conflict, swept_envelopes
 
 PREPARED_PROPERTY = 'preparedExposureV1'
+# Opt-in revision of the closed-access depth footprint's centre (see ``closed_access_depth``).
+ACCESS_FOOTPRINT_REVISION = 'accessFootprintRevision'
 PREPARED_SCHEMA = 'resectionlab.prepared-exposure.v1'
 PREPARED_MODE = 'supported-bodies'
 PREPARED_PROVENANCE = 'assumed-research'
@@ -685,6 +687,12 @@ def initialize(engine):
     if footprint is not None and (type(footprint) not in (int, float) or not math.isfinite(footprint)
                                   or footprint <= 0):
         raise ValueError('OPERATIVE_EXPOSURE_INVALID_DECLARATION')
+    if ACCESS_FOOTPRINT_REVISION in config:
+        centre = config.get('accessFootprintCenterMm')
+        if (type(config[ACCESS_FOOTPRINT_REVISION]) is not int or config[ACCESS_FOOTPRINT_REVISION] != 1
+                or footprint is None or not isinstance(centre, (list, tuple)) or len(centre) != 3
+                or not all(type(v) in (int, float) and math.isfinite(v) for v in centre)):
+            raise ValueError('OPERATIVE_EXPOSURE_INVALID_ACCESS_FOOTPRINT')
     seen = set()
     bodies = {}
     for name in BODIES:
@@ -871,6 +879,15 @@ def _outstanding(engine, kind):
     return any(o['kind'] == kind and o['status'] != 'retrieved' for o in engine.state[PROPERTY]['objects'])
 
 
+def free_operation(engine):
+    """``exposureGateRevision: 1`` (opt-in, recorded in the state by a configure action): the exposure's procedural
+    gates are lifted and its physical ones kept. A cutting tool works where it physically meets its material, not only
+    after an authored stage or at an authored port; a reflected sheet needs no stay; no closure order and no closed-
+    access depth rule apply (intact bone, scalp and dura stop a tool by collision and material compatibility). Each
+    tool's effect law, collision, carried-body law, injury booking and the blunt-contact law are unchanged."""
+    return engine.state.get('exposureGateRevision') == 1
+
+
 def _access(engine):
     return (
         _body(engine, 'scalp')['angleRad'] >= math.pi / 2
@@ -887,7 +904,7 @@ def _incise(engine, name, contacts, key, p, q):
     body = _body(engine, name)
     if body['status'] != 'attached' or not contacts:
         return []
-    if name == 'dura' and _body(engine, 'bone')['status'] != 'parked':
+    if name == 'dura' and _body(engine, 'bone')['status'] != 'parked' and not free_operation(engine):
         raise ValueError('OPERATIVE_DURA_COVERED')
     source = _source(engine, name)
     _, lookup = _shape(engine, name)
@@ -939,12 +956,32 @@ def _cut_bone(engine, tool, contacts, dt, params):
     if not contacts:
         return []
     source = _source(engine, 'bone')
-    if _body(engine, 'scalp')['angleRad'] < math.pi / 2:
+    free = free_operation(engine)
+    if _body(engine, 'scalp')['angleRad'] < math.pi / 2 and not free:
         raise ValueError('OPERATIVE_SKULL_COVERED')
     port = set(source['portCells'])
     kerf = set(source.get('bladeCorridorCells', source['kerfCells']))
     removed = set(engine.state['removed'])
-    if tool == 'cranial_drill':
+    if free:
+        # Any bone the burr or the side cutter meets; the cutter extends a trough only from bone already removed.
+        bone = {cell for cell in contacts if engine.by_label[int(engine.scene.labels.flat[cell])]['material'] == 'bone'}
+        work = bone - removed
+        if tool == 'craniotome':
+            if min(params['rpm'], params['forceN'], params['duty']) <= 0:
+                raise ValueError('OPERATIVE_KERF_DRIVE_REQUIRED')
+            opened = [cell for cell in removed
+                      if engine.by_label[int(engine.scene.labels.flat[cell])]['material'] == 'bone']
+            if work and opened:
+                candidates = sorted(work)
+                ijk = np.array(np.unravel_index(candidates, engine.scene.shape)).T
+                prior = np.array(np.unravel_index(opened, engine.scene.shape)).T
+                near = np.max(abs(ijk[:, None, :] - prior[None, :, :]), axis=2).min(axis=1) <= 1
+                work = set(np.array(candidates)[near].tolist())
+            elif work:
+                raise ValueError('OPERATIVE_PILOT_REQUIRED')
+        if not work:
+            return []
+    elif tool == 'cranial_drill':
         work = contacts & port
     else:
         if min(params['rpm'], params['forceN'], params['duty']) <= 0:
@@ -1010,7 +1047,9 @@ def _grasp(engine, key, name, p, q, contacts):
         raise ValueError('OPERATIVE_BODY_HAS_CLOSURE_ANCHORS')
     if body['status'] not in ('incised', 'supported', 'free', 'parked', 'seated'):
         raise ValueError('OPERATIVE_BODY_STILL_ATTACHED')
-    if name == 'scalp' and body['status'] == 'supported' and _body(engine, 'bone')['status'] != 'fixed':
+    if free_operation(engine):   # no closure order
+        pass
+    elif name == 'scalp' and body['status'] == 'supported' and _body(engine, 'bone')['status'] != 'fixed':
         raise ValueError('OPERATIVE_REPLACE_BONE_BEFORE_SCALP')
     if name == 'bone' and body['status'] == 'parked' and _body(engine, 'dura')['status'] != 'closed':
         raise ValueError('OPERATIVE_CLOSE_DURA_BEFORE_REPLACEMENT')
@@ -1101,6 +1140,46 @@ def object_envelopes(engine, obj):
     return [_object_envelope(engine, obj)]
 
 
+def _check_carried_sample(engine, name, pos, occ, owned, bone_rest):
+    """The carried-body law's test of one sample of a moving body against the grid and the material it may not
+    enter (any material it does not own)."""
+    if bone_rest is not None:
+        bone_rest.check_body(engine, name, pos)
+    ijk = np.rint(pos @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
+    if np.any(ijk < 0) or np.any(ijk >= engine.scene.shape):
+        raise ValueError('OPERATIVE_CARRIED_BODY_OUTSIDE_GRID')
+    targets = np.ravel_multi_index(ijk.T, engine.scene.shape)
+    blocked = set(occ.material_ids(targets)) - owned
+    if blocked:
+        raise ValueError('OPERATIVE_CARRIED_BODY_COLLISION')
+
+
+def fold_sweep_refusal(engine, name, end_rad, *, start_rad=0.):
+    """Authoring check of a sheet's whole fold: the first refusal of the carried-body law's sample test (grid,
+    material, bone rest) from ``start_rad`` to ``end_rad`` about the authored hinge, sampled as a carry samples it,
+    as ``(reason, angleRad)``; ``None`` when the whole sweep is admitted. No hand or object takes part: this is the
+    sheet against the anatomy, the test a carry applies before any tool envelope. Read-only."""
+    body = engine.state[PROPERTY]['bodies'][name]
+    previous = dict(body, angleRad=float(start_rad))
+    a = centers(engine, name, previous)
+    step = float(np.min(engine.scene.spacing)) * 0.32
+    extent = np.linalg.norm(a - rest(engine, name)[6], axis=1).max()
+    count = max(1, math.ceil(extent * abs(end_rad - start_rad) / step))
+    owned, _ = _shape(engine, name)
+    occ = engine.occupancy()
+    bone_rest = None
+    if hasattr(engine, '_bone_rest'):
+        from . import surgical_bone_rest as bone_rest
+    for t in range(1, count + 1):
+        angle = start_rad + t / count * (end_rad - start_rad)
+        try:
+            _check_carried_sample(engine, name, centers(engine, name, dict(previous, angleRad=angle)), occ, owned,
+                                  bone_rest)
+        except ValueError as error:
+            return str(error), float(angle)
+    return None
+
+
 def _clear_body(engine, name, key, previous, proposed, p, q):
     a = centers(engine, name, previous)
     b = centers(engine, name, proposed)
@@ -1166,15 +1245,7 @@ def _clear_body(engine, name, key, previous, proposed, p, q):
                 if len(engine.protection.capsule_hits(start, end, clearance_radius, positions=protected)):
                     raise ValueError('PROTECTED_STRUCTURE: carried exposure body enters declared clearance')
         previous_sample = pos
-        if bone_rest is not None:
-            bone_rest.check_body(engine, name, pos)
-        ijk = np.rint(pos @ engine.scene.inverse[:3, :3].T + engine.scene.inverse[:3, 3]).astype(int)
-        if np.any(ijk < 0) or np.any(ijk >= engine.scene.shape):
-            raise ValueError('OPERATIVE_CARRIED_BODY_OUTSIDE_GRID')
-        targets = np.ravel_multi_index(ijk.T, engine.scene.shape)
-        blocked = set(occ.material_ids(targets)) - owned
-        if blocked:
-            raise ValueError('OPERATIVE_CARRIED_BODY_COLLISION')
+        _check_carried_sample(engine, name, pos, occ, owned, bone_rest)
         for x, y, r in own_working:
             if np.any(_distance(pos[beyond_grip], x, y) < r + 0.3):
                 raise ValueError('OPERATIVE_CARRIED_BODY_OTHER_JAW_CONTACT')
@@ -1283,6 +1354,19 @@ def release(engine, key):
             raise ValueError('OPERATIVE_BONE_NEEDS_SUPPORTED_SEAT_OR_PARK')
     elif body['angleRad'] <= 0.035:
         status = 'seated'
+    elif free_operation(engine) and not _available(engine, name, 'retaining-stay'):
+        # No stay required: turned past upright the sheet rests over its base where it is put; short of upright it
+        # falls back onto its bed through the space it came through (the carry's sweep test).
+        stiffness = engine.scene.properties[PROPERTY]['materials'][name]['bendingStiffnessNmmPerRad']
+        if body['angleRad'] >= math.pi / 2:
+            body['momentNmm'] = stiffness * body['angleRad']
+            status = 'supported'
+        else:
+            refusal = fold_sweep_refusal(engine, name, 0., start_rad=body['angleRad'])
+            if refusal is not None:
+                raise ValueError(refusal[0])
+            body.update(angleRad=0., momentNmm=0.)
+            status = 'seated'
     elif stay := _available(engine, name, 'retaining-stay'):
         if np.linalg.norm(_object_position(engine, stay) - stay['fixedPositionMm']) > 0.1:
             raise ValueError('OPERATIVE_RETAINING_STAY_LOST_CONTACT')
@@ -1516,6 +1600,28 @@ def _guard_side_cutter_feed(engine, slot, p, q):
             raise ValueError('OPERATIVE_KERF_FEED_REQUIRES_CUTTING_DWELL')
 
 
+def closed_access_depth(engine, p):
+    """The closed-access depth test: below the dural plane, inside the craniotomy footprint, before access is open.
+
+    On a curved head the scalp beyond the craniotomy lies below the dural plane. A scene may bound the depth test to
+    the footprint of the craniotomy (``accessDepthFootprintMm``), where intact bone is the only barrier. The footprint
+    is centred on the dura's rest centre; ``accessFootprintRevision: 1`` (opt-in) centres it on the declared planned
+    craniotomy axis (``accessFootprintCenterMm`` along the dural outward), with the same radius and depth rule.
+    """
+    dura = _source(engine, 'dura')
+    outward = np.asarray(dura['outward'])
+    offset = p - dura['restCenterMm']
+    depth = offset @ outward
+    if depth < -0.5 and not _access(engine) and not free_operation(engine):
+        config = engine.scene.properties[PROPERTY]
+        footprint = config.get('accessDepthFootprintMm')
+        if footprint is not None and config.get(ACCESS_FOOTPRINT_REVISION) == 1:
+            offset = p - np.asarray(config['accessFootprintCenterMm'], dtype=float)
+            depth = offset @ outward
+        if footprint is None or np.linalg.norm(offset - depth * outward) <= footprint:
+            raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
+
+
 def check_motion(engine, key, op, p, q):
     p = np.asarray(p)
     slot = engine.state['slots'][key]
@@ -1538,17 +1644,7 @@ def check_motion(engine, key, op, p, q):
         'dissector',
         'scalpel',
     ):
-        dura = _source(engine, 'dura')
-        outward = np.asarray(dura['outward'])
-        offset = p - dura['restCenterMm']
-        depth = offset @ outward
-        if depth < -0.5 and not _access(engine):
-            # On a curved head the scalp beyond the craniotomy lies below the
-            # dural plane. A scene may bound the depth test to the footprint
-            # of the craniotomy, where intact bone is the only barrier.
-            footprint = engine.scene.properties[PROPERTY].get('accessDepthFootprintMm')
-            if footprint is None or np.linalg.norm(offset - depth * outward) <= footprint:
-                raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
+        closed_access_depth(engine, p)
     objs = [o for o in engine.state[PROPERTY]['objects'] if o['status'] != 'retrieved']
     if not objs:
         return
@@ -1677,7 +1773,7 @@ def interact(engine, key, op, p, q, active, dt, cells):
             engine.scene._operative_layer_labels = layers
         if any(int(engine.scene.labels.flat[cell]) in layers for cell in contacts):
             raise ValueError('OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER')
-        if not _access(engine):
+        if not _access(engine) and not free_operation(engine):
             raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
     if tool == 'scalpel':
         if contacts.intersection(_shape(engine, 'scalp')[0]) or contacts.intersection(
@@ -1748,6 +1844,12 @@ def summary(engine):
             gripMm=xyz[lookup[cfg['gripCell']]].tolist(),
             anchorsMm=[xyz[lookup[i]].tolist() for i in cfg['anchorCells']],
         )
+        if name == 'bone':
+            # The flap's rigid pose (lifted, carried or parked) and the burr-hole port's progress; the kerf's is the
+            # cut seam (each seam edge is cut once its kerf cell is removed).
+            port = cfg.get('portCells') or ()
+            bodies[name].update(translationMm=list(body['translationMm']), quaternion=list(body['quaternion']),
+                                portCellCount=len(port), portRemovedCount=sum(cell in removed for cell in port))
     objects = []
     for obj in state['objects']:
         row = {**deepcopy(obj), 'positionMm': _object_position(engine, obj).tolist()}

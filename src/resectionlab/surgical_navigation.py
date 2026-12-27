@@ -170,6 +170,21 @@ def _shift_mm(engine, cells):
     return np.zeros((len(cells), 3)) if shift is None else shift.displacement_mm(cells)
 
 
+def pointer_screen(engine, reported):
+    """The registered, preoperative display, independent of the simulator's hidden truth."""
+    cache = _scene_cache(engine.scene)
+    screen = {'kind': 'navigation', 'probe': 'navigation_pointer', 'reportedImageRasMm': reported.tolist(),
+              'imageRegion': _region(engine.scene, reported),
+              'registration': {'declaredTargetErrorRmsMm': engine._navigation['registration']['targetRegistrationErrorRmsMm'],
+                               'evidenceClass': 'assumed-research'},
+              'shiftCompensation': 'none: preoperative image only'}
+    if cache['tree'] is not None:
+        distance, index = cache['tree'].query(reported)
+        screen['distanceToPlannedTumourMm'] = float(distance)
+        screen['nearestPlannedTumourImageRasMm'] = cache['targetPoints'][index].tolist()
+    return screen
+
+
 def read_pointer(engine, key, p, q):
     """Record one navigation reading; the screen to observations, the truth to state."""
     scene = engine.scene
@@ -190,11 +205,7 @@ def read_pointer(engine, key, p, q):
         tissue = {'sourceCell': cell, 'regionId': region['id'], 'name': region['name'], 'material': region['material'],
                   'preoperativeRasMm': scene.points([cell])[0].tolist(),
                   'shiftMm': _shift_mm(engine, [cell])[0].tolist()}
-    screen = {'kind': 'navigation', 'probe': 'navigation_pointer', 'reportedImageRasMm': reported.tolist(),
-              'imageRegion': _region(scene, reported),
-              'registration': {'declaredTargetErrorRmsMm': engine._navigation['registration']['targetRegistrationErrorRmsMm'],
-                               'evidenceClass': 'assumed-research'},
-              'shiftCompensation': 'none: preoperative image only'}
+    screen = pointer_screen(engine, reported)
     truth = {'tipRasMm': tip.tolist(), 'registrationErrorMm': (reported - tip).tolist(), 'tissueUnderTip': tissue}
     true_preop = np.asarray(tissue['preoperativeRasMm']) if tissue else tip - _shift_mm_at(engine, tip)
     truth['truePreoperativeRasMm'] = true_preop.tolist()
@@ -203,8 +214,6 @@ def read_pointer(engine, key, p, q):
         distance, index = cache['tree'].query(reported)
         edge_cell = int(cache['targetCells'][index])
         edge_image = cache['targetPoints'][index]
-        screen['distanceToPlannedTumourMm'] = float(distance)
-        screen['nearestPlannedTumourImageRasMm'] = edge_image.tolist()
         believed = nav.to_room(edge_image)
         actual = edge_image + _shift_mm(engine, [edge_cell])[0]
         removed = set(engine.state['removed'])

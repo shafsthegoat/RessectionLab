@@ -651,6 +651,33 @@ test('only the latest tool state publishes after a completed frame and newer tis
     const previous=r.modelWorker.messages.length;r.installSurgicalState(next,request(tissue));assert.deepEqual(ready,[a,c,tissue,tissue]);assert.equal(r.modelWorker.messages.length,previous,'already published pose update needs no anatomy work');
   }finally{mock.restore();}
 });
+test('an ordered native unit replaces the installed one directly, never by way of the older published view',()=>{
+  const mock=modelWorkerMock(),refs=process.env.RESECTIONLAB_REFERENCE_PATHS;try{
+    const run=()=>{
+      const {r,derive}=modeledFixture(),installed=[],set=r.setSurgical;
+      r.setSurgical=value=>{installed.push(value.view.stateId);set(value);};
+      const request=revision=>({view:{stateId:'unit-'+revision,nativeWorldV1:{},episodeDisplay:{episodeId:'L',revision}},onUnitInstalled(){}});
+      const first=derive([22]);
+      r.installSurgicalState(first,request(1));
+      while(r.modelWorker.queue.length)r.modelWorker.flush();
+      submitPreparedState(r);
+      r.installSurgicalState(first,request(2));   // installed, its frame not yet complete
+      const next=derive([22]);installed.length=0;
+      r.installSurgicalState(next,request(3));    // the raster changed, but every surface is ready
+      return {r,next,installed};
+    };
+    const {r,next,installed}=run();
+    assert.deepEqual(installed,['unit-3']);
+    assert.equal(r.volume,next);assert.equal(r.modelStage,null,'committed beside the frame on the GPU');
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-timer-only';
+    const reference=run();
+    assert.deepEqual(reference.installed,['unit-1']);
+    assert.equal(reference.r.modelStage.ready,true,'the reference commits at the next frame');
+  }finally{
+    mock.restore();
+    if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
+  }
+});
 test('an endpoint requires a fence for a submission that captured settled geometry',()=>{
   const r=renderer(),ready=[],view={stateId:'endpoint'},interaction={view,requireSettledGeometry:true,onDisplayReady:v=>ready.push(v)};
   r.surgicalInteraction=interaction;
@@ -1240,6 +1267,28 @@ test('an episode keeps the instrument at its accepted pose while exchange geomet
   assert.deepEqual(exchanged.position.toArray(),[1,2,9]);
   assert.equal(r.engineTrace.take(true).poseRevision,4);
 });
+test('A4: a native POSE waits for the drawn geometry of its tick, then pose and geometry are installed for one frame together',()=>{
+  const r=renderer(),input={...interaction(),practiceHud:{episodeId:'e'}};
+  r.volume={caseHash:'case'};
+  Object.assign(r,{heldPoses:[],settledEpisode:null,poseHoldsReleased:[]});
+  const display=revision=>({episodeId:'L',revision,fieldRevisions:{},stale:[]});
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:3',episodeDisplay:display(3)}});
+  const left=r.surgicalSlots.get('left').group,pose=(quantum,z,geometryRevision)=>({loopId:'L',quantum,stateId:`episode:L:pose:${quantum}`,persistentEpisode:true,geometryRevision,
+    slots:{left:{instrument:'cusa',position:[1,2,z],quaternion:[0,0,0,1],active:false,inserted:true}}});
+  r.acceptPosePacket(pose(4,7,3));
+  assert.deepEqual(left.position.toArray(),[1,2,7],'geometry of revision 3 is drawn: installed at once');
+  r.acceptPosePacket(pose(5,8,5));
+  r.acceptPosePacket(pose(6,9,6));
+  assert.deepEqual(left.position.toArray(),[1,2,7],'the tick 5 field is not drawn: both stay at the older tick');
+  assert.equal(r.heldPoses.length,2);
+  r.setSurgical({...input,view:{...input.view,stateId:'episode:L:5',episodeDisplay:display(5)}});
+  r.releaseHeldPoses();
+  assert.deepEqual(left.position.toArray(),[1,2,8],'the newest POSE covered by the drawn FIELD is installed');
+  assert.deepEqual(r.heldPoses.map(p=>p.quantum),[6]);
+  assert.deepEqual(r.poseHoldsReleased.map(p=>p.quantum),[5]);
+  r.acceptPosePacket({...pose(7,10,0),geometryRevision:0});
+  assert.deepEqual(left.position.toArray(),[1,2,8],'a later POSE stays behind a held one');
+});
 test('live microscope steering places the editable pose beside the accepted instrument',()=>{
   const r=renderer(),input={...interaction(),mode:'translate',practiceHud:{episodeId:'e'}};
   r.workspaceSettings={operativeView:'surgeon'};
@@ -1312,4 +1361,128 @@ test('admission slices run after a presented frame, newest per key, within the s
   assert.deepEqual(ran,['surfaces-new','cavity','coat']);
   assert.equal(r.deferredPending,false);await Promise.resolve();assert.equal(settled,1);
   assert.equal(r.panes.anatomy.dataset.deferredPending,'0');assert.equal(r.displayWork.admissionSlices,3);
+});
+
+test('leaving a native episode detaches its registered field and only that episode can reclaim it',()=>{
+  const {r,source,derive}=modeledFixture();
+  source.compartments[0].provenance='source cortex';
+  const volume=derive([22]);
+  const asset={caseHash:source.caseHash,grid:{shape:source.shape,affine:source.affine}};
+  r.scene=new THREE.Scene();
+  let disposed=0;
+  const scene={asset,group:new THREE.Group(),dispose(){disposed++;}};
+  r.scene.add(scene.group);
+  const view={nativeWorldV1:{},episodeDisplay:{episodeId:'one'}};
+  r.sourceScene=scene;
+  r.sourceAsset=null;
+  r.surgicalInteraction={view};
+  r.attachSourceScene(undefined,volume);
+  r.surgicalInteraction=null;
+  assert.equal(scene.group.parent,null);
+  assert.equal(r.episodeSource('one','other'),undefined);
+  assert.equal(r.episodeSource('two',source.caseHash),undefined);
+  r.sourceAsset=r.episodeSource('one',source.caseHash);
+  assert.equal(r.sourceAsset,asset);
+  assert.equal(r.buildSourceScene(volume,view),scene);
+  r.modelStage={sourceScene:scene,prepared:new Map()};
+  r.clearModelStage();
+  assert.equal(disposed,0);
+  r.attachSourceScene(scene);
+  assert.equal(scene.group.parent,r.scene);
+  r.sourceAsset=null;
+  r.surgicalInteraction={view};
+  r.attachSourceScene(undefined,volume);
+  r.releaseEpisodeSource('two');
+  assert.equal(disposed,0);
+  r.releaseEpisodeSource('one');
+  assert.equal(disposed,1);
+  assert.equal(r.episodeSource('one',source.caseHash),undefined);
+});
+
+test('late React effect for an installed native unit leaves its successor and credit pending',()=>{
+  const {r,source}=modeledFixture();
+  const request=(episodeId,revision)=>({view:{nativeWorldV1:{},episodeDisplay:{episodeId,revision}},onUnitInstalled(){}});
+  const prior=request('live',42),successor=request('live',43);
+  r.surgicalInteraction=prior;
+  r.pendingCorticalState={next:source,interaction:successor,sourceOnly:true};
+  const admissions=[];
+  r.installAcceptedSurgicalState=(_,value)=>{admissions.push(value);return true;};
+  assert(r.installSurgicalState(source,{...prior}));
+  assert.equal(r.pendingCorticalState.interaction,successor);
+  assert.deepEqual(admissions,[]);
+  assert(r.installSurgicalState(source,successor));
+  r.surgicalInteraction=successor;r.pendingCorticalState=null;
+  assert.equal(r.installSurgicalState(source,prior),false);
+  const reset=request('reset',1),preview={...prior,preview:prior.view};
+  assert(r.installSurgicalState(source,reset));assert(r.installSurgicalState(source,preview));
+  assert.deepEqual(admissions,[successor,reset,preview]);
+});
+
+test('direct native credit needs the submitted hands and geometry of that exact publication',()=>{
+  const {r}=modeledFixture(),refs=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  const receipts=[],request=revision=>({
+    view:{nativeWorldV1:{},episodeDisplay:{episodeId:'L',revision}},
+    onUnitInstalled:view=>receipts.push(view.episodeDisplay.revision)
+  });
+  try{
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-first-surface';
+    const first=request(8),later=request(9);
+    r.surgicalInteraction=first;
+    r.queueSurgicalPublication(first);
+    r.creditInstalledUnit();
+    r.creditInstalledUnit(first);
+    assert.deepEqual(receipts,[]);
+    r.lastSubmittedSurgicalView=first.view;
+    r.creditInstalledUnit(later);
+    assert.deepEqual(receipts,[]);
+    r.creditInstalledUnit(first);
+    assert.deepEqual(receipts,[8]);
+    assert.equal(r.pendingSurgicalPublication,first);
+    r.surgicalInteraction=later;
+    r.sourceScene={episodeWallStatus:{episodeId:'L',fieldRevision:9,pending:true}};
+    r.queueSurgicalPublication(later);
+    r.lastSubmittedSurgicalView=later.view;
+    r.creditInstalledUnit(first);
+    r.creditInstalledUnit(later);
+    assert.deepEqual(receipts,[8]);
+    r.sourceScene.episodeWallStatus.pending=false;
+    r.creditInstalledUnit(first);
+    assert.deepEqual(receipts,[8]);
+    r.creditInstalledUnit(later);
+    assert.deepEqual(receipts,[8,9]);
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-first-surface,native-worker-first';
+    const worker=request(10);
+    r.surgicalInteraction=worker;
+    r.queueSurgicalPublication(worker);
+    r.creditInstalledUnit(worker);
+    assert.deepEqual(receipts,[8,9,10]);
+  }finally{
+    if(refs===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;
+    else process.env.RESECTIONLAB_REFERENCE_PATHS=refs;
+  }
+});
+
+test('R1: the depth ray is answered again only when the installed scene, the ray or the clip changed', () => {
+  const r = Object.create(VolumeRenderer.prototype);
+  let rays = 0, distance = 12;
+  const region = {name: 'cortex', material: 'brain'};
+  Object.assign(r, {pickRay: new THREE.Ray(), sceneRevision: 4, clipPlane: null, extraClipPlanes: [],
+    surgicalInteraction: {view: {scene: {regions: [region]}}},
+    firstSurfaceHit() { rays++; return {distance, object: {name: 'wall', userData: {compartment: 'cortex'}}}; }});
+  const origin = [1, 2, 3], axis = [0, 0, 1];
+  const first = r.surfaceAlong(origin, axis);
+  assert.deepEqual(first, {distance: 12, material: 'brain', object: 'wall'});
+  first.distance = -1;                                   // a caller's edit never reaches the held answer
+  assert.deepEqual(r.surfaceAlong(origin, axis), {distance: 12, material: 'brain', object: 'wall'});
+  assert.equal(rays, 1);
+  distance = 9; r.sceneRevision++;                       // an installation, pose or camera change
+  assert.equal(r.surfaceAlong(origin, axis).distance, 9);
+  assert.equal(r.surfaceAlong([1, 2, 3.5], axis).distance, 9);   // the tip moved
+  assert.equal(rays, 3);
+  r.clipPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 2);  // a clip change recomputes even at one revision
+  r.surfaceAlong([1, 2, 3.5], axis);
+  assert.equal(rays, 4);
+  r.requestedSourceMotion = {};                          // moving source geometry: always recomputed
+  r.surfaceAlong([1, 2, 3.5], axis); r.surfaceAlong([1, 2, 3.5], axis);
+  assert.equal(rays, 6);
 });

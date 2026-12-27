@@ -10,166 +10,18 @@
 //   staleGeometry    fenced frames drawing an older FIELD revision than one received a frame interval before
 //   memory           process working sets and JS heap every 10 s (growth first two samples to last two)
 // Nothing here moves a tool or changes a state except through the production controls.
+
 const assert = require('node:assert/strict');
 const {loadavg} = require('node:os');
+const {sandboxAccess} = require('./live-sandbox-access.cjs');
+const {sandboxUsability, sandboxBring} = require('./live-sandbox-bring.cjs');
+const {sandbox} = require('./live-sandbox-check.cjs');
+const {sandboxSession} = require('./live-sandbox-session.cjs');
 const {gestureSchedule, shaft} = require('./live-scenario.cjs');
+const {episodeCoverage, reversePressMs, classifyEpisodeInputs, cutRevisitCoverage, sessionInputRows, sessionAccounting, mixedSessionCoverage, wetTarget, nearbyVesselSamples, observeBleeding} = require('./live-session-accounting.cjs');
+const {install, summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
+const {delay, keyCodes, arrowSolve, arrowFor, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
-
-const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
-  ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40]};
-
-// Page side: feed the run's meter with the viewer's frames (the POSE revision and FIELD revision each draws) and fences.
-const install = `(()=>{if(window.__episodeHarness)return;const h=window.__episodeHarness={frames:0,fences:0,goals:[],ends:[],stale:{},motion:{},
-  wall:{sampledFrames:0,staleFrames:0,pendingFrames:0,maxAgeTicks:0},exchanges:[],longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]};
-  document.documentElement.dataset.episodeHarness='';
-  const observer=new PerformanceObserver(list=>{for(const e of list.getEntries())h.longTasks.push({at:e.startTime,ms:e.duration});});
-  observer.observe({type:'longtask'});
-  const fields=new PerformanceObserver(list=>{for(const e of list.getEntries())if(e.name.startsWith('episode-field:'))
-    h.fieldStages.push({stage:e.name.slice(14),at:e.startTime,ms:e.duration,...e.detail});});
-  fields.observe({type:'measure'});
-  document.addEventListener('surgical-accepted-pose',e=>{
-    const {loopId,quantum,slots,receivedAt}=e.detail;
-    if(h.rightPoses&&slots.right?.inserted) {
-      if(h.poseEpisode!==loopId){h.rightPoses.clear();h.poseEpisode=loopId;}
-      h.rightPoses.set(quantum,slots.right.position);
-    }
-    if(slots.right?.contact&&h.firstRightContact?.episodeId!==loopId)
-      h.firstRightContact={episodeId:loopId,revision:quantum,at:receivedAt};
-  });
-  document.addEventListener('anatomy-frame',e=>{const run=globalThis.__resectionlabEpisode,d=e.detail,eng=d.engineFrame;
-    if(!run||run.finished||!eng)return;
-    const pose=/^episode:([^:]+):/.exec(eng.poseStateId??'');
-    if(pose?.[1]!==run.id)return;
-    for(const row of d.sourceAsync??[])h.bandTasks.push(row);
-    if(d.cpuMs>=8)h.renderTasks.push({at:d.at,ms:d.cpuMs,revision:eng.poseRevision,...d.renderStages,
-      labelUploads:d.labelUploads,resources:d.resources,displayWork:d.displayWork,surgicalAppearance:d.surgicalAppearance});
-    h.resources={gpu:d.resources,estimatedAllocation:d.estimatedAllocation};
-    const m=/^episode:[^:]+:(\\d+)(?::\\d+)?$/.exec(eng.settledStateId??'');
-    run.meter.frame(d.serial,{episodeId:pose[1],at:d.submittedAt,poseAdmittedAt:d.episodePoseAdmittedAt,frameStartedAt:d.at,poseRevision:eng.poseRevision??-1,
-      fieldRevision:m?Number(m[1]):eng.settledStateId?0:null,wallRevision:d.episodeWall?.wallRevision,geometryStale:d.episodeGeometryStale,
-      slots:eng.slots,removal:eng.settledStateId?eng.removal:null});
-    if(h.rightPoses&&eng.slots?.right)h.lastDrawnFrame={serial:d.serial,poseRevision:eng.poseRevision,
-      wallRevision:d.episodeWall?.wallRevision,settled:!!eng.settledStateId,slots:eng.slots,removal:eng.removal};
-    if(eng.poseRevision!==null)for(const [slot,hand] of Object.entries(eng.slots??{})){
-      const s=h.motion[slot]??={position:hand.position,maxMm:0};
-      s.maxMm=Math.max(s.maxMm,Math.hypot(...hand.position.map((p,i)=>p-s.position[i])));
-      const g=h.gesture;
-      if(g?.slot===slot){
-        g.position??=hand.position;
-        g.maxMm=Math.max(g.maxMm,Math.hypot(...hand.position.map((p,i)=>p-g.position[i])));
-      }
-    }
-    for(const field of JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.episodeStale??'[]')){
-      const s=h.stale[field]??={from:d.submittedAt,last:d.submittedAt,frames:0};s.last=d.submittedAt;s.frames++;
-    }
-    h.frames++;});
-  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode;if(run&&!run.finished&&e.detail.completed!==false){run.meter.fence(e.detail.serial,e.detail.completionAt);h.fences++;}});
-  document.addEventListener('anatomy-gpu',e=>{const run=globalThis.__resectionlabEpisode,wall=e.detail.episodeWall;
-    if(!run||run.finished||!e.detail.completed||wall?.episodeId!==run.id)return;
-    if(wall.pending)h.wall.pendingFrames++;
-    if(wall.ageTicks!==null){h.wall.sampledFrames++;if(wall.ageTicks>0)h.wall.staleFrames++;
-      h.wall.maxAgeTicks=Math.max(h.wall.maxAgeTicks,wall.ageTicks);}});
-  document.addEventListener('change',e=>{
-    if(e.target instanceof HTMLSelectElement&&e.target.getAttribute('aria-label')==='Practice instrument')
-      h.exchanges.push({trusted:e.isTrusted,inputAt:e.timeStamp,instrument:e.target.value});
-  },true);
-  document.addEventListener('surgical-episode-goal',e=>h.goals.push({...e.detail,at:performance.now()}));
-  h.readRun=()=>{
-    const run=globalThis.__resectionlabEpisode;
-    if(!run)return null;
-    if(h.clock?.valid)run.meter.rendererEpochOffset=h.clock.offset;
-    const l=run.log,{frames,fences,motion,stale,wall,longTasks}=h;
-    const fieldStages=h.fieldStages.filter(t=>t.at>=l.startedAt&&(!t.episodeId||t.episodeId===run.id));
-    const renderTasks=h.renderTasks.filter(t=>t.at>=l.startedAt);
-    const bandTasks=h.bandTasks.filter(t=>t.doneAt>=l.startedAt);
-    const overlaps=(task,stage)=>stage.at<task.at+task.ms&&stage.at+stage.ms>task.at;
-    return {episodeId:run.id,meter:run.meter.summary(),sent:l.sent.length,refused:l.refused,poses:l.poses.length,
-      behindPoses:l.poses.filter(p=>p.behind).length,fields:l.fields.filter(f=>!f.skipped).length,fieldsSkipped:l.fields.filter(f=>f.skipped).length,
-      fieldApplyMs:l.fields.filter(f=>!f.skipped).map(f=>f.applyMs),goals:l.goals.length,rates:l.rates,started:l.started??null,
-      fieldApplications:l.fields.map(row=>({...row,stages:fieldStages.filter(stage=>stage.revision===row.revision||
-        stage.revision===undefined&&overlaps(row,stage))})),fieldStages,bandTasks,
-      firstRightContact:h.firstRightContact?.episodeId===run.id?h.firstRightContact:null,
-      failure:l.failure??run.failed??null,harness:{frames,fences,motion,stale,wall,longTasks:longTasks.filter(t=>t.at>=l.startedAt)
-        .map(t=>({...t,fields:fieldStages.filter(s=>overlaps(t,s)),render:renderTasks.filter(s=>overlaps(t,s)),
-          bands:bandTasks.filter(s=>overlaps(t,{at:s.doneAt-(s.mainMs??0),ms:(s.mainMs??0)+(s.followMs??0)}))}))},
-      sentInputs:l.sent.map(({at,seq,slot,goal,refused})=>({at,seq,slot,kind:goal?.kind??null,refused:!!refused}))};
-  };
-  document.addEventListener('surgical-episode-end',e=>{
-    const end={episodeId:e.detail.episodeId,summary:e.detail.summary,failure:e.detail.failure,at:performance.now()};
-    h.ends.push(end);
-    if(end.failure||end.summary?.status==='failed')h.failedRun??=h.readRun();
-  });
-  return true;})()`;
-
-function episodeCoverage({measured,phases,outcomes}) {
-  const episodeId=measured?.episodeId;
-  const matches=(measured?.meter?.matches??[]).filter(row=>row.episodeId===episodeId&&Number.isSafeInteger(row.seq)&&row.seq>0);
-  const performed=phases.filter(p=>/^(left|right)-\d+$/.test(p.name));
-  const matchesPhase=(phase,effect)=>matches.some(row=>row.slot===phase.slot&&row.effect===effect&&row.inputAt>=phase.start&&row.inputAt<=phase.end);
-  const required=['activate-0','deactivate-0','left-withdraw-0','withdraw-1','return-to-field'];
-  for(const {phase} of outcomes)if(/^(park-active|activate|deactivate)-/.test(phase)&&!required.includes(phase))required.push(phase);
-  const covered=Object.fromEntries(required.map(phase=>{
-    const goal=outcomes.find(o=>o.phase===phase&&o.episodeId===episodeId&&o.outcomeClass==='accepted');
-    return [phase,!!goal&&matches.some(row=>row.seq===goal.setSeq&&row.slot===goal.slot)];
-  }));
-  for(const phase of performed)covered[phase.name]=matchesPhase(phase,'move');
-  for(const slot of ['left','right'])if(!performed.some(p=>p.slot===slot))covered[`${slot} steering`]=false;
-  covered.carving=performed.some(phase=>phase.act&&matchesPhase(phase,'removal'));
-  const missing=Object.keys(covered).filter(key=>!covered[key]);
-  return {passed:!!episodeId&&(measured?.meter?.measured??0)>0&&matches.length>0&&!missing.length,passedCount:Object.keys(covered).length-missing.length,
-    requiredCount:Object.keys(covered).length,covered,missing};
-}
-
-function cutRevisitCoverage({measured, phases, milestones, recording, outcomes}) {
-  const removalTimes = name => {
-    const phase = phases.find(phase => phase.name === name);
-    return phase ? (measured?.meter.matches ?? []).filter(row => row.episodeId === measured?.episodeId &&
-      row.slot === 'right' && row.effect === 'removal' && row.inputAt >= phase.start && row.inputAt <= phase.end)
-      .map(row => row.inputAt) : [];
-  };
-  const first = removalTimes('right-0'), revisit = removalTimes('right-2');
-  return first.length >= 2 && Math.max(...first) - Math.min(...first) >= 10000 && revisit.length > 0 &&
-    milestones?.find(mark => mark.name === 'idle-end')?.idleSimSeconds >= 10 && recording?.failures === 0 &&
-    outcomes?.some(o=>o.phase==='withdraw-after-revisit'&&o.episodeId===measured?.episodeId&&
-      o.slot==='right'&&o.outcomeClass==='accepted'&&o.handCard?.matched) &&
-    ['contact','mid-cut','withdrawn','idle-end','revisit','after-revisit'].every(name =>
-      ['operative','oblique'].every(view => recording.milestoneStills.some(still => still.name === name && still.view === view)));
-}
-
-// A contact stop can consume an entire forward key press. Reversing for
-// the full requested time then carries the working end back into air.
-function reversePressMs(requested, start, displayed) {
-  if(!start?.inserted||!displayed?.inserted)return requested;
-  const advance=shaft(start.quaternion).reduce((d,v,i)=>d+v*(displayed.position[i]-start.position[i]),0);
-  return advance<4 ? Math.min(200,requested) : requested;
-}
-
-const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'unexplained'];
-
-/** Classify the same inputs used for latency and keep the evidence for every command sharing their timestamp. */
-function classifyEpisodeInputs(evidence) {
-  const inputs = new Map();
-  const commands = evidence.map(row => {
-    const {classification, reason: evidence} = row.classificationEvidence ??
-      {classification: 'unexplained', reason: row.reason};
-    const classified = {...row, classification, evidence};
-    const key = row.slot + ':' + row.inputAt;
-    const group = inputs.get(key) ?? [];
-    group.push(classified);
-    inputs.set(key, group);
-    return classified;
-  });
-  const rows = [...inputs.values()].map(group => {
-    const matched = group.filter(row => row.classification === 'applied').sort((a, b) => a.ms - b.ms)[0];
-    const selected = matched ?? group.find(row => row.classification === 'unexplained') ?? group[0];
-    const {seq, slot, kind, inputAt, classification, evidence} = selected;
-    return {seq, slot, kind, inputAt, classification, evidence, commandSeqs: group.map(row => row.seq)};
-  });
-  const counts = list => Object.fromEntries(classes.map(key => [key, list.filter(row => row.classification === key).length]));
-  return {counts: counts(rows), commandCounts: counts(commands), inputs: rows, commands,
-    unexplained: rows.filter(row => row.classification === 'unexplained')};
-}
 
 async function run({js, q, press, point, until, wait, send, byName, hand, number, snapshot, appMetrics, durationS, seed, log,
   cutRevisit = false, onMilestone}) {
@@ -563,4 +415,5 @@ async function run({js, q, press, point, until, wait, send, byName, hand, number
   return out;
 }
 
-module.exports = {run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs};
+module.exports = {summarizeEpisode,sandbox,sandboxUsability,sandboxBring,sandboxAccess,sandboxSession,installScript:install,installSessionRecorder,run,episodeCoverage,cutRevisitCoverage,classifyEpisodeInputs,reversePressMs,
+  sessionInputRows,sessionAccounting,mixedSessionCoverage,wetTarget,nearbyVesselSamples,observeBleeding,arrowSolve,arrowFor,solve3};

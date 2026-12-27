@@ -60,3 +60,71 @@ test('the resident pia target follows packets by one merge and reports exactly t
   assert.deepEqual([...step([5, 7], [], [])], [5, 7]);
   assert.deepEqual([...target], [...rest]);
 });
+
+test('native atlas normals retain face order and reuse the visited set across moving and restored rows',()=>{
+  const {points,indices}=grid(46),g=new THREE.BufferGeometry();
+  const normals=new Float32Array(points.length);
+  updateIndexedVertexNormals(points,indices,normals);
+  g.setAttribute('position',new THREE.BufferAttribute(points.slice(),3));
+  g.setAttribute('normal',new THREE.BufferAttribute(normals.slice(),3));
+  g.setAttribute('nativeLookup',new THREE.BufferAttribute(new Float32Array(points.length),3));
+  g.setIndex(new THREE.BufferAttribute(indices,1));
+  const adjacency=vertexFaceAdjacency(indices,points.length/3);
+  for(const movement of [.01,-.3,.4,0]){
+    const next=points.slice(),changed=[300,1,45,46,47,0];
+    for(const v of changed)next[3*v+2]+=movement;
+    const result=applyMovedVertices(g,next,changed,adjacency);
+    updateIndexedVertexNormals(next,indices,normals);
+    assert.deepEqual(g.attributes.normal.array,normals);
+    assert.equal(result.normalVertices.length,new Set(result.normalVertices).size);
+    assert.equal(g.attributes.normal.version,0);
+  }
+  assert.equal(g.userData.nativePoseVersion,4);
+});
+
+test('native face cross scratch handles collisions and a collapsed display index in successive poses',()=>{
+  const {points,indices}=grid(135),g=new THREE.BufferGeometry(),next=points.slice();
+  const expected=new Float32Array(points.length);
+  updateIndexedVertexNormals(points,indices,expected);
+  g.setAttribute('position',new THREE.BufferAttribute(points.slice(),3));
+  g.setAttribute('normal',new THREE.BufferAttribute(expected.slice(),3));
+  g.setAttribute('nativeLookup',new THREE.BufferAttribute(new Float32Array(points.length),3));
+  g.setIndex(new THREE.BufferAttribute(new Uint32Array(indices.length),1));
+  const adjacency=vertexFaceAdjacency(indices,points.length/3);
+  for(const scale of [.2,-.007,0]){
+    for(let i=2;i<points.length;i+=3)next[i]=points[i]+Math.sin(i)*scale;
+    applyMovedVertices(g,next,null,adjacency,indices);
+    updateIndexedVertexNormals(next,indices,expected);
+    assert.deepEqual(g.attributes.normal.array,expected);
+  }
+});
+
+test('R1: the native sheet returns the same moved and renormalised vertices from reused scratch as from arrays', () => {
+  const {points, indices} = grid(30), normals = new Float32Array(points.length);
+  updateIndexedVertexNormals(points, indices, normals);
+  const make = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(points.slice(), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(normals.slice(), 3));
+    g.setAttribute('nativeLookup', new THREE.BufferAttribute(new Float32Array(points.length), 3));
+    g.setIndex(new THREE.BufferAttribute(indices, 1));
+    return g;
+  };
+  const adjacency = vertexFaceAdjacency(indices, points.length / 3), scratch = make(), arrays = make();
+  let current = points;
+  for (const [seed, moved] of [[1, [0, 1, 31, 600, 899]], [2, [5, 6, 7, 450]], [3, []], [4, [899, 0, 31]]]) {
+    const next = current.slice();
+    for (const v of moved) next[3 * v + 2] += seed * .37, next[3 * v] -= seed * .11;
+    const candidates = [...moved].reverse();
+    const prior = process.env.RESECTIONLAB_REFERENCE_PATHS;
+    process.env.RESECTIONLAB_REFERENCE_PATHS = 'native-temporary-buffers';
+    let b;
+    try { b = applyMovedVertices(arrays, next, candidates, adjacency); } finally { process.env.RESECTIONLAB_REFERENCE_PATHS = prior ?? ''; }
+    const a = applyMovedVertices(scratch, next, candidates, adjacency);
+    assert.deepEqual([a.changed, a.renormalised], [b.changed, b.renormalised]);
+    assert.deepEqual([...a.changedVertices], [...b.changedVertices]);
+    assert.deepEqual([...(a.normalVertices ?? [])], [...(b.normalVertices ?? [])]);
+    for (const name of ['position', 'normal']) assert.deepEqual(scratch.getAttribute(name).array, arrays.getAttribute(name).array);
+    current = next;
+  }
+});

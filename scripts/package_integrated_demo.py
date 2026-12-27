@@ -68,7 +68,6 @@ def committed_files(commit):
         if (path.startswith(('src/', 'desktop/', 'packaging/')) or
                 path.startswith('scripts/') and path.endswith(('.py', '.sh')) or
                 path in ('pyproject.toml', 'requirements-lock.txt',
-                         'requirements-legacy-qt-lock.txt',
                          'requirements-scan-target-macos-arm64-lock.txt', 'README.md') or
                 path in ('docs/integrated-goal-demonstration.md',
                          'docs/fresh-patient-reproduction.md', 'docs/artifact-reproducibility.md')):

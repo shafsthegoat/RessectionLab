@@ -135,7 +135,10 @@ async function main() {
     const probeEnvironment={...process.env,RESSECTIONLAB_NUMERICAL_BACKEND:'cpp',PYTHONNOUSERSITE:'1'};
     for(const name of ['PYTHONPATH','PYTHONHOME','RESSECTIONLAB_IDLE_THERMAL_BUILD','RESSECTIONLAB_PREFIX_JSON_BUILD'])delete probeEnvironment[name];
     const packagedEngine=path.join(appPath,'Contents/Resources/research-engine/ressectionlab-engine');
+    const physicsSha256=run(packagedEngine,['--physics-probe'],input,probeEnvironment).trim();
+    if(!/^[0-9a-f]{64}$/.test(physicsSha256))throw Error('Signed packaged engine did not qualify its resident physics build');
     const nativeRuntime=JSON.parse(run(packagedEngine,['--native-probe'],input,probeEnvironment).trim().split('\n').at(-1));
+    nativeRuntime.physicsSha256=physicsSha256;
     if(!nativeRuntime.passed||!nativeRuntime.runtime.frozen||nativeRuntime.runtime.architecture!=='arm64'
        ||nativeRuntime.backend.selected!=='cpp'||nativeRuntime.backend.counters.bindingCalls<=nativeRuntime.before.counters.bindingCalls
        ||!nativeRuntime.backend.binaryPath.startsWith(path.dirname(packagedEngine)+path.sep))throw Error('Signed packaged engine did not execute its own C++ binary');

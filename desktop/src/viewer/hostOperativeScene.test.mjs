@@ -240,3 +240,67 @@ test('the wet film is a surgeon-view illustration and never applies to source-la
   assert.equal(shader.uniforms.uWetFilm,material.userData.wetFilm);
   assert.match(shader.fragmentShader,/pow\(facing,120\.\)/);
 });
+
+test('the native source palette copies the same linear colors for every piece',async()=>{
+  const {SourcePalette,applyOperativeSurface}=await import('./operativeMaterial.ts');
+  const palette=new SourcePalette(),settings={operativeView:'surgeon'};
+  const a=new THREE.MeshStandardMaterial(),b=new THREE.MeshStandardMaterial();
+  try{
+    for(const kind of ['grayMatter','vessel','artery','dura','tumor']){
+      applyOperativeSurface(a,kind,settings,false,palette);
+      applyOperativeSurface(b,kind,settings);
+      assert.deepEqual(a.color,b.color);
+      a.color.set(0);
+      applyOperativeSurface(a,kind,settings,false,palette);
+      assert.deepEqual(a.color,b.color);
+    }
+  }finally{a.dispose();b.dispose();}
+});
+
+test('native microscope prepares the instrument variants once on the same target and releases them',async()=>{
+  const {MicroscopeOpticsPass}=await import('./microscopeOptics.ts');
+  const pass=new MicroscopeOpticsPass(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();
+  let target,calls=0,disposed=0;
+  const renderer={getPixelRatio:()=>1,setRenderTarget:t=>{target=t;},setScissorTest(){},setViewport(){},clear(){},render(){},
+    compileAsync:async(mesh,cam,lights)=>{
+      assert.equal(cam,camera);assert.equal(lights,scene);assert.ok(target);
+      assert.equal(mesh.parent,null);
+      for(const material of mesh.material)material.addEventListener('dispose',()=>disposed++);
+      calls++;
+    }};
+  const draw=native=>pass.render(renderer,scene,camera,400,300,{focusDistanceMm:160,fieldMm:30},()=>{},undefined,native);
+  draw(false);assert.equal(calls,0);
+  draw(true);draw(true);assert.equal(calls,1);
+  pass.dispose();assert.equal(disposed,3);
+});
+test('native scan insertion, overlap, removal and reset agree with a complete carve',async()=>{
+  const {nativeScanEdit}=await import('./scanRemoval.ts');
+  const source=Uint32Array.from({length:24},(_,i)=>i+1),drawn=source.slice();
+  let previous;
+  for(const cells of [[2,7,8,8],[2,5,7,8,8],[2,5,7,8,8],[2,5,8],[2,5,8,9,10,28],[]]){
+    const edit=nativeScanEdit(cells,source.length,previous);
+    if(previous&&previous.length===4)assert.deepEqual([...edit.empty],[5]);
+    if(previous&&edit.restore)for(const i of previous)drawn[i]=source[i];
+    for(const i of edit.empty)drawn[i]=0;
+    assert.deepEqual(drawn,source.map((v,i)=>cells.includes(i)?0:v));
+    previous=edit.next;
+  }
+});
+
+test('native microscope resolves a fixed view once, always composites and invalidates on motion or resize',async()=>{
+  const {MicroscopeOpticsPass}=await import('./microscopeOptics.ts');
+  const pass=new MicroscopeOpticsPass(),scene=new THREE.Scene(),camera=new THREE.PerspectiveCamera();
+  let clears=0,anatomy=0,optics=0;
+  const renderer={getPixelRatio:()=>1,setRenderTarget(){},setScissorTest(){},setViewport(){},clear(){clears++;},
+    render:s=>{if(s===scene)anatomy++;else optics++;},compileAsync:async()=>{}};
+  const draw=(rev,w=400,native=true)=>pass.render(renderer,scene,camera,w,300,{focusDistanceMm:160,fieldMm:30},()=>{},undefined,native,rev);
+  draw(1);draw(1);
+  assert.deepEqual([anatomy,clears,optics],[1,1,2]);
+  camera.position.x=2;draw(1);
+  camera.fov=35;camera.updateProjectionMatrix();draw(1);
+  draw(2);draw(2,300);draw(2,300);
+  assert.deepEqual([anatomy,clears,optics],[5,5,7]);
+  draw(undefined,300);draw(2,300);draw(2,300,false);draw(2,300);
+  assert.deepEqual([anatomy,clears,optics],[9,9,11]);
+  pass.dispose();
+});

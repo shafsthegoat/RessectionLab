@@ -1,0 +1,198 @@
+// What is cut free falls (phase 3, unit P3a stage 3): detection of material no longer attached to supported anatomy.
+//
+// BONDS. Two face-adjacent retained sub-samples of static cells (grid owner 0) are bonded when their cells belong to
+// the same bond group: the soft region of their labels (``SoftRegionInput``), else their material class (bone to
+// bone, vessel to vessel). Contact across groups (a bone plate on dura, a fragment on the cavity floor) is contact,
+// not attachment.
+//
+// SUPPORT. A component (face-connected bonded sub-samples) is supported when its flood reaches the FAR FIELD: more
+// than ``farSamples`` sub-samples, a sample farther than ``farMm`` from the flood's seed (the bulk of the head is
+// never enclosed by a cut), or a cell on the scene's boundary (material continues beyond it). A soft component is also supported when a sample touches, across a face, a retained static
+// cell of one of its region's ``tiedLabels`` (an attached layer) or when a grasp holds one of its samples (then it is
+// re-examined every tick until the hold ends).
+//
+// DETECTION. Incremental and deterministic: after every grid edit (the journal since the last check; a restore or an
+// overflowed journal falls back to every edited cell), the seeds are the retained samples of the edited cells and of
+// their face neighbours. A LOCAL flood over the edited cells dilated by two cells counts the components the seeds
+// fall into (S5: word-level, whole sub-sample masks per cell in a dense window of those cells); a single local component cannot have been separated by the edit and ends the check. Otherwise each local
+// component is flooded globally (bounded as above), in seed order. A component found free is flooded once more in the
+// start's material (time zero, static cells): only if it was supported there did the edits free it; an island the
+// start already had (a segmentation fleck inside another tissue, a piece the prepared start had separated) stays.
+//
+// FREE SOFT 2 (opt-in, soft.hpp) supersedes the rigid handoff for a weighted soft component with
+// at least (4*cellsPerElement)^3 retained samples, one element volume even across lattice boundaries.
+// This is the mass resolution of a full Hex8, independent of cut alignment. Below that, the one-element
+// strain field is under-resolved and the voxel rule remains. The existing whole-component debris test
+// after an edit has priority. ENTRY never clears debris. A resolved component retains its virtual pieces,
+// including shared cells, and the original grid continues to own all material, even during a grasp.
+//
+// Otherwise a FREE component (unsupported) becomes a rigid voxel body (rigid.hpp ``make_body_from_cells``) of its cells, with
+// the scene's label densities (``densityKgPerM3``), restitution 0 and friction ``friction`` (assumed-research 0.5):
+// a stiff piece from rest; a soft piece at its deformed position (rest centroid plus the region's displacement
+// there) carrying the region's velocity there. Its samples in cells it shares with other retained material are cleared
+// (the cut's own width, booked as debris), and a free component of at most ``debrisSamples`` is cleared whole
+// (debris, never a body). A label without a density cannot become a body: the component stays and is counted.
+// A soft piece still bonded to supported soft material keeps its soft degrees of freedom (it hangs: a flap).
+//
+// ENTRY (S4). The same law applies wherever a piece comes into the simulation, not only after edits: when a soft
+// region activates or grows (soft.hpp), its new components that have no far-field face and no tied face are handed to
+// ``adopt``, which floods them with the rules above and makes every free one that was already free in the start's
+// material (an island the start left: no exemption here) a rigid voxel body at its current position carrying its
+// velocity (zero for a piece just admitted); a piece an edit freed is left to the check above. Nothing is cleared: no debris threshold applies (a one-cell fleck is a one-cell body) and a component sharing a cell
+// with other retained material stays where it is (counted as ``shared``), as do held and unweighted ones. Under the original law a free piece
+// therefore never enters a soft solve. Recorded in the ledger with ``entered``.
+//
+// STATE: the next body id, the deferred (held) seeds and the ledger of detachments (archived). The last checked grid
+// revision is derived: a restored world takes its archived state as checked.
+//
+// PUBLICATION: ``detachedCells`` keyed by source cell (U32 rows of 1: the body id) for the cells of every body this
+// family made; the bodies' poses are the rigid family's ``rigidBodies`` rows.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "grid.hpp"
+#include "world.hpp"
+
+namespace resectionlab::physics {
+
+constexpr const char* FIELD_DETACHED = "detachedCells";
+
+struct AttachParameters {
+    std::int64_t farSamples = 1 << 20;   // a flood larger than this reaches the far field (16,384 full cells)
+    double farMm = 60.;                  // ... or a sample this far from its seed
+    std::int64_t debrisSamples = 64;     // a free component of at most one cell's samples is debris
+    double friction = .5;                // assumed-research Coulomb coefficient of a detached body on anatomy
+    // SUPPORT REVISION (O1, attach v4; new worlds 2, archives before v4 1). 2: a bone (rigid-class) component is supported
+    // when its flood passes half of the samples of the start component it belongs to, or reaches the scene's boundary (no
+    // ``farMm``, no fixed ``farSamples``: a flap cut all the way round is free however wide it is). Cost: a global flood
+    // of a bone component visits at most half its start component's samples (the start components are found once per
+    // world, one pass over the scene) and runs only when an edit leaves two local components. 1: the rules above.
+    std::uint32_t supportRevision = 2;
+};
+
+struct Detachment {
+    std::uint32_t body = 0;
+    std::uint64_t tick = 0;
+    std::int32_t group = 0;              // soft region index, or -1 - material class
+    bool soft = false;
+    std::int64_t samples = 0, cells = 0, debris = 0;
+    double massKg = 0.;
+    Vec3 velocity;                       // at detachment (mm/s)
+    bool entered = false;                // made a body on entering a soft region (ENTRY), not separated by an edit
+};
+
+struct AttachReport {
+    std::int64_t seeds = 0, localComponents = 0, floods = 0, floodedSamples = 0, freed = 0, debrisSamples = 0,
+                 unweighted = 0, held = 0, preexisting = 0;
+    // ENTRY: components handed over by the soft family this tick, made bodies, and left because they share a cell with
+    // other retained material (the rest left are held, supported after all or unweighted).
+    std::int64_t entering = 0, adopted = 0, shared = 0;
+    double ms = 0., adoptMs = 0.;
+};
+
+struct Anchor {
+    std::int64_t cell = -1;
+    int sub = 0, region = -1;
+    void save(Writer&) const;
+    void load(Reader&, const Scene&);
+    Vec3 point(World&) const;
+    bool retained(World&) const;
+    bool on_edge(World&) const;
+};
+
+struct Bond {
+    std::uint32_t id = 0, body = 0;  // body != 0: locked joint to retained anatomy
+    Anchor a, b;
+    double strength = 0., stiffness = 0., slack = 0., load = 0.;
+};
+
+class Attach final : public Family {
+public:
+    explicit Attach(std::shared_ptr<const Scene> scene);
+    std::string name() const override { return "attach"; }
+    std::uint32_t version() const override { return revision_; }
+    void join(World&, Bond, Vec3 pivot);
+    const auto& bonds() const { return bonds_; }
+    void save(Writer& w) const override;
+    void load(Reader& r, std::uint32_t version) override;
+    // OMITTED STATE (O1 fix of v4): the registration state is the pre-v4 empty family (v2, or v3 with closure devices,
+    // support revision 1). A world that archives it is a v4 world, so it always writes its section (never omitted); an
+    // archive without an attach section is older than v4 and restores as v2/v3 with support revision 1 and its old bytes.
+    std::uint32_t omitted_state(Writer& w) const override;
+    void before_hands(World& world, double dt) override;
+    void after_families(World& world, double dt) override;
+    void restored(World& world) override;
+    void publish(World& world, Publication& out, std::uint64_t revision, bool full) override;
+
+    const AttachParameters& parameters() const { return params_; }
+    void set_parameters(const AttachParameters& p);
+    const std::vector<Detachment>& detachments() const { return ledger_; }
+    const AttachReport& report() const { return report_; }
+    // Run the check now (between ticks; the tick runs it at the end of every tick).
+    void check(World& world);
+    // ENTRY: a soft region's component (retained sub-samples by source cell, all of bond group ``group``) entering the
+    // simulation. Returns true when it was made a rigid body (its cells are then owned by the body), at the region's
+    // displacement and velocity at its centroid, as a piece an edit freed. Sets mobile for a free
+    // component that stays in the mesh instead. A held resolved piece also stays resident.
+    bool adopt(World& world, std::int32_t group, const std::map<std::int64_t, std::uint64_t>& bits, bool& mobile);
+
+private:
+    std::uint32_t revision_ = 4, nextBond_ = 0x40000000;   // v4 (O1): bonds always written, then the support revision
+    std::uint32_t legacy_ = 2;   // the version this catalogue had before v4: 3 with closure devices, else 2
+    void save_as(Writer& w, std::uint32_t revision) const;
+    // SUPPORT REVISION 2: the start's bone components (cell-level, face-connected cells of one rigid bond group), built once.
+    mutable bool startComponentsBuilt_ = false;
+    mutable std::unordered_map<std::int64_t, std::int32_t> startComponent_;
+    mutable std::vector<std::int64_t> startComponentSamples_;
+    std::int64_t support_limit(const MaterialGrid& grid, std::int64_t cell) const;
+    std::vector<Bond> bonds_;
+    void tension(World&, Bond&);
+    struct Component {
+        std::int32_t group = 0;
+        std::map<std::int64_t, std::uint64_t> bits;   // ascending cells
+        std::int64_t samples = 0;
+        bool far = false, tied = false, holds = false;
+    };
+    // Flood the bonded component of (cell0, sub0) with the SUPPORT rules; ``local`` restricts it to those cells (no
+    // far-field test); ``atStart`` floods the start's material instead of the current one.
+    Component flood(World& world, const MaterialGrid& grid, std::int64_t cell0, int sub0,
+                    const std::unordered_set<std::int64_t>* local, bool atStart,
+                    const std::set<std::pair<std::int64_t, int>>& held,
+                    std::unordered_map<std::int64_t, std::uint64_t>& seen) const;
+    std::set<std::pair<std::int64_t, int>> held_samples(World& world) const;
+    // A rigid voxel body of ``cells`` (whole cells), its density-weighted centroid moved by the soft displacement there.
+    void make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
+                   const std::optional<Vec3>& displacement);
+    void soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells, std::int32_t group,
+                     std::optional<Vec3>& displacement, Vec3& velocity) const;
+    std::int32_t group(std::int64_t cell, const MaterialGrid& grid) const;
+    std::shared_ptr<const Scene> scene_;
+    AttachParameters params_;
+    std::vector<std::int16_t> region_of_label_;   // label -> soft region index, -1
+    std::vector<double> density_of_label_;        // label -> kg/m^3 (0: none)
+    std::unordered_set<std::int64_t> startEmptied_;               // the start's material (time zero)
+    std::unordered_map<std::int64_t, std::uint64_t> startMasks_;
+    // state
+    std::uint32_t nextId_ = 1u << 20;
+    std::vector<std::int64_t> deferred_;          // cells of held free components, re-examined every tick
+    std::vector<Detachment> ledger_;
+    // derived
+    bool checkedValid_ = false;
+    bool hashFlood_ = false;     // RESECTIONLAB_REFERENCE_PATHS=attach-hash-flood: global floods with per-sample lookups (before S9)
+    bool sampleFlood_ = false;   // RESECTIONLAB_REFERENCE_PATHS=attach-sample-flood: the local flood sample by sample (before S5)
+    bool materializeSupported_ = false;  // RESECTIONLAB_REFERENCE_PATHS=attach-materialize-supported
+    std::uint64_t checked_ = 0;
+    AttachReport report_;
+    std::map<std::int64_t, std::uint32_t> published_;
+};
+
+}  // namespace resectionlab::physics

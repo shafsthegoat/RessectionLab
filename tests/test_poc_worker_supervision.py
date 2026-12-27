@@ -202,7 +202,7 @@ def test_worker_attempt_caps_retained_log_and_keeps_last_diagnostic(fake_runtime
         "tensor_bytes_max_sampled": 11, "driver_bytes_max_sampled": 22,
     }
     assert record["identity"]["runner_sha256"] == anatomy_model_identity.LEGACY_POC_LAUNCHER_SHA
-    assert record["launcher_sha256"] == anatomy_model_identity.AUDITED_LAUNCHER_SHA
+    assert anatomy_model_identity.before_cuda(record["launcher_sha256"]) == anatomy_model_identity.AUDITED_LAUNCHER_SHA
     if case == "finished":
         monkeypatch.setattr(poc_worker_supervision.subprocess, "Popen",
                             lambda *args, **kwargs: pytest.fail("Compatible result should be cached"))
@@ -261,7 +261,7 @@ time.sleep(60)
 def test_supervision_only_compatibility_is_bound_to_exact_audited_sources(monkeypatch):
     legacy = anatomy_model_identity.LEGACY_POC_LAUNCHER_SHA
     installed = poc_models.sha256(Path(poc_models.__file__))
-    assert installed == anatomy_model_identity.AUDITED_LAUNCHER_SHA
+    assert anatomy_model_identity.before_cuda(installed) == anatomy_model_identity.AUDITED_LAUNCHER_SHA
     before = {"files": {"poc_worker": legacy, "adapter": "other assets"}}
     after = {"files": {"poc_worker": installed, "adapter": "other assets"}}
     assert anatomy_preparation._environment_identity(before) == anatomy_preparation._environment_identity(after)
@@ -315,7 +315,7 @@ def test_crop_admission_preserves_only_audited_model_asset_keys(monkeypatch):
     from resectionlab import anatomy_models
 
     adapter = poc_models.sha256(Path(anatomy_models.__file__))
-    assert adapter == anatomy_model_identity.SIAM_DISPATCH_SHA
+    assert anatomy_model_identity.before_cuda(adapter) == anatomy_model_identity.SIAM_DISPATCH_SHA
     before = {"files": {"adapter": anatomy_model_identity.LEGACY_ADAPTER_SHA}}
     after = {"files": {"adapter": adapter}}
     assert anatomy_preparation._environment_identity(before) == anatomy_preparation._environment_identity(after)

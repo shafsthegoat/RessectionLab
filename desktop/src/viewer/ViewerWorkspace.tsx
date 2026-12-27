@@ -1,3 +1,6 @@
+import {inspectionSite} from './cutInspection';
+import {endsInspectionKey,HAND_INPUT_EVENT} from './inspectionExit';
+import {inspectCutMicroscope,microscopeCamera,microscopeFov} from './microscope';
 import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
@@ -203,14 +206,14 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const [graphicsLost,setGraphicsLost]=useState(false),[graphicsGeneration,setGraphicsGeneration]=useState(0);
   const [committedSurgical,setCommittedSurgical]=useState<{identity:typeof rendererIdentity;volume:NonNullable<typeof caseData>;interaction:SurgicalInteraction|null}|null>(null);
   const [modelDisplayPending,setModelDisplayPending]=useState(false);
-  // The "preparing" notice appears only when an accepted state has waited longer than PREPARING_NOTICE_MS for its
-  // first frame: in live practice every state is pending for a frame or two (about 45 ms), and a notice drawn for
-  // each would flicker over the field. The pending flag itself (renderer readiness) is unchanged.
+  // The "preparing" notice appears only when no accepted state has been drawn for PREPARING_NOTICE_MS: in live practice
+  // every state is pending for a frame or two (about 45 ms), and a notice drawn for each would flicker over the field.
+  // The pending flag itself (renderer readiness) is unchanged.
   const [preparingNotice,setPreparingNotice]=useState(false);
   useEffect(()=>{
     if(!modelDisplayPending){setPreparingNotice(false);return;}
-    const timer=setTimeout(()=>setPreparingNotice(true),PREPARING_NOTICE_MS);
-    return ()=>clearTimeout(timer);
+    const timer=setInterval(()=>setPreparingNotice(performance.now()-(engine.current?.acceptedFrameAt??0)>=PREPARING_NOTICE_MS),PREPARING_NOTICE_MS);
+    return ()=>clearInterval(timer);
   },[modelDisplayPending]);
   const [modelDisplayError,setModelDisplayError]=useState<string|null>(null);
   const lastCameraFitRequest=useRef(props.cameraFitRequest??0);
@@ -276,6 +279,111 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     document.addEventListener('keydown',escape);
     return ()=>document.removeEventListener('keydown',escape);
   },[fieldPresentation]);
+  // Sandbox probes (read-only): "bring to the working point" asks for the surface under the pointer and the depth cue for the surface
+  // along the shaft. The listener answers synchronously from the displayed operative surfaces; nothing is selected or drawn.
+  useEffect(()=>{
+    const probe=(event:Event)=>{
+      const detail=(event as CustomEvent).detail as {kind:'under';x:number;y:number;reply:(p:Point3|null)=>void}|{kind:'along';origin:Point3;direction:Point3;
+        reply:(hit:{distance:number;material:string|null;object:string}|null)=>void}|undefined;
+      const renderer=engine.current;
+      if(!detail||!renderer)return;
+      if(detail.kind==='under')detail.reply(renderer.surfaceUnder(detail.x,detail.y));
+      else if(detail.kind==='along')detail.reply(renderer.surfaceAlong(detail.origin,detail.direction));
+    };
+    document.addEventListener('operative-surface-probe',probe);
+    return ()=>document.removeEventListener('operative-surface-probe',probe);
+  },[]);
+  // Sandbox "Inspect cut" (key I or the button): the camera flies to the near-axis view of the latest cut that
+  // sees its floor through the drawn opening; the same request again returns to the view it left. The view it leaves is kept here only.
+  const inspectReturn=useRef<{camera:import('./workspaceSettings').ViewerCameraState;microscope:import('./workspaceSettings').MicroscopeSettings}|null>(null);
+  const latestSurgicalView=useRef(surgicalView);latestSurgicalView.current=surgicalView;
+  const displayPending=useRef(false);displayPending.current=modelDisplayPending;
+  useEffect(()=>{
+    const report=(state:string,extra:Record<string,unknown>={})=>document.dispatchEvent(new CustomEvent('operative-inspect-state',{detail:{state,...extra}}));
+    let worker:Worker|undefined, generation=0, disposed=false;
+    // Never start a late flight over a new gesture, a Reset or a different viewer.
+    const cancel=()=>{generation++;};
+    // The camera back to the working view the user left, with the instruments drawn again as soon as none of them fills the view.
+    const returnToWork=(renderer:NonNullable<typeof engine.current>,by:string)=>{
+      const previous=inspectReturn.current;
+      if(!previous)return;
+      inspectReturn.current=null;
+      renderer.flyCamera(previous.camera,microscopeFov(previous.microscope),600,()=>changeSettings({...latestSettings.current,microscope:previous.microscope,camera:previous.camera}));
+      renderer.setInstrumentsHidden(false);
+      report('returned',{by});
+    };
+    // R2: any hand input ends an inspection, a user who moves a hand sees the tool
+    // it moves. A pending flight is abandoned too. Camera-only input (orbit, wheel, pan) keeps the inspection; I and the button still toggle.
+    const handInput=(by:string)=>{
+      cancel();
+      const renderer=engine.current;
+      if(renderer&&inspectReturn.current)returnToWork(renderer,by);
+    };
+    const handKey=(event:globalThis.KeyboardEvent)=>{if(endsInspectionKey(event))handInput('key '+event.code);};
+    const handGoal=()=>handInput('hand goal');
+    const handle=(event:Event)=>{
+      const id=++generation;
+      const renderer=engine.current,current=latestSettings.current,view=latestSurgicalView.current;
+      if(!renderer||!current.microscope||current.operativeView!=='surgeon'||!view){report('skipped',{renderer:!!renderer,microscope:!!current.microscope,view:current.operativeView,surgical:!!view});return;}
+      const previous=inspectReturn.current;
+      if(previous){returnToWork(renderer,'request');return;}
+      // The view flies only over a settled display: while the accepted state is still being prepared the near-axis frame is blank.
+      const episode=view.nativeWorldV1&&view.episodeDisplay?.episodeId;
+      const valid=()=>!disposed&&renderer===engine.current&&(!episode||id===generation&&
+        episode===latestSurgicalView.current?.episodeDisplay?.episodeId&&latestSettings.current.operativeView==='surgeon');
+      const microscope=current.microscope,enter=()=>{
+        if(!valid())return;
+        const started=performance.now(),inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
+        const tool=inserted.find(slot=>slot.active)??inserted[0];
+        const near=tool?[...tool.position] as Point3:null;
+        const geometry=renderer.inspectionGeometry();
+        if(!geometry){report('none');return;}
+        const here=renderer.getCameraState(),from=here.position.map((v,i)=>v-here.target[i]) as Point3;
+        const fly=(found:ReturnType<typeof inspectCutMicroscope>|null)=>{
+          if(!found){report('none');return;}
+          const camera=microscopeCamera(found.settings);
+          if(!found.floorVisible){report('hidden');return;}   // the narrow bore hides the floor from every near-axis view: the view stays where it is
+          renderer.setInstrumentsHidden(true);
+          inspectReturn.current=inspectReturn.current??{camera:here,microscope};
+          renderer.flyCamera(camera,microscopeFov(found.settings),700,()=>changeSettings({...latestSettings.current,microscope:found.settings,camera}));
+          report('inspecting',{floorVisible:found.floorVisible,sampled:found.sampled,angleDeg:found.settings.angleDeg,searchMs:Math.round(performance.now()-started)});
+        };
+        if(!episode){
+          const site=inspectionSite(geometry,near);
+          fly(site&&inspectCutMicroscope(site,microscope,from));
+          return;
+        }
+        worker??=new Worker(new URL('./cutInspection.worker.ts',import.meta.url),{type:'module'});
+        worker.onmessage=({data})=>{
+          if(data.id!==id)return;
+          worker!.onmessage=null;
+          if(valid())fly(data.found);
+        };
+        worker.onerror=()=>{worker?.terminate();worker=undefined;report('busy');};
+        worker.postMessage({id,geometry,near,microscope,from});
+      };
+      if(!displayPending.current){enter();return;}
+      const waited=performance.now(),timer=setInterval(()=>{
+        if(displayPending.current&&performance.now()-waited<15000)return;
+        clearInterval(timer);if(displayPending.current)report('busy');else enter();
+      },200);
+    };
+    document.addEventListener('operative-inspect-cut',handle);
+    document.addEventListener(HAND_INPUT_EVENT,handGoal);
+    window.addEventListener('keydown',handKey,true);
+    window.addEventListener('pointerdown',cancel,true);
+    window.addEventListener('keydown',cancel,true);
+    window.addEventListener('wheel',cancel,true);
+    return ()=>{
+      disposed=true;worker?.terminate();
+      document.removeEventListener('operative-inspect-cut',handle);
+      document.removeEventListener(HAND_INPUT_EVENT,handGoal);
+      window.removeEventListener('keydown',handKey,true);
+      window.removeEventListener('pointerdown',cancel,true);
+      window.removeEventListener('keydown',cancel,true);
+      window.removeEventListener('wheel',cancel,true);
+    };
+  },[]);
   const showImageCursor=!fieldPresentation&&(settings.operativeView!=='surgeon'||
     !!settings.microscope?.inspectionCutaway||!!settings.microscope?.inspectionTransparency);
   useEffect(()=>{engine.current?.setImageCursorVisible(showImageCursor);},[showImageCursor,ready,graphicsGeneration,rendererIdentity]);
@@ -506,9 +614,18 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const hostOperative=!!props.surgicalInteraction?.view?.operativeExposureV1&&!!geometrySource?.compartments.some(layer=>layer.provenance);
   const sourceCaseHash=hostOperative?geometrySource?.caseHash??null:null;
   const [sourceSurfaces,setSourceSurfaces]=useState<SourceSurfaceStatus|null>(null);
+  useEffect(()=>{
+    const end=(event:Event)=>engine.current?.releaseEpisodeSource((event as CustomEvent).detail.episodeId);
+    document.addEventListener('surgical-episode-end',end);
+    return ()=>document.removeEventListener('surgical-episode-end',end);
+  },[]);
   const [surfaceRebuild,setSurfaceRebuild]=useState<string|null>(null);
   useEffect(()=>{
     if(!sourceCaseHash){setSourceSurfaces(null);return;}
+    const view=props.surgicalInteraction?.view;
+    const episode=view?.nativeWorldV1&&view.episodeDisplay?.episodeId;
+    const saved=episode&&surfaceRebuild!==sourceCaseHash&&engine.current?.episodeSource(episode,sourceCaseHash);
+    if(saved){setSourceSurfaces({status:'available',caseHash:sourceCaseHash,asset:saved});return;}
     const api=window.resectionApi;let live=true;
     setSourceSurfaces({status:'loading',caseHash:sourceCaseHash});
     if(!api){setSourceSurfaces({status:'unavailable',caseHash:sourceCaseHash,code:'NO_API',reason:'no local engine'});return;}
@@ -531,11 +648,26 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       setModelDisplayPending(false);
       return;
     }
-    const admitted=renderer.installSurgicalState(caseData,requested?{...requested,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!requested.preview,onDisplayReady:view=>{
-      if(engine.current!==renderer)return;setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:requested});setModelDisplayPending(false);setModelDisplayError(null);requested.onDisplayReady?.(view);
-    },onDisplayError:(view,message)=>{if(engine.current!==renderer)return;setModelDisplayPending(false);setModelDisplayError(message);requested.onDisplayError?.(view,message);}}:null,sourceOnly);
-    setSourceRefusal(renderer.sourceSurfaceRefusal);
-    if(!admitted)setModelDisplayPending(false);
+    const install=(next:SurgicalInteraction|null)=>{
+      const admitted=renderer.installSurgicalState(caseData,next?{
+        ...next,insertedInstrumentsOnly:!!props.engineInspection&&settings.operativeView==='surgeon'&&!next.preview,
+        onDisplayReady:view=>{
+          if(engine.current!==renderer)return;
+          setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:next});
+          setModelDisplayPending(false);setModelDisplayError(null);
+          next.onDisplayReady?.(view);
+        },
+        onDisplayError:(view,message)=>{
+          if(engine.current!==renderer)return;
+          setModelDisplayPending(false);setModelDisplayError(message);
+          next.onDisplayError?.(view,message);
+        }
+      }:null,sourceOnly);
+      setSourceRefusal(renderer.sourceSurfaceRefusal);
+      if(!admitted)setModelDisplayPending(false);
+    };
+    install(requested);
+    return requested?.bindMotion?.(requested,install);
   },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,props.selectedStructure,
     settings.operativeView,sourceSurfaces,sourceCaseHash,slabContextActive,inspectLesionOverlap]);
   const sourceLoading=!!sourceCaseHash&&(sourceSurfaces?.caseHash!==sourceCaseHash||sourceSurfaces.status==='loading');
@@ -1200,7 +1332,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
           </div>}
-          {surgicalView&&!fieldPresentation&&<OperativeLegend scene={surgicalView.scene} settings={settings} cursor={currentCursor} collapsible={settings.operativeView==='surgeon'}
+          {surgicalView&&!fieldPresentation&&<OperativeLegend scene={surgicalView.scene} layers={caseData.compartments} settings={settings} cursor={currentCursor} collapsible={settings.operativeView==='surgeon'}
             visible={visibleLayers} picked={pickedLayer?.sceneId===surgicalView.scene.sceneId?pickedLayer.name:null}
             onPick={inspectRegion} onSmooth={setSmoothSurfaces} sourceVolumeBoundary={sourceVolumeBoundary||acquiredBrainSection||undefined}
             unknownVesselColor={sourceSurfaces?.status==='available'&&sourceSurfaces.asset.vessels&&!sourceRefusal?SOURCE_VESSEL_COLORS.unknown:undefined}/>}
@@ -1301,7 +1433,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 …
               </span>
             )}
-            {preparingNotice&&<span className="rl-viewer-preparing" role="status">Preparing requested tissue state · previous accepted display retained</span>}
+            {preparingNotice&&<span className="rl-viewer-preparing" role="status">· preparing tissue</span>}
             {proposalReviewLabel && (
               <span
                 className="rl-viewer-proposal-key"

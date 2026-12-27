@@ -27,6 +27,19 @@ function FocusTarget({target,onApply}:{target:Point3;onApply:(p:Point3)=>void}){
   </div>;
 }
 
+/** The "External scalp overview" preset as settings: the whole head from outside with every layer at full opacity. `fit` asks for the
+ * anatomy fit when no overview camera could be framed. Null while the view has no operative exposure. */
+export function scalpOverviewSettings(view:SurgicalController['view'],settings:ViewerWorkspaceSettings,sourceVolume:ViewerVolume|null):{settings:ViewerWorkspaceSettings;fit:boolean}|null{
+  if(!view?.operativeExposureV1)return null;
+  const pane=document.querySelector('.rl-viewer-anatomy-image')?.getBoundingClientRect();
+  const aspect=pane?.width&&pane.height?pane.width/pane.height:1;
+  const scalpBounds=sourceVolume?loadedSourceScalpBounds(sourceVolume.caseHash):undefined;
+  const camera=exposureOverviewCamera(view,34,aspect,sourceVolume,scalpBounds)??null;
+  return {fit:!camera,settings:{...settings,operativeView:'external',camera,showPlane:false,clipping:undefined,clipBox:undefined,obliqueClip:undefined,
+    layerOpacity:Object.fromEntries(view.scene.regions.map(region=>[region.name,1])),
+    layerColor:Object.fromEntries(view.scene.regions.map(region=>[region.name,region.color]))}};
+}
+
 export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy,sourceVolume}:{onFitAnatomy?:()=>void;c:SurgicalController;settings:ViewerWorkspaceSettings;onSettings:(s:ViewerWorkspaceSettings)=>void;sourceVolume:ViewerVolume|null}) {
   const enabled=settings.operativeView==='surgeon',m=settings.microscope;
   const inspection=!!m&&(m.inspectionCutaway||m.inspectionTransparency);
@@ -48,15 +61,10 @@ export function SurgeonViewControls({c,settings,onSettings,onFitAnatomy,sourceVo
     if(!settings.externalCamera)onFitAnatomy?.();
   }
   function scalpOverview(){
-    if(!c.view?.operativeExposureV1)return;
-    const pane=document.querySelector('.rl-viewer-anatomy-image')?.getBoundingClientRect();
-    const aspect=pane?.width&&pane.height?pane.width/pane.height:1;
-    const scalpBounds=sourceVolume?loadedSourceScalpBounds(sourceVolume.caseHash):undefined;
-    const camera=exposureOverviewCamera(c.view,34,aspect,sourceVolume,scalpBounds)??null;
-    onSettings({...settings,operativeView:'external',camera,showPlane:false,clipping:undefined,clipBox:undefined,obliqueClip:undefined,
-      layerOpacity:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,1])),
-      layerColor:Object.fromEntries(c.view.scene.regions.map(region=>[region.name,region.color]))});
-    if(!camera)onFitAnatomy?.();
+    const next=scalpOverviewSettings(c.view,settings,sourceVolume);
+    if(!next)return;
+    onSettings(next.settings);
+    if(next.fit)onFitAnatomy?.();
   }
   function update(patch:Partial<MicroscopeSettings>){if(!m)return;const next={...m,...patch};onSettings({...settings,microscope:next,camera:microscopeCamera(next)});}
   return <section className="surgeon-view" aria-label="Surgeon microscope view" data-operative-view={enabled?'surgeon':'external'}>

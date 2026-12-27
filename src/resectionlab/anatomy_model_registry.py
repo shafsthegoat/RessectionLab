@@ -11,6 +11,7 @@ import numpy as np
 from scipy import ndimage as ndi
 
 from .patient_anatomy import file_hash, projection_or_localizer, source_metadata_phrases
+from .poc_models import PYTHON
 
 ROOT = Path(__file__).resolve().parents[2]
 SYNTHSEG_MAX_PADDED_CELLS = 192 * 192 * 160
@@ -34,7 +35,7 @@ def synthseg_assets(version):
     if version not in {1, 2}:
         raise ValueError("Select SynthSeg version 1 or 2")
     home = Path(os.environ.get("RESECTIONLAB_SYNTHSEG_HOME", ROOT / ".tools/SynthSeg"))
-    python = Path(os.environ.get("RESECTIONLAB_SYNTHSEG_PYTHON", ROOT / ".tools/synthseg-runtime/bin/python"))
+    python = Path(os.environ.get("RESECTIONLAB_SYNTHSEG_PYTHON", ROOT / ".tools/synthseg-runtime" / PYTHON))
     names = ("synthseg_1.0.h5",) if version == 1 else (
         "synthseg_robust_2.0.h5", "synthseg_parc_2.0.h5", "synthseg_qc_2.0.h5",
     )
@@ -119,8 +120,6 @@ def model_environment(model, *, include_paths=False, **options):
                 "model/synthstrip-v1/mri_synthstrip": model_root / "synthstrip-v1/mri_synthstrip",
                 "brain_extraction": ROOT / "src/resectionlab/brain_extraction.py",
             })
-        if sys.platform != "darwin":
-            raise ValueError(f"The configured {config['name']} workflow requires an MPS runtime")
     elif model == "synthseg":
         python, script, weights = synthseg_assets(options.get("synthseg_version", 2))
         home = script.parents[2]
@@ -137,8 +136,6 @@ def model_environment(model, *, include_paths=False, **options):
         assets.update({f"bundle/{path.relative_to(packages).as_posix()}": path for path in paths})
     elif model == "siam-v2":
         from . import anatomy_siam, siam_worker
-        if sys.platform != "darwin":
-            raise ValueError("The bounded SIAM v2 adapter requires the Metal runtime")
         python, home = anatomy_siam.assets()
         weights = {name: home / name for name in siam_worker.ASSETS}
         if not all(path.is_file() for path in weights.values()):
@@ -150,8 +147,6 @@ def model_environment(model, *, include_paths=False, **options):
                   "siam_adapter": Path(anatomy_siam.__file__), **weights, **anatomy_siam.runtime_files(python)}
         configuration.update(parameters=siam_worker.PARAMETERS, runtime=siam_worker.RUNTIME)
     elif model == "supersynth":
-        if sys.platform != "darwin":
-            raise ValueError("The pinned tiled SuperSynth worker requires MPS")
         home = supersynth_home()
         assets = {"python": Path(sys.executable), "head_worker": Path(head_segmentation.__file__)}
         for name in head_segmentation.ASSETS:

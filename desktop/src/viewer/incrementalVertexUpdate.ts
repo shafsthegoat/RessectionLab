@@ -7,6 +7,7 @@
  * The normals are bit-identical to the full recompute: each affected vertex sums its faces' unnormalised normals
  * in ascending face order with the same float32 rounding per addition, then normalises the same way. */
 import * as THREE from 'three';
+import {useReference} from './referencePaths.ts';
 
 export interface VertexAdjacency {offsets: Uint32Array; faces: Uint32Array}
 
@@ -50,6 +51,37 @@ function addRuns(attribute: THREE.BufferAttribute, runs: Array<[number, number]>
   attribute.needsUpdate = true;
 }
 
+// Native sheet rows go straight to the displacement texture. The upload
+// consumes vertex ids in any order, unlike sorted GL attribute ranges.
+const normalFlags=new WeakMap<VertexAdjacency,Uint8Array>();
+
+// Cache one unrounded cross for each face reached by this admission.
+// A direct-mapped collision just recomputes a cross. A new stamp makes
+// previous poses inaccessible, even if the geometry was edited in place.
+class FaceSums {
+  private stamp=0;
+  private tags=new Uint32Array(16384);
+  private faces=new Uint32Array(16384);
+  private normals=new Float64Array(3*16384);
+  begin(){
+    if(++this.stamp===0xffffffff){this.stamp=1;this.tags.fill(0);}
+  }
+  add(face:number,indices:Uint32Array,p:Float32Array,sum:Float32Array){
+    const slot=face&16383,k=3*slot,n=this.normals;
+    if(this.tags[slot]!==this.stamp||this.faces[slot]!==face){
+      this.tags[slot]=this.stamp;
+      this.faces[slot]=face;
+      const i=3*face,a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2];
+      const x=p[c]-p[b],y=p[c+1]-p[b+1],z=p[c+2]-p[b+2];
+      const u=p[a]-p[b],v=p[a+1]-p[b+1],w=p[a+2]-p[b+2];
+      n[k]=y*w-z*v;n[k+1]=z*u-x*w;n[k+2]=x*v-y*u;
+    }
+    sum[0]+=n[k];sum[1]+=n[k+1];sum[2]+=n[k+2];
+  }
+}
+let scratch:FaceSums|undefined;
+let movedScratch=new Int32Array(0),normalScratch=new Int32Array(0);
+
 /** Write `next` into the resident position attribute at `candidates` (vertex indices that may have moved) and
  * update the normals of the affected faces. Returns the changed and renormalised vertex counts, or null when the
  * inputs do not match (the caller then does the full update). */
@@ -60,27 +92,48 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
   const indices = triangles ?? geometry.index?.array;
   if (!(position.array instanceof Float32Array) || !(normal.array instanceof Float32Array) || !(indices instanceof Uint32Array) ||
     position.array.length !== next.length || normal.array.length !== next.length) return null;
-  const points = position.array, normals = normal.array, changed: number[] = [];
+  const native=geometry.hasAttribute('nativeLookup');
+  // R1: the native sheet's lists live in reused scratch and are returned as views. Callers read them
+  // before the next call. Same values and ascending order (`native-temporary-buffers`: arrays).
+  const reuse=native&&!useReference('native-temporary-buffers');
+  const points = position.array, normals = normal.array, list: number[] = [];
+  let count=0;
+  if(reuse&&movedScratch.length<position.count)movedScratch=new Int32Array(position.count);
   const visit = (v: number) => {
     const i = 3 * v;
     if (points[i] !== next[i] || points[i + 1] !== next[i + 1] || points[i + 2] !== next[i + 2]) {
       points[i] = next[i]; points[i + 1] = next[i + 1]; points[i + 2] = next[i + 2];
-      changed.push(v);
+      if(reuse)movedScratch[count++]=v;else list.push(v);
     }
   };
   if (candidates) for (const v of candidates) visit(v);
   else for (let v = 0, n = next.length / 3; v < n; v++) visit(v);
+  const changed:ArrayLike<number>&Iterable<number>=reuse?movedScratch.subarray(0,count).sort():list.sort((a, b) => a - b);
   if (!changed.length) return {changed: 0, renormalised: 0, changedVertices: changed};
-  changed.sort((a, b) => a - b);
-  const affected = new Set<number>();
-  for (const v of changed) for (let k = adjacency.offsets[v]; k < adjacency.offsets[v + 1]; k++) {
-    const f = 3 * adjacency.faces[k];
-    affected.add(indices[f]); affected.add(indices[f + 1]); affected.add(indices[f + 2]);
+  let flags=native?normalFlags.get(adjacency):undefined;
+  if(native&&!flags)normalFlags.set(adjacency,flags=new Uint8Array(position.count));
+  const affected=native?undefined:new Set<number>();
+  const pushed:number[]=[];
+  let normalCount=0;
+  if(reuse&&normalScratch.length<position.count)normalScratch=new Int32Array(position.count);
+  for(const v of changed)for(let k=adjacency.offsets[v];k<adjacency.offsets[v+1];k++){
+    const f=3*adjacency.faces[k];
+    for(let j=f;j<f+3;j++){
+      const id=indices[j];
+      if(!flags)affected!.add(id);
+      else if(!flags[id]){if(reuse)normalScratch[normalCount++]=id;else pushed.push(id);flags[id]=1;}
+    }
   }
-  const vertices = [...affected].sort((a, b) => a - b), sum = new Float32Array(3);
+  if(affected){for(const v of affected)pushed.push(v);pushed.sort((a,b)=>a-b);}
+  const vertices:ArrayLike<number>&Iterable<number>=reuse?normalScratch.subarray(0,normalCount):pushed;
+  const faces=native&&!useReference('native-full-reductions')?(scratch??=new FaceSums()):undefined;
+  faces?.begin();
+  const sum=new Float32Array(3);
   for (const v of vertices) {
+    if(flags)flags[v]=0;
     sum[0] = sum[1] = sum[2] = 0;
     for (let k = adjacency.offsets[v]; k < adjacency.offsets[v + 1]; k++) {
+      if(faces){faces.add(adjacency.faces[k],indices,points,sum);continue;}
       const f = 3 * adjacency.faces[k];
       const a = 3 * indices[f], b = 3 * indices[f + 1], c = 3 * indices[f + 2];
       const cbX = points[c] - points[b], cbY = points[c + 1] - points[b + 1], cbZ = points[c + 2] - points[b + 2];
@@ -90,9 +143,13 @@ export function applyMovedVertices(geometry: THREE.BufferGeometry, next: Float32
     const x = sum[0], y = sum[1], z = sum[2], inverseLength = 1 / (Math.sqrt(x * x + y * y + z * z) || 1), i = 3 * v;
     normals[i] = x * inverseLength; normals[i + 1] = y * inverseLength; normals[i + 2] = z * inverseLength;
   }
-  addRuns(position, updateRuns(changed));
-  addRuns(normal, updateRuns(vertices));
-  return {changed: changed.length, renormalised: vertices.length, changedVertices: changed};
+  if(native){
+    geometry.userData.nativePoseVersion=(geometry.userData.nativePoseVersion??0)+1;
+  }else{
+    addRuns(position, updateRuns(changed));
+    addRuns(normal, updateRuns(vertices));
+  }
+  return {changed: changed.length, renormalised: vertices.length, changedVertices: changed, normalVertices:vertices};
 }
 
 /** Move a resident target (rest plus the moved rows of a packet) from the previous packet's moved vertices
@@ -116,12 +173,17 @@ export function updatePialTarget(target: Float32Array, rest: Float32Array, previ
 /** Keep a bounding box and sphere that contain the moved vertices (conservative; culling and pick early-outs only). */
 export function containMovedVertices(geometry: THREE.BufferGeometry, points: Float32Array, vertices: ArrayLike<number>) {
   if (!geometry.boundingBox || !geometry.boundingSphere) { geometry.computeBoundingBox(); geometry.computeBoundingSphere(); return; }
-  const p = new THREE.Vector3(), sphere = geometry.boundingSphere;
+  // `Box3.expandByPoint` and `Sphere.containsPoint` in locals, the same comparisons; the box is stored once (A12).
+  const box = geometry.boundingBox, sphere = geometry.boundingSphere, c = sphere.center, r2 = sphere.radius * sphere.radius;
+  let minX = box.min.x, minY = box.min.y, minZ = box.min.z, maxX = box.max.x, maxY = box.max.y, maxZ = box.max.z;
   let outside = false;
   for (let k = 0; k < vertices.length; k++) {
-    p.fromArray(points, 3 * vertices[k]);
-    geometry.boundingBox.expandByPoint(p);
-    if (!sphere.containsPoint(p)) outside = true;
+    const i = 3 * vertices[k], x = points[i], y = points[i + 1], z = points[i + 2];
+    minX = Math.min(minX, x); minY = Math.min(minY, y); minZ = Math.min(minZ, z);
+    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); maxZ = Math.max(maxZ, z);
+    const dx = x - c.x, dy = y - c.y, dz = z - c.z;
+    if (!(dx * dx + dy * dy + dz * dz <= r2)) outside = true;
   }
+  box.min.set(minX, minY, minZ); box.max.set(maxX, maxY, maxZ);
   if (outside) geometry.computeBoundingSphere();
 }

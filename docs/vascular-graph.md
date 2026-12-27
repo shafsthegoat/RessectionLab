@@ -148,7 +148,7 @@ pulsatility, heart-height adjustments and patient ICP are not modeled.
 
 **Stretch and support loss from embedded rods (`embeddedVesselRevision` 1).**
 When a recording declares embedded vessels (`surgical_embedded_vessels.py`,
-see [surgical physics](surgical-physics-v2.md#embedded-vessels-and-tensioned-membranes)),
+see [surgical physics](surgical-physics-v2/03-one-material-boundary-and-one-transport-removal.md#embedded-vessels-and-tensioned-membranes)),
 a declared lumen path inside the Hex8 revision-4 patch is a rod coupled to the
 tissue. After every world tick the rod writes, for its hydraulic edge, the
 existing stretch law's inputs: `axialStrain` (largest element extension over

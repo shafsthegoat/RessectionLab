@@ -106,7 +106,10 @@ def advance_instruments(engine, key, op, p, q, active, dt, working_cells, eligib
                     continue
                 cells = set(engine.touched(a, b, radius))
                 if part == 'shaft':
-                    obstructing = cells - engine._shaft_held_cells(hand)
+                    # The hand's held and compliant cells matter only against a contact (none: nothing to ask).
+                    from . import reference_paths
+                    obstructing = (cells - engine._shaft_held_cells(hand)
+                                   if cells or reference_paths.use_reference('shaft-held-lazy') else cells)
                     if obstructing:
                         if not clock_injury:
                             raise ValueError('SHAFT_COLLISION:' + hand)

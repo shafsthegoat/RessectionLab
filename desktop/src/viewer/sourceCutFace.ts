@@ -84,6 +84,9 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
       float galea=deep+.55*(t-deep);
       c=mix(c,uCut3,smoothstep(deep-w,deep+w,d));
       c=mix(c,uCut4,smoothstep(galea-w,galea+w,d));
+      // The open wound: its edge keeps the skin's own colour, and the gap darkens with its depth below the edge (blood-wet tissue in a
+      // narrow slot that the light barely reaches), so a cut reads as a gap and not as a pale line.
+      c=mix(c,vec3(.16,.035,.035),.6*smoothstep(.25,1.1,d));
       diffuseColor.rgb=${preserveSurface ? 'mix(diffuseColor.rgb,c,smoothstep(0.,.15,d))' : 'c'};`;
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;
@@ -91,7 +94,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
     shader.fragmentShader = 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
       shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v2-' + kind + (preserveSurface ? '/incision' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '');
   material.needsUpdate = true;
 }
 
@@ -142,4 +145,70 @@ export function boneSurfaceFinish(material: THREE.MeshStandardMaterial) {
   };
   material.customProgramCacheKey = () => key + '/bone-surface';
   material.needsUpdate = true;
+}
+
+/** One thermal field for all source sheets and cut faces. Install lazily (no program change on a cold start).
+ * The texture modulates the lit finish so the local grain, cut layers and coagulation marks are retained. */
+export class NativeHeatFinish {
+  private installed = new WeakSet<THREE.Material>();
+  private uniforms = {
+    uHeatOn: {value: false}, uHeat: {value: null as THREE.Data3DTexture | null},
+    uHeatOrigin: {value: new THREE.Vector3()},
+  };
+  set(box: ReturnType<typeof import('./nativeWorld.ts').nativeHeatBox>) {
+    const u = this.uniforms;
+    u.uHeatOn.value = !!box;
+    const old = u.uHeat.value;
+    if (!box) { old?.dispose(); u.uHeat.value = null; return; }
+    const [w, h, d] = box.size;
+    u.uHeatOrigin.value.fromArray(box.origin);
+    if (old && old.image.width === w && old.image.height === h && old.image.depth === d) {
+      old.image.data = box.data;
+      old.needsUpdate = true;
+      return;
+    }
+    old?.dispose();
+    const texture = new THREE.Data3DTexture(box.data, w, h, d);
+    texture.format = THREE.RGFormat;
+    texture.minFilter = texture.magFilter = THREE.LinearFilter;
+    texture.needsUpdate = true;
+    u.uHeat.value = texture;
+  }
+  install(material: THREE.Material, bone: boolean, coordinate = 'position') {
+    if (!this.uniforms.uHeatOn.value || this.installed.has(material)) return;
+    this.installed.add(material);
+    const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
+    material.onBeforeCompile = (shader, renderer) => {
+      previous.call(material, shader, renderer);
+      Object.assign(shader.uniforms, this.uniforms);
+      const declaration = coordinate === 'position' || shader.vertexShader.includes('attribute vec3 '+coordinate)
+        ? '' : 'attribute vec3 '+coordinate+';\n';
+      shader.vertexShader = declaration + 'varying vec3 vHeatRest;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvHeatRest='+coordinate+';');
+      shader.fragmentShader = `
+        uniform bool uHeatOn;
+        uniform highp sampler3D uHeat;
+        uniform vec3 uHeatOrigin;
+        varying vec3 vHeatRest;
+      ` + shader.fragmentShader.replace('#include <opaque_fragment>', `
+        if (uHeatOn) {
+          vec3 uvw = (vHeatRest-uHeatOrigin+.5)/vec3(textureSize(uHeat,0));
+          float tone = texture(uHeat,uvw).${bone ? 'g' : 'r'};
+          ${bone ? `
+          // The table can lie just outside its labelled cells. Sample the retained side
+          // without choosing a voxel by nearest owner or assuming a winding.
+          vec3 face = cross(dFdx(vHeatRest),dFdy(vHeatRest));
+          vec3 stepUv = .65*face/max(length(face),1.e-10)/vec3(textureSize(uHeat,0));
+          tone = max(tone,.9*max(texture(uHeat,uvw+stepUv).g,texture(uHeat,uvw-stepUv).g));
+          vec3 brown = outgoingLight*vec3(.45,.22,.105);
+          outgoingLight = mix(outgoingLight, brown, smoothstep(0.,.5,tone));
+          outgoingLight = mix(outgoingLight, brown*vec3(.08,.14,.22), smoothstep(.5,1.,tone));` : `
+          float grey = dot(outgoingLight,vec3(.2126,.7152,.0722));
+          outgoingLight = mix(outgoingLight,vec3(grey),.65*tone)*(1.-.76*tone);`}
+        }
+        #include <opaque_fragment>`);
+    };
+    material.customProgramCacheKey = () => key+'/native-heat/'+coordinate+'/'+bone;
+    material.needsUpdate = true;
+  }
 }

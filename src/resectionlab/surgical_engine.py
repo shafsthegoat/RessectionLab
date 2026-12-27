@@ -1263,14 +1263,35 @@ class SurgicalEngine:
             key = (tuple(removed_ids), change_key)
         else:
             key = _owned_digest({'removed': removed_ids, **changes})
-        if self._occupancy_cache is not None and self._occupancy_cache[0] == key:
-            return self._occupancy_cache[1]
+        previous = self._occupancy_cache
+        if previous is not None and previous[0] == key:
+            return previous[1]
         if self.__dict__.get('_brain_shift') is not None and self.state.get('brainShiftV1', {}).get('level'):
             # The settled scenario shift is the base raster; holds, local
             # displacement and exposure bodies compose on top of it.
             from .surgical_brain_shift import occupancy as shifted_occupancy
-            owner = shifted_occupancy(self)
+            soft_pairs = rounded = None
+            if (type(key) is tuple and type(key[1]) is tuple
+                    and not reference_paths.use_reference('occupancy-rounded-key')):
+                # The displacement reaches the shifted owner only through its rounded raster pairs. An idle tick
+                # after a cut relaxes the lattice by fractions of a cell: the field differs, the rounded pairs
+                # and every other input do not, so the owner built for them is the owner. The memo holds only
+                # while the owner it names is the keyed one, so every reset of the keyed cache also drops it.
+                from .surgical_brain_shift import shifted_raster
+                try:
+                    soft_pairs = shifted_raster(self, include_rods=False, local_only=True)
+                except ValueError:  # The owner raises it, in its own order with its other checks.
+                    soft_pairs = None
+                rounded = None if soft_pairs is None else (key[0], key[1][0], soft_pairs)
+                memo = self.__dict__.get('_occupancy_rounded')
+                if (rounded is not None and memo is not None and previous is not None and memo[1] is previous[1]
+                        and memo[0] == rounded):
+                    self._occupancy_cache = (key, memo[1])
+                    return memo[1]
+            owner = shifted_occupancy(self, soft_pairs=soft_pairs)
             self._occupancy_cache = (key, owner)
+            if rounded is not None:
+                self._occupancy_rounded = (rounded, owner)
             return owner
         from .surgical_occupancy import MaterialOccupancy, add_operative_destinations, reuse_operative_destinations
         removed = set(self.state['removed'])
@@ -1567,6 +1588,10 @@ class SurgicalEngine:
                 raise ValueError('INVALID_VESSEL_WALL_LOSS_REVISION')
         if 'removalField' in action and action.get('operation') != 'configure':
             raise ValueError('REMOVAL_FIELD_REQUIRES_CONFIGURE')
+        if 'exposureGateRevision' in action and (action.get('operation') != 'configure' or not self._operative
+                                                 or action['exposureGateRevision'] != 1
+                                                 or type(action['exposureGateRevision']) is not int):
+            raise ValueError('INVALID_EXPOSURE_GATE_REVISION')
         if action.get('slot') not in self.state['slots']: raise ValueError('Choose left or right instrument slot')
         if 'sheetAreaMm2' in action and 'fieldDressingRevision' not in action:
             raise ValueError('SHEET_AREA_REQUIRES_FIELD_COVER_REVISION')
@@ -1884,12 +1909,15 @@ class SurgicalEngine:
     def _execute(self, action, duration, points, *, check=None):
         """Execute a validated action; under stepping revision 3 an ordinary action then ends on a world tick
         (``world_clock.align``, outermost execution only; not inside a quantum)."""
+        from .surgical_passive_contact import applying
         if (not world_clock.revision_3(self) or action['operation'] in ('advance', 'quantum', 'quanta')
                 or self.__dict__.get('_world_deferred') or self.__dict__.get('_aligning')):
-            return self._execute_action(action, duration, points, check=check)
+            with applying(self, [action]):
+                return self._execute_action(action, duration, points, check=check)
         self.__dict__['_aligning'] = True
         try:
-            result = self._execute_action(action, duration, points, check=check)
+            with applying(self, [action]):
+                result = self._execute_action(action, duration, points, check=check)
         finally:
             self.__dict__.pop('_aligning', None)
         if result['status'] != 'rejected' and world_clock.revision_3(self):
@@ -1908,7 +1936,9 @@ class SurgicalEngine:
                 return world_clock.execute_advance(self, action, duration, check)
             world_clock.wake(self)
             if op == 'quantum':
-                return self._execute_quantum(action, check)
+                from .surgical_passive_contact import applying
+                with applying(self, action['controls']):
+                    return self._execute_quantum(action, check)
             if op == 'quanta':
                 return self._execute_quanta(action, check)
         if 'fieldDressingRevision' in action:
@@ -1940,7 +1970,8 @@ class SurgicalEngine:
                                                      and 'tissueMechanics' not in action
                                                      and 'cusaPassiveContactRevision' not in action
                                                      and 'embeddedVessels' not in action and 'membranes' not in action
-                                                     and 'vesselWallLossRevision' not in action):
+                                                     and 'vesselWallLossRevision' not in action
+                                                     and 'exposureGateRevision' not in action):
                     self.state['toolMechanicsRevision'] = action.get('mechanicsRevision', 2 if self._operative else 1)
                     from .surgical_cusa_v3 import initialize
                     initialize(self)
@@ -1970,6 +2001,10 @@ class SurgicalEngine:
                 if 'vesselWallLossRevision' in action:
                     from .surgical_vessel_lumen import configure_wall_loss
                     events.append(configure_wall_loss(self, action['vesselWallLossRevision']))
+                if 'exposureGateRevision' in action:
+                    # Opt-in: the operative exposure's procedural gates are lifted (surgical_operative_exposure).
+                    self.state['exposureGateRevision'] = 1
+                    events.append({'kind': 'exposure_gates_declared', 'revision': 1})
             else:
                 from .surgical_position import apply_position
                 if not self.scene.properties.get('tissuePhysicsV2'): raise ValueError('POSITION_REQUIRES_V2_MECHANICS')
@@ -2219,10 +2254,13 @@ class SurgicalEngine:
     def _execute_quanta(self, action, check):
         """Stepping revision 3: a recorded run of quanta (one per tick), each executed and finalized as its own
         ``quantum`` action would be; the receipt is ``world_clock.combine`` of the ticks' outcomes."""
+        from .surgical_passive_contact import applying
         outcomes = []
         for controls in action['controls']:
             if check is not None: _checked_operation(check)
-            outcome = self._execute_quantum(world_clock.quantum_of(action, controls), check)
+            quantum = world_clock.quantum_of(action, controls)
+            with applying(self, quantum['controls']):
+                outcome = self._execute_quantum(quantum, check)
             world_clock._finalize_tick(self)
             outcomes.append(outcome)
         return world_clock.combine(outcomes, 'quanta')
@@ -2783,9 +2821,16 @@ class SurgicalEngine:
         compliant = vessel_rods.compliant_cells(self, working_cells) if vessel_rods.allows_tip_contact(self, key, op) else set()
         # tubeContactRevision (Hex8 revision 4): retained tissue the tube indents within the limit is compliant
         # contact carried by the patch solve, not a collision (an empty set without the declaration).
-        from .surgical_passive_contact import tube_compliant_cells
+        from .surgical_passive_contact import blunt_inactive, retracting, standing_contacts, tube_compliant_cells
         tube_contact = tube_compliant_cells(self, key, p, q)
         shaft_cells.difference_update(tube_contact)
+        # tubeContactRevision 2: a blunt switched-off tip is refused only on tissue it newly meets; its compliant
+        # contact, what it already rests against and what the exposure law lets it touch never block it (empty otherwise).
+        blunt_standing = frozenset()
+        if blunt_inactive(self, slot):
+            blunt_standing = set(tube_contact) | standing_contacts(self, slot) | special_contacts
+            if retracting(slot, p, q):     # backing out along its own axis: nothing it meets blocks it
+                blunt_standing |= working_cells | set(tip_cells)
         if compliant:
             special_contacts.update(compliant)
         if selective and active:
@@ -2825,13 +2870,15 @@ class SurgicalEngine:
             if pair_conflict(swept, other_envelopes):
                 raise ValueError('TOOL_COLLISION:' + other_key)
         if tool['effect'] not in ('suction', 'irrigate') and working_cells - held and op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
-            if any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in working_cells - held - special_contacts):
+            # tubeContactRevision 2: a blunt switched-off tip's compliant contact is not an effect on that material.
+            pressed = blunt_standing
+            if any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in working_cells - held - special_contacts - pressed):
                 # Guarded mode raises before any further material lookup.
-                injury.admit(self, 'UNSUPPORTED_MATERIAL', [i for i in working_cells - held - special_contacts
+                injury.admit(self, 'UNSUPPORTED_MATERIAL', [i for i in working_cells - held - special_contacts - pressed
                              if self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials']] if injured else (),
                              key, op, dt, params, active=active, travel_mm=tip_travel)
-            if not active and key not in self.state['holds'] and working_cells - held - compliant - tube_contact:
-                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant - tube_contact,
+            if not active and key not in self.state['holds'] and working_cells - held - compliant - tube_contact - blunt_standing:
+                admit_passive_working(self, 'RETAINED_TISSUE_COLLISION', working_cells - held - compliant - tube_contact - blunt_standing,
                                       key, op, dt, params, travel_mm=tip_travel)
         effect_cells = sorted(working_cells) if self.state.get('toolMechanicsRevision') in (1, 2) and tool['effect'] not in ('remove','suction','irrigate','probe') else tip_cells
         if 'vesselLumenV1' in self.state and tool['effect'] in ('transect', 'coagulate'):
@@ -2885,7 +2932,7 @@ class SurgicalEngine:
             if current_contacts - previous_contacts:
                 tip_pressed = admit_passive_working(self, 'WITHDRAWAL_PATH_BLOCKED', current_contacts - previous_contacts,
                                                     key, op, dt, params, travel_mm=tip_travel)
-        tip_checks = [i for i in tip_cells if i not in compliant and i not in tube_contact
+        tip_checks = [i for i in tip_cells if i not in compliant and i not in tube_contact and i not in blunt_standing
                       and (not self._operative or i not in held)]
         if tip_checks and not frazier_tube and not field_action and (not active and key not in self.state['holds'] or any(self.by_label[int(self.scene.labels.ravel()[i])]['material'] not in tool['materials'] for i in tip_checks if i not in special_contacts)):
             if op not in ('withdraw', 'release', 'deactivate', 'inspect', 'exchange'):
@@ -3180,23 +3227,28 @@ class SurgicalEngine:
             result.update(navigation_metrics(self))
         return result
 
+    def tool_geometry(self, slot):
+        """What is drawn of the instrument in one hand: its contact capsules and, where they apply, the flat CUSA tube and the sucker mouth."""
+        found = {}
+        if self.state.get('toolMechanicsRevision') in (1, 2) or vessel_rods.working_axis_constraint_enabled(self):
+            from .surgical_motion import envelopes
+            found['contactGeometry'] = [{'a': a.tolist(), 'b': b.tolist(), 'radiusMm': radius, 'part': part}
+                for a, b, radius, part in envelopes(self.tools[slot['instrument']], self.parameters(slot), [0.,0.,0.], [0.,0.,0.,1.])]
+            if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
+                    and cusa_v4.enabled(self)):
+                from .surgical_cusa_flat_tip import descriptor as flat_tip_descriptor
+                found['cusaTip'] = flat_tip_descriptor(self, self.parameters(slot))
+        if suction_traction.acquisition_enabled(self, slot):
+            found['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
+        return found
+
     def observe(self, *, _state_id=None, _omit_fields=(), _metrics=None):
         """The public observation. ``_omit_fields`` (``observations``, ``protection``) and ``_metrics`` (this
         exact state's ``metrics()``, already computed by the caller) serve the live view delta only."""
         from .surgical_position import describe_position
         slots = copy.deepcopy(self.state['slots'])
-        if self.state.get('toolMechanicsRevision') in (1, 2) or vessel_rods.working_axis_constraint_enabled(self):
-            from .surgical_motion import envelopes
-            for key, slot in slots.items():
-                slot['contactGeometry'] = [{'a': a.tolist(), 'b': b.tolist(), 'radiusMm': radius, 'part': part}
-                    for a, b, radius, part in envelopes(self.tools[slot['instrument']], self.parameters(slot), [0.,0.,0.], [0.,0.,0.,1.])]
-                if (slot['instrument'] == 'cusa' and removal_field.revision(self) == removal_field.REVISION_2
-                        and cusa_v4.enabled(self)):
-                    from .surgical_cusa_flat_tip import descriptor as flat_tip_descriptor
-                    slot['cusaTip'] = flat_tip_descriptor(self, self.parameters(slot))
         for slot in slots.values():
-            if suction_traction.acquisition_enabled(self, slot):
-                slot['suctionMouthGeometry'] = suction_traction.mouth_descriptor()
+            slot.update(self.tool_geometry(slot))
         physics = None if 'physics' in _omit_fields else self._physics_view()
         cranial = {}
         if self._cranial_access is not None:

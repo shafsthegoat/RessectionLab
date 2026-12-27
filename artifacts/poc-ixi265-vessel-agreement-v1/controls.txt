@@ -1,1 +1,0 @@
-7 generated controls passed in 0.23 seconds. No patient image payload reads.

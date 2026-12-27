@@ -24,14 +24,19 @@ const MAX_RESPONSE_LINE_BYTES=32*1024*1024;
 const STREAM_MAGIC=Buffer.from('RLS1');
 const STREAM_HEADER_BYTES=32;
 const MAX_STREAM_PAYLOAD_BYTES=64*1024*1024;
-const STREAM_KINDS=new Map([[1,'pose'],[2,'field'],[3,'end']]);
+const STREAM_KINDS=new Map([[1,'pose'],[2,'field'],[3,'end'],[4,'unit']]);
+const MAX_REUSABLE_UNIT_BYTES=1024*1024;
 // A live loop's terminal result waits this long for the END frame of its stream (the two pipes are independent).
 const STREAM_END_WAIT_MS=2000;
 
-/** Cuts length-prefixed frames out of arbitrary chunks; `onFrame(frame)` gets each complete, checked frame. */
+/** Cuts length-prefixed frames out of arbitrary chunks. With reuseUnits,
+ * onFrame may return true only after a synchronous copy that leaves no reader
+ * of the UNIT's bytes. All other deliveries own their backing store. */
 class StreamFrameReader {
-  constructor(onFrame) {
+  constructor(onFrame, reuseUnits = false) {
     this.onFrame = onFrame;
+    this.reuseUnits = reuseUnits;
+    this.unitBuffer = null;
     this.header = Buffer.alloc(STREAM_HEADER_BYTES);
     this.frame = null;
     this.bytes = 0;
@@ -53,8 +58,11 @@ class StreamFrameReader {
         const payloadBytes = head.readUInt32LE(8), loopBytes = head.readUInt16LE(20);
         if (!STREAM_KINDS.has(kind) || loopBytes > 128 || headerBytes < STREAM_HEADER_BYTES + loopBytes ||
             headerBytes % 8 || payloadBytes > MAX_STREAM_PAYLOAD_BYTES) return this.fail('bad frame header');
-        // A dedicated backing store can go straight to the renderer when the final chunk arrives.
-        this.frame = Buffer.allocUnsafeSlow(headerBytes + payloadBytes);
+        const length = headerBytes + payloadBytes;
+        const spare = kind === 4 ? this.unitBuffer : null;
+        if (kind === 4 || kind === 3) this.clearUnitBuffer();
+        // Keep the exact backing length to avoid serializing unused bytes.
+        this.frame = spare?.length === length ? spare : Buffer.allocUnsafeSlow(length);
         head.copy(this.frame);
       }
       const frame = this.frame;
@@ -66,31 +74,39 @@ class StreamFrameReader {
       this.bytes = 0;
       const baseHeader = (STREAM_HEADER_BYTES + frame.readUInt16LE(20) + 7) & ~7;
       const publishedEpochMs = frame.readUInt16LE(6) === baseHeader + 8 ? frame.readDoubleLE(baseHeader) : undefined;
-      this.onFrame({
-        kind: STREAM_KINDS.get(frame.readUInt16LE(4)), seq: frame.readUInt32LE(12), quantum: frame.readUInt32LE(16),
+      const kind = STREAM_KINDS.get(frame.readUInt16LE(4));
+      const copied = this.onFrame({
+        kind, seq: frame.readUInt32LE(12), quantum: frame.readUInt32LE(16),
         inputSeq: Number(frame.readBigUInt64LE(24)), loopId: frame.toString('utf8', STREAM_HEADER_BYTES, STREAM_HEADER_BYTES + frame.readUInt16LE(20)),
         bytes: new Uint8Array(frame.buffer, frame.byteOffset, frame.length), publishedEpochMs,
       });
+      if (this.reuseUnits && kind === 'unit' && frame.length <= MAX_REUSABLE_UNIT_BYTES && copied === true)
+        this.unitBuffer = frame;
     }
+  }
+  clearUnitBuffer() {
+    this.unitBuffer = null;
   }
   fail(why) {
     this.failed = why;
     this.frame = null;
     this.bytes = 0;
+    this.clearUnitBuffer();
     throw new Error('STATE_STREAM_INVALID: ' + why);
   }
 }
 const REHEARSAL_TIMING_PREFIX = 'RESSECTIONLAB_REHEARSAL_TIMING ';
 const REHEARSAL_TIMING_SCHEMA = 'resectionlab.rehearsal-timing.v1';
 const TIMED_SIDE_OPERATIONS = new Set(['saveCase', 'loadCase', 'anatomySavePackage', 'anatomyOpen']);
-const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','surgicalEpisode','episodeInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
+const OPERATIONS = new Set(['compareSurgicalAnatomy','prepareSurgicalEnvironment','openBoundSurgicalReplay','compareBoundSurgicalReplays','inspectNativeWallSource','closeNativeWallSource','importSurgicalScene','surgicalRehearsal','surgicalLiveLoop','liveInput','sandboxWorkingSite','surgicalEpisode','episodeInput','inspectMaterialSection','createSurgicalFixture','createRehearsal','inspectRehearsal','stepRehearsal','compareRehearsal','anatomySavePackage','anatomySaveView','anatomyComponents','anatomyAttachedVesselReview','anatomyVesselGapReview','anatomyGraph','anatomyCreate','anatomyReconstruct','anatomyPlan','anatomyRemoval','anatomySection','anatomyLocalAlignment','anatomyCtaArterialCoverage','anatomyOpen','anatomyView','anatomyEdit','anatomySample','anatomyRegister','anatomyImport','anatomyInspectIntake','anatomyImportBatch','anatomyPrepare','anatomyExport','ping', 'publicContactFamilyAvailability', 'executePublicContactFamilyEpisode', 'executePublicSurfaceContactEpisode', 'inspectDevelopmentEpisodeComparison', 'executeDevelopmentEpisode', 'executePersistentPassiveEpisode', 'evaluateDevelopmentEpisodeVascular', 'createSyntheticCase', 'loadCase', 'importNifti', 'importDisplaySeries', 'importDiagnosticLayer', 'importStructuralEvidence', 'saveCase', 'generateRoutes', 'generateNativeRoutes', 'inspectRefinement', 'inspectAxisPlanning', 'inspectObservedLandmarkUpdate', 'cancel', 'inspectEvidence', 'operativeSourceSurfaces', 'trainPatient', 'nativeTraining', 'listRuns', 'replayTraining', 'exportCandidate', 'shutdown']);
 
 function timingText(value) {
   return typeof value === 'string' && value.length <= 128 ? value : undefined;
 }
 
 class Sidecar extends EventEmitter {
-  constructor({ python, cwd, sourcePath, transferDir, executable, runDir, observedSourceRoot, prefixWorker, preparedPrefixCacheDirectory }) {
+  constructor({ python, cwd, sourcePath, transferDir, executable, runDir, observedSourceRoot, prefixWorker,
+    preparedPrefixCacheDirectory, forwardStream, restartLimit = 3, restartWindowMs = 60000 }) {
     super();
     this.assets = new AssetRegistry(transferDir);
     this.pending = new Map();
@@ -106,7 +122,8 @@ class Sidecar extends EventEmitter {
     this.streamAvailable = !executable && process.env.RESSECTIONLAB_STATE_STREAM !== '0';
     this.streamEnded = new Set();
     this.streamDeferred = new Map();
-    const env = { ...process.env, PYTHONUNBUFFERED: '1' };
+    this.forwardStream = forwardStream;
+    const env = { ...process.env, PYTHONUNBUFFERED: '1', PYTHONUTF8: '1' };
     delete env.PYTHONHOME;
     delete env.QT_PLUGIN_PATH;
     if (sourcePath) env.PYTHONPATH = sourcePath; else delete env.PYTHONPATH;
@@ -128,34 +145,64 @@ class Sidecar extends EventEmitter {
       args.push('--prefix-worker-role',prefixWorker.role,'--prefix-worker-source',prefixWorker.sourcePath,
         '--prefix-worker-sha256',prefixWorker.sourceSha256,'--prefix-worker-branch',prefixWorker.branchId);
     }
-    this.child = spawn(command, args, { cwd, env, stdio: this.streamAvailable ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], shell: false });
+    this.launch = { command, args, cwd, env };
+    // A stopped engine is started again by the next request: at most `restartLimit` times within `restartWindowMs`.
+    this.restartLimit = restartLimit; this.restartWindowMs = restartWindowMs; this.restarts = [];
+    this.start();
+  }
+
+  /** Spawns the engine process with this sidecar's configuration. Handlers of an earlier child are ignored once a newer one exists. */
+  start() {
+    const { command, args, cwd, env } = this.launch;
+    const child = this.child = spawn(command, args, { cwd, env, stdio: this.streamAvailable ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'], shell: false });
+    const live = () => child === this.child;
+    this.closed = false;
     if (this.streamAvailable) {
-      this.streamReader = new StreamFrameReader(frame => this.receiveFrame(frame));
-      this.child.stdio[3].on('data', chunk => {
-        try { this.streamReader.push(chunk); } catch (error) { this.failAll(error); this.child.kill('SIGTERM'); }
+      this.streamReader = new StreamFrameReader(frame => this.receiveFrame(frame), !!this.forwardStream);
+      child.stdio[3].on('data', chunk => {
+        if (!live()) return;
+        try { this.streamReader.push(chunk); } catch (error) { this.failAll(error); child.kill('SIGTERM'); }
       });
-      this.child.stdio[3].on('error', error => { if (!this.closed) this.failAll(error); });
+      child.stdio[3].on('error', error => { if (live() && !this.closed) this.failAll(error); });
     }
-    this.child.stdin.on('error', error => { if (!this.closed) this.failAll(error); });
-    this.child.stdout.setEncoding('utf8');
-    this.child.stdout.on('data', chunk => this.consume(chunk));
+    child.stdin.on('error', error => { if (live() && !this.closed) this.failAll(error); });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', chunk => { if (live()) this.consume(chunk); });
     if (this.rehearsalTiming) {
       this.diagnosticBuffer = '';
       this.diagnosticOverflow = false;
-      this.child.stderr.setEncoding('utf8');
-      this.child.stderr.on('data', chunk => this.consumeDiagnostics(chunk));
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', chunk => { if (live()) this.consumeDiagnostics(chunk); });
     } else {
-      this.child.stderr.on('data', chunk => this.emit('diagnostic', String(chunk).slice(0, 16000)));
+      child.stderr.on('data', chunk => { if (live()) this.emit('diagnostic', String(chunk).slice(0, 16000)); });
     }
-    this.child.on('error', error => this.failAll(error));
-    this.child.on('exit', (code, signal) => this.failAll(new Error(`Local research engine exited (${signal || code}); restart RessectionLab to retry.`)));
+    child.on('error', error => { if (live()) this.failAll(error); });
+    child.on('exit', (code, signal) => { if (live() && !this.closed) this.failAll(new Error(`The local research engine stopped (${signal || code}); work in flight was lost. It restarts on the next request.`)); });
+  }
+
+  /** Starts a fresh engine process after the last one stopped; refused (with the reason) when it keeps stopping. */
+  restart() {
+    const now = Date.now();
+    this.restarts = this.restarts.filter(at => now - at < this.restartWindowMs);
+    if (this.restarts.length >= this.restartLimit)
+      throw new Error(`The local research engine keeps stopping (${this.restarts.length} restarts within ${Math.round(this.restartWindowMs / 1000)} seconds); restart RessectionLab to retry.`);
+    this.restarts.push(now);
+    const old = this.child;
+    if (old && old.exitCode === null && old.signalCode === null) { try { old.kill('SIGKILL'); } catch { /* already gone */ } }
+    // Nothing of the earlier process is addressed again: its exposed assets, stream bookkeeping and the family catalogue it announced.
+    this.assets.clear();
+    for (const deferred of this.streamDeferred.values()) clearTimeout(deferred.timer);
+    this.streamDeferred.clear(); this.streamEnded.clear();
+    this.buffer = ''; this.bufferBytes = 0;
+    this.contactFamilyAvailability = undefined;
+    this.start();
   }
 
   request(op, args = {}, timeoutMs = 120000, lease = null) {
     const requestStartedNs = this.rehearsalTiming ? process.hrtime.bigint() : null;
     if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 100 || timeoutMs > surgicalTransportLimitMs(op,args)) return Promise.reject(new Error('Invalid operation time budget'));
     if (!OPERATIONS.has(op)) return Promise.reject(new Error('Unsupported research operation'));
-    if (this.closed || this.stopping) return Promise.reject(new Error('Local research engine is not running'));
+    if (this.stopping || this.closed && (op === 'cancel' || op === 'shutdown')) return Promise.reject(new Error('Local research engine is not running'));
     if (!args || typeof args !== 'object' || Array.isArray(args)) return Promise.reject(new Error('Operation arguments must be an object'));
     if (op === 'importDiagnosticLayer') {
       try { const {descriptorPath,...identity}=args; const checked=diagnosticRequest(identity);
@@ -212,11 +259,13 @@ class Sidecar extends EventEmitter {
     const message = JSON.stringify({ id, op, args, timeoutMs });
     const encodeRequest = encodingStartedNs === null ? undefined : Number(process.hrtime.bigint() - encodingStartedNs);
     if (Buffer.byteLength(message) > 1024 * 1024) return Promise.reject(new Error('Operation request is too large'));
+    if (this.closed) { try { this.restart(); } catch (error) { return Promise.reject(error); } }
     if (lease) lease.id = id;
     const ceilingMs = progressRenewalCeilingMs(op, args);
     return new Promise((resolve, reject) => {
       const expire = () => {
         this.pending.delete(id);
+        if (op === 'surgicalEpisode') this.streamReader?.clearUnitBuffer();
         this.child.stdin.write(JSON.stringify({ id: randomUUID(), op: 'cancel', args: { requestId: id } }) + '\n');
         reject(new Error(ceilingMs === null ? 'Operation exceeded its local time budget'
           : Date.now() >= renew.ceilingAt ? 'Verification exceeded its absolute local time ceiling'
@@ -321,7 +370,9 @@ class Sidecar extends EventEmitter {
       const deferred = this.streamDeferred.get(frame.loopId);
       if (deferred) { this.streamDeferred.delete(frame.loopId); clearTimeout(deferred.timer); deferred.run(); }
     }
-    this.emit('stream', frame);
+    const copied = this.forwardStream?.(frame);
+    const hasListeners = this.emit('stream', frame);
+    return !hasListeners && pending.op === 'surgicalEpisode' && copied === true;
   }
 
   async handle(message, transport = null) {
@@ -379,6 +430,7 @@ class Sidecar extends EventEmitter {
     const forwardEvent = timing ? Number(process.hrtime.bigint() - forwardStartedNs) : undefined;
     if (terminal) {
       clearTimeout(pending.timeout); this.pending.delete(message.id);
+      if (pending.op === 'surgicalEpisode') this.streamReader?.clearUnitBuffer();
       if (message.event === 'result') pending.resolve(message.result);
       else pending.reject(new Error(message.event === 'cancelled' ? 'Operation cancelled' : `${message.error?.code || 'ENGINE_ERROR'}: ${message.error?.message || 'Local research operation failed'}`));
     }
@@ -405,6 +457,7 @@ class Sidecar extends EventEmitter {
 
   failAll(error) {
     this.closed = true;
+    this.streamReader?.clearUnitBuffer();
     for (const pending of this.pending.values()) { clearTimeout(pending.timeout); pending.reject(error); }
     this.pending.clear();
     this.emit('event', { event: 'engineStopped', error: { code: 'ENGINE_STOPPED', message: error.message } });

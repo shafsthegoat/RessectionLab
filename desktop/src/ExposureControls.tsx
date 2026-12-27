@@ -1,13 +1,16 @@
 import {Fragment,useState} from 'react';
 import type {OperativeExposure, ExposureBodyName} from './operative-exposure-types';
 import type {Point3} from './viewer/coordinates';
+import type {SandboxStartInfo} from './sandbox';
 
 const bodyNames: ExposureBodyName[] = ['scalp', 'bone', 'dura'];
 const titles = {scalp: 'Scalp and galea', bone: 'Calvarial flap', dura: 'Dural flap'};
 const showPoint = (point: Point3) => point.map(value => Number(value.toFixed(1))).join(', ');
 const describe = (value: string) => value.replace(/[-_]/g, ' ');
 
-export function ExposureControls({exposure, draft, preparedEntry=false}: {
+export function ExposureControls({exposure, draft, preparedEntry=false, start=null}: {
+  /** The Sandbox start's own words: an intact head says what is planned and not done, never that it is open. */
+  start?: SandboxStartInfo | null;
   exposure: OperativeExposure;
   draft?: (point: Point3) => void;
   preparedEntry?: boolean;
@@ -27,10 +30,13 @@ export function ExposureControls({exposure, draft, preparedEntry=false}: {
     <header><h3>Operative exposure</h3>
       <span>{exposure.complete
         ? 'Closure complete'
+        : start?.kind==='intact'&&!prepared
+          ? start.label
         : prepared
           ? `Prepared exposure · assumed before rehearsal · ${prepared.openingActions} opening actions`
           : exposure.accessOpen ? 'Open surgical field' : 'Layered exposure'}</span>
     </header>
+    {start?.kind==='intact'&&!prepared&&start.planLine&&<p className="surgical-note" aria-label="Opening plan">{start.planLine}</p>}
     {prepared && <p className="surgical-note">
       Footprint: bone flap Ø {(2 * prepared.plannedOpening.boneRadiusMm).toFixed(1)} mm · dural opening Ø {(2 * prepared.duralOpening.radiusMm).toFixed(1)} mm
       {preparedEntry?<>{' '}· Opening and dura assumed from the reconstruction.<br/>UNKNOWN · tracts, function, {vascularLabel}</>:

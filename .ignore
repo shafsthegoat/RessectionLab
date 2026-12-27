@@ -1,0 +1,5 @@
+# Read by ripgrep and tools built on it, not by Git. Recorded evidence is not source: search it on purpose with
+# `rg --no-ignore PATTERN artifacts/<group>`.
+/artifacts/
+/manifests/experiments/
+/docs/sequential-cranial-desktop-manifest.json

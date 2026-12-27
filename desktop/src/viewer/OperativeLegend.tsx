@@ -2,20 +2,23 @@ import {useMemo} from 'react';
 import type {SurgicalView} from '../surgical-types';
 import type {Point3} from './coordinates';
 import {vesselSourceBoundaryColor} from './anatomySurfaceMaterial';
-import {operativeLegend,originalLabelLocation} from './operativeLegendData';
+import {cutFaceKey,operativeLegend,originalLabelLocation} from './operativeLegendData';
 import type {ViewerWorkspaceSettings} from './workspaceSettings';
 
 /** Layer keys and contour comparison. In the microscope view they fold into
  * one "Layers" disclosure so the operative image keeps the space; a picked
  * layer's inspection stays visible outside the fold. */
-export function OperativeLegend({scene,settings,cursor,picked,onPick,onSmooth,visible,sourceVolumeBoundary,collapsible,unknownVesselColor}:{
+export function OperativeLegend({scene,layers,settings,cursor,picked,onPick,onSmooth,visible,sourceVolumeBoundary,collapsible,unknownVesselColor}:{
   scene:SurgicalView['scene'];settings:ViewerWorkspaceSettings;cursor:Point3;
+  /** The case layers the surfaces are drawn from (the swatch takes each one's colour; a cut face's words take their provenance). */
+  layers?:Parameters<typeof operativeLegend>[2]&Parameters<typeof cutFaceKey>[1];
   picked:string|null;onPick:(name:string|null)=>void;onSmooth:(smooth:boolean)=>void;visible:Record<string,boolean>;
   sourceVolumeBoundary?:boolean;collapsible?:boolean;
   /** Source-surface vessel tubes without an artery or vein class: their drawn colour (the kind stays UNKNOWN). */
   unknownVesselColor?:string;
 }){
-  const rows=useMemo(()=>operativeLegend(scene,settings),[scene.sceneId,settings.layerColor,settings.operativeView,settings.microscope?.tissueStyle]);
+  const rows=useMemo(()=>operativeLegend(scene,settings,layers),[scene.sceneId,layers,settings.layerColor,settings.operativeView,settings.microscope?.tissueStyle]);
+  const cutFaces=useMemo(()=>cutFaceKey(scene.regions,layers),[scene.sceneId,layers]);
   const selected=rows.find(r=>r.name===picked);
   const primary=rows.filter(r=>r.target||r.isVessel||r===selected);
   const smooth=settings.smoothSurfaces!==false;
@@ -31,6 +34,10 @@ export function OperativeLegend({scene,settings,cursor,picked,onPick,onSmooth,vi
       <button aria-pressed={!smooth} onClick={()=>onSmooth(false)}>Source edges</button>
       <button aria-pressed={smooth} onClick={()=>onSmooth(true)}>Conditioned edges</button>
     </div>
+    {cutFaces.length>0&&<span className="operative-source-boundary-key operative-cut-face-key"
+      title="A cut leaves a face in the colour of the label the head model gives the tissue there. It does not say what was removed or whether tumour remains.">
+      Cut face colours, by model label:<br/>{cutFaces.map(face=><span key={face.tissue} data-cut-face={face.tissue}> <i aria-hidden="true" style={{background:face.color}}/>{face.words}</span>)}
+    </span>}
     {unknownVesselColor&&<span className="operative-source-boundary-key" title="Vessel model tubes the head model does not class as artery or vein">
       <i aria-hidden="true" style={{background:unknownVesselColor}}/>Vessel · kind UNKNOWN
     </span>}

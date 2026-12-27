@@ -38,6 +38,48 @@ Injury scenes always run the Python reference substep. The resident C++ simulato
 
 Constants and provenance: contusion threshold 0.05 N·s, laceration travel 1.5 mm, default force 1 N; reward weights per 1000 mm³ contused 1, lacerated 4, per vessel cell 0.05, per avulsion 0.5. All are assumed research values chosen to make unsafe motion visible. None comes from a measured tissue tolerance. Limits: whole-voxel injury with no oedema, swelling, delayed haemorrhage, delayed deficit or functional outcome. Contusion is a dose ledger, not a mechanical damage law.
 
+### Closed intracranial access and its footprint
+
+Before access is open (scalp and dura reflected to 90 degrees, bone parked), an intracranial or cutting tool whose tip is
+more than 0.5 mm below the dural plane is refused with `OPERATIVE_INTRACRANIAL_ACCESS_CLOSED`
+(`surgical_operative_exposure.closed_access_depth`, also the world clock's access check). On a curved head the scalp
+beyond the craniotomy lies below that plane, so a scene may bound the test to `accessDepthFootprintMm` (the host builder
+declares the bone-flap radius plus 2 mm). The footprint is centred on the dura's rest centre. The opt-in
+`accessFootprintRevision: 1`, declared in the operative exposure with `accessFootprintCenterMm`, centres it on the
+planned craniotomy axis instead (along the dural outward) with the same radius and depth rule. The intact host start
+declares it at the entry column the bone flap is cut around: on PTNT_9458 corridor 1 the dura's rest centre is 5.0 mm
+off that axis, so 168 of the 1,286 scalp seam edges outside the flap fell inside the old footprint and the scalpel was
+refused there. Scenes without the key are unchanged (the first 80 actions of the recorded glioma walkthrough, its scalp
+incision, replay with every id equal). The prepared-exposure start opens with access already open and does not declare it.
+
+### A carried sheet against the anatomy, and the authored fold
+
+A held scalp or dural flap moves only if every sample of its sweep, a third of a cell apart at its farthest cell, lands
+on cells it owns or on free space, inside the grid and clear of the bone rest (`OPERATIVE_CARRIED_BODY_COLLISION`,
+`…_OUTSIDE_GRID`; then the hands, jaws and placed objects). There is no tolerance: a flap cannot pass through retained
+tissue. `surgical_operative_exposure.fold_sweep_refusal` applies the same sample test (`_check_carried_sample`, shared
+with the carry) to a sheet's whole fold about its authored hinge with no hand taking part. It is read-only and serves
+authoring: the intact opening keeps a scalp or dural hinge only when that sweep is admitted to the retaining-stay angle
+(see the *Intact start* paragraph of the [desktop workflow](desktop-workflow.md)).
+
+### Procedural gates lifted: `exposureGateRevision: 1`
+
+A configure action `{'operation': 'configure', 'exposureGateRevision': 1}` (operative scenes only; recorded in the state,
+so states without it replay unchanged) lifts the exposure's procedural gates and keeps its physical ones
+(`surgical_operative_exposure.free_operation`). Lifted: the dural scissors' `OPERATIVE_DURA_COVERED` (bone not yet
+parked), the bone cutters' `OPERATIVE_SKULL_COVERED` (scalp short of 90 degrees), the drill's port-only work (it removes
+any bone its burr meets), the guarded cutter's authored corridor and port (`OPERATIVE_BONE_OUTSIDE_AUTHORED_CUT`; it
+cuts bone it meets next to bone already removed, else `OPERATIVE_PILOT_REQUIRED`), the closure order on a grasp
+(`OPERATIVE_REPLACE_BONE_BEFORE_SCALP`, `…_CLOSE_DURA_BEFORE_REPLACEMENT`, `…_REMOVE_COUNTED_COTTONOID`), the stay a
+released sheet required (`OPERATIVE_REFLECTED_SHEET_REQUIRES_STAY`: past upright it rests where it is put; short of it
+it falls back onto its bed if the carry's sweep test admits the way back), the closed-access depth rule and the
+intracranial tools' access stage (`OPERATIVE_INTRACRANIAL_ACCESS_CLOSED`), and, in `integrated_rehearsal.setup_blockers`,
+the dural opening before the tissue patch may be declared. Kept: every collision (tip, shaft, carried body, objects),
+material compatibility (`OPERATIVE_DEEP_INSTRUMENT_ON_CRANIAL_LAYER`, `UNSUPPORTED_MATERIAL`), a body still attached by
+uncut seams, the drive and feed laws of the cutters, the jaws-closed rule of scissors and forceps, the traction limit,
+the bone flap's need of a support to be released, the injury booking and the blunt-contact law. The intact Sandbox
+start declares it.
+
 ## Persistence and explicit missing evidence
 
 `snapshot().protectionContract` contains the exact annotation cells, source binding, provenance, review status, required identities, clearance, and `GuardConfig`. A content digest binds that contract into the engine state identity. `SurgicalEngine.restore(scene, record)` reconstructs and verifies it before replay; changing or omitting it cannot silently reproduce the saved guarded identity. The contract travels inside the native archive, so it does not depend on an external JSON/NPZ file remaining available.

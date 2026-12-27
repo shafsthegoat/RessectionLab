@@ -1,6 +1,28 @@
 import type {SurgicalView} from '../surgical-types';
 import {bodyIsDisplaced} from './exposureAnatomy.ts';
 
+/** Native removals usually insert a few cells before a long unchanged
+ * exposure list. Preserve every occurrence, including overlapping bodies.
+ * Only skip restoration if deleting one span gives exactly the old list. */
+export function nativeScanEdit(cells:ArrayLike<number>,count:number,previous?:Uint32Array) {
+  const copy=new Uint32Array(cells.length);
+  let size=0;
+  for(let i=0;i<cells.length;i++){
+    const id=cells[i]>>>0;
+    if(id<count)copy[size++]=id;
+  }
+  const next=copy.subarray(0,size);
+  if(previous&&size>=previous.length){
+    let first=0;
+    while(first<previous.length&&next[first]===previous[first])first++;
+    const extra=size-previous.length;
+    let tail=first;
+    while(tail<previous.length&&next[tail+extra]===previous[tail])tail++;
+    if(tail===previous.length)return {next,restore:false,empty:next.subarray(first,first+extra)};
+  }
+  return {next,restore:true,empty:next};
+}
+
 /** Source cells the displayed scan volume leaves empty: accepted removal and
  * declared operative bodies (scalp, bone, dura) that have left their bed.
  * Display only; the engine's counts and the source grid are unchanged. */

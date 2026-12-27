@@ -1,0 +1,338 @@
+// What the Sandbox panel shows and hides, rendered from the production components with a fake controller. The
+// Rehearse panel with the flag off is the one the other disclosure tests already pin.
+import test,{before,after} from 'node:test';
+import assert from 'node:assert/strict';
+import * as React from 'react';
+import {mkdtemp,mkdir,rm} from 'node:fs/promises';
+import {createServer} from 'vite';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+let server,cache,Panel,Controls,Tray,Steering;
+before(async()=>{
+  const output=fileURLToPath(new URL('../../testcases/outputs/sandbox-20261213/m1a/',import.meta.url));await mkdir(output,{recursive:true});cache=await mkdtemp(path.join(output,'test-vite-'));
+  server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
+  ({SurgicalPanel:Panel}=await server.ssrLoadModule('/src/SurgicalPanel.tsx'));
+  ({SandboxControls:Controls,ToolTray:Tray}=await server.ssrLoadModule('/src/SandboxControls.tsx'));
+  ({LiveManipulation:Steering}=await server.ssrLoadModule('/src/LiveManipulation.tsx'));
+});
+after(async()=>{await server?.close();if(cache)await rm(cache,{recursive:true,force:true});});
+function* walk(node,parents=[]){if(Array.isArray(node)){for(const child of node)yield*walk(child,parents);}else if(node?.props){yield {node,parents};yield*walk(node.props.children,[...parents,node]);}}
+const nodes=tree=>[...walk(tree)].map(x=>x.node);
+const text=node=>Array.isArray(node)?node.map(text).join(''):node?.props?text(node.props.children):typeof node==='string'||typeof node==='number'?String(node):'';
+const find=(tree,type,label)=>nodes(tree).find(n=>n.type===type&&(n.props['aria-label']===label||text(n)===label));
+const named=(tree,name)=>nodes(tree).find(n=>n.type?.name===name);
+const byText=(tree,type,label)=>nodes(tree).find(n=>n.type===type&&text(n).trim()===label);
+
+function controller(sandbox={},slots={}){
+  const calls=[],hand={position:[0,0,-5],quaternion:[0,0,0,1],parameters:{},instrument:'cusa',inserted:false,active:false,grip:[]};
+  const view={stateId:'accepted',steppingModelV1:{revision:3,worldClockHz:40},
+    scene:{sceneId:'scene',shape:[2,2,2],resolutionMm:[1,1,1],affine:[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],regions:[],approximations:[],environment:{target:{initialVolumeMm3:10}}},
+    catalog:[{id:'cusa',name:'CUSA / ultrasonic aspirator',category:'Removal',effect:'remove',materials:[],radiusMm:1.5},{id:'bipolar_forceps',name:'Bipolar forceps',category:'Energy',effect:'coagulate',materials:[],radiusMm:1},
+      {id:'brain_retractor',name:'Brain retractor',category:'Manipulation',effect:'retract',materials:[],radiusMm:3},{id:'tumor_forceps',name:'Tumor forceps',category:'Manipulation',effect:'grasp',materials:[],radiusMm:1.5}],
+    slots:{left:{...hand,instrument:'bipolar_forceps',...slots.left},right:{...hand,...slots.right}},metrics:{elapsedSeconds:0,targetRemovedMm3:0,nonTargetRemovedMm3:0},
+    removed:[],moved:[],cuts:[],contact:[],thermal:{},fluid:{},history:[],
+    operativeExposureV1:undefined};
+  const result={caseHash:'case',branchId:'episode',branches:[{id:'episode',steps:3}],position:3,view,outcome:null,
+    practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:3,stateId:'start',checkpointSeal:'seal'}}};
+  return {view,result,calls,preview:null,slot:'right',pose:hand,path:[],parameters:{},pending:false,mode:'navigate',playbackVersion:0,error:null,
+    episodeAvailable:true,episode:{episodeId:'episode',message:null,behind:false,last:null,paused:false,simulatedS:4.25},
+    sandbox:{active:true,mode:'operate',baselineRetained:true,pausing:false,resetting:false,ending:false,intent:'run',
+      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},clockS:4.25,toolChanges:{},handNote:()=>null,stoppedOn:()=>null,workingSpaceAt:()=>null,spaceAskable:()=>false,nextNoteFadeMs:()=>null,applying:()=>false,
+      chooseTool:(slot,id)=>calls.push(['tool',slot,id]),
+      setMode:m=>calls.push('mode:'+m),exchange:(slot,id)=>calls.push(['exchange',slot,id]),pause:()=>calls.push('pause'),resume:()=>calls.push('resume'),
+      reset:()=>calls.push('reset'),end:()=>calls.push('end'),leave:()=>calls.push('leave'),begin:()=>{},startIdle:()=>true,practiceResumed:()=>false,...sandbox},
+    run:async()=>true,cancel(){},pauseFullCase(){},stopPlayback(){},startPlayback:()=>true,setMode(){},setPose(){},selectSlot:s=>calls.push('select:'+s),
+    setParameters(){},clearPreview(){},action:()=>({}),create(){},runEpisodeControl:goal=>calls.push(['goal',goal]),setPlaybackDisplay(){},episodeHand:()=>null};
+}
+function withHooks(states,fn){
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  const queue=[...states];
+  internals.H={useLayoutEffect:()=>{},useMemo:fn=>fn(),useRef:value=>({current:value}),useState:value=>[queue.length?queue.shift():typeof value==='function'?value():value,()=>{}],useEffect:()=>{}};
+  try{return fn();}finally{internals.H=previous;}
+}
+const panel=(c,props={})=>withHooks([],()=>Panel({c,available:true,onFixture(){},...props}));
+const controls=(c,states=[])=>withHooks(states,()=>Controls({c,blocked:false,params:{}}));
+const trayOf=(c,props={})=>{const el=named(controls(c),'ToolTray');return withHooks([],()=>Tray({...el.props,...props}));};
+
+test('the Sandbox panel keeps hands, steering, exposure and view controls and drops the procedure controls',()=>{
+  const c=controller(),tree=panel(c,{sandbox:true,preparedEntry:true});
+  const root=find(tree,'section','Surgical instrument toolbox');
+  assert.equal(root.props['data-sandbox'],'');
+  assert.ok(named(tree,'SandboxControls'));
+  for(const label of ['Replay controls','Manual instrument actions','Current rehearsal state','Instrument practice'])
+    assert.equal(find(tree,'section',label),undefined,label);
+  const all=text(tree);
+  for(const gone of ['Place tool','Move tool','Apply tool','Activate tool','Observe interval','Release tool','Jog and commit','Practice from this verified state','Resume saved state','Stepping law','Saved state'])
+    assert.ok(!all.includes(gone),gone);
+  assert.ok(!named(tree,'ResectionAssessmentPanel')&&!named(tree,'WalkthroughCue')&&!named(tree,'CranialPracticeTask')&&!named(tree,'PracticeControls'));
+  assert.ok(nodes(tree).some(n=>n.type==='summary'&&text(n)==='Tool settings'),'collapsed tool settings');
+  assert.ok(nodes(tree).some(n=>n.type==='summary'&&text(n)==='Source and model details'),'collapsed source and model details');
+  assert.ok(nodes(tree).some(n=>n.type==='summary'&&text(n)==='Field and anatomy display'));
+  for(const detail of nodes(tree).filter(n=>n.type==='details'))assert.equal(detail.props.open,undefined,'every disclosure starts closed');
+});
+
+test('the Sandbox panel with the flag off is the Rehearse panel',()=>{
+  const c=controller(),tree=panel(c,{preparedEntry:true});
+  assert.ok(find(tree,'section','Replay controls')||nodes(tree).some(n=>n.props?.['aria-label']==='Replay controls'||n.type==='details'&&text(n.props.children?.[0])==='Replay details'));
+  assert.ok(!named(tree,'SandboxControls'));
+  assert.ok(named(tree,'PracticeControls'));
+});
+
+test('a missing prepared state shows the opening notice, never an invented panel',()=>{
+  const c=controller();c.view=null;c.result=null;c.pending=true;
+  const tree=panel(c,{sandbox:true});
+  assert.match(text(tree),/Opening the prepared field/);
+  assert.ok(!named(tree,'SandboxControls'));
+});
+
+test('status, Pause and Reset follow the engine state; Operate arms steering only while running',()=>{
+  let tree=controls(controller());
+  const section=find(tree,'section','Sandbox controls');
+  assert.equal(section.props['data-sandbox-run'],'running');
+  assert.equal(section.props['data-sandbox-mode'],'operate');
+  assert.match(text(nodes(tree).find(n=>n.props?.className==='sandbox-status')),/Running · real time · 4\.2 s simulated/);
+  assert.doesNotMatch(text(nodes(tree).find(n=>n.props?.className==='sandbox-status')),/Accepted|Contact limit|refused/i,'the status line carries no outcome words');
+  assert.ok(find(tree,'button','Pause')&&!find(tree,'button','Resume'));
+  assert.equal(named(tree,'LiveManipulation').props.armed,true);
+  tree=controls(controller({status:{run:'paused',text:'Paused',clock:'4.2 s simulated'}}));
+  assert.ok(find(tree,'button','Resume')&&!find(tree,'button','Pause'));
+  assert.equal(named(tree,'LiveManipulation').props.armed,false,'a paused Sandbox sends no tool input');
+  tree=controls(controller({mode:'navigate'}));
+  assert.equal(named(tree,'LiveManipulation').props.armed,false,'Navigate sends no tool input');
+  assert.match(text(tree),/Navigate: drag orbits the camera/);
+  assert.equal(byText(tree,'button','Operate').props['aria-pressed'],false);
+  assert.equal(byText(tree,'button','Navigate').props['aria-pressed'],true);
+  tree=controls(controller({resetting:true,status:{run:'resetting',text:'Resetting',clock:null}}));
+  assert.equal(find(tree,'button','Reset').props.disabled,true);
+  assert.equal(named(tree,'LiveManipulation').props.armed,false);
+});
+
+test('Reset asks first with the declared sentence and acts only on its own confirmation',()=>{
+  const c=controller();
+  let tree=controls(c);
+  assert.ok(!nodes(tree).some(n=>n.props?.role==='alert'&&text(n).includes('Reset discards')));
+  nodes(tree).find(n=>n.type==='button'&&n.props['aria-label']==='Reset').props.onClick();   // asks (state is not re-rendered here)
+  assert.deepEqual(c.calls,[],'the first click resets nothing');
+  tree=controls(c,[true]);
+  const ask=nodes(tree).find(n=>n.props?.role==='alert'&&text(n).includes('Reset discards'));
+  assert.ok(ask);
+  assert.match(text(ask),/Reset discards everything done in this Sandbox session\./);
+  nodes(ask).find(n=>n.type==='button'&&n.props['aria-label']==='Confirm reset').props.onClick();
+  assert.deepEqual(c.calls,['reset']);
+  tree=controls(controller({baselineRetained:false}));
+  assert.equal(find(tree,'button','Reset').props.disabled,true,'no retained start, no reset');
+});
+
+test('each hand card shows its tool, its state, a Withdraw button and no native selector',()=>{
+  const c=controller({},{left:{inserted:true,active:true},right:{}});
+  const tree=controls(c);
+  assert.ok(!nodes(tree).some(n=>n.type==='select'),'no native select in the Sandbox');
+  assert.equal(find(tree,'button','Withdraw left hand').props.disabled,false);
+  assert.equal(find(tree,'button','Withdraw right hand').props.disabled,true,'a withdrawn hand has nothing to withdraw');
+  find(tree,'button','Withdraw left hand').props.onClick();
+  assert.deepEqual(c.calls.at(-1),['goal',{kind:'withdraw',slot:'left'}]);
+});
+
+test('the tool tray lists the episode catalogue by category for the selected hand and one click changes the tool',()=>{
+  const c=controller();
+  const tray=trayOf(c);
+  assert.equal(tray.props['aria-label'],'Right hand tools');
+  const groups=nodes(tray).filter(n=>n.props?.role==='group'&&n.type==='div'&&n.props.className==='sandbox-tray-group').map(g=>g.props['aria-label']);
+  assert.deepEqual(groups,['Removal','Manipulation','Energy'],'groups follow the tray order of the catalogue categories');
+  const tools=nodes(tray).filter(n=>n.type==='button').map(b=>b.props['aria-label']);
+  assert.deepEqual(tools,['CUSA / ultrasonic aspirator','Brain retractor','Tumor forceps','Bipolar forceps']);
+  const current=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='CUSA / ultrasonic aspirator');
+  assert.equal(current.props['aria-pressed'],true);
+  assert.match(current.props.className,/is-current/);
+  assert.equal(nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps').props['aria-pressed'],false);
+  const bipolar=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps');
+  bipolar.props.onClick();
+  assert.deepEqual(c.calls.at(-1),['tool','right','bipolar_forceps']);
+  // the other hand's tray follows the selection
+  const left=controller();left.slot='left';
+  assert.equal(trayOf(left).props['aria-label'],'Left hand tools');
+});
+
+test('a native tray click runs the current hand command even when the buttons were reused',()=>{
+  const c=controller({native:true}),ref={current:c.sandbox.chooseTool};
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  let memo,prior;
+  internals.H={useRef:()=>ref,useLayoutEffect:fn=>fn(),useMemo:(fn,deps)=>{
+    if(!prior||deps.some((v,i)=>!Object.is(v,prior[i])))memo=fn();
+    prior=deps;return memo;
+  }};
+  try{
+    const button=()=>find(Tray({c,slot:c.slot,disabled:false,reason:null}),'button','Bipolar forceps');
+    const first=button();
+    c.sandbox.chooseTool=(slot,id)=>c.calls.push(['updated',slot,id]);
+    assert.equal(button(),first);
+    first.props.onClick();
+    assert.deepEqual(c.calls,[['updated','right','bipolar_forceps']]);
+    c.view.slots.right.instrument='bipolar_forceps';
+    assert.equal(button().props['aria-pressed'],true);
+  }finally{internals.H=previous;}
+});
+
+test('while paused or changing the tray says why it is off; a missing stream is stated, not hidden',()=>{
+  let c=controller({status:{run:'paused',text:'Paused',clock:null}});
+  let tray=trayOf(c);
+  let bipolar=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps');
+  assert.equal(bipolar.props.disabled,true);
+  assert.match(bipolar.props.title,/Resume to change tools/);
+  const current=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='CUSA / ultrasonic aspirator');
+  assert.equal(current.props.disabled,false,'the current tool stays readable');
+  c=controller({toolChanges:{right:{stage:'withdrawing',to:'bipolar_forceps',message:null}}});
+  let tree=controls(c);
+  assert.equal(text(find(tree,'small','Right hand progress')),'Withdrawing…');
+  assert.equal(named(tree,'ToolTray').props.disabled,true,'one change at a time');
+  assert.equal(named(tree,'LiveManipulation').props.armed,false,'a hand changing tool is not steered');
+  assert.equal(text(find(trayOf(c),'p','Right hand tool change')),'Withdrawing…');
+  tree=controls(controller({toolChanges:{right:{stage:null,to:'bipolar_forceps',message:'Release the held tissue first (press G), then choose the tool.'}}}));
+  assert.match(text(find(tree,'small','Right hand tool change stopped')),/Release the held tissue first/);
+  c=controller();c.episodeAvailable=false;
+  tree=controls(c);
+  assert.match(text(tree),/binary state stream/);
+  assert.equal(find(tree,'button','Pause').props.disabled,true);
+  const old=controller();old.view.steppingModelV1={revision:2};
+  assert.match(text(controls(old)),/does not declare the persistent episode/);
+});
+
+test('a hand card shows what it holds and its last effect, and the effect text replaces nothing on the status line',()=>{
+  const c=controller({handNote:slot=>slot==='right'?{text:'Removed tissue.',tone:'effect',at:1}:null},{right:{instrument:'brain_retractor'}});
+  c.view.episodeDisplay={hands:{left:{grip:false,held:false},right:{grip:false,held:true,contact:false,contactLimited:false,outcomeClass:null}}};
+  const tree=controls(c);
+  assert.match(text(find(tree,'small','Right hand holding')),/^Holding tissue$/);
+  assert.equal(find(tree,'small','Left hand holding'),undefined);
+  assert.equal(text(find(tree,'small','Right hand last effect')),'Removed tissue.');
+  assert.equal(find(tree,'small','Left hand last effect'),undefined);
+});
+
+test('a hold taken or let go in place is on the card with the accepted pose, before any new field view',()=>{
+  const c=controller({native:true},{right:{instrument:'brain_retractor',inserted:true}}),drawn=held=>{c.view.episodeDisplay={episodeId:'episode',hands:{right:{grip:false,held,contact:true,contactLimited:false,outcomeClass:null}}};};
+  const card=held=>find(controls(c,[false,0,{loopId:'episode',quantum:17,inputSeq:9,slots:{right:{instrument:'brain_retractor',inserted:true,active:false,grip:false,held}}}]),'small','Right hand holding');
+  drawn(false);
+  assert.match(text(card(true)),/^Holding tissue/);
+  drawn(true);
+  assert.equal(card(false),undefined);
+});
+
+test('Rehearse is unchanged with the Sandbox off: the panel keeps its native controls',()=>{
+  const c=controller(),tree=panel(c,{preparedEntry:true});
+  assert.ok(!named(tree,'SandboxControls'));
+  assert.ok(named(tree,'PracticeControls'));
+});
+
+test('each hand card has a Bring button (F) that asks for the working point; the selected hand shows its depth line; a grip that took nothing says so',()=>{
+  const c=controller({bring:(slot,point)=>c.calls.push(['bring',slot,point]),handState:()=>null},{right:{instrument:'frazier_suction',inserted:true,active:true}});
+  c.view.catalog.push({id:'frazier_suction',name:'Frazier suction',category:'Fluid',effect:'suction',materials:[],radiusMm:1});
+  c.view.episodeDisplay={hands:{left:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null},right:{grip:false,held:false,contact:false,contactLimited:false,outcomeClass:null}}};
+  c.view.physics={suctionTractionV1:{enabled:true,profile:{schema:'resectionlab.suction-traction.v2'}}};
+  const cue={cue:{state:'above',text:'3.0 mm above the surface',words:'3.0 mm above the surface',atLimit:false,mm:3},tip:null,material:null};
+  const tree=controls(c,[false,0,null,cue]);
+  const bring=find(tree,'button','Bring right hand to the working point');
+  assert.ok(bring,'a Bring button on the right hand card');assert.ok(find(tree,'button','Bring left hand to the working point'));
+  assert.equal(bring.props.disabled,false);
+  const had=globalThis.document;globalThis.document={querySelector:()=>null,elementFromPoint:()=>null,querySelectorAll:()=>[]};const hadRaf=globalThis.requestAnimationFrame;globalThis.requestAnimationFrame=()=>0;
+  try{bring.props.onClick();}finally{if(had===undefined)delete globalThis.document;else globalThis.document=had;if(hadRaf===undefined)delete globalThis.requestAnimationFrame;else globalThis.requestAnimationFrame=hadRaf;}
+  assert.deepEqual(c.calls.at(-1),['bring','right',null],'no pointer over the field: the hand\'s own rules choose the point');
+  assert.equal(text(find(tree,'small','Right hand depth')),'3.0 mm above the surface','the selected hand shows its depth');
+  assert.equal(find(tree,'small','Left hand depth'),undefined,'the other hand shows none');
+  assert.equal(find(tree,'small','Right hand depth').props['data-depth-state'],'above');
+  assert.equal(text(find(tree,'small','Right hand holding')),'Suction on · nothing gripped');
+  assert.equal(find(tree,'small','Left hand holding'),undefined);
+  const busy=controller({bring(){},toolChanges:{right:{stage:'moving',to:'',message:null}}});
+  busy.view.slots.right.inserted=true;
+  assert.equal(text(find(controls(busy),'small','Right hand progress')),'Bringing it to the working point…','the bring says each step on the card');
+});
+
+test('a card offers the working space of a resting tool the engine has named nothing against, and not of one switched on',()=>{
+  const asked=[],port={handState:()=>null,spaceAskable:slot=>slot==='right',measureSpace:async slot=>{asked.push(slot);}};
+  const offer=(more={},active=false)=>find(controls(controller({...port,...more},{right:{instrument:'cusa',inserted:true,active}})),'button','Right hand measure working space');
+  const button=offer();assert.equal(text(button),'Measure working space');button.props.onClick();assert.deepEqual(asked,['right']);
+  assert.equal(offer({spaceAskable:()=>false}),undefined,'moving, or a tool being changed');
+  assert.equal(offer({},true),undefined,'switched on');
+});
+
+test('a card says its tool is active while Space applies it, though the engine latches no activation',()=>{
+  const out={right:{instrument:'cusa',inserted:true,active:false}},state=tree=>nodes(tree).filter(n=>n.type==='small'&&n.props.className==='sandbox-hand-state').map(text);
+  assert.deepEqual(state(controls(controller({handState:()=>null},out))),['Withdrawn','Inserted · inactive']);
+  assert.deepEqual(state(controls(controller({handState:()=>null,applying:slot=>slot==='right'},out))),['Withdrawn','Inserted · active']);
+});
+
+test('a retained native grip keeps the jaws closed while steering until release',()=>{
+  const c=controller({native:true,handState:()=>null},{right:{instrument:'tumor_forceps',inserted:true}});
+  const hands={right:{grip:true,held:true}};
+  c.view.episodeDisplay={episodeId:'episode',hands};
+  const params={jawOpeningMm:2,gripForceN:.5};
+  const render=(pose=null)=>withHooks([false,0,pose],()=>Controls({c,blocked:false,params}));
+  const steering=pose=>named(render(pose),'LiveManipulation').props.params;
+  assert.deepEqual(steering(),{jawOpeningMm:0,gripForceN:.5});
+  assert.equal(text(find(render(),'small','Right hand holding')),'Jaws gripping');
+  const released={loopId:'episode',slots:{right:{instrument:'tumor_forceps',inserted:true,grip:false}}};
+  assert.equal(steering(released).jawOpeningMm,2);
+  hands.right.grip=false;
+  assert.equal(steering().jawOpeningMm,2);
+  assert.equal(params.jawOpeningMm,2);
+});
+
+test('only the current native episode can replace the displayed mounted tool and stamp its card',()=>{
+  const c=controller(),pose={loopId:'native',quantum:17,inputSeq:9,slots:{right:{instrument:'brain_retractor',inserted:true,active:false}}};
+  const card=()=>nodes(controls(c,[false,0,pose])).find(n=>n.props['data-hand']==='right');
+  c.view.episodeDisplay={episodeId:'native',hands:{}};
+  assert.equal(card().props['data-engine'],undefined);
+  assert.ok(byText(card(),'span','CUSA / ultrasonic aspirator'));
+  c.view.nativeWorldV1={};
+  const current=card();
+  assert.ok(byText(current,'span','Brain retractor'));
+  assert.deepEqual(['engine','revision','sequence'].map(k=>current.props['data-'+k]),['native',17,9]);
+  c.view.episodeDisplay.episodeId='after-reset';
+  assert.equal(card().props['data-engine'],undefined);
+  assert.ok(byText(card(),'span','CUSA / ultrasonic aspirator'));
+});
+
+test('native cards can show their accepted hand while the first wall installs after Reset',()=>{
+  const handState=slot=>({instrument:'brain_retractor',inserted:true,active:false,
+    engine:{id:slot==='left'?'retired':'episode',revision:8,inputSeq:6}});
+  for(const native of [true,false]){
+    const c=controller({native,handState}),tree=controls(c);
+    const card=name=>nodes(tree).find(n=>n.props['data-hand']===name);
+    assert.equal(card('left').props['data-engine'],undefined);
+    assert.equal(card('right').props['data-engine'],native?'episode':undefined);
+    if(native){
+      assert.equal(card('right').props['data-revision'],8);
+      assert.equal(card('right').props['data-sequence'],6);
+      assert.equal(card('right').props['data-instrument'],'brain_retractor');
+    }
+  }
+});
+
+/** Mounts the steering with a fake field and pad, holds Q (a requested roll) and returns what the viewer and the panel were given. */
+function roll(armed){
+  const sent=[],previews=[],states=[],refs=[],effects=[];let state=0,ref=0;
+  const element=()=>Object.assign(new EventTarget(),{dataset:{},focus(){},getAttribute:()=>null,setAttribute(){},removeAttribute(){},
+    getBoundingClientRect:()=>({left:0,top:0,right:800,bottom:600,width:800,height:600})});
+  const viewport=element(),pad=element();
+  viewport.dataset.steerProjection=JSON.stringify({position:[0,0,100],target:[0,0,0],up:[0,1,0],verticalFovDeg:30,heightPx:600});
+  const globals={document:Object.assign(new EventTarget(),{hidden:false,querySelector:()=>viewport}),window:new EventTarget(),requestAnimationFrame:()=>1,cancelAnimationFrame(){}};
+  const before=Object.fromEntries(Object.keys(globals).map(name=>[name,globalThis[name]]));Object.assign(globalThis,globals);
+  const c=controller({native:true},{right:{inserted:true}});
+  Object.assign(c,{setLivePose:pose=>previews.push(pose),runLiveLoop:intent=>{sent.push(intent);return new Promise(()=>{});},liveInput:()=>true});
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  const render=()=>{state=0;ref=0;internals.H={
+    useState:initial=>{const i=state++;if(!(i in states))states[i]=i===0&&armed===undefined?true:initial;return [states[i],value=>{states[i]=value;}];},
+    useRef:initial=>refs[ref++]??=({current:initial}),useEffect:effect=>effects.push(effect)};
+    try{return Steering({c,blocked:false,params:{},armed});}finally{internals.H=previous;}};
+  let cleanup;
+  try{
+    nodes(render()).find(n=>n.props['aria-label']==='Manipulation pad').props.ref.current=pad;
+    cleanup=effects[0]();
+    pad.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{code:'KeyQ',repeat:false}));
+    const tree=render();
+    return {sent:sent.length,previews:previews.filter(Boolean).length,line:nodes(tree).some(n=>n.type==='p'&&text(n).startsWith('Requested tip'))};
+  }finally{cleanup?.();Object.assign(globalThis,before);}
+}
+
+test('the requested pose is previewed in Rehearse\'s live steering and not in the Sandbox, which sends the same input',()=>{
+  assert.deepEqual(roll(undefined),{sent:1,previews:1,line:true});
+  assert.deepEqual(roll(true),{sent:1,previews:0,line:false});
+});

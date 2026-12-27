@@ -489,6 +489,7 @@ export interface ResectionApi extends TrainingApi {
   inspectMaterialSection?: import("./surgical-types").SurgicalApi["inspectMaterialSection"];
   surgicalLiveLoop?: import("./surgical-types").SurgicalApi["surgicalLiveLoop"];
   liveInput?: import("./surgical-types").SurgicalApi["liveInput"];
+  sandboxWorkingSite?: import("./surgical-types").SurgicalApi["sandboxWorkingSite"];
   onStream?: import("./surgical-types").SurgicalApi["onStream"];
   surgicalEpisode?: import("./surgical-types").SurgicalApi["surgicalEpisode"];
   episodeInput?: import("./surgical-types").SurgicalApi["episodeInput"];
@@ -497,6 +498,19 @@ export interface ResectionApi extends TrainingApi {
   finishFrozenCusa?(args:{admissionId:string;accepted:boolean}):Promise<boolean>;
   cancelFrozenCusa?():Promise<boolean>;
   workspaceInstalled?(args:{caseHash:string;caseId:string}):Promise<boolean>;
+  /** Sandbox: the app was started with `--sandbox`; a prepared start opened at launch lands in the Sandbox. */
+  sandboxLaunch?:boolean;
+  viewerReferencePaths?: readonly string[];
+  /** Sandbox work never marks the workspace unsaved: the main process stops asking "Unsaved rehearsal" while it is on. */
+  setSandboxActive?(active:boolean):Promise<boolean>;
+  /** Open the current prepared case again (a fresh resume), without the Rehearse state it held. */
+  /** The other Sandbox worlds of the open start's patient (siblings with a `prepared-start.json` receipt), or null. */
+  sandboxWorlds?(args:{caseHash:string}):Promise<{current:'intact'|'prepared';siblings:('intact'|'prepared')[]}|null>;
+  /** Open a sibling world's start for the Sandbox (the renderer ended the session first). */
+  sandboxSwitchWorld?(args:{caseHash:string;world:'intact'|'prepared'}):Promise<CasePayload|null>;
+  sandboxReopen?(args:{caseHash:string;discardUnsaved?:boolean}):Promise<CasePayload|null>;
+  /** The workspace holds the user's own unsaved rehearsal work (an automatic resume of a prepared field is not). */
+  rehearsalUnsaved?():Promise<boolean>;
   compareBoundSurgicalReplays?(args:{collectionId:string;snapshotId:string;targetLayerId:string}):Promise<import("./RecordedStrategyComparison").RecordingComparison|null>;
   openBoundSurgicalReplay?(args:{collectionId:string;snapshotId:string;targetLayerId:string;approachId?:string}):Promise<CasePayload|null>;
   prepareSurgicalEnvironment?(args:import('./EnvironmentPreparationPanel').EnvironmentPreparation):Promise<CasePayload|null>;

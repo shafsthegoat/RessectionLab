@@ -1,3 +1,5 @@
+import {runSize as probeRun} from './nativeRayBlocks.ts';
+import type {VertexAdjacency} from './incrementalVertexUpdate.ts';
 import * as THREE from 'three';
 import {acceleratedRaycast,MeshBVH} from 'three-mesh-bvh';
 import type {SourceBvhInput,SourceBvhResult} from './sourcePickingBvhBuild';
@@ -5,7 +7,7 @@ import type {SourceBvhInput,SourceBvhResult} from './sourcePickingBvhBuild';
 type Geometry=THREE.BufferGeometry;
 type Signature={position:THREE.BufferAttribute;array:Float32Array;version:number;index:THREE.BufferAttribute|null;indexArray:Uint16Array|Uint32Array|null;indexVersion:number;layout:string};
 type Entry={id:number;geometry:Geometry;signature:Signature;tree:MeshBVH|null;bytes:number;status:'queued'|'building'|'ready'|'evicted'|'fallback';dispose:()=>void};
-type Binding={source:Geometry;original:THREE.Mesh['raycast'];bound:THREE.Mesh['raycast'];deferred:boolean;dispose?:()=>void};
+type Binding={source:Geometry;original:THREE.Mesh['raycast'];bound:THREE.Mesh['raycast'];deferred:boolean;dispose:()=>void};
 interface Options {
   maxRetainedBytes?:number;maxPending?:number;maxInputBytes?:number;maxGeometries?:number;
   onEvent?:(detail:Record<string,unknown>)=>void;
@@ -45,7 +47,7 @@ export class SourcePickingBvh {
     const position=geometry.getAttribute('position'),index=geometry.getIndex();
     if(!(position instanceof THREE.BufferAttribute)||!(position.array instanceof Float32Array)||position.itemSize!==3||position.normalized)return null;
     if(index&&(!(index.array instanceof Uint16Array||index.array instanceof Uint32Array)||index.itemSize!==1||index.normalized))return null;
-    return {position,array:position.array,version:position.version,index,indexArray:index?.array as Uint16Array|Uint32Array|null??null,
+    return {position,array:position.array,version:position.version+(geometry.userData.nativePoseVersion??0),index,indexArray:index?.array as Uint16Array|Uint32Array|null??null,
       indexVersion:index?.version??0,layout:JSON.stringify([geometry.groups,geometry.drawRange])};
   }
   private current(entry:Entry):boolean {
@@ -99,13 +101,16 @@ export class SourcePickingBvh {
         // This call keeps the ordinary comparator. Repeated picks while the
         // replacement is queued/building cannot enqueue a duplicate job.
         if(this.geometry===sourceGeometry&&(binding.deferred||entry?.status==='evicted')){binding.deferred=false;owner.prepare(sourceGeometry);}
-        owner.counters.ordinaryRaycasts++;ordinaryRaycast.call(this,raycaster,hits);
+        owner.counters.ordinaryRaycasts++;
+        const probe=activeProbe.get(raycaster);
+        if(probe)probe(this,hits);
+        else ordinaryRaycast.call(this,raycaster,hits);
       }
     };
-    const binding:Binding={source:sourceGeometry,original,bound,deferred:!eager};
-    // Deferred geometries have no Entry/Entry.dispose listener until a pick.
-    // Still release their mesh binding when a never-picked frame is retired.
-    if(!eager){binding.dispose=()=>this.forget(mesh);sourceGeometry.addEventListener('dispose',binding.dispose);}
+    const binding:Binding={source:sourceGeometry,original,bound,deferred:!eager,dispose:()=>this.forget(mesh)};
+    // A geometry can be disposed without ever getting a BVH entry. Keep the
+    // mesh binding's lifetime tied to the geometry even if prepare refuses it.
+    sourceGeometry.addEventListener('dispose',binding.dispose);
     mesh.raycast=bound;this.bindings.set(mesh,binding);if(eager)this.prepare(sourceGeometry);
   }
   private pump():void {
@@ -162,7 +167,7 @@ export class SourcePickingBvh {
     this.queue=this.queue.filter(item=>item!==entry);
   }
   forget(target:THREE.Mesh|Geometry):void {
-    if(target instanceof THREE.Mesh){const binding=this.bindings.get(target);if(binding){if(target.raycast===binding.bound)target.raycast=binding.original;if(binding.dispose)binding.source.removeEventListener('dispose',binding.dispose);this.bindings.delete(target);}return;}
+    if(target instanceof THREE.Mesh){const binding=this.bindings.get(target);if(binding){if(target.raycast===binding.bound)target.raycast=binding.original;binding.source.removeEventListener('dispose',binding.dispose);this.bindings.delete(target);}return;}
     for(const [mesh,binding] of this.bindings)if(binding.source===target)this.forget(mesh);
     const entry=this.entries.get(target);if(entry)this.drop(entry);
   }
@@ -177,4 +182,142 @@ export class SourcePickingBvh {
     for(const entry of [...this.entries.values()])this.drop(entry);
     this.queue=[];
   }
+}
+
+/** Native depth probes must query the displayed triangles, including surfaces posed too frequently
+ * for an asynchronous BVH. Reject runs of faces only when the ray misses their entire local box.
+ * Keep the original face order, side, normals, UVs, distance limits and clip filtering in Three. */
+const restBounds=new WeakMap<Geometry,{boxes:Float32Array;margin:number|Float64Array;version:number;index:Geometry['index']}>();
+/** `margin`: how far the drawn faces can lie outside the rest boxes, for all runs or for each. */
+export function bindProbeBounds(geometry:Geometry,boxes:Float32Array|undefined,margin:number|Float64Array){
+  if(!boxes){restBounds.delete(geometry);return;}
+  const version=(geometry.getAttribute('position') as THREE.BufferAttribute).version+(geometry.userData.nativePoseVersion??0);
+  restBounds.set(geometry,{boxes,margin,version,index:geometry.index});
+}
+interface ProbeBoxes {
+  position:THREE.BufferAttribute;version:number;index:THREE.BufferAttribute|null;indexVersion?:number;
+  positions:THREE.BufferAttribute['array'];indices?:THREE.BufferAttribute['array'];boxes:Float32Array;dirty?:Uint8Array;
+}
+const probeBoxes=new WeakMap<THREE.BufferGeometry,ProbeBoxes>();
+
+/** The displayed sheet uses the pristine triangles with hidden faces
+ * collapsed in place. Thus a moved vertex can only affect the runs of
+ * its original faces. Mark the union across installs until the next ray.
+ * A full write, skipped version or index edit still reboxes everything. */
+export function markSheetProbeEdits(geometry:Geometry,adjacency:VertexAdjacency,changed:ArrayLike<number>&Iterable<number>){
+  if(restBounds.has(geometry))return;
+  const prior=probeBoxes.get(geometry);
+  if(!prior||!changed.length||!prior.index||prior.index!==geometry.index||prior.indexVersion!==prior.index.version||
+    prior.indices!==prior.index.array||geometry.getAttribute('position')!==prior.position||prior.positions!==prior.position.array||
+    prior.version+1!==prior.position.version+(geometry.userData.nativePoseVersion??0))return;
+  const flags=prior.dirty??=new Uint8Array(prior.boxes.length/6);
+  const {offsets,faces}=adjacency;
+  for(const v of changed)for(let j=offsets[v];j<offsets[v+1];j++)flags[Math.floor(faces[j]*3/probeRun)]=1;
+  prior.version++;
+}
+
+function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribute,count:number){
+  const index=geometry.index,prior=probeBoxes.get(geometry);
+  const current=prior?.position===position&&prior.version===position.version+(geometry.userData.nativePoseVersion??0)&&prior.positions===position.array&&
+     prior.index===index&&prior.indexVersion===index?.version&&prior.indices===index?.array;
+  const dirty=current?prior.dirty:undefined;
+  if(current&&!dirty)return prior.boxes;
+  // A pose changes positions without changing topology. Refill the same
+  // bounds in place. They are private to this synchronous depth query.
+  const p=position.array,ids=index?.array,size=6*Math.ceil(count/probeRun);
+  const boxes=prior?.boxes.length===size?prior.boxes:new Float32Array(size);
+  for(let start=0,b=0;start<count;start+=probeRun,b+=6){
+    if(dirty&&!dirty[b/6])continue;
+    let lx=Infinity,ly=Infinity,lz=Infinity,hx=-Infinity,hy=-Infinity,hz=-Infinity;
+    const end=Math.min(start+probeRun,count);
+    for(let i=start;i<end;i++){
+      const k=3*(ids?ids[i]:i),x=p[k],y=p[k+1],z=p[k+2];
+      lx=Math.min(lx,x);ly=Math.min(ly,y);lz=Math.min(lz,z);
+      hx=Math.max(hx,x);hy=Math.max(hy,y);hz=Math.max(hz,z);
+    }
+    boxes[b]=lx;boxes[b+1]=ly;boxes[b+2]=lz;boxes[b+3]=hx;boxes[b+4]=hy;boxes[b+5]=hz;
+  }
+  if(dirty){dirty.fill(0);return boxes;}
+  probeBoxes.set(geometry,{position,positions:p,version:position.version+(geometry.userData.nativePoseVersion??0),index,indices:ids,indexVersion:index?.version,boxes});
+  return boxes;
+}
+
+// A clipped source mesh wraps the source BVH binding. Let that binding
+// accelerate its ordinary fallback too, inside the clip test. The wrapper
+// still receives every hit, including those behind a clipped nearer face.
+type Probe=(mesh:THREE.Mesh,hits:THREE.Intersection[])=>void;
+const activeProbe=new WeakMap<THREE.Raycaster,Probe>();
+/** `Ray.intersectsBox` on the run box at boxes[b..b+5] grown by 1e-5 (`Box3.expandByScalar`), in the same operations,
+ * in locals: the Box3 and the call returning a point boxed a number per test (A12). */
+export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number,pad=1e-5){
+  const minX=boxes[b]+(-pad),minY=boxes[b+1]+(-pad),minZ=boxes[b+2]+(-pad);
+  const maxX=boxes[b+3]+pad,maxY=boxes[b+4]+pad,maxZ=boxes[b+5]+pad;
+  const {origin,direction}=ray;
+  let tmin:number,tmax:number,tymin:number,tymax:number,tzmin:number,tzmax:number;
+  const invdirx=1/direction.x,invdiry=1/direction.y,invdirz=1/direction.z;
+  if(invdirx>=0){tmin=(minX-origin.x)*invdirx;tmax=(maxX-origin.x)*invdirx;}
+  else{tmin=(maxX-origin.x)*invdirx;tmax=(minX-origin.x)*invdirx;}
+  if(invdiry>=0){tymin=(minY-origin.y)*invdiry;tymax=(maxY-origin.y)*invdiry;}
+  else{tymin=(maxY-origin.y)*invdiry;tymax=(minY-origin.y)*invdiry;}
+  if((tmin>tymax)||(tymin>tmax))return false;
+  if(tymin>tmin||isNaN(tmin))tmin=tymin;
+  if(tymax<tmax||isNaN(tmax))tmax=tymax;
+  if(invdirz>=0){tzmin=(minZ-origin.z)*invdirz;tzmax=(maxZ-origin.z)*invdirz;}
+  else{tzmin=(maxZ-origin.z)*invdirz;tzmax=(minZ-origin.z)*invdirz;}
+  if((tmin>tzmax)||(tzmin>tmax))return false;
+  if(tzmin>tmin||tmin!==tmin)tmin=tzmin;
+  if(tzmax<tmax||tmax!==tmax)tmax=tzmax;
+  return !(tmax<0);
+}
+export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[]){
+  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),sphere=new THREE.Sphere();
+  const probe:Probe=(mesh,out)=>{
+    const geometry=mesh.geometry,position=geometry.getAttribute('position');
+    const count=geometry.index?.count??position?.count??0;
+    const {start,count:limit}=geometry.drawRange;
+    if(count<probeRun*8||start%3!==0||!(position instanceof THREE.BufferAttribute)||
+      !(position.array instanceof Float32Array)||position.itemSize!==3||position.normalized||
+      geometry.morphAttributes.position||Array.isArray(mesh.material)){
+      ordinaryRaycast.call(mesh,raycaster,out);
+      return;
+    }
+    // Same broad phase as Mesh.raycast, before reading hundreds of
+    // triangle runs on an off-axis vessel or fixed piece of skull.
+    if(geometry.boundingSphere&&!raycaster.ray.intersectsSphere(sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld)))return;
+    const held=restBounds.get(geometry);
+    const fixed=held?.index===geometry.index&&held.version===position.version+(geometry.userData.nativePoseVersion??0);
+    const boxes=fixed?held.boxes:probeBounds(geometry,position,count);
+    const margin=fixed?held.margin:0;
+    local.copy(raycaster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
+    let first=-1;
+    // As in cursor picking, restrict the synchronous query only. Restore the original draw range
+    // before rendering, including when a raycast throws.
+    try{
+      for(let b=0,i=0;b<=boxes.length;b+=6,i+=probeRun){
+        if(b<boxes.length){
+          if(rayMeetsBox(local,boxes,b,(typeof margin==='number'?margin:margin[b/6])+1e-5)){if(first<0)first=i;continue;}
+        }
+        if(first<0)continue;
+        const lo=Math.max(first,start),hi=Math.min(i,count,start+limit);
+        if(hi>lo){
+          geometry.setDrawRange(lo,hi-lo);
+          ordinaryRaycast.call(mesh,raycaster,out);
+        }
+        first=-1;
+      }
+    }finally{geometry.setDrawRange(start,limit);}
+  };
+  const previous=activeProbe.get(raycaster);
+  activeProbe.set(raycaster,probe);
+  try{
+    for(const object of targets){
+      if(!object.layers.test(raycaster.layers))continue;
+      if(object instanceof THREE.Mesh&&object.raycast===ordinaryRaycast)probe(object,hits);
+      else object.raycast(raycaster,hits);
+    }
+  }finally{
+    if(previous)activeProbe.set(raycaster,previous);
+    else activeProbe.delete(raycaster);
+  }
+  return hits.sort((a,b)=>a.distance-b.distance);
 }

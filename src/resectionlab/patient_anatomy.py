@@ -611,6 +611,7 @@ class PatientImagingCollection:
                         tmp.write(text)
                         tmp.flush()
                         os.fsync(tmp.fileno())
+                        tmp.close()  # Windows cannot replace an open file
                         os.replace(temporary, destination)
                     finally:
                         temporary.unlink(missing_ok=True)

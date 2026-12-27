@@ -1114,20 +1114,20 @@ Measured on the Mac (Apple M2 Pro): the kernel call with its load and
 write-back is 1.4 ms per tick on the late checkpoint (2,000 wet cells), where
 the Python relocation, overflow and relaxation took 5–6 ms; the whole world
 tick fell from 28–38 to 21–24 ms on the four real workloads. Details in
-[rehearsal performance](rehearsal-performance.md#resident-world-state-and-native-field-tick-november-30).
+[rehearsal performance](rehearsal-performance/02-real-head-field-tick-on.md#resident-world-state-and-native-field-tick-november-30).
 
 The same extension also provides the exact point–triangle witness kernel for
 coincident capsule endpoints. A rebuild after a source change updates the
 binary and its receipt together. `RESECTIONLAB_REFERENCE_PATHS=point-triangle-native`
 independently selects the NumPy implementation. The checked geometry, tie
 order and registered CUSA measurements are in
-[pial contact and triangle witnesses](rehearsal-performance.md#pial-contact-and-triangle-witnesses).
+[pial contact and triangle witnesses](rehearsal-performance/04-registered-cusa-after-source-covered-mesh-omissi.md#pial-contact-and-triangle-witnesses).
 
 Stage 3 (same day) adds no compiled code. The batched post-deformation shaft
 recheck and the broad phase reuse `_geometry_cpp`'s batched capsule cover
 through `touched_many`, and the rollback journal replaces copies rather than
 speeding them up (design in
-[surgical physics V2](surgical-physics-v2.md#unchanged-world-scopes-journaled-rollback-and-forks)).
+[surgical physics V2](surgical-physics-v2/04-vessel-damage-and-finite-fluid-supply.md#unchanged-world-scopes-journaled-rollback-and-forks)).
 Its profiles expose one native-side cost: `native_backend._check_live` stats
 the 34 backend source and binary files on every native call made outside the
 bounded executor (55,000 calls in B at 40 Hz, 23,000 in D), 0.04 ms per call
@@ -1142,9 +1142,9 @@ of each action. The in-memory module and entry-point identity check still runs
 at every native call. `RESECTIONLAB_REFERENCE_PATHS=native-file-check` restores
 the per-call disk check. On a 31-action live sequence the gain was within
 run-to-run noise (17.59 s against 18.74 s;
-[live practice](rehearsal-performance.md#live-practice-on-a-late-real-head-state-november-30)).
+[live practice](rehearsal-performance/02-real-head-field-tick-on.md#live-practice-on-a-late-real-head-state-november-30)).
 Measurements in
-[rehearsal performance](rehearsal-performance.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30).
+[rehearsal performance](rehearsal-performance/02-real-head-field-tick-on.md#stage-3-unchanged-world-scopes-journaled-rollback-and-forks-november-30).
 
 ## Native flat-tip contact of removal field revision 2 (`_contact_cpp`), December 3
 
@@ -1186,7 +1186,7 @@ Three Python changes ride with it, each exact by construction and selectable:
   arrays) for the raster candidates, and one elementwise distance test over
   all refined sources instead of one per source.
 
-Measured in [rehearsal performance](rehearsal-performance.md#native-flat-tip-contact-and-the-revision-2-engine-step-december-3).
+Measured in [rehearsal performance](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#native-flat-tip-contact-and-the-revision-2-engine-step-december-3).
 
 ## Native polytope builder of the material lattice (`_material_cpp`), December 10
 
@@ -1423,7 +1423,7 @@ retains the original affine batch and contraction order. Split, custom, incomple
 or unqualified transports use the original point gather and are counted by reason.
 
 For steering and cutting measurements, use the
-[recorded app workload](rehearsal-performance.md#frozen-complete-episode-ticks)
+[recorded app workload](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#frozen-complete-episode-ticks)
 with separate wall, stages and native coverage passes. The stage pass splits
 trajectory and instrument contact, Hex8 pieces and history, pial row
 construction, and the fluid flood, descent and solve. Rank the stages on
@@ -1444,5 +1444,5 @@ The pial distance and label builders keep the original distance, sign,
 trust, rounding and tie operations. Qualification checks byte equality for
 1, 8, 64 and 512 points, including degeneracy and signed zero. The
 `pial-closest-points` switch selects NumPy. The
-[recorded steering and carving measurements](rehearsal-performance.md#material-and-fluid-geometry-on-recorded-sessions)
+[recorded steering and carving measurements](rehearsal-performance/05-occupancy-and-pial-edit-checks-during-a-register.md#material-and-fluid-geometry-on-recorded-sessions)
 include the exact commit boundaries and the cold pial cost.

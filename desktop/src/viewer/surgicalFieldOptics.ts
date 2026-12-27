@@ -1,3 +1,4 @@
+import {nativeTileAtlas,type NativeDisplacement} from './nativeDisplacement.ts';
 import * as THREE from 'three';
 import {joinedFreeField,type FieldSample} from './freeFieldSurface.ts';
 import type {SurgicalView} from '../surgical-types';
@@ -6,11 +7,12 @@ import {placeInSourceFrame} from './sceneGeometry.ts';
 import {liquidBodies,LIQUID_BODY_STEP,liquidBodyBackend,type LiquidBodies,type LiquidBodyBackend,type LiquidBodyBackendFactory} from './liquidBody.ts';
 import {sameSurgicalGrid,sameFieldEntries} from './surgicalDisplayInputs.ts';
 import {FRESH_FILM_BACKSCATTER,FRESH_FILM_TRANSMITTANCE,LAMP_DEPTH_GAIN} from './cavityWallFinish.ts';
-import {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
+import {CLEAR_FLUID,CLEAR_POOL,WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 export {WHOLE_BLOOD_ABSORPTION_PER_MM,WHOLE_BLOOD_SCATTERING_PER_MM,WHOLE_BLOOD_REFLECTANCE,POOL_ROUGHNESS,POOL_LAMP_RADIUS_MM,POOL_LAMP_OFF_AXIS_DEG,POOL_HIGHLIGHT_PEAK,POOL_SURROUND_RADIANCE,poolLampDirection} from './liquidOptics.ts';
 import {LevelLiquid,fluidBodiesV2,levelLiquidEnabled} from './liquidLevel.ts';
-import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle} from './supportedFluidFilm.ts';
+import {SupportedFluidGeometry,withinFluidIncidence,type FluidFloorSource,type FluidFloorTriangle,type FluidFloorVertex} from './supportedFluidFilm.ts';
 import {hydrostaticContactFrame,WET_CONTACT_REACH_MM,type HydrostaticContactFrame} from './hydrostaticWetContact.ts';
+import {useReference} from './referencePaths.ts';
 
 /** Display the current native free-cell inventories. Reservoirs have no spatial
  * extent and total modeled blood is never apportioned among mixed field cells. */
@@ -49,12 +51,12 @@ function acceptsModeledBlood(view:SurgicalView):boolean{
 export function fieldLiquidAppearance(share:number|null){
   // Unknown local composition: irrigation and CSF are clear, so draw it clear (not grey).
   if(share===null)return {color:new THREE.Color(CLEAR_FLUID),opacity:1,opaque:false};
-  const blood=new THREE.Color('#7e1f1a'),clear=new THREE.Color('#a8bdc1');
+  const blood=new THREE.Color('#7e1f1a'),clear=new THREE.Color(CLEAR_POOL);
   const opaque=share>=.5;
   return {color:clear.lerp(blood,Math.min(1,share*1.6)),opacity:opaque?1:.57+.4*share,opaque};
 }
 /** Clear fluid (irrigation, CSF): a faint cool white seen through its own sheen. */
-export const CLEAR_FLUID='#eef3f2';
+export {CLEAR_FLUID} from './liquidOptics.ts';
 /** Colour of a clear fluid layer `depthMm` deep holding a blood fraction `fraction` (Beer-Lambert). */
 export function fluidTint(fraction:number,depthMm:number){
   const clear=new THREE.Color(CLEAR_FLUID),f=Math.max(0,Math.min(1,fraction)),d=Math.max(0,depthMm);
@@ -312,14 +314,584 @@ function poolSurfaceMaterial(shared:Record<string,THREE.IUniform>,f:number,up:TH
       }`});
 }
 
+/** Normal ripple of the wet coat: enough to break a flat facet's highlight, not the wall's own shading (a
+ * stronger ripple drew worm-shaped glints over the cavity). */
+export const WET_COAT_RIPPLE=.08;
+export const WET_COAT_REACH=[.6,1.2] as const;
+function coatMaterial(){
+  const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.3,metalness:0,
+    clearcoat:0,specularIntensity:.55,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
+  // A fluid surface over irregular tissue: a fine normal ripple breaks the lamp's highlight into glints.
+  const previous=material.onBeforeCompile;
+  material.onBeforeCompile=(shader,renderer)=>{
+    previous.call(material,shader,renderer);
+    shader.vertexShader='varying vec3 vCoatRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvCoatRest=position;');
+    shader.fragmentShader=`#define COAT_RIPPLE ${WET_COAT_RIPPLE.toFixed(3)}\n`+'varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
+      'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
+      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+      normal=normalize(normal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
+      // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
+      // reflects the lamp as a crisp square highlight.
+      .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
+      #ifdef USE_CLEARCOAT
+      clearcoatNormal=normalize(clearcoatNormal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
+      #endif`);
+  };
+  material.customProgramCacheKey=()=>'field-wet-coat-v6';
+  return material;
+}
+
+/** Borrowed only for one synchronous native wet-coat update. Keep the
+ * high-water storage on the coat so a new ledger never retains a scene,
+ * a tile or a previous view. Other floor readers get independent values. */
+type FloorBounds={low:Point3;high:Point3};
+type FloorBlock={
+  vectors?:Float64Array;display:Float32Array;bounds?:FloorBounds;sampled:boolean;shape?:Point3;
+  values:Map<number,number|undefined>;offsets:number[];cells:number[];
+};
+
+function wetCellBounds(wet:Record<string,number>,[nx,ny,nz]:Point3):FloorBounds|undefined {
+  const plane=ny*nz,limit=nx*plane;
+  if(!Number.isSafeInteger(limit)||![nx,ny,nz].every(n=>Number.isSafeInteger(n)&&n>0)||wet.NaN>0)return undefined;
+  const low:Point3=[Infinity,Infinity,Infinity],high:Point3=[-Infinity,-Infinity,-Infinity];
+  for(const key in wet){
+    if(!(wet[key]>0))continue;
+    const cell=Number(key);
+    if(!Number.isSafeInteger(cell)||cell<0||cell>=limit)continue;
+    const x=Math.floor(cell/plane),y=Math.floor(cell/nz)%ny,z=cell%nz;
+    low[0]=Math.min(low[0],x);low[1]=Math.min(low[1],y);low[2]=Math.min(low[2],z);
+    high[0]=Math.max(high[0],x);high[1]=Math.max(high[1],y);high[2]=Math.max(high[2],z);
+  }
+  // In cell coordinates each probe can move a centroid by at most its
+  // reach on each axis. Include half a cell for Math.round, plus double
+  // precision slack for the centroid, normalized normal and subtraction.
+  const margin=Math.max(...WET_COAT_REACH)+.5+16*Number.EPSILON*Math.max(nx,ny,nz);
+  for(let i=0;i<3;i++){low[i]-=margin;high[i]+=margin;}
+  return {low,high};
+}
+
+export function posedFloorBounds(display:Float32Array):FloorBounds {
+  const low:Point3=[Infinity,Infinity,Infinity],high:Point3=[-Infinity,-Infinity,-Infinity];
+  for(let i=0;i<display.length;i+=3){
+    const x=display[i],y=display[i+1],z=display[i+2];
+    low[0]=Math.min(low[0],x);low[1]=Math.min(low[1],y);low[2]=Math.min(low[2],z);
+    high[0]=Math.max(high[0],x);high[1]=Math.max(high[1],y);high[2]=Math.max(high[2],z);
+  }
+  return {low,high};
+}
+
+function sameFloorShape(a:Point3|undefined,b:Point3|undefined){
+  return a===b||!!a&&!!b&&a[0]===b[0]&&a[1]===b[1]&&a[2]===b[2];
+}
+
+export class WetFloorBuffer {
+  readonly adoptions:WetRange[]=[];
+  private readonly tokens=new WeakMap<THREE.BufferGeometry,object>();
+  readonly triangles:FluidFloorTriangle[]=[];
+  readonly cells:number[]=[];
+  private readonly pool:FluidFloorTriangle[]=[];
+  private readonly vertices:FluidFloorVertex[]=[];
+  private readonly slots:number[]=[];
+  private count=0;
+  private first=0;
+  private readonly rejectDisjoint:boolean;
+  atlas?:NativeDisplacement;
+  private lookup?:THREE.BufferAttribute|THREE.InterleavedBufferAttribute;
+  readonly bindings=new WeakMap<FluidFloorVertex,{base:number;guard:number}>();
+  private wetBox(wet:Record<string,number>,shape:Point3){
+    let entry=this.wetBounds.get(wet);
+    if(!entry||!sameFloorShape(entry.shape,shape)){
+      entry={shape:[...shape],bounds:wetCellBounds(wet,shape)};
+      this.wetBounds.set(wet,entry);
+    }
+    return entry.bounds;
+  }
+  /** Worker broad phase. Rest bounds and motion are in voxel axes. The
+   * wet box already includes inward reach and nearest-cell rounding. */
+  outsideWetLedger(box:FloorBounds,wet:Record<string,number>,shape:Point3,margin:number){
+    if(!this.rejectDisjoint||!Number.isFinite(margin))return false;
+    const wetBox=this.wetBox(wet,shape);
+    if(!wetBox)return false;
+    for(let i=0;i<3;i++)if(box.high[i]+margin<wetBox.low[i]||box.low[i]-margin>wetBox.high[i])return true;
+    return false;
+  }
+  /** Reject only when the entire displaced block misses even the padded
+   * ledger. A displacement-only update then needs no dry vertex mirror. */
+  disjoint(g:THREE.BufferGeometry,wet:Record<string,number>,shape:Point3){
+    const atlas=nativeTileAtlas(g);
+    if(!this.rejectDisjoint||!atlas||!g.boundingBox||!Number.isFinite(atlas.margin))return false;
+    const box=this.wetBox(wet,shape);
+    if(!box)return false;
+    const {min,max}=g.boundingBox,{low,high}=box,d=atlas.margin;
+    return max.x+d<low[0]||min.x-d>high[0]||max.y+d<low[1]||min.y-d>high[1]||max.z+d<low[2]||min.z-d>high[2];
+  }
+  constructor(rejectDisjoint=!useReference('wet-floor-bounds')){this.rejectDisjoint=rejectDisjoint;}
+  reset(){
+    this.adoptions.length=0;
+    this.atlas=undefined;this.lookup=undefined;
+    const faces=this.triangles.length;
+    // Discard the unused tail after a large contraction. The face pool
+    // points into vertices, so trim both even when only one shrank.
+    if(this.pool.length>4*faces||this.vertices.length>4*this.count){
+      this.pool.length=this.cells.length=faces;
+      this.vertices.length=this.count;
+    }
+    this.count=0;this.triangles.length=0;this.slots.fill(-1);
+  }
+  // Native tile indices and owner normals are immutable until the geometry
+  // is replaced. Store the two probe vectors once per face, preserving
+  // reach * component / length in double precision at rounding boundaries.
+  private readonly probes=new WeakMap<THREE.BufferGeometry,FloorBlock>();
+  private readonly wetBounds=new WeakMap<Record<string,number>,{shape:Point3;bounds:FloorBounds|undefined}>();
+  private display:Float32Array=new Float32Array(0);
+  private adopted:Float32Array=new Float32Array(0);
+  // Adjacent triangles usually hit the same few cells. A tag collision
+  // falls through to the ledger. Only the dependency map survives a tile.
+  private readonly probeKeys=new Int32Array(256);
+  private readonly probeValues=new Float64Array(256);
+  tile(geometry:THREE.BufferGeometry,indices:ArrayLike<number>,p:ArrayLike<number>,m:ArrayLike<number>,width:number,n:ArrayLike<number>,
+       wet:Record<string,number>,shape?:Point3){
+    this.first=this.count;
+    this.atlas=nativeTileAtlas(geometry);
+    this.lookup=this.atlas?geometry.getAttribute('nativeLookup'):undefined;
+    let block=this.probes.get(geometry);
+    if(!block){
+      block={display:new Float32Array(p.length),sampled:false,values:new Map(),offsets:[],cells:[]};
+      this.probes.set(geometry,block);
+    }
+    // A ledger replacement may add water to a formerly dry probe, or
+    // switch the winner at a tie. Retain both cells, including absences.
+    const {display,values,offsets,cells}=block;
+    this.display=display;
+    let moved=false;
+    for(let i=0,j=0;i<p.length;i+=3,j+=width){
+      const x=Math.fround(p[i]+m[j]),y=Math.fround(p[i+1]+m[j+1]),z=Math.fround(p[i+2]+m[j+2]);
+      if(Object.is(display[i],x)&&Object.is(display[i+1],y)&&Object.is(display[i+2],z))continue;
+      moved=true;display[i]=x;display[i+1]=y;display[i+2]=z;
+    }
+    if(moved)block.bounds=undefined;
+    // Float32 owner normals keep reach * component in double precision's
+    // normal range. An arbitrary numeric array could underflow that product.
+    if(this.rejectDisjoint&&shape&&n instanceof Float32Array){
+      const wetBox=this.wetBox(wet,shape);
+      if(wetBox){
+        const {low,high}=block.bounds??=posedFloorBounds(display);
+        const {low:wetLow,high:wetHigh}=wetBox;
+        if(wetLow[0]===Infinity||
+           high[0]<wetLow[0]||low[0]>wetHigh[0]||
+           high[1]<wetLow[1]||low[1]>wetHigh[1]||
+           high[2]<wetLow[2]||low[2]>wetHigh[2]){
+          // A later wet box or pose can overlap the tile. Probe it anew
+          // because this update recorded no cell dependencies.
+          block.sampled=false;
+          return null;
+        }
+      }
+    }
+    if(!block.vectors){
+      const vectors=new Float64Array(WET_COAT_REACH.length*indices.length);
+      for(let i=0;i<indices.length;i+=3){
+        const a=3*indices[i],b=3*indices[i+1],c=3*indices[i+2];
+        const x=(n[a]+n[b]+n[c])/3,y=(n[a+1]+n[b+1]+n[c+1])/3,z=(n[a+2]+n[b+2]+n[c+2])/3;
+        const length=Math.hypot(x,y,z)||1;
+        for(let j=0;j<WET_COAT_REACH.length;j++){
+          const reach=WET_COAT_REACH[j],at=WET_COAT_REACH.length*i+3*j;
+          vectors[at]=reach*x/length;vectors[at+1]=reach*y/length;vectors[at+2]=reach*z/length;
+        }
+      }
+      block.vectors=vectors;
+    }
+    let changed=moved||!block.sampled||!sameFloorShape(block.shape,shape);
+    if(!changed)for(const [id,value] of values)if(wet[id]!==value){changed=true;break;}
+    if(changed){
+      this.probeKeys.fill(-1);
+      values.clear();offsets.length=0;cells.length=0;
+      block.sampled=true;
+      if(!sameFloorShape(block.shape,shape))block.shape=shape&&[...shape];
+    }else for(let i=0;i<offsets.length;i++){
+      const k=offsets[i];
+      this.add(this.vertex(indices[k],p,n),this.vertex(indices[k+1],p,n),this.vertex(indices[k+2],p,n),cells[i]);
+    }
+    return changed?block:null;
+  }
+  cell(block:FloorBlock,offset:number,a:number,b:number,c:number,nx:number,ny:number,nz:number,wet:Record<string,number>){
+    const p=this.display;
+    const x=(p[a]+p[b]+p[c])/3,y=(p[a+1]+p[b+1]+p[c+1])/3,z=(p[a+2]+p[b+2]+p[c+2])/3;
+    let best=0,cell=-1;
+    const start=WET_COAT_REACH.length*offset,vectors=block.vectors!;
+    for(let at=start;at<start+3*WET_COAT_REACH.length;at+=3){
+      const i=Math.round(x-vectors[at]),j=Math.round(y-vectors[at+1]),k=Math.round(z-vectors[at+2]);
+      if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
+      const id=(i*ny+j)*nz+k,slot=(id^(id>>>8)^(id>>>16))&255;
+      if(this.probeKeys[slot]!==id){
+        const amount=wet[id];
+        this.probeKeys[slot]=id;
+        this.probeValues[slot]=amount??0;
+        block.values.set(id,amount);
+      }
+      const value=this.probeValues[slot];
+      if(value>best){best=value;cell=id;}
+    }
+    if(cell>=0){block.offsets.push(offset);block.cells.push(cell);}
+    return cell;
+  }
+  /** Worker side. The immutable block keeps its probe vectors and
+   * dependency ledger. Send only the winning faces in source order and
+   * their displayed float32 corners for the cross-block seam reduction. */
+  sampleBlock(geometry:THREE.BufferGeometry,indices:Uint32Array,p:Float32Array,m:Float32Array,n:Float32Array,
+    wet:Record<string,number>,shape:Point3){
+    this.reset();
+    const block=this.tile(geometry,indices,p,m,4,n,wet,shape);
+    if(block)for(let k=0;k<indices.length;k+=3){
+      const a=indices[k],b=indices[k+1],c=indices[k+2];
+      if(a!==b&&b!==c&&a!==c)this.cell(block,k,3*a,3*b,3*c,shape[0],shape[1],shape[2],wet);
+    }
+    const held=this.probes.get(geometry);
+    if(!held?.sampled||!held.offsets.length)return;
+    const out=new Int32Array(11*held.offsets.length),values=new Float32Array(out.buffer);
+    for(let i=0;i<held.offsets.length;i++){
+      const k=held.offsets[i],at=11*i;
+      out[at]=k;out[at+1]=held.cells[i];
+      for(let j=0;j<3;j++)for(let a=0;a<3;a++)
+        values[at+2+3*j+a]=held.display[3*indices[k+j]+a];
+    }
+    return out;
+  }
+  /** Renderer side. Rejoin worker face offsets to the current immutable
+   * index and attribute slots. Leave positions on the GPU at rest. */
+  adoptBlock(geometry:THREE.BufferGeometry,rows:Int32Array){
+    let token=this.tokens.get(geometry);
+    if(!token)this.tokens.set(geometry,token={});
+    this.adoptions.push({token,start:this.triangles.length,end:this.triangles.length+rows.length/11});
+    this.first=this.count;
+    this.atlas=nativeTileAtlas(geometry);
+    this.lookup=this.atlas?geometry.getAttribute('nativeLookup'):undefined;
+    const indices=geometry.index!.array,p=geometry.getAttribute('position').array,n=geometry.getAttribute('ownerNormal').array;
+    const values=new Float32Array(rows.buffer,rows.byteOffset,rows.length);
+    if(this.adopted.length<p.length)this.adopted=new Float32Array(p.length);
+    this.display=this.adopted;
+    for(let at=0;at<rows.length;at+=11){
+      const k=rows[at];
+      for(let j=0;j<3;j++)for(let a=0;a<3;a++)
+        this.display[3*indices[k+j]+a]=values[at+2+3*j+a];
+      this.add(this.vertex(indices[k],p,n),this.vertex(indices[k+1],p,n),this.vertex(indices[k+2],p,n),rows[at+1]);
+    }
+  }
+  vertex(i:number,p:ArrayLike<number>,n:ArrayLike<number>){
+    const old=this.slots[i];
+    if(old>=this.first)return this.vertices[old];
+    const index=this.slots[i]=this.count++;
+    const v=this.vertices[index]??=[0,0,0,0,0,0,0,0,0];
+    if(this.lookup){
+      let slot=this.bindings.get(v);
+      if(!slot)this.bindings.set(v,slot={base:0,guard:0});
+      slot.base=this.lookup.getX(i);slot.guard=this.lookup.getY(i);
+    }
+    for(let j=0;j<3;j++){
+      v[j]=this.display[3*i+j];
+      v[j+3]=p[3*i+j];v[j+6]=n[3*i+j];
+    }
+    return v;
+  }
+  add(a:FluidFloorVertex,b:FluidFloorVertex,c:FluidFloorVertex,cell:number){
+    const i=this.triangles.length,face=this.pool[i]??=[a,b,c];
+    face[0]=a;face[1]=b;face[2]=c;
+    this.cells[i]=cell;this.triangles.push(face);
+  }
+}
+
+// Same groups as x.toFixed(3) on the sampled floor. Float32 times 1000
+// is exact in double precision. Round ties away from zero and keep a
+// negative value rounded to "-0.000" distinct from zero (including -0).
+function seamCoordinate(x:number){
+  return x<0?-1-Math.round(-x*1000):Math.round(x*1000);
+}
+
+// Indexed corners across tiles can coincide. Reuse one open-addressed
+// table and the corner-to-slot list, with no references to the prior floor.
+class WetSeams {
+  private keys=new Float64Array(0);
+  private totals=new Float64Array(0);
+  private counts=new Uint32Array(0);
+  private slots=new Uint32Array(0);
+  reset(corners:number){
+    if(this.slots.length<corners||this.slots.length>Math.max(8,4*corners)){
+      let size=16;
+      while(size<2*corners)size*=2;
+      this.slots=new Uint32Array(size/2);
+      this.counts=new Uint32Array(size);
+      this.totals=new Float64Array(size);
+      this.keys=new Float64Array(3*size);
+    }else this.counts.fill(0);
+  }
+  add(corner:number,v:FluidFloorVertex,fill:number){
+    const x=seamCoordinate(v[0]),y=seamCoordinate(v[1]),z=seamCoordinate(v[2]);
+    this.accumulate(corner,x,y,z,fill);
+  }
+  accumulate(corner:number,x:number,y:number,z:number,fill:number){
+    const {counts,keys,totals}=this,mask=counts.length-1;
+    let i=(Math.imul(x,73856093)^Math.imul(y,19349663)^Math.imul(z,83492791))&mask;
+    while(counts[i]&&(keys[3*i]!==x||keys[3*i+1]!==y||keys[3*i+2]!==z))i=(i+1)&mask;
+    if(!counts[i]){
+      keys[3*i]=x;keys[3*i+1]=y;keys[3*i+2]=z;
+      totals[i]=0;
+    }
+    this.slots[corner]=i;
+    totals[i]+=fill;counts[i]++;
+  }
+  fill(corner:number){
+    const i=this.slots[corner];
+    return this.totals[i]/this.counts[i];
+  }
+}
+
+type WetRange={token:object;start:number;end:number};
+type WetSummary={
+  xyz:Float32Array;keys:Float64Array;fill:Float64Array;gravity:number[]|null;low:number;high:number;
+};
+
+/** A wet triangle has exactly one winning cell. Its seam contribution is
+ * ordered by draw row, including at a shared edge between two blocks.
+ * Keep a private comparison image, since a later pose may reuse the same
+ * row and vertex objects. No reference to a retired geometry is held. */
+export class WetBlocks {
+  private blocks=new WeakMap<object,WetSummary>();
+  private previous:WetSummary[]=[];
+  readonly seams=new WetSeams();
+  low=Infinity;
+  high=-Infinity;
+  rebuilt=0;
+  resolve(floor:WetFloorBuffer,fluid:Record<string,number>|undefined,capacity:number,down:number[]|null){
+    const ranges=floor.adoptions;
+    if(!ranges.length||ranges[0].start!==0||ranges[ranges.length-1].end!==floor.triangles.length)return false;
+    this.low=Infinity;this.high=-Infinity;this.rebuilt=0;
+    let remap=this.previous.length!==ranges.length;
+    for(let i=0;i<ranges.length;i++){
+      const {token,start,end}=ranges[i],length=end-start;
+      if(i&&ranges[i-1].end!==start){this.previous.length=0;return false;}
+      let block=this.blocks.get(token);
+      if(!block||block.fill.length!==length){
+        block={xyz:new Float32Array(9*length).fill(NaN),keys:new Float64Array(9*length),
+          fill:new Float64Array(length),gravity:null,low:Infinity,high:-Infinity};
+        this.blocks.set(token,block);
+      }
+      const {keys,xyz,fill,gravity}=block;
+      let moved=!!gravity!==!!down||!!down&&!!gravity&&
+        (gravity[0]!==down[0]||gravity[1]!==down[1]||gravity[2]!==down[2]);
+      if(this.previous[i]!==block)remap=true;
+      this.previous[i]=block;
+      for(let r=start;r<end;r++){
+        const best=fluid?.[floor.cells[r]];
+        if(!best){this.blocks.delete(token);this.previous.length=0;return false;}
+        const value=Math.min(1,best/capacity);
+        if(value!==fill[r-start]){fill[r-start]=value;remap=true;}
+        const tri=floor.triangles[r];
+        for(let j=0;j<3;j++){
+          const v=tri[j],at=9*(r-start)+3*j;
+          if(v[0]===xyz[at]&&v[1]===xyz[at+1]&&v[2]===xyz[at+2])continue;
+          moved=true;
+          for(let a=0;a<3;a++){
+            xyz[at+a]=v[a];
+            const key=seamCoordinate(v[a]);
+            if(keys[at+a]!==key){keys[at+a]=key;remap=true;}
+          }
+        }
+      }
+      if(moved){
+        this.rebuilt++;
+        block.gravity=down&&down.slice();
+        let low=Infinity,high=-Infinity;
+        if(down)for(let k=0;k<xyz.length;k+=3){
+          const h=xyz[k]*down[0]+xyz[k+1]*down[1]+xyz[k+2]*down[2];
+          low=Math.min(low,h);high=Math.max(high,h);
+        }
+        block.low=low;block.high=high;
+      }
+      this.low=Math.min(this.low,block.low);this.high=Math.max(this.high,block.high);
+    }
+    this.previous.length=ranges.length;
+    // A changed mean can affect a stationary neighbour. Replay all terms
+    // in face order only when an address, order or contribution changed.
+    if(remap){
+      this.seams.reset(3*floor.triangles.length);
+      let count=0;
+      for(const {keys,fill} of this.previous)for(let r=0;r<fill.length;r++)
+        for(let k=9*r;k<9*r+9;k+=3)this.seams.accumulate(count++,keys[k],keys[k+1],keys[k+2],fill[r]);
+    }
+    return true;
+  }
+}
+
+// The native floor is already filtered to potentially wet triangles. Use
+// scalar probes and one resident non-indexed draw buffer. Keep draw order
+// and the original decimal seam keys, also for coincident tile vertices.
+class NativeCoat {
+  readonly floor=new WetFloorBuffer();
+  private readonly seams=new WetSeams();
+  private readonly blocks=useReference('native-full-reductions')?undefined:new WetBlocks();
+  private mesh?:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
+  private triangles:FluidFloorTriangle[]=[];
+  private shared=new Map<string,[number,number]>();
+  private indexed=new Map<readonly number[],[number,number]>();
+  private attached=new Set<number>();
+  // Global seam means and gravity extrema can change colour in an
+  // otherwise unchanged block. Compare their resolved inputs per corner.
+  private prior=new Float64Array(0);
+  private used=0;
+  private coatBinding?:{atlas:NativeDisplacement;material:THREE.Material};
+  private mixture=NaN;
+  private thickness=NaN;
+  private clear=new THREE.Color(CLEAR_FLUID);
+  update(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null,
+    material:THREE.MeshPhysicalMaterial|undefined,down:number[]|null){
+    const {triangles,attached,indexed,shared,clear}=this;
+    const [nx,ny,nz]=view.scene.shape,fluid=view.fluid;
+    attached.clear();indexed.clear();shared.clear();
+    let low=Infinity,high=-Infinity,count=0;
+    const sampled=floor.triangles===this.floor.triangles;
+    const resolved=sampled&&this.blocks?.resolve(this.floor,fluid,capacity,down)?this.blocks:undefined;
+    if(resolved){low=resolved.low;high=resolved.high;}
+    else if(sampled)this.seams.reset(3*floor.triangles.length);
+    for(let row=0;row<floor.triangles.length;row++){
+      const tri=floor.triangles[row];
+      let cell=sampled?this.floor.cells[row]:-1,best=cell>=0?fluid?.[cell]??0:0;
+      if(!sampled){
+        const a=tri[0],b=tri[1],c=tri[2];
+        const x=(a[0]+b[0]+c[0])/3,y=(a[1]+b[1]+c[1])/3,z=(a[2]+b[2]+c[2])/3;
+        const dx=(a[6]+b[6]+c[6])/3,dy=(a[7]+b[7]+c[7])/3,dz=(a[8]+b[8]+c[8])/3;
+        const len=Math.hypot(dx,dy,dz)||1;
+        for(const reach of WET_COAT_REACH){
+          const i=Math.round(x-reach*dx/len),j=Math.round(y-reach*dy/len),k=Math.round(z-reach*dz/len);
+          if(i<0||i>=nx||j<0||j>=ny||k<0||k>=nz)continue;
+          const id=(i*ny+j)*nz+k,value=fluid?.[id]??0;
+          if(value>best){best=value;cell=id;}
+        }
+      }
+      if(!best)continue;
+      attached.add(cell);
+      triangles[count++]=tri;
+      if(resolved)continue;
+      const fill=Math.min(1,best/capacity);
+      for(let j=0;j<3;j++){
+        const v=tri[j];
+        if(sampled)this.seams.add(3*(count-1)+j,v,fill);
+        else{
+          // Arbitrary floor providers can supply double-precision positions.
+          let entry=indexed.get(v);
+          if(!entry){
+            const key=`${v[0].toFixed(3)},${v[1].toFixed(3)},${v[2].toFixed(3)}`;
+            entry=shared.get(key);
+            if(!entry)shared.set(key,entry=[0,0]);
+            indexed.set(v,entry);
+          }
+          entry[0]+=fill;entry[1]++;
+        }
+        if(down){
+          const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];
+          low=Math.min(low,h);high=Math.max(high,h);
+        }
+      }
+    }
+    triangles.length=count;
+    if(!count)return null;
+    const vertices=3*count;
+    const atlas=sampled?this.floor.atlas:undefined;
+    const capacityRows=this.mesh?.geometry.getAttribute('position').count??0;
+    if(!this.mesh||capacityRows<vertices||capacityRows>4*vertices||!!atlas!==this.mesh.geometry.hasAttribute("nativeLookup")){
+      const limit=capacityRows<vertices?Math.max(vertices,capacityRows*2):vertices;
+      this.mesh?.geometry.dispose();
+      const g=new THREE.BufferGeometry();
+      for(const [name,width] of [['position',3],['normal',3],['color',4]] as const)
+        g.setAttribute(name,new THREE.BufferAttribute(new Float32Array(limit*width),width).setUsage(THREE.DynamicDrawUsage));
+      if(atlas)g.setAttribute('nativeLookup',new THREE.BufferAttribute(new Float32Array(3*limit),3));
+      this.mesh=new THREE.Mesh(g,material??coatMaterial());
+      this.mesh.name='field:wet-coat';this.mesh.raycast=()=>{};this.mesh.renderOrder=2;
+    }
+    const mesh=this.mesh,g=mesh.geometry,p=g.getAttribute('position') as THREE.BufferAttribute;
+    const n=g.getAttribute('normal') as THREE.BufferAttribute,color=g.getAttribute('color') as THREE.BufferAttribute;
+    const f=Math.max(0,Math.min(1,fraction??0)),depth=Math.cbrt(capacity),mu=WHOLE_BLOOD_ABSORPTION_PER_MM;
+    if(this.prior.length!==8*p.count){this.prior=new Float64Array(8*p.count);this.used=0;}
+    const prev=this.prior,changed=this.mixture!==f||this.thickness!==depth;
+    // Plain float attributes: write the arrays as setXYZ/setXYZW would, without boxing three to four doubles per call (A12).
+    const P=p.array as Float32Array,Nn=n.array as Float32Array,C=color.array as Float32Array;
+    const lookup=g.getAttribute('nativeLookup') as THREE.BufferAttribute|undefined;
+    if(this.coatBinding&&(this.coatBinding.atlas!==atlas||this.coatBinding.material!==mesh.material)){
+      this.coatBinding.atlas.releaseMaterial(this.coatBinding.material);
+      this.coatBinding=undefined;
+    }
+    if(atlas){
+      atlas.bindCoat(mesh.material,down,low,high,clear,mu,f*depth);
+      this.coatBinding??={atlas,material:mesh.material};
+    }
+    // A nearly horizontal pool may span less than the float32 round-off
+    // in a height projection. Keep its normalized height in that case.
+    const resolveLevel=!atlas||high-low<.01;
+    let start=vertices,end=0,from=vertices,to=0;
+    const bounds=atlas?new THREE.Box3():undefined,posed=new THREE.Vector3();
+    for(let i=0;i<count;i++)for(let j=0;j<3;j++){
+      const v=triangles[i][j],entry=sampled?undefined:indexed.get(v);
+      const k=3*i+j,o=8*k;
+      const fill=entry?entry[0]/entry[1]:(resolved?.seams??this.seams).fill(k);
+      const lowPoint=!resolveLevel?-1:down&&high>low?(v[0]*down[0]+v[1]*down[1]+v[2]*down[2]-low)/(high-low):0;
+      if(atlas&&lookup&&bounds){
+        const slot=this.floor.bindings.get(v)!;
+        if(k>=this.used||lookup.getX(k)!==slot.base||lookup.getY(k)!==slot.guard||
+          P[3*k]!==v[3]||P[3*k+1]!==v[4]||P[3*k+2]!==v[5]||
+          prev[o+3]!==v[6]||prev[o+4]!==v[7]||prev[o+5]!==v[8]){
+          const m=Math.hypot(v[6],v[7],v[8])||1;
+          lookup.setXYZ(k,slot.base,slot.guard,0);
+          p.setXYZ(k,v[3],v[4],v[5]);n.setXYZ(k,-v[6]/m,-v[7]/m,-v[8]/m);
+          for(let a=0;a<3;a++)prev[o+3+a]=v[6+a];
+          start=Math.min(start,k);end=k+1;
+        }
+        bounds.expandByPoint(posed.set(v[0]+.12*Nn[3*k],v[1]+.12*Nn[3*k+1],v[2]+.12*Nn[3*k+2]));
+      }else if(k>=this.used||!Object.is(prev[o],v[0])||!Object.is(prev[o+1],v[1])||!Object.is(prev[o+2],v[2])||
+          !Object.is(prev[o+3],v[6])||!Object.is(prev[o+4],v[7])||!Object.is(prev[o+5],v[8])){
+        const m=Math.hypot(v[6],v[7],v[8])||1;
+        P[3*k]=v[0]-.12*v[6]/m;P[3*k+1]=v[1]-.12*v[7]/m;P[3*k+2]=v[2]-.12*v[8]/m;
+        Nn[3*k]=-v[6]/m;Nn[3*k+1]=-v[7]/m;Nn[3*k+2]=-v[8]/m;
+        for(let a=0;a<3;a++){prev[o+a]=v[a];prev[o+3+a]=v[6+a];}
+        start=Math.min(start,k);end=k+1;
+      }
+      if(k<this.used&&(atlas||!changed)&&prev[o+6]===fill&&prev[o+7]===lowPoint)continue;
+      prev[o+6]=fill;prev[o+7]=lowPoint;
+      if(atlas){
+        C[4*k]=fill;C[4*k+1]=lowPoint;
+        from=Math.min(from,k);to=k+1;
+        continue;
+      }
+      const d=depth*fill*(1+2.5*lowPoint),shade=1-.25*fill-.2*lowPoint;
+      C[4*k]=clear.r*Math.exp(-mu[0]*f*d)*shade;C[4*k+1]=clear.g*Math.exp(-mu[1]*f*d)*shade;
+      C[4*k+2]=clear.b*Math.exp(-mu[2]*f*d)*shade;C[4*k+3]=.05+.17*fill+.12*lowPoint;
+      from=Math.min(from,k);to=k+1;
+    }
+    // Keep spare rows out of the bounds used to sort transparent objects.
+    if(vertices<this.used||start===0)
+      for(let k=vertices;k<p.count;k++)p.setXYZ(k,p.getX(0),p.getY(0),p.getZ(0));
+    g.setDrawRange(0,vertices);
+    if(bounds)bounds.getBoundingSphere(g.boundingSphere??=new THREE.Sphere());
+    else if(end||vertices!==this.used)g.computeBoundingSphere();
+    this.used=vertices;this.mixture=f;this.thickness=depth;
+    for(const attr of lookup?[p,n,color,lookup]:[p,n,color]){
+      const lo=attr===color?from:start,hi=attr===color?to:end;
+      if(hi>lo){attr.addUpdateRange(lo*attr.itemSize,(hi-lo)*attr.itemSize);attr.needsUpdate=true;}
+    }
+    placeInSourceFrame(mesh,view.scene.affine);
+    return {mesh,attached};
+  }
+  dispose(){
+    if(this.coatBinding)this.coatBinding.atlas.releaseMaterial(this.coatBinding.material);
+    this.coatBinding=undefined;
+    this.mesh?.geometry.dispose();
+  }
+}
+
 /** A thin film of pooled fluid coating the displayed cavity floor and wall where the engine holds
  * fluid: each floor triangle whose cavity-side cell is wet is copied 0.12 cell into the cavity, with an
  * opacity and darkening growing with that cell's fill and a Beer-Lambert tint of the known blood
  * fraction (clear when unknown). No volume, no flat faces: a wet meniscus on the tissue. */
-/** Normal ripple of the wet coat: enough to break a flat facet's highlight, not the wall's own shading (a
- * stronger ripple drew worm-shaped glints over the cavity). */
-export const WET_COAT_RIPPLE=.08;
-export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null){
+export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:number,fraction:number|null,
+  retainedMaterial?:THREE.MeshPhysicalMaterial,resident?:NativeCoat){
   const [nx,ny,nz]=view.scene.shape;
   const amount=(p:number[])=>{
     const [i,j,k]=p.map(Math.round);
@@ -335,13 +907,14 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
     const m=new THREE.Matrix3().set(affine[0][0],affine[0][1],affine[0][2],affine[1][0],affine[1][1],affine[1][2],affine[2][0],affine[2][1],affine[2][2]).invert();
     down=new THREE.Vector3(...gravity).applyMatrix3(m).normalize().toArray();
   }
+  if(view.nativeWorldV1)return (resident??new NativeCoat()).update(view,floor,capacity,fraction,retainedMaterial,down);
   const rows:{tri:FluidFloorTriangle;n:number[];len:number;fill:number}[]=[],attached=new Set<number>();
   for(const triangle of floor.triangles){
     const c=[0,1,2].map(a=>(triangle[0][a]+triangle[1][a]+triangle[2][a])/3);
     const n=[0,1,2].map(a=>(triangle[0][6+a]+triangle[1][6+a]+triangle[2][6+a])/3),len=Math.hypot(...n)||1;
     // The owner normal points into tissue: the wet cell lies on the other side.
     let best=0,cell=-1;
-    for(const reach of [.6,1.2]){
+    for(const reach of WET_COAT_REACH){
       const [v,id]=amount(c.map((x,a)=>x-reach*n[a]/len));
       if(v>best){best=v;cell=id;}
     }
@@ -354,7 +927,8 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   const shared=new Map<string,[number,number]>();
   let low=Infinity,high=-Infinity;
   for(const {tri,fill} of rows)for(const v of tri){
-    const k=keyOf(v),e=shared.get(k)??[0,0];e[0]+=fill;e[1]++;shared.set(k,e);
+    const k=keyOf(v),e=shared.get(k)??[0,0];shared.set(k,e);
+    e[0]+=fill;e[1]++;
     if(down){const h=v[0]*down[0]+v[1]*down[1]+v[2]*down[2];low=Math.min(low,h);high=Math.max(high,h);}
   }
   const positions:number[]=[],colors:number[]=[],normals:number[]=[];
@@ -378,25 +952,7 @@ export function fluidCoat(view:SurgicalView,floor:FluidFloorSource,capacity:numb
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,4));
   geometry.setAttribute('normal',new THREE.Float32BufferAttribute(normals,3));
-  const material=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,roughness:.3,metalness:0,
-    clearcoat:0,specularIntensity:.55,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
-  // A fluid surface over irregular tissue: a fine normal ripple breaks the lamp's highlight into glints.
-  const previous=material.onBeforeCompile;
-  material.onBeforeCompile=(shader,renderer)=>{
-    previous.call(material,shader,renderer);
-    shader.vertexShader='varying vec3 vCoatRest;\n'+shader.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\nvCoatRest=position;');
-    shader.fragmentShader=`#define COAT_RIPPLE ${WET_COAT_RIPPLE.toFixed(3)}\n`+'varying vec3 vCoatRest;\nfloat coatHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}\n'+
-      'float coatNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(coatHash(c),coatHash(c+vec3(1,0,0)),f.x),mix(coatHash(c+vec3(0,1,0)),coatHash(c+vec3(1,1,0)),f.x),f.y),mix(mix(coatHash(c+vec3(0,0,1)),coatHash(c+vec3(1,0,1)),f.x),mix(coatHash(c+vec3(0,1,1)),coatHash(c+vec3(1,1,1)),f.x),f.y),f.z);}\n'+
-      shader.fragmentShader.replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
-      normal=normalize(normal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));`)
-      // The clearcoat lobe uses the unperturbed geometry normal: ripple it too, or a flat floor facet
-      // reflects the lamp as a crisp square highlight.
-      .replace('#include <clearcoat_normal_fragment_maps>',`#include <clearcoat_normal_fragment_maps>
-      #ifdef USE_CLEARCOAT
-      clearcoatNormal=normalize(clearcoatNormal+COAT_RIPPLE*(vec3(coatNoise(vCoatRest*4.5),coatNoise(vCoatRest*4.5+7.),coatNoise(vCoatRest*4.5+19.))-.5));
-      #endif`);
-  };
-  material.customProgramCacheKey=()=>'field-wet-coat-v6';
+  const material=retainedMaterial??coatMaterial();
   const mesh=new THREE.Mesh(geometry,material);
   mesh.name='field:wet-coat';mesh.raycast=()=>{};mesh.renderOrder=2;
   placeInSourceFrame(mesh,view.scene.affine);
@@ -450,13 +1006,14 @@ export const CAVITY_UNDER_LIQUID='#b8968e';
 /** Thickness (mm) of a deposit drawn as a film on the wall (a drop spread over its cell's wall). */
 export const FIELD_FILM_DEPTH_MM=.3;
 /** The film look: the state's up in voxel index space (rivulets of fresh blood run against it) and the colour of a
- * deposit film of the field's mixture. */
+ * deposit film of the field's mixture, or of whole blood where no whole-case share is recorded (the native world):
+ * the wet texture then scales it by each film body's own share. */
 function filmLook(view:SurgicalView){
   const law=fluidBodiesV2(view),gravity=view.displayFieldPoolsV1?.gravityRasUnit;
   const upRas=law?new THREE.Vector3(...law.upRasUnit):Array.isArray(gravity)?new THREE.Vector3(...gravity).negate():new THREE.Vector3(0,0,1);
   const A=view.scene.affine,lin=new THREE.Matrix3().set(A[0][0],A[0][1],A[0][2],A[1][0],A[1][1],A[1][2],A[2][0],A[2][1],A[2][2]);
   const up=upRas.applyMatrix3(lin.invert()).normalize();
-  const fraction=Math.max(0,Math.min(1,knownBloodFraction(view)??0)),t=poolTransmittance(fraction,FIELD_FILM_DEPTH_MM);
+  const fraction=Math.max(0,Math.min(1,knownBloodFraction(view)??1)),t=poolTransmittance(fraction,FIELD_FILM_DEPTH_MM);
   const turbid=1-Math.exp(-2*fraction*WHOLE_BLOOD_SCATTERING_PER_MM*FIELD_FILM_DEPTH_MM);
   return {up,transmittance:new THREE.Vector3(t[0],t[1],t[2]),backscatter:new THREE.Vector3(...WHOLE_BLOOD_REFLECTANCE.map(r=>r*turbid))};
 }
@@ -522,10 +1079,11 @@ function fieldComponent(scene:SurgicalView['scene'],entries:FieldSample[],capaci
 }
 
 /** Wet cells for the wetting of drawn tissue (`SurgicalWetting`): R the liquid each wet cell holds, and, when the
- * state has them, G the recorded fresh-blood inflow cells (law 2) and B the liquid of deposits drawn as a film on
- * the wall (law-2 film bodies, small legacy bodies and isolated drops). Without G and B the texture is one channel,
- * as before. */
-export type WetFilm={fresh:readonly number[];film:ReadonlyMap<number,number>};
+ * state has them, G the recorded fresh-blood inflow cells (law 2), B the liquid of deposits drawn as a film on
+ * the wall (law-2 film bodies, small legacy bodies and isolated drops) and A that liquid times its share of the
+ * film colour (`share` by cell, 0 where unrecorded; without it every film is the field's one mixture). Without G
+ * and B the texture is one channel, as before. */
+export type WetFilm={fresh:readonly number[];film:ReadonlyMap<number,number>;share?:ReadonlyMap<number,number>};
 type WetContact={frame:HydrostaticContactFrame;shares:ReadonlyMap<number,number>};
 function wetTexture(fluid:FieldSample[],capacity:number,shape:readonly number[],extra?:WetFilm,contact?:WetContact) {
   const lower:Point3=[Infinity,Infinity,Infinity],upper:Point3=[-Infinity,-Infinity,-Infinity];
@@ -551,8 +1109,10 @@ function wetTexture(fluid:FieldSample[],capacity:number,shape:readonly number[],
     }else for(const {cell,amount} of fluid)data[at(cell)]=Math.round(255*Math.min(1,amount/capacity));
     if(films&&!contact){
       for(const c of extra!.fresh)data[at(ijk(c))+1]=255;
-      for(const [c,amount] of extra!.film)data[at(ijk(c))+2]=Math.round(255*Math.min(1,Math.max(.25,amount/capacity)));
-      for(let i=3;i<bytes;i+=4)data[i]=255;
+      for(const [c,amount] of extra!.film){
+        const index=at(ijk(c))+2,liquid=Math.round(255*Math.min(1,Math.max(.25,amount/capacity)));
+        data[index]=liquid;data[index+1]=Math.round(liquid*(extra!.share?extra!.share.get(c)??0:1));
+      }
     }
     texture=new THREE.Data3DTexture(data,size[2],size[1],size[0]);
     texture.format=channels===4?THREE.RGBAFormat:THREE.RedFormat;texture.unpackAlignment=1;
@@ -582,9 +1142,10 @@ function releaseComponent(component:FieldComponent){
 
 /** A displayed cavity floor built only when a layer needs it (`OperativeSourceScene.fluidFloorLazy`): the same
  * object while the floor is unchanged, so identity still says whether the floor changed. */
-export type LazyFluidFloor={readonly lazy:true;get():FluidFloorSource|undefined};
+export type LazyFluidFloor={readonly lazy:true;get(coatView?:SurgicalView,buffer?:WetFloorBuffer):FluidFloorSource|undefined};
 type FloorInput=FluidFloorSource|LazyFluidFloor;
-const resolveFloor=(floor:FloorInput|undefined)=>floor&&'lazy' in floor?floor.get():floor;
+const resolveFloor=(floor:FloorInput|undefined,view:SurgicalView,buffer?:WetFloorBuffer)=>floor&&'lazy' in floor
+  ?view.nativeWorldV1?floor.get(view,buffer):floor.get():floor;
 const poolDrawsBodies=(pool:THREE.Group|undefined)=>!!(pool?.userData.bodies as {drawnMm3:number}[]|undefined)?.some(b=>b.drawnMm3>0);
 
 /** One current component per ledger on the installed source grid. Ownership
@@ -608,9 +1169,14 @@ export class SurgicalFieldResources {
   private filmResolver=new SupportedFluidGeometry();
   private film?:SupportedField;
   private filmRemainder:FieldComponent=null;
+  // Releasing the last owner on each wet FIELD makes Three delete the
+  // linked program. Only geometry and per-vertex wetness vary on this path.
+  private nativeCoat?:NativeCoat;
+  private nativeCoatMaterial?:THREE.MeshPhysicalMaterial;
   private coat?:{mesh:THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;attached:Set<number>};
   private pool?:THREE.Group;
   private level?:LevelLiquid;
+  private nativeLevel?:{episode:string;record:object;fraction:number|null};
   private levelActive=false;
   private wetContactKey='';
   private wetContactLedger?:SurgicalView['fluid'];
@@ -622,13 +1188,18 @@ export class SurgicalFieldResources {
   private stockVisibility=new Map<THREE.Object3D,boolean>();
   private debrisAudit?:boolean;
   private wet?:ReturnType<typeof wetTexture>;
+  // The inputs of the last wet texture build. A level update can leave
+  // the existing texture in place when a ledger edit is below its redraw threshold.
+  private nativeWet?:{episode:string;scene:SurgicalView['scene'];sourceCaseHash?:string;record:object;
+    fraction:number|null;fluid:SurgicalView['fluid'];contactKey:string};
+  private readonly wetTextureReference=useReference('native-wet-texture');
   private current:Field=null;
   private liquid?:LiquidBodyBackend;
   private liquidSeq=0;
   /** The pool request in flight and the newest one waiting behind it (a newer state replaces it). */
   private liquidInFlight:{seq:number;view:SurgicalView;fraction:number|null;cancelled?:boolean}|null=null;
   private liquidQueued:{view:SurgicalView;fraction:number|null}|null=null;
-  readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,unchanged:0,poolRequests:0,poolInstalls:0,poolDropped:0,levelRemeshes:0,levelUpdates:0,coatBuilds:0};
+  readonly work={fluidBuilds:0,debrisBuilds:0,wetTextureBuilds:0,wetTextureReuses:0,unchanged:0,poolRequests:0,poolInstalls:0,poolDropped:0,levelRemeshes:0,levelUpdates:0,coatBuilds:0};
   private readonly options:{liquid?:LiquidBodyBackendFactory;onAsync?:()=>void};
   constructor(options:{liquid?:LiquidBodyBackendFactory;onAsync?:()=>void}={}){this.options=options;}
   /** Called when a deferred layer (the liquid bodies) has been installed: redraw. */
@@ -653,7 +1224,9 @@ export class SurgicalFieldResources {
     const coat=!audit?coatFloor:undefined;
     // A body adopted at the law's declaration has no solved level until the first world tick (levelMm null):
     // such a state is drawn from its cells by the legacy bodies, never as a guessed level.
-    const record=coat&&levelLiquidEnabled()?fluidBodiesV2(view):null;
+    // A native episode's liquid (viewer/nativeWorld.ts) is always a level record: drawn as levels with or without the
+    // wet coat's floor (a pool on dura in a burr hole has no cortical cavity floor).
+    const record=(coat||!audit&&!!view.nativeWorldV1)&&levelLiquidEnabled()?fluidBodiesV2(view):null;
     const law2=record&&record.bodies.every(b=>Number.isFinite(b.levelMm))?record:null;
     const transport=view.cutBoundaryTransportV1;
     const contact=law2&&wetContactEnabled(view)&&transport?.schema==='resectionlab.cut-boundary-transport.v1'&&
@@ -668,13 +1241,28 @@ export class SurgicalFieldResources {
     // In the ordinary microscope the wet coat replaces the supported film and the free-field volumes
     // of the pool it lines; the teaching audit keeps the stock composition display.
     const updateCoat=coat!==this.coatFloor||(!!coat&&updateFluid)||!!contact!==!!this.wetContactKey;
-    if(law2){
-      (this.level??=new LevelLiquid()).update(view,law2,knownBloodFraction(view));
+    // The native consumer replaces the immutable body record on any
+    // species, wound, liquid or wall edit. A newly posed floor may still
+    // need a new coat, independently of these level uniforms and masks.
+    const episode=view.nativeWorldV1?view.episodeDisplay?.episodeId:undefined;
+    const fraction=law2?knownBloodFraction(view):null;
+    const sameLevel=!!episode&&sameGrid&&this.nativeLevel?.episode===episode&&
+      this.nativeLevel.record===law2&&this.nativeLevel.fraction===fraction;
+    if(law2&&!sameLevel){
+      (this.level??=new LevelLiquid()).update(view,law2,fraction);
       this.work.levelUpdates++;if(this.level.remeshed)this.work.levelRemeshes++;
     }
+    this.nativeLevel=episode&&law2?{episode,record:law2,fraction}:undefined;
     const contactKey=contact&&law2?JSON.stringify([law2.upRasUnit,law2.bodies.map(b=>[b.id,b.bloodShare,b.cells]),this.level?.filmCells]):'';
     const contactLedger=contact?view.fluid:undefined;
-    const updateWet=updateFluid||updateCoat||contactKey!==this.wetContactKey||!sameFieldEntries(this.wetContactLedger,contactLedger);
+    const wetInputs=this.nativeWet;
+    const reuseWet=!this.wetTextureReference&&!!coat&&!!this.coatFloor&&coat!==this.coatFloor&&sameLevel&&!updateFluid&&
+      !!this.wet?.texture&&!!wetInputs&&!this.pool&&!this.liquidInFlight&&!this.liquidQueued&&
+      wetInputs.episode===episode&&wetInputs.record===law2&&wetInputs.fraction===fraction&&
+      wetInputs.sourceCaseHash===sourceCaseHash&&sameSurgicalGrid(wetInputs.scene,view.scene)&&
+      wetInputs.contactKey===contactKey&&this.wetContactKey===contactKey&&sameFieldEntries(wetInputs.fluid,view.fluid)&&
+      sameFieldEntries(this.wetContactLedger,contactLedger);
+    const updateWet=!reuseWet&&(updateFluid||updateCoat||contactKey!==this.wetContactKey||!sameFieldEntries(this.wetContactLedger,contactLedger));
     this.levelActive=!!law2;
     if(updateCoat){
       // The pool depends on the ledger only: a new wall floor with an unchanged ledger keeps it.
@@ -693,7 +1281,9 @@ export class SurgicalFieldResources {
       const grid=new THREE.Matrix4().fromArray(view.scene.affine.flat()).transpose();
       const capacity=Math.abs(grid.determinant());
       if(!Number.isFinite(capacity)||capacity<1e-12){this.clear();return null;}
-      const fluid=updateFluid||updateCoat?samples(view.fluid,view.scene.shape):null;
+      // A retained native level already accounts for all free liquid. A
+      // changed floor still rebuilds its coat, using the view's raw ledger.
+      const fluid=!reuseWet&&(updateFluid||updateCoat)?samples(view.fluid,view.scene.shape):null;
       let newFluid:FieldComponent=null,newDebris:FieldComponent=null,wet:ReturnType<typeof wetTexture>|undefined;
       let newFilm:SupportedField|null=null,newRemainder:FieldComponent=null;
       try{
@@ -706,7 +1296,7 @@ export class SurgicalFieldResources {
           for(let a=-1;a<=1;a++)for(let b=-1;b<=1;b++)for(let c=-1;c<=1;c++)if(attached.has(((i+a)*ny+j+b)*nz+k+c))return true;
           return false;
         };
-        const allPooled=!!coat&&(!!law2||!!this.pool||!!this.liquidInFlight||!!this.liquidQueued);
+        const allPooled=!!law2||!!coat&&(!!this.pool||!!this.liquidInFlight||!!this.liquidQueued);
         const free=fluid&&!allPooled&&attached?fluid.filter(({cell:[i,j,k]})=>!lined(i,j,k)):allPooled?[]:fluid;
         if(free?.length){newFluid=fieldComponent(view.scene,free,capacity,true,share,modeledBlood,audit?undefined:knownBloodFraction(view),!!coat);}
         if(updateWet){
@@ -750,8 +1340,10 @@ export class SurgicalFieldResources {
       }
       if(updateWet){
         this.wet?.texture?.dispose();this.wet=wet;
+        this.nativeWet=!this.wetTextureReference&&wet?.texture&&episode&&law2&&!this.pool&&!this.liquidInFlight&&!this.liquidQueued?
+          {episode,scene:view.scene,sourceCaseHash,record:law2,fraction,fluid:view.fluid,contactKey}:undefined;
         if(wet?.texture)this.work.wetTextureBuilds++;
-      }
+      }else if(reuseWet)this.work.wetTextureReuses++;
       if(updateDebris){
         releaseComponent(this.debris);this.debris=newDebris;
         if(newDebris)this.work.debrisBuilds++;
@@ -810,7 +1402,11 @@ export class SurgicalFieldResources {
     for(const {cell:[i,j,k],amount} of isolated??[])film.set((i*ny+j)*nz+k,amount);
     for(const [c,amount] of (pool?.userData.filmCells as Map<number,number>|undefined)??[])film.set(c,amount);
     const fresh=level?.inflowCells??[];
-    return fresh.length||film.size?{fresh,film}:undefined;
+    if(!fresh.length&&!film.size)return undefined;
+    if(knownBloodFraction(view)!==null)return {fresh,film};
+    const share=new Map<number,number>();
+    for(const body of level?fluidBodiesV2(view)?.bodies??[]:[])for(const c of body.cells)share.set(c,body.bloodShare??0);
+    return {fresh,film,share};
   }
   /** Ask the backend for the liquid bodies of this state's ledger; with one request in flight, queue it (replacing
    * any queued one: never a backlog). */
@@ -838,6 +1434,7 @@ export class SurgicalFieldResources {
       const grid=new THREE.Matrix4().fromArray(job.view.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
       this.wet?.texture?.dispose();
       this.wet=wetTexture(samples(job.view.fluid,job.view.scene.shape),capacity,job.view.scene.shape,this.wetFilm(job.view,undefined,undefined,this.pool));
+      this.nativeWet=undefined;
     }
     this.refreshCoat();
     this.assemble(job.view,false);
@@ -848,11 +1445,20 @@ export class SurgicalFieldResources {
   private refreshCoat(wetContact=!!this.wetContactKey){
     const view=this.coatView,floor=this.coatFloor;
     const want=!!view&&!!floor&&!wetContact&&!poolDrawsBodies(this.pool)&&!(this.levelActive&&this.level?.drawn);
-    if(this.coat&&!want){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();this.coat=undefined;}
+    if(this.coat&&!want)this.releaseCoat();
     if(!want||this.coat)return;
-    const resolved=resolveFloor(floor);
+    // fluidCoat rejects every triangle without a positive ledger sample.
+    // A dry wall needs no CPU copy of its geometry.
+    if(!view?.fluid||!Object.values(view.fluid).some(v=>v>0)){
+      this.nativeCoat?.dispose();this.nativeCoat=undefined;
+      return;
+    }
+    const native=view.nativeWorldV1?(this.nativeCoat??=new NativeCoat()):undefined;
+    const resolved=resolveFloor(floor,view,native?.floor);
     const grid=new THREE.Matrix4().fromArray(view!.scene.affine.flat()).transpose(),capacity=Math.abs(grid.determinant());
-    this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,knownBloodFraction(view!))??undefined:undefined;
+    this.coat=resolved&&Number.isFinite(capacity)&&capacity>1e-12?fluidCoat(view!,resolved,capacity,
+      knownBloodFraction(view!),view?.nativeWorldV1?(this.nativeCoatMaterial??=coatMaterial()):undefined,
+      native)??undefined:undefined;
     if(this.coat)this.work.coatBuilds++;
   }
   private cancelPool(){if(this.liquidInFlight)this.liquidInFlight.cancelled=true;this.liquidQueued=null;}
@@ -878,7 +1484,12 @@ export class SurgicalFieldResources {
   }
 
   private releaseCoat(){
-    if(this.coat){this.coat.mesh.removeFromParent();this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();}
+    if(this.coat){
+      this.coat.mesh.removeFromParent();
+      if(this.coat.mesh.material!==this.nativeCoatMaterial){
+        this.coat.mesh.geometry.dispose();this.coat.mesh.material.dispose();
+      }
+    }
     this.coat=undefined;
   }
 
@@ -894,10 +1505,12 @@ export class SurgicalFieldResources {
 
   clear(){
     this.cancelPool();
-    this.releaseFilm();this.releaseCoat();this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
-    this.level?.dispose();this.level=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;
+    this.nativeCoat?.dispose();this.nativeCoat=undefined;
+    this.nativeCoatMaterial?.dispose();
+    this.releaseFilm();this.releaseCoat();this.nativeCoatMaterial=undefined;this.dropPool();this.coatFloor=undefined;this.coatView=undefined;this.filmResolver.clear();this.filmAuthority=undefined;this.filmBinding='';
+    this.level?.dispose();this.level=undefined;this.nativeLevel=undefined;this.levelActive=false;this.wetContactKey='';this.wetContactLedger=undefined;
     releaseComponent(this.fluid);releaseComponent(this.debris);this.wet?.texture?.dispose();this.current?.group.removeFromParent();
-    this.fluid=null;this.debris=null;this.wet=undefined;this.current=null;
+    this.fluid=null;this.debris=null;this.wet=undefined;this.nativeWet=undefined;this.current=null;
     this.scene=undefined;this.sourceCaseHash=undefined;this.fluidLedger=undefined;this.debrisLedger=undefined;
     this.bloodShare=null;this.modeledBlood=false;
   }
@@ -970,9 +1583,10 @@ export class SurgicalWetting {
           roughnessFactor=mix(roughnessFactor,min(roughnessFactor,.16),film);
           diffuseColor.rgb*=1.-.20*film;
           if(uWetFilms){
-            // A deposit drawn as a film: the tissue seen through a thin layer of the field's mixture, glossy.
-            float dep=smoothstep(.12,.55,wet4.b);
-            diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*uWetFilmT+uWetFilmBack,dep);
+            // A deposit drawn as a film: the tissue seen through a thin layer of its liquid, glossy. A over B is the
+            // liquid's share of the film colour, kept through the filtering at a deposit's edge.
+            float dep=smoothstep(.12,.55,wet4.b),share=clamp(wet4.a/max(wet4.b,.001),0.,1.);
+            diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*pow(max(uWetFilmT,vec3(1e-6)),vec3(share))+uWetFilmBack*share,dep);
             // Fresh blood at the recorded inflow cells, running down the wall (read up the slope: a point is wet
             // where an inflow cell lies above it), thinning with distance.
             float fresh=0.;

@@ -109,6 +109,12 @@ void main(){
 
 export class MicroscopeOpticsPass {
   private target: THREE.WebGLRenderTarget | null = null;
+  private restRevision?:number;
+  private readonly viewMatrix=new THREE.Matrix4();
+  private readonly projection=new THREE.Matrix4();
+  // Disposing the last tool can evict its program before the next
+  // exchange. Keep one owner of each native tool variant on this pass.
+  private nativeTools?: THREE.MeshStandardMaterial[];
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly geometry = new THREE.PlaneGeometry(2, 2);
@@ -132,20 +138,43 @@ export class MicroscopeOpticsPass {
     return this.target ? renderTargetBytes(this.target) : 0;
   }
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, width: number, height: number,
-    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext) {
+    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number) {
     const ratio = renderer.getPixelRatio(),
       w = Math.max(1, Math.round(width * ratio)),
       h = Math.max(1, Math.round(height * ratio));
+    // Only an unchanged, settled episode may reuse the resolved MSAA
+    // colour/depth pair. Always composite to the current framebuffer.
+    if(restRevision!==undefined)camera.updateWorldMatrix(true,false);
+    const reuse=native&&restRevision!==undefined&&restRevision===this.restRevision&&!context&&
+      this.target?.width===w&&this.target.height===h&&this.viewMatrix.equals(camera.matrixWorld)&&
+      this.projection.equals(camera.projectionMatrix);
     if (!this.target) {
       this.target = new THREE.WebGLRenderTarget(w, h, {type: THREE.HalfFloatType, depthBuffer: true, samples: 4});
       this.target.depthTexture = new THREE.DepthTexture(w, h, THREE.UnsignedIntType);
     } else if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h);
-    try {
+    if(!reuse)try {
+      this.restRevision=undefined;
       renderer.setRenderTarget(this.target);
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, w / ratio, h / ratio);
       renderer.clear();
       renderAnatomyScene(renderer, scene, camera, context);
+      if(native&&!this.nativeTools){
+        // Compile against this render target and the actual scene lights.
+        // Three prepares both sides of a translucent two-sided surface.
+        this.nativeTools=[
+          new THREE.MeshStandardMaterial(),
+          new THREE.MeshStandardMaterial({side:THREE.DoubleSide}),
+          new THREE.MeshStandardMaterial({side:THREE.DoubleSide,transparent:true,depthWrite:false}),
+        ];
+        const variants=new THREE.Mesh(this.geometry,this.nativeTools);
+        void renderer.compileAsync(variants,camera,scene).catch(()=>{});
+      }
+      if(native&&restRevision!==undefined&&!context){
+        this.viewMatrix.copy(camera.matrixWorld);
+        this.projection.copy(camera.projectionMatrix);
+        this.restRevision=restRevision;
+      }
     } finally {
       renderer.setRenderTarget(null);
       renderer.setScissorTest(true);
@@ -169,6 +198,9 @@ export class MicroscopeOpticsPass {
     return {adaptive: false, width: w, height: h, optics: 'microscope-depth-of-field'};
   }
   dispose() {
+    this.restRevision=undefined;
+    for(const material of this.nativeTools??[])material.dispose();
+    this.nativeTools=undefined;
     this.target?.dispose();
     this.material.dispose();
     this.geometry.dispose();

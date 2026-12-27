@@ -1,0 +1,852 @@
+"""P4a and Q3 (rotary revision 2). Numerical checks use synthetic coupons. The held-out experiment requires explicit
+opt-in. Q3 changed the expectations of ``test_full_engagement_and_work`` and ``test_last_lamina_failure`` (a ball end's
+thrust is now the feed component of the edge's normal force, pi/4 of revision 1's on a full plunge; revision 1 stays
+checked) and replaced the revision-1 fit in ``test_calibration_reproduction``."""
+import math
+import os
+import re
+import struct
+import sys
+import threading
+import time
+
+import numpy as np
+import pytest
+from scipy.spatial.transform import Rotation
+
+from resectionlab import physics_world as pw
+
+if not pw.available():
+    pytest.skip(pw.unavailable_reason(), allow_module_level=True)
+
+import test_physics_cutting as cut
+
+native = pw.module()
+OUT = cut.ROOT / 'testcases/outputs/sandbox-20261214/p4a'
+PI = math.pi
+SYNTH = dict(specificCuttingEnergyJPerMm3=.25, feedCoefficientMPa=500., chipExponent=1.)
+
+
+def tool(radius=1.25, *, side=False, **overrides):
+    form = 'side-cutter' if side else 'fluted-burr'
+    drive = {k: v for k, (v, _) in pw.ROTARY_DRIVES[form].items()}
+    drive.update(couplingForceCapN=1000., couplingStiffnessNPerMm=1e7)
+    drive.update(overrides)
+    part = dict(a0=[0, 0, -8 if side else 0], b0=[0, 0, 0], a1=[0]*3, b1=[0]*3,
+                radius=radius, form=form, role='working')
+    return dict(id='cutter', toolShape=dict(profileId='cutter', parts=[part], distalCount=1,
+                minAperture=0., maxAperture=0., defaultAperture=0.), **drive)
+
+
+def specimen(bit, layers, *, spacing=.5, extent=(10, 10)):
+    counts = [round(t / spacing) for t, _ in layers]
+    labels = np.zeros((*(round(x / spacing) for x in extent), sum(counts)), np.uint16)
+    regions = []
+    k = 0
+    for i, ((_, numbers), n) in enumerate(zip(layers, counts), 1):
+        labels[:, :, k:k+n] = i
+        regions.append(dict(id=i, material='coupon', **numbers))
+        k += n
+    affine = np.diag([spacing, spacing, -spacing, 1.])
+    affine[:3, 3] = [*(.5 * spacing - np.asarray(extent) / 2), -.5 * spacing]
+    grid = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
+                piaCells=np.zeros(0, np.int64), piaValues=np.zeros((0, 64), np.int8),
+                startEmptied=np.zeros(0, np.int64), startCells=np.zeros(0, np.int64),
+                startMasks=np.zeros(0, np.uint64), startRemovedByLabel={})
+    return native.Scene(labels, affine, regions, [bit], grid)
+
+
+def start(scene, xyz, q=cut.DOWN, *, hz=40, on=True, wet=0.):
+    hands = cut.hands(right=('cutter', xyz, q), parameters={'irrigation': wet})
+    hands['right']['active'] = on
+    return native.World(scene, hands, rate_hz=hz)
+
+
+def advance(w, v, ticks):
+    cut.steer(w, 'right', v)
+    trace = []
+    for _ in range(ticks):
+        w.tick()
+        row = w.cutting.hand('right')
+        row['z'] = w.contact.hand('right')['position'][2]
+        trace.append(row)
+    return trace
+
+
+def plunge(v=3., radius=1.25, material=SYNTH, on=True, **drive):
+    w = start(specimen(tool(radius, **drive), [(6., material)]), [0, 0, radius], on=on)
+    return w, advance(w, (0., 0., -v), int(4. * w.rate_hz / v))
+
+
+@pytest.mark.parametrize('radius,feed,rpm,revision', [(1.25, 3., 60000, 2), (1.25, 6., 60000, 2), (1.25, 3., 30000, 2),
+                                                      (2., 3., 60000, 2), (1.25, 3., 60000, 1)])
+def test_full_engagement_and_work(radius, feed, rpm, revision):
+    w, rows = plunge(feed, radius, spindleRpm=rpm, rotaryRevision=revision)
+    r = rows[-1]
+    # Revision 2 projects the normal edge force on the feed: integral of R cos^2 over the ball's quarter arc, pi R / 4.
+    expected = 500 * radius * feed / (rpm/60) * (PI/4 if revision == 2 else 1.)
+    assert r['thrustN'] == pytest.approx(expected, rel=.03)
+    assert r['chipMm'] == pytest.approx(feed / (2 * rpm/60), rel=.001)
+    assert r['torqueNmm'] == pytest.approx((250 * PI * radius**2 - expected)*feed / (2*PI*rpm/60), rel=.03)
+    work = .25 * sum(w.cutting.ledger()['removedByLabel'].values()) * (.5/4)**3
+    delivered = sum(row['handJ'] + row['spindleJ'] for row in rows)
+    integral = sum(row['thrustN']*row['feedMmPerSecond'] + row['torqueNmm']*2*PI*rpm/60
+                   for row in rows) / (1000 * w.rate_hz)
+    print('J', delivered, integral, work)
+    assert delivered == pytest.approx(work, rel=.03)
+    assert integral == pytest.approx(work, rel=.03)
+
+
+def test_stall_cap_and_deactivation():
+    for options in (dict(motorPowerW=0.), dict(stallTorqueNmm=0.), dict(on=False)):
+        w, rows = plunge(**options)
+        assert not w.cutting.ledger()['removedByLabel'] and rows[-1]['z'] > 1.
+    w, rows = plunge(couplingForceCapN=.25, couplingStiffnessNPerMm=2.)
+    assert max(r['thrustN'] for r in rows) <= .25 + 1e-8
+    assert rows[-1]['z'] > -1.
+
+
+def test_soft_laceration_and_restore():
+    w = start(specimen(tool(), [(6., cut.params('scalp'))]), [0., 0., 1.25])
+    advance(w, (0., 0., -3.), 20)
+    snapshot = w.snapshot()
+    advance(w, (0., 0., -3.), 20)
+    digest = w.digest()
+    assert 16 in w.cutting.ledger()['lacerated'].values()
+    w.restore(snapshot)
+    advance(w, (0., 0., -3.), 20)
+    assert w.digest() == digest
+
+
+def test_source_and_native_tick():
+    root = cut.ROOT / 'src/resectionlab/physics'
+    source = '\n'.join((root / f).read_text() for f in ['rotary.cpp', 'bridge.cpp', 'thermal.cpp'])
+    assert not re.findall(r'"(?:bone|dura|scalp|skull|brain|drill|craniotome|cranial_drill)"', source)
+    calls = []
+    def trace(frame, event, arg):
+        if event == 'call':
+            calls.append(threading.get_native_id())
+    scene = specimen(tool(), [(6., SYNTH)])
+    hands = cut.hands(right=('cutter', (0., 0., 1.25)))
+    hands['right']['active'] = True
+    threading.setprofile_all_threads(trace)
+    try:
+        with native.Runner(scene, hands, 40., True) as runner:
+            runner.post(dict(command='setGoal', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., 0., -3.])))
+            removed = rev = 0
+            deadline = time.monotonic() + 3.
+            while time.monotonic() < deadline and not removed:
+                frame = runner.wait_frame(rev, .2)
+                rev = frame['revision']
+                removed += frame['hands'][1]['removedSubSamples']
+            tid = runner.tick_thread_id
+            assert runner.stats()['pythonEntries'] == 0
+    finally:
+        threading.setprofile_all_threads(None)
+        sys.setprofile(None)
+    assert removed > 0 and tid not in calls
+
+
+@pytest.mark.parametrize('angle,tilt', [(0., 0.), (31., 0.), (52., 25.), (125., 20.)])
+def test_side_kerf_width_and_cost(angle, tilt):
+    bit = tool(radius=.75, side=True)
+    scene = specimen(bit, [(3., SYNTH)], spacing=.5, extent=(12, 12))
+    rot = Rotation.from_euler('ZY', [angle, tilt], degrees=True)
+    direction = Rotation.from_euler('Z', angle, degrees=True).apply([1., 0., 0.])
+    axis = rot.apply([0., 0., -1.])
+    q = (rot * Rotation.from_quat(cut.DOWN)).as_quat()
+    w = start(scene, np.array([0., 0., -1.5]) - 11*direction + axis*4, q)
+    rows = advance(w, 5*direction, 112)
+    # Cross-section swept during a 6 mm translation in the interior of the block.
+    a, b = rows[63], rows[-1]
+    volume = sum(r['removedSubSamples'] for r in rows[64:]) * (.5/4)**3
+    width = volume / (3*6)
+    print(angle, tilt, 'width', width, 'work density', (b['rotaryWorkJ']-a['rotaryWorkJ']) / volume)
+    assert width == pytest.approx(1.5, rel=.05)
+    assert b['rotaryWorkJ'] - a['rotaryWorkJ'] == pytest.approx(.25*volume, rel=.05)
+
+
+# D2, Ein-Afshar 2020 (manifest amendment of P4a): approximate centres read from Fig. 3, nearest 5 N except 138; 900 rpm,
+# two-flute bits. Methods: "The point and helix angles were 80 and 35 degrees as well as 70 and 25 degrees,
+# respectively" for the 3.2 and 2.5 mm bits (point 80 deg for 3.2 mm, 70 deg for 2.5 mm).
+D2_FEEDS = np.arange(.5, 3.1, .5)
+D2_READINGS = {2.5: np.array([190, 200, 230, 265, 275, 320.]), 3.2: np.array([55, 75, 138, 210, 215, 245.])}
+D2_POINT_DEG = {2.5: 70., 3.2: 80.}
+# The one reading the frozen law cannot meet within 20 %: the 3.2 mm bit at 1 mm/s (75 N, +20.7 %).
+D2_MISSES = {(3.2, 1.)}
+
+
+def d2_fit():
+    """Revision 2 on D2 only: F = A_bit + Kf f_rev R sin(kappa), p = 1, least squares of the relative errors."""
+    from scipy.optimize import least_squares
+    frev = np.tile(D2_FEEDS, 2) / 15.
+    radius = np.repeat([1.25, 1.6], 6)
+    sk = np.repeat([math.sin(math.radians(D2_POINT_DEG[d] / 2)) for d in (2.5, 3.2)], 6)
+    bit = np.repeat([0, 1], 6)
+    measured = np.concatenate([D2_READINGS[2.5], D2_READINGS[3.2]])
+    law = lambda x: np.where(bit == 0, x[0], x[1]) + x[2] * frev * radius * sk
+    fit = least_squares(lambda x: law(x) / measured - 1, [150., 20., 1000.], xtol=1e-14, ftol=1e-14, gtol=1e-14)
+    return fit.x, (law(fit.x) / measured - 1) * 100
+
+
+def d2_bit(diameter):
+    """The D2 bit as a rotary instrument of revision 2: conical point, chisel area A_bit / H, two flutes, 900 rpm. The
+    machine imposed the feed, so the drive limits are lifted (power and stall torque are not in the source)."""
+    x, _ = d2_fit()
+    # a plain float: the scene binding takes only Python numbers in an instrument entry (numpy scalars are dropped)
+    area = float(x[0 if diameter == 2.5 else 1] / cut.params("bone")["indentationHardnessMPa"])
+    return tool(diameter / 2, spindleRpm=900., pointAngleDeg=D2_POINT_DEG[diameter], pointAreaMm2=area,
+                motorPowerW=1e4, stallTorqueNmm=1e6)
+
+
+def d2_world(diameter, feed, rate=40, spacing=.5):
+    """Maximum thrust of the D2 bit plunged at ``feed`` into a cortical block with the bone class's numbers."""
+    w = start(specimen(d2_bit(diameter), [(8., cut.params('bone'))], spacing=spacing), [0., 0., diameter / 2], hz=rate)
+    rows = advance(w, (0., 0., -feed), int((diameter / 2 + 1.5) / feed * rate))
+    return max(r['thrustN'] for r in rows)
+
+
+def test_calibration_reproduction():
+    x, errors = d2_fit()
+    coeff = cut.params('bone')
+    assert coeff['chipExponent'] == 1.
+    assert x[2] == pytest.approx(coeff['feedCoefficientMPa'], rel=5e-6)
+    print('D2 fit: point thrust 2.5 / 3.2 mm', x[:2], 'N, Kf', x[2], 'MPa; errors by reading %', np.round(errors, 1))
+    readings = [(d, f) for d in (2.5, 3.2) for f in D2_FEEDS]
+    assert {r for r, e in zip(readings, errors) if abs(e) > 20.} == D2_MISSES
+    energy = (2*PI*np.array([41.2, 24.2])/(110./np.array([1000, 1500])) + [20.07, 12.34])/(PI*1.25**2)
+    assert energy.mean()/1000 == pytest.approx(coeff['specificCuttingEnergyJPerMm3'], rel=1e-5)
+
+
+@pytest.mark.parametrize('diameter', [2.5, 3.2])
+def test_d2_through_the_world(diameter):
+    """The world's law, with the bit's geometry numbers only, gives the closed form at each D2 feed."""
+    x, _ = d2_fit()
+    a = x[0 if diameter == 2.5 else 1]
+    for feed, measured in zip(D2_FEEDS, D2_READINGS[diameter]):
+        closed = a + x[2] * feed / 15. * diameter / 2 * math.sin(math.radians(D2_POINT_DEG[diameter] / 2))
+        sim = d2_world(diameter, feed)
+        print(f'[D2 world] {diameter} mm at {feed} mm/s: {sim:.2f} N (closed form {closed:.2f}, reading {measured:.0f}, '
+              f'error {(sim / measured - 1) * 100:+.1f} %)')
+        assert sim == pytest.approx(closed, rel=.02)
+
+
+def test_point_term_holds_a_weak_push_and_is_absent_on_a_burr():
+    material = cut.params('bone')
+    drill = tool(1., spindleRpm=900., pointAngleDeg=90., pointAreaMm2=.05, motorPowerW=1e4, stallTorqueNmm=1e6,
+                 couplingForceCapN=.8 * .05 * material['indentationHardnessMPa'])
+    w = start(specimen(drill, [(4., material)]), [0., 0., 1.])
+    rows = advance(w, (0., 0., -1.), 40)
+    # The tip rests on the surface: the hand's cap is below the chisel's indentation force, so nothing is removed.
+    assert not w.cutting.ledger()['removedByLabel'] and rows[-1]['z'] > .95   # contact tolerance only
+    burr = tool(1., spindleRpm=900., motorPowerW=1e4, stallTorqueNmm=1e6, couplingForceCapN=.8 * .05 * 413.3)
+    w = start(specimen(burr, [(4., material)]), [0., 0., 1.])
+    advance(w, (0., 0., -1.), 40)
+    assert w.cutting.ledger()['removedByLabel']
+
+
+# D3 (fresh, frozen 2026-12-20 before the law was run on it; B1). Tsiagadigui et al. 2022, Heliyon 8:e08927
+# (doi:10.1016/j.heliyon.2022.e08927, PMC8861400, open access; Table 1, Table 2 and section 2.3 read in the full text):
+# one-year bovine tibial cortex 5-9 mm thick, de-periosted, saline; a new 3.2 mm 316L stainless steel twist drill
+# ("cutting angle 118 deg, helix angle 30 deg, 2 flutes") on a CNC machine at an imposed feed, no irrigation; thrust on a
+# six-axis sensor. The readings are the first drilling with each new bit (trial E1, "Mean Forces" of Table 2, N), mean of 3
+# bits. The law sees the bit's geometry only: radius 1.6 mm, point angle 118 deg, two flutes, the rpm, and a chisel
+# (web) area that the source does not give: ASSUMED 0.025 mm^2, the value identified for D2's 3.2 mm bit, a small term
+# (10.3 N at the indentation hardness). Bone numbers are the bone class's (no fit to D3). Tolerance: every reading within
+# 20 %, and the peak thrust changes at most 5 % under dt/2 and under h/2 (0.25 mm lattice).
+D3_READINGS = {(100, 30): 262.48, (100, 60): 547.34, (200, 30): 154.64, (200, 60): 226.25,
+               (300, 30): 94.66, (300, 60): 170.73, (500, 30): 60.57, (500, 60): 81.53}
+D3_CHISEL_MM2 = .025
+
+
+def d3_world(rpm, feed_mm_min, rate=40, spacing=.5):
+    """Peak thrust of the D3 bit plunged at the imposed feed into an 8 mm cortical block with the bone class's numbers."""
+    bit = tool(1.6, spindleRpm=float(rpm), pointAngleDeg=118., pointAreaMm2=D3_CHISEL_MM2, motorPowerW=1e4, stallTorqueNmm=1e6)
+    feed = feed_mm_min / 60.
+    w = start(specimen(bit, [(8., cut.params('bone'))], spacing=spacing), [0., 0., 1.6], hz=rate)
+    rows = advance(w, (0., 0., -feed), int((1.6 + 1.5) / feed * rate))
+    return max(r['thrustN'] for r in rows)
+
+
+@pytest.mark.skipif(os.getenv('RESECTIONLAB_B1_D3') != '1', reason='fresh reference D3: evaluated once on 2026-12-20 (rotary revision 2); run only on purpose')
+def test_d3_frozen_reference():
+    rows = []
+    for (rpm, feed), measured in D3_READINGS.items():
+        sim = d3_world(rpm, feed)
+        rows.append((rpm, feed, measured, sim, (sim / measured - 1) * 100))
+        print(f'[D3] {rpm} rpm, {feed} mm/min: {sim:.1f} N against {measured:.1f} N ({rows[-1][-1]:+.1f} %)', flush=True)
+    base = d3_world(200, 30)
+    half_dt, half_h = d3_world(200, 30, rate=80), d3_world(200, 30, spacing=.25)
+    resolution = [abs(half_dt / base - 1) * 100, abs(half_h / base - 1) * 100]
+    within = sum(abs(r[-1]) <= 20. for r in rows)
+    print('[D3]', within, 'of', len(rows), 'within 20 %; dt/2, h/2 change %', np.round(resolution, 2),
+          'PASS' if within == len(rows) and max(resolution) <= 5. else 'FAIL', flush=True)
+    assert within == len(rows) and max(resolution) <= 5.
+
+
+# D3T (fresh, frozen 2026-12-20 before its run; B1): the same source's temperature (Tsiagadigui 2022, Table 2, first use
+# E1): maximum temperature rise "TMM - TMI" of a T thermocouple in a 0.5 mm hole 2 mm deep, 0.5 mm from the 3.2 mm hole's
+# wall, no irrigation. The model: the D3 bit and block, the bone class's numbers, the rotary law's heat (heatFraction of
+# the cutting work into the wall cells) and the assumed thermal medium; the probe is the cell whose centre is nearest
+# (2.1, 0, -2) mm, its published temperature's maximum over the plunge (to 6 mm). Tolerance: each of 8 readings within
+# 20 %; maximum change 5 % under dt/2 and h/2.
+D3T_READINGS = {(100, 30): 18.82, (100, 60): 17.28, (200, 30): 20.89, (200, 60): 22.27,
+                (300, 30): 35.24, (300, 60): 31.28, (500, 30): 49.08, (500, 60): 47.71}
+
+
+def d3t_world(rpm, feed_mm_min, rate=40, spacing=.5):
+    bit = tool(1.6, spindleRpm=float(rpm), pointAngleDeg=118., pointAreaMm2=D3_CHISEL_MM2, motorPowerW=1e4, stallTorqueNmm=1e6)
+    feed = feed_mm_min / 60.
+    scene = specimen(bit, [(8., cut.params('bone'))], spacing=spacing)
+    w = start(scene, [0., 0., 1.6], hz=rate)
+    n = [round(10. / spacing), round(10. / spacing), round(8. / spacing)]
+    ijk = [round((2.1 - (.5 * spacing - 5.)) / spacing), round((0. - (.5 * spacing - 5.)) / spacing), round((2. - .5 * spacing) / spacing)]
+    probe = (ijk[0] * n[1] + ijk[1]) * n[2] + ijk[2]
+    pub, peak = native.Publication(), 37.
+    cut.steer(w, 'right', (0., 0., -feed))
+    for revision in range(1, int((6. + 1.6) / feed * rate) + 1):
+        w.tick()
+        w.publish(pub, revision, False)
+        field = next((f for f in pub.take() if f['name'] == 'temperatureV1'), None)
+        if field is not None and len(field['keys']):
+            hit = np.nonzero(np.asarray(field['keys']) == probe)[0]
+            if len(hit): peak = max(peak, float(field['rows'][hit[0], 0]))
+    return peak - 37.
+
+
+@pytest.mark.skipif(os.getenv('RESECTIONLAB_B1_D3T') != '1', reason='fresh reference D3T: evaluated once on 2026-12-20; run only on purpose')
+def test_d3t_frozen_reference():
+    rows = []
+    for (rpm, feed), measured in D3T_READINGS.items():
+        sim = d3t_world(rpm, feed)
+        rows.append((rpm, feed, measured, sim, (sim / measured - 1) * 100))
+        print(f'[D3T] {rpm} rpm, {feed} mm/min: rise {sim:.2f} K against {measured:.2f} K ({rows[-1][-1]:+.1f} %)', flush=True)
+    base = d3t_world(200, 30)
+    half_dt, half_h = d3t_world(200, 30, rate=80), d3t_world(200, 30, spacing=.25)
+    resolution = [abs(half_dt / base - 1) * 100, abs(half_h / base - 1) * 100]
+    within = sum(abs(r[-1]) <= 20. for r in rows)
+    print('[D3T]', within, 'of', len(rows), 'within 20 %; dt/2, h/2 change %', np.round(resolution, 2),
+          'PASS' if within == len(rows) and max(resolution) <= 5. else 'FAIL', flush=True)
+    assert within == len(rows) and max(resolution) <= 5.
+
+
+def d1(spacing, rate, thickness):
+    # Clamp represented by fixed labels. The layer means sum to 5.30, independently of the
+    # reported 5.31 total. Preserve their ratios for the thickness sensitivity runs.
+    case = cut.CASES['D1']
+    assert case['split']['role'] == 'held-out'
+    assert '2 mm drill head' in case['geometry']['tool'] and '40,000 rpm' in case['loading']['rate']
+    assert '1 mm/s' in case['loading']['rate'] and '10 mm' in case['loading']['program']
+    bit = tool(1., spindleRpm=40000.)
+    layers = [(t*thickness/5.30, cut.params(cls))
+              for t, cls in [(1.26, 'bone'), (3.28, 'diploe'), (.76, 'bone')]]
+    scene = specimen(bit, layers, spacing=spacing, extent=(20, 80))
+    w = start(scene, [0., 0., 1.], hz=rate)
+    rows = advance(w, (0., 0., -1.), 10*rate)
+    trace = np.array([[1.-r['z'], r['thrustN'], r['torqueNmm'], r['rotaryWorkJ'], r['fractured']] for r in rows])
+    assert trace[-1, 0] == pytest.approx(10., abs=.001)
+    return trace
+
+
+@pytest.mark.skipif(os.getenv('RESECTIONLAB_P4A_D1') != '1', reason='held out: evaluated twice (P4a revision 1, Q3 revision 2); run only on purpose')
+def test_d1_frozen_reference():
+    OUT.mkdir(parents=True, exist_ok=True)
+    metrics = []
+    for mm, hz, t in [(.25, 40, 5.30), (.25, 80, 5.30), (.125, 40, 5.30), (.125, 80, 5.30),
+                      (.25, 40, 4.07), (.25, 40, 6.55)]:
+        trace = d1(mm, hz, t)
+        np.savetxt(OUT / f'd1-{mm}-{hz}-{t}.csv', trace, delimiter=',',
+                   header='depth_mm,thrust_N,torque_Nmm,work_J,fractured_samples')
+        peaks = trace[:, 1:4].max(axis=0)
+        print(mm, hz, t, peaks, 'breaks', trace[trace[:, 4]>0, 0], flush=True)
+        metrics.append(peaks)
+    lo, hi = cut.CASES['D1']['tolerance']['mean_peak_axial_force_N']
+    print('D1', 'PASS' if lo <= metrics[0][0] <= hi else 'FAIL')
+    delta = np.abs(np.array(metrics[1:4])/metrics[0]-1)
+    gate = cut.CASES['D1']['tolerance']['resolution_change_percent_max']/100
+    print('Resolution', delta, 'PASS' if delta.max() <= gate else 'FAIL')
+    assert lo <= metrics[0][0] <= hi and delta.max() <= gate
+
+
+def fields(w):
+    pub = native.Publication()
+    w.publish(pub, 1, True)
+    return {d['name']: d for d in pub.take()}
+
+
+def balance(w):
+    ledger = w.cutting.heat()
+    actual = sum(ledger[k] for k in ('chipsJ', 'storedJ', 'cooledJ', 'conductedOutJ'))
+    assert ledger['workJ'] > 0. and actual == pytest.approx(ledger['workJ'], rel=.01)
+    return ledger
+
+
+def test_conducting_faces_follow_cut_ownership_journal_overflow_and_restore(monkeypatch):
+    n = 13
+    scene = specimen(tool(), [(n * .5, SYNTH)], spacing=.5, extent=(n * .5, n * .5))
+    centre = n**3 // 2
+
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = native.World(scene, rate_hz=10.)
+        w.heat_pulse(centre, .1)
+        w.heat_pulse(0, .01)  # a boundary with three insulated faces
+        history = []
+        for i in range(16):
+            if i == 5:
+                w.grid.set_owner(centre + 1, 7)
+            if i == 6:
+                w.grid.set_owner(centre + 1, 0)
+                w.grid.clear(centre - 1, 2**64 - 1)
+            if i == 8:
+                w.grid.set_journal_limit(1)
+                for cell in (centre - n, centre + n, centre + n*n):
+                    w.grid.clear(cell, 2**64 - 1)
+            if i == 10:
+                snap = w.snapshot()
+                w.tick()
+                w.restore(snap)
+            w.tick()
+            data = fields(w)
+            history.append((w.digest(), {name: (data[name]['keys'].tobytes(), data[name]['rows'].tobytes())
+                                         for name in ('temperatureV1', 'coagulationV1') if name in data}))
+        return history
+
+    cached = run('')
+    assert cached == run('cutting-scan-heat,fluid-damage-lookup')
+    assert cached == run('cutting-map-heat,fluid-damage-lookup')
+
+
+def test_point_source_against_infinite_medium():
+    # Place boundaries nearly four standard deviations away. Include the same exponential sink.
+    n, h, t, joules = 25, .5, 5., .1
+    scene = specimen(tool(), [(n*h, SYNTH)], spacing=h, extent=(n*h, n*h))
+    w = native.World(scene, rate_hz=10.)
+    w.heat_pulse(n**3//2, joules)
+    for _ in range(round(t*w.rate_hz)):
+        w.tick()
+    field = fields(w)['temperatureV1']
+    centres = np.array(np.unravel_index(field['keys'], (n,)*3)).T
+    r2 = np.sum(((centres - n//2) * h)**2, axis=1)
+    ref = joules * np.exp(-r2/(4*.238*t) - .02*t) / (.002268 * (4*PI*.238*t)**1.5)
+    error = np.max(np.abs(field['rows'][:, 0] - 37. - ref))/ref.max()
+    print('point source max error/peak', error, balance(w))
+    assert error < .05
+
+
+def test_temperature_dose_irrigation_and_checkpoint():
+    metrics = []
+    scene = specimen(tool(), [(6., SYNTH)], spacing=1.)
+    for wet in (0., 1.):
+        w = start(scene, [0., 0., 1.25], wet=wet)
+        advance(w, (0., 0., -2.), 40)
+        snap = w.snapshot()
+        advance(w, (0., 0., -2.), 40)
+        metrics.append(balance(w))
+        assert metrics[-1]['workJ'] == pytest.approx(w.cutting.hand('right')['rotaryWorkJ'])
+        temp = fields(w)['temperatureV1']['rows']
+        assert np.all(temp[:, 0] > 37.) and temp[:, 1].max() > 0.
+        digest = w.digest()
+        w.restore(snap)
+        advance(w, (0., 0., -2.), 40)
+        assert w.digest() == digest
+    print('dry and irrigated', metrics)
+    dry, wet = metrics
+    assert dry['peakC'] > wet['peakC'] > 37.
+    assert dry['peakDegreeSeconds'] > wet['peakDegreeSeconds'] > 0.
+    assert dry['peakSeconds47'] > 0.
+
+
+@pytest.mark.parametrize('ratio', [.95, 1.05])
+def test_weight_breaks_a_retained_section(ratio):
+    import test_physics_gravity as tg
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[:, :, 11:14] = 2
+    density = 1920.
+    material = dict(id=2, material='bone', densityKgPerM3=density, **cut.params('bone'))
+    # The box cuts in ring leave j=12 only, a 1 x 3 mm ligament. Force arm from island centroid to the outermost section plane.
+    critical = 98.*(1*3**2/6)/(4.+.375)
+    g = critical*ratio/tg.ISLAND_KG
+    scene = native.Scene(labels, np.eye(4), [material], [], tg.MATERIAL, None, [0., 0., -g])
+    w = native.World(scene)
+    tg.ring(w, bridge=True)
+    masks = w.grid.mask([(16*24+j)*24+12 for j in range(8, 17)])
+    assert np.count_nonzero(masks) == 1 and int(masks[4]) == 2**64-1
+    w.tick()
+    print('section load N', critical*ratio, w.attach.detachments())
+    assert bool(w.attach.detachments()) == (ratio > 1.)
+    assert bool(w.cutting.ledger()['lacerated']) == (ratio > 1.)
+
+
+@pytest.mark.parametrize('ratio', [.95, 1.05])
+def test_last_lamina_failure(ratio):
+    # Full engagement at a single 0.125 mm layer. Compare the 2/3 sigma t^2 threshold
+    # to thrust on the next step. A pre-cut spherical pocket leaves the apex on that layer.
+    thickness = .125
+    # The axis is between four samples. The first represented ligament includes the spherical sag
+    # at the closest sample, radius h/sqrt(2), in addition to the thickness at the axis.
+    sag = 1.25 - math.sqrt(1.25**2 - thickness**2/2)
+    critical = 2./3.*98.*(thickness+sag)**2
+    v = critical*ratio*1000/(500*1.25*PI/4)   # revision 2: full ball engagement carries pi/4 of K f R
+    scene = specimen(tool(), [(3., {**SYNTH, 'bendingStrengthMPa': 98.})])
+    w = start(scene, [0, 0, -3.+thickness+1.25], hz=400)
+    p = [0, 0, -3.+thickness+1.25]
+    w.grid.clear_solid(dict(kind='capsule', a=p, b=[0., 0., 2.], radius=1.25))
+    w.tick()
+    row, = advance(w, [0, 0, -v], 1)
+    print('lamina', critical, row['thrustN'], row['fractured'])
+    assert row['thrustN'] == pytest.approx(critical*ratio, rel=.03)
+    assert bool(row['fractured']) == (ratio > 1.)
+
+
+@pytest.mark.parametrize('wet,closed', [(False, True), (True, True), (False, False)])
+def test_intact_head_off_plan_opening(wet, closed):
+    """Off-plan circle on the intact source grid. Contact, motion and removal stay in RAS mm.
+    Use the grid for exposure only. None of the three tools edits the grid from Python."""
+    import test_physics_contact as tc
+    engine, scene = tc._start('intact')
+    world = tc._world(engine, scene)
+    frame = np.asarray(engine.scene.affine)[:3, :3]
+    origin = np.asarray(engine.scene.affine)[:3, 3] + frame @ [68., 100., 99.8]
+    bone_labels = [int(r['id']) for r in engine.scene.regions if r['material'] == 'bone']
+    labels = engine.scene.labels.ravel()
+    bone_peaks = np.zeros(3)
+    pub = native.Publication()
+    revision = 0
+
+    def pos(x, y, z):
+        return origin + frame @ [x, y, z]
+
+    def here():
+        return frame.T @ (world.contact.hand('right')['position'] - origin)
+
+    def orient(angle):
+        x = frame @ [math.cos(angle), math.sin(angle), 0.]
+        z = -frame[:, 2]
+        return Rotation.from_matrix(np.column_stack((x, np.cross(z, x), z))).as_quat()
+
+    def goal(kind, **kw):
+        world.set_goal(dict(kind=kind, slot='right', **kw))
+        return world.tick()
+
+    def select(name, p, q):
+        goal('exchange', instrument=name)
+        goal('place', pose=cut.pose(p, q))
+        goal('activate', parameters={'irrigation': float(wet)})
+
+    def record(rows):
+        nonlocal revision
+        t0 = time.perf_counter()
+        world.tick()
+        dt = (time.perf_counter()-t0)*1e3
+        r = world.cutting.hand('right')
+        rows.append((dt, r['thrustN'], r['torqueNmm'], r['removedSubSamples']))
+        # Publish outside the tick timer. Conduction also warms other labels.
+        revision += 1
+        world.publish(pub, revision, False)
+        temperature = next((f for f in pub.take() if f['name'] == 'temperatureV1'), None)
+        if temperature is None or not len(temperature['keys']):
+            return
+        hot = temperature['rows'][np.isin(labels[temperature['keys']], bone_labels)]
+        if len(hot):
+            np.maximum(bone_peaks, hot.max(axis=0), out=bone_peaks)
+
+    def summary(rows):
+        data = np.array(rows)
+        return dict(seconds=len(rows)/40, p50p95=np.percentile(data[:, 0], [50, 95]).tolist(),
+                    peakN=data[:, 1].max().item(), peakNmm=data[:, 2].max().item(),
+                    removed=int(data[:, 3].sum()), load=os.getloadavg()[0],
+                    bonePeaks=bone_peaks.tolist(), heat=balance(world))
+
+    R = 3.5
+    world.grid.clear_solid(dict(kind='box', centre=pos(0, 0, 11).tolist(), axes=frame.T.tolist(),
+                                half=[9., 9., 12.]), ['soft_tissue'])
+    # A stationary local active region beneath the opening keeps the 40 Hz probe bounded.
+    world.contact.set_parameters({'autoRegion': False})
+    world.soft.declare('dura', pos(0, 0, -2.), (7., 7., 5.))
+    select('cranial_drill', pos(R, 0, 10.), orient(0.))
+    drill = []
+    cut.steer(world, 'right', -5.*frame[:, 2])
+    for _ in range(3600):
+        record(drill)
+        if here()[2] <= -.15:
+            break
+    print('drill', here(), summary(drill), flush=True)
+    assert here()[2] < .1
+    goal('deactivate')
+    cut.move(world, 'right', pos(R, 0, 12.), q=orient(0.))
+    for _ in range(55):
+        world.tick()
+    # The guard post trails the tip along the chord back to the already open track.
+    trail = PI/2 + math.asin(1.55/(2*R))
+    select('craniotome', pos(R, 0, 0), orient(-trail))
+    kerf = []
+    angle = 0.
+    for _ in range(4800):
+        x, y, z = here()
+        current = math.atan2(y, x)
+        angle += (current-angle+PI) % (2*PI) - PI
+        if angle >= (2*PI-.15 if closed else 1.5*PI):
+            break
+        # Lead the hand along the circle itself, 0.06 rad ahead. Revision 1's thrust held the tool back against a goal
+        # 4.8 mm out along the tangent; revision 2's small chip-load thrust at 60,000 rpm does not, and that goal
+        # carried the guard off the circle (Q3), so the goal now stays on the planned circle.
+        a = angle + .06
+        target = pos(R*math.cos(a), R*math.sin(a), 0.)
+        cut.move(world, 'right', target, speed=10., q=orient(angle-trail))
+        record(kerf)
+        if any(not d['soft'] and d['samples'] > 512 for d in world.attach.detachments()):
+            break
+    print('kerf', here(), angle, summary(kerf), flush=True)
+    bodies = [d for d in world.attach.detachments() if not d['soft']]
+    counts = {name: len(d['keys']) for name, d in fields(world).items()}
+    print('bodies', bodies, 'rows', counts, 'removed', world.cutting.ledger()['removedByLabel'], flush=True)
+    assert counts['temperatureV1'] and counts['materialBoundaryV1'] and counts['injuryV1']
+    assert bone_peaks[0] > 37. and bone_peaks[1] > 0.
+    assert max(row[1] for row in drill + kerf) <= 10. + 1e-6
+    assert sum(row[3] for row in drill) and sum(row[3] for row in kerf)
+    if not closed:
+        assert not bodies and angle >= 1.5*PI
+        return
+    assert bodies and angle >= 1.5*PI and counts['detachedCells'] and counts['rigidBodies']
+    body = max(bodies, key=lambda d: d['massKg'])['body']
+    t0 = time.perf_counter()
+    goal('exchange', instrument='bone_flap_holder')
+    print('exchange seconds', time.perf_counter()-t0, flush=True)
+    for step in range(5):
+        t0 = time.perf_counter()
+        world.tick()
+        print('settling', step, time.perf_counter()-t0, world.rigid.state(body)['position'], flush=True)
+    rest = np.array(world.rigid.state(body)['position'])
+    print('rest', frame.T @ (rest-origin), world.rigid.contacts(), flush=True)
+    assert abs((frame.T @ (rest-origin))[2]) < 4.
+    assert world.rigid.contacts()['deepestMm'] <= .1
+    q = orient(0.)
+    goal('place', pose=cut.pose(rest, q), parameters={'jawOpeningMm': 6.})
+    goal('grasp', parameters={'jawOpeningMm': 0.})
+    print('grip', world.grasp.hand('right'), flush=True)
+    assert world.grasp.hand('right')['body'] == body
+    cut.move(world, 'right', rest + 12.*frame[:, 2], speed=10., q=q)
+    for _ in range(52):
+        world.tick()
+    lift = np.dot(world.rigid.state(body)['position']-rest, frame[:, 2])
+    print('lift', lift, flush=True)
+    assert lift > 10.
+
+
+# --- B1 fracture checks (December 20). Bone class bending strength (physics_world: 98 MPa, the model's value; the
+# quasi-static human calvarial tables are 92 MPa outer and 90 MPa inner, composite 67 MPa, Zwirner 2021 PMC7881109). The
+# model's bone label is one homogeneous cortical layer (an explicit diploe label is one fifth as strong): the three-layer
+# calvarium enters only where the source labels diploe. A bridge is a cantilever root: a 7 x 7 x 3 mm island held by a
+# 2 mm wide, 3 mm thick bridge across a 1 mm kerf, pressed by a blunt unpowered tool at lever arm L from the section.
+# Beam theory: F = sigma b t^2 / (6 L). Frozen tolerance: within 20 %; change under h/2 at most 5 % (FAIL above).
+def _lever_world(h):
+    n = round(24 / h)
+    labels = np.zeros((n, n, n), np.uint16)
+    labels[:, :, round(11 / h):round(14 / h)] = 2
+    affine = np.diag([h, h, h, 1.])
+    affine[:3, 3] = .5 * h
+    bit = tool(1., motorPowerW=0., couplingForceCapN=1000., couplingStiffnessNPerMm=20.)
+    regions = [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}]
+    import test_physics_gravity as tg
+    scene = native.Scene(labels, affine, regions, [bit], tg.MATERIAL, None, [0., 0., -9.80665])
+    hands = cut.hands(right=('cutter', [10.5, 12., 14. + 1. + .05]))
+    hands['right']['active'] = False
+    w = native.World(scene, hands)
+    for centre, half in [((8.5, 12.5, 12.5), (.5, 4.5, 2.)), ((12.5, 8.5, 12.5), (4.5, .5, 2.)), ((12.5, 16.5, 12.5), (4.5, .5, 2.)),
+                         ((16.5, 9.5, 12.5), (.5, 1.5, 2.)), ((16.5, 15., 12.5), (.5, 2., 2.))]:
+        w.grid.clear_solid({'kind': 'box', 'centre': list(centre), 'axes': AXES3, 'half': list(half)}, ['bone'])
+    return w
+
+
+AXES3 = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]
+
+
+def _lever_break(h):
+    w = _lever_world(h)
+    w.tick()
+    assert not w.attach.detachments()
+    cut.steer(w, 'right', (0., 0., -.25))
+    for _ in range(4000):
+        w.tick()
+        force = -w.contact.hand('right')['forceN'][2]
+        if w.attach.detachments():
+            return force, w.contact.hand('right')['position']
+        last = force
+    return None, last
+
+
+def test_lever_breaks_a_bridge_at_the_beam_load():
+    sigma, b, t = cut.params('bone')['bendingStrengthMPa'], 2., 3.
+    out = {}
+    for h in (1., .5):
+        force, tip = _lever_break(h)
+        assert force is not None, f'no break up to {tip} N at h = {h}'
+        arm = 16.5 - tip[0]          # the section plane through the middle of the 1 mm long bridge (x 16..17 mm)
+        beam = sigma * b * t * t / (6. * arm)
+        out[h] = force
+        print(f'[B1 lever] h {h} mm: break at {force:.2f} N, arm {arm:.2f} mm, beam theory {beam:.2f} N ({(force / beam - 1) * 100:+.1f} %)')
+        assert force == pytest.approx(beam, rel=.2)
+    change = abs(out[.5] / out[1.] - 1) * 100
+    print(f'[B1 lever] change under h/2 {change:.2f} %', 'PASS' if change <= 5. else 'FAIL')
+    assert change <= 5.
+
+
+def test_a_dropped_instrument_at_one_metre_per_second_does_not_fracture_intact_bone():
+    """A 30 g blunt body (a released instrument's order of mass) striking an intact 3 mm plate at 1 m/s carries 15 mJ;
+    no bone is edited and nothing detaches (the bridge law acts only on a section whose loss isolates an island). The hands
+    cannot throw at 1 m/s (steering is capped at 15 mm/s), so the body is set moving directly."""
+    n = 24
+    labels = np.zeros((n, n, n), np.uint16)
+    labels[:, :, 11:14] = 2
+    import test_physics_gravity as tg
+    scene = native.Scene(labels, np.diag([1., 1., 1., 1.]), [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}],
+                         [], tg.MATERIAL, None, [0., 0., -9.80665])
+    w = native.World(scene)
+    mass, r = .03, 3.
+    inertia = [[.4 * mass * r * r, 0, 0], [0, .4 * mass * r * r, 0], [0, 0, .4 * mass * r * r]]
+    w.rigid.add(7, mass, inertia, [{'kind': 'sphere', 'centre': [0., 0., 0.], 'radius': r}], position=[12., 12., 14. + r + 2.],
+                velocity=[0., 0., -1000.], omega=[0., 0., 0.], restitution=0., friction=.4, motion='dynamic')
+    for _ in range(40):
+        w.tick()
+    energy_j = .5 * mass * 1.0 ** 2
+    print(f'[B1 impact] {energy_j * 1e3:.1f} mJ at 1 m/s; edits {w.cutting.ledger()["removedByLabel"]}, detachments {len(w.attach.detachments())}, '
+          f'body at {np.round(w.rigid.state(7)["position"], 3)}')
+    assert not w.cutting.ledger()['removedByLabel'] and not w.cutting.ledger().get('lacerated') and not w.attach.detachments()
+    assert w.rigid.state(7)['position'][2] > 13.5 + r - .2    # resting on the plate's top face (z 13.5)
+
+
+def test_liquid_in_contact_cools_a_declared_label_only():
+    """LIQUID COOLING (thermal.hpp, B1): a heated cortical cell beside a pocket of irrigant loses heat faster when its label
+    declares ``liquidCoolingPerS``; the same pocket dry, or an undeclared label, keeps the earlier law exactly."""
+    out = {}
+    for declared in (False, True):
+        for liquid in (False, True):
+            material = {**SYNTH, **({'liquidCoolingPerS': 2.} if declared else {})}
+            scene = specimen(tool(), [(6., material)], spacing=1.)
+            w = start(scene, [0., 0., 30.], on=False)
+            w.grid.clear_solid(dict(kind='capsule', a=[0., 0., -1.], b=[0., 0., 1.], radius=1.6))
+            shape = (10, 10, 6)
+            # z = -0.5 - k: the capsule opens cells k = 0, 1 under x, y = 0 (i, j = 4, 5); the wall cell below is k = 2.
+            pocket = [(i * shape[1] + j) * shape[2] + k for i in (4, 5) for j in (4, 5) for k in (0, 1)]
+            wall = (5 * shape[1] + 5) * shape[2] + 2
+            w.fluid.declare([0, shape[0] - 1, 0, shape[1] - 1, 0, shape[2] - 1])
+            w.heat_pulse(wall, .02)
+            if liquid:
+                w.fluid.add(w, pocket, [.5] * len(pocket), 'irrigant')
+            for _ in range(40):
+                w.tick()
+            out[declared, liquid] = w.cutting.heat()
+    for key, h in out.items():
+        print('[B1 liquid cooling] declared, liquid', key, {k: round(h[k], 6) for k in ('storedJ', 'cooledJ', 'peakC')})
+    assert out[False, True]['storedJ'] == out[False, False]['storedJ'] == out[True, False]['storedJ']
+    assert out[True, True]['storedJ'] < .9 * out[True, False]['storedJ']
+
+
+def _wide_plate(revision, radius=35.):
+    """A 3 mm bone plate across a 110 x 110 mm scene (it continues beyond the scene: supported) with a disc of ``radius``
+    cut all the way round by a 1 mm kerf; the world's attach support revision set before the cut."""
+    import test_physics_gravity as tg
+    n = 110
+    labels = np.zeros((n, n, 12), np.uint16)
+    labels[:, :, 5:8] = 2
+    regions = [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}]
+    scene = native.Scene(labels, np.eye(4), regions, [], tg.MATERIAL, None, [0., 0., -9.80665])
+    w = native.World(scene)
+    w.attach.set_parameters({'supportRevision': revision})
+    w.tick()
+    for deg in np.arange(0., 360., 1.5):
+        t = math.radians(deg)
+        p = [55. + radius * math.cos(t), 55. + radius * math.sin(t)]
+        w.grid.clear_solid({'kind': 'capsule', 'a': [*p, 3.], 'b': [*p, 9.], 'radius': .9}, ['bone'])
+    w.tick()
+    return w
+
+
+def test_a_flap_cut_all_the_way_round_is_free_however_wide_it_is():
+    """Attach support revision 2 (O1, new worlds): a bone component is supported when its flood passes half of its start
+    component or reaches the scene's boundary, not when a sample lies 60 mm from the seed. A 70 mm disc cut all the way
+    round comes free as one rigid body with its mass; under revision 1 (archives before attach v4) the same cut leaves it
+    in place (its flood reaches 60 mm)."""
+    t0 = time.perf_counter()
+    w = _wide_plate(2)
+    ms = (time.perf_counter() - t0) * 1e3
+    flaps = [d for d in w.attach.detachments() if not d['soft']]
+    assert len(flaps) == 1
+    expected = 1920. * 1e-9 * flaps[0]['samples'] / 64.
+    print(f'[O1 wide flap] revision 2: {flaps[0]["cells"]} cells, {flaps[0]["massKg"] * 1e3:.2f} g (density x volume '
+          f'{expected * 1e3:.2f} g); world build, cut and checks {ms:.0f} ms; report {w.attach.report()}')
+    assert flaps[0]['massKg'] == pytest.approx(expected, rel=1e-9) and flaps[0]['cells'] > math.pi * 33 ** 2 * 3 * .9
+    assert not [d for d in _wide_plate(1).attach.detachments() if not d['soft']]
+    assert w.attach.parameters['supportRevision'] == 2
+
+
+def _families(archive):
+    """The family sections of a physics world archive (world.hpp): [(name, version, start, stop)], plus the families
+    section's own (body start, stop)."""
+    u64 = lambda at: struct.unpack_from('<Q', archive, at)[0]
+
+    def section(at):
+        n = u64(at)
+        tag = archive[at + 8:at + 8 + n].decode()
+        version = struct.unpack_from('<I', archive, at + 8 + n)[0]
+        return tag, version, at, at + 8 + n + 12, at + 8 + n + 12 + u64(at + 8 + n + 4)
+
+    pos = 12   # magic, archive format
+    for _ in range(3):   # world, clock, hands
+        pos = section(pos)[4]
+    tag, _, head, body, end = section(pos)
+    assert tag == 'families' and end == len(archive)
+    out, at = [], body + 8
+    for _ in range(u64(body)):
+        name, version, start, inner, stop = section(at)
+        out.append((name, version, start, inner, stop))
+        at = stop
+    return out, head, body
+
+
+def _without(archive, name):
+    """``archive`` as a build before the family's v4 wrote it: the family's section left out (count and length fixed)."""
+    families, head, body = _families(archive)
+    _, _, start, _, stop = next(f for f in families if f[0] == name)
+    out = bytearray(archive[:start] + archive[stop:])
+    struct.pack_into('<Q', out, body, len(families) - 1)
+    struct.pack_into('<Q', out, body - 8, len(out) - body)
+    return bytes(out)
+
+
+def test_an_archive_without_an_attach_section_replays_support_revision_1_with_its_old_bytes():
+    """O1 fix of attach v4: a world always archives its attach declaration from v4 on; an archive without the section
+    (written before v4, when the empty family was left out) restores as the catalogue's old version (2 here, 3 with
+    closure devices) with support revision 1, leaves the section out again while it is empty, and after its first
+    detachment writes the pre-v4 layout (no support revision, no bonds without closure devices). A new world keeps v4 and
+    support revision 2 through its own archive."""
+    import test_physics_gravity as tg
+    labels = np.zeros((110, 110, 12), np.uint16)   # as _wide_plate: the plate beyond the kerf is supported under both
+    labels[:, :, 5:8] = 2
+    regions = [{'id': 2, 'material': 'bone', 'densityKgPerM3': 1920., **cut.params('bone')}]
+    scene = native.Scene(labels, np.eye(4), regions, [], tg.MATERIAL, None, [0., 0., -9.80665])
+
+    def disc(w):
+        for deg in np.arange(0., 360., 5.):
+            t = math.radians(deg)
+            p = [55. + 6. * math.cos(t), 55. + 6. * math.sin(t)]
+            w.grid.clear_solid({'kind': 'capsule', 'a': [*p, 3.], 'b': [*p, 9.], 'radius': .9}, ['bone'])
+        w.tick()
+        assert [d for d in w.attach.detachments() if not d['soft']]
+        return {f[0]: f for f in _families(w.snapshot())[0]}
+
+    new = native.World(scene)
+    baseline = new.snapshot()
+    assert {f[0]: f[1] for f in _families(baseline)[0]}['attach'] == 4   # declared even while empty
+    old = native.World(scene)
+    old.restore(_without(baseline, 'attach'))
+    assert old.attach.parameters['supportRevision'] == 1
+    assert old.snapshot() == _without(baseline, 'attach')   # still left out while empty, as before v4
+    new.restore(baseline)
+    assert new.attach.parameters['supportRevision'] == 2
+    a, b = disc(old)['attach'], disc(new)['attach']
+    assert a[1] == 2 and b[1] == 4
+    old_body, new_body = old.snapshot()[a[3]:a[4]], new.snapshot()[b[3]:b[4]]
+    # v4 = the v2 body, then the support revision (u32) and the bond section (u32 next id, u64 count 0).
+    assert new_body[:len(old_body)] == old_body and len(new_body) == len(old_body) + 4 + 12

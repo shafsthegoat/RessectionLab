@@ -316,8 +316,11 @@ def _shaft_recheck(engine, dt):
         return
     slots = engine.state['slots']
     plan = contacts = None
+    lazy = not reference_paths.use_reference('shaft-held-lazy')
     for position, (shaft_key, shaft_slot) in enumerate(slots.items()):
-        own_held = engine._shaft_held_cells(shaft_key)
+        # The hand's own held and compliant cells matter only against a shaft contact: asked at the first one
+        # (before any admission of this hand can change the state), never when its shafts touch nothing.
+        own_held = None if lazy else engine._shaft_held_cells(shaft_key)
         if plan is None:
             plan, contacts = _shaft_plan(engine, list(slots.items())[position:])
         rows = plan[shaft_key]
@@ -327,6 +330,10 @@ def _shaft_recheck(engine, dt):
             cells = contacts.get((shaft_key, index)) if contacts is not None else None
             if cells is None:
                 cells = engine.touched(a, b, radius)
+            if not len(cells):
+                continue
+            if own_held is None:
+                own_held = engine._shaft_held_cells(shaft_key)
             pressed = set(cells) - own_held
             if pressed:
                 world_state.release(engine)
@@ -1053,17 +1060,10 @@ _access_tools = frozenset(('cusa', 'cortical_probe', 'brain_retractor', 'bipolar
 
 def _access_check(engine, key, p):
     """``surgical_operative_exposure.check_motion``'s closed-access depth test, without its object loop."""
-    from .surgical_operative_exposure import PROPERTY, _access, _source
+    from .surgical_operative_exposure import closed_access_depth
     if engine.state['slots'][key]['instrument'] not in _access_tools:
         return
-    dura = _source(engine, 'dura')
-    outward = np.asarray(dura['outward'])
-    offset = np.asarray(p) - dura['restCenterMm']
-    depth = offset @ outward
-    if depth < -0.5 and not _access(engine):
-        footprint = engine.scene.properties[PROPERTY].get('accessDepthFootprintMm')
-        if footprint is None or np.linalg.norm(offset - depth * outward) <= footprint:
-            raise ValueError('OPERATIVE_INTRACRANIAL_ACCESS_CLOSED')
+    closed_access_depth(engine, np.asarray(p))
 
 
 def _free_flight(engine, key, op, poses, sweeps, dt, check):
@@ -1167,7 +1167,7 @@ def _tube_admission(engine, key, p, quat):
     slot = engine.state['slots'][key]
     result = passive.admit_tube_pose(engine, key, p, quat,
                                      previous={'position': slot['position'], 'quaternion': slot['quaternion']})
-    if result is None or result['status'] in ('clear', 'indenting'):
+    if result is None or result['status'] in ('clear', 'indenting', 'relieving'):
         return p, quat, None, ()
     return (np.asarray(result['position'], float), np.asarray(result['quaternion'], float),
             'TUBE_CONTACT_LIMIT', result['events'])

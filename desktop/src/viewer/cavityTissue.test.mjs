@@ -50,3 +50,149 @@ test('per-vertex attributes: ivory white matter is lighter than the cortical rib
   assert.ok(lum(1) > 1.6 * lum(0), 'white matter clearly lighter');
   for (let v = 0; v < 2; v++) assert.ok(Math.abs(tissue[4 * v] + tissue[4 * v + 1] + tissue[4 * v + 2] + tissue[4 * v + 3] - 1) < 1e-3);
 });
+
+test('native first surface uses the full colour at a gap and on vessels, deep lighting finishes at reference precision',async()=>{
+  const {DeepProbes,finishProbes}=await import('./cavityTissue.ts');
+  const shape=[16,16,16],labels=Uint16Array.from({length:4096},(_,i)=>i%16<3?0:i%16===14?21:(i>>8)<8?7:19);
+  const field=new TissueClassField(labels,shape,regions),positions=[],normals=[];
+  for(let z=1;z<14;z+=.125){
+    positions.push(7.6,8,z);normals.push(1,0,.1);
+  }
+  const p=Float32Array.from(positions),n=Float32Array.from(normals),probes=new DeepProbes(p.length/3);
+  const first=wallTissueAttributes(field,p,n,undefined,undefined,true,probes);
+  const ref=wallTissueAttributes(field,p,n,undefined,undefined,true);
+  assert.ok(probes.count>0);
+  const reply=finishProbes(field,probes.samples,probes.count);
+  for(let i=0;i<probes.count;i++){
+    const v=probes.indices[i];
+    assert.ok(p[3*v+2]>3&&p[3*v+2]<11);
+    for(let c=0;c<4;c++)assert.ok(Math.abs(first.tissue[4*v+c]-ref.tissue[4*v+c])<.01001);
+    first.tint.set(reply.tint.subarray(3*i,3*i+3),3*v);
+    first.tissue.set(reply.tissue.subarray(4*i,4*i+4),4*v);
+  }
+  assert.deepEqual(first,ref);
+});
+
+test('a late wall probe cannot paint a reused buffer, dropped block or reset episode',async()=>{
+  const {BufferAttribute,BufferGeometry}=await import('three');
+  const {NativeWallLight}=await import('./nativeWallLight.ts');
+  const prior=globalThis.Worker,workers=[];
+  globalThis.Worker=class{
+    constructor(){workers.push(this);}
+    postMessage(){}
+    terminate(){}
+    reply(seq,v){
+      this.onmessage({data:{seq,key:5,tint:new Float32Array(3).fill(v),tissue:new Float32Array(4).fill(v)}});
+    }
+  };
+  let draws=0;
+  const init={labels:new Uint16Array(8),shape:[2,2,2],regions};
+  const create=()=>new NativeWallLight(init,()=>draws++);
+  const geometry=new BufferGeometry();
+  for(const [name,n] of [['wallTint',3],['wallTissue',4],['position',3]])
+    geometry.setAttribute(name,new BufferAttribute(new Float32Array(n),n));
+  const probes={indices:Uint32Array.of(0),samples:new Float64Array(8),count:1};
+  try{
+    const first=create();
+    first.replace(5,1,geometry,probes);
+    first.replace(5,2,geometry,probes);
+    workers[0].reply(1,3);
+    assert.equal(draws,0);
+    workers[0].reply(2,4);
+    first.replace(5,3,geometry,probes);
+    first.replace(5,4);
+    workers[0].reply(3,8);
+    assert.equal(draws,1);
+    assert.equal(geometry.getAttribute('wallTissue').getX(0),4);
+    first.replace(5,5,geometry,probes);
+    first.dispose();
+    const second=create();
+    second.replace(5,5,geometry,probes);
+    workers[0].reply(5,16);
+    workers[1].reply(5,32);
+    workers[1].reply(5,64);
+    assert.equal(draws,2);
+    assert.equal(geometry.getAttribute('wallTint').getX(0),32);
+    assert.equal(geometry.getAttribute('position').getX(0),0);
+    second.dispose();
+  }finally{
+    if(prior===undefined)delete globalThis.Worker;else globalThis.Worker=prior;
+    geometry.dispose();
+  }
+});
+
+test('sparse wall probes share a round-trip buffer and retain exact fallback input',async()=>{
+  const {BufferAttribute,BufferGeometry}=await import('three');
+  const {DeepProbes,finishProbes}=await import('./cavityTissue.ts');
+  const {NativeWallLight}=await import('./nativeWallLight.ts');
+  const shape=[4,4,4],labels=new Uint16Array(64).fill(7),field=new TissueClassField(labels,shape,regions);
+  const probes=new DeepProbes(10000,true),weights=new Float32Array([.99,0,0,0,0]);
+  assert.equal(probes.samples.length,0);
+  for(let j=0;j<17;j++){probes.vertex=j;probes.add(2,2,2,weights);}
+  assert.equal(probes.indices.length,32);
+  const expected=finishProbes(field,probes.samples,probes.count);
+  const prior=globalThis.Worker,geometry=new BufferGeometry();
+  geometry.setAttribute('wallTint',new BufferAttribute(new Float32Array(51),3));
+  geometry.setAttribute('wallTissue',new BufferAttribute(new Float32Array(68),4));
+  let last,posts=0;
+  globalThis.Worker=class{
+    postMessage(input,transfer){
+      if('labels' in input)return;
+      if(posts++)assert.equal(input.samples.buffer,last);
+      const msg=structuredClone(input,{transfer});
+      assert.equal(input.samples.byteLength,0);
+      if(posts===3){this.onerror();return;}
+      const done=finishProbes(field,msg.samples,msg.count,msg.pooled);
+      assert.equal(done.tint.buffer,done.tissue.buffer);
+      assert.deepEqual(done,expected);
+      const data=structuredClone({key:1,seq:msg.seq,...done},{transfer:[done.tint.buffer]});
+      last=data.tint.buffer;
+      this.onmessage({data});
+    }
+    terminate(){}
+  };
+  try{
+    const worker=new NativeWallLight({shape,labels,regions},()=>{},true);
+    for(let i=1;i<=3;i++){
+      geometry.getAttribute('wallTint').array.fill(-1);
+      worker.replace(1,i,geometry,probes);
+      assert.deepEqual(geometry.getAttribute('wallTint').array,expected.tint);
+      assert.equal(worker.pending.size,0);
+    }
+    assert.equal(posts,3);
+    assert.equal(probes.samples.length,256);
+    worker.dispose();
+  }finally{
+    if(prior===undefined)delete globalThis.Worker;else globalThis.Worker=prior;
+    geometry.dispose();
+  }
+});
+
+test('native tissue cache matches full lighting across reuse, permutations, growth, shrink and transfer',async()=>{
+  const {NativeTissueTable,finishProbes}=await import('./cavityTissue.ts');
+  const shape=[16,16,16],labels=Uint16Array.from({length:4096},(_,i)=>i%16<3?0:i%16===14?21:(i>>8)<8?7:19);
+  const field=new TissueClassField(labels,shape,regions);
+  for(const refine of [false,true]){
+    const table=new NativeTissueTable();
+    let hits=0,pending=0;
+    for(const n of [128,128,136,64,51,32,19,1024,8192,16]){
+      const p=Float32Array.from({length:3*n},(_,i)=>[7.6,8,1+((n-(i/3|0))%104)/8][i%3]);
+      const q=Float32Array.from({length:3*n},(_,i)=>[-1,0,-.1][i%3]);
+      const {hits:k,tissue,tint,probes}=table.update(field,p,q,refine);
+      hits+=k;
+      if(probes){
+        pending+=probes.count;
+        const reply=finishProbes(field,probes.samples,probes.count);
+        for(let i=0;i<probes.count;i++){
+          tint.set(reply.tint.subarray(3*i,3*i+3),3*probes.indices[i]);
+          tissue.set(reply.tissue.subarray(4*i,4*i+4),4*probes.indices[i]);
+        }
+      }
+      assert.deepEqual({tint,tissue},wallTissueAttributes(field,p,q.map(x=>-x),undefined,undefined,true));
+      structuredClone({p,q,tint,tissue},{transfer:[p.buffer,q.buffer,tint.buffer,tissue.buffer]});
+    }
+    assert.ok(hits>0);
+    assert.equal(pending>0,refine);
+    assert.ok(table.bytes<2048);
+  }
+});
