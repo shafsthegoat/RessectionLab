@@ -585,6 +585,7 @@ Rigid::Rigid(World& world) : world_(world) {
         allPairs_ = names.find(",rigid-instrument-pairs,") != std::string::npos;
         movingPairs_ = names.find(",rigid-moving-pairs,") != std::string::npos;
         freshCavity_ = allPairs_ || names.find(",rigid-fresh-cavity,") != std::string::npos;
+        scanHand_ = allPairs_ || names.find(",rigid-hand-parts,") != std::string::npos;
     }
     steps_ = static_cast<std::uint32_t>(std::clamp(std::ceil(1000./world.clock().rateHz), 1., 1000000.));
 }
@@ -1275,7 +1276,8 @@ void Rigid::collide(double remaining) {
                             visit(separation(x,tool ? posed_part(y,b.pose) : y));
                         }
                     } else if (!allPairs_ && x.kind == SolidKind::Box && cull < margin*.5 &&
-                               (!other || (!movingPairs_ && b.motion == Motion::Kinematic && !b.cells.empty()))) {
+                               (!other || (b.motion == Motion::Kinematic &&
+                                ((!movingPairs_ && !b.cells.empty()) || (handTool && !scanHand_))))) {
                         // A carried piece has a stationary set of boxes in its own frame. Bound
                         // motion there as for the cavity. Still test survivors in the original
                         // world coordinates and order. An impulse cannot displace a kinematic body.
@@ -1294,14 +1296,20 @@ void Rigid::collide(double remaining) {
                         if (!near.valid || cull+moved >= margin) {
                             near.box = box;
                             near.cells.clear();
+                            // Held assemblies move rigidly over this tick too. A capsule outside
+                            // a box face by the margin cannot enter before the next rebuild.
+                            auto local = x;
+                            local.box = box;
                             for (std::size_t k = 0; k < b.parts.size(); ++k)
-                                if (b.parts[k].kind != SolidKind::Box || standing_gap(box,b.parts[k].box) <= margin)
+                                if (b.parts[k].kind == SolidKind::Box ? standing_gap(box,b.parts[k].box) <= margin :
+                                    face_gap_bound(b.parts[k],local) <= margin)
                                     near.cells.push_back(k);
                             near.valid = true;
                         }
                         work_.culled += b.parts.size()-near.cells.size();
                         for (const auto k : near.cells) {
                             const auto posed = posed_part(b.parts[k],b.pose);
+                            if (posed.kind != SolidKind::Box && face_gap_bound(posed,x) > cull) { ++work_.culled; continue; }
                             if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
                             visit(separation(x,posed));
                         }
@@ -1648,10 +1656,16 @@ void Rigid::tool_obstacles(World& world) {
         for (auto& [id, b] : bodies_) {
             if (!b.asleep || !dynamic(b)) continue;
             bool near = false;
-            for (const auto& x : b.parts)
-                for (const auto& y : tool.parts)
-                    near = near || separation(posed_part(x, b.pose), revision_ >= 7 ? posed_part(y,tool.pose) : y).distance
-                        <= 1e-3 + (norm(tool.velocity)+rotation_speed(tool))/world.clock().rateHz;
+            const double reach = 1e-3 + (norm(tool.velocity)+rotation_speed(tool))/world.clock().rateHz;
+            for (const auto& x : b.parts) {
+                const auto part = posed_part(x,b.pose);
+                for (const auto& y : tool.parts) {
+                    const auto held = revision_ >= 7 ? posed_part(y,tool.pose) : y;
+                    if (!scanHand_ && face_gap_bound(held,part) > reach+1e-9) continue;
+                    if (separation(part,held).distance <= reach) { near = true; break; }
+                }
+                if (near) break;
+            }
             if (near) { b.asleep = false; b.quietSeconds = 0.; }
         }
         tools_.push_back(std::move(tool));
