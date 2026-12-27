@@ -2106,7 +2106,7 @@ async function sandboxSession(ctx) {
             // Look across the rim with the same Shift + right drag a user has in Operate mode.
             const {x, y} = await field(), endX = x + 105, endY = y - 55;
             const orbit = (type, x, y, buttons) => send('dispatchMouseEvent',
-              {type, x, y, button: type === 'mouseMoved' ? 'none' : 'right', buttons, modifiers: 8, clickCount: type === 'mouseMoved' ? 0 : 1});
+              {type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'right', buttons, modifiers: 8, clickCount: type === 'mouseMoved' ? 0 : 1});
             await orbit('mousePressed', x, y, 2);
             try { await orbit('mouseMoved', endX, endY, 2); }
             finally { await orbit('mouseReleased', endX, endY, 0); }
