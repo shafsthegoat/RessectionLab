@@ -379,11 +379,13 @@ async function sandboxSession(ctx) {
   };
   /** The tissue a cutter standing at `ref` works: the engine's stand-off (4 mm) ahead of the tip along its shaft. */
   const workSurface = ref => { const a = shaft(ref.quaternion); return ref.position.map((v, i) => v + 4 * a[i]); };
-  /** Whether the picture shows soft tissue (or a cut face) at a pixel and `mm` to each side of it: not a vessel, dura, bone, a flap or empty space. */
+  /** Whether the picture shows soft tissue (or a cut face) at a pixel and `mm` to each side of it, not a vessel, dura, bone, a flap or empty space; and
+   * what it shows there (the region's material, else the drawn surface's name). */
   const tissueAt = (at, mm) => camera().then(cam => { const r = Math.max(3, Math.round(mm * pxPerMm(cam))); return js(`(()=>{const c=${q(cam)},k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
-    return [[0,0],[1,0],[-1,0],[0,1],[0,-1]].every(([i,j])=>{const x=${at.x}+i*${r},y=${at.y}+j*${r},d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
-      document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
-      return !!hit&&(/cavity-wall/.test(hit.object)||['soft_tissue','tumor','functional_region'].includes(hit.material))})})()`); });
+    const hits=[[0,0],[1,0],[-1,0],[0,1],[0,-1]].map(([i,j])=>{const x=${at.x}+i*${r},y=${at.y}+j*${r},d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
+      document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));return hit});
+    return {shows:hits.every(h=>!!h&&(/cavity-wall/.test(h.object)||['soft_tissue','tumor','functional_region'].includes(h.material))),
+      saw:[...new Set(hits.map(h=>h?(h.material??h.object):'nothing'))]}})()`); });
   const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
     const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
     const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
