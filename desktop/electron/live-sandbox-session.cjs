@@ -114,7 +114,7 @@ async function sandboxSession(ctx) {
   const enginePose = async slot => (await episode())?.newest?.[slot] ?? null;
   /** A hand's tool. --operation steers by what an operator sees: the tool as the last frame drew it, and whether the hand holds by its card's words. The engine's
    * contact flag and forces are not in it: those are `enginePose`, for the record only. */
-  const pose = eyes ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null'))?.[${q(slot)}],
+  const pose = eyes ? slot => js(`(()=>{const p=window.__episodeHarness.lastDrawnFrame?.slots?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
     return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
@@ -270,6 +270,12 @@ async function sandboxSession(ctx) {
     await releaseAll();
     const at = px ?? {x: 5, y: size[1] - 5}, t0 = await now();
     const logFrom = await js('window.__episodeHarness?.bring?.length??0').catch(() => 0);
+    const covered = px && await coverAt(Math.round(at.x), Math.round(at.y));
+    if (covered) {   // no user sees that place: the view or the tool has to move first
+      const row = {slot, pointer: [Math.round(px.x), Math.round(px.y)], ok: false, stopped: 'not pointed: ' + covered + ' is drawn over that place', ms: 0, effect: null, plan: []};
+      out.brings = (out.brings ?? []).concat([row]);
+      return {...row, pose: await freshPose(slot, 6000)};
+    }
     await mouse('mouseMoved', Math.round(at.x), Math.round(at.y)); await delay_(150);
     await holdKey('KeyF', 60);
     await delay_(600);
@@ -384,9 +390,10 @@ async function sandboxSession(ctx) {
    * what it shows there (the region's material, else the drawn surface's name). */
   const tissueAt = (at, mm) => camera().then(cam => { const r = Math.max(3, Math.round(mm * pxPerMm(cam))); return js(`(()=>{const c=${q(cam)},k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
     const hits=[[0,0],[1,0],[-1,0],[0,1],[0,-1]].map(([i,j])=>{const x=${at.x}+i*${r},y=${at.y}+j*${r},d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
-      document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));return hit});
-    return {shows:hits.every(h=>!!h&&(/cavity-wall/.test(h.object)||['soft_tissue','tumor','functional_region'].includes(h.material))),
-      saw:[...new Set(hits.map(h=>h?(h.material??h.object):'nothing'))]}})()`); });
+      let cover=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));
+      document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));return cover?{cover}:hit});
+    return {shows:hits.every(h=>!!h&&!h.cover&&(/cavity-wall/.test(h.object)||['soft_tissue','tumor','functional_region'].includes(h.material))),
+      saw:[...new Set(hits.map(h=>h?(h.cover?'covered by '+h.cover:h.material??h.object):'nothing'))]}})()`); });
   const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
     const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
     const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
@@ -398,8 +405,11 @@ async function sandboxSession(ctx) {
     return {x: Math.min(cam.rect[2] - 30, Math.max(cam.rect[0] + 30, x)), y: Math.min(cam.rect[3] - 30, Math.max(cam.rect[1] + 30, y))};
   };
   const pxPerMm = cam => (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / dot3(sub3(workSurface(siteState.A0), cam.position), cam.forward);
-  /** The displayed operative surface under a pixel (RAS mm), as the app's own probe answers it (the F key takes this point as the working point), or null. */
-  const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
+  /** What is drawn over the operative surface under a pixel (`instrument:<id>`, else the mesh's name), from the drawn frame; null when the surface is seen. */
+  const coverAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x:${x},y:${y},reply:n=>{out=n}}}));return out})()`);
+  /** The operative surface seen under a pixel (RAS mm), which the F key takes as the working point there; null where there is none and where anything
+   * drawn, an instrument included, covers it (`coverAt` names it): the view or the tool has to move first. */
+  const surfaceAt = async (x, y) => await coverAt(x, y) ? null : js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
   /** --operation: the drawn surface on a fixed grid of the working view (29 x 29 rays about half a millimetre apart round the cavity's middle). The first
    * one is taken before any cut; from then on `bedInView` says what the picture shows of the cavity: cut faces (the cavity wall as drawn; uncut tumour is drawn like cortex and counts as such) more than
    * 2 mm behind that first surface, uncut tissue pressed that far in, and the cavity's width in its middle 4 mm. The picks do not see the instruments, so what the
@@ -686,9 +696,13 @@ async function sandboxSession(ctx) {
     note(label, `touching ${row.reach.state ?? 'not reached'} in ${Math.round(row.reach.ms)} ms, +${row.deepenMm} mm`, `removal ${row.subSamples} sub-samples / ${row.cells} cells (engine rows)`, row.effect ?? '-');
     return {rows: [row], gain: operation ? cutMm3(row.effect) : Math.max(row.subSamples, row.cells)};   // --operation: the card's words; the engine's counts stay in the row to check them
   };
-  /** Whether the working view shows no vessel, dura or bone at a point (the app's own surface pick; it does not see the instruments). */
+  /** Whether the working view shows that there is no vessel, dura or bone at a point: not where the point is outside the view or anything covers it. */
   const clearInView = async point => {
-    const eye = (await camera()).position, ray = sub3(point, eye), material = await js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${q(eye)},direction:${q(ray.map(v => v / norm3(ray)))},reply:h=>{out=h?.material??null}}}));return out})()`);
+    const cam = await camera(), eye = cam.position, ray = sub3(point, eye), depth = dot3(ray, cam.forward);
+    const k = (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / depth;
+    const x = (cam.rect[0] + cam.rect[2]) / 2 + dot3(ray, cam.right) * k, y = (cam.rect[1] + cam.rect[3]) / 2 - dot3(ray, cam.up) * k;
+    if (!(depth > 0 && x >= cam.rect[0] && x < cam.rect[2] && y >= cam.rect[1] && y < cam.rect[3]) || await coverAt(x, y)) return false;
+    const material = await js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${q(eye)},direction:${q(ray.map(v => v / norm3(ray)))},reply:h=>{out=h?.material??null}}}));return out})()`);
     return !['vessel', 'membrane', 'bone'].includes(material);
   };
   /** --operation: the cut face in sight debulked with the pedal held (live-sandbox-sweep.cjs). */

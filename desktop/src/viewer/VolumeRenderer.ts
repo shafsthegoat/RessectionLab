@@ -46,6 +46,7 @@ import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
 import {maskCell} from './nativeMaskRows';
 import {maskSurface} from './surface';
 import {nativeProbeHits, SourcePickingBvh} from './sourcePickingBvh';
+import {drawnCover} from './drawnCover';
 import {prepareOperativeVessel,type PreparedSurface} from './prepareSurface';
 import type {PreparedDisplaySurface} from './displaySurfaceNormals';
 import type {IncrementalSurfaceRequest} from './incrementalSurface';
@@ -3880,6 +3881,8 @@ export class VolumeRenderer {
     const hit = this.firstSurfaceHit();
     return hit ? hit.point.toArray() as Point3 : null;
   }
+  /** Sandbox, read-only: what is drawn over the surface `surfaceUnder` answers at a screen point (drawnCover.ts), or null. */
+  coverUnder(clientX: number, clientY: number): string | null { const point = this.surfaceUnder(clientX, clientY); return drawnCover(this.pickRay, [this.surgicalGroup, this.tools, this.inspectionTools, this.recordedTools], point); }
   /** Sandbox, read-only: the first displayed operative surface along a ray from `origin` (RAS mm, unit `direction`): its distance and
    * the material of the region it belongs to, or null. The caller decides what a distance means. */
   surfaceAlong(origin: Point3, direction: Point3): {distance: number; material: string | null; object: string} | null {
