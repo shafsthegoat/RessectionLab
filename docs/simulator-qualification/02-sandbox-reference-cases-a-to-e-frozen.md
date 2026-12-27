@@ -472,6 +472,11 @@ the dry cooling factor once per sweep. Select `RESECTIONLAB_REFERENCE_PATHS=cutt
 to refit the entire warm inventory on every insertion and compute dry cooling per cell.
 The [thermal checks](../../tests/test_physics_thermal_box.py) compare the state after each tick.
 
+`RESECTIONLAB_REFERENCE_PATHS=rigid-hand-parts` scans all parts of a moving instrument against a
+loose piece on every collision pass. The local search retains a conservative list in the tool
+frame for that tick. The ragged cavity test in [test_physics_rigid.py](../../tests/test_physics_rigid.py)
+compares the two archives after each tick and after restore.
+
 **Rigid cup purchase (opt-in).** Set `RESECTIONLAB_NATIVE_CUP_SEAT=2` before building the Sandbox scene.
 `physics_world._instrument_input` records `cupSeatRevision=2` on tools with two gripping cups. A scene without it
 keeps the original jaw sweep, including the zero opening it could display while holding a rigid piece.

@@ -1020,7 +1020,7 @@ def test_release_anatomy_neighbours_preserve_every_impact_and_restore(monkeypatc
         assert a.snapshot() == b.snapshot(), tick
 
 
-@pytest.mark.parametrize('reference', ['rigid-instrument-pairs', 'rigid-fresh-cavity'])
+@pytest.mark.parametrize('reference', ['rigid-instrument-pairs', 'rigid-fresh-cavity', 'rigid-hand-parts'])
 def test_a_piece_pushed_about_a_ragged_cavity_moves_as_under_the_full_pair_scan(monkeypatch, reference):
     """A loose L-shaped piece under a moving probe: the same archive as the full scan on every tick, and after a restore."""
     from test_physics_contact import DOWN, hands, move

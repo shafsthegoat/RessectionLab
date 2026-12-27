@@ -174,6 +174,8 @@ path keeps a neighbourhood in that body's frame and tests its members in world c
 ``rigid-fresh-cavity`` keeps just the current anatomy box for a free piece, packs it with ordered sets
 and checks support against every part. The accelerated path reuses the same small cache of exact
 queries as a moving shaft, with compact packing and a conservative face bound for the support test.
+``rigid-hand-parts`` scans the entire held instrument against each box of a loose piece
+on every collision pass. The local-frame search reuses a conservative list for the same tick.
 Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
 station box before sorting the labelled cells, including those already read by the previous box.
 ``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against

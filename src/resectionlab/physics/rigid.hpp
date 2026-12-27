@@ -190,6 +190,7 @@ private:
     std::array<Origin, 2> previous_, start_;  // start_ is local to this tick
     bool advanced_ = false, allPairs_ = false, movingPairs_ = false;
     bool freshCavity_ = false;
+    bool scanHand_ = false;
     struct Neighbours {
         Capsule origin;
         OrientedBox box;   // of a tissue piece's part
