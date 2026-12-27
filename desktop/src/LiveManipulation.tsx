@@ -673,9 +673,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       }
       const s = dragging(), drag = s?.drag;
       if (!s || !drag || drag.id !== event.pointerId) return;
-      s.inputAt=event.timeStamp;
+      const at = s.inputAt = firstSampleAt(event);
       if (!(event.buttons & 1)) { stop(s); return; }
-      recordDrag(s, drag, event.clientX, event.clientY, dragTilt(s, event.shiftKey), firstSampleAt(event));
+      recordDrag(s, drag, event.clientX, event.clientY, dragTilt(s, event.shiftKey), at);
       const now = performance.now();
       if (s.rebase || now - s.sentAt >= 16) updateInput(s, now, 0, s.rebase);
     };

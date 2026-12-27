@@ -597,6 +597,10 @@ test('a drag that has sent nothing yet outlives the other hand\'s exchange, keys
 });
 
 test('a command carries the time of the first input it answers, through a merge, a reversal, a discarded batch and a tool change',async t=>{
+  // The page clock stands still but for `clock`: which inputs share a command never depends on how fast this machine is.
+  let clock=performance.now();
+  Object.defineProperty(performance,'now',{configurable:true,value:()=>clock});
+  t.after(()=>{delete performance.now;});
   const start=hands=>{hands.tick();hands.fire('keydown',{code:'ArrowUp',stamp:50});hands.pointer('pointerdown',{clientX:300,clientY:300,stamp:100});};
   const move=(hands,x,stamp,more={})=>hands.pointer('pointermove',{clientX:x,clientY:300,stamp,...more});
   const cases={
@@ -607,6 +611,7 @@ test('a command carries the time of the first input it answers, through a merge,
     'a reversal discards the samples before it':[hands=>{move(hands,303,111);move(hands,300,222);},[222]],
     'a wheel notch and the key after it':[hands=>{hands.fire('wheel',{deltaY:-100,deltaMode:0,buttons:0,stamp:111});hands.fire('keydown',{code:'KeyQ',stamp:222});},[111]],
     'a move the browser merged from several':[hands=>{move(hands,303,130,{getCoalescedEvents:()=>[{timeStamp:111},{timeStamp:120},{timeStamp:130}]});hands.tick();},[111]],
+    'the same, and what a held key goes on asking after it':[hands=>{move(hands,303,130,{getCoalescedEvents:()=>[{timeStamp:111},{timeStamp:130}]});hands.tick();clock+=40;hands.tick();},[111,111]],
     'a move that goes nowhere dates nothing':[hands=>{move(hands,300,111);move(hands,303,222);hands.tick();},[222]],
     'one sample alone':[hands=>{move(hands,303,111);hands.tick();},[111]],
     'the other hand is taken between the sample and its command':[hands=>{move(hands,303,111);taken('left',true);move(hands,306,222);hands.tick();},[111]],
