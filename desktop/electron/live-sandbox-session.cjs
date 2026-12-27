@@ -1804,6 +1804,8 @@ async function sandboxSession(ctx) {
     // --lump HX,HY,LAPS,DZ,OPEN,GRAB[,OX,OY]: cut first. A square trench HX x HY mm either side of the pointed place in the picture's axes,
     // LAPS laps DZ mm apart, then forceps OPEN mm wide over the lump and G, whose own 4 mm stroke ends GRAB mm below the pointed surface.
     const lump = process.argv.includes('--lump') ? process.argv[process.argv.indexOf('--lump') + 1].split(',').map(Number) : null;
+    // --cap LAYERS,HX,HY: first take the layers above the lump off in rows 1.6 mm apart; the trench and the grasp then start from that floor.
+    const cap_ = process.argv.includes('--cap') ? process.argv[process.argv.indexOf('--cap') + 1].split(',').map(Number) : null;
     if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
     let framing = 0, retries = 0;
@@ -1988,31 +1990,37 @@ async function sandboxSession(ctx) {
       await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5);
       await press('right hand');
       const ring = [[-hx, hy], [hx, hy], [hx, -hy], [-hx, -hy], [-hx, hy]];
-      await aim(...ring[0], -1);
-      await mark('approach');
       report.laps = [];
-      for (let lap = 1; lap <= laps; lap++) {
-        const row = {lap, corners: 0, stopped: null};
+      // One powered pass along `path` at one depth. Power goes off at its end or as soon as the card names a stop, and stays off until it no longer does.
+      const pass = async (name, path, depth) => {
+        const row = {name, depth, points: 0, stopped: null};
         await power(true);
         try {
           await sleep(400);
-          for (const [a, b] of ring) {
-            await aim(a, b, lap * dz);
+          for (const [a, b] of path) {
+            await aim(a, b, depth);
             if (await refused()) { row.stopped = await words(); break; }
-            row.corners++;
+            row.points++;
           }
         } catch (error) {
           if (!/^Card refused/.test(error.message)) throw error;
           row.stopped = await words();
         } finally { await power(false); }
         report.laps.push(row);
-        await mark('trench-' + lap);
-        if (row.stopped) {   // the card names what stopped the tip: power stays off until it no longer does
+        await mark(name);
+        if (row.stopped) {
           await move('KeyS', 2);
           if (await refused()) throw Error('The card still names the stop after backing off');
         }
-      }
-      await move('KeyS', laps * dz + 7);
+      };
+      const [layers, cx, cy] = cap_ ?? [0, hx, hy], floor = layers * dz;
+      const rows = Array.from({length: Math.floor(2 * cy / 1.6 + 1.001)}, (_, i) => cy - 1.6 * i)
+        .flatMap((b, i) => i % 2 ? [[cx, b], [-cx, b]] : [[-cx, b], [cx, b]]);
+      await aim(...(layers ? rows : ring)[0], -1);
+      await mark('approach');
+      for (let k = 1; k <= layers; k++) await pass('debulk-' + k, k % 2 ? rows : rows.slice().reverse(), k * dz);
+      for (let lap = 1; lap <= laps; lap++) await pass('trench-' + lap, ring, floor + lap * dz);
+      await move('KeyS', floor + laps * dz + 6);
       await mark('trenched');
       await trayExchange('right', 'tumor_forceps');
       point = await visiblePixel(pixelOf(cam, centre), 'bring', true);
@@ -2022,10 +2030,10 @@ async function sandboxSession(ctx) {
       await move('KeyS', 3);
       await ctx.number('Jaw opening · mm', open);
       await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
-      await aim(ox, oy, Math.min(-1, grab - 4));
+      await aim(ox, oy, Math.min(-1, floor + grab - 4));
       await mark('open-jaws');
       if (await refused()) throw Error('The card names a stop before the grasp');
-      if (grab > 3) { await aim(ox, oy, grab - 4); await mark('jaws'); }
+      if (floor + grab > 3) { await aim(ox, oy, floor + grab - 4); await mark('jaws'); }
       await holdKey('KeyG', 100); await sleep(2900);
       await mark('grasp');
       if (!(await tip())?.held) throw Error('Card shows no grip');
@@ -2260,6 +2268,22 @@ async function sandboxSession(ctx) {
       await sleep(3500); await mark('rest');
       await clearHand('right'); await zoom(recover ? -framing : -12);
       await mark('return');
+      if (process.argv.includes('--revisit')) {
+        // The other hand's suction in the cavity that the piece left: pointed at in the drawn view, held a few seconds, withdrawn.
+        cam = await camera(); working = 'left';
+        await takeHand('left');
+        point = await visiblePixel(pixelOf(cam, centre), 'revisit', true);
+        centre = await surfaceAt(point.x, point.y);   // before any tool comes back
+        if (!centre) throw Error('No visible surface in the cavity');
+        const back = await bringAt('left', point, 30000);
+        await mark('revisit-bring');
+        if (!back.ok) throw Error(back.stopped ?? 'The suction did not reach the cavity');
+        await aim(0, 0, -.5);
+        await power(true);
+        try { await sleep(700); await aim(1.5, 0, 0); await aim(-1.5, 0, 0); await sleep(700); } finally { await power(false); }
+        await mark('revisit-suction');
+        await clearHand('left'); await mark('revisit-end'); working = 'right';
+      }
       record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.');
     } catch (error) {
       await releaseAll();
