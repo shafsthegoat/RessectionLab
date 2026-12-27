@@ -136,7 +136,10 @@
 //    CONTACT ELECTRODES (``electrodeRevision`` 1, opt-in; 0 heats only tissue on the straight line between the tips, so tips
 //    resting on a surface or bridging a cut deliver nothing). Current passes when both tips touch tissue or liquid; the
 //    declared power is spread as sigma |E|^2 of two opposite point sources over tissue and liquid within a gap of the tips,
-//    with declared conductivities; what heats liquid or boils a cell's water is lost (``electrodeLostW``).
+//    with declared conductivities; the rest of the declared power is reported as lost (``electrodeLostW``: the share that falls
+//    on liquid, and what tissue near ``desiccationC`` cannot take; a remainder, no model of steam). LIMITS: no check that the
+//    matter between the tips conducts, so two dry islands parted by air still take the full power; the power is the declared
+//    one whatever the impedance; tips in contact with each other (a short) carry no field and deliver nothing.
 // 5. THE BRAIN'S LIQUID. ``submerged_fraction`` reports, for a soft region, the share of its surface faces open to the
 //    tracked region that liquid covers. S5, the brain follows its fluid: after a tick that changed the liquid or the
 //    grid, every soft region that declares an immersion fluid takes that share as its immersed fraction
@@ -224,20 +227,23 @@ struct FluidHand {
     double aspiratedMm3 = 0., irrigatedMm3 = 0., suctionFlowMm3PerS = 0., submergedShare = 0., vacuumPa = 0.;
     double electricalJ = 0., electrodePowerW = 0.;
     std::int32_t electrodeCells = 0;
-    double electrodeLostW = 0.;   // electrodeRevision 1: the power that heated liquid or boiled water (derived, not archived)
+    double electrodeLostW = 0.;   // electrodeRevision 1: the declared power that did not heat tissue (last tick's report)
 };
 
 class Fluid : public Family {
 public:
-    static constexpr std::uint32_t VERSION = 5;   // 5: the hold's entry window (F7), 4: the steady hold and solve revision (F7), 3: the tissue intrusion (S8), 2: the soft regions coupled to their liquid (S5)
+    static constexpr std::uint32_t VERSION = 6;   // 6: the electrodes' lost power (electrodeRevision 1), 5: the hold's entry window (F7), 4: the steady hold and solve revision (F7), 3: the tissue intrusion (S8), 2: the soft regions coupled to their liquid (S5)
     explicit Fluid(std::shared_ptr<const Scene> scene);
     ~Fluid() override;
 
     std::string name() const override { return "fluid"; }
     // S8: an archive whose tissue intrusion is empty keeps version 2 (and its bytes); a restore then starts the next
     // tick from the intrusion the uninterrupted run carries, so it changes nothing that tick would not change.
-    // F7: a world that declares ``fluidSteadyRevision`` 1 archives its steady record (version 4); every other world keeps its bytes.
-    std::uint32_t version() const override { return steadyRevision_ >= 1 || solveRevision_ >= 1 ? VERSION : intrusion_.empty() ? 2 : 3; }
+    // F7: a world that declares ``fluidSteadyRevision`` 1 archives its steady record (version 5); every other world keeps its bytes.
+    // A world that declares ``electrodeRevision`` 1 archives the lost power it reported (version 6).
+    std::uint32_t version() const override {
+        return electrodeRevision_ == 1 ? VERSION : steadyRevision_ >= 1 || solveRevision_ >= 1 ? 5 : intrusion_.empty() ? 2 : 3;
+    }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void after_hands(World& world, double dt) override;

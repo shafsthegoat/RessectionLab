@@ -1153,6 +1153,34 @@ def test_the_electrode_law_refuses_a_conductivity_that_is_not_positive(key):
         assert report['electrodePowerW'] + report['electrodeLostW'] == pytest.approx(2., rel=1e-9)
 
 
+def test_a_restore_carries_the_lost_power_the_archive_reported():
+    """electrodeRevision 1: a cold start restored over a heated world reports no lost power, a heated one restored into a fresh
+    world reports what it lost (fluid archive version 6). A world without the law keeps its earlier version, and neither reads
+    the other's archive."""
+    def make(numbers=SEAL):
+        hand = hands(right=('bipolar', (8., 8., 7.83)), parameters={'right': {'electrodePowerW': 2.}})
+        world, _ = vessel_world(tools=[bipolar()], hand=hand, numbers=numbers)
+        world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], 12., 'irrigant')
+        return world
+
+    world = make()
+    cold, cold_hand = world.snapshot(), world.fluid.hand('right')
+    world.tick()
+    hot, hot_hand = world.snapshot(), world.fluid.hand('right')
+    assert hot_hand['electrodeLostW'] > 1. and cold_hand['electrodeLostW'] == 0.
+    fresh = make()
+    fresh.restore(hot)
+    assert fresh.fluid.hand('right') == hot_hand and fresh.digest() == world.digest()
+    world.restore(cold)
+    assert world.fluid.hand('right') == cold_hand
+    world.restore(hot)
+    assert world.fluid.hand('right') == hot_hand
+    plain = make({**SEAL, 'electrodeRevision': 0.})
+    for reader, archive in ((plain, hot), (world, plain.snapshot())):
+        with pytest.raises(ValueError, match='PHYSICS_ARCHIVE_INVALID'):
+            reader.restore(archive)
+
+
 def test_electrodes_resting_on_the_surface_deliver_heat_and_a_wet_field_takes_its_share():
     """electrodeRevision 1. Tips laid on the surface: nothing under revision 0, the declared 2 W in the tissue under 1. Under
     saline the two shares add up to the declared power and no cell passes 100 C. One tip in the air, or the tips touching,

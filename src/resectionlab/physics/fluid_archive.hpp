@@ -69,12 +69,15 @@ void Fluid::save(Writer& w) const {
             }
         }
     }
+    if (version() >= 6)
+        for (const auto& h : hands_) w.f64(h.electrodeLostW);
 }
 
 void Fluid::load(Reader& r, std::uint32_t version) {
     supplyValid_ = false;
     forestValid_ = false;
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid version");
+    if ((version >= 6) != (electrodeRevision_ == 1)) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: fluid electrode revision");
     for (auto& v : declared_) v = r.i64();
     liquid_.clear();
     for (auto n = r.count(32); n; --n) {
@@ -173,6 +176,8 @@ void Fluid::load(Reader& r, std::uint32_t version) {
             }
         }
     }
+    if (version >= 6)
+        for (auto& h : hands_) h.electrodeLostW = r.f64();
 }
 
 void Fluid::restored(World& world) {
