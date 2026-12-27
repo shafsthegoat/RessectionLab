@@ -81,14 +81,22 @@ rotated local offset before posing the mesh. A tray exchange has no bearing
 on the released tool. [Motion and Reset tests](../releasedInstruments.test.mjs)
 bound per-tick travel by the incoming speed and the gravity contribution.
 
-**Bodies.** A rigid body made from cells starts at identity orientation with its centre at the centroid of its
-retained sub-samples, so a rest point x sits at p + R(q)(x − c0). The renderer takes c0 as the equal-weight
-centroid of the body's retained sub-samples (wall row masks; full cells elsewhere): exact when the body's labels
-share one density (a bone island, a scalp flap), otherwise off by the density contrast. A vertex belongs to the cell
-0.25 voxel behind it along its rest normal (`bindingCell`); the scalp, skull and dura sheets, their clipped edges
-and the cut walls whose vertices belong to a body's cells move rigidly with its pose, normals rotated with them. The
-hole it leaves is the band's, as for any removal. The test poses an island under a tilted affine and a 23° roll: its
-vertices land on p + R(q)(x − c0) within float32 (1e-4 mm), the rest stay, and a vanished body restores every vertex.
+**Bodies.** Every piece that came away (bone, scalp, dura, brain, tumour) is drawn by [freeBodies.ts](../freeBodies.ts)
+from the cells the engine says it holds (`bodyCellsV1`), at the engine's pose (`rigidBodies`): a rest point x sits at
+p + R(q)(x − c0), c0 the centroid of the retained sub-samples. That is the engine's centre when the body's labels share
+one density, as each tissue the engine frees at once does. The surface is built once, in rest voxel coordinates, and
+again only when the body's rows change (a cut into it, or new geometry); a frame writes one matrix per mesh. It ends at
+the 0.25 mm sub-samples where the piece was cut, and at the smoothed 1 mm labels where the tissue ends or where the
+piece parted along whole cells. It encloses the engine's number of sub-samples about the engine's centre, so no body is
+too small to be drawn or drawn beside its place. Bone and scalp use the material of their sheet on their own surface and the layered cut face on
+the rest; brain, tumour and vessel pieces use the cavity wall's finish with the tissue of each vertex's rest place.
+The place it left is the engine's too: the same tick publishes its cells as empty, and opens the
+[gap rows](../../../../docs/episode-stream-contract.md) between them and the registered sheets or pia, so the wall, the head's
+cuts and the liquid see a hole with no sheet left over it, and `absentCells` adds them to the resected cells wherever the page asks what is still there at rest.
+Meshes are named `free-body:<id>` (and `:surface`), carry `userData.nativeBody`, and leave with the engine's row or a
+Reset. `data-source-surfaces` lists each one's kind, sub-samples and the centre of its drawn volume in RAS mm, to be
+compared with the engine's row. The [tests](../freeBodies.test.mjs) check volume, closed surface, cut and table
+positions, the pose under an oblique affine, one build per body, and the clean-up.
 
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement
 changed (R1). The sheet stencil reads present rows through a persistent [cell-to-row page index](../nativeWorld.ts)

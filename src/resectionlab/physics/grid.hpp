@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -56,6 +57,9 @@ constexpr std::uint32_t WALL_NO_UNCUT = 1u << 18;      // uncut words null (+127
 constexpr std::uint32_t WALL_NULL_WORD = 0x7f7f7f7fu;
 constexpr const char* FIELD_REMOVED = "removed";
 constexpr const char* FIELD_WALL = "materialBoundaryV1";
+// U32 x 3 per source cell a free body owns: the body's id and the sub-samples it kept (low, high word).
+constexpr const char* FIELD_BODY_CELLS = "bodyCellsV1";
+constexpr std::uint32_t LOOSE_BODY = 1u << 20;         // owners from here on are free bodies (attach.hpp); below, a start's flaps
 
 // Analytic solids for queries and edits; a sub-sample is inside when its centre is (boundary included).
 struct Capsule {
@@ -207,13 +211,17 @@ private:
     using Gap = std::pair<std::int64_t, std::uint16_t>;  // target cell, removed label
     std::vector<Gap> gap_cells(const std::vector<CellBits>& edits) const;
     std::array<std::int64_t, 6> index_box(Vec3 lo, Vec3 hi) const;   // inclusive cell index box of a RAS box
-    bool edit_site(std::int64_t cell) const { return edits_.count(cell) || emptied_at_.count(cell); }
+    // A free body carries its material with it: what is drawn at rest there is the hole, as contact, fluid and heat have it.
+    bool loose(std::int64_t cell) const { return !owners_.empty() && owner(cell) >= LOOSE_BODY; }
+    bool edit_site(std::int64_t cell) const { return edits_.count(cell) || emptied_at_.count(cell) || loose(cell); }
     void touch(std::int64_t cell);   // journal one changed cell at the current revision
     void begin_edit() { ++revision_; }
     void reset_derived();
     LabelCounts apply(std::vector<CellBits> edits);
     void band_add_site(std::int64_t cell, std::vector<std::int64_t>* added);
     void publish_full(Publication& out, std::uint64_t revision);
+    void open_over_bodies(const std::vector<std::int64_t>& cells, std::vector<std::int64_t>& changed);
+    void publish_body_cells(Publication& out, std::uint64_t revision, const std::vector<std::int64_t>* changed);
 
     std::shared_ptr<const Scene> scene_;
     const MaterialSceneInput* material_;
@@ -252,6 +260,8 @@ private:
     std::size_t published_emptied_ = 0;
     std::vector<std::uint8_t> site_, in_band_;        // dense flags per cell
     std::vector<std::int64_t> band_;                  // ascending
+    std::set<std::int64_t> published_loose_;          // cells of free bodies the reader holds
+    std::map<std::int64_t, std::pair<std::uint16_t, Uncut>> loose_gaps_;   // as gaps_, over free bodies; kept until a restore
 };
 
 }  // namespace resectionlab::physics

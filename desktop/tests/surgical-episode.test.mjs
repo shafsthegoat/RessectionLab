@@ -1565,24 +1565,25 @@ test('ordered native heat and dose adopt detached columns and never mutate earli
 });
 
 test('only ordered native views share immutable FULL and KEYED columns through release',()=>{
-  for(const ordered of [false,true])for(const [field,name,Type] of [
-    [10,'coagulationV1',Float64Array],[12,'detachedCells',Uint32Array],
+  for(const ordered of [false,true])for(const [field,name,Type,width] of [
+    [10,'coagulationV1',Float64Array,1],[12,'detachedCells',Uint32Array,1],[17,'bodyCellsV1',Uint32Array,3],
   ]){
+    const wide=(...rows)=>Type.from(rows.flatMap(v=>[v,1,2].slice(0,width)));
     const consumer=new EpisodeFieldConsumer();
     const take=rec=>{
-      consumer.take({revision:rec.revision,base:rec.base,records:[{field,width:1,...rec}]},ordered);
+      consumer.take({revision:rec.revision,base:rec.base,records:[{field,width,...rec}]},ordered);
       const b=consumer.buffers.get(field),view=episodeViewFields(consumer.buffers,[field])[name];
       assert.equal(view.keys.buffer===b.keys.buffer,ordered);
       assert.equal(view.rows.buffer===b.data.buffer,ordered);
       return view;
     };
-    const first=take({revision:1,base:0,op:0,rows:2,keys:Int32Array.of(1,2),data:Type.of(7,8)});
-    const next=take({revision:2,base:1,op:2,rows:2,keys:Int32Array.of(3),deleted:Int32Array.of(1),data:Type.of(9)});
-    consumer.take({revision:3,base:2,records:[{field,width:1,revision:3,base:2,op:3,rows:0}]},ordered);
+    const first=take({revision:1,base:0,op:0,rows:2,keys:Int32Array.of(1,2),data:wide(7,8)});
+    const next=take({revision:2,base:1,op:2,rows:2,keys:Int32Array.of(3),deleted:Int32Array.of(1),data:wide(9)});
+    consumer.take({revision:3,base:2,records:[{field,width,revision:3,base:2,op:3,rows:0}]},ordered);
     assert.equal(episodeViewFields(consumer.buffers,[field])[name],undefined);
     consumer.release();
-    assert.deepEqual(first,{keys:Int32Array.of(1,2),rows:Type.of(7,8),width:1});
-    assert.deepEqual(next,{keys:Int32Array.of(2,3),rows:Type.of(8,9),width:1});
+    assert.deepEqual(first,{keys:Int32Array.of(1,2),rows:wide(7,8),width});
+    assert.deepEqual(next,{keys:Int32Array.of(2,3),rows:wide(8,9),width});
   }
 });
 

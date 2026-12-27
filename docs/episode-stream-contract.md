@@ -245,10 +245,16 @@ far publishes none of these fields. The state and its digest are not affected, a
 **On the stream (unit D2).** The native families the renderer draws travel as typed keyed FIELD records under
 their native names and row layouts: `fluidSpeciesV1` (id 8, F64 × 3), `woundsV1` (id 9, F64 × 12), `coagulationV1`
 (id 10, F64 × 1), `rigidBodies` (id 11, F64 × 13: body id → centre of mass RAS mm, unit quaternion x, y, z, w,
-velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source cell → rigid body id) and
+velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source cell → rigid body id), `bodyCellsV1`
+(id 17, U32 × 3: source cell → body id and the retained sub-sample mask, low and high word) and
 `temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). See [released instruments](#goal-kinds-and-the-order-of-input) for id 16. Id 7 stays reserved.
 No Python view carries these names, so a Python episode never writes them; `deformation` (id 4) and `fluid` (id 5)
-keep their ids. X1 carries two additional accounting records through the same keyed buffers:
+keep their ids. `bodyCellsV1` is the material grid's own row: written on the tick
+a free body (id from 2^20) takes a cell and deleted when it gives the cell back, so a piece's shape is sent once and its
+pose with `rigidBodies`. From that tick `materialBoundaryV1` publishes those cells as empty (mask 0, no positive cut
+distance), as contact, liquid, heat and cutting already read them, while `removed` and the removal ledger leave them out:
+a carried piece is not resected. A prepared start's folded flaps own cells under small ids and are not free bodies.
+X1 carries two additional accounting records through the same keyed buffers:
 `fluidLedgerV1` (id 14, F64 × 12, key 0 as above) and `injuryV1` (id 15, U32 × 2, source cell →
 cause bits, vessel cut 0/1). These are available to the view without a drawing of their own. A native
 `started` adds `nativeWorld` (`schema: resectionlab.native-world-display.v1`, the world's one `gravityRasUnit` or
@@ -341,6 +347,10 @@ describe physical material. Archive v3 keeps each label's distances through othe
 empty space within 4 mm or the band radius of lost samples, whichever is greater, rounded up
 per axis. A uniformly positive clamp needs no row. These extensions never enter contact or
 the stroke limit. Restore replaces the table and republishes FULL to the episode.
+A free body takes the surface over it along: the grid also publishes rows for the samples outside a tissue
+whose nearest retained cell of that tissue, within 4 mm, is a free body's (−127 there, 127 elsewhere). They are derived from the
+owners when a body comes free, not archived, and stay open until a restore. Reopening a saved state derives them
+again for the bodies it holds, not for a piece already taken out.
 
 The native episode projects these rows before comparing with the acknowledged FIELD. A
 target already in the same sheet reads its own physical row. At other targets only the

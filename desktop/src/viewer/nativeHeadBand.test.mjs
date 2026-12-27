@@ -145,6 +145,49 @@ test('only native views replace the sheet and wall together and reset restores t
   } finally {scene.dispose();}
 });
 
+test('a freed core of bone is drawn and touched where the engine has it, over the hole it left, until a Reset', async()=>{
+  const THREE=await import('three'), {affine,make}=await headSceneFixture(), scene=make(new Map());
+  const body=2**20, cells=[4,5,6,7].map(z=>id(6,6,z)), full=2**32-1;
+  const band={wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,schema:'resectionlab.material-boundary-view.v1',
+    materialBoundary:'pia-clipped-v1',bandMm:2,nativeBaselineRemoved:[]};
+  const view={stateId:'a',nativeWorldV1:{},scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[],materialBoundaryV1:{...band,bandDigest:'a',rows},
+    episodeDisplay:{episodeId:'test',revision:1,fieldRevisions:{materialBoundaryV1:1}},
+    bodyCellsV1:{keys:Int32Array.from(cells),rows:Uint32Array.from(cells.flatMap(()=>[body,full,full])),width:3}};
+  const ras=v=>new THREE.Vector3(...affine.slice(0,3).map(r=>r[0]*v[0]+r[1]*v[1]+r[2]*v[2]+r[3]));
+  const pose=(p,angle)=>({keys:Int32Array.of(body),rows:Float64Array.of(...p,0,Math.sin(angle/2),0,Math.cos(angle/2),0,0,0,0,0,0),width:13});
+  const get=name=>scene.group.getObjectByName(name);
+  try {
+    const at=ras([6,6,30]).toArray();
+    scene.update({...view,rigidBodies:pose(at,0)});
+    const wall=get('free-body:'+body), sheet=get(`free-body:${body}:surface`), {geometry}=wall;
+    assert.equal(wall.material.userData.cutFace,'bone');
+    assert.ok(sheet.material.userData.boneSurface);
+    assert.ok(get('source-native-wall:bone'));
+    // One more pose: the same geometry under another matrix.
+    const turned=[at[0]+2,at[1],at[2]-3];
+    scene.update({...view,rigidBodies:pose(turned,.5),episodeDisplay:{...view.episodeDisplay,revision:2}});
+    assert.equal(get('free-body:'+body).geometry,geometry);
+    const [drawn]=scene.summary().freeBodies;
+    assert.deepEqual([drawn.id,drawn.kind,drawn.samples],[body,'bone',256]);
+    assert.ok(Math.hypot(...drawn.at.map((v,i)=>v-turned[i]))<.05,`${drawn.at} against ${turned}`);
+    // Pointed at from the side, it answers with its own cell at the place it is seen.
+    scene.group.updateMatrixWorld(true);
+    const ray=new THREE.Raycaster(new THREE.Vector3(turned[0],turned[1]-20,turned[2]),new THREE.Vector3(0,1,0));
+    const [hit]=ray.intersectObjects(scene.picks), found=scene.resolve(hit,()=>[0,0,0]);
+    assert.equal(hit.object.userData.nativeBody,body);
+    assert.ok(cells.includes(found.cell));
+    assert.deepEqual(found.point,hit.point.toArray());
+    assert.equal(found.layer,regions[labels[found.cell]-1].name);
+    let disposed=0;
+    geometry.addEventListener('dispose',()=>disposed++);
+    scene.update({...view,bodyCellsV1:undefined,materialBoundaryV1:{...band,bandDigest:'c',rows:[]}});
+    assert.equal(get('free-body:'+body),undefined);
+    assert.equal(disposed,1);
+    assert.equal(scene.summary().freeBodies,undefined);
+    assert.ok(!scene.picks.some(mesh=>mesh.userData.nativeBody));
+  } finally {scene.dispose();}
+});
+
 test('the signed distance, including the full cells beyond a bore, clips both skull tables, scalp and dura', t=>{
   const q=.5/127;
   const front=rows.map(([cell,label,words])=>{
@@ -321,7 +364,10 @@ test('a re-cut opening updates the sheet index in place and matches a fresh buil
       const a=live.group.getObjectByName('source-surface:'+name)?.geometry.index,b=fresh.group.getObjectByName('source-surface:'+name)?.geometry.index;
       if(a&&b)assert.deepEqual(Array.from(a.array),Array.from(b.array),name);
     }
-    live.updateHeadCuts(new Map(cuts.map(c=>[c.kind,null])));
+    // An opening whose first cell changed comes back under another key; the old key ends in the same delta.
+    live.updateHeadCuts(new Map(cuts.flatMap(c=>[[c.kind+'/2',c],[c.kind,null]])));
+    assert.deepEqual(Array.from(skin.geometry.index.array),Array.from(again.array),'an opening under a new key stays open');
+    live.updateHeadCuts(new Map(cuts.map(c=>[c.kind+'/2',null])));
     assert.equal(skin.geometry.index,pristineOf(live,'skin'),'an ended opening restores the original index');
   } finally {live.dispose();fresh.dispose();}
 });
