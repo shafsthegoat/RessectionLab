@@ -136,6 +136,22 @@ def test_contacts_agree_with_the_other_independent_distance_and_name_part_and_pl
     assert S.checked(S.solid_contacts(S.State(w, a, {}), state.instruments[0]))['limiting'] == 'mixed: tip on Cerebral cortex, tip on Tumour rim'
 
 
+def test_the_estimated_band_can_be_moved_or_left_out_at_a_recorded_pose():
+    labels = np.zeros((11, 11, 40), np.uint16)
+    labels[5, 5, 9], labels[7, 5, 18] = 12, 13
+    a, w = build(labels, {'M': ([5., 5., 9.], [(5, 5, 9)])})
+    w.tools = [('right', 'cusa', [5., 5., 9.45], DOWN)]
+    state = S.State(w, a, {})
+    tool = state.instruments[0]
+    vein, band = ('Vein', 'shaft'), ('Vein (estimated band)', 'shaft')
+    recorded = S.solid_contacts(state, tool)
+    unmoved = S.shifted_band(state, tool, 13, [0., 0., 0.])
+    assert unmoved[band] == pytest.approx(recorded[vein], abs=1e-9) and vein not in unmoved       # not moved: the same contact
+    assert S.shifted_band(state, tool, 13, [-.5, 0., 0.])[band][0] == pytest.approx(recorded[vein][0] - .5, abs=.02)
+    assert not {vein, band} & set(S.shifted_band(state, tool, 13, None))
+    assert S.checked(unmoved)['independent'] and len(S.shifted_band(state, tool, 13, [9., 0., 0.])) == len(recorded) - 1
+
+
 def test_every_original_sample_is_in_one_class_and_the_classes_add_up():
     labels = np.zeros((40, 40, 40), np.uint16)
     labels[4:36, 4:36, 4:20] = 7

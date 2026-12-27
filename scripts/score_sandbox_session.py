@@ -363,6 +363,17 @@ def part_of(z):
 CORNERS = np.concatenate([np.zeros((1, 3)), np.stack(np.meshgrid(*[[-HALF, HALF]] * 3, indexing='ij'), -1).reshape(-1, 3)])
 
 
+def cube_gaps(tool, points, axes):
+    """From a posed tool to each sample's own cube (axes of the grid): the least gap, and how far back along the tool."""
+    best, z = np.full(len(points), np.inf), np.zeros(len(points))
+    for c in CORNERS @ np.linalg.qr(axes)[0].T:
+        q = tool.local(points + c)
+        g = tool.gap(q)
+        better = g < best
+        best, z = np.where(better, g, best), np.where(better, q[:, 2], z)
+    return best, z
+
+
 def solid_contacts(state, tool, reach=1.5, relabel=None):
     """The nearest matter of each kind to each part of a posed tool: {(what, part): (gap, point, centre gap)} in mm.
 
@@ -395,13 +406,7 @@ def solid_contacts(state, tool, reach=1.5, relabel=None):
             slot, points, labels = slot[keep], points[keep], labels[keep]
         if len(slot):
             owner = state.owner[slot]
-            corners = CORNERS @ np.linalg.qr(a.axes)[0].T        # a sample's own cube, axes of the grid
-            best, z = np.full(len(slot), np.inf), np.zeros(len(slot))
-            for c in corners:
-                q = tool.local(points + c)
-                g = tool.gap(q)
-                better = g < best
-                best, z = np.where(better, g, best), np.where(better, q[:, 2], z)
+            best, z = cube_gaps(tool, points, a.axes)
             names = np.array([f'{"loose " if o else ""}{a.names[l]}' for o, l in zip(owner, labels)])
             take(names, points, best, z, tool.gap(tool.local(points)))
     points, labels = state.flap_points(*ends, reach + max(r for _, _, r in tool.parts))
@@ -1753,6 +1758,26 @@ def compare(args):
 STRESS = 'a stress test of this model, not evidence about a patient: '
 
 
+def shifted_band(state, tool, band, shift, reach=1.5):
+    """What a posed tool meets with every sample of label ``band`` left out, or moved from rest by ``shift`` (mm) as a rigid whole."""
+    a = state.a
+    found = solid_contacts(state, tool, reach, relabel=lambda _s, _b, labels: np.where(labels == band, 0, labels))
+    if shift is None:
+        return found
+    row, sub = np.nonzero(bits_of(state.mask) & ((a.labels[a.cells] == band) & (state.owner == 0))[:, None])
+    points = a.rest(a.cells[row], sub) + np.asarray(shift, float)
+    middle = tool.gap(tool.local(points))
+    close = middle <= reach + 2 * HALF
+    points, middle = points[close], middle[close]
+    gaps, z = cube_gaps(tool, points, a.axes)
+    for part in ('tip', 'shaft', 'handle'):
+        here = np.flatnonzero((part_of(z) == part) & (gaps <= reach))
+        if len(here):
+            i = here[gaps[here].argmin()]
+            found[(a.names[band] + ' (estimated band)', part)] = (float(gaps[i]), points[i].tolist(), float(middle[here].min()))
+    return found
+
+
 def stress_band(args):
     """The estimated vessel band moved or left out, everything else as recorded: what the recorded poses would then meet."""
     case = json.loads(Path(args.case).read_text())
@@ -1765,37 +1790,26 @@ def stress_band(args):
                ticks=[first, last], step=args.step, variants={})
     hand = 0 if args.hand == 'left' else 1
     states = [session.state(t) for t in ticks]
-    mine = a.cells[a.labels[a.cells] == band]
-    row, sub = np.nonzero(bits_of(states[0].world.grid.rest_mask(mine)))
-    veins = a.rest(mine[row], sub)
     for name, shift in {'as recorded': [0., 0., 0.], 'absent': None, **{k: v for k, v in case['bandShiftsRasMm'].items() if v is not None}}.items():
         rows = []
         for tick, state in zip(ticks, states):
             tool = next((t for t in state.instruments if t.slot == ('left', 'right')[hand]), None)
             if tool is None:
                 continue
-            found = solid_contacts(state, tool, relabel=lambda _s, _b, labels: np.where(labels == band, 0, labels))
-            if shift is not None:
-                q = tool.local(veins + np.asarray(shift, float))
-                g = tool.gap(q) - .5 * HALF - .5 * HALF * math.sqrt(3)      # between a cube's half width and half diagonal
-                for part in ('tip', 'shaft', 'handle'):
-                    here = np.flatnonzero(part_of(q[:, 2]) == part)
-                    if len(here) and g[here].min() <= 1.5:
-                        i = here[g[here].argmin()]
-                        found[(a.names[band] + ' (estimated band)', part)] = (float(g[i]), (veins[i] + np.asarray(shift, float)).tolist())
+            found = shifted_band(state, tool, band, shift)
             rows.append((tick, found))
         hits = lambda want: next(((t, k, v) for t, f in rows for k, v in sorted(f.items(), key=lambda x: x[1][0])  # noqa: E731
-                                  if v[0] <= .1 and want(k[0])), None)
+                                  if v[2] <= TOUCH_MM and want(k[0])), None)
         stiff = lambda w: not any(s in w.lower() for s in ('cortex', 'white', 'gray', 'grey', 'tumour', 'cerebellum', 'brainstem'))  # noqa: E731
         one = hits(stiff)
-        closest = min(((v[0], t, k[1]) for t, f in rows for k, v in f.items() if 'estimated band' in k[0]), default=None)
-        out['variants'][name] = dict(shiftRasMm=shift, firstStiffContact=dict(tick=one[0], what=one[1][0], part=one[1][1], gapMm=one[2][0]) if one else None,
-                                     bandClosestMm=closest[0] if closest else None, bandClosestTick=closest[1] if closest else None, bandClosestPart=closest[2] if closest else None,
+        closest = min(((v[2], t, k[1]) for t, f in rows for k, v in f.items() if 'estimated band' in k[0]), default=None)
+        out['variants'][name] = dict(shiftRasMm=shift, firstStiffContact=dict(tick=one[0], what=one[1][0], part=one[1][1], centreGapMm=one[2][2]) if one else None,
+                                     bandClosestCentreGapMm=closest[0] if closest else None, bandClosestTick=closest[1] if closest else None, bandClosestPart=closest[2] if closest else None,
                                      atLastPose=checked(rows[-1][1])['independent'][:6] if rows else None)
     out['limit'] = 'only poses the tool took are scored: nothing is said about how far it would have gone'
     write(args.out, out)
     for k, v in out['variants'].items():
-        print(k, v['firstStiffContact'], v['bandClosestMm'])
+        print(k, v['firstStiffContact'], v['bandClosestCentreGapMm'])
     return 0
 
 
