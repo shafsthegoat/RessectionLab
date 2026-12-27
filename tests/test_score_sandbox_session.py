@@ -307,7 +307,8 @@ def ticks_of(n, tools, **columns):
     trace = S.Trace('.')
     trace.columns, trace.tools = c, tools
     target = SimpleNamespace(name='M', point=np.array([0., 0., 0.]), key=np.arange(4))
-    return SimpleNamespace(trace=trace, ledger=S.Ledger(), a=SimpleNamespace(targets={'M': target})), target
+    clock = S.Clock(SimpleNamespace(command=dict(rateHz=40., revision=n, log=[]), live_path=None))
+    return SimpleNamespace(trace=trace, ledger=S.Ledger(), clock=clock, a=SimpleNamespace(targets={'M': target})), target
 
 
 def test_a_feed_is_its_own_line_gap_and_stop(monkeypatch):
@@ -361,18 +362,32 @@ def test_newly_exposed_must_last_two_whole_seconds():
     assert S.newly_exposed(rows, 'M') == 3 and S.newly_exposed(rows[:1], 'M') is None
 
 
-def test_active_time_leaves_out_a_logged_pause(tmp_path):
-    ticks = np.arange(0, 400, 4)
-    at = 1000. + ticks * 25. + np.where(ticks > 200, 7000., 0.)
-    (tmp_path / 'session-trace.json').write_text(json.dumps({'poses': [[float(t), 0, int(k), k / 40, 0] for t, k in zip(at, ticks)]}))
-    live = tmp_path / 'live.json'
-    session = SimpleNamespace(command={'rateHz': 40})
-    for paused, want in ((7., 9.), (0., 16.)):
-        live.write_text(json.dumps({'sandboxSession': {'ends': [{'summary': {'pausedSeconds': paused}}]}}))
-        clock = S.Clock(session, live)
-        assert clock.seconds(360) - clock.seconds(0) == pytest.approx(want, abs=.11)
-        assert clock.tick(clock.seconds(0) + 3.) == 120
-    assert S.Clock(session, None).tick(300.) == 12000
+def clock_of(folder, times, paused=0., pauses=(), kind='native'):
+    """The clock of a session whose tick k + 1 was done at ``times[k]`` seconds."""
+    page = {'latency': {'episodes': [{'episodeId': 'e', 'native': [{'ticks': [{'revision': k + 1, 'endWall': t} for k, t in enumerate(times)]}]}]}} if kind == 'native' else (
+        {'poses': [[1000. * t, 0, k + 1, 0, 0] for k, t in enumerate(times)]})
+    (folder / 'session-trace.json').write_text(json.dumps(page))
+    log = [[r, 0, {'command': c}] for r in pauses for c in ('pause', 'resume')]
+    return S.Clock(SimpleNamespace(command=dict(rateHz=40., revision=len(times), episodeId='e', log=log, stats={'pausedWallSeconds': paused}), live_path=folder / 'live.json'))
+
+
+def test_active_time_leaves_out_a_logged_pause_and_keeps_a_stall(tmp_path):
+    times = [.025 * k + .5 * (k >= 6) + 2. * (k >= 10) for k in range(1, 16)]        # paused 0.5 s after tick 5, stalled 2 s after tick 9
+    clock = clock_of(tmp_path, times, .5, [5])
+    assert clock.seconds(15) - clock.seconds(1) == pytest.approx(2.35) and clock.pauses == [[5, .5]] and not clock.why
+    assert clock.tick(300.) is None and clock.seconds(16) is None                    # nothing is known after the last tick
+    assert clock.tick(.13) == 5 and clock.tick(1.9) == 9 and clock.slack(9) == 1      # the last completed state at a boundary
+    assert clock_of(tmp_path, times, .5, []).why == ['0.5 s of pause that no command places']
+    twice = [t + .3 * (k >= 13) for k, t in enumerate(times, 1)]
+    assert [round(p[1], 6) for p in clock_of(tmp_path, twice, .8, [5, 12]).pauses] == [.5, .3]
+    assert clock_of(tmp_path, times, 1.4, [5, 12]).why                               # the gaps there do not add up to that
+    assert clock_of(tmp_path, times, .5, [5], 'page').why and S.Clock(SimpleNamespace(command=dict(rateHz=40., revision=80, log=[]), live_path=None)).why
+
+
+def test_windows_that_meet_share_no_tick():
+    session, _ = ticks_of(40, ['', S.BLADE, 'cusa'], active=np.ones((40, 2), bool))
+    parts = [S.hand_time(session, a, b)['poweredSeconds'] for a, b in ((0, 20), (20, 40), (0, 40))]
+    assert parts == pytest.approx([.5, .5, 1.])
 
 
 def record(folder, scrap=False):
@@ -487,7 +502,8 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     assert 0 < got['moments']['middle']['targets']['M']['material']['samples']['aspiratedOut'] < m['samples']['aspiratedOut']
     session = S.Session(folder, trace, json.loads(case.read_text()))
     assert session.trace.columns['active'][:, 1].tolist() == [t > 40 for t in session.trace.columns['tick']]      # powered by its apply steps alone
-    assert S.hand_time(session, 0, 140)['poweredSeconds'] == 2.5
+    session.clock = S.Clock(session)
+    assert S.hand_time(session, 0, 140)['poweredSeconds'] == pytest.approx(2.5)
     assert got['reach']['M']['minGapMm'] == 0. and end['bed']['engineMm2'] is None
     assert end['targets']['M']['views']['common']['firstInDisk']['cusa'] > .9
     refusals(folder, whole, case, args, tmp_path)

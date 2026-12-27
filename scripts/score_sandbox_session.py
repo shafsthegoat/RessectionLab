@@ -1493,34 +1493,75 @@ class Session:
 
 
 class Clock:
-    """Active seconds of each tick: the page's own time of each published revision when the record has it, less the gaps in
-    which the engine was paused; otherwise ticks over the rate."""
+    """Active seconds at the end of each tick: the engine's own monotonic completion times, less the pauses its command log
+    names. Without them the page's receipt times stand in, or ticks over the rate; then ``why`` says so and nothing that
+    needs active time is compared. A second past the last known completion has no tick, and a stall is active time."""
 
-    def __init__(self, session, live):
-        self.rate = float(session.command['rateHz'])
-        self.rows, self.how, self.pauses = None, 'ticks over the rate (no page times in this record)', []
-        path = Path(live).with_name('session-trace.json') if live else None
-        if path is not None and path.exists():
-            poses = json.loads(path.read_text()).get('poses') or []
-            rows = np.array([[p[2], p[0] / 1000.] for p in poses if p[2] is not None], float)
-            if len(rows) > 10:
-                rows = rows[np.r_[True, np.diff(rows[:, 0]) > 0]]
-                gaps = np.diff(rows[:, 1]) - np.diff(rows[:, 0]) / self.rate
-                paused = json.loads(Path(live).read_text())['sandboxSession']
-                known = sum(float((e.get('summary') or {}).get('pausedSeconds') or 0.) for e in paused.get('ends') or [])
-                for i in np.flatnonzero(gaps > 1.) if known else ():
-                    self.pauses.append([float(rows[i, 0]), float(gaps[i])])
-                    rows[i + 1:, 1] -= gaps[i]
-                self.rows, self.known = rows, known
-                self.how = 'page time of each drawn revision, less logged pauses'
+    def __init__(self, session):
+        self.rate, self.why, self.pauses = float(session.command['rateHz']), [], []
+        end = int(session.command['revision'])
+        at, self.how = np.full(end + 1, np.nan), 'monotonic completion of each tick, less logged pauses'
+        path = Path(session.live_path).with_name('session-trace.json') if session.live_path else None
+        page = json.loads(path.read_text()) if path is not None and path.exists() else {}
+        rows = [(t['revision'], t['endWall']) for e in (page.get('latency') or {}).get('episodes') or [] if e.get('episodeId') == session.command.get('episodeId')
+                for n in e.get('native') or [] for t in n['ticks'] if t.get('endWall') is not None]
+        if not rows and page.get('poses'):
+            rows = [(p[2], p[0] / 1000.) for p in page['poses'] if p[2] is not None]
+            self.how = 'when the page received each state, less logged pauses'
+            self.why.append('no completion times: a state was received some time after it was done')
+        if rows:
+            rows = np.array(rows, float)
+            rows = rows[(rows[:, 0] >= 1) & (rows[:, 0] <= end)]
+            rows = rows[np.unique(rows[:, 0], return_index=True)[1]]
+            at[rows[:, 0].astype(int)] = rows[:, 1]
+            at[0] = min(rows[0, 1] - rows[0, 0] / self.rate, 0.) if self.why else 0.
+            if (np.diff(rows[:, 1]) < 0).any():
+                self.why.append('the tick times run backwards')
+            if not self.why and not np.isfinite(at[:int(rows[-1, 0]) + 1]).all():
+                self.why.append('ticks without a completion time')
+        else:
+            at, self.how = np.arange(end + 1) / self.rate, 'ticks over the rate: simulated time'
+            self.why.append('no real times in this record')
+        self.pause(session, at)
+        self.at, self.known = at, np.flatnonzero(np.isfinite(at))
+
+    def pause(self, session, at):
+        total = float((session.command.get('stats') or {}).get('pausedWallSeconds') or 0.)
+        spans = sorted({int(r) for r, _, c in session.command['log'] if c['command'] == 'pause'})
+        if not spans or total <= 0.:
+            if total > 0.:
+                self.why.append(f'{total:g} s of pause that no command places')
+            return
+        if any('simulated' in w or 'no real times' in w for w in self.why):
+            return          # ticks over the rate hold no pause
+        after = [next((t for t in range(r + 1, len(at)) if np.isfinite(at[t])), None) for r in spans]
+        before = [next((t for t in range(r, -1, -1) if np.isfinite(at[t])), None) for r in spans]
+        took = [total] if len(spans) == 1 else [at[b] - at[a] - (b - a) / self.rate if b else 0. for a, b in zip(before, after)]
+        if abs(sum(took) - total) > .05 * len(spans):
+            self.why.append('the gaps at the logged pauses do not add up to the time the engine was paused')
+        for r, b, seconds in zip(spans, after, took):
+            if b:
+                at[b:] -= seconds
+                self.pauses.append([r, float(seconds)])
 
     def seconds(self, tick):
-        return tick / self.rate if self.rows is None else float(np.interp(tick, self.rows[:, 0], self.rows[:, 1]))
+        """Active seconds when ``tick`` was done; None when the record does not know."""
+        return float(self.at[tick]) if 0 <= tick < len(self.at) and np.isfinite(self.at[tick]) else None
 
     def tick(self, seconds):
-        if self.rows is None:
-            return int(math.floor(seconds * self.rate + 1e-9))
-        return int(math.floor(np.interp(seconds, self.rows[:, 1], self.rows[:, 0]) + 1e-9))
+        """The last tick known to be done at that second; None past the last known one."""
+        done = self.at[self.known]
+        return int(self.known[np.searchsorted(done, seconds + 1e-9, side='right') - 1]) if seconds <= done[-1] + 1e-9 and seconds >= done[0] - 1e-9 else None
+
+    def slack(self, tick):
+        """How many ticks later than ``tick`` the last completed one may have been at a boundary put there."""
+        later = self.known[self.known > tick]
+        return int(later[0] - tick) if len(later) else None
+
+    def spent(self, first, last):
+        """Active seconds of each tick in (first, last]."""
+        at = np.interp(np.arange(first, last + 1), self.known, self.at[self.known])
+        return np.diff(at)
 
 
 def runs(flags):
@@ -1793,12 +1834,13 @@ def bed(session, state, start, camera, chosen, axis, start_position):
     return out
 
 
-def app_beds(live, session, clock):
-    """The app's own readings of the bed, each with the tick on screen at that page time."""
-    rows = (live or {}).get('bedInView') or []
-    if not rows or clock.rows is None:
+def app_beds(session):
+    """The app's own readings of the bed, each with the last state the page had received at that page time."""
+    path = Path(session.live_path).with_name('session-trace.json') if session.live_path else None
+    rows = (session.live or {}).get('bedInView') or []
+    if not rows or path is None or not path.exists():
         return []
-    raw = json.loads(Path(session.live_path).with_name('session-trace.json').read_text())['poses']
+    raw = json.loads(path.read_text())['poses']
     at, tick = np.array([p[0] for p in raw], float), np.array([p[2] or 0 for p in raw])
     return [dict(label=r['label'], tick=int(tick[max(0, np.searchsorted(at, r['at'], side='right') - 1)]), appMm2=float(r['bedMm2'])) for r in rows]
 
@@ -1871,7 +1913,7 @@ def score(args):
     case = json.loads(Path(args.case).read_text())
     session = Session(args.recording, args.trace, case, args.session)
     a, c, live = session.a, session.trace.columns, session.live
-    clock = Clock(session, args.session)
+    clock = session.clock = Clock(session)
     route = case.get('routes', {}).get(args.route) if args.route else None
     if args.route and route is None:
         raise SystemExit(f'the case has no route {args.route}')
@@ -1884,27 +1926,32 @@ def score(args):
         name, _, tick = m.partition('=')
         if name in reserved:
             raise SystemExit(f'{name} is set by the schedule, not by hand')
-        at[name] = clock.tick(clock.seconds(0) + float(tick[:-1])) if tick.endswith('s') else int(tick)
+        at[name] = clock.tick(float(tick[:-1])) if tick.endswith('s') else int(tick)
+        if at[name] is None:
+            raise SystemExit(f'{name}: the record knows no state at that time')
     if t0 is not None:
         base = clock.seconds(t0)
+        if base is None:
+            raise SystemExit('the record does not know when the t0 tick was done')
         at['t0'] = t0
         for name, second in case.get('momentsActiveSeconds', {}).items():
-            tick = clock.tick(base + second)
-            if tick <= end:
-                at.setdefault(name, tick)
+            if clock.tick(base + second) is not None:       # a time the session did not reach has no state
+                at[name] = clock.tick(base + second)
+        if args.equal_total is not None and clock.tick(args.equal_total) is not None:
+            at['equalTotalTime'] = clock.tick(args.equal_total)
     out_holds = hold_rows(session)
     if out_holds:
-        span = [clock.tick(base + s) for s in windows[case['decisiveWindow']]['seconds']] if t0 is not None and case.get('decisiveWindow') in windows else [0, end]
+        span = [known(clock, base + s, end) for s in windows[case['decisiveWindow']]['seconds']] if t0 is not None and case.get('decisiveWindow') in windows else [0, end]
         inside = [h for h in out_holds if h['ticks'][0] <= span[1] and h['ticks'][1] >= span[0]]
         if inside:
             h = max(inside, key=lambda h: h['ticks'][1] - h['ticks'][0])
             for name, tick in (('beforeLoad', max(h['enteredTick'] - 1, 0)), ('underLoad', sum(h['ticks']) // 2), ('onRelease', min(h['ticks'][1] + 40, end))):
                 at.setdefault(name, tick)
     at.setdefault('inspection', end)
-    apps = app_beds(live, session, clock)
+    apps = app_beds(session)
     out = dict(schema='resectionlab.session-score.v1', route=args.route, t0Tick=t0, endTick=end, source=dict(
         **session.trace.meta['source'], scorerSha256=sha(__file__), scoringNativeSha256=sha(session.binary)), replay=session.trace.meta['replay'],
-        resets=session.trace.meta['resets'], stress=session.stress, provenance=session.provenance(), clock=dict(how=clock.how, rateHz=clock.rate, pauses=clock.pauses, endSeconds=clock.seconds(end)), moments={}, notes=[])
+        resets=session.trace.meta['resets'], stress=session.stress, provenance=session.provenance(), clock=dict(how=clock.how, notComparable=clock.why, rateHz=clock.rate, pauses=clock.pauses, lastKnownTick=int(clock.known[-1]), endSeconds=clock.seconds(end)), moments={}, notes=[])
     if session.stress:
         out['notes'].append(STRESS + 'brain stiffness scaled, the recorded commands driven again (open loop: no one reacts to what differs)')
     if out['resets']:
@@ -1940,9 +1987,12 @@ def score(args):
         out['windows'] = {}
         for name, w in windows.items():
             target = a.targets[w['target']]
-            first, last = (min(clock.tick(clock.seconds(t0) + s), end) for s in w['seconds'])
+            first, last = (known(clock, base + s, end) for s in w['seconds'])
+            if first >= last:
+                out['windows'][name] = dict(target=w['target'], complete=False, reason='the session ended before this window')
+                continue
             line = target.point - np.asarray(route['boneCentreRasMm'], float)
-            entry = dict(target=w['target'], ticks=[first, last], complete=clock.tick(clock.seconds(t0) + w['seconds'][1]) <= end, removed=session.lost(first, last), **hand_time(session, first, last))
+            entry = dict(target=w['target'], ticks=[first, last], complete=clock.tick(base + w['seconds'][1]) is not None, removed=session.lost(first, last), **hand_time(session, first, last))
             if w.get('feeds'):
                 entry['feeds'] = feeds(session, target, first, last, line)
                 entry['firstFeed'] = entry['feeds'][0] if entry['feeds'] else None
@@ -1958,18 +2008,23 @@ def score(args):
     if 'equalEffort' in at and t0 is not None:
         ran = at['equalEffort'] - t0
         out['clock']['afterT0'] = dict(ticks=ran, nominalTicks=int(case.get('equalActiveSeconds', 300) * clock.rate),
-                                       activeSeconds=clock.seconds(at['equalEffort']) - clock.seconds(t0), simulatedSeconds=ran / clock.rate)
+                                       activeSeconds=clock.seconds(at['equalEffort']) - base, simulatedSeconds=ran / clock.rate, stateMayBeLateByTicks=clock.slack(at['equalEffort']))
     out['reach'] = reach_summary(session, t0 or 0, end)
     out['scores'] = flat_scores(out, case)
     write(args.out, out)
     return 0
 
 
+def known(clock, seconds, end):
+    """The tick at that second, or the last one of the session when it ended before."""
+    tick = clock.tick(seconds)
+    return end if tick is None else tick
+
+
 def hand_time(session, first, last):
-    """Seconds in which a tool ran, and in which a hand held tissue, in ticks [first, last]."""
-    c = session.trace.columns
-    span = slice(session.trace.at(first), session.trace.at(last) + 1)
-    return dict(poweredSeconds=float(c['active'][span].any(1).sum() / 40.), heldSeconds=float((c['holding'][span] > 0).any(1).sum() / 40.))
+    """Active seconds in which a tool ran, and in which a hand held something, in ticks (first, last]: windows that meet share none."""
+    c, spent, span = session.trace.columns, session.clock.spent(first, last), slice(first, last)
+    return dict(activeSeconds=float(spent.sum()), poweredSeconds=float(spent[c['active'][span].any(1)].sum()), heldSeconds=float(spent[(c['holding'][span] > 0).any(1)].sum()))
 
 
 def newly_exposed(rows, target, first=60, last=180):
@@ -2031,7 +2086,7 @@ def series(session, get, route, case, clock, t0, end):
     rows = []
     for second in range(0, int(case.get('equalActiveSeconds', 300)) + 1):
         tick = clock.tick(clock.seconds(t0) + second)
-        if tick > end:
+        if tick is None:
             break
         state = get(tick)
         row = dict(second=second, tick=tick)
@@ -2045,7 +2100,7 @@ def series(session, get, route, case, clock, t0, end):
 def opening_report(session, state, route, clock, t0):
     line = unit(route['inwardNormal'] if 'inwardNormal' in route else -np.asarray(route['outwardNormal'], float))
     centre = np.asarray(route['boneCentreRasMm'], float)
-    out = dict(openingActiveSeconds=clock.seconds(t0) - clock.seconds(0), priorLoss=session.lost(0, t0))
+    out = dict(openingActiveSeconds=clock.seconds(t0), priorLoss=session.lost(0, t0))
     whole = State(state.world, session.a, {}, rest=True)
     for name, labels in (('bone', (4, 5)), ('dura', (6,)), ('scalp', (1, 2, 3))):
         out[name] = opening(state, whole, centre, line, labels, half=60. if name == 'scalp' else 40.)
@@ -2294,6 +2349,7 @@ def main(argv=None):
     q.add_argument('--stiffness', type=float, help='stress test: scale the brain stiffness and drive the recorded commands again')
     q = common('score', score)
     q.add_argument('--out', required=True); q.add_argument('--route'); q.add_argument('--session'); q.add_argument('--t0-tick', type=int)
+    q.add_argument('--equal-total', type=float, metavar='SECONDS', help='also score the state at this active second of the session: the earlier t0 + 300 s of the two routes')
     q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', action='store_true'); q.add_argument('--quick', action='store_true')
     q = common('stress-band', stress_band)
     q.add_argument('--ticks', type=int, nargs=2, required=True); q.add_argument('--step', type=int, default=10); q.add_argument('--hand', default='right'); q.add_argument('--out', required=True)
