@@ -981,8 +981,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     setSandboxMode(mode);
   }
   /** An instrument exchange for a hand, from the episode's own catalogue (the engine refuses it while inserted, active or held). */
-  function exchangeSandbox(slot:EpisodeSlot,instrument:string){
-    if(sandboxLifecycle().exchange(slot))runEpisodeControl({kind:'exchange',slot,instrument});
+  function exchangeSandbox(slot:EpisodeSlot,instrument:string,inputAt?:number){
+    if(sandboxLifecycle().exchange(slot))runEpisodeControl({kind:'exchange',slot,instrument},inputAt);
   }
   const setToolChange=(slot:string,status:ToolChangeStatus|null)=>setToolChanges(all=>{
     if(!status&&!all[slot])return all;
