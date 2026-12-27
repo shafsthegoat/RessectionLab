@@ -1806,6 +1806,8 @@ async function sandboxSession(ctx) {
     const lump = process.argv.includes('--lump') ? process.argv[process.argv.indexOf('--lump') + 1].split(',').map(Number) : null;
     // --cap LAYERS,HX,HY: first take the layers above the lump off in rows 1.6 mm apart; the trench and the grasp then start from that floor.
     const cap_ = process.argv.includes('--cap') ? process.argv[process.argv.indexOf('--cap') + 1].split(',').map(Number) : null;
+    // --rest RIGHT,UP: where the piece is let go, mm from the working place in the picture's axes.
+    const rest = process.argv.includes('--rest') ? process.argv[process.argv.indexOf('--rest') + 1].split(',').map(Number) : [recover ? 33 : 40, 0];
     if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
     let framing = 0, retries = 0;
@@ -2264,11 +2266,21 @@ async function sandboxSession(ctx) {
         }
       }
       await mark('lift');
-      for (let i = 0; i < 4; i++) {
-        await move('ArrowRight', recover ? 8.25 : 10);
-        if (!(await tip())?.held) throw Error('Grip lost moving across');
+      for (const [mm, plus, minus] of [[rest[0], 'ArrowRight', 'ArrowLeft'], [rest[1], 'ArrowUp', 'ArrowDown']]) {
+        for (let left = Math.abs(mm); left > .2; left -= 8.25) {
+          await move(mm > 0 ? plus : minus, Math.min(left, 8.25));
+          if (!(await tip())?.held) throw Error('Grip lost moving across');
+        }
       }
       await mark('across');
+      // Lower the piece to 3 mm above the drawn surface that the card names, never by more than it says.
+      if (process.argv.includes('--rest')) for (let i = 0; i < 3; i++) {
+        const ahead = Number(/Surface ([\d.]+) mm ahead/.exec(await words())?.[1] ?? 0) - 3;
+        if (ahead < .5 || await refused()) break;
+        await move('KeyW', Math.min(ahead, 8));
+        if (!(await tip())?.held) throw Error('Grip lost while lowering');
+        if (i === 2 || ahead <= 8) await mark('lowered');
+      }
       await holdKey('KeyG', 100); await mark('release');
       await sleep(3500); await mark('rest');
       await clearHand('right'); await zoom(recover ? -framing : -12);
