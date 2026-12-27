@@ -409,6 +409,33 @@ void validate(RigidBody& b) {
 
 }  // namespace
 
+std::optional<double> RigidBody::pad_travel(Capsule sweep, double friction) const {
+    const auto start = rotate(conjugate(pose.quaternion), sweep.a-pose.position);
+    const auto delta = rotate(conjugate(pose.quaternion), sweep.b-sweep.a);
+    if (!any_nonzero(delta) || cells.empty()) return {};
+    // The prefix of the swept ball is a capsule. Unlike the end-point gap its minimum is
+    // monotone, including on a thin lip that a fully closed jaw would have passed through.
+    auto gap = [&](double t) {
+        const Capsule prefix{start,start+t*delta,sweep.radius};
+        Gap best{1.e300,{},{}};
+        for (const auto& s : parts) {
+            const auto g = capsule_box(prefix,s.box);
+            if (g.distance < best.distance) best = g;
+        }
+        return best;
+    };
+    if (gap(0.).distance < -skin || gap(1.).distance >= -skin) return {};
+    double lo = 0., hi = 1.;
+    for (int i = 0; i < 32; ++i) {
+        const double mid = .5*(lo+hi);
+        if (gap(mid).distance < 0.) hi = mid;
+        else lo = mid;
+    }
+    // A closing load outside the friction cone would skate along the face.
+    if (-dot(gap(hi).normal,unit(delta)) < 1./std::sqrt(1.+friction*friction)) return {};
+    return lo;
+}
+
 Vec3 RigidBody::apply_inverse(Vec3 v) const {
     const auto q = pose.quaternion;
     return rotate(q, mul(inverse, rotate(conjugate(q), v)));

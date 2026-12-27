@@ -183,6 +183,9 @@ def _instrument_input(engine, name, tool):
                                      innerRadius=flat.inner_radius(engine), outerRadius=flat.outer_radius(engine),
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
+        if (os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT') == '2' and
+                sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2):
+            entry['cupSeatRevision'] = 2
         # ASSUMED existing grasp defaults for the whole patch. No measured
         # jaw stiffness or clinical force limit is implied by this choice.
         if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:

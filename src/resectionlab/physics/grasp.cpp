@@ -323,6 +323,22 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     if (seated) g.thickness += jaws[0]->radius+jaws[1]->radius;
     if (aperture > g.thickness || lo > .5*ds || hi < -.5*ds) return "NO_MATERIAL_BETWEEN_JAWS";
     if (seated) g.thickness = aperture;
+    if (g.body && number(params,"cupSeatRevision",1.) == 2.) {
+        // Rigid purchase requires both cups on opposed faces of this same free piece. Stop
+        // at the first cup's contact. Allow half a sample of uncertainty at the other cup.
+        double seat[2];
+        for (int i : {0,1}) {
+            const auto& j = *jaws[i];
+            const auto start = global(pose,j.b0+opened*j.b1), end = global(pose,j.b0+aperture*j.b1);
+            const auto travel = rigid.body(g.body).pad_travel({start,end,j.radius},g.friction);
+            if (!travel) return "NO_MATERIAL_BETWEEN_JAWS";
+            seat[i] = opened + *travel*(aperture-opened);
+        }
+        g.thickness = std::max(seat[0],seat[1]);
+        for (int i : {0,1}) if ((g.thickness-seat[i])*norm(jaws[i]->b1) > .5*ds)
+            return "NO_MATERIAL_BETWEEN_JAWS";
+        set_aperture(world.hands().hand[slot],g.thickness);
+    }
     if (g.body) rigid.set_gripped(g.body, true);
     else if (const auto* soft = world.find<Soft>(); !seated && soft && soft->free_soft()) {
         // Aperture drives jaw centre lines. Stop their inside faces at the
@@ -411,6 +427,9 @@ void Grasp::constrain(World& world, int slot, double dt) {
     if (g.body) {
         auto& rigid = *world.find<Rigid>();
         const auto& b = rigid.body(g.body);
+        // A move can carry the same closed-jaw request as the grasp stroke.
+        if (!g.points.empty() && number(scene_.instrument(g.instrument)->numbers,"cupSeatRevision",1.) == 2.)
+            set_aperture(world.hands().hand[slot],g.thickness);
         const Pose target{global(pose, g.relative.position), unit(qmul(pose.quaternion, g.relative.quaternion))};
         const Vec3 velocity = (1./dt)*(target.position-b.pose.position);
         g.reaction = b.force + b.mass*(world.gravity() - (.001/dt)*(velocity-b.velocity));
