@@ -1084,7 +1084,8 @@ class LiveLoop:
 #
 #   setGoal {goal}         a goal per slot (surgical_episode_loop.validate_goal); replaces that slot's goal
 #   cancelGoal {slot}      ends that slot's goal
-#   episodeAck {revision}  the newest FIELD revision the consumer has applied (its base for later records)
+#   episodeAck {revision, reason?}  the newest FIELD revision the consumer has applied (its base for later records), and
+#                          why it could not use the cavity wall sent with it (the native episode starts that wall anew)
 #   saveEpisode {path}     commit at a boundary and write the case package the existing way (saveCase); the loop
 #                          then continues, with real-time pacing re-anchored (the pause is not owed)
 #   stopEpisode {reason}   commit what ran and end the loop (leave)

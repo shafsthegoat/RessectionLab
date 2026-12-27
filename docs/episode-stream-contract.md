@@ -404,16 +404,20 @@ For a KEYED row, pad the key group and the deleted-key group independently to ei
 
 **Cavity wall built by the engine.** With `cavityWall: true` in `surgicalEpisode` the Sandbox also sends the wall the
 page would build from a unit's FIELD 6 rows, as section **33** (U8) of the same FIELD payload, only when those rows
-changed. FIELD 6 itself is unchanged. The page asks for it with `RESECTIONLAB_REFERENCE_PATHS=episode-engine-wall` (off by
-default) and then leaves its band worker idle. Without the request, on the separate lanes, or where the engine does not
+changed. FIELD 6 itself is unchanged. The native Sandbox requests this by default. Set
+`RESECTIONLAB_REFERENCE_PATHS=episode-page-wall` to restore the worker's brain wall.
+Without the request, on the separate lanes, or where the engine does not
 hold the registered pia it gave the page, no section 33 is sent and the page builds the wall as before.
 
 The body is little endian: i32 version (1), reset, rim, 17 counts, 5 numbers of the rim's slot order, the number of
 columns and their lengths, then the columns, each padded to four bytes. [`wall.cpp`](../src/resectionlab/physics/wall.cpp)
 (`columns`, `wall_record`) gives their order and [`nativeWallRecord.ts`](../desktop/src/viewer/nativeWallRecord.ts) reads
 them. It holds the tiles and clip cells that changed since the unit before and the rims' new slots. A unit whose
-FIELD 6 record is FULL, or whose predecessor had no wall rows, starts anew (`reset`). A page that missed a unit, or draws scalp, bone or dura cuts, builds
-from FIELD 6 until the next `reset`.
+FIELD 6 record is FULL, or whose predecessor had no wall rows, starts anew (`reset`). A page that cannot use a section 33 builds that wall
+from FIELD 6, logs the band outcome `engine-refused` with its cause, and names the cause as `reason` in the unit's
+`episodeAck`. The engine then starts anew with the next changed rows. The page asks again after 40 units if it still cannot use one.
+Scalp, bone and dura openings are not in section 33. The page's band worker builds them from FIELD 6, and
+a unit that changed them is drawn, and acknowledged, with both.
 
 ### Preparation and reader backpressure
 

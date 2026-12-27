@@ -80,8 +80,8 @@ and computes the dry cooling factor separately at each cell.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
 ``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
-``episode-engine-wall`` (off by default) has the Sandbox build the page's cavity wall from each unit's wall rows
-(``physics/wall.hpp``) and send it with them; the page's band worker is not used.
+``episode-page-wall`` restores the viewer worker for the Sandbox cavity wall. The engine normally sends it
+with each changed unit (``physics/wall.hpp``). The old ``episode-engine-wall`` switch now selects the default.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
 aggregates (surgical_episode_loop.TickRows; no id depends on the rows).

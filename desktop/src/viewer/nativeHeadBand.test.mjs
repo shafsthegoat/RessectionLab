@@ -387,7 +387,7 @@ test('first head edit with the same baseline reuses the direct cortex and matche
   assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
 });
 
-test('the wall worker takes the head layers between two edits, and refuses them before its first build',async()=>{
+test('the wall worker takes the head layers between two edits, and before its first build',async()=>{
   const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
   const replies=[],previous=globalThis.self,Channel=globalThis.MessageChannel,channels=[];
   let next;
@@ -401,7 +401,9 @@ test('the wall worker takes the head layers between two edits, and refuses them 
     const request={nativeFront:true,quantumMm:quantum,rows:start,digest:'start'},args=[head,start,quantum,false];
     send({type:'init',init,persistent:true});
     send({type:'head',args});
-    assert.equal((await reply()).seq,-1);
+    send({type:'build',seq:1,request:{...request,rows}});
+    assert.ok((await reply()).result.nativeUpdate.head.size>=3);
+    send({type:'init',init:{...init,head:undefined},persistent:true});
     send({type:'build',seq:1,request});
     assert.equal((await reply()).result.nativeUpdate.head,undefined);
     send({type:'head',args});
@@ -411,5 +413,14 @@ test('the wall worker takes the head layers between two edits, and refuses them 
     assert.equal(result.nativeUpdate.reset,false);
     const fresh=new MaterialBandCore({...init,head}).build({...request,rows,digest:'cut'});
     assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
+    // Beside the engine's wall: the openings alone, whole and then by an edit.
+    send({type:'build',seq:3,request:{...request,headOnly:true}});
+    assert.equal((await reply()).result.nativeUpdate.head.size,0);
+    send({type:'apply',seq:4,edit:{set:rows.filter(r=>r[2]),drop:[],quantumMm:quantum,digest:'cut'}});
+    const alone=await reply();
+    assert.equal(alone.seq,4);
+    assert.equal(alone.result.digest,'cut');
+    assert.equal(alone.result.nativeUpdate.tiles.size,0);
+    assert.deepEqual(alone.result.nativeUpdate.head,fresh.nativeUpdate.head);
   }finally{for(const c of channels)c.port1.close();globalThis.MessageChannel=Channel;if(previous===undefined)delete globalThis.self;else globalThis.self=previous;}
 });

@@ -11,6 +11,7 @@ import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIEL
 import type {SurgicalView} from './surgical-types';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {engineWalls,startsAnew} from './viewer/nativeWallRecord.ts';
+import {materialBoundaryOf} from './viewer/materialBoundarySurface.ts';
 import {useReference} from './viewer/referencePaths.ts';
 import {indexNativeMoves,indexNativeDisplacements,NativeFluidSlabs,nativeFluidBodies,nativeWounds,cellAt,invertAffine,type NativeRows} from './viewer/nativeWorld.ts';
 
@@ -80,6 +81,7 @@ export class EpisodeRun {
   private pendingField:StreamFrame|null=null;
   private earlyUnits:StreamFrame[]=[];
   private installingUnits=new Map<number,number>();
+  private wallRefusals=0;
   get orderedUnits(){return this.log.started?.engine==='native'&&!!this.log.started.unitWindow;}
   private pendingFieldAt=0;
   private drawnHands='';
@@ -120,7 +122,7 @@ export class EpisodeRun {
     }));
     try{
       const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true,
-        ...(this.sandbox?{sandbox:true as const,...(useReference('episode-engine-wall')?{cavityWall:true as const}:{})}:{})});
+        ...(this.sandbox?{sandbox:true as const,...(!useReference('episode-page-wall')?{cavityWall:true as const}:{})}:{})});
       this.log.summary=summary;
       if(summary?.status!=='failed'&&this.log.started)this.flush();
       return summary;
@@ -590,7 +592,10 @@ export class EpisodeRun {
     if(at===undefined||this.installingUnits.keys().next().value!==revision)return false;
     this.installingUnits.delete(revision);
     measureEpisodeField('unit-install',at,{episodeId:this.id,revision});
-    this.sender.ack(revision);
+    // Ask at the first refusal, then once in 40 units (1 s) while none can be used.
+    const wall=materialBoundaryOf(view),engine=wall&&engineWalls.get(wall);
+    this.sender.ack(revision,engine?.refused&&this.wallRefusals++%40===0?engine.refused:undefined);
+    if(engine&&!engine.refused)this.wallRefusals=0;
     return true;
   }
   private flush(unit?:{pose:StreamFrame;field:StreamFrame;at:number}){
@@ -613,7 +618,7 @@ export class EpisodeRun {
       const orderedNative=this.orderedUnits&&this.nativeFront;
       const taken=this.consumer.take(message,orderedNative);
       if(taken){
-        if(useReference('episode-engine-wall'))cavityWall=message.cavityWall;
+        if(!useReference('episode-page-wall'))cavityWall=message.cavityWall;
         const sampled=new Set(taken.changed),sparsePial=this.log.started.pialRows==='sparse-packet';
         const cortex=this.consumer.cortex;
         const newCortex=cortex!==undefined&&cortex.revision!==previousCortex?.revision;

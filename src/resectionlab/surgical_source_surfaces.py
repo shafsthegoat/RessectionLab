@@ -1667,7 +1667,7 @@ def bridge_result(case, *, encode, case_path=None, asset_path=None, check=lambda
             return unavailable('SOURCE_PIAL_BOUNDARY_UNKNOWN', 'Source pia differs from the rehearsal contact surface')
         asset['header']['pialContactBound'] = True
         VIEWER_PIA.clear()
-        if reference_paths.use_reference('episode-engine-wall'):   # held for the engine's wall only: 12 MiB on the recorded head
+        if not reference_paths.use_reference('episode-page-wall'):   # held for the engine's wall only: 12 MiB on the recorded head
             VIEWER_PIA[digests['positions'], digests['triangles']] = (
                 grid['affine'], *(asset['arrays'][keys[name]] for name in ('positions', 'normals', 'triangles')))
     check()

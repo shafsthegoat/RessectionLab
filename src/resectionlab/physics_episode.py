@@ -1159,7 +1159,7 @@ class _Publication:
         self.seen_cancels = set()
         self.goal_ends = []
         self.stats = {'poseBytes': 0, 'fieldBytes': 0, 'fieldMessages': 0, 'poses': 0, 'skippedFrames': 0,
-                      'publishMs': [], 'controlFrames': 0, 'frames': 0}
+                      'publishMs': [], 'controlFrames': 0, 'frames': 0, 'wallRefusals': 0}
         self.window = {'t': None, 'rows': 0, 'sim': 0., 'tick': [], 'publish': [], 'bytes': 0}
         self.paused_at = None
         self.paused_seconds = 0.
@@ -1279,6 +1279,9 @@ class _Publication:
                     if payload['revision'] not in self.outstanding:
                         continue
                     self.outstanding.remove(payload['revision'])
+                    if payload.get('reason'):
+                        self.stats['wallRefusals'] += 1
+                        self.cavity_rows = 0   # the page could not draw the wall
                     # With a new sample already in hand, publish that one
                     # after ingestion. Between samples the current frame
                     # and publisher rows still form one complete unit.
@@ -1669,11 +1672,12 @@ class _Publication:
         if wall is None or rows is None:
             return None
         started = self.owner.clock()
-        full = rows['op'] == stream.FULL
-        if full or not self.cavity_rows:
+        held = self.publisher.current[stream.WALL][1]
+        anew = rows['op'] == stream.FULL or not self.cavity_rows
+        if anew:
             wall.restart()
-        self.cavity_rows = len(self.publisher.current[stream.WALL][1][0])
-        built = wall.build(*(rows['buffer'] if full else (rows['keys'], rows['data'])), () if full else rows['deleted'])
+        self.cavity_rows = len(held[0])
+        built = wall.build(*(held if anew else (rows['keys'], rows['data'])), () if anew else rows['deleted'])
         if self.owner._measure_latency and self.timings:
             self.timings[-1].update(cavityMs=(self.owner.clock() - started) * 1e3, cavityBytes=len(built))
         return built
@@ -2013,6 +2017,7 @@ class _Publication:
                    'unsupportedFields': dict(owner.fields.unsupported),
                    'bytesPerSecond': (self.stats['poseBytes'] + self.stats['fieldBytes'] + self.envelope_bytes) / running,
                    **({'unitWindow': self.unit_window, 'unitOccupancy': self.occupancy,
+                       'engineWall': getattr(owner, 'cavity', None) is not None, 'wallRefusals': self.stats['wallRefusals'],
                        'unitRateHz': self.stats['poses'] / running} if self.unit_window else {}),
                    'commits': 0, 'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'saves': [],
                    'goalEnds': self.goal_ends, 'stateId': self.state_id, 'position': self.start_actions,
