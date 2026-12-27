@@ -519,7 +519,8 @@ def test_a_tool_slides_along_bone():
     assert abs(hand['position'][2] - (top - .125)) < .2
 
 
-def test_overlapping_contact_cover_matches_every_station_box(monkeypatch):
+@pytest.mark.parametrize('reference_path', ['contact-repeated-cover-cells', 'contact-all-cell-samples'])
+def test_overlapping_contact_cover_matches_every_station_box(monkeypatch, reference_path):
     def labels(lab, margin):
         lab[lab == 1] = 0
         lab[margin:margin + 12, margin:margin + 10, margin:margin + 6] = 2
@@ -531,7 +532,7 @@ def test_overlapping_contact_cover_matches_every_station_box(monkeypatch):
     commands = hands(left=('punch', (1., 4., 5.)), right=('probe', (8., 4.5, 5.)))
     monkeypatch.delenv('RESECTIONLAB_REFERENCE_PATHS', raising=False)
     optimized = native.World(scene, commands)
-    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'contact-repeated-cover-cells')
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference_path)
     reference = native.World(scene, commands)
     saw_stiff = saw_samples = saw_motion = False
     for tick in range(49):
