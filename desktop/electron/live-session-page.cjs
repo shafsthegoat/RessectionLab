@@ -136,9 +136,9 @@ function summarizeEpisode(run, latency, mixed = false) {
     ...(mixed ? {revision: e.revision, operation: e.operation, removalLaw: e.removalLaw, noRemovalReason: e.noRemovalReason, instrument: e.acceptedHand?.instrument,
       ...(e.contactStop && e.acceptedHand?.instrument === 'cranial_drill' ? {acceptedHand: e.acceptedHand} : {})} : {})});
   return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
-    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
-      commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
-        ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
+    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse, drawnTool: summary.drawnTool} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
+      commands: summary.commandEvidence.map(({seq, slot, inputAt, eventTimed, sentAt, kind, classificationEvidence, responseEvidence, engineEffects, outcome, next}) =>
+        ({seq, slot, inputAt, eventTimed, sentAt, kind, classificationEvidence, responseEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
       native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
     poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
     rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,

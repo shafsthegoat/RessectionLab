@@ -436,7 +436,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const grip = event.code === gripKey ? gripNear(c.view, slot.position, tool?.effect, gripLimits.reachMm) : null;
       if (event.code === gripKey && grip && !held && keys!.take?.type === 'grasp') {
         // The grip of a flap: the open jaws are carried onto it, then closed (use-surgical graspAtGrip).
-        void c.sandbox.graspAtGrip(name, grip, {...(grasp === undefined ? {} : {jawOpeningMm: grasp}), ...keys!.closing});
+        void c.sandbox.graspAtGrip(name, grip, {...(grasp === undefined ? {} : {jawOpeningMm: grasp}), ...keys!.closing}, event.timeStamp);
         return;
       }
       const goal = event.code === gripKey ? takeGoal(keys!, name, held, grasp === undefined ? {} : {jawOpeningMm: grasp},

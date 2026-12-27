@@ -129,7 +129,7 @@ test('each hand card shows its tool, its state, a Withdraw button and no native 
   assert.ok(!nodes(tree).some(n=>n.type==='select'),'no native select in the Sandbox');
   assert.equal(find(tree,'button','Withdraw left hand').props.disabled,false);
   assert.equal(find(tree,'button','Withdraw right hand').props.disabled,true,'a withdrawn hand has nothing to withdraw');
-  find(tree,'button','Withdraw left hand').props.onClick();
+  find(tree,'button','Withdraw left hand').props.onClick({timeStamp:1});
   assert.deepEqual(c.calls.at(-1),['goal',{kind:'withdraw',slot:'left'}]);
 });
 
@@ -146,7 +146,7 @@ test('the tool tray lists the episode catalogue by category for the selected han
   assert.match(current.props.className,/is-current/);
   assert.equal(nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps').props['aria-pressed'],false);
   const bipolar=nodes(tray).find(n=>n.type==='button'&&n.props['aria-label']==='Bipolar forceps');
-  bipolar.props.onClick();
+  bipolar.props.onClick({timeStamp:1});
   assert.deepEqual(c.calls.at(-1),['tool','right','bipolar_forceps']);
   // the other hand's tray follows the selection
   const left=controller();left.slot='left';
@@ -166,7 +166,7 @@ test('a native tray click runs the current hand command even when the buttons we
     const first=button();
     c.sandbox.chooseTool=(slot,id)=>c.calls.push(['updated',slot,id]);
     assert.equal(button(),first);
-    first.props.onClick();
+    first.props.onClick({timeStamp:1});
     assert.deepEqual(c.calls,[['updated','right','bipolar_forceps']]);
     c.view.slots.right.instrument='bipolar_forceps';
     assert.equal(button().props['aria-pressed'],true);
@@ -233,7 +233,7 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   assert.ok(bring,'a Bring button on the right hand card');assert.ok(find(tree,'button','Bring left hand to the working point'));
   assert.equal(bring.props.disabled,false);
   const had=globalThis.document;globalThis.document={querySelector:()=>null,elementFromPoint:()=>null,querySelectorAll:()=>[]};const hadRaf=globalThis.requestAnimationFrame;globalThis.requestAnimationFrame=()=>0;
-  try{bring.props.onClick();}finally{if(had===undefined)delete globalThis.document;else globalThis.document=had;if(hadRaf===undefined)delete globalThis.requestAnimationFrame;else globalThis.requestAnimationFrame=hadRaf;}
+  try{bring.props.onClick({timeStamp:1});}finally{if(had===undefined)delete globalThis.document;else globalThis.document=had;if(hadRaf===undefined)delete globalThis.requestAnimationFrame;else globalThis.requestAnimationFrame=hadRaf;}
   assert.deepEqual(c.calls.at(-1),['bring','right',null],'no pointer over the field: the hand\'s own rules choose the point');
   assert.equal(text(find(tree,'small','Right hand depth')),'3.0 mm above the surface','the selected hand shows its depth');
   assert.equal(find(tree,'small','Left hand depth'),undefined,'the other hand shows none');

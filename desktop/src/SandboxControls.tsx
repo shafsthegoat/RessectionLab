@@ -29,7 +29,7 @@ export function ToolTray({c,slot,disabled,reason,mounted}:{c:SurgicalController;
       <span className="sandbox-tray-label">{group.category}</span>
       <span className="sandbox-tray-tools">{group.tools.map(tool=><button key={tool.id} type="button" className={'sandbox-tool'+(tool.id===current?' is-current':'')}
         aria-pressed={tool.id===current} aria-label={tool.name} title={tool.name+(reason?` · ${reason}`:'')} disabled={disabled&&tool.id!==current}
-        onClick={()=>{if(tool.id!==current)void (direct??latest.current)(slot as EpisodeSlot,tool.id);focusPad();}}>{tool.short}</button>)}</span>
+        onClick={e=>{if(tool.id!==current)void (direct??latest.current)(slot as EpisodeSlot,tool.id,e.timeStamp);focusPad();}}>{tool.short}</button>)}</span>
     </div>)}</div>
   ),[catalog,slot,current,reason,disabled,direct]);
   if(!c.view)return null;
@@ -129,10 +129,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   // Inspect cut: the viewer flies to the near-axis view of the latest cut that sees its floor (the same request again returns).
   // Only the user asks for it: the view never leaves the work on its own.
   const inspectCut=()=>document.dispatchEvent(new CustomEvent('operative-inspect-cut',{detail:{action:'toggle'}}));
-  const bringTo=(slot:string)=>{
+  const bringTo=(slot:string,inputAt:number)=>{
     const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     const over=pointer.current.inside&&!!field&&document.elementFromPoint(pointer.current.x,pointer.current.y)!==null&&field.contains(document.elementFromPoint(pointer.current.x,pointer.current.y));
-    void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null);
+    void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null,inputAt);
     focusPad();
   };
   const mounted=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.instrument:undefined)??view?.slots[c.slot]?.instrument;
@@ -152,13 +152,13 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       if(action==='letGo'){
         if(!sandbox.native||!running||working||sandbox.pausing||changing||!operate||!sandbox.handState(c.slot)?.instrument)return;
         event.preventDefault();
-        c.runEpisodeControl({kind:'letGo',slot:c.slot as EpisodeSlot});
+        c.runEpisodeControl({kind:'letGo',slot:c.slot as EpisodeSlot},event.timeStamp);
         return;
       }
       if(action==='bring'){
         if(!view||!mounted||working||!running||sandbox.pausing||changing||!operate)return;
         event.preventDefault();
-        bringTo(c.slot);
+        bringTo(c.slot,event.timeStamp);
         return;
       }
       if(action==='inspect'){
@@ -172,7 +172,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
         if(!view||current==null||trayBlock||working)return;
         event.preventDefault();
         const next=adjacentTool(toolGroups(view.catalog),current,action==='toolNext'?1:-1);
-        if(next&&next!==current)void sandbox.chooseTool(c.slot as EpisodeSlot,next);
+        if(next&&next!==current)void sandbox.chooseTool(c.slot as EpisodeSlot,next,event.timeStamp);
         return;
       }
       event.preventDefault();
@@ -313,13 +313,13 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
             {sandbox.native&&<button type="button" aria-label={`Let go with ${handName(slot).toLowerCase()}`}
               disabled={!shown.instrument||!running||working||sandbox.pausing||changing||!operate}
               title={['Let go of the instrument. Press L while moving to throw it.',releaseNote].filter(Boolean).join(' ')}
-              onClick={()=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot});focusPad();}}>Let go<kbd>L</kbd></button>}
+              onClick={e=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot},e.timeStamp);focusPad();}}>Let go<kbd>L</kbd></button>}
             <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!shown.inserted||!running||working||sandbox.pausing||changing}
               title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
-              onClick={()=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'});focusPad();}}>Withdraw</button>
+              onClick={e=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'},e.timeStamp);focusPad();}}>Withdraw</button>
             <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!shown.instrument||!running||working||sandbox.pausing||changing||live?.grip||live?.held}
               title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
-              onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
+              onClick={e=>bringTo(slot,e.timeStamp)}><span>Bring</span><kbd>F</kbd></button>
           </div>
         </div>
         {model.lines.map(line=>line.kind==='holding'?<small key="holding" className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{line.text}</small>

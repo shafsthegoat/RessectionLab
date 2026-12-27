@@ -994,15 +994,15 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const goalWaitMs=90000;
   const stallLimits={ms:1500,movedMm:.2};
   /** One goal sent and waited for: resolves when the engine ends it (or refuses or cancels it, in the engine's own words). */
-  function sendGoalAndWait(owner:EpisodeOwner,goal:EpisodeGoal,stale:()=>boolean=()=>false):Promise<GoalResult>{
+  function sendGoalAndWait(owner:EpisodeOwner,goal:EpisodeGoal,stale:()=>boolean,inputAt?:number):Promise<GoalResult>{
     return new Promise(resolve=>{
       // A sequence (a bring, a tool change, a grasp) that a pause, reset, end or a newer episode has passed over sends nothing more.
       if(stale()||episode.current!==owner||owner.run.paused){resolve({ok:false,status:'cancelled',reason:null});return;}
-      const entry=owner.run.once(goal);
+      const entry=owner.run.once(goal,inputAt);
       if(!entry){resolve({ok:false,status:'refused',reason:'the session is not taking input'});return;}
       // A goal the engine never ends must not hold a hand: after `goalWaitMs` it is stopped and the sequence says so.
       let settled=false,stallTimer:ReturnType<typeof setInterval>|undefined;
-      const watchdog=setTimeout(()=>{if(settled)return;settled=true;clearInterval(stallTimer);owner.run.goals({[goal.slot]:null});resolve({ok:false,status:'cancelled',reason:'NO_ANSWER'});},goalWaitMs);
+      const watchdog=setTimeout(()=>{if(settled)return;settled=true;clearInterval(stallTimer);owner.run.goals({[goal.slot]:null},inputAt);resolve({ok:false,status:'cancelled',reason:'NO_ANSWER'});},goalWaitMs);
       // The native world has no guard that refuses a sweep: a hand whose force cap holds it keeps pushing for ever. A move that the cap has held
       // in one place for `stallMs` is stopped here and told as a refusal, so the sequence goes on to its next approach or says what is in the way.
       if(goal.kind==='move'&&owner.run.log.started?.engine==='native'){
@@ -1014,7 +1014,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           if(!hand.contactLimited||!held||moved>stallLimits.movedMm){held=hand.contactLimited?{at:performance.now(),position:[...hand.position]}:null;return;}
           if(performance.now()-held.at<stallLimits.ms)return;
           settled=true;clearTimeout(watchdog);clearInterval(stallTimer);
-          owner.run.goals({[goal.slot]:null});
+          owner.run.goals({[goal.slot]:null},inputAt);
           resolve({ok:false,status:'partial',reason:'CONTACT_FORCE_LIMIT'});
         },100);
       }
@@ -1049,8 +1049,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const hand=handNow(owner,name);
     if(hand?.inserted)handMemory.current.anchor[name]={point:[...point] as HandPose['position'],near:hand.position};
   };
-  function bringPort(owner:EpisodeOwner,stale:()=>boolean):BringPort{
-    return {send:goal=>sendGoalAndWait(owner,goal,stale),hand:name=>handNow(owner,name),touchPress:pressOffer(owner.run.log.started as {nativeWorld?:{steerPress?:boolean}}|undefined),
+  function bringPort(owner:EpisodeOwner,stale:()=>boolean,inputAt?:number):BringPort{
+    return {send:goal=>sendGoalAndWait(owner,goal,stale,inputAt),hand:name=>handNow(owner,name),touchPress:pressOffer(owner.run.log.started as {nativeWorld?:{steerPress?:boolean}}|undefined),
       stopOnContact:(owner.run.log.started as {nativeWorld?:{stopOnContact?:boolean}}|undefined)?.nativeWorld?.stopOnContact===true,
       contactName:slot=>touchingText(owner,slot)};
   }
@@ -1151,7 +1151,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function staleSince(){const life=sandboxLifecycle(),epoch=life.epoch;return ()=>life.epoch!==epoch||life.working;}
   /** F: bring the hand's tool to a stand-off a few millimetres clear of the working point (pointer surface, the hand's last tip, the
    * other hand's tip, the prepared site), through `place` and `move` goals only, and say what happened on the hand's card. */
-  async function bringHand(slot:EpisodeSlot,pointer:HandPose['position']|null=null):Promise<boolean>{
+  async function bringHand(slot:EpisodeSlot,pointer:HandPose['position']|null=null,inputAt?:number):Promise<boolean>{
     const owner=episode.current;
     if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:'',message:'The session is not running.'});return false;}
     if(owner.run.paused){setToolChange(slot,{stage:null,to:'',message:'Resume the session first (K), then press F.'});return false;}
@@ -1183,7 +1183,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
       liveDetail('surgical-bring-plan',{slot,pointer,hand:mine?{position:mine.position,inserted:mine.inserted,instrument:mine.instrument}:null,mate:mate?{position:mate.position,inserted:mate.inserted,instrument:mate.instrument,placed:!!mate.placed}:null,
         source:planned.plan.source,point:planned.plan.point,standoff:planned.plan.standoff,surface:planned.plan.surface??null,alternatives:planned.alternatives.length,at:performance.now()});
-      const result=await bringWithApproaches(bringPort(owner,stale),slot,markPointed(pointer!==null,[planned.plan,...planned.alternatives]),stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+      const result=await bringWithApproaches(bringPort(owner,stale,inputAt),slot,markPointed(pointer!==null,[planned.plan,...planned.alternatives]),stage=>setToolChange(slot,{stage,to:'',message:null}),()=>{const m=handNow(owner,mateOf(slot));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
       liveDetail('surgical-bring-result',{slot,ok:result.ok,message:result.message,tried:result.tried,reachedMm:result.reachedMm??null,standoff:(result.plan??planned.plan).standoff,hand:handNow(owner,slot)?.position??null,at:performance.now()});
       for(const p of result.refused)(handMemory.current.refused[slot]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
       // A Bring that did not arrive leaves no working pose behind for a tool change or a later F to reuse.
@@ -1197,24 +1197,24 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   /** G over the grip of a flap: carry the open jaws onto the grip, then close them in the 1 mm stroke (sandbox.ts gripGoals). Both are ordinary goals of the
    * episode; the card says what the second one did (a hold taken, or nothing held, or the engine's reason). */
-  async function graspAtGrip(slot:EpisodeSlot,grip:GripTarget,closedParameters:Record<string,number>):Promise<boolean>{
+  async function graspAtGrip(slot:EpisodeSlot,grip:GripTarget,closedParameters:Record<string,number>,inputAt?:number):Promise<boolean>{
     const owner=episode.current;
     if(!owner||owner.run.finished||owner.discarded||owner.run.paused)return false;
     const hand=handNow(owner,slot);
     if(!hand||hand.grip||hand.held||!sandboxLifecycle().bring(slot))return false;
     const stale=staleSince(),goals=gripGoals(slot,grip,hand,closedParameters);
-    const carried=await sendGoalAndWait(owner,goals.carry,stale);
+    const carried=await sendGoalAndWait(owner,goals.carry,stale,inputAt);
     // The carry may end at a contact limit short of the grip; only a refusal stops the grasp, which then says why.
     if(!carried.ok&&carried.status!=='partial'&&carried.reason){
       if(handNotes.current.take(slot,{text:`Refused: ${plainReason(carried.reason)}.`,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
       return false;
     }
-    const closed=await sendGoalAndWait(owner,goals.close,stale);
+    const closed=await sendGoalAndWait(owner,goals.close,stale,inputAt);
     return closed.ok;
   }
   /** A tray button: withdraw the hand if it is inserted, then exchange its instrument, then bring the new tool to the stand-off where
    * the old one was working, saying each step and every stop. */
-  async function chooseTool(slot:EpisodeSlot,instrument:string):Promise<boolean>{
+  async function chooseTool(slot:EpisodeSlot,instrument:string,inputAt?:number):Promise<boolean>{
     const owner=episode.current,names=current.current.result?.view.catalog??[];
     if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:instrument,message:'The session is not running.'});return false;}
     if(owner.run.paused){setToolChange(slot,{stage:null,to:instrument,message:'Resume the session to change tools.'});return false;}
@@ -1228,7 +1228,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       keepsPlaced:owner.run.log.started?.engine==='native',
       placedLeft:name=>placedLeft.current[name]??null,
       rememberPlaced:(name,placed)=>{if(placed)placedLeft.current[name]=placed;else delete placedLeft.current[name];setNotesVersion(n=>n+1);},
-      send:goal=>sendGoalAndWait(owner,goal,stale),
+      send:goal=>sendGoalAndWait(owner,goal,stale,inputAt),
       other:name=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;},
       working:name=>{const hand=handNow(owner,name);return hand?.inserted?{position:hand.position,quaternion:hand.quaternion}:null;},
       bring:async(name,working,progress,options)=>{
@@ -1243,7 +1243,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[name],admitted:handMemory.current.admitted[name],
           site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};
-        const brought=await bringWithApproaches(bringPort(owner,stale),name,[planned.plan,...planned.alternatives],progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
+        const brought=await bringWithApproaches(bringPort(owner,stale,inputAt),name,[planned.plan,...planned.alternatives],progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
         for(const p of brought.refused)(handMemory.current.refused[name]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
         if(brought.ok&&brought.plan){anchorHand(owner,name,brought.plan.point);handMemory.current.admitted[name]={axis:shaftAxis(brought.plan.standoff),point:brought.plan.point};}
         if(brought.ok&&brought.note&&handNotes.current.take(name,{text:brought.note,tone:'none'},performance.now()))setNotesVersion(n=>n+1);
