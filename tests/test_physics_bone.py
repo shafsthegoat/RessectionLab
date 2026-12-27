@@ -1006,8 +1006,7 @@ def test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one(volume):
             assert piece['position'][0] < 7.
 
 
-@pytest.mark.parametrize('rotary,cups', [(2, 2), (3, 2), (3, 3)])
-def test_tray_opens_and_moves_a_plate(monkeypatch, rotary, cups):
+def _open_tray_plate(monkeypatch, rotary, cups):
     """RAS mm, no start edits. A 4 mm table over a rigid bed with 2 mm of free space for the guard.
     Two shallow drill seats leave a ridge the cups can straddle. Four separate through holes take the router."""
     from test_physics_grasp import device
@@ -1081,9 +1080,15 @@ def test_tray_opens_and_moves_a_plate(monkeypatch, rotary, cups):
         goal('deactivate')
         move('withdraw', b, 16., q)
     flap, = flaps()
-    body = flap['body']
     print('free', flap, flush=True)
     assert flap['massKg'] == pytest.approx((flap['samples'] - flap['debris']) * 1920.e-9 / 64)
+    return w, flap, times, tick, goal, select, move
+
+
+@pytest.mark.parametrize('rotary,cups', [(2, 2), (3, 2), (3, 3)])
+def test_tray_opens_and_moves_a_plate(monkeypatch, rotary, cups):
+    w, flap, times, tick, goal, select, move = _open_tray_plate(monkeypatch, rotary, cups)
+    body = flap['body']
     rest = np.array(w.rigid.state(body)['position'])
     checkpoint = w.snapshot()
     select('bone_flap_holder', (30, 22), jawOpeningMm=6.)
@@ -1135,6 +1140,41 @@ def test_tray_opens_and_moves_a_plate(monkeypatch, rotary, cups):
           {k: np.round(np.percentile(t, [50, 95, 100]), 3) for k, t in times.items()})
     assert not w.grasp.hand('right')['holding'] and parked['asleep']
     np.testing.assert_allclose(parked['position'], [75., 30., 12.5], atol=.2)
+
+
+def test_reopen_and_retry_at_the_crest_without_restoring_the_plate(monkeypatch):
+    """A continuous retry. No body pose, offset or stored state is used to aim the instrument."""
+    w, flap, _, tick, goal, select, move = _open_tray_plate(monkeypatch, 3, 3)
+    # Fixed aim between the visible seats, rounded to a half millimetre on this fixture.
+    xy = (30.5, 30.)
+    select('bone_flap_holder', xy, jawOpeningMm=6.)
+
+    def take(z):
+        move('approach', xy, z)
+        goal('grasp', pose=cut.pose([*xy, z-4.]), speedMmPerSecond=2., parameters={'jawOpeningMm': 0.})
+        for _ in range(90):
+            if not w.hands()[1]['goal']:
+                return w.grasp.hand('right')['body']
+            tick('close')
+        pytest.fail('unfinished grasp')
+
+    assert not take(7.9)
+    # A move carries the unloaded tray opening. Back away before trying again at the crest.
+    w.set_goal(dict(kind='move', slot='right', pose=cut.pose([*xy, 11.]), speedMmPerSecond=5.,
+                    parameters={'jawOpeningMm': 6.}))
+    for _ in range(80):
+        tick('reopen')
+        if math.dist(w.contact.hand('right')['position'], [*xy, 11.]) < .01:
+            break
+    else:
+        pytest.fail('could not withdraw the open holder after a miss')
+    assert w.hands()[1]['jawOpeningMm'] == pytest.approx(6.)
+    assert take(8.5) == flap['body']
+    assert w.rigid.contacts()['deepestMm'] < .01
+    before = w.rigid.state(flap['body'])['position'][2]
+    move('lift', xy, 20.)
+    assert w.grasp.hand('right')['body'] == flap['body']
+    assert w.rigid.state(flap['body'])['position'][2] > before + 11.
 
 
 def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch):
