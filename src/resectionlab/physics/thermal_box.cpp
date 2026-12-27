@@ -118,6 +118,8 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
             }
     }
     auto at = cells.begin();
+    const bool dry = !refitDeposits && wet.empty() && irrigation.empty();
+    const double decay = dry ? std::exp(-step * COOL) : 0.;
     std::size_t i = 0;
     for (auto x = lo[0]; x <= hi[0]; ++x)
         for (auto y = lo[1]; y <= hi[1]; ++y) {
@@ -136,7 +138,7 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
                     if (row) row->joules = 0.;
                     continue;
                 }
-                double rate = COOL + liquid_rate(scene, grid, cell);
+                double rate = dry ? COOL : COOL + liquid_rate(scene, grid, cell);
                 if (!irrigation.empty()) {
                     const Vec3 p = scene.to_ras({double(x), double(y), double(z)});
                     for (const auto& [tip, flow] : irrigation)
@@ -150,7 +152,7 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
                         box.covered = 0;
                 }
                 auto& c = *row;
-                c.joules = energy * std::exp(-step * rate);
+                c.joules = energy * (dry ? decay : std::exp(-step * rate));
                 cooled += energy - c.joules;
                 const double temp = AMBIENT + c.joules / cap;
                 c.degreeSeconds += step * (temp - AMBIENT);

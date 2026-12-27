@@ -467,6 +467,11 @@ as soon as it finds another path between its sides. Only a separated island need
 `RESECTIONLAB_REFERENCE_PATHS=bridge-full-flood` keeps the complete search. The `bridge_search` test in
 `test_physics_bone.py` compares the two archives after each edit, including the last bridge.
 
+The compact heat sweep reuses its fit while a new wall stays inside the cached halo and computes
+the dry cooling factor once per sweep. Select `RESECTIONLAB_REFERENCE_PATHS=cutting-refit-deposits`
+to refit the entire warm inventory on every insertion and compute dry cooling per cell.
+The [thermal checks](../../tests/test_physics_thermal_box.py) compare the state after each tick.
+
 **Rigid cup purchase (opt-in).** Set `RESECTIONLAB_NATIVE_CUP_SEAT=2` before building the Sandbox scene.
 `physics_world._instrument_input` records `cupSeatRevision=2` on tools with two gripping cups. A scene without it
 keeps the original jaw sweep, including the zero opening it could display while holding a rigid piece.
