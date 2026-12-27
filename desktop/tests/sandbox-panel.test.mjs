@@ -399,8 +399,8 @@ function twoHands(){
   const before=Object.fromEntries(Object.keys(globals).map(name=>[name,globalThis[name]]));Object.assign(globalThis,globals);
   const c=controller({native:true},{left:{instrument:'brain_retractor',inserted:true},right:{inserted:true}});
   c.action=(operation,parameters,duration,slot)=>({slot,operation,parameters});
-  Object.assign(c,{setLivePose(){},runLiveLoop:(intent,result,options)=>{loops.push({intent,signal:options.signal});return new Promise(()=>{});},
-    liveInput:(intent,signal)=>{inputs.push({intent,signal});return true;}});
+  Object.assign(c,{setLivePose(){},runLiveLoop:(intent,result,options)=>{let end;const done=new Promise(resolve=>{end=resolve;});loops.push({intent,signal:options.signal,at:options.inputAt,end});return done;},
+    liveInput:(intent,signal,at)=>{inputs.push({intent,signal,at});return true;}});
   const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
   const render=()=>{state=0;ref=0;internals.H={
     useState:initial=>{const i=state++;if(!(i in states))states[i]=initial;return [states[i],value=>{states[i]=value;}];},
@@ -408,8 +408,9 @@ function twoHands(){
     try{return Steering({c,blocked:false,params:{},armed:true});}finally{internals.H=previous;}};
   nodes(render()).find(n=>n.props['aria-label']==='Manipulation pad').props.ref.current=pad;
   const cleanup=effects[0]();
-  const fire=(type,more)=>pad.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),more));
-  return {c,loops,inputs,select:slot=>{c.slot=slot;render();},
+  // `stamp`: the event's own time, where a test follows it to the command.
+  const fire=(type,{stamp,isTrusted=false,...more})=>{const event=Object.assign(new Event(type,{cancelable:true}),more);Object.defineProperty(event,'isTrusted',{value:isTrusted});if(stamp!==undefined)Object.defineProperty(event,'timeStamp',{value:stamp});return pad.dispatchEvent(event);};
+  return {fire,pad,c,loops,inputs,select:slot=>{c.slot=slot;render();},
     down:code=>fire('keydown',{code,repeat:false}),up:code=>fire('keyup',{code}),
     pointer:(type,more)=>fire(type,{button:0,buttons:1,isPrimary:true,pointerId:1,pointerType:'mouse',...more}),
     tick:()=>frames.splice(0).forEach(fn=>fn(performance.now()+32)),
@@ -528,4 +529,69 @@ test('an instrument change ends its own hand\'s input only, and a closed hand ta
     const count=hands.loops.length;hands.down('KeyW');
     assert.equal(hands.loops.length,count,'no input for a hand without its instrument');
   }finally{hands.done();}
+});
+
+/** The app takes a hand for a command of its own, as the controller says it (use-surgical.ts endHands). */
+const taken=(slot,moves)=>document.dispatchEvent(new CustomEvent('sandbox-hand-input-end',{detail:{slot,moves}}));
+
+test('an input that arrives before the next frame never meets the pivot of a replaced tool; the other hand goes on',async t=>{
+  // `view`: the installed view names the new tool. `pose`: only the engine's newest pose does, which the target starts from.
+  for(const how of ['view','pose','a new episode'])for(const input of ['key','drag','wheel'])await t.test(how+', '+input,()=>{
+    const hands=twoHands(),name=how+', '+input;
+    try{
+      hands.tick();
+      hands.down('KeyP');hands.up('KeyP');
+      hands.select('left');hands.down('KeyP');hands.up('KeyP');hands.down('ArrowDown');
+      const left=hands.loops.at(-1);assert.ok(left.intent.pivot,name);
+      taken('right');
+      const right=hands.c.view.slots.right,moved={...right,instrument:'bipolar_forceps',position:[50,0,0]};
+      if(how==='view')hands.c.view.slots.right=moved;
+      else if(how==='pose')hands.c.episodeHand=slot=>slot==='right'?moved:null;
+      else hands.c.episode={...hands.c.episode,episodeId:'after-reset'};
+      hands.select('right');
+      if(input==='key')hands.down('ArrowUp');
+      else if(input==='wheel')hands.fire('wheel',{deltaY:-100,deltaMode:0,buttons:0});
+      else{hands.pointer('pointerdown',{clientX:300,clientY:300});hands.pointer('pointermove',{clientX:330,clientY:300});}
+      const sent=hands.loops.at(-1).intent;
+      assert.equal(sent.slot,'right',name);
+      assert.equal(sent.pivot,undefined,name+': no pivot of the old tool');
+      if(how==='a new episode')return;   // an episode is both hands'
+      assert.equal(left.signal.aborted,false,name+': the other hand goes on');
+      hands.tick();
+      assert.ok(sentFor(hands.inputs,left.signal).at(-1).pivot,name+': with its own pivot');
+    }finally{hands.done();}
+  });
+});
+
+test('a command that carries the tool away ends the pivot behind its tip; a hold in place keeps it',()=>{
+  for(const moves of [true,false]){
+    const hands=twoHands();
+    try{
+      hands.tick();
+      hands.down('KeyP');hands.up('KeyP');
+      taken('right',moves);
+      hands.down('ArrowUp');
+      assert.equal(!!hands.loops.at(-1).intent.pivot,!moves);
+    }finally{hands.done();}
+  }
+});
+
+test('a drag that has sent nothing yet outlives the other hand\'s exchange, keys and pivot, and stops when its pointer is lost',()=>{
+  for(const lost of [false,true]){
+    const hands=twoHands();
+    try{
+      hands.tick();hands.select('left');
+      hands.pointer('pointerdown',{clientX:300,clientY:300});hands.tick();
+      hands.select('right');
+      hands.down('KeyP');hands.up('KeyP');hands.down('KeyQ');hands.up('KeyQ');
+      taken('right',true);hands.c.sandbox.toolChanges={right:{stage:'exchanging',to:'bipolar_forceps',message:null}};hands.tick();
+      hands.c.view.slots.right={...hands.c.view.slots.right,instrument:'bipolar_forceps'};hands.select('right');hands.tick();
+      hands.c.sandbox.toolChanges={};hands.tick();
+      assert.equal(hands.pad.hasPointerCapture(1),true,'nothing of the right hand releases the left hand\'s pointer');
+      if(lost)hands.pointer('lostpointercapture',{clientX:300,clientY:300});
+      const before=hands.loops.length;
+      hands.pointer('pointermove',{clientX:330,clientY:300});hands.tick();
+      assert.deepEqual(hands.loops.slice(before).map(loop=>[loop.intent.slot,loop.intent.pivot]),lost?[]:[['left',undefined]]);
+    }finally{hands.done();}
+  }
 });

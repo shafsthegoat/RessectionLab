@@ -117,3 +117,18 @@ test('a hand\'s Withdraw ends what that hand holds first, and no later update or
     assert.equal(s.commands().at(-1),'left:steer');
   }finally{s.close();}
 });
+
+test('the steering is told which commands carry the tool away, and reads the instrument with the newest pose',async()=>{
+  const s=await session();
+  try{
+    assert.equal(s.c().episodeHand('right'),null,'no episode, no engine pose');
+    s.start('right',10);s.pose();await flush();
+    assert.equal(s.c().episodeHand('right').instrument,'cusa');
+    const told=[];globalThis.document.addEventListener('sandbox-hand-input-end',event=>told.push([event.detail.slot,event.detail.moves]));
+    for(const kind of ['hold','grasp','release','extract','withdraw','letGo'])s.c().runEpisodeControl({kind,slot:'right'},20);
+    s.c().sandbox.setMode('navigate',30);
+    assert.deepEqual(told,[['right',false],['right',false],['right',false],['right',true],['right',true],['right',true],[null,false]]);
+    void s.c().sandbox.bring('right',null,40);
+    assert.deepEqual(told.at(-1),['right',true]);
+  }finally{s.close();}
+});

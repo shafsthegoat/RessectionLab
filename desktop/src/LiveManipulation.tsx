@@ -72,11 +72,13 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   const latest = useRef({c, blocked, params, armed});
   latest.current = {c, blocked, params, armed};
 
+  /** The instrument in a hand: that of the newest engine pose, from which a target starts, else the installed view's. */
+  const toolOf = (name: string) => latest.current.c.episodeHand(name)?.instrument ?? latest.current.c.view?.slots[name]?.instrument;
   const hand = (name: string) => {
     let s = live.current.hands.get(name);
     if (!s) {
       live.current.hands.set(name, s = newHand(name));
-      s.instrument = latest.current.c.view?.slots[name]?.instrument;
+      s.instrument = toolOf(name);
       s.episode = latest.current.c.episode?.episodeId;
     }
     return s;
@@ -101,7 +103,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   /** Sandbox: a hand with no instrument, or whose instrument is being changed, takes no input. */
   function closed(name: string) {
     const {c, armed} = latest.current;
-    return armed !== undefined && (!c.view?.slots[name]?.instrument || c.sandbox?.toolChanges?.[name]?.stage != null);
+    return armed !== undefined && (!toolOf(name) || !c.view?.slots[name]?.instrument || c.sandbox?.toolChanges?.[name]?.stage != null);
   }
   /** Only the selected hand's words are shown. */
   function say(s: Hand, text: string) { if (s.slot === latest.current.c.slot) setStatus(text); }
@@ -184,10 +186,25 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   /** A hand whose instrument or episode is replaced keeps nothing of the old one: no held input, no asked pose and no pivot. */
   function forget(s: Hand) {
     drop(s);
-    s.pivot = null;
+    unpivot(s);
     s.sent = '';
-    setPivot(null);
     signalActivity();
+  }
+
+  function unpivot(s: Hand) {
+    s.pivot = null;
+    setPivot(null);
+  }
+
+  /** Before any input is taken and on every frame, not on the frame alone: a key that arrives between a tool's replacement and the next
+   * frame would turn the new tool about the old one's pivot. */
+  function reconcile() {
+    for (const s of hands()) {
+      const instrument = toolOf(s.slot), episode = latest.current.c.episode?.episodeId;
+      if ((instrument !== s.instrument && s.instrument !== undefined) || (episode !== s.episode && s.episode !== undefined)) forget(s);
+      s.instrument = instrument;
+      s.episode = episode;
+    }
   }
 
   function publish(s: Hand, now: number, force = false, finish = false) {
@@ -369,10 +386,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     state.frame = requestAnimationFrame(tick);
     const seconds = state.last ? Math.min(.05, (now - state.last) / 1000) : 0;
     state.last = now;
+    reconcile();
     for (const s of hands()) {
-      const instrument = latest.current.c.view?.slots[s.slot]?.instrument, episode = latest.current.c.episode?.episodeId;
-      if (instrument !== s.instrument) { if (s.instrument !== undefined) forget(s); s.instrument = instrument; }
-      if (episode !== s.episode) { if (s.episode !== undefined) forget(s); s.episode = episode; }
       if (closed(s.slot)) { if (s.drag || s.keys.size || s.completedDrag || s.planarEndpoint) { drop(s); signalActivity(); } continue; }
       continueCompletedDrag(s, now);
       updateInput(s, now, seconds);
@@ -430,6 +445,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   function keyDown(event: KeyboardEvent) {
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
+    reconcile();
     const s = picked(), {c, armed} = latest.current, {canGrip, keys} = toolKeys(s.slot);
     const slot = c.view?.slots[s.slot];
     const retained = !!keys?.take && !keys.take.momentary;
@@ -498,6 +514,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
 
   function keyUp(event: KeyboardEvent) {
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
+    reconcile();
     const s = event.target === event.currentTarget ? holder(event.code) : undefined;
     if (!s) return;
     s.keys.delete(event.code);
@@ -570,6 +587,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      reconcile();
       // The wheel goes with a drag in progress, else to the selected hand.
       const s = dragging() ?? picked();
       if (closed(s.slot)) return;
@@ -597,6 +615,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       event.preventDefault();
       event.stopImmediatePropagation();
       if ((latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') || dragging()) return;
+      reconcile();
       const s = picked();
       if (closed(s.slot)) return;
       s.completedDrag = null;
@@ -615,6 +634,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       }
     };
     const pointerMove = (event: PointerEvent) => {
+      reconcile();
       const pressed = hands().find(s => s.planarEndpoint?.id === event.pointerId);
       if (pressed?.planarEndpoint) {
         const endpoint = pressed.planarEndpoint;
@@ -637,6 +657,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (s.rebase || now - s.sentAt >= 16) updateInput(s, now, 0, s.rebase);
     };
     const pointerUp = (event: PointerEvent) => {
+      reconcile();
       const s = dragging() ?? hands().find(each => each.planarEndpoint?.id === event.pointerId);
       if (!s) return;
       const drag = s.drag;
@@ -696,8 +717,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     }
     // The controller took a hand (or both) for a tool change, a Bring or a command of its own: what is held or pending is put down.
     document.addEventListener('sandbox-hand-input-end', event => {
-      const name = (event as CustomEvent<{slot?: string | null}>).detail?.slot;
-      for (const s of hands()) if (!name || s.slot === name) drop(s);
+      const {slot: name, moves} = (event as CustomEvent<{slot?: string | null; moves?: boolean} | undefined>).detail ?? {};
+      // A command that carries the tool away leaves no pivot behind its tip.
+      for (const s of hands()) if (!name || s.slot === name) { drop(s); if (moves) unpivot(s); }
       signalActivity();
     }, {signal: listen.signal});
     window.addEventListener('pointerdown', cancelEndpoint, options);
@@ -748,7 +770,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       {engaged ? 'Put down instrument' : 'Take instrument'}
       </button>}
       <label className="surgical-note"><input type="checkbox" aria-label="Pivot behind the tip" checked={!!s.pivot}
-        disabled={!engaged} onChange={event => { const s = picked(); s.inputAt = event.timeStamp; s.batchAt = undefined; togglePivot(s); }}/> Pivot</label>
+        disabled={!engaged} onChange={event => { reconcile(); const s = picked(); s.inputAt = event.timeStamp; s.batchAt = undefined; togglePivot(s); }}/> Pivot</label>
     </div>
     {slot.active && !gripRunning && armed === undefined && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
     <div ref={pad} aria-label="Manipulation pad" aria-describedby="manipulation-pad-help" role="application" tabIndex={engaged ? 0 : -1}
