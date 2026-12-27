@@ -45,14 +45,27 @@ export function gaussianBlur(values:Float32Array,size:readonly number[],sigma:nu
   const radius=Math.max(1,Math.ceil(3*sigma)),kernel=new Float32Array(2*radius+1);let total=0;
   for(let k=-radius;k<=radius;k++){kernel[k+radius]=Math.exp(-k*k/(2*sigma*sigma));total+=kernel[k+radius];}
   for(let k=0;k<kernel.length;k++)kernel[k]/=total;
-  const [sx,sy,sz]=size,stride=[sy*sz,sz,1],line=new Float32Array(Math.max(sx,sy,sz));
+  const [sx,sy,sz]=size,stride=[sy*sz,sz,1],before=new Float32Array(values.length),row=new Float64Array(sz);
+  // Rows of the last axis at a time, in memory order. A row whose whole support is zero stays zero.
+  const rows=sx*sy,filled=new Uint8Array(rows);
   for(let axis=0;axis<3;axis++){
-    const n=size[axis],s=stride[axis],others=[0,1,2].filter(a=>a!==axis);
-    for(let p=0;p<size[others[0]];p++)for(let q=0;q<size[others[1]];q++){
-      const base=p*stride[others[0]]+q*stride[others[1]];
-      for(let i=0;i<n;i++)line[i]=values[base+i*s];
-      for(let i=0;i<n;i++){let a=0;const lo=Math.max(-radius,-i),hi=Math.min(radius,n-1-i);
-        for(let k=lo;k<=hi;k++)a+=kernel[k+radius]*line[i+k];values[base+i*s]=a;}
+    before.set(values);
+    for(let r=0;r<rows;r++){let any=0;for(let i=r*sz,end=i+sz;i<end;i++)if(before[i]!==0){any=1;break;}filled[r]=any;}
+    if(axis===2){
+      for(let r=0;r<rows;r++)if(filled[r])for(let i=0,base=r*sz;i<sz;i++){let a=0;const lo=Math.max(-radius,-i),hi=Math.min(radius,sz-1-i);
+        for(let k=lo;k<=hi;k++)a+=kernel[k+radius]*before[base+i+k];values[base+i]=a;}
+      continue;
+    }
+    const n=size[axis],step=axis===0?sy:1;
+    for(let r=0;r<rows;r++){
+      const i=axis===0?Math.floor(r/sy):r%sy,lo=Math.max(-radius,-i),hi=Math.min(radius,n-1-i);
+      row.fill(0);
+      for(let k=lo;k<=hi;k++){
+        if(!filled[r+k*step])continue;
+        const weight=kernel[k+radius],from=r*sz+k*stride[axis];
+        for(let q=0;q<sz;q++)row[q]+=weight*before[from+q];
+      }
+      values.set(row,r*sz);
     }
   }
 }
@@ -71,31 +84,37 @@ function bodyLattice(cells:number[],wet:Map<number,number>,shape:readonly number
   return {field,size,origin:[0,1,2].map(a=>lo[a]-.25-LIQUID_BODY_STEP*MARGIN) as [number,number,number]};
 }
 
-const CUBE_EDGES:[number,number][]=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
+const CUBE_EDGES=Uint8Array.of(0,1,2,3,4,5,6,7,0,2,1,3,4,6,5,7,0,4,1,5,2,6,3,7);
 /** Surface nets of {field > level}: vertices in lattice coordinates, outward-wound triangles, outward normals
  * (minus the field gradient) and the enclosed volume (lattice units). */
 export function surfaceNets(l:Lattice,level:number,withNormals:boolean){
-  const {field,size:[sx,sy,sz]}=l,cube=new Int32Array((sx-1)*(sy-1)*(sz-1)).fill(-1);
-  const at=(i:number,j:number,k:number)=>field[(i*sy+j)*sz+k];
-  const pos:number[]=[],tri:number[]=[],corner=new Float32Array(8);
-  for(let i=0;i<sx-1;i++)for(let j=0;j<sy-1;j++)for(let k=0;k<sz-1;k++){
-    let inside=0;
-    for(let c=0;c<8;c++){corner[c]=at(i+(c>>2&1),j+(c>>1&1),k+(c&1))-level;if(corner[c]>0)inside++;}
-    if(inside===0||inside===8)continue;
-    let x=0,y=0,z=0,n=0;
-    for(const [a,b] of CUBE_EDGES){const va=corner[a],vb=corner[b];if((va>0)===(vb>0))continue;
-      const t=va/(va-vb);x+=(a>>2&1)+t*((b>>2&1)-(a>>2&1));y+=(a>>1&1)+t*((b>>1&1)-(a>>1&1));z+=(a&1)+t*((b&1)-(a&1));n++;}
-    cube[(i*(sy-1)+j)*(sz-1)+k]=pos.length/3;pos.push(i+x/n,j+y/n,k+z/n);
+  const {field,size:[sx,sy,sz]}=l,X=sy*sz,Y=sz,cx=(sy-1)*(sz-1),cy=sz-1,cube=new Int32Array((sx-1)*cx).fill(-1);
+  const inside=new Uint8Array(field.length);
+  for(let i=0;i<field.length;i++)if(field[i]>level)inside[i]=1;
+  const pos:number[]=[],tri:number[]=[],corner=new Float32Array(8),at=[0,1,Y,Y+1,X,X+1,X+Y,X+Y+1];
+  for(let i=0;i<sx-1;i++)for(let j=0;j<sy-1;j++){
+    const base=i*X+j*Y;
+    let next=inside[base]+inside[base+Y]+inside[base+X]+inside[base+X+Y];
+    for(let k=0;k<sz-1;k++){
+      const p=base+k,held=next;
+      next=inside[p+1]+inside[p+Y+1]+inside[p+X+1]+inside[p+X+Y+1];
+      const count=held+next;
+      if(count===0||count===8)continue;
+      for(let c=0;c<8;c++)corner[c]=field[p+at[c]]-level;
+      let x=0,y=0,z=0,n=0;
+      for(let e=0;e<24;e+=2){const a=CUBE_EDGES[e],b=CUBE_EDGES[e+1],va=corner[a],vb=corner[b];if((va>0)===(vb>0))continue;
+        const t=va/(va-vb);x+=(a>>2&1)+t*((b>>2&1)-(a>>2&1));y+=(a>>1&1)+t*((b>>1&1)-(a>>1&1));z+=(a&1)+t*((b&1)-(a&1));n++;}
+      cube[i*cx+j*cy+k]=pos.length/3;pos.push(i+x/n,j+y/n,k+z/n);
+    }
   }
-  const id=(i:number,j:number,k:number)=>cube[(i*(sy-1)+j)*(sz-1)+k];
   const quad=(a:number,b:number,c:number,d:number,flip:boolean)=>{if(a<0||b<0||c<0||d<0)return;
     if(flip)tri.push(a,c,b,a,d,c);else tri.push(a,b,c,a,c,d);};
-  for(let i=1;i<sx-1;i++)for(let j=1;j<sy-1;j++)for(let k=1;k<sz-1;k++){
-    const v=at(i,j,k)>level;
+  for(let i=1;i<sx-1;i++)for(let j=1;j<sy-1;j++)for(let k=1,p=i*X+j*Y+1,q=i*cx+j*cy+1;k<sz-1;k++,p++,q++){
+    const v=inside[p];
     // Edge (i,j,k)-(i+1,j,k) and its four cubes around +x; likewise +y and +z (right-handed cycles).
-    if(i<sx-1&&(at(i+1,j,k)>level)!==v)quad(id(i,j-1,k-1),id(i,j,k-1),id(i,j,k),id(i,j-1,k),!v);
-    if(j<sy-1&&(at(i,j+1,k)>level)!==v)quad(id(i-1,j,k-1),id(i-1,j,k),id(i,j,k),id(i,j,k-1),!v);
-    if(k<sz-1&&(at(i,j,k+1)>level)!==v)quad(id(i-1,j-1,k),id(i,j-1,k),id(i,j,k),id(i-1,j,k),!v);
+    if(inside[p+X]!==v)quad(cube[q-cy-1],cube[q-1],cube[q],cube[q-cy],!v);
+    if(inside[p+Y]!==v)quad(cube[q-cx-1],cube[q-cx],cube[q],cube[q-1],!v);
+    if(inside[p+1]!==v)quad(cube[q-cx-cy],cube[q-cy],cube[q],cube[q-cx],!v);
   }
   let volume=0;
   for(let t=0;t<tri.length;t+=3){const a=3*tri[t],b=3*tri[t+1],c=3*tri[t+2];
@@ -103,12 +122,16 @@ export function surfaceNets(l:Lattice,level:number,withNormals:boolean){
   let normals:Float32Array|null=null;
   if(withNormals){
     normals=new Float32Array(pos.length);
-    const g=(i:number,j:number,k:number,axis:number)=>{const I=Math.min(sx-1,Math.max(0,i)),J=Math.min(sy-1,Math.max(0,j)),K=Math.min(sz-1,Math.max(0,k));
-      return axis===0?at(Math.min(sx-1,I+1),J,K)-at(Math.max(0,I-1),J,K):axis===1?at(I,Math.min(sy-1,J+1),K)-at(I,Math.max(0,J-1),K):at(I,J,Math.min(sz-1,K+1))-at(I,J,Math.max(0,K-1));};
+    const size=[sx,sy,sz],stride=[X,Y,1],index=[0,0,0];
     for(let v=0;v<pos.length/3;v++){
       const x=pos[3*v],y=pos[3*v+1],z=pos[3*v+2],i=Math.floor(x),j=Math.floor(y),k=Math.floor(z),fx=x-i,fy=y-j,fz=z-k;
       for(let axis=0;axis<3;axis++){let s=0;
-        for(let c=0;c<8;c++){const a=c>>2&1,b=c>>1&1,d=c&1;s+=(a?fx:1-fx)*(b?fy:1-fy)*(d?fz:1-fz)*g(i+a,j+b,k+d,axis);}
+        for(let c=0;c<8;c++){
+          const a=c>>2&1,b=c>>1&1,d=c&1;
+          index[0]=Math.min(sx-1,i+a);index[1]=Math.min(sy-1,j+b);index[2]=Math.min(sz-1,k+d);
+          const p=index[0]*X+index[1]*Y+index[2],w=stride[axis];
+          s+=(a?fx:1-fx)*(b?fy:1-fy)*(d?fz:1-fz)*(field[index[axis]<size[axis]-1?p+w:p]-field[index[axis]>0?p-w:p]);
+        }
         normals[3*v+axis]=-s;}
       const m=Math.hypot(normals[3*v],normals[3*v+1],normals[3*v+2])||1;
       for(let axis=0;axis<3;axis++)normals[3*v+axis]/=m;

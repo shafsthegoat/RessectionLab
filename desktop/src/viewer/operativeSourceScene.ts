@@ -44,7 +44,9 @@ import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeH
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {absentCells, movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, NativeDeformation, DeformationIndex, nativePose, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose} from './nativeWorld.ts';
-import {FreeBodies, type BodyKind, type FreeBody} from './freeBodies.ts';
+import {FreeBodies, type FreeBody} from './freeBodies.ts';
+import type {BodyKind, BodySource} from './freeBodySurface.ts';
+import {maskedCells} from '../surgical-episode.ts';
 import {RimReader} from './nativeRimSlots.ts';
 import {engineWalls,readNativeWall} from './nativeWallRecord.ts';
 import {MaterialBandCore, type MaterialBandEdit, type MaterialBandInit, type MaterialBandRequest, type MaterialBandResult} from './materialBoundaryCore.ts';
@@ -1041,17 +1043,20 @@ export class OperativeSourceScene {
   /** The native world's free bodies (`freeBodies.ts`), drawn in the materials of the surfaces they were cut from. */
   private readonly freeBodies = new FreeBodies();
   private readonly bodyMaterials = new Map<string, THREE.MeshStandardMaterial>();
-  private updateFreeBodies(view: SurgicalView) {
-    const owner = this.owner;
-    if (!owner || !view.nativeWorldV1) return;
-    this.freeBodies.update(view, this.affine, () => {
+  private bodySource(view: SurgicalView, owner: Uint16Array) {
+    return (): BodySource => {
       const regions = view.scene.regions, tissues = new Map(regions.map(r => [r.id, wallTissueOf(r.name, r.material)]));
       const kinds = new Map<number, BodyKind | undefined>(regions.map(r => [r.id, headKind(r) ?? (tissues.get(r.id) ? 'brain' : undefined)]));
       const densities = new Map(view.nativeWorldV1?.labelDensitiesV1);
-      const cut = new Set(materialBoundaryOf(view)?.rows.filter(row => Array.isArray(row[2])).map(row => row[0]));
+      const wall = materialBoundaryOf(view), cut = new Set(wall ? maskedCells(wall) : []);
       return {shape: this.shape, affine: this.affine, owner, outward: this.outwardVoxel, kindOf: label => kinds.get(label), whole: cell => !cut.has(cell),
         tissueOf: label => tissues.get(label) ?? null, densityOf: label => densities.get(label) ?? 1};
-    }, body => this.drawBody(body, view.scene.regions), body => {
+    };
+  }
+  private updateFreeBodies(view: SurgicalView) {
+    const owner = this.owner;
+    if (!owner || !view.nativeWorldV1) return;
+    this.freeBodies.update(view, this.affine, this.bodySource(view, owner), body => this.drawBody(body, view.scene.regions), body => {
       for (const piece of this.pieces.filter(p => body.meshes.includes(p.mesh))) this.removePiece(piece, true);
     });
   }
@@ -2614,8 +2619,14 @@ export class OperativeSourceScene {
       return false;
     }catch{stop();return true;}
   }
-  /** Prepare the unposed band while every visible cortical part still belongs to the installed sample. */
+  /** Prepare what a view draws anew while every visible part still belongs to the installed sample: the surfaces of the
+   * bodies it frees, and the unposed band. */
   prepareCorticalBand(view: SurgicalView,checkFence?:()=>void) {
+    const bodies=!this.owner||!view.nativeWorldV1||
+      this.freeBodies.prepare(view.bodyCellsV1,this.bodySource(view,this.owner),()=>this.onAsyncChange?.());
+    return this.prepareBand(view,checkFence)&&bodies;
+  }
+  private prepareBand(view: SurgicalView,checkFence?:()=>void) {
     const material=materialBoundaryOf(view),owner=this.owner;
     if(!owner||!material||!hasBandRows(material)||!materialBoundaryEnabled())return true;
     if(this.failedBand?.owner===owner&&this.failedBand.digest===material.bandDigest)
@@ -4343,6 +4354,7 @@ export class OperativeSourceScene {
       const m = mesh.material as THREE.Material | THREE.Material[] | undefined;
       if (Array.isArray(m)) m.forEach(x => materials.add(x)); else if (m) materials.add(m);
     });
+    this.freeBodies.dispose();
     for (const material of this.bodyMaterials.values()) materials.add(material);
     for (const material of materials) material.dispose();
     this.releaseRetiredMaterials();

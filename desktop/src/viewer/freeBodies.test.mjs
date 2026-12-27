@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {bodySurface, FreeBodies} from './freeBodies.ts';
+import {FreeBodies} from './freeBodies.ts';
+import {bodySurface, buildBody} from './freeBodySurface.ts';
 import {OperativeSourceScene} from './operativeSourceScene.ts';
 
 // A curved vault in layers: scalp (1), skull (2), dura (3), brain (4), 1 mm cells.
@@ -152,6 +153,44 @@ test('the drawn volume is the held one, for a plate, a sliver and a cut cell', (
   }
 });
 
+test('a view that frees a body waits for its surface, which the page does not build', () => {
+  const prior = globalThis.Worker, workers = [];
+  globalThis.Worker = class { constructor() { this.jobs = []; workers.push(this); } postMessage(data, transfer) { this.jobs.push(structuredClone(data, {transfer})); } terminate() { this.ended = true; }
+    answer() { const {request, id, job} = this.jobs.shift(), surface = buildBody(job); this.onmessage({data: {request, id, surface}}); return surface; } };
+  try {
+    const pair = [[11, 11, 11], [11, 11, 12]], {scene, view, body} = sceneOf(pair, [FULL, FULL], [3, 1]), first = view([11, 11, 11.5]);
+    let ready = 0;
+    scene.onAsyncChange = () => ready++;
+    assert.ok(scene.prepareCorticalBand({...first, bodyCellsV1: undefined}));
+    // Neither the body nor its hole is admitted before the surface is there, and it is asked for once.
+    assert.ok(!scene.prepareCorticalBand(first) && !scene.prepareCorticalBand(first));
+    assert.deepEqual([workers.length, workers[0].jobs.length, ready, scene.freeBodies.drawn.size], [1, 1, 0, 0]);
+    const surface = workers[0].answer();
+    assert.ok(ready === 1 && scene.prepareCorticalBand(first));
+    scene.updateFreeBodies(first);
+    assert.equal(body().surface, surface);
+    assert.deepEqual(surface, bodySurface(body(), scene.bodySource(first, scene.owner)()));
+    // A pose alone asks for nothing. A cut does, and the answer to an overtaken question is not drawn.
+    assert.ok(scene.prepareCorticalBand({...first, rigidBodies: view([11, 11, 14]).rigidBodies}) && !workers[0].jobs.length);
+    const cut = masks => ({...first, bodyCellsV1: {...first.bodyCellsV1, rows: Uint32Array.from([0, 1].flatMap(i => [2 ** 20, ...masks[i]]))}});
+    const half = cut([FULL, [0xffff, 0]]), less = cut([FULL, [0xff, 0]]);
+    assert.ok(!scene.prepareCorticalBand(half) && !scene.prepareCorticalBand(less));
+    workers[0].answer();
+    assert.ok(ready === 1 && !scene.prepareCorticalBand(less) && body().surface === surface);
+    workers[0].answer();
+    assert.ok(ready === 2 && scene.prepareCorticalBand(less));
+    scene.updateFreeBodies(less);
+    assert.equal(body().surface.samples, 72);
+    // A worker that fails leaves the work to the page: late, never lost.
+    assert.ok(!scene.prepareCorticalBand(half));
+    workers[0].onerror();
+    assert.ok(ready === 3 && workers[0].ended && scene.prepareCorticalBand(half));
+    scene.updateFreeBodies(half);
+    assert.equal(body().surface.samples, 80);
+    scene.dispose();
+  } finally { if (prior === undefined) delete globalThis.Worker; else globalThis.Worker = prior; }
+});
+
 test('bodies are built once, posed by one matrix, rebuilt when their cells change and gone with the state', () => {
   // A tilted, offset frame: the pose is applied in RAS and the geometry lives in voxel space.
   const affine = [[.9, .1, 0, -20], [-.1, .9, 0, 15], [0, 0, 1.1, 4], [0, 0, 0, 1]], id = 2 ** 20;
@@ -171,14 +210,16 @@ test('bodies are built once, posed by one matrix, rebuilt when their cells chang
   update({});
   assert.equal(bodies.drawn.size, 0);
   for (let i = 0; i < 4; i++) {
-    update({bodyCellsV1, rigidBodies: pose(50 - i, .3 * i)});
+    const rigidBodies = pose(50 - i, .3 * i);
+    update({bodyCellsV1, rigidBodies});
     assert.equal(made.length, 1);
-    const [{at, end, arm, cells, samples}] = bodies.placed();
-    assert.deepEqual([cells, samples], [2, 128]);
-    [1, 2, 50 - i].forEach((v, a) => assert.ok(Math.abs(at[a] - v) < .02, `${at}`));
+    // Reported beside the engine's row it is drawn from, neither of them rounded.
+    const [{at, end, arm, cells, samples, pose: row}] = bodies.placed();
+    assert.deepEqual([cells, samples, row], [2, 128, [...rigidBodies.rows.subarray(0, 7)]]);
+    row.slice(0, 3).forEach((v, a) => assert.ok(Math.abs(at[a] - v) < 1e-6, `${at}`));
     // Its farthest drawn point, turned with it about its centre.
     const reach = new THREE.Vector3(...arm).applyAxisAngle(new THREE.Vector3(1, 0, 0), .3 * i).add(new THREE.Vector3(...at));
-    assert.ok(Math.hypot(...arm) > .9 && reach.distanceTo(new THREE.Vector3(...end)) < 5e-4, `${end}`);
+    assert.ok(Math.hypot(...arm) > .9 && reach.distanceTo(new THREE.Vector3(...end)) < 1e-9, `${end}`);
     // A rest point: p + R (x - c0).
     const rest = v => new THREE.Vector3(...affine.slice(0, 3).map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]));
     const want = rest([20, 22, 33]).sub(rest([20, 20.5, 32])).applyAxisAngle(new THREE.Vector3(1, 0, 0), .3 * i).add(new THREE.Vector3(1, 2, 50 - i));

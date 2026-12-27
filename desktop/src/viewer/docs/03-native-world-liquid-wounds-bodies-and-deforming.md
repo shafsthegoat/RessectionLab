@@ -87,8 +87,11 @@ POSE carries its pose, and the same module draws it.
 from the cells the engine says it holds (`bodyCellsV1`), at the engine's pose (`rigidBodies`): a rest point x sits at
 p + R(q)(x − c0), c0 the centre of mass of the retained sub-samples with the engine's densities
 (`nativeWorld.labelDensitiesV1`). The stream refuses a unit whose body came without its pose: cells, hole and pose are
-one state. The surface is built once, in rest voxel coordinates, and
-again only when the body's rows change (a cut into it, or new geometry); a frame writes one matrix per mesh. It ends at
+one state. The surface ([freeBodySurface.ts](../freeBodySurface.ts)) is built once, in rest voxel coordinates, and
+again only when the body's rows change (a cut into it, or new geometry); a frame writes one matrix per mesh. A
+[worker](../freeBodies.worker.ts) builds it, and `prepareCorticalBand` holds the view that brings the body until it is
+there: body, pose, hole and wall are admitted together, a little later, and the page draws and takes input meanwhile.
+Without a worker (or after it failed) the page builds it on admission. The surface ends at
 the 0.25 mm sub-samples where the piece was cut, and at the smoothed 1 mm labels where the tissue ends or where the
 piece parted along whole cells. It encloses the engine's number of sub-samples (an even offset of the surface makes up
 what the smoothing took) about the engine's centre, so no body is too small to be drawn or drawn beside its place. Bone and scalp use the material of their sheet on their own surface and the layered cut face on
@@ -98,9 +101,9 @@ The place it left is the engine's too: the same tick publishes its cells as empt
 [gap rows](../../../../docs/episode-stream-contract.md) between them and the registered sheets or pia, so the wall, the head's
 cuts and the liquid see a hole with no sheet left over it, and `absentCells` adds them to the resected cells wherever the page asks what is still there at rest.
 Meshes are named `free-body:<id>` (and `:surface`), carry `userData.nativeBody`, and leave with the engine's row or a
-Reset. `data-source-surfaces` lists each one's kind, sub-samples and the centre of mass of its drawn volume in RAS mm, to be
-compared with the engine's row. The [tests](../freeBodies.test.mjs) check volume, tissue, layer, mixed densities, closed surface, cut and table
-positions, the pose under an oblique affine, one build per body, and the clean-up.
+Reset. `data-source-surfaces` lists each one's kind, sub-samples, drawn volume and the centre of mass of that volume in RAS mm
+beside the engine's row it is drawn from (`pose`), unrounded, so that a check compares one state with itself. The [tests](../freeBodies.test.mjs) check volume, tissue, layer, mixed densities, closed surface, cut and table
+positions, the pose under an oblique affine, one build per body, the held admission, and the clean-up.
 
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement
 changed (R1). The sheet stencil reads present rows through a persistent [cell-to-row page index](../nativeWorld.ts)
