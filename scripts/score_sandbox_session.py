@@ -838,7 +838,9 @@ class Observer:
             self.revision, self.changed = grid.revision, np.asarray(cells, np.int64)
             self.new_bodies(world)
             self.account(world, tick, result, hands)
-        row = self.row(world, tick, hands)
+        # as the cutting laws have it: switched on, or an apply step taken in this tick
+        driven = {o['slot'] for o in result.get('outcomes', ()) if o['operation'] == 'apply' and o['status'] != 'refused'}
+        row = self.row(world, tick, hands, driven)
         self.rows.append(row)
         if tick % self.every == 0 or tick in self.extra:
             self.keep(world, tick)
@@ -899,7 +901,7 @@ class Observer:
             for i, f, c in zip(gone, fate, cause):
                 self.meta['fates'][name].append([int(i), int(tick), f, c, [round(float(x), 3) for x in self.where[name][i]]])
 
-    def row(self, world, tick, hands):
+    def row(self, world, tick, hands, driven):
         out = {k: [] for k in COLUMNS if k != 'tick'}
         touching = {}
         for slot, _placed, cell, sub, _ in (world.contact.row_origins(0) if world.contact is not None else ()):
@@ -918,7 +920,7 @@ class Observer:
             soft = world.contact.hand(h['slot'])['softForceN'] if world.contact is not None else (np.nan,) * 3
             held = h.get('holding') or ''
             out['position'].append(h['position']); out['quaternion'].append(h['quaternion']); out['command'].append(h['commandPosition'])
-            out['inserted'].append(bool(h['inserted'])); out['active'].append(bool(h['active']))
+            out['inserted'].append(bool(h['inserted'])); out['active'].append(bool(h['active'] or h['slot'] in driven))
             out['instrument'].append(self.index(h['instrument'])); out['holding'].append(self.index(held)); out['heldBody'].append(int(h.get('heldBody') or 0))
             out['softN'].append(soft); out['stopN'].append(h['stopForceN']); out['stiffN'].append(h.get('stiffForceN', np.nan))
             out['stopBodies'].append(h.get('stopBodies', (-1,) * 4)); out['removed'].append(int(h['removedSubSamples']))

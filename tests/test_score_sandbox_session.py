@@ -338,6 +338,9 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     assert end['wholeLesion']['balance'] and end['wholeLesion']['samples'] == m['samples']
     assert sum(end['lossBefore']['samples'].values()) == sum(taken['removedByLabel'].values()) and set(end['lossBefore']['byLaw']) == {'fragmentation'}
     assert 0 < got['moments']['middle']['targets']['M']['material']['samples']['aspiratedOut'] < m['samples']['aspiratedOut']
+    session = S.Session(folder, trace, json.loads(case.read_text()))
+    assert session.trace.columns['active'][:, 1].tolist() == [t > 40 for t in session.trace.columns['tick']]      # powered by its apply steps alone
+    assert S.hand_time(session, 0, 140)['poweredSeconds'] == 2.5
     assert got['reach']['M']['minGapMm'] == 0. and end['bed']['engineMm2'] is None
     assert end['targets']['M']['views']['common']['firstInDisk']['cusa'] > .9
     order = tmp_path / 'order.json'
