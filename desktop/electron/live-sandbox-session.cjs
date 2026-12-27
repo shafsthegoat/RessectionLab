@@ -2271,22 +2271,28 @@ async function sandboxSession(ctx) {
   // Sampling every process synchronously stopped the Electron relay
   // (including install credits) for the full duration of each sample.
   const footprint = require('node:util').promisify(require('node:child_process').execFile);
-  const footprintMiB = async pid => {
-    try {
-      const {stdout: text} = await footprint('/usr/bin/footprint', ['-p', String(pid)], {encoding: 'utf8', timeout: 30000});
-      const m = /Footprint:\s*([\d.]+)\s*(KB|MB|GB)/.exec(text);
-      return m ? Number(m[1]) * ({KB: 1 / 1024, MB: 1, GB: 1024}[m[2]]) : null;
-    } catch { return null; }
-  };
+  // One asynchronous kernel query for the whole sample. Keep every PID,
+  // in bytes, including its lifetime high-water mark before trace harvest.
   const processFootprints = async () => {
     const p = ctx.processes?.() ?? {app: [], sidecar: []}, byType = {}, processes = {};
-    const add = async (type, pid) => { const v = await footprintMiB(pid); processes[type + '/' + pid] = v; if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
-    for (const proc of p.app) await add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
-    for (const pid of p.sidecar) await add('sidecar', pid);
+    const pids = [...p.app.map(proc => proc.pid), ...p.sidecar];
+    let sample = {};
+    if (pids.length && process.platform === 'darwin') try {
+      const {stdout} = await footprint('.venv/bin/python', ['-S','scripts/native_session_budget.py',
+        '--footprints', ...pids.map(String)], {encoding:'utf8', timeout:5000});
+      sample = out.highWater = JSON.parse(stdout);
+    } catch { /* incomplete sample remains unmeasured */ }
+    const add = (type, pid) => {
+      const v = sample[pid]?.bytes / 2 ** 20;
+      processes[type + '/' + pid] = Number.isFinite(v) ? v : null;
+      if (Number.isFinite(v)) byType[type] = (byType[type] ?? 0) + v;
+    };
+    for (const proc of p.app) add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
+    for (const pid of p.sidecar) add('sidecar', pid);
     const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
     return {...rounded, processes, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
   };
-  // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 10 s and at the end.
+  // Physical footprint (macOS proc_pid_rusage, the owner's gate: app plus engine) of every process, at the start, every 10 s and at the end.
   out.footprints = [];
   let sampling = Promise.resolve();
   const sampleFootprint = () => {
