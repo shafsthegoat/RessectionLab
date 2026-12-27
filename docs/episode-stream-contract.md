@@ -769,12 +769,16 @@ retained material without loading soft tissue. Revision 2 loads and
 activates tissue and is experimental. Revision 3 tries a supported
 linear patch with swept collision behind it. Detached islands, Ogden
 and layered solves, hand sweeps admitted before the soft solve and
-rejected impact trials use retained support. The experimental indicator
-does not mean the tool is currently loading tissue.
+rejected impact trials use retained support. Revision 4 moves a heavy
+body and the tissue under it in one step and hands every other impulse
+to the tissue as a load, so the tissue carries the whole weight
+([what it passes and fails](simulator-qualification/03-qualification-status-q1.md#released-instruments-and-coupled-impact-p3b)).
+The experimental indicator does not mean the tool is currently loading
+tissue.
 Rigid archive 8 stores this value even in an empty world. It also
 admits motion against rigid bodies before tissue rows and clips cutting
 edges against bodies under one-way support. Versions 6 and 7 imply 2. Older archives imply 1.
-A fresh Sandbox selects 1 unless `RESECTIONLAB_NATIVE_BODY_SOFT` is 2 or 3.
+A fresh Sandbox selects 1 unless `RESECTIONLAB_NATIVE_BODY_SOFT` is 2, 3 or 4.
 For a transitional recording with no initial Rigid section, Contact 7
 identifies Rigid 7. Contact 6 ran with Rigid 4, 5 and 6. Replay reads
 the terminal section for those starts. A raw ambiguous start without

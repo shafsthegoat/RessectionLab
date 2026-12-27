@@ -1153,7 +1153,7 @@ void Soft::after_hands(World& world, double dt) {
                 impl_->advance_free(R,*grid,dt,g,params_);
                 if (starting && !R.report.converged) starting->undo(R,true);
                 R.report.stepMs = now_ms()-begin;
-            } else if (const auto prior = priorRows[at]; !(rigid && rigid->guarded() && prior < external)) solve(R);
+            } else if (const auto prior = priorRows[at]; !(rigid && (rigid->guarded() || rigid->yielding()) && prior < external)) solve(R);
             else {
                 if (weighty && impl_->bears(R)) impl_->anatomy_rows(R, *grid, dt, params_);
                 std::vector<ContactRow> original;

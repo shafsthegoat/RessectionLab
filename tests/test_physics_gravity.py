@@ -1172,7 +1172,7 @@ def _p3b_block(h, rate, *, gravity=0., slope=0., friction=0., revision=2):
     return w
 
 
-@pytest.mark.parametrize('revision', [2, 3])
+@pytest.mark.parametrize('revision', [2, 3, 4])
 def test_p3b_hertz(revision):
     """Inertia-free elastic half-space E*=E/(1−ν²). d=(15mv²/(16E*√R))^.4 m, T=2.94d/v s, both ±20%.
     Peak and duration change <=5% at dt/2 and h/2. Δp=−ΣF_tissue dt (N s), error <=1% of impulse.
@@ -1198,7 +1198,7 @@ def test_p3b_hertz(revision):
     assert np.max(np.abs(np.array(results[1:])/results[0]-1)) <= .05
 
 
-@pytest.mark.parametrize('revision', [2, 3])
+@pytest.mark.parametrize('revision', [2, 3, 4])
 def test_p3b_rest(revision):
     """Settled contact load = mg (N) within 1%, maximum represented soft overlap <=0.1 mm and velocity <1 mm/s."""
     w = _p3b_block(2, 200, gravity=G, revision=revision)
@@ -1210,7 +1210,7 @@ def test_p3b_rest(revision):
     assert r['softOverlapMm'] <= .1 and np.linalg.norm(w.rigid.state(1)['velocity']) < 1
 
 
-@pytest.mark.parametrize('revision', [2, 3])
+@pytest.mark.parametrize('revision', [2, 3, 4])
 def test_p3b_auto_region_and_impact_restore(revision):
     """A weight unsupported by any hand activates its own region. Restore during contact must reproduce every byte."""
     w = _p3b_block(2, 200, gravity=G, revision=revision)
@@ -1235,7 +1235,7 @@ def test_p3b_auto_region_and_impact_restore(revision):
     assert w.soft.displacement_at('brain', np.array([[16., 16., 15.875]]))[0, 2] > before
 
 
-@pytest.mark.parametrize('revision', [2, 3])
+@pytest.mark.parametrize('revision', [2, 3, 4])
 def test_p3b_downhill_motion_loads_tissue_tangentially(revision):
     """At 45 degrees gravity exceeds mu=0.4. Friction transfers downhill momentum while the sphere moves."""
     g = G/np.sqrt(2)
@@ -1247,6 +1247,116 @@ def test_p3b_downhill_motion_loads_tissue_tangentially(revision):
     b = w.rigid.state(1)
     assert b['position'][0] > 16. and impulse[0] > 0.
     np.testing.assert_allclose(b['momentumKgMS']+impulse, .002*.03*np.array([g, 0., -g]), atol=1e-9)
+
+
+def _landing(*, dura=False, shelf=False, revision=4, tools=(), hands=None):
+    """A 28 mm field at 40 Hz with the case's moduli: 12 mm of brain tied to a bone floor, its surface at z = 14 mm.
+    ``dura``: its top cell is dura fixed to a bone rim. ``shelf``: bone instead of brain for x < 10 mm."""
+    labels = np.zeros((28, 28, 36), np.uint16)
+    labels[:, :, :2] = 2
+    labels[:, :, 2:14] = 1
+    regions = [dict(name='brain', labels=[1], youngPa=[2e3], poissonRatio=.45, prony=[[1., .3], [.5, 20.]], cellsPerElement=2,
+                    tiedLabels=[2], slidingLabels=[3])]
+    if dura:
+        labels[:, :, 13] = 3
+        labels[:2, :, 2:14] = labels[-2:, :, 2:14] = labels[:, :2, 2:14] = labels[:, -2:, 2:14] = 2
+        regions.append(dict(name='dura', labels=[3], youngPa=[70e6], poissonRatio=.45, cellsPerElement=1, tiedLabels=[2]))
+    if shelf:
+        labels[:10, :, 2:14] = 2
+    affine = np.eye(4)
+    affine[:3, 3] = .5
+    scene = native.Scene(labels, affine, [dict(id=1, material='soft_tissue', densityKgPerM3=RHO), dict(id=2, material='bone', densityKgPerM3=1920.),
+                                          dict(id=3, material='membrane', densityKgPerM3=RHO)], list(tools), MATERIAL, dict(regions=regions), [0., 0., -G])
+    w = native.World(scene, hands) if hands else native.World(scene)
+    w.rigid.set_body_soft_revision(revision)
+    return w
+
+
+def _rod(w, at, velocity=(0., 0., 0.), mass=.01, id=1):
+    """A steel-heavy instrument, 2 mm in radius and 12 mm between its end centres, lying along x."""
+    a = mass*(12.**2/12+4./4)
+    w.rigid.add(id, mass, np.diag([mass*2., a, a]), [dict(kind='capsule', a=[-6., 0, 0], b=[6., 0, 0], radius=2.)],
+                position=list(at), velocity=list(velocity), friction=.4)
+
+
+@pytest.mark.parametrize('velocity', [(0., 0., -300.), (120., 0., -300.)], ids=['dropped', 'thrown'])
+def test_a_tool_that_lands_on_brain_gives_it_its_momentum_and_comes_to_rest(velocity):
+    """In every tick the body's momentum changes by its weight less the load the tissue reports, its energy never exceeds what it
+    came with, and at the end the tissue carries the weight in a dent, with the represented overlap within its 0.1 mm gate."""
+    w = _landing()
+    _rod(w, [12., 14., 16.5], velocity)
+    energy = lambda s: .5e-6*.01*np.dot(s['velocity'], s['velocity'])+1e-3*.01*G*s['position'][2]
+    before = w.rigid.state(1)
+    came, peak = energy(before), 0.
+    for _ in range(200):
+        w.tick()
+        s, c = w.rigid.state(1), w.rigid.contacts()
+        change = np.array(s['momentumKgMS'])-before['momentumKgMS']
+        np.testing.assert_allclose(change, (np.array([0., 0., -.01*G])-c['softLoadN'])/40., atol=1e-9)
+        assert energy(s) <= came+1e-12 and c['softOverlapMm'] <= .1 and w.soft.report('brain')['converged']
+        peak, before = max(peak, -c['softLoadN'][2]), s
+    assert peak > 1.2*.01*G and abs(-c['softLoadN'][2]/(.01*G)-1.) <= .01
+    assert np.linalg.norm(s['velocity']) < 1. and w.soft.report('brain')['maxDisplacementMm'] > 1.
+    assert s['position'][2] < 15.
+    if velocity[0]:
+        assert s['position'][0] > 12.5
+
+
+def test_a_tool_half_on_bone_loads_the_brain_with_its_share():
+    w = _landing(shelf=True)
+    _rod(w, [12., 14., 16.01])
+    for _ in range(120):
+        w.tick()
+    share = -w.rigid.contacts()['softLoadN'][2]/(.01*G)
+    assert .02 < share < .5                                   # the centre of mass stands over brain, 2 mm past the edge
+    assert w.soft.displacement_at('brain', np.array([[17., 14., 13.875]]))[0, 2] < -.05
+    assert w.rigid.contacts()['deepestMm'] <= .01
+
+
+def test_a_bone_flap_resting_on_dura_loads_it_and_falls_with_its_support():
+    """The dura carries the flap's weight, both sleep under it, a restored copy goes on byte for byte, and cutting the dura away
+    under the flap wakes it."""
+    w = _landing(dura=True)
+    mass = 1920e-9*12*12*4
+    w.rigid.add(1, mass, mass/3*np.diag([40., 40., 72.]), [dict(kind='box', centre=[0, 0, 0], half=[6., 6., 2.], axes=np.eye(3).tolist())],
+                position=[14., 14., 16.01], friction=.4)
+    for tick in range(120):
+        w.tick()
+        if w.rigid.state(1)['asleep'] and tick > 40:
+            break
+    assert w.rigid.state(1)['asleep'] and abs(-w.rigid.contacts()['softLoadN'][2]/(mass*G)-1.) <= .02
+    assert w.soft.displacement_at('dura', np.array([[14., 14., 13.875]]))[0, 2] < 0.
+    held = w.snapshot()
+    for _ in range(3):
+        w.tick()
+    digest = w.digest()
+    w.restore(held)
+    for _ in range(3):
+        w.tick()
+    assert w.digest() == digest
+    w.grid.clear_solid(dict(kind='box', centre=[14., 14., 13.], half=[9., 9., 3.], axes=np.eye(3).tolist()), None)
+    for _ in range(4):
+        w.tick()
+    s = w.rigid.state(1)
+    assert not s['asleep'] and s['position'][2] < 15.9
+
+
+def test_a_fleck_too_light_to_dent_brain_does_not_make_it_deformable():
+    """1 mm of bone (1.9 mg) dents 2 kPa brain by less than the overlap gate. It rests on it and activates nothing; on tissue that
+    is deformable already it is a load of its weight."""
+    for declared in (False, True):
+        w = _landing()
+        if declared:
+            w.contact.set_parameters(dict(autoRegion=False))
+            w.soft.declare('brain', [14., 14., 13.], [4.]*3)
+        w.rigid.add(1, 1.92e-6, np.eye(3)*1.92e-6/6, [dict(kind='box', centre=[0, 0, 0], half=[.5]*3, axes=np.eye(3).tolist())],
+                    position=[14., 14., 14.6], friction=.4)
+        for _ in range(40):
+            w.tick()
+        z = w.rigid.state(1)['position'][2]                   # deformable tissue ends at its outermost sample centres, 0.125 mm in
+        assert z == pytest.approx(14.5, abs=1e-3) if not declared else 14.375-.1 < z < 14.375
+        assert bool(w.soft.report('brain')['elements']) == declared
+        assert -w.rigid.contacts()['softLoadN'][2] == pytest.approx(1.92e-6*G*declared, rel=.02)
 
 
 def test_guarded_impact_rejects_a_stale_pressure_set_before_commit():

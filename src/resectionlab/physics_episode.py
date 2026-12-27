@@ -385,8 +385,8 @@ MOVED_BODIES_ENV = 'RESECTIONLAB_NATIVE_MOVED_BODIES'
 
 def _body_soft_revision():
     value = os.environ.get(BODY_SOFT_ENV, '1')
-    if value not in ('1', '2', '3'):
-        raise ValueError(f'{BODY_SOFT_ENV} must be 1, 2 or 3')
+    if value not in ('1', '2', '3', '4'):
+        raise ValueError(f'{BODY_SOFT_ENV} must be 1, 2, 3 or 4')
     return int(value)
 
 

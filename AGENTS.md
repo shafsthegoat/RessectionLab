@@ -47,7 +47,7 @@ constraints and evaluation. It is a research prototype, not a medical device.
   short table of its parts. Open the one part you need, by line range.
 - `.ignore` keeps `artifacts/` and `manifests/experiments/` out of ripgrep. They are evidence, not source: use
   `rg --no-ignore PATTERN artifacts/<group>` when a task is about a recorded run.
-- `soft.cpp` and `fluid.cpp` include their parts (`soft_*.hpp`, `fluid_*.hpp`) once each and compile as one unit; the
+- `soft.cpp`, `fluid.cpp` and `rigid.cpp` include their parts (`soft_*.hpp`, `fluid_*.hpp`, `rigid_soft.hpp`) once each and compile as one unit; the
   first lines of a part say where it sits. Put new results in the matching part of a record, not in a new diary.
 
 ## Everyday commands

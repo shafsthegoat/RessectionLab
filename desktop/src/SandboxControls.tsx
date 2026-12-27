@@ -229,7 +229,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const carrying=sandbox.native&&grip&&view.catalog.some(t=>t.id===mounted&&t.effect==='grasp');
   const params=carrying?{...trayParams,jawOpeningMm:0}:trayParams;
   const freeContact=view.nativeWorldV1?.bodySoftRevision;
-  const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2||freeContact===3?'Experimental tissue loading.':null;
+  const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact?'Experimental tissue loading.':null;
   // The selected hand's depth words, corrected by the engine's forces; the tag beside the tip names a stop as the card does.
   const pushedBack=reactionRef.current.slots[c.slot],stoppedAt=sandbox.stoppedOn(c.slot);
   const words=depthWords(depth.cue,pushedBack,!!stoppedAt?.stiff);

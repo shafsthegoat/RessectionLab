@@ -234,8 +234,8 @@ loaded hold were visible. Black cut margins remain. On a separate
 preserved the final bytes. The most expensive 400 ticks with a released
 instrument took 6.16 s of compute, down from 12.59 s (load 7 to 8).
 
-The coupled block tests explicitly declare revisions 2 and 3. The six earlier
-failures and timings below describe that experimental law, selected on
+The coupled block tests explicitly declare revisions 2, 3 and 4. The six earlier
+failures and timings below describe revision 2, selected on
 fresh Sandbox starts by `RESECTIONLAB_NATIVE_BODY_SOFT=2`.
 
 For diagnosis, run [native_tick_trace.py](../../scripts/native_tick_trace.py)
@@ -355,6 +355,44 @@ swap 903 MiB. Gestures and load varied.
 | 1, 1050 × 720 | 40.004 | 20.35 | 28.29–36.19 | 39.6 at 59.23 | 6.21–6.34 | PASS |
 | 3, 1440 × 900 | 40.003 | 23.19 | 28.54–36.51 | 38.5 at 90.64 | 15.24–14.50 | FAIL |
 | 3, 1050 × 720 | 40.012 | 31.22 | 30.84–38.81 | 29.6 at 20.03 | 20.26–12.39 | FAIL |
+
+**Experimental revision 4, December 27** (`RESECTIONLAB_NATIVE_BODY_SOFT=4`, [rigid_soft.hpp](../../src/resectionlab/physics/rigid_soft.hpp)).
+A heavy body is an unknown of the tissue's own implicit step, with contact rows no stiffer than its inertia warrants. Bone enters the
+same step as fixed supports. Light bodies, and all bodies in a tick in which a hand reaches one, are moved by the collision pass
+against the displaced surface, and every impulse that surface takes becomes the tissue's load in its next solve. Impact on tissue is
+inelastic: a rebound shorter than the 25 ms step is not resolved. Friction 0.4 and e = 0 stay ASSUMED.
+
+**PASS on blocks** ([tests](../../tests/test_physics_gravity.py), 40 Hz, 2 kPa brain). Row e of the table below at its original tolerances
+(Hertz sphere 0.314 against 0.357 mm and 10.0 against 10.5 ms, refinement at most 2.3 %). A 10 g rod dropped or thrown at 0.3 m/s changes its momentum in every tick by its weight less the reported load (1e-9 N s),
+never gains energy, overlaps the tissue by less than 0.1 mm and ends carried to 1 %. A rod half on bone loads the brain with its share. A bone flap on dura loads
+it with its weight, sleeps, and falls when the dura is cut. A 1.9 mg fleck dents brain by less than 0.1 mm: it makes no tissue
+deformable and loads what already is.
+
+| Case on this block set, one Windows PC | Revision 2 | Revision 3 | Revision 4 |
+| --- | --- | --- | --- |
+| 30 g rod at rest on brain: load / weight, overlap mm, median tick ms | 0.99, 0.088, 494 | 0.20, 0.109, 180 | 1.00, 0.083, 120 |
+| The same dropped 10 mm | 1.00, 0.106, 358 | 0.21, 0.123, 59 | 1.00, 0.087, 164 |
+| The same dropped on dura over brain | falls through the block | 0.26, 0.125, 137 | 1.00, 0.002, 31 asleep |
+
+**FAIL on the prepared start** (the start of a December 25 session, right handpiece let go 8 mm above its place, or the left retractor). Revisions 1 and 3
+end with both tools asleep on tissue that stands like bone and carries no load. Under revision 4 the 165 g handpiece sinks through the brain, overlaps tissue by
+0.98 mm (0.97 mm in the collision pass), and takes 745 ms per tick (p95 2.0 s). The 47 g retractor falls across the head, makes 21,392 elements
+deformable and takes 102 s in one tick. With no free body the law costs nothing: a held handpiece
+pressed 3 mm in takes 5.4 ms (p95 11.9).
+
+Tick ms, median and p95, over up to 60 ticks from the first touch on a 64 × 64 mm brain block (25 ms gate). At revision 4 the 5 rods
+ran 9 ticks and the 50 chips 3 before the 12 s limit of a case:
+
+| Bodies | Revision 1 | Revision 3 | Revision 4 |
+| --- | --- | --- | --- |
+| 1, 5, 50 flecks of 1.9 mg | 0.01 / 0.2, 0.01 / 1.1, 0.01 / 9.9 | 22 / 40, 45 / 66, 249 / 326 | 0.01 / 0.2, 0.01 / 1.0, 0.03 / 12 (carried as by bone) |
+| 1, 5, 50 bone chips of 0.4 g | 0.01 / 0.2, 0.01 / 0.9, 0.01 / 16 | 25 / 41, 84 / 113, 681 / 997 | 29 / 43, 184 / 289, 5,824 / 6,694 (0.73 mm overlap) |
+| 1, 5 rods of 30 g | 0.01 / 0.1, 0.01 / 0.6 | 77 / 106, 377 / 555 | 108 / 138, 1,432 / 1,883 |
+
+To become the default it needs both prepared drops within 0.1 mm and 25 ms. That takes a bound on how much tissue a long instrument
+makes deformable (scalp on bone needs none), a cheaper joint solve (6 to 16 contact rounds against 3 for a held tool), and a brain that
+fails under a concentrated load: on this elastic one nothing stops a handpiece standing on its tip. Recordings keep the revision they
+carry.
 
 **Original P3b measurements (coupled revision 2).**
 Frozen separately from A–E in [rigid](../../tests/test_physics_rigid.py) and

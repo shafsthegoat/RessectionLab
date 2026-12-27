@@ -923,10 +923,14 @@ def test_body_soft_law_is_declared_once_and_follows_restore():
     plain = w.snapshot()
     with pytest.raises(ValueError, match='bodySoftRevision'):
         w.rigid.set_body_soft_revision(0)
-    w.rigid.set_body_soft_revision(2)
-    coupled = w.snapshot()
-    assert plain != coupled
-    for data, value in ((plain, 1), (coupled, 2)):
+    with pytest.raises(ValueError, match='bodySoftRevision'):
+        w.rigid.set_body_soft_revision(5)
+    declared = [(plain, 1)]
+    for law in (2, 4):
+        w.rigid.set_body_soft_revision(law)
+        declared.append((w.snapshot(), law))
+    assert len({data for data, _ in declared}) == 3
+    for data, value in declared:
         w.restore(data)
         assert w.rigid.body_soft_revision == value and w.snapshot() == data
         w.tick()
