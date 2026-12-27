@@ -4242,7 +4242,6 @@ export class OperativeSourceScene {
     this.lumenBatches?.dispose();this.lumenBatches=undefined;
     const materials = new Set<THREE.Material>(this.lumenMaterials?.values());
     this.lumenMaterials=undefined;
-    for (const material of this.bodyMaterials.values()) materials.add(material);
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();
@@ -4250,6 +4249,7 @@ export class OperativeSourceScene {
       const m = mesh.material as THREE.Material | THREE.Material[] | undefined;
       if (Array.isArray(m)) m.forEach(x => materials.add(x)); else if (m) materials.add(m);
     });
+    for (const material of this.bodyMaterials.values()) materials.add(material);
     for (const material of materials) material.dispose();
     this.releaseRetiredMaterials();
     this.dropRetiringBand();
