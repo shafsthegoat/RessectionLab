@@ -125,11 +125,12 @@ async function opening(h, spec) {
       rollCal.rate = Math.abs(t) / .4 || 30 * Math.PI / 180;
       rollCal.eTurnsPositive = t < 0;   // E turned X by -t
     }
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 5; i++) {
+      if (exact) await shown();   // the last turn may not be drawn yet
       const p = await pose(slot), t = rollAngle(p, dir, exact);
       if (Math.abs(t) <= 6 * Math.PI / 180) return t;
       const code = (t > 0) === rollCal.eTurnsPositive ? 'KeyE' : 'KeyQ';
-      await holdKey(code, Math.min(3000, Math.abs(t) / rollCal.rate * 1000));
+      await holdKey(code, Math.min(exact ? 6500 : 3000, Math.abs(t) / rollCal.rate * 1000));
     }
     return rollAngle(await pose(slot), dir, exact);
   };
@@ -523,11 +524,11 @@ async function opening(h, spec) {
   };
   /** Until the picture has drawn the hands 0.2 s after this moment. The hands stop when the keys go up, but the picture stands still, up to six seconds, while a cut
    * surface is made. Only the clock the picture was drawn at is read here. */
-  const shown = async (maxMs = 10000) => {
+  const shown = async (maxMs = 10000, meanwhile = null) => {
     const clock = () => js(`({now:globalThis.__resectionlabEpisode?.poses.newest?.quantum??0,drawn:window.__episodeHarness.lastDrawnFrame?.poseRevision??-1})`), until = Date.now() + maxMs;
     await sleep(60);
     const due = (await clock()).now + 8;
-    while ((await clock()).drawn < due && Date.now() < until) await sleep(40);
+    while ((await clock()).drawn < due && Date.now() < until) { await sleep(40); await meanwhile?.(); }
   };
   /** One stroke: the keys that carry the tool by `by` mm, held together and let go one by one (5 mm/s in all), then a wait until the picture shows it. Returns how far it went:
    * where the tool is loaded it falls behind the keys, and it stops where it is when they go up. */
@@ -549,9 +550,11 @@ async function opening(h, spec) {
       }
       if (eatMs) await sleep(eatMs);
     } finally { for (const k of keys) await key(k.code, false); if (power) await key('Space', false); }
-    await shown();
+    let effect = null;   // the card's line on what was removed is taken away again after a few seconds, sometimes before the picture has caught up
+    const read = async () => { const said = await card(slot[0].toUpperCase() + slot.slice(1), 'last effect'); if (/^(Removed|Nothing)/.test(said ?? '')) effect = said; };
+    await read(); await shown(10000, read); await read();
     const p = await pose(slot);
-    return {p, keys: keys.map(k => k.code).join('+'), movedMm: p?.inserted ? norm3(sub3(p.position, from.position)) : null, ms: Date.now() - t0};
+    return {p, effect, keys: keys.map(k => k.code).join('+'), movedMm: p?.inserted ? norm3(sub3(p.position, from.position)) : null, ms: Date.now() - t0};
   };
   /** What a card's "Removed about N mm3: 57 skull cortical bone, 0.8 dura (assumed)." names, by name. */
   const removedOn = said => Object.fromEntries([...(said ?? '').replace(/^[^:]*:/, '').matchAll(/(\d+(?:\.\d+)?) ([a-z][^,.]*)/gi)].map(m => [m[2].trim(), Number(m[1])]));
@@ -562,11 +565,12 @@ async function opening(h, spec) {
     let why = null, bitten = 0, mm = 0, beyond = false;
     await key('KeyW', true);
     try { while (!/Touching/.test(await card('Right', 'depth') ?? '') && Date.now() - t0 < 4000) await sleep(30); } finally { await key('KeyW', false); }
+    mm = dot3(sub3((await pose('right')).position, p0.position), axis);
     let before = await card('Right', 'last effect');
     while (!why) {
-      const s = await stroke('right', mul3(axis, untilMm !== null ? .7 : beyond ? .5 : strokes.length ? 1 : 4), {power: true, eatMs: 400});
-      let effect = await card('Right', 'last effect');
-      for (const until = Date.now() + 4000; effect === before && Date.now() < until;) { await sleep(60); effect = await card('Right', 'last effect'); }
+      const s = await stroke('right', mul3(axis, untilMm !== null ? Math.max(.7, untilMm - mm) : beyond ? .5 : strokes.length ? 1 : 4), {power: true, eatMs: 400});
+      let effect = s.effect ?? before;
+      for (const until = Date.now() + 1500; untilMm === null && effect === before && Date.now() < until;) { await sleep(60); effect = await card('Right', 'last effect') ?? before; }
       const took = effect === before ? {} : removedOn(effect), bone = Object.entries(took).reduce((sum, [name, v]) => sum + (/bone|diploe/i.test(name) ? v : 0), 0), depth = await card('Right', 'depth') ?? '';
       mm = dot3(sub3(s.p.position, p0.position), axis); bitten += bone; beyond ||= Object.keys(took).some(name => !/bone|diploe/i.test(name));
       strokes.push({t: Date.now() - t0, mm: Math.round(mm * 100) / 100, effect: effect === before ? null : effect, depth});
