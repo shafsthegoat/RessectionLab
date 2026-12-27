@@ -165,6 +165,20 @@ async function opening(h, spec) {
       for (const code of want) if (!held.has(code)) { held.add(code); await key(code, true); }
     };
   };
+  /** Lean the tool (Shift and an arrow, 30 degrees/s; the handle goes the arrow's way) until its shaft points along `dir`: a drawn surface of 1 mm steps gives Bring
+   * a different normal at every place, and a craniotome only goes down a hole it stands square to. */
+  const square = async (slot, dir) => {
+    let off = null;
+    for (let i = 0; i < 6; i++) {
+      const cam = await camera(), axis = shaft((await freshPose(slot, 3000)).quaternion), turn = sub3(axis, dir);   // how far the handle must go, as a share of its length
+      off = Math.acos(Math.min(1, dot3(axis, dir))) * 180 / Math.PI;
+      if (off <= 1.5) break;
+      const across = dot3(turn, cam.right), along = dot3(turn, cam.up), code = Math.abs(across) > Math.abs(along) ? (across > 0 ? 'ArrowRight' : 'ArrowLeft') : (along > 0 ? 'ArrowUp' : 'ArrowDown');
+      await key('ShiftLeft', true);
+      try { await holdKey(code, Math.max(40, Math.max(Math.abs(across), Math.abs(along)) * 180 / Math.PI / 30 * 1000)); } finally { await key('ShiftLeft', false); }
+    }
+    return off;
+  };
   /** Steer the tip to `target`: the long way by watching the drawn tool, not the clock (the picture can be seconds behind a held key), the last millimetre
    * and a half with the short presses of `steerTo`. */
   const reach = async (slot, target, {tolMm = .6, limitMs = 15000} = {}) => {
@@ -187,13 +201,14 @@ async function opening(h, spec) {
     return {ok: fine.ok, errMm: fine.errMm, reason: fine.reason, ms: Date.now() - t0};
   };
   /** Draw the tip along `path`, watching the drawn tool. With `ride` the path lies below the bone: the tip is let up while the card names bone or something
-   * stiff at `lightN` or more. A tool that stands still for 2.5 s is eased back with S and drawn on, three times, as a hand would. */
-  const follow = async (slot, path, {ride = false, lightN = 4, tolMm = .5, limitMs = 30000} = {}) => {
+   * stiff at `lightN` or more. A tool that stands still for 2.5 s is eased back with S and drawn on, three times, as a hand would;
+   * with `sink` (the craniotome, whose foot has met the underside of the bone) it goes on that many mm deeper instead, five times. */
+  const follow = async (slot, path, {ride = false, sink = 0, lightN = 4, tolMm = .5, limitMs = 30000} = {}) => {
     const hold = holding(), t0 = Date.now(), trace = [], cam = await camera(), name = slot[0].toUpperCase() + slot.slice(1);
     const axis = shaft((await pose(slot)).quaternion), flat = v => sub3(v, mul3(axis, dot3(v, axis)));
     const legs = path.slice(1).map((b, i) => { const d = sub3(b, path[i]), f = flat(d); return {from: path[i], along: unit3(f), mm: norm3(f), rise: dot3(d, axis) / norm3(f)}; });
     const total = legs.reduce((sum, l) => sum + l.mm, 0);
-    let i = 0, passed = 0, best = -Infinity, since = t0, eased = 0, done = 0, off = null, reason = null, bone = 0;
+    let i = 0, passed = 0, best = -Infinity, since = t0, eased = 0, lower = 0, done = 0, off = null, reason = null, bone = 0;
     try {
       for (;;) {
         await sleep(40);
@@ -209,16 +224,17 @@ async function opening(h, spec) {
         if (Date.now() - t0 > limitMs) { reason = 'time'; break; }
         if (done > best + .3) { best = done; since = Date.now(); }
         else if (Date.now() - since > 2500) {
-          if (eased === 3) { reason = 'stands still'; break; }
-          eased++; await hold(['KeyS']); await sleep(250); await hold([]); since = Date.now(); continue;
+          if (eased === (sink ? 5 : 3)) { reason = 'stands still'; break; }
+          eased++; since = Date.now();
+          if (sink) lower += sink; else { await hold(['KeyS']); await sleep(250); await hold([]); continue; }
         }
-        const at = Math.min(legs[i].mm + 1.5, gone() + 1.5), aim = sub3(add3(mul3(legs[i].along, at), mul3(axis, at * legs[i].rise)), from);
+        const at = Math.min(legs[i].mm + 1.5, gone() + 1.5), aim = sub3(add3(mul3(legs[i].along, at), mul3(axis, at * legs[i].rise + lower)), from);
         if (ride && /stiff|Skull|bone/.test(said) && newtons(said) >= lightN) { bone++; const side = flat(aim); await heading(hold, cam, axis, sub3(side, mul3(axis, norm3(side)))); }
         else await heading(hold, cam, axis, aim);
       }
     } finally { await hold([]); }
     const r2 = v => v === null ? null : Math.round(v * 100) / 100;
-    return {ok: !reason, reason, lengthMm: r2(total), doneMm: r2(done), offMm: r2(off), eased, letUp: bone, ms: Date.now() - t0, trace};
+    return {ok: !reason, reason, lengthMm: r2(total), doneMm: r2(done), offMm: r2(off), eased, lowerMm: lower, letUp: bone, ms: Date.now() - t0, trace};
   };
   /** `place`: where the opening goes, by the head as drawn. Seen from the front (Layout > Camera > Anterior) the outline of the head is walked row by row; its
    * outermost points on either side are the ears. The midline is halfway between them, the ear line joins them over the top; the centre lies `frontMm` in front
@@ -339,7 +355,7 @@ async function opening(h, spec) {
       await holdKey('KeyS', 2500);
     }
     if (last('scalp-flap')) return report;
-    const through = report.through = [];
+    const through = report.through = [], down = cam.forward;   // every bone tool is held along the surgeon's view, so the holes and the kerf are parallel
     const onLine = async p => { const px = pixelOf(await camera(), p); return surfaceAt(Math.round(px.x), Math.round(px.y)); };
     /** The tool from the tray, unless the hand has it already. */
     const take = async (instrument, point) => (await pose('right'))?.instrument === instrument ? null : exchangeAt(instrument, point);
@@ -349,6 +365,8 @@ async function opening(h, spec) {
       row.exchange = await take('cranial_drill', target);
       row.bring = await bringTo('right', target);
       if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      row.offSquareDeg = await square('right', down);
+      row.over = await reach('right', sub3(target, mul3(down, 4)), {tolMm: .3});
       row.drill = await drill(spec.drillLimitMm, spec.drillLimitMs);
       row.effect = await card('Right', 'last effect'); row.depth = await card('Right', 'depth');
       row.up = await reach('right', sub3(row.drill.tip, mul3(shaft((await pose('right')).quaternion), 14)), {tolMm: 1});
@@ -364,6 +382,7 @@ async function opening(h, spec) {
         row.exchange ??= await take('cranial_drill', p);
         const bring = await bringTo('right', p);
         if (!bring.ok) throw Error('Bring stopped: ' + bring.stopped);
+        await square('right', down); await reach('right', sub3(p, mul3(down, 4)), {tolMm: .3});
         row.seats.push({p, feed: await feed('right', 4 + (spec.seatDepthMm ?? 2), 6000, true), effect: await card('Right', 'last effect')});
         await reach('right', add3((await pose('right')).position, mul3(shaft((await pose('right')).quaternion), -9)), {tolMm: 1});
       }
@@ -377,13 +396,14 @@ async function opening(h, spec) {
         row.exchange = await take('craniotome', beside);
         row.bring = await bringTo('right', beside);
         if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+        row.offSquareDeg = await square('right', down);
         row.rollDeg = await rollTo('right', sub3(from, to), true) * 180 / Math.PI;   // the guard post trails the cut
         const back = mul3(shaft((await pose('right')).quaternion), -1), deep = p => add3(p, mul3(back, spec.kerfLiftMm ?? .3)), hole = add3(deep(from), mul3(dir, .6));
         row.over = await reach('right', add3(hole, mul3(back, 12)), {tolMm: .25});
         row.enter = await reach('right', hole, {tolMm: .3});
         if (!row.enter.ok) throw Error('the craniotome did not enter the hole, ' + (row.enter.errMm?.toFixed(1) ?? '?') + ' mm short: ' + await card('Right', 'depth'));
         await key('Space', true);
-        try { row.draw = await follow('right', [deep(from), deep(to)], {tolMm: .6, limitMs: 45000}); } finally { await key('Space', false); }
+        try { row.draw = await follow('right', [deep(from), deep(to)], {sink: .5, tolMm: .6, limitMs: 45000}); } finally { await key('Space', false); }
         row.effect = await card('Right', 'last effect'); row.depth = await card('Right', 'depth');
         row.up = await reach('right', add3((await pose('right')).position, mul3(back, 14)), {tolMm: 1});
         if (!row.draw.ok) throw Error('the kerf stopped ' + (row.draw.lengthMm - row.draw.doneMm).toFixed(1) + ' mm short: ' + row.draw.reason);
@@ -400,7 +420,9 @@ async function opening(h, spec) {
       if (row.jaws === null) throw Error('the holder has no jaw setting');
       row.bring = await bringTo('right', mid);
       if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      row.offSquareDeg = await square('right', down);
       row.rollDeg = await rollTo('right', seatDir) * 180 / Math.PI;   // one cup over each seat
+      row.over = await reach('right', sub3(mid, mul3(down, 4)), {tolMm: .25});
       const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion);
       row.tries = [];
       for (const depth of spec.cupDepthsMm ?? [4.8, 5.2, 5.6, 6]) {   // from the approach, 4 mm clear: lower into the seats, close, and a little deeper if the cups miss
