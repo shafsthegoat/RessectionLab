@@ -165,23 +165,26 @@ async function opening(h, spec) {
       for (const code of want) if (!held.has(code)) { held.add(code); await key(code, true); }
     };
   };
-  /** Steer the tip to `target` by watching the drawn tool, not the clock: the picture can be seconds behind a held key. */
+  /** Steer the tip to `target`: the long way by watching the drawn tool, not the clock (the picture can be seconds behind a held key), the last millimetre
+   * and a half with the short presses of `steerTo`. */
   const reach = async (slot, target, {tolMm = .6, limitMs = 15000} = {}) => {
     const hold = holding(), t0 = Date.now(), cam = await camera();
-    for (let again = 0; ; again++) {
+    let fine = null;
+    for (let again = 0; again < 3; again++) {
       try {
         for (;;) {
           const p = await pose(slot);
           if (!p?.inserted) return {ok: false, reason: 'the tool left the field'};
           const aim = sub3(target, p.position);
-          if (norm3(aim) < tolMm || Date.now() - t0 > limitMs) break;
+          if (norm3(aim) < 1.5 || Date.now() - t0 > limitMs) break;
           await heading(hold, cam, shaft(p.quaternion), aim);
           await sleep(50);
         }
       } finally { await hold([]); }
-      const p = await freshPose(slot, 3000), errMm = p?.position ? norm3(sub3(target, p.position)) : null;
-      if (errMm === null || errMm <= 2 * tolMm || again === 2 || Date.now() - t0 > limitMs) return {ok: errMm !== null && errMm <= 2 * tolMm, errMm, ms: Date.now() - t0};
+      fine = await steerTo(slot, target, {tries: 3, tolMm, chunk: 400});
+      if (fine.ok || Date.now() - t0 > limitMs) break;
     }
+    return {ok: fine.ok, errMm: fine.errMm, reason: fine.reason, ms: Date.now() - t0};
   };
   /** Draw the tip along `path`, watching the drawn tool. With `ride` the path lies below the bone: the tip is let up while the card names bone or something
    * stiff at `lightN` or more. A tool that stands still for 2.5 s is eased back with S and drawn on, three times, as a hand would. */
@@ -331,6 +334,7 @@ async function opening(h, spec) {
     const onLine = async p => { const px = pixelOf(await camera(), p); return surfaceAt(Math.round(px.x), Math.round(px.y)); };
     /** The tool from the tray, unless the hand has it already. */
     const take = async (instrument, point) => (await pose('right'))?.instrument === instrument ? null : exchangeAt(instrument, point);
+    // ---- the bone, by whatever exposed it ----
     if (wanted('burr')) for (const k of spec.holesOnly ?? bone.keys()) await step('burr-' + (k + 1), async row => {
       const target = row.target = await at(spec.boneInradiusMm / corner, spec.hingeDeg + 22.5 + 45 * k);
       row.exchange = await take('cranial_drill', target);
@@ -366,8 +370,8 @@ async function opening(h, spec) {
         if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
         row.rollDeg = await rollTo('right', sub3(from, to), true) * 180 / Math.PI;   // the guard post trails the cut
         const back = mul3(shaft((await pose('right')).quaternion), -1), deep = p => add3(p, mul3(back, spec.kerfLiftMm ?? .3)), hole = add3(deep(from), mul3(dir, .6));
-        row.over = await reach('right', add3(hole, mul3(back, 12)), {tolMm: .4});
-        row.enter = await reach('right', hole, {tolMm: .4});
+        row.over = await reach('right', add3(hole, mul3(back, 12)), {tolMm: .25});
+        row.enter = await reach('right', hole, {tolMm: .3});
         if (!row.enter.ok) throw Error('the craniotome did not enter the hole, ' + (row.enter.errMm?.toFixed(1) ?? '?') + ' mm short: ' + await card('Right', 'depth'));
         await key('Space', true);
         try { row.draw = await follow('right', [deep(from), deep(to)], {tolMm: .6, limitMs: 45000}); } finally { await key('Space', false); }
