@@ -102,7 +102,8 @@ async function sandboxSession(ctx) {
   const enginePose = async slot => (await episode())?.newest?.[slot] ?? null;
   /** A hand's tool. --operation steers by what an operator sees: the tool as the last frame drew it, and whether the hand holds by its card's words. The engine's
    * contact flag and forces are not in it: those are `enginePose`, for the record only. */
-  const pose = operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null'))?.[${q(slot)}],
+  const drawnHands = operation || stepFilter?.includes('o');
+  const pose = drawnHands ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null'))?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
     return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
@@ -129,7 +130,7 @@ async function sandboxSession(ctx) {
     }
   };
   const freshPose = async (slot, maxMs = 8000) => {
-    if (operation) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
+    if (drawnHands) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
       const began = Date.now();
       let p = await pose(slot), since = began;
       while (p && Date.now() - since < 400 && Date.now() - began < maxMs) {
