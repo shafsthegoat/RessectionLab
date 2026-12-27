@@ -81,7 +81,12 @@ export interface CompletedDrag {
   projection: string;
   context: string;
   expiresAt: number;
+  /** The time of its first unsent sample. */
+  at?: number;
 }
+
+/** When the first of the moves a browser merged into this event was made: a merged event carries the time of its last one. */
+export const firstSampleAt = (event: PointerEvent) => event.getCoalescedEvents?.()[0]?.timeStamp || event.timeStamp;
 
 /** A completed drag can rebase on a newer accepted pose in the same hand and view. */
 export function completedDragIsCurrent(drag: CompletedDrag, context: string, projection: string | undefined, now: number) {

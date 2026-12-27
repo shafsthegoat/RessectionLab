@@ -595,3 +595,73 @@ test('a drag that has sent nothing yet outlives the other hand\'s exchange, keys
     }finally{hands.done();}
   }
 });
+
+test('a command carries the time of the first input it answers, through a merge, a reversal, a discarded batch and a tool change',async t=>{
+  const start=hands=>{hands.tick();hands.fire('keydown',{code:'ArrowUp',stamp:50});hands.pointer('pointerdown',{clientX:300,clientY:300,stamp:100});};
+  const move=(hands,x,stamp,more={})=>hands.pointer('pointermove',{clientX:x,clientY:300,stamp,...more});
+  const cases={
+    'a drag sample then a key, one command':[hands=>{move(hands,303,111);hands.fire('keydown',{code:'KeyQ',stamp:222});},[111]],
+    'a drag sample then a key release, one command':[hands=>{move(hands,303,111);hands.fire('keyup',{code:'ArrowUp',stamp:222});},[111]],
+    'a pedal pressed over an unsent sample is timed by itself, and the sample by its own time':[hands=>{move(hands,303,111);hands.fire('keydown',{code:'Space',stamp:222});hands.tick();},[222,111]],
+    'a pedal release is timed by itself, and the sample by its own time':[hands=>{hands.fire('keydown',{code:'Space',stamp:105});move(hands,303,111);hands.fire('keyup',{code:'Space',stamp:222});hands.tick();},[105,222,111]],
+    'a reversal discards the samples before it':[hands=>{move(hands,303,111);move(hands,300,222);},[222]],
+    'a wheel notch and the key after it':[hands=>{hands.fire('wheel',{deltaY:-100,deltaMode:0,buttons:0,stamp:111});hands.fire('keydown',{code:'KeyQ',stamp:222});},[111]],
+    'a move the browser merged from several':[hands=>{move(hands,303,130,{getCoalescedEvents:()=>[{timeStamp:111},{timeStamp:120},{timeStamp:130}]});hands.tick();},[111]],
+    'a move that goes nowhere dates nothing':[hands=>{move(hands,300,111);move(hands,303,222);hands.tick();},[222]],
+    'one sample alone':[hands=>{move(hands,303,111);hands.tick();},[111]],
+    'the other hand is taken between the sample and its command':[hands=>{move(hands,303,111);taken('left',true);move(hands,306,222);hands.tick();},[111]],
+  };
+  for(const [name,[run,expected]] of Object.entries(cases))await t.test(name,()=>{
+    const hands=twoHands();
+    try{start(hands);assert.deepEqual(hands.loops.map(loop=>loop.at),[50],name);run(hands);assert.deepEqual(hands.inputs.map(x=>x.at),expected,name);}
+    finally{hands.done();}
+  });
+  await t.test('the first drag of a new tool is not dated by a sample the old one never sent',()=>{
+    const hands=twoHands();
+    try{
+      start(hands);move(hands,303,111);
+      taken('right',true);hands.c.view.slots.right={...hands.c.view.slots.right,instrument:'bipolar_forceps',position:[50,0,0]};
+      hands.pointer('pointerdown',{clientX:300,clientY:300,stamp:200});move(hands,350,222);hands.tick();
+      assert.equal(hands.loops.at(-1).at,222);
+    }finally{hands.done();}
+  });  await t.test('a quick press, move and release, one command',()=>{
+    const hands=twoHands(),mouse={isTrusted:true,pointerType:'mouse',clientY:300};
+    try{
+      hands.tick();
+      hands.pointer('pointerdown',{...mouse,clientX:300,stamp:100});
+      hands.pointer('pointermove',{...mouse,clientX:304,buttons:0,stamp:108});
+      hands.pointer('pointerup',{...mouse,clientX:304,buttons:0,stamp:112});
+      assert.deepEqual(hands.loops.map(loop=>loop.at),[108]);
+    }finally{hands.done();}
+  });
+  await t.test('a drag finished while the one before it still ends, sent after it',async()=>{
+    const hands=twoHands();
+    try{
+      hands.tick();
+      hands.pointer('pointerdown',{clientX:300,clientY:300,stamp:100});move(hands,303,110);
+      hands.pointer('pointerup',{clientX:305,clientY:300,buttons:0,stamp:120});
+      hands.pointer('pointerdown',{clientX:300,clientY:300,stamp:200});move(hands,303,211);move(hands,305,216);
+      hands.pointer('pointerup',{clientX:305,clientY:300,buttons:0,stamp:222});
+      assert.deepEqual([hands.loops.map(loop=>loop.at),hands.inputs.map(x=>x.at)],[[110],[120]]);
+      hands.loops[0].end({reason:'Hold released.'});await Promise.resolve();await Promise.resolve();hands.tick();
+      assert.deepEqual(hands.loops.map(loop=>loop.at),[110,211]);
+    }finally{hands.done();}
+  });
+});
+
+test('keys pressed while the last gesture is still ending start the next one at the time of the first of them that is still down',async()=>{
+  for(const [gone,expected] of [[false,300],[true,310]]){
+    const hands=twoHands();
+    try{
+      hands.tick();
+      hands.fire('keydown',{code:'ArrowUp',stamp:50});hands.fire('keyup',{code:'ArrowUp',stamp:200});
+      assert.equal(hands.loops[0].signal.aborted,true);
+      hands.fire('keydown',{code:'KeyQ',stamp:300});hands.fire('keydown',{code:'KeyW',stamp:310});
+      if(gone)hands.fire('keyup',{code:'KeyQ',stamp:320});
+      assert.equal(hands.loops.length,1);
+      hands.loops[0].end({reason:'Hold released.'});await Promise.resolve();await Promise.resolve();
+      hands.tick();
+      assert.deepEqual(hands.loops.map(loop=>loop.at),[50,expected]);
+    }finally{hands.done();}
+  }
+});
