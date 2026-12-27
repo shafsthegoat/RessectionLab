@@ -1856,8 +1856,11 @@ async function sandboxSession(ctx) {
       const before = await tip(), at = await now();
       await holdKey(code, Math.min(mm, 12) * 200); // 5 mm/s nominal, always remeasure after a press
       await sleep(225);
-      const after = await tip();
-      report.presses.push({at, code, mm, hand: working, from: before.position, to: after.position, words: await words()});
+      let after = await tip();
+      // The first key after a still can go unanswered (seen in every session so far): press once more, and say so.
+      const unanswered = Math.hypot(...sub3(after.position, before.position)) < .1 * Math.min(mm, 12) && !await refused();
+      if (unanswered) { await holdKey(code, Math.min(mm, 12) * 200); await sleep(225); after = await tip(); }
+      report.presses.push({at, code, mm, ...(unanswered ? {unanswered} : {}), hand: working, from: before.position, to: after.position, words: await words()});
     };
     await mark('start');
     await move('KeyS', 9);
@@ -1994,13 +1997,14 @@ async function sandboxSession(ctx) {
       // One powered pass along `path` at one depth. Power goes off at its end or as soon as the card names a stop, and stays off until it no longer does.
       const pass = async (name, path, depth) => {
         const row = {name, depth, points: 0, stopped: null};
+        let came = path[0];
         await power(true);
         try {
           await sleep(400);
           for (const [a, b] of path) {
             await aim(a, b, depth);
             if (await refused()) { row.stopped = await words(); break; }
-            row.points++;
+            row.points++; came = [a, b];
           }
         } catch (error) {
           if (!/^Card refused/.test(error.message)) throw error;
@@ -2009,6 +2013,7 @@ async function sandboxSession(ctx) {
         report.laps.push(row);
         await mark(name);
         if (row.stopped) {
+          await aim(...came, depth);   // power off, back along the cut it came through, then out
           await move('KeyS', 2);
           if (await refused()) throw Error('The card still names the stop after backing off');
         }
