@@ -54,9 +54,9 @@ STIFF = {'bone': (4, 5), 'dura': (6,), 'vein': (13,), 'artery': (14,), 'vessel':
 ANATOMY = tuple(range(7, 16))       # what lies under the dura: brain, tumour, vessels
 LAWS = (None, 'fragmentation', 'sharpEdge', 'bluntSeparation', 'puncture', 'tear', 'extract', 'other')
 CLASSES = ('attachedInside', 'looseInside', 'deliveredOutside', 'aspiratedOut', 'inTransit', 'unresolved')
-TIP_MM, HANDLE_MM = 3., 40.         # the working end, and where the drawn shank and handle begin (behind the tip plane)
-REACH_MM, REACH_TICKS = .25, 10
-HOLD_N = .005
+REACH_MM, REACH_S = .25, .25
+REACH_TICKS = 10
+HOLD_N, STOP_S = .005, .5
 TOUCH_MM = .1                        # a tool this near a sample's centre is on it
 VIEW_H = .03125                     # the ray lattice; the protocol's 0.125 and 0.0625 mm lattices are subsets of it
 BLADE = 'brain_retractor'
@@ -224,6 +224,14 @@ class State:
                 out[here] = (points[here] - centre) @ turn.T + position
         if self.flaps:
             out[np.isin(owner, self.flaps)] = np.nan
+        return out
+
+    def frames(self, slots):
+        """Which way the edges of the samples in ``slots`` lie: the grid's, or as their loose body has turned."""
+        axes = np.linalg.qr(self.a.axes)[0]
+        out = np.repeat(axes[None], len(slots), 0)
+        for b, (_, _, turn) in self.pose.items():
+            out[self.owner[slots] == b] = turn @ axes
         return out
 
     def samples(self, slots):
@@ -500,11 +508,16 @@ class Partition:
 class Tool:
     def __init__(self, shape, position, quaternion, opening=0., slot='', name=''):
         self.position, self.turn, self.slot, self.name = np.asarray(position, float), matrix(quaternion), slot, name
-        self.parts = []
+        tube = shape.get('flatTube') or shape.get('suctionMouth')
+        self.parts, self.names, mouth = [], [], 0.
         for p in shape['parts']:
             a, b = (np.asarray(p[k + '0'], float) + opening * np.asarray(p[k + '1'], float) for k in 'ab')
+            if p.get('role') == 'working' and tube:      # the tube is the working end; the declaration's capsule only stands in for it
+                mouth = min(mouth, a[2], b[2])
+                continue
             self.parts.append((a, b, float(p['radius'])))
-        tube = shape.get('flatTube')
+            self.names.append('tip' if p.get('role') == 'working' else 'shaft' if p.get('form', 'shaft') in ('shaft', 'proximal-shank', 'insulated-arm') else 'handle')
+        self.mouth = mouth
         self.tube = (float(tube['start'][2]), float(tube['end'][2]), float(tube['outerRadius'])) if tube else None
         self.bore = float(tube['innerRadius']) if tube else None
         self.back = min(min(a[2], b[2]) for a, b, _ in self.parts)
@@ -515,18 +528,44 @@ class Tool:
     def world(self, local):
         return np.asarray(local, float) @ self.turn.T + self.position
 
-    def gap(self, local):
-        out = np.full(len(local), np.inf)
-        for a, b, radius in self.parts:
+    def gaps(self, local):
+        """From each point to every declared part, and to the tube last: (points, parts)."""
+        out = np.empty((len(local), len(self.parts) + bool(self.tube)))
+        for k, (a, b, radius) in enumerate(self.parts):
             ab = b - a
             t = np.clip((local - a) @ ab / max(ab @ ab, 1e-12), 0., 1.)
-            out = np.minimum(out, np.linalg.norm(local - a - t[:, None] * ab, axis=1) - radius)
+            out[:, k] = np.linalg.norm(local - a - t[:, None] * ab, axis=1) - radius
         if self.tube:
             low, high, radius = self.tube
             along = np.maximum(low - local[:, 2], local[:, 2] - high)
             across = np.hypot(local[:, 0], local[:, 1]) - radius
-            out = np.minimum(out, np.where((along <= 0) & (across <= 0), np.maximum(along, across), np.hypot(along.clip(0), across.clip(0))))
+            out[:, -1] = np.where((along <= 0) & (across <= 0), np.maximum(along, across), np.hypot(along.clip(0), across.clip(0)))
         return out
+
+    def gap(self, local):
+        return self.gaps(local).min(1)
+
+    def part(self, local):
+        """The declared part each point is nearest to: the working end, the shaft or the handle."""
+        k = self.gaps(local).argmin(1)
+        names = np.array([*self.names, 'tip'], object)[k]
+        return np.where((k == len(self.parts)) & (local[:, 2] < self.mouth), 'shaft', names) if self.tube else names
+
+    def nearest(self, local):
+        """The point of every declared part nearest to each point: (points, parts, 3)."""
+        out = []
+        for a, b, radius in self.parts:
+            ab = b - a
+            t = np.clip((local - a) @ ab / max(ab @ ab, 1e-12), 0., 1.)
+            on = a + t[:, None] * ab
+            d = local - on
+            n = np.linalg.norm(d, axis=1, keepdims=True)
+            out.append(np.where(n > radius, on + d * radius / np.maximum(n, 1e-12), local))
+        if self.tube:
+            low, high, radius = self.tube
+            r = np.hypot(local[:, 0], local[:, 1])[:, None]
+            out.append(np.concatenate([local[:, :2] * np.minimum(1., radius / np.maximum(r, 1e-12)), np.clip(local[:, 2:], low, high)], 1))
+        return np.stack(out, 1)
 
     def rays(self, origins, direction):
         """How many lengths of ``direction`` to the solid's first face along each ray; the open bore counts as closed."""
@@ -566,41 +605,54 @@ def ray_cylinder(o, d, axis, length, radius):
     return out
 
 
-def part_of(z):
-    return np.where(z >= -TIP_MM, 'tip', np.where(z >= -HANDLE_MM, 'shaft', 'handle'))
-
-
 CORNERS = np.concatenate([np.zeros((1, 3)), np.stack(np.meshgrid(*[[-HALF, HALF]] * 3, indexing='ij'), -1).reshape(-1, 3)])
 
 
-def cube_gaps(tool, points, axes):
-    """From a posed tool to each sample's own cube (axes of the grid): the least gap, and how far back along the tool."""
-    best, z = np.full(len(points), np.inf), np.zeros(len(points))
-    for c in CORNERS @ np.linalg.qr(axes)[0].T:
-        q = tool.local(points + c)
-        g = tool.gap(q)
-        better = g < best
-        best, z = np.where(better, g, best), np.where(better, q[:, 2], z)
-    return best, z
+def cube_gaps(tool, points, frames):
+    """From a posed tool to each sample's own cube, whose edges lie along ``frames`` (3, 3) or one frame a sample: the gap and
+    the part of the tool. Where they are apart it is the distance between two convex solids, found by going back and forth
+    between their nearest points; where they overlap it is the deepest of the cube's centre and corners, negative."""
+    if not len(points):
+        return np.zeros(0), np.zeros(0, object)
+    frames = np.broadcast_to(frames, (len(points), 3, 3))
+    corners = tool.local((points[:, None] + np.einsum('nij,cj->nci', frames, CORNERS)).reshape(-1, 3))
+    depth = tool.gap(corners).reshape(len(points), -1)
+    out, part = depth.min(1), tool.part(corners[np.arange(len(points)) * len(CORNERS) + depth.argmin(1)])
+    apart = np.flatnonzero((out > 0) & (out < 2.))
+    if len(apart):
+        centre, turn = tool.local(points[apart]), np.einsum('ji,njk->nik', tool.turn, frames[apart])
+        n = len(tool.parts) + bool(tool.tube)
+        c, f = np.repeat(centre, n, 0), np.repeat(turn, n, 0)
+        k = np.tile(np.arange(n), len(apart))
+        x, row = c.copy(), np.arange(len(c))
+        for _ in range(60):
+            on = tool.nearest(x)[row, k]
+            x = c + np.einsum('nij,nj->ni', f, np.clip(np.einsum('nji,nj->ni', f, on - c), -HALF, HALF))
+        d = np.linalg.norm(x - tool.nearest(x)[row, k], axis=1).reshape(-1, n)
+        better = d.min(1) < out[apart]
+        out[apart] = np.minimum(out[apart], d.min(1))
+        part = part.copy()
+        part[apart[better]] = tool.part(x.reshape(len(apart), n, 3)[np.arange(len(apart)), d.argmin(1)])[better]
+    return out, part
 
 
 def solid_contacts(state, tool, reach=1.5, relabel=None):
-    """The nearest matter of each kind to each part of a posed tool: {(what, part): (gap, point, centre gap)} in mm.
+    """The nearest matter of each kind to each part of a posed tool: {(what, part): (gap, point, centre gap, its point)} in mm.
 
-    ``gap`` is from the declared solid to the quarter-mm cubes of matter (their centres and corners; negative inside),
-    ``centre gap`` to the cubes' centres alone. The engine's contact holds tools off sample centres, so a tool resting on
-    something overlaps the cubes by up to 0.22 mm there: the two together bound the answer at this grid."""
+    ``gap`` is from the declared solid to the quarter-mm cubes of matter (negative inside) with the sample it was found at,
+    ``centre gap`` to the cubes' centres alone, with its own. The engine's contact holds tools off sample centres, so a tool
+    resting on something overlaps the cubes by up to 0.22 mm there: the two together bound the answer at this grid. A cube
+    of moving tissue keeps the grid's directions here (it may be sheared by a few hundredths of a mm)."""
     a = state.a
     ends = tool.world(np.array([[0., 0., 0.], [0., 0., tool.back]]))
     found = {}
 
-    def take(names, points, gaps, z, middles):
-        parts = part_of(z)
+    def take(names, points, gaps, parts, middles):
         for key in sorted(set(zip(names.tolist(), parts.tolist()))):
             here = np.flatnonzero((names == key[0]) & (parts == key[1]))
-            i = here[np.argmin(gaps[here])]
+            i, j = here[np.argmin(gaps[here])], here[np.argmin(middles[here])]
             if gaps[i] <= reach and gaps[i] < found.get(key, (np.inf,))[0]:
-                found[key] = (float(gaps[i]), points[i].tolist(), float(middles[here].min()))
+                found[key] = (float(gaps[i]), points[i].tolist(), float(middles[j]), points[j].tolist())
 
     slots = state.near(*ends, reach + max(r for _, _, r in tool.parts))
     if len(slots):
@@ -616,15 +668,15 @@ def solid_contacts(state, tool, reach=1.5, relabel=None):
             slot, points, labels = slot[keep], points[keep], labels[keep]
         if len(slot):
             owner = state.owner[slot]
-            best, z = cube_gaps(tool, points, a.axes)
+            best, parts = cube_gaps(tool, points, state.frames(slot))
             names = np.array([f'{"loose " if o else ""}{a.names[l]}' for o, l in zip(owner, labels)])
-            take(names, points, best, z, tool.gap(tool.local(points)))
+            take(names, points, best, parts, tool.gap(tool.local(points)))
     points, labels = state.flap_points(*ends, reach + max(r for _, _, r in tool.parts))
     if len(points):
         q = tool.local(points)
         g = tool.gap(q) - HALF      # a folded sample's turn is not published: a ball of its half width
         names = np.array([f'folded {a.names[l]}' for l in labels])
-        take(names, points, g, q[:, 2], g + HALF)
+        take(names, points, g, tool.part(q), g + HALF)
     for other in state.instruments:
         if other.slot == tool.slot and other.name == tool.name:
             continue
@@ -632,7 +684,7 @@ def solid_contacts(state, tool, reach=1.5, relabel=None):
         for k in range(len(gap)):
             key = (f'{other.name} {theirs[k]}', str(mine[k]))
             if gap[k] <= reach and gap[k] < found.get(key, (np.inf,))[0]:
-                found[key] = (float(gap[k]), point[k].tolist(), float(gap[k]))
+                found[key] = (float(gap[k]), point[k].tolist(), float(gap[k]), point[k].tolist())
     return found
 
 
@@ -650,7 +702,7 @@ def tool_gap(one, two):
     points, radius = np.concatenate(points), np.concatenate(radius)
     world = one.world(points)
     there = two.local(world)
-    return two.gap(there) - radius, world, part_of(points[:, 2]), part_of(there[:, 2])
+    return two.gap(there) - radius, world, one.part(points), two.part(there)
 
 
 # --- the first thing each ray meets ---------------------------------------------------------------------------------------
@@ -944,8 +996,8 @@ def contour_distance(rim, outline):
 
 # --- trace ------------------------------------------------------------------------------------------------------------------
 TRACE = 'resectionlab.session-trace.v2'     # v1 told a mixed tick's samples apart by place, and its `active` missed apply steps
-COLUMNS = ('tick', 'position', 'quaternion', 'command', 'inserted', 'active', 'instrument', 'holding', 'heldBody', 'heldOutside', 'suction', 'softN',
-           'stopN', 'stiffN', 'stopBodies', 'removed', 'gap', 'gapSample', 'touches')
+COLUMNS = ('tick', 'position', 'quaternion', 'command', 'commandTurn', 'inserted', 'active', 'instrument', 'holding', 'heldBody', 'heldOutside', 'suction', 'softN',
+           'stopN', 'stiffN', 'stopBodies', 'removed', 'contactN', 'gap', 'gapSample', 'centreGap', 'touchN')
 
 
 class Trace:
@@ -1073,19 +1125,55 @@ def attribute(keys, labels, owners, events, taken, suction, held):
     return [got if m else ('unresolved', 'cleared by the engine') for m in mine]
 
 
-def annulus(tool):
-    low, high, radius = tool.tube
-    inner = tool.bore
-    ring = np.linspace(0, 2 * np.pi, 24, endpoint=False)
-    return np.concatenate([np.stack([r * np.cos(ring), r * np.sin(ring), np.full(24, high)], 1) for r in (inner, (inner + radius) / 2, radius)])
+def cube_distance(points, centres, frames):
+    """Distance from every point to every sample's posed cube: ``frames`` (n, 3, 3) holds its edge directions as columns,
+    1 mm of imaged tissue long (so a stretched or sheared sample is met where it is)."""
+    d = points[:, None] - centres[None]
+    square = np.einsum('nji,njk->nik', frames, frames)
+    along = np.einsum('nji,pnj->pni', frames, d)
+    u = np.zeros_like(along)
+    for _ in range(8):         # the nearest point of a parallelepiped, one edge at a time; exact at once when they are square
+        for k in range(3):
+            rest = along[..., k] - (u * square[None, :, :, k]).sum(-1) + u[..., k] * square[None, :, k, k]
+            u[..., k] = np.clip(rest / square[None, :, k, k], -HALF, HALF)
+    return np.linalg.norm(d - np.einsum('nij,pnj->pni', frames, u), axis=-1)
 
 
-def box_gap(points, centres, axes):
-    """Distance from every point to the nearest of the quarter-mm cubes at ``centres``; (gap, index of the cube)."""
-    d = np.abs((points[:, None] - centres[None]) @ axes) - HALF
-    g = np.linalg.norm(d.clip(0), axis=-1)
-    k = int(g.argmin())
-    return float(g.flat[k]), k % len(centres)
+class Face:
+    """The least gap from a tool's working face (the annulus round the open mouth, without the lumen) to posed samples.
+
+    Coarse points first; what can still hold the nearest point is met again 8 x 8 times denser, so the answer is at most
+    0.005 mm too large. Beyond 1 mm the coarse answer stands, up to ``slack`` too large."""
+
+    def __init__(self, tool):
+        _, self.high, self.outer = tool.tube
+        self.inner = tool.bore
+        self.coarse, self.slack = self.grid(24, 3)
+        self.middle, self.close = self.grid(96, 5)
+        self.fine = np.stack(np.meshgrid(*[(np.arange(8) - 3.5) / 8] * 2, indexing='ij'), -1).reshape(-1, 2) * [2 * math.pi / 96, (self.outer - self.inner) / 4]
+
+    def points(self, polar):
+        r = np.clip(polar[:, 1], self.inner, self.outer)
+        return np.stack([r * np.cos(polar[:, 0]), r * np.sin(polar[:, 0]), np.full(len(r), self.high)], 1)
+
+    def grid(self, around, across):
+        polar = np.stack(np.meshgrid(np.arange(around) * 2 * math.pi / around, np.linspace(self.inner, self.outer, across), indexing='ij'), -1).reshape(-1, 2)
+        return polar, math.hypot(math.pi * self.outer / around, (self.outer - self.inner) / (across - 1) / 2)
+
+    def gap(self, position, turn, centres, axes, frames_of):
+        """(gap, index of the sample). ``frames_of(indices)``: the posed cubes, asked only for the near ones."""
+        rough = np.linalg.norm((np.abs((self.points(self.coarse) @ turn.T + position)[:, None] - centres[None]) @ axes - HALF).clip(0), axis=-1).min(0)
+        if rough.min() > 1.:
+            return float(rough.min()), int(rough.argmin())
+        near = np.flatnonzero(rough <= rough.min() + self.slack + .1)       # 0.1: what a sample's own stretch may add
+        frames = frames_of(near)
+        d = cube_distance(self.points(self.middle) @ turn.T + position, centres[near], frames)
+        if d.min() <= 0.:
+            return 0., int(near[d.min(0).argmin()])
+        maybe = np.flatnonzero(d.min(0) <= d.min() + self.close)
+        some = np.flatnonzero(d[:, maybe].min(1) <= d.min() + self.close)
+        d = cube_distance(self.points((self.middle[some][:, None] + self.fine[None]).reshape(-1, 2)) @ turn.T + position, centres[near[maybe]], frames[maybe]).min(0)
+        return float(d.min()), int(near[maybe[d.argmin()]])
 
 
 class Observer:
@@ -1097,7 +1185,7 @@ class Observer:
         self.changes, self.mixed, self.pieces = [], [], {}
         self.known, self.axes = set(), np.linalg.qr(anatomy.axes)[0]
         self.tool = {k: Tool(t['toolShape'], [0, 0, 0], [0, 0, 0, 1]) for k, t in anatomy.tools.items()}
-        self.face = {k: annulus(t) for k, t in self.tool.items() if t.tube}
+        self.face = {k: Face(t) for k, t in self.tool.items() if k == 'cusa'}
         (self.folder / 'states').mkdir(parents=True, exist_ok=True)
 
     def keep(self, world, tick):
@@ -1223,43 +1311,65 @@ class Observer:
         at = (self.pieces[body] - np.asarray(known['restCentre'])) @ matrix(s['quaternion']).T + np.asarray(s['position'])
         return int((self.a.outside(at) == 1).all())
 
+    def touching(self, world, i, hand, tool):
+        """{(cell, sub): N} that the working face of hand ``i`` presses on tissue with: rows of the engine's contact that carry a
+        force, of the tool in the hand and not one left in place, at the face. None when the engine gives no force by row."""
+        if world.contact is None or world.soft is None:
+            return {}
+        rows, force = world.contact.row_origins(0), world.soft.report(world.soft.regions[0])['contactForces']
+        if len(rows) != len(force):
+            return None if rows else {}
+        out, at = {}, world.contact.row_sources(0)['world']
+        local = (at - np.asarray(hand['position'])) @ matrix(hand['quaternion']) if len(rows) else at
+        for (slot, placed, c, b, _), n, q in zip(rows, force, local):
+            if slot == i and not placed and n > 0 and q[2] >= tool.tube[1] - 1.:
+                out[int(c), int(b)] = out.get((int(c), int(b)), 0.) + float(n)
+        return out
+
     def row(self, world, tick, hands, driven):
         out = {k: [] for k in COLUMNS if k not in ('tick', 'suction')}
-        touching = {}
-        for slot, _placed, cell, sub, _ in (world.contact.row_origins(0) if world.contact is not None else ()):
-            touching.setdefault(int(slot), set()).add((int(cell), int(sub)))
+        self.fixed = getattr(self, 'fixed', {})
         for name, t in self.a.targets.items():
             live = np.flatnonzero(self.present[name])
-            if len(live):
-                owner = np.fromiter((world.grid.owner(int(c)) for c in t.cells), np.int64, len(t.cells))[t.row[live]]
-                self.fixed = getattr(self, 'fixed', {})
-                self.fixed[name] = live[owner == 0]
-                self.where[name][live] = t.rest[live] + np.asarray(world.soft.displacement_at('brain', t.rest[live])) if world.soft is not None else t.rest[live]
-            else:
-                self.fixed = getattr(self, 'fixed', {})
-                self.fixed[name] = live
+            self.fixed[name] = live[self.owner[self.a.slot[t.cell[live]]] == 0]
+            self.where[name][live] = t.rest[live] + np.asarray(world.soft.displacement_at('brain', t.rest[live])) if world.soft is not None and len(live) else t.rest[live]
         for i, h in enumerate(hands):
-            soft = world.contact.hand(h['slot'])['softForceN'] if world.contact is not None else (np.nan,) * 3
+            c = world.contact.hand(h['slot']) if world.contact is not None else {}
             held = h.get('holding') or ''
-            out['position'].append(h['position']); out['quaternion'].append(h['quaternion']); out['command'].append(h['commandPosition'])
+            out['position'].append(h['position']); out['quaternion'].append(h['quaternion'])
+            out['command'].append(h['commandPosition']); out['commandTurn'].append(h['commandQuaternion'])
             out['inserted'].append(bool(h['inserted'])); out['active'].append(bool(h['active'] or h['slot'] in driven))
             out['instrument'].append(self.index(h['instrument'])); out['holding'].append(self.index(held)); out['heldBody'].append(int(h.get('heldBody') or 0))
             out['heldOutside'].append(self.outside(world, int(h.get('heldBody') or 0)))
-            out['softN'].append(soft); out['stopN'].append(h['stopForceN']); out['stiffN'].append(h.get('stiffForceN', np.nan))
+            out['softN'].append(c.get('softForceN', (np.nan,) * 3)); out['contactN'].append(c.get('forceN', (np.nan,) * 3))
+            out['stopN'].append(h['stopForceN']); out['stiffN'].append(h.get('stiffForceN', np.nan))
             out['stopBodies'].append(h.get('stopBodies', (-1,) * 4)); out['removed'].append(int(h['removedSubSamples']))
-            gaps, samples, touches = [], [], []
-            face = self.face.get(h['instrument']) if h['inserted'] else None
-            mine = touching.get(i, ())
+            gaps, samples, forces, depths = [], [], [], []
+            face, tool = (self.face.get(h['instrument']), self.tool.get(h['instrument'])) if h['inserted'] else (None, None)
+            touched = {}
             for name, t in self.a.targets.items():
-                gap, sample = np.nan, -1
-                live = self.fixed[name]
-                if face is not None and len(live) and np.linalg.norm(np.asarray(h['position']) - t.point) < 25.:
-                    gap, k = box_gap(face @ matrix(h['quaternion']).T + np.asarray(h['position']), self.where[name][live], self.axes)
+                gap, sample, force, depth, live = np.nan, -1, np.nan, np.nan, self.fixed[name]
+                if face is not None and len(live):
+                    turn, at = matrix(h['quaternion']), np.asarray(h['position'], float)
+                    gap, k = face.gap(at, turn, self.where[name][live], self.axes, lambda some, t=t, live=live: self.frames(world, t.rest[live[some]]))
                     sample = int(live[k])
-                gaps.append(gap); samples.append(sample)
-                touches.append(sum((c, s) in mine for c, s in zip(t.cell[live].tolist(), t.sub[live].tolist())) if mine else 0)
-            out['gap'].append(gaps); out['gapSample'].append(samples); out['touches'].append(touches)
+                    if gap <= .5:
+                        touched = touched if touched or touched is None else self.touching(world, i, h, tool)
+                        force = np.nan if touched is None else sum(touched.get(x, 0.) for x in zip(t.cell[live].tolist(), t.sub[live].tolist()))
+                        depth = float(tool.gap((self.where[name][live] - at) @ turn).min())
+                gaps.append(gap); samples.append(sample); forces.append(force); depths.append(depth)
+            out['gap'].append(gaps); out['gapSample'].append(samples); out['touchN'].append(forces); out['centreGap'].append(depths)
         out['tick'], out['suction'] = tick, self.suction
+        return out
+
+    def frames(self, world, rest):
+        """The posed cube of each sample at ``rest``: how its three edges lie now, by the displacement across it."""
+        out = np.repeat(self.axes[None], len(rest), 0)
+        if world.soft is not None and len(rest):
+            step = .9 * HALF
+            for k in range(3):
+                e = step * self.axes[:, k]
+                out[:, :, k] += (np.asarray(world.soft.displacement_at('brain', rest + e)) - np.asarray(world.soft.displacement_at('brain', rest - e))) / (2 * step)
         return out
 
     def index(self, name):
@@ -1474,6 +1584,32 @@ class Session:
                                 override=f"stiffness-{self.stress['stiffness']:g}" if self.stress else None)
         return found['world']
 
+    def grid(self, tick):
+        """(mask, owner) of every cell after ``tick``, from the trace's own list of changes."""
+        j = self.trace.journal
+        end = int(np.searchsorted(j['tick'], tick, side='right'))
+        if getattr(self, 'kept', None) is None or self.kept[0] > end:
+            self.kept = [0, self.trace.start['mask'].copy(), self.trace.start['owner'].copy()]
+        begin, mask, owner = self.kept
+        slot = self.a.slot[j['cell'][begin:end]]
+        mask[slot], owner[slot] = j['mask'][begin:end], j['owner'][begin:end]       # in order: the last change of a cell stands
+        self.kept[0] = end
+        return mask, owner
+
+    def attached(self, tick, keys):
+        """Which samples are in the grid, in no loose body and joined to the mass, after ``tick``."""
+        mask, owner = self.grid(tick)
+        slot, sub_ = self.a.slot[keys // 64], keys % 64
+        out = ((mask[slot] & BITS[sub_]) != 0) & (owner[slot] == 0)
+        if out.any():
+            if self.ledger.bonds is None:
+                self.ledger.bonds = Bonds(self.a, self.rest, {int(self.a.group[self.a.slot[t.cells[0]]]) for t in self.a.targets.values()})
+            if getattr(self, 'apart', (None,))[0] != self.kept[0]:
+                self.apart = self.kept[0], *self.ledger.bonds.loose(mask, owner)[:2]
+            loose = dict(zip(self.apart[1].tolist(), self.apart[2].tolist()))
+            out &= np.array([not loose.get(int(a), 0) >> int(b) & 1 for a, b in zip(slot, sub_)], bool)
+        return out
+
     def state(self, tick):
         if self.trace.meta['resets'] and tick >= self.trace.meta['resets'][0]:
             raise SystemExit(f'tick {tick} lies after a reset of the session at {self.trace.meta["resets"][0]}; nothing after a reset is scored')
@@ -1569,93 +1705,160 @@ def runs(flags):
     return list(zip(edges[::2], edges[1::2]))
 
 
-def feeds(session, target, first, last, line, powered=False):
-    """Every straight run of the aspirator toward a target in ticks [first, last]: progress, line, gap, reach, stop."""
-    c, trace_ = session.trace.columns, session.trace
-    lo, hi = trace_.at(first), trace_.at(last)
-    out = []
-    names = list(session.a.targets)
-    k = names.index(target.name)
-    line = unit(line)
+def orders(session, hand):
+    """What was asked of a hand: (tick it was applied at, tick it ended, goal), from the engine's log of the person's commands."""
+    slot, out, end = ('left', 'right')[hand], [], int(session.trace.columns['tick'][-1])
+    for revision, _, c in session.command['log']:
+        of = (c.get('goal') or c).get('slot')
+        if c['command'] in ('stop', 'reset', 'pause') or (c['command'] in ('setGoal', 'cancelGoal') and of in (slot, None)):
+            if out and out[-1][1] is None:
+                out[-1][1] = min(int(revision), end)
+            if c['command'] == 'setGoal':
+                out.append([int(revision), None, c['goal']])
+    if out and out[-1][1] is None:
+        out[-1][1] = end
+    return out
+
+
+def asked(session, hand, begin, goal):
+    """(the wanted displacement or velocity, whether a turn is wanted) of one order; (None, ...) when it is no movement."""
+    row = max(begin - 1, 0)
+    c = session.trace.columns
+    if goal['kind'] == 'steer':
+        turn = goal.get('angularDegPerSecond') or goal.get('angularVelocityDegPerSecond') or 0.
+        return np.asarray(goal.get('velocityMmPerSecond') or (0., 0., 0.), float), bool(np.any(np.asarray(turn, float) != 0))
+    if goal['kind'] == 'move':
+        pose = goal['pose']
+        turn = 2 * math.degrees(math.acos(min(1., abs(float(np.dot(unit(pose['quaternion']), unit(c['quaternion'][row, hand])))))))
+        return np.asarray(pose['position'], float) - c['position'][row, hand], turn > .5
+    return None, False
+
+
+def feeds(session, target, first, last, line):
+    """The unpowered attempts of the aspirator at a target in ticks (first, last].
+
+    One begins at the first order that sends it forward (within 45 degrees of the line to the target) and ends at an order that
+    sends it back or aside, at an exchange or release, at power, or with the window. An attempt that never moved counts."""
+    c, tools = session.trace.columns, np.array(session.trace.tools)
+    line, k, out = unit(line), list(session.a.targets).index(target.name), []
     for hand in (0, 1):
-        tool = np.array([trace_.tools[i] for i in c['instrument'][lo:hi + 1, hand]])
-        use = (tool == 'cusa') & c['inserted'][lo:hi + 1, hand] & (c['active'][lo:hi + 1, hand] == powered)
-        for a, b in runs(use):
-            a, b = a + lo, b + lo
-            p = c['position'][a:b, hand]
-            along = (p - target.point) @ line
-            top, begin, peak = along[0], None, 0
-            for i in range(1, b - a):
-                if begin is None:
-                    top = min(top, along[i])
-                    if along[i] - top > .25:
-                        begin, peak = int(np.flatnonzero(along[:i + 1] <= top + 1e-9)[-1]), i
-                elif along[i] > along[peak]:
-                    peak = i
-                if begin is not None and (along[peak] - along[i] > 1. or i == b - a - 1):
-                    out.append(feed(session, target, k, hand, a + begin, a + peak, a + i, line))
-                    begin, top = None, along[i]
+        cusa = (tools[c['instrument'][:, hand]] == 'cusa') & c['inserted'][:, hand]
+        begin, pushing, wanted = None, None, None
+
+        def close(end, why, hand=hand):
+            nonlocal begin
+            if begin is not None and end > begin:
+                out.append(feed(session, target, k, hand, begin, end, line, pushing, wanted, why))
+            begin = None
+        for start, stop, goal in orders(session, hand):
+            if start >= last or stop <= first:
+                continue
+            way, _ = asked(session, hand, start, goal)
+            size = 0. if way is None else float(np.linalg.norm(way))
+            start = max(start, first)
+            if way is None and goal['kind'] != 'apply':
+                close(start, goal['kind'])
+            elif goal['kind'] == 'apply' or goal.get('apply'):
+                close(start, 'power')
+            elif size > 1e-6:
+                if way @ line >= math.cos(math.radians(45)) * size:
+                    if begin is None and cusa[start] and not c['active'][start, hand]:
+                        begin, pushing, wanted = start, np.zeros(len(cusa), bool), way / size
+                    if begin is not None:
+                        pushing[start:min(stop, last)] = True
+                else:
+                    close(start, 'withdrawal' if way @ line < 0 else 'redirection')
+            if begin is not None:       # power or an exchange inside an order
+                other = np.flatnonzero(c['active'][begin:min(stop, last), hand] | ~cusa[begin:min(stop, last)])
+                if len(other):
+                    close(begin + int(other[0]), 'power' if c['active'][begin + int(other[0]), hand] else 'exchange')
+        close(last, 'end of the window')
     return sorted(out, key=lambda f: f['ticks'][0])
 
 
-def feed(session, target, k, hand, begin, peak, end, line):
-    c, trace_ = session.trace.columns, session.trace
-    span = slice(begin, end + 1)
+def feed(session, target, k, hand, begin, end, line, pushing, wanted, ended):
+    """One attempt over ticks (begin, end]: the line asked for and kept, reach on it and off it, and the stop."""
+    c, clock, span = session.trace.columns, session.clock, slice(begin, end)
     p, q = c['position'][span, hand], c['quaternion'][span, hand]
     axis = np.array([matrix(x)[:, 2] for x in q])
     angle = np.degrees(np.arccos(np.clip(axis @ line, -1, 1)))
     d = p - target.point
-    aside = np.linalg.norm(d - (d @ line)[:, None] * line, axis=1)
-    gap = c['gap'][span, hand, k]
-    known = np.isfinite(gap)
-    near = int(np.nanargmin(gap)) if known.any() else None
-    reached = [(x, y) for x, y in runs(known & (np.nan_to_num(gap, nan=9.) <= REACH_MM)) if y - x >= REACH_TICKS and c['touches'][span, hand, k][x:y].any()]
     along = d @ line
-    row = dict(hand=('left', 'right')[hand], ticks=[int(c['tick'][begin]), int(c['tick'][end])], advancedMm=float(along[peak - begin] - along[0]),
-               axisOffDeg=[float(angle.min()), float(angle.max())], asideMm=[float(aside.min()), float(aside.max())],
-               straight=bool(angle[:peak - begin + 1].max() <= 5. and aside[:peak - begin + 1].max() <= 1.),
-               shortOfPlaceMm=float(-along.max()), minGapMm=float(gap[near]) if near is not None else None,
-               minGapTick=int(c['tick'][begin + near]) if near is not None else None, reached=bool(reached),
-               reachedTick=int(c['tick'][begin + reached[0][0]]) if reached else None)
-    soft = np.linalg.norm(c['softN'][span, hand], axis=1)
-    push = np.nan_to_num(c['stopN'][span, hand]) + np.nan_to_num(c['stiffN'][span, hand]) + np.nan_to_num(soft)
-    ahead = ((c['command'][span, hand] - p) @ line) > .02
-    row['stop'] = None
-    for i in range(peak - begin, len(along) - 20):
-        window = slice(i, i + 20)
-        if np.ptp(along[window]) <= .25 and ((push[window] >= HOLD_N) | ahead[window]).all():
-            row['stop'] = stop_row(session, hand, begin + i, begin + i + 19, float(push[window].max()))
-            break
+    aside = np.linalg.norm(d - along[:, None] * line, axis=1)
+    on = (angle <= 5.) & (aside <= 1.)
+    gap = c['gap'][span, hand, k]
+    near = int(np.nanargmin(gap)) if np.isfinite(gap).any() else None
+    got = reach_runs(session, hand, k, begin, end)
+    straight = [r[2] for r in got if on[r[0] - begin:r[1] - begin].all()]
+    row = dict(hand=('left', 'right')[hand], ticks=[int(begin) + 1, int(end)], activeSeconds=float(clock.spent(begin, end).sum()), endedBy=ended,
+               askedOffLineDeg=float(math.degrees(math.acos(min(1., float(wanted @ line))))), advancedMm=float(max(along.max() - along[0], 0.)),
+               axisOffDeg=[float(angle.min()), float(angle.max())], asideMm=[float(aside.min()), float(aside.max())], aligned=bool(on[0]), straight=bool(on.all()),
+               shortOfPlaceMm=float(-along.max()), minGapMm=float(gap[near]) if near is not None else None, minGapTick=int(c['tick'][begin + near]) if near is not None else None,
+               reached=said(straight), reachedTick=next((int(c['tick'][r[0]]) for r in got if r[2]), None),
+               reachedOffTheLine=said(r[2] for r in got if not on[r[0] - begin:r[1] - begin].all()))
+    if not on[0]:
+        row.update(reached=None, reason='failed alignment: the tool was not on the line when the feed began, so reach on that line was not tried')
+    elif near is None:
+        row.update(reached=None, reason='no sample of the target was still attached')
+    row['stop'] = stop(session, hand, begin, end, along, line, pushing)
     return row
 
 
+def stop(session, hand, begin, end, along, line, pushing):
+    """The first half active second in which the tool was sent forward, gained no more than 0.25 mm and was pressed back all along."""
+    c, when = session.trace.columns, np.r_[0., np.cumsum(session.clock.spent(begin, end))]
+    back = -np.stack([c[f][begin:end, hand] @ line for f in ('contactN', 'softN')]).astype(float)
+    back = np.nan_to_num(back).max(0)       # one reaction at a time: the total may hold the soft one already
+    for i in range(end - begin):
+        j = int(np.searchsorted(when, when[i] + STOP_S - 1e-9))
+        if j > end - begin:
+            break
+        window = slice(i, j)
+        if pushing[begin + i:begin + j].all() and along[window].max() - along[i] <= .25 and (back[window] >= HOLD_N).all():
+            return stop_row(session, hand, begin + i, begin + j - 1, float(back[window].max()))
+    return None
+
+
 def stop_row(session, hand, a, b, force):
-    """What the engine says held a hand over rows a..b, and what the independent distance finds there."""
+    """What the engine says held a hand over rows a..b, and what the independent distance finds in the last of them. Where the
+    two do not name one part on one kind of thing the pair is UNKNOWN, and both answers stand."""
     from resectionlab.surgical_state_stream import STOP_BODIES
     c = session.trace.columns
-    codes = c['stopBodies'][a:b + 1, hand]
-    said = []
-    for k, what in enumerate(('tip on anatomy', 'shaft on anatomy', 'tip on instrument', 'shaft on instrument')):
-        values = codes[:, k][codes[:, k] > 0]
-        if len(values):
-            said.append(f'{what}: {STOP_BODIES[int(np.bincount(values).argmax())]}')
+    codes, ends = c['stopBodies'][a:b + 1, hand], ('tip', 'shaft', 'tip', 'shaft')
+    seen = {f'{ends[k]} on {STOP_BODIES[int(v)]}': int((codes[:, k] == v).sum()) for k in range(4) for v in np.unique(codes[:, k]) if v > 0}
+    last = [(ends[k], STOP_BODIES[int(v)]) for k, v in enumerate(codes[-1]) if v > 0]
     tick = int(c['tick'][b])
     state = session.state(tick)
     tool = next((t for t in state.instruments if t.slot == ('left', 'right')[hand]), None)
-    found = solid_contacts(state, tool) if tool else {}
-    return dict(tick=tick, forceN=force, stiffForceN=float(np.nanmax(c['stiffN'][a:b + 1, hand])) if np.isfinite(c['stiffN'][a:b + 1, hand]).any() else None,
-                engine=said or None, **checked(found))
+    row = checked(solid_contacts(state, tool) if tool else {})
+    stiff = c['stiffN'][b, hand]
+    agree = not last and not (row['limiting'] and row['limitingIsStiff']) or bool(last) and any(same_thing(part, what, t) for part, what in last for t in row['touching'])
+    return dict(fromTick=int(c['tick'][a]), tick=tick, opposingN=force, stiffForceN=float(stiff) if np.isfinite(stiff) else None, engineTicks=seen, engineAtTick=[f'{p} on {w}' for p, w in last],
+                **{**row, 'limiting': row['limiting'] if agree else 'UNKNOWN: the engine and the distance name different things', 'nearestByDistance': row['limiting']})
+
+
+def same_thing(part, what, contact):
+    """Whether the engine's stop (part, body) and one touching row of ``checked`` are one contact. The engine's tip is the first
+    millimetres of the tool, so its parts are compared as working end or not only where the names differ."""
+    names = dict(bone=('Bone', 'Skull', 'Diploe'), dura=('Dura',), foldedDura=('folded Dura',), foldedScalp=('folded Scalp', 'folded Subcutaneous', 'folded Other'), vein=('Vein',), artery=('Artery',),
+                 vessel=('Vessel',), scalp=('Scalp', 'Subcutaneous', 'Other head'), looseBody=('loose',), tissue=('Cerebral', 'Deep', 'Cerebellum', 'Brainstem', 'Tumour'))
+    of = contact['what']
+    if what in ('otherInstrument', 'placedInstrument'):
+        return of.split()[0] in contact['tools'] and part == contact['part']
+    return any(of.startswith(n) for n in names.get(what, ())) and (part == contact['part'] or {part, contact['part']} == {'shaft', 'handle'})
 
 
 def checked(found, soft=('Cerebral cortex', 'Cerebral white matter', 'Deep gray matter', 'Cerebellum', 'Brainstem', 'Tumour rim')):
     """``solid_contacts`` as rows, nearest first, and the pair that limits the tool: the nearest thing it touches among
-    what does not give way (bone, dura, vessels, scalp, another tool), or else the nearest tissue it touches."""
-    rows = [dict(what=w, part=p, gapMm=g, centreGapMm=m, pointRasMm=[round(x, 2) for x in at], yields=w in soft)
-            for (w, p), (g, at, m) in sorted(found.items(), key=lambda x: (x[1][2], x[0]))]
+    what does not give way (bone, dura, vessels, scalp, another tool), or else the nearest tissue it touches. By distance
+    alone: near is not pressed, so a stop is named only together with the engine's force (``stop_row``)."""
+    rows = [dict(what=w, part=p, gapMm=g, pointRasMm=at, centreGapMm=m, centrePointRasMm=there, yields=w in soft)
+            for (w, p), (g, at, m, there) in sorted(found.items(), key=lambda x: (x[1][2], x[0]))]
     touching = [r for r in rows if r['centreGapMm'] <= TOUCH_MM]
     first = [r for r in touching if not r['yields']] or touching
     tied = [f"{r['part']} on {r['what']}" for r in first if r['centreGapMm'] - first[0]['centreGapMm'] < .05]
-    return dict(independent=rows[:12], limiting=('mixed: ' if len(tied) > 1 else '') + ', '.join(tied) if tied else None)
+    return dict(independent=rows[:12], limiting=('mixed: ' if len(tied) > 1 else '') + ', '.join(tied) if tied else None, limitingIsStiff=bool(first) and not first[0]['yields'],
+                touching=[dict(what=r['what'], part=r['part'], tools=('cusa', 'brain_retractor', 'frazier_suction')) for r in touching])
 
 
 def hold_rows(session):
@@ -1666,7 +1869,7 @@ def hold_rows(session):
         tool = np.array([trace_.tools[i] for i in c['instrument'][:, hand]])
         held = np.array([bool(trace_.tools[i]) for i in c['holding'][:, hand]]) & (tool == BLADE) & c['inserted'][:, hand]
         for a, b in runs(held):
-            if b - a < REACH_TICKS:
+            if session.clock.spent(a, b).sum() < REACH_S - 1e-9:
                 continue
             entry = a
             while entry > 0 and tool[entry - 1] == BLADE and c['inserted'][entry - 1, hand]:
@@ -1710,7 +1913,7 @@ def room(session, target, view, first, last, held):
         other = 1 - hand
         cutter = (tools[c['instrument'][span, hand]] == 'cusa') & c['inserted'][span, hand]
         reach = np.nan_to_num(c['gap'][span, hand, k], nan=9.) <= REACH_MM
-        touch = c['touches'][span, hand, k] > 0
+        touch = np.nan_to_num(c['touchN'][span, hand, k]) > 0
         free = np.nan_to_num(c['stopN'][span, hand]) == 0
         blade = (tools[c['instrument'][span, other]] == BLADE) & c['inserted'][span, other] & (tools[c['holding'][span, other]] != '')
         load = np.linalg.norm(c['softN'][span, other], axis=1) >= HOLD_N
@@ -2065,21 +2268,49 @@ def paired_work(session, target, first, last):
     return dict(live=any(o['live'] for o in out), bouts=out)
 
 
+def reach_runs(session, hand, k, first, last):
+    """Runs of rows in (first, last] in which the working face lay within 0.25 mm of a target sample still attached, for 0.25
+    active seconds: (from, to, verdict). True: the engine shows the face pressing on the target in every one of them and the
+    tool did not run past it. None: near, but that is not shown, so it is not known. A sample that had come loose does not count."""
+    c, spent = session.trace.columns, session.clock.spent(first, last)
+    span = slice(first, last)
+    gap = np.nan_to_num(c['gap'][span, hand, k], nan=9.)
+    good = (gap <= REACH_MM) & (np.nan_to_num(c['touchN'][span, hand, k]) > 0) & (np.nan_to_num(c['centreGap'][span, hand, k], nan=-9.) >= -TOUCH_MM)
+    out = []
+    for flags, says in ((good, True), (gap <= REACH_MM, None)):
+        for a, b in runs(flags):
+            if spent[a:b].sum() < REACH_S - 1e-9 or (says is None and any(x < first + b and y > first + a for x, y, _ in out)):
+                continue
+            target = list(session.a.targets.values())[k]
+            for i in sorted({a, (a + b) // 2, b - 1}):
+                sample = int(c['gapSample'][first + i, hand, k])
+                if not session.attached(int(c['tick'][first + i]), target.key[[sample]])[0]:
+                    break
+            else:
+                out.append((first + a, first + b, says))
+    return sorted(out)
+
+
+def said(verdicts):
+    """True if one is, None if any is unknown, else False."""
+    verdicts = list(verdicts)
+    return True if any(v is True for v in verdicts) else None if any(v is None for v in verdicts) else False
+
+
 def reach_summary(session, first, last):
-    c, trace_ = session.trace.columns, session.trace
-    lo, hi = trace_.at(first), trace_.at(last)
+    c = session.trace.columns
     out = {}
     for k, name in enumerate(session.a.targets):
-        gap = c['gap'][lo:hi + 1, :, k]
+        gap = c['gap'][first:last, :, k]
         if not np.isfinite(gap).any():
-            out[name] = dict(minGapMm=None, reached=False, reason='the aspirator was never within 25 mm')
+            out[name] = dict(minGapMm=None, reached=None, reason='no aspirator was in the head while any of it was attached')
             continue
         i, hand = np.unravel_index(np.nanargmin(gap), gap.shape)
-        held = [(x, y, h) for h in (0, 1) for x, y in runs(np.nan_to_num(gap[:, h], nan=9.) <= REACH_MM)
-                if y - x >= REACH_TICKS and c['touches'][lo:hi + 1, h, k][x:y].any()]
-        first_run = min(held, default=None)
-        out[name] = dict(minGapMm=float(gap[i, hand]), tick=int(c['tick'][lo + i]), reached=bool(held), secondsWithinReach=float((np.nan_to_num(gap, nan=9.) <= REACH_MM).any(1).sum() / 40.),
-                         firstReachedTick=int(c['tick'][lo + first_run[0]]) if first_run else None)
+        held = sorted(r for h in (0, 1) for r in reach_runs(session, h, k, first, last))
+        out[name] = dict(minGapMm=float(gap[i, hand]), tick=int(c['tick'][first + i]), reached=said(r[2] for r in held),
+                         secondsReached=float(sum(session.clock.spent(a, b).sum() for a, b, v in held if v)),
+                         secondsNearButNoContactShown=float(sum(session.clock.spent(a, b).sum() for a, b, v in held if v is None)),
+                         firstReachedTick=next((int(c['tick'][a]) for a, _, v in held if v), None), gapErrorMm=.01)
     return out
 
 
@@ -2326,12 +2557,12 @@ def shifted_band(state, tool, band, shift, reach=1.5):
     middle = tool.gap(tool.local(points))
     close = middle <= reach + 2 * HALF
     points, middle = points[close], middle[close]
-    gaps, z = cube_gaps(tool, points, a.axes)
+    gaps, parts = cube_gaps(tool, points, np.linalg.qr(a.axes)[0])
     for part in ('tip', 'shaft', 'handle'):
-        here = np.flatnonzero((part_of(z) == part) & (gaps <= reach))
+        here = np.flatnonzero((parts == part) & (gaps <= reach))
         if len(here):
-            i = here[gaps[here].argmin()]
-            found[(a.names[band] + ' (estimated band)', part)] = (float(gaps[i]), points[i].tolist(), float(middle[here].min()))
+            i, j = here[gaps[here].argmin()], here[middle[here].argmin()]
+            found[(a.names[band] + ' (estimated band)', part)] = (float(gaps[i]), points[i].tolist(), float(middle[j]), points[j].tolist())
     return found
 
 

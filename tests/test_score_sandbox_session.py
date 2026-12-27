@@ -20,8 +20,8 @@ import score_sandbox_session as S  # noqa: E402
 
 FULL = np.uint64(0xFFFFFFFFFFFFFFFF)
 CUSA = {'id': 'cusa', 'toolShape': {
-    'parts': [{'a0': [0, 0, -40], 'a1': [0, 0, 0], 'b0': [0, 0, -12], 'b1': [0, 0, 0], 'radius': 1.},
-              {'a0': [0, 0, -1], 'a1': [0, 0, 0], 'b0': [0, 0, -1], 'b1': [0, 0, 0], 'radius': 1.}],
+    'parts': [{'a0': [0, 0, -40], 'a1': [0, 0, 0], 'b0': [0, 0, -12], 'b1': [0, 0, 0], 'radius': 1., 'role': 'shaft'},
+              {'a0': [0, 0, -1], 'a1': [0, 0, 0], 'b0': [0, 0, -1], 'b1': [0, 0, 0], 'radius': 1., 'role': 'working'}],
     'flatTube': {'start': [0, 0, -12], 'end': [0, 0, 0], 'innerRadius': .785, 'outerRadius': 1.}}}
 DOWN = [1., 0., 0., 0.]
 NAMES = {1: 'Skin', 4: 'Bone', 6: 'Dura', 7: 'Cerebral cortex', 12: 'Tumour rim', 13: 'Vein'}
@@ -301,7 +301,8 @@ def ticks_of(n, tools, **columns):
     """A session of ``n`` ticks at rest: what the per-tick scores read, with some columns replaced."""
     c = dict(tick=np.arange(1, n + 1), position=np.zeros((n, 2, 3)), quaternion=np.tile(DOWN, (n, 2, 1)), inserted=np.ones((n, 2), bool), active=np.zeros((n, 2), bool),
              instrument=np.tile([tools.index(S.BLADE), tools.index('cusa')], (n, 1)), holding=np.zeros((n, 2), int), softN=np.zeros((n, 2, 3)), stopN=np.zeros((n, 2)),
-             stiffN=np.full((n, 2), np.nan), stopBodies=np.zeros((n, 2, 4), int), gap=np.full((n, 2, 1), np.nan), touches=np.zeros((n, 2, 1), int))
+             stiffN=np.full((n, 2), np.nan), stopBodies=np.zeros((n, 2, 4), int), contactN=np.zeros((n, 2, 3)), gap=np.full((n, 2, 1), np.nan),
+             gapSample=np.zeros((n, 2, 1), int), centreGap=np.full((n, 2, 1), .1), touchN=np.zeros((n, 2, 1)), commandTurn=np.tile(DOWN, (n, 2, 1)))
     c.update(columns)
     c.setdefault('command', c['position'])
     trace = S.Trace('.')
@@ -311,26 +312,94 @@ def ticks_of(n, tools, **columns):
     return SimpleNamespace(trace=trace, ledger=S.Ledger(), clock=clock, a=SimpleNamespace(targets={'M': target})), target
 
 
+def order(tick, velocity=None, **goal):
+    goal = {'slot': 'right', 'kind': 'steer', **({'velocityMmPerSecond': velocity} if velocity is not None else {}), **goal}
+    return [tick, 0, {'command': 'setGoal', 'goal': goal}]
+
+
+def fed(monkeypatch, position, log, push=None, **columns):
+    """The feeds toward (0, 0, 0) down -z of an aspirator that went ``position`` under the orders ``log``; ``push`` N upward on it."""
+    n = len(position)
+    p, force = np.zeros((n, 2, 3)), np.zeros((n, 2, 3))
+    p[:, 1] = position
+    force[:, 1, 2] = 0. if push is None else push
+    session, m = ticks_of(n, ['', S.BLADE, 'cusa'], position=p, contactN=force, **columns)
+    session.command = {'log': log}
+    session.attached = lambda tick, keys: np.ones(len(keys), bool)
+    monkeypatch.setattr(S, 'stop_row', lambda _s, hand, a, b, force: dict(ticks=[a + 1, b + 1], opposingN=force))
+    return session, m, S.feeds(session, m, 0, n, [0, 0, -1])
+
+
 def test_a_feed_is_its_own_line_gap_and_stop(monkeypatch):
     n = 200
     z = np.interp(np.arange(n), [0, 20, 100, 199], [12., 12., 2., 2.])      # advances 10 mm in 2 s, then stands with a load
-    p = np.zeros((n, 2, 3))
-    p[:, 1, 2] = z
-    stop = np.zeros((n, 2))
-    stop[100:, 1] = .5
     gap = np.full((n, 2, 1), np.nan)
     gap[:, 1, 0] = z - 1.5
-    session, m = ticks_of(n, ['', S.BLADE, 'cusa'], position=p, stopN=stop, gap=gap)
-    monkeypatch.setattr(S, 'stop_row', lambda _s, hand, a, b, force: dict(ticks=[a + 1, b + 1], forceN=force))
-    got = S.feeds(session, m, 1, n, [0, 0, -1])
-    assert len(got) == 1 and got[0]['straight'] and got[0]['advancedMm'] == pytest.approx(10.) and not got[0]['reached']
-    assert got[0]['minGapMm'] == .5 and got[0]['shortOfPlaceMm'] == 2. and got[0]['stop']['forceN'] == .5
-    assert not S.feeds(session, m, 1, n, S.unit([.1, 0, -1]))[0]['straight']        # 5.7 degrees off the wanted line
-    session.trace.columns['gap'][:, 1, 0] -= .3
-    session.trace.columns['touches'][:, 1, 0] = 1
-    assert S.feeds(session, m, 1, n, [0, 0, -1])[0]['reached']
-    session.trace.columns['touches'][:] = 0
-    assert not S.feeds(session, m, 1, n, [0, 0, -1])[0]['reached']        # near, but the engine names no contact on it
+    down = [order(18, [0, 0, -5.])]
+    line = np.stack([0 * z, 0 * z, z], 1)
+    session, m, got = fed(monkeypatch, line, down, np.where(np.arange(n) >= 100, .5, 0.), gap=gap)
+    assert len(got) == 1 and got[0]['straight'] and got[0]['advancedMm'] == pytest.approx(10.) and got[0]['reached'] is False
+    assert got[0]['ticks'] == [19, n] and got[0]['minGapMm'] == .5 and got[0]['shortOfPlaceMm'] == 2.
+    assert got[0]['stop'] == dict(ticks=[101, 120], opposingN=.5)
+    tilted = S.feeds(session, m, 0, n, S.unit([.1, 0, -1]))[0]
+    assert not tilted['straight'] and tilted['reached'] is None and 'failed alignment' in tilted['reason']        # 5.7 degrees off the wanted line
+    c = session.trace.columns
+    c['gap'][:, 1, 0] -= .3
+    assert S.feeds(session, m, 0, n, [0, 0, -1])[0]['reached'] is None        # near, but the engine shows no force on it there
+    c['touchN'][:, 1, 0] = .01
+    assert S.feeds(session, m, 0, n, [0, 0, -1])[0]['reached'] is True
+    c['centreGap'][:, 1, 0] = -.3
+    assert S.feeds(session, m, 0, n, [0, 0, -1])[0]['reached'] is None        # run through it, not on it
+    c['centreGap'][:, 1, 0] = .1
+    session.attached = lambda tick, keys: np.zeros(len(keys), bool)
+    assert S.feeds(session, m, 0, n, [0, 0, -1])[0]['reached'] is False       # a piece that had come loose
+
+
+def test_a_feed_begins_with_its_order_and_a_blocked_or_a_free_one_is_told_apart(monkeypatch):
+    still, down = np.zeros((40, 3)) + [0, 0, 5.], [order(0, [0, 0, -5.])]
+    blocked = fed(monkeypatch, still, down, 1.)[2]
+    assert len(blocked) == 1 and blocked[0]['advancedMm'] == 0. and blocked[0]['stop']['ticks'] == [1, 20]       # never moved: still an attempt
+    assert fed(monkeypatch, still, down, 0.)[2][0]['stop'] is None                 # it lags its order, and nothing holds it
+    assert fed(monkeypatch, still, down, -1.)[2][0]['stop'] is None                # pulled on, not pressed back
+    assert fed(monkeypatch, still[:20], down, 1.)[2][0]['stop']                    # the last half second counts
+    assert fed(monkeypatch, still[:19], down, 1.)[2][0]['stop'] is None
+    let_go = [*down, [10, 0, {'command': 'cancelGoal', 'slot': 'right'}]]
+    assert fed(monkeypatch, still, let_go, 1.)[2][0]['stop'] is None               # not sent forward any more
+    for more, why in ((order(12, [0, 0, 5.]), 'withdrawal'), (order(12, [5., 0, 0]), 'redirection'), (order(12, [0, 0, -5.], apply=True), 'power'), (order(12, kind='exchange'), 'exchange')):
+        got = fed(monkeypatch, still, [*down, more], 1.)[2]
+        assert [f['ticks'] for f in got] == [[1, 12]] and got[0]['endedBy'] == why
+    assert not fed(monkeypatch, still, [order(0, [0, 0, 5.])], 1.)[2]
+    aside = still.copy()
+    aside[6:, 0] = 4.
+    near = dict(gap=np.full((40, 2, 1), .1), touchN=np.full((40, 2, 1), .01))
+    got = fed(monkeypatch, aside, down, 0., **near)[2][0]
+    assert not got['straight'] and got['reached'] is False and got['reachedOffTheLine'] is True        # touched it 4 mm off the line
+
+
+def test_the_gap_of_the_working_face_is_that_of_a_ring_and_a_posed_cube():
+    tool = S.Tool(CUSA['toolShape'], [0., 0., 0.], [0., 0., 0., 1.])
+    face, axes = S.Face(tool), np.eye(3)
+    same = lambda some: np.repeat(axes[None], len(some), 0)  # noqa: E731
+    turn = math.pi / 24         # between two of the coarse points
+    beside = np.array([[1.24 * math.cos(turn) + .125, 1.24 * math.sin(turn) + .125, 0.]])
+    assert face.gap(np.zeros(3), axes, beside, axes, same)[0] == pytest.approx(.24, abs=.005)
+    assert face.gap(np.zeros(3), axes, np.array([[0., 0., 0.]]), axes, same)[0] == pytest.approx(.785 - .125 * math.sqrt(2), abs=.005)      # the open mouth is not the face
+    assert face.gap(np.zeros(3), axes, np.array([[.9, 0., .425], [.9, 0., 40.]]), axes, same) == (pytest.approx(.3, abs=.005), 0)
+    longer = lambda some: np.repeat(np.diag([1., 1., 2.])[None], len(some), 0)  # noqa: E731
+    assert face.gap(np.zeros(3), axes, np.array([[.9, 0., .425]]), axes, longer)[0] == pytest.approx(.175, abs=.005)         # stretched toward it
+    assert face.gap(np.zeros(3), axes, np.array([[0., 0., 40.]]), axes, same)[0] == pytest.approx(39.88, abs=.05)            # far off is a number too
+
+
+def test_contacts_are_measured_from_the_declared_parts_to_the_cubes():
+    tool = S.Tool(CUSA['toolShape'], [0., 0., 0.], [0., 0., 0., 1.])
+    at = lambda *p, frames=np.eye(3): [v[0] for v in S.cube_gaps(tool, np.array([p]), frames)]  # noqa: E731
+    assert at(1.224, 0., -6.) == [pytest.approx(.099, abs=1e-3), 'shaft'] and at(1.224, 0., -.5)[1] == 'tip'
+    diagonal = S.matrix([0., 0., math.sin(math.pi / 8), math.cos(math.pi / 8)])
+    assert at(1.3, 0., -6., frames=diagonal)[0] == pytest.approx(.3 - .125 * math.sqrt(2), abs=1e-3)        # a loose piece turned 45 degrees
+    blade = S.Tool({'parts': [{'a0': [0, 0, -5], 'a1': [0, 0, 0], 'b0': [0, 0, 0], 'b1': [0, 0, 0], 'radius': .5, 'role': 'working', 'form': 'paddle-strip'},
+                              {'a0': [0, 0, -40], 'a1': [0, 0, 0], 'b0': [0, 0, -82], 'b1': [0, 0, 0], 'radius': .5, 'role': 'shaft', 'form': 'proximal-shank'},
+                              {'a0': [0, 0, -82], 'a1': [0, 0, 0], 'b0': [0, 0, -180], 'b1': [0, 0, 0], 'radius': 4., 'role': 'shaft', 'form': 'flat-handle'}]}, [0., 0., 0.], [0., 0., 0., 1.])
+    assert blade.part(np.array([[0., 1., -4.5], [0., 1., -60.], [0., 5., -120.]])).tolist() == ['tip', 'shaft', 'handle']
 
 
 def test_room_counts_directions_reached_beside_a_loaded_blade_and_paired_work_needs_both_hands():
@@ -342,7 +411,7 @@ def test_room_counts_directions_reached_beside_a_loaded_blade_and_paired_work_ne
     p[:, 0, 0], p[:, 1, 1] = np.linspace(0, 1, n), np.linspace(0, .8, n)
     soft = np.zeros((n, 2, 3))
     soft[:, 0, 0] = .01
-    session, m = ticks_of(n, ['', S.BLADE, 'cusa', 'tissue'], quaternion=q, position=p, softN=soft, gap=np.full((n, 2, 1), .1), touches=np.ones((n, 2, 1), int),
+    session, m = ticks_of(n, ['', S.BLADE, 'cusa', 'tissue'], quaternion=q, position=p, softN=soft, gap=np.full((n, 2, 1), .1), touchN=np.ones((n, 2, 1)),
                           holding=np.tile([3, 0], (n, 1)), active=np.tile([False, True], (n, 1)))
     look = S.View([0, 0, 0], [0, 0, -1], [0, 1, 0], 1., 1.)
     held = S.room(session, m, look, 1, n, True)
