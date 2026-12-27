@@ -53,8 +53,6 @@ evening of December 26 with outcomes 2, 3 and 4 unmet; a narrower goal follows. 
   worker. Its suites pass; every live run with it missed the 100 ms clock where one run without it passed, cause
   not settled; no Windows build, no independent review of its last part. The engine's wall therefore stays off by
   default, and after a scalp, bone or dura cut the page still goes back to its own wall.
-- `t1/` (`t1/HANDOFF.md`): the force of a shaft held by its turn should read UNKNOWN and reads a small number; a
-  tool stopped by a loose piece over bone names the bone.
 - `p1/stop-words.UNCHECKED.patch` (`p1/HANDOFF.md`): the card and tag reading what each tool touches from the
   engine's fields; written, never type-checked, tested or run.
 - `e1/nw/shader-draft.diff`: the first bone cut of a session stalls three times for 0.3 to 0.4 s while shader

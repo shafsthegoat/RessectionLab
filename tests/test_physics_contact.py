@@ -335,7 +335,7 @@ def test_a_moved_body_stops_a_tool_where_it_is_posed():
             asked(edge, p, DOWN)
         hand, short = asked(edge, beside, leaned(DOWN, .9, .05))
         assert hand['stiff'] and short > 20.        # the shaft stands on the edge, the hand's turn wound up against it
-        assert stopped(edge) == (None, 'bone')
+        assert stopped(edge) == (None, 'bone') and np.isnan(edge.hands()[1]['stiffForceN'])     # what a held turn presses with: UNKNOWN
         at, q, held = np.array(hand['position']), hand['quaternion'], edge.snapshot()
         about = (Rotation.from_quat(q) * Rotation.from_euler('z', 30., degrees=True)).as_quat()
         for goal in (leaned(q, 0., .4), leaned(q, 0., -.4), about):
@@ -696,6 +696,54 @@ def test_a_loose_piece_on_bone_is_named_and_is_no_stiff_contact():
         world.tick()
     hand = world.hands()[1]
     assert stopped(world) == ('looseBody', None) and hand['stopForceN'] > 1. and hand['stiffForceN'] == 0.
+
+
+@pytest.mark.parametrize('end, start, goal, centre, half', [
+    (0, (10., 10., 14.), (10., 10., 6.), (10., 10., 10.9), (1.5, 1.5, 1.)),      # the tip comes down on it, bone 2 mm below
+    (1, (-6., 10., 2.), (4., 10., 2.), (-1.6, 10., 8.), (1.5, 1.5, 1.5))],       # the shaft is drawn against it, bone behind it
+    ids=['tip', 'shaft'])
+def test_a_loose_piece_between_the_tool_and_bone_is_named_and_the_bone_is_not(end, start, goal, centre, half):
+    """The hand's lean reaches bone behind the piece on every tick; the tool stands on the piece."""
+    world, top = bone_world()
+    world.rigid.add(7, .002, np.diag([1e-3] * 3), [dict(kind='box', centre=[0, 0, 0], half=list(half), axes=np.eye(3).tolist())],
+                    position=list(centre), friction=.4)
+    place(world, 'right', start)
+    world.tick()
+    move(world, 'right', goal, speed=10.)
+    met = []
+    for _ in range(80):
+        world.tick()
+        met.append(stopped(world))
+    hand = world.hands()[1]
+    assert {m[end] for m in met} == {None, 'looseBody'} and {m[1 - end] for m in met} == {None}
+    assert met[-1][end] == 'looseBody' and hand['stopForceN'] > 1. and hand['stiffForceN'] == 0.
+    assert world.contact.hand('right')['deepestStiffMm'] == 0.
+
+
+def test_a_shaft_held_by_its_turn_reports_no_force_the_engine_does_not_resolve():
+    """The tip stands 8 mm below the edge of a bone block, the shaft beside it: drawn straight against the bone the force is the hand's;
+    turned into it, only a torque holds it there, and its force on the bone is UNKNOWN until the turn is taken back."""
+    world, top = bone_world()
+    beside = np.array([-1.2, 10., top - 8.])
+    place(world, 'right', beside)
+    world.tick()
+    assert stopped(world) == (None, None)
+
+    def asked(p, q=DOWN, ticks=80):
+        world.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose(p, q), 'speedMmPerSecond': 15., 'angularDegPerSecond': 30.,
+                        'parameters': {'releasePush': 1.}})
+        for _ in range(ticks):
+            world.tick()
+        return world.hands()[1], world.contact.hand('right')
+
+    turned = (Rotation.from_euler('y', 20., degrees=True) * Rotation.from_quat(DOWN)).as_quat()
+    frame, hand = asked(beside, turned)
+    assert stopped(world) == (None, 'bone') and np.linalg.norm(hand['torqueNmm']) > 0.
+    assert np.isnan(frame['stiffForceN']) and frame['stopForceN'] < .5            # the spring's stretch: not the force on the bone
+    frame, hand = asked(hand['position'], hand['quaternion'])                     # taken back to where the shaft stands
+    assert frame['stiffForceN'] == pytest.approx(frame['stopForceN'], abs=1e-3)
+    frame, hand = asked(np.array(hand['position']) + [3., 0., 0.], hand['quaternion'])
+    assert stopped(world)[1] == 'bone' and frame['stiffForceN'] == pytest.approx(frame['stopForceN'], rel=1e-3) and frame['stiffForceN'] > 1.
 
 
 # --- archive, rules ------------------------------------------------------------------------------------------------

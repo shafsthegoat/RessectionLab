@@ -52,6 +52,7 @@
 
 namespace resectionlab::physics {
 
+class Grasp;
 class Soft;
 struct ContactRow;
 
@@ -118,6 +119,7 @@ constexpr double STOP_TIP_MM = 3.;    // met by the tip: within this of it along
 // What a hand's tool met in the last tick. A report, never state: no archive holds it and a restored world has none until it ticks.
 struct Stops {
     Ends tissue{}, tool{};            // the vessel, else the deepest stiff anatomy; the nearest other instrument
+    Pose swept;                       // where the sweep left the tool; a free piece can hold it short of there
     bool loose = false;               // a free piece pushed back or blocked it
     bool held = false;                // the sweep ended short of where the hand and the tissue balance
     bool still = false;               // it did not move
@@ -271,6 +273,7 @@ private:
     // Whether no sample lies deeper than ``allowed`` and the other tool is no closer than ``allowedTool`` (early exit).
     bool admissible(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
                     const std::vector<ToolSolid>* other, double allowed, double allowedTool) const;
+    void name_instruments(const std::array<std::vector<ToolSolid>, 2>& posed, const std::vector<ToolSolid>& parked, const Grasp* grasp);
     double admit_aperture(World&, int slot, double start, double target, HandContact&,
                           const std::vector<ToolSolid>* other, std::vector<Sample>& stiff);
     Pose sweep(const ToolShape& shape, double aperture, const Pose& from, const Pose& target, const Vec3& held,

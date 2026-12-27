@@ -124,6 +124,14 @@ double reach_of(const std::vector<ToolSolid>& solids, Vec3 origin) {
     return reach;
 }
 
+// The instruments left in the field, as obstacles.
+std::vector<ToolSolid> parked_solids(const Scene& scene, const Grasp* grasp) {
+    std::vector<ToolSolid> out;
+    if (grasp) for (const auto& p : grasp->placed()) if (!p.attached)
+        for (auto s : tool_solids(scene.instrument(p.instrument)->shape, p.pose, p.aperture)) { s.placed = true; out.push_back(s); }
+    return out;
+}
+
 double min_radius(const std::vector<ToolSolid>& solids) {
     double r = INF;
     for (const auto& s : solids) r = std::min(r, s.inner > 0. ? std::min(s.radius - s.inner, s.radius) : s.radius);
@@ -1727,12 +1735,7 @@ void Contact::after_hands(World& world, double dt) {
     timing_.followMs = now_ms() - tFollow;
     // The soft regions' active elements (after a re-declared box), for the stiff/soft classification.
     activeGids_.clear();
-    std::vector<ToolSolid> parked;
-    if (grasp) for (const auto& p : grasp->placed()) if (!p.attached) {
-        const auto solids = tool_solids(scene_->instrument(p.instrument)->shape, p.pose, p.aperture);
-        parked.insert(parked.end(), solids.begin(), solids.end());
-    }
-    for (auto& s : parked) s.placed = true;
+    const auto parked = parked_solids(*scene_, grasp);
     const bool tracking = hands_[0].tracking || hands_[1].tracking || !parked.empty();
     auto* rigid = world.find<Rigid>();
     if (soft && (tracking || (rigid && rigid->coupled() && !rigid->bodies().empty()))) {
@@ -1889,7 +1892,7 @@ void Contact::after_hands(World& world, double dt) {
         // of soft tissue, too. Do not store a deflected hand in air.
         // Mark this after the sweep so its stiff checks remain intact.
         unloading_[slot] |= projected;
-        c.actual = cur;
+        c.actual = c.stop.swept = cur;
         c.stop.held = !same(cur, target);
         c.apertureForceN = 0.;
         if (aperture != h.aperture(shape)) {
@@ -1958,17 +1961,7 @@ void Contact::after_hands(World& world, double dt) {
             posedSolids[slot] = tool_solids(shape,hands_[slot].actual,hands.hand[slot].aperture(shape));
         }
     }
-    // The instruments each tool stands against, loaded or not, where both hands ended (``c.tool`` is state and stays what the sweep found).
-    for (int slot : {LEFT, RIGHT}) {
-        const int other = 1 - slot;
-        if (!hands_[slot].tracking || (parked.empty() && !hands_[other].tracking)) continue;
-        auto obstacles = parked;
-        if (hands_[other].tracking) obstacles.insert(obstacles.end(), posedSolids[other].begin(), posedSolids[other].end());
-        const Probe rest = probe(posedSolids[slot], {}, &obstacles, &hands_[slot].actual);
-        auto& met = hands_[slot].stop.tool;
-        if (rest.toolGap < params_.stiffToleranceMm) met = rest.tool;
-        for (auto& m : met) if (m.kind == Met::Tool && grasp && grasp->attached(other)) m.kind = Met::PlacedTool;
-    }
+    name_instruments(posedSolids, parked, grasp);
     timing_.stiffMs = now_ms() - tStiff;
     // Soft rows of both hands, region by region (left rows first).
     const double tSoft = now_ms();
@@ -2026,11 +2019,39 @@ void Contact::after_hands(World& world, double dt) {
     timing_.ms = now_ms() - t0;
 }
 
+// The instruments each tool stands against, loaded or not, where both hands ended (``c.tool`` is state and stays what the sweep found).
+void Contact::name_instruments(const std::array<std::vector<ToolSolid>, 2>& posed, const std::vector<ToolSolid>& parked, const Grasp* grasp) {
+    for (int slot : {LEFT, RIGHT}) {
+        const int other = 1 - slot;
+        if (!hands_[slot].tracking || (parked.empty() && !hands_[other].tracking)) continue;
+        auto obstacles = parked;
+        if (hands_[other].tracking) obstacles.insert(obstacles.end(), posed[other].begin(), posed[other].end());
+        const Probe rest = probe(posed[slot], {}, &obstacles, &hands_[slot].actual);
+        auto& met = hands_[slot].stop.tool;
+        if (rest.toolGap < params_.stiffToleranceMm) met = rest.tool;
+        for (auto& m : met) if (m.kind == Met::Tool && grasp && grasp->attached(other)) m.kind = Met::PlacedTool;
+    }
+}
+
 void Contact::after_families(World& world, double) {
     const double t0 = now_ms();
     auto* soft = world.find<Soft>();
     const auto* grid = world.find<MaterialGrid>();
     const auto* grasp = world.find<Grasp>();
+    const auto* rigid = world.find<Rigid>();
+    // The sweep does not see free pieces. Where one stopped the tool short of the sweep's end (Rigid moved it back), what the sweep
+    // named was not reached: take the names where the tool stands.
+    std::array<std::vector<ToolSolid>, 2> posed;
+    std::array<bool, 2> back{};
+    for (int slot : {LEFT, RIGHT}) {
+        auto& c = hands_[slot];
+        if (!c.tracking) continue;
+        posed[slot] = tool_solids(world.tool_shape(slot), c.actual, world.hands().hand[slot].aperture(world.tool_shape(slot)));
+        if (!(back[slot] = rigid && c.stop.loose && !same(c.stop.swept, c.actual))) continue;
+        c.stop.tool = {};
+        c.stop.tissue = probe(posed[slot], stiff_samples(world, posed[slot], 0.), nullptr, &c.actual).tissue;
+    }
+    if (back[LEFT] || back[RIGHT]) name_instruments(posed, parked_solids(*scene_, grasp), grasp);
     std::array<Vec3, 2> force{}, torque{};
     std::array<std::uint32_t, 2> classes{0, 0};
     if (soft && grid)
@@ -2098,16 +2119,26 @@ void Contact::after_families(World& world, double) {
         // What the stiff contacts push with, together. Contact is a motion constraint without a force of its own: a tool that got where
         // hand and tissue balance is pushed by nothing else, and one held short of it AND still carries the rest of the balance on
         // them. In every other case (moving along, the tissue's push still changing, a free piece's, an edge's, jaws', a placing
-        // arm's share) the rest holds something else too and the force is UNKNOWN.
+        // arm's share) the rest holds something else too and the force is UNKNOWN. So it is where they hold a turn: the force that
+        // answers the hand's torque acts at a lever the engine does not solve for, and the spring's stretch does not contain it.
         auto& stop = c.stop;
         const auto named = [](const Ends& e) { return e[0].kind != Met::None || e[1].kind != Met::None; };
-        if (!named(stop.tissue) && !named(stop.tool)) {
-            stop.tissue[0].kind = stop.loose ? Met::Loose : c.limited ? Met::Limit : Met::None;
-            stop.forceN = 0.;
-        } else if (!stop.loose && !stop.uneven && !(grasp && grasp->attached(slot))) {
+        const bool stiff = named(stop.tissue) || named(stop.tool);
+        if (!stiff) stop.forceN = 0.;
+        else if (!stop.loose && !stop.uneven && !(grasp && grasp->attached(slot))) {
+            const bool turned = reach_of(posed[s], c.actual.position) * c.offsetAngle > STOP_STILL_MM;
             if (!stop.held) stop.forceN = 0.;
-            else if (stop.still && change <= STOP_STEADY_N) stop.forceN = norm(c.force + c.softForce);
+            else if (stop.still && !turned && change <= STOP_STEADY_N) stop.forceN = norm(c.force + c.softForce);
         }
+        if (stop.loose && rigid) {
+            std::array<bool, 2> at{};
+            const Vec3 axis = rotate(c.actual.quaternion, Vec3{0., 0., 1.});
+            for (const auto& j : rigid->impulses())
+                if (j.b == TOOL_OBSTACLE + static_cast<std::uint32_t>(slot)) at[dot(c.actual.position - j.point, axis) > STOP_TIP_MM] = true;
+            at[0] = at[0] || !at[1];
+            // The piece that stopped the tool goes before anatomy at the same end; one only pushed along does not.
+            for (int end : {0, 1}) if (at[end] && (back[s] || stop.tissue[end].kind == Met::None)) stop.tissue[end] = {0, Met::Loose};
+        } else if (!stiff && c.limited) stop.tissue[0].kind = Met::Limit;
     }
     timing_.reactionMs = now_ms() - t0;
     timing_.ms += timing_.reactionMs;
