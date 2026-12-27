@@ -340,8 +340,9 @@ CUTTING_PARAMETERS['dura']['bluntRevision'] = (2., ASSUMED + ': blunt pressure o
     'not opened. Check, not fitted: 25-27 G pencil-point needles open porcine dura at 0.66-1.0 N (Utsumi 2021, case A2b), '
     '3-8 MPa over the needle\'s section')
 CUTTING_PARAMETERS['scalp']['bluntRevision'] = (2., ASSUMED + ': as dura, at the scalp strength above')
-CUTTING_PARAMETERS['vessel']['bluntRevision'] = (2., ASSUMED + ': as dura, at the wall strength above; a vessel that a blunt '
-    'tool would crush or burst is recorded as overloaded and does not bleed (NOT MODELLED)')
+CUTTING_PARAMETERS['vessel']['bluntRevision'] = (2., ASSUMED + ': as dura, at the wall strength above. Overload is booked '
+    'only in soft regions (cutting.hpp 3), so on a vessel outside them, a stiff label, blunt load records nothing at any '
+    'force: crushing and bursting are NOT MODELLED, which is not evidence of safety')
 CUTTING_PARAMETERS['tumour'] = CUTTING_PARAMETERS['brain']
 CUTTING_PARAMETERS['membrane'] = CUTTING_PARAMETERS['dura']
 
