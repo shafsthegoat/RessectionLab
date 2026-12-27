@@ -98,6 +98,179 @@ def test_a_target_is_seen_only_through_a_hole_and_each_lattice_counts_its_face()
     assert hidden['visibleSamples'] == 0 and hidden['firstInDisk']['cusa'] == pytest.approx(1 / 9, abs=.01)
 
 
+def test_a_quad_ends_at_its_edges_and_a_ray_at_one_depth_with_two_says_so():
+    diamond = np.array([[[1., 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]]])
+
+    def meets(x, y):        # the ray half a step right of and above the middle
+        look = S.View([x - .5, y - .5, 0.], [0, 0, -1], [0, 1, 0], .5, .5)
+        return S.raster(look, diamond)[1].reshape(look.side, look.side)[2, 2] == 0
+    assert meets(.5, .5) and meets(.99, 0.) and meets(0., -1.) and not meets(.51, .5) and not meets(.6, .45)       # 2 % of slack had let the fourth in
+    look = S.View([0., 0., 0.], [0, 0, -1], [0, 1, 0], 1., .1)
+    square = np.array([[-.5, -.5, 0], [.5, -.5, 0], [.5, .5, 0], [-.5, .5, 0]])
+    two = np.stack([square + [.5, 0, 0], square - [.5, 0, 0]])
+    middle = look.n * look.side + look.n
+    for order in (slice(None), slice(None, None, -1)):        # the lower key owns the ray, in whatever order the faces come
+        keys = np.array([7, 9])[order]
+        _, face, ties = S.raster(look, two[order], keys)
+        assert keys[face[middle]] == 7 and sorted(keys[ties[1][ties[0] == middle]].tolist()) == [7, 9]
+    assert not (ties[0] == middle + 1).any()
+
+
+def folded(w, shifts):
+    """Cells of a flap (body 5) lie ``shifts`` from their place, as the start declares them."""
+    def moved_samples(grid, a, b, reach):
+        points, cells = [], []
+        for c, shift in sorted(shifts.items()):
+            for sub in range(64):
+                p = np.array(np.unravel_index(c, w.shape)) + S.OFFSET[sub] + shift
+                t = np.clip((p - a) @ np.subtract(b, a) / max(float(np.subtract(b, a) @ np.subtract(b, a)), 1e-12), 0, 1)
+                if int(grid.now[c]) >> sub & 1 and np.linalg.norm(p - a - t * np.subtract(b, a)) <= reach:
+                    points.append(p); cells.append(c)
+        return np.array(points).reshape(-1, 3), np.array(cells, np.int64)
+    w.contact = SimpleNamespace(moved_samples=moved_samples)
+    w.grid.owners.update(dict.fromkeys(shifts, 5))
+
+
+def test_a_folded_sample_hides_what_lies_behind_its_own_face_and_no_more():
+    labels = np.zeros((20, 20, 22), np.uint16)
+    labels[10, 10, 10] = labels[4, 4, 4] = 12
+    labels[2, 2, 14] = 1
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    w.shape, m, c = labels.shape, a.targets['M'], cell(labels, 2, 2, 14)
+    w.grid.now[c] = S.BITS[0]                      # one sample of skin, folded over the middle of the target's face
+    folded(w, {c: np.array([10., 10., 14.]) - a.rest(np.array([c]), [0])[0]})
+    state = S.State(w, a, {})
+    hits = S.Hits(state, S.Canvas(S.View(m.point, [0, 0, -1], [0, 1, 0], .25, .01), .5, 25.))
+    middle = hits.view.n * hits.view.side + hits.view.n
+    assert hits.what[middle] == hits.what[middle + 12] == 'folded Skin' and hits.label[middle] == -2
+    assert hits.what[middle + 14] == 'Tumour rim'                       # 0.14 mm aside: past the face's edge at 0.125
+    assert S.visibility(state, m, view(m), 3., S.Ledger())['firstInDisk']['folded Skin'] > 0
+    tool = S.Tool(CUSA['toolShape'], [11.2, 10., 12.], DOWN)
+    assert S.solid_contacts(state, tool)['folded Skin', 'shaft'][0] == pytest.approx(.075, abs=1e-6)      # to the cube's face, not a ball
+    folded(w, {c: [30., 0., 0.]})            # laid down again elsewhere: read again
+    assert S.State(w, a, {}).centre[a.slot[c]][0] == 32.
+    w.contact = None                         # nobody says where the flap is
+    lost = S.State(w, a, {})
+    unknown = S.visibility(lost, m, view(m), 3., S.Ledger())
+    assert lost.unplaced == 1 and not unknown['known'] and unknown['inSight'] is None and unknown['unknown']
+
+
+def test_a_target_carried_aside_is_followed_and_one_out_of_the_head_is_not_in_sight():
+    labels = np.zeros((75, 20, 22), np.uint16)
+    labels[:20] = head()
+    labels[:, :, 21] = 1          # skin over it all, cut away below
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    m, c = a.targets['M'], cell(labels, 10, 10, 10)
+    w.grid.owners[c] = 3
+    w.grid.now[np.flatnonzero(labels.ravel() == 1)] = 0
+    bodies = {3: {'restCentre': [10., 10., 10.]}}
+    w.poses[3] = dict(position=[30., 10., 10.], quaternion=[0., 0., 0., 1.])
+    far = S.visibility(S.State(w, a, bodies), m, view(m), 3., S.Ledger(), False)
+    assert far['visibleSamples'] == 16 and far['known'] and far['inSight'] is True and far['halfWidthMm'] >= 20.6
+    w.poses[3]['position'] = [60., 10., 10.]
+    gone = S.visibility(S.State(w, a, bodies), m, view(m), 3., S.Ledger(), False)
+    assert not gone['known'] and gone['inSight'] is None and 'aside' in gone['unknown'][0]
+    w.poses[3]['position'] = [10., 10., 30.]       # over the crown, in the grip: seen, but no longer in the head
+    w.tools, w.held = [('right', 'cusa', [10., 16., 60.], DOWN)], 3
+    lifted = S.visibility(S.State(w, a, bodies), m, view(m), 3., S.Ledger(), False)
+    assert lifted['visibleSamples'] == 0 and lifted['inSight'] is False and lifted['firstInDisk']['loose Tumour rim'] > 0
+
+
+def test_shares_are_of_the_rays_of_their_own_lattice_and_a_doubtful_edge_leaves_sight_open():
+    labels = head()
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    m = a.targets['M']
+    for k in (15, 14, 12, 11):
+        w.grid.now[cell(labels, 10, 10, k)] = 0
+    for sub in range(64):
+        if S.SUB[sub, 0] < 2:
+            w.grid.now[cell(labels, 10, 10, 11)] |= S.BITS[sub]
+    seen = S.visibility(S.State(w, a, {}), m, view(m), 3., S.Ledger())
+    assert len(seen['variants']) == 8
+    for row in (seen, *seen['variants'].values()):
+        assert row['firstInDisk']['Cerebral cortex'] == pytest.approx(row['cortexFirst'])        # 0.01715 against 0.01664 before
+        assert row['range']['cortexFirst'][0] <= row['cortexFirst'] <= row['range']['cortexFirst'][1]
+    assert seen['inSight'] is True and seen['range']['exposedMm2'][0] < seen['exposedMm2'] <= seen['range']['exposedMm2'][1]
+    w.grid.now[cell(labels, 10, 10, 11)] = FULL
+    slit = [s for s in range(64) if S.SUB[s, 0] == 1 and S.SUB[s, 1] == 1]       # a quarter-mm channel: some lattices miss its middle, none its face
+    for s in slit:
+        w.grid.now[cell(labels, 10, 10, 11)] &= ~S.BITS[s]
+    channel = S.visibility(S.State(w, a, {}), m, view(m), 3., S.Ledger())
+    assert channel['visibleSamples'] == 1 and channel['inSight'] is (True if channel['range']['visibleSamples'][0] else None)
+
+
+class Soft:
+    """The published tables of a soft region of 2 mm elements, one piece each, and the field they declare."""
+    regions = ['brain']
+
+    def __init__(self):
+        self.u = {}
+
+    def nodes(self, _):
+        corner = np.stack(np.meshgrid(*[[0, 1]] * 3, indexing='ij'), -1).reshape(-1, 3)
+        return dict(rest=np.concatenate([2. * (np.array(e) + corner) - .5 for e in self.u] or [np.zeros((0, 3))]), u=np.concatenate([*self.u.values(), np.zeros((0, 3))]))
+
+    def pieces(self, _):
+        return dict(nodes=np.arange(8 * len(self.u)).reshape(-1, 8), anchor=np.zeros(len(self.u)), samples=np.full(len(self.u), 512))
+
+    def displacement_at(self, _, points):
+        out = np.zeros_like(points)
+        q = (points + .5) / 2.
+        for e, u in self.u.items():
+            here = (np.floor(q) == e).all(1)
+            t = q[here] - e
+            for k, c in enumerate(itertools.product((0, 1), repeat=3)):
+                out[here] += np.prod(np.where(c, t, 1 - t), 1)[:, None] * u[k]
+        return out
+
+
+def test_a_view_carried_from_state_to_state_is_the_one_drawn_afresh():
+    """Cuts, elements that move and come to rest, a piece that breaks off and drifts, a flap: the same digits either way."""
+    rng, labels = np.random.default_rng(7), head()
+    labels[9:12, 9:12, 9:11] = 12
+    labels[2, 2, 14] = 1
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10), (10, 11, 10)])})
+    w.soft, w.shape, m, ledger, bodies, last, kept = Soft(), labels.shape, a.targets['M'], S.Ledger(), {3: {'restCentre': [9., 9., 10.]}}, None, {}
+    folded(w, {cell(labels, 2, 2, 14): [8., 7., 2.]})
+    follow = S.Canvas.follow
+    looks = {'down': view(m), 'aslant': lambda half, step: S.View(m.point, [.3, .1, -1], [0, 1, 0], half, step, name='aslant')}
+    for step in range(12):
+        for _ in range(rng.integers(0, 4)):
+            c = cell(labels, *rng.integers((8, 8, 9), (13, 13, 16)))
+            w.grid.now[c] &= np.uint64(rng.integers(0, 2 ** 63, dtype=np.uint64))
+        for _ in range(rng.integers(0, 3)):
+            w.soft.u[tuple(rng.integers((3, 3, 4), (7, 7, 7)).tolist())] = rng.normal(0, .3, (8, 3))
+        if step % 4 == 3 and w.soft.u:
+            w.soft.u.popitem()
+        if step >= 5:
+            w.grid.owners.update({cell(labels, 9, 9, k): 3 for k in (9, 10)})
+            w.poses[3] = dict(position=[9. + .2 * (step // 2), 9., 10.5], quaternion=[0., 0., math.sin(step // 2 / 9), math.cos(step // 2 / 9)])
+        w.tools = [('right', 'cusa', [10.5, 10., 12. + .3 * step], DOWN)]
+        state, fresh = S.State(w, a, bodies, step, last=last), S.State(w, a, bodies, step)
+        assert np.array_equal(state.centre, fresh.centre, equal_nan=True)
+        for look in looks.values():
+            assert S.visibility(state, m, look, 3., ledger, False, kept) == S.visibility(fresh, m, look, 3., ledger, False)
+        if last is not None:
+            touched = S.State(w, a, bodies, step, last=last).differs(last)
+            assert len(touched) < 150
+        last = state
+    assert len(kept) == 2
+    seen = []
+    S.Canvas.follow = lambda self, some: seen.append(1) or follow(self, some)
+    try:
+        S.visibility(S.State(w, a, bodies, 12, last=last), m, looks['down'], 3., ledger, False, kept)
+    finally:
+        S.Canvas.follow = follow
+    assert not seen            # nothing changed: no ray is followed again
+
+
+def test_superior_is_up_unless_the_view_runs_along_it():
+    m = SimpleNamespace(point=np.array([0., 0., 0.]))
+    steep = S.route_view(m, [.02, 0., 1.], 1., 1.)       # 1.1 degrees off superior: superior still tells up
+    assert np.allclose(steep.u, S.unit([-.02, 0., .0004]), atol=1e-6)
+    assert np.allclose(S.route_view(m, [0., 0., 1.], 1., 1.).u, [0., 1., 0.])
+
+
 def test_the_opening_is_measured_from_its_own_rim():
     labels = head()
     a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
@@ -578,9 +751,16 @@ def test_live_paired_work_needs_the_aspirator_a_hold_a_stay_on_the_target_an_exi
     assert S.paired_work(session, m, look, 0, 90)['live']                            # the blade was only turned, 8 degrees
 
 
-def test_newly_exposed_must_last_two_whole_seconds():
-    rows = [{'second': k, 'M': {'visibleSamples': v}} for k, v in ((59, 90), (60, 1), (61, 40), (62, 3), (63, 4), (181, 90))]
-    assert S.newly_exposed(rows, 'M') == 3 and S.newly_exposed(rows[:1], 'M') is None
+def test_newly_exposed_must_last_two_whole_seconds_and_leaves_none_out():
+    def rows(counts, **change):
+        return [{'second': k, 'M': {'route': dict(visibleSamples=v, known=True, range=dict(visibleSamples=[max(v - 2, 0), v + 1])) | (change.get(f's{k}') or {})}} for k, v in counts.items()]
+    counts = {**dict.fromkeys(range(59, 182), 0), 59: 90, 60: 1, 61: 40, 62: 3, 63: 4, 181: 90}
+    assert S.newly_exposed(rows(counts), 'M') == dict(samples=3, range=[1, 4])
+    short = {k: v for k, v in counts.items() if k != 100}
+    for broken in (rows(short), rows(counts, s100=dict(known=False))):       # before: the count, as if nothing were missing
+        lost = S.newly_exposed(broken, 'M')
+        assert lost['samples'] is None and lost['range'] is None and lost['seenAtLeast'] == 3
+    assert S.newly_exposed(rows({59: 90}), 'M')['seenAtLeast'] is None
 
 
 def clock_of(folder, times, paused=0., pauses=(), kind='native'):
@@ -611,9 +791,9 @@ def opened(monkeypatch, open_ticks, intact=True, lost=(), reviewed=True):
     labels = np.array([0, 6, 7])
     session.trace.journal, session.command = dict(tick=np.array([15]), cell=np.array([1])), {'episodeId': 'e'}
     session.a.labels, session.ledger = labels, S.Ledger([(t, 2 * 64, 'aspiratedOut', 'x') for t in lost])
-    session.provenance, session.state = lambda: {'intactStart': intact}, lambda tick: SimpleNamespace(tick=tick, world=None)
+    session.provenance, session.walk = lambda: {'intactStart': intact}, lambda ticks, see: [see(SimpleNamespace(tick=t, world=None)) for t in ticks]
     monkeypatch.setattr(S, 'State', lambda *_a, **_k: 'whole')
-    monkeypatch.setattr(S, 'in_sight', lambda state, *_: float(state.tick in open_ticks))
+    monkeypatch.setattr(S, 'in_sight', lambda *_: lambda state: float(state.tick in open_ticks))
     return S.check_t0(session, 60, [0, 0, -1], [0, 0, 0], dict(episodeId='e', t0Tick=60, frameSha256='f', reviewer='r') if reviewed else None)
 
 

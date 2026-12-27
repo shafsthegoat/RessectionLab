@@ -58,6 +58,7 @@ REACH_MM, REACH_S = .25, .25
 HOLD_N, STOP_S = .005, .5
 TOUCH_MM = .1                        # a tool this near a sample's centre is on it
 VIEW_H = .03125                     # the ray lattice; the protocol's 0.125 and 0.0625 mm lattices are subsets of it
+SCENE_MM, WIDEST_MM = 400., 40.      # how far up and down a line of sight matter is looked for; how far aside a target is followed
 BLADE = 'brain_retractor'
 
 
@@ -178,25 +179,37 @@ class Target:
 
 class State:
     """One posed state of a restored world: every sample where it is, by its tissue's displacement or its body's pose.
-    ``rest`` gives the head as it was imaged, whole and unmoved."""
+    ``rest`` gives the head as it was imaged, whole and unmoved. ``owner``: every cell's body, where a journal knows it.
+    ``last``: an earlier state of the same head; only what differs from it is placed again, to the same digit."""
 
-    def __init__(self, world, anatomy, bodies, tick=0, rest=False):
+    def __init__(self, world, anatomy, bodies, tick=0, rest=False, owner=None, last=None):
         self.world, self.a, self.bodies, self.tick = world, anatomy, bodies, int(tick)
         a, grid = anatomy, world.grid
         self.rest = rest
         self.mask = np.asarray((grid.rest_mask if rest else grid.mask)(a.cells), np.uint64)
-        self.owner = np.zeros(len(a.cells), np.int64) if rest else np.fromiter((grid.owner(int(c)) for c in a.cells), np.int64, len(a.cells))
+        if owner is not None and not rest:
+            self.owner = np.array(owner, np.int64)
+        else:
+            self.owner = np.zeros(len(a.cells), np.int64) if rest else np.fromiter((grid.owner(int(c)) for c in a.cells), np.int64, len(a.cells))
         self.slot = a.slot
         self.pose = {}
-        for b in np.unique(self.owner[self.mask != 0]):
-            if b and int(b) in bodies:
+        owned = np.unique(self.owner[(self.owner != 0) & (self.mask != 0)]).tolist()
+        for b in owned:
+            if b in bodies:
                 try:
                     s = world.rigid.state(int(b))
                     self.pose[int(b)] = (np.asarray(bodies[int(b)]['restCentre'], float), np.asarray(s['position'], float), matrix(s['quaternion']))
                 except Exception:       # the body left the world with its cells
                     pass
-        self.flaps = sorted(int(b) for b in np.unique(self.owner[self.mask != 0]) if b and int(b) not in self.pose)
-        self.centre = self.move(np.arange(len(a.cells)), a.centres)
+        self.flaps = sorted(b for b in owned if b not in self.pose)
+        self.fold = self.folded()
+        self.field = {} if rest or world.soft is None else self.fields()
+        if last is None or rest:
+            self.centre = self.move(np.arange(len(a.cells)), a.centres)
+        else:
+            changed = self.differs(last)
+            self.centre = last.centre.copy()
+            self.centre[changed] = self.move(changed, a.centres[changed])
         self.instruments = []
         if rest:
             return
@@ -208,9 +221,107 @@ class State:
         for p in (world.grasp.placed() if world.grasp is not None else ()):
             if p['attached'] and int(p['id']) not in held and p['instrument'] in a.tools:
                 self.instruments.append(Tool(a.tools[p['instrument']]['toolShape'], p['position'], p['quaternion'], p['jawOpeningMm'], 'placed', p['instrument']))
+        self.instruments += self.let_go()
+
+    @property
+    def unplaced(self):
+        """Cells that still hold matter whose place is not known: a view past them is not either."""
+        return int((~np.isfinite(self.centre[self.mask != 0]).all(1)).sum())
+
+    def let_go(self):
+        """The instruments a hand dropped: rigid bodies, posed at their centre of mass, which only the publication tells."""
+        fallen = self.world.rigid.instruments() if hasattr(self.world.rigid, 'instruments') else {}
+        if not fallen:
+            return []
+        import sys as modules
+        told = modules.modules[type(self.world).__module__].Publication()
+        self.world.publish(told, 0, True)
+        rows = next(d for d in told.take() if d['name'] == 'releasedInstrumentsV1')
+        out = []
+        for body, (_, opening, *middle) in zip(np.asarray(rows['keys']).tolist(), np.asarray(rows['rows'], float).reshape(-1, 5)):
+            pose, name = self.world.rigid.state(int(body)), fallen[int(body)]
+            tip = np.asarray(pose['position'], float) - matrix(pose['quaternion']) @ np.asarray(middle)
+            out.append(Tool(self.a.tools[name]['toolShape'], tip, pose['quaternion'], opening, 'dropped', name))
+        return out
+
+    def fields(self):
+        """{(soft region, side of its elements, element): everything that decides how matter in that element is moved}. An
+        element spans whole cells; matter of a region where it holds no piece has not moved."""
+        out = {}
+        for name in self.world.soft.regions:
+            node, piece = self.world.soft.nodes(name), self.world.soft.pieces(name)
+            corners = np.asarray(piece['nodes'], np.int64).reshape(-1, 8)
+            if not len(corners):
+                continue
+            place = np.asarray(node['rest'], float).reshape(-1, 3)[corners] @ self.a.inverse[:3, :3].T + self.a.inverse[:3, 3] + .5
+            low = place.min(1)
+            side = int(round(float(place[0].max(0)[0] - low[0][0])))
+            rows = np.concatenate([np.asarray(node['u'], float).reshape(-1, 3)[corners].reshape(-1, 24), np.asarray(piece['anchor'], float)[:, None],
+                                   np.asarray(piece['samples'], float)[:, None]], 1)
+            for e, row in zip(np.rint(low / side).astype(int).tolist(), rows):
+                key = (name, side, *e)
+                out[key] = out.get(key, b'') + row.tobytes()
+        return out
+
+    def differs(self, old):
+        """The cells whose matter is not where or what it was in ``old``: cut, in another body, in an element that has moved, in a
+        body that has moved."""
+        a = self.a
+        changed = (self.mask != old.mask) | (self.owner != old.owner)
+        moved = [k for k in self.field.keys() | old.field.keys() if self.field.get(k) != old.field.get(k)]
+        for side in {k[1] for k in moved}:
+            corner = side * np.array([k[2:] for k in moved if k[1] == side])
+            ijk = (corner[:, None] + np.stack(np.meshgrid(*[np.arange(side)] * 3, indexing='ij'), -1).reshape(-1, 3)).reshape(-1, 3)
+            ijk = ijk[((ijk >= 0) & (ijk < np.array(a.shape))).all(1)]
+            slots = a.slot[ijk @ a.strides]
+            changed[slots[slots >= 0]] = True
+        bodies = [b for b in self.pose.keys() | old.pose.keys()
+                  if (b in self.pose) != (b in old.pose) or any(not np.array_equal(x, y) for x, y in zip(self.pose[b], old.pose[b]))]
+        bodies += [b for b in self.flaps if self.fold is not old.fold]
+        if bodies:
+            changed |= np.isin(self.owner, bodies)
+        return np.flatnonzero(changed)
+
+    def beside(self, slots):
+        """``slots`` and the cells that share a face with them."""
+        a, out = self.a, [slots]
+        for axis, side in FACES:
+            inside = slots[(a.ijk[slots, axis] + side >= 0) & (a.ijk[slots, axis] + side < a.shape[axis])]
+            out.append(a.slot[a.cells[inside] + side * a.strides[axis]])
+        out = np.unique(np.concatenate(out))
+        return out[out >= 0]
+
+    def folded(self):
+        """How far each cell of a folded flap lies from its place in the image (cells, 3), NaN where nobody says. The engine
+        lays such a cell down whole, its samples keeping the grid's directions, and publishes where they are
+        (``contact.moved_samples``): these places are the engine's own, not an independent reading."""
+        a = self.a
+        here = (self.mask != 0) & np.isin(self.owner, self.flaps)
+        if not here.any() or self.world.contact is None:
+            return np.full((len(a.cells), 3), np.nan) if here.any() else None
+
+        def read(points, cells):
+            cells, first = np.unique(np.asarray(cells, np.int64), return_index=True)
+            slots = a.slot[cells]
+            sub_ = bits_of(np.asarray(self.world.grid.mask(cells), np.uint64)).argmax(1)       # samples come in the order of their bits
+            return slots, np.asarray(points, float).reshape(-1, 3)[first] - a.centres[slots] - a.offsets[sub_]
+        kept = getattr(a, 'fold', None)
+        fresh = kept is None or not np.isfinite(kept[here]).all()
+        for b in () if fresh else self.flaps:       # the flaps lie where the start laid them, unless a cell of each says otherwise
+            k = np.flatnonzero(here & (self.owner == b))[0]
+            at = tuple((a.centres[k] + kept[k]).tolist())
+            slots, shift = read(*self.world.contact.moved_samples(self.world.grid, at, at, .9))
+            fresh |= not (slots == k).any() or np.abs(shift[slots == k] - kept[k]).max() > 1e-9
+        if fresh:
+            kept = np.full((len(a.cells), 3), np.nan)
+            low, high = a.centres.min(0) - 200., a.centres.max(0) + 200.
+            slots, shift = read(*self.world.contact.moved_samples(self.world.grid, tuple(low.tolist()), tuple(high.tolist()), float(np.linalg.norm(high - low))))
+            kept[slots] = shift
+            a.fold = kept
+        return kept
 
     def move(self, slots, points):
-        """``points`` at rest, each of the cell at ``slots``, where they are now. NaN for a folded flap (see flap_points)."""
+        """``points`` at rest, each of the cell at ``slots``, where they are now. NaN where that is not known."""
         out = np.array(points, float)
         owner, region = self.owner[slots], self.a.region[self.a.labels[self.a.cells[slots]]]
         for k, (name, _) in enumerate(self.a.regions):
@@ -222,7 +333,8 @@ class State:
             if here.any():
                 out[here] = (points[here] - centre) @ turn.T + position
         if self.flaps:
-            out[np.isin(owner, self.flaps)] = np.nan
+            here = np.isin(owner, self.flaps)
+            out[here] = points[here] + self.fold[slots[here]]
         return out
 
     def frames(self, slots):
@@ -241,23 +353,24 @@ class State:
     def posed(self, slot, sub):
         return self.move(slot, self.a.centres[slot] + self.a.offsets[sub])
 
-    def near(self, a, b, reach, labels=None):
-        """Cells whose centre is within ``reach`` + a cell's half diagonal of the segment ``a`` to ``b``."""
+    def near(self, a, b, reach, labels=None, among=None):
+        """Cells whose centre is within ``reach`` + a cell's half diagonal of the segment ``a`` to ``b``; of ``among`` only."""
         a, b = np.asarray(a, float), np.asarray(b, float)
         axis = b - a
         box = reach + 1.
+        at = slice(None) if among is None else among
         with np.errstate(invalid='ignore'):
-            some = np.flatnonzero((self.mask != 0) & ((self.centre >= np.minimum(a, b) - box) & (self.centre <= np.maximum(a, b) + box)).all(1))
+            some = np.flatnonzero((self.mask[at] != 0) & ((self.centre[at] >= np.minimum(a, b) - box) & (self.centre[at] <= np.maximum(a, b) + box)).all(1))
+        some = some if among is None else among[some]
         t = np.clip((self.centre[some] - a) @ axis / max(axis @ axis, 1e-12), 0., 1.)
         some = some[np.linalg.norm(self.centre[some] - a - t[:, None] * axis, axis=1) <= reach + .87]
         return some if labels is None else some[np.isin(self.a.labels[self.a.cells[some]], labels)]
 
-    def flap_points(self, a, b, reach):
-        """(points, label) of the folded flaps' samples where the start declares them, near a segment."""
-        if not self.flaps or self.world.contact is None:
-            return np.zeros((0, 3)), np.zeros(0, int)
-        points, cells = self.world.contact.moved_samples(self.world.grid, tuple(map(float, a)), tuple(map(float, b)), float(reach))
-        return np.asarray(points, float).reshape(-1, 3), self.a.labels[np.asarray(cells, np.int64)].astype(int)
+    def names(self, slots):
+        """What the matter of each cell is: a tissue, loose with its body, or folded away with a flap."""
+        kind = np.array([self.a.names.get(k, '') for k in range(1 + max(self.a.names))], object)[self.a.labels[self.a.cells[slots]]]
+        owner = self.owner[slots]
+        return np.where(owner == 0, kind, np.where(np.isin(owner, self.flaps), 'folded ', 'loose ') + kind)
 
     # what is where ------------------------------------------------------------------------------------------------
     def partition(self, ledger):
@@ -635,7 +748,7 @@ def cube_gaps(tool, points, frames):
     return out, part
 
 
-def solid_contacts(state, tool, reach=1.5, relabel=None):
+def solid_contacts(state, tool, reach=1.5, without=None):
     """The nearest matter of each kind to each part of a posed tool: {(what, part): (gap, point, centre gap, its point)} in mm.
 
     ``gap`` is from the declared solid to the quarter-mm cubes of matter (negative inside) with the sample it was found at,
@@ -659,23 +772,13 @@ def solid_contacts(state, tool, reach=1.5, relabel=None):
         points = state.posed(slot, sub)
         g = tool.gap(tool.local(points))
         close = g <= reach + .25
-        slot, points = slot[close], points[close]
-        labels = a.labels[a.cells[slot]].astype(int)
-        if relabel is not None:
-            labels = relabel(slot, sub[close], labels)
-            keep = labels > 0
-            slot, points, labels = slot[keep], points[keep], labels[keep]
+        slot, points, names = slot[close], points[close], state.names(slot[close])
+        if without is not None:         # a tissue left out by its label
+            keep = a.labels[a.cells[slot]] != without
+            slot, points, names = slot[keep], points[keep], names[keep]
         if len(slot):
-            owner = state.owner[slot]
             best, parts = cube_gaps(tool, points, state.frames(slot))
-            names = np.array([f'{"loose " if o else ""}{a.names[l]}' for o, l in zip(owner, labels)])
-            take(names, points, best, parts, tool.gap(tool.local(points)))
-    points, labels = state.flap_points(*ends, reach + max(r for _, _, r in tool.parts))
-    if len(points):
-        q = tool.local(points)
-        g = tool.gap(q) - HALF      # a folded sample's turn is not published: a ball of its half width
-        names = np.array([f'folded {a.names[l]}' for l in labels])
-        take(names, points, g, tool.part(q), g + HALF)
+            take(names.astype(str), points, best, parts, tool.gap(tool.local(points)))
     for other in state.instruments:
         if other.slot == tool.slot and other.name == tool.name:
             continue
@@ -732,30 +835,48 @@ class View:
         if self.scale:
             d = ((x.ravel() + self.principal[0]) / self.scale)[:, None] * self.r + ((y.ravel() + self.principal[1]) / self.scale)[:, None] * self.u + self.f
             return np.broadcast_to(self.c, d.shape), d       # depth along f equals the ray parameter
-        return self.c + x.ravel()[:, None] * self.r + y.ravel()[:, None] * self.u - 400. * self.f, self.f
+        return self.c + x.ravel()[:, None] * self.r + y.ravel()[:, None] * self.u - SCENE_MM * self.f, self.f
 
 
 FACES = [(axis, side) for axis in range(3) for side in (-1, 1)]
 
 
-def raster(view, corners, depth_limit=np.inf):
-    """(depth, face) at each lattice point over quads ``corners`` (n, 4, 3); face -1 where nothing is met."""
-    x, y, z = view.project(corners.reshape(-1, 3))
-    x, y, z = (v.reshape(-1, 4) for v in (x, y, z))
+PAD_MM, TIE_MM = .005, 1e-6
+
+
+def boxes(view, corners):
+    """The quads ``corners`` in the lattice of ``view`` with their pad, and the box of lattice points each may meet, empty
+    (last before first) for one that meets none."""
+    x, y, z = (v.reshape(-1, 4) for v in view.project(corners.reshape(-1, 3)))
+    with np.errstate(invalid='ignore', divide='ignore'):
+        ok = np.isfinite(x).all(1) & np.isfinite(y).all(1) & (z.min(1) > (0. if view.scale else -np.inf))
+        pad = np.nan_to_num(PAD_MM / view.step * (view.scale / z.min(1) if view.scale else np.ones(len(z))), posinf=0.)
+        low = [np.ceil(v.min(1) - pad) for v in (x, y)]
+        high = [np.floor(v.max(1) + pad) for v in (x, y)]
+    ok &= (high[0] >= 0) & (high[1] >= 0) & (low[0] < view.side) & (low[1] < view.side)
+    box = [np.where(ok, np.nan_to_num(v, posinf=0., neginf=0.), other).astype(np.int64) for v, other in ((low[0], 0), (high[0], -1), (low[1], 0), (high[1], -1))]
+    return (x, y, z, pad), box
+
+
+def raster(view, corners, keys=None):
+    """(depth, face, ties) at each lattice point over the quads ``corners`` (n, 4, 3): the first quad each ray meets, -1 where
+    there is none.
+
+    A quad reaches ``PAD_MM`` past its edges, so that neighbours whose corners differ by rounding leave no crack. A ray that
+    meets quads at one depth takes the one it truly passes through, then the lowest of ``keys``. Every ray whose answer
+    hangs on that, or on the pad, is listed in ``ties`` with all it might meet: (ray, quad or -1 for nothing, depth)."""
+    keys = np.zeros(len(corners), np.int64) if keys is None else np.asarray(keys, np.int64)
+    (x, y, z, pad), (lo_x, hi_x, lo_y, hi_y) = boxes(view, corners)
     depth = np.full(view.side ** 2, np.inf)
     face = np.full(view.side ** 2, -1, np.int64)
-    with np.errstate(invalid='ignore'):
-        ok = np.isfinite(x).all(1) & np.isfinite(y).all(1) & (z.min(1) > (0. if view.scale else -np.inf)) & (z.min(1) < depth_limit)
-    lo_x, hi_x = np.ceil(x.min(1) - 1e-6), np.floor(x.max(1) + 1e-6)
-    lo_y, hi_y = np.ceil(y.min(1) - 1e-6), np.floor(y.max(1) + 1e-6)
-    ok &= (hi_x >= 0) & (hi_y >= 0) & (lo_x < view.side) & (lo_y < view.side) & (hi_x >= lo_x) & (hi_y >= lo_y)
-    ids = np.flatnonzero(ok)
+    none = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0)
+    ids = np.flatnonzero((hi_x >= lo_x) & (hi_y >= lo_y))
     if not len(ids):
-        return depth, face
-    lo_x, lo_y = lo_x[ids].astype(np.int64), lo_y[ids].astype(np.int64)
-    wide, high = hi_x[ids].astype(np.int64) - lo_x + 1, hi_y[ids].astype(np.int64) - lo_y + 1
-    x, y, z = x[ids], y[ids], z[ids]
-    pixels, depths, owners = [], [], []
+        return depth, face, none
+    lo_x, lo_y = lo_x[ids], lo_y[ids]
+    wide, high = hi_x[ids] - lo_x + 1, hi_y[ids] - lo_y + 1
+    x, y, z, pad = x[ids], y[ids], z[ids], pad[ids]
+    pixels, depths, owners, sure = [], [], [], []
     size = np.maximum(wide, high)
     for k in np.unique(np.minimum(size, 64)):
         sel = np.flatnonzero(np.minimum(size, 64) == k)
@@ -765,31 +886,51 @@ def raster(view, corners, depth_limit=np.inf):
                 px, py = lo_x[sel] + i, lo_y[sel] + j
                 keep = (i < wide[sel]) & (j < high[sel]) & (px >= 0) & (py >= 0) & (px < view.side) & (py < view.side)
                 s, px, py = sel[keep], px[keep], py[keep]
-                hit = np.full(len(s), np.inf)
+                hit, within = np.full(len(s), np.inf), np.zeros(len(s), bool)
                 for t in ((0, 1, 2), (0, 2, 3)):
-                    x0, y0, x1, y1, x2, y2 = x[s, t[0]], y[s, t[0]], x[s, t[1]], y[s, t[1]], x[s, t[2]], y[s, t[2]]
+                    (x0, x1, x2), (y0, y1, y2), (z0, z1, z2) = (v[s][:, t].T for v in (x, y, z))
                     area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
                     with np.errstate(divide='ignore', invalid='ignore'):
+                        # how far inside each edge the ray passes, in the lattice's unit
                         b = ((px - x0) * (y2 - y0) - (x2 - x0) * (py - y0)) / area
                         c = ((x1 - x0) * (py - y0) - (px - x0) * (y1 - y0)) / area
-                        zz = z[s, t[0]] + b * (z[s, t[1]] - z[s, t[0]]) + c * (z[s, t[2]] - z[s, t[0]])
-                        # a hair past the edge, so that neighbours whose corners differ by rounding leave no crack
-                        inside = (np.abs(area) > 1e-9) & (b >= -.02) & (c >= -.02) & (b + c <= 1.02)
-                    hit = np.where(inside & (zz < hit), zz, hit)
+                        side = np.abs(area)
+                        inside = np.minimum(np.minimum(b * side / np.hypot(x2 - x0, y2 - y0), c * side / np.hypot(x1 - x0, y1 - y0)),
+                                            (1 - b - c) * side / np.hypot(x2 - x1, y2 - y1))
+                        zz = np.clip(z0 + b * (z1 - z0) + c * (z2 - z0), np.minimum(np.minimum(z0, z1), z2), np.maximum(np.maximum(z0, z1), z2))
+                        good = (side > 1e-9) & (inside >= -pad[s])
+                    # the shared diagonal is no edge of the quad: either half answers for a ray on it
+                    within |= good & (inside >= -1e-9)
+                    hit = np.where(good & (zz < hit), zz, hit)
                 got = np.isfinite(hit)
-                pixels.append(py[got] * view.side + px[got]); depths.append(hit[got]); owners.append(ids[s[got]])
-    pixels, depths, owners = np.concatenate(pixels), np.concatenate(depths), np.concatenate(owners)
+                pixels.append(py[got] * view.side + px[got]); depths.append(hit[got]); owners.append(ids[s[got]]); sure.append(within[got])
+    pixels, depths, owners, sure = (np.concatenate(v) for v in (pixels, depths, owners, sure))
+    if not len(pixels):
+        return depth, face, none
+    through = np.full(view.side ** 2, np.inf)       # the first quad each ray truly passes through
+    np.minimum.at(through, pixels[sure], depths[sure])
     np.minimum.at(depth, pixels, depths)
-    first = depths <= depth[pixels]
-    face[pixels[first]] = owners[first]
-    return depth, face
+    first, solid = depths <= depth[pixels] + TIE_MM, sure & (depths <= through[pixels] + TIE_MM)
+    order = np.flatnonzero(first | solid)
+    order = order[np.lexsort((owners[order], keys[owners[order]], ~sure[order], ~first[order], pixels[order]))]
+    ray, at = np.unique(pixels[order], return_index=True)
+    chosen = order[at]
+    face[ray], depth[ray] = owners[chosen], depths[chosen]
+    # what else each ray might meet: whatever it truly passes at the first such depth, and what the pad alone put before it
+    likely = solid[order] | ~sure[chosen][np.searchsorted(ray, pixels[order])]
+    order = order[likely]
+    open_ = ray[~sure[chosen] & ~np.isfinite(through[ray])]
+    ties = np.r_[pixels[order], open_], np.r_[owners[order], np.full(len(open_), -1)], np.r_[depths[order], np.full(len(open_), np.inf)]
+    many = np.bincount(np.searchsorted(ray, ties[0]), minlength=len(ray))[np.searchsorted(ray, ties[0])] > 1
+    return depth, face, tuple(v[many] for v in ties)
 
 
 def surface(state, slots):
     """The faces that bound matter in the cells at ``slots``: corners where they are now, slot, sub, cut face or not.
 
-    A face shows where the sample beside it is gone, was never there, moves with another body or layer, or has come away
-    by more than 0.1 mm. ``cut`` faces look onto a sample that was there at the start."""
+    A face is drawn where the sample beside it is gone, was never there, moves with another body or layer, or has moved by
+    more otherwise than the pads of two faces cover (``raster``): no ray slips between two samples into the solid.
+    ``cut`` faces look onto a sample that was there at the start."""
     a = state.a
     slot, sub = state.samples(slots)
     if not len(slot):
@@ -809,10 +950,10 @@ def surface(state, slots):
         full = (there >= 0) & ((state.mask[there] & BITS[next_sub]) != 0)
         same = full & (group[there] == group[slot])
         open_ = ~same
-        moved = np.flatnonzero(same & (np.abs(shift).max(1) > .05))
+        moved = np.flatnonzero(same & (np.abs(shift).max(1) > PAD_MM))
         if len(moved):
             other = state.posed(there[moved], next_sub[moved]) - (a.centres[there[moved]] + a.offsets[next_sub[moved]])
-            open_[moved[np.linalg.norm(other - shift[moved], axis=1) > .1]] = True
+            open_[moved[np.linalg.norm(other - shift[moved], axis=1) > 2 * PAD_MM]] = True
         i = np.flatnonzero(open_)
         square = np.zeros((4, 3))
         others = [k for k in range(3) if k != axis]
@@ -823,7 +964,7 @@ def surface(state, slots):
         for k in range(4):
             c = square[k] @ a.axes.T
             pulled = rest + .9 * c        # the displacement is read inside the sample's own piece of tissue
-            out[:, k] = state.move(slot[i], pulled) + (.1 * c if not state.pose else .1 * turned(state, slot[i], c))
+            out[:, k] = state.move(slot[i], pulled) + .1 * turned(state, slot[i], c)
         corners.append(out); slots_out.append(slot[i]); subs_out.append(sub[i])
         cuts.append((there[i] >= 0) & ~full[i] & ((state.rest_mask[there[i]] & BITS[next_sub[i]]) != 0))
     return np.concatenate(corners), np.concatenate(slots_out), np.concatenate(subs_out), np.concatenate(cuts)
@@ -837,52 +978,99 @@ def turned(state, slot, vector):
     return out
 
 
-class Hits:
-    """What each ray of a view meets first. ``label``: the tissue, 0 nothing, -1 an instrument, -2 a folded flap."""
+class Canvas:
+    """What the rays of a view meet first, instruments aside, kept from state to state: only the faces of cells that changed and
+    of their neighbours are made again, and only the rays such a face covers or covered are followed again. The answer is
+    the one a fresh view gives."""
 
-    def __init__(self, state, view, reach, depth, labels=None, tools=True, flaps=True, rest=False):
-        a = state.a
-        start = view.c if view.scale else view.c - 200. * view.f
-        slots = state.near(start, view.c + depth * view.f, reach, labels)
-        corners, self.slot, self.sub, cut = surface(state, slots)
-        self.depth, face = raster(view, corners)
-        got = face >= 0
-        self.label = np.zeros(len(face), int)
-        self.label[got] = a.labels[a.cells[self.slot[face[got]]]]
-        self.cut = np.zeros(len(face), bool)
-        self.cut[got] = cut[face[got]]
-        self.key = np.full(len(face), -1, np.int64)
-        self.key[got] = a.cells[self.slot[face[got]]] * 64 + self.sub[face[got]]
-        self.view, self.what = view, np.full(len(face), '', object)
-        if flaps:
-            points, kinds = state.flap_points(start, view.c + depth * view.f, reach)
-            if labels is not None:
-                points, kinds = points[np.isin(kinds, labels)], kinds[np.isin(kinds, labels)]
-            if len(points):
-                # a folded sample's turn is not published: a square of its mean projected width, facing the view
-                quad = .15 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) @ np.stack([view.r, view.u])
-                d, f = raster(view, points[:, None] + quad)
-                nearer = d < self.depth
-                self.depth[nearer], self.label[nearer], self.cut[nearer], self.key[nearer] = d[nearer], -2, False, -1
-                self.what[nearer] = [f'folded {a.names[k]}' for k in kinds[f[nearer]]]
+    def __init__(self, view, reach, depth, labels=None, flaps=True):
+        self.view, self.reach, self.labels, self.flaps, self.drawn = view, reach, labels, flaps, None
+        self.line = view.c if view.scale else view.c - SCENE_MM * view.f, view.c + depth * view.f
+
+    def faces(self, state, among=None):
+        """(corners, slot, sample, label, what, cut) of the faces near the view."""
+        slots = state.near(*self.line, self.reach, self.labels, among)
+        if not self.flaps:
+            slots = slots[~np.isin(state.owner[slots], state.flaps)]
+        corners, slot, sub, cut = surface(state, slots)
+        label = state.a.labels[state.a.cells[slot]].astype(int)
+        label[np.isin(state.owner[slot], state.flaps)] = -2
+        return [corners, slot, state.a.cells[slot] * 64 + sub, label, state.names(slot), cut]
+
+    def follow(self, some):
+        """(depth, sample, label, what, cut) of the first of the faces ``some`` each ray meets, and the rays' ties."""
+        corners, _, key, label, what, cut = (v[some] for v in self.kept)
+        depth, face, (ray, quad, deep) = raster(self.view, corners, key)
+        # one row more, for the rays that meet nothing
+        key, label, what, cut = np.r_[key, -1], np.r_[label, 0], np.r_[what, np.array(['nothing'], object)], np.r_[cut, False]
+        return [depth, key[face], label[face], what[face], cut[face]], [ray, key[quad], label[quad], deep]
+
+    def look(self, state):
+        if self.drawn is None:
+            self.kept = self.faces(state)
+            self.first, self.ties = self.follow(slice(None))
+        elif self.drawn is not state:
+            touched = state.beside(state.differs(self.drawn))
+            stale = np.isin(self.kept[1], touched)
+            fresh = self.faces(state, touched)
+            side = self.view.side
+            edge = np.zeros((side + 1, side + 1), np.int64)
+            for corners in (self.kept[0][stale], fresh[0]):       # the rays under either
+                x0, x1, y0, y1 = boxes(self.view, corners)[1]
+                k = (x1 >= x0) & (y1 >= y0)
+                x0, y0, x1, y1 = np.maximum(x0[k], 0), np.maximum(y0[k], 0), np.minimum(x1[k], side - 1) + 1, np.minimum(y1[k], side - 1) + 1
+                for y, x, one in ((y0, x0, 1), (y0, x1, -1), (y1, x0, -1), (y1, x1, 1)):
+                    np.add.at(edge, (y, x), one)
+            again = edge.cumsum(0).cumsum(1)[:side, :side] > 0
+            self.kept = [np.concatenate([old[~stale], new]) for old, new in zip(self.kept, fresh)]
+            if again.any():
+                under = np.pad(again.cumsum(0, dtype=np.int64).cumsum(1), ((1, 0), (1, 0)))
+                x0, x1, y0, y1 = boxes(self.view, self.kept[0])[1]
+                k = (x1 >= x0) & (y1 >= y0)
+                x0, y0, x1, y1 = np.maximum(x0, 0), np.maximum(y0, 0), np.minimum(x1, side - 1) + 1, np.minimum(y1, side - 1) + 1
+                first, ties = self.follow(np.flatnonzero(k)[(under[y1, x1] - under[y0, x1] - under[y1, x0] + under[y0, x0])[k] > 0])
+                again = again.ravel()
+                self.first = [np.where(again, new, old) for new, old in zip(first, self.first)]
+                self.ties = [np.concatenate([old[~again[self.ties[0]]], new[again[ties[0]]]]) for old, new in zip(self.ties, ties)]
+        self.drawn = state
+        return [v.copy() for v in self.first], self.ties
+
+
+class Hits:
+    """What each ray of a view meets first. ``label``: the tissue, 0 nothing, -1 an instrument, -2 a folded flap. ``ties`` names
+    everything the rays at an edge might meet: (ray, sample key or -1, label)."""
+
+    def __init__(self, state, canvas, tools=True):
+        view = self.view = canvas.view
+        (self.depth, self.key, self.label, self.what, self.cut), (*ties, deep) = canvas.look(state)
+        self.ties = tuple(ties)
         if tools:
             origins, direction = view.lattice()
             for tool in state.instruments:
-                d = tool.rays(origins, direction) - (0. if view.scale else 400.)
-                nearer = d < self.depth
+                d = tool.rays(origins, direction) - (0. if view.scale else SCENE_MM)
+                nearer, equal = d < self.depth - TIE_MM, np.isfinite(d) & (d <= self.depth + TIE_MM) & (d >= self.depth - TIE_MM)
+                more = np.flatnonzero(equal)
+                self.ties = np.r_[self.ties[0], more, more], np.r_[self.ties[1], self.key[more], 0 * more - 1], np.r_[self.ties[2], self.label[more], 0 * more - 1]
+                deep = np.r_[deep, self.depth[more], d[more]]
                 self.depth[nearer], self.label[nearer], self.cut[nearer], self.key[nearer] = d[nearer], -1, False, -1
                 self.what[nearer] = tool.name
+                self.ties, deep = tuple(v[~nearer[self.ties[0]]] for v in self.ties), deep[~nearer[self.ties[0]]]
+                # past the pad's quad lies the tool, not what the ray would meet behind it
+                behind = deep > d[self.ties[0]] + TIE_MM
+                self.ties = self.ties[0], np.where(behind, -1, self.ties[1]), np.where(behind, -1, self.ties[2])
+                deep = np.where(behind, d[self.ties[0]], deep)
 
-    def shares(self, a, where):
-        """{what: share of the rays ``where``}, tissue by name."""
-        n = max(int(where.sum()), 1)
-        out = {}
-        for k in np.unique(self.label[where]):
-            if k >= 0:
-                out[a.names[k] if k else 'nothing'] = float((self.label[where] == k).sum() / n)
-        for w in sorted(set(self.what[where & (self.label < 0)])):
-            out[w] = float((self.what[where] == w).sum() / n)
-        return out
+    def shares(self, rays):
+        """{what: share of ``rays``}, tissue by name."""
+        kinds, n = np.unique(self.what[rays].astype(str), return_counts=True)
+        return {str(k): float(c / len(rays)) for k, c in zip(kinds, n)}
+
+    def maybe(self, wanted, tied):
+        """(rays that meet it whatever the ties turn out to be, rays that may): ``wanted`` by ray, ``tied`` by row of ``ties``."""
+        always, ever = wanted.copy(), wanted.copy()
+        always[self.ties[0][~tied]] = False
+        ever[self.ties[0][tied]] = True
+        return always, ever
 
 
 def variants(view):
@@ -902,41 +1090,61 @@ def variants(view):
 def route_view(target, bone_centre, half, step):
     f = unit(target.point - np.asarray(bone_centre, float))
     up = np.array([0., 0., 1.]) - f[2] * f
-    up = up if np.linalg.norm(up) > .05 else np.array([0., 1., 0.])
+    up = up if np.linalg.norm(up) > 1e-6 else np.array([0., 1., 0.])       # anterior only where superior lies along the view
     return View(target.point, f, up, half, step, name='route')
 
 
-def visibility(state, target, view_of, radius, ledger, fine=True):
-    """Visible fraction of a target's original material and what covers it, in one view, with every declared variant."""
+def visibility(state, target, view_of, radius, ledger, fine=True, kept=None):
+    """Visible fraction of a target's original material and what covers it, in one view, with every declared variant.
+
+    ``range`` spans the variants and, in each, what the rays at an edge or at two equal depths might meet. ``inSight`` is None
+    where that range, or matter whose place is not known, leaves it open. ``kept``: a dict that carries each view from one
+    state to the next, for a series."""
     code, present = state.partition(ledger).of(target.key)
     inside = present & np.isin(code, (0, 1, 4))
     where = np.full((len(code), 3), np.nan)
     where[inside] = state.posed(state.slot[target.cell[inside]], target.sub[inside])
+    carried = np.flatnonzero(inside & (code == CLASSES.index('inTransit')))
+    out = state.a.outside(where[carried]) if len(carried) else np.zeros(0, int)
+    inside[carried[out != 0]] = False       # in the grip, but no longer in the head
     step = VIEW_H if fine else 2 * VIEW_H
     probe = view_of(1., 1.)
     d = where[inside] - target.point
-    half = max([radius] + ([float(np.abs(np.stack([d @ probe.r, d @ probe.u])).max()) + .25] if inside.any() else []))
-    view = view_of(min(half, 15.), step)
-    hits = Hits(state, view, view.n * step * math.sqrt(2) + .5, 25.)
+    half = max([radius] + ([float(np.nanmax(np.abs(np.stack([d @ probe.r, d @ probe.u])))) + .25] if np.isfinite(d).any() else []))
+    unknown = [f'{state.unplaced} cells of matter have no known place'] if state.unplaced else []
+    if (out < 0).any():
+        unknown.append('some of it was carried past the side of the image')
+    if half > WIDEST_MM:
+        unknown.append(f'some of it lies {half:.1f} mm aside, past the {WIDEST_MM:g} mm looked at')
+    wide = math.ceil(min(half, WIDEST_MM))
+    kept = {} if kept is None else kept
+    name = target.name, probe.name, step
+    if name not in kept or kept[name].view.n * step < wide:
+        view = view_of(float(wide), step)
+        kept[name] = Canvas(view, view.n * step * math.sqrt(2) + .5, SCENE_MM)
+    view = kept[name].view
+    hits = Hits(state, kept[name])
     s = (np.arange(view.side) - view.n) * step
     y, x = np.meshgrid(s, s, indexing='ij')
     disk = (x * x + y * y <= radius * radius).ravel()
-    keys = np.sort(target.key[inside])
-    n = len(target.key)
-    mine = np.zeros(len(hits.key), bool)
-    if len(keys):
-        at = np.clip(np.searchsorted(keys, hits.key), 0, len(keys) - 1)
-        mine = keys[at] == hits.key
+    keys, n = np.sort(target.key[inside]), len(target.key)
+    mine, tied = np.isin(hits.key, keys), np.isin(hits.ties[1], keys)
+    always, ever = hits.maybe(mine, tied)
+    cortex = hits.maybe(hits.label == 7, hits.ties[2] == 7)
     rows = {}
     for name, (pitch, rays) in variants(view).items():
-        hit = rays[mine[rays]]
         in_disk = rays[disk[rays]]
-        rows[name] = dict(visibleSamples=int(len(np.unique(hits.key[hit]))), exposedMm2=float(len(hit) * pitch * pitch),
-                          cortexFirst=float((hits.label[in_disk] == 7).mean()))
+        any_ = np.isin(hits.ties[0], rays) & tied
+        count = lambda which: int(len(np.unique(hits.key[rays[which[rays]]])))  # noqa: E731
+        most = len(np.unique(np.r_[hits.key[rays[mine[rays]]], hits.ties[1][any_]]))
+        rows[name] = dict(visibleSamples=count(mine), exposedMm2=float(mine[rays].sum() * pitch * pitch), cortexFirst=float((hits.label[in_disk] == 7).mean()),
+                          range=dict(visibleSamples=[count(always), most], exposedMm2=[float(k[rays].sum() * pitch * pitch) for k in (always, ever)],
+                                     cortexFirst=[float(k[in_disk].mean()) for k in cortex]), firstInDisk=hits.shares(in_disk))
     best = rows[next(iter(rows))]
-    spread = {k: [min(r[k] for r in rows.values()), max(r[k] for r in rows.values())] for k in best}
-    return dict(visibleFraction=best['visibleSamples'] / n, **best, original=n, range=spread, variants=rows, halfWidthMm=view.n * step,
-                clipped=bool(half > 15.), known=not half > 15., firstInDisk=hits.shares(state.a, disk), optics='geometric only: fluid, light and colour are not in this reading')
+    spread = {k: [min(r['range'][k][0] for r in rows.values()), max(r['range'][k][1] for r in rows.values())] for k in ('visibleSamples', 'exposedMm2', 'cortexFirst')}
+    low, high = spread['visibleSamples']
+    return dict(visibleFraction=best['visibleSamples'] / n, **best | dict(range=spread), inSight=None if unknown or (not low and high) else bool(low), original=n, variants=rows,
+                halfWidthMm=view.n * step, known=not unknown, unknown=unknown, optics='geometric only: fluid, light and colour are not in this reading')
 
 
 # --- the opening ------------------------------------------------------------------------------------------------------------
@@ -953,7 +1161,7 @@ def opening(state, whole, centre, inward, labels, half=40., step=.25, depth=22.)
         up = np.array([0., 1., 0.]) if abs(inward[1]) < .9 else np.array([0., 0., 1.])
         view = View(centre, inward, up, half, step)
         view.c = view.c + .37 * step * (view.r + view.u)     # off the sample edges, which a view along the grid would graze
-        now, was = (Hits(s, view, half * 1.45, depth, labels, tools=False, flaps=False).depth.reshape(view.side, view.side) for s in (state, whole))
+        now, was = (Hits(s, Canvas(view, half * 1.45, depth, labels, flaps=False), tools=False).depth.reshape(view.side, view.side) for s in (state, whole))
         with np.errstate(invalid='ignore'):
             met = was < depth
             gone = met & ~(now < was + 1.)
@@ -1604,19 +1812,24 @@ class Session:
     @property
     def rest(self):
         if not hasattr(self, '_rest'):
-            self._rest = np.asarray(self.world(0).grid.rest_mask(self.a.cells), np.uint64)
+            self._rest = np.asarray(self.state(0).world.grid.rest_mask(self.a.cells), np.uint64)
         return self._rest
 
-    def world(self, tick):
-        found = {}
-        begin, data = self.trace.snapshot(tick)
+    def walk(self, ticks, see):
+        """``see(state)`` at each of ``ticks``, in order: one world stepped on from the last saved state before the first, and begun
+        again only where a later saved state is nearer than the next tick wanted. The state holds while ``see`` runs."""
+        ticks = sorted(set(ticks))
+        if ticks and self.trace.meta['resets'] and ticks[-1] >= self.trace.meta['resets'][0]:
+            raise SystemExit(f'tick {ticks[-1]} lies after a reset of the session at {self.trace.meta["resets"][0]}; nothing after a reset is scored')
+        every = int(self.trace.meta['every'])
 
         def observe(world, now, _result):
-            found['world'] = world
-            return now >= tick
-        self.replay.replay_once(self.recording, detail=False, start=(begin, data), observe=observe,
-                                override=f"stiffness-{self.stress['stiffness']:g}" if self.stress else None)
-        return found['world']
+            if now == ticks[0]:
+                see(self.posed(world, ticks.pop(0)))
+            return not ticks or ticks[0] - now > 2 * every
+        while ticks:
+            self.replay.replay_once(self.recording, detail=False, start=self.trace.snapshot(ticks[0]), observe=observe,
+                                    override=f"stiffness-{self.stress['stiffness']!r}" if self.stress else None)
 
     def grid(self, tick):
         """(mask, owner) of every cell after ``tick``, from the trace's own list of changes."""
@@ -1648,9 +1861,18 @@ class Session:
         return self.state(tick).partition(self.ledger).of(keys)
 
     def state(self, tick):
-        if self.trace.meta['resets'] and tick >= self.trace.meta['resets'][0]:
-            raise SystemExit(f'tick {tick} lies after a reset of the session at {self.trace.meta["resets"][0]}; nothing after a reset is scored')
-        return State(self.world(tick), self.a, self.trace.bodies, tick)
+        found = []
+        self.walk([tick], found.append)
+        return found[0]
+
+    def posed(self, world, tick):
+        """The state of ``world``, its cells checked one by one against the trace's own list of changes."""
+        mask, owner = self.grid(tick)
+        self.recent = State(world, self.a, self.trace.bodies, tick, owner=owner, last=getattr(self, 'recent', None))
+        bodies = np.flatnonzero(owner)
+        if not np.array_equal(self.recent.mask, mask) or any(world.grid.owner(int(c)) != b for c, b in zip(self.a.cells[bodies], owner[bodies])):
+            raise SystemExit(f'the cells of the state at tick {tick} are not those the trace lists')
+        return self.recent
 
     def lost(self, first, last, laws=None):
         """Samples that left the grid in ticks (first, last], by label name and by the law that took them."""
@@ -2006,48 +2228,6 @@ def bins_between(solo, held):
                 comparable=solo['directions'] is not None and held['directions'] is not None)
 
 
-def clear_directions(state, point, forward, up, right, name='cusa', relabel=None):
-    """Of 121 leans of the tool's handle in the view, those at which its whole solid, tip 0.3 mm short of ``point``, is not
-    more than 0.2 mm inside bone, dura, a vessel or a folded flap and does not meet the other instrument. Straight lines
-    only: a clear line is not a path to it. Independent of the engine's own clearance query."""
-    a = state.a
-    stiff = tuple(l for v in STIFF.values() for l in v)
-    shape = a.tools[name]['toolShape']
-    free, blocked = [], {}
-    others = [t for t in state.instruments if t.name != name]
-    away = [(lean, tilt) for tilt in range(-20, 31, 5) for lean in range(-10, 41, 5)]
-    reach = max(-Tool(shape, [0, 0, 0], [0, 0, 0, 1]).back, 1.)
-    slots = np.flatnonzero((state.mask != 0) & np.isin(a.labels[a.cells], stiff) & (np.linalg.norm(state.centre - point, axis=1) < reach))
-    slot, sub = state.samples(slots)
-    folded, kinds = state.flap_points(np.asarray(point) + [0, 0, .01], point, reach)
-    points = np.concatenate([state.posed(slot, sub), folded])
-    names = np.concatenate([np.array([a.names[k] for k in a.labels[a.cells[slot]]], object), np.array([f'folded {a.names[k]}' for k in kinds], object)])
-    lump = np.floor(points / 2.).astype(np.int64) @ np.array([1 << 24, 1 << 12, 1])      # 2 mm blocks, to skip what is far from a line
-    order = np.argsort(lump, kind='stable')
-    points, names, lump = points[order], names[order], lump[order]
-    begin = np.flatnonzero(np.r_[True, np.diff(lump) != 0]) if len(lump) else np.zeros(0, int)
-    size = np.diff(np.r_[begin, len(lump)])
-    blocks = np.floor(points[begin] / 2.) * 2. + 1. if len(lump) else np.zeros((0, 3))
-    for lean, tilt in away:
-        handle = unit(-np.asarray(forward) + math.tan(math.radians(lean)) * np.asarray(right) + math.tan(math.radians(tilt)) * np.asarray(up))
-        z = -handle
-        x = unit(np.cross(z, [0., 0., 1.]))
-        turn = np.stack([x, np.cross(z, x), z], 1)
-        tool = Tool(shape, np.asarray(point) - .3 * z, [0, 0, 0, 1], name=name)
-        tool.turn = turn
-        q = tool.local(blocks)
-        close = np.repeat(np.hypot(q[:, 0], q[:, 1]) < 10. + 2., size)
-        g = tool.gap(tool.local(points[close]))
-        if len(g) and g.min() < -.2:
-            what = names[close][int(g.argmin())]
-            blocked[what] = blocked.get(what, 0) + 1
-        elif any(tool_gap(tool, o)[0].min() < 0 for o in others):
-            blocked['the other instrument'] = blocked.get('the other instrument', 0) + 1
-        else:
-            free.append([lean, tilt])
-    return dict(clear=len(free), of=len(away), blockedBy=blocked, directions=free)
-
-
 def bed(session, state, start, camera, chosen, axis, start_position):
     """The bed of the hole as the driver's rule reads it, on engine geometry: cut faces more than 2 mm behind the uncut
     surface along the same line of sight, the retractor masked, in the driver's own window of the working view."""
@@ -2072,15 +2252,9 @@ def bed(session, state, start, camera, chosen, axis, start_position):
         target = C + line * float(np.linalg.norm(surface_point - C))
         slots = s.near(target - 45. * line, target + 25. * line, half)
         corners, slot, sub, cut = surface(s, slots)
-        depth, face = raster(v, corners)
+        depth, face, _ = raster(v, corners)
         is_cut = np.zeros(len(face), bool)
-        is_cut[face >= 0] = cut[face[face >= 0]]
-        points, _ = s.flap_points(target - 45. * line, target + 25. * line, half)
-        if len(points):
-            quad = .15 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) @ np.stack([v.r, v.u])
-            d, _f = raster(v, points[:, None] + quad)
-            is_cut[d < depth] = False
-            depth = np.minimum(depth, d)
+        is_cut[face >= 0] = (cut & ~np.isin(s.owner[slot], s.flaps))[face[face >= 0]]      # the edge of a flap is no bed
         masked = {}
         origins, direction = v.lattice()
         for tool in s.instruments:
@@ -2150,11 +2324,8 @@ def moment(session, state, start, route, case, live, clock, fine=True):
     a = session.a
     row = dict(tick=int(state.tick), activeSeconds=clock.seconds(state.tick), targets={}, hands=[])
     for name, target in a.targets.items():
-        views = {'common': lambda half, step, t=target: View(t.point, -a.axes[:, 2], a.axes[:, 1], half, step, name='common')}
-        if route:
-            views = {'route': lambda half, step, t=target: route_view(t, route['boneCentreRasMm'], half, step), **views}
         row['targets'][name] = dict(material=material(session, state, target),
-                                    views={k: visibility(state, target, v, case.get('diskRadiusMm', 3.), session.ledger, fine) for k, v in views.items()})
+                                    views={k: visibility(state, target, v, case.get('diskRadiusMm', 3.), session.ledger, fine) for k, v in views_of(session, target, route).items()})
     i = session.trace.at(state.tick)
     c = session.trace.columns
     for tool in state.instruments:
@@ -2235,9 +2406,7 @@ def score(args):
     if out['resets']:
         out['notes'].append('the session was reset: a comparison across the reset is not valid')
 
-    def get(tick):
-        state = session.state(tick)
-        return state
+    get = session.state
     for name, tick in sorted(at.items(), key=lambda x: x[1]):
         began = time.time()
         state = get(tick)
@@ -2288,9 +2457,11 @@ def score(args):
                 if solo:
                     entry['againstSolo'] = bins_between(solo, entry['room'])
             out['windows'][name] = entry
-        if args.series:
-            out['series'] = series(session, get, route, case, clock, t0, end)
-            out['newlyExposed'] = {name: dict(samples=newly_exposed(out['series'], name), range=None) for name in a.targets}
+        if args.series is not None:
+            began = time.time()
+            out['series'] = series(session, route, case, clock, t0, args.series or int(case.get('equalActiveSeconds', 300)), not args.quick)
+            print('series', len(out['series']), 'seconds in', f'{time.time() - began:.0f} s', flush=True)
+            out['newlyExposed'] = {name: {view: newly_exposed(out['series'], name, view) for view in views_of(session, t, route)} for name, t in a.targets.items()}
     if 'equalEffort' in at and t0 is not None:
         ran = at['equalEffort'] - t0
         out['clock']['afterT0'] = dict(ticks=ran, nominalTicks=int(case.get('equalActiveSeconds', 300) * clock.rate),
@@ -2355,11 +2526,19 @@ def hand_time(session, first, last):
     return dict(activeSeconds=float(spent.sum()), poweredSeconds=float(spent[c['active'][span].any(1)].sum()), heldSeconds=float(spent[(c['holding'][span] > 0).any(1)].sum()))
 
 
-def newly_exposed(rows, target, first=60, last=180):
-    """The largest count of a target's samples in sight that lasts two whole seconds: the smaller of each pair, then the most."""
-    seen = {r['second']: r[target]['visibleSamples'] for r in rows}
-    pairs = [min(seen[k], seen[k + 1]) for k in range(first, last) if k in seen and k + 1 in seen]
-    return max(pairs) if pairs else None
+def newly_exposed(rows, target, view='route', first=60, last=180):
+    """The largest count of a target's samples in sight that lasts two whole seconds: the smaller of each pair, then the most.
+    Its range is that rule on the least and on the most each second might show. A second that is missing, or in which the
+    view is not known, leaves it unknown: the most seen beside it is only a floor."""
+    seen = {r['second']: r[target][view] for r in rows if view in r[target]}
+    whole = all(k in seen and seen[k]['known'] for k in range(first, last + 1))
+
+    def most(of):
+        return max((min(of(seen[k]), of(seen[k + 1])) for k in range(first, last) if k in seen and k + 1 in seen), default=None)
+    value = most(lambda v: v['visibleSamples'])
+    if not whole:
+        return dict(samples=None, range=None, seenAtLeast=value, reason='some second from 60 to 180 s is missing or its view is not known')
+    return dict(samples=value, range=[most(lambda v: v['range']['visibleSamples'][k]) for k in (0, 1)])
 
 
 def driven(session, hand, first, last):
@@ -2467,19 +2646,33 @@ def reach_summary(session, first, last):
     return out
 
 
-def series(session, get, route, case, clock, t0, end):
-    """The visible fraction and cover of each target at every whole active second after t0 (one lattice, five variants)."""
-    rows = []
-    for second in range(0, int(case.get('equalActiveSeconds', 300)) + 1):
+def views_of(session, target, route):
+    """{name: view} in which a target is read: down its route, and the one view common to all routes."""
+    a = session.a
+    common = lambda half, step: View(target.point, -a.axes[:, 2], a.axes[:, 1], half, step, name='common')  # noqa: E731
+    return {**({'route': lambda half, step: route_view(target, route['boneCentreRasMm'], half, step)} if route else {}), 'common': common}
+
+
+def series(session, route, case, clock, t0, seconds, fine=True):
+    """Each target in both views at every whole active second after t0, by the same lattices and rules as at the scheduled
+    moments, with the tools that were in the head. The views are carried from second to second (``Canvas``)."""
+    at, rows, kept = {}, [], {}
+    for second in range(0, seconds + 1):
         tick = clock.tick(clock.seconds(t0) + second)
         if tick is None:
             break
-        state = get(tick)
-        row = dict(second=second, tick=tick)
+        at.setdefault(tick, []).append(second)
+
+    def see(state):
+        row = dict(tick=state.tick, activeSeconds=clock.seconds(state.tick), stateMayBeLateByTicks=clock.slack(state.tick), tools={t.slot: t.name for t in state.instruments})
         for name, target in session.a.targets.items():
-            v = visibility(state, target, lambda half, step, t=target: route_view(t, route['boneCentreRasMm'], half, step), case.get('diskRadiusMm', 3.), session.ledger, False)
-            row[name] = {k: v[k] for k in ('visibleSamples', 'exposedMm2', 'cortexFirst', 'range', 'firstInDisk')}
-        rows.append(row)
+            row[name] = {}
+            for view, look in views_of(session, target, route).items():
+                v = visibility(state, target, look, case.get('diskRadiusMm', 3.), session.ledger, fine, kept)
+                row[name][view] = {k: v[k] for k in ('visibleSamples', 'visibleFraction', 'exposedMm2', 'cortexFirst', 'range', 'inSight', 'known', 'unknown', 'firstInDisk')}
+                row[name][view]['byLattice'] = {k: [r['visibleSamples'], r['exposedMm2'], r['cortexFirst']] for k, r in v['variants'].items()}
+        rows.extend(dict(second=second, **row) for second in at[state.tick])
+    session.walk(at, see)
     return rows
 
 
@@ -2504,12 +2697,13 @@ def opening_report(session, state, route, clock, t0):
     return out
 
 
-def in_sight(state, whole, centre, line):
-    """mm2 of what lies under the dura first met from outside where the dura lay over it: seen through an open dural edge."""
+def in_sight(whole, centre, line):
+    """For a state, the mm2 of what lies under the dura first met from outside where the dura lay over it: seen through an open
+    dural edge."""
     view = View(centre, line, [0., 1., 0.] if abs(line[1]) < .9 else [0., 0., 1.], 35., .25)
-    now = Hits(state, view, 51., 40., tools=False)
-    dura, under = (Hits(whole, view, 51., 40., labels, tools=False, flaps=False).depth for labels in ((6,), ANATOMY))
-    return float((np.isin(now.label, ANATOMY) & (dura < under)).sum() * .0625)
+    dura, under = (Hits(whole, Canvas(view, 51., 40., labels, flaps=False), tools=False).depth for labels in ((6,), ANATOMY))
+    canvas = Canvas(view, 51., 40.)
+    return lambda state: float((np.isin(Hits(state, canvas, tools=False).label, ANATOMY) & (dura < under)).sum() * .0625)
 
 
 def check_t0(session, t0, line, centre, review=None):
@@ -2533,11 +2727,13 @@ def check_t0(session, t0, line, centre, review=None):
     if later is None or not len(dura):
         return dict(verified=False, reasons=why + ['the session ends within a second of t0' if later is None else 'the dura was never cut'], openMm2={})
     ticks = sorted({*range(int(dura.min()), t0, 20), t0 - 1, *range(t0, later, 5), later, *(int(t) for t in np.unique(dura) if t0 <= t <= later)} - {-1})
-    whole, open_ = None, {}
-    for tick in ticks:
-        state = session.state(tick)
-        whole = whole or State(state.world, session.a, {}, rest=True)
-        open_[tick] = in_sight(state, whole, centre, line)
+    seen, open_ = [], {}
+
+    def see(state):
+        if not seen:
+            seen.append(in_sight(State(state.world, session.a, {}, rest=True), centre, line))
+        open_[state.tick] = seen[0](state)
+    session.walk(ticks, see)
     if any(not v for t, v in open_.items() if t >= t0):
         why.append('no anatomy stays in sight through an open dural edge for the second after t0')
     before = [t for t in ticks if t < t0]
@@ -2608,8 +2804,9 @@ def flat_scores(out, case):
         seconds = (out['clock'].get('afterT0') or {}).get('activeSeconds')
         per = 60. / 64. / seconds if seconds else None
         add(f'{target}: rate of net material out', x['mm3PerMinute'], 'mm3/min', per or 0., [v * per for v in x['range']] if clean and per else None, note, 'full', target)
-    for target, x in (out.get('newlyExposed') or {}).items():
-        add(f'{target}: newly in sight for 2 s, 60 to 180 s', x['samples'], 'samples', 1., x['range'], 'the smaller of two whole seconds, then the most', 'full', target)
+    for target, views in (out.get('newlyExposed') or {}).items():
+        for view, x in views.items():
+            add(f'{target} {view} view: newly in sight for 2 s, 60 to 180 s', x['samples'], 'samples', 1., x['range'], 'the smaller of two whole seconds, then the most', 'full', target)
     for name, w in (out.get('windows') or {}).items():
         part, target = 'decisive' if name == decisive else 'full', w['target']
         if not w.get('complete'):
@@ -2827,7 +3024,7 @@ STRESS = 'a stress test of this model, not evidence about a patient: '
 def shifted_band(state, tool, band, shift, reach=1.5):
     """What a posed tool meets with every sample of label ``band`` left out, or moved from rest by ``shift`` (mm) as a rigid whole."""
     a = state.a
-    found = solid_contacts(state, tool, reach, relabel=lambda _s, _b, labels: np.where(labels == band, 0, labels))
+    found = solid_contacts(state, tool, reach, without=band)
     if shift is None:
         return found
     row, sub = np.nonzero(bits_of(state.mask) & ((a.labels[a.cells] == band) & (state.owner == 0))[:, None])
@@ -2927,7 +3124,7 @@ def main(argv=None):
     q.add_argument('--t0-review', metavar='JSON', help='{episodeId, t0Tick, frameSha256, reviewer}: the reviewed frame that shows t0')
     q.add_argument('--start-of', metavar='SCORE.json=MOMENT', help='this recording began at that saved state: t0, or 120 s for the decisive minute alone')
     q.add_argument('--equal-total', type=float, metavar='SECONDS', help='also score the state at this active second of the session: the earlier t0 + 300 s of the two routes')
-    q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', action='store_true'); q.add_argument('--quick', action='store_true')
+    q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', type=int, nargs='?', const=0, metavar='SECONDS', help='every whole active second after t0, 300 of them or this many'); q.add_argument('--quick', action='store_true')
     q = common('stress-band', stress_band)
     q.add_argument('--ticks', type=int, nargs=2, required=True); q.add_argument('--step', type=int, default=10); q.add_argument('--hand', default='right'); q.add_argument('--out', required=True)
     q = s.add_parser('stress-order')
