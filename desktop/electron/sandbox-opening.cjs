@@ -360,7 +360,9 @@ async function opening(h, spec) {
       await holdKey('KeyS', 2500);
     }
     if (last('scalp-flap')) return report;
-    const through = report.through = [], down = cam.forward;   // every bone tool is held along the surgeon's view, so the holes and the kerf are parallel
+    const through = report.through = [], middle = mul3(bone.reduce(add3), 1 / 8);
+    // Every bone tool is held square to the plane through the eight corners as drawn, so the holes and the kerf are parallel and the flap comes straight out.
+    const plane = unit3(bone.map((p, i) => cross3(sub3(p, middle), sub3(bone[(i + 1) % 8], middle))).reduce(add3)), down = report.down = dot3(plane, cam.forward) > 0 ? plane : mul3(plane, -1);
     const onLine = async p => { const px = pixelOf(await camera(), p); return surfaceAt(Math.round(px.x), Math.round(px.y)); };
     /** The tool from the tray, unless the hand has it already. */
     const take = async (instrument, point) => (await pose('right'))?.instrument === instrument ? null : exchangeAt(instrument, point);
