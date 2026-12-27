@@ -1198,7 +1198,8 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
 export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number): string {
   // `offsetMm`: how far the registered site taken lies from the place the user pointed at. Past about one grid cell the tool is not at that place.
   if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to the nearest registered site, ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
-  const where = `At the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
+  // Said as what the last Bring did: the note outlives the arrival, and the tool may have moved on.
+  const where = `Last Bring: at the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
   // A way that meets soft tissue ends at the first touch (the way in is narrower than the tool): it says what it touched and how far short of the point it stopped.
   if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
   return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
@@ -1518,7 +1519,8 @@ export function overloadCells(rows: {rows: ArrayLike<number>; width: number} | n
 export function overloadNotes(hands: Record<string, {inserted: boolean; contact: boolean; active: boolean; placed?: boolean}>): {slot: string; text: string}[] {
   const all = Object.entries(hands), blunt = all.filter(([, h]) => h.placed || (h.inserted && h.contact && !h.active));
   const to = blunt.length ? blunt : all.filter(([, h]) => h.inserted);
-  const text = `${blunt.length === 1 ? 'Pressed' : 'A tool pressed'} past the modelled tissue limit · injury recorded, nothing removed`;
+  // The record is of simulated cells, not of anything a hand's touching line names: no place is said for it.
+  const text = `Simulated tissue overload, site unknown · ${blunt.length === 1 ? 'pressed' : 'a tool pressed'} past the modelled limit, nothing removed`;
   return (to.length ? to : all).map(([slot]) => ({slot, text}));
 }
 

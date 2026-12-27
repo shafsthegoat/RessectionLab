@@ -175,3 +175,12 @@ test('contact and the contact limit are said for the tick whose flags say them, 
   assert.match(s.right(),/touching estimated bone against the shaft/);
   assert.equal(s.depthState(),'touching');
 });
+
+test('the tag stays inside the field and clear of the time and residual readout under it',async()=>{
+  const {chipTop}=await server.ssrLoadModule('/src/SandboxDepth.tsx');
+  const chip={left:500,right:680,height:66},readout={left:560,right:790,top:655};
+  assert.equal(chipTop(300,chip,690,readout),300);
+  assert.equal(chipTop(640,chip,690,readout),585,'above the readout it would cover');
+  assert.equal(chipTop(640,{...chip,left:100,right:280},690,readout),624,'beside it, only kept inside the field');
+  assert.equal(chipTop(640,chip,690),624,'no readout drawn');
+});

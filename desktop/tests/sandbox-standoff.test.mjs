@@ -361,8 +361,8 @@ test('a surface answer is the pointed place: the pointed surface on the card wit
   assert.equal(outcome.plan.surface,'Scalp skin');
   assert.deepEqual(outcome.plan.point,[22,-10,111]);
   assert.ok(angle(outcome.plan.standoff.position.map((v,i)=>v-outcome.plan.point[i]),reply.approachRasUnit)<1e-6,'the stand-off is on the engine\'s approach axis');
-  assert.equal(arrivalText(outcome.plan.source,4,undefined,outcome.plan.surface),'At the working point · pointed surface (Scalp skin) · 4 mm clear');
-  assert.equal(arrivalText('pointer',4),'At the working point · pointed surface · 4 mm clear');
+  assert.equal(arrivalText(outcome.plan.source,4,undefined,outcome.plan.surface),'Last Bring: at the working point · pointed surface (Scalp skin) · 4 mm clear');
+  assert.equal(arrivalText('pointer',4),'Last Bring: at the working point · pointed surface · 4 mm clear');
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
   assert.equal(siteOutcome('right',{...reply,surface:undefined},null,true).plan.source,'registered-site','a registered site answer is unchanged');
 });
@@ -513,9 +513,9 @@ test('a way that presses soft tissue aside is told on arrival, and only then',()
   const reply={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],surface:'Tumour rim',yielding:['Tumour rim','Cerebral cortex']};
   const plan=siteOutcome('left',reply,null,true).plan;
   assert.deepEqual(plan.yielding,['Tumour rim','Cerebral cortex']);
-  assert.equal(arrivalText(plan.source,9,undefined,plan.surface,plan.yielding,plan.touchBackMm),'At the working point · pointed surface (Tumour rim) · stopped at first contact with Tumour rim, Cerebral cortex, 9 mm short of the point: the way in is narrower than the tool');
+  assert.equal(arrivalText(plan.source,9,undefined,plan.surface,plan.yielding,plan.touchBackMm),'Last Bring: at the working point · pointed surface (Tumour rim) · stopped at first contact with Tumour rim, Cerebral cortex, 9 mm short of the point: the way in is narrower than the tool');
   assert.equal(siteOutcome('left',{...reply,yielding:[]},null,true).plan.yielding,undefined);
-  assert.equal(arrivalText('pointer',4,undefined,'Scalp skin',[]),'At the working point · pointed surface (Scalp skin) · 4 mm clear');
+  assert.equal(arrivalText('pointer',4,undefined,'Scalp skin',[]),'Last Bring: at the working point · pointed surface (Scalp skin) · 4 mm clear');
 });
 
 test('every refusal reaches the card with the engine\'s own reason, and the advice after it is chosen by the CODE, not by reading the sentence',()=>{
@@ -550,8 +550,8 @@ test('the native world tells a vessel estimate under the site on the card and do
   assert.equal(siteOutcome('right',site,null,true).plan.vesselVoxels,66);
   assert.equal(siteOutcome('right',site,null,false).plan.vesselVoxels,undefined);
   assert.equal(siteOutcome('right',{...site,veinEstimateVoxels:0},null,true).plan.vesselVoxels,undefined);
-  assert.equal(arrivalText('registered-site',4.2),'At the working point · registered cortex site · 4 mm clear');
-  assert.equal(arrivalText('registered-site',4,66),'At the working point · registered cortex site · 4 mm clear · vessel estimated on the way to it (66 voxels)');
+  assert.equal(arrivalText('registered-site',4.2),'Last Bring: at the working point · registered cortex site · 4 mm clear');
+  assert.equal(arrivalText('registered-site',4,66),'Last Bring: at the working point · registered cortex site · 4 mm clear · vessel estimated on the way to it (66 voxels)');
 });
 
 test('the native answer says when a hand in the field has to come in from outside',()=>{
@@ -584,6 +584,6 @@ test('a registered site beside the pointed place is not called the working point
     'Brought to the nearest registered site, 3.9 mm from the place pointed at · steer to it by hand');
   assert.match(arrivalText('registered-site',4,66,undefined,undefined,undefined,3.9),/place pointed at · steer to it by hand · vessel estimated on the way to it \(66 voxels\)$/);
   // Within a grid cell of the pointed place it is the working point, and a pointed surface is the place itself whatever it was snapped by.
-  assert.equal(arrivalText('registered-site',4,undefined,undefined,undefined,undefined,1),'At the working point · registered cortex site · 4 mm clear');
+  assert.equal(arrivalText('registered-site',4,undefined,undefined,undefined,undefined,1),'Last Bring: at the working point · registered cortex site · 4 mm clear');
   assert.equal(siteOutcome('right',{...reply,surface:'Cerebral cortex'},null,true).plan.offsetMm,undefined);
 });

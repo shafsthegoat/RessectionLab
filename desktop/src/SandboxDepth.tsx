@@ -129,13 +129,21 @@ export function useDrawnHands(nativeId:string|undefined,redraw:()=>void):DrawnHa
   return held.current.episode===nativeId?held.current.shown:nothingDrawn;
 }
 
+/** The top of a tag placed at `y`: its end stays inside the field, and it goes above the field's own readout (time and residual) where it would cover it. */
+export function chipTop(y:number,chip:{left:number;right:number;height:number},fieldBottom:number,readout?:{left:number;right:number;top:number}){
+  const top=Math.min(y,fieldBottom-chip.height);
+  return readout&&chip.left<readout.right&&chip.right>readout.left&&top+chip.height>readout.top-4?readout.top-4-chip.height:top;
+}
+
 /** A small label beside the selected tip, offset away from the working point (down and to the right, or to the left of a tip near the field's right edge). */
 export function DepthChip({cue,tip}:{cue:DepthCue;tip:[number,number]|null}) {
   const field=fieldElement(),box=useRef<HTMLDivElement>(null);
   const at=cue.text&&tip&&field?depthChipPosition(field.getBoundingClientRect(),tip):null;
-  // A long sentence wraps past the height the position allows for: lift the tag so that its end stays inside the field.
+  // A long sentence wraps past the height the position allows for: lift the tag so that its end stays inside the field and off the readout.
   useLayoutEffect(()=>{
-    if(at&&field&&box.current)box.current.style.top=Math.min(at.y,field.getBoundingClientRect().bottom-box.current.offsetHeight)+'px';
+    if(!at||!field||!box.current)return;
+    const {left,right}=box.current.getBoundingClientRect(),readout=document.querySelector('.practice-hud')?.getBoundingClientRect();
+    box.current.style.top=chipTop(at.y,{left,right,height:box.current.offsetHeight},field.getBoundingClientRect().bottom,readout)+'px';
   });
   if(!at)return null;
   const {x,y,before}=at;
