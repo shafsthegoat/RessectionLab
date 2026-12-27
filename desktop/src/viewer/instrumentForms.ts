@@ -19,7 +19,7 @@ export interface Tube {start:Point;end:Point;innerRadius:number;outerRadius:numb
 type Ink=readonly [color:string,metalness:number,roughness:number,lamp?:number];
 const steel:Ink=['#d5dce0',.73,.24], bright:Ink=['#f1f5f6',.6,.2], satin:Ink=['#a4afb6',.6,.4], dull:Ink=['#6f7b84',.55,.45],
   groove:Ink=['#20262b',.2,.8], blue:Ink=['#2b62a6',.05,.38], sleeve:Ink=['#c3d6df',0,.42], gold:Ink=['#d2a848',.7,.3],
-  casing:Ink=['#7c8892',.35,.4], titanium:Ink=['#c3c8cb',.72,.28], lamp:Ink=['#3a3129',.1,.5,1];
+  flute:Ink=['#3f4a52',.5,.5], casing:Ink=['#7c8892',.35,.4], titanium:Ink=['#c3c8cb',.72,.28], lamp:Ink=['#3a3129',.1,.5,1];
 
 /** Triangles of one part in its own frame: `local` is (across, along the tool's Y, along the axis from the point that `along`
  * weights between the two ends), so a part whose ends move with the jaws is placed again without being built again. */
@@ -163,7 +163,7 @@ function jaw(part:SolidPart,teeth:number,depth:number,{crest=satin,valley=groove
 function fluted(part:SolidPart,flutes:number,turnMm:number,around:number,rows:number,cap:number){
   const wave=({x,y,z}:Ray)=>.5+.5*Math.cos(flutes*(Math.atan2(y,x)-TAU*z/turnMm));
   return carve(part,{around,rows:even(rows),cap,turnMm,shape:ray=>part.radius-CUT*wave(ray),
-    ink:ray=>wave(ray)>.6?groove:wave(ray)>.25?dull:bright});
+    ink:ray=>wave(ray)>.6?flute:wave(ray)>.25?dull:bright});
 }
 /** An open tube: outer wall, rim and bore. `marks` are places on the wall (mm behind the end) where its finish changes. */
 function openTube(part:SolidPart,{start,end,innerRadius:ri,outerRadius:ro,openBore=true}:Tube,wall:readonly Ink[],marks:readonly number[]=[]){
