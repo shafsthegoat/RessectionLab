@@ -318,7 +318,14 @@ test('attached scalp opens only over surface-connected severance and restores th
     const hit=ray.intersectObjects(scene.picks)[0];
     return {depth:18-hit.distance,cell:scene.resolve(hit,c=>sourceCenter(c,shape,affine)).cell};
   };
-  update([]);
+  const uncut={scene:{affine,shape,regions:[]},removed:[],operativeExposureV1:{bodies:{scalp:{...baseBody,seamEdges:[],cutCount:0}}}};
+  scene.update(uncut);
+  assert.ok(scene.group.getObjectByName('source-planned:scalp'));
+  scene.update({...uncut,nativeWorldV1:{}});
+  assert.equal(scene.group.getObjectByName('source-planned:scalp'),undefined);
+  assert.ok(Math.abs(pick(8.499,5).depth-12.4)<1e-4);
+  scene.update(uncut);
+  assert.ok(scene.group.getObjectByName('source-planned:scalp'));
   const bank=scene.group.getObjectByName('source-incision:scalp:fixed');
   const bankDepth=bank.geometry.getAttribute('cutDepth');
   assert.equal(bank.visible,false);

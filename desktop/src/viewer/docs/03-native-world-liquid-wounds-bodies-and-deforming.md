@@ -513,9 +513,9 @@ The settled microscope image falls off darker beyond
 1.08 radii of the bone flap outline (to 40% before tone mapping by about two
 radii), so scalp and drapes recede and the eye goes to the opening.
 
-The working grid's crop faces are drawn in one neutral section colour. The
-planned bone flap outline is marked on the intact skin in violet until the
-scalp is incised. **Head axes** above the body guide show R, A and S of the
+The working grid's crop faces are drawn in one neutral section colour. Native
+free operation hides the violet planned incision and bone outline. Other
+exposure views can mark the intact skin until the scalp is incised. **Head axes** above the body guide show R, A and S of the
 scene frame as the camera sees them. Parked (not inserted) instruments are
 hidden in the microscope and in the external views; **External scalp
 overview** turns about the exterior normal away from an inserted handpiece so

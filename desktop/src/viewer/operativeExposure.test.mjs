@@ -433,6 +433,7 @@ test('native host exposure survives a new cortical mask, then rebuilds for a bod
   display.update(view,volume,owner);
   const mesh=display.picks.find(m=>m.userData.compartment==='bone');
   assert.ok(mesh);
+  assert.ok(!display.group.getObjectByName('planned-craniotomy-outline')?.visible);
   const next={...volume,compartments:volume.compartments.map(layer=>({...layer,mask:layer.mask.slice()}))};
   const unrelated=id(11,12,7);
   display.update({...view,removed:[unrelated]},next,owner);

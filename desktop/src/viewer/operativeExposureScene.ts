@@ -371,7 +371,7 @@ export class OperativeExposureScene {
     if (this.outline) {
       // The marking belongs to the intact skin; it goes once the scalp is incised or reflected.
       const scalp = state.bodies.scalp;
-      this.outline.intact = !scalp.cutCells.length && !bodyIsDisplaced(scalp, view.scene.shape, view.scene.affine);
+      this.outline.intact = !view.nativeWorldV1 && !scalp.cutCells.length && !bodyIsDisplaced(scalp, view.scene.shape, view.scene.affine);
       this.outline.mesh.visible = this.outline.intact && this.outline.shown && !this.sourceActive;
     }
     if (this.view === view && this.volume === volume) return;

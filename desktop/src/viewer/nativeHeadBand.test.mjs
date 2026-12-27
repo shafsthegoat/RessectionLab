@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildHeadCuts, corticalRows} from './nativeHeadBand.ts';
+import {buildHeadCuts, corticalRows, NativeHeadCuts} from './nativeHeadBand.ts';
 import {directedLoops} from './materialBoundarySurface.ts';
 
 const shape = [12,12,14], id = (x,y,z) => (x*12+y)*14+z;
@@ -68,6 +68,60 @@ test('native masks cut each source layer with its own finish and a shared rim wi
   }
   t.diagnostic(`${samples} rim points, max error ${worst} mm`);
   assert.ok(worst<=1e-5);
+});
+
+test('mask-only scalp removal reaches the sloped roof without replacing any signed gap samples',()=>{
+  const edits=rows.filter(r=>r[1]<=2).map(([c,l])=>[c,l,[0,0],null]);
+  assert.equal(edits.length,100);
+  const signed=(cell,bytes)=>[cell,1,null,null,Buffer.from(bytes).toString('base64')];
+  const band=new NativeHeadCuts(base,source,regions,quantum,true);
+  const count=(set,drop=[])=>{
+    band.stage({set,drop});
+    const cut=[...band.build().values()].find(c=>c?.kind==='scalp');
+    return cut.opening.removed.reduce((s,v)=>s+v,0);
+  };
+  assert.equal(count(edits),400);
+  // One older front on an emptied cell must not close a through-opening.
+  const cell=id(7,6,11),gap=-1-id(7,6,12)-labels.length;
+  const full=signed(cell,new Int8Array(64).fill(-127));
+  full[2]=[0,0];
+  assert.equal(count([full]),400);
+  // Here every roof node lies in the gap. Positive and exactly-zero
+  // samples are distinct from missing data, even within a mixed row.
+  assert.equal(count([signed(gap,Int8Array.from({length:64},(_,s)=>[-127,0,127,-1][s>>4]))]),392);
+  assert.equal(count([signed(gap,new Int8Array(64).fill(127))]),384);
+  assert.equal(count([],[gap]),400);
+  // A retained outer cell stops the walk. The deeper losses remain.
+  assert.equal(count([],[cell]),384);
+});
+
+test('a measured gap blocks mask loss from reaching an unsampled roof beyond it',()=>{
+  const band=new NativeHeadCuts(base,{...source,sheets:{...source.sheets,skin:sheet(12.8)}},regions,quantum,true);
+  const edits=rows.filter(r=>r[1]<=2).map(([c,l])=>[c,l,[0,0],null]);
+  const gap=-1-id(7,6,12)-labels.length;
+  const count=()=>{
+    const [cut]=band.build().values();
+    return cut.opening.removed.reduce((s,v)=>s+v,0);
+  };
+  band.stage({set:edits,drop:[]});
+  assert.equal(count(),400);
+  band.stage({set:[[gap,1,null,null,Buffer.alloc(64,127).toString('base64')]],drop:[]});
+  assert.equal(count(),384);
+});
+
+test('an analytic scalp cut with no reach across the gap keeps the native positive clamp',()=>{
+  const edits=rows.filter(r=>r[1]<=2).map(([c,l])=>[c,l,[0,0],null,Buffer.alloc(64,129).toString('base64')]);
+  const band=new NativeHeadCuts(base,source,regions,quantum,true);
+  band.stage({set:edits,drop:[]});
+  const [cut]=band.build().values();
+  assert.equal(cut.opening.removed.reduce((s,v)=>s+v,0),100);
+});
+
+test('a mask-only cell entirely below a registered thin sheet does not open it',()=>{
+  const band=new NativeHeadCuts(base,{...source,sheets:{...source.sheets,dura:sheet(4)}},regions,quantum,true);
+  band.stage({set:[[id(6,6,2),5,[0,0],null]],drop:[]});
+  const [cut]=band.build().values();
+  assert.equal(cut.opening.removed.some(Boolean),false);
 });
 
 test('an edit confined to subcutaneous material leaves skin and bone closed, and baseline removals stay authored',()=>{
