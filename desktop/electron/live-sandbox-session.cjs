@@ -2083,12 +2083,19 @@ async function sandboxSession(ctx) {
       await mark('bring');
       if (!brought.ok) throw Error(brought.stopped ?? 'Bring failed');
       await move('KeyS', 3);
-      await ctx.number('Jaw opening · mm', open);
+      const deep = floor + grab - 4;
+      await ctx.number('Jaw opening · mm', deep > -1 ? open - .5 : open);
       await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
-      await aim(ox, oy, Math.min(-1, floor + grab - 4));
+      await aim(ox, oy, Math.min(-1, deep));
       await mark('open-jaws');
       if (await refused()) throw Error('The card names a stop before the grasp');
-      if (floor + grab > 3) { await aim(ox, oy, floor + grab - 4); await mark('jaws'); }
+      if (deep > -1) {
+        // G reaches 4 mm on from the tip of the panel's last update, and a move alone does not update the panel (LiveManipulation.tsx, takeGoal; surgical-display-admission.ts).
+        // So the last bit of the way is made with a new jaw opening: set it on the card at depth, one short W, a wait, then G.
+        await aim(ox, oy, deep - .3); await mark('jaws');
+        await ctx.number('Jaw opening · mm', open); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+        await move('KeyW', .3); await sleep(1200); await mark('jaws-set');
+      }
       await holdKey('KeyG', 100); await sleep(2900);
       await mark('grasp');
       if (!(await tip())?.held) throw Error('Card shows no grip');
