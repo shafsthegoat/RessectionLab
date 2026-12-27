@@ -320,6 +320,29 @@ def test_a_loaded_pull_parts_the_bed_and_loses_nothing():
     assert w.grid.removed_sub_samples == removed
 
 
+def test_a_pull_on_uncut_lesion_tears_a_piece_out():
+    """The prepared start, no trench: the wide patch between the jaws shuts the faces at the most stretched place, and the bed parts all the same."""
+    w = _world(*_start('prepared'))
+    w.grasp.set_grip_revision(2)
+    w.attach.set_parameters(dict(separationRevision=2))
+    q = w.hands()[1]['quaternion']
+    out = np.array([-.204, .232, .951]) / np.linalg.norm([-.204, .232, .951])
+    at = lambda mm: dict(position=(np.array([5.335, 18.626, 97.105]) + mm * out).tolist(), quaternion=list(q))
+    goal(w, 'exchange', instrument='tumor_forceps')
+    goal(w, 'place', pose=at(6.), parameters={'jawOpeningMm': 6.})
+    goal(w, 'move', pose=at(-3.1), speedMmPerSecond=12., parameters={'jawOpeningMm': 6.})
+    for _ in range(32):
+        w.tick()
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    goal(w, 'move', pose=at(12.), speedMmPerSecond=5., parameters={'jawOpeningMm': 0.})
+    for _ in range(120):
+        assert not w.tick()['holdEnds']
+        if grasp(w)['body']:
+            break
+    loose, taken = w.attach.crumbs()
+    assert w.rigid.state(grasp(w)['body'])['sourceCells'] > 10 and w.grid.removed_sub_samples == sum(n for *_, n in loose) and not taken
+
+
 def test_a_world_restored_in_the_middle_of_a_separation_goes_on_the_same():
     w = held_block(tear=.34, parts=True)
     move(w, 'right', CENTRE + [0, 0, 5.])

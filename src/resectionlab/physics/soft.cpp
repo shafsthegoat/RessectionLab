@@ -8,6 +8,7 @@
 #include <exception>
 #include <limits>
 #include <numeric>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
