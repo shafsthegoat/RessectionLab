@@ -460,6 +460,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
         impl_->scalarKernels = names.find(",soft-scalar-kernels,") != std::string::npos;
+        impl_->roundRebuild = names.find(",soft-round-rebuild,") != std::string::npos;
         impl_->singleGramSchmidt = names.find(",soft-single-gram-schmidt,") != std::string::npos;
         impl_->publicationMap = names.find(",soft-publication-map,") != std::string::npos;
         impl_->wakeRows = names.find(",soft-wake-rows,") != std::string::npos;

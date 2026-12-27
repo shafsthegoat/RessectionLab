@@ -228,6 +228,13 @@ of the grid's empty elements (December 24). On a recorded loaded operation the
 median install tick went from 22 to 13 ms (load 5 to 6, INDICATIVE), and seven
 recordings replay byte for byte. `soft-full-rebuild` makes both anew.
 
+The later contact rounds of a tick differ from the first only in the rows that
+changed side. They sum again the blocks under those rows, the coarse elements
+above them and the nodes of both (December 27); all other values would be
+sums of the same terms in the same order. `soft-round-rebuild` selects whole
+levels at every round. `tests/test_physics_soft.py` compares the two with
+50 to 110 rows acting and four to six rounds a tick, across a cut.
+
 Replays with four workers, median of three passes; before is the recorded
 law with the former order (load 4.1–5.2), after is revision 6 (load
 2.0–3.4), swap 0.5 GiB. *Applying* is the tick that takes a recorded goal

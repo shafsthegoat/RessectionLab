@@ -603,9 +603,10 @@ def test_incremental_edits_equal_full_rebuild_and_fresh_restore(monkeypatch, see
     print(f'[U2c] {seed=} {edge=} final {baseline.digest()}')
 
 
-def _threaded_run(workers, permute):
+def _threaded_run(workers, permute, waves=False):
     """A 16^3-element block (several multigrid levels, many row chunks) with a clamped base, a hold, a contact row and
-    Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports."""
+    Prony history, cut through by a slab mid-run; returns the digest, displacements and the last reports. ``waves``
+    replaces the hold and the row by a wavy plate of 361 rows whose sides change over several contact rounds a tick."""
     size = (16, 16, 16)
     world, soft = coupon(size, nu=.495, prony=PRONY, cells_per_element=1)
     soft.set_parameters({'workers': workers, 'permuteTasks': permute})
@@ -613,9 +614,14 @@ def _threaded_run(workers, permute):
     c, h = face_box(size, 2, 0)
     soft.set_dirichlet('brain', 1, c, h, (0., 0., 0.))
     soft.set_contacts('brain', np.array([[4., 4., 16.]]), np.array([[0., 0., -1.]]), [-.05], [.05])
+    x, y = (g.ravel() for g in np.meshgrid(np.arange(1.25, 15., .75), np.arange(1.25, 15., .75), indexing='ij'))
     reports = []
     for i in range(12):
-        soft.set_hold('brain', 2, (8., 8., 16.), (8., 8. + .1 * i, 16. + .15 * i), .01)
+        if waves:
+            soft.set_contacts('brain', np.stack([x, y, np.full(len(x), 16.)], 1), np.tile([0., 0., -1.], (len(x), 1)),
+                              .05 * np.sin(.9 * x + .7 * i) * np.cos(.8 * y - .4 * i) - .02 * i, np.full(len(x), .05))
+        else:
+            soft.set_hold('brain', 2, (8., 8., 16.), (8., 8. + .1 * i, 16. + .15 * i), .01)
         if i == 6:
             _slab(world, 6.5, half_y=5., centre_y=8.)
         world.tick()
@@ -640,6 +646,19 @@ def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
             assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
             for key in ('initialResidual', 'residual', 'roundIterations', 'converged', 'activeContacts'):
                 assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
+
+
+def test_contact_rounds_that_redo_only_changed_rows_equal_whole_rebuilds(monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'soft-round-rebuild')
+    digest, u, reports = _threaded_run(4, False, waves=True)
+    assert all(r['converged'] for r in reports) and reports[-1]['levels'] >= 4 and reports[-1]['splitElements'] > 0
+    assert min(r['rounds'] for r in reports) >= 4 and min(r['activeContacts'] for r in reports) >= 20
+    for reference, workers, permute in (('', 1, False), ('', 4, False), ('', 3, True), ('soft-cycle-passes', 2, False)):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        other_digest, other_u, other_reports = _threaded_run(workers, permute, waves=True)
+        assert other_digest == digest and np.array_equal(other_u, u), (reference, workers, permute)
+        for key in ('roundIterations', 'residual', 'activeContacts'):
+            assert [r[key] for r in other_reports] == [r[key] for r in reports], (key, reference, workers, permute)
 
 
 def test_mass_is_off_without_a_declared_density_and_gravity_is_the_worlds():

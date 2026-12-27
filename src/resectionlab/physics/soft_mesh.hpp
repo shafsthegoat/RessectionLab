@@ -605,6 +605,7 @@
     bool searchSinglePiece = false;
     bool serialCoarseProducts = false;
     bool scalarKernels = false;
+    bool roundRebuild = false;
     bool separatePasses = false;
     // Solver revision 2 without one of its parts (RESECTIONLAB_REFERENCE_PATHS=soft-solver2-exact-rounds: no deciding
     // rounds; soft-solver2-double-cycle: the V-cycle in double precision), to measure each part alone.

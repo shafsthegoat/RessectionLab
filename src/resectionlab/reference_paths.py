@@ -54,6 +54,7 @@ installs every POSE on receipt over whatever geometry it holds.
 ``episode-retain-mail`` retains the original input sequence history, goal metadata and static views.
 Native Sandbox kernel controls are read when the world is built. Use ``soft-cycle-passes``
 for separate smoother and reduction passes and the old sparse row partitions,
+``soft-round-rebuild`` for whole blocks and levels at every contact round instead of what the changed rows reach,
 ``pool-locked-dispatch`` for the worker mutex and unconditional wake, and
 ``cutting-serial-front`` for the original cut sampling. Use ``fluid-scalar-pressure`` for the original
 ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per deposit.

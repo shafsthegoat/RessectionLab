@@ -97,6 +97,7 @@ struct Values {
     bool reference = false;   // separate sparse products and row updates for differential tests
     bool serialCoarseProducts = false;  // S5 sparse product scheduling
     bool separatePasses = false;  // separate smoother and reduction passes, original warm start
+    bool roundRebuild = false;    // reference: every contact round rebuilds all blocks and levels above its changed rows
     bool scalarKernels = false;   // differential path for sparse products, component reductions and coarse solves
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
     FactorSchedule* schedule = nullptr;
