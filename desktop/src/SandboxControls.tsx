@@ -3,13 +3,13 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,depthTag,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
-import {DepthChip,useDepthCue,useDrawnTools} from './SandboxDepth';
+import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
-import {feltBy,stillDrawn,touchDepthText,touchedKey,touchingLine,touchTag} from './sandbox-touch';
+import {feltBy,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
 import {pressCapture,pressStamp} from './press-stamp';
 import type {SurgicalController} from './use-surgical';
-import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
+import type {AcceptedPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
 import {episodeStaleFields} from './surgical-episode';
 import {suctionGripAvailable} from './cusa-research';
@@ -102,26 +102,12 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   // The first native unit can wait for the baseline wall after Reset.
   // Bind to the running episode and seed from its own accepted POSE.
   const nativeId=sandbox.native?c.episode?.episodeId:view?.nativeWorldV1?view.episodeDisplay?.episodeId:undefined;
-  // What the tissue pushes back on each hand's tool (POSE revision 2 reactionN, O1): read on every pose, drawn at most
-  // four times a second and only when its words change.
-  // What each tool touches (POSE revision 4) is drawn on the tick that changes it: a name leaves the card with its contact.
-  const reactionRef=useRef<{slots:Record<string,AcceptedSlotPose>;key:string;touched:string;at:number}>({slots:{},key:'',touched:'',at:0});
   useEffect(()=>{
-    // A new episode has named nothing yet.
-    reactionRef.current={slots:{},key:'',touched:'',at:0};
     if(!nativeId)return;
     let last:AcceptedPose|undefined;
     const take=(event:Event)=>{
       const pose=(event as CustomEvent<AcceptedPose>).detail;
       if(pose.loopId!==nativeId)return;
-      // The forces as the card would word them (to the shown precision): a new pose redraws the card only when they change.
-      const key=Object.entries(pose.slots).map(([name,h])=>[name,h.contact,h.contactLimited,h.reactionN===undefined?'':newtons(h.reactionN),
-        h.stopForceN?newtons(h.stopForceN):'',h.softReactionN===undefined?'':newtons(h.softReactionN),
-        h.placedReactionN===undefined?'':h.placedReactionN<PLACED_LOAD_THRESHOLD_N?'0':newtons(h.placedReactionN),
-        h.stiffForceN==null?'':newtons(h.stiffForceN)].join(':')).join('|');
-      // What is named is not throttled.
-      const touched=touchedKey(pose.slots),now=performance.now(),held=reactionRef.current;
-      if(touched!==held.touched||key!==held.key&&now-held.at>=250){reactionRef.current={slots:pose.slots,key,touched,at:now};setTick(t=>t+1);}
       if(last&&Object.entries(pose.slots).every(([name,h])=>{
         const prev=last?.slots[name];
         return prev?.instrument===h.instrument&&prev.inserted===h.inserted&&prev.active===h.active&&prev.grip===h.grip&&prev.held===h.held;
@@ -218,8 +204,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     window.addEventListener('keydown',listener);
     return ()=>window.removeEventListener('keydown',listener);
   },[confirming]);
-  const depth=useDepthCue(c,c.slot,running&&!working);
-  const drawnTools=useDrawnTools(nativeId);
+  const depth=useDepthCue(c,c.slot,running&&!working,mounted);
+  // Forces and contact names are those of the pose the viewer has drawn (POSE revision 2 and on).
+  const onScreen=useDrawnHands(nativeId,()=>setTick(t=>t+1));
+  const drawnHand=(slot:string,instrument:string|null|undefined)=>{const hand=onScreen.slots[slot];return hand&&(!instrument||hand.instrument===instrument)?hand:undefined;};
   const [inspecting,setInspecting]=useState(false),[inspectHidden,setInspectHidden]=useState<'hidden'|'none'|null>(null);
   const [askingWorld,setAskingWorld]=useState<SandboxWorldId|null>(null);
   const asking=confirming||askingWorld!==null;
@@ -243,10 +231,13 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const freeContact=view.nativeWorldV1?.bodySoftRevision;
   const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2||freeContact===3?'Experimental tissue loading.':null;
   // The selected hand's depth words, corrected by the engine's forces; the tag beside the tip names a stop as the card does.
-  const pushedBack=reactionRef.current.slots[c.slot],felt=feltBy(pushedBack,sandbox.stoppedOn(c.slot),sandbox.layers);
-  const words=depthWords(depth.cue,pushedBack,felt.stiff,felt.stopped);
+  const pushedBack=drawnHand(c.slot,mounted),felt=feltBy(pushedBack,sandbox.stoppedOn(c.slot),sandbox.layers);
+  // From POSE revision 4 the words of contact and of the limit are the drawn tick's own; the ray gives only the distance.
+  const cue=pushedBack?.stiffForceN===undefined?depth.cue:depthCue({inserted:pushedBack.inserted,contact:pushedBack.contact,contactLimited:pushedBack.contactLimited,
+    aboveMm:depth.seen?.aboveMm??null,trustInside:depth.seen?.trustInside,exact:true});
+  const words=depthWords(cue,pushedBack,felt.stiff,felt.stopped);
   const tagForces=words.limited?pushedBack:pushedBack&&{...pushedBack,contactLimited:false};
-  const tag=felt.said===undefined?depthTag(depth.cue,words.text,tagForces,felt.on):touchTag(depth.cue,words,felt,tagForces?handForceText(tagForces,null,felt.said):null);
+  const tag=felt.said===undefined?depthTag(cue,words.text,tagForces,felt.on):touchTag(cue,words,felt,tagForces?handForceText(tagForces,null,felt.said):null);
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
@@ -292,7 +283,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const keys=handKeys(tool,suctionGripAvailable(view,slot));
       // A placed hold (a retractor held by G, or left in the field) says what the engine has: its load, or no load and what
       // it rests on (POSE revision 3 placedReactionN; the touching answer, from the hand's note or kept while the hand stays there).
-      const forces=reactionRef.current.slots[slot],placedN=forces?.placedReactionN,space=sandbox.workingSpaceAt(slot);
+      const forces=drawnHand(slot,card?.instrument),placedN=forces?.placedReactionN,space=sandbox.workingSpaceAt(slot);
       const placedOwn=!!live?.held&&!live.grip&&keys.take?.type!=='grasp'&&!keys.take?.momentary&&(!heldWhat(view,slot)||heldWhat(view,slot)==='tissue');
       // What this tool touches, as the engine's tick names it (the late query's answer only on a build without those fields).
       const own=feltBy(forces,sandbox.stoppedOn(slot),sandbox.layers),touched=own.on;
@@ -317,7 +308,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
         spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
         injury:sandbox.handNote(slot+':injury')?.text??null,effect:note,selected:c.slot===slot});
-      const old=stillDrawn(drawnTools[slot],card?.instrument),oldName=old&&(view.catalog.find(t=>t.id===old)?.name??old);
+      const old=stillDrawn(onScreen.tools[slot],card?.instrument),oldName=old&&(view.catalog.find(t=>t.id===old)?.name??old);
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>{c.selectSlot(slot);focusPad();}}
@@ -347,7 +338,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
           :line.kind==='stopped'?<small key="stopped" className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`} title={line.text}>{line.text}</small>
           :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
-            data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
+            data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={felt.said?'touching':cue.state}>{line.text}</small>
           :line.kind==='spaceAsk'?<button key="spaceAsk" type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`}
             title="How far this tool can be angled about its tip here; takes about a second" onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>{line.text}</button>
           :line.kind==='space'?<small key="space" className="sandbox-space"><span role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</span>

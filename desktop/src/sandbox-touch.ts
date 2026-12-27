@@ -1,10 +1,12 @@
 // What a hand's tool touches, as the hand card and the tag beside the tip say it, from the engine's own tick (POSE
 // revision 4, docs/episode-stream-contract.md). Nothing is asked of the engine afterwards and nothing is kept: a name is
 // said while the tick names it. A stream without the fields is worded from the late contact query instead (sandbox.ts).
-import {cardDepthText,namesStop,newtons,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
+import {cardDepthText,forceWords,namesStop,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
 import type {DepthCue} from './sandbox';
 import type {StopBody} from './surgical-state-stream';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
+
+const limitText = 'held at the contact limit';
 
 export interface TouchFields {stiffForceN?: number | null; stopTip?: StopBody | null; stopShaft?: StopBody | null; instrumentTip?: StopBody | null; instrumentShaft?: StopBody | null}
 /** The fields of a hand's accepted pose the words are made of. */
@@ -12,7 +14,7 @@ export type TouchedHand = TouchFields & {softReactionN?: number; stopForceN?: nu
 /** A retractor holding where it was placed rests on what it touches: it is not a stopped hand. */
 const placedHere = (h: TouchedHand) => !!h.held && !h.grip && h.instrument === 'brain_retractor';
 export interface Touch {
-  /** "estimated bone at the tip, estimated vein against the shaft" */
+  /** "estimated bone at the tip, estimated vein against the shaft"; empty where only the hand's own limit holds it. */
   on: string;
   /** What the named stiff things push the tool with, together, N (null: UNKNOWN; absent: only a free piece is met, whose push is not theirs). */
   forceN?: number | null;
@@ -23,7 +25,7 @@ export interface Touch {
 }
 
 const vesselBodies = new Set<StopBody>(['vein', 'artery', 'vessel']);
-/** A contact limit is the hand's own, met against nothing: the depth words say it. */
+/** A contact limit is the hand's own, met against nothing: it has no body's word. */
 const bodyWords: Record<StopBody, string | null> = {bone: 'bone', dura: 'dura', foldedDura: 'folded dura', foldedScalp: 'folded scalp', vein: 'vein', artery: 'artery',
   otherInstrument: 'the other instrument', placedInstrument: 'the holding instrument', contactLimit: null, vessel: 'vessel', scalp: 'scalp', tissue: 'stiff tissue',
   looseBody: 'a loose piece'};
@@ -39,7 +41,9 @@ function bodyName(body: StopBody, layers: ReadonlyArray<Layer>): string | null {
   const words = bodyWords[body], own = layersOf(body, layers);
   if (!words) return null;
   const all = (provenance: string) => own.length > 0 && own.every(l => l.provenance === provenance);
-  return all('estimated') ? `estimated ${words}` : all('assumed') ? `assumed ${words}` : words;
+  // Layers of one kind from different sources: the tick does not say which was met.
+  const mixed = own.length > 0 && !own.every(l => l.provenance === own[0].provenance) && own.some(l => l.provenance === 'estimated' || l.provenance === 'assumed');
+  return all('estimated') ? `estimated ${words}` : all('assumed') ? `assumed ${words}` : mixed ? `${words} (mixed sources)` : words;
 }
 
 /** What the tick names: null when nothing, undefined on a stream without the fields. A code this page does not know is met and unnamed. */
@@ -48,7 +52,8 @@ export function touchOf(h: TouchFields | undefined, layers: ReadonlyArray<Layer>
   const end = (...bodies: (StopBody | null | undefined)[]) =>
     bodies.map(body => body === null ? null : body === undefined ? 'something this view cannot name' : bodyName(body, layers)).filter(n => n !== null);
   const tip = end(h.stopTip, h.instrumentTip), shaft = end(h.stopShaft, h.instrumentShaft);
-  if (!tip.length && !shaft.length) return null;
+  // The limit comes as the tip's and only when nothing else is named; it is said whatever the tissue pushes, with no body made up for it.
+  if (!tip.length && !shaft.length) return h.stopTip === 'contactLimit' ? {on: '', together: false} : null;
   const tipWords = tip.join(' and '), shaftWords = shaft.join(' and ');
   const on = tipWords === shaftWords ? `${tipWords} at the tip and against the shaft`
     : [tip.length && `${tipWords} at the tip`, shaft.length && `${shaftWords} against the shaft`].filter(Boolean).join(', ');
@@ -58,28 +63,45 @@ export function touchOf(h: TouchFields | undefined, layers: ReadonlyArray<Layer>
   return {on, forceN: h.stiffForceN, together: new Set([...tip, ...shaft]).size > 1, ...(vessels.length ? {vessels: [...new Set(vessels)].join(' and ')} : {})};
 }
 
+/** What a hand is on for a Bring or a last effect: the tick's own names where the stream has them, and then nothing else is asked, so an
+ * answer still on its way or one kept from before cannot name what has been left or withdrawn. On an older stream, `ask`'s answer. */
+export async function namedNow(hand: TouchFields | null | undefined, layers: ReadonlyArray<Layer>, ask: () => Promise<string | null>): Promise<string | null> {
+  const touch = touchOf(hand ?? undefined, layers);
+  return touch === undefined ? ask() : touch?.on ?? null;
+}
+/** The note of a hand the engine stopped at contact: what it was on in that tick (a last effect is history, and says so); without the
+ * tick's fields `kept`, what a query found at this pose. */
+export function stopNote(hand: TouchFields | null | undefined, layers: ReadonlyArray<Layer>, kept: string | null): string {
+  const touch = touchOf(hand ?? undefined, layers);
+  if (touch === undefined) return kept ?? 'Stopped at contact.';
+  return touch ? `Stopped at contact · it was on ${touch.on}.` : 'Stopped at contact.';
+}
 /** The sentence of what is touched: a stop where the stiff things push with a load (or their push is UNKNOWN while the hand
  * pushes past the tissue), else a touch, then their own force. `resting`: a placed instrument, which is not a stopped hand. */
 export function touchText(h: {softReactionN?: number; stopForceN?: number}, touch: Touch, resting = false): string {
   const force = touch.forceN;
   const stop = !resting && (force === null ? namesStop(h) : force !== undefined && force >= PLACED_LOAD_THRESHOLD_N);
-  const said = force === undefined ? null : force === null ? 'force unknown' : force < PLACED_LOAD_THRESHOLD_N ? 'no load' : newtons(force) + (touch.together ? ' together' : '');
+  if (!touch.on) return limitText;
+  // A free piece's push is not part of the stiff things' force and no other field gives it.
+  const said = force === undefined || force === null ? 'force unknown' : force === 0 ? 'no load' : forceWords(force) + (touch.together ? ' together' : '');
   return [`${stop ? 'stopped on' : 'touching'} ${touch.on}`, said, vesselText(touch, stop)].filter(Boolean).join(' · ');
 }
 /** A vessel that is pressed on: no injury by a blunt load is modelled and no published limit is known, so the sentence that names it
- * under load says its tolerance is UNKNOWN. Loaded: the stiff things' force carries a load, or the hand stands stopped on them; with
+ * under load says its tolerance is UNKNOWN. Loaded: the stiff things' force is above zero, or the hand stands stopped on them; with
  * several things named the force is not divided, so the vessel may bear none of it. A force the engine does not resolve may be a load. */
 function vesselText({vessels, forceN, together}: Touch, stop: boolean): string | null {
-  if (!vessels || typeof forceN === 'number' && forceN < PLACED_LOAD_THRESHOLD_N) return null;
+  if (!vessels || forceN === 0) return null;
   if (!stop && typeof forceN !== 'number') return `${vessels} tolerance UNKNOWN`;
   return `${vessels} ${together ? 'may be loaded' : 'loaded'} · tolerance UNKNOWN`;
 }
 
-/** What the card redraws at once for, apart from the force numbers it renews a few times a second: what is named at each tip and shaft,
- * whether the stiff things' force is unknown or carries a load, and whether the hand stands stopped on them. */
-export function touchedKey(slots: Record<string, TouchedHand>): string {
-  return Object.entries(slots).map(([name, h]) => h.stiffForceN === undefined ? '' : [name, h.stopTip, h.stopShaft, h.instrumentTip, h.instrumentShaft,
-    h.stiffForceN === null ? '?' : h.stiffForceN >= PLACED_LOAD_THRESHOLD_N, namesStop(h), placedHere(h)].join(':')).join('|');
+/** Everything the card and the tag can say of each hand's pose, as they would word it: any change of it redraws them at once.
+ * A force is told apart from zero however small it is, and by the thresholds the words turn on. */
+export function wordedKey(slots: Record<string, TouchedHand & {instrument?: string; inserted?: boolean; contact?: boolean; contactLimited?: boolean; reactionN?: number; placedReactionN?: number}>): string {
+  const force = (n: number | null | undefined) => n === undefined ? '' : n === null ? '?' : n === 0 ? '0' : `${forceWords(n)}${n >= PLACED_LOAD_THRESHOLD_N ? '!' : ''}`;
+  return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip,
+    force(h.reactionN), force(h.softReactionN), force(h.stopForceN), force(h.placedReactionN), force(h.stiffForceN), namesStop(h),
+    String(h.stopTip), String(h.stopShaft), String(h.instrumentTip), String(h.instrumentShaft)].join(':')).join('|');
 }
 /** What the card and the tag know of a hand. With the tick's fields (`said` is a sentence, or null when nothing is named) nothing the late
  * query found is used. Without them `said` is undefined and `found`, the query's answer, words it as before. */
@@ -96,11 +118,10 @@ export function besideTouch(words: string | null): string | null {
   return ahead ? ahead.charAt(0).toUpperCase() + ahead.slice(1) : null;
 }
 type Words = {words: string | null; atLimit: boolean; text: string | null};
-const limitText = 'held at the contact limit';
 /** The selected hand's depth line: the depth words, then the forces (`handForceText`, which carries the sentence). */
 export function touchDepthText(words: Words, felt: {said?: string | null; stopped: boolean}, forces: string | null): string | null {
   if (!felt.said) return cardDepthText(words, forces, felt.stopped);
-  return [besideTouch(words.words), forces, words.atLimit && !felt.stopped ? limitText : null].filter(Boolean).join(' · ') || null;
+  return [besideTouch(words.words), forces, words.atLimit && !felt.stopped && !felt.said.startsWith(limitText) ? limitText : null].filter(Boolean).join(' · ') || null;
 }
 /** The instrument a hand is still drawn with after a tool change, or null. The engine's pose names the new tool at once; the picture
  * keeps the old one until the new one's shape has arrived (`drawn` is the hand's entry of the viewer's own frame record). */
@@ -118,5 +139,5 @@ export function touchTag(cue: DepthCue, words: Words, felt: {said?: string | nul
     return {...cue, text: text ? capital(text) : null};
   }
   const ahead = cue.state === 'above' && cue.words ? cue.words.charAt(0).toLowerCase() + cue.words.slice(1) : null;
-  return {...cue, state: 'touching', text: capital([forces, ahead, words.atLimit && !felt.stopped ? limitText : null].filter(Boolean).join(' · '))};
+  return {...cue, state: 'touching', text: capital([forces, ahead, words.atLimit && !felt.stopped && !felt.said.startsWith(limitText) ? limitText : null].filter(Boolean).join(' · '))};
 }

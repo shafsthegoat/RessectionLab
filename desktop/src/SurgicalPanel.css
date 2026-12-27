@@ -193,7 +193,8 @@
 /* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
 .sandbox-hands{display:flex;flex-direction:column;gap:4px;height:346px;overflow-y:auto;scrollbar-width:thin}
 .sandbox-hands>*{flex:none}
-.sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35}
+/* Ruled off from the line of what is touched above it: the overload is not said to be of that structure. */
+.sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35;margin-top:6px;padding-top:4px;border-top:1px solid rgba(242,179,160,.4)}
 .sandbox-hand{min-width:0;display:grid;gap:2px;padding:4px 6px 5px;border:1px solid #27414a;border-radius:6px}
 .sandbox-hand.is-selected{border-color:#76d4bd}
 /* The sidebar's stacked buttons cost the fixed region of the two cards a line each: the card's own are one row. */

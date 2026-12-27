@@ -2,6 +2,7 @@
 // The --access-check stages: see it, cannot reach it, change the exposure, reach it.
 
 const {shaft} = require('./live-scenario.cjs');
+const {cardNamesContact} = require('./live-card-stop.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
 const {delay, keyCodes, lateralOf, arrowSolve} = require('./live-session-tools.cjs');
 
@@ -316,7 +317,7 @@ async function accessRetract(a) {
   try {
     while (Date.now() - began < 30000) {
       const p = await a.pose('left'), d = await a.depth('left');
-      if (p?.contact || /touching|stopped on|inside/i.test(d ?? '')) break;
+      if (p?.contact || /touching|stopped on|inside|past the drawn surface/i.test(d ?? '')) break;
       await delay(120);
     }
   } finally { await a.keyTo('KeyW', false); }
@@ -442,7 +443,7 @@ async function accessDura(a) {
   await a.begin();
   const began = Date.now();
   await a.keyTo('KeyW', true);
-  try { while (Date.now() - began < 20000) { const p = await a.pose('right'), d = await a.depth('right'); if (p?.contact || /touching|stopped on|inside/i.test(d ?? '')) break; await delay(120); } } finally { await a.keyTo('KeyW', false); }
+  try { while (Date.now() - began < 20000) { const p = await a.pose('right'), d = await a.depth('right'); if (p?.contact || /touching|stopped on|inside|past the drawn surface/i.test(d ?? '')) break; await delay(120); } } finally { await a.keyTo('KeyW', false); }
   for (let i = 0; i < 4; i++) { await a.holdKey('Space', 700); await delay(500); await a.holdKey('KeyW', 400); await delay(300); }
   await delay(1200);
   await a.step('the scissors closed four times at the dura', {effect: await a.effect('right'), right: await a.pose('right')}, 'x1-dura-cut');
@@ -493,6 +494,8 @@ async function handFacts(a, slot, target) {
   return {tip: p?.position ?? null, quaternion: p?.quaternion ?? null, reactionN: p?.reactionN ?? null, axis: p ? axisOfPose(p) : null, distMm: p ? a.dist(p.position, target) : null, contact: !!p?.contact, contactLimited: !!p?.contactLimited,
     inserted: p?.inserted ?? null, instrument: p?.instrument ?? null, held: !!p?.held, grip: !!p?.grip, placed: !!p?.placed,
     touches: Array.isArray(touch?.contacts) ? touch.contacts : (touch?.contacts ?? touch), card: await a.cardText(slot), effect: await a.effect(slot), depth: await a.depth(slot),
+    // The line that says what is touched now: the selected hand's depth line, else its touching line.
+    contactLine: await a.depth(slot) ?? await a.text(a.cap(slot) + ' touching'),
     // Where the tool tray sits in the panel: card lines that come and go must not move it.
     trayTop: await a.js('document.querySelector(".sandbox-tray")?.offsetTop ?? null'),
     ...(a.options.deform ? {deform: await deformationDump(a.js)} : {})};
@@ -519,9 +522,6 @@ async function resetSandbox(a) {
 
 // ---- stage angles: one material landmark, two declared angles from one baseline, and what limits each --------------------------------------------------------
 const STIFF_NAMES = /Vein|Artery|Vessel|bone|Diploe|Dura/i;
-/** The hand card's word for a region or tool of the touching query: the engine's tick names the kind of a stiff body, not the layer, and no soft tissue. */
-const cardWord = name => /vein|artery/i.exec(name)?.[0] ?? (/angiography|vessel/i.test(name) ? 'vessel' : /bone|diploe/i.test(name) ? 'bone' : /dura/i.test(name) ? 'dura'
-  : /scalp|galea|subcutaneous|head tissue/i.test(name) ? 'scalp' : /instrument|retractor|cusa|forceps|suction|scalpel|bipolar|drill/i.test(name) ? 'instrument' : 'tissue ');
 const dot3 = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
 const unit3 = v => { const n = Math.hypot(...v); return v.map(x => x / n); };
 const turned = (v, about, rad) => { const k = unit3(about), c = Math.cos(rad), s = Math.sin(rad), d = dot3(k, v) * (1 - c);
@@ -696,7 +696,7 @@ async function accessAngles(a) {
         const f = await handFacts(a, slot, (await a.pose(slot)).position), met = Array.isArray(f.touches) ? f.touches : [];
         // a lean turns the shaft about the tip, so what already lay at the tip does not stop it: what limits is what is met now and was not before
         const had = new Set((beforeLean?.contacts ?? []).map(c => c.what + ' ' + c.part)), fresh = part => met.filter(c => c.part === part && !had.has(c.what + ' ' + part)).map(c => c.what);
-        trial.turnStop = {tip: f.tip, quaternion: f.quaternion, reactionN: f.reactionN, touches: met, before: beforeLean?.contacts ?? null, card: f.card, atTip: fresh('tip'), atShaft: fresh('shaft')};
+        trial.turnStop = {tip: f.tip, quaternion: f.quaternion, reactionN: f.reactionN, touches: met, before: beforeLean?.contacts ?? null, card: f.card, contactLine: f.contactLine, atTip: fresh('tip'), atShaft: fresh('shaft')};
         await settled(a);
         await a.step(`${target.name}, ${angle.name}: the lean stopped ${trial.tilt.offDeg} degrees short`, {turnStop: trial.turnStop}, `access-angles-${target.name}-${row.angles.length + 1}-turn`);
       }
@@ -716,10 +716,12 @@ async function accessAngles(a) {
       // The shaft limits where stiff anatomy is against it and not at the tip: where the lean stopped, or where the tool stopped short of the place.
       const shaftOnly = s => !s.atTip.some(n => STIFF_NAMES.test(n)) && s.atShaft.some(n => STIFF_NAMES.test(n));
       trial.shaftLimited = !!(trial.turnStop && shaftOnly(trial.turnStop)) || (!trial.reached && shaftOnly(trial));
-      const names = (s, list) => list.some(n => (s.card ?? []).join(' ').toLowerCase().includes(cardWord(n).toLowerCase())), whats = list => list.map(c => c.what);
       // where the shaft limits the lean, the card must name the stiff structure the shaft met, not only something the tool touches
-      const limiter = !trial.turnStop ? [] : shaftOnly(trial.turnStop) ? trial.turnStop.atShaft.filter(n => STIFF_NAMES.test(n)) : whats(trial.turnStop.touches);
-      trial.cardNames = (trial.reached || names(facts, whats(touches))) && (!trial.turnStop || names(trial.turnStop, limiter));
+      const limiter = !trial.turnStop ? [] : shaftOnly(trial.turnStop) ? trial.turnStop.touches.filter(c => c.part === 'shaft' && trial.turnStop.atShaft.includes(c.what) && STIFF_NAMES.test(c.what))
+        : trial.turnStop.touches;
+      // true or false as the card names it or not; null where only soft tissue is met, which the card cannot name (counted apart)
+      const named = [trial.reached || cardNamesContact(facts.contactLine, touches), !trial.turnStop || cardNamesContact(trial.turnStop.contactLine, limiter)];
+      trial.cardNames = named.includes(false) ? false : named.includes(null) ? null : true;
       row.angles.push(trial);
       trial.settled = await settled(a);
       // The working space as the user gets it: the card's button for a tool at rest on the place, then the line it answers with (no query of the driver's).
@@ -743,8 +745,9 @@ async function accessAngles(a) {
     sameBaseline: trials.every(t => t.sameBaseline),
     everyStopHasACause: trials.every(t => (t.reached || t.atTip.length + t.atShaft.length > 0) && (!t.turnStop || t.turnStop.touches.length > 0)),
     oneReached: trials.some(t => t.reached), oneBlocked: trials.some(t => !t.reached), oneShaftLimited: trials.some(t => t.shaftLimited),
-    cardNamesTheLimit: trials.every(t => t.cardNames), cardGivesTheWorkingSpace: trials.some(t => /at the tip \d/.test(t.spaceLine ?? '')),
+    cardNamesTheLimit: trials.every(t => t.cardNames === true), cardGivesTheWorkingSpace: trials.some(t => /at the tip \d/.test(t.spaceLine ?? '')),
   };
+  a.out.softTissueOnlyStops = trials.filter(t => t.cardNames === null).length;   // the card has no name to be judged by
   const failed = Object.entries(a.out.verdicts).filter(([, ok]) => !ok).map(([name]) => name);
   if (failed.length) throw Error('access check failed: ' + failed.join(', '));
 }
