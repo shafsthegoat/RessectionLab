@@ -230,6 +230,8 @@ export class EpisodeGoalSender {
     if(endsInspectionCommand(command.command))announceHandInput(entry.slot);
     return entry;
   }
+  /** What a hand holds is what went out or waits to. A command refused inside its own send is on record only: the hand's next one, equal or not, is a new attempt. */
+  private hold(slot:EpisodeSlot,key:string,entry:SentCommand){if(!entry.refused)this.held.set(slot,{key,entry});}
   /** One display frame: the goal each hand's input asks for now (null: none). A hand whose goal is unchanged sends
    * nothing; a changed goal replaces the previous one (`setGoal`); a dropped one is cancelled. */
   frame(desired:Partial<Record<EpisodeSlot,EpisodeGoal|null>>,inputAt?:number):SentCommand[]{
@@ -242,14 +244,14 @@ export class EpisodeGoalSender {
       const goal=desired[slot]??null,key=canonical(goal);
       if(key===(this.held.get(slot)?.key??''))continue;
       const entry=goal?this.push({command:'setGoal',goal},{slot,goal},inputAt):this.push({command:'cancelGoal',slot},{slot},inputAt);
-      if(entry){this.held.set(slot,{key,entry});out.push(entry);}
+      if(entry){this.hold(slot,key,entry);out.push(entry);}
     }
     return out;
   }
   /** A one-shot goal (activate, hold, exchange...): sent whatever was sent before; the hand's held goal is then this. */
   once(goal:EpisodeGoal,inputAt?:number){
     const entry=this.push({command:'setGoal',goal},{slot:goal.slot,goal},inputAt);
-    if(entry)this.held.set(goal.slot,{key:canonical(goal),entry});
+    if(entry)this.hold(goal.slot,canonical(goal),entry);
     return entry;
   }
   ack(revision:number){return this.push({command:'episodeAck',revision});}

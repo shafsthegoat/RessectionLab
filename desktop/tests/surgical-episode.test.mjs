@@ -1862,3 +1862,26 @@ test('a command the mailbox never took is lost, one the safety queue refused say
   assert.equal(sessionAccounting(rows.map(row=>({...row,classification:'applied',evidence:'drawn'}))).lost,3);
   run.stop('done');finish({status:'stopped',reason:'done',stateId:'s1'});await done;
 });
+
+test('a command refused behind a failed safety step swallows nothing after it: each later one is recorded, and the first after a recovery is sent',async()=>{
+  const pose={position:[0,0,1],quaternion:[0,0,0,1]},move={kind:'move',slot:'left',pose},settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+  for(const blocked of [{kind:'letGo',slot:'left'},move]){
+    let seq=0,broken=true;const calls=[];
+    const api={episodeInput:async args=>{calls.push((args.goal?.slot??args.slot)+':'+(args.goal?.kind??args.command));
+      return broken?{episodeId:args.episodeId,accepted:false}:{episodeId:args.episodeId,accepted:true,inputSeq:++seq};}};
+    const run=new EpisodeRun({api,base:{stateId:'s0',removed:[],slots:{}},id:'episode-t',onView(){},onPose(){},onGoal(){}});
+    run.once({kind:'deactivate',slot:'left'},100);await settle();     // the safety step fails
+    run.once(blocked,125);
+    run.goals({left:move},190);run.goals({left:move},200);            // two presses that ask for the same
+    run.goals({right:{...move,slot:'right'}},210);await settle();
+    assert.deepEqual(run.log.sent.map(row=>[row.slot,row.goal?.kind,row.inputAt,row.transport]),[['left','deactivate',100,'mailbox-refused'],
+      ['left',blocked.kind,125,'safety-blocked'],['left','move',190,'safety-blocked'],['left','move',200,'safety-blocked'],['right','move',210,'mailbox-refused']],blocked.kind);
+    assert.deepEqual(calls,['left:deactivate','right:move'],blocked.kind+': nothing of the blocked hand goes out, power is not retried, and the other hand is not blocked');
+    // The way out is the hand's own next safety step; what is asked behind it goes out when that is done.
+    broken=false;calls.length=0;
+    run.once({kind:'release',slot:'left'},300);
+    const sent=run.goals({left:move},310);
+    assert.deepEqual([sent.length,sent[0]?.transport,sent[0]?.refused],[1,undefined,undefined],blocked.kind);
+    assert.deepEqual(run.goals({left:move},320),[],'an unrefused goal is held as before');
+  }
+});
