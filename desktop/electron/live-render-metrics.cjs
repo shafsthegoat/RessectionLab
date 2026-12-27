@@ -466,7 +466,7 @@ function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys =
   const spanS = rows.length > 1 ? (rows.at(-1).at - rows[0].at) / 1000 : 0;
   return {spanS: round(spanS), samples: rows.length, ...Object.fromEntries(keys.map(key => {
     let points = rows.filter(s => Number.isFinite(s[key]));
-    if (lowPointMs) {
+    if (lowPointMs && rows.length) {
       const lowest = new Map(), window = s => Math.floor((s.at - rows[0].at) / lowPointMs);
       for (const s of points) if (!(lowest.get(window(s))?.[key] <= s[key])) lowest.set(window(s), s);
       // A last window the run cut short can hold a single sample at the top of a climb: only complete windows count.

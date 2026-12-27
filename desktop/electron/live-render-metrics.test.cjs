@@ -143,6 +143,7 @@ test('memory slope is the least-squares MiB per minute after the first 30 s', ()
   assert.equal(slopes.sidecar.slopeMiBPerMin, 0);                       // the early rise is left out
   assert(slopes.spanS > 150);
   assert.equal(m.memorySlopes(samples.slice(0, 3), 1000).renderer, null);
+  assert.equal(m.memorySlopes(samples.slice(0, 3), 1000, {lowPointMs: 30000}).renderer, null);
   assert.equal(m.leastSquares([[0, 1], [1, 3]]), null);
 });
 
