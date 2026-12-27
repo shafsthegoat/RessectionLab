@@ -446,7 +446,7 @@ test('a pointed Bring that ends short at contact keeps the tool in the field, in
   // where the engine names what the tool is on, the card says the offered way does not get past it
   e=shortBy(3);e.port.contactName=async()=>'Vein at the tip';
   result=await bringWithApproaches(e.port,'left',[plan0],()=>{});
-  assert.equal(result.message,'The left instrument stopped 7 mm short of the working point, on Vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.');
+  assert.equal(result.message,'The left instrument stopped 7 mm short of the working point, where it was on Vein at the tip: the offered way does not get past it. Steer it by hand or point at another place.');
   e=shortBy(3);
   result=await bringWithApproaches(e.port,'left',[{...plan0,source:'last-tip'}],()=>{});
   assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);assert.match(result.message,/was drawn back out/);

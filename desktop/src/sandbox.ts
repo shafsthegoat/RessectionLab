@@ -1394,13 +1394,13 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   }
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
     return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm from the working point`}.`, reachedMm: gap};
-  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm short of the working point`}.${moved.reason === 'CONTACT_FORCE_LIMIT' ? await onWhat().then(met => met ? ` It is on ${met}.` : '') : ''}`, reachedMm: gap, contactStop: moved.reason === 'CONTACT_FORCE_LIMIT'};
+  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm short of the working point`}.${moved.reason === 'CONTACT_FORCE_LIMIT' ? await onWhat().then(met => met ? ` It was on ${met} then.` : '') : ''}`, reachedMm: gap, contactStop: moved.reason === 'CONTACT_FORCE_LIMIT'};
   // A way that meets soft tissue ends at its first touch: where the engine offers a light press, the hand rests on the tissue at that force; else it stays where the move ended.
   if (plan.touchBackMm && port.touchPress) await port.send(touchGoal(slot, shaftAxis(plan.standoff), port.touchPress));
   if (gap !== undefined && gap > bringLimits.reachedMm) {
     // The way was offered and the tool still stopped on it: with what it is on known, the card says so (pressing F again would meet the same thing).
     const met = await onWhat();
-    return {ok: false, cause: 'short', message: met ? `The ${name} instrument stopped ${short} mm short of the working point, on ${met}: the offered way does not get past it. Steer it by hand or point at another place.` :
+    return {ok: false, cause: 'short', message: met ? `The ${name} instrument stopped ${short} mm short of the working point, where it was on ${met}: the offered way does not get past it. Steer it by hand or point at another place.` :
       `The ${name} instrument stopped ${short} mm short of the working point${moved.reason ? `: ${plainReason(moved.reason)}` : ' at contact'}. Press F again or steer it the rest of the way.`, reachedMm: gap};
   }
   return {ok: true, message: null, reachedMm: gap};
