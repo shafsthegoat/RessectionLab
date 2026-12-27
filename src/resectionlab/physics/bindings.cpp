@@ -19,6 +19,7 @@
 #include "grasp.hpp"
 #include "rigid.hpp"
 #include "attach.hpp"
+#include "ledger.hpp"
 #include "pia_table.hpp"
 #include "site_index.hpp"
 #include "soft.hpp"
@@ -1189,6 +1190,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
             }, py::arg("id"), py::arg("child"), py::arg("pivot"), py::arg("axis"), py::arg("parent") = 0,
                py::arg("lower") = -1e30, py::arg("upper") = 1e30, py::arg("frictionNm") = 0.)
             .def("remove_hinge", &Rigid::remove_hinge)
+            .def("hinges", [](const Rigid& r) {
+                std::vector<std::pair<std::uint32_t, std::uint32_t>> out;   // (child, parent; 0 is the world)
+                for (const auto& [id, j] : r.hinges()) out.emplace_back(j.child, j.parent);
+                return out;
+            })
             .def("hinge", [](const Rigid& r, std::uint32_t id) {
                 const auto& j = r.hinge(id);
                 return py::dict(py::arg("angle")=j.angle, py::arg("speed")=j.speed,
@@ -1297,6 +1303,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["unweighted"] = r.unweighted; d["held"] = r.held; d["preexisting"] = r.preexisting; d["ms"] = r.ms;
                 d["entering"] = r.entering; d["adopted"] = r.adopted; d["shared"] = r.shared; d["adoptMs"] = r.adoptMs;
                 return d;
+            })
+            .def("bonded_bodies", [](const Attach& a) {
+                std::vector<std::uint32_t> out;   // bodies a bond locks to retained anatomy
+                for (const auto& b : a.bonds()) if (b.body) out.push_back(b.body);
+                return out;
             });
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
         world_class.def_property_readonly("attach", [](World& w) { return w.find<Attach>(); },
@@ -1406,6 +1417,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("set_owner", [](MaterialGrid& g, std::int64_t cell, std::uint32_t body) { g.set_owner(checked_cell(g, cell), body); },
              py::arg("cell"), py::arg("body"))
         .def("owner", [](const MaterialGrid& g, std::int64_t cell) { return g.owner(checked_cell(g, cell)); }, py::arg("cell"))
+        .def("owners", &MaterialGrid::owners)
         .def("removed_cells", [](const MaterialGrid& g) { return as_array(g.emptied()); })
         .def("removed_by_label", [](const MaterialGrid& g) {
             py::dict d;
@@ -1463,7 +1475,47 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def("publish", [](World& w, Publication& out, std::uint64_t revision, bool full) {
                 py::gil_scoped_release release;
                 w.publish(out, revision, full);
-            }, py::arg("publication"), py::arg("revision"), py::arg("full") = false);
+            }, py::arg("publication"), py::arg("revision"), py::arg("full") = false)
+            // Where every label's material is (ledger.hpp), in sub-samples. Read-only; between ticks.
+            .def("material_ledger", [](World& w, const std::map<std::uint32_t, bool>& start_bodies,
+                                       const std::vector<std::int64_t>& target) {
+                MaterialLedger ledger;
+                {
+                    py::gil_scoped_release release;
+                    ledger = material_ledger(w, start_bodies, target);
+                }
+                const auto places = [](const std::array<std::uint64_t, PLACES>& at, py::dict row) {
+                    for (int p = 0; p < PLACES; ++p) row[PLACE_NAMES[p]] = at[static_cast<std::size_t>(p)];
+                    return row;
+                };
+                py::dict labels, cells, bodies;
+                for (const auto& [label, l] : ledger.labels)
+                    labels[py::int_(label)] = places(l.at, py::dict("rest"_a = l.rest, "start"_a = l.start,
+                                                                     "identityResidual"_a = l.identityResidual));
+                for (const auto& [label, t] : ledger.target)
+                    cells[py::int_(label)] = places(t.at, py::dict("start"_a = t.start, "removed"_a = t.removed));
+                for (const auto& b : ledger.bodies)
+                    bodies[py::int_(b.id)] = py::dict("samples"_a = b.samples, "state"_a = b.state);
+                const auto& grid = *w.find<MaterialGrid>();
+                const auto& a = w.scene().affine();
+                const double volume = std::fabs(a[0] * (a[5] * a[10] - a[6] * a[9]) - a[1] * (a[4] * a[10] - a[6] * a[8]) +
+                                                a[2] * (a[4] * a[9] - a[5] * a[8])) / GRID_SAMPLES;
+                return py::dict("sampleVolumeMm3"_a = volume, "tick"_a = w.clock().ticks, "gridRevision"_a = grid.revision(),
+                                "labels"_a = labels, "reasons"_a = ledger.reasons, "bodies"_a = bodies,
+                                "aspiratedTotal"_a = ledger.aspiratedTotal, "unsplitByKind"_a = ledger.unsplitByKind,
+                                "labelsWithoutDensity"_a = ledger.labelsWithoutDensity, "target"_a = cells,
+                                "skullCells"_a = ledger.skullCells, "skullCentreRasMm"_a = xyz(ledger.skullCentre));
+            }, py::arg("start_bodies") = std::map<std::uint32_t, bool>{}, py::arg("target") = std::vector<std::int64_t>{})
+            // The ledger's inside (1) / outside (2) / unknown (0) of RAS points, for checking the rule on a head.
+            .def("skull_side", [](World& w, py::array_t<double, py::array::c_style | py::array::forcecast> points) {
+                if (points.ndim() != 2 || points.shape(1) != 3) throw py::value_error("MATERIAL_QUERY_INVALID: points");
+                py::array_t<std::uint8_t> out(points.shape(0));
+                const IntactSkull skull(w);
+                for (py::ssize_t i = 0; i < points.shape(0); ++i)
+                    out.mutable_data()[i] = static_cast<std::uint8_t>(
+                        skull.side({points.data()[3 * i], points.data()[3 * i + 1], points.data()[3 * i + 2]}));
+                return out;
+            }, py::arg("points"));
     }
 
     // --- unit U2: soft tissue (the family of a World, and the Hex8 kernel for the parity tests) ---

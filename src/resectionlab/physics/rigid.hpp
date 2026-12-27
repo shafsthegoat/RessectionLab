@@ -163,6 +163,7 @@ public:
     void load_body(std::uint32_t id, Vec3 forceN, Vec3 torqueNm);
     void target(std::uint32_t id, Pose pose);
     const auto& bodies() const { return bodies_; }
+    const std::map<std::uint32_t, Hinge>& hinges() const { return hinges_; }
     bool linked(std::uint32_t id) const {
         for (const auto& [key, joint] : hinges_)
             if (joint.child == id || joint.parent == id) return true;

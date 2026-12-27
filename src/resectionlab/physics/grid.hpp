@@ -145,6 +145,7 @@ public:
     LabelCounts clear_solid(const Solid& solid, std::uint32_t classes = ~0u);
     void set_owner(std::int64_t cell, std::uint32_t body);
     std::uint32_t owner(std::int64_t cell) const;
+    const std::unordered_map<std::int64_t, std::uint32_t>& owners() const { return owners_; }   // cells a body owns
 
     // --- ledgers ---
     const std::vector<std::int64_t>& emptied() const { return emptied_; }
