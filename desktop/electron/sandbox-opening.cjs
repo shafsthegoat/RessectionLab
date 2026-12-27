@@ -64,7 +64,7 @@ async function opening(h, spec) {
       row.pose = {right: await pose('right'), left: await pose('left')};
       await delay(600);
       row.still = (await still('o-' + name).catch(() => null))?.field ?? null;
-      note('opening', name, row.ok ? 'ok' : 'FAILED', row.error ?? '', JSON.stringify(row.evidence ?? {}).slice(0, 300));
+      note('opening', name, row.ok ? 'ok' : row.finished ? 'gestures finished' : 'FAILED', row.error ?? '', JSON.stringify(row.evidence ?? {}).slice(0, 300));
     }
     return row;
   };
@@ -519,10 +519,17 @@ async function opening(h, spec) {
     if (!c) throw Error('camera axes and shaft do not span space');
     const codes = [['ArrowLeft', 'ArrowRight'], ['ArrowDown', 'ArrowUp'], ['KeyS', 'KeyW']], keys = c.map((v, i) => ({code: codes[i][v < 0 ? 0 : 1], left: Math.abs(v)})).filter(k => k.left > .15).sort((x, y) => x.left - y.left);
     if (power) await key('Space', true);
+    // Keys let go one after the other bend the way there, so a long stroke is made of equal parts of at most 4 mm. The key with the furthest to go stays down throughout.
+    const parts = Math.max(1, Math.ceil(norm3(by) / 4));
     try {
-      for (const k of keys) await key(k.code, true);
-      let gone = 0;
-      for (const [i, k] of keys.entries()) { await sleep((k.left - gone) * Math.sqrt(keys.length - i) / 5 * 1000); gone = k.left; await key(k.code, false); }
+      for (let part = 0; part < parts; part++) {
+        for (const k of part ? keys.slice(0, -1) : keys) await key(k.code, true);
+        let gone = 0;
+        for (const [i, k] of keys.entries()) {
+          await sleep((k.left - gone) / parts * Math.sqrt(keys.length - i) / 5 * 1000); gone = k.left;
+          if (i < keys.length - 1 || part === parts - 1) await key(k.code, false);
+        }
+      }
       if (eatMs) await sleep(eatMs);
     } finally { for (const k of keys) await key(k.code, false); if (power) await key('Space', false); }
     await shown();
@@ -531,7 +538,7 @@ async function opening(h, spec) {
   };
   /** What a card's "Removed about N mm3: 57 skull cortical bone, 0.8 dura (assumed)." names, by name. */
   const removedOn = said => Object.fromEntries([...(said ?? '').replace(/^[^:]*:/, '').matchAll(/(\d+(?:\.\d+)?) ([a-z][^,.]*)/gi)].map(m => [m[2].trim(), Number(m[1])]));
-  /** The burr: down until the card says it touches, then strokes of 1.5 mm three times, 1 mm after, and 0.5 mm once the card names anything but bone, each judged by what the card says it removed. Through when a stroke takes under 1 mm3 of bone and
+  /** The burr: down until the card says it touches, then one stroke of 4 mm (the loaded burr goes about half as far, well inside the skull), strokes of 1 mm after, and 0.5 mm once the card names anything but bone, each judged by what the card says it removed. Through when a stroke takes under 1 mm3 of bone and
    * the card names no bone at the tip. With `untilMm` it stops that far along instead (a seat). */
   const drill = async (limitMm, limitMs, {untilMm = null} = {}) => {
     const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion), t0 = Date.now(), strokes = [];
@@ -540,7 +547,7 @@ async function opening(h, spec) {
     try { while (!/Touching/.test(await card('Right', 'depth') ?? '') && Date.now() - t0 < 4000) await sleep(30); } finally { await key('KeyW', false); }
     let before = await card('Right', 'last effect');
     while (!why) {
-      const s = await stroke('right', mul3(axis, untilMm !== null ? .7 : beyond ? .5 : strokes.length < 3 ? 1.5 : 1), {power: true, eatMs: 400});
+      const s = await stroke('right', mul3(axis, untilMm !== null ? .7 : beyond ? .5 : strokes.length ? 1 : 4), {power: true, eatMs: 400});
       let effect = await card('Right', 'last effect');
       for (const until = Date.now() + 4000; effect === before && Date.now() < until;) { await sleep(60); effect = await card('Right', 'last effect'); }
       const took = effect === before ? {} : removedOn(effect), bone = Object.entries(took).reduce((sum, [name, v]) => sum + (/bone|diploe/i.test(name) ? v : 0), 0), depth = await card('Right', 'depth') ?? '';
@@ -553,7 +560,7 @@ async function opening(h, spec) {
     }
     return {why, tip: (await freshPose('right', 2000)).position, travelMm: mm, ms: Date.now() - t0, strokes};
   };
-  /** The craniotome from `from` towards `to` in strokes of at most 9 mm (the keys asked for a third more than is left: the loaded tool falls behind them), its foot under the bone. Where it stands still it is drawn back 0.8 mm, taken 0.6 mm deeper (higher
+  /** The craniotome from `from` towards `to` in strokes that ask for half as much again as is left (the loaded tool goes about half as far as the keys ask), its foot under the bone. Where it stands still it is drawn back 0.8 mm, taken 0.6 mm deeper (higher
    * when the card names a vessel or dura) and set going again, four times. */
   const router = async (from, to, limitMs = 50000) => {
     const axis = shaft((await pose('right')).quaternion), t0 = Date.now(), d = sub3(to, from), flat = sub3(d, mul3(axis, dot3(d, axis))), mm = norm3(flat), along = unit3(flat), rise = dot3(d, axis) / mm, strokes = [];
@@ -561,9 +568,9 @@ async function opening(h, spec) {
     const gone = () => dot3(sub3(p.position, from), along), towards = at => sub3(add3(from, add3(mul3(along, at), mul3(axis, at * rise + lower))), p.position);
     for (;;) {
       const had = gone();
-      if (mm - had < .6) break;
+      if (mm - had < 1.2) break;   // the cutter's edge is then inside the hole at the end
       if (Date.now() - t0 > limitMs) { reason = 'time'; break; }
-      const s = await stroke('right', towards(had + Math.min(9, 1.3 * (mm - had))), {power: true, eatMs: 150}), said = await card('Right', 'depth') ?? '';
+      const s = await stroke('right', towards(had + Math.max(3, 1.5 * (mm - had))), {power: true, eatMs: 150}), said = await card('Right', 'depth') ?? '';
       if (!s.p?.inserted) { reason = 'the tool left the field'; break; }
       p = s.p;
       strokes.push([Date.now() - t0, Math.round(had * 100) / 100, Math.round((gone() - had) * 100) / 100, s.keys, said]);
