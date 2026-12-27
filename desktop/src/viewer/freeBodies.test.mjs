@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {bodySurface, FreeBodies} from './freeBodies.ts';
+import {FreeBodies} from './freeBodies.ts';
+import {bodySurface, buildBody} from './freeBodySurface.ts';
 import {OperativeSourceScene} from './operativeSourceScene.ts';
 
 // A curved vault in layers: scalp (1), skull (2), dura (3), brain (4), 1 mm cells.
@@ -150,6 +151,44 @@ test('the drawn volume is the held one, for a plate, a sliver and a cut cell', (
     const s = bodySurface(body, body.cells.length === plate.length ? solid : source);
     assert.ok(closed(s) && Math.abs(s.volume / s.samples - 1) < 1e-3, `${s.volume} of ${s.samples}`);
   }
+});
+
+test('a view that frees a body waits for its surface, which the page does not build', () => {
+  const prior = globalThis.Worker, workers = [];
+  globalThis.Worker = class { constructor() { this.jobs = []; workers.push(this); } postMessage(data, transfer) { this.jobs.push(structuredClone(data, {transfer})); } terminate() { this.ended = true; }
+    answer() { const {request, id, job} = this.jobs.shift(), surface = buildBody(job); this.onmessage({data: {request, id, surface}}); return surface; } };
+  try {
+    const pair = [[11, 11, 11], [11, 11, 12]], {scene, view, body} = sceneOf(pair, [FULL, FULL], [3, 1]), first = view([11, 11, 11.5]);
+    let ready = 0;
+    scene.onAsyncChange = () => ready++;
+    assert.ok(scene.prepareCorticalBand({...first, bodyCellsV1: undefined}));
+    // Neither the body nor its hole is admitted before the surface is there, and it is asked for once.
+    assert.ok(!scene.prepareCorticalBand(first) && !scene.prepareCorticalBand(first));
+    assert.deepEqual([workers.length, workers[0].jobs.length, ready, scene.freeBodies.drawn.size], [1, 1, 0, 0]);
+    const surface = workers[0].answer();
+    assert.ok(ready === 1 && scene.prepareCorticalBand(first));
+    scene.updateFreeBodies(first);
+    assert.equal(body().surface, surface);
+    assert.deepEqual(surface, bodySurface(body(), scene.bodySource(first, scene.owner)()));
+    // A pose alone asks for nothing. A cut does, and the answer to an overtaken question is not drawn.
+    assert.ok(scene.prepareCorticalBand({...first, rigidBodies: view([11, 11, 14]).rigidBodies}) && !workers[0].jobs.length);
+    const cut = masks => ({...first, bodyCellsV1: {...first.bodyCellsV1, rows: Uint32Array.from([0, 1].flatMap(i => [2 ** 20, ...masks[i]]))}});
+    const half = cut([FULL, [0xffff, 0]]), less = cut([FULL, [0xff, 0]]);
+    assert.ok(!scene.prepareCorticalBand(half) && !scene.prepareCorticalBand(less));
+    workers[0].answer();
+    assert.ok(ready === 1 && !scene.prepareCorticalBand(less) && body().surface === surface);
+    workers[0].answer();
+    assert.ok(ready === 2 && scene.prepareCorticalBand(less));
+    scene.updateFreeBodies(less);
+    assert.equal(body().surface.samples, 72);
+    // A worker that fails leaves the work to the page: late, never lost.
+    assert.ok(!scene.prepareCorticalBand(half));
+    workers[0].onerror();
+    assert.ok(ready === 3 && workers[0].ended && scene.prepareCorticalBand(half));
+    scene.updateFreeBodies(half);
+    assert.equal(body().surface.samples, 80);
+    scene.dispose();
+  } finally { if (prior === undefined) delete globalThis.Worker; else globalThis.Worker = prior; }
 });
 
 test('bodies are built once, posed by one matrix, rebuilt when their cells change and gone with the state', () => {

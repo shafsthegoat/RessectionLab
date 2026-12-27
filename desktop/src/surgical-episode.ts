@@ -1242,8 +1242,21 @@ export function episodeWall(value:unknown):EpisodeWall|undefined{
 function lazyNativeWall(meta:EpisodeWall,buffer:FieldBuffer,digest:string):MaterialBoundaryView{
   const {wallRowWords,wallLayout,...packet}=meta;
   let full:MaterialBoundaryRow[]|undefined;
-  return {...packet,bandDigest:digest,
+  const view={...packet,bandDigest:digest,
     get rows(){return full??=new EpisodeMaterialWall(meta).view(buffer,digest).rows;}};
+  lazyWalls.set(view,buffer);
+  return view;
+}
+const lazyWalls=new WeakMap<MaterialBoundaryView,FieldBuffer>();
+/** The cells a material-mask wall holds in part, read without decoding the rows of an engine-built one. */
+export function maskedCells(wall:MaterialBoundaryView):number[]{
+  const buffer=lazyWalls.get(wall),out:number[]=[];
+  if(!buffer){
+    for(const [key,,mask] of wall.rows)if(key>=0&&Array.isArray(mask))out.push(key);
+    return out;
+  }
+  for(let i=0;i<buffer.rows;i++)if(buffer.keys![i]>=0&&!(buffer.data[i*buffer.width]&65536))out.push(buffer.keys![i]);
+  return out;
 }
 
 /** Keyed wall rows on the binary lane. The wall's own revision identifies the captured geometry. */
