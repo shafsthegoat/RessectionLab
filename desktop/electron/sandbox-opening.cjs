@@ -439,7 +439,9 @@ async function opening(h, spec) {
       await step('bridge-' + (Number(k) + 1), async row => {
         const [a, b] = left[k], n = Math.max(1, Math.ceil(norm3(sub3(b, a)) / 2.6)); row.holes = [];
         for (let j = 0; j <= n; j++) {
-          const p = await onLine(add3(a, mul3(sub3(b, a), j / n)));
+          const deep = add3(a, mul3(sub3(b, a), j / n)); let high = 8;   // the place on the bone straight above it along the tool, not along the view
+          for (let i = 0; i < 3; i++) high = dot3(sub3(deep, await onLine(sub3(deep, mul3(down, high)))), down);
+          const p = sub3(deep, mul3(down, high));
           await take('cranial_drill', p);
           const bring = await bringTo('right', p);
           if (!bring.ok) { row.holes.push({stopped: bring.stopped}); continue; }
