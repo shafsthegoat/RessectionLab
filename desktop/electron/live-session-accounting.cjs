@@ -49,6 +49,9 @@ function reversePressMs(requested, start, displayed) {
 
 const classes = ['applied', 'superseded', 'cancelled', 'refused', 'no-effect-by-law', 'outside-view', 'unexplained'];
 
+const LOST_REASONS = /MAILBOX_REFUSED|no mailbox sequence/;
+const isLost = row => row.classification === 'refused' && LOST_REASONS.test(String(row.evidence ?? ''));
+
 /** Classify the same inputs used for latency and keep the evidence for every command sharing their timestamp. */
 function classifyEpisodeInputs(evidence) {
   const inputs = new Map();
@@ -68,7 +71,7 @@ function classifyEpisodeInputs(evidence) {
     const {seq, slot, kind, inputAt, classification, evidence} = selected;
     // The press is the unit of the response clocks; the command is the unit of accounting: a press with one command drawn can hold another that nothing explains.
     return {seq, slot, kind, inputAt, classification, evidence, commandSeqs: group.map(row => row.seq),
-      unexplainedCommands: group.filter(row => row.classification === 'unexplained').length};
+      unexplainedCommands: group.filter(row => row.classification === 'unexplained').length, lostCommands: group.filter(isLost).length};
   });
   const counts = list => Object.fromEntries(classes.map(key => [key, list.filter(row => row.classification === key).length]));
   return {counts: counts(rows), commandCounts: counts(commands), inputs: rows, commands,
@@ -94,7 +97,7 @@ function sessionInputRows(episodes) {
     for (const [i, input] of inputs.entries()) {
       const row = {episode: episode.episodeId, seq: input.seq, slot: input.slot, kind: input.kind, inputAt: input.inputAt,
         classification: input.classification, evidence: input.evidence, ms: elapsed(input, 'ms'),
-        commands: input.commandSeqs.length, unexplainedCommands: input.unexplainedCommands};
+        commands: input.commandSeqs.length, unexplainedCommands: input.unexplainedCommands, lostCommands: input.lostCommands};
       for (const [key, readings] of meters) {
         row[key + 'Classification'] = readings[i].classification;
         row[key + 'Evidence'] = readings[i].evidence;
@@ -106,15 +109,21 @@ function sessionInputRows(episodes) {
   }
   return rows;
 }
-const LOST_REASONS = /MAILBOX_REFUSED|no mailbox sequence/;
-/** The input accounting of a session: every class, and the inputs the app dropped (refused by the mailbox) or could not explain. */
+/** The input accounting of a session: every class, and the inputs the app dropped (refused by the mailbox) or could not explain. A lost or
+ * unexplained command counts even when another command of the same press was applied; each hand's stream is also counted by itself. */
 function sessionAccounting(rows) {
   const counts = Object.fromEntries(classes.map(key => [key, rows.filter(row => row.classification === key).length]));
-  const lost = rows.filter(row => row.classification === 'refused' && LOST_REASONS.test(String(row.evidence ?? '')));
+  const lost = rows.filter(isLost);
   const unexplained = rows.filter(row => row.classification === 'unexplained');
   const kinds = Object.entries(rows.reduce((a, row) => ({...a, [row.kind]: (a[row.kind] ?? 0) + 1}), {}));
-  const unexplainedCommands = rows.reduce((total, row) => total + (row.unexplainedCommands ?? 0), 0);
-  return {n: rows.length, counts, lost: lost.length, unexplained: unexplained.length, unexplainedCommands, kinds: Object.fromEntries(kinds),
+  const total = (list, key) => list.reduce((sum, row) => sum + (row[key] ?? 0), 0);
+  const hands = Object.fromEntries(['left', 'right'].map(slot => {
+    const mine = rows.filter(row => row.slot === slot);
+    return [slot, {n: mine.length, commands: total(mine, 'commands'), lost: mine.filter(row => lost.includes(row)).length, lostCommands: total(mine, 'lostCommands'),
+      unexplained: mine.filter(row => row.classification === 'unexplained').length, unexplainedCommands: total(mine, 'unexplainedCommands')}];
+  }));
+  return {n: rows.length, counts, lost: lost.length, lostCommands: total(rows, 'lostCommands'), unexplained: unexplained.length,
+    unexplainedCommands: total(rows, 'unexplainedCommands'), hands, kinds: Object.fromEntries(kinds),
     lostRows: lost.slice(0, 20), unexplainedRows: unexplained.slice(0, 40)};
 }
 

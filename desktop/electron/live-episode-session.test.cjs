@@ -216,6 +216,11 @@ test('session inputs: an applied input takes its shortest time, and every class 
     row(2, 'right', 'move', 100, null, 'superseded', 'REPLACED_BEFORE_DRAWN'), row(3, 'right', 'move', 100, null, 'unexplained', 'no frame')]}}]);
   assert.deepEqual([held[0].classification, held[0].commands, held[0].unexplainedCommands], ['applied', 3, 1]);
   assert.deepEqual([sessionAccounting(held).unexplained, sessionAccounting(held).unexplainedCommands], [0, 1]);
+  // So is a command the mailbox dropped beside an applied one of the same press, and each hand's stream is counted by itself.
+  const dropped = sessionAccounting(sessionInputRows([{episodeId: 'e3', meter: {commandEvidence: [row(1, 'right', 'move', 100, 60, 'applied', 'ok'),
+    row(2, 'right', 'move', 100, null, 'refused', 'MAILBOX_REFUSED'), row(3, 'left', 'move', 100, 40, 'applied', 'ok')]}}]));
+  assert.deepEqual([dropped.lost, dropped.lostCommands], [0, 1]);
+  assert.deepEqual([dropped.hands.right.commands, dropped.hands.right.lostCommands, dropped.hands.left.commands, dropped.hands.left.lostCommands], [2, 1, 1, 0]);
   assert.equal(sessionAccounting([]).n, 0);
   // arrow keys: solve the key times that move the tip by a lateral vector
   const solved = arrowSolve([2, 0, 0], [0, 3, 0], [4, -6, 0]);
