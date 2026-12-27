@@ -188,7 +188,7 @@ private:
     std::vector<std::pair<std::uint32_t,Vec3>> checks_;
     struct Origin { std::string instrument; Pose pose; };
     std::array<Origin, 2> previous_, start_;  // start_ is local to this tick
-    bool advanced_ = false, allPairs_ = false;
+    bool advanced_ = false, allPairs_ = false, movingPairs_ = false;
     struct Neighbours {
         Capsule origin;
         OrientedBox box;   // of a tissue piece's part
@@ -197,6 +197,7 @@ private:
     };
     // Within a tick only. Keys in tool order for this same pair of assemblies.
     std::map<std::pair<std::uint32_t,std::size_t>, std::vector<Neighbours>> toolNeighbours_;
+    std::map<std::pair<std::uint32_t,std::uint32_t>, std::vector<Neighbours>> bodyNeighbours_;
     struct GridCover {
         bool valid = false;
         std::uint64_t revision = 0;

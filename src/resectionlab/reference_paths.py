@@ -165,6 +165,8 @@ every raster cell (surgical_removal_field.locations) instead of over the cells t
 Released instrument collision (physics/rigid.cpp): ``rigid-instrument-pairs`` packs anatomical boxes in ordered
 sets and scans them all at each advance, retaining the same visit order as the neighbourhood cache.
 It also compares every box of a loose tissue piece with every box of the cavity around it and with both tools.
+``rigid-moving-pairs`` scans all parts of a carried voxel body at every collision pass. The accelerated
+path keeps a neighbourhood in that body's frame and tests its members in world coordinates and order.
 Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
 station box before sorting the labelled cells, including those already read by the previous box.
 ``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against
