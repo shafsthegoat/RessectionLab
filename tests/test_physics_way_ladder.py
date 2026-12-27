@@ -53,3 +53,25 @@ def test_the_native_sweeps_of_a_question_are_bounded_and_a_failed_sweep_leaves_t
     broken = pc.NativeWay(lambda *a: (_ for _ in ()).throw(RuntimeError('runner stopping')))
     chosen2, tried2, why2 = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., 0.]), UP, Q0, native_way=broken)
     assert chosen2 is not None and not any(t.get('deformed') for t in tried2)
+
+
+def test_prefer_a_surface_approach_clear_of_stiff_tissue_then_the_smallest_tilt(monkeypatch):
+    geometry = _flat()
+    scene, world = _world(geometry)
+
+    def choose(depths):
+        def sweep(_start, axis, *_):
+            depth = depths[0 if np.allclose(axis, -UP) else 1]
+            return dict(answer(), maxStiffMm=depth, maxSoftMm=.6)
+
+        return pc.choose_surface(scene, geometry, world, 'right', np.zeros(3), UP, Q0, native_way=pc.NativeWay(sweep))
+
+    chosen, tried, why = choose((.49, .04))
+    assert why is None and tried[0]['clear'] and tried[0]['maxStiffMm'] == .49
+    assert chosen['tiltDeg'] > 0 and len(tried) > 1
+    assert np.allclose(chosen['site'], tried[0]['site'])
+    assert choose((.05, .01))[0]['tiltDeg'] == 0.
+    # Every way grazes. The old tolerance remains available.
+    assert choose((.49, .1))[0]['tiltDeg'] == 0.
+    monkeypatch.setattr(pc.reference_paths, 'use_reference', lambda name: name == 'bring-lean-first')
+    assert choose((.49, .04))[0]['tiltDeg'] == 0.

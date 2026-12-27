@@ -1207,22 +1207,23 @@ class NativeWay:
 def _tissue_now(geometry, result, answer, back_mm):
     """``result`` (the undeformed grid's) replaced by the native sweep's answer on the tissue as it is now."""
     if answer['clear']:
-        return {**result, 'clear': True, 'blocker': None, 'at': None, 'blockerClass': None, 'minGapMm': answer['minGapMm'], 'deformed': True}
+        return {**result, 'maxStiffMm': answer.get('maxStiffMm', result['maxStiffMm']), 'clear': True, 'blocker': None, 'at': None, 'blockerClass': None, 'minGapMm': answer['minGapMm'], 'deformed': True}
     kind = answer['blockKind']
     name = answer['name'] if kind == 'tool' else label_name(geometry, answer['label'])
     return {**result, 'clear': False, 'blocker': name, 'at': float(back_mm) - float(answer['blockedAtMm']), 'blockerClass': kind,
             'minGapMm': answer['minGapMm'], 'deformed': True}
 
 
-def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM, soft='block', native=None):
+def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, others, *, back_mm=SWEEP_BACK_MM, step_mm=SWEEP_STEP_MM, soft='block', native=None,
+                      stiff_limit=ROUTE_PENETRATION_MM):
     """``approach_clearance`` and the material of the world: the sweep from ``back_mm`` behind the stand-off to the stand-off, blocked by another tool
-    closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``ROUTE_PENETRATION_MM``. Soft material (brain, tumour,
+    closer than ``CLEARANCE_MARGIN_MM`` or by stiff material (bone, dura, vessel) reached deeper than ``stiff_limit`` (normally ``ROUTE_PENETRATION_MM``). Soft material (brain, tumour,
     scalp) deeper than that blocks with ``soft='block'``; with ``soft='yield'`` what reaches more than ``SOFT_TOUCH_MM`` is only recorded with ``soft='yield'``, together with where the tool first touches it
     (``touchBackMm``, behind the stand-off: the way ends there, a tool is not driven into soft tissue). Same answer shape as ``approach_clearance``; the blocker of the second
     kind is the region's name; ``blockerClass`` is ``tool``, ``stiff`` or ``soft``; ``yields`` names the soft regions met and ``softMm`` totals how far past the touch."""
     position = np.asarray(standoff_pose['position'], float)
     min_gap, blocker, at, kind = math.inf, None, None, None
-    yields, soft_mm = [], 0.
+    yields, soft_mm, max_stiff = [], 0., 0.
     for back in np.arange(0., back_mm + 1e-9, step_mm):
         pose = {'position': list(position - np.asarray(axis, float) * back), 'quaternion': list(standoff_pose['quaternion'])}
         rows = tool_rows(scene, instrument, pose)
@@ -1233,7 +1234,8 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
                 blocker, at, kind = name, float(back), 'tool'
         if blocker is None:
             (hard, hard_cell), (gentle, gentle_cell) = _penetration_split(world, geometry, rows, np.asarray(pose['position'], float))
-            if hard > ROUTE_PENETRATION_MM:
+            max_stiff = max(max_stiff, hard)
+            if hard > stiff_limit:
                 blocker, at, kind = region_name(geometry, hard_cell), float(back), 'stiff'
             elif gentle > (ROUTE_PENETRATION_MM if soft == 'block' else SOFT_TOUCH_MM):
                 if soft == 'block':
@@ -1249,7 +1251,7 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
     if blocker is None and yields:
         touch_back = _soft_back(scene, geometry, world, instrument, standoff_pose, axis, back_mm, step_mm)
     result = {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at,
-              'blockerClass': kind, 'yields': yields, 'softMm': soft_mm, 'touchBackMm': touch_back}
+              'blockerClass': kind, 'maxStiffMm': max_stiff, 'yields': yields, 'softMm': soft_mm, 'touchBackMm': touch_back}
     answer = None
     # The tissue as it is now (W3): a way the undeformed grid calls clear is confirmed, and one it blocks only by soft material is offered, to the native sweep.
     if native is not None and soft == 'block' and (result['clear'] or result['blockerClass'] == 'soft'):
@@ -1268,7 +1270,8 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
         for back in np.arange(0., back_mm + 1e-9, step_mm):
             tip = position - np.asarray(axis, float) * back
             hard, cell = _penetration_split(world, geometry, tool_rows(scene, instrument, {'position': list(tip), 'quaternion': list(standoff_pose['quaternion'])}), tip, handle=True)[0]
-            if hard > ROUTE_PENETRATION_MM:
+            result['maxStiffMm'] = max(result['maxStiffMm'], hard)
+            if hard > stiff_limit:
                 return {**result, 'clear': False, 'blocker': region_name(geometry, cell), 'at': float(back), 'blockerClass': 'stiff'}
     return result
 
@@ -1364,13 +1367,27 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     point = np.asarray(surface.get('site', point), float)
     normal = np.asarray(surface['normal'], float)
     tried, blockers, best = [], {}, None
+    # A route within the broad grid allowance can still put the shaft into
+    # the skull at the hand's force limit. Prefer a way within the contact
+    # sweep's tolerance. Keep the original best as fallback for coarse grids.
+    fallback = None
+    tol = world.contact.parameters()['stiffToleranceMm'] if getattr(world, 'contact', None) else .05
+    prefer_clear = not reference_paths.use_reference('bring-lean-first')
     previous = shaft_axis(roll_quaternion) if roll_quaternion is not None else None
     for axis, tilt, rule in surface_axes(normal, outward, previous):
         if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
             break
+        # A rest-grid estimate after budget exhaustion cannot improve a
+        # confirmed approach. When none was found the old search continues.
+        if fallback is not None and native_way is not None and native_way.budget <= 0:
+            break
         standoff = point - axis * STANDOFF_MM
         pose = {'position': standoff.tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
-        result = surface_clearance(scene, geometry, world, instrument, pose, axis, others, native=native_way)
+        # Once a legal approach exists, reserve sweeps for ways that can
+        # improve it. Otherwise a rough wall normal can use all 24 sweeps
+        # on rungs grazing the same barrier before a clear way is tested.
+        limit = tol if fallback is not None and TILT_COST_MM_PER_DEG * tilt >= fallback['costMm'] else ROUTE_PENETRATION_MM
+        result = surface_clearance(scene, geometry, world, instrument, pose, axis, others, native=native_way, stiff_limit=limit)
         tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, **result})
         if not result['clear']:
             blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1
@@ -1384,10 +1401,16 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
             else:
                 via_exterior = True
         cost = TILT_COST_MM_PER_DEG * tilt + (EXTERIOR_COST_MM if via_exterior else 0.)
-        if best is None or cost < best['costMm']:
-            best = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
-                    'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
-                    'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
+        candidate = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
+                     'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
+                     'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
+        if prefer_clear and result['maxStiffMm'] > tol:
+            if fallback is None or cost < fallback['costMm']:
+                fallback = candidate
+        elif best is None or cost < best['costMm']:
+            best = candidate
+    if best is None:
+        best = fallback
     # RESECTIONLAB_REFERENCE_PATHS=bring-soft-yield keeps the first version of this query: soft material blocks like any other, and a way through it is refused.
     # ``press=False`` (a tool change: the new tool never enters tissue) and the reference path ``bring-soft-yield`` (the first version) take strict ways only.
     if best is None and press and any(t.get('blockerClass') == 'soft' for t in tried) and not reference_paths.use_reference('bring-soft-yield'):

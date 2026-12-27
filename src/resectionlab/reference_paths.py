@@ -14,6 +14,9 @@ sample of the capsule around the stroke, tests them for each axis, and asks the 
 instead of building the cells near each axis tried, reading the cells' constants from the scene's table and gathering the stiff samples once
 for a wider capsule. Both answer number for number.
 
+For Bring on the pointed surface, ``bring-lean-first`` ranks all permitted ways by lean and withdrawal alone. By default a way that
+stays within the contact tolerance of stiff anatomy takes priority over one relying on the broader grid allowance.
+
 Sandbox Bring on any surface (``physics_clearance.choose_surface``): ``bring-soft-yield`` keeps the first version, in which soft material (brain, tumour, scalp)
 blocks a way like any other and a pointed place no clear way reaches is refused; the default lets a way press soft material aside and names it (the contact law
 stops the tool where the tissue resists), while bone, dura and vessel still refuse.
