@@ -123,6 +123,55 @@ test('Reset asks first with the declared sentence and acts only on its own confi
   assert.equal(find(tree,'button','Reset').props.disabled,true,'no retained start, no reset');
 });
 
+/** The panel with state that survives a re-render and its effects run over a fake window, so a question it asks can be followed. */
+function mounted(c,props={}){
+  const states=[],refs=[],effects=[];let state=0,ref=0,cleanups=[];
+  const win=new EventTarget(),globals={window:win,document:Object.assign(new EventTarget(),{hidden:false,querySelector:()=>null,documentElement:{dataset:{}}})};
+  const before=Object.fromEntries(Object.keys(globals).map(name=>[name,globalThis[name]]));Object.assign(globalThis,globals);
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  const render=()=>{
+    for(const cleanup of cleanups.splice(0))cleanup();
+    state=0;ref=0;effects.length=0;
+    internals.H={useLayoutEffect:()=>{},useMemo:fn=>fn(),useRef:value=>refs[ref++]??=({current:value}),useEffect:fn=>effects.push(fn),
+      useState:initial=>{const i=state++;if(!(i in states))states[i]=typeof initial==='function'?initial():initial;return [states[i],value=>{states[i]=typeof value==='function'?value(states[i]):value;}];}};
+    let tree;
+    try{tree=Controls({c,blocked:false,params:{},...props});}finally{internals.H=previous;}
+    cleanups=effects.map(fn=>fn()).filter(Boolean);
+    return tree;
+  };
+  return {render,key:code=>win.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{code,repeat:false,ctrlKey:false,metaKey:false,altKey:false,shiftKey:false})),
+    done(){for(const cleanup of cleanups.splice(0))cleanup();Object.assign(globalThis,before);}};
+}
+
+test('a Reset or World question puts both hands down, gives the keyboard to its safe answer and holds the tool keys',()=>{
+  const switched=[],world={options:[{id:'intact',label:'Intact head',current:false},{id:'prepared',label:'Prepared exposure (assumed)',current:true}],
+    start:null,opening:null,error:null,onSwitch:id=>switched.push(id)};
+  for(const question of ['reset','world']){
+    const c=controller({native:true,handState:()=>({instrument:'cusa',engine:{id:'other'}})});
+    const panel=mounted(c,{world});
+    try{
+      let tree=panel.render();
+      assert.equal(named(tree,'LiveManipulation').props.armed,true);
+      const worldPart=()=>{const el=named(tree,'WorldSwitch');return withHooks([],()=>el.type(el.props));};
+      if(question==='reset')find(tree,'button','Reset').props.onClick();
+      else byText(worldPart(),'button','Intact head').props.onClick();
+      tree=panel.render();
+      assert.equal(named(tree,'LiveManipulation').props.armed,false,question+': no key or drag reaches a tool while the question is up');
+      const keep=byText(question==='reset'?tree:worldPart(),'button','Keep working');
+      assert.equal(keep.props.autoFocus,true,question+': Enter and Space answer with the button that changes nothing');
+      const calls=c.calls.length;
+      for(const code of ['KeyK','KeyM','KeyL','Tab','BracketRight'])panel.key(code);
+      assert.equal(c.calls.length,calls,question+': the tool and session keys wait for the answer');
+      keep.props.onClick();
+      tree=panel.render();
+      assert.equal(named(tree,'LiveManipulation').props.armed,true,question+': armed again after the answer');
+      panel.key('KeyK');
+      assert.equal(c.calls.at(-1),'pause');
+      assert.deepEqual(switched,[]);
+    }finally{panel.done();}
+  }
+});
+
 test('each hand card shows its tool, its state, a Withdraw button and no native selector',()=>{
   const c=controller({},{left:{inserted:true,active:true},right:{}});
   const tree=controls(c);

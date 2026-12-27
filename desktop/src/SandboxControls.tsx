@@ -42,8 +42,7 @@ export function ToolTray({c,slot,disabled,reason,mounted}:{c:SurgicalController;
 
 /** The World switch of the Sandbox panel: the current start and its sibling for the same patient and plan. */
 export interface SandboxWorldControl {options:SandboxWorldOption[];start:SandboxStartInfo|null;opening:SandboxWorldId|null;error:string|null;onSwitch:(id:SandboxWorldId)=>void}
-function WorldSwitch({world,working}:{world:SandboxWorldControl;working:boolean}) {
-  const [asking,setAsking]=useState<SandboxWorldId|null>(null);
+function WorldSwitch({world,working,asking,setAsking}:{world:SandboxWorldControl;working:boolean;asking:SandboxWorldId|null;setAsking:(id:SandboxWorldId|null)=>void}) {
   useEffect(()=>{
     if(!asking)return;
     const listener=(event:KeyboardEvent)=>{if(event.code==='Escape')setAsking(null);};
@@ -59,7 +58,7 @@ function WorldSwitch({world,working}:{world:SandboxWorldControl;working:boolean}
         title={option.current?'The world of this session':'Switch to this world · this session is discarded'} onClick={()=>{if(!option.current)setAsking(option.id);}}>{option.label}</button>)}</div>
     {target&&<p role="alert" className="sandbox-confirm"><span>Switch world · this Sandbox session is discarded</span>
       <button type="button" aria-label={`Switch to ${target.label}`} onClick={()=>{setAsking(null);world.onSwitch(target.id);}}>Switch</button>
-      <button type="button" onClick={()=>setAsking(null)}>Keep working</button></p>}
+      <button type="button" autoFocus onClick={()=>setAsking(null)}>Keep working</button></p>}
     {label}
     {world.opening&&<p role="status" className="surgical-note">Opening the {world.opening==='intact'?'intact head':'prepared exposure'}…</p>}
     {world.error&&<p role="alert" className="surgical-warning">{world.error}</p>}
@@ -142,7 +141,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   useEffect(()=>{
     const listener=(event:KeyboardEvent)=>{
       const action=sandboxHotkey(event);
-      if(!action)return;
+      // A question waits for its own answer: no key moves, changes or releases a tool behind it.
+      if(!action||asking)return;
       if(action==='hand'){
         if(!view||working||slots.length<2)return;
         event.preventDefault();
@@ -212,14 +212,17 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   },[confirming]);
   const depth=useDepthCue(c,c.slot,running&&!working);
   const [inspecting,setInspecting]=useState(false),[inspectHidden,setInspectHidden]=useState<'hidden'|'none'|null>(null);
+  const [askingWorld,setAskingWorld]=useState<SandboxWorldId|null>(null);
+  const asking=confirming||askingWorld!==null;
   useEffect(()=>{
     const listener=(event:Event)=>{const state=(event as CustomEvent).detail?.state;setInspecting(state==='inspecting');setInspectHidden(state==='hidden'||state==='none'?state:null);};
     document.addEventListener('operative-inspect-state',listener);
     return ()=>document.removeEventListener('operative-inspect-state',listener);
   },[]);
   if(!view)return null;
-  // Both hands stay armed; LiveManipulation gives no input to an empty hand or one changing its tool.
-  const steering=operate&&running&&!working;
+  // Both hands stay armed; LiveManipulation gives no input to an empty hand or one changing its tool. While Reset or a World
+  // switch is asked, both are put down: the question takes the keyboard, and a tool is steered again only by a fresh key or drag.
+  const steering=operate&&running&&!working&&!asking;
   const unavailable=!c.episodeAvailable
     ?'Live manipulation needs the binary state stream, which this build does not provide.'
     :view.steppingModelV1?.revision!==3?'This prepared start does not declare the persistent episode, so the Sandbox cannot run it.':null;
@@ -241,7 +244,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     // A button pressed with the mouse does not take the keyboard from the field: what either hand holds stays held.
     onMouseDown={event=>{if((event.target as Element).closest?.('button'))event.preventDefault();}}
     data-episode-id={c.episode?.episodeId}>
-    {world&&<WorldSwitch world={world} working={working}/>}
+    {world&&<WorldSwitch world={world} working={working} asking={askingWorld} setAsking={setAskingWorld}/>}
     <div className="sandbox-top">
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
       <span className="surgical-note sandbox-model"> · Research model · uncalibrated</span>
@@ -260,7 +263,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     </div>
     {confirming&&<p role="alert" className="sandbox-confirm"><span>Reset discards everything done in this Sandbox session.</span>
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
-      <button type="button" onClick={()=>setConfirming(false)}>Keep working</button></p>}
+      <button type="button" autoFocus onClick={()=>setConfirming(false)}>Keep working</button></p>}
     <div className="sandbox-actions">
       <button type="button" className="sandbox-inspect" aria-pressed={inspecting} aria-label="Inspect cut" disabled={working||!(running||paused)} onClick={()=>inspectCut()}
       title={inspecting?'Return to the working view (I)':'Move the view to the latest cut so its floor shows (I); again to return'}>
