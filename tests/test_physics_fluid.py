@@ -1095,6 +1095,47 @@ def test_a_transection_with_one_treated_stump_seals_only_under_the_old_law():
     assert out[0] == (True, 0., True) and out[1][0] is False and out[1][1] > 0. and out[1][2] is True
 
 
+@pytest.mark.parametrize('join', [.5, 2.])
+def test_a_cut_beside_another_cut_is_no_stump(join):
+    """sealStumpRevision 1 on neighbouring transections: the cells between them hold nothing and are no stump, so both seal once
+    the vessel's ends on either side are dosed. ``join`` 2 (the default) makes a second wound only when the first has sealed."""
+    world, shape = vessel_world(numbers={**SEAL, 'bleedingSupplyRevision': 2, 'woundJoinMm': join})
+    dose = lambda *at: world.fluid.add_damage([cell_of(shape, i, 8, 7) for i in at], 5.)
+    cut(world, shape)
+    if join == 2.:
+        world.tick()
+        dose(7, 9)
+        world.tick()
+        assert [w['sealed'] for w in world.fluid.wounds()] == [True]
+        cut(world, shape, at=(9, 8, 7))
+    else:
+        cut(world, shape, at=(9, 8, 7))
+        world.tick()
+        dose(7)
+    world.tick()
+    half = [(w['cells'], w['sealed']) for w in world.fluid.wounds()]
+    dose(10)
+    world.tick()
+    done = [(w['sealed'], w['flowMm3PerS']) for w in world.fluid.wounds()]
+    print(f'[stumps] join {join} mm: cells 8 and 9 cut, one end open: {half}; both ends dosed: {done}')
+    assert [list(c) for c, _ in half] == [[cell_of(shape, i, 8, 7)] for i in (8, 9)] and not half[1][1]
+    assert done == [(True, 0.), (True, 0.)]
+
+
+def test_a_nick_beside_a_transection_stays_its_stump():
+    """A nick leaves the vessel open: the nicked cell is still the stump of the transection beside it and must take the dose."""
+    world, shape = vessel_world(numbers={**SEAL, 'bleedingSupplyRevision': 2, 'woundJoinMm': .5})
+    cut(world, shape)
+    cut(world, shape, at=(9, 8, 7), bits=1 << 63)
+    world.tick()
+    world.fluid.add_damage([cell_of(shape, 7, 8, 7)], 5.)
+    world.tick()
+    assert [w['sealed'] for w in world.fluid.wounds()] == [False, False]
+    world.fluid.add_damage([cell_of(shape, 9, 8, 7)], 5.)
+    world.tick()
+    assert [w['sealed'] for w in world.fluid.wounds()] == [True, True]
+
+
 def test_electrodes_resting_on_the_surface_deliver_heat_and_a_wet_field_takes_its_share():
     """electrodeRevision 1. Tips laid on the surface: nothing under revision 0, the declared 2 W in the tissue under 1. Under
     saline the two shares add up to the declared power and no cell passes 100 C. One tip in the air, or the tips touching,

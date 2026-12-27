@@ -172,12 +172,23 @@ void Fluid::contact_electrodes(World& world, int slot, const std::vector<Vec3>& 
     fh.electrodeCells = static_cast<std::int32_t>(tissue.size());
 }
 
-// The dose of a wound's least dosed stump (sealStumpRevision 1): the segment's uncut cells touching the wound, grouped through
-// their 26 neighbours, each group taken at its most dosed cell. Infinite when no uncut cell touches the wound.
+// The dose of a wound's least dosed stump (sealStumpRevision 1): the segment's cells touching the wound that still hold material
+// and that no transection of the segment has taken (a nick leaves the vessel open), grouped through their 26 neighbours, each
+// group taken at its most dosed cell. Where other cuts are all that touches the wound, the search goes on through them to the
+// stumps of the whole gap. Infinite when the segment has no such cell left.
 double Fluid::least_stump_dose(const MaterialGrid& grid, const Wound& w) const {
     std::vector<std::pair<std::int64_t, double>> around;
-    for (auto cell : w.cells) {
-        const auto q = grid.index(cell);
+    std::vector<std::int64_t> cut, gap(w.cells);
+    for (const auto& o : wounds_)
+        if (o.segment == w.segment && o.openingMm2 >= w.openingMm2) cut.insert(cut.end(), o.cells.begin(), o.cells.end());
+    std::sort(cut.begin(), cut.end());
+    std::set<std::int64_t> seenCells(w.cells.begin(), w.cells.end());
+    for (std::size_t at = 0, ring = gap.size(); at < gap.size(); ++at) {
+        if (at == ring) {
+            if (!around.empty()) break;
+            ring = gap.size();
+        }
+        const auto q = grid.index(gap[at]);
         for (int i = -1; i <= 1; ++i)
             for (int j = -1; j <= 1; ++j)
                 for (int k = -1; k <= 1; ++k) {
@@ -185,13 +196,16 @@ double Fluid::least_stump_dose(const MaterialGrid& grid, const Wound& w) const {
                     if (r[0] < 0 || r[1] < 0 || r[2] < 0 || r[0] >= geo_->shape[0] || r[1] >= geo_->shape[1] || r[2] >= geo_->shape[2]) continue;
                     const auto nb = grid.cell_of(r[0], r[1], r[2]);
                     const auto seg = segmentOf_.find(nb);
-                    if (seg == segmentOf_.end() || seg->second != w.segment || std::binary_search(w.cells.begin(), w.cells.end(), nb)) continue;
+                    if (seg == segmentOf_.end() || seg->second != w.segment || !seenCells.insert(nb).second) continue;
+                    if (!grid.mask(nb) || std::binary_search(cut.begin(), cut.end(), nb)) {
+                        gap.push_back(nb);
+                        continue;
+                    }
                     const auto d = damage_.find(nb);
                     around.push_back({nb, d == damage_.end() ? 0. : d->second});
                 }
     }
     std::sort(around.begin(), around.end());
-    around.erase(std::unique(around.begin(), around.end()), around.end());
     std::vector<char> seen(around.size(), 0);
     double least = INF;
     for (std::size_t s = 0; s < around.size(); ++s) {

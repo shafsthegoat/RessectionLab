@@ -129,8 +129,10 @@
 //    P = S / r of the vessel radius); a seal holds while the vessel pressure is below that, else it bursts and the
 //    wound bleeds until more dose raises phi above its value at the burst. Heat on an intact vessel seals nothing.
 //    STUMPS (``sealStumpRevision`` 1, opt-in; 0 seals a transection from either side). A transection bleeds from each of its
-//    stumps (the segment's uncut cells touching the wound, grouped through 26 neighbours), so min Omega also runs over them,
-//    each at its most dosed cell. One sealed stump alone does not reduce the flow (the model holds one seal per wound).
+//    stumps (the segment's cells touching the wound that hold material and that no transection has taken, grouped through 26
+//    neighbours; past other cuts where nothing else touches it), so min Omega also runs over them, each at its most dosed cell.
+//    One sealed stump alone does not reduce the flow (the model holds one seal per wound). It rules only wounds that open the
+//    whole lumen: a nick keeps the rule above.
 //    CONTACT ELECTRODES (``electrodeRevision`` 1, opt-in; 0 heats only tissue on the straight line between the tips, so tips
 //    resting on a surface or bridging a cut deliver nothing). Current passes when both tips touch tissue or liquid; the
 //    declared power is spread as sigma |E|^2 of two opposite point sources over tissue and liquid within a gap of the tips,
