@@ -493,6 +493,14 @@ public:
     std::vector<Vec3> displacement_at(int region, const std::vector<Vec3>& rest) const;   // zero outside
     std::vector<Vec3> velocity_at(int region, const std::vector<Vec3>& rest) const;       // mm/s, zero outside
     std::vector<Vec3> deformed(int region, const std::vector<Vec3>& rest) const;
+    // The moving cover follows held tissue (soft_mesh.hpp HELD TISSUE). Declared by the scene (stay.hpp), not state.
+    void follow_held(bool on);
+    bool at_rest(int region) const;
+    // The hold spring set under ``id`` (nullptr: none).
+    const HoldSpring* hold(int region, std::int64_t id) const;
+    // The active elements that can hold material within ``radius`` of ``point`` where the tissue now is (ascending; an
+    // element is inside the box of its displaced corners, so none is missed).
+    std::vector<std::int64_t> elements_near(int region, Vec3 point, double radius) const;
     void deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const;
     // The rest point whose deformed position is ``world`` (fixed-point iteration, at most ``iterations``); returns
     // false in ``ok`` where it does not converge to ``tolerance`` mm or leaves the active pieces.

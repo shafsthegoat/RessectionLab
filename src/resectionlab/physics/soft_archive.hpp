@@ -58,10 +58,7 @@ void Soft::save(Writer& w) const {
             w.f64(R.anatomyPenetrationMm); w.f64(R.anatomyForceN);
         }
         if (R.sheet) {
-            w.u64(R.pairs.size());
-            for (const auto& [sample,face] : R.pairs) {
-                w.i64(sample); w.i64(face.target); w.u32(face.side); w.boolean(face.active);
-            }
+            impl_->write_faces(w, R);
         }
         if (model_version() >= 19) {
             w.u64(R.coupleSeen.size());
@@ -150,6 +147,11 @@ void Soft::save(Writer& w) const {
                 w.u32(static_cast<std::uint32_t>(entry.age));
                 w.boolean(entry.out);
             }
+        }
+        if (impl_->followHeld) {
+            w.u64(R.drawn.size());
+            for (auto gid : R.drawn) w.i64(gid);
+            if (!R.sheet) impl_->write_faces(w, R);
         }
     }
 }
@@ -272,14 +274,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.anatomyPenetrationMm = r.f64(); R.anatomyForceN = r.f64();
         }
         if (R.sheet) {
-            const auto end = std::int64_t(scene_->labels().size())*GRID_SAMPLES;
-            for (auto n = r.count(21); n; --n) {
-                const auto sample = r.i64();
-                Impl::Region::Face face{r.i64(),r.u32(),r.boolean()};
-                if (sample < 0 || sample >= end || face.target < 0 || face.target >= end ||
-                    face.side >= 6 || !R.pairs.emplace(sample,face).second)
-                    throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet contact");
-            }
+            impl_->read_faces(r, R);
         }
         R.coupleSeen.clear();
         if (version >= 19) {
@@ -407,6 +402,12 @@ void Soft::load(Reader& r, std::uint32_t version) {
                 if (age > static_cast<std::uint32_t>(Impl::LEAVE) || (!R.leaving.empty() && gid <= R.leaving.back().gid)) invalid("leaving element");
                 R.leaving.push_back({gid, static_cast<std::int32_t>(age), r.boolean()});
             }
+        R.drawn.clear();
+        if (impl_->followHeld) for (auto n = r.count(8); n; --n) {
+            R.drawn.push_back(r.i64());
+            if (R.drawn.size() > 1 && R.drawn.back() <= R.drawn[R.drawn.size() - 2]) invalid("drawn element");
+        }
+        if (impl_->followHeld && !R.sheet) impl_->read_faces(r, R);
         if (R.automatic) {
             // Auto regions admit only populated elements and the grid can only lose material.
             R.candidates.clear();

@@ -453,7 +453,7 @@
         const bool seen = peak_displacement(R.u) > RECOVERED_MM;
         R.support = seen && norm(way) > .1 ? *R.support + .05 * way : R.centre;
         for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) sum_support(R, n);
-        R.atRest = R.atRest && !seen && still_sheet(R);
+        R.atRest = R.atRest && ((!seen && still_sheet(R)) || held_layer(R));
     }
 
     void node_terms(Region& R) const {

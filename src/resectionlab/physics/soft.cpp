@@ -157,6 +157,7 @@ struct Soft::Impl {
         bool settleDue = true;               // settle under the body force when the region next becomes active
         bool atRest = false;                 // u is the settled equilibrium and nothing has acted since
         bool restKept = false;               // derived: this tick's cover change left a resting sheet at rest (failure 6)
+        std::vector<std::int64_t> drawn;     // elements that a hold has drawn off their place (``follow_held``, archived with it)
         // S5: the region rests under acting contact rows (``contacts``, with the solve's active flags): the rows it
         // came to rest with, unchanged since (``rowsReplaced`` false). Both archived (version 7).
         bool restHeld = false;
@@ -836,8 +837,8 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
                 }
             } else if (norm(centre - oldCentre) > 0. && R.topoValid) {
                 for (std::size_t n = 0; n < R.nodeLattice.size(); ++n) impl_->sum_support(R, n);
-                // The far-field springs changed: a new equilibrium, except for a sheet that sits still.
-                R.atRest = R.atRest && params_.failureRevision >= 6 && Impl::still_sheet(R);
+                // The far-field springs changed: a new equilibrium, except for a sheet that sits still or is held.
+                R.atRest = R.atRest && ((params_.failureRevision >= 6 && Impl::still_sheet(R)) || impl_->held_layer(R));
             }
         }
         if (impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
@@ -1028,8 +1029,13 @@ void Soft::after_hands(World& world, double dt) {
     const auto weighs = [&](const Impl::Region& R) {
         return weight && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
     };
+    // A spring or load that is set or removed wakes its region. Where held tissue is followed, one that is left as it is
+    // lets the region rest under it.
+    const auto unforced = [&](const Impl::Region& R) {
+        return ((R.loads.empty() && R.holds.empty()) || impl_->followHeld) && R.dirichlet.empty();
+    };
     const auto undisturbed = [&](const Impl::Region& R) {
-        return R.loads.empty() && R.holds.empty() && R.dirichlet.empty() &&
+        return unforced(R) &&
                (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
     };
     const auto stays = [](const Impl::Region& R, std::pair<bool, bool> f) { return R.atRest && Impl::all_left(R) && (f.second || !f.first || R.restKept); };
@@ -1086,7 +1092,7 @@ void Soft::after_hands(World& world, double dt) {
         });
         // S5: a region resting under acting rows stays at rest while exactly those rows come back (a still tool on a
         // resting field): the step from the rest state under the same constraints returns it, as under its weight.
-        const bool unloaded = R.loads.empty() && R.holds.empty() && R.dirichlet.empty();
+        const bool unloaded = unforced(R);
         // S16: the partner's field at the coupled corners against the field the last solve used. A resting region
         // wakes when the partner moved there by more than the rest travel (REST_MM) or the coupled set changed.
         std::vector<Vec3> seen;
@@ -1169,11 +1175,12 @@ void Soft::after_hands(World& world, double dt) {
                 // linearisations, a period-two cycle of the field) is rest as well: the step returned, within 1e-9 mm,
                 // to the solution of two ticks before (both kept in the state's history) and moved under FLICKER_MM.
                 bool cycle = false;
-                if (!impl_->wakeRows && travel <= Impl::FLICKER_MM && R.history.size() >= 3 && R.history[0].size() == R.history[2].size()) {
+                const bool held = impl_->held_layer(R);
+                if (!impl_->wakeRows && travel <= (held ? Impl::HELD_FLICKER_MM : Impl::FLICKER_MM) && R.history.size() >= 3 && R.history[0].size() == R.history[2].size()) {
                     double back = 0.;
                     for (std::size_t i = 0; i < R.history[0].size(); ++i)
                         back = std::max(back, std::fabs(R.history[0][i] - R.history[2][i]));
-                    cycle = back <= 1e-9;
+                    cycle = back <= (held ? Impl::REST_MM : 1e-9);
                 }
                 // Failure revision 6: a sheet has no creep to follow, so what is left below FLICKER_MM is contact flicker.
                 const bool flicker = params_.failureRevision >= 6 && R.ratios.empty() && R.mobile.empty() &&
