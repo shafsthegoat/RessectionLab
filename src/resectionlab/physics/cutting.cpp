@@ -511,6 +511,7 @@ void Cutting::book(World& world, int slot, const std::vector<CellBits>& edits, s
         if (taken == before) ++emptied;
         const auto label = grid.label(e.cell);
         byLabel_[label] += n;
+        if (slot >= 0) hands_[static_cast<std::size_t>(slot)].removedByLabel[label] += static_cast<std::int64_t>(n);
         byFlag_[static_cast<std::size_t>(flag)] += n;
         const auto& m = materials_[label];
         if (cause == CAUSE_FRAGMENTATION && m.kind >= 0) byKind_[m.kind] += n;
@@ -1623,6 +1624,7 @@ void Cutting::before_hands(World&, double) {
         h.law.clear();
         h.reason.clear();
         h.removedSubSamples = h.emptiedCells = 0;
+        h.removedByLabel.clear();
         h.edgeLengthMm = h.lineLoadNPerMm = h.requiredNPerMm = h.advanceMm = 0.;
         h.areaMm2 = h.workNmm = h.wedgeMm = 0.;
         h.edgeForce = Vec3{};
@@ -1696,6 +1698,7 @@ void Cutting::after_families(World& world, double dt) {
             if (it->slot != slot_name(slot)) continue;
             if (it->status == "refused") break;
             it->removedSubSamples = h.removedSubSamples;
+            it->removedByLabel = h.removedByLabel;
             it->removedCells = h.emptiedCells;
             if (it->effect.empty()) it->effect = h.law;
             if (!h.reason.empty()) it->effectReason = h.reason;

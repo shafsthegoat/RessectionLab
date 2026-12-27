@@ -264,7 +264,7 @@ test('the episode meter uses per-hand sub-cell evidence and waits for the matchi
   meter.publication('pose',3,{publishedEpochMs:1007,mainReceivedEpochMs:1007.25,rendererAt:7.5});
   meter.publication('field',4,{publishedEpochMs:1007.5,mainReceivedEpochMs:1007.75,rendererAt:8});
   meter.appliedField(4,8.25);
-  const right={inputSeq:2,slot:'right',status:'accepted',removedSubSamples:6,removedCells:0};
+  const right={inputSeq:2,slot:'right',status:'accepted',removedSubSamples:6,removedCells:0,removedByLabel:{Tumor:4,Cortex:2}};
   const left={inputSeq:1,slot:'left',status:'accepted',noEffectReason:'NO_TISSUE_IN_CUTTING_REGION',
     aspiratedMm3:.5,liquidChanged:false,materialChanged:false};
   for(const effect of decodeEpisodeInputEffects({revision:3,effects:[left,right]}))meter.effect(effect);
@@ -283,6 +283,8 @@ test('the episode meter uses per-hand sub-cell evidence and waits for the matchi
     owedTicks,consumedRevision],[.5,1,.5,.25,1.5,4,3]);
   assert.deepEqual(commandEvidence.map(row=>row.classificationEvidence.classification),['no-effect-by-law','applied']);
   assert.throws(()=>decodeEpisodeInputEffects({revision:3,effects:[{...right,removedSubSamples:-1}]}),/effect value/);
+  assert.deepEqual(decodeEpisodeInputEffects({revision:3,effects:[right]})[0].removedByLabel,{Tumor:4,Cortex:2});
+  assert.throws(()=>decodeEpisodeInputEffects({revision:3,effects:[{...right,removedByLabel:{Tumor:.5}}]}),/effect value/);
 });
 
 test('a completed activation may first be fenced after its goal ended; a refused one and a move may not',()=>{

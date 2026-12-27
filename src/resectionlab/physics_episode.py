@@ -1426,6 +1426,8 @@ class _Publication:
             if 'softReactionN' in hand:
                 # Revision 3 (O1): the same, split into the soft reaction and the force a stiff stop balances.
                 slots[hand['slot']].update(softReactionN=float(hand['softReactionN']), stopForceN=float(hand['stopForceN']))
+            if 'stopBodies' in hand:
+                slots[hand['slot']].update(stiffForceN=float(hand['stiffForceN']), stopBodies=hand['stopBodies'])   # revision 4
             if hand.get('holding') in ('placed', 'suction', 'jaw'):
                 holds[hand['slot']] = hand['holding']
         split = all('softReactionN' in hand for hand in frame['hands'])   # a build with the split view: POSE revision 3
@@ -1504,6 +1506,12 @@ class _Publication:
                 # puncture or tear.
                 row['materialChanged'] = True
                 row['removalLaw'] = outcome.get('effect')
+                if 'removedByLabel' in outcome:
+                    names = {int(r['id']): str(r.get('name', r['id'])) for r in self.engine.scene.regions}   # as physics_clearance.region_name
+                    by_name = row['removedByLabel'] = {}
+                    for label, n in outcome['removedByLabel'].items():   # two regions may share a name: their counts add
+                        name = names.get(label, f'label {label}')
+                        by_name[name] = by_name.get(name, 0) + n
             if outcome.get('liquidChanged'):
                 # The native fluid family's suction or irrigation changed the liquid (physics/fluid.hpp).
                 row['aspiratedMm3'] = float(outcome.get('aspiratedMm3') or 0.)

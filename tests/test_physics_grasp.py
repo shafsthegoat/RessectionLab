@@ -537,7 +537,7 @@ def test_between_ticks_extract_only_after_full_exit(kind):
     result = w.tick()
     o = result['outcomes'][0]
     assert o['inputSeq'] == 8 and o['effect'] == 'extract' and o['status'] == 'accepted'
-    assert (o['removedSubSamples'], o['removedCells']) == (64, 1)
+    assert (o['removedSubSamples'], o['removedCells'], o['removedByLabel']) == (64, 1, {2 if kind == 'rigid' else 1: 64})
     assert w.grasp.extracted == {(2 if kind == 'rigid' else 1): 64}
     assert not grasp(w)['holding']
     snap = w.snapshot()

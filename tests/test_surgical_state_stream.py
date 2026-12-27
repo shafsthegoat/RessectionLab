@@ -179,8 +179,20 @@ def test_pose_frame_layout_and_outcome_classes():
     assert (right['softReactionN'], right['stopForceN'], right['placedReactionN']) == pytest.approx((.0125, 2.5, .8), rel=1e-3)
     assert (left['softReactionN'], left['stopForceN'], left['placedReactionN']) == (0., 0., 0.)
     assert right['reactionN'] == 2.5 and right['position'] == [1.5, -2.25, 3.125]
+    # Revision 4: the stiff contacts' own force and what stops the tool, in the unused end of the slot's name; same size.
+    assert not placed['flags'] & stream.POSE_STOP and 'stopTip' not in right
+    Engine.state['slots']['right'].update(stiffForceN=1.5, stopBodies=(0, 5, 0, 7))
+    Engine.state['slots']['left'].update(stiffForceN=0., stopBodies=(9, 0, 0, 0))
+    named = stream.pose_payload(Engine, {'stateId': state_id})
+    slots = stream.decode_pose(named)['slots']
+    assert len(named) == len(payload) and list(slots) == ['left', 'right']
+    assert slots['right'] == {**right, 'stiffForceN': 1.5, 'stopTip': None, 'stopShaft': 'vein', 'instrumentTip': None, 'instrumentShaft': 'otherInstrument'}
+    Engine.state['slots']['right']['stiffForceN'] = float('nan')
+    unknown = stream.decode_pose(stream.pose_payload(Engine, {'stateId': state_id}))['slots']['right']
+    assert unknown['stiffForceN'] is None and unknown['stopShaft'] == 'vein'
+    assert slots['left'] == {**left, 'stiffForceN': 0., 'stopTip': 'contactLimit', 'stopShaft': None, 'instrumentTip': None, 'instrumentShaft': None}
     for slot in Engine.state['slots'].values():
-        for key in ('softReactionN', 'stopForceN', 'placedReactionN'):
+        for key in ('softReactionN', 'stopForceN', 'placedReactionN', 'stiffForceN', 'stopBodies'):
             slot.pop(key, None)
     for slot in Engine.state['slots'].values():
         del slot['reactionN']

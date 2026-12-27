@@ -1012,7 +1012,10 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
                       [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])
     assert slots['left']['placedReactionN'] == 1. and slots['right']['placedReactionN'] == 0.
     assert slots['right']['stopForceN'] == 2.5 and slots['right']['reactionN'] == 2.5
-    assert slots['right']['softReactionN'] == pytest.approx(.013, rel=1e-3)
+    assert slots['right']['softReactionN'] == pytest.approx(.013, rel=1e-3) and 'stopTip' not in slots['right']
+    # Revision 4: what stops each hand, from the frame's codes.
+    named = pose_bits([{**hand('left'), **split, 'stiffForceN': 0., 'stopBodies': (0, 0, 0, 0)}, {**stopped, 'stiffForceN': 2.5, 'stopBodies': (1, 5, 0, 8)}])
+    assert [named['right'][k] for k in ('stiffForceN', 'stopTip', 'stopShaft', 'instrumentShaft')] == [2.5, 'bone', 'vein', 'placedInstrument'] and named['left']['stopTip'] is None
     slots = pose_bits([{**hand('left', 'placed', 'brain_retractor'), **split}, {**hand('right'), **split}],
                       [{**tool, 'attached': True, 'reactionN': (0., 0., 0.)}])
     assert slots['left']['placedReactionN'] == 0.
@@ -1259,6 +1262,9 @@ def test_a_reset_after_a_cut_and_a_hold_keeps_no_edit_hold_or_pending_input(tmp_
         # ``removed`` lists every empty cell, the prepared exposure's included.
         assert worked['nativeWorldV1']['removedSubSamples'] > first['removedSubSamples'] and len(worked['removed']) > len(start['removed'])
         assert worked['holds']['left']['kind'] == 'placed'
+        cuts = [r for e in events if e['kind'] == 'inputEffects' for r in e['effects'] if r['removedSubSamples']]
+        names = {region['name'] for region in session.surgical_sessions[identity][1].scene.regions}
+        assert cuts and all(sum(r['removedByLabel'].values()) == r['removedSubSamples'] and set(r['removedByLabel']) <= names for r in cuts)
         pending = runner.post('setGoal', goal={'kind': 'move', 'slot': 'right', 'pose': at(pia), 'speedMmPerSecond': 2.})
         runner.stop('reset')
         thread.join(60)

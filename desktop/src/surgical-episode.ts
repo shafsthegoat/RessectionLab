@@ -338,6 +338,8 @@ export interface EpisodeInputEffect {
   operation?:string;outcomeClass?:string|null;noEffectReason?:string|null;noRemovalReason?:string|null;contactStop?:string|null;
   movedMm?:number;rotated?:boolean;toolStateChanged?:boolean;removedSubSamples?:number;removedCells?:number;aspiratedMm3?:number;irrigatedMm3?:number;
   liquidChanged?:boolean|null;materialChanged?:boolean|null;setSeq?:number|null;
+  /** `removedSubSamples` by the name of the scene region each was taken from (native episodes; absent when nothing was removed). */
+  removedByLabel?:Record<string,number>;
 }
 const inputEffectStatuses=new Set(['accepted','partial','refused','rejected','superseded','cancelled']);
 export function decodeEpisodeInputEffects(message:Record<string,unknown>):EpisodeInputEffect[]{
@@ -359,6 +361,9 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
         (key==='removedSubSamples'||key==='removedCells')&&!Number.isSafeInteger(value)))
         throw Error('EPISODE_INVALID: input effect value');
     }
+    const byLabel=effect.removedByLabel;
+    if(byLabel!==undefined&&(!byLabel||typeof byLabel!=='object'||!Object.values(byLabel).every(n=>Number.isSafeInteger(n)&&(n as number)>=0)))
+      throw Error('EPISODE_INVALID: input effect value');
     for(const key of ['noEffectReason','noRemovalReason','contactStop','outcomeClass']){
       if(effect[key]!==undefined&&effect[key]!==null&&typeof effect[key]!=='string')
         throw Error('EPISODE_INVALID: input effect reason');

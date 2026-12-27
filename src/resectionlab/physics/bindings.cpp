@@ -253,6 +253,8 @@ py::dict outcome_dict(const Outcome& o) {
     d["inputSeq"] = seq_or_none(o.inputSeq);
     d["removedSubSamples"] = o.extractedSamples ? o.extractedSamples : o.removedSubSamples;
     d["removedCells"] = o.extractedSamples ? o.extractedCells : o.removedCells;
+    const auto& byLabel = o.extractedSamples ? o.extractedByLabel : o.removedByLabel;
+    if (!byLabel.empty()) d["removedByLabel"] = byLabel;
     d["effect"] = o.extractedSamples ? py::object(py::str("extract")) : o.effect.empty() ? py::object(py::none()) : py::object(py::str(o.effect));
     d["effectReason"] = o.effectReason.empty() ? py::object(py::none()) : py::object(py::str(o.effectReason));
     d["aspiratedMm3"] = o.aspiratedMm3;
@@ -328,6 +330,8 @@ py::dict hand_dict(const HandView& v) {
     d["tissueReactionN"] = v.tissueReaction;
     d["softReactionN"] = v.softReaction;
     d["stopForceN"] = v.stopForce;
+    d["stiffForceN"] = v.stiffForce;
+    d["stopBodies"] = py::make_tuple(int(v.stop[0]), int(v.stop[1]), int(v.stop[2]), int(v.stop[3]));
     d["removedSubSamples"] = v.removedSubSamples;
     d["removedCells"] = v.removedCells;
     d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));

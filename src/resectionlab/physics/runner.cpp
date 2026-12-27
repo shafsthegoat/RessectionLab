@@ -71,6 +71,30 @@ const char* command_name(Command::Kind kind) {
     return "?";
 }
 
+static StopBody stop_body(const Scene& scene, const Met& met) {
+    switch (met.kind) {
+        case Met::None: return StopBody::None;
+        case Met::Tool: return StopBody::OtherTool;
+        case Met::PlacedTool: return StopBody::HeldTool;
+        case Met::Loose: return StopBody::LooseBody;
+        case Met::Limit: return StopBody::ContactLimit;
+        case Met::Still: case Met::Moved: break;
+    }
+    const auto& table = scene.label_table();   // ascending labels
+    const auto entry = std::lower_bound(table.begin(), table.end(), met.label, [](const LabelEntry& e, std::uint16_t l) { return e.label < l; });
+    if (entry == table.end() || entry->label != met.label) return StopBody::Tissue;
+    if (entry->material == "vessel") {
+        if (scene.fluid()) for (const auto& [label, kind] : scene.fluid()->vesselLabels)
+            if (label == met.label && kind) return kind == 1 ? StopBody::Artery : StopBody::Vein;
+        return StopBody::Vessel;
+    }
+    double layer = entry->material == "bone" ? 2. : 0.;   // physics_world.INTERFACE_CLASSES, from 1
+    for (const auto& [key, value] : entry->properties) if (key == "interfaceClass") layer = value;
+    const bool moved = met.kind == Met::Moved;
+    return layer == 1. ? moved ? StopBody::FoldedScalp : StopBody::Scalp : layer == 2. ? StopBody::Bone
+         : layer == 3. ? moved ? StopBody::FoldedDura : StopBody::Dura : StopBody::Tissue;
+}
+
 HandView view_of(const World& world, int slot) {
     const auto& hand = world.hands().hand.at(slot);
     const auto& shape = world.tool_shape(slot);
@@ -109,6 +133,11 @@ HandView view_of(const World& world, int slot) {
             v.tissueReaction = !c.contact ? 0. : (c.stiff || c.tool) ? norm(c.force) : norm(c.softForce + c.rigidReaction);
             v.softReaction = c.contact ? norm(c.softForce + c.rigidReaction) : 0.;
             v.stopForce = c.contact && (c.stiff || c.tool) ? norm(c.force) : 0.;
+            v.stiffForce = c.stop.forceN;
+            for (std::size_t end = 0; end < 2; ++end) {
+                v.stop[end] = stop_body(world.scene(), c.stop.tissue[end]);
+                v.stop[2 + end] = stop_body(world.scene(), c.stop.tool[end]);
+            }
         }
     }
     if (const auto* cutting = world.find<Cutting>()) {

@@ -55,6 +55,20 @@ double segment_distance(Vec3 a0, Vec3 a1, Vec3 b0, Vec3 b1) {
                      point_segment(b1, a0, u)});
 }
 
+// The stop's force is given for a tool that moved less than this in the tick, its tissue's push steady to this (Contact::after_families).
+constexpr double STOP_STILL_MM = 1e-3, STOP_STEADY_N = 5e-3;
+
+// Whether tool solid ``a`` meets ``b`` at the instrument's tip rather than along its shaft.
+bool at_tip(const ToolSolid& a, const ToolSolid& b, const Pose& tool) {
+    const Vec3 axis = rotate(tool.quaternion, Vec3{0., 0., 1.});
+    Vec3 tip = a.a, top = a.b;
+    double dn = dot(tool.position - tip, axis), df = dot(tool.position - top, axis);
+    if (dn > df) { std::swap(tip, top); std::swap(dn, df); }
+    if (dn > STOP_TIP_MM || df <= STOP_TIP_MM) return df <= STOP_TIP_MM;
+    const Vec3 cut = tip + (top - tip) * ((STOP_TIP_MM - dn) / (df - dn));
+    return segment_distance(tip, cut, b.a, b.b) <= segment_distance(tip, top, b.a, b.b) + 1e-6;
+}
+
 // The unit direction from the nearest solid of ``other`` to ``solids`` (zero where the axes meet).
 Vec3 tool_normal(const std::vector<ToolSolid>& solids, const std::vector<ToolSolid>& other) {
     double gap = std::numeric_limits<double>::infinity();
@@ -653,7 +667,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
                     const auto& s = solids[i];
                     if (point_segment(candidate.p, s.a, s.b - s.a) <= s.radius + margin) mask |= 1u << i;
                 }
-                if (mask) out.push_back({candidate.p, candidate.cls, mask});
+                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met});   // ``moved`` stays unset here, as recorded worlds have it
             }
             return out;
         }
@@ -671,6 +685,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
     const auto gather = [&](std::int64_t cell, const Vec3* posed) {
         const auto bits = grid.mask(cell);
         const int cls = grid.material_class(cell);
+        const auto label = grid.label(cell);
         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
             if (!(bits >> sub & 1u)) continue;
             const Vec3 p = posed ? grid.posed_sample(cell, sub, *posed) : grid.sample_centre(cell, sub);
@@ -678,7 +693,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
             for (std::size_t i = 0; i < solids.size(); ++i)
                 if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
                     mask |= i >= 32 ? ~0u : 1u << i;
-            if (mask) out.push_back({p, cls, mask, posed != nullptr});
+            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}});
         }
     };
     for (const auto cell : cells_near(segments, radii, nullptr))
@@ -688,12 +703,15 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
 }
 
 Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
-                              const std::vector<ToolSolid>* other) const {
+                              const std::vector<ToolSolid>* other, const Pose* at) const {
     Probe p;
     Vec3 sum;
+    const Vec3 axis = at ? rotate(at->quaternion, Vec3{0., 0., 1.}) : Vec3{};
+    const auto* fluid = scene_->fluid();
     for (const auto& s : stiff) {
         double best = INF;
         Vec3 normal;
+        const ToolSolid* met = nullptr;
         for (std::size_t i = 0; i < solids.size(); ++i) {
             if (i < 32 && !(s.solids >> i & 1u)) continue;
             const auto& solid = solids[i];
@@ -702,7 +720,16 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
             if (c < best) {
                 best = c;
                 normal = n;
+                met = &solid;
             }
+        }
+        if (at && best < params_.stiffToleranceMm) {
+            const Vec3 d = met->b - met->a;
+            const double dd = dot(d, d), t = dd > 0. ? std::clamp(dot(s.p - met->a, d) / dd, 0., 1.) : 0.;
+            const std::size_t end = dot(at->position - (met->a + t * d), axis) > STOP_TIP_MM;
+            const std::pair<bool, double> rank{fluid && std::any_of(fluid->vesselLabels.begin(), fluid->vesselLabels.end(),
+                                                                    [&](const auto& v) { return v.first == s.met.label; }), -best};
+            if (p.tissue[end].kind == Met::None || rank > p.tissueRank[end]) { p.tissueRank[end] = rank; p.tissue[end] = s.met; }
         }
         if (best < 0.) {
             if (-best > p.depth) p.moved = s.moved;
@@ -716,8 +743,13 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
     p.normal = n > 0. ? sum * (1. / n) : Vec3{};
     if (other)
         for (const auto& a : solids)
-            for (const auto& b : *other)
-                p.toolGap = std::min(p.toolGap, segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius);
+            for (const auto& b : *other) {
+                const double gap = segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius;
+                p.toolGap = std::min(p.toolGap, gap);
+                if (!at || !(gap < params_.stiffToleranceMm)) continue;
+                const std::size_t end = !at_tip(a, b, *at);
+                if (p.tool[end].kind == Met::None || gap < p.endGap[end]) { p.endGap[end] = gap; p.tool[end].kind = b.placed ? Met::PlacedTool : Met::Tool; }
+            }
     return p;
 }
 
@@ -763,16 +795,16 @@ double Contact::admit_aperture(World& world, int slot, double start, double targ
     for (int i=1; i<=steps; ++i) {
         const double x = i==steps ? target : start+(target-start)*double(i)/steps;
         ++timing_.substeps;
-        const auto trial = probe(tool_solids(shape,c.actual,x),stiff,other);
-        if (trial.depth > std::max(params_.stiffToleranceMm,prior.depth)) { c.stiff = true; break; }
-        if (trial.toolGap < std::min(0.,prior.toolGap)-1e-12) { c.tool = true; break; }
+        const auto trial = probe(tool_solids(shape,c.actual,x),stiff,other,&c.actual);
+        if (trial.depth > std::max(params_.stiffToleranceMm,prior.depth)) { c.stiff = true; c.stop.tissue = trial.tissue; break; }
+        if (trial.toolGap < std::min(0.,prior.toolGap)-1e-12) { c.tool = true; c.stop.tool = trial.tool; break; }
         if (load && load(x) > cap) { c.limited = true; break; }
         admitted = x;
     }
     c.unloadedAperture = load ? opened : 0.;
     c.apertureForceN = load ? std::min(cap,load(admitted)) : 0.;
     if (admitted != command) {
-        c.limited = true;
+        c.limited = c.stop.uneven = true;
         grasp->set_opening(world,slot,admitted);
     }
     return admitted;
@@ -792,7 +824,7 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
     const double travel = norm(target.position - from.position) + reach * angle_between(from.quaternion, target.quaternion);
     const int n = std::max(1, static_cast<int>(std::ceil(travel / step)));
     auto ok = [&](const Pose& pose, Probe* out) {
-        *out = probe(tool_solids(shape, pose, aperture), stiff, other);
+        *out = probe(tool_solids(shape, pose, aperture), stiff, other, &pose);
         return out->depth <= allowed && out->toolGap >= allowedTool - 1e-12;
     };
     // S7: the same answer as admissible() on every stiff sample, from fewer clearance evaluations. A clearance (the
@@ -872,8 +904,8 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
         Probe pr;
         ok(cand, &pr);
         diverged = true;
-        if (pr.toolGap < allowedTool - 1e-12) c.tool = true;
-        if (pr.depth > allowed) c.stiff = true;
+        if (pr.depth > allowed) { c.stiff = true; c.stop.tissue = pr.tissue; }
+        if (pr.toolGap < allowedTool - 1e-12) { c.tool = true; c.stop.tool = pr.tool; }
         const bool leaves = dot(cand.position - cur.position, pr.normal) >= 0. || angle_between(cur.quaternion, cand.quaternion) > 1e-9;
         if (((params_.projectionRevision >= 4 && leaves) || (movedRevision_ >= 3 && pr.moved)) && pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed && any_nonzero(pr.normal)) {
             // Over the sub-samples a turn or a draw that leaves bone, a vessel or a flap first goes microns deeper: lift it out along the
@@ -1700,6 +1732,7 @@ void Contact::after_hands(World& world, double dt) {
         const auto solids = tool_solids(scene_->instrument(p.instrument)->shape, p.pose, p.aperture);
         parked.insert(parked.end(), solids.begin(), solids.end());
     }
+    for (auto& s : parked) s.placed = true;
     const bool tracking = hands_[0].tracking || hands_[1].tracking || !parked.empty();
     auto* rigid = world.find<Rigid>();
     if (soft && (tracking || (rigid && rigid->coupled() && !rigid->bodies().empty()))) {
@@ -1807,6 +1840,8 @@ void Contact::after_hands(World& world, double dt) {
         c.limited = overloaded;
         c.contact = c.stiff = c.soft = c.tool = c.budgetHit = false;
         c.classes = 0;
+        c.stop = {};
+        c.stop.uneven = edge && !(grasp && grasp->attached(slot)) && !placed[static_cast<std::size_t>(slot)];
         c.deepestStiffMm = 0.;
         c.rows = c.mergedRows = 0;
         c.candidates = 0;
@@ -1855,17 +1890,21 @@ void Contact::after_hands(World& world, double dt) {
         // Mark this after the sweep so its stiff checks remain intact.
         unloading_[slot] |= projected;
         c.actual = cur;
+        c.stop.held = !same(cur, target);
         c.apertureForceN = 0.;
         if (aperture != h.aperture(shape)) {
             aperture = admit_aperture(world,slot,aperture,h.aperture(shape),c,otherSolids,stiff);
             if (aperture != entering[slot]) c.movedTick = tick;
         }
         posedSolids[static_cast<std::size_t>(slot)] = tool_solids(shape, c.actual, aperture);
-        const Probe final = probe(posedSolids[static_cast<std::size_t>(slot)], stiff, nullptr);
+        const Probe final = probe(posedSolids[static_cast<std::size_t>(slot)], stiff, nullptr, &c.actual);
         c.deepestStiffMm = std::max(0., final.depth);
         c.classes |= final.classes;
         if (final.nearest < params_.stiffToleranceMm) c.stiff = true;
+        if (final.nearest < params_.stiffToleranceMm) c.stop.tissue = final.tissue;   // else what blocked the sweep: it stands clear
         c.movedMm = norm(c.actual.position - from.position);
+        c.stop.still = c.movedMm + reach_of(posedSolids[static_cast<std::size_t>(slot)], c.actual.position) *
+                                       angle_between(c.actual.quaternion, from.quaternion) <= STOP_STILL_MM;
         if (!same(c.actual, from)) c.movedTick = tick;
         // The coupling: the hand's force and torque on the tool, capped; the command is held at the cap's offset.
         Vec3 offset = command.position - c.actual.position;
@@ -1918,6 +1957,17 @@ void Contact::after_hands(World& world, double dt) {
             const auto& shape = world.tool_shape(slot);
             posedSolids[slot] = tool_solids(shape,hands_[slot].actual,hands.hand[slot].aperture(shape));
         }
+    }
+    // The instruments each tool stands against, loaded or not, where both hands ended (``c.tool`` is state and stays what the sweep found).
+    for (int slot : {LEFT, RIGHT}) {
+        const int other = 1 - slot;
+        if (!hands_[slot].tracking || (parked.empty() && !hands_[other].tracking)) continue;
+        auto obstacles = parked;
+        if (hands_[other].tracking) obstacles.insert(obstacles.end(), posedSolids[other].begin(), posedSolids[other].end());
+        const Probe rest = probe(posedSolids[slot], {}, &obstacles, &hands_[slot].actual);
+        auto& met = hands_[slot].stop.tool;
+        if (rest.toolGap < params_.stiffToleranceMm) met = rest.tool;
+        for (auto& m : met) if (m.kind == Met::Tool && grasp && grasp->attached(other)) m.kind = Met::PlacedTool;
     }
     timing_.stiffMs = now_ms() - tStiff;
     // Soft rows of both hands, region by region (left rows first).
@@ -1980,6 +2030,7 @@ void Contact::after_families(World& world, double) {
     const double t0 = now_ms();
     auto* soft = world.find<Soft>();
     const auto* grid = world.find<MaterialGrid>();
+    const auto* grasp = world.find<Grasp>();
     std::array<Vec3, 2> force{}, torque{};
     std::array<std::uint32_t, 2> classes{0, 0};
     if (soft && grid)
@@ -2008,6 +2059,7 @@ void Contact::after_families(World& world, double) {
     for (int slot = LEFT; slot <= RIGHT; ++slot) {
         auto& c = hands_[static_cast<std::size_t>(slot)];
         const auto s = static_cast<std::size_t>(slot);
+        const double change = norm(force[s] - c.softForce);
         c.softForce = force[s];
         c.softTorque = torque[s];
         const double push = norm(force[s]);
@@ -2043,6 +2095,19 @@ void Contact::after_families(World& world, double) {
             c.limited = false;
         }
         c.lastPosition = c.actual.position;
+        // What the stiff contacts push with, together. Contact is a motion constraint without a force of its own: a tool that got where
+        // hand and tissue balance is pushed by nothing else, and one held short of it AND still carries the rest of the balance on
+        // them. In every other case (moving along, the tissue's push still changing, a free piece's, an edge's, jaws', a placing
+        // arm's share) the rest holds something else too and the force is UNKNOWN.
+        auto& stop = c.stop;
+        const auto named = [](const Ends& e) { return e[0].kind != Met::None || e[1].kind != Met::None; };
+        if (!named(stop.tissue) && !named(stop.tool)) {
+            stop.tissue[0].kind = stop.loose ? Met::Loose : c.limited ? Met::Limit : Met::None;
+            stop.forceN = 0.;
+        } else if (!stop.loose && !stop.uneven && !(grasp && grasp->attached(slot))) {
+            if (!stop.held) stop.forceN = 0.;
+            else if (stop.still && change <= STOP_STEADY_N) stop.forceN = norm(c.force + c.softForce);
+        }
     }
     timing_.reactionMs = now_ms() - t0;
     timing_.ms += timing_.reactionMs;

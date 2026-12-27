@@ -664,6 +664,7 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
     for (const auto& [label, count] : grid.clear_cells(edits)) {
         extracted_[label] += count;
         outcome.extractedSamples += count;
+        outcome.extractedByLabel[label] += static_cast<std::int64_t>(count);
     }
     outcome.extractedCells = grid.emptied().size()-empty;
     return {};

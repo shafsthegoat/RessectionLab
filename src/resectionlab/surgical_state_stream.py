@@ -21,6 +21,7 @@ writer: its state is read only on the simulation thread. Layouts: the contract i
 """
 import base64
 import json
+import math
 import os
 import queue
 import struct
@@ -38,6 +39,7 @@ _HEADER = struct.Struct('<4sHHIIIHHQ')          # 32 bytes, then the loop id
 _POSE = struct.Struct('<dddddIBBBB32sII')        # 88 bytes, then slots
 _SLOT = struct.Struct('<16s32sdddddddBB2xf')     # 112 bytes; the f32 is the slot's reaction (POSE_REACTION), else 0 (padding)
 _SLOT_SPLIT = struct.Struct('<16s32sdddddddBBeee')  # 112 bytes under POSE_SPLIT (revision 3): three f16 in bytes 106-111
+_SLOT_STOP = struct.Struct('<eBBBB2x')             # under POSE_STOP (revision 4): slot bytes 8-15, the unused end of the slot's name
 _FIELD = struct.Struct('<IIII32sHHId')            # 64 bytes, then tokens
 _SECTION = struct.Struct('<HHIQ')                 # 16 bytes
 STATUS = {'accepted': 0, 'partial': 1, 'rejected': 2}
@@ -59,6 +61,13 @@ POSE_REACTION = 256
 # when the tool is stopped, else the soft reaction), so a revision 2 decoder ignores it.
 POSE_SPLIT = 512
 _SPLIT_KEYS = ('softReactionN', 'stopForceN', 'placedReactionN')
+# POSE layout revision 4 (December 26): under the flag, with POSE_SPLIT, a slot's bytes 8-13 are ``stiffForceN`` (half float: what the stiff
+# contacts push with together; NaN, decoded None: UNKNOWN) and four STOP_BODIES codes: the anatomy met at the tip and along the shaft, then the
+# other instrument met there. Same 112-byte slot; an older page ends the name at its first zero and ignores them.
+POSE_STOP = 1024
+STOP_BODIES = (None, 'bone', 'dura', 'foldedDura', 'foldedScalp', 'vein', 'artery', 'otherInstrument', 'placedInstrument', 'contactLimit',
+               'vessel', 'scalp', 'tissue', 'looseBody')    # runner.hpp StopBody
+_STOP_KEYS = ('stopTip', 'stopShaft', 'instrumentTip', 'instrumentShaft')
 SLOT_CONTACT, SLOT_CONTACT_STOP, SLOT_PLACED = 16, 32, 64   # SLOT_PLACED: native episode, an instrument of this hand is left in the field
 
 # Operator-observable outcome classes (never the material or structure the engine met).
@@ -166,6 +175,9 @@ def pose_payload(engine, meta, flags=0):
     split = any(key in slot for slot in slots.values() for key in _SPLIT_KEYS)
     if split:
         flags = (flags | POSE_SPLIT) & ~POSE_REACTION
+    stops = split and all('stopBodies' in slot and len(name.encode()) < 8 for name, slot in slots.items())
+    if stops:
+        flags |= POSE_STOP
     for name in sorted(slots):
         slot = slots[name]
         x, y, z = slot['position']
@@ -185,7 +197,8 @@ def pose_payload(engine, meta, flags=0):
                 flags |= CONTACT
                 if code not in _DWELL and klass in (CONTACT_LIMIT, CONTACT_STOP):
                     bits |= SLOT_CONTACT_STOP
-        head = (_text(name, 16), _text(slot.get('instrument') or '', 32), float(x), float(y), float(z),
+        label = _text(name, 16) if not stops else _text(name, 8) + _SLOT_STOP.pack(min(slot['stiffForceN'], 65504.), *slot['stopBodies'])
+        head = (label, _text(slot.get('instrument') or '', 32), float(x), float(y), float(z),
                 float(qx), float(qy), float(qz), float(qw), bits, klass)
         parts.append(_SLOT_SPLIT.pack(*head, *(min(65504., float(slot.get(key) or 0.)) for key in _SPLIT_KEYS)) if split
                      else _SLOT.pack(*head, float(slot.get('reactionN') or 0.)))
@@ -212,6 +225,10 @@ def decode_pose(payload):
             name, instrument, x, y, z, qx, qy, qz, qw, bits, slot_class, reaction = _SLOT.unpack_from(
                 payload, _POSE.size + i * _SLOT.size)
             split = None
+        stop = {}
+        if flags & POSE_STOP:
+            force, *codes = _SLOT_STOP.unpack_from(name, 8)
+            name, stop = name[:8], {'stiffForceN': None if math.isnan(force) else force, **{k: STOP_BODIES[c] for k, c in zip(_STOP_KEYS, codes)}}
         slots[name.rstrip(b'\0').decode()] = {
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
             'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
@@ -219,7 +236,7 @@ def decode_pose(payload):
             'placed': bool(bits & SLOT_PLACED),
             'outcomeClass': None if slot_class == OTHER else CLASS_NAMES.get(slot_class),
             **({'reactionN': reaction} if flags & (POSE_REACTION | POSE_SPLIT) else {}),
-            **(dict(zip(_SPLIT_KEYS, split)) if split else {})}
+            **(dict(zip(_SPLIT_KEYS, split)) if split else {}), **stop}
     return {'simulatedS': simulated, 'elapsedSeconds': elapsed, 'lagS': lag, 'committedEpochMs': committed,
             'startEpochMs': started,
             'worldTicks': ticks, 'status': {v: k for k, v in STATUS.items()}.get(status),

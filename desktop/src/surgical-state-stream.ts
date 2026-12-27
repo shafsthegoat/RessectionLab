@@ -23,6 +23,14 @@ export const POSE_REACTION=256;
  * softReactionN, stopForceN and placedReactionN (same 112-byte slot). A revision 3 record leaves POSE_REACTION clear;
  * reactionN is derived: the stop's force when the tool is stopped, else the soft reaction. */
 export const POSE_SPLIT=512;
+/** POSE layout revision 4 (December 26): under this flag a slot's bytes 8-13 (the unused end of its name) are stiffForceN (half float)
+ * and four STOP_BODIES codes: the anatomy met at the tip and along the shaft, then the other instrument met there. */
+export const POSE_STOP=1024;
+/** What stops a tool. 'vessel': whether a vein or an artery is UNKNOWN; 'tissue': stiff anatomy without a class of its own (brain outside the computed region,
+ * falx); 'placedInstrument': one that holds tissue (a retractor under G or left in the field). 'contactLimit' and 'looseBody' come as the tip's and have no place. */
+export const STOP_BODIES=[null,'bone','dura','foldedDura','foldedScalp','vein','artery','otherInstrument','placedInstrument','contactLimit','vessel','scalp','tissue','looseBody'] as const;
+export type StopBody=NonNullable<typeof STOP_BODIES[number]>;
+const known=(n:number)=>Number.isNaN(n)?null:n;
 /** An IEEE 754 half float (little-endian u16 bits). */
 export function half(bits:number):number{
   const sign=bits&0x8000?-1:1,exponent=(bits>>10)&0x1f,fraction=bits&0x3ff;
@@ -45,7 +53,10 @@ export interface AcceptedSlotPose {instrument:string;position:[number,number,num
   /** POSE revision 3 (native episode), N: the soft solve's reaction plus free bodies' impulse while the tool touches anything;
    * the hand's force a stop by stiff anatomy or the other tool balances (0 when nothing stops it); the load on this hand's
    * placed instruments (held by G or left in the field; 0 when none). */
-  softReactionN?:number;stopForceN?:number;placedReactionN?:number}
+  softReactionN?:number;stopForceN?:number;placedReactionN?:number;
+  /** POSE revision 4 (native episode): what the stiff contacts named here push with together, N (null: UNKNOWN), the anatomy they are at the tip and along the
+   * shaft, and the other instrument there (null: nothing; absent: a code this page does not know). */
+  stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
 export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;inputSeq:number;stateId:string;simulatedS:number;
   elapsedSeconds:number;lagS:number;committedEpochMs:number;startEpochMs:number;worldTicks:number;status:string|null;operation:string;outcomeClass:string;
@@ -111,7 +122,7 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   const p=h.payload,view=new DataView(p.buffer,p.byteOffset,p.byteLength);
   const count=p[47];
   if(p.byteLength!==POSE_BYTES+count*SLOT_BYTES)fail('pose size');
-  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION),split=!!(flags&POSE_SPLIT);
+  const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION),split=!!(flags&POSE_SPLIT),stop=!!(flags&POSE_STOP);
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
     slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
@@ -120,7 +131,9 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
       ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{}),
       ...(reaction&&!split?{reactionN:view.getFloat32(o+108,true)}:{}),
       ...(split?(()=>{const soft=half(view.getUint16(o+106,true)),stop=half(view.getUint16(o+108,true));
-        return {reactionN:stop>0?stop:soft,softReactionN:soft,stopForceN:stop,placedReactionN:half(view.getUint16(o+110,true))};})():{})};
+        return {reactionN:stop>0?stop:soft,softReactionN:soft,stopForceN:stop,placedReactionN:half(view.getUint16(o+110,true))};})():{}),
+      ...(stop?{stiffForceN:known(half(view.getUint16(o+8,true))),stopTip:STOP_BODIES[p[o+10]],stopShaft:STOP_BODIES[p[o+11]],
+        instrumentTip:STOP_BODIES[p[o+12]],instrumentShaft:STOP_BODIES[p[o+13]]}:{})};
   }
   return {loopId:frame.loopId,poseSeq:h.seq,quantum:h.quantum,inputSeq:h.inputSeq,simulatedS:view.getFloat64(0,true),
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),

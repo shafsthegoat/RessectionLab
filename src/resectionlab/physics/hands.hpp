@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -168,6 +169,7 @@ struct Outcome {
     // What the tool removed this tick (cutting.hpp): sub-samples, emptied cells, the law that acted, or why a driven
     // law removed nothing.
     std::int64_t removedSubSamples = 0, removedCells = 0;
+    std::map<std::uint16_t, std::int64_t> removedByLabel, extractedByLabel;   // the sub-samples of each count by label
     std::string effect, effectReason;
     // A between-ticks extraction precedes the next cutting report.
     std::int64_t extractedSamples = 0, extractedCells = 0;

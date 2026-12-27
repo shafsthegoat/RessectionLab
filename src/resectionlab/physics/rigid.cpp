@@ -1618,7 +1618,7 @@ void Rigid::react_on_hands(World& world, double dt) {
         auto& c = contact->hands_[slot];
         auto& h = world.hands().hand[slot];
         const auto k = coupling_of(world.scene().instrument(h.instrument));
-        c.contact = c.tool = true;
+        c.contact = c.tool = c.stop.loose = true;
         c.rigidReaction = (1./dt)*handImpulse_[slot];
         if (blockedTool_[slot]) {
             c.actual = tool.pose;

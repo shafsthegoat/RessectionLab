@@ -88,6 +88,40 @@ first (*pressing 1.00 N*). A placed retractor carrying under 5 mN of soft load s
 load*, and above it *holding tissue · 0.80 N*, updated as the tissue relaxes (`placedHoldText`, `handForceText` in
 `desktop/src/sandbox.ts`).
 
+**POSE layout revision 4: what stops the tool, and how hard the stiff thing itself pushes (December 26).** The POSE flag
+`1024` (`POSE_STOP`, always with `POSE_SPLIT`) declares that bytes 8–13 of each slot, the unused end of its 16-byte name,
+are `stiffForceN` (little-endian half float) and four codes (u8): `stopTip` and `stopShaft`, the anatomy the tool meets at its
+tip (within 3 mm of it along the shaft) and along its shaft, then `instrumentTip` and `instrumentShaft`, the other instrument
+it meets there. The slot stays 112 bytes; bytes 14–15 are zero. A page that does not know the flag ends the name at its first
+zero and reads the slot as before; a record without the flag has no such fields.
+
+An end can meet anatomy and an instrument at once, and then both are named. It carries one name of each sort: a vessel before
+any other anatomy, else the deepest; the nearest instrument. A name says "touches", loaded or not: the body lies within the
+contact tolerance (0.05 mm) of the tool where the tick left it, on every tick, also while the hand holds the tool placed; or,
+where the tool then stands clear, it blocked the tick's motion. The distance is to the body's outermost sub-sample centres, where
+the solver stops tools, not to the drawn surface, which lies about an eighth of a cell nearer the tool. An instrument left in the
+field after its hand took another has no slot and no names; the tools that touch it name it.
+
+`stiffForceN` is what all the stiff things named in the slot push the tool with together; it is not divided among them. Contact
+is a motion constraint without a force of its own, so it is given only where the balance on the tool leaves nothing else: 0
+when nothing stiff is met or the tool got where hand and tissue balance, and the hand's force less the soft reaction when it is
+held short of that at rest (it moved less than 0.001 mm and the soft reaction changed by at most 5 mN in the tick). NaN,
+decoded as null, is UNKNOWN: a tool moving along what it touches, an edge that cuts, jaws stopped short, a free piece pushing
+too, or a placed tool, whose arm shares the load. `stopForceN` stays the hand's whole force.
+
+| Code | Name | | Code | Name |
+| --- | --- | --- | --- | --- |
+| 0 | nothing | | 7 | `otherInstrument` |
+| 1 | `bone` | | 8 | `placedInstrument`, one that holds tissue (a retractor under G or left in the field) |
+| 2 | `dura` in place | | 9 | `contactLimit`: the hand is held at its limit and nothing stiff is met |
+| 3 | `foldedDura` | | 10 | `vessel`, vein or artery UNKNOWN |
+| 4 | `foldedScalp` | | 11 | `scalp` in place |
+| 5 | `vein` | | 12 | `tissue`: other stiff anatomy (brain outside the computed region, falx) |
+| 6 | `artery` | | 13 | `looseBody`, a free piece |
+
+9 and 13 have no place on the tool: they come as `stopTip`, only when nothing else is named. The codes are a report, not state: no
+archive holds them, and a restored world names nothing, its force UNKNOWN, until its next tick.
+
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
 
 For native Rigid and Contact 7, a free-body impact sets contact on that hand.
@@ -126,6 +160,9 @@ A controlled tick reports `status`, `operation`, `outcomeClass`,
 `contactStop` when applicable. The accepted control and its own dwell supply the
 effects for that hand. CUSA apply also reports `materialChanged` and
 `liquidChanged` from accepted effects and the retained-field comparison.
+A native episode's row that removed material adds `removedByLabel`: `removedSubSamples` split by the name of the scene
+region each sub-sample was labelled with, `{"Tumor": 41, "Cortex": 3}`, summing to that count. It says whose label was
+taken, not whether the label is right: the region's own provenance does that.
 An absent cutting target or a stable material field can establish zero retained
 material change. A field stamp alone does not prove a visible change. Irrigation
 can be aspirated within the same control with no retained liquid change. These live

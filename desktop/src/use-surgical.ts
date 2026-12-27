@@ -26,7 +26,7 @@ import {SurgicalViewDeltaStore,surgicalViewChange} from './surgical-view-delta.t
 import {checkedLiveEndpoint,liveLoopDisplayIntervalSeconds,liveLoopMaxSeconds,liveLoopQuantumSeconds,liveState,needsLiveEndpointInspection} from './surgical-live-loop.ts';
 import type {LiveEvent,LiveIntent,LiveLoopOptions,LiveLoopSummary} from './surgical-live-loop';
 import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose} from './surgical-state-stream.ts';
-import type {AcceptedPose,FieldArrays,StreamFrame} from './surgical-state-stream';
+import type {AcceptedPose,FieldArrays,StopBody,StreamFrame} from './surgical-state-stream';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {EpisodeRun} from './surgical-episode-run.ts';
 import type {EpisodeApi,EpisodeControlEvent,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
@@ -531,12 +531,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
   function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
     position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;held?:boolean;contact:boolean;contactLimited?:boolean;
-    reactionN?:number;softReactionN?:number;stopForceN?:number;placedReactionN?:number}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
+    reactionN?:number;softReactionN?:number;stopForceN?:number;placedReactionN?:number;stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
     if(typeof document==='undefined')return;
     const view=current.current.result?.view;
     const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
       quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,grip:!!slot.grip,held:!!slot.held,contact:slot.contact,contactLimited:slot.contactLimited,
-      // The forces POSE revision 3 carries: the card says what pushes back from these.
+      // The forces POSE revision 3 carries, and what stops the tool (revision 4): the card says what pushes back from these.
+      stiffForceN:slot.stiffForceN,stopTip:slot.stopTip,stopShaft:slot.stopShaft,instrumentTip:slot.instrumentTip,instrumentShaft:slot.instrumentShaft,
       reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN}])) satisfies Record<string,Pick<AcceptedPose['slots'][string],'active'|'inserted'|'grip'|'held'|'contact'>>;
     document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
       seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
@@ -1031,10 +1032,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     });
   }
   /** The newest accepted state of a hand (POSE frames), with its pose. */
-  function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean;softReactionN?:number;engine:{id:string;revision:number;inputSeq:number}})|null{
+  function handNow(owner:EpisodeOwner,name:string):(HandNow&HandPose&{contact:boolean;contactLimited:boolean;softReactionN?:number;stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null;engine:{id:string;revision:number;inputSeq:number}})|null{
     const pose=owner.run.poses.newest,hand=pose?.slots[name];
     return hand&&pose?{engine:{id:owner.run.id,revision:pose.quantum,inputSeq:pose.inputSeq},instrument:hand.instrument,inserted:hand.inserted,active:hand.active,grip:hand.grip,held:hand.held,...(hand.placed?{placed:true}:{}),position:[...hand.position] as HandPose['position'],
-      quaternion:[...hand.quaternion] as HandPose['quaternion'],contact:hand.contact,contactLimited:!!hand.contactLimited,softReactionN:hand.softReactionN}:null;
+      quaternion:[...hand.quaternion] as HandPose['quaternion'],contact:hand.contact,contactLimited:!!hand.contactLimited,softReactionN:hand.softReactionN,
+      stiffForceN:hand.stiffForceN,stopTip:hand.stopTip,stopShaft:hand.stopShaft,instrumentTip:hand.instrumentTip,instrumentShaft:hand.instrumentShaft}:null;
   }
   const mateOf=(name:string)=>name==='left'?'right':'left';
   /** Where this hand last worked: the working point of the last bring while the tool has not left its stand-off, else its last tip. */

@@ -100,10 +100,30 @@ struct ToolSolid {
     bool tube = false;
     Vec3 a, b;                        // capsule segment, or tube axis start -> flat distal face
     double radius = 0., inner = 0.;   // inner > 0: open bore
+    bool placed = false;              // of an instrument left in the field
 };
 // Signed clearance of ``p`` from the solid (negative inside) and the solid's outward unit normal toward ``p``.
 double clearance(const ToolSolid& s, Vec3 p, Vec3* normal);
 std::vector<ToolSolid> tool_solids(const ToolShape& shape, const Pose& pose, double aperture);
+
+// What a tool meets: a stiff cell by its label, in place or of an exposure body moved off rest, or another instrument's solid;
+// a free piece or the hand's own limit where it meets none of them.
+struct Met {
+    enum Kind : std::uint8_t { None, Still, Moved, Tool, PlacedTool, Loose, Limit };
+    std::uint16_t label = 0;
+    Kind kind = None;
+};
+using Ends = std::array<Met, 2>;      // at the tip, along the shaft
+constexpr double STOP_TIP_MM = 3.;    // met by the tip: within this of it along the shaft (physics_clearance.TIP_MM)
+// What a hand's tool met in the last tick. A report, never state: no archive holds it and a restored world has none until it ticks.
+struct Stops {
+    Ends tissue{}, tool{};            // the vessel, else the deepest stiff anatomy; the nearest other instrument
+    bool loose = false;               // a free piece pushed back or blocked it
+    bool held = false;                // the sweep ended short of where the hand and the tissue balance
+    bool still = false;               // it did not move
+    bool uneven = false;              // the edge law or stopped jaws set the pose, not that balance
+    double forceN = std::numeric_limits<double>::quiet_NaN();   // by the stiff contacts together (Contact::after_families); NaN: UNKNOWN
+};
 
 struct HandContact {
     // state
@@ -130,6 +150,7 @@ struct HandContact {
     bool budgetHit = false;
     double movedMm = 0.;
     std::int64_t candidates = 0;      // diagnostics of the last tick (not state): soft samples tested
+    Stops stop;                       // not state
     void save(Writer& w) const;
     void load(Reader& r);
 };
@@ -214,6 +235,7 @@ private:
         int cls = -1;
         std::uint32_t solids = 0;     // bit per tool solid whose swept cover holds the sample
         bool moved = false;           // of an exposure body moved off rest
+        Met met;
     };
     struct Probe {
         double depth = 0.;            // deepest stiff penetration (mm, >= 0)
@@ -222,6 +244,10 @@ private:
         double toolGap = std::numeric_limits<double>::infinity();   // clearance to the other hand's solids
         std::uint32_t classes = 0;
         bool moved = false;           // the deepest sample is a moved body's
+        // Asked with the tool's pose: what lies within the tolerance at each end, a vessel before other anatomy, then the deepest.
+        Ends tissue{}, tool{};
+        std::array<std::pair<bool, double>, 2> tissueRank{};
+        std::array<double, 2> endGap{};
     };
     bool soft_active(std::int64_t cell, int region, const Soft& soft, const MaterialGrid& grid) const;
     bool any_soft_active(std::int64_t cell, const Soft* soft, const MaterialGrid& grid) const;
@@ -241,7 +267,7 @@ private:
     std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel,
                                       SweepCover* cover = nullptr) const;
     Probe probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
-                const std::vector<ToolSolid>* other) const;
+                const std::vector<ToolSolid>* other, const Pose* at = nullptr) const;
     // Whether no sample lies deeper than ``allowed`` and the other tool is no closer than ``allowedTool`` (early exit).
     bool admissible(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
                     const std::vector<ToolSolid>* other, double allowed, double allowedTool) const;

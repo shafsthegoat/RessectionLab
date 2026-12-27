@@ -70,9 +70,10 @@ def blade(edge=4.5, radius=.25, edge_radius=.01, stiffness=2., cap=10.):
                     distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
 
 
-def coupon_scene(numbers, *, size=(20, 10, 2), plate=2, margin=3, tools=(), soft=None, spacing=1., support=None):
+def coupon_scene(numbers, *, size=(20, 10, 2), plate=2, margin=3, tools=(), soft=None, spacing=1., support=None, layers=False):
     """Label 1 (the coupon, ``numbers``) of ``size`` mm on label 2 (a rigid plate with no cutting parameters, ``plate``
-    cells thick). RAS = (voxel + .5 - margin) * spacing: the coupon spans [0, size] mm, its top at z = size[2]."""
+    cells thick). RAS = (voxel + .5 - margin) * spacing: the coupon spans [0, size] mm, its top at z = size[2]. ``layers`` labels its lower
+    half 3, the same material."""
     n = [int(round(s / spacing)) for s in size]
     pz = int(round(plate / spacing))
     shape = (n[0] + 2 * margin, n[1] + 2 * margin, n[2] + pz + 2 * margin)
@@ -84,6 +85,9 @@ def coupon_scene(numbers, *, size=(20, 10, 2), plate=2, margin=3, tools=(), soft
     affine[:3, 3] = (.5 - margin) * spacing
     affine[2, 3] -= pz * spacing
     regions = [{'id': 1, 'material': 'soft_tissue', **numbers}, {'id': 2, 'material': 'bone', **(support or {})}]
+    if layers:
+        labels[margin:margin + n[0], margin:margin + n[1], margin + pz:margin + pz + n[2] // 2] = 3
+        regions.append({**regions[0], 'id': 3})
     material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
                 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
@@ -485,6 +489,22 @@ def push_cut(numbers, *, edge=4., cap=20., depth=4., thickness=6., rate=1., stif
         c, cut = world.contact.hand('right'), world.cutting.hand('right')
         rows.append((np.asarray(c['position']), np.asarray(c['forceN']), cut['edgeLengthMm'], cut['removedSubSamples']))
     return world, rows
+
+
+def test_a_cut_through_two_labels_reports_both_and_they_add_up_to_the_hands_total():
+    scene = coupon_scene({'cuttingToughnessNPerMm': .1, 'wedgeResistanceMPa': 0.}, size=(12., 8., 2.), tools=[blade()], layers=True)
+    world = native.World(scene, hands(right=('blade', (6., 4., 2.5))))
+    steer(world, 'right', (0., 0., -1.))
+    total, by_label = 0, {}
+    for _ in range(100):
+        for row in world.tick()['outcomes']:
+            split = row.get('removedByLabel', {})
+            assert sum(split.values()) == row['removedSubSamples'] == world.cutting.hand('right')['removedSubSamples']
+            total += row['removedSubSamples']
+            for label, n in split.items():
+                by_label[label] = by_label.get(label, 0) + n
+    assert set(by_label) == {1, 3} and min(by_label.values()) > 0
+    assert sum(by_label.values()) == total == world.grid.removed_sub_samples
 
 
 def test_a_push_needs_gc_times_the_edge_outline_and_doubling_gc_doubles_it():

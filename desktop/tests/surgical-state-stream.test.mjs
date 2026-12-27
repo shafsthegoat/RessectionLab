@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,POSE_SPLIT,half,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
+import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,POSE_SPLIT,POSE_STOP,STOP_BODIES,half,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
   FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID} from '../src/surgical-state-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from '../src/surgical-view-delta.ts';
 
@@ -67,6 +67,15 @@ test('a POSE record of layout revision 1 decodes unchanged and revision 2 adds e
   const placed=decodePose({...frames[2],bytes},true),first=Object.values(placed.slots)[0];
   assert.deepEqual([first.softReactionN,first.stopForceN,first.placedReactionN,first.reactionN],[half(0x2266),2.5,half(0x3a66),2.5]);
   assert.ok(Math.abs(first.softReactionN-.0125)<1e-5&&Math.abs(first.placedReactionN-.8)<1e-3);
+  // Revision 4: under POSE_STOP the unused end of a slot's name (bytes 8-13) is the stiff contacts' force and what stops the tool; a record
+  // without the flag, with or without those bytes, reads as before.
+  view.setUint16(payload+88+8,0x3e00,true);bytes[payload+88+10]=STOP_BODIES.indexOf('bone');bytes[payload+88+11]=STOP_BODIES.indexOf('vein');bytes[payload+88+13]=STOP_BODIES.indexOf('otherInstrument');
+  assert.deepEqual(decodePose({...frames[2],bytes},true).slots,placed.slots);
+  view.setUint32(payload+80,view.getUint32(payload+80,true)|POSE_STOP,true);
+  const stops=decodePose({...frames[2],bytes},true).slots;
+  assert.deepEqual(Object.values(stops)[0],{...first,stiffForceN:1.5,stopTip:'bone',stopShaft:'vein',instrumentTip:null,instrumentShaft:'otherInstrument'});assert.deepEqual(Object.keys(stops),Object.keys(placed.slots));
+  view.setUint16(payload+88+8,0x7e00,true);assert.equal(Object.values(decodePose({...frames[2],bytes},true).slots)[0].stiffForceN,null,'UNKNOWN');
+  bytes[payload+88+10]=200;assert.equal(Object.values(decodePose({...frames[2],bytes},true).slots)[0].stopTip,undefined,'an unknown code is not nothing');
   assert.equal(half(0x3c00),1);assert.equal(half(0),0);assert.equal(half(0x0001),2**-24);
 });
 

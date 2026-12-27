@@ -129,6 +129,7 @@ struct HandCut {
     std::string law;              // the law that removed material: sharpEdge, fragmentation, puncture, tear, or ""
     std::string reason;           // why a driven law removed nothing (NO_TISSUE_IN_CUTTING_REGION, BELOW_CUTTING_LOAD)
     std::int64_t removedSubSamples = 0, emptiedCells = 0;
+    std::map<std::uint16_t, std::int64_t> removedByLabel;   // removedSubSamples by label; not archived: the tick's outcome carries it
     double edgeLengthMm = 0.;     // the edge rows' length on material
     double lineLoadNPerMm = 0.;   // the hand's force on the edge over that length
     double requiredNPerMm = 0.;   // the cost per area of what was cut (W / dA), else the least cost of the rows

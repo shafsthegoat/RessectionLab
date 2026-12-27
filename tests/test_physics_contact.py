@@ -27,6 +27,7 @@ import pytest
 from scipy.spatial.transform import Rotation
 
 from resectionlab import physics_world
+from resectionlab.surgical_state_stream import STOP_BODIES
 
 if not physics_world.available():
     pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}', allow_module_level=True)
@@ -60,7 +61,8 @@ def sphere(R):
                 distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.)
 
 
-def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None, contact_revision=1):
+def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None, contact_revision=1,
+             regions=None, fluid=None):
     """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
     block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -71,7 +73,7 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
     affine = np.eye(4) * spacing
     affine[3, 3] = 1.
     affine[:3, 3] = (.5 - margin) * spacing
-    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'bone'}]
+    regions = regions or [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'bone'}]
     material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
                 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
@@ -83,7 +85,7 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
         soft['contactRevision'] = contact_revision
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
-    return native.Scene(labels, affine, regions, list(tools), material, soft)
+    return native.Scene(labels, affine, regions, list(tools), material, soft, fluid=fluid)
 
 
 def hands(right=None, left=None):
@@ -110,6 +112,16 @@ def move(world, slot, p, speed=15., q=DOWN):
 
 def place(world, slot, p, q=DOWN):
     world.set_goal({'kind': 'place', 'slot': slot, 'pose': pose(p, q)})
+
+
+def stopped(world, slot='right'):
+    """The anatomy the frame says the hand's tool meets: at the tip, along the shaft."""
+    return tuple(STOP_BODIES[code] for code in next(h for h in world.hands() if h['slot'] == slot)['stopBodies'])[:2]
+
+
+def instruments(world, slot='right'):
+    """The other instrument it meets, at the same two ends."""
+    return tuple(STOP_BODIES[code] for code in next(h for h in world.hands() if h['slot'] == slot)['stopBodies'])[2:]
 
 
 def e_star(young=E):
@@ -204,6 +216,7 @@ def test_force_comes_from_the_rows_and_unloading_shows_hysteresis():
         np.testing.assert_allclose(hand['softForceN'], from_rows, rtol=1e-12, atol=1e-15)
         loading.append((centre[2] - hand['position'][2], hand['softForceN'][2]))
     assert hand['soft'] and hand['contact'] and hand['rows'] > 0 and hand['softForceN'][2] > 0.
+    assert stopped(world) == (None, None) and world.hands()[1]['stiffForceN'] == 0.     # tissue that yields stops nothing
     move(world, 'right', centre + [0., 0., 1.], speed=5.)
     for _ in range(40):
         world.tick()
@@ -256,6 +269,7 @@ def test_a_tool_driven_into_bone_stops_at_the_cap_and_backs_out_at_once(speed):
     assert hand['limited'] and hand['stiff'] and codes == {'CONTACT_FORCE_LIMIT'}
     frame = {h['slot']: h for h in world.hands()}['right']
     assert frame['contact'] and frame['limited'] and np.linalg.norm(frame['contactForceN']) == pytest.approx(10.)
+    assert stopped(world) == ('bone', None) and frame['stiffForceN'] == pytest.approx(10.)      # all of it bone's
     # Backing out: the held command is at the cap's offset, so the force drops on the next tick.
     move(world, 'right', (10., 10., top + 5.), speed=15.)
     world.tick()
@@ -321,6 +335,7 @@ def test_a_moved_body_stops_a_tool_where_it_is_posed():
             asked(edge, p, DOWN)
         hand, short = asked(edge, beside, leaned(DOWN, .9, .05))
         assert hand['stiff'] and short > 20.        # the shaft stands on the edge, the hand's turn wound up against it
+        assert stopped(edge) == (None, 'bone')
         at, q, held = np.array(hand['position']), hand['quaternion'], edge.snapshot()
         about = (Rotation.from_quat(q) * Rotation.from_euler('z', 30., degrees=True)).as_quat()
         for goal in (leaned(q, 0., .4), leaned(q, 0., -.4), about):
@@ -597,7 +612,90 @@ def test_two_tools_driven_at_each_other_stop_apart():
         assert world.tool_distance() > -.05
     left, right = world.contact.hand('left'), world.contact.hand('right')
     assert left['tool'] or right['tool']
+    assert 'otherInstrument' in instruments(world, 'left') and 'otherInstrument' in instruments(world, 'right')
     assert right['position'][0] - left['position'][0] > 1.9
+
+
+def test_an_instrument_touched_without_load_is_named_and_a_restored_world_names_nothing_until_it_ticks():
+    scene = scene_of((20, 20, 12), tools=[dict(id='probe', toolShape=sphere(1.))], shape_labels=lambda lab, m: lab.__setitem__(lab == 1, 0))
+    world = native.World(scene, hands(left=('probe', (4., 10., 20.)), right=('probe', (8., 10., 20.))))
+    move(world, 'right', (5., 10., 20.))
+    for _ in range(60):
+        world.tick()
+    right = world.hands()[1]
+    assert instruments(world) == ('otherInstrument', None) and right['stiffForceN'] == pytest.approx(np.linalg.norm(right['contactForceN'])) and right['stiffForceN'] > 1.
+    world.restore(world.snapshot())
+    assert stopped(world) == instruments(world) == (None, None) and np.isnan(world.hands()[1]['stiffForceN'])
+    world.tick()
+    assert stopped(world) == (None, None) and instruments(world) == ('otherInstrument', None)
+    move(world, 'right', right['position'], speed=5.)
+    for _ in range(120):
+        world.tick()
+    assert not world.contact.hand('right')['tool'] and world.tool_distance() < .05
+    assert instruments(world) == instruments(world, 'left') == ('otherInstrument', None) and world.hands()[1]['stiffForceN'] == 0.
+
+
+def vessel_scene(kind=2, bone=False):
+    """A vessel (label 2) across y at x 14-16 mm, 8 mm above a tip at z 6, in air; with ``bone`` a bone bar 4 mm lower, flush with it."""
+    def labels(lab, m):
+        lab[lab == 1] = 0
+        lab[m + 14:m + 16, :, m + 14:m + 16] = 2
+        if bone:
+            lab[m + 14:m + 16, :, m + 10:m + 12] = 3
+    regions = [{'id': 1, 'material': 'soft_tissue'}, {'id': 2, 'material': 'vessel'}, {'id': 3, 'material': 'bone'}]
+    return scene_of((20, 20, 18), tools=[dict(id='probe', toolShape=sphere(1.), holdingForceN=20.)], shape_labels=labels, regions=regions,
+                    fluid={'segments': [], 'vesselLabels': {2: kind}, 'numbers': {}, 'provenanceJson': '{}'})
+
+
+@pytest.mark.parametrize('kind, name', [(2, 'vein'), (1, 'artery'), (0, 'vessel')])
+def test_the_frame_names_the_vessel_against_the_shaft(kind, name):
+    """A shaft drawn sideways onto a vessel, then along it onto the other hand's: both are named, and share the hand's force."""
+    world = native.World(vessel_scene(kind), hands(right=('probe', (10., 10., 6.)), left=('probe', (13., 15., 10.))))
+    world.tick()
+    assert stopped(world) == (None, None)
+    move(world, 'right', (15., 10., 6.))
+    for _ in range(40):
+        world.tick()
+    hand = world.hands()[1]
+    assert stopped(world) == (None, name) and instruments(world) == (None, None) and hand['softReactionN'] == 0.
+    assert hand['stiffForceN'] == pytest.approx(np.linalg.norm(hand['contactForceN'])) and hand['stiffForceN'] > 1.
+    move(world, 'right', (15., 16., 6.))
+    world.tick()
+    assert stopped(world) == (None, name) and np.isnan(world.hands()[1]['stiffForceN'])    # sliding along it: not at rest, UNKNOWN
+    for _ in range(80):
+        world.tick()
+    assert world.hands()[1]['stiffForceN'] > hand['stiffForceN']
+    assert stopped(world) == (None, name) and instruments(world) == (None, 'otherInstrument')
+
+
+@pytest.mark.parametrize('bone', [False, True])
+@pytest.mark.parametrize('clear, name', [(.02, 'vein'), (.3, None)])
+def test_a_shaft_at_rest_on_a_vein_without_load_is_named_through_a_hold(clear, name, bone):
+    """Never pressed: ``clear`` mm from the vein's outermost sample centres (14.125 mm). A bone beside it, as near, does not hide the vein."""
+    world = native.World(vessel_scene(bone=bone), hands(right=('probe', (10., 10., 6.))))
+    move(world, 'right', (13.125 - clear, 10., 6.))
+    for _ in range(40):
+        world.tick()
+    assert stopped(world) == (None, name) and world.hands()[1]['stiffForceN'] == 0. and not world.contact.hand('right')['limited']
+    world.set_goal({'kind': 'hold', 'slot': 'right'})
+    for _ in range(100):
+        world.tick()
+        hand = world.hands()[1]
+        # Held, the arm shares what load there is: UNKNOWN on the vein, none clear of it.
+        assert stopped(world) == (None, name) and (np.isnan(hand['stiffForceN']) if name else hand['stiffForceN'] == 0.)
+    assert world.grasp.placed()[0]['attached']
+
+
+def test_a_loose_piece_on_bone_is_named_and_is_no_stiff_contact():
+    scene = scene_of((20, 20, 12), tools=[dict(id='probe', toolShape=sphere(1.))], shape_labels=lambda lab, m: lab.__setitem__(lab == 1, 0))
+    world = native.World(scene, hands(right=('probe', (10., 10., 9.))))
+    world.rigid.add(7, .02, np.eye(3) * (.4 * .02 * .25), [dict(kind='sphere', centre=[0, 0, 0], radius=.5)], position=[10., 10., 6.5])
+    world.rigid.plane(8, [10., 10., 6.], [0., 0., 1.])
+    move(world, 'right', (10., 10., 3.), speed=10.)
+    for _ in range(50):
+        world.tick()
+    hand = world.hands()[1]
+    assert stopped(world) == ('looseBody', None) and hand['stopForceN'] > 1. and hand['stiffForceN'] == 0.
 
 
 # --- archive, rules ------------------------------------------------------------------------------------------------

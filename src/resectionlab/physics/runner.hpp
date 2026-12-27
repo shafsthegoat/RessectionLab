@@ -14,6 +14,7 @@
 // calling thread, with exactly the arithmetic of the paced thread.
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -49,6 +50,12 @@ struct LoggedCommand {
     Command command;
 };
 
+// What stops a tool (POSE slot codes, docs/episode-stream-contract.md). ``Vessel``: a vein or an artery is not known. ``Tissue``: stiff
+// anatomy without a class of its own here (brain outside the computed region, falx). ``HeldTool``: an instrument placed to hold tissue.
+// ``ContactLimit`` and ``LooseBody`` (a free piece) have no place on the tool.
+enum class StopBody : std::uint8_t {
+    None, Bone, Dura, FoldedDura, FoldedScalp, Vein, Artery, OtherTool, HeldTool, ContactLimit, Vessel, Scalp, Tissue, LooseBody
+};
 struct HandView {
     std::string slot, instrument;
     Vec3 position;
@@ -78,6 +85,10 @@ struct HandView {
     // The same, split (O1, POSE revision 3): the soft solve's reaction plus free bodies' impulse while the tool touches
     // anything, and the hand's force a stop by stiff anatomy or the other tool balances (0 when nothing stops it).
     double softReaction = 0., stopForce = 0.;
+    // POSE revision 4 (contact.hpp Stops): what the stiff contacts push with together (N; NaN: UNKNOWN), and the anatomy met at the tip
+    // and along the shaft, then the other instrument met there.
+    double stiffForce = 0.;
+    std::array<StopBody, 4> stop{};
     // Cutting (unit P2b): what the tool removed this tick, the law that acted (or why a driven law removed nothing) and
     // the engaged edge length of a sharp part.
     std::int64_t removedSubSamples = 0, removedCells = 0;
