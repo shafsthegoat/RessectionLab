@@ -39,10 +39,15 @@ async function opening(h, spec) {
       hot:v.temperatureV1?v.temperatureV1.keys.length:0,maxC:v.temperatureV1?Math.max(0,...Array.from(v.temperatureV1.rows).filter((_,i)=>i%(v.temperatureV1.width??1)===0)):null}})()`);
   const cardsOf = async slot => { const s = slot[0].toUpperCase() + slot.slice(1); return {effect: await card(s, 'last effect'), stopped: await card(s, 'tool change stopped'),
     holding: await card(s, 'holding'), progress: await card(s, 'progress'), depth: await card(s, 'depth')}; };
+  /** The film's own caption, in the empty part of the title bar: what kind of start this is and which step runs. It covers nothing the app draws. */
+  const caption = text => js(`(()=>{let e=document.getElementById('take-caption');if(!e){e=document.createElement('div');e.id='take-caption';
+    e.style.cssText='position:fixed;left:480px;top:4px;width:450px;font:600 11px/13px system-ui;color:#ffd479;z-index:99999;pointer-events:none;white-space:pre-line';document.body.append(e)}
+    e.textContent=${q('')}+${JSON.stringify(text)}})()`);
   const still = async name => { if (!h.shot) return null; const row = await h.shot(name); report.stills.push(row); return row; };
   const step = async (name, fn) => {
     const t0 = await now(), row = {name, start: t0, ok: false};
     report.steps.push(row);
+    if (spec.caption) await caption(spec.caption + '\nStep: ' + name);
     try {
       await phase('opening-' + name, 'o', async () => { Object.assign(row, await fn(row) ?? {}); });
       // A completed gesture does not establish which layer opened.
@@ -151,6 +156,8 @@ async function opening(h, spec) {
     const most = Math.max(...t.map(Math.abs)), on = v => Math.abs(v) > .3 * most;
     await hold([on(t[0]) && (t[0] < 0 ? 'ArrowLeft' : 'ArrowRight'), on(t[1]) && (t[1] < 0 ? 'ArrowDown' : 'ArrowUp'), on(t[2]) && (t[2] < 0 ? 'KeyS' : 'KeyW')].filter(Boolean));
   };
+  /** The load on the hand as its card words it: newtons, 10 at the contact limit, 0 when none is named. */
+  const newtons = said => /limit/.test(said) ? 10 : Number(/(?:^|[^e]) (\d+(?:\.\d+)?) N/.exec(said.replace(/tissue [\d.]+ N/, ''))?.[1] ?? 0);
   const holding = () => {
     const held = new Set();
     return async want => {
@@ -203,8 +210,7 @@ async function opening(h, spec) {
           eased++; await hold(['KeyS']); await sleep(250); await hold([]); since = Date.now(); continue;
         }
         const at = Math.min(legs[i].mm + 1.5, gone() + 1.5), aim = sub3(add3(mul3(legs[i].along, at), mul3(axis, at * legs[i].rise)), from);
-        const newtons = /limit/.test(said) ? 10 : Number(/(?:^|[^e]) (\d+(?:\.\d+)?) N/.exec(said.replace(/tissue [\d.]+ N/, ''))?.[1] ?? 0);
-        if (ride && /stiff|Skull|bone/.test(said) && newtons >= lightN) { bone++; const side = flat(aim); await heading(hold, cam, axis, sub3(side, mul3(axis, norm3(side)))); }
+        if (ride && /stiff|Skull|bone/.test(said) && newtons(said) >= lightN) { bone++; const side = flat(aim); await heading(hold, cam, axis, sub3(side, mul3(axis, norm3(side)))); }
         else await heading(hold, cam, axis, aim);
       }
     } finally { await hold([]); }
@@ -247,6 +253,7 @@ async function opening(h, spec) {
   /** A whole opening at the place the rule gives: a five-sided scalp cut open towards `hingeDeg` (0 is the picture's right, 90 its top), an eight-sided bone
    * cut with a burr hole at each corner. Every side runs along one of the arrows' headings. A step that fails is recorded and the next one is tried on what is there. */
   const route = async () => {
+    if (spec.caption) await caption(spec.caption + '\nStep: choosing the place from the front view');
     const place = report.place = await placed(spec.place);
     note('opening', 'place', JSON.stringify(place));
     const cam = report.camera = await camera(), outward = mul3(cam.forward, -1), centre = place.centre, corner = Math.cos(Math.PI / 8);
@@ -321,15 +328,19 @@ async function opening(h, spec) {
     }
     if (last('scalp-flap')) return report;
     const through = report.through = [];
-    if (wanted('burr')) for (let k = 0; k < bone.length; k++) await step('burr-' + (k + 1), async row => {
+    const onLine = async p => { const px = pixelOf(await camera(), p); return surfaceAt(Math.round(px.x), Math.round(px.y)); };
+    /** The tool from the tray, unless the hand has it already. */
+    const take = async (instrument, point) => (await pose('right'))?.instrument === instrument ? null : exchangeAt(instrument, point);
+    if (wanted('burr')) for (const k of spec.holesOnly ?? bone.keys()) await step('burr-' + (k + 1), async row => {
       const target = row.target = await at(spec.boneInradiusMm / corner, spec.hingeDeg + 22.5 + 45 * k);
-      row.exchange = await exchangeAt('cranial_drill', target);
+      row.exchange = await take('cranial_drill', target);
       row.bring = await bringTo('right', target);
       if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
       row.drill = await drill(spec.drillLimitMm, spec.drillLimitMs);
-      through[k] = row.drill.tip;
       row.effect = await card('Right', 'last effect'); row.depth = await card('Right', 'depth');
-      await holdKey('KeyS', 3000);
+      row.up = await reach('right', sub3(row.drill.tip, mul3(shaft((await pose('right')).quaternion), 14)), {tolMm: 1});
+      if (/ran free|dura/.test(row.drill.why)) through[k] = row.drill.tip;
+      else throw Error('the drill did not run free: ' + row.drill.why + ' after ' + row.drill.travelMm.toFixed(1) + ' mm · ' + row.depth);
     });
     // Two shallow seats either side of the middle, while the bone still stands: the holder's cups take the ridge between them.
     const seatDir = unit3(add3(cam.right, cam.up));
@@ -337,29 +348,31 @@ async function opening(h, spec) {
       row.seats = [];
       for (const side of [-1, 1]) {
         const px = pixelOf(await camera(), add3(centre, mul3(seatDir, side * 3))), p = await surfaceAt(Math.round(px.x), Math.round(px.y));
-        if (!row.exchange) row.exchange = await exchangeAt('cranial_drill', p);
+        row.exchange ??= await take('cranial_drill', p);
         const bring = await bringTo('right', p);
         if (!bring.ok) throw Error('Bring stopped: ' + bring.stopped);
         row.seats.push({p, feed: await feed('right', 4 + (spec.seatDepthMm ?? 2), 6000, true), effect: await card('Right', 'last effect')});
-        await holdKey('KeyS', 2000);
+        await reach('right', add3((await pose('right')).position, mul3(shaft((await pose('right')).quaternion), -9)), {tolMm: 1});
       }
     });
     if (last('burr')) return report;
-    if (wanted('kerf')) for (let k = 0; k < bone.length; k++) {
+    if (wanted('kerf')) for (const k of spec.kerfsOnly ?? bone.keys()) {
       const from = through[k], to = through[(k + 1) % bone.length];
       const cut = await step('kerf-' + (k + 1), async row => {
         if (!from || !to) throw Error('a burr hole is missing at one end');
-        row.exchange = await exchangeAt('craniotome', from);
-        row.bring = await bringTo('right', from);
+        const dir = unit3(sub3(to, from)), beside = await onLine(add3(from, mul3(dir, 6)));   // standing bone just past the hole, for a square approach
+        row.exchange = await take('craniotome', beside);
+        row.bring = await bringTo('right', beside);
         if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
         row.rollDeg = await rollTo('right', sub3(from, to), true) * 180 / Math.PI;   // the guard post trails the cut
-        const dir = unit3(sub3(to, from)), deep = p => add3(p, mul3(outward, spec.kerfLiftMm ?? .3));
-        row.enter = await steerTo('right', deep(add3(from, mul3(dir, .6))), {tries: 5, tolMm: .4});
+        const back = mul3(shaft((await pose('right')).quaternion), -1), deep = p => add3(p, mul3(back, spec.kerfLiftMm ?? .3)), hole = add3(deep(from), mul3(dir, .6));
+        row.over = await reach('right', add3(hole, mul3(back, 12)), {tolMm: .4});
+        row.enter = await reach('right', hole, {tolMm: .4});
         if (!row.enter.ok) throw Error('the craniotome did not enter the hole, ' + (row.enter.errMm?.toFixed(1) ?? '?') + ' mm short: ' + await card('Right', 'depth'));
         await key('Space', true);
         try { row.draw = await follow('right', [deep(from), deep(to)], {tolMm: .6, limitMs: 45000}); } finally { await key('Space', false); }
         row.effect = await card('Right', 'last effect'); row.depth = await card('Right', 'depth');
-        await holdKey('KeyS', 3000);
+        row.up = await reach('right', add3((await pose('right')).position, mul3(back, 14)), {tolMm: 1});
         if (!row.draw.ok) throw Error('the kerf stopped ' + (row.draw.lengthMm - row.draw.doneMm).toFixed(1) + ' mm short: ' + row.draw.reason);
       });
       if (cut.native?.bodies?.length) report.bodiesAfterKerf = {k, bodies: cut.native.bodies};
@@ -371,17 +384,33 @@ async function opening(h, spec) {
       row.bring = await bringTo('right', mid);
       if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
       row.rollDeg = await rollTo('right', seatDir) * 180 / Math.PI;   // one cup over each seat
-      row.advance = await feed('right', 4 + (spec.cupDepthMm ?? 1.2), 3000, false);
-      await holdKey('KeyG', 80); await delay(1800);
+      const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion);
+      row.tries = [];
+      for (const depth of spec.cupDepthsMm ?? [4.8, 5.2, 5.6, 6]) {   // from the approach, 4 mm clear: lower into the seats, close, and a little deeper if the cups miss
+        const at = await reach('right', add3(p0.position, mul3(axis, depth)), {tolMm: .25, limitMs: 6000});
+        await holdKey('KeyG', 80); await delay(2500);
+        const p = await pose('right');
+        row.tries.push({depth, errMm: at.errMm, held: p?.held, card: await card('Right', 'last effect'), stands: await card('Right', 'depth')});
+        note('opening', 'cups', JSON.stringify(row.tries.at(-1)));
+        if (p?.held) break;
+      }
       row.afterGrasp = await pose('right');
       if (!row.afterGrasp?.held) throw Error('the hand card reports no grip');
       row.before = await native();
-      await holdKey('KeyS', 5000); await delay(1000);
+      const up = mul3(axis, -1), grip = row.afterGrasp.position, aside = mul3(cam.right, Math.cos(spec.hingeDeg * Math.PI / 180) < 0 ? 1 : -1);
+      row.lift = await reach('right', add3(grip, mul3(up, 30)), {tolMm: 1.5, limitMs: 20000}); await delay(800);
       row.lifted = await pose('right'); row.after = await native();
       await still('o-pickup-lifted');
-      await holdKey(Math.cos(spec.hingeDeg * Math.PI / 180) < 0 ? 'ArrowRight' : 'ArrowLeft', 7000);
-      await holdKey('KeyL', 80); await delay(2500);
-      row.letGo = await native();
+      // Over to the side the flap was not to hinge on, and down until the hand feels the head.
+      row.carry = await reach('right', add3(add3(grip, mul3(up, 30)), mul3(aside, 45)), {tolMm: 2, limitMs: 25000});
+      await still('o-pickup-carried');
+      const t0 = Date.now(); await key('KeyW', true);
+      try { while (Date.now() - t0 < 12000 && !/Touching/.test(await card('Right', 'depth') ?? '')) await sleep(60); } finally { await key('KeyW', false); }
+      row.down = {ms: Date.now() - t0, card: await card('Right', 'depth'), held: (await pose('right'))?.held};
+      await holdKey('KeyG', 80); await delay(2500);
+      row.letGo = {held: (await pose('right'))?.held, native: await native()};
+      row.away = await reach('right', add3((await pose('right')).position, mul3(up, 20)), {tolMm: 1.5});
+      await delay(2000); row.rest = await native();
     });
     if (last('pickup')) return report;
     if (wanted('dura')) {
@@ -396,25 +425,24 @@ async function opening(h, spec) {
     }
     return report;
   };
-  /** Space and W, until the tip runs free again after the bone has slowed it (the breakthrough as drawn), the card names dura, or a limit. */
-  const drill = async (limitMm, limitMs) => {
+  /** Space and W, until the card has named a load and then names none for `freeMs` (the breakthrough as a hand feels it), the card names dura, or a limit. */
+  const drill = async (limitMm, limitMs, freeMs = 200) => {
     const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion), t0 = Date.now(), trace = [];
-    let p = p0, slowed = 0, why = 'time';
+    let p = p0, loaded = 0, free = 0, why = 'time';
     await key('Space', true); await key('KeyW', true);
     try {
       while (Date.now() - t0 < limitMs) {
-        await sleep(80);
+        await sleep(40);
         p = await pose('right');
-        const t = Date.now() - t0, mm = dot3(sub3(p.position, p0.position), axis), before = trace.findLast(r => t - r[0] >= 350), rate = before ? (mm - before[1]) / (t - before[0]) * 1000 : null;
-        trace.push([t, mm, rate]);
-        if (rate !== null && rate < 3.2) slowed = slowed || t;
-        if (slowed && t - slowed > 600 && rate > 4.4) { why = 'ran free'; break; }
-        if (/dura/i.test(await card('Right', 'depth') ?? '')) { why = 'the card names dura'; break; }
+        const said = await card('Right', 'depth') ?? '', t = Date.now() - t0, mm = dot3(sub3(p.position, p0.position), axis), n = newtons(said);
+        trace.push([t, Math.round(mm * 100) / 100, n, said]);
+        if (/dura/i.test(said)) { why = 'the card names dura'; break; }
+        if (n >= 1) { loaded ||= t; free = 0; } else if (loaded && t - loaded > 800) { free ||= t; if (t - free >= freeMs) { why = 'ran free'; break; } }
         if (mm > limitMm) { why = 'depth limit'; break; }
       }
     } finally { await key('KeyW', false); await key('Space', false); }
     p = await freshPose('right', 2000);
-    return {why, tip: p.position, travelMm: dot3(sub3(p.position, p0.position), axis), ms: Date.now() - t0, trace: trace.filter((_, i) => i % 2 === 0).map(r => r.map(v => v === null ? null : Math.round(v * 100) / 100))};
+    return {why, tip: p.position, travelMm: dot3(sub3(p.position, p0.position), axis), ms: Date.now() - t0, trace: trace.filter((_, i) => i % 3 === 0 || i > trace.length - 8)};
   };
   // ---- the places: chosen on the displayed surface about the centre this driver picked (off the planned line) ----
   report.camera = await camera();
