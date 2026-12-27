@@ -137,9 +137,10 @@ async function sandboxUsability({js, q, press, until, wait, send, shot, ipcRows,
       const f=norm(sub(pr.target,pr.position)),u=norm(sub(pr.up,f.map(x=>x*dot(pr.up,f)))),r=[f[1]*u[2]-f[2]*u[1],f[2]*u[0]-f[0]*u[2],f[0]*u[1]-f[1]*u[0]];
       const rel=sub(g,pr.position),depth=dot(rel,f),scale=(rect.height/2)/Math.tan(pr.verticalFovDeg*Math.PI/360)/depth;
       const gx=rect.left+rect.width/2+dot(rel,r)*scale,gy=rect.top+rect.height/2-dot(rel,u)*scale;
-      for(let j=-3;j<=3;j++)for(let i=-3;i<=3;i++){const x=Math.min(rect.right-20,Math.max(rect.left+20,gx+i*18)),y=Math.min(rect.bottom-20,Math.max(rect.top+20,gy+j*18));let hit=null;
+      for(let j=-3;j<=3;j++)for(let i=-3;i<=3;i++){const x=Math.min(rect.right-20,Math.max(rect.left+20,gx+i*18)),y=Math.min(rect.bottom-20,Math.max(rect.top+20,gy+j*18));let hit=null,cover=null;
+        document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:p=>{hit=p}}}));
-        if(hit){let best=1e9;for(const q of c){const d=Math.hypot(q[0]-hit[0],q[1]-hit[1],q[2]-hit[2]);if(d<best)best=d;}
+        if(hit&&!cover){let best=1e9;for(const q of c){const d=Math.hypot(q[0]-hit[0],q[1]-hit[1],q[2]-hit[2]);if(d<best)best=d;}
           if(best<2.2)out.push({x:Math.round(x),y:Math.round(y),mm:+best.toFixed(2),r:Math.hypot(hit[0]-g[0],hit[1]-g[1],hit[2]-g[2])});}
         await new Promise(r=>setTimeout(r,25));}
       return out.sort((a,b)=>a.r-b.r).slice(0,12)})()`) : [];
@@ -234,7 +235,7 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
   };
   const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,reason:g.reason??null,at:Math.round(g.at)}))`);
   const events = from => js(`(window.__episodeHarness.bring??[]).slice(${from}).map(e=>({...e,at:Math.round(e.at)}))`);
-  const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
+  const surfaceAt = (x, y) => js(`(()=>{let out=null,cover=null;const x=${x},y=${y};document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));if(!cover)document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:p=>{out=p}}}));return out})()`);
   const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {left:r.left,top:r.top,w:r.width,h:r.height}})()`);
   const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
     const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
@@ -360,8 +361,9 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
       const near = async target => {
         const cam2 = await camera(), c0 = pixelOf(cam2, target);
         const got = await js(`(()=>{const c=${q(c0)},t=${q(target)};let best=null;
-          for(let dx=-60;dx<=60;dx+=6)for(let dy=-60;dy<=60;dy+=6){const x=Math.round(c.x+dx),y=Math.round(c.y+dy);let p=null;
-            document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));
+          for(let dx=-60;dx<=60;dx+=6)for(let dy=-60;dy<=60;dy+=6){const x=Math.round(c.x+dx),y=Math.round(c.y+dy);let p=null,cover=null;
+            document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));
+            if(!cover)document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));
             if(p){const d=Math.hypot(p[0]-t[0],p[1]-t[1],p[2]-t[2]);if(!best||d<best.d)best={d,x,y,p};}}
           return best})()`);
         return got;
@@ -391,7 +393,7 @@ async function sandboxBring({js, q, press, wait, send, shot, log, size, world}) 
       // the place in the pane, within 14 mm of that floor, whose height lies nearest half way between the floor and the rim around it.
       const deepest = wide ? {depth: null, x: wide.floor?.x, y: wide.floor?.y, p: wide.floor?.p, floorErrMm: wide.floor?.d, wall: wide.wall ? {x: wide.wall.x, y: wide.wall.y, p: wide.wall.p, errMm: wide.wall.d} : null, plunges: plunges.length}
         : await js(`(()=>{const f=${q(f)},up=[-0.20436,0.23227,0.95094],N=48,grid=[];
-        const probe=(x,y)=>{let p=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));return p};
+        const probe=(x,y)=>{let p=null,cover=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));if(!cover)document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));return p};
         for(let i=0;i<N;i++){grid.push([]);for(let j=0;j<N;j++){const x=Math.round(f.left+f.w*(i+.5)/N),y=Math.round(f.top+f.h*(j+.5)/N),p=probe(x,y);
           grid[i].push(p?{x,y,p,h:p[0]*up[0]+p[1]*up[1]+p[2]*up[2]}:null);}}
         let best=null;const R=2;

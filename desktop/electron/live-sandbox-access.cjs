@@ -34,7 +34,7 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
     if (r) for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await send('dispatchMouseEvent', {type, x: r.x, y: r.y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1});
     await wait(async () => (await cur()) === want, 'the ' + slot + ' hand card selects the hand', 10000);
   };
-  const surfaceAt = (x, y) => js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
+  const surfaceAt = (x, y) => js(`(()=>{let out=null,cover=null;const x=${x},y=${y};document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));if(!cover)document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:p=>{out=p}}}));return out})()`);
   const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {left:r.left,top:r.top,w:r.width,h:r.height}})()`);
   const camera = () => js(`(()=>{const el=document.querySelector('[data-accepted-tools][data-steer-projection]'),pr=JSON.parse(el.dataset.steerProjection),rect=el.getBoundingClientRect();
     const sub=(a,b)=>a.map((x,i)=>x-b[i]),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=a=>{const l=Math.hypot(...a);return a.map(x=>x/l)};
@@ -70,8 +70,9 @@ async function sandboxAccess({js, q, press, wait, send, shot, log, size, stage, 
     if (options.logSteps) log('access-step-json', JSON.stringify(row));   // the whole row on the log: a run stopped by its time limit keeps its steps
     return row;
   };
-  const probeGrid = (f, n) => js(`(()=>{const f=${q(f)},N=${n},pts=[];for(let j=0;j<N;j++)for(let i=0;i<N;i++){const x=Math.round(f.left+f.w*(i+.5)/N),y=Math.round(f.top+f.h*(j+.5)/N);let p=null;
-    document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));if(p)pts.push([x,y,p[0],p[1],p[2]]);}return pts})()`);
+  const probeGrid = (f, n) => js(`(()=>{const f=${q(f)},N=${n},pts=[];for(let j=0;j<N;j++)for(let i=0;i<N;i++){const x=Math.round(f.left+f.w*(i+.5)/N),y=Math.round(f.top+f.h*(j+.5)/N);let p=null,cover=null;
+    document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));
+    if(!cover)document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x,y,reply:v=>{p=v}}}));if(p)pts.push([x,y,p[0],p[1],p[2]]);}return pts})()`);
   const api = {js, q, press, wait, send, shot, log, size, out, keyTo, holdKey, mouse, now, ui, pose, cardText, selectHand, surfaceAt, field, camera, dist, still, pixelOf, rates, begin, step, probeGrid, options, text, cap,
     effect: slot => text(cap(slot) + ' last effect'), depth: slot => text(cap(slot) + ' depth')};
   try {
@@ -372,7 +373,7 @@ async function accessBoth(a) {
 async function pickMaterial(a, px, cam) {
   const cx = (cam.rect[0] + cam.rect[2]) / 2, cy = (cam.rect[1] + cam.rect[3]) / 2, scale = Math.tan(cam.fov * Math.PI / 360) / ((cam.rect[3] - cam.rect[1]) / 2);
   const dir = cam.forward.map((v, i) => v + (px.x - cx) * scale * cam.right[i] - (px.y - cy) * scale * cam.up[i]), len = Math.hypot(...dir);
-  return a.js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${a.q(cam.position)},direction:${a.q(dir.map(v => v / len))},reply:v=>{out=v}}}));return out})()`);
+  return a.js(`(()=>{let out=null,cover=null;const x=${px.x},y=${px.y};document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));if(!cover)document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${a.q(cam.position)},direction:${a.q(dir.map(v => v / len))},reply:v=>{out=v}}}));return out})()`);
 }
 /** The displayed place of a given material nearest a RAS point: a grid of picks, each classified by the along-ray probe. */
 async function nearestOfMaterial(a, material, near) {

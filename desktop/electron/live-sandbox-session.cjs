@@ -412,20 +412,16 @@ async function sandboxSession(ctx) {
   const surfaceAt = async (x, y) => await coverAt(x, y) ? null : js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'under',x:${x},y:${y},reply:p=>{out=p}}}));return out})()`);
   /** --operation: the drawn surface on a fixed grid of the working view (29 x 29 rays about half a millimetre apart round the cavity's middle). The first
    * one is taken before any cut; from then on `bedInView` says what the picture shows of the cavity: cut faces (the cavity wall as drawn; uncut tumour is drawn like cortex and counts as such) more than
-   * 2 mm behind that first surface, uncut tissue pressed that far in, and the cavity's width in its middle 4 mm. The picks do not see the instruments, so what the
-   * retractor hides is left out, by the shape the page draws it from (the engine's own: a blade 6 mm wide and 5 mm long on a 1 mm shaft). */
+   * 2 mm behind that first surface, uncut tissue pressed that far in, and the cavity's width in its middle 4 mm. What an instrument or anything else
+   * drawn covers is not seen and is left out. */
   const surfaceGrid = async (half = 14, apartMm = .55, at = siteState.middle) => {
     const cam = await camera(), step = Math.max(3, Math.round(apartMm * siteState.scale));
-    const left = await pose('left'), turn = ([x, y, z, w], [a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]]; };
-    const drawn = left?.inserted && left.instrument === 'brain_retractor' ? await js(`(()=>{const r=globalThis.__resectionlabEpisode,s=r?.slotGeometry.left?.slot??r?.base.slots.left;return s?.instrument==='brain_retractor'?s.contactGeometry??null:null})()`) : [];
-    if (!drawn) throw new Error('the page has no shape for the retractor in the left hand');
-    const solid = drawn.map(({a, b, radiusMm}) => [...[a, b].map(p => sub3(left.position.map((v, i) => v + turn(left.quaternion, p)[i]), cam.position)), radiusMm, Math.ceil(2 * norm3(sub3(b, a)) / radiusMm) || 1]);
-    const rows = await js(`(async()=>{const c=${q(cam)},solid=${q(solid)},rows=[],k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
-      for(let j=-${half};j<=${half};j++)for(let i=-${half};i<=${half};i++){if(${half < 14 || cross}&&rows.length%5===4)await new Promise(r=>setTimeout(r,16));const x=${Math.round(at.x)}+${step}*i,y=${Math.round(at.y)}+${step}*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
+    const rows = await js(`(async()=>{const c=${q(cam)},rows=[],k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2;
+      for(let j=-${half};j<=${half};j++)for(let i=-${half};i<=${half};i++){if(${half < 14 || cross}&&rows.length%5===4)await new Promise(r=>setTimeout(r,16));const x=${Math.round(at.x)}+${step}*i,y=${Math.round(at.y)}+${step}*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null,cover=null;
+        document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
-        // The ray passes a part of the retractor nearer than its radius: points half a radius apart along each.
-        const u=d.map(v=>v/l),hidden=solid.some(([a,b,r,N])=>{for(let n=0;n<=N;n++){const p=a.map((v,m)=>v+(b[m]-v)*n/N),t=p.reduce((s,v,m)=>s+v*u[m],0);if(t>0&&(!hit||t<hit.distance)&&Math.hypot(...p.map((v,m)=>v-t*u[m]))<r)return true}return false});
-        rows.push(hit&&!hidden?[hit.distance,/cavity-wall/.test(hit.object)?1:['soft_tissue','tumor','functional_region'].includes(hit.material)?0:-1,c.position.map((v,m)=>v+u[m]*hit.distance)]:null);}
+        const u=d.map(v=>v/l);
+        rows.push(hit&&!cover?[hit.distance,/cavity-wall/.test(hit.object)?1:['soft_tissue','tumor','functional_region'].includes(hit.material)?0:-1,c.position.map((v,m)=>v+u[m]*hit.distance)]:null);}
       return rows;})()`);
     return {rows, stepMm: step / siteState.scale, px: n => ({x: Math.round(at.x) + step * (n % (2 * half + 1) - half), y: Math.round(at.y) + step * (Math.floor(n / (2 * half + 1)) - half)})};
   };
@@ -508,9 +504,10 @@ async function sandboxSession(ctx) {
     const cam = await camera(), cell = Math.max(3, Math.round(.37 * pxPerMm(cam)));
     const found = await js(`(()=>{const c=${q(cam)},s=${cell},h=${Math.round(reachMm * pxPerMm(cam) / cell)},N=2*h+1,k=(c.rect[3]-c.rect[1])/2/Math.tan(c.fov*Math.PI/360),cx=(c.rect[0]+c.rect[2])/2,cy=(c.rect[1]+c.rect[3])/2,z=[],px=[],eye=c.position,ahead=${q(workSurface(siteState.A0))}.reduce((a,v,i)=>a+(v-eye[i])*c.forward[i],0),
         up=Math.round(${roomMm}*k/ahead/s),rows=N+up;
-      for(let j=-h-up;j<=h;j++)for(let i=-h;i<=h;i++){const x=${Math.round(near.x)}+s*i,y=${Math.round(near.y)}+s*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null;
+      for(let j=-h-up;j<=h;j++)for(let i=-h;i<=h;i++){const x=${Math.round(near.x)}+s*i,y=${Math.round(near.y)}+s*j,d=c.forward.map((f,a)=>f+(x-cx)/k*c.right[a]-(y-cy)/k*c.up[a]),l=Math.hypot(...d);let hit=null,cover=null;
+        document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));
         document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:c.position,direction:d.map(v=>v/l),reply:h=>{hit=h}}}));
-        px.push([x,y]);z.push(hit&&!['vessel','membrane','bone'].includes(hit.material)?hit.distance:null);}
+        px.push([x,y]);z.push(hit&&!cover&&!['vessel','membrane','bone'].includes(hit.material)?hit.distance:null);}
       const tissue=z.filter(v=>v!==null).sort((a,b)=>a-b);if(tissue.length<20)return null;const cortex=tissue[Math.floor(tissue.length*.25)],open=z.map(v=>v!==null&&(${!opening}||v>cortex+2));
       let best=null;const fits=open.map((o,n)=>{if(!o||n<up*N)return false;for(let m=1;m<=up;m++)if(!open[n-m*N]||Math.abs(z[n-m*N]-z[n])>2.5)return false;return true});
       fits.forEach((o,n)=>{const i=n%N,j=(n-i)/N;if(!o)return;
@@ -1932,7 +1929,9 @@ async function sandboxSession(ctx) {
         trial.target = ctx.sceneVessels?.length ? {position: ctx.sceneVessels[0].rasMm, scene: ctx.sceneVessels[0]} : await js(`(() => {
           const origin = ${q(cam.position)};
           for (const ray of ${q(rays)}) {
-            let hit = null;
+            let hit = null, cover = null;
+            document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x:ray.x,y:ray.y,reply:n=>{cover=n}}}));
+            if (cover) continue;   // covered: not there to be chosen
             document.dispatchEvent(new CustomEvent('operative-surface-probe',
               {detail:{kind:'along',origin,direction:ray.direction,reply:value=>{hit=value}}}));
             if (hit?.material === 'vessel' || /^(source-vessels:|operative-vessel-lumen:)/.test(hit?.object ?? '')) {
@@ -2100,9 +2099,10 @@ async function sandboxSession(ctx) {
             for (const {x, y, direction} of ${q(rays)}) {
               const under = document.elementFromPoint(x, y);
               if (!under || !field?.contains(under) || under.closest('button')) continue;
-              let hit = null;
+              let hit = null, cover = null;
+              document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'cover',x,y,reply:n=>{cover=n}}}));
               document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin,direction,reply:value=>{hit=value}}}));
-              if (!hit) continue;
+              if (!hit || cover) continue;
               const material = hit.material ?? hit.object ?? 'unlabelled';
               materials[material] = (materials[material] ?? 0) + 1;
               if (!isBone(hit)) continue;
