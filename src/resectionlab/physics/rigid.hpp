@@ -87,7 +87,7 @@ struct RigidBody {
 
     Vec3 omega() const;
     // Fraction of a round pad's closing stroke to first purchase on this voxel body.
-    std::optional<double> pad_travel(Capsule sweep, double friction) const;
+    std::optional<double> pad_travel(Capsule sweep, double friction, bool* sticks = nullptr) const;
     Vec3 apply_inverse(Vec3 v) const;
     void set_omega(Vec3 v);
     double kinetic_j() const;
@@ -163,6 +163,7 @@ public:
     void remove(std::uint32_t id);
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
     void load_body(std::uint32_t id, Vec3 forceN, Vec3 torqueNm);
+    void press_pad(int slot, std::uint32_t id, Vec3 point, Vec3 axis, double travel, double limit);
     void target(std::uint32_t id, Pose pose);
     const auto& bodies() const { return bodies_; }
     bool linked(std::uint32_t id) const {
@@ -191,6 +192,12 @@ private:
     bool advanced_ = false, allPairs_ = false, movingPairs_ = false;
     bool freshCavity_ = false;
     bool scanHand_ = false;
+    struct Pad {
+        std::uint32_t body = 0;
+        Vec3 point, axis, local;
+        double travel = 0., limit = 0.;
+    };
+    std::array<Pad,2> pads_{};
     struct Neighbours {
         Capsule origin;
         OrientedBox box;   // of a tissue piece's part

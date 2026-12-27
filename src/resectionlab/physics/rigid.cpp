@@ -409,7 +409,7 @@ void validate(RigidBody& b) {
 
 }  // namespace
 
-std::optional<double> RigidBody::pad_travel(Capsule sweep, double friction) const {
+std::optional<double> RigidBody::pad_travel(Capsule sweep, double friction, bool* sticks) const {
     const auto start = rotate(conjugate(pose.quaternion), sweep.a-pose.position);
     const auto delta = rotate(conjugate(pose.quaternion), sweep.b-sweep.a);
     if (!any_nonzero(delta) || cells.empty()) return {};
@@ -424,7 +424,12 @@ std::optional<double> RigidBody::pad_travel(Capsule sweep, double friction) cons
         }
         return best;
     };
-    if (gap(0.).distance < -skin || gap(1.).distance >= -skin) return {};
+    if (gap(0.).distance < -skin) {
+        if (!sticks) return {};
+        *sticks = false;
+        return 0.;
+    }
+    if (gap(1.).distance >= -skin) return {};
     double lo = 0., hi = 1.;
     for (int i = 0; i < 32; ++i) {
         const double mid = .5*(lo+hi);
@@ -432,7 +437,9 @@ std::optional<double> RigidBody::pad_travel(Capsule sweep, double friction) cons
         else lo = mid;
     }
     // A closing load outside the friction cone would skate along the face.
-    if (-dot(gap(hi).normal,unit(delta)) < 1./std::sqrt(1.+friction*friction)) return {};
+    const bool inside = -dot(gap(hi).normal,unit(delta)) >= 1./std::sqrt(1.+friction*friction);
+    if (sticks) *sticks = inside;
+    else if (!inside) return {};
     return lo;
 }
 
@@ -518,6 +525,7 @@ static std::vector<Solid> assembly(const ToolShape& shape, Pose pose, double ape
 
 void Rigid::before_hands(World& world, double) {
     advanced_ = false;
+    pads_ = {};
     softLoad_ = {};
     softOverlap_ = 0.;
     rejected_ = 0;
@@ -967,6 +975,13 @@ void Rigid::load_body(std::uint32_t id, Vec3 force, Vec3 torque) {
     require(b.motion == Motion::Dynamic && finite(force) && finite(torque), "load");
     b.force = b.force + force;
     b.torque = b.torque + torque;
+    b.asleep = false;
+}
+
+void Rigid::press_pad(int slot, std::uint32_t id, Vec3 point, Vec3 axis, double travel, double limit) {
+    auto& b = bodies_.at(id);
+    if (advanced_ || !dynamic(b) || !(limit > 0. && travel > 0.)) return;
+    pads_[slot] = {id,point,axis,rotate(conjugate(b.pose.quaternion),point-b.pose.position),travel,limit};
     b.asleep = false;
 }
 
@@ -1859,6 +1874,26 @@ void Rigid::after_hands(World& world, double dt) {
     frozen_.clear();
     const double h = dt/steps_;
     for (std::uint32_t i = 0; i < steps_; ++i) {
+        // The first seated pad can push a loose object before the other pad reaches
+        // it. A unilateral drive at the contact point pays for both translation and
+        // rotation. The bed, gravity and the other solids still oppose the stroke.
+        for (int slot : {LEFT,RIGHT}) {
+            auto& pad = pads_[slot];
+            if (!pad.body || frozen_.count(pad.body)) continue;
+            auto& b = bodies_.at(pad.body);
+            if (!dynamic(b)) continue;
+            const auto p = b.pose.position + rotate(b.pose.quaternion,pad.local), n = pad.axis;
+            const double v = std::min(STEER_MAX_SPEED_MM_PER_S,pad.travel/dt);
+            const auto slip = p-pad.point;
+            if (dot(n,slip) > v*i*h + skin || norm(slip-dot(n,slip)*n) > skin+v*h) continue;
+            const double change = v-dot(n,speed(b,p));
+            if (change <= 0.) continue;
+            const Vec3 j = std::min(1000.*h*pad.limit, change/dot(n,response(b,p,n)))*n;
+            apply(b,p,j);
+            handImpulse_[slot] = handImpulse_[slot] - .001*j;
+            handMoment_[slot] = handMoment_[slot] - .001*cross(p-world.tool_pose(slot).position,j);
+            impulses_.push_back({b.id,TOOL_OBSTACLE+static_cast<std::uint32_t>(slot),p,.001*j,true});
+        }
         for (auto& [id,b] : bodies_) if (!frozen_.count(id)) {
             if (!loaded_.count(id)) kick(b,world.gravity(),.5*h);
             else if (!i) kick(b,world.gravity(),dt);
