@@ -945,7 +945,8 @@ app.on('browser-window-created', (_, win) => {
       const mouse = async (name, type, dx = 0) => {
         const button = type !== 'mouseMoved', pressed = type !== 'mouseReleased';
         return dispatch({name,type: button ? (pressed ? 'pointerdown' : 'pointerup') : 'pointermove', x: p.x + dx}, 'dispatchMouseEvent',
-          {type, x: p.x + dx, y: p.y, buttons: pressed ? 1 : 0, ...(button ? {button: 'left', clickCount: 1} : {})});
+          // Every event names the button, held moves too: a move naming none drops the page's pointer capture.
+          {type, x: p.x + dx, y: p.y, buttons: pressed ? 1 : 0, button: 'left', ...(button ? {clickCount: 1} : {})});
       };
       const keyEvent = async (name, code, down) => {
         const [key, vk] = {KeyW:['w',87],KeyS:['s',83],KeyG:['g',71],Space:[' ',32]}[code];
