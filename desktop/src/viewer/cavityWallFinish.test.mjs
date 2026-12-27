@@ -120,7 +120,7 @@ test('binary material bands use the carved field to soften lighting while preser
   assert.match(front.fragment, /open=mix\(open,ndv/);
   assert.match(front.fragment, /specDepth\*=glossGain/);
   assert.match(front.fragment, /float facing=smoothstep.*open/);
-  assert.match(front.fragment, /outgoingLight=mix\(outgoingLight,totalDiffuse,floorFacing/);
+  assert.match(front.fragment, /outgoingLight=mix\(outgoingLight,totalDiffuse\+gloss\*retained,floorFacing/);
   assert.doesNotMatch(binary.fragment+distance.fragment,/floorFacing/);
   assert.doesNotMatch(front.fragment, /vec3 facet=cross|bandCarveAt/);
   assert.doesNotMatch(binary.fragment + distance.fragment, /apertureLight/);

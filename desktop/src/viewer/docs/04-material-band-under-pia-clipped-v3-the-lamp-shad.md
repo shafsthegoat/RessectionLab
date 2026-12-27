@@ -222,7 +222,21 @@ The facing floor retains a smaller highlight. Both use the diffuse light reachin
 including its shadows. These are illustrative lighting parameters. Depth comes from the registered
 pia, and a cavity hidden by a tool or retained surface stays hidden.
 
-The lamp stays about five degrees off axis so it can reach narrow openings. On the
+On the first native publication, the microscope lamp moves to 6.6° off axis and keeps
+that angle at every zoom. Gloss on the facing floor is limited relative to its local diffuse
+brightness so a large reflection cannot erase the identifying hue. Each native front casts into
+the same shadow map as the rim and the tools. Its depth pass reads the same displacement atlas
+as its colour pass. The registered opening axis determines how obliquely the lamp enters the cut.
+Opposite slopes in the current depth buffer cancel on a plane and darken nearby concavities.
+Actual shadows and the wet-film response both follow the loaded geometry.
+
+Where source contrast is enabled, the cut uses the same windowed, trilinearly interpolated
+acquisition as the pia. Undeformed voxel coordinates anchor the sample. It changes brightness
+and the shading normal only, before injury and film colours. Out-of-bounds samples, disabled
+signal and synthetic lesion imprints in ordinary white light receive no intensity modulation.
+The signal does not change segmentation, collision, depth or the shadow silhouette.
+
+On the
 [registered pia](../pialAppearance.ts), the posed normal redistributes part of the direct
 return toward a broad, oblique source in camera space. This makes opposing slopes read differently
 without displacing the surface. The microscope keeps its colour and depth target and the lamp

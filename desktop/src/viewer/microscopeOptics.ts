@@ -85,9 +85,9 @@ float cocAt(vec2 uv){
 }
 // Opposite horizon slopes cancel on a plane. Only a nearby rise above
 // the tangent darkens a recess. Depth is from this draw, including tools.
-// Beyond 3 mm we leave occlusion to the lamp's geometric shadow.
+// Beyond 5 mm we leave occlusion to the lamp's geometric shadow.
 float horizon(float dz,float span){
-  return dz*inversesqrt(span*span+dz*dz)*(1.-smoothstep(1.,3.,abs(dz)));
+  return dz*inversesqrt(span*span+dz*dz)*(1.-smoothstep(1.35,5.,abs(dz)));
 }
 float crease(vec2 axis,float z,float pixelMm,float radius){
   vec2 offset=round(axis*radius/pixelMm);
@@ -99,14 +99,14 @@ float crease(vec2 axis,float z,float pixelMm,float radius){
 }
 float contactLight(float z){
   float pixelMm=z*uPixelAngle;
-  float nearSpan=max(2.*pixelMm,.24),farSpan=max(4.*pixelMm,.85);
+  float nearSpan=max(2.*pixelMm,.24),farSpan=max(4.*pixelMm,1.25);
   float occ=0.;
   for(int i=0;i<4;i++){
     float a=float(i)*.78539816;
     occ+=crease(vec2(cos(a),sin(a)),z,pixelMm,nearSpan);
     occ+=crease(vec2(cos(a+.39269908),sin(a+.39269908)),z,pixelMm,farSpan);
   }
-  return 1.-min(.46,.105*occ)*(1.-smoothstep(.16,.4,pixelMm));
+  return 1.-min(.65,.16*occ)*(1.-smoothstep(.16,.4,pixelMm));
 }
 void main(){
   float z=distanceAt(vUv);

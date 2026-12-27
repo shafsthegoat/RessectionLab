@@ -58,6 +58,11 @@ export function installCorticalSignal(material:THREE.MeshStandardMaterial,signal
         vec3 gradient=(a*dFdx(signalLevel)+b*dFdy(signalLevel))*sign(area)/max(abs(area),1.e-8);
         if(acquired&&all(greaterThan(min(vCorticalVoxel,endVoxel-vCorticalVoxel),fwidth(vCorticalVoxel))))
           normal=normalize(normal-.32*gradient/max(1.,length(gradient)*2.));`);
+    }else if(material.userData.bandShading==='front'){
+      // The installed front uses undeformed source voxels for position.
+      // The atlas adds motion at projection. Sample the acquisition before
+      // motion and before the wall's retained injury and film colours.
+      shader.fragmentShader=header+cropSampling+'#define OPERATIVE_WALL_SIGNAL\n'+shader.fragmentShader;
     }else if(signal.nativeWallCrop){
       shader.fragmentShader=header+cropSampling+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
         float acquisitionEnd=0.;
@@ -80,7 +85,7 @@ export function installCorticalSignal(material:THREE.MeshStandardMaterial,signal
         }`);
     }
   };
-  material.customProgramCacheKey=()=>key+(registeredPia?'/registered-pia-signal':signal.nativeWallCrop?'/native-wall-crop-signal':'/transported-cortical-signal');
+  material.customProgramCacheKey=()=>key+(registeredPia?'/registered-pia-signal':material.userData.bandShading==='front'?'/retained-wall-signal':signal.nativeWallCrop?'/native-wall-crop-signal':'/transported-cortical-signal');
   return active;
 }
 

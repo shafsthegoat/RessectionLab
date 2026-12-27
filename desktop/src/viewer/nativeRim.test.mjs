@@ -599,6 +599,39 @@ test('ordered native rim slots preserve held surfaces through edits, shrink and 
   assert.ok(steps>0);
 });
 
+test('native front casts the atlas pose with one shared depth program until the atlas retires',async()=>{
+  const THREE=await import('three');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const make=()=>{
+    const g=new THREE.BufferGeometry();
+    for(const k of ['position','normal','sourcePialVoxel'])
+      g.setAttribute(k,new THREE.BufferAttribute(new Float32Array(9).fill(4),3));
+    return new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+  };
+  const sheet=make(),a=make(),b=make(),atlas=new NativeDisplacement(sheet,shape,true);
+  for(const mesh of [a,b]){
+    mesh.userData.materialBoundary=true;
+    atlas.wall(mesh);
+    assert.equal(mesh.castShadow,true);
+    assert.ok(mesh.customDepthMaterial.isMeshDepthMaterial);
+    assert.notEqual(mesh.customDepthMaterial,sheet.customDepthMaterial);
+    for(const [m,lib] of [[mesh.material,THREE.ShaderLib.standard],[mesh.customDepthMaterial,THREE.ShaderLib.depth]]){
+      const shader={uniforms:{},vertexShader:lib.vertexShader,fragmentShader:lib.fragmentShader};
+      m.onBeforeCompile(shader,null);
+      assert.equal(shader.uniforms.nativeField,atlas.uniform);
+      assert.match(shader.vertexShader,/vec3 nativePoint=position;/);
+      assert.match(shader.vertexShader,/transformed\+=nativeDelta;/);
+    }
+  }
+  assert.equal(a.customDepthMaterial,b.customDepthMaterial);
+  let disposed=0;
+  a.customDepthMaterial.addEventListener('dispose',()=>disposed++);
+  a.geometry.dispose();b.geometry.dispose();
+  assert.equal(disposed,0);
+  atlas.dispose();
+  assert.equal(disposed,1);
+});
+
 test('deferred atlas uploads keep one span per row and preserve every pending edit',async()=>{
   const THREE=await import('three');
   const {NativeDisplacement}=await import('./nativeDisplacement.ts');

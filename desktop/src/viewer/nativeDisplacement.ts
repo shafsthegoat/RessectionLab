@@ -93,6 +93,9 @@ export class NativeDisplacement {
   private dirty=new Map<number,{start:number;count:number}>();
   private first=true;
   private depth?:THREE.MeshDepthMaterial;
+  // The native front ends on its weld. Every indexed triangle is retained.
+  // Share one posed depth program across the wall tiles and their replacements.
+  private readonly wallDepth=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking,side:THREE.DoubleSide});
   private sheet:THREE.Mesh;
   private shape:readonly number[];
   constructor(sheet:THREE.Mesh,shape:readonly number[],lazyRim=false){
@@ -190,7 +193,7 @@ export class NativeDisplacement {
     material.onBeforeCompile=(program,renderer)=>{
       prior.call(material,program,renderer);
       program.uniforms.nativeField=this.uniform;
-      if(!sheet&&this.films){
+      if(!sheet&&this.films&&material!==this.wallDepth){
         Object.assign(program.uniforms,this.films.uniforms);
         program.vertexShader=this.films.shader+program.vertexShader.replace('vBlood=bloodFilm;vClot=clotFilm;',
           'vec2 films=nativeFilms(position,vec2(bloodFilm,clotFilm));vBlood=films.x;vClot=films.y;');
@@ -589,6 +592,11 @@ export class NativeDisplacement {
     const g=mesh.geometry;
     if(this.bindings.has(g))return;
     this.install(mesh.material as THREE.Material,false);
+    if(mesh.userData.materialBoundary){
+      this.install(this.wallDepth,false);
+      mesh.customDepthMaterial=this.wallDepth;
+      mesh.castShadow=true;
+    }
     const p=g.getAttribute('position'),lookup=new Float32Array(3*p.count);
     const cubes=new Map<number,Cube>(),next=new Int32Array(p.count);
     for(let i=0;i<p.count;i++){

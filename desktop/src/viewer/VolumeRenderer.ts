@@ -1938,6 +1938,7 @@ export class VolumeRenderer {
     this.onCameraChange?.(this.getCameraState());return centre.toArray() as Point3;
   }
 
+  private nativeLamp=false;
   private updateOperativeLight():void {
     if(!this.operativeLight)return;
     this.operativeLight.position.copy(this.camera.position);
@@ -1948,12 +1949,13 @@ export class VolumeRenderer {
       const right=new THREE.Vector3().crossVectors(this.camera.up,direction).normalize();
       // The microscope lamp is close to the viewing axis; a small offset keeps descending walls legible.
       const field=this.workspaceSettings.microscope?.fieldMm??26;
-      if(this.surgicalInteraction?.view?.nativeWorldV1){
-        // A fixed five-degree lamp baseline. Offset perpendicular to
+      this.nativeLamp=!!(this.surgicalInteraction?.preview??this.surgicalInteraction?.view)?.nativeWorldV1;
+      if(this.nativeLamp){
+        // A fixed 6.6-degree lamp baseline. Offset perpendicular to
         // a side-entering shaft as well. Zoom does not move the light.
         const distance=this.camera.position.distanceTo(this.controls.target);
-        this.operativeLight.position.addScaledVector(right,distance*.035);
-        this.operativeLight.position.addScaledVector(right.crossVectors(direction,right),distance*.08);
+        this.operativeLight.position.addScaledVector(right,-distance*.095);
+        this.operativeLight.position.addScaledVector(right.crossVectors(direction,right),distance*.065);
       }else this.operativeLight.position.addScaledVector(right,field*.05);
     }
     this.operativeLight.target.position.copy(this.controls.target);
@@ -1966,6 +1968,9 @@ export class VolumeRenderer {
     const light=this.operativeLight;
     if(!light||!light.castShadow||this.workspaceSettings?.operativeView!=='surgeon')return;
     const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
+    // Opening a native state need not move the camera. Refit its
+    // lamp as soon as the first publication replaces the static view.
+    if(this.nativeLamp!==!!view?.nativeWorldV1)this.updateOperativeLight();
     const field=this.sourceScene?.cavity.field,opening=this.microscopeOpening(view)??null;
     // Pose and displacement alone change neither the lamp frustum nor
     // the opening. Test the actual camera and light, including a refit
@@ -2340,6 +2345,12 @@ export class VolumeRenderer {
         warmedWall=true;
         // Link the wall program at opening, even when the opening band has no cut triangles.
         void this.renderer.compileAsync(wall,this.camera,this.scene).catch(()=>{});
+        // A detached sample shares the actual displacement texture and
+        // per-tile depth program. It never participates in the scene.
+        if(wall.customDepthMaterial){
+          const shadow=new THREE.Mesh(wall.geometry,wall.customDepthMaterial);
+          void this.renderer.compileAsync(shadow,this.camera,this.scene).catch(()=>{});
+        }
       }
       this.engineTrace.mark('geometry');
       this.syncSourceDependentLayers();

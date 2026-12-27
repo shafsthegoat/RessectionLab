@@ -3093,7 +3093,7 @@ export class OperativeSourceScene {
     mb.wallMaterial = wallPiece.mesh.material as THREE.MeshStandardMaterial;
     if (created) {
       mb.wallMaterial.userData.bandShading=shading;
-      cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms, shading);
+      cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms, shading, this.outwardVoxel);
     }
     wallPiece.mesh.name = 'source-cavity-wall';
     wallPiece.mesh.userData.materialBoundary = true;
