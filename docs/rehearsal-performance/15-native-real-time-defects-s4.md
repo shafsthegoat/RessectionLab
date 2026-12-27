@@ -283,17 +283,34 @@ Each episode needs a complete, ordered sequence through its terminal count.
 Inspect `byActivity`, `perCase`, `worstP95` and the deadline counts.
 Use unrounded nearest-rank p50/p95/p99 over individual observations.
 Tick p95 must be at most 25 ms. Each response p95 must be under 100 ms.
-Both start at the ordinary app event, including app queue time and
-excluding automation decisions. Follow `stages.responseLinks` by episode,
+The meter checks each case, the whole run and the worst nonempty sliding
+10 s window for each clock. A window with one response uses that response.
+If no full window contains a sample, that clock is NOT MEASURED.
+Both start at the first ordinary app event, after automation has decided
+what to do. Include the app queue. Once the event arrives, the response
+clock continues to the first matching GPU fence. In particular, an exchange
+can be accepted while the instrument is withdrawn and only become visible
+after a subsequent placement. Inspect overlaps with `session.decision`
+before attributing the entire interval to rendering. Follow
+`stages.responseLinks` by episode,
 hand and event through dispatch, native tick, effect revision, field,
 POSE, wall, submission and first completed matching frame. An action
 can cause both tool motion and physical change. Card changes cannot
 stand in for a drawn tool. Check clock uncertainty, exclusions, refusals
-and unexplained inputs alongside the matched distributions. Frame age
-uses the drawn field's tick. Inspect coherence with drawn POSE separately
+and unexplained inputs alongside the matched distributions. A press can send
+several commands. Inspect `lostCommandRows` by episode and command ordinal.
+Mailbox refusal, a failed send or a missing acknowledgement count as
+loss. A command still queued at the end is unexplained. On older traces
+without transport evidence, a null sequence counts as loss unless the
+renderer recorded a safety-queue cancellation or supersession. For a missed
+move or steer, inspect the command's `classificationEvidence.motion` for
+the accepted starting pose, target or velocity and eligible frame count.
+Frame age uses the drawn field's tick. Inspect coherence with drawn POSE separately
 from lag behind the newest delivered engine wall. Fence polling can see
-completion late. Presentation, worst display gap and pixel occlusion
-remain **NOT MEASURED**.
+completion late. A hidden compositor can emit `Display::FrameDisplayed`
+at predicted display times without the app's frame serial. Keep those
+events separate from renderer fences. Presentation, worst display gap
+and pixel occlusion remain **NOT MEASURED**.
 
 On macOS, sample physical footprint per PID, including utilities. The
 largest simultaneous sample gives a lower bound on peak. Summed kernel
@@ -306,7 +323,10 @@ visible within 2 s each and at most 100 MiB growth between the warm and
 last resting totals. No forced collection.
 
 Review load and swap at both ends. Compare recording separately with the
-same programme and build. Reference, diagnostic and indicative runs
+same programme and build. Compare the capture count, missed frames, active
+seconds and observation counts. Different requested steps, unequal case
+counts and missing or failed capture metadata leave overhead unmeasured.
+Reference, diagnostic and indicative runs
 cannot certify endurance. Require a continuous 1800 active seconds and
 four such cases in one process with ordinary Resets between. Check
 opening, loaded deep work, exchanges and revisits in each case together

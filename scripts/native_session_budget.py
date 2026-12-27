@@ -721,18 +721,26 @@ def recording_overhead(root, recorded):
             return json.load(stream)['sandboxSession']
 
     unrecorded, recording = read(root), read(recorded)
-    identity = ('size', 'requestedS', 'seed', 'operation', 'placesFrom', 'mixed', 'referencePaths', 'nativeRecording')
+    identity = ('size', 'requestedS', 'seed', 'operation', 'placesFrom', 'mixed', 'referencePaths', 'nativeRecording',
+                'retractor', 'target', 'cross', 'resting')
+    capture = recording.get('recording') or {}
     if (unrecorded.get('record') is not False or not recording.get('record')
+            or unrecorded.get('recording') or capture.get('failures') != 0
+            or not finite(capture.get('frames')) or capture['frames'] < 2
+            or not finite(capture.get('seconds')) or capture['seconds'] <= 0
+            or (unrecorded.get('programme') or {}).get('requestedSteps') != (recording.get('programme') or {}).get('requestedSteps')
+            or len(unrecorded.get('caseSpans', [])) != len(recording.get('caseSpans', []))
             or not all(s.get('completed') for s in (unrecorded, recording))
             or any(unrecorded.get(k) != recording.get(k) for k in identity)):
         return NOT_MEASURED
-    result = {}
+    result = {'capture': capture}
     for label, path, session in [('off', root, unrecorded), ('on', recorded, recording)]:
         a = recalculate(path, '--windows').get('activeWindows') or {}
         metrics = (a.get('byActivity') or {}).get('all', {})
         if not a.get('complete') or not a.get('fencesComplete'):
             return NOT_MEASURED
         result[label] = {'directory': str(path), 'loadAndSwap': [session.get('environmentStart'), session.get('environmentEnd')],
+                         'activeSeconds': a.get('activeSeconds'), 'samples': {k: v.get('n') for k, v in metrics.items()},
                          'values': {'minFps': (a.get('completedFps') or {}).get('min'),
                                     'minHz': (a.get('ticksPerSecond') or {}).get('min'),
                                     'peakMiB': (a.get('footprint') or {}).get('peakMiB'),

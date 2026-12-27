@@ -1204,6 +1204,11 @@ test('a steer the next command replaced before a frame drew it is timed to the f
   }
   // No frame of the session drew it.
   assert.equal(answer().row.classificationEvidence.classification,'unexplained');
+  const evidence=answer([2,0]).row.firstVisibleEvidence.motion;
+  assert.deepEqual(evidence.velocity,[0,0,5]);
+  assert.deepEqual(evidence.before.position,[0,0,0]);
+  assert.equal(evidence.fencedInWindow,0);
+  assert.equal(evidence.firstSerial,null);
   assert.deepEqual(answer([2,0]).response,[],'the next command had already taken the tool back');
   // A completed frame that still shows the old place is not the answer: the later one that shows the new place is.
   assert.deepEqual(answer([2,.02,0],[3,.02]).response,[85]);

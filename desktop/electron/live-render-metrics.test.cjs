@@ -211,6 +211,12 @@ test('separate same-hand tool and physical fences keep queue and approach, ignor
   assert.equal(a.activeFrames,3);
   assert.deepEqual(links.map(x=>[x.kind,x.inputAt,x.tick,x.tickEndAt,x.frameSerial,x.fenceAt]),[['tool',10,3,75,3,85],['physical',10,3,75,8,210]]);
   assert.equal(a.presentation,'NOT MEASURED');
+  // A slow interval inside a much faster case is still an active-window failure.
+  for(let i=160;i<181;i++) ticks[i].tickMs=26;
+  const slow=activeWindows(s,trace);
+  assert.equal(slow.tickMs.p95,10);
+  assert.equal(slow.worstP95.tickMs.p95,26);
+  assert.equal(slow.gates.tickP95,'FAIL');
   episode.tail={epochMs:1000,ticks:[{...ticks[0],tickMs:999}]};
   assert.equal(activeWindows(s,trace).gates.tickRate,'NOT MEASURED');
   episode.tail=null;
@@ -293,4 +299,48 @@ test('case spans group disjoint inputs without stitching decisions, reset gaps o
   assert.equal(r.perCase[0].completedFps.max,0);
   assert.equal(r.perCase[0].runningFps.max,.1);
   assert.equal(r.endurance.fourCases,'NOT MEASURED');
+});
+
+test('four separate case starts exclude warm-up in each PID fit and never turn a short pass into endurance', () => {
+  const offset=100000, spans=Array.from({length:4},(_,i)=>[i*260000,i*260000+240000]);
+  const footprints=spans.flatMap(([a],i)=>Array.from({length:25},(_,k)=>{
+    const processes={'main/1':80,'renderer/2':k<6?800:100+(i+1)*(k-6),'sidecar/3':900,'gpu/4':700};
+    return {at:a+offset+k*10000,processes,sumMiB:Object.values(processes).reduce((a,b)=>a+b)};
+  }));
+  const s={startedAt:0,startEpochMs:offset,end:{at:spans.at(-1)[1]},excluded:[],warmUpMs:60000,footprints,caseSpans:spans};
+  const r=m.activeWindows(s,{fences:[]});
+  assert.deepEqual(r.endurance.durationS,[240,240,240,240]);
+  assert.deepEqual(r.footprint.cases.map(c=>c['renderer/2'].slopeMiBPerMin),[6,12,18,24]);
+  assert.equal(r.footprint.within,false);
+  s.caseSpans=spans.map(([a])=>[a,a+60000]);
+  const short=m.activeWindows(s,{fences:[]});
+  assert.deepEqual(short.footprint.cases.map(c=>c.samples),[1,1,1,1]);
+  assert.equal(short.gates.retainedGrowth,'NOT MEASURED');
+  assert.equal(short.endurance.fourCases,'NOT MEASURED');
+});
+
+test('one rejected send fails the input gate even beside a delivered sibling and a safety cancellation', () => {
+  const cmd = {slot:'left',inputAt:123,kind:'withdraw',eventTimed:true};
+  const s = {startedAt:0,end:{at:11000},excluded:[]};
+  const commands = [
+    {...cmd,seq:1,classificationEvidence:{classification:'applied'}},
+    {...cmd,seq:null,classificationEvidence:{classification:'refused',reason:'Error: channel closed'}},
+    {...cmd,seq:null,classificationEvidence:{classification:'cancelled',reason:'RENDERER_SAFETY_QUEUE'}},
+    {...cmd,seq:2,classificationEvidence:{classification:'refused',reason:'CONTACT_FORCE_LIMIT'}},
+    {...cmd,seq:null},
+    {...cmd,seq:null,transport:'safety-blocked'},
+    {...cmd,seq:null,transport:'queue-cancelled'},
+    {...cmd,seq:null,transport:'queued'},
+    {...cmd,seq:null,transport:'send-failed'},
+    {...cmd,seq:null,transport:'unacknowledged'},
+    {...cmd,seq:null,transport:'mailbox-refused'},
+  ];
+  const report = m.activeWindows(s,{fences:[],latency:{episodes:[{episodeId:'e',commands}]}});
+  assert.equal(report.gates.inputs,'FAIL');
+  assert.equal(report.lostCommands,5);
+  assert.equal(report.unexplainedCommands,1);
+  assert.deepEqual(report.lostCommandRows.slice(2).map(c => c.transport),['send-failed','unacknowledged','mailbox-refused']);
+  assert.deepEqual(report.lostCommandRows.slice(0,2).map(c => [c.episodeId,c.ordinal,c.reason]),
+    [['e',2,'Error: channel closed'],['e',5,'no mailbox sequence']]);
+  assert.deepEqual(classifyInputs([key('keydown','Enter',0),key('keyup','Enter',1)]).map(c=>c.kind),['activation','release']);
 });

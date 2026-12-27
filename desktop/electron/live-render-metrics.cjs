@@ -102,7 +102,7 @@ const perSecond = (count, seconds) => seconds > 0 ? count / seconds : null;
 function shaft([x, y, z, w]) { return [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)]; }
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 
-/** Classify trusted input CHANGES from the raw trusted events: Space/G down = activation, Space/G up = release,
+/** Classify trusted input CHANGES from the raw trusted events: Space/Enter/G down = activation, Space/Enter/G up = release,
  * W/S down or a wheel notch from rest = press (+1 advance, -1 withdraw), the same in the opposite direction while
  * moving = reversal, W/S up = stop. Wheel notches within 600 ms in one direction form one press. */
 function classifyInputs(inputs) {
@@ -111,8 +111,8 @@ function classifyInputs(inputs) {
   const keys = new Set();
   for (const input of inputs) {
     const code = input.code;
-    if (input.type === 'keydown' && (code === 'Space' || code === 'KeyG')) out.push({...input, kind: 'activation'});
-    else if (input.type === 'keyup' && (code === 'Space' || code === 'KeyG')) out.push({...input, kind: 'release'});
+    if (input.type === 'keydown' && (code === 'Space' || code === 'Enter' || code === 'KeyG')) out.push({...input, kind: 'activation'});
+    else if (input.type === 'keyup' && (code === 'Space' || code === 'Enter' || code === 'KeyG')) out.push({...input, kind: 'release'});
     else if (input.type === 'keydown' && (code === 'KeyW' || code === 'KeyS')) {
       const direction = code === 'KeyW' ? 1 : -1;
       keys.add(code);
@@ -636,7 +636,8 @@ function activeWindows(session, trace, links = []) {
   };
   let staleFrames = 0, unknownFieldAge = 0, activeFrames = 0, fallbacks = 0, staleWall = 0, wallsCompared = 0;
   let deliveredCompared = 0, olderDeliveredWall = 0;
-  let lostCommands = 0, unexplainedCommands = 0, commands = 0;
+  const lostCommandRows = [];
+  let unexplainedCommands = 0, commands = 0;
   const eventKey = (id,row)=>id + '/' + row.slot + '/' + row.inputAt;
   const sent = new Set(), untimed = new Set(), ready = new Map();
   for (const s of trace.latency?.stages ?? []) if (s.stage === 'native-content-ready') {
@@ -672,15 +673,25 @@ function activeWindows(session, trace, links = []) {
     const admissions = (ready.get(e.episodeId) ?? []).sort((a,b) => a.at-b.at);
     const receipts = (e.receipts ?? []).filter(([,r]) => Number.isFinite(r.rendererAt)).sort((a,b) => a[1].rendererAt-b[1].rendererAt);
     let next = 0, admitted = -1, seen = 0, delivered = -1;
-    for (const cmd of e.commands ?? []) {
+    for (const [i, cmd] of (e.commands ?? []).entries()) {
       commands++;
       if (inRanges(cmd.inputAt,running)) {
         sent.add(eventKey(e.episodeId, cmd));
         if (!cmd.eventTimed) untimed.add(eventKey(e.episodeId, cmd));
       }
-      const outcomes = [cmd.responseEvidence, cmd.classificationEvidence];
-      if (outcomes.some(c => c?.classification === 'refused' && /MAILBOX_REFUSED|no mailbox sequence/.test(c.reason))) lostCommands++;
-      if (cmd.responseEvidence?.classification === 'unexplained') unexplainedCommands++;
+      // Use the send outcome even for a failed sibling of a delivered
+      // command. Older traces have only a sequence and a disposition.
+      const evidence = cmd.classificationEvidence ?? cmd.responseEvidence;
+      const local = evidence?.reason === 'RENDERER_SAFETY_QUEUE' && ['cancelled','superseded'].includes(evidence.classification);
+      const refused = [cmd.responseEvidence, cmd.classificationEvidence].some(
+        c => c?.classification === 'refused' && /MAILBOX_REFUSED|no mailbox sequence/.test(c.reason));
+      const lost = cmd.transport ? ['mailbox-refused','send-failed','unacknowledged'].includes(cmd.transport)
+        : refused || (cmd.seq === null && !local);
+      if (lost) lostCommandRows.push({
+        episodeId:e.episodeId, ordinal:i+1, seq:cmd.seq, slot:cmd.slot, kind:cmd.kind, inputAt:cmd.inputAt,
+        transport:cmd.transport, reason:evidence?.reason ?? 'no mailbox sequence',
+      });
+      if (cmd.transport === 'queued' || cmd.responseEvidence?.classification === 'unexplained') unexplainedCommands++;
     }
     for (const f of e.completed ?? []) {
       if (!inRanges(f.fenceAt ?? f.frameStartedAt, spans)) continue;
@@ -738,6 +749,7 @@ function activeWindows(session, trace, links = []) {
   const ticks = aligned && coverage.length ? slidingRates(times, spans) : null;
   const gpu = validFences ? slidingRates(fences, spans) : null;
   const range = r => r && ({min: r.min, max: r.max});
+  const worst = Object.fromEntries(Object.entries(series).map(([key,samples])=>[key,worstP95(samples,spans)]));
   const byActivity = Object.fromEntries([...groups].map(([name, data]) => [name, Object.fromEntries(
     Object.entries(data).map(([key, values]) => [key, distribution(values)]))]));
   const all = groups.get('all') ?? {}, tick = byActivity.all?.tickMs;
@@ -780,13 +792,16 @@ function activeWindows(session, trace, links = []) {
       session.completed && session.gates?.some(g => g.id === 'programme' && g.status === 'PASS') ? 'PASS' : 'NOT MEASURED';
   };
   gate('tickRate', complete && ticks, ticks?.min >= 39.6 && ticks?.max <= 40.4);
-  gate('tickP95', complete && tick, tick?.p95 <= 25 && perCase.every(c => !c.tickMs || c.tickMs.p95 <= 25));
+  gate('tickP95', complete && tick && worst.tickMs,
+    worst.tickMs?.p95 <= 25 && tick?.p95 <= 25 && perCase.every(c => !c.tickMs || c.tickMs.p95 <= 25));
   gate('completedFps', fencesComplete && gpu, gpu?.min >= 30);
   for (const key of ['toolMs', 'physicalMs']) {
     const stat = byActivity.all?.[key];
-    gate(key, inputComplete && stat?.n, stat?.p95 < 100 && perCase.every(c => !c[key] || c[key].p95 < 100));
+    gate(key, inputComplete && stat?.n && worst[key],
+      worst[key]?.p95 < 100 && stat?.p95 < 100 && perCase.every(c => !c[key] || c[key].p95 < 100));
   }
   const accounts = [session.responseAccounting, session.firstVisibleAccounting];
+  const lostCommands = lostCommandRows.length;
   const inputLoss = accounts.some(a => a?.lost || a?.unexplained || a?.lostCommands || a?.unexplainedCommands);
   gate('wallRevision', staleWall || wallsCompared && wallsCompared === activeFrames, staleWall === 0);
   gate('inputs', inputLoss || lostCommands || unexplainedCommands || accounts.every(a => a?.n > 0 && a.n === trace.inputs?.length && Number.isInteger(a.unexplainedCommands)),
@@ -831,11 +846,11 @@ function activeWindows(session, trace, links = []) {
       session.indicative !== false || session.windowShown !== false || session.size?.join('x') !== '1050x720'
       ? 'NOT MEASURED' : resets.length === 11 && goodResets && footprint.resets.within && !session.resetStillRising ? 'PASS' : 'FAIL'};
   return {gates, breaches, endurance, machineMeasured:machine, indicative:!!session.indicative || loaded, footprint, softFallbacks, engineWalls, wallBuilds, localWalls, spans, activeSeconds: rangesLength(spans) / 1000, ticksPerSecond: range(ticks), completedFps: range(gpu),
-    worstP95: Object.fromEntries(Object.entries(series).map(([key,samples])=>[key,worstP95(samples,spans)])),
+    worstP95: worst,
     worst: {minTickAt: ticks?.minAt, maxTickAt: ticks?.maxAt, minFpsAt: gpu?.minAt},
     tickMs: tick ? {n: tick.n, median: tick.p50, p95: tick.p95, max: tick.max} : null,
     coverage, complete, fencesComplete, inputComplete, activeInputs:events.length, groupedCommands:sent.size, untimedInputs:untimed.size,
-    byActivity, perCase, casesMatch, staleFrames, activeFrames, staleWall, wallsCompared, olderDeliveredWall, deliveredCompared, commands, lostCommands, unexplainedCommands, unknownFieldAge, fallbacks, unlinkedResponses: links.filter(l => !l.linked).length,
+    byActivity, perCase, casesMatch, staleFrames, activeFrames, staleWall, wallsCompared, olderDeliveredWall, deliveredCompared, commands, lostCommands, lostCommandRows, unexplainedCommands, unknownFieldAge, fallbacks, unlinkedResponses: links.filter(l => !l.linked).length,
     tickOver25Ms: all.tickMs?.filter(v => v > 25).length ?? null,
     gpuGapsOverOneFrame: all.gpuGapMs?.filter(v => v > 1000 / 30).length ?? null,
     toolAtLeast100Ms: all.toolMs?.filter(v => v >= 100).length ?? null,

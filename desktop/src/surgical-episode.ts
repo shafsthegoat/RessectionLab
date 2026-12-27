@@ -928,7 +928,14 @@ export class EpisodeResponseMeter {
         atTarget?{classification:'no-effect-by-law',reason:'TARGET_ALREADY_REACHED: the tool was at its target, and contact held it there'}:
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         replaced?{classification:'superseded',reason:'REPLACED_BEFORE_DRAWN: the engine applied it, and the next command of this hand replaced its pose before a frame drew it'}:
-        {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
+        {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason,
+          // Preserve the actual target and the hand used by showsGoalChange.
+          // The most recent drawn pose need not be the most recent accepted one.
+          ...(this.native&&(kind==='move'||kind==='steer')?{motion:{
+            beforeRevision:beforeTick?.quantum??null,before:before??null,
+            target:goalPose??null,velocity:s.goal?.velocityMmPerSecond??null,
+            fencedInWindow:steerFrames.length,firstSerial:steerFrames[0]?.serial??null,
+          }}:{})};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?drawnAs:
         'first visible response: the accepted change drawn with the tool in view (tip off screen) or leaving the view'}:classificationEvidence;

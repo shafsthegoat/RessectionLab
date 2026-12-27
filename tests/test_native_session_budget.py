@@ -273,10 +273,19 @@ def test_recording_overhead_is_a_separate_paired_comparison(tmp_path):
     live, trace = fixture(tmp_path)
     summarize(a, live, trace)
     live['sandboxSession']['record'] = True
+    live['sandboxSession']['recording'] = {'frames': 200, 'seconds': 20, 'failures': 0}
     for tick in trace['latency']['episodes'][0]['native'][0]['ticks']:
         tick['tickMs'] += 2
     summarize(b, live, trace)
     assert budget.recording_overhead(a, b)['onMinusOff']['tickMs'] == 2
+    live['sandboxSession']['recording']['failures'] = 1
+    (b / 'live.json').write_text(json.dumps(live))
+    assert budget.recording_overhead(a, b) == budget.NOT_MEASURED
+    live['sandboxSession']['recording']['failures'] = 0
+    live['sandboxSession']['programme'] = {'requestedSteps': ['b']}
+    (b / 'live.json').write_text(json.dumps(live))
+    assert budget.recording_overhead(a, b) == budget.NOT_MEASURED
+    del live['sandboxSession']['programme']
     live['sandboxSession']['seed'] = 3
     (b / 'live.json').write_text(json.dumps(live))
     assert budget.recording_overhead(a, b) == budget.NOT_MEASURED
