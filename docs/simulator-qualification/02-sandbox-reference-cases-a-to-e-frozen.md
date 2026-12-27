@@ -705,6 +705,9 @@ every number in this table (volumes and flows within 1 %, the contact load withi
 
 The power is a simulation input. Nothing measured says that real forceps put 5 W, or 0.25 W, into such a field.
 
+`scripts/sandbox_vessel_fixture.py` is a draft that writes a similar declared vessel as a case for the app's Sandbox. **It is not usable
+yet:** the first package it wrote was refused on opening, and the corrected script has not been run.
+
 **On PTNT_9458, from the default episode start** (the flaps folded back and in the way, as the app opens the case), with the
 goal kinds the app sends (place, move, steer, apply, withdraw). These are native runs; none was done in the app. The local
 records are in `runs/F1/12-default-setup` on the Windows PC.
