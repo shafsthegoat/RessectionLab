@@ -192,7 +192,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const parameters = c.action(grip ? 'activate' : apply ? 'apply' : 'move',
       vacuum===undefined ? apply && keys ? {...params,...keys.closing} : params : {...params,aspiration:vacuum},liveLoopQuantumSeconds,s.slot).parameters ?? {};
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
-    const here = accepted(s), onLine = !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
+    const here = accepted(s), onLine = !c.sandbox.native && !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
     const intent = steerIntent(s.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
     if (s.velocity) {
@@ -306,7 +306,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         // The native world integrates held translations on its clock. Advancing a pose target on every
         // display frame resends the same key, even when contact prevents the hand reaching it.
         if (c.sandbox.native && moving && !s.drag && !s.wheelAt && !s.pivot && !dirs.roll &&
-            !hasShift(s.keys) && !(c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel')) {
+            !hasShift(s.keys)) {
           if (s.rebase || !s.velocity) s.velocity = heldVelocity(pose, m.basis, dirs);
           s.request = pose;
           s.rebase = false;
@@ -317,8 +317,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         s.request = steerTarget(s.rebase ? pose : s.request ?? pose, pose, {dragPx: s.dragPx,
           tilt: !!s.drag?.tilt || hasShift(s.keys), wheel: s.wheel,
           planar: dirs.planar, axial: dirs.axial, roll: dirs.roll, seconds}, m.basis, m.mmPerPx, s.pivot);
-        // A scalpel on the planned incision is steered the way a hand follows a marked line (sandbox-line.ts followLine): the request is projected onto the line.
-        const line = c.sandbox.incisionLine;
+        // In the native world the mark is visual only. The hand chooses the route and roll.
+        const line = c.sandbox.native ? null : c.sandbox.incisionLine;
         if (line && !s.pivot && c.view?.slots[s.slot]?.instrument === 'scalpel') {
           // Depth is the hand's own: where it was plus what W, S or the wheel asked for, held within the leash of the accepted depth.
           const here = projectOnLine(line, pose.position).depthMm;
