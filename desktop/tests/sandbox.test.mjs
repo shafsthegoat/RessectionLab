@@ -411,10 +411,10 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   // Soft contact alone: the tissue's reaction.
   assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:0},null),'tissue 0.01 N');
   assert.equal(handForceText({contact:false,softReactionN:0,stopForceN:0},null),null);
-  assert.equal(handForceText({contact:true,softReactionN:.0002,stopForceN:0},null),null,'a grazing touch says no force');
+  assert.equal(handForceText({contact:true,softReactionN:.0002,stopForceN:0},null),'tissue <0.001 N','a grazing touch that loads still says so');
   // With no stop force nothing is stopped: at the contact limit the card says what the hand is against, else the tissue's reaction.
-  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0002,stopForceN:0},'Vein against the shaft'),'in contact with Vein against the shaft');
-  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0007,stopForceN:.0002},null),'tissue 0.001 N');
+  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0002,stopForceN:0},'Vein against the shaft'),'in contact with Vein against the shaft · tissue <0.001 N');
+  assert.equal(handForceText({contact:true,contactLimited:true,softReactionN:.0007,stopForceN:.0002},null),'tissue <0.001 N');
   // A revision 2 stream: its one reaction.
   assert.equal(handForceText({contact:true,reactionN:.013},null),'tissue 0.01 N');
 });
