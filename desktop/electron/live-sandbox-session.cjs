@@ -2279,12 +2279,12 @@ async function sandboxSession(ctx) {
     } catch { return null; }
   };
   const processFootprints = async () => {
-    const p = ctx.processes?.() ?? {app: [], sidecar: []}, byType = {};
-    const add = async (type, pid) => { const v = await footprintMiB(pid); if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
+    const p = ctx.processes?.() ?? {app: [], sidecar: []}, byType = {}, processes = {};
+    const add = async (type, pid) => { const v = await footprintMiB(pid); processes[type + '/' + pid] = v; if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
     for (const proc of p.app) await add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
     for (const pid of p.sidecar) await add('sidecar', pid);
     const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
-    return {...rounded, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
+    return {...rounded, processes, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
   };
   // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 10 s and at the end.
   out.footprints = [];
@@ -2325,7 +2325,7 @@ async function sandboxSession(ctx) {
       for (let k = 0; k < 6; k++) {
         await delay_(5000);
         const rest = await processFootprints();
-        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB').map(([key, v]) => [key, Math.min(v ?? Infinity, row.lowest?.[key] ?? Infinity)]));
+        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB' && key !== 'processes').map(([key, v]) => [key, Math.min(v ?? Infinity, row.lowest?.[key] ?? Infinity)]));
       }
       row.lowest.all = Object.values(row.lowest).reduce((a, v) => a + v, 0);
       row.load = loadavg()[0];
@@ -2334,7 +2334,7 @@ async function sandboxSession(ctx) {
       out.resetCycles.push(row);
       let ends = !!warm && i === warm.cycle + count;          // of the warm-up, or of the count
       if (!warm) {
-        const rising = !warmedUp(out.resetCycles, count);
+        const rising = count !== 10 && !warmedUp(out.resetCycles, count);
         if (!rising || i + 1 === MOST_WARM_UPS) { ends = true; warm = row; out.resetWarmUps = i + 1; out.resetStillRising = rising; }
       }
       // Snapshotting forces collection. Only a separate diagnostic run may do this.
@@ -2426,7 +2426,7 @@ async function sandboxSession(ctx) {
     cutterId.value = (await pose('right'))?.instrument;
     SESSION_TOOLS[cutterId.value] ??= await js(`document.querySelector('[aria-label="Right tools"] button[aria-pressed="true"]')?.getAttribute('aria-label')??null`);
     start.wall = Date.now(); start.t = await now();
-    out.startedAt = start.t;
+    out.startedAt = start.t; out.startEpochMs = start.wall; out.warmUpMs = 60000;
     await sampleMemory();
     await handsNow('session start');
     sampleFootprint();
@@ -2599,7 +2599,7 @@ async function sandboxSession(ctx) {
     out.memorySamples = memory;
     // Retained growth is the trend of the physical footprint's low points between collections. The working set also moves with what the
     // system compresses and touches again, so its slope is kept beside it and decides nothing.
-    out.memory = metricsLib.memorySlopes(out.footprints, start.wall, {lowPointMs: 30000});
+    out.memory = metricsLib.memorySlopes(out.footprints, start.wall, {lowPointMs: 30000, excludeMs: out.warmUpMs});
     out.workingSet = metricsLib.memorySlopes(memory, t0);
     out.accounting = sessionAccounting(rows);
     // A4: the accounting by first visible response (the owner's gate); `accounting` keeps A3's tip-in-view classification.
