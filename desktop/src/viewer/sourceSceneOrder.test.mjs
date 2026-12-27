@@ -162,3 +162,13 @@ test('native source styling only reuses the same scene, layer settings, clipping
   r.surgicalInteraction.preview=view;update();
   assert.deepEqual(seen,[false,true,false,false,false,false,true,false]);
 });
+
+test('a prospective registered surface can acquire scan contrast before the host volume commits',()=>{
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const mri=Float32Array.from({length:512},(_,i)=>i);
+  const r=Object.assign(Object.create(VolumeRenderer.prototype),{affine,mriTexture:{},volume:{mri,compartments:[]}});
+  assert.equal(r.operativeScanSignal(),undefined);
+  const signal=r.operativeScanSignal({mri,compartments:[{displayKind:'grayMatter',mask:new Uint8Array(512).fill(1)}]});
+  assert.equal(signal.texture,r.mriTexture);
+  assert.deepEqual(signal.window,[25,485]);
+});

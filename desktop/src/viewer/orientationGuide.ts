@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type {SourceSurface} from '../operative-source-surfaces';
 import type {PositionEffects} from '../surgical-types';
 import {paneViewport} from './layout';
 import type {PaneBounds} from './layout';
@@ -65,7 +66,11 @@ export class OrientationGuide {
     this.fit();
     if(this.caption)this.caption.textContent=this.label;
     if(this.gravity)this.gravity.hidden=!this.down;
-    this.element.setAttribute('aria-label',`Body orientation guide. Mint head follows the brain. ${this.label}${pose?', recorded body and head orientation. Down indicates room gravity.':'.'}`);
+    this.describe();
+  }
+  private describe(){
+    const guide=this.head?'Rest scalp. Mint marks the camera field.':'Body orientation guide. Mint head follows the brain.';
+    this.element.setAttribute('aria-label',`${guide} ${this.label}${this.down?', recorded body and head orientation. Down indicates room gravity.':'.'}`);
   }
   private fit(){
     this.mannequin.model.updateMatrixWorld(true);
@@ -111,16 +116,78 @@ export class OrientationGuide {
       ends[1]?.style.setProperty('opacity',Math.hypot(x,y)<.2?'0':'.7');
     });
   }
-  render(renderer:THREE.WebGLRenderer,main:THREE.Camera,root:PaneBounds,rect:PaneBounds):boolean {
+  // A small rest-space locator in the existing guide viewport. The skin
+  // can be far larger than the working grid. Sample the source vertices
+  // once, projecting each through the real microscope frustum for the tint.
+  private head?:{source:SourceSurface;points:THREE.Points<THREE.BufferGeometry,THREE.ShaderMaterial>};
+  private showHead(main:THREE.Camera,skin:SourceSurface|undefined,ratio:number){
+    if(this.head?.source!==skin){
+      this.head?.points.removeFromParent();
+      this.head?.points.geometry.dispose();
+      this.head?.points.material.dispose();
+      this.head=undefined;
+      if(skin?.positions.length){
+        const geometry=new THREE.BufferGeometry();
+        const stride=Math.max(1,Math.ceil(skin.positions.length/3/64000));
+        for(const [key,data] of [['position',skin.positions],['normal',skin.normals]] as const){
+          const rows=new Float32Array(3*Math.ceil(data.length/(3*stride)));
+          for(let i=0,j=0;i<data.length;i+=3*stride){rows[j++]=data[i];rows[j++]=data[i+1];rows[j++]=data[i+2];}
+          geometry.setAttribute(key,new THREE.BufferAttribute(rows,3));
+        }
+        geometry.computeBoundingSphere();
+        const material=new THREE.ShaderMaterial({
+          uniforms:{scope:{value:new THREE.Matrix4()},diameter:{value:2}},
+          vertexShader:`
+            uniform mat4 scope;uniform float diameter;varying vec3 tint;
+            void main(){
+              vec4 p=scope*vec4(position,1.);
+              float light=.12+.68*max(0.,dot(normalize(normalMatrix*normal),vec3(-.4,.45,.8)));
+              bool field=all(lessThanEqual(abs(p.xyz),vec3(p.w)));
+              tint=field?vec3(.17,1.,.72):light*vec3(.76,.8,.84);
+              gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+              gl_Position.x-=.165*gl_Position.w; // Leave room for the gravity arrow.
+              gl_PointSize=diameter;
+            }`,
+          fragmentShader:`varying vec3 tint;
+            void main(){
+              gl_FragColor=vec4(tint,1.);
+              #include <colorspace_fragment>
+            }`,
+        });
+        const points=new THREE.Points(geometry,material);
+        this.head={points,source:skin};
+      }
+      this.element.toggleAttribute?.('data-rest-scalp',!!this.head);
+      this.describe();
+    }
+    const head=this.head;
+    this.mannequin.model.visible=!head;
+    for(const side of this.sides)side.hidden=!!head;
+    if(this.caption){
+      const label=head?'Rest scalp · '+this.label:this.label;
+      if(this.caption.textContent!==label)this.caption.textContent=label;
+    }
+    if(head){
+      const {points}=head,sphere=points.geometry.boundingSphere!;
+      const scale=this.sphere.radius/Math.max(1,sphere.radius);
+      points.scale.setScalar(scale);
+      points.position.copy(this.centre).addScaledVector(sphere.center,-scale);
+      points.material.uniforms.scope.value.multiplyMatrices(main.projectionMatrix,main.matrixWorldInverse);
+      points.material.uniforms.diameter.value=2.1*ratio;
+    }
+    return head?.points;
+  }
+  render(renderer:THREE.WebGLRenderer,main:THREE.Camera,root:PaneBounds,rect:PaneBounds,skin?:SourceSurface):boolean {
     const viewport=paneViewport(root,rect);if(!viewport)return false;
     this.syncCamera(main,viewport.width,viewport.height);
+    const locator=this.showHead(main,skin,skin?renderer.getPixelRatio():1);
     renderer.getViewport(this.oldViewport);renderer.getScissor(this.oldScissor);
     const scissorTest=renderer.getScissorTest(),autoClear=renderer.autoClear;
     try{
       renderer.autoClear=false;renderer.setScissorTest(true);
       renderer.setViewport(viewport.left,viewport.bottom,viewport.width,viewport.height);
       renderer.setScissor(viewport.left,viewport.bottom,viewport.width,viewport.height);
-      renderer.clearDepth();renderer.render(this.scene,this.camera);
+      renderer.clearDepth();renderer.render(locator??this.scene,this.camera);
     }finally{
       renderer.setViewport(this.oldViewport);renderer.setScissor(this.oldScissor);renderer.setScissorTest(scissorTest);renderer.autoClear=autoClear;
     }
@@ -131,6 +198,7 @@ export class OrientationGuide {
       bodyQuaternion:this.mannequin.body.quaternion.toArray(),down:this.down?.toArray()??null,posture:this.label};
   }
   dispose():void {
+    this.head?.points.geometry.dispose();this.head?.points.material.dispose();
     for(const mesh of [this.mannequin.body,this.mannequin.head]){mesh.geometry.dispose();mesh.material.dispose();}
   }
 }

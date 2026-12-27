@@ -1307,7 +1307,10 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             }
             // Live field coordinates are not image registrations. A pointer
             // reading, or direct exploration of the source slices, places the MRI cursor.
-            if(operatorField)return;
+            if(operatorField){
+              if(surgicalView?.nativeWorldV1&&event.shiftKey)engine.current?.markCortex(event.clientX,event.clientY);
+              return;
+            }
             let sourceLayer:string|null=null;
             const point = engine.current?.pick(event.clientX, event.clientY, name=>{
               if (surgicalView) inspectRegion(name);

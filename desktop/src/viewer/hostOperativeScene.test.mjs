@@ -270,7 +270,12 @@ test('native microscope prepares the instrument variants once on the same target
     }};
   const draw=native=>pass.render(renderer,scene,camera,400,300,{focusDistanceMm:160,fieldMm:30},()=>{},undefined,native);
   draw(false);assert.equal(calls,0);
+  assert.equal(pass.material.uniforms.uPixelAngle.value,0);
   draw(true);draw(true);assert.equal(calls,1);
+  const angle=pass.material.uniforms.uPixelAngle.value;
+  assert.equal(angle,2/(300*camera.projectionMatrix.elements[5]));
+  camera.zoom=2;camera.updateProjectionMatrix();draw(true);
+  assert.equal(pass.material.uniforms.uPixelAngle.value,angle/2);
   pass.dispose();assert.equal(disposed,3);
 });
 test('native scan insertion, overlap, removal and reset agree with a complete carve',async()=>{

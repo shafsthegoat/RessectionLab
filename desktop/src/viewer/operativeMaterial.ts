@@ -64,6 +64,8 @@ export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:s
   const pia=material.userData.illustrativePialFinish as {value:boolean}|undefined;
   if(pia)pia.value=acceptedRegisteredPia&&settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&
     !settings.microscope?.inspectionCutaway&&!settings.microscope?.inspectionTransparency&&!material.transparent&&material.opacity===1;
+  if(material.userData.operativePia)material.userData.operativePia.value=!!palette&&acceptedRegisteredPia&&
+    settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&!material.transparent;
   const wet=material.userData.wetFilm as {value:number;strength:number}|undefined;
   // The registered pia keeps its dielectric return. Only the assumed camera-facing film is bypassed.
   if(wet)wet.value=settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&!pia?.value?wet.strength:0;

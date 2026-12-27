@@ -25,7 +25,7 @@ float operativeSoftTissueSignal(vec3 p,vec3 lastSample){
 
 /** Sample the originating acquisition on both solid and translucent cortical
  * surfaces. The volume peels reuse this same material hook. */
-export function installCorticalSignal(material:THREE.MeshStandardMaterial,signal:CorticalSignal,enabled:boolean) {
+export function installCorticalSignal(material:THREE.MeshStandardMaterial,signal:CorticalSignal,enabled:boolean,registeredPia=false) {
   const active={value:enabled,transport:{value:false}};
   const previous=material.onBeforeCompile,key=material.customProgramCacheKey();
   material.onBeforeCompile=(shader,renderer)=>{
@@ -39,7 +39,26 @@ export function installCorticalSignal(material:THREE.MeshStandardMaterial,signal
     shader.vertexShader='uniform bool uCorticalTransport; uniform mat4 uCorticalWorldToVoxel; attribute vec3 corticalRestOffset; attribute float corticalUnknown; varying float vCorticalUnknown; varying vec3 vCorticalVoxel;\n'+shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\nvCorticalVoxel=(uCorticalWorldToVoxel*modelMatrix*vec4(position+(uCorticalTransport?corticalRestOffset:vec3(0.)),1.)).xyz; vCorticalUnknown=uCorticalTransport?corticalUnknown:0.;');
     const header='uniform bool uCorticalSignalEnabled; uniform highp sampler3D uCorticalScan; uniform vec2 uCorticalWindow; uniform float uCorticalContrast; varying float vCorticalUnknown; varying vec3 vCorticalVoxel;\n';
-    if(signal.nativeWallCrop){
+    if(registeredPia){
+      // CavityClip declares this immutable attribute on the registered
+      // sheet and its replacement patches. A posed vertex must never
+      // index another part of the scan as the sheet moves.
+      shader.vertexShader=shader.vertexShader.replace('position+(uCorticalTransport?corticalRestOffset:vec3(0.))','sourcePialVoxel');
+      shader.fragmentShader=header+cropSampling+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
+        vec3 endVoxel=vec3(textureSize(uCorticalScan,0)-1).zyx;
+        bool acquired=uCorticalSignalEnabled&&all(greaterThanEqual(vCorticalVoxel,vec3(0.)))&&all(lessThanEqual(vCorticalVoxel,endVoxel));
+        float signalLevel=acquired?operativeSoftTissueSignal(vCorticalVoxel,endVoxel):.45;
+        diffuseColor.rgb*=exp2((signalLevel-.45)*uCorticalContrast);`)
+        .replace('#include <normal_fragment_maps>',`#include <normal_fragment_maps>
+        // A bounded change in shading normal only. No height or label
+        // is inferred from intensity. Avoid the acquisition boundary.
+        vec3 dx=dFdx(-vViewPosition),dy=dFdy(-vViewPosition);
+        vec3 a=cross(dy,normal),b=cross(normal,dx);
+        float area=dot(dx,a);
+        vec3 gradient=(a*dFdx(signalLevel)+b*dFdy(signalLevel))*sign(area)/max(abs(area),1.e-8);
+        if(acquired&&all(greaterThan(min(vCorticalVoxel,endVoxel-vCorticalVoxel),fwidth(vCorticalVoxel))))
+          normal=normalize(normal-.18*gradient/max(1.,length(gradient)*2.));`);
+    }else if(signal.nativeWallCrop){
       shader.fragmentShader=header+cropSampling+shader.fragmentShader.replace('#include <color_fragment>',`#include <color_fragment>
         float acquisitionEnd=0.;
         if(uCorticalSignalEnabled&&vCorticalUnknown<.0001){
@@ -61,7 +80,7 @@ export function installCorticalSignal(material:THREE.MeshStandardMaterial,signal
         }`);
     }
   };
-  material.customProgramCacheKey=()=>key+(signal.nativeWallCrop?'/native-wall-crop-signal':'/transported-cortical-signal');
+  material.customProgramCacheKey=()=>key+(registeredPia?'/registered-pia-signal':signal.nativeWallCrop?'/native-wall-crop-signal':'/transported-cortical-signal');
   return active;
 }
 

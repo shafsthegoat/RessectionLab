@@ -185,6 +185,35 @@ of 0.25 mm, the [overlap tests](../nativeRim.test.mjs) check both analytic
 distances within 0.09 mm on the wall and 0.06 mm on the rim for vertices
 within 0.05 mm of equal distance. Subsample detail remains unresolved.
 
+### Sandbox microscope and material landmarks
+
+The [microscope](../microscopeOptics.ts) samples the depth buffer of the current opaque field, including
+both tools. Opposing samples at two physical scales darken nearby recesses. The screen-space estimate
+cannot see behind a surface or outside the pane and gives no contact verdict. The lamp shadow and
+the hand's contact report remain independent. The [cortical shader](../cranialDepth.ts) samples available
+MRI in the registered sheet's rest coordinates, including its clipped patches. Its windowed signal
+modulates colour and the shading normal only. The ordinary white-light view still suppresses synthetic
+lesion contrast. Wet highlights, light scattering and metal finishes are illustrative. The vein estimate
+keeps its own extent and motion, even if the label is broad or the model holds it rigid.
+
+In the opaque Sandbox microscope, choose Navigate and Shift-double-click exposed registered cortex to place a mint
+[ring](../pialAppearance.ts). Shift-double-click a different surface to clear it. Its centre is the
+barycentric rest point of the drawn triangle. Each part follows the sheet through deformation and
+clipping, so the ring can split or disappear. If the stream supplies `bodyCellsV1`, the exact retained
+sub-sample at its centre can transfer to the matching `free-body:<id>` in this episode. The mark then
+uses the piece's own depth-tested triangles and pose. Ownership loss clears it. Without that field
+there is no detached-volume tracking. The [orientation guide](../orientationGuide.ts) shows the camera
+frustum in mint on a sample of the original scalp surface when available. This is a locator on the
+head at rest. Neither aid supplies inputs to the operator or physics.
+
+[Instrument meshes](../operativeInstrument.ts) use the declared capsule radii at the shaft, working
+jaws, blade strips, scalpel edge, drill and router. The flats and flutes are changes in finish on those
+solids. The CUSA keeps the declared face and bore revision. For these checks run
+`node --experimental-strip-types --test src/viewer/{hostOperativeScene,operativeInstrument,orientationGuide,pialAppearance,sourceContextMaterial,nativeRim}.test.mjs`
+from `desktop/` with the project Python environment. For a hidden app comparison use the
+[Sandbox session](../../../../docs/agent-index.md#build-and-test) with a prepared start, recording separately
+from the timed run.
+
 **Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) uses
 the posed normal toward the viewer's lamp along with the mouth direction.
 Light falls with depth on wall and floor alike, and the walls take more of
@@ -192,7 +221,7 @@ the scattered light than the floor. Under a coaxial lamp a bore's round
 bottom and a ball have the same Lambert shading, so a floor brighter than
 its wall read as a ball lying in the cavity. The lamp itself stays near the
 axis: 6 degrees off it, the bone edge shadows the whole field of the working
-view. Gloss suppression and the tissue and film channels stay in place.
+view. Gloss is strongest at shallow, oblique cut faces and remains suppressed on the facing floor.
 The [spherical section test](../nativeRim.test.mjs) requires the floor of a
 bowl to be no brighter than its walls at fixed tissue class, separately from
 the mixed-tissue continuity check.

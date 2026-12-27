@@ -347,6 +347,12 @@
 .rl-viewer .rl-viewer-error { top: 50px; left: 14px; max-width: min(440px, calc(100% - 58px)); border-radius: 4px; }
 .rl-viewer .rl-body-guide { width: 84px; min-height: 94px; left: 12px; bottom: 10px; }
 .rl-viewer .rl-body-guide [data-guide-caption] { font-size: 8px; color: #839d8d; }
+.rl-viewer .rl-body-guide:has([data-rest-scalp]) [data-guide-caption],
+.rl-viewer [data-rest-scalp] [data-guide-gravity] {
+  border-radius: 3px;
+  background: #080d0ed9;
+  color: #e0ede9;
+}
 .rl-viewer .rl-viewer-anatomy-image:has(.rl-body-guide:not([hidden])) .operative-readout:not(.practice-hud) { left: 108px; }
 
 @media (max-width: 1100px) {

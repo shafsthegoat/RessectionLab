@@ -565,12 +565,17 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
           float apertureLight=${f(light.deep)}+${f(1-light.deep)}*exp(-${f(light.decayPerMm)}*max(vCavityDepth,0.));
           float facing=smoothstep(.18,.9,max(open,ndv));
           float diffuseGain=apertureLight*mix(${f(light.grazing)},1.,open);
-          float glossGain=apertureLight*mix(.18,.008,facing);
+          float lip=1.-smoothstep(.03,.55,max(0.,vCavityDepth));
+          float glossGain=apertureLight*mix(.65,.045,facing);
+          // A moist edge on shallow sloping faces only. The bounded
+          // return follows shadowed tissue light and the moving normal.
+          float rim=lip*(1.-smoothstep(.32,.96,ndv))*wet;
+          vec3 edgeReturn=lampWhite*dot(reflectedLight.directDiffuse,LUM)*rim;
           reflectedLight.directDiffuse*=diffuseGain;
           reflectedLight.indirectDiffuse*=apertureLight*mix(${f(light.wallFill)},${f(light.floorFill)},open);
-          reflectedLight.directSpecular*=glossGain;
+          reflectedLight.directSpecular=reflectedLight.directSpecular*glossGain+edgeReturn;
           reflectedLight.indirectSpecular*=glossGain;
-          wetSpec*=mix(.15,1.,recordedFilm);
+          wetSpec*=mix(.55,1.,recordedFilm);
           specDepth*=glossGain;` : ''}
           wetSpec*=wet*specDepth;
           float wl=dot(wetSpec,LUM);
@@ -583,13 +588,13 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
       // Bound the final lamp return after Three has added sheen and clear
       // coat. Dry facing floors show diffuse relief, with no white centre.
       shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
-        float floorFacing=smoothstep(.28,.84,dot(normal,normalize(vViewPosition)));
+        float floorFacing=smoothstep(.42,.9,dot(normal,normalize(vViewPosition)));
         float wetFloor=clamp(vBlood,0.,1.)*(1.-liningCover);
         outgoingLight=mix(outgoingLight,totalDiffuse,floorFacing*(1.-.22*wetFloor));
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v15' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v16' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }
 

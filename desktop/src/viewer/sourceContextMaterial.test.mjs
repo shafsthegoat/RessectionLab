@@ -16,6 +16,13 @@ test('a checked native wall crop interpolates its own windowed signal and shades
     return shader;
   };
   const crop=compile(exact),legacy=compile(source);
+  const pia=new THREE.MeshStandardMaterial();
+  const policy=installCorticalSignal(pia,signal,false,true),registered=compile(pia);
+  assert.equal(registered.uniforms.uCorticalSignalEnabled,policy);
+  assert.equal(policy.value,false);
+  assert.match(registered.vertexShader,/modelMatrix\*vec4\(sourcePialVoxel,1\.\)/);
+  assert.match(registered.fragmentShader,/acquired\?operativeSoftTissueSignal/);
+  assert.notEqual(source.customProgramCacheKey(),pia.customProgramCacheKey());
   assert.equal(crop.uniforms.uCorticalScan.value,signal.texture);
   assert.equal(signal.texture.magFilter,THREE.NearestFilter);
   assert.equal(crop.vertexShader,legacy.vertexShader);
@@ -27,7 +34,7 @@ test('a checked native wall crop interpolates its own windowed signal and shades
   assert.doesNotMatch(legacy.fragmentShader,/operativeSoftTissueSignal/);
   active.value=false;
   assert.equal(crop.uniforms.uCorticalSignalEnabled.value,false);
-  source.dispose();exact.dispose();signal.texture.dispose();
+  pia.dispose();source.dispose();exact.dispose();signal.texture.dispose();
 });
 
 test('head, cortex and lesion capture separate nearest depths with patient clipping during orbit and at rest',()=>{

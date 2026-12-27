@@ -58,3 +58,50 @@ test('installing the appearance changes only the program key and shader text, ne
   assert.ok(shader.uniforms.uFold && shader.uniforms.uFoldCavity);
   assert.match(shader.fragmentShader, /#include <opaque_fragment>/);
 });
+
+test('a cortical mark is barycentric in material space and clears on another selection or episode',()=>{
+  const appearance=new PialAppearance(),mesh=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial());
+  mesh.geometry.setAttribute('sourcePialVoxel',new THREE.Float32BufferAttribute([1,2,3,5,2,3,1,4,3],3));
+  appearance.install(mesh.material,'sourcePialVoxel');
+  const shader={uniforms:{},vertexShader:'#include <begin_vertex>',fragmentShader:'#include <opaque_fragment>'};
+  mesh.material.onBeforeCompile(shader,null);
+  const mark=shader.uniforms.uLandmark.value;
+  const hit={object:mesh,point:new THREE.Vector3(99,99,99),face:{a:0,b:1,c:2},barycoord:new THREE.Vector3(.25,.25,.5)};
+  appearance.mark('A',hit);
+  assert.deepEqual(mark.toArray(),[2,3,3,.46]);
+  appearance.syncEpisode('A');
+  assert.equal(mark.w,.46);
+  appearance.syncEpisode('B');
+  assert.equal(mark.w,0);
+  appearance.mark('B',hit);
+  appearance.mark('B',null);
+  assert.equal(mark.w,0);
+});
+
+test('one landmark follows only its owned sub-sample through a free-body split and leaves with it',()=>{
+  const appearance=new PialAppearance(),root=new THREE.Scene();
+  const sheet=new THREE.Mesh(new THREE.BufferGeometry(),new THREE.MeshStandardMaterial());
+  sheet.geometry.setAttribute('sourcePialVoxel',new THREE.Float32BufferAttribute([1,2,3,2,2,3,1,3,3],3));
+  const hit={object:sheet,face:{a:0,b:1,c:2},barycoord:new THREE.Vector3(1,0,0)};
+  const make=id=>{
+    const body=new THREE.Mesh(new THREE.BufferGeometry());
+    body.name='free-body:'+id;body.userData.nativeBody=id;root.add(body);
+    return body;
+  };
+  const a=make(1048576),b=make(1048577);
+  // Rest centre (1,2,3) in a 6³ grid is cell 51, sample (2,2,2), bit 42.
+  const apply=(id,mask=1<<10)=>appearance.syncEpisode('A',root,[6,6,6],
+    {width:3,keys:Int32Array.of(1,51,52),rows:Uint32Array.of(id,0,0,id,0,mask,id,0,0)});
+  appearance.mark('A',hit);apply(a.userData.nativeBody,1<<9);
+  assert.equal(a.children.length,0,'adjacent material cannot claim the point');
+  appearance.mark('A',hit);apply(a.userData.nativeBody);
+  const ink=a.children[0];assert.equal(ink.geometry,a.geometry);
+  assert.equal(ink.material.depthFunc,THREE.EqualDepth);
+  a.position.set(4,5,6);a.rotateY(.7);root.updateMatrixWorld();
+  assert.deepEqual(ink.matrixWorld.elements,a.matrixWorld.elements);
+  apply(b.userData.nativeBody);
+  assert.equal(a.children.length,0);assert.equal(b.children.length,1);
+  apply(b.userData.nativeBody,0);assert.equal(b.children.length,0);
+  apply(a.userData.nativeBody);assert.equal(a.children.length,0,'no revival on a different piece');
+  appearance.dispose();
+});
