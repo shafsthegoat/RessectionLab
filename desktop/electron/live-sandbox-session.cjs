@@ -2049,15 +2049,17 @@ async function sandboxSession(ctx) {
       await aim(...(layers ? rows : ring)[0], -1);
       await mark('approach');
       for (let k = 1; k <= layers; k++) await pass('debulk-' + k, k % 2 ? rows : rows.slice().reverse(), k * dz);
-      // --to-tumour: look at the floor with the cutter aside. Another layer is taken, two at most, until the picture shows the olive tumour face where the lump will be.
+      // --to-tumour: look at the floor with the cutter aside. Another layer is taken, two at most, until the picture shows the olive tumour face
+      // over the middle half of the lump's place. The near lip of the hole hides the rest of the floor in this view.
       if (process.argv.includes('--to-tumour')) for (let more = 0; ; more++) {
         const cardSaid = await words();
         await move('KeyS', floor + 4); await move('ArrowRight', 6);
+        if (layers % 2) await move('ArrowUp', 2 * cy);   // an odd layer ends at the near side, where the shaft would hide the floor
         const axis = shaft((await tip()).quaternion), still = await shot('ex-floor-' + layers);
         const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app)), {width} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
         const seen = [];
         for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) {
-          const at = pixelOf(cam, centre.map((v, n) => v + i / 4 * (hx - 1.2) * cam.right[n] + j / 4 * (hy - 1.2) * cam.up[n] + floor * axis[n]));
+          const at = pixelOf(cam, centre.map((v, n) => v + i / 8 * (hx - 1.2) * cam.right[n] + j / 8 * (hy - 1.2) * cam.up[n] + floor * axis[n]));
           const o = 4 * (Math.round(at.y * k) * width + Math.round(at.x * k)), [b, g, r] = [bits[o], bits[o + 1], bits[o + 2]];
           seen.push(g > 25 && g > .88 * r && g < 1.35 * r && b < .75 * g);
         }
