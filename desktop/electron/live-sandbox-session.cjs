@@ -1885,7 +1885,7 @@ async function sandboxSession(ctx) {
     await move('ArrowRight', 5);   // the idle cutter's shaft lies over the entry pixel: aside before looking at the tissue
     // Anatomy rays exclude instruments and text. Check the composited screen first, including at
     // ordinary pointed Bring after the tray exchange. Never accept steel, dark occlusion or a tag.
-    const visiblePixel = async (point, name, entry = false) => {
+    const visiblePixel = async (point, name, entry = false, reach = 4) => {
       const still = await shot('ex-pick-' + name);
       const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app));
       const {width, height} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
@@ -1897,7 +1897,7 @@ async function sandboxSession(ctx) {
         (entry === 'bone' ? r > 60 && r >= g && g > 1.1*b : entry && r > 48 && r > 1.08*g && r > 1.10*b);
       const around = [[0,0],[-.5,0],[.5,0],[0,-.5],[0,.5]];
       const candidates = [];
-      for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) {
+      for (let j = -reach; j <= reach; j++) for (let i = -reach; i <= reach; i++) {
         const x = Math.round(point.x) + i, y = Math.round(point.y) + j;
         if (x < 2 || y < 2 || x >= size[0]-2 || y >= height/k-2) continue;
         const pixels = around.map(([u,v]) => rgb(x+u,y+v));
@@ -2072,10 +2072,16 @@ async function sandboxSession(ctx) {
         layers++; floor = layers * dz;
         await pass('debulk-' + layers, layers % 2 ? rows : rows.slice().reverse(), floor);
       }
+      // --debulk N: that many further layers over the same field, now in the tumour face itself.
+      for (let more = process.argv.includes('--debulk') ? Number(process.argv[process.argv.indexOf('--debulk') + 1]) : 0; more > 0; more--) {
+        await aim(...(layers % 2 ? rows.at(-1) : rows[0]), floor - .5);
+        layers++; floor = layers * dz;
+        await pass('tumour-' + layers, layers % 2 ? rows : rows.slice().reverse(), floor);
+      }
       depthBelow = floor;
       for (let lap = 1; lap <= laps; lap++) await pass('trench-' + lap, ring, floor + lap * dz);
       await move('KeyS', floor + laps * dz + 6);
-      await mark('trenched');
+      await mark(laps ? 'trenched' : 'uncovered');
       if (twoHands) { await clearHand('right'); working = 'left'; await takeHand('left'); }
       else await trayExchange('right', 'tumor_forceps');
       point = await visiblePixel(pixelOf(cam, centre), 'bring', true);
@@ -2353,7 +2359,7 @@ async function sandboxSession(ctx) {
         await mark('across');
         await holdKey('KeyG', 100); await mark('release');
       }
-      await sleep(3500); await mark('rest');
+      await sleep(process.argv.includes('--revisit') ? 5500 : 3500); await mark('rest');
       await clearHand(working);
       if (panned) { await sleep(1000); await pan(-panned); } else await zoom(recover ? -framing : -12);
       await mark('return');
@@ -2361,17 +2367,24 @@ async function sandboxSession(ctx) {
         // The other hand's suction in the cavity that the piece left: pointed at in the drawn view, held a few seconds, withdrawn.
         cam = await camera(); working = twoHands ? 'right' : 'left';
         await takeHand(working);
-        point = await visiblePixel(pixelOf(cam, centre), 'revisit', true);
+        point = await visiblePixel(pixelOf(cam, centre), 'revisit', true, 16);
         centre = await surfaceAt(point.x, point.y);   // before any tool comes back
         if (!centre) throw Error('No visible surface in the cavity');
         const back = await bringAt(working, point, 30000);
         await mark('revisit-bring');
-        if (!back.ok) throw Error(back.stopped ?? 'The suction did not reach the cavity');
-        await aim(0, 0, -.5);
-        await power(true);
-        try { await sleep(700); await aim(1.5, 0, 0); await aim(-1.5, 0, 0); await sleep(700); } finally { await power(false); }
+        report.revisit = {brought: back.ok, stopped: back.stopped ?? null};
+        if (back.ok) try {
+          // About ten seconds of suction round the cavity, a little off its floor. A stop on the card ends it with the power off.
+          await aim(0, 0, -1);
+          const round = [[1.2, 0], [1.2, 1], [-1.2, 1], [-1.2, -1], [1.2, -1], [0, 0]], begun = await now();
+          await power(true);
+          for (let k = 0; (await now()) - begun < 10000; k++) await aim(...round[k % round.length], -1);
+        } catch (error) {
+          if (!/^(Card refused|Drawn tip)/.test(error.message)) throw error;
+          report.revisit.stopped = error.message + ' | ' + await words();
+        } finally { await power(false); }
         await mark('revisit-suction');
-        await clearHand(working); await mark('revisit-end');
+        await clearHand(working); await sleep(3000); await mark('revisit-end');
       }
       record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.');
     } catch (error) {
