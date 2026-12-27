@@ -31,7 +31,7 @@ async function sandbox({js, q, press, until, wait, send, byName, choose, hand, s
   const running = async () => (await ui())?.run === 'running';
   const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();
     return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
-  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
+  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
   const now = () => js('performance.now()');
   const still = async name => { const row = await shot(name); out.stills.push(row); return row; };
   try {
