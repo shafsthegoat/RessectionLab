@@ -191,8 +191,24 @@ def test_pose_frame_layout_and_outcome_classes():
     unknown = stream.decode_pose(stream.pose_payload(Engine, {'stateId': state_id}))['slots']['right']
     assert unknown['stiffForceN'] is None and unknown['stopShaft'] == 'vein'
     assert slots['left'] == {**left, 'stiffForceN': 0., 'stopTip': 'contactLimit', 'stopShaft': None, 'instrumentTip': None, 'instrumentShaft': None}
+    # Revision 5: the jaws' opening in the slot's last two spare bytes and the driven bit; a row per instrument left in the
+    # field after the slots, and not a byte without one.
+    assert not decoded['flags'] & stream.POSE_INSTRUMENT and 'left' not in decoded and 'driven' not in slots['right']
+    Engine.state['slots']['right'].update(stiffForceN=1.5, jawOpeningMm=3.7, driven=True)
+    Engine.state['slots']['left'].update(jawOpeningMm=0.)
+    jaws = stream.pose_payload(Engine, {'stateId': state_id})
+    drawn = stream.decode_pose(jaws)
+    assert len(jaws) == len(payload) and drawn['left'] == [] and drawn['flags'] & stream.POSE_INSTRUMENT
+    assert drawn['slots']['right'] == {**slots['right'], 'driven': True, 'jawOpeningMm': pytest.approx(3.7, abs=1e-3)}
+    assert drawn['slots']['left'] == {**slots['left'], 'driven': False, 'jawOpeningMm': 0.}
+    Engine.state['left'] = [{'id': 7, 'index': 2, 'jawOpeningMm': 2., 'position': (1.5, -2.25, 90.125), 'quaternion': (0., .6, 0., .8)}]
+    resting = stream.pose_payload(Engine, {'stateId': state_id})
+    assert len(resting) == len(payload) + 36 and stream.decode_pose(resting)['slots'] == drawn['slots']
+    assert stream.decode_pose(resting)['left'] == [{'id': 7, 'index': 2, 'jawOpeningMm': 2., 'position': [1.5, -2.25, 90.125],
+                                                    'quaternion': pytest.approx([0., .6, 0., .8], abs=1e-6)}]
+    del Engine.state['left']
     for slot in Engine.state['slots'].values():
-        for key in ('softReactionN', 'stopForceN', 'placedReactionN', 'stiffForceN', 'stopBodies'):
+        for key in ('softReactionN', 'stopForceN', 'placedReactionN', 'stiffForceN', 'stopBodies', 'jawOpeningMm', 'driven'):
             slot.pop(key, None)
     for slot in Engine.state['slots'].values():
         del slot['reactionN']

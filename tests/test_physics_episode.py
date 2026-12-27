@@ -980,15 +980,17 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
         return {'slot': slot, 'instrument': instrument, 'position': [0., 0., 0.], 'quaternion': Q, 'active': False,
                 'inserted': True, 'holding': holding, 'contact': False}
 
-    def pose_bits(hands, placed=()):
+    def pose_bits(hands, placed=(), outcomes=()):
         frames.clear()
-        frame = {'hands': hands, 'placed': list(placed), 'outcomes': [], 'revision': 3, 'worldTicks': 3, 'simSeconds': .075,
+        frame = {'hands': hands, 'placed': list(placed), 'outcomes': list(outcomes), 'revision': 3, 'worldTicks': 3, 'simSeconds': .075,
                  'behindTicks': 0, 'control': False}
         pub._pose(frame, 1, 0)
         kind, payload = frames[-1]
         header = stream.parse_header(payload)
+        left[:] = stream.decode_pose(payload[header[1]:]).get('left', ())
         return stream.decode_pose(payload[header[1]:])['slots']
 
+    left = []
     slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right', 'jaw')])
     assert slots['left']['held'] and not slots['left']['grip'] and not slots['left']['placed']
     assert slots['right']['grip'] and slots['right']['held']
@@ -1019,6 +1021,20 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     slots = pose_bits([{**hand('left', 'placed', 'brain_retractor'), **split}, {**hand('right'), **split}],
                       [{**tool, 'attached': True, 'reactionN': (0., 0., 0.)}])
     assert slots['left']['placedReactionN'] == 0.
+    # Revision 5: the jaws' opening; driven is the engine's own rule (an apply that was not refused, or the latched switch, of a
+    # tool in the field); an instrument left in the field comes with its pose, one still in the hand does not.
+    pub.instrument_ids = ['cusa', 'brain_retractor']
+    full = {**split, 'stiffForceN': 0., 'stopBodies': (0, 0, 0, 0), 'jawOpeningMm': 2.}
+    resting = {**tool, 'jawOpeningMm': 0., 'position': (1., 2., 3.), 'quaternion': Q}
+    press = {'slot': 'right', 'operation': 'apply', 'status': 'partial', 'reasonCode': None}
+    slots = pose_bits([{**hand('left'), **full}, {**hand('right'), **full, 'jawOpeningMm': .5}], [resting], [press])
+    assert (slots['left']['driven'], slots['right']['driven'], slots['right']['jawOpeningMm']) == (False, True, .5)
+    assert left == [{'id': 1, 'index': 1, 'jawOpeningMm': 0., 'position': [1., 2., 3.], 'quaternion': list(Q)}]
+    for hands, outcomes in (([{**hand('left'), **full}, {**hand('right'), **full}], [{**press, 'status': 'refused'}]),
+                            ([{**hand('left'), **full}, {**hand('right'), **full}], [{**press, 'operation': 'steer'}]),
+                            ([{**hand('left'), **full}, {**hand('right'), **full, 'inserted': False}], [press])):
+        assert not pose_bits(hands, [{**resting, 'attached': True}], outcomes)['right']['driven'] and left == []
+    assert pose_bits([{**hand('left'), **full}, {**hand('right'), **full, 'active': True}])['right']['driven']
     # A build without the split view stays revision 2.
     assert 'placedReactionN' not in pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right')],
                                               [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])['left']
