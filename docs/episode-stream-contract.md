@@ -706,6 +706,11 @@ reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
 opening for repeated closure. The last sweep's `apertureForceN` is a
 diagnostic. Earlier scenes keep the commanded opening.
 
+With `RESECTIONLAB_NATIVE_SEAL=2`, a new world declares `electrodeRevision` 1 and `sealStumpRevision` 1 among its fluid
+numbers: the bipolar heats tissue and liquid around two touching tips, and a cut vessel seals no further than its least
+dosed stump ([record](simulator-qualification/02-sandbox-reference-cases-a-to-e-frozen.md#vessel-contact-and-sealing-f1)).
+It is opt-in and changes no stream field; without it, and in every recording that lacks the numbers, both are 0.
+
 `nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
 original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects
 the earlier laws for a new world. Under revision 2 Contact 11 bounds the reaction-driven target before the obstacle

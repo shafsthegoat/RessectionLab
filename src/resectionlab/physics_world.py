@@ -1007,6 +1007,18 @@ FLUID_PARAMETERS = {
                                   'groups rise less steeply, so with exponent 1 a 1 mm vessel would deliver 3.2 times '
                                   'more (uncertainty)'),
 }
+# Opt-in (``RESECTIONLAB_NATIVE_SEAL=2``; fluid.hpp section 4), not a default: the delivered power of the bipolar is ASSUMED, and
+# against ex vivo calf brain (Colombo et al. 2026, Eng. Proc. 131:9, doi:10.3390/engproc2026131009, Table 1) both electrode
+# laws overheat at the same nominal watts. Conductivities: the four-Cole-Cole parameters of Gabriel et al. 1996 (AL/OE-TR-1996-0037
+# App. C as printed by webnir.eu, a best estimate below 1 MHz) evaluated at 4 MHz, the generator frequency of Colombo et al.
+SEAL_REVISIONS = {
+    'sealStumpRevision': (1., 'a transection seals no further than the least dosed of its stumps'),
+    'electrodeRevision': (1., 'the power is spread over tissue and liquid around two touching tips (sigma |E|^2)'),
+    'electrodeBloodSPerM': (1.02, 'computed from Gabriel 1996 blood at 4 MHz'),
+    'electrodeSalineSPerM': (2., ASSUMED + ': irrigant taken as cerebrospinal fluid, Gabriel 1996 at 4 MHz'),
+    'electrodeTissueSPerM': (.17, 'computed from Gabriel 1996 at 4 MHz: mean of grey 0.21 and white 0.13; ASSUMED for the rest'),
+    'electrodeWallSPerM': (.33, 'computed from Gabriel 1996 blood vessel at 4 MHz'),
+}
 VESSEL_KINDS = {'artery': 1, 'vein': 2, 'sinus': 2}
 
 
@@ -1017,6 +1029,9 @@ def fluid_input(engine):
     scene = engine.scene
     numbers = {key: float(value) for key, (value, _) in FLUID_PARAMETERS.items()}
     provenance = {key: text for key, (_, text) in FLUID_PARAMETERS.items()}
+    if os.environ.get('RESECTIONLAB_NATIVE_SEAL') == '2':
+        numbers.update({key: value for key, (value, _) in SEAL_REVISIONS.items()})
+        provenance.update({key: text for key, (_, text) in SEAL_REVISIONS.items()})
     profile = scene.properties.get('vesselBleedingV1') or {}
     params = profile.get('parameters') or {}
     for mine, theirs in (('arterialPressureMmHg', 'meanArterialPressureMmHg'),

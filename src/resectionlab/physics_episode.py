@@ -940,7 +940,7 @@ class NativeEpisodeRunner:
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
-                     os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'), os.environ.get('RESECTIONLAB_NATIVE_SEAL', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
                      os.environ.get(MOVED_BODIES_ENV, '3'))
         kept = None if _rebuild_reset() else starts.get(identity)
