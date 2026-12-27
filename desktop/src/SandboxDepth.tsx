@@ -1,4 +1,4 @@
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
 import {depthChipBox,depthChipPosition,depthCue,drawnTip,latchContact,shaftAxis} from './sandbox';
@@ -74,9 +74,14 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
 
 /** A small label beside the selected tip, offset away from the working point (down and to the right, or to the left of a tip near the field's right edge). */
 export function DepthChip({cue,tip}:{cue:DepthCue;tip:[number,number]|null}) {
-  const field=fieldElement();
-  if(!cue.text||!tip||!field)return null;
-  const {x,y,before}=depthChipPosition(field.getBoundingClientRect(),tip);
-  return createPortal(<div className="sandbox-depth-chip" role="status" aria-label="Tip depth" data-depth-state={cue.state}
+  const field=fieldElement(),box=useRef<HTMLDivElement>(null);
+  const at=cue.text&&tip&&field?depthChipPosition(field.getBoundingClientRect(),tip):null;
+  // A long sentence wraps past the height the position allows for: lift the tag so that its end stays inside the field.
+  useLayoutEffect(()=>{
+    if(at&&field&&box.current)box.current.style.top=Math.min(at.y,field.getBoundingClientRect().bottom-box.current.offsetHeight)+'px';
+  });
+  if(!at)return null;
+  const {x,y,before}=at;
+  return createPortal(<div ref={box} className="sandbox-depth-chip" role="status" aria-label="Tip depth" data-depth-state={cue.state}
     style={{left:x,top:y,maxWidth:depthChipBox.width,...(before?{transform:'translateX(-100%)'}:{})}}>{cue.text}</div>,document.body);
 }
