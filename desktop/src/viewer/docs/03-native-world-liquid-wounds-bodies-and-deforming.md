@@ -90,8 +90,9 @@ the 0.25 mm sub-samples where the piece was cut, and at the smoothed 1 mm labels
 piece parted along whole cells. It encloses the engine's number of sub-samples about the engine's centre, so no body is
 too small to be drawn or drawn beside its place. Bone and scalp use the material of their sheet on their own surface and the layered cut face on
 the rest; brain, tumour and vessel pieces use the cavity wall's finish with the tissue of each vertex's rest place.
-The place it left is the engine's too: the same tick publishes its cells as empty, so the wall, the head's cuts and the
-liquid see a hole, and `absentCells` adds them to the resected cells wherever the page asks what is still there at rest.
+The place it left is the engine's too: the same tick publishes its cells as empty, and opens the
+[gap rows](../../../../docs/episode-stream-contract.md) between them and the registered sheets or pia, so the wall, the head's
+cuts and the liquid see a hole with no sheet left over it, and `absentCells` adds them to the resected cells wherever the page asks what is still there at rest.
 Meshes are named `free-body:<id>` (and `:surface`), carry `userData.nativeBody`, and leave with the engine's row or a
 Reset. `data-source-surfaces` lists each one's kind, sub-samples and the centre of its drawn volume in RAS mm, to be
 compared with the engine's row. The [tests](../freeBodies.test.mjs) check volume, closed surface, cut and table

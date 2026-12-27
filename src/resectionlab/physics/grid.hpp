@@ -189,6 +189,7 @@ private:
     LabelCounts apply(std::vector<CellBits> edits);
     void band_add_site(std::int64_t cell, std::vector<std::int64_t>* added);
     void publish_full(Publication& out, std::uint64_t revision);
+    void open_over_bodies(const std::vector<std::int64_t>& cells, std::vector<std::int64_t>& changed);
     void publish_body_cells(Publication& out, std::uint64_t revision, const std::vector<std::int64_t>* changed);
 
     std::shared_ptr<const Scene> scene_;
@@ -227,6 +228,7 @@ private:
     std::vector<std::uint8_t> site_, in_band_;        // dense flags per cell
     std::vector<std::int64_t> band_;                  // ascending
     std::set<std::int64_t> published_loose_;          // cells of free bodies the reader holds
+    std::map<std::int64_t, std::pair<std::uint16_t, Uncut>> loose_gaps_;   // as gaps_, over free bodies; kept until a restore
 };
 
 }  // namespace resectionlab::physics
