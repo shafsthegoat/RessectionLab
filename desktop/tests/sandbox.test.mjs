@@ -557,6 +557,7 @@ test('the card and the tag say what each tool touches from the tick: tip and sha
   for(const [from,to] of [[0,.0001],[.0042,.0052]])assert.notEqual(key({stopTip:'bone',stiffForceN:from}),key({stopTip:'bone',stiffForceN:to}));
   assert.notEqual(key({softReactionN:0}),key({softReactionN:.0002}),'the onset of a soft load');
   assert.notEqual(key({softReactionN:1.5}),key({softReactionN:7.453125}));
+  assert.notEqual(key({softReactionN:.0012}),key({softReactionN:.00069}),'"<0.001 N" is other words than "0.001 N"');
   assert.notEqual(key({stiffForceN:null,stopShaft:undefined}),key({stiffForceN:null,stopShaft:null}),'a body this view cannot name appears');
 });
 

@@ -1,7 +1,7 @@
 // What a hand's tool touches, as the hand card and the tag beside the tip say it, from the engine's own tick (POSE
 // revision 4, docs/episode-stream-contract.md). Nothing is asked of the engine afterwards and nothing is kept: a name is
 // said while the tick names it. A stream without the fields is worded from the late contact query instead (sandbox.ts).
-import {cardDepthText,forceWords,namesStop,newtons,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
+import {cardDepthText,forceWords,namesStop,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
 import type {DepthCue} from './sandbox';
 import type {StopBody} from './surgical-state-stream';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
@@ -98,7 +98,7 @@ function vesselText({vessels, forceN, together}: Touch, stop: boolean): string |
 /** Everything the card and the tag can say of each hand's pose, as they would word it: any change of it redraws them at once.
  * A force is told apart from zero however small it is, and by the thresholds the words turn on. */
 export function wordedKey(slots: Record<string, TouchedHand & {instrument?: string; inserted?: boolean; contact?: boolean; contactLimited?: boolean; reactionN?: number; placedReactionN?: number}>): string {
-  const force = (n: number | null | undefined) => n === undefined ? '' : n === null ? '?' : n === 0 ? '0' : `${newtons(n)}${n >= PLACED_LOAD_THRESHOLD_N ? '!' : ''}`;
+  const force = (n: number | null | undefined) => n === undefined ? '' : n === null ? '?' : n === 0 ? '0' : `${forceWords(n)}${n >= PLACED_LOAD_THRESHOLD_N ? '!' : ''}`;
   return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip,
     force(h.reactionN), force(h.softReactionN), force(h.stopForceN), force(h.placedReactionN), force(h.stiffForceN), namesStop(h),
     String(h.stopTip), String(h.stopShaft), String(h.instrumentTip), String(h.instrumentShaft)].join(':')).join('|');
