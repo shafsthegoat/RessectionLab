@@ -2260,7 +2260,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["aspiratedMm3"] = h.aspiratedMm3; d["irrigatedMm3"] = h.irrigatedMm3;
                 d["suctionFlowMm3PerS"] = h.suctionFlowMm3PerS; d["submergedShare"] = h.submergedShare;
                 d["vacuumPa"] = h.vacuumPa; d["electricalJ"] = h.electricalJ; d["electrodePowerW"] = h.electrodePowerW;
-                d["electrodeCells"] = h.electrodeCells;
+                d["electrodeCells"] = h.electrodeCells; d["electrodeLostW"] = h.electrodeLostW;
                 return d;
             })
             .def("number", [](const Fluid& f, const std::string& key) { return f.number(key.c_str()); })
