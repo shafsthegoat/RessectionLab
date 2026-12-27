@@ -526,6 +526,7 @@ static std::vector<Solid> assembly(const ToolShape& shape, Pose pose, double ape
 void Rigid::before_hands(World& world, double) {
     advanced_ = false;
     pads_ = {};
+    drives_.clear();
     softLoad_ = {};
     softOverlap_ = 0.;
     rejected_ = 0;
@@ -755,7 +756,8 @@ Tensor mass_tensor(const std::vector<Solid>& parts, const std::vector<double>& m
 
 void Rigid::make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cells,
                                  const std::map<std::uint16_t,double>& densities, std::optional<Vec3> position,
-                                 Vec3 velocity, double restitution, double friction) {
+                                 Vec3 velocity, double restitution, double friction, Quat orientation,
+                                 Vec3 angularVelocity) {
     auto* grid = world_.find<MaterialGrid>();
     require(grid && !cells.empty(), "no grid or empty body");
     std::sort(cells.begin(),cells.end());
@@ -787,9 +789,9 @@ void Rigid::make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cel
     }
     const auto centre = (1./b.mass)*firstMoment;
     b.inertia = mass_tensor(b.parts,masses,centre);
-    b.pose.position = position.value_or(centre);
+    b.pose = {position.value_or(centre), unit(orientation)};
     for (auto& s : b.parts) s.box.centre = s.box.centre-centre;
-    add(std::move(b));
+    add(std::move(b), angularVelocity);
     // Claim only after *all* cells, densities, moments, pose and the id passed validation.
     for (auto cell : cells) grid->set_owner(cell,id);
 }
@@ -943,8 +945,9 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
     if (!cache.valid || cache.lo != lo || cache.hi != hi || cache.revision != grid.revision()) {
         if (cache.valid && cache.revision != grid.revision()) cache.recent.clear();
         std::vector<CellBits> samples;
+        const auto* bed = grid.bed(a.id);
         for (auto cell : grid.cells_with_material(lo,hi))
-            if (fixed(cell)) samples.push_back({cell,grid.mask(cell)});
+            if (fixed(cell) && !(bed && std::binary_search(bed->begin(),bed->end(),cell))) samples.push_back({cell,grid.mask(cell)});
         cache.body.motion = Motion::Static;
         cache.body.parts = voxel_parts(scene,grid,samples,!freshCavity_);
         append(cache.body.parts);
@@ -959,7 +962,10 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
 void Rigid::remove(std::uint32_t id) {
     require(bodies_.count(id), "unknown body");
     if (auto* grid = world_.find<MaterialGrid>())
+    {
         for (auto cell : body(id).cells) if (grid->owner(cell.cell) == id) grid->set_owner(cell.cell,0);
+        grid->lay(id,{});
+    }
     bodies_.erase(id);
     anatomy_.erase(id);
     surfaces_.erase(id);
@@ -991,6 +997,95 @@ void Rigid::target(std::uint32_t id, Pose p) {
     check_pose(p);
     p.quaternion = unit(p.quaternion);
     b.target = p;
+}
+
+void Rigid::drive(std::uint32_t id, int slot, const GripDrive& grip) {
+    auto& b = bodies_.at(id);
+    require(b.motion == Motion::Dynamic && grip.stiffness > 0. && grip.torsion >= 0. && grip.forceN > 0., "grip");
+    b.asleep = false;
+    b.quietSeconds = 0.;
+    drives_[{id,slot}] = grip;
+}
+
+// The cells whose static material lies within ``margin`` of the body: of ``among``, the first one alone; of all without it.
+std::vector<std::int64_t> Rigid::cells_touched(std::uint32_t id, double margin, const std::vector<std::int64_t>* among) const {
+    const auto& a = body(id);
+    const auto& grid = *world_.find<MaterialGrid>();
+    std::vector<Solid> parts;
+    for (const auto& part : a.parts) parts.push_back(posed_part(part,a.pose));
+    std::vector<std::int64_t> cells, out;
+    if (!among) {
+        Index lo, hi;
+        anatomy_box(a,0.,lo,hi);
+        cells = grid.cells_with_material(lo,hi);
+    }
+    for (auto cell : among ? *among : cells) {
+        if (grid.owner(cell) || !grid.mask(cell)) continue;
+        const auto whole = voxel_parts(world_.scene(),grid,{{cell,GRID_FULL}});
+        std::vector<Solid> near;
+        for (const auto& x : parts) if (face_gap_bound(x,whole.front()) <= margin) near.push_back(x);
+        if (near.empty()) continue;
+        const auto solids = voxel_parts(world_.scene(),grid,{{cell,grid.mask(cell)}});
+        if (std::none_of(solids.begin(),solids.end(),[&](const auto& y) {
+                return std::any_of(near.begin(),near.end(),[&](const auto& x) { return separation(x,y).distance <= margin; });
+            })) continue;
+        out.push_back(cell);
+        if (among) break;
+    }
+    std::sort(out.begin(),out.end());
+    return out;
+}
+
+bool Rigid::touches_tool(int slot, std::uint32_t id) const {
+    const auto it = bodies_.find(id);
+    const auto& hand = world_.hands().hand[slot];
+    if (it == bodies_.end() || !hand.inserted) return false;
+    const auto& shape = world_.tool_shape(slot);
+    for (const auto& tool : assembly(shape,world_.tool_pose(slot),hand.aperture(shape)))
+        for (const auto& part : it->second.parts)
+            if (separation(posed_part(part,it->second.pose),tool).distance <= skin) return true;
+    return false;
+}
+
+// One substep of a grip, ``from`` to ``to`` (fractions of the tick) on the tool's way. Backward Euler, first for the
+// turning spring about the centre, then for the spring at the patch: J = h k (e - h v') + h c (w - v'), v' = v + K J.
+// ``load``: after the collisions, the spring's force where they left the body.
+void Rigid::pull(int slot, GripDrive& grip, RigidBody& b, double from, double to, double dt, bool load) {
+    const auto& hand = world_.hands().hand[slot];
+    const auto end = world_.tool_pose(slot);
+    const auto start = start_[slot].instrument == hand.instrument ? start_[slot].pose : end;
+    const auto turn = logarithm(qmul(end.quaternion,conjugate(start.quaternion)));
+    const auto tool = [&](double t) -> Pose {
+        return {start.position+t*(end.position-start.position), unit(qmul(exponential(t*turn),start.quaternion))};
+    };
+    const auto limited = [](Vec3 v, double cap) { return norm(v) > cap ? cap*unit(v) : v; };
+    // (1 + s K) x = rhs, K a symmetric response.
+    const auto solve = [](double s, auto&& respond, Vec3 rhs) {
+        const auto a = Vec3{1,0,0}+s*respond(Vec3{1,0,0}), u = Vec3{0,1,0}+s*respond(Vec3{0,1,0}),
+                   c = Vec3{0,0,1}+s*respond(Vec3{0,0,1});
+        return (1./dot(a,cross(u,c)))*Vec3{dot(rhs,cross(u,c)),dot(a,cross(rhs,c)),dot(a,cross(u,rhs))};
+    };
+    const auto goal = tool(to), was = tool(from);
+    const double h = (to-from)*dt, k = 1000.*grip.stiffness;         // kg/s²
+    if (!load) {
+        const auto angle = logarithm(qmul(unit(qmul(goal.quaternion,grip.relative.quaternion)),conjugate(b.pose.quaternion)));
+        const double kt = 1000.*grip.torsion, largest = .5*(b.inertia[0].x+b.inertia[1].y+b.inertia[2].z);
+        const double ct = 2.*std::sqrt(kt*largest), s = h*(h*kt+ct);
+        const auto L = solve(s,[&](Vec3 v) { return b.apply_inverse(v); },(h*kt)*angle+(h*ct/dt)*turn-s*b.omega());
+        b.momentum = b.momentum+limited(L,1000.*grip.torqueNmm*h);
+    }
+    const auto patch = rotate(conjugate(unit(grip.relative.quaternion)),grip.at-grip.relative.position);
+    const auto p = b.pose.position+rotate(b.pose.quaternion,patch);
+    const auto way = goal.position+rotate(goal.quaternion,grip.at);
+    const auto pace = (1./h)*(way-(was.position+rotate(was.quaternion,grip.at)));
+    const auto v = speed(b,p);
+    const double c = 2.*std::sqrt(k*b.mass), cap = 1000.*grip.forceN;
+    if (load) {
+        grip.onToolN = grip.onToolN-(.001*(to-from))*limited(k*(way-p)+c*(pace-v),cap);
+        return;
+    }
+    const double s = h*(h*k+c);
+    apply(b,p,limited(solve(s,[&](Vec3 i) { return response(b,p,i); },(h*k)*(way-p)+(h*c)*pace-s*v),cap*h));
 }
 
 void Rigid::add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent,
@@ -1169,12 +1264,31 @@ void Rigid::collide(double remaining) {
                 // against can otherwise shrink its steps without end just above the skin.
                 const bool tool = other >= TOOL_OBSTACLE;
                 const double band = tool ? TOOL_BAND : skin;
-                auto visit = [&](Gap g) {
+                // Against a static obstacle an advance shorter than MIN_STEP is contact: a body rotating against
+                // it can otherwise shrink its conservative steps without end just above the band.
+                const auto stalls = [&](const Gap& g, double closing) {
+                    return !dynamic(b) && closing+angular > 0 && g.distance/(closing+angular) < MIN_STEP;
+                };
+                // The advance one shape pair of this obstacle leaves the pass. One that provably cannot shorten it
+                // changes nothing, so the pair that limited the last iteration is asked first.
+                double held = remaining;
+                const auto hold = [&](const Gap& g) {
+                    const double closing = -dot(dv,g.normal), speed = closing+angular;
+                    if (g.distance > band && !stalls(g,closing)) return speed > 0. ? g.distance/speed : remaining;
+                    return angular > 0. ? .005/(angular+std::max(0.,closing)) : remaining;
+                };
+                auto& last = limits_[{id,other}];
+                const bool bounded = !allPairs_ && !dynamic(b) && !b.plane;
+                if (bounded && last.first < a.parts.size() && last.second < b.parts.size())
+                    held = std::min(held,hold(separation(posed_part(a.parts[last.first],a.pose),posed_part(b.parts[last.second],b.pose))));
+                auto visit = [&](Gap g, std::size_t mine = 0, std::size_t theirs = 0) {
                     ++work_.pairTests;
                     const double closing = -dot(dv,g.normal);
-                    // Against a static obstacle an advance shorter than MIN_STEP is contact: a body rotating against
-                    // it can otherwise shrink its conservative steps without end just above the band.
-                    const bool stall = !dynamic(b) && closing+angular > 0 && g.distance/(closing+angular) < MIN_STEP;
+                    const bool stall = stalls(g,closing);
+                    if (const double h = bounded ? hold(g) : remaining; h < held) {
+                        held = h;
+                        last = {mine,theirs};
+                    }
                     if (g.distance > band && !stall) {
                         if (closing+angular > 0 && g.distance/(closing+angular) < remaining) {
                             step = std::min(step,g.distance/(closing+angular));
@@ -1246,9 +1360,11 @@ void Rigid::collide(double remaining) {
                 };
                 // A shape pair whose gap provably exceeds the contact band, the stall test and the advance this pass
                 // can still make changes nothing: skip it (the bound is checked with a margin far above roundoff).
-                const double cull = std::max(band, (norm(dv)+angular)*std::max(remaining, MIN_STEP)) + 1e-9;
+                const double fastest = norm(dv)+angular;
                 for (const auto& part : a.parts) {
                     const auto x = posed_part(part,a.pose);
+                    const std::size_t mine = &part-a.parts.data();
+                    const double cull = std::max(band, fastest*std::max(held, MIN_STEP)) + 1e-9;
                     if (b.plane) {
                         const auto n = *b.plane;
                         const auto p = support(x,-1.*n,0.);
@@ -1288,7 +1404,7 @@ void Rigid::collide(double remaining) {
                         for (const auto k : near.cells) {
                             const auto& y = b.parts[k];
                             if (!tool && face_gap_bound(x,y) > cull) { ++work_.culled; continue; }
-                            visit(separation(x,tool ? posed_part(y,b.pose) : y));
+                            visit(separation(x,tool ? posed_part(y,b.pose) : y),mine,k);
                         }
                     } else if (!allPairs_ && x.kind == SolidKind::Box && cull < margin*.5 &&
                                (!other || (b.motion == Motion::Kinematic &&
@@ -1326,7 +1442,7 @@ void Rigid::collide(double remaining) {
                             const auto posed = posed_part(b.parts[k],b.pose);
                             if (posed.kind != SolidKind::Box && face_gap_bound(posed,x) > cull) { ++work_.culled; continue; }
                             if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
-                            visit(separation(x,posed));
+                            visit(separation(x,posed),mine,k);
                         }
                     } else for (const auto& y : b.parts) {
                         const auto posed = posed_part(y,b.pose);
@@ -1336,7 +1452,7 @@ void Rigid::collide(double remaining) {
                             continue;
                         }
                         if ((revision_ >= 5 || x.kind == SolidKind::Box) && face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
-                        visit(separation(x,posed));
+                        visit(separation(x,posed),mine,static_cast<std::size_t>(&y-b.parts.data()));
                     }
                 }
             };
@@ -1344,7 +1460,7 @@ void Rigid::collide(double remaining) {
             for (auto& tool : tools_) {
                 const auto* grasp = world_.find<Grasp>();
                 const auto slot = static_cast<int>(tool.id - TOOL_OBSTACLE);
-                if (slot <= RIGHT && grasp && grasp->hand(slot).body == id) continue;
+                if (slot <= RIGHT && grasp && grasp->passes(slot,id)) continue;
                 pair(tool,true);
             }
             if (grid && !a.asleep && !still && !a.parts.empty()) {
@@ -1751,7 +1867,7 @@ Pose Rigid::edge_limit(int slot, Pose command) const {
     const auto* grasp = world_.find<Grasp>();
     double fraction = 1.;
     for (const auto& [id,b] : bodies_) {
-        if (grasp && grasp->hand(slot).body == id) continue;
+        if (grasp && grasp->passes(slot,id)) continue;
         const auto& obstacle = b;
         for (const auto& p : parts) {
             const auto& c = p.capsule;
@@ -1809,7 +1925,7 @@ void Rigid::after_hands(World& world, double dt) {
     if (bodies_.empty()) return;
     if (bodySoftRevision_ == 2 && world.find<Soft>()) anatomy_.clear();
     tool_obstacles(world);
-    const auto* grid = world.find<MaterialGrid>();
+    auto* grid = world.find<MaterialGrid>();
     bool active = false;
     for (auto& [id,b] : bodies_) {
         // An edit can take the support from under a sleeping fragment. Recheck on a cold cache
@@ -1873,6 +1989,11 @@ void Rigid::after_hands(World& world, double dt) {
     for (const auto& [id,b] : bodies_) if (dynamic(b) && !b.asleep) start.emplace(id, b.pose);
     frozen_.clear();
     const double h = dt/steps_;
+    // A gripped body gets its whole kick before the grip acts: held still it has no velocity between substeps.
+    const auto held = [&](std::uint32_t id) {
+        const auto it = drives_.lower_bound({id,LEFT});
+        return it != drives_.end() && it->first.first == id;
+    };
     for (std::uint32_t i = 0; i < steps_; ++i) {
         // The first seated pad can push a loose object before the other pad reaches
         // it. A unilateral drive at the contact point pays for both translation and
@@ -1895,14 +2016,20 @@ void Rigid::after_hands(World& world, double dt) {
             impulses_.push_back({b.id,TOOL_OBSTACLE+static_cast<std::uint32_t>(slot),p,.001*j,true});
         }
         for (auto& [id,b] : bodies_) if (!frozen_.count(id)) {
-            if (!loaded_.count(id)) kick(b,world.gravity(),.5*h);
+            if (!loaded_.count(id)) kick(b,world.gravity(),held(id) ? h : .5*h);
             else if (!i) kick(b,world.gravity(),dt);
         }
+        const auto grips = [&](bool load) {
+            for (auto& [key,grip] : drives_) if (load || !frozen_.count(key.first))
+                pull(key.second,grip,bodies_.at(key.first),double(i)/steps_,double(i+1)/steps_,dt,load);
+        };
+        grips(false);
         constrain(.5*h,i == 0);
         collide(h);
-        for (auto& [id,b] : bodies_) if (!frozen_.count(id) && !loaded_.count(id)) kick(b,world.gravity(),.5*h);
+        for (auto& [id,b] : bodies_) if (!frozen_.count(id) && !loaded_.count(id) && !held(id)) kick(b,world.gravity(),.5*h);
         constrain(.5*h);
         collide(0.);
+        grips(true);
     }
     for (auto& [id,b] : bodies_) {
         if (dynamic(b) && !b.asleep) {
@@ -1938,6 +2065,14 @@ void Rigid::after_hands(World& world, double dt) {
             b.set_omega(w);
             b.target.reset();
         }
+    }
+    // A piece clear of its bed meets it from then on like anything else.
+    if (grid) for (const auto& [id,b] : bodies_) {
+        const auto* bed = grid->bed(id);
+        if (!bed || b.asleep) continue;
+        if (!cells_touched(id,skin,bed).empty()) continue;
+        grid->lay(id,{});
+        anatomy_.erase(id);
     }
     if (revision_ >= 7) react_on_hands(world,dt);
     audit();

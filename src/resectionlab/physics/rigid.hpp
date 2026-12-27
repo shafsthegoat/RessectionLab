@@ -108,6 +108,18 @@ struct Hinge {
     Vec3 forceN, torqueNm;                 // tick mean on child, torque about the pivot
 };
 
+// GRIP (grasp.hpp, grip revision 2). Jaws draw a body they hold after their tool: a spring at the patch and one against
+// turning, critically damped, implicit in every substep, at most ``forceN`` and ``torqueNmm``. The body stays dynamic.
+// The load on the tool is read after the substep's collisions, so a piece that is stopped loads the jaws with their whole
+// lag. Set by the grasp family every tick.
+struct GripDrive {
+    Pose relative;                    // the body in the tool's frame
+    Vec3 at;                          // the middle of the patch in the tool's frame
+    double stiffness = 0., torsion = 0.;   // N/mm, N mm/rad
+    double forceN = 0., torqueNmm = 0.;
+    Vec3 onToolN;                     // the mean load of the last step
+};
+
 class Soft;
 struct ContactRow;
 class Rigid final : public Family {
@@ -145,7 +157,8 @@ public:
     // source cells to static ownership; clear the grid masks separately for permanent excision.
     void make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cells,
                               const std::map<std::uint16_t,double>& densities, std::optional<Vec3> position = {},
-                              Vec3 velocity = {}, double restitution = 0., double friction = 0.);
+                              Vec3 velocity = {}, double restitution = 0., double friction = 0., Quat orientation = {},
+                              Vec3 angularVelocity = {});
     void add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent = 0,
                    double lower = -1e30, double upper = 1e30, double frictionNm = 0.);
     void remove_hinge(std::uint32_t id);
@@ -171,7 +184,16 @@ public:
             if (joint.child == id || joint.parent == id) return true;
         return false;
     }
-    // The grip owns a free body's kinematic target until release. Preserve its release velocity.
+    void drive(std::uint32_t id, int slot, const GripDrive& grip);
+    const GripDrive* driven(std::uint32_t id, int slot) const {
+        const auto it = drives_.find({id, slot});
+        return it == drives_.end() ? nullptr : &it->second;
+    }
+    bool stepped() const { return advanced_; }
+    bool touches_tool(int slot, std::uint32_t id) const;
+    // The static cells (ascending) within ``margin`` of a body where it stands, overlapped ones included.
+    std::vector<std::int64_t> cells_touched(std::uint32_t id, double margin, const std::vector<std::int64_t>* among = nullptr) const;
+    // Grip revision 1: the grip owns a free body's kinematic target until release. Preserve its release velocity.
     void set_gripped(std::uint32_t id, bool held) {
         auto& b = bodies_.at(id);
         b.motion = held ? Motion::Kinematic : Motion::Dynamic;
@@ -207,6 +229,7 @@ private:
     // Within a tick only. Keys in tool order for this same pair of assemblies.
     std::map<std::pair<std::uint32_t,std::size_t>, std::vector<Neighbours>> toolNeighbours_;
     std::map<std::pair<std::uint32_t,std::uint32_t>, std::vector<Neighbours>> bodyNeighbours_;
+    std::map<std::pair<std::uint32_t,std::uint32_t>, std::pair<std::size_t,std::size_t>> limits_;   // the shape pair that last limited two bodies (derived: any pair serves)
     struct GridCover {
         bool valid = false;
         std::uint64_t revision = 0;
@@ -245,6 +268,8 @@ private:
     double deepest_ = 0.;
     std::int64_t stalls_ = 0;
     Work work_;
+    std::map<std::pair<std::uint32_t,int>, GripDrive> drives_;   // this tick's grips (derived, never archived)
+    void pull(int slot, GripDrive&, RigidBody&, double from, double to, double dt, bool load);
     std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;

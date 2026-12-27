@@ -5,6 +5,16 @@
 // 0.1 across the whole patch. gripForceN on the hand can reduce that cap. Per-label gripFriction
 // defaults to 0.5. The weakest interface sets the Coulomb limit. Slip releases without creep.
 // Tensile failure uses each soft region's own threshold. A zero threshold disables that law.
+//
+// GRIP REVISION 2 (opt-in, archive 6). The jaws hold the material between them along their whole length, in any layer:
+// friction and tear strain are the held label's and region's own. Revision 1 holds what lies between the two tip discs.
+// A grasp with a stroke reaches ahead with open jaws. They close where it ends, or where bone, a tool or the limit of the
+// hand stops it, and open again when nothing is between them. Revision 1 shuts them first and drives them in shut.
+// Held soft tissue whose last attachment goes becomes a rigid body in that tick (attach.hpp) and the grip passes to it.
+// A held body stays dynamic: the grip draws it (rigid.hpp GripDrive) with the same patch stiffness, as far as the clamp
+// and its friction hold, so bone, tissue and other tools stop it. Revision 1 moves it as a kinematic body through all of
+// them. A held body of no soft region (bone) yields as the hand does (contact.hpp Coupling). An instrument stays kinematic.
+// Let go, the piece and those jaws ignore each other until they are apart: the jaws stood in the dent they had made.
 #pragma once
 
 #include <functional>
@@ -72,6 +82,17 @@ public:
     const auto& extracted() const { return extracted_; }
     void let_go(World&, int slot);
     void exchanged(World&, int slot);
+    void set_grip_revision(std::uint32_t revision);
+    std::uint32_t grip_revision() const { return revision_ >= 6 ? 2 : 1; }
+    bool whole_jaw() const { return revision_ >= 6; }
+    // The jaws of ``slot`` do not collide with the body they hold, nor with the one they let go until they are clear of it.
+    bool passes(int slot, std::uint32_t body) const { return body && (grips_[slot].body == body || leaving_[slot] == body); }
+    // Which of the pieces that have just come free (retained samples by source cell) goes with each hand's jaws: the one with
+    // most of the patch between them, unless attached tissue has more. -1: none, the jaws keep the attached rest.
+    std::array<int, 2> takers(const std::vector<const std::map<std::int64_t, std::uint64_t>*>& pieces) const;
+    bool sucks(const std::map<std::int64_t, std::uint64_t>& bits) const;
+    // The grip of each hand that ``takes`` the new body passes to it. Out of the other hand's jaws its samples go.
+    void hand_over(World&, std::uint32_t body, std::array<bool, 2> takes);
     // The hand opens (``letGo`` with ``handBack``): a mounted instrument stays on its arm, one that holds tissue aside stays in
     // the hand (``reason``). False: neither, the tool is dropped as before.
     bool leave(World&, int slot, std::string& reason);
@@ -97,13 +118,20 @@ private:
     std::vector<PlacedClamp> clamps_;
     void close_devices(World&);
     bool deploy(World&, int slot, Outcome&);
+    bool reaching(World&, int slot) const;
     void release(World&, int slot, const std::string& reason, const char* ending = "RELEASED");
+    void weakest(Grip&, const MaterialGrid&) const;
+    void keep(World&, int slot, const std::function<bool(const GripPoint&)>& ours);
     std::string close(World&, int slot, double previous, bool bodiesOnly = false);
+    // The contact step's pressure stops the jaws on this patch (apertureRevision 2), not the patch's own size.
+    bool admitted(const Grip&) const;
     void suction(World&, int slot);
     void constrain(World&, int slot, double dt);
     bool pick_up(World&, int slot);
     const Scene& scene_;
     std::array<Grip, 2> grips_;
+    std::array<bool, 2> reaching_{};           // this tick only
+    std::array<std::uint32_t, 2> leaving_{};   // revision 2: the body each hand let go of and has not cleared
     std::uint64_t tears_ = 0, nextId_ = 1;
     std::vector<PlacedTool> placed_;
     std::map<std::uint16_t, std::uint64_t> extracted_;  // sub-samples by label

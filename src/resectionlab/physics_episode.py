@@ -381,12 +381,30 @@ def _rebuild_reset():
 
 BODY_SOFT_ENV = 'RESECTIONLAB_NATIVE_BODY_SOFT'
 MOVED_BODIES_ENV = 'RESECTIONLAB_NATIVE_MOVED_BODIES'
+GRIP_ENV = 'RESECTIONLAB_NATIVE_GRIP'
+SEPARATION_ENV = 'RESECTIONLAB_NATIVE_SEPARATION'
 
 
 def _body_soft_revision():
     value = os.environ.get(BODY_SOFT_ENV, '1')
     if value not in ('1', '2', '3'):
         raise ValueError(f'{BODY_SOFT_ENV} must be 1, 2 or 3')
+    return int(value)
+
+
+def _grip_revision():
+    """2: the grip holds along the whole jaw and passes to a piece that comes free (``physics/grasp.hpp``)."""
+    value = os.environ.get(GRIP_ENV, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'{GRIP_ENV} must be 1 or 2')
+    return int(value)
+
+
+def _separation_revision():
+    """2: tissue pulled past its tear strain parts along cell faces and loses nothing (``physics/attach.hpp``)."""
+    value = os.environ.get(SEPARATION_ENV, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'{SEPARATION_ENV} must be 1 or 2')
     return int(value)
 
 
@@ -413,14 +431,19 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
         raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids and scripted setups')
     body_soft = _body_soft_revision()
     support = int(os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'))
-    if not edits and not owned and body_soft == 1 and support == 2:
+    grip, separation = _grip_revision(), _separation_revision()
+    if not edits and not owned and body_soft == 1 and support == 2 and grip == 1 and separation == 1:
         return None, 0
     world = native.World(scene, hands, rate)
     world.rigid.set_body_soft_revision(body_soft)
-    if world.grid is None:
+    if world.grid is None:   # nor a grip, nor anything to part
         if not edits:
             return world.snapshot(), 0
         raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
+    if grip != 1:
+        world.grasp.set_grip_revision(grip)
+    if separation != 1:
+        world.attach.set_parameters({'separationRevision': separation})
     if support != 2:
         world.attach.set_parameters({'supportRevision': support})
     for body, cells in (owned or {}).items():
@@ -942,7 +965,8 @@ class NativeEpisodeRunner:
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
                      os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1'),
-                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(),
+                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
+                     _separation_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT', '1'),

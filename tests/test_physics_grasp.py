@@ -28,9 +28,11 @@ def jaws(**params):
         distalCount=2, minAperture=0., maxAperture=6., defaultAperture=2.), **params)
 
 
-def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, gravity=None):
+def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, gravity=None, density=None, ledge=False):
     labels = np.zeros((28, 28, 24), np.uint16)
     labels[2:26, 2:26, 2:18] = 1
+    if ledge:
+        labels[17:26, 2:26, 19:23] = 2  # a rim of bone over one side of the field
     if fold:
         labels[13:15, 11:17, 18:19] = 1
     if loose:
@@ -38,7 +40,8 @@ def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, grav
         labels[2, 2, 21] = 2  # the exterior extends past the free fragment
     affine = np.eye(4)
     affine[:3, 3] = -1.5
-    regions = [dict(id=1, material='coupon', gripFriction=friction), dict(id=2, material='chip')]
+    regions = [dict(id=1, material='coupon', gripFriction=friction, **({'densityKgPerM3': density} if density else {})),
+               dict(id=2, material='chip')]
     material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
                     piaCells=np.zeros(0, np.int64), piaValues=np.zeros((0, 64), np.int8),
                     startEmptied=np.zeros(0, np.int64), startCells=np.zeros(0, np.int64),
@@ -122,6 +125,503 @@ def test_rigid_follows_then_falls():
     assert grasp(w)['reactionN'][2] == pytest.approx(1.2e-6 * G[2])
     goal(w, 'release')
     assert w.rigid.state(7)['position'][2] == pytest.approx(p[2] + .5 * G[2] * 1000/40**2)
+
+
+BLOCK_KG = 4 * 4 * 3 * 1e-9 * 1040.
+
+
+def held_block(gravity=G, tear=0., parts=True, grip=2, **params):
+    """Grip revision 2 holding a 4 x 4 x 3 mm block of the coupon whose sides are cut and whose base still holds."""
+    scene = coupon(jaws(**params), gravity=gravity, density=1040., ledge=True, tear=tear)
+    w = block(scene, p=CENTRE + [0, 0, 1.])
+    w.attach.set_parameters(dict(farSamples=20000))   # the coupon is its own far field
+    if parts:
+        w.attach.set_parameters(dict(separationRevision=2))
+    w.grasp.set_grip_revision(grip)
+    for axis in (0, 1):
+        for side in (-1, 1):
+            half = np.array([3., 3., 2.])
+            half[axis] = .5
+            centre = np.array([12., 12., 14.])
+            centre[axis] += 2.5 * side
+            w.grid.clear_solid(dict(kind='box', centre=centre.tolist(), axes=np.eye(3).tolist(), half=half.tolist()))
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.}, pose=pose(CENTRE - [0, 0, 1.]))
+    for _ in range(12):
+        w.tick()
+    assert grasp(w)['holding'] and not grasp(w)['body']
+    return w
+
+
+def undercut(w):
+    w.grid.clear_solid(dict(kind='box', centre=[12., 12., 12.5], axes=np.eye(3).tolist(), half=[3., 3., .5]))
+
+
+def block_cells(w):
+    """The body of each cell of the block, and its retained sub-samples by body (0: tissue)."""
+    cells = np.array([np.ravel_multi_index((i, j, k), (28, 28, 24)) for i in range(12, 16) for j in range(12, 16) for k in (15, 16, 17)])
+    owners = np.array([w.grid.owner(int(c)) for c in cells])
+    kept = np.array([int(m).bit_count() for m in w.grid.mask(cells)])
+    return owners, {int(o): int(kept[owners == o].sum()) for o in set(owners[kept > 0])}
+
+
+def test_grip_revision_2_holds_along_the_whole_jaw():
+    held = []
+    for revision in (1, 2):
+        w = block(coupon(jaws()), p=CENTRE - [0, 0, 1.5])
+        w.grasp.set_grip_revision(revision)
+        goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+        held.append(grasp(w)['samples'])
+    assert held[1] > 2.5 * held[0] > 0   # 2 mm of jaw against the two tip discs
+
+
+def test_the_jaws_stop_on_what_they_hold_and_draw_it_to_their_middle():
+    w = block(coupon(jaws()), p=CENTRE - [0, 0, 1.])
+    w.grasp.set_grip_revision(2)
+    for x, half in ((10.5, 1.), (14., 1.)):            # a ridge from x = 11.5 to 13, a quarter off the middle of the jaws
+        w.grid.clear_solid(dict(kind='box', centre=[x, 12., 14.5], axes=np.eye(3).tolist(), half=[half, 4., 1.6]))
+    goal(w, 'activate', parameters={'jawOpeningMm': 3.})
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    opening = lambda: w.hands()[1]['jawOpeningMm']
+    assert grasp(w)['holding'] and opening() == pytest.approx(1.5 + 2 * .35)      # its width between two faces of .35
+    snap, digests = w.snapshot(), []
+    for _ in range(2):
+        for _ in range(4):
+            goal(w, 'move', pose=pose(CENTRE - [0, 0, 1.]), speedMmPerSecond=15., parameters={'jawOpeningMm': 0.})
+        digests.append(w.digest())
+        assert grasp(w)['holding'] and opening() == pytest.approx(2.2)
+        assert -.26 < w.soft.displacement_at('block', np.array([[12.25, 12., 15.]]))[0, 0] < -.1
+        w.restore(snap)
+    assert digests[0] == digests[1]
+    assert goal(w, 'activate', parameters={'jawOpeningMm': 3.})['holdEnds'][0]['reason'] == 'JAWS_OPENED'
+
+
+def test_a_grasp_reaches_ahead_with_open_jaws_and_closes_at_the_end_of_its_stroke():
+    w = block(coupon(jaws()), p=CENTRE + [0, 0, 1.])
+    w.grasp.set_grip_revision(2)
+    for x, half in ((10.5, 1.), (14., 1.)):            # the ridge of the test above, from over the surface
+        w.grid.clear_solid(dict(kind='box', centre=[x, 12., 14.5], axes=np.eye(3).tolist(), half=[half, 4., 1.6]))
+    opening = lambda: w.hands()[1]['jawOpeningMm']
+    goal(w, 'activate', parameters={'jawOpeningMm': 3.})
+    stroke = dict(kind='grasp', slot='right', pose=pose(CENTRE - [0, 0, 1.]), speedMmPerSecond=8., parameters={'jawOpeningMm': 0.})
+    w.set_goal(stroke)
+    seen = []
+    while not grasp(w)['holding']:
+        w.tick()
+        seen.append(opening())
+    assert len(seen) == 10 and set(seen[:-1]) == {3.} and seen[-1] == pytest.approx(2.2)       # 2 mm at 0.2 mm a tick
+    w = block(coupon(jaws()), p=CENTRE + [0, 0, 6.])     # nothing within the stroke: refused, and open as before
+    w.grasp.set_grip_revision(2)
+    goal(w, 'activate', parameters={'jawOpeningMm': 3.})
+    w.set_goal({**stroke, 'pose': pose(CENTRE + [0, 0, 4.])})
+    ends = [o for _ in range(10) for o in w.tick()['outcomes']]
+    assert [o['reasonCode'] for o in ends if o['status'] == 'refused'] == ['NO_MATERIAL_BETWEEN_JAWS']
+    assert opening() == 3. and not grasp(w)['holding']
+
+
+def test_a_held_piece_that_comes_free_is_handed_to_its_body_in_that_tick():
+    w = held_block(parts=True)
+    move(w, 'right', CENTRE + [0, 0, 1.5])
+    for _ in range(12):
+        w.tick()
+    held, removed = grasp(w)['samples'], w.grid.removed_sub_samples
+    middle, top = 14.5 + w.soft.displacement_at('block', np.array([[12., 12., 14.5]]))[0, 2], w.soft.displacement_at('block', np.array([[12., 12., 15.5]]))[0, 2] + 15.5
+    snap = w.snapshot()
+    undercut(w)
+    cut = w.grid.removed_sub_samples - removed
+    w.tick()
+    g = grasp(w)
+    assert g['holding'] and g['body'] and g['samples'] == held
+    state = w.rigid.state(g['body'])
+    assert state['sourceCells'] == 48 and state['mass'] == pytest.approx(BLOCK_KG)
+    assert w.grid.removed_sub_samples == removed + cut          # nothing was lost at the hand-over
+    assert top - middle > 1.5      # stretched to nearly twice its length, it recoils to its own below the jaws
+    assert middle < state['position'][2] == pytest.approx(top - 1., abs=.4)
+    for _ in range(12):
+        w.tick()
+    # The severed base carries nothing: the jaws hold the weight of the piece alone.
+    np.testing.assert_allclose(grasp(w)['reactionN'], [0, 0, BLOCK_KG * G[2]], atol=.01 * BLOCK_KG * 9.80665)
+    digest = w.digest()
+    w.restore(snap)
+    undercut(w)
+    for _ in range(13):
+        w.tick()
+    assert w.digest() == digest
+
+
+def test_bone_stops_a_held_piece_and_a_weak_clamp_loses_it():
+    w = held_block()
+    undercut(w)
+    move(w, 'right', CENTRE + [0, 0, 4.])
+    for _ in range(8):
+        w.tick()
+    body = grasp(w)['body']
+    assert body
+    edge = lambda: w.rigid.state(body)['position'][0] + 2.
+    assert edge() < 14.1
+    # The rim starts at x = 15. The jaws may go on until their own steel meets it; the piece may not.
+    move(w, 'right', CENTRE + [2.5, 0, 4.])
+    for _ in range(12):
+        w.tick()
+        assert edge() < 15.01
+    g = grasp(w)
+    assert g['holding'] and edge() > 14.9
+    lag = w.hands()[1]['position'][0] - w.rigid.state(body)['position'][0]
+    assert lag > .4 and g['reactionN'][0] == pytest.approx(-g['stiffnessNPerMm'] * lag, rel=.25)
+    w.set_goal(dict(kind='grasp', slot='right', parameters={'gripForceN': .02, 'jawOpeningMm': 0.}))
+    ends = []
+    for _ in range(4):
+        ends += w.tick()['holdEnds']
+    assert ends[0]['reason'] == 'GRIP_SLIP'
+    assert w.rigid.state(body)['sourceCells'] == 48
+
+
+def test_a_released_piece_falls_strikes_and_rests():
+    w = held_block()
+    undercut(w)
+    move(w, 'right', CENTRE + [0, 0, 4.])
+    for _ in range(24):
+        w.tick()
+    body, removed = grasp(w)['body'], w.grid.removed_sub_samples
+    height = w.rigid.state(body)['position'][2]
+    goal(w, 'release')
+    first = w.rigid.state(body)['position'][2] - height
+    assert -.004 < first - .5 * G[2] * 1000 / 40**2 < .004     # free fall although the closed jaws still stand in it
+    struck = 0.
+    for _ in range(60):
+        speed = -w.rigid.state(body)['velocity'][2]
+        w.tick()
+        struck = max(struck, speed if w.rigid.contacts()['impulses'] else 0.)
+    state = w.rigid.state(body)
+    assert struck > 100. and state['asleep']
+    assert state['position'][2] < height - 2. and w.grid.removed_sub_samples == removed
+
+
+def test_a_grip_outlives_the_samples_it_loses_until_none_is_left():
+    w = held_block()
+    held = grasp(w)['samples']
+    clear = lambda x, half: w.grid.clear_solid(dict(kind='box', centre=[x, 12., 15.], half=[half, 2., 1.], axes=np.eye(3).tolist()))
+    clear(11., 1.)                                          # the tool of the other hand takes a part of the patch
+    assert not w.tick()['holdEnds'] and 0 < grasp(w)['samples'] < held
+    move(w, 'right', CENTRE + [0, 0, 1.])
+    for _ in range(12):
+        assert not w.tick()['holdEnds']
+    assert -grasp(w)['reactionN'][2] > BLOCK_KG * 9.80665   # and the rest still pulls
+    clear(12., 2.)
+    assert [e['reason'] for e in w.tick()['holdEnds']] == ['GRIPPED_MATERIAL_LOST']
+
+
+@pytest.mark.parametrize('order', ['grasped, then freed', 'freed, then grasped'])
+def test_a_free_piece_is_a_body_on_every_tick_until_it_rests(order):
+    w = held_block(parts=True)
+    cells = [int(np.ravel_multi_index((i, j, k), (28, 28, 24))) for i in range(12, 16) for j in range(12, 16) for k in (15, 16, 17)]
+    if order == 'freed, then grasped':
+        goal(w, 'release')
+    assert {w.grid.owner(c) for c in cells} == {0}
+    undercut(w)
+    removed, ids = w.grid.removed_sub_samples, set()
+
+    def tick():
+        w.tick()
+        owners = {w.grid.owner(c) for c in cells}
+        ids.update(owners)
+        assert len(owners) == 1 and 0 not in owners                       # every cell belongs to one and the same body
+        state = w.rigid.state(owners.pop())
+        assert state['sourceCells'] == 48 and w.attach.report()['held'] == 0 and w.grid.removed_sub_samples == removed
+        assert state['position'][2] > 12.9                               # from where the sagged tissue had it, never through what is under it
+        return state
+
+    for _ in range(12):
+        tick()
+    if order == 'freed, then grasped':
+        goal(w, 'grasp', parameters={'jawOpeningMm': 0.}, pose=pose(CENTRE - [0, 0, 1.]))
+    move(w, 'right', CENTRE + [0, 0, 4.])
+    for _ in range(28):
+        state = tick()
+    assert grasp(w)['body'] in ids and state['position'][2] > 17.
+    goal(w, 'release')
+    path = np.array([tick()['position'] for _ in range(100)])
+    assert len(ids) == 1 and not grasp(w)['holding']
+    assert path[-1, 2] < 14. and np.ptp(path[-40:], axis=0).max() < .05          # it lies on the floor of its pit
+
+
+@pytest.mark.parametrize('grip,parts,edited_elsewhere', [(1, True, False), (1, True, True), (2, False, False)])
+def test_a_piece_that_its_hold_keeps_as_tissue_is_a_body_once_it_is_let_go(grip, parts, edited_elsewhere):
+    """Without both revisions 2 held tissue moves as tissue. Free but held it is asked about every tick, and falls when let go."""
+    w = held_block(parts=parts, grip=grip)
+    undercut(w)
+    for i in range(60):
+        w.tick()
+        owners, _ = block_cells(w)
+        assert set(owners) == {0} and w.attach.report()['held'] == 1, i
+        if i == 10:
+            move(w, 'right', CENTRE + [0, 0, 6.])
+    if edited_elsewhere:
+        w.grid.clear_solid(dict(kind='box', centre=[3., 3., 14.], axes=np.eye(3).tolist(), half=[.5, .5, .5]))
+    removed = w.grid.removed_sub_samples
+    goal(w, 'release')
+    heights = []
+    for _ in range(100):
+        owners, kept = block_cells(w)
+        assert len(set(owners)) == 1 and 0 not in owners and w.grid.removed_sub_samples == removed
+        heights.append(w.rigid.state(int(owners[0]))['position'][2])
+        w.tick()
+    assert heights[0] > 16. and min(heights) > 12.9 and heights[-1] < 13.6 and np.ptp(heights[-40:]) < .01
+
+
+@pytest.mark.parametrize('slit', [0., .25])
+def test_both_pieces_between_the_jaws_are_bodies_in_the_tick_that_frees_them(slit):
+    """A slit across the jaws and a cut under both halves. The jaws keep the half with more between them. The other falls."""
+    w = held_block(parts=True)
+    if slit:
+        w.grid.clear_solid(dict(kind='box', centre=[11.75, 12., 14.], axes=np.eye(3).tolist(), half=[slit, 3., 2.]))
+    w.tick()
+    _, kept = block_cells(w)
+    undercut(w)
+    removed = w.grid.removed_sub_samples
+    w.tick()
+    owners, bodies = block_cells(w)
+    assert 0 not in bodies and len(bodies) == (2 if slit else 1) and sum(bodies.values()) == sum(kept.values())
+    held = grasp(w)['body']
+    assert held in bodies and grasp(w)['holding'] and w.attach.report()['held'] == 0
+    move(w, 'right', CENTRE + [0, 0, 6.])
+    for _ in range(40):
+        assert not w.tick()['holdEnds']
+        assert block_cells(w)[1] == bodies and w.grid.removed_sub_samples == removed
+    assert w.rigid.state(held)['position'][2] > 18.
+    for other in set(bodies) - {held}:
+        assert w.rigid.state(other)['position'][2] < 14.
+    goal(w, 'release')
+    for _ in range(100):
+        w.tick()
+    assert all(w.rigid.state(b)['asleep'] for b in bodies)
+
+
+@pytest.mark.parametrize('z,half', [(12.5, .5), (12.5, .125), (13., .125), (13.25, .125)])
+def test_a_cut_through_the_middle_of_cells_loses_nothing_beside_it(z, half):
+    """A thin cut leaves parts of one source cell on both sides. Each cell goes whole to the side with more of it."""
+    w = held_block(parts=True)
+    before = w.grid.removed_sub_samples
+    w.grid.clear_solid(dict(kind='box', centre=[12., 12., z], axes=np.eye(3).tolist(), half=[3., 3., half]))
+    cut = w.grid.removed_sub_samples
+    assert cut > before
+    w.tick()
+    assert w.grid.removed_sub_samples - cut == sum(n for *_, n in w.attach.crumbs()[0])      # nothing vanishes: crumbs lie there
+    assert grasp(w)['body'] and 0 not in block_cells(w)[1]
+
+
+def test_a_blade_that_cuts_the_held_end_off_books_all_that_leaves_the_tissue():
+    """A strip on a broad root, drawn by the forceps and cut through by a real blade."""
+    from test_physics_cutting import ACROSS, blade
+    labels = np.zeros((26, 26, 20), np.uint16)
+    labels[2:8, 2:24, 2:14] = 1
+    labels[8:16, 13:15, 12:14] = 1
+    affine = np.eye(4)
+    affine[:3, 3] = -1.5
+    entries = [dict(id=1, material='soft_tissue', densityKgPerM3=1040., gripFriction=.5, cuttingToughnessNPerMm=.1, wedgeResistanceMPa=0.)]
+    region = dict(name='strip', labels=[1], youngPa=[2.25e7], poissonRatio=.45, prony=[], cellsPerElement=1, slidingLabels=[], tensileTearStrain=.34)
+    material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
+                    piaCells=np.zeros(0, np.int64), piaValues=np.zeros((0, 64), np.int8), startEmptied=np.zeros(0, np.int64),
+                    startCells=np.zeros(0, np.int64), startMasks=np.zeros(0, np.uint64), startRemovedByLabel={})
+    scene = native.Scene(labels, affine, entries, [jaws(), blade(edge=6., radius=.2, stiffness=4., cap=10.)], material, dict(regions=[region]), None)
+    w = native.World(scene, hands(right=('pair', [12., 12., 11.], DOWN), left=('blade', [8., 12., 13.], ACROSS)))
+    w.grasp.set_grip_revision(2)
+    w.attach.set_parameters(dict(separationRevision=2, farSamples=20000))
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.soft.declare('strip', [8., 12., 11.], [8., 5., 4.])
+    w.soft.set_dirichlet('strip', 501, (3., 12., 11.), (.1, 4., 3.), (0., 0., 0.), 7)
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    move(w, 'right', [12., 12., 11.2], 5.)
+    for _ in range(12):
+        w.tick()
+    load = np.linalg.norm(grasp(w)['reactionN'])
+    move(w, 'left', [8., 12., 8.5], 1., ACROSS)
+    def beside():
+        """What is gone and no edge took: on every tick it lies there as crumbs."""
+        return w.grid.removed_sub_samples - sum(w.cutting.ledger()['removedByLabel'].values()) - sum(n for *_, n in w.attach.crumbs()[0])
+    for _ in range(180):
+        assert not w.tick()['holdEnds'] and not beside()
+    assert w.cutting.ledger()['removedByLabel'][1] > 50 and not grasp(w)['body']
+    w.grid.clear_solid(dict(kind='box', centre=[8.125, 12., 11.], half=[.125, 2., 1.], axes=np.eye(3).tolist()))     # its last fibres
+    thread = beside()
+    move(w, 'right', [12., 12., 15.], 5.)                   # clear of the blade and the stump
+    for _ in range(40):
+        assert not w.tick()['holdEnds'] and beside() == thread
+        assert grasp(w)['body']
+    assert load > 0. and np.linalg.norm(grasp(w)['reactionN']) < .01 * load      # a cut attachment carries nothing
+
+
+def test_a_loaded_pull_parts_the_bed_and_loses_nothing():
+    w = held_block(tear=.34, parts=True)
+    removed, load, parted = w.grid.removed_sub_samples, [-grasp(w)['reactionN'][2]], 0
+    move(w, 'right', CENTRE + [0, 0, 5.])
+    for _ in range(80):
+        ended = w.tick()['holdEnds']
+        assert not ended
+        parted += w.attach.report()['parted']
+        load.append(-grasp(w)['reactionN'][2])
+        if grasp(w)['body']:
+            break
+    body = grasp(w)['body']
+    assert body and parted >= 16                     # the 4 x 4 cells of the neck, as one or more planes
+    assert load[0] < .5 * max(load) and max(load) > 8 * BLOCK_KG * 9.80665     # it resists, and more the further it is drawn
+    for _ in range(20):
+        w.tick()
+    weight = w.rigid.state(body)['mass'] * 9.80665
+    assert abs(-grasp(w)['reactionN'][2] - weight) < .01 * max(load)            # a parted bed carries nothing
+    assert w.grid.removed_sub_samples == removed
+
+
+def test_a_pull_on_uncut_lesion_tears_a_piece_out():
+    """The prepared start, no trench: the wide patch between the jaws shuts the faces at the most stretched place, and the bed parts all the same."""
+    w = _world(*_start('prepared'))
+    w.grasp.set_grip_revision(2)
+    w.attach.set_parameters(dict(separationRevision=2))
+    q = w.hands()[1]['quaternion']
+    out = np.array([-.204, .232, .951]) / np.linalg.norm([-.204, .232, .951])
+    at = lambda mm: dict(position=(np.array([5.335, 18.626, 97.105]) + mm * out).tolist(), quaternion=list(q))
+    goal(w, 'exchange', instrument='tumor_forceps')
+    goal(w, 'place', pose=at(6.), parameters={'jawOpeningMm': 6.})
+    goal(w, 'move', pose=at(-3.1), speedMmPerSecond=12., parameters={'jawOpeningMm': 6.})
+    for _ in range(32):
+        w.tick()
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    goal(w, 'move', pose=at(12.), speedMmPerSecond=5., parameters={'jawOpeningMm': 0.})
+    for _ in range(120):
+        assert not w.tick()['holdEnds']
+        if grasp(w)['body']:
+            break
+    loose, taken = w.attach.crumbs()
+    assert w.rigid.state(grasp(w)['body'])['sourceCells'] > 10 and w.grid.removed_sub_samples == sum(n for *_, n in loose) and not taken
+
+
+def test_a_world_restored_in_the_middle_of_a_separation_goes_on_the_same():
+    w = held_block(tear=.34, parts=True)
+    move(w, 'right', CENTRE + [0, 0, 5.])
+    while not w.attach.report()['parted']:
+        w.tick()
+    digests = []
+    snap = w.snapshot()              # the faces open in the next tick
+    for again in range(2):
+        digests.append([])
+        for _ in range(12):
+            w.tick()
+            digests[-1].append(w.digest())
+        w.restore(snap)
+    assert digests[0] == digests[1]
+
+
+def test_parted_faces_carry_no_load_and_free_whole_cells():
+    w = held_block(parts=True)
+    move(w, 'right', CENTRE + [0, 0, 1.5])
+    for _ in range(40):
+        w.tick()
+    load, removed = -grasp(w)['reactionN'][2], w.grid.removed_sub_samples
+    assert load > 5 * BLOCK_KG * 9.80665
+    k = 14                                          # cells 14 and 15 meet at z = 13, the foot of the block
+    faces = [(int(np.ravel_multi_index((i, j, k), (28, 28, 24))), 2) for i in range(12, 16) for j in range(12, 16)]
+    assert w.grid.part(faces) == 16 and w.grid.part(faces) == 0
+    snap = w.snapshot()
+    for _ in range(12):
+        w.tick()
+    state = w.rigid.state(grasp(w)['body'])
+    assert state['sourceCells'] == 48 and w.grid.removed_sub_samples == removed
+    assert abs(-grasp(w)['reactionN'][2] - BLOCK_KG * 9.80665) < .01 * load
+    digest = w.digest()
+    w.restore(snap)
+    for _ in range(12):
+        w.tick()
+    assert w.digest() == digest
+
+
+@pytest.mark.parametrize('drawn', [0., 2.])           # parted at rest, and after the pull has drawn piece and bed up
+def test_a_piece_leaves_the_bed_it_fits_and_meets_it_again(drawn):
+    w = block(coupon(jaws(), gravity=G, density=1040.), p=CENTRE + [.75, .5, -1.])
+    w.attach.set_parameters(dict(farSamples=20000, separationRevision=2))
+    w.grasp.set_grip_revision(2)
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    if drawn:
+        move(w, 'right', CENTRE + [.75, .5, drawn - 1.])
+        for _ in range(40):
+            w.tick()
+    cell = lambda *at: int(np.ravel_multi_index(at, (28, 28, 24)))
+    span = range(12, 16)                               # 4 x 4 x 3 cells inside whole tissue: a bed on five sides
+    faces = [(cell(i, j, 14), 2) for i in span for j in span]
+    faces += [(cell(*((n, j) if axis == 0 else (j, n)), k), axis) for axis in (0, 1) for n in (11, 15) for j in span for k in (15, 16, 17)]
+    w.grid.part(faces)
+    removed, load, weight = w.grid.removed_sub_samples, [], BLOCK_KG * 9.80665
+    move(w, 'right', CENTRE + [.75, .5, 5.])
+    for _ in range(120):
+        assert not w.tick()['holdEnds']
+        load.append(np.linalg.norm(grasp(w)['reactionN']) if grasp(w)['body'] else 0.)
+    body = grasp(w)['body']
+    assert w.rigid.state(body)['sourceCells'] == 48 and max(load[3:]) < 3 * weight     # it does not wedge
+    goal(w, 'release')
+    for _ in range(80):
+        w.tick()
+    state = w.rigid.state(body)
+    assert state['asleep'] and state['position'][2] > 14.4 and w.grid.removed_sub_samples == removed   # back on its floor or rim
+
+
+@pytest.mark.parametrize('wide', [1, 2])                 # one cell becomes a crumb, two a body
+def test_a_corner_that_breaks_off_in_the_jaws_leaves_the_rest_in_them(wide):
+    w = held_block(parts=True)
+    move(w, 'right', CENTRE + [0, 0, 1.])
+    for _ in range(30):
+        w.tick()
+    held, load = grasp(w)['samples'], -grasp(w)['reactionN'][2]
+    cell = lambda *at: int(np.ravel_multi_index(at, (28, 28, 24)))
+    corner = {(13, 14, k) for k in range(17, 17 - wide, -1)}          # under the middle of the jaws, at the top of the block
+    faces = [(cell(*c), axis) for c in corner for axis in (0, 1, 2)]
+    faces += [(cell(*(np.array(c) - np.eye(3, dtype=int)[axis])), axis) for c in corner for axis in (0, 1, 2)]
+    w.grid.part([f for f in faces if wide == 1 or f != (cell(13, 14, 16), 2)])        # two cells stay one piece
+    for _ in range(12):
+        assert not w.tick()['holdEnds']
+    g = grasp(w)
+    assert g['holding'] and not g['body'] and held > g['samples'] > .5 * held
+    assert -g['reactionN'][2] > .5 * load                             # the attached rest still resists
+    bodies = w.attach.detachments()
+    assert [b['samples'] for b in bodies] == [128] * (wide - 1) and sum(n for *_, n in w.attach.crumbs()[0]) == 64 * (2 - wide)
+    w.grid.part([(cell(i, j, 14), 2) for i in range(12, 16) for j in range(12, 16)])
+    for _ in range(4):
+        assert not w.tick()['holdEnds']
+    assert w.rigid.state(grasp(w)['body'])['sourceCells'] == 48 - wide
+
+
+def test_blunt_pressure_neither_clears_nor_parts():
+    w = block(coupon(jaws(), tear=.05), p=CENTRE + [0, 0, 1.])
+    w.attach.set_parameters(dict(separationRevision=2))
+    removed = w.grid.removed_sub_samples
+    move(w, 'right', CENTRE - [0, 0, 3.])
+    for _ in range(30):
+        w.tick()
+        assert w.attach.report()['parted'] == 0
+    assert w.soft.exposure('block')['peakTensile'] > .05 and w.grid.removed_sub_samples == removed
+
+
+def test_a_crumb_stays_where_it_lands_until_suction_takes_it():
+    from test_physics_cutting import tube_tool
+    w = native.World(coupon(tube_tool(), gravity=G, density=1040.), hands(right=('tube', CENTRE + [0, 0, 6.], DOWN)))
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.attach.set_parameters(dict(farSamples=20000, separationRevision=2))
+    cell = lambda *at: int(np.ravel_multi_index(at, (28, 28, 24)))
+    kept = 0x33                                        # four sub-samples left hanging in a pit of 3 x 3 x 5 cells
+    for i in range(12, 15):
+        for j in range(12, 15):
+            for k in range(13, 18):
+                w.grid.clear(cell(i, j, k), (1 << 64) - 1 & ~(kept if (i, j, k) == (13, 13, 16) else 0))
+    cut = w.grid.removed_sub_samples
+    w.tick()
+    fell = [(cell(13, 13, 13), 1, 4)]                  # on the floor of the pit
+    assert w.attach.crumbs() == (fell, {}) and not w.attach.detachments()
+    assert w.grid.removed_sub_samples == cut + 4
+    snap, digest = w.snapshot(), w.digest()
+    goal(w, 'place', pose=pose([11.5, 11.5, 12.2]))    # the mouth over it, switched off
+    assert w.attach.crumbs() == (fell, {})
+    goal(w, 'activate')
+    w.tick()
+    assert w.attach.crumbs() == ([], {1: 4})
+    w.restore(snap)
+    assert w.attach.crumbs() == (fell, {}) and w.digest() == digest
 
 
 def device(name, **overrides):

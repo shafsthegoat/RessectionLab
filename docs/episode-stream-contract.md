@@ -706,6 +706,48 @@ reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
 opening for repeated closure. The last sweep's `apertureForceN` is a
 diagnostic. Earlier scenes keep the commanded opening.
 
+`RESECTIONLAB_NATIVE_GRIP=2` declares grip revision 2 on a fresh Sandbox (Grasp
+archive 6; without it 5, unchanged). The jaws hold the material between them
+along their whole length: they close until their inside faces touch it, draw it
+to their middle and stay at that opening, which the `hands` row reports. A
+`grasp` with a pose reaches ahead with the jaws as open as they are, closes
+where the stroke ends or bone, a tool or the hand's limit stops it, and opens
+them again when nothing was between them. A piece whose last attachment goes
+while they hold it becomes a rigid body in that tick, turned as it was held,
+and the grip passes to it. That needs `RESECTIONLAB_NATIVE_SEPARATION=2` too;
+with the grip alone a free piece stays tissue until it is let go, and is a body
+then. Of several pieces the jaws keep the one with most of the material between
+them, or the attached tissue if that has more; the others are bodies as well.
+Held samples that are cut or aspirated away leave the grip, which ends when
+none is left. The jaws draw that body by a damped spring no stronger than
+friction times the clamp, so bone, tissue, tools and other bodies stop it. It
+ends by `GRIP_SLIP` when the load exceeds that. On `release` it falls, and it
+does not touch those jaws until it has left them. Its `rigidBodies` row can
+start turned. An instrument picked up in the jaws stays fixed to them.
+
+`RESECTIONLAB_NATIVE_SEPARATION=2` declares separation revision 2 on a fresh
+Sandbox (Attach archive 5; without it 4, unchanged). Tissue that jaws pull
+past its region's `tensileTearStrain` parts along source-cell faces. The
+material grid keeps the parted faces (archive 4 once there is one) and no
+sub-sample is removed: `materialBoundaryV1`, `removed` and the volume by label
+do not change. A parted face carries no stiffness, tie or bond, so a piece is
+free when its last attachment parts or is cut, and whole cells go with it. The
+grip does not end by `GRIP_TEAR`. Tension then clears nothing except under an
+edge, a dissecting tip or a turning burr.
+
+A component of at most `debrisSamples` (64 sub-samples, 1 mm3) that no jaws
+hold becomes a crumb: its samples leave the grid and lie, counted by label, in
+the source cell where they land along gravity. A driven suction mouth takes
+crumbs within its bore and declared draw, up to its aspiration capacity.
+`world.attach.crumbs()` returns the loose amounts by cell and label and the
+aspirated amounts by label. Crumbs are not published or drawn.
+
+Tissue stops a body where it lies at rest. The pull has drawn the bed up, so a
+piece that comes free in the jaws overlaps the rest place of cells it only
+touches. Those cells do not stop it until it has been clear of them once
+(grid archive 4). Tissue left hanging over the piece still stops it like a
+stiff ledge: the jaws then end by `GRIP_SLIP`.
+
 `nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
 original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects
 the earlier laws for a new world. Under revision 2 Contact 11 bounds the reaction-driven target before the obstacle
