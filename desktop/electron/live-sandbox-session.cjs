@@ -1822,9 +1822,9 @@ async function sandboxSession(ctx) {
       if (recover) {
         const p = await field();
         await mouse('mouseMoved', p.x, p.y);
-        for (let i = 0; i < Math.abs(n) * 4; i++) {
-          await send('dispatchMouseEvent', {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: Math.sign(n) * 27.5});
-          await sleep(42);
+        for (let i = 0; i < Math.abs(n) * 10; i++) {
+          await send('dispatchMouseEvent', {type: 'mouseWheel', x: p.x, y: p.y, deltaX: 0, deltaY: Math.sign(n) * 11});
+          await sleep(65);
         }
         framing += n;
       } else for (let i = 0; i < Math.abs(n); i++) await wheel(Math.sign(n) * 110);
@@ -1838,8 +1838,15 @@ async function sandboxSession(ctx) {
         x: p.x - 280 * f, y: p.y + 70 * f, button: !i || i === 11 ? 'right' : 'none', buttons: i === 11 ? 0 : 2, modifiers: 8, clickCount: !i || i === 11 ? 1 : 0});
       await sleep(45);
     }
+    let powered = false;
+    const refused = async () => /refused|stopped on|cannot advance|not admitted|blocked by/i.test(await words(working));
+    const power = async on => {
+      if (on && await refused()) throw Error('Card refused approach before power');
+      await key('Space', on); powered = on;
+    };
     const tip = () => pose(working), move = async (code, mm) => {
       if (mm < .18) return;
+      if (powered && await refused()) throw Error('Card refused powered advance before turn');
       const before = await tip(), at = await now();
       await holdKey(code, Math.min(mm, 12) * 200); // 5 mm/s nominal, always remeasure after a press
       await sleep(225);
@@ -1848,7 +1855,33 @@ async function sandboxSession(ctx) {
     };
     await mark('start');
     await move('KeyS', 9);
-    let cam = await camera(), centre = await surfaceAt(x, y), point = {x, y};
+    // Anatomy rays exclude instruments and text. Check the composited screen first, including at
+    // ordinary pointed Bring after the tray exchange. Never accept steel, dark occlusion or a tag.
+    const visiblePixel = async (point, name, entry = false) => {
+      const still = await shot('ex-pick-' + name);
+      const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app));
+      const {width, height} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
+      const rgb = (x, y) => {
+        const o = 4 * (Math.round(y * k) * width + Math.round(x * k));
+        return [bits[o + 2], bits[o + 1], bits[o]];
+      };
+      const tissue = ([r,g,b]) => g > 25 && g > .88*r && g < 1.35*r && b < .75*g ||
+        entry && r > 48 && r > 1.08*g && r > 1.10*b;
+      const around = [[0,0],[-.5,0],[.5,0],[0,-.5],[0,.5]];
+      const candidates = [];
+      for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) {
+        const x = Math.round(point.x) + i, y = Math.round(point.y) + j;
+        if (x < 2 || y < 2 || x >= size[0]-2 || y >= height/k-2) continue;
+        const pixels = around.map(([u,v]) => rgb(x+u,y+v));
+        if (pixels.every(tissue)) candidates.push({x,y,pixels,d:Math.hypot(i,j)});
+      }
+      const seen = candidates.sort((a,b) => a.d - b.d)[0];
+      (report.picks ??= []).push({name, image: still.app, requested: point, seen: seen ?? null});
+      if (!seen) throw Error('No uncovered tissue in the drawn frame for ' + name);
+      return {x:seen.x, y:seen.y};
+    };
+    let cam = await camera(), point = await visiblePixel({x,y}, 'entry', true);
+    let centre = await surfaceAt(point.x, point.y);
     if (!centre) throw Error('No visible surface at the pointer');
     const scale = (cam.rect[3] - cam.rect[1]) / 2 / Math.tan(cam.fov * Math.PI / 360) / dot3(sub3(centre, cam.position), cam.forward);
     // The first surface pick stays fixed in the drawing. Recompute the remaining distance after each
@@ -1905,7 +1938,7 @@ async function sandboxSession(ctx) {
         const edge = side[Math.floor(side.length / 6)] % width;
         pixel = best.find(v => v % width >= edge);
       }
-      const p = {x: pixel % width, y: Math.floor(pixel / width)};
+      const p = await visiblePixel({x: pixel % width, y: Math.floor(pixel / width)}, name);
       const hit = await surfaceAt(p.x, p.y);
       if (!hit) throw Error('Visible fragment has no surface pick');
       (report.sightings ??= []).push({name, p, pixels: best.length, hit, image: still.app});
@@ -1953,14 +1986,14 @@ async function sandboxSession(ctx) {
         await mark('approach');
         const laps = Math.ceil(depth / .6);
         for (let lap = 1; lap <= laps; lap++) {
-          await key('Space', true);
+          await power(true);
           try {
             await sleep(550);
             for (const [a, b] of h ? [[-h, h], [h, h], [h, -h], [-h, -h], [-h, h]] : [[0, 0], [0, 0]]) {
               await aim(a, b, lap * depth / laps);
               if (stopN(await card('Right', 'depth')) >= .1) break;
             }
-          } finally { await key('Space', false); }
+          } finally { await power(false); }
           await mark('cut-' + lap);
           if (!/tumou?r/i.test(await effectText("right") ?? "")) break;
         }
@@ -1990,14 +2023,14 @@ async function sandboxSession(ctx) {
           for (let layer = 1; layer <= 22 && await now() - began < 60000; layer++) {
             const path = rows.flatMap((row, i) => i % 2 ? row.slice().reverse() : row);
             if (layer % 2 === 0) path.reverse();
-            await key('Space', true);
+            await power(true);
             try {
               await sleep(350);
               for (const [u, v] of path) {
                 await aim(u, v, depth + .6 * layer);
                 if (stopN(await card('Right', 'depth')) >= .1) break;
               }
-            } finally { await key('Space', false); }
+            } finally { await power(false); }
             await mark('sweep-' + layer);
             const cue = await effectText('right') ?? '';
             if (!/tumou?r/i.test(cue) || /cortex|white matter|vein|dura/i.test(cue)) break;
@@ -2033,7 +2066,7 @@ async function sandboxSession(ctx) {
           await aim(0, 0, -1);
           const last = basal ? (recover ? 6 : 4) : 3;
           for (let lap = 1; lap <= last; lap++) {
-            await key('Space', true);
+            await power(true);
             try {
               await sleep(520);
               // Round a ridge, then try to cross beneath it on the last pass.
@@ -2042,12 +2075,12 @@ async function sandboxSession(ctx) {
                 if (stopN(await card('Right', 'depth')) >= .1) break;
               }
               // From the far end of the green edge, sweep back under the ridge at an angle.
-              if (basal && recover && lap === last && stopN(await card('Right', 'depth')) < .1) {
+              if (basal && recover && lap === last && !await refused() && stopN(await card('Right', 'depth')) < .1) {
                 await key('ShiftLeft', true);
                 try { await holdKey('ArrowRight', 475); } finally { await key('ShiftLeft', false); }
                 await sleep(220); await move('ArrowLeft', span);
               }
-            } finally { await key('Space', false); }
+            } finally { await power(false); }
             await mark('trench-' + lap);
             const cardWords = await effectText('right') ?? '';
             if (!/tumou?r/i.test(cardWords) || (!basal && /cortex|white matter|vein|dura/i.test(cardWords))) break;
@@ -2060,10 +2093,12 @@ async function sandboxSession(ctx) {
           point = {x: Math.round(ridge[0] / k), y: Math.round(ridge[1] / k)};
           report.ridge = point;
         }
+        point = await visiblePixel(point, 'ridge');
         centre = await surfaceAt(point.x, point.y);
         if (!centre) throw Error('No visible surface at the cut edge');
       }
       await trayExchange('right', 'tumor_forceps');
+      point = await visiblePixel(point, 'bring', process.argv.includes('--grip-only'));
       const brought = await bringAt('right', point);
       await mark('bring');
       if (!brought.ok) throw Error(brought.stopped ?? 'Bring failed');
@@ -2098,7 +2133,7 @@ async function sandboxSession(ctx) {
           if (recover) {
             // Pick the exposed base beside the lifted tissue, clear of the right jaw shafts.
             centre = await visiblePiece((await pose('right')).position, 'support-side');
-            point = pixelOf(cam, centre);
+            point = await visiblePixel(pixelOf(cam, centre), 'left-bring');
           }
           const reach = await bringAt('left', point, 30000);
           await mark('support-approach');
@@ -2106,12 +2141,12 @@ async function sandboxSession(ctx) {
           await move('KeyS', 2);
           await aim(0, 0, -1);
           for (let i = 1; i <= 6 && (await pose('right'))?.held; i++) {
-            await key('Space', true);
+            await power(true);
             try {
               await sleep(520); await aim(0, 0, .6 * i);
               if (recover && (await pose('right'))?.held) await aim(i % 2 ? .9 : -.9, 0, .6 * i);
             }
-            finally { await key('Space', false); }
+            finally { await power(false); }
             await mark('support-' + i);
             if (!/tumou?r/i.test(await effectText('left') ?? '')) break;
           }
@@ -2160,7 +2195,7 @@ async function sandboxSession(ctx) {
       }
       await mark('lift');
       for (let i = 0; i < 4; i++) {
-        await move('ArrowRight', recover ? 9 : 10);
+        await move('ArrowRight', recover ? 8.25 : 10);
         if (!(await tip())?.held) throw Error('Grip lost moving across');
       }
       await mark('across');
