@@ -28,9 +28,11 @@ def jaws(**params):
         distalCount=2, minAperture=0., maxAperture=6., defaultAperture=2.), **params)
 
 
-def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, gravity=None, density=None, ledge=False):
+def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, gravity=None, density=None, ledge=False, piece=False):
     labels = np.zeros((28, 28, 24), np.uint16)
     labels[2:26, 2:26, 2:18] = 1
+    if piece:
+        labels[12:16, 12:16, 20:23] = 1  # 4 x 4 x 3 mm in the air, 1 mm from where the rim would start
     if ledge:
         labels[17:26, 2:26, 19:23] = 2  # a rim of bone over one side of the field
     if fold:
@@ -271,8 +273,132 @@ def test_bone_stops_a_held_piece_and_a_weak_clamp_loses_it():
     ends = []
     for _ in range(4):
         ends += w.tick()['holdEnds']
-    assert ends[0]['reason'] == 'GRIP_SLIP'
+    assert ends[0]['reason'] == 'CLAMP_FORCE_LIMIT'           # it is stopped along the closing direction
     assert w.rigid.state(body)['sourceCells'] == 48
+
+
+def free_piece(clamp=1., friction=.5, **scene):
+    """Grip revision 2 holding a free piece of 50 mg by its upper two thirds, the jaws closed along x."""
+    w = native.World(coupon(jaws(gripForceCapN=clamp), friction=friction, density=1040., piece=True, **scene), hands(right=('pair', FREE)))
+    w.grasp.set_grip_revision(2)
+    w.contact.set_parameters(dict(autoRegion=False))
+    cells = [int(np.ravel_multi_index((i, j, k), (28, 28, 24))) for i in range(12, 16) for j in range(12, 16) for k in (20, 21, 22)]
+    w.rigid.make_body_from_cells(7, cells, {1: 1040.}, friction=.5)
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    assert grasp(w)['body'] == 7
+    return w
+
+
+FREE = np.array([12., 12., 18.5])
+
+
+def passed_on(w):
+    """One tick of a free piece in zero gravity: what the jaws gave it by its momentum (N), less what struck it."""
+    before = np.array(w.rigid.state(7)['velocity'])
+    ends = w.tick()['holdEnds']
+    state = w.rigid.state(7)
+    struck = sum((np.array(c['impulseNs']) * (1 if c['a'] == 7 else -1) for c in w.rigid.contacts()['impulses']), np.zeros(3)) * 40.
+    return state['mass'] * (np.array(state['velocity']) - before) * .04 - struck, struck, ends
+
+
+@pytest.mark.parametrize('friction,clamp', [(0., 1.), (.5, 2e-5), (.5, 4e-5), (.2, .01), (1., 1e-5)])
+def test_jaws_give_a_free_piece_no_more_than_their_clamp_and_friction(friction, clamp):
+    w = free_piece(clamp, friction)
+    move(w, 'right', FREE + [2., 3., 2.])                    # along the closing direction and across it at once
+    largest = np.zeros(2)
+    for _ in range(16):
+        held = grasp(w)
+        force, _, ends = passed_on(w)
+        largest = np.maximum(largest, [abs(force[0]), np.hypot(*force[1:])])
+        if ends:
+            break
+        np.testing.assert_allclose(grasp(w)['reactionN'], -force, atol=1e-9 + 1e-6 * clamp)
+    assert largest[0] <= clamp * (1. + 1e-9) and largest[1] <= friction * clamp * (1. + 1e-9)
+    if friction == 0.:
+        assert largest[1] < 1e-15 and ends[0]['reason'] == 'GRIP_SLIP'       # they slide off it
+        np.testing.assert_allclose(w.rigid.state(7)['position'][1:], [12., 19.5], atol=1e-9)
+    if 0. < friction * clamp <= 2e-5:
+        assert largest[1] > .9 * friction * clamp        # and where more is asked, they give that
+
+
+def test_a_piece_that_is_stopped_is_lost_at_its_clamp_and_not_beside_it():
+    held, stretched = [], []
+    for clamp in (.01, .02, .025, .03125, .04, .05, .06, .07, .1):
+        w = free_piece(clamp, ledge=True)
+        move(w, 'right', FREE + [5., 0., 0.])
+        ends = []
+        for _ in range(60):
+            force, struck, ended = passed_on(w)
+            ends += ended
+            assert abs(force[0]) <= clamp * (1. + 1e-9) and abs(struck[0]) <= clamp * 1.02 + 2.1 * w.rigid.state(7)['mass'] * 15. * .04
+            if ends:
+                break
+            np.testing.assert_allclose(grasp(w)['reactionN'], -force, atol=1e-9 + 1e-6 * clamp)    # the hand reads what is passed on
+        assert [e['reason'] for e in ends] in ([], ['CLAMP_FORCE_LIMIT'])
+        held.append(not ends)
+        g = grasp(w)
+        if g['holding']:
+            stretched.append(g['stiffnessNPerMm'] * g['lagMm'])
+            assert stretched[-1] <= clamp and -g['reactionN'][0] == pytest.approx(stretched[-1], rel=.02)
+    assert held == sorted(held) and False in held and True in held          # every weaker clamp loses it, every stronger one holds
+
+
+@pytest.mark.parametrize('friction,clamp,way', [
+    (0., 1., (0., 3., 0.)), (.5, .004, (0., 3., 0.)), (.5, .006, (.5, 3., 1.)), (.2, .02, (-.5, 3., 1.)), (.5, 1e-4, (3., 0., 0.))])
+def test_jaws_give_attached_tissue_no_more_than_their_clamp_and_friction(friction, clamp, way):
+    w = strip(clamp, friction)
+    move(w, 'right', TONGUE + way, speed=10.)
+    largest, ends = np.zeros(2), []
+    for tick in range(60):
+        if tick == 1:
+            snap = w.snapshot()                  # in the middle of a slide
+        ends += w.tick()['holdEnds']
+        g, root = grasp(w), np.array(w.soft.report('strip')['dirichlet'][501])
+        # What the fixed root bears is what the jaws gave, but for the little that the strip's own mass takes.
+        largest = np.maximum(largest, [abs(root[0]), np.hypot(*root[1:])])
+        assert abs(g['reactionN'][0]) <= clamp * (1. + 1e-6) and np.hypot(*g['reactionN'][1:]) <= friction * clamp * (1. + 1e-6) + 1e-12
+        assert abs(g['momentNmm'][0]) <= friction * clamp * 1.2 + 1e-12 and np.hypot(*g['momentNmm'][1:]) <= clamp * 1.2
+        if ends:
+            break
+    digest = w.digest()
+    print(friction, clamp, way, largest, ends, tick, g)
+    assert largest[0] <= 1.02 * clamp + 1e-6 and .9 * friction * clamp * (way[0] < 3.) <= largest[1] <= 1.02 * friction * clamp + 1e-6
+    assert [e['reason'] for e in ends] == ['CLAMP_FORCE_LIMIT' if way[0] == 3. else 'GRIP_SLIP']
+    w.restore(snap)
+    for _ in range(tick):
+        w.tick()
+    assert w.digest() == digest
+
+
+TONGUE = np.array([12., 12., 10.5])
+
+
+def strip(clamp, friction):
+    """A tongue of tissue 8 mm long, 2 wide and 3 high on a fixed root, jaws closed on its sides near the free end."""
+    labels = np.zeros((26, 26, 20), np.uint16)
+    labels[2:24, 2:8, 2:14] = 1
+    labels[13:15, 8:16, 11:14] = 1
+    affine = np.eye(4)
+    affine[:3, 3] = -1.5
+    material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
+                    piaCells=np.zeros(0, np.int64), piaValues=np.zeros((0, 64), np.int8),
+                    startEmptied=np.zeros(0, np.int64), startCells=np.zeros(0, np.int64),
+                    startMasks=np.zeros(0, np.uint64), startRemovedByLabel={})
+    soft = dict(regions=[dict(name='strip', labels=[1], youngPa=[3000.], poissonRatio=.45, prony=[], cellsPerElement=1,
+                              slidingLabels=[], tensileTearStrain=0.)])
+    scene = native.Scene(labels, affine, [dict(id=1, material='coupon', gripFriction=friction, densityKgPerM3=1040.)],
+                         [jaws(gripForceCapN=clamp)], material, soft, None)
+    w = native.World(scene, hands(right=('pair', TONGUE)))
+    w.grasp.set_grip_revision(2)
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.soft.declare('strip', [12., 8., 11.], [5., 8., 4.])
+    w.soft.set_dirichlet('strip', 501, (12., 3., 11.), (5., .1, 3.), (0., 0., 0.), 7)
+    goal(w, 'activate', parameters={'jawOpeningMm': 4.})
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    for _ in range(12):
+        w.tick()
+    assert grasp(w)['samples'] > 60
+    return w
 
 
 def test_a_released_piece_falls_strikes_and_rests():

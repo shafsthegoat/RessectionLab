@@ -130,6 +130,62 @@ void finish(Hand& hand, Outcome& outcome, const std::string& reason) {
         reason.empty() ? GoalStatus::Done : GoalStatus::Refused, outcome.reasonCode);
 }
 
+// The line between two jaws from their roots to their tips (it does not depend on their opening) and the reach of their faces
+// from it, in the tool's frame.
+struct Faces {
+    Vec3 root, run;
+    double radius = 0.;
+    bool cover(Vec3 x, Vec3 axis) const {
+        const double t = any_nonzero(run) ? std::clamp(dot(x-root, run)/dot(run, run), 0., 1.) : 1.;
+        const auto off = x-(root+t*run);
+        return norm(off-dot(off, axis)*axis) <= radius+1e-9;
+    }
+};
+
+Faces faces_of(const ToolShape& shape) {
+    const ToolPart* jaws[2]{};
+    int n = 0;
+    for (const auto& part : shape.parts) if (tool_flag(part.form) == ToolFlag::Jaw && n < 2) jaws[n++] = &part;
+    if (n < 2) return {};
+    const auto &a = *jaws[0], &b = *jaws[1];
+    const double wide = shape.maxAperture;
+    const Vec3 root = .5*(a.a0+wide*a.a1+b.a0+wide*b.a1), tip = .5*(a.b0+wide*a.b1+b.b0+wide*b.b1);
+    return {root, tip-root, std::min(a.radius, b.radius)};
+}
+
+// The held patch in the tool's frame: its middle, and the mean distance and mean square distance from there across the closing
+// direction.
+struct Patch { Vec3 at; double arm = 0., square = 0.; };
+
+Patch patch_of(const Grip& g) {
+    Patch out;
+    if (g.points.empty()) return out;
+    const double part = 1./g.points.size();
+    for (const auto& p : g.points) out.at = out.at + part*p.local;
+    for (const auto& p : g.points) {
+        const auto r = p.local-out.at;
+        const auto across = r-dot(r, g.axis)*g.axis;
+        out.arm += part*norm(across);
+        out.square += part*dot(across, across);
+    }
+    return out;
+}
+
+// What the jaws can pass on. Along the closing direction: their clamping force. Across it: friction on it, of one face alone, for
+// a pull along the closing direction can unload the other. About it: the friction couple of an even pressure, less what the
+// shear of the last step uses (the friction limit surface as an ellipse, Howe and Cutkosky 1996). Tilting: the pressure moved
+// to the mean radius of the patch.
+HoldLimit limit_of(const Grip& g, const Patch& patch) {
+    const double shear = g.friction*g.clamp, used = shear > 0. ? std::min(1., g.tangential/shear) : 1.;
+    HoldLimit out;
+    out.axis = g.axis;
+    out.along = g.clamp;
+    out.across = shear;
+    out.twist = shear*patch.arm*std::sqrt(1.-used*used);
+    out.tilt = g.clamp*patch.arm;
+    return out;
+}
+
 }  // namespace
 
 void Grasp::before_hands(World& world, double) {
@@ -434,6 +490,30 @@ void Grasp::keep(World& world, int slot, const std::function<bool(const GripPoin
     if (!g.points.empty()) weakest(g, *world.find<MaterialGrid>());
 }
 
+// The jaws go ``back`` on a body or on fixed anatomy (RAS mm) and turn on it about ``at`` (rad).
+void Grasp::slide(World& world, int slot, Vec3 back, Vec3 turn, Vec3 at) {
+    auto& g = grips_[slot];
+    if (!any_nonzero(back) && !any_nonzero(turn)) return;
+    const auto pose = world.tool_pose(slot);
+    const auto to = inverse(unit(pose.quaternion));
+    const auto by = rotate(to, back), about = local(pose, at);
+    const auto angle = rotate(to, turn);
+    const auto turned = any_nonzero(angle) ? unit(Quat{-.5*angle.x, -.5*angle.y, -.5*angle.z, 1.}) : Quat{};
+    const auto moved = [&](Vec3 x) { return about+rotate(turned, x-about)-by; };
+    for (auto& p : g.points) if (p.region < 0) p.local = moved(p.local);
+    if (g.body) g.relative = {moved(g.relative.position), unit(qmul(turned, g.relative.quaternion))};
+    g.slid = norm(back);
+    faces(world, slot);
+}
+
+// Out of the jaws' faces a sample is no longer held.
+void Grasp::faces(World& world, int slot) {
+    const auto& g = grips_[slot];
+    const auto jaws = faces_of(world.tool_shape(slot));
+    const auto ours = [&](const GripPoint& p) { return jaws.cover(p.local, g.axis); };
+    if (!std::all_of(g.points.begin(), g.points.end(), ours)) keep(world, slot, ours);
+}
+
 void Grasp::hand_over(World& world, std::uint32_t id, std::array<bool, 2> takes) {
     const auto& grid = *world.find<MaterialGrid>();
     const auto& body = world.find<Rigid>()->body(id);
@@ -508,7 +588,8 @@ void Grasp::constrain(World& world, int slot, double dt) {
     auto& g = grips_[slot];
     const auto pose = world.tool_pose(slot);
     const auto& grid = *world.find<MaterialGrid>();
-    g.reaction = {};
+    g.reaction = g.demand = g.moment = {};
+    g.slid = 0.;
     const auto ours = [&](const GripPoint& p) { return grid.occupied(p.cell, p.sub) && grid.owner(p.cell) == g.body; };
     const auto left = std::count_if(g.points.begin(), g.points.end(), ours);
     if (left < std::ptrdiff_t(g.points.size())) {
@@ -523,21 +604,25 @@ void Grasp::constrain(World& world, int slot, double dt) {
         const auto& b = rigid.body(g.body);
         const Pose target{global(pose, g.relative.position), unit(qmul(pose.quaternion, g.relative.quaternion))};
         if (revision_ >= 6 && b.instrument.empty()) {
-            // The patch of the jaws on the body: its middle is where they pull, its size their arm against turning.
-            Vec3 at;
-            for (const auto& p : g.points) at = at + (1./g.points.size())*p.local;
-            double arm = 0.;
-            for (const auto& p : g.points) arm = std::max(arm, norm(p.local-at));
+            const auto patch = patch_of(g);
             const auto* scene = world.scene().soft();
-            // Any deformable sample between the jaws gives way before the bone beside it.
+            // Any deformable sample between the jaws gives way before the rigid ones beside it.
             const bool soft = scene && std::any_of(g.points.begin(), g.points.end(), [&](const auto& p) {
                 return std::any_of(scene->regions.begin(), scene->regions.end(), [&](const auto& r) {
                     return std::binary_search(r.labels.begin(), r.labels.end(), grid.label(p.cell));
                 });
             });
             const auto hand = coupling_of(world.scene().instrument(g.instrument));
-            rigid.drive(g.body, slot, {g.relative, at, soft ? g.stiffness : hand.stiffness,
-                                       soft ? g.stiffness*arm*arm : hand.rotStiffness, g.clamp, g.friction*g.clamp*arm, {}});
+            GripDrive drive;
+            drive.relative = g.relative;
+            drive.at = patch.at;
+            drive.axis = g.axis;
+            drive.stiffness = soft ? g.stiffness : hand.stiffness;
+            drive.torsion = soft ? g.stiffness*patch.square : hand.rotStiffness;
+            const auto limit = limit_of(g, patch);
+            drive.force = {limit.along, limit.across};
+            drive.torque = {limit.twist, limit.tilt};
+            rigid.drive(g.body, slot, drive);
             return;
         }
         const Vec3 velocity = (1./dt)*(target.position-b.pose.position);
@@ -546,11 +631,30 @@ void Grasp::constrain(World& world, int slot, double dt) {
         return;
     }
     const double stiffness = g.stiffness / g.points.size();
+    // Jaws pass on no more than their limits. Each region solves its own part of the patch and gets that part of them. Fixed
+    // anatomy does not move: there the springs are cut here.
+    const bool limited = whole_jaw() && g.kind == "jaw";
+    if (limited) {
+        const auto patch = patch_of(g);
+        const auto whole = limit_of(g, patch);
+        std::map<int, std::size_t> share;
+        for (const auto& p : g.points) ++share[p.region];
+        for (const auto& [region, n] : share) {
+            const double part = double(n)/g.points.size();
+            const HoldLimit limit{rotate(unit(pose.quaternion), g.axis), part*whole.along, part*whole.across, part*whole.twist, part*whole.tilt};
+            if (region >= 0) { world.find<Soft>()->set_hold_limit(region, slot, limit); continue; }
+            Vec3 asked;
+            for (const auto& p : g.points) if (p.region < 0) asked = asked + stiffness*(global(pose, p.local)-grid.sample_centre(p.cell, p.sub));
+            const auto borne = GripLimit{limit.along, limit.across}.cut(asked, limit.axis, 1.);
+            g.demand = g.demand-asked;
+            if (any_nonzero(asked-borne)) slide(world, slot, (1./(stiffness*n))*(asked-borne), {}, global(pose, patch.at));
+        }
+    }
     for (std::size_t i = 0; i < g.points.size(); ++i) {
         const auto& p = g.points[i];
         const auto rest = grid.sample_centre(p.cell, p.sub), target = global(pose, p.local);
         if (p.region < 0) g.reaction = g.reaction + stiffness*(rest-target);
-        else world.find<Soft>()->set_hold(p.region, {spring(slot, i), rest, target, stiffness});
+        else world.find<Soft>()->set_hold(p.region, {spring(slot, i), rest, target, stiffness, limited ? slot : -1});
     }
 }
 
@@ -1148,7 +1252,24 @@ void Grasp::after_families(World& world, double) {
         auto& g = grips_[slot];
         if (leaving_[slot] && !world.find<Rigid>()->touches_tool(slot, leaving_[slot])) leaving_[slot] = 0;
         if (!g.holding()) continue;
-        if (const auto* drive = g.body ? world.find<Rigid>()->driven(g.body, slot) : nullptr) g.reaction = drive->onToolN;
+        const auto* drive = g.body ? world.find<Rigid>()->driven(g.body, slot) : nullptr;
+        if (drive) {
+            g.reaction = drive->onToolN;
+            g.moment = drive->onToolNmm;
+            // What the lag asks for beyond the limits the jaws do not hold: they slide on the piece until it asks for no more.
+            const auto axis = rotate(unit(world.tool_pose(slot).quaternion), g.axis);
+            const auto pull = drive->stiffness*drive->lagMm, turn = drive->torsion*drive->lagRad;
+            const auto held = drive->force.cut(pull, axis, 1.), turned = drive->torque.cut(turn, axis, 1.);
+            g.demand = -1.*pull;
+            g.lag = norm(drive->lagMm);
+            const auto back = (1./drive->stiffness)*(pull-held);
+            slide(world, slot, back-dot(back, axis)*axis, drive->torsion > 0. ? (1./drive->torsion)*(turn-turned) : Vec3{},
+                  global(world.tool_pose(slot), drive->at));
+        }
+        const auto pose = world.tool_pose(slot);
+        const auto middle = global(pose, patch_of(g).at);
+        const auto axis = rotate(unit(pose.quaternion), g.axis);
+        bool slides = false;
         g.strain = 0.;
         bool torn = false;
         if (soft) for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
@@ -1160,7 +1281,21 @@ void Grasp::after_families(World& world, double) {
             for (auto gid : elements) loaded_.emplace(r, gid);
             for (const auto& f : soft->report(r).holds) {
                 if (f.id > spring(slot, 0) || f.id < spring(slot, g.points.size()-1)) continue;
-                if ((-1-f.id)%2 == slot) g.reaction = g.reaction - f.force;
+                if ((-1-f.id)%2 != slot) continue;
+                g.reaction = g.reaction - f.force;
+                if (!whole_jaw()) continue;
+                const auto arm = global(pose, g.points[(-1-slot-f.id)/2].local)-middle;
+                g.moment = g.moment - cross(arm-dot(arm, axis)*axis, f.force);
+            }
+            if (whole_jaw() && g.kind == "jaw") for (const auto& way : soft->report(r).slides) if (way.limit == slot) {
+                g.demand = g.demand-way.force;
+                for (const auto& [id, back] : way.back) {   // along the closing direction the jaws press it back
+                    const auto across = back-dot(back, axis)*axis;
+                    auto& p = g.points[(-1-slot-id)/2].local;
+                    p = p-rotate(inverse(unit(pose.quaternion)), across);
+                    g.slid = std::max(g.slid, norm(across));
+                    slides = true;
+                }
             }
             if (g.kind == "jaw" && contact && soft->has_mobile(r)) {
                 // Internal squeeze cancels in the net grip load. Do not count a
@@ -1187,7 +1322,7 @@ void Grasp::after_families(World& world, double) {
                 torn |= e.tensile > in.tensileTearStrain;
             }
         }
-        const auto axis = rotate(unit(world.tool_pose(slot).quaternion), g.axis);
+        if (slides) faces(world, slot);
         const double normal = dot(axis, g.reaction);
         g.tangential = norm(g.reaction - normal*axis);
         std::string reason;
@@ -1197,6 +1332,12 @@ void Grasp::after_families(World& world, double) {
             reason = "GRIP_TEAR";
         } else if (g.kind == "suction") {
             if (norm(g.reaction) > g.vacuumLimit) reason = "SEAL_BROKEN";
+        } else if (whole_jaw() && !(g.body && !drive && !world.find<Rigid>()->body(g.body).instrument.empty())) {
+            // What the jaws passed on is within their limits. They have lost hold when they have slid off, or when their
+            // stretch asks more along the closing direction than keeps them shut.
+            if (!g.body) g.lag = norm(g.reaction)/g.stiffness;
+            if (g.points.empty()) reason = "GRIP_SLIP";
+            else if (std::fabs(dot(axis, g.demand)) > g.clamp) reason = "CLAMP_FORCE_LIMIT";
         } else if (g.tangential > g.friction*g.clamp) reason = "GRIP_SLIP";
         else if (std::fabs(normal) > g.clamp) reason = "CLAMP_FORCE_LIMIT";
         if (!reason.empty()) {

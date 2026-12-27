@@ -302,14 +302,52 @@ bool dynamic(const RigidBody& b) { return b.motion == Motion::Dynamic; }
 Vec3 speed(const RigidBody& b, Vec3 point) {
     return b.velocity + cross(b.omega(),point-b.pose.position);
 }
+using V6 = std::array<double,6>;   // velocity and spin, or impulse and moment
+using M6 = std::array<double,36>;
+V6 plus(V6 x, Vec3 a, Vec3 b) { return {x[0]+a.x,x[1]+a.y,x[2]+a.z,x[3]+b.x,x[4]+b.y,x[5]+b.z}; }
+V6 times(const M6& m, const V6& x) {
+    V6 y{};
+    for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) y[i] += m[6*i+j]*x[j];
+    return y;
+}
+void column(M6& m, int c, Vec3 a, Vec3 b) {
+    const double x[] = {a.x,a.y,a.z,b.x,b.y,b.z};
+    for (int i = 0; i < 6; ++i) m[6*i+c] += x[i];
+}
+// Of a symmetric positive matrix, by Gauss-Jordan elimination on its diagonal.
+M6 inverted(M6 m) {
+    for (int k = 0; k < 6; ++k) {
+        const double p = 1./m[7*k];
+        m[7*k] = 1.;
+        for (int j = 0; j < 6; ++j) m[6*k+j] *= p;
+        for (int i = 0; i < 6; ++i) if (i != k) {
+            const double f = m[6*i+k];
+            m[6*i+k] = 0.;
+            for (int j = 0; j < 6; ++j) m[6*i+j] -= f*m[6*k+j];
+        }
+    }
+    return m;
+}
+Vec3 along(const std::array<double,2>& s, Vec3 n, Vec3 v) { return s[1]*v+((s[0]-s[1])*dot(n,v))*n; }
+
 Vec3 response(const RigidBody& b, Vec3 point, Vec3 impulse) {
     if (!dynamic(b)) return {};
     const auto r = point-b.pose.position;
+    if (b.held) {
+        const auto u = times(*b.held,plus({},impulse,cross(r,impulse)));
+        return Vec3{u[0],u[1],u[2]}+cross(Vec3{u[3],u[4],u[5]},r);
+    }
     return (1./b.mass)*impulse + cross(b.apply_inverse(cross(r,impulse)),r);
 }
 void apply(RigidBody& b, Vec3 point, Vec3 impulse) {
     if (!dynamic(b)) return;
     b.asleep = false;
+    if (b.held) {
+        const auto u = times(*b.held,plus({},impulse,cross(point-b.pose.position,impulse)));
+        b.velocity = b.velocity+Vec3{u[0],u[1],u[2]};
+        b.set_omega(b.omega()+Vec3{u[3],u[4],u[5]});
+        return;
+    }
     b.velocity = b.velocity + (1./b.mass)*impulse;
     b.momentum = b.momentum + cross(point-b.pose.position,impulse);
 }
@@ -420,6 +458,45 @@ void RigidBody::set_omega(Vec3 v) {
 }
 double RigidBody::kinetic_j() const {
     return .5e-6*(mass*dot(velocity, velocity) + dot(momentum, omega()));
+}
+
+Vec3 GripLimit::cut(Vec3 v, Vec3 n, double scale) const {
+    const double a = dot(v,n);
+    const Vec3 t = v-a*n;
+    const double m = norm(t);
+    if (std::abs(a) <= scale*along && m <= scale*across) return v;
+    return std::clamp(a,-scale*along,scale*along)*n+(m > scale*across ? scale*across/m : 1.)*t;
+}
+// Does the impulse ``j`` less ``s`` times ``v`` pass a limit? Then that part of it is the limit, whatever the velocity.
+bool GripLimit::settle(Vec3& j, std::array<double,2>& s, Vec3 n, Vec3 v, double scale) const {
+    const Vec3 at = j-physics::along(s,n,v);
+    const double a = dot(at,n), m = norm(at-a*n);
+    const bool one = s[0] > 0. && std::abs(a) > scale*along, two = s[1] > 0. && m > scale*across;
+    if (!one && !two) return false;
+    const auto limit = cut(at,n,scale);
+    const double whole = one ? dot(limit,n) : dot(j,n);
+    j = whole*n+(two ? limit-dot(limit,n)*n : j-dot(j,n)*n);
+    if (one) s[0] = 0.;
+    if (two) s[1] = 0.;
+    return true;
+}
+// Something that stops the body adds ``s`` times ``v`` to the impulse ``j``: as much of ``s`` as keeps the sum in the limits.
+void GripLimit::room(Vec3 j, std::array<double,2>& s, Vec3 n, Vec3 v, double scale) const {
+    const auto part = [](Vec3 x, Vec3 y, double cap) {
+        const double yy = dot(y,y), xy = dot(x,y), spare = std::max(0.,cap*cap-dot(x,x));
+        return yy+2.*xy <= spare ? 1. : std::clamp((std::sqrt(xy*xy+yy*spare)-xy)/yy,0.,1.);
+    };
+    const Vec3 a = dot(j,n)*n, b = dot(v,n)*n;
+    s[0] *= part(a,s[0]*b,scale*along);
+    s[1] *= part(j-a,s[1]*(v-b),scale*across);
+}
+// From the patch where it is to where the jaws have it, and the turn from the body's attitude to theirs.
+Vec3 GripDrive::lag(const RigidBody& b) const {
+    const auto on = rotate(conjugate(unit(relative.quaternion)),at-relative.position);
+    return goal.position+rotate(goal.quaternion,at)-(b.pose.position+rotate(b.pose.quaternion,on));
+}
+Vec3 GripDrive::twist(const RigidBody& b) const {
+    return logarithm(qmul(unit(qmul(goal.quaternion,relative.quaternion)),conjugate(b.pose.quaternion)));
 }
 
 MassProperties solid_mass_properties(const std::vector<Solid>& parts, const std::vector<double>& densities) {
@@ -946,7 +1023,7 @@ void Rigid::target(std::uint32_t id, Pose p) {
 
 void Rigid::drive(std::uint32_t id, int slot, const GripDrive& grip) {
     auto& b = bodies_.at(id);
-    require(b.motion == Motion::Dynamic && grip.stiffness > 0. && grip.torsion >= 0. && grip.forceN > 0., "grip");
+    require(b.motion == Motion::Dynamic && grip.stiffness > 0. && grip.torsion >= 0. && grip.force.along > 0., "grip");
     b.asleep = false;
     b.quietSeconds = 0.;
     drives_[{id,slot}] = grip;
@@ -995,42 +1072,107 @@ bool Rigid::touches_tool(int slot, std::uint32_t id) const {
 // One substep of a grip, ``from`` to ``to`` (fractions of the tick) on the tool's way. Backward Euler, first for the
 // turning spring about the centre, then for the spring at the patch: J = h k (e - h v') + h c (w - v'), v' = v + K J.
 // ``load``: after the collisions, the spring's force where they left the body.
-void Rigid::pull(int slot, GripDrive& grip, RigidBody& b, double from, double to, double dt, bool load) {
-    const auto& hand = world_.hands().hand[slot];
-    const auto end = world_.tool_pose(slot);
-    const auto start = start_[slot].instrument == hand.instrument ? start_[slot].pose : end;
-    const auto turn = logarithm(qmul(end.quaternion,conjugate(start.quaternion)));
-    const auto tool = [&](double t) -> Pose {
-        return {start.position+t*(end.position-start.position), unit(qmul(exponential(t*turn),start.quaternion))};
-    };
-    const auto limited = [](Vec3 v, double cap) { return norm(v) > cap ? cap*unit(v) : v; };
-    // (1 + s K) x = rhs, K a symmetric response.
-    const auto solve = [](double s, auto&& respond, Vec3 rhs) {
-        const auto a = Vec3{1,0,0}+s*respond(Vec3{1,0,0}), u = Vec3{0,1,0}+s*respond(Vec3{0,1,0}),
-                   c = Vec3{0,0,1}+s*respond(Vec3{0,0,1});
-        return (1./dot(a,cross(u,c)))*Vec3{dot(rhs,cross(u,c)),dot(a,cross(rhs,c)),dot(a,cross(u,rhs))};
-    };
-    const auto goal = tool(to), was = tool(from);
-    const double h = (to-from)*dt, k = 1000.*grip.stiffness;         // kg/s²
-    if (!load) {
-        const auto angle = logarithm(qmul(unit(qmul(goal.quaternion,grip.relative.quaternion)),conjugate(b.pose.quaternion)));
-        const double kt = 1000.*grip.torsion, largest = .5*(b.inertia[0].x+b.inertia[1].y+b.inertia[2].z);
-        const double ct = 2.*std::sqrt(kt*largest), s = h*(h*kt+ct);
-        const auto L = solve(s,[&](Vec3 v) { return b.apply_inverse(v); },(h*kt)*angle+(h*ct/dt)*turn-s*b.omega());
-        b.momentum = b.momentum+limited(L,1000.*grip.torqueNmm*h);
+// By backward Euler the impulse of a spring and damper is what it would be with the body still, less ``s`` times the
+// velocity of its patch (``turning`` and the spin likewise). A part of it beyond the limits of the jaws is cut to them and
+// follows the velocity no longer. What is left of ``s`` is inertia to whatever strikes the body (RigidBody::held): what stops
+// it bears the load that the jaws press it on with. ``s`` is then no more than takes that load to the limits.
+void Rigid::pull(RigidBody& b, double from, double to, double dt) {
+    const double h = (to-from)*dt;
+    const bool still = frozen_.count(b.id) != 0;
+    const auto first = drives_.lower_bound({b.id,LEFT}), last = drives_.upper_bound({b.id,RIGHT});
+    const auto q = b.pose.quaternion;
+    M6 own{};
+    for (int c = 0; c < 3; ++c) {
+        const Vec3 e{double(c == 0),double(c == 1),double(c == 2)};
+        column(own,c,b.mass*e,{});
+        column(own,3+c,{},rotate(q,mul(b.inertia,rotate(conjugate(q),e))));
     }
-    const auto patch = rotate(conjugate(unit(grip.relative.quaternion)),grip.at-grip.relative.position);
-    const auto p = b.pose.position+rotate(b.pose.quaternion,patch);
-    const auto way = goal.position+rotate(goal.quaternion,grip.at);
-    const auto pace = (1./h)*(way-(was.position+rotate(was.quaternion,grip.at)));
-    const auto v = speed(b,p);
-    const double c = 2.*std::sqrt(k*b.mass), cap = 1000.*grip.forceN;
-    if (load) {
-        grip.onToolN = grip.onToolN-(.001*(to-from))*limited(k*(way-p)+c*(pace-v),cap);
-        return;
+    for (auto it = first; it != last; ++it) {
+        auto& g = it->second;
+        const auto slot = it->first.second;
+        const auto& hand = world_.hands().hand[slot];
+        const auto end = world_.tool_pose(slot);
+        const auto start = start_[slot].instrument == hand.instrument ? start_[slot].pose : end;
+        const auto turn = logarithm(qmul(end.quaternion,conjugate(start.quaternion)));
+        const auto tool = [&](double t) -> Pose {
+            return {start.position+t*(end.position-start.position), unit(qmul(exponential(t*turn),start.quaternion))};
+        };
+        const auto was = tool(from);
+        g.goal = tool(to);
+        g.closing = rotate(g.goal.quaternion,g.axis);
+        g.arm = rotate(q,rotate(conjugate(unit(g.relative.quaternion)),g.at-g.relative.position));
+        g.pace = (1./h)*(g.goal.position+rotate(g.goal.quaternion,g.at)-(was.position+rotate(was.quaternion,g.at)));
+        const double k = 1000.*g.stiffness, kt = 1000.*g.torsion, largest = .5*(b.inertia[0].x+b.inertia[1].y+b.inertia[2].z);
+        g.damping = 2.*std::sqrt(k*b.mass);
+        const double c = 2.*std::sqrt(kt*largest);
+        const auto pull = g.force.cut((h*k)*g.lag(b)+(h*g.damping)*g.pace,g.closing,1000.*h);
+        const auto wrench = g.torque.cut((h*kt)*g.twist(b)+(h*c/dt)*turn,g.closing,1000.*h);
+        g.impulse = still ? pull : (h*k)*g.lag(b)+(h*g.damping)*g.pace;
+        g.moment = still ? wrench : (h*kt)*g.twist(b)+(h*c/dt)*turn;
+        g.s.fill(still ? 0. : h*(h*k+g.damping));
+        g.turning.fill(still ? 0. : h*(h*kt+c));
     }
-    const double s = h*(h*k+c);
-    apply(b,p,limited(solve(s,[&](Vec3 i) { return response(b,p,i); },(h*k)*(way-p)+(h*c)*pace-s*v),cap*h));
+    if (still) return;   // the budget stopped it for the rest of the tick
+    const auto grips = [&](bool impulses, V6* rhs) {
+        auto all = own;
+        for (auto it = first; it != last; ++it) {
+            const auto& g = it->second;
+            for (int c = 0; c < 6; ++c) {
+                const Vec3 e{double(c%3 == 0),double(c%3 == 1),double(c%3 == 2)};
+                const auto j = along(g.s,g.closing,c < 3 ? e : cross(e,g.arm));
+                column(all,c,j,cross(g.arm,j)+(c < 3 ? Vec3{} : along(g.turning,g.closing,e)));
+            }
+            if (impulses) *rhs = plus(*rhs,g.impulse,cross(g.arm,g.impulse)+g.moment);
+        }
+        return inverted(all);
+    };
+    const auto before = times(own,plus({},b.velocity,b.omega()));
+    Vec3 v, w;
+    for (bool cut = true; cut;) {
+        cut = false;
+        auto rhs = before;
+        const auto inverse = grips(true,&rhs);
+        const auto u = times(inverse,rhs);
+        v = {u[0],u[1],u[2]}, w = {u[3],u[4],u[5]};
+        for (auto it = first; it != last; ++it) {
+            auto& g = it->second;
+            cut |= g.force.settle(g.impulse,g.s,g.closing,v+cross(w,g.arm),1000.*h);
+            cut |= g.torque.settle(g.moment,g.turning,g.closing,w,1000.*h);
+        }
+    }
+    b.velocity = v;
+    b.set_omega(w);
+    for (auto it = first; it != last; ++it) {
+        auto& g = it->second;
+        g.speed = v+cross(w,g.arm), g.spin = w;
+        g.impulse = g.impulse-along(g.s,g.closing,g.speed), g.moment = g.moment-along(g.turning,g.closing,w);
+        g.force.room(g.impulse,g.s,g.closing,g.speed,1000.*h);
+        g.torque.room(g.moment,g.turning,g.closing,w,1000.*h);
+    }
+    b.held = grips(false,nullptr);
+}
+
+// After a substep's contacts: what each grip has passed on. What a contact has pressed into it beyond its limits the jaws do
+// not bear: the body keeps that part of the velocity.
+void Rigid::settle(RigidBody& b, double dt, double h) {
+    b.held.reset();
+    const auto w = b.omega();
+    Vec3 linear, angular;
+    for (auto it = drives_.lower_bound({b.id,LEFT}); it != drives_.end() && it->first.first == b.id; ++it) {
+        auto& g = it->second;
+        const auto v = b.velocity+cross(w,g.arm);
+        const auto j = g.impulse-along(g.s,g.closing,v-g.speed), m = g.moment-along(g.turning,g.closing,w-g.spin);
+        const auto borne = g.force.cut(j,g.closing,1000.*h), turned = g.torque.cut(m,g.closing,1000.*h);
+        linear = linear+(borne-j);
+        angular = angular+cross(g.arm,borne-j)+(turned-m);
+        g.onToolN = g.onToolN-(.001/dt)*borne;
+        g.onToolNmm = g.onToolNmm-(.001/dt)*turned;
+        g.lagMm = g.lag(b);
+        g.lagRad = g.twist(b);
+    }
+    if (!any_nonzero(linear) && !any_nonzero(angular)) return;
+    b.velocity = b.velocity+(1./b.mass)*linear;
+    b.momentum = b.momentum+angular;
 }
 
 void Rigid::add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent,
@@ -1943,17 +2085,13 @@ void Rigid::after_hands(World& world, double dt) {
             if (!loaded_.count(id)) kick(b,world.gravity(),held(id) ? h : .5*h);
             else if (!i) kick(b,world.gravity(),dt);
         }
-        const auto grips = [&](bool load) {
-            for (auto& [key,grip] : drives_) if (load || !frozen_.count(key.first))
-                pull(key.second,grip,bodies_.at(key.first),double(i)/steps_,double(i+1)/steps_,dt,load);
-        };
-        grips(false);
+        for (auto& [id,b] : bodies_) if (held(id)) pull(b,double(i)/steps_,double(i+1)/steps_,dt);
         constrain(.5*h,i == 0);
         collide(h);
         for (auto& [id,b] : bodies_) if (!frozen_.count(id) && !loaded_.count(id) && !held(id)) kick(b,world.gravity(),.5*h);
         constrain(.5*h);
         collide(0.);
-        grips(true);
+        for (auto& [id,b] : bodies_) if (held(id)) settle(b,dt,h);
     }
     for (auto& [id,b] : bodies_) {
         if (dynamic(b) && !b.asleep) {

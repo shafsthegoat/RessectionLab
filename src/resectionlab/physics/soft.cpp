@@ -180,6 +180,7 @@ struct Soft::Impl {
         std::vector<double> u, v;            // 3 per node
         std::map<std::int64_t, PointLoad> loads;
         std::map<std::int64_t, HoldSpring> holds;
+        std::map<int, HoldLimit> limits;     // derived: of this tick's holds
         std::map<std::int64_t, DirichletRow> dirichlet;
         std::vector<ContactRow> contacts;
         ExposureLedger exposure;
@@ -277,6 +278,7 @@ struct Soft::Impl {
 
 #include "soft_linear.hpp"
 
+#include "soft_slide.hpp"
 #include "soft_step.hpp"
 
 #include "soft_rest.hpp"
@@ -867,6 +869,10 @@ void Soft::set_hold(int region, const HoldSpring& hold) {
     if (!std::isfinite(hold.stiffness) || hold.stiffness < 0.) invalid("hold stiffness");
     if (R.loads.count(hold.id) || R.dirichlet.count(hold.id)) invalid("constraint id in use");
     R.holds[hold.id] = hold;
+}
+
+void Soft::set_hold_limit(int region, int id, const HoldLimit& limit) {
+    region_at(impl_->regions, region).limits[id] = limit;
 }
 
 void Soft::set_dirichlet(int region, const DirichletRow& row) {

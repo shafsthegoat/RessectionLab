@@ -241,6 +241,25 @@ struct HoldSpring {
     Vec3 rest;                     // the held material point (rest frame)
     Vec3 target;                   // where it is pulled (world RAS mm)
     double stiffness = 0.;         // N/mm
+    int limit = -1;                // the HoldLimit it belongs to (derived every tick, never archived), -1: none
+    // Within a step, once a limit is passed: along ``axis`` (opens) or across it (slides) it is this load and no spring.
+    bool slides = false, opens = false;
+    Vec3 axis{}, load{};
+};
+
+// What springs that belong together (a pair of jaws, grasp.hpp) can pass on by clamping and friction: N ``along`` the
+// closing direction ``axis`` and ``across`` it, N mm about it (``twist``) and across it (``tilt``), about the middle of the
+// patch. The step passes on no more (soft_slide.hpp). Not in the paired block solve (couplingRevision 3).
+struct HoldLimit {
+    Vec3 axis;
+    double along = 0., across = 0., twist = 0., tilt = 0.;
+};
+
+struct HoldSlide {
+    int limit = -1;
+    Vec3 force, moment;            // N and N mm on the tissue that holding without the limits would have taken
+    int solves = 0;                // of the step, beyond the first
+    std::vector<std::pair<std::int64_t, Vec3>> back;   // the holds that slid and how far their targets went back, mm
 };
 
 struct DirichletRow {
@@ -355,6 +374,7 @@ struct RegionReport {
     double couplingResidualN = 0., couplingForceN = 0., couplingTravelMm = 0., couplingMs = 0.;
     bool couplingWake = false;
     std::vector<Reaction> holds, loads, dirichlet;
+    std::vector<HoldSlide> slides;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
     int pressureNodes = 0;   // distinct free nodes in the revision 4 contact patches
@@ -451,6 +471,7 @@ public:
     // --- loads and constraints ---
     void set_load(int region, const PointLoad& load);
     void set_hold(int region, const HoldSpring& hold);
+    void set_hold_limit(int region, int id, const HoldLimit& limit);   // for this tick
     void set_dirichlet(int region, const DirichletRow& row);
     bool remove(int region, std::int64_t id);   // a load, hold or Dirichlet row
     void set_contacts(int region, const std::vector<ContactRow>& rows);

@@ -1,9 +1,11 @@
 // Phase 2c. Attachments live in the world, never in a goal. Contact has already placed the tool when
 // these constraints are submitted. The soft and rigid families solve them in that same tick.
 //
-// Research assumptions (scene instrument numbers, N and mm): gripForceCapN 1, gripStiffnessNPerMm
-// 0.1 across the whole patch. gripForceN on the hand can reduce that cap. Per-label gripFriction
-// defaults to 0.5. The weakest interface sets the Coulomb limit. Slip releases without creep.
+// ASSUMED (scene instrument numbers, N and mm): gripForceCapN 1, gripStiffnessNPerMm 0.1 across the whole patch, and
+// gripFriction 0.5 of every label. No measured closing force of these forceps and no friction of steel on brain or tumour was
+// found (searched 2026-12-27). For scale only: forces of bipolar forceps on cadaver brain while dissecting peaked at 1.35 N,
+// most stayed below 0.3 N (PMID 25862106), and those are loads on the tool, not between its jaws.
+// gripForceN on the hand can reduce the cap. The weakest interface sets the Coulomb limit. Revision 1: slip releases.
 // Tensile failure uses each soft region's own threshold. A zero threshold disables that law.
 //
 // GRIP REVISION 2 (opt-in, archive 6). The jaws hold the material between them along their whole length, in any layer:
@@ -11,9 +13,15 @@
 // A grasp with a stroke reaches ahead with open jaws. They close where it ends, or where bone, a tool or the limit of the
 // hand stops it, and open again when nothing is between them. Revision 1 shuts them first and drives them in shut.
 // Held soft tissue whose last attachment goes becomes a rigid body in that tick (attach.hpp) and the grip passes to it.
-// A held body stays dynamic: the grip draws it (rigid.hpp GripDrive) with the same patch stiffness, as far as the clamp
-// and its friction hold, so bone, tissue and other tools stop it. Revision 1 moves it as a kinematic body through all of
-// them. A held body of no soft region (bone) yields as the hand does (contact.hpp Coupling). An instrument stays kinematic.
+// A held body stays dynamic: the grip draws it (rigid.hpp GripDrive) with the same patch stiffness, so bone, tissue and other
+// tools stop it. Revision 1 moves it as a kinematic body through all of them. A held body of no soft region (bone) yields as
+// the hand does (contact.hpp Coupling). An instrument stays kinematic.
+// Jaws pass on no more than limit_of (grasp.cpp): the clamp C along the closing direction, across it C times the friction of
+// one face, about it the friction couple of the patch, tilting it C times its mean radius. The solves apply them, soft.hpp
+// HoldLimit for tissue and GripDrive for a body, so nothing is moved by more than that. Beyond them the jaws slide on what
+// they hold, sample by sample out of their faces, until they hold nothing: GRIP_SLIP. A stretch that asks more than C along
+// the closing direction opens them: CLAMP_FORCE_LIMIT. Only the uncoupled soft step does this. The paired block solve of
+// couplingRevision 3 takes the springs without limits, and the grip gives way after it.
 // Let go, the piece and those jaws ignore each other until they are apart: the jaws stood in the dent they had made.
 #pragma once
 
@@ -39,6 +47,10 @@ struct Grip {
     // spacings, suctionStiffnessNPerMm EA/a. A broken seal requires cycling the drive.
     double vacuumLimit = 0., leak = 0., punch = 0.;
     double strain = 0., tearLimit = 0.;
+    // Revision 2, of the last step. ``reaction`` is what the jaws passed on. ``demand`` is what they would have had to pass on
+    // to hold without sliding. ``moment`` (N mm) goes with the reaction: about the closing direction and tilting the patch.
+    Vec3 demand, moment;
+    double lag = 0., slid = 0.;      // mm: the stretch between jaws and material, and how far they slid on it in the step
     std::uint32_t body = 0;
     Pose relative;
     std::vector<GripPoint> points;
@@ -122,6 +134,8 @@ private:
     void release(World&, int slot, const std::string& reason, const char* ending = "RELEASED");
     void weakest(Grip&, const MaterialGrid&) const;
     void keep(World&, int slot, const std::function<bool(const GripPoint&)>& ours);
+    void slide(World&, int slot, Vec3 back, Vec3 turn, Vec3 at);
+    void faces(World&, int slot);
     std::string close(World&, int slot, double previous, bool bodiesOnly = false);
     // The contact step's pressure stops the jaws on this patch (apertureRevision 2), not the patch's own size.
     bool admitted(const Grip&) const;

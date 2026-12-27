@@ -719,11 +719,18 @@ with the grip alone a free piece stays tissue until it is let go, and is a body
 then. Of several pieces the jaws keep the one with most of the material between
 them, or the attached tissue if that has more; the others are bodies as well.
 Held samples that are cut or aspirated away leave the grip, which ends when
-none is left. The jaws draw that body by a damped spring no stronger than
-friction times the clamp, so bone, tissue, tools and other bodies stop it. It
-ends by `GRIP_SLIP` when the load exceeds that. On `release` it falls, and it
-does not touch those jaws until it has left them. Its `rigidBodies` row can
-start turned. An instrument picked up in the jaws stays fixed to them.
+none is left. The jaws draw that body by a damped spring, so bone, tissue,
+tools and other bodies stop it. On tissue and on a body they pass on at most
+the clamp along their closing direction and friction times the clamp across it,
+in the step that applies it. Beyond that they slide on what they hold; samples
+that leave their faces are let go, and the grip ends by `GRIP_SLIP` when none
+is left. A stretch along the closing direction beyond the clamp ends it by
+`CLAMP_FORCE_LIMIT`. `World.grasp.hand()` reports the force passed on
+(`reactionN`, `momentNmm`), the force that holding without a limit would have
+taken (`demandN`), the stretch (`lagMm`) and the slide of the step (`slidMm`).
+On `release` it falls, and it does not touch those jaws until it has left them.
+Its `rigidBodies` row can start turned. An instrument picked up in the jaws
+stays fixed to them.
 
 `RESECTIONLAB_NATIVE_SEPARATION=2` declares separation revision 2 on a fresh
 Sandbox (Attach archive 5; without it 4, unchanged). Tissue that jaws pull
