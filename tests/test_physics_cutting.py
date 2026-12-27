@@ -395,6 +395,62 @@ def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothin
     assert world.soft.report('strip')['converged']
 
 
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+def test_fresh_cut_releases_only_the_cut_lip_for_peeling(name):
+    """One fresh transverse cut across a supported strip. B1's idealized blade and fracture
+    cost isolate connectivity. The three springs have no tray clamp or slip limit."""
+    from scipy.ndimage import label
+    from test_physics_gravity import _adhesive
+
+    law = dict(name=name, labels=[1], youngPa=[physics_world.LAYER_PARAMETERS[name]['youngPa'][0]],
+               poissonRatio=.45, cellsPerElement=1, tiedLabels=[2], **_adhesive(name))
+    scene = coupon_scene(dict(cuttingToughnessNPerMm=.1, wedgeResistanceMPa=0.), size=(22, 4, 1),
+                         tools=[blade(edge=5.)], soft=dict(regions=[law]))
+    w = native.World(scene, hands(right=('blade', (18., 2., 3.), ACROSS)))
+    w.contact.set_parameters({'autoRegion': False})
+    w.soft.declare(name, (12., 2., .5), (9., 2., 1.))
+    w.tick()
+    shape = np.asarray(scene.labels).shape
+    strip = np.arange(np.prod(shape)).reshape(shape)[3:25, 3:7, 5]
+    assert occupancy(w, shape, (3, 3, 5), (25, 7, 6)).all()
+    for end, speed, ticks in ((-1., 1., 180), (25., 15., 80)):
+        move(w, 'right', (18., 2., end), speed=speed, q=ACROSS)
+        for _ in range(ticks):
+            w.tick()
+    assert not w.contact.hand('right')['contact']
+    cut = w.grid.removed_sub_samples
+    assert cut > 0 and w.cutting.ledger()['removedByLabel'] == {1: cut}
+    components, count = label(occupancy(w, shape, (3, 3, 5), (25, 7, 6)))
+    assert count == 2 and components[0, 8, 2] != components[-1, 8, 2]
+    # The uncut end of the strip remains continuous to the fixed bed. Pull only the near lip.
+    lip = np.array([[17., y, .5] for y in (.5, 2., 3.5)])
+    root = np.array([[3., 2., .5], [19., 2., .5]])
+    peak = 0.
+    for j in range(1, 113):
+        a = np.deg2rad(min(110., j * 1.25))
+        delta = 14. * np.array([np.cos(a) - 1., 0., np.sin(a)])
+        for i, point in enumerate(lip):
+            w.soft.set_hold(name, 800 + i, point, point + delta, .1)
+        w.tick()
+        r = w.soft.report(name)
+        assert r['converged'] and not r['fallback']
+        peak = max(peak, sum(np.linalg.norm(v) for v in r['holds'].values()))
+    ref = w.soft.deformed(name, root)
+    folded = w.soft.deformed(name, lip)[1] - ref[0]
+    angle = np.rad2deg(np.arctan2(folded[2], folded[0]))
+    assert np.linalg.norm(ref[0] - root[0]) < 1. and np.linalg.norm(ref[1] - root[1]) < 1.e-6
+    assert angle > 90. and w.soft.tie_released(name, int(strip[15, 2]))
+    assert not w.soft.tie_released(name, int(strip[19, 2]))
+    for i in range(len(lip)):
+        w.soft.remove(name, 800 + i)
+    for _ in range(40):
+        w.tick()
+    error = np.linalg.norm(w.soft.deformed(name, lip)[1] - lip[1])
+    print(f'{name} fresh lip, cut {cut}, {peak:.3f} N peak, angle {angle:.2f} degrees, released error {error:.4f} mm')
+    assert error < .1 and w.soft.tie_released(name, int(strip[15, 2]))
+    assert w.grid.removed_sub_samples == cut
+
+
 # --- the sharp-edge law: energy bookkeeping, draw depth, an edge resting in a kerf, below the required load -----------
 
 def inclined(alpha, *, length=6., radius=.25, stiffness=K_DRIVE, cap=200.):

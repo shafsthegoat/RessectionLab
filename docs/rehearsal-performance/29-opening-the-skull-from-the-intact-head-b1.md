@@ -114,13 +114,20 @@ The source does not resolve the pericranium independently. Both fracture
 energies reuse the assumed dissection proxies (scalp 0.1 and dura
 0.05 N/mm). The uniform opening to failure of 1 mm, equal shear and
 normal stiffness, cell-wide failure and discrete step timing are
-assumptions. The separate brain–dura law is unchanged. Select
+assumptions. On coupling 1 the dura and the brain meet by contact
+and no brain to dura tether is modelled (bridging attachments UNKNOWN
+on this patient). Select
 `RESECTIONLAB_NATIVE_COUPLING=3` for its existing tensile release.
 No fold angle is prescribed. The prepared exposure's 115° limit
 describes a different model. A fold onto the same layer still lacks
 self-contact. [Native checks](../../tests/test_physics_gravity.py)
 run with `-k peel`. They are mechanics fixtures, with no clinical
-or ordinary-control qualification.
+or ordinary-control qualification. The [fresh-cut check](../../tests/test_physics_cutting.py)
+(`-k fresh_cut`) drives a straight test blade through a 1 mm strip on
+a plate. It uses B1’s idealized 0.1 N/mm fracture cost. Three springs
+pull the new lip above its remaining hinge. The test checks the
+opposite lip, the retained root and the released bed after unloading.
+The springs have no forceps slip limit.
 
 **What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
 *At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an
