@@ -703,7 +703,8 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
             for (int axis = 0; axis < 3; ++axis) for (int sign : {-1,1}) {
                 auto c = cell;
                 int s = sub;
-                if (!neighbour(grid, scene, c, s, axis, sign)) continue;
+                if (!neighbour(grid, scene, c, s, axis, sign) ||
+                    (c != cell && (grid.parted(sign > 0 ? cell : c) >> axis & 1u))) continue;
                 // Reuse the detachment bond rule. A floor touching the piece in
                 // its reference configuration is not part of the lifted sample.
                 if (mobile && !std::binary_search(in.labels.begin(),in.labels.end(),grid.label(c))) {
@@ -1131,7 +1132,8 @@ void Grasp::after_families(World& world, double) {
         const double normal = dot(axis, g.reaction);
         g.tangential = norm(g.reaction - normal*axis);
         std::string reason;
-        if (torn) {
+        const auto* attach = world.find<Attach>();
+        if (torn && !(g.kind == "jaw" && attach && attach->separates())) {   // there the bed parts, the jaws keep what they hold
             ++tears_;  // The cutting family evaluates the same strains and makes the edit after us.
             reason = "GRIP_TEAR";
         } else if (g.kind == "suction") {

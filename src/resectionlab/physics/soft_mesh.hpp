@@ -55,16 +55,38 @@
         return bits;
     }
 
+    // The parted faces of the element's cells (grid.hpp), empty when none is.
+    std::vector<std::uint8_t> parted_faces(const Region& R, const MaterialGrid& grid, std::int64_t gid) const {
+        std::vector<std::uint8_t> faces;
+        if (!grid.parted_cells()) return faces;
+        const auto e = eijk(R, gid);
+        const auto& sh = scene->shape();
+        for (int c = 0; c < R.s * R.s * R.s; ++c) {
+            const std::int64_t i = e[0] * R.s + c / (R.s * R.s), j = e[1] * R.s + c / R.s % R.s, k = e[2] * R.s + c % R.s;
+            const unsigned axes = i < sh[0] && j < sh[1] && k < sh[2] ? grid.parted(cell_of(i, j, k)) : 0u;
+            if (!axes) continue;
+            if (faces.empty()) faces.assign(static_cast<std::size_t>(R.s * R.s * R.s), 0);
+            faces[static_cast<std::size_t>(c)] = static_cast<std::uint8_t>(axes);
+        }
+        return faces;
+    }
+    // Whether the face of a local sample towards +axis is parted.
+    static bool parted(const Region& R, const std::vector<std::uint8_t>& faces, const int x[3], int axis) {
+        return !faces.empty() && x[axis] % 4 == 3 &&
+               (faces[static_cast<std::size_t>((x[0] / 4 * R.s + x[1] / 4) * R.s + x[2] / 4)] >> axis & 1u);
+    }
+
     // The source cell of a local sample of element ``e``.
     std::int64_t sample_cell(const Region& R, const std::array<std::int64_t, 3>& e, int x, int y, int z) const {
         return cell_of(e[0] * R.s + x / 4, e[1] * R.s + y / 4, e[2] * R.s + z / 4);
     }
 
     // Face-connected components of ``bits`` in anchor order.
-    std::vector<Piece> split(const Region& R, std::int64_t gid, const std::vector<std::uint64_t>& bits) const {
+    std::vector<Piece> split(const Region& R, std::int64_t gid, const std::vector<std::uint64_t>& bits,
+                             const std::vector<std::uint8_t>& faces) const {
         std::vector<Piece> out;
         const int total = R.m * R.m * R.m;
-        bool full = true;
+        bool full = faces.empty();
         for (int w = 0; w < R.words; ++w)
             if (bits[static_cast<std::size_t>(w)] != ~std::uint64_t(0)) full = false;
         if (full) {
@@ -83,6 +105,7 @@
             p.gid = gid;
             p.anchor = start;
             p.bits.assign(static_cast<std::size_t>(R.words), 0);
+            p.parted = faces;
             stack.assign(1, start);
             set_bit(seen, start);
             while (!stack.empty()) {
@@ -91,8 +114,11 @@
                 set_bit(p.bits, at);
                 const int z = at % R.m, y = (at / R.m) % R.m, x = at / (R.m * R.m);
                 const int nb[6][3] = {{x - 1, y, z}, {x + 1, y, z}, {x, y - 1, z}, {x, y + 1, z}, {x, y, z - 1}, {x, y, z + 1}};
-                for (const auto& n : nb) {
+                for (int f = 0; f < 6; ++f) {
+                    const auto& n = nb[f];
                     if (n[0] < 0 || n[1] < 0 || n[2] < 0 || n[0] >= R.m || n[1] >= R.m || n[2] >= R.m) continue;
+                    const int here[3] = {x, y, z};
+                    if (parted(R, faces, f % 2 ? here : n, f / 2)) continue;
                     const int idx = local(R, n[0], n[1], n[2]);
                     if (bit(bits, idx) && !bit(seen, idx)) {
                         set_bit(seen, idx);
@@ -168,15 +194,18 @@
         p.weightKg = (rho - fluid) / samples * R.ref.volume * 1e-9;
     }
 
-    // Whether a sample of ``a`` on its face layer (axis, high side) faces a retained sample of ``b`` on its low side.
-    bool linked(const Region& R, const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b, int axis) const {
+    // Whether a sample of ``a`` on its face layer (axis, high side) faces a retained sample of ``b`` on its low side
+    // through a whole face (``faces`` of a's element).
+    bool linked(const Region& R, const std::vector<std::uint64_t>& a, const std::vector<std::uint64_t>& b, int axis,
+                const std::vector<std::uint8_t>& faces) const {
         for (int i = 0; i < R.m; ++i)
             for (int j = 0; j < R.m; ++j) {
                 int ca[3], cb[3];
                 const int o1 = axis == 0 ? 1 : 0, o2 = axis == 2 ? 1 : 2;
                 ca[axis] = R.m - 1; cb[axis] = 0;
                 ca[o1] = cb[o1] = i; ca[o2] = cb[o2] = j;
-                if (bit(a, local(R, ca[0], ca[1], ca[2])) && bit(b, local(R, cb[0], cb[1], cb[2]))) return true;
+                if (bit(a, local(R, ca[0], ca[1], ca[2])) && bit(b, local(R, cb[0], cb[1], cb[2])) &&
+                    !parted(R, faces, ca, axis)) return true;
             }
         return false;
     }
@@ -572,7 +601,7 @@
         R.fullCheck = false;
         std::vector<Piece> next;
         for (auto gid : R.candidates) {
-            auto parts = split(R, gid, element_bits(R, grid, gid));
+            auto parts = split(R, gid, element_bits(R, grid, gid), parted_faces(R, grid, gid));
             for (auto& p : parts) next.push_back(std::move(p));
         }
         if (traceContacts) {
@@ -582,7 +611,8 @@
         // Unchanged topology: the same (gid, anchor, bits) sequence.
         bool same = next.size() == R.pieces.size();
         for (std::size_t p = 0; same && p < next.size(); ++p)
-            same = next[p].gid == R.pieces[p].gid && next[p].anchor == R.pieces[p].anchor && next[p].bits == R.pieces[p].bits;
+            same = next[p].gid == R.pieces[p].gid && next[p].anchor == R.pieces[p].anchor && next[p].bits == R.pieces[p].bits &&
+                   next[p].parted == R.pieces[p].parted;
         if (same) {
             derive(R, grid);
             return false;
@@ -648,7 +678,7 @@
             if (++n[axis] >= R.E[axis]) continue;
             const auto range = by_gid(pieces, gid_of(R, n[0], n[1], n[2]));
             for (auto it = range.first; it != range.second; ++it)
-                if (linked(R, p.bits, it->bits, axis)) links.emplace_back(axis, it->slot);
+                if (linked(R, p.bits, it->bits, axis, p.parted)) links.emplace_back(axis, it->slot);
         }
         return links;
     }
@@ -691,7 +721,7 @@
             if (entering && !fringe) continue;
             std::vector<Piece> parts;
             if (!fringe || std::binary_search(R.candidates.begin(), R.candidates.end(), gid))
-                parts = split(R, gid, element_bits(R, grid, gid));
+                parts = split(R, gid, element_bits(R, grid, gid), parted_faces(R, grid, gid));
             const auto first = static_cast<std::size_t>(range.first - R.pieces.begin());
             const auto end = static_cast<std::size_t>(range.second - R.pieces.begin());
             bool same = parts.size() == end - first, ordered = same;
@@ -706,7 +736,7 @@
                 auto parent = std::find_if(range.first, range.second, [&](const Piece& old) { return bit(old.bits, p.anchor); });
                 if (parent == range.second) invalid("new material in edit journal");
                 ordered = ordered && parent == range.first + j;
-                same = same && ordered && parent->bits == p.bits;
+                same = same && ordered && parent->bits == p.bits && parent->parted == p.parted;
                 p.nodes = parent->nodes;
                 p.z = parent->z;
                 p.slot = parent->slot;

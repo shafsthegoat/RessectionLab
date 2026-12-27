@@ -43,6 +43,28 @@
 // with other retained material stays where it is (counted as ``shared``), as do held and unweighted ones. Under the original law a free piece
 // therefore never enters a soft solve. Recorded in the ledger with ``entered``.
 //
+// SEPARATION REVISION 2 (opt-in, archive 5). Tissue that a hand's grip stretches past its region's ``tensileTearStrain``
+// parts, and nothing is lost. Each connected zone past that strain opens one plane of source-cell faces a tick
+// (Soft::part_front): normal to the greatest stretch at its most stretched element, on the weakest cell plane across it,
+// and not between two cells that the closed jaws hold. A zone nearer to what another tool presses on stays with that
+// tool's laws (cutting.hpp). The faces are parted in the grid (grid.hpp): no sample is cleared, a
+// parted attachment carries no load, and the flood above finds what has come free. The grip does not end by GRIP_TEAR:
+// it stays on the material between the jaws. Cutting clears nothing by tension except under an edge, a dissecting tip or
+// a turning burr. A freed component gives nothing up either: a cell it shares goes whole to the side with more of it (the
+// other side's few samples with it), held or not; one without a whole cell stays where it is (``shared``).
+//   CRUMBS. A free component of at most ``debrisSamples`` that no jaws hold is a crumb, not a body: its samples leave the
+// fixed material and are booked, by label, at the source cell where it comes to lie, the last open one straight down (along
+// gravity) from where it was freed. There it stays until a driven suction mouth takes it: whole samples within the bore's
+// radius plus the declared draw of the mouth, nearest first, as far as the tip's aspiration capacity of the tick reaches
+// beyond what it cut. What is taken is booked as aspirated. ASSUMED: a crumb of up to 1 mm3 sticks where it lands. It is in
+// no solve, contact or flood, and crumbs of one cell add up, so a tick without suction pays nothing for them and one with
+// suction looks at the cells round the mouth only. ``removed`` of the grid counts them (they are no longer fixed anatomy).
+//   The strain is that of a 2 mm element (brain region): E e^2 h / 2 at 0.34 with the equilibrium moduli 842 to 1038 Pa is
+// 0.10 to 0.12 J/m^2, with the instantaneous ones 2.5 times that, inside 0.1 to 1 J/m^2 measured on porcine
+// brain (Terzano 2021, CUTTING_MODE_ALTERNATIVES). ASSUMED: that one threshold serves tumour rim and white matter,
+// and separation on cell faces of the source grid (1 mm), a stair-stepped surface. Clearing the stretched slab instead
+// (revision 1) loses 0.25 mm of patient tissue per torn face and leaves no piece in the jaws.
+//
 // STATE: the next body id, the deferred (held) seeds and the ledger of detachments (archived). The last checked grid
 // revision is derived: a restored world takes its archived state as checked.
 //
@@ -78,6 +100,7 @@ struct AttachParameters {
     // of a bone component visits at most half its start component's samples (the start components are found once per
     // world, one pass over the scene) and runs only when an edit leaves two local components. 1: the rules above.
     std::uint32_t supportRevision = 2;
+    std::uint32_t separationRevision = 1;   // see SEPARATION above
 };
 
 struct Detachment {
@@ -97,6 +120,7 @@ struct AttachReport {
     // ENTRY: components handed over by the soft family this tick, made bodies, and left because they share a cell with
     // other retained material (the rest left are held, supported after all or unweighted).
     std::int64_t entering = 0, adopted = 0, shared = 0;
+    std::int64_t parted = 0;             // cell faces that parted this tick
     double ms = 0., adoptMs = 0.;
 };
 
@@ -120,7 +144,8 @@ class Attach final : public Family {
 public:
     explicit Attach(std::shared_ptr<const Scene> scene);
     std::string name() const override { return "attach"; }
-    std::uint32_t version() const override { return revision_; }
+    std::uint32_t version() const override { return separates() ? 5 : revision_; }
+    bool separates() const { return params_.separationRevision >= 2; }
     void join(World&, Bond, Vec3 pivot);
     const auto& bonds() const { return bonds_; }
     void save(Writer& w) const override;
@@ -138,6 +163,9 @@ public:
     void set_parameters(const AttachParameters& p);
     const std::vector<Detachment>& detachments() const { return ledger_; }
     const AttachReport& report() const { return report_; }
+    // Loose crumbs: sub-samples by label and source cell where they lie; and those suction has taken, by label.
+    const auto& crumbs() const { return crumbs_; }
+    const auto& crumbs_aspirated() const { return aspirated_; }
     // Run the check now (between ticks; the tick runs it at the end of every tick).
     void check(World& world);
     // ENTRY: a soft region's component (retained sub-samples by source cell, all of bond group ``group``) entering the
@@ -157,6 +185,9 @@ private:
     std::int64_t support_limit(const MaterialGrid& grid, std::int64_t cell) const;
     std::vector<Bond> bonds_;
     void tension(World&, Bond&);
+    void separate(World&);
+    void crumble(World&, const std::vector<CellBits>& bits, std::int32_t group);
+    void draw_crumbs(World&, double dt);
     struct Component {
         std::int32_t group = 0;
         std::map<std::int64_t, std::uint64_t> bits;   // ascending cells
@@ -186,6 +217,8 @@ private:
     std::uint32_t nextId_ = 1u << 20;
     std::vector<std::int64_t> deferred_;          // cells of held free components, re-examined every tick
     std::vector<Detachment> ledger_;
+    std::map<std::int64_t, std::map<std::uint16_t, std::int64_t>> crumbs_;
+    std::map<std::uint16_t, std::int64_t> aspirated_;
     // derived
     bool checkedValid_ = false;
     bool hashFlood_ = false;     // RESECTIONLAB_REFERENCE_PATHS=attach-hash-flood: global floods with per-sample lookups (before S9)

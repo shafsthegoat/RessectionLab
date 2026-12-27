@@ -896,8 +896,9 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
     auto& cache = anatomy_[a.id];
     if (!cache.valid || cache.lo != lo || cache.hi != hi || cache.revision != grid.revision()) {
         std::vector<CellBits> samples;
+        const auto* bed = grid.bed(a.id);
         for (auto cell : grid.cells_with_material(lo,hi))
-            if (fixed(cell)) samples.push_back({cell,grid.mask(cell)});
+            if (fixed(cell) && !(bed && std::binary_search(bed->begin(),bed->end(),cell))) samples.push_back({cell,grid.mask(cell)});
         cache.body.motion = Motion::Static;
         cache.body.parts = voxel_parts(scene,grid,samples);
         append(cache.body.parts);
@@ -912,7 +913,10 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
 void Rigid::remove(std::uint32_t id) {
     require(bodies_.count(id), "unknown body");
     if (auto* grid = world_.find<MaterialGrid>())
+    {
         for (auto cell : body(id).cells) if (grid->owner(cell.cell) == id) grid->set_owner(cell.cell,0);
+        grid->lay(id,{});
+    }
     bodies_.erase(id);
     anatomy_.erase(id);
     surfaces_.erase(id);
@@ -945,6 +949,26 @@ void Rigid::drive(std::uint32_t id, int slot, const GripDrive& grip) {
     b.asleep = false;
     b.quietSeconds = 0.;
     drives_[{id,slot}] = grip;
+}
+
+std::vector<std::int64_t> Rigid::cells_touched(std::uint32_t id, double margin) const {
+    const auto& a = body(id);
+    const auto& grid = *world_.find<MaterialGrid>();
+    Index lo, hi;
+    anatomy_box(a,0.,lo,hi);
+    std::vector<Solid> parts;
+    for (const auto& part : a.parts) parts.push_back(posed_part(part,a.pose));
+    std::vector<std::int64_t> out;
+    for (auto cell : grid.cells_with_material(lo,hi)) {
+        if (grid.owner(cell)) continue;
+        for (const auto& y : voxel_parts(world_.scene(),grid,{{cell,grid.mask(cell)}}))
+            if (std::any_of(parts.begin(),parts.end(),[&](const auto& x) { return separation(x,y).distance <= margin; })) {
+                out.push_back(cell);
+                break;
+            }
+    }
+    std::sort(out.begin(),out.end());
+    return out;
 }
 
 bool Rigid::touches_tool(int slot, std::uint32_t id) const {
@@ -1792,7 +1816,7 @@ void Rigid::after_hands(World& world, double dt) {
     if (bodies_.empty()) return;
     if (bodySoftRevision_ == 2 && world.find<Soft>()) anatomy_.clear();
     tool_obstacles(world);
-    const auto* grid = world.find<MaterialGrid>();
+    auto* grid = world.find<MaterialGrid>();
     bool active = false;
     for (auto& [id,b] : bodies_) {
         // An edit can take the support from under a sleeping fragment. Recheck on a cold cache
@@ -1912,6 +1936,15 @@ void Rigid::after_hands(World& world, double dt) {
             b.set_omega(w);
             b.target.reset();
         }
+    }
+    // A piece clear of its bed meets it from then on like anything else.
+    if (grid) for (const auto& [id,b] : bodies_) {
+        const auto* bed = grid->bed(id);
+        if (!bed || b.asleep) continue;
+        const auto touched = cells_touched(id,skin);
+        if (std::any_of(touched.begin(),touched.end(),[bed](auto cell) { return std::binary_search(bed->begin(),bed->end(),cell); })) continue;
+        grid->lay(id,{});
+        anatomy_.erase(id);
     }
     if (revision_ >= 7) react_on_hands(world,dt);
     audit();

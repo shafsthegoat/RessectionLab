@@ -20,7 +20,8 @@
                     const auto range = by_gid(R.pieces, gid);
                     if (range.first == range.second) {
                         const auto outside = element_bits(R, grid, gid);
-                        if (side ? linked(R, p.bits, outside, axis) : linked(R, outside, p.bits, axis))
+                        if (side ? linked(R, p.bits, outside, axis, p.parted)
+                                 : linked(R, outside, p.bits, axis, parted_faces(R, grid, gid)))
                             p.farFaces |= face;
                     }
                 }
@@ -59,7 +60,7 @@
                                     touch=range.first==range.second && !this->released.count(pair);
                                 }
                             }
-                            tie = tie || (R.tied[acrossLabel] && !released);
+                            tie = tie || (R.tied[acrossLabel] && !released && !(grid.parted(side ? own : across) >> axis & 1u));
                         }
                     }
                 if (touch) p.slidingFaces |= face;

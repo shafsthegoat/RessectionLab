@@ -557,6 +557,47 @@ JournalSince MaterialGrid::changes_since(std::uint64_t revision) const {
     return out;
 }
 
+std::size_t MaterialGrid::part(const std::vector<CellFace>& faces) {
+    if (archiveVersion_ < VERSION) throw std::invalid_argument("MATERIAL_EDIT_INVALID: a world of an earlier format has no parted faces");
+    for (const auto& face : faces)
+        if (!valid(face.cell) || face.axis < 0 || face.axis > 2 ||
+            index(face.cell)[face.axis] + 1 >= scene_->shape()[static_cast<std::size_t>(face.axis)])
+            throw std::invalid_argument("MATERIAL_EDIT_INVALID: face");
+    std::size_t count = 0;
+    for (const auto& face : faces) {
+        if (parted(face.cell) >> face.axis & 1u) continue;
+        auto& bits = parting_[face.cell];
+        count += !(bits >> face.axis & 1u);
+        bits = static_cast<std::uint8_t>(bits | 1u << face.axis);
+    }
+    return count;
+}
+
+void MaterialGrid::lay(std::uint32_t body, std::vector<std::int64_t> cells) {
+    if (cells.empty()) beds_.erase(body);
+    else beds_[body] = std::move(cells);
+}
+
+void MaterialGrid::before_hands(World&, double) {
+    if (parting_.empty()) return;
+    std::vector<std::int64_t> cells;
+    for (const auto& [cell, axes] : parting_) {
+        parted_[cell] = static_cast<std::uint8_t>(parted_[cell] | axes);
+        cells.push_back(cell);
+        for (int axis = 0; axis < 3; ++axis)
+            if (axes >> axis & 1u) {
+                auto at = index(cell);
+                ++at[axis];
+                cells.push_back(cell_of(at[0], at[1], at[2]));
+            }
+    }
+    parting_.clear();
+    begin_edit();
+    std::sort(cells.begin(), cells.end());
+    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    for (auto cell : cells) touch(cell);
+}
+
 // --- archive ---
 
 void MaterialGrid::save(Writer& w) const {
@@ -596,10 +637,24 @@ void MaterialGrid::save(Writer& w) const {
         w.u32(gap.first);
         w.raw(gap.second.data(), gap.second.size());
     }
+    if (version() < PARTED_VERSION) return;
+    for (const auto* faces : {&parted_, &parting_}) {
+        w.u64(faces->size());
+        for (const auto& [cell, axes] : *faces) {
+            w.i64(cell);
+            w.u8(axes);
+        }
+    }
+    w.u64(beds_.size());
+    for (const auto& [body, cells] : beds_) {
+        w.u32(body);
+        w.u64(cells.size());
+        for (auto cell : cells) w.i64(cell);
+    }
 }
 
 void MaterialGrid::load(Reader& r, std::uint32_t version) {
-    if (version < 1 || version > VERSION) invalid("version");
+    if (version < 1 || version > PARTED_VERSION) invalid("version");
     std::unordered_map<std::int64_t, std::uint64_t> edits;
     const auto n_edits = r.count(16);
     std::int64_t previous = -1;
@@ -671,7 +726,33 @@ void MaterialGrid::load(Reader& r, std::uint32_t version) {
         r.raw(gap.second.data(), gap.second.size());
         for (auto v : gap.second) if (v < -127) invalid("gap value");
     }
-    archiveVersion_ = version;
+    std::map<std::int64_t, std::uint8_t> parted, parting;
+    if (version == PARTED_VERSION)
+        for (auto* faces : {&parted, &parting})
+            for (auto n = r.count(9); n; --n) {
+                const auto cell = r.i64();
+                const auto axes = r.u8();
+                if (!valid(cell) || (!faces->empty() && cell <= faces->rbegin()->first) || !axes || axes > 7) invalid("parted faces");
+                faces->emplace_hint(faces->end(), cell, axes);
+            }
+    std::map<std::uint32_t, std::vector<std::int64_t>> beds;
+    if (version == PARTED_VERSION)
+        for (auto n = r.count(20); n; --n) {
+            const auto body = r.u32();
+            if (!body || (!beds.empty() && body <= beds.rbegin()->first)) invalid("bed");
+            auto& cells = beds[body];
+            for (auto m = r.count(8); m; --m) {
+                const auto cell = r.i64();
+                if (!valid(cell) || (!cells.empty() && cell <= cells.back())) invalid("bed");
+                cells.push_back(cell);
+            }
+            if (cells.empty()) invalid("bed");
+        }
+    if (version == PARTED_VERSION && parted.empty() && parting.empty() && beds.empty()) invalid("parted faces");
+    archiveVersion_ = std::min(version, VERSION);
+    parted_ = std::move(parted);
+    parting_ = std::move(parting);
+    beds_ = std::move(beds);
     gaps_ = std::move(gaps);
     fronts_ = std::move(fronts);
     edits_ = std::move(edits);

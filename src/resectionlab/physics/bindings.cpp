@@ -1257,6 +1257,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 const auto& p = a.parameters();
                 py::dict d;
                 d["farSamples"] = p.farSamples; d["farMm"] = p.farMm; d["debrisSamples"] = p.debrisSamples; d["supportRevision"] = p.supportRevision;
+                d["separationRevision"] = p.separationRevision;
                 d["friction"] = p.friction;
                 return d;
             })
@@ -1268,6 +1269,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "farMm") p.farMm = item.second.cast<double>();
                     else if (key == "debrisSamples") p.debrisSamples = item.second.cast<std::int64_t>();
                     else if (key == "supportRevision") p.supportRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "separationRevision") p.separationRevision = item.second.cast<std::uint32_t>();
                     else if (key == "friction") p.friction = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_ATTACH_INVALID: unknown parameter " + key);
                 }
@@ -1289,6 +1291,14 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 }
                 return out;
             })
+            .def("crumbs", [](const Attach& a) {
+                // Loose crumbs [(cell, label, sub-samples)], and the sub-samples suction has taken by label.
+                py::list loose;
+                for (const auto& [cell, labels] : a.crumbs()) for (const auto& [label, n] : labels) loose.append(py::make_tuple(cell, label, n));
+                py::dict taken;
+                for (const auto& [label, n] : a.crumbs_aspirated()) taken[py::int_(label)] = n;
+                return py::make_tuple(loose, taken);
+            })
             .def("report", [](const Attach& a) {
                 const auto& r = a.report();
                 py::dict d;
@@ -1296,6 +1306,7 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["floodedSamples"] = r.floodedSamples; d["freed"] = r.freed; d["debrisSamples"] = r.debrisSamples;
                 d["unweighted"] = r.unweighted; d["held"] = r.held; d["preexisting"] = r.preexisting; d["ms"] = r.ms;
                 d["entering"] = r.entering; d["adopted"] = r.adopted; d["shared"] = r.shared; d["adoptMs"] = r.adoptMs;
+                d["parted"] = r.parted;
                 return d;
             });
         auto world_class = py::reinterpret_borrow<py::class_<World>>(m.attr("World"));
@@ -1406,6 +1417,12 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def("set_owner", [](MaterialGrid& g, std::int64_t cell, std::uint32_t body) { g.set_owner(checked_cell(g, cell), body); },
              py::arg("cell"), py::arg("body"))
         .def("owner", [](const MaterialGrid& g, std::int64_t cell) { return g.owner(checked_cell(g, cell)); }, py::arg("cell"))
+        .def("part", [](MaterialGrid& g, const std::vector<std::pair<std::int64_t, int>>& faces) {
+            std::vector<CellFace> list;
+            for (const auto& [cell, axis] : faces) list.push_back({cell, axis});
+            return g.part(list);
+        }, py::arg("faces"))
+        .def("parted", [](const MaterialGrid& g, std::int64_t cell) { return g.parted(checked_cell(g, cell)); }, py::arg("cell"))
         .def("removed_cells", [](const MaterialGrid& g) { return as_array(g.emptied()); })
         .def("removed_by_label", [](const MaterialGrid& g) {
             py::dict d;

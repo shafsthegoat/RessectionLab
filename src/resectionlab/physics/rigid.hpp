@@ -187,6 +187,8 @@ public:
     }
     bool stepped() const { return advanced_; }
     bool touches_tool(int slot, std::uint32_t id) const;
+    // The static cells (ascending) within ``margin`` of a body where it stands, overlapped ones included.
+    std::vector<std::int64_t> cells_touched(std::uint32_t id, double margin) const;
     // Grip revision 1: the grip owns a free body's kinematic target until release. Preserve its release velocity.
     void set_gripped(std::uint32_t id, bool held) {
         auto& b = bodies_.at(id);

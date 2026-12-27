@@ -289,6 +289,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
             for (auto& word : p.bits) word = r.u64();
             p.z.resize(R.in->memorySize());
             for (auto& v : p.z) v = r.f64();
+            if (grid_) p.parted = impl_->parted_faces(R, *grid_, p.gid);   // the grid restores first
             impl_->measure(R, p);
         }
         for (std::size_t p = 1; p < pieces.size(); ++p)

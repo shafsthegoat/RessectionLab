@@ -130,11 +130,13 @@ def test_rigid_follows_then_falls():
 BLOCK_KG = 4 * 4 * 3 * 1e-9 * 1040.
 
 
-def held_block(gravity=G, **params):
+def held_block(gravity=G, tear=0., parts=False, **params):
     """Grip revision 2 holding a 4 x 4 x 3 mm block of the coupon whose sides are cut and whose base still holds."""
-    scene = coupon(jaws(**params), gravity=gravity, density=1040., ledge=True)
+    scene = coupon(jaws(**params), gravity=gravity, density=1040., ledge=True, tear=tear)
     w = block(scene, p=CENTRE + [0, 0, 1.])
     w.attach.set_parameters(dict(farSamples=20000))   # the coupon is its own far field
+    if parts:
+        w.attach.set_parameters(dict(separationRevision=2))
     w.grasp.set_grip_revision(2)
     for axis in (0, 1):
         for side in (-1, 1):
@@ -261,6 +263,132 @@ def test_a_released_piece_falls_strikes_and_rests():
     state = w.rigid.state(body)
     assert struck > 100. and state['asleep']
     assert state['position'][2] < height - 2. and w.grid.removed_sub_samples == removed
+
+
+def test_a_loaded_pull_parts_the_bed_and_loses_nothing():
+    w = held_block(tear=.34, parts=True)
+    removed, load, parted = w.grid.removed_sub_samples, [], 0
+    move(w, 'right', CENTRE + [0, 0, 5.])
+    for _ in range(80):
+        ended = w.tick()['holdEnds']
+        assert not ended
+        parted += w.attach.report()['parted']
+        load.append(-grasp(w)['reactionN'][2])
+        if grasp(w)['body']:
+            break
+    body = grasp(w)['body']
+    assert body and parted >= 16                     # the 4 x 4 cells of the neck, as one or more planes
+    assert load[0] < .5 * max(load) and max(load) > 8 * BLOCK_KG * 9.80665     # it resists, and more the further it is drawn
+    for _ in range(20):
+        w.tick()
+    weight = w.rigid.state(body)['mass'] * 9.80665
+    assert abs(-grasp(w)['reactionN'][2] - weight) < .01 * max(load)            # a parted bed carries nothing
+    assert w.grid.removed_sub_samples == removed
+
+
+def test_a_world_restored_in_the_middle_of_a_separation_goes_on_the_same():
+    w = held_block(tear=.34, parts=True)
+    move(w, 'right', CENTRE + [0, 0, 5.])
+    while not w.attach.report()['parted']:
+        w.tick()
+    digests = []
+    snap = w.snapshot()              # the faces open in the next tick
+    for again in range(2):
+        digests.append([])
+        for _ in range(12):
+            w.tick()
+            digests[-1].append(w.digest())
+        w.restore(snap)
+    assert digests[0] == digests[1]
+
+
+def test_parted_faces_carry_no_load_and_free_whole_cells():
+    w = held_block(parts=True)
+    move(w, 'right', CENTRE + [0, 0, 1.5])
+    for _ in range(40):
+        w.tick()
+    load, removed = -grasp(w)['reactionN'][2], w.grid.removed_sub_samples
+    assert load > 5 * BLOCK_KG * 9.80665
+    k = 14                                          # cells 14 and 15 meet at z = 13, the foot of the block
+    faces = [(int(np.ravel_multi_index((i, j, k), (28, 28, 24))), 2) for i in range(12, 16) for j in range(12, 16)]
+    assert w.grid.part(faces) == 16 and w.grid.part(faces) == 0
+    snap = w.snapshot()
+    for _ in range(12):
+        w.tick()
+    state = w.rigid.state(grasp(w)['body'])
+    assert state['sourceCells'] == 48 and w.grid.removed_sub_samples == removed
+    assert abs(-grasp(w)['reactionN'][2] - BLOCK_KG * 9.80665) < .01 * load
+    digest = w.digest()
+    w.restore(snap)
+    for _ in range(12):
+        w.tick()
+    assert w.digest() == digest
+
+
+@pytest.mark.parametrize('drawn', [0., 2.])           # parted at rest, and after the pull has drawn piece and bed up
+def test_a_piece_leaves_the_bed_it_fits_and_meets_it_again(drawn):
+    w = block(coupon(jaws(), gravity=G, density=1040.), p=CENTRE + [.75, .5, -1.])
+    w.attach.set_parameters(dict(farSamples=20000, separationRevision=2))
+    w.grasp.set_grip_revision(2)
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    if drawn:
+        move(w, 'right', CENTRE + [.75, .5, drawn - 1.])
+        for _ in range(40):
+            w.tick()
+    cell = lambda *at: int(np.ravel_multi_index(at, (28, 28, 24)))
+    span = range(12, 16)                               # 4 x 4 x 3 cells inside whole tissue: a bed on five sides
+    faces = [(cell(i, j, 14), 2) for i in span for j in span]
+    faces += [(cell(*((n, j) if axis == 0 else (j, n)), k), axis) for axis in (0, 1) for n in (11, 15) for j in span for k in (15, 16, 17)]
+    w.grid.part(faces)
+    removed, load, weight = w.grid.removed_sub_samples, [], BLOCK_KG * 9.80665
+    move(w, 'right', CENTRE + [.75, .5, 5.])
+    for _ in range(120):
+        assert not w.tick()['holdEnds']
+        load.append(np.linalg.norm(grasp(w)['reactionN']) if grasp(w)['body'] else 0.)
+    body = grasp(w)['body']
+    assert w.rigid.state(body)['sourceCells'] == 48 and max(load[3:]) < 3 * weight     # it does not wedge
+    goal(w, 'release')
+    for _ in range(80):
+        w.tick()
+    state = w.rigid.state(body)
+    assert state['asleep'] and state['position'][2] > 14.4 and w.grid.removed_sub_samples == removed   # back on its floor or rim
+
+
+def test_blunt_pressure_neither_clears_nor_parts():
+    w = block(coupon(jaws(), tear=.05), p=CENTRE + [0, 0, 1.])
+    w.attach.set_parameters(dict(separationRevision=2))
+    removed = w.grid.removed_sub_samples
+    move(w, 'right', CENTRE - [0, 0, 3.])
+    for _ in range(30):
+        w.tick()
+        assert w.attach.report()['parted'] == 0
+    assert w.soft.exposure('block')['peakTensile'] > .05 and w.grid.removed_sub_samples == removed
+
+
+def test_a_crumb_stays_where_it_lands_until_suction_takes_it():
+    from test_physics_cutting import tube_tool
+    w = native.World(coupon(tube_tool(), gravity=G, density=1040.), hands(right=('tube', CENTRE + [0, 0, 6.], DOWN)))
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.attach.set_parameters(dict(farSamples=20000, separationRevision=2))
+    cell = lambda *at: int(np.ravel_multi_index(at, (28, 28, 24)))
+    kept = 0x33                                        # four sub-samples left hanging in a pit of 3 x 3 x 5 cells
+    for i in range(12, 15):
+        for j in range(12, 15):
+            for k in range(13, 18):
+                w.grid.clear(cell(i, j, k), (1 << 64) - 1 & ~(kept if (i, j, k) == (13, 13, 16) else 0))
+    cut = w.grid.removed_sub_samples
+    w.tick()
+    fell = [(cell(13, 13, 13), 1, 4)]                  # on the floor of the pit
+    assert w.attach.crumbs() == (fell, {}) and not w.attach.detachments()
+    assert w.grid.removed_sub_samples == cut + 4
+    snap, digest = w.snapshot(), w.digest()
+    goal(w, 'place', pose=pose([11.5, 11.5, 12.2]))    # the mouth over it, switched off
+    assert w.attach.crumbs() == (fell, {})
+    goal(w, 'activate')
+    w.tick()
+    assert w.attach.crumbs() == ([], {1: 4})
+    w.restore(snap)
+    assert w.attach.crumbs() == (fell, {}) and w.digest() == digest
 
 
 def device(name, **overrides):
