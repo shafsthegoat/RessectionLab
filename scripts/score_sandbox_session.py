@@ -751,7 +751,7 @@ class Trace:
         return int(np.clip(np.searchsorted(self.columns['tick'], tick), 0, len(self.columns['tick']) - 1))
 
     def snapshot(self, tick):
-        ticks = sorted(int(p.stem) for p in (self.folder / 'states').glob('*.z'))
+        ticks = sorted(int(p.stem) for p in (self.folder / 'states').glob('[0-9]*.z'))      # not the ._ files macOS leaves on other disks
         best = max(t for t in ticks if t <= tick)
         return best, zlib.decompress((self.folder / 'states' / f'{best:06d}.z').read_bytes())
 
