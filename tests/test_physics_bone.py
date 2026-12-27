@@ -1154,6 +1154,85 @@ def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch)
         assert w.hands()[1]['jawOpeningMm'] == pytest.approx(3.08)
 
 
+def _plate_with_free_edge(monkeypatch, revision):
+    from test_physics_grasp import device
+    from test_physics_gravity import MATERIAL
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', str(revision))
+    tools = [device(name) for name in ('bone_flap_holder', 'periosteal_elevator', 'dissector')]
+    assert tools[0]['cupSeatRevision'] == revision
+    labels = np.zeros((52, 40, 28), np.uint16)
+    labels[14:38, 10:30, 10:14] = 1
+    labels[20:, 1:39, 5:10] = 2
+    regions = [dict(id=1, material='bone', densityKgPerM3=1920., **cut.params('bone')),
+               dict(id=2, material='bed')]
+    scene = native.Scene(labels, np.eye(4), regions, tools, MATERIAL, None, [0., 0., -9.80665])
+    w = native.World(scene)
+    w.rigid.make_body_from_cells(7, np.flatnonzero(labels == 1).tolist(), {1: 1920.}, friction=.5)
+    for _ in range(5):
+        w.tick()
+    return w
+
+
+def _to_edge(w, slot, p, q):
+    cut.move(w, slot, p, speed=8., q=q)
+    for _ in range(130):
+        w.tick()
+        if math.dist(w.contact.hand(slot)['position'], p) < .01:
+            return
+    pytest.fail(f'blocked on approach to {p}')
+
+
+@pytest.mark.parametrize('revision,height', [(2, 1.), (3, .1), (3, 1.), (3, 2.)])
+def test_lower_cup_can_raise_an_exposed_edge_into_the_other_cup(monkeypatch, revision, height):
+    """The 4 mm plate overhangs its bed by 6 mm. Approach from air, one cup above and one below."""
+    from test_physics_grasp import goal
+    w = _plate_with_free_edge(monkeypatch, revision)
+    q = Rotation.from_matrix([[0, 0, 1], [0, -1, 0], [1, 0, 0]]).as_quat()
+    z = 11.5 + height
+    goal(w, 'exchange', instrument='bone_flap_holder')
+    goal(w, 'place', pose=cut.pose([8., 19.5, z], q), parameters={'jawOpeningMm': 10.})
+    _to_edge(w, 'right', [14.1, 19.5, z], q)
+    goal(w, 'grasp', pose=cut.pose([18.1, 19.5, z], q), speedMmPerSecond=2., parameters={'jawOpeningMm': 0.})
+    assert not w.grasp.hand('right')['holding']
+    if revision == 3:
+        assert w.hands()[1]['jawOpeningMm'] > 5.08
+    checkpoint = w.snapshot()
+
+    def close():
+        for _ in range(80):
+            if not w.hands()[1]['goal']:
+                break
+            w.tick()
+        return w.digest()
+
+    digest = close()
+    w.restore(checkpoint)
+    assert close() == digest
+    grip = w.grasp.hand('right')
+    if revision == 2:
+        assert not grip['holding']
+        return
+    assert grip['body'] == 7 and 5. <= w.hands()[1]['jawOpeningMm'] < 5.3
+    _to_edge(w, 'right', [14.1, 19.5, z+8.], q)
+    assert w.grasp.hand('right')['body'] == 7
+    assert w.rigid.state(7)['position'][2] > 18.5
+
+
+def test_dissector_levers_plate_up_from_below_without_a_grasp(monkeypatch):
+    from test_physics_grasp import goal
+    w = _plate_with_free_edge(monkeypatch, 3)
+    q = Rotation.from_matrix([[0, 0, 1], [0, -1, 0], [1, 0, 0]]).as_quat()
+    goal(w, 'exchange', slot='left', instrument='dissector')
+    goal(w, 'place', slot='left', pose=cut.pose([9., 19.5, 8.65], q))
+    for z in (8.65, 9., 9.5, 10.5, 11.5, 12.5):
+        _to_edge(w, 'left', [15., 19.5, z], q)
+    b = w.rigid.state(7)
+    arm = Rotation.from_quat(b['quaternion']).apply([-12., 0., 0.])
+    assert b['position'][2] + arm[2] > 15.
+    assert arm[2] > 1.   # the edge rose farther than the centre
+    assert not w.grasp.hand('left')['holding'] and not w.cutting.ledger()['removedByLabel']
+
+
 def test_a_carried_piece_meets_a_free_chip_as_under_the_full_pair_scan(monkeypatch):
     from test_physics_grasp import device
     from test_physics_gravity import MATERIAL
