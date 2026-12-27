@@ -381,12 +381,21 @@ def _rebuild_reset():
 
 BODY_SOFT_ENV = 'RESECTIONLAB_NATIVE_BODY_SOFT'
 MOVED_BODIES_ENV = 'RESECTIONLAB_NATIVE_MOVED_BODIES'
+GRIP_ENV = 'RESECTIONLAB_NATIVE_GRIP'
 
 
 def _body_soft_revision():
     value = os.environ.get(BODY_SOFT_ENV, '1')
     if value not in ('1', '2', '3'):
         raise ValueError(f'{BODY_SOFT_ENV} must be 1, 2 or 3')
+    return int(value)
+
+
+def _grip_revision():
+    """2: the grip holds along the whole jaw and passes to a piece that comes free (``physics/grasp.hpp``)."""
+    value = os.environ.get(GRIP_ENV, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'{GRIP_ENV} must be 1 or 2')
     return int(value)
 
 
@@ -412,10 +421,13 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
     if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
         raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids and scripted setups')
     body_soft = _body_soft_revision()
-    if not edits and not owned and body_soft == 1:
+    grip = _grip_revision()
+    if not edits and not owned and body_soft == 1 and grip == 1:
         return None, 0
     world = native.World(scene, hands, rate)
     world.rigid.set_body_soft_revision(body_soft)
+    if grip != 1:
+        world.grasp.set_grip_revision(grip)
     if world.grid is None:
         if not edits:
             return world.snapshot(), 0
@@ -938,7 +950,7 @@ class NativeEpisodeRunner:
         # S5: the scene and the settled baseline of this committed start, kept by the session (see the module notes).
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
-                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(),
+                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),

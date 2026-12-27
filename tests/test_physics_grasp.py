@@ -28,9 +28,11 @@ def jaws(**params):
         distalCount=2, minAperture=0., maxAperture=6., defaultAperture=2.), **params)
 
 
-def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, gravity=None):
+def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, gravity=None, density=None, ledge=False):
     labels = np.zeros((28, 28, 24), np.uint16)
     labels[2:26, 2:26, 2:18] = 1
+    if ledge:
+        labels[17:26, 2:26, 19:23] = 2  # a rim of bone over one side of the field
     if fold:
         labels[13:15, 11:17, 18:19] = 1
     if loose:
@@ -38,7 +40,8 @@ def coupon(*tools, friction=.5, tear=0., prony=(), fold=False, loose=False, grav
         labels[2, 2, 21] = 2  # the exterior extends past the free fragment
     affine = np.eye(4)
     affine[:3, 3] = -1.5
-    regions = [dict(id=1, material='coupon', gripFriction=friction), dict(id=2, material='chip')]
+    regions = [dict(id=1, material='coupon', gripFriction=friction, **({'densityKgPerM3': density} if density else {})),
+               dict(id=2, material='chip')]
     material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
                     piaCells=np.zeros(0, np.int64), piaValues=np.zeros((0, 64), np.int8),
                     startEmptied=np.zeros(0, np.int64), startCells=np.zeros(0, np.int64),
@@ -122,6 +125,121 @@ def test_rigid_follows_then_falls():
     assert grasp(w)['reactionN'][2] == pytest.approx(1.2e-6 * G[2])
     goal(w, 'release')
     assert w.rigid.state(7)['position'][2] == pytest.approx(p[2] + .5 * G[2] * 1000/40**2)
+
+
+BLOCK_KG = 4 * 4 * 3 * 1e-9 * 1040.
+
+
+def held_block(gravity=G, **params):
+    """Grip revision 2 holding a 4 x 4 x 3 mm block of the coupon whose sides are cut and whose base still holds."""
+    scene = coupon(jaws(**params), gravity=gravity, density=1040., ledge=True)
+    w = block(scene, p=CENTRE + [0, 0, 1.])
+    w.attach.set_parameters(dict(farSamples=20000))   # the coupon is its own far field
+    w.grasp.set_grip_revision(2)
+    for axis in (0, 1):
+        for side in (-1, 1):
+            half = np.array([3., 3., 2.])
+            half[axis] = .5
+            centre = np.array([12., 12., 14.])
+            centre[axis] += 2.5 * side
+            w.grid.clear_solid(dict(kind='box', centre=centre.tolist(), axes=np.eye(3).tolist(), half=half.tolist()))
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.}, pose=pose(CENTRE - [0, 0, 1.]))
+    for _ in range(4):
+        w.tick()
+    assert grasp(w)['holding'] and not grasp(w)['body']
+    return w
+
+
+def undercut(w):
+    w.grid.clear_solid(dict(kind='box', centre=[12., 12., 12.5], axes=np.eye(3).tolist(), half=[3., 3., .5]))
+
+
+def test_grip_revision_2_holds_along_the_whole_jaw():
+    held = []
+    for revision in (1, 2):
+        w = block(coupon(jaws()), p=CENTRE - [0, 0, 1.5])
+        w.grasp.set_grip_revision(revision)
+        goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+        held.append(grasp(w)['samples'])
+    assert held[1] > 2.5 * held[0] > 0   # 2 mm of jaw against the two tip discs
+
+
+def test_a_held_piece_that_comes_free_is_handed_to_its_body_in_that_tick():
+    w = held_block()
+    move(w, 'right', CENTRE + [0, 0, 1.5])
+    for _ in range(12):
+        w.tick()
+    held, removed = grasp(w)['samples'], w.grid.removed_sub_samples
+    middle, top = 14.5 + w.soft.displacement_at('block', np.array([[12., 12., 14.5]]))[0, 2], w.soft.displacement_at('block', np.array([[12., 12., 15.5]]))[0, 2] + 15.5
+    snap = w.snapshot()
+    undercut(w)
+    cut = w.grid.removed_sub_samples - removed
+    w.tick()
+    g = grasp(w)
+    assert g['holding'] and g['body'] and g['samples'] == held
+    state = w.rigid.state(g['body'])
+    assert state['sourceCells'] == 48 and state['mass'] == pytest.approx(BLOCK_KG)
+    assert w.grid.removed_sub_samples == removed + cut          # nothing was lost at the hand-over
+    assert top - middle > 1.5      # stretched to nearly twice its length, it recoils to its own below the jaws
+    assert middle < state['position'][2] == pytest.approx(top - 1., abs=.4)
+    for _ in range(12):
+        w.tick()
+    # The severed base carries nothing: the jaws hold the weight of the piece alone.
+    np.testing.assert_allclose(grasp(w)['reactionN'], [0, 0, BLOCK_KG * G[2]], atol=.01 * BLOCK_KG * 9.80665)
+    digest = w.digest()
+    w.restore(snap)
+    undercut(w)
+    for _ in range(13):
+        w.tick()
+    assert w.digest() == digest
+
+
+def test_bone_stops_a_held_piece_and_a_weak_clamp_loses_it():
+    w = held_block()
+    undercut(w)
+    move(w, 'right', CENTRE + [0, 0, 4.])
+    for _ in range(8):
+        w.tick()
+    body = grasp(w)['body']
+    assert body
+    edge = lambda: w.rigid.state(body)['position'][0] + 2.
+    assert edge() < 14.1
+    # The rim starts at x = 15. The jaws may go on until their own steel meets it; the piece may not.
+    move(w, 'right', CENTRE + [2.5, 0, 4.])
+    for _ in range(12):
+        w.tick()
+        assert edge() < 15.01
+    g = grasp(w)
+    assert g['holding'] and edge() > 14.9
+    lag = w.hands()[1]['position'][0] - w.rigid.state(body)['position'][0]
+    assert lag > .4 and g['reactionN'][0] == pytest.approx(-g['stiffnessNPerMm'] * lag, rel=.25)
+    w.set_goal(dict(kind='grasp', slot='right', parameters={'gripForceN': .02, 'jawOpeningMm': 0.}))
+    ends = []
+    for _ in range(4):
+        ends += w.tick()['holdEnds']
+    assert ends[0]['reason'] == 'GRIP_SLIP'
+    assert w.rigid.state(body)['sourceCells'] == 48
+
+
+def test_a_released_piece_falls_strikes_and_rests():
+    w = held_block()
+    undercut(w)
+    move(w, 'right', CENTRE + [0, 0, 4.])
+    for _ in range(24):
+        w.tick()
+    body, removed = grasp(w)['body'], w.grid.removed_sub_samples
+    height = w.rigid.state(body)['position'][2]
+    goal(w, 'release')
+    first = w.rigid.state(body)['position'][2] - height
+    assert -.004 < first - .5 * G[2] * 1000 / 40**2 < .004     # free fall although the closed jaws still stand in it
+    struck = 0.
+    for _ in range(60):
+        speed = -w.rigid.state(body)['velocity'][2]
+        w.tick()
+        struck = max(struck, speed if w.rigid.contacts()['impulses'] else 0.)
+    state = w.rigid.state(body)
+    assert struck > 100. and state['asleep']
+    assert state['position'][2] < height - 2. and w.grid.removed_sub_samples == removed
 
 
 def device(name, **overrides):

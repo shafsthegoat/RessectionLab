@@ -402,7 +402,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
 }
 
 void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
-                       const std::optional<Vec3>& displacement) {
+                       const std::optional<Vec3>& displacement, Quat orientation) {
     auto* rigid = world.find<Rigid>();
     std::map<std::uint16_t, double> densities;
     Vec3 first{};
@@ -423,14 +423,14 @@ void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const st
     while (rigid->bodies().count(nextId_) || nextId_ >= TOOL_OBSTACLE) nextId_ = nextId_ >= TOOL_OBSTACLE ? 1u << 20 : nextId_ + 1;
     d.body = nextId_++;
     // Rigid's mass integrates the voxel parts; the centre of mass equals the density-weighted sample centroid.
-    rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction);
+    rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction, orientation);
     d.cells = static_cast<std::int64_t>(cells.size());
     d.massKg = rigid->body(d.body).mass;
     ledger_.push_back(d);
 }
 
 void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells,
-                         std::int32_t group_, std::optional<Vec3>& displacement, Vec3& velocity) const {
+                         std::int32_t group_, std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation) const {
     const auto* soft = world.find<Soft>();
     if (group_ < 0 || !soft) return;
     // The density-weighted centroid of the cells (as make_body computes it) at its deformed position.
@@ -447,6 +447,31 @@ void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vect
     const Vec3 centroid = (1. / total) * first;
     displacement = soft->displacement_at(group_, {centroid})[0];
     velocity = soft->velocity_at(group_, {centroid})[0];
+    if (!orientation) return;
+    // The rigid pose nearest the deformed piece (least squares over its samples): their mean and the rotation of the
+    // best affine fit. Directions a flat piece does not fill take the unit map.
+    std::vector<Vec3> rest;
+    for (auto c : cells) {
+        const auto mask = grid.mask(c);
+        for (int s = 0; s < GRID_SAMPLES; ++s) if ((mask >> s) & 1u) rest.push_back(grid.sample_centre(c, s));
+    }
+    const auto moved = soft->deformed(group_, rest);
+    Vec3 from, to;
+    for (std::size_t i = 0; i < rest.size(); ++i) from = from + rest[i], to = to + moved[i];
+    from = (1. / rest.size()) * from;
+    to = (1. / rest.size()) * to;
+    hex8::M3 cross{}, own{};
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const Vec3 a = moved[i] - to, b = rest[i] - from;
+        const double x[] = {a.x, a.y, a.z}, X[] = {b.x, b.y, b.z};
+        for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) cross[3*r+c] += x[r]*X[c], own[3*r+c] += X[r]*X[c];
+    }
+    const double small = 1e-3 * (own[0] + own[4] + own[8]) + 1e-12;
+    for (int i = 0; i < 3; ++i) cross[4*i] += small, own[4*i] += small;
+    const auto R = hex8::polar(hex8::mul3(cross, hex8::inverse3(own)));
+    const double w = std::sqrt(std::max(0., 1. + R[0] + R[4] + R[8])) / 2.;
+    if (w > 1e-3) *orientation = unit(Quat{(R[7]-R[5])/(4.*w), (R[2]-R[6])/(4.*w), (R[3]-R[1])/(4.*w), w});
+    displacement = to + rotate(*orientation, centroid - from) - centroid;
 }
 
 bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_t, std::uint64_t>& bits, bool& mobile) {
@@ -659,6 +684,7 @@ void Attach::check(World& world) {
     for (const auto& [cell, sub] : starts) ++perGroup[group(cell, *grid)];
     auto* rigid = world.find<Rigid>();
     auto* soft = world.find<Soft>();
+    auto* grasp = world.find<Grasp>();
     std::unordered_map<std::int64_t, std::uint64_t> seenGlobal;
     for (const auto& [cell, sub] : starts) {
         if (perGroup[group(cell, *grid)] < 2) continue;
@@ -686,7 +712,11 @@ void Attach::check(World& world) {
             ++report_.freed;
             continue;
         }
-        if (C.holds) {
+        const bool passes = C.holds && grasp && grasp->grip_revision() >= 2 && C.samples > params_.debrisSamples &&
+            grasp->jaw_held(C.bits) && std::none_of(bonds_.begin(), bonds_.end(), [&](const Bond& b) {
+                return !b.body && (C.bits.count(b.a.cell) || C.bits.count(b.b.cell));
+            });
+        if (C.holds && !passes) {
             ++report_.held;
             deferred_.push_back(C.bits.begin()->first);
             continue;
@@ -718,8 +748,10 @@ void Attach::check(World& world) {
         report_.debrisSamples += d.debris;
         if (cells.empty()) continue;
         std::optional<Vec3> displacement;
-        if (soft) soft_motion(world, *grid, cells, C.group, displacement, d.velocity);
-        make_body(world, *grid, d, cells, displacement);
+        Quat orientation;
+        if (soft) soft_motion(world, *grid, cells, C.group, displacement, d.velocity, passes ? &orientation : nullptr);
+        make_body(world, *grid, d, cells, displacement, orientation);
+        if (passes) grasp->hand_over(world, d.body);
         ++report_.freed;
     }
     checked_ = grid->revision();   // our own clears and claims separate nothing else

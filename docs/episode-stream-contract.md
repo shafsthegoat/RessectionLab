@@ -706,6 +706,16 @@ reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
 opening for repeated closure. The last sweep's `apertureForceN` is a
 diagnostic. Earlier scenes keep the commanded opening.
 
+`RESECTIONLAB_NATIVE_GRIP=2` declares grip revision 2 on a fresh Sandbox (Grasp
+archive 6; without it 5, unchanged). The jaws hold the material between them
+along their whole length. A piece whose last attachment goes while they hold
+it becomes a rigid body in that tick, turned as it was held, and the grip
+passes to it. The jaws draw that body by a damped spring no stronger than
+friction times the clamp, so bone, tissue, tools and other bodies stop it. It
+ends by `GRIP_SLIP` when the load exceeds that. On `release` it falls, and it
+does not touch those jaws until it has left them. Its `rigidBodies` row can
+start turned. An instrument picked up in the jaws stays fixed to them.
+
 `nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
 original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects
 the earlier laws for a new world. Under revision 2 Contact 11 bounds the reaction-driven target before the obstacle

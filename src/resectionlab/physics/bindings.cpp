@@ -1847,6 +1847,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
         // P2c: resident material attachments and their last load, including the breaking tick.
         py::class_<Grasp>(m, "Grasp")
             .def_property_readonly("clamp_count", [](const Grasp& g){ return g.clamps().size(); })
+            .def_property_readonly("grip_revision", &Grasp::grip_revision)
+            .def("set_grip_revision", &Grasp::set_grip_revision)
             .def("hand", [vec_tuple](const Grasp& a, const std::string& slot) {
                 const auto& g = a.hand(parse_slot(slot));
                 py::dict d;

@@ -9,7 +9,8 @@
 // than ``farSamples`` sub-samples, a sample farther than ``farMm`` from the flood's seed (the bulk of the head is
 // never enclosed by a cut), or a cell on the scene's boundary (material continues beyond it). A soft component is also supported when a sample touches, across a face, a retained static
 // cell of one of its region's ``tiedLabels`` (an attached layer) or when a grasp holds one of its samples (then it is
-// re-examined every tick until the hold ends).
+// re-examined every tick until the hold ends). Under grip revision 2 (grasp.hpp) a component that jaws alone hold is freed
+// like any other above ``debrisSamples``, turned as the held piece is turned, and the grip passes to its body.
 //
 // DETECTION. Incremental and deterministic: after every grid edit (the journal since the last check; a restore or an
 // overflowed journal falls back to every edited cell), the seeds are the retained samples of the edited cells and of
@@ -171,9 +172,9 @@ private:
     std::set<std::pair<std::int64_t, int>> held_samples(World& world) const;
     // A rigid voxel body of ``cells`` (whole cells), its density-weighted centroid moved by the soft displacement there.
     void make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
-                   const std::optional<Vec3>& displacement);
+                   const std::optional<Vec3>& displacement, Quat orientation = {});
     void soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells, std::int32_t group,
-                     std::optional<Vec3>& displacement, Vec3& velocity) const;
+                     std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation = nullptr) const;
     std::int32_t group(std::int64_t cell, const MaterialGrid& grid) const;
     std::shared_ptr<const Scene> scene_;
     AttachParameters params_;
