@@ -69,7 +69,13 @@ The [opening driver](../../desktop/electron/sandbox-opening.cjs) takes
 `incisionPixels`, an ordered list of at least two [x,y] points in
 viewport CSS pixels, as an alternative to the arc. Set `incisionPasses`
 and `scalpDepthMm` as for the arc. Set `drawFeed` to true to keep W
-down during the draw. With a pixel route use `gripPixel` for the
+down during the draw. `scalpDepthMm` is measured from the approach
+pose, including its initial clearance. With `reenter`, each subsequent
+pass starts with S to lift the blade, then arrows and W/S to approach
+the other end of the stroke and a fresh press. A tool-change card
+offering F after withdrawal can be followed even if the previous
+tool is still drawn. The chosen forceps must appear before G.
+With a pixel route use `gripPixel` for the
 forceps, or `stopAfter` equal to `incision`. A route without a centre
 ends after the flap attempt. A completed draw and a grip lasting
 through a pull establish neither a continuous opening nor a retained
