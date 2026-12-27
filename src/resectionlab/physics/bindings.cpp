@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <map>
+#include <numeric>
 #include <set>
 
 #include "contact.hpp"
@@ -22,6 +23,7 @@
 #include "pia_table.hpp"
 #include "site_index.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 #include "runner.hpp"
 #include "stroke_query.hpp"
 #include "wall.hpp"
@@ -1921,6 +1923,19 @@ PYBIND11_MODULE(_physics_cpp, m) {
             .def_property_readonly("tears", &Grasp::tears);
         world_class.def_property_readonly("grasp", [](World& w) { return w.find<Grasp>(); },
                                           py::return_value_policy::reference_internal);
+        world_class.def("stays", [vec_tuple](const World& w) {
+            py::list out;
+            if (const auto* stay = w.find<Stay>()) for (const auto& l : stay->lines()) {
+                py::dict d;
+                d["id"] = l.id; d["instrument"] = l.instrument; d["placedId"] = l.arm;
+                d["hand"] = l.arm ? py::none().cast<py::object>() : py::str(slot_name(l.hand)).cast<py::object>();
+                d["bite"] = vec_tuple(l.at); d["end"] = vec_tuple(l.end); d["points"] = l.points.size();
+                d["holdsN"] = std::accumulate(l.holds.begin(), l.holds.end(), 0.);
+                d["tensionN"] = l.tension; d["forceN"] = vec_tuple(l.force); d["slackMm"] = l.slack;
+                out.append(d);
+            }
+            return out;
+        });
 
         // --- unit P2a: contact between tools and anatomy, and the hand as a force-limited driver ---
         py::class_<Contact>(m, "Contact")

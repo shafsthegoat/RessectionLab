@@ -17,6 +17,7 @@
 #include "grasp.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 
 namespace resectionlab::physics {
 
@@ -350,6 +351,8 @@ std::set<std::pair<std::int64_t, int>> Attach::held_samples(World& world) const 
     if (const auto* grasp = world.find<Grasp>())
         for (int slot = LEFT; slot <= RIGHT; ++slot)
             for (const auto& p : grasp->hand(slot).points) held.insert({p.cell, p.sub});
+    if (const auto* stay = world.find<Stay>())
+        for (const auto& line : stay->lines()) for (const auto& p : line.points) held.insert({p.cell, p.sub});
     return held;
 }
 

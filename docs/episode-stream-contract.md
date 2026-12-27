@@ -905,6 +905,12 @@ While the tool moves, `rigidBodies` carries its centre, orientation and
 velocities on every changed tick. Recover the tip by subtracting the rotated
 offset from the centre. Reset removes the row and the mesh.
 
+Native FIELD 18 `staysV1` is keyed by the stay's id. Each float64 row holds its bite and its instrument's tip (RAS mm, six
+values), the force in N that the tissue bore in the last solved tick, 1 while a hand has the line and 0 while the
+self-retaining arm has it, and the instrument's index in `nativeWorld.assembliesV1`.
+It is present only in a scene that declares a stay (`RESECTIONLAB_NATIVE_STAY=1`) and once one has been placed. A line
+that ends is reported in `holdEnds` with hold `stay`.
+
 With `RESECTIONLAB_EPISODE_LATENCY=1`, each native timing row can also
 carry counts of released instruments asleep, awake with an impulse or
 soft load, or awake without either (`releasedAsleep`, `releasedInContact`,

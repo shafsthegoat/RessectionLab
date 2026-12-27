@@ -188,6 +188,7 @@ def _instrument_input(engine, name, tool):
         # This resolves the operative revision, navigation alias and removal-field override in one place.
         params = engine.parameters({'instrument': name, 'parameters': {}})
         entry.update(CLOSURE_DEVICES.get(tool['effect'], {}))
+        entry.update({key: value for key, (value, _) in STAY_DEVICES.get(name, {}).items()})
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
         if tool['effect'] in ('probe', 'navigate'):
@@ -266,7 +267,11 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
                 **{key: value for key, value in region.items() if key not in ('id', 'material')},
                 **cutting.get(int(region['id']), {}), **density.get(int(region['id']), {})}
                for region in scene.regions]
-    instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
+    table = instrument_table(engine)
+    if table is not engine.tools:
+        engine = copy.copy(engine)   # the caller's engine keeps its own tray
+        engine.tools = table
+    instruments = [_instrument_input(engine, name, tool) for name, tool in table.items()]
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
     from .surgical_position import describe_position
@@ -290,6 +295,48 @@ CLOSURE_DEVICES = {
     'apply_clip': dict(clipForceN=.2, clipRadiusMm=1.),
     'place_dressing': dict(padRadiusMm=.95, padThicknessMm=.4, padMassKg=1.e-6),
 }
+# The lines that hold a flap open (physics/stay.hpp), opt-in: ``RESECTIONLAB_NATIVE_STAY=1`` adds their instruments to the scene.
+# (value, provenance); forces in N, lengths in mm.
+STAY_ENV = 'RESECTIONLAB_NATIVE_STAY'
+STAY_DEVICES = {
+    'scalp_hook': {
+        'stayStiffnessN': (63.8, 'unverified-secondary: pull of a scalp retraction hook on 200 mm of elastic tubing, 63.8 N per '
+                                 'unit strain (Quintana et al. 2025, J Neurol Surg B 86 S01, doi:10.1055/s-0045-1803346, as '
+                                 'quoted by a search summary; the unit of strain is our reading)'),
+        'stayPullN': (8., ASSUMED + ': inside the 6 to 13 N that the same line gives at 10 to 20 % stretch'),
+        'stayStrengthN': (40., ASSUMED + ': elastic tubing does not break in use'),
+        'stayBiteRadiusMm': (3., ASSUMED + ': the tissue a scalp hook gathers'),
+        'stayMassKg': (.002, ASSUMED + ': a small steel hook'),
+    },
+    'stay_suture': {
+        'stayStiffnessN': (50., ASSUMED + ': 4-0 thread, 0.15 to 0.2 mm across, about 2 GPa'),
+        'stayPullN': (2., ASSUMED + ': no measured pull of a dural stay suture was found'),
+        'stayStrengthN': (5.9, 'verified-from-source: least average knot-pull strength of 4-0 class I nonabsorbable suture, '
+                               '0.60 kgf (USP 35)'),
+        'stayBiteRadiusMm': (1., ASSUMED + ': a bite about 1 mm from the edge'),
+    },
+}
+# The pull a whole bite (half a ball of ``stayBiteRadiusMm``, stay.hpp) holds in each layer before it tears out (N). Neither is measured.
+STAY_PURCHASE = {
+    'scalp': (20., ASSUMED + ': more than the 6 to 13 N that hooks are used at'),
+    'dura': (5., ASSUMED + ': below the roughly 10 N at which a stitch 2 mm from the edge would shear two strips of 0.7 mm dura '
+                           'at its 7 MPa tensile strength'),
+}
+
+
+def _stay_declared():
+    value = os.environ.get(STAY_ENV, '0')
+    if value not in ('0', '1'):
+        raise ValueError(f'{STAY_ENV} must be 0 or 1')
+    return value == '1'
+
+
+def instrument_table(engine):
+    """The engine's instruments, with those of the stay law where it is declared."""
+    from .surgical_tools import RETAINING_TOOLS
+    return {**engine.tools, **RETAINING_TOOLS} if _stay_declared() and getattr(engine, '_operative', False) else engine.tools
+
+
 # Ordered pair: the first label supplies the one-sample opening, the second stays intact.
 # Replace by work per detached area from hydrated, rate-matched peel coupons (subtract
 # bending and friction). No separate periosteum in the host: scalp is the tied layer.
@@ -546,6 +593,8 @@ def cutting_properties(engine):
                 numbers['clipPurchase'] = 1.
             if interface in ('scalp', 'dura', 'membrane'):
                 numbers['threadPurchase'] = 1.
+            if _stay_declared() and interface in STAY_PURCHASE:
+                numbers['stayPurchaseN'] = STAY_PURCHASE[interface][0]
             for (layer, support), (energy, _) in INTERFACE_ENERGY_N_PER_MM.items():
                 if layer == interface:
                     numbers[f'peelNPerMm{1 + INTERFACE_CLASSES.index(support)}'] = energy

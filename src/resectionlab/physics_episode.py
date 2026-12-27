@@ -541,6 +541,7 @@ def _native_world_display(engine, scene):
                 for t in instruments if t['numbers'].get('apertureRevision') == 2}
     return {'schema': 'resectionlab.native-world-display.v1',
             **({'apertureParameters': aperture} if aperture else {}),
+            **({'scalpModulusMpa': physics_world.SCALP_LAW_2['youngPa'][0] / 1e6} if physics_world.revision_of('SCALP_LAW') == 2 else {}),
             'assembliesV1': [scene.tool_shape(t['id']) for t in instruments],
             'labelDensitiesV1': [[row['label'], row['properties']['densityKgPerM3']] for row in scene.label_table
                                  if 'densityKgPerM3' in row['properties']],
@@ -549,7 +550,7 @@ def _native_world_display(engine, scene):
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
                                                     stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS,
                                                     stream.BODY_CELLS, stream.CRUMBS, stream.LOOSE_LEDGER,
-                                                    stream.START_ISLANDS)]}
+                                                    stream.START_ISLANDS, stream.STAYS)]}
 
 
 def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest, admission):
@@ -1041,6 +1042,7 @@ class NativeEpisodeRunner:
         # ticked, stepped or replaced by this session.
         engine = committed.fork()
         engine.__dict__.pop('_verified_writer', None)
+        engine.tools = physics_world.instrument_table(engine)
         start_actions = len(engine.actions)
         state_id = args.get('expectedStateId')
         trace = _CallCounter() if os.environ.get(TRACE) == '1' else None
@@ -1059,6 +1061,7 @@ class NativeEpisodeRunner:
                      _separation_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
+                     os.environ.get(physics_world.STAY_ENV, '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY', '2'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '1'),
@@ -1671,7 +1674,7 @@ class _Publication:
             if outcome.get('electricalJ'):
                 row['electricalJ'] = outcome['electricalJ']
                 row['materialChanged'] = True
-            if outcome.get('effect') in ('fixation', 'suture', 'clip', 'dressing'):
+            if outcome.get('effect') in ('fixation', 'suture', 'clip', 'dressing', 'stay'):
                 row['placedDevice'] = outcome['effect']
                 row['toolStateChanged'] = True
             if 'tipSample' in outcome:

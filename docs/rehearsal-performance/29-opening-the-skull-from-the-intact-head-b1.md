@@ -198,6 +198,33 @@ pull the new lip above its remaining hinge. The test checks the
 opposite lip, the retained root and the released bed after unloading.
 The springs have no forceps slip limit.
 
+**Elastic stays, research option.** Neither the scalp flap nor the dural flap of the planned routes stays open by its
+own weight (0.16 N and 0.001 N against the newtons it takes to bend them). `RESECTIONLAB_NATIVE_STAY=1` at scene creation
+puts two retaining instruments in the tray, *Scalp hook on an elastic* and *Stay suture*. They share one
+[law](../../src/resectionlab/physics/stay.hpp) and differ in numbers
+([`STAY_DEVICES`](../../src/resectionlab/physics_world.py)): an elastic line from a bite in tissue to the instrument,
+with no knowledge of which tissue it holds. Space hooks the tissue at the tip, and the line then draws it after the hand.
+G leaves the instrument on the self-retaining arm with its line drawn, and the hand is free for another tool. Choosing
+the instrument again in that hand returns to it, G takes it off its arm, and Space unhooks: the tissue springs back by
+itself. The arm holds up to its own limit (5 N, ASSUMED). Above it the arm slips, and the flap settles back with it, until
+the line pulls 5 % less than that limit. The line ends when it breaks, when the bite bears more than its tissue holds, when
+that tissue is cut away, or when a sharp edge crosses it. No tissue is removed. How strongly human scalp and dura hold a hook or a stitch is ASSUMED. The hook has no body, and the line is
+straight, meets no tool except a sharp edge, and is refused on the arm when bone is in its way. A hook goes within about
+5 mm of the edge: 9 mm in, the bond to the bone around it carries the whole pull and the flap does not lift. In such a
+scene the soft solve also covers whatever a grip or a stay has drawn off its place, wherever the tools are. Tissue that a
+stay holds still is meant to cost no solve until a tool touches it.
+
+*State of 2026-12-27: development, not for a real-time session.* One hook on a pre-cut scalp flap of the patient, 28 x 54 mm,
+with peel revision 2 and scalp law 2: the flap stayed at 84 to 85 degrees for a simulated minute with the hand elsewhere, 4.98 N
+in the line, and lay flat within a second of being unhooked. It never came to rest: 75 ms a tick (p50, 5,227 elements, beside
+other jobs). The rules added since then to let it rest, the arm's 5 % and the catching of tissue that falls back into a slack
+line have not been measured on the patient. Two hooks, a dural flap and the app are NOT MEASURED.
+[Native checks](../../tests/test_physics_grasp.py): `-k "stay or strip or bite or arm_gives or line_peels or tissue_is_found or tool_nearby"`.
+
+`RESECTIONLAB_NATIVE_SCALP_LAW=2` gives the scalp the initial modulus of measured human scalp, 4.4 MPa, in place of
+22.5 MPa, the steep end of the same tension curve. A flap is bent, not stretched, so it works at the soft start of that
+curve. Scenes without either option keep their bytes.
+
 **What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
 *At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an
 incision can be pressed lightly and a flap can be held (hand-off items 7 and 9).
