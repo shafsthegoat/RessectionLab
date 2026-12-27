@@ -128,6 +128,13 @@
 //    the seal share phi = 1 - exp(-min Omega) of strength S = ``sealStrengthNPerMm`` x phi (Laplace: the seal bursts at
 //    P = S / r of the vessel radius); a seal holds while the vessel pressure is below that, else it bursts and the
 //    wound bleeds until more dose raises phi above its value at the burst. Heat on an intact vessel seals nothing.
+//    STUMPS (``sealStumpRevision`` 1, opt-in; 0 seals a transection from either side). A transection bleeds from each of its
+//    stumps (the segment's uncut cells touching the wound, grouped through 26 neighbours), so min Omega also runs over them,
+//    each at its most dosed cell. One sealed stump alone does not reduce the flow (the model holds one seal per wound).
+//    CONTACT ELECTRODES (``electrodeRevision`` 1, opt-in; 0 heats only tissue on the straight line between the tips, so tips
+//    resting on a surface or bridging a cut deliver nothing). Current passes when both tips touch tissue or liquid; the
+//    declared power is spread as sigma |E|^2 of two opposite point sources over tissue and liquid within a gap of the tips,
+//    with declared conductivities; what heats liquid or boils a cell's water is lost (``electrodeLostW``).
 // 5. THE BRAIN'S LIQUID. ``submerged_fraction`` reports, for a soft region, the share of its surface faces open to the
 //    tracked region that liquid covers. S5, the brain follows its fluid: after a tick that changed the liquid or the
 //    grid, every soft region that declares an immersion fluid takes that share as its immersed fraction
@@ -215,6 +222,7 @@ struct FluidHand {
     double aspiratedMm3 = 0., irrigatedMm3 = 0., suctionFlowMm3PerS = 0., submergedShare = 0., vacuumPa = 0.;
     double electricalJ = 0., electrodePowerW = 0.;
     std::int32_t electrodeCells = 0;
+    double electrodeLostW = 0.;   // electrodeRevision 1: the power that heated liquid or boiled water (derived, not archived)
 };
 
 class Fluid : public Family {
@@ -354,6 +362,8 @@ private:
     void bleeding(World& world, double h, bool* changed);
     void open_wounds(World& world);
     void electrodes(World& world, double dt);
+    void contact_electrodes(World& world, int slot, const std::vector<Vec3>& tips, double radius, double power, double dt);
+    double least_stump_dose(const MaterialGrid& grid, const Wound& w) const;
     void coagulation(World& world, double dt);
     void deformation(World& world, std::vector<std::int64_t>* displaced);
     void solids(World& world, std::vector<std::int64_t>* displaced);
@@ -415,6 +425,7 @@ private:
                        const std::vector<std::int32_t>& group, const std::vector<Label>& L, Neighbours&& neighbours) const;
     void finish_net(Net& net, std::int32_t groups) const;
     void fragment_net(Net& net, const std::vector<std::size_t>& list, const std::vector<std::uint8_t>& transected) const;
+    int electrodeRevision_ = 0, sealStumpRevision_ = 0;   // scene declarations (section 4; 0: the laws of the recordings)
     int supplyPathRevision_ = 0;                     // scene declaration (F6f): 0 float paths rebuilt (F6e), 1 exact labels
     bool supplyRebuild_ = false;                     // reference path fluid-supply-rebuild (F6f)
     std::vector<Step> steps_;

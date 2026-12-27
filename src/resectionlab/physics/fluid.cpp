@@ -57,8 +57,13 @@ const NumericMap& defaults() {
         {"csfDensityKgPerM3", 1000.59},
         {"csfViscosityPaS", .00069},
         {"desiccationC", 100.},
+        {"electrodeBloodSPerM", 1.02},   // Gabriel 1996 at 4 MHz (physics_world.SEAL_REVISIONS)
         {"electrodeMaxGapMm", 3.},
         {"electrodePowerW", 5.},
+        {"electrodeRevision", 0.},
+        {"electrodeSalineSPerM", 2.},
+        {"electrodeTissueSPerM", .17},
+        {"electrodeWallSPerM", .33},
         {"entranceLossK", 1.},
         {"frontCfl", 1.},
         {"heartToSiteXMm", 0.},
@@ -71,6 +76,7 @@ const NumericMap& defaults() {
         {"maxSubsteps", 16.},
         {"regionMarginMm", 8.},
         {"retainedFilmMm", .05},
+        {"sealStumpRevision", 0.},
         {"sealStrengthNPerMm", .0530847},   // Q3: E4a, three groups (physics_world.SEAL_STRENGTH_N_PER_MM)
         {"solidDisplacementRevision", 0.},
         {"floorCalibreHighFraction", 2.},
@@ -464,6 +470,11 @@ Fluid::Fluid(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), inp
     const auto pathRevision = number("supplyPathRevision");
     if (pathRevision != 0. && pathRevision != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: supply path revision");
     supplyPathRevision_ = static_cast<int>(pathRevision);
+    const auto electrode = number("electrodeRevision"), stump = number("sealStumpRevision");
+    if ((electrode != 0. && electrode != 1.) || (stump != 0. && stump != 1.))
+        throw std::invalid_argument("PHYSICS_SCENE_INVALID: electrode or seal revision");
+    electrodeRevision_ = static_cast<int>(electrode);
+    sealStumpRevision_ = static_cast<int>(stump);
     const auto steady = number("fluidSteadyRevision");
     if (steady != 0. && steady != 1.) throw std::invalid_argument("PHYSICS_SCENE_INVALID: fluid steady revision");
     steadyRevision_ = noHold_ ? 0 : static_cast<int>(steady);
