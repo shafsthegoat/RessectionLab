@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {movedDestinations} from './nativeWorld.ts';
-import {annularInstrumentShell,checkedCusaShaft,operativeInstrument} from './operativeInstrument.ts';
+import {annularInstrumentShell,checkedCusaShaft,operativeInstrument,updateOperativeInstrument} from './operativeInstrument.ts';
 import type {SurgicalTool,SurgicalSlot} from '../surgical-types';
 function cusaTipKey(slot:SurgicalSlot){
   const tip=(slot as SurgicalSlot&{cusaTip?:{revision?:number;outerRadiusMm?:number;innerRadiusMm?:number;
@@ -11,9 +11,15 @@ function cusaTipKey(slot:SurgicalSlot){
     ?[['cusaTip',tip.revision,tip.outerRadiusMm,tip.innerRadiusMm,tip.exactLengthMm,tip.faceLocal,tip.axisLocal,tip.shaft]]
     :[['cusaTip',tip.revision,tip.outerRadiusMm,tip.innerRadiusMm]];
 }
+const assemblyIds=new WeakMap<object,number>();let assemblies=0;
+function assemblyId(assembly:object){
+  if(!assemblyIds.has(assembly))assemblyIds.set(assembly,++assemblies);
+  return assemblyIds.get(assembly);
+}
 /** Only the parameters consumed by this display geometry belong in its key.
- * Position, orientation and activation are updated without allocating meshes. */
+ * Position, orientation, activation and the jaws of a published assembly are updated without allocating meshes. */
 export function surgicalToolGeometryKey(tool:SurgicalTool,slot:SurgicalSlot,ghost=false,selectiveCusa=false):string {
+  if(tool.assembly)return `${tool.id}:assembly ${assemblyId(tool.assembly)}${ghost?`:ghost ${slot.parameters.jawOpeningMm??2}`:''}`;
   if(tool.id==='brain_retractor'&&slot.parameters.planarBladeContactRevision===1&&slot.planarBladeGeometry){
     const {inContact:_,...geometry}=slot.planarBladeGeometry;
     return JSON.stringify([tool.id,'planar-blade-contact-v1',geometry,ghost]);
@@ -29,8 +35,7 @@ export function updateSurgicalToolMesh(group:THREE.Group,slot:SurgicalSlot,ghost
   group.position.set(...slot.position);group.quaternion.set(...slot.quaternion);
   group.userData.effectiveActive=!ghost&&slot.active;
   group.userData.recordedRpm=slot.parameters.rpm;
-  const indicator=group.userData.profileIndicator as THREE.MeshStandardMaterial|undefined;
-  if(indicator)indicator.emissive.set(!ghost&&slot.active?'#423019':'#000000');
+  if(group.userData.physicsContactGeometry)updateOperativeInstrument(group,slot,ghost);
   const accent=group.userData.surgicalAccent as THREE.MeshStandardMaterial|undefined;
   accent?.color.set(ghost?'#95f4ce':group.userData.planarBladeContactGeometry?(slot.planarBladeGeometry?.inContact?SURGICAL_EFFECT_COLORS.contact:'#41677a'):slot.active?'#e0b35d':'#41677a');
 }
@@ -42,8 +47,6 @@ export function updateSurgicalToolAnimation(group:THREE.Group,sourceSeconds:numb
   const bit=group.getObjectByName('instrument:drill-bit');
   const rpm=group.userData.recordedRpm as number|undefined;
   if(bit)bit.rotation.z=active&&typeof rpm==='number'&&Number.isFinite(rpm)&&rpm>0?(sourceSeconds!*rpm/60*2*Math.PI)%(2*Math.PI):0;
-  const profileBurr=group.getObjectByName('instrument:profile-burr');
-  if(profileBurr)profileBurr.rotation.y=active&&typeof rpm==='number'&&Number.isFinite(rpm)?(sourceSeconds!*rpm/60*2*Math.PI)%(2*Math.PI):0;
   // One illustrative close/release per observed interval, not a claimed jaw
   // frequency or additional cutting event. No motion on scrub or pause.
   const opening=!group.userData.physicsContactGeometry&&active&&intervalProgress!==null ? .2+.8*Math.abs(Math.cos(Math.PI*intervalProgress)) : 1;
@@ -55,7 +58,7 @@ export function updateSurgicalToolAnimation(group:THREE.Group,sourceSeconds:numb
 /** Generic research geometry, tip at local origin and working axis along +Z. */
 export function surgicalToolMesh(tool:SurgicalTool,slot:SurgicalSlot,ghost=false,selectiveCusa=false){
   if(tool.id==='brain_retractor'&&slot.parameters.planarBladeContactRevision===1&&slot.planarBladeGeometry)return planarBladeToolMesh(tool,slot,ghost);
-  if(tool.physicalProfile&&slot.contactGeometry?.length===tool.physicalProfile.parts.length){
+  if(tool.assembly||tool.physicalProfile&&slot.contactGeometry?.length===tool.physicalProfile.parts.length){
     const group=operativeInstrument(tool,slot,ghost,selectiveCusa&&checkedCusaShaft(tool,slot));
     updateSurgicalToolMesh(group,slot,ghost);return group;
   }
