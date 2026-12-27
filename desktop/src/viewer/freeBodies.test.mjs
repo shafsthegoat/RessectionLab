@@ -23,6 +23,16 @@ function core(radius, label, floor = -Infinity) {
   }
   return {cells: Int32Array.from(cells), masks: Uint32Array.from(masks)};
 }
+/** Centre of the volume a drawn surface encloses, from tetrahedra about a point of it. */
+function centre(s) {
+  const all = [...s.sheet, ...s.wall], near = vertex(s, 0), sum = new THREE.Vector3();
+  let volume = 0;
+  for (let t = 0; t < all.length; t += 3) {
+    const [a, b, c] = [0, 1, 2].map(k => new THREE.Vector3(...vertex(s, all[t + k]).map((p, i) => p - near[i]))), six = a.dot(b.clone().cross(c));
+    volume += six; sum.addScaledVector(a.add(b).add(c), six / 4);
+  }
+  return sum.divideScalar(volume).toArray().map((v, i) => v + near[i]);
+}
 const vertex = (s, v) => [...s.positions.subarray(3 * v, 3 * v + 3)];
 function closed(s) {
   const edges = new Map(), all = [...s.sheet, ...s.wall];
@@ -56,6 +66,14 @@ test('no body is lost to the smoothing: a sub-sample, a cell of dura, a parted l
   assert.ok(closed(speck) && Math.abs(speck.volume - 1) < .05, `${speck.volume}`);
   const leaf = bodySurface(core(3, 3), source);
   assert.ok(closed(leaf) && Math.abs(leaf.volume / leaf.samples - 1) < .1);
+  // A cell anywhere on the 1 mm sheet, its neighbours cut or whole: drawn around its own middle, not beside it.
+  for (let i = 0, n = 0; i < owner.length; i++) if (owner[i] === 3 && n++ % 37 === 0) for (const whole of [undefined, () => true]) {
+    const s = bodySurface({cells: Int32Array.of(i), masks: Uint32Array.of(2 ** 32 - 1, 2 ** 32 - 1)}, {...source, whole});
+    const cell = [Math.floor(i / (ny * nz)), Math.floor(i / nz) % ny, i % nz], middle = centre(s);
+    assert.ok(closed(s) && Math.abs(s.volume / 64 - 1) < .06, `${s.volume}`);
+    for (let a = 0; a < 3; a++) assert.ok(Math.abs(middle[a] - cell[a]) < 1e-3 && Math.abs(s.centroid[a] - cell[a]) < 1e-6, `${middle} for ${cell}`);
+    for (let v = 0; v < s.positions.length / 3; v++) assert.ok(Math.hypot(...vertex(s, v).map((p, a) => Math.max(0, Math.abs(p - cell[a]) - .5))) < .75);
+  }
   // Whole cells that parted from their bed: the 1 mm steps between them are smoothed like the labels'.
   const cells = [];
   for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < 20; z++) if (Math.hypot(x - 20, y - 20, z - 12) < 5) cells.push(cellOf(x, y, z));
