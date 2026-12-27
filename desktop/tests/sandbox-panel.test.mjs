@@ -455,6 +455,27 @@ test('a drag stays with its hand when the other is taken; Escape and lost focus 
   }
 });
 
+test('the last apply key up switches that tool off at once: under a still drag, with W still down, and after the stroke dwells',()=>{
+  for(const [more,done] of [['drag',false],['drag',true],['KeyW',false],['KeyW',true]]){
+    const hands=twoHands(),name=more+(done?' after the stroke':' mid stroke');
+    try{
+      hands.c.sandbox.strokeDone=()=>done;
+      if(more==='KeyW')hands.down('KeyW');
+      hands.down('Space');
+      const right=hands.loops.at(-1);
+      assert.equal(right.intent.slot,'right');
+      if(more==='drag')hands.pointer('pointerdown',{clientX:300,clientY:300});
+      hands.tick();
+      hands.select('left');hands.down('ArrowUp');
+      const left=hands.loops.at(-1);
+      hands.up('Space');
+      const last=sentFor(hands.inputs,right.signal).at(-1);
+      assert.ok(right.signal.aborted||last&&!last.apply&&!last.stroke,name+': the release itself switches the tool off');
+      assert.equal(left.signal.aborted,false,name+': the other hand goes on');
+    }finally{hands.done();}
+  }
+});
+
 test('an instrument change ends its own hand\'s input only, and a closed hand takes no key',()=>{
   const hands=twoHands();
   try{

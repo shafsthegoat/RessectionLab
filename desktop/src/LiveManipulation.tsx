@@ -494,17 +494,17 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (s.drag && event.code.startsWith('Shift')) s.drag.tilt = event.shiftKey;
     // The other apply key still holds this hand's tool on.
     if (isApplyKey(event.code) && heldDirections(s.keys).act) return;
-    if (s.stroke && isApplyKey(event.code)) {
+    if (event.code === 'KeyW') s.stroke = null;
+    if (!isApplyKey(event.code)) { finishMotion(s, performance.now()); return; }
+    if (s.stroke) {
       s.stroke = null;
       clearRequest(s);
       s.rebase = true;
-      releaseIfIdle(s);
-      return;
     }
-    if (event.code === 'KeyW') s.stroke = null;
-    if (!isApplyKey(event.code)) { finishMotion(s, performance.now()); return; }
     s.gesture++;
     releaseIfIdle(s);
+    // The last apply key up switches the tool off now, whatever else stays held: a still drag sends nothing of its own,
+    // so waiting for its next move would leave the tool on.
     if (s.owner) publish(s, performance.now(), true);
   }
 
