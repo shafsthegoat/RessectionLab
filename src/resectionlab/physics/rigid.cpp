@@ -1420,11 +1420,15 @@ void Rigid::collide(double remaining) {
                     return angular > 0. ? .005/(angular+std::max(0.,closing)) : remaining;
                 };
                 auto& last = limits_[{id,other}];
-                const bool bounded = !allPairs_ && !dynamic(b) && !b.plane;
+                // Jaws in the dent they had made in this piece: only what goes deeper than now is contact.
+                const auto dents = tool ? dents_.find({id,static_cast<int>(other-TOOL_OBSTACLE)}) : dents_.end();
+                const bool bounded = !allPairs_ && !dynamic(b) && !b.plane && dents == dents_.end();
                 if (bounded && last.first < a.parts.size() && last.second < b.parts.size())
                     held = std::min(held,hold(separation(posed_part(a.parts[last.first],a.pose),posed_part(b.parts[last.second],b.pose))));
                 auto visit = [&](Gap g, std::size_t mine = 0, std::size_t theirs = 0) {
                     ++work_.pairTests;
+                    if (dents != dents_.end())
+                        if (const auto it = dents->second.find({mine,theirs}); it != dents->second.end()) g.distance -= it->second;
                     const double closing = -dot(dv,g.normal);
                     const bool stall = stalls(g,closing);
                     if (const double h = bounded ? hold(g) : remaining; h < held) {
@@ -1889,6 +1893,7 @@ void Rigid::tool_obstacles(World& world) {
     toolNeighbours_.clear();
     bodyNeighbours_.clear();
     tools_.clear();
+    dents_.clear();
     handImpulse_ = handMoment_ = {};
     blockedTool_ = {};
     if (revision_ >= 5) if (const auto* grasp = world.find<Grasp>())
@@ -1940,6 +1945,16 @@ void Rigid::tool_obstacles(World& world) {
                 if (near) break;
             }
             if (near) { b.asleep = false; b.quietSeconds = 0.; }
+        }
+        if (const auto* grasp = world.find<Grasp>()) for (auto id : grasp->leaving(slot)) {
+            const auto it = bodies_.find(id);
+            if (it == bodies_.end()) continue;
+            auto& dents = dents_[{id,slot}];
+            for (std::size_t i = 0; i < it->second.parts.size(); ++i) for (std::size_t j = 0; j < tool.parts.size(); ++j) {
+                const auto x = posed_part(it->second.parts[i],it->second.pose), y = posed_part(tool.parts[j],tool.pose);
+                if (face_gap_bound(x,y) > 0.) continue;
+                if (const double gap = separation(x,y).distance; gap < 0.) dents[{i,j}] = gap;
+            }
         }
         tools_.push_back(std::move(tool));
     }
@@ -2009,7 +2024,7 @@ Pose Rigid::edge_limit(int slot, Pose command) const {
     const auto* grasp = world_.find<Grasp>();
     double fraction = 1.;
     for (const auto& [id,b] : bodies_) {
-        if (grasp && grasp->passes(slot,id)) continue;
+        if (grasp && (grasp->passes(slot,id) || std::count(grasp->leaving(slot).begin(),grasp->leaving(slot).end(),id))) continue;
         const auto& obstacle = b;
         for (const auto& p : parts) {
             const auto& c = p.capsule;
@@ -2137,6 +2152,9 @@ void Rigid::after_hands(World& world, double dt) {
         return it != drives_.end() && it->first.first == id;
     };
     for (std::uint32_t i = 0; i < steps_; ++i) {
+        // A loose piece may hold up one that jaws draw along for a substep, not for the tick, while the hand goes on.
+        if (std::any_of(frozen_.begin(), frozen_.end(), [&](auto id) { return !held(id); }))
+            for (const auto& [key,g] : drives_) frozen_.erase(key.first);
         // The first seated pad can push a loose object before the other pad reaches
         // it. A unilateral drive at the contact point pays for both translation and
         // rotation. The bed, gravity and the other solids still oppose the stroke.
