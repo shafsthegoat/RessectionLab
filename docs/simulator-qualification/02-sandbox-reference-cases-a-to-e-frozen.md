@@ -405,6 +405,12 @@ assumed rate. Scenes without the number keep the earlier law bit for bit.
 0.0058 J after 1 s against 0.0196 J dry. An undeclared label, or a dry pocket, gives exactly the dry value. Bone dust
 and the kerf's temperature tint are illustrative.
 
+**Guard pressure.** On a tool declaring `rotaryRevision=3`, pressure and tensile failure use the nearest
+part at the tissue contact. Earlier revisions treated the whole powered instrument as turning. The post,
+foot, chuck and rounded ends of a side cutter retain the label's blunt response. A pressure overload remains
+in the injury ledger even where it removes no samples. `test_a_powered_guard_can_overload_without_puncturing`
+presses the foot alone into a soft block and checks both laws.
+
 **A flap of any size comes free (O1, December 21).** Attach v4 declares `supportRevision` (archived; new worlds 2,
 archives before v4 1, selectable through the attach parameters). A v4 world always archives its attach section, even
 while it holds nothing; an archive without the section was written before v4 (the empty family was left out) and
