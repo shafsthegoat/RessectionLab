@@ -78,7 +78,11 @@ It can also transmit unlimited tension. Set
 for scalp or dura against static bone. Scenes without this declaration
 retain the original law and bytes. Scene input 4 records the per-region
 revision, fracture work and stiffness. The world saves released source
-cells and whether the attachment check is due.
+cells and whether the attachment check is due. A moving tool can
+trigger preparation of a new region four ticks before installation.
+At installation, merge any releases in those four ticks and update
+support on the affected elements. The moving probe test compares
+released cells at every tick against `soft-full-rebuild`.
 
 Each retained pair of opposing sub-samples contributes its area
 through the parent element's shape functions, including bed surfaces

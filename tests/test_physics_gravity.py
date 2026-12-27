@@ -321,7 +321,7 @@ def tied_layer(tied=True, *, gravity=(0., 0., -G), size=(8, 8, 4)):
     return world, world.soft
 
 
-def _peel_coupon(name, *, edge=1, adhesive=None, workers=1, gravity=(0., 0., 0.), hinge=False):
+def _peel_coupon(name, *, edge=1, adhesive=None, workers=1, gravity=(0., 0., 0.), hinge=False, probe=False):
     """A cut tongue, with its hinge continuous at x=4. Substrate inside the element for edge=2.
     This is a mechanics coupon. No user controls or real clamp are being tested here."""
     shape = (22, 10, 8)
@@ -333,11 +333,21 @@ def _peel_coupon(name, *, edge=1, adhesive=None, workers=1, gravity=(0., 0., 0.)
                {'id': 2, 'material': 'bone', 'densityKgPerM3': 1920.}]
     law = {'name': name, 'labels': [1], 'youngPa': [physics_world.LAYER_PARAMETERS[name]['youngPa'][0]],
            'poissonRatio': .45, 'cellsPerElement': edge, 'tiedLabels': [2], **(adhesive or {})}
-    scene = native.Scene(labels, np.eye(4), regions, [], MATERIAL, {'regions': [law]}, list(gravity))
-    world = native.World(scene)
+    tools = []
+    if probe:
+        import test_physics_contact as tc
+        tools.append(dict(id='probe', toolShape=tc.sphere(.5)))
+    scene = native.Scene(labels, np.eye(4), regions, tools, MATERIAL, {'regions': [law]}, list(gravity))
+    if probe:
+        world = native.World(scene, tc.hands(right=('probe', (18., 4., 5.5))))
+        world.contact.set_parameters({'regionHalfMm': (5., 4., 4.), 'recentreMm': 1.5})
+        tc.move(world, 'right', (3., 4., 5.5))
+    else:
+        world = native.World(scene)
     world.soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
     # In bending, let the broad root continue out of the solved cover on the left.
-    world.soft.declare(name, (11., 5., 3.), (8.5 if hinge else 11., 5., 1.))
+    if not probe:
+        world.soft.declare(name, (11., 5., 3.), (8.5 if hinge else 11., 5., 1.))
     world.tick()
     return world, np.arange(labels.size).reshape(shape)[:, :, 3]
 
@@ -374,6 +384,39 @@ def test_peel_work_is_irreversible_excludes_compression_and_is_archived(name, ed
         w.tick()
     assert fresh.digest() == world.digest()
     assert world.grid.removed_sub_samples == 0
+
+
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+def test_peel_survives_a_moving_probe_install(monkeypatch, name):
+    """Pull past the work limit between worker launch and install. Do not edit the grid."""
+    def make(path):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        return _peel_coupon(name, adhesive=_adhesive(name), probe=True)
+
+    w, cells = make('')
+    oracle, _ = make('soft-full-rebuild')
+    stripe = cells[5:19, 3:7].ravel().tolist()
+    due = 0
+    previous = set()
+    counts = []
+    for step in range(1, 45):
+        if not due:
+            due = w.soft.report(name)['installTick']
+        for current in (w, oracle):
+            if due and current.ticks == due - 3:
+                current.soft.set_dirichlet(name, 10, (10., 5., 3.), (12., 6., 2.), (0., 0., 1.01))
+            if due and current.ticks == due - 2:
+                current.soft.remove(name, 10)
+            current.tick()
+        now = {c for c in stripe if w.soft.tie_released(name, c)}
+        counts.append(len(now))
+        assert previous <= now, (w.ticks, due, counts)
+        assert now == {c for c in stripe if oracle.soft.tie_released(name, c)}
+        if w.ticks == due:
+            assert w.soft.report(name)['installed'] and previous
+        previous = now
+    print(name, 'first install', due, 'released by step', counts)
+    assert due and previous and w.grid.removed_sub_samples == 0
 
 
 @pytest.mark.parametrize('edge', [1, 2])

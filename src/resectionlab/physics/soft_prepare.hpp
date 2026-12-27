@@ -171,6 +171,19 @@
                 T.immersed = R.immersed;
                 for (auto& p : T.pieces) mass(T, p);
             }
+            // The worker copied Geometry before the last few solves. A peel
+            // can release a support without writing to the material journal.
+            const bool parted = T.in->peelRevision == 2 && T.releasedTies.size() != R.releasedTies.size();
+            if (parted) {
+                // Within a cover's lifetime the released set can only grow.
+                for (auto cell : R.releasedTies) if (T.releasedTies.insert(cell).second) {
+                    const auto [i, j, k] = grid.index(cell);
+                    T.supportDirty.push_back(gid_of(T, i / T.s, j / T.s, k / T.s));
+                }
+                auto& dirty = T.supportDirty;
+                std::sort(dirty.begin(), dirty.end());
+                dirty.erase(std::unique(dirty.begin(), dirty.end()), dirty.end());
+            }
             const bool eased = R.support && (norm(T.support_centre() - R.support_centre()) > 0. || norm(T.half - R.half) > 0.);
             T.support = R.support;
             std::vector<std::uint8_t> affected(T.nodeLattice.size(), newMass || eased);
@@ -193,7 +206,7 @@
                        T.pieces[p].bits == R.pieces[p].bits;
             if (wakeRows) same = false;   // reference: every install is a topology change (before S4)
             // The far-field springs depend on the declared centre: a moved centre changes the equilibrium.
-            const bool pending = R.pendingTopologyChange,
+            const bool pending = R.pendingTopologyChange || parted,
                        rest = same && R.atRest && !pending && norm(T.centre - R.centre) == 0.,
                        kept = stillSheets && R.atRest && !pending && !edited && still_sheet(R) &&
                               enters_intact(T, R, grid);
