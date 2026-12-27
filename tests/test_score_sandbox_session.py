@@ -192,6 +192,32 @@ def test_every_original_sample_is_in_one_class_and_the_classes_add_up():
     assert not S.material(SimpleNamespace(trace=SimpleNamespace(fates={'M': fates[1:]})), state, m)['balance']
 
 
+def keys(*subs):
+    return np.array(subs, np.int64)
+
+
+FRAG, EXTRACT, EDGE, NONE = (S.LAWS.index(n) for n in ('fragmentation', 'extract', 'sharpEdge', 'other'))
+
+
+@pytest.mark.parametrize('events, taken, suction, held, want', [
+    # the record's upright tick 6496: the aspirator took one sample and the engine cleared three
+    ([(1, FRAG, 12, 1), (-1, NONE, 12, 3)], [2], 1, [0, 0], ['unresolved', 'unresolved', 'aspiratedOut', 'unresolved']),
+    ([(1, FRAG, 12, 1), (-1, NONE, 12, 3)], None, 1, [0, 0], ['unresolved'] * 4),        # nothing says which one it was
+    ([(1, FRAG, 12, 1), (-1, NONE, 12, 3)], [1, 2], 1, [0, 0], ['unresolved'] * 4),      # the second run took two: not this tick
+    ([(1, FRAG, 12, 1), (-1, NONE, 12, 3)], [9], 1, [0, 0], ['unresolved'] * 4),         # it took one that did not leave
+    ([(1, EXTRACT, 12, 1), (-1, NONE, 12, 3)], [3], 0, [0, 9], ['unresolved'] * 3 + ['deliveredOutside']),
+    ([(1, EXTRACT, 12, 4)], None, 0, [0, 8], ['unresolved'] * 4),                         # not the piece that was held
+    ([(1, FRAG, 12, 4)], None, 4, [0, 0], ['aspiratedOut'] * 4),
+    ([(1, FRAG, 12, 4)], None, 3, [0, 0], ['unresolved'] * 4),                            # one of them did not pass the suction
+    ([(0, EDGE, 12, 2), (1, FRAG, 12, 2)], None, 2, [0, 0], ['unresolved'] * 4),
+    ([(1, EDGE, 12, 4)], None, 0, [0, 0], ['unresolved'] * 4),
+    ([(-1, NONE, 12, 4)], None, 0, [0, 0], ['unresolved'] * 4)])
+def test_a_sample_is_credited_out_once_by_its_own_identity(events, taken, suction, held, want):
+    got = S.attribute(keys(0, 1, 2, 3), np.full(4, 12), np.full(4, 9), events, None if taken is None else keys(*taken), suction, held)
+    assert [f for f, _ in got] == want
+    assert sum(f in ('aspiratedOut', 'deliveredOutside') for f, _ in got) <= sum(n for h, _, _, n in events if h >= 0)
+
+
 def test_outside_is_above_the_crown_and_not_a_hollow_in_the_head():
     labels = head()
     a, _ = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
@@ -290,12 +316,10 @@ def test_active_time_leaves_out_a_logged_pause(tmp_path):
     assert S.Clock(session, None).tick(300.) == 12000
 
 
-@pytest.fixture(scope='module')
-def recorded(tmp_path_factory):
-    """A real, tiny native recording: the aspirator pressed 2.5 s into a block whose top holds the target."""
+def record(folder, scrap=False):
+    """A real, tiny native recording: the aspirator pressed 2.5 s into a block whose top holds the target. ``scrap``: a
+    short spur on a thin neck beside the bore, which the cut frees and the engine clears."""
     from resectionlab import physics_world
-    if not physics_world.available():
-        pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}')
     from test_physics_cutting import hands, tube_tool
     native = physics_world.module()
     labels = np.zeros((18, 18, 20), np.uint16)
@@ -306,10 +330,15 @@ def recorded(tmp_path_factory):
               {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none', 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64),
                'piaValues': np.zeros((0, 64), np.int8), 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
                'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}, None)
+    left = {tuple(c): int(FULL) for c in np.argwhere(labels == 12)}
+    if scrap:       # beside the target the block ends 2 mm lower, and two samples hang on the target's top edge just outside the bore
+        cells = [int(np.ravel_multi_index((i, j, k), labels.shape)) for i in range(10, 15) for j in range(3, 15) for k in (11, 12)]
+        left[9, 8, 12] = sum(1 << s for s, (i, j, k) in enumerate(S.SUB) if i < 3 or (k == 3 and j in (1, 2)))
+        inputs[4].update(startEmptied=np.array(cells, np.int64), startCells=np.array([np.ravel_multi_index((9, 8, 12), labels.shape)], np.int64),
+                         startMasks=np.array([left[9, 8, 12]], np.uint64), startRemovedByLabel={7: 64 * len(cells), 12: 14})
     scene = native.Scene(*inputs)
     given = hands(right=('cusa', (8.5, 8.5, 14.5)), parameters={'amplitude': .5})
     world = native.World(scene, given, 40.)
-    folder = tmp_path_factory.mktemp('recording')
     (folder / 'baseline.bin').write_bytes(world.snapshot())
     log = []
     for tick in range(140):
@@ -322,10 +351,18 @@ def recorded(tmp_path_factory):
     with open(folder / 'scene.pkl', 'wb') as stream:
         pickle.dump(inputs, stream)
     (folder / 'recording.json').write_text(json.dumps(dict(hands=given, rateHz=40., sceneDigest=scene.digest, revision=140, finalDigest=world.digest(), log=log)))
-    cells = {str(int(np.ravel_multi_index(c, labels.shape))): hex(int(FULL)) for c in np.argwhere(labels == 12)}
+    cells = {str(int(np.ravel_multi_index(c, labels.shape))): hex(m) for c, m in left.items()}
     case = folder / 'case.json'
-    case.write_text(json.dumps(dict(targets={'M': dict(rasMm=[8.5, 8.5, 11.5], cells=cells, samples=512)}, routes={}, diskRadiusMm=1.)))
-    return folder, case, world
+    case.write_text(json.dumps(dict(targets={'M': dict(rasMm=[8.5, 8.5, 11.5], cells=cells, samples=sum(m.bit_count() for m in left.values()))}, routes={}, diskRadiusMm=1.)))
+    return (folder, case) if scrap else (folder, case, world)
+
+
+@pytest.fixture(scope='module')
+def recorded(tmp_path_factory):
+    from resectionlab import physics_world
+    if not physics_world.available():
+        pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}')
+    return record(tmp_path_factory.mktemp('recording'))
 
 
 def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys):
@@ -338,7 +375,8 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     assert parts == 3 and json.loads((trace / 'trace.json').read_text())['replay']['equal']
     whole = tmp_path / 'whole'
     assert S.main(['trace', str(folder), str(whole), *args, '--every', '50']) == 0
-    assert json.loads((trace / 'trace.json').read_text())['fates'] == json.loads((whole / 'trace.json').read_text())['fates']
+    one, two = (S.Session(folder, t, json.loads(case.read_text())).ledger for t in (trace, whole))
+    assert len(one.key) == len(set(one.key.tolist())) and np.array_equal(one.key, two.key) and np.array_equal(one.fate, two.fate)
     out = tmp_path / 'score.json'
     assert S.main(['score', str(folder), str(trace), *args, '--out', str(out), '--moment', 'middle=48']) == 0
     got = json.loads(out.read_text())
@@ -360,3 +398,23 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     table = tmp_path / 'table.json'
     assert S.main(['compare', str(out), str(out), '--out', str(table)]) == 0
     assert {r['verdict'] for r in json.loads(table.read_text())['rows']} <= {'RAW OBSERVATION ONLY', 'NOT MEASURED'}
+
+
+def test_a_tick_with_aspiration_and_clearing_names_each_sample(tmp_path):
+    """A native tick in which the aspirator frees a scrap: what the second run says it took, against the engine's counts."""
+    from resectionlab import physics_world
+    if not physics_world.available():
+        pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}')
+    folder, case = record(tmp_path, scrap=True)
+    trace = tmp_path / 'trace'
+    assert S.main(['trace', str(folder), str(trace), '--case', str(case), '--every', '50']) == 0
+    session = S.Session(folder, trace, json.loads(case.read_text()))
+    loss = session.losses
+    mixed = sorted(set(loss[loss[:, 1] < 0, 0]) & set(loss[loss[:, 1] >= 0, 0]))
+    assert mixed and not session.ledger.undecided
+    for t in mixed:
+        here = session.ledger.tick == t
+        out = int((session.ledger.fate[here] == S.CLASSES.index('aspiratedOut')).sum())
+        assert 0 < out == loss[(loss[:, 0] == t) & (loss[:, 1] >= 0), 4].sum() < here.sum()
+    ends = np.unique(session.ledger.key)
+    assert len(ends) == len(session.ledger.key) == loss[:, 4].sum()

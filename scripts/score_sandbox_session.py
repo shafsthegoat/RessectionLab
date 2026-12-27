@@ -129,9 +129,13 @@ class Anatomy:
         self.ijk = np.stack(np.unravel_index(self.cells, self.shape), 1)
         self.centres = self.ijk @ self.axes.T + self.affine[:3, 3]
         self.offsets = OFFSET @ self.axes.T
+        self.slot = np.full(self.labels.size, -1, np.int64)
+        self.slot[self.cells] = np.arange(len(self.cells))
         self.region = np.full(1 + max(self.names), -1)
         for k, (_, labels) in enumerate(self.regions):
             self.region[list(labels)] = k
+        self.group = self.region[self.labels[self.cells]]      # what bonds to what: a soft region, else a tissue by itself
+        self.group = np.where(self.group >= 0, self.group, -1 - self.labels[self.cells].astype(np.int64))
         self.targets = {name: Target(self, name, t) for name, t in case['targets'].items()}
 
     def rest(self, cells, subs):
@@ -178,8 +182,7 @@ class State:
         self.rest = rest
         self.mask = np.asarray((grid.rest_mask if rest else grid.mask)(a.cells), np.uint64)
         self.owner = np.zeros(len(a.cells), np.int64) if rest else np.fromiter((grid.owner(int(c)) for c in a.cells), np.int64, len(a.cells))
-        self.slot = np.full(a.labels.size, -1, np.int64)
-        self.slot[a.cells] = np.arange(len(a.cells))
+        self.slot = a.slot
         self.pose = {}
         for b in np.unique(self.owner[self.mask != 0]):
             if b and int(b) in bodies:
@@ -731,7 +734,8 @@ def contour_distance(rim, outline):
 
 
 # --- trace ------------------------------------------------------------------------------------------------------------------
-COLUMNS = ('tick', 'position', 'quaternion', 'command', 'inserted', 'active', 'instrument', 'holding', 'heldBody', 'softN',
+TRACE = 'resectionlab.session-trace.v2'     # v1 told a mixed tick's samples apart by place, and its `active` missed apply steps
+COLUMNS = ('tick', 'position', 'quaternion', 'command', 'inserted', 'active', 'instrument', 'holding', 'heldBody', 'heldOutside', 'suction', 'softN',
            'stopN', 'stiffN', 'stopBodies', 'removed', 'gap', 'gapSample', 'touches')
 
 
@@ -745,11 +749,18 @@ class Trace:
     def load(self):
         parts = [dict(np.load(p)) for p in sorted(self.folder.glob('ticks-*.npz'))]
         self.columns = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
-        self.fates = {k: [tuple(x) for x in v] for k, v in self.meta['fates'].items()}
+        self.journal = self.rows('changes', ('tick', 'cell', 'mask', 'owner'))
+        self.losses = self.rows('losses', ('losses',))['losses'].reshape(-1, 5)
+        self.taken = self.rows('taken', ('tick', 'cell', 'bits'))
+        self.start = dict(np.load(self.folder / 'start.npz'))
         self.bodies = {int(k): v for k, v in self.meta['bodies'].items()}
         self.tools = self.meta['instruments']
         self.first = int(self.columns['tick'][0])
         return self
+
+    def rows(self, name, fields):
+        parts = [np.load(p) for p in sorted(self.folder.glob(name + '-[0-9]*.npz'))]
+        return {k: np.concatenate([p[k] for p in parts]) if parts else np.zeros(0, np.int64) for k in fields}
 
     def at(self, tick):
         """Row of the state after ``tick`` ticks."""
@@ -759,6 +770,94 @@ class Trace:
         ticks = sorted(int(p.stem) for p in (self.folder / 'states').glob('[0-9]*.z'))      # not the ._ files macOS leaves on other disks
         best = max(t for t in ticks if t <= tick)
         return best, zlib.decompress((self.folder / 'states' / f'{best:06d}.z').read_bytes())
+
+
+class Ledger:
+    """What became of every original sample that left the grid, by its own identity (cell and sample), once.
+
+    ``rows``: (tick, key, fate, cause), a key being cell * 64 + sample. ``released``: {body: (tick, wholly outside the head
+    when it was let go)}. Built from a trace by ``of``; a sample whose cause the record cannot name stays unresolved."""
+
+    def __init__(self, rows=(), released=None, undecided=()):
+        rows = sorted(rows, key=lambda r: (r[0], r[1]))
+        self.tick = np.array([r[0] for r in rows], np.int64)
+        self.key = np.array([r[1] for r in rows], np.int64)
+        self.fate = np.array([CLASSES.index(r[2]) for r in rows], np.int64)
+        self.causes = sorted({r[3] for r in rows})
+        self.cause = np.array([self.causes.index(r[3]) for r in rows], np.int64)
+        self.released, self.undecided = dict(released or {}), list(undecided)
+
+    def for_target(self, target):
+        order = {int(k): i for i, k in enumerate(target.key)}
+        return [(order[int(k)], int(t), CLASSES[f], self.causes[c], None) for t, k, f, c in zip(self.tick, self.key, self.fate, self.cause) if int(k) in order]
+
+    @classmethod
+    def of(cls, trace, anatomy):
+        mask, owner = trace.start['mask'].copy(), trace.start['owner'].copy()
+        j, out, undecided = trace.journal, [], []
+        begin = np.flatnonzero(np.r_[True, np.diff(j['tick']) != 0]) if len(j['tick']) else np.zeros(0, int)
+        c = trace.columns
+        for a, b in zip(begin, np.r_[begin[1:], len(j['tick'])].astype(int)):
+            tick, slot = int(j['tick'][a]), anatomy.slot[j['cell'][a:b]]
+            now = j['mask'][a:b]
+            if (now & ~mask[slot]).any():
+                raise SystemExit(f'matter came back into the grid at tick {tick}: identities cannot be followed')
+            gone, before = mask[slot] & ~now, owner[slot].copy()
+            mask[slot], owner[slot] = now, j['owner'][a:b]
+            if not gone.any():
+                continue
+            row, sub_ = np.nonzero(bits_of(gone))
+            keys = j['cell'][a:b][row] * 64 + sub_
+            events = [tuple(int(x) for x in e[1:]) for e in trace.losses[trace.losses[:, 0] == tick]]
+            mine = trace.taken['tick'] == tick
+            r, k = np.nonzero(bits_of(trace.taken['bits'][mine])) if mine.any() else (np.zeros(0, int),) * 2
+            taken = trace.taken['cell'][mine][r] * 64 + k if mine.any() else None
+            i = trace.at(tick)
+            held = [int(x) for x in c['heldBody'][max(i - 1, 0)]]
+            suction = int(c['suction'][i])
+            got = attribute(keys, anatomy.labels[keys // 64].astype(int), before[row], events, taken, suction, held)
+            undecided += [tick] if any(w.startswith('not told apart') for _, w in got) else []
+            out += [(tick, int(key), fate, why) for key, (fate, why) in zip(keys, got)]
+        released = {}
+        for hand in (0, 1):
+            body = c['heldBody'][:, hand]
+            for i in np.flatnonzero((body[:-1] > 0) & (body[1:] != body[:-1])):
+                released[int(body[i])] = (int(c['tick'][i + 1]), bool(c['heldOutside'][i, hand] == 1))
+        return cls(out, released, undecided)
+
+
+def attribute(keys, labels, owners, events, taken, suction, held):
+    """[(fate, cause)] of the samples ``keys`` that left the grid in one tick.
+
+    ``events``: (hand or -1, law, label, count) as the engine's outcomes and label totals give them. When one tool took all
+    of them the law is the event's. When the engine also cleared scraps in that tick only ``taken`` tells which sample went
+    where: the identities the same tick takes when it is run again from the same state with the clearing held back. They
+    count only if they are among ``keys`` and match the events label by label. Otherwise every sample stays unresolved."""
+    tools = {(h, law) for h, law, _, _ in events if h >= 0}
+    if not tools:
+        return [('unresolved', 'cleared by the engine')] * len(keys)
+    want = {}
+    for h, _law, label, n in events:
+        if h >= 0:
+            want[label] = want.get(label, 0) + n
+    count = lambda some: {int(l): int(n) for l, n in zip(*np.unique(labels[some], return_counts=True))}  # noqa: E731
+    mine = np.ones(len(keys), bool)
+    if count(mine) != want:
+        mine = np.isin(keys, taken) if taken is not None else ~mine
+        if taken is None or len(set(taken.tolist())) != int(mine.sum()) or count(mine) != want:
+            return [('unresolved', 'not told apart: a tool and the engine\'s clearing took samples in one tick')] * len(keys)
+    if len(tools) > 1:
+        return [('unresolved', 'not told apart: two tools took samples in one tick') if m else ('unresolved', 'cleared by the engine') for m in mine]
+    (hand, law), = tools
+    law = LAWS[law]
+    if law == 'fragmentation':
+        got = ('aspiratedOut', 'ultrasonic aspirator') if suction == int(mine.sum()) else ('unresolved', 'fragmented without passing the suction')
+    elif law == 'extract':
+        whole = held[hand] == 0 or bool((owners[mine] == held[hand]).all())
+        got = ('deliveredOutside', 'extracted') if whole else ('unresolved', 'extracted, but not the piece that was held')
+    else:
+        got = ('unresolved', law)
+    return [got if m else ('unresolved', 'cleared by the engine') for m in mine]
 
 
 def annulus(tool):
@@ -782,6 +881,7 @@ class Observer:
     def __init__(self, folder, anatomy, meta, every, extra, limit):
         self.folder, self.a, self.meta, self.every, self.extra, self.limit = Path(folder), anatomy, meta, every, extra, limit
         self.rows, self.losses, self.began, self.world, self.stopped = [], [], time.time(), None, False
+        self.changes, self.mixed, self.pieces = [], [], {}
         self.known, self.axes = set(), np.linalg.qr(anatomy.axes)[0]
         self.tool = {k: Tool(t['toolShape'], [0, 0, 0], [0, 0, 0, 1]) for k, t in anatomy.tools.items()}
         self.face = {k: annulus(t) for k, t in self.tool.items() if t.tube}
@@ -824,13 +924,17 @@ class Observer:
             self.world, self.revision, self.changed = world, grid.revision, np.zeros(0, np.int64)
             self.flags = world.cutting.ledger()['removedByFlag'] if world.cutting is not None else {}
             self.count = grid.removed_by_label()
-            self.debris = world.attach.report()['debrisSamples'] if world.attach is not None else 0
+            self.mask = np.asarray(grid.mask(self.a.cells), np.uint64)
+            self.owner = np.fromiter((grid.owner(int(c)) for c in self.a.cells), np.int64, len(self.a.cells))
+            if not (self.folder / 'start.npz').exists():
+                np.savez_compressed(self.folder / 'start.npz', mask=self.mask, owner=self.owner)
             self.present = {k: ((np.asarray(grid.mask(t.cells), np.uint64)[t.row] & BITS[t.sub]) != 0) for k, t in self.a.targets.items()}
             self.where = {k: t.rest.copy() for k, t in self.a.targets.items()}
             self.new_bodies(world)
             self.keep(world, tick)
             return False
         hands = world.hands()
+        self.suction = 0
         if grid.revision != self.revision:
             cells, overflow = grid.changes_since(self.revision)
             if overflow:
@@ -850,16 +954,25 @@ class Observer:
         return False
 
     def account(self, world, tick, result, hands):
-        """Books what left the grid in this tick, by label and by the law that took it, and the fate of target samples."""
+        """Books the state of every cell that changed in this tick, and what the engine says took how much, by hand and law."""
+        slot = self.a.slot[self.changed]
+        cells, slot = self.changed[slot >= 0], slot[slot >= 0]
+        now = np.asarray(world.grid.mask(cells), np.uint64)
+        owner = np.fromiter((world.grid.owner(int(c)) for c in cells), np.int64, len(cells))
+        differs = (now != self.mask[slot]) | (owner != self.owner[slot])
+        self.changes += [(tick, int(c), int(m), int(o)) for c, m, o in zip(cells[differs], now[differs], owner[differs])]
+        self.mask[slot], self.owner[slot] = now, owner
+        if (owner[differs] > 0).any():
+            self.pieces = {}
         count = world.grid.removed_by_label()
         lost = {l: n - self.count.get(l, 0) for l, n in count.items() if n != self.count.get(l, 0)}
         self.count = count
         if not lost:
             return
-        flags = world.cutting.ledger()['removedByFlag']
-        sucked = flags.get('suction', 0) - self.flags.get('suction', 0)
+        flags = world.cutting.ledger()['removedByFlag'] if world.cutting is not None else {}
+        self.suction = flags.get('suction', 0) - self.flags.get('suction', 0)
         self.flags = flags
-        rest, taken, laws = dict(lost), 0, {}
+        rest, tools = dict(lost), set()
         for o in result.get('outcomes', ()):
             by = o.get('removedByLabel') or {}
             if not by:
@@ -867,42 +980,38 @@ class Observer:
             slot = o['slot']
             law = 'extract' if o['effect'] == 'extract' else world.cutting.hand(slot)['law']
             law = law if law in LAWS else 'other'
-            laws[slot] = law
+            tools.add((slot, law))
             for l, n in by.items():
                 self.losses.append((tick, 0 if slot == 'left' else 1, LAWS.index(law), int(l), int(n)))
                 rest[l] = rest.get(l, 0) - int(n)
-                taken += int(n)
         for l, n in rest.items():
             if n:
                 self.losses.append((tick, -1, LAWS.index('other'), int(l), int(n)))
+        if tools and any(rest.values()):
+            self.mixed.append(tick)
         for name, t in self.a.targets.items():
-            now = (np.asarray(world.grid.mask(t.cells), np.uint64)[t.row] & BITS[t.sub]) != 0
-            gone = np.flatnonzero(self.present[name] & ~now)
-            self.present[name] = now
-            if not len(gone):
-                continue
-            total = sum(lost.values())
-            extracted = [s for s, law in laws.items() if law == 'extract']
-            cutters = [h for h in hands if laws.get(h['slot']) == 'fragmentation']
-            fate, cause = ['unresolved'] * len(gone), ['cleared by the engine'] * len(gone)
-            if extracted and len(laws) == 1:
-                fate, cause = ['deliveredOutside'] * len(gone), ['extracted'] * len(gone)
-            elif cutters and sucked == total:
-                fate, cause = ['aspiratedOut'] * len(gone), ['ultrasonic aspirator'] * len(gone)
-            elif cutters and sucked:
-                # the aspirator and something else in one tick: a sample in the aspirator's own zone went there
-                for h in cutters:
-                    q = (self.where[name][gone] - np.asarray(h['position'])) @ matrix(h['quaternion'])
-                    zone = (np.hypot(q[:, 0], q[:, 1]) <= 1.05) & (q[:, 2] >= -1.) & (q[:, 2] <= 1.1)
-                    for i in np.flatnonzero(zone):
-                        fate[i], cause[i] = 'aspiratedOut', 'ultrasonic aspirator, told by place in a tick with other losses'
-            elif laws:
-                cause = [' and '.join(sorted(set(laws.values())))] * len(gone)
-            for i, f, c in zip(gone, fate, cause):
-                self.meta['fates'][name].append([int(i), int(tick), f, c, [round(float(x), 3) for x in self.where[name][i]]])
+            self.present[name] = (self.mask[self.a.slot[t.cells]][t.row] & BITS[t.sub]) != 0
+
+    def outside(self, world, body):
+        """Whether every corner of the piece ``body`` is outside the head now: 1 or 0, -1 when it cannot be told."""
+        if not body:
+            return -1
+        if body not in self.pieces:
+            slots = np.flatnonzero((self.owner == body) & (self.mask != 0))
+            row, sub_ = np.nonzero(bits_of(self.mask[slots]))
+            self.pieces[body] = corners_at_rest(self.a, slots[row], sub_)
+        known = self.meta['bodies'].get(str(body))
+        try:
+            s = world.rigid.state(int(body))
+        except Exception:       # it left the world in this tick
+            return -1
+        if known is None or not len(self.pieces[body]):
+            return -1
+        at = (self.pieces[body] - np.asarray(known['restCentre'])) @ matrix(s['quaternion']).T + np.asarray(s['position'])
+        return int(self.a.outside(at).all())
 
     def row(self, world, tick, hands, driven):
-        out = {k: [] for k in COLUMNS if k != 'tick'}
+        out = {k: [] for k in COLUMNS if k not in ('tick', 'suction')}
         touching = {}
         for slot, _placed, cell, sub, _ in (world.contact.row_origins(0) if world.contact is not None else ()):
             touching.setdefault(int(slot), set()).add((int(cell), int(sub)))
@@ -922,6 +1031,7 @@ class Observer:
             out['position'].append(h['position']); out['quaternion'].append(h['quaternion']); out['command'].append(h['commandPosition'])
             out['inserted'].append(bool(h['inserted'])); out['active'].append(bool(h['active'] or h['slot'] in driven))
             out['instrument'].append(self.index(h['instrument'])); out['holding'].append(self.index(held)); out['heldBody'].append(int(h.get('heldBody') or 0))
+            out['heldOutside'].append(self.outside(world, int(h.get('heldBody') or 0)))
             out['softN'].append(soft); out['stopN'].append(h['stopForceN']); out['stiffN'].append(h.get('stiffForceN', np.nan))
             out['stopBodies'].append(h.get('stopBodies', (-1,) * 4)); out['removed'].append(int(h['removedSubSamples']))
             gaps, samples, touches = [], [], []
@@ -936,7 +1046,7 @@ class Observer:
                 gaps.append(gap); samples.append(sample)
                 touches.append(sum((c, s) in mine for c, s in zip(t.cell[live].tolist(), t.sub[live].tolist())) if mine else 0)
             out['gap'].append(gaps); out['gapSample'].append(samples); out['touches'].append(touches)
-        out['tick'] = tick
+        out['tick'], out['suction'] = tick, self.suction
         return out
 
     def index(self, name):
@@ -950,10 +1060,83 @@ class Observer:
         if self.rows:
             np.savez_compressed(self.folder / f'ticks-{first:06d}.npz', **{k: np.array([r[k] for r in self.rows]) for k in COLUMNS})
         np.savez_compressed(self.folder / f'losses-{first:06d}.npz', losses=np.array(self.losses, np.int64).reshape(-1, 5))
+        t = np.array([r[:2] + r[3:] for r in self.changes], np.int64).reshape(-1, 3)
+        np.savez_compressed(self.folder / f'changes-{first:06d}.npz', tick=t[:, 0], cell=t[:, 1], owner=t[:, 2], mask=np.array([r[2] for r in self.changes], np.uint64))
         if not self.meta['resets']:
             self.keep(self.world, tick)
         self.meta.update(next=tick, done=done, seconds=round(self.meta.get('seconds', 0) + time.time() - self.began, 1))
         write(self.folder / 'trace.json', self.meta)
+
+
+def touches_kin(anatomy, mask, owner, slot, sub_):
+    """Whether each sample has a face neighbour in ``mask`` of its own bond group (soft region, or tissue) and body."""
+    a, out, weight = anatomy, np.zeros(len(slot), bool), np.array([16, 4, 1])
+    group = a.group
+    for axis, side in FACES:
+        edge = SUB[sub_, axis] == (0 if side < 0 else 3)
+        there = np.where(edge, a.cells[slot] + side * a.strides[axis], a.cells[slot])
+        inside = ~edge | ((a.ijk[slot, axis] + side >= 0) & (a.ijk[slot, axis] + side < a.shape[axis]))
+        other = np.where(inside, a.slot[np.where(inside, there, 0)], -1)
+        bit = np.where(edge, sub_ - 3 * side * weight[axis], sub_ + side * weight[axis])
+        out |= (other >= 0) & ((mask[other] & BITS[bit]) != 0) & (group[other] == group[slot]) & (owner[other] == owner[slot])
+    return out
+
+
+def corners_at_rest(anatomy, slots, subs):
+    corners = (CORNERS[1:] @ np.linalg.qr(anatomy.axes)[0].T)[None]
+    return ((anatomy.centres[slots] + anatomy.offsets[subs])[:, None] + corners).reshape(-1, 3)
+
+
+def identify(recording, folder, anatomy, ticks, args):
+    """Which samples the tool took in each tick in which the engine's clearing took some too.
+
+    The tick is run once more in a world of its own, from the recorded state before it, with every piece of two samples or
+    more counted as attached (``farSamples`` 1), so that only lone samples are still cleared. A lone one is told from a
+    taken one by leaving it out beforehand: the tool then takes the same others, where without a taken one it would take
+    another or fewer. ``attribute`` checks the answer against the engine's own counts; what does not add up is not written."""
+    import native_tick_trace as replay
+    cells, out = anatomy.cells, []
+    trace_ = Trace(folder)
+
+    def run(tick, start, without=None):
+        got = {}
+
+        def observe(world, now, result):
+            if now == tick - 1:
+                got['snapshot'] = bytes(world.snapshot())
+                if without is not None:
+                    world.grid.clear(int(cells[without[0]]), int(BITS[without[1]]))
+                world.attach.set_parameters({'farSamples': 1, 'farMm': 1e-9, 'supportRevision': 1})
+                got['before'] = np.asarray(world.grid.mask(cells), np.uint64)
+                got['owner'] = np.fromiter((world.grid.owner(int(c)) for c in cells), np.int64, len(cells)) if without is None else None
+            elif now == tick:
+                got['now'] = np.asarray(world.grid.mask(cells), np.uint64)
+                got['took'] = sum(int(n) for o in result.get('outcomes', ()) for n in (o.get('removedByLabel') or {}).values())
+            return now >= tick
+        replay.replay_once(recording, workers=args.workers, detail=False, start=start, observe=observe,
+                           override=f'stiffness-{args.stiffness:g}' if args.stiffness else None)
+        gone = got['before'] & ~got['now']
+        slot = np.flatnonzero(gone)
+        row, sub_ = np.nonzero(bits_of(gone[slot]))
+        return got, slot[row], sub_
+    for tick in ticks:
+        got, slot, sub_ = run(tick, trace_.snapshot(tick - 1))
+        lone = len(slot) - got['took']
+        if lone > 0:
+            maybe = np.flatnonzero(~touches_kin(anatomy, got['now'], got['owner'], slot, sub_))
+            keys, keep = set(zip(slot.tolist(), sub_.tolist())), np.ones(len(slot), bool)
+            for i in maybe if len(maybe) > lone else ():
+                one = (int(slot[i]), int(sub_[i]))
+                again, s, b = run(tick, (tick - 1, got['snapshot']), one)
+                keep[i] = again['took'] != got['took'] or set(zip(s.tolist(), b.tolist())) != keys - {one}
+            if len(maybe) == lone:
+                keep[maybe] = False
+            slot, sub_ = slot[keep], sub_[keep]
+        if len(slot) == got['took']:
+            out += [(tick, int(cells[i]), int(BITS[b])) for i, b in zip(slot, sub_)]
+    if out:
+        np.savez_compressed(Path(folder) / f'taken-{out[0][0]:06d}.npz', tick=np.array([r[0] for r in out], np.int64), cell=np.array([r[1] for r in out], np.int64),
+                            bits=np.array([r[2] for r in out], np.uint64))
 
 
 def open_case(recording, case):
@@ -983,9 +1166,9 @@ def trace(args):
             raise SystemExit('this trace was begun with another stiffness')
         meta, start = old.meta, (old.meta['next'], old.snapshot(old.meta['next'])[1])
     else:
-        meta, start = dict(schema='resectionlab.session-trace.v1', source=source, instruments=[''], bodies={}, resets=[], every=args.every,
+        meta, start = dict(schema=TRACE, source=source, instruments=[''], bodies={}, resets=[], every=args.every,
                            stress={'stiffness': args.stiffness} if args.stiffness else None,
-                           fates={k: [] for k in anatomy.targets}, targets={k: len(t.key) for k, t in anatomy.targets.items()}), None
+                           targets={k: len(t.key) for k, t in anatomy.targets.items()}), None
     seen = Observer(folder, anatomy, meta, args.every, set(args.at), args.max_seconds)
     _, digest, expected, _ = replay.replay_once(recording, workers=args.workers, detail=False, start=start, observe=seen,
                                                    override=f'stiffness-{args.stiffness:g}' if args.stiffness else None)
@@ -995,6 +1178,7 @@ def trace(args):
     if not seen.stopped:
         meta['replay'] = dict(digest=digest, recorded=expected, equal=digest == expected, ticks=last)
     seen.finish(last, not seen.stopped)
+    identify(recording, folder, anatomy, seen.mixed, args)
     print(json.dumps(dict(({} if seen.stopped else meta['replay']), ticks=last, done=not seen.stopped, seconds=meta['seconds'])))
     return 0 if seen.stopped or digest == expected or args.stiffness else 1
 
@@ -1013,8 +1197,10 @@ class Session:
         if not meta or not meta.get('done') or not (meta['replay']['equal'] or self.stress):
             raise SystemExit('the trace is not complete, or its replay did not end on the recording\'s digest')
         self.trace.load()
-        parts = [np.load(p)['losses'] for p in sorted(Path(folder).glob('losses-*.npz'))]
-        self.losses = np.concatenate(parts) if parts else np.zeros((0, 5), np.int64)
+        if meta['schema'] != TRACE:
+            raise SystemExit(f'the trace is {meta["schema"]}; trace the recording again for {TRACE}')
+        self.losses, self.ledger = self.trace.losses, Ledger.of(self.trace, self.a)
+        self.trace.fates = {name: self.ledger.for_target(t) for name, t in self.a.targets.items()}
         self.command = json.loads((self.recording / 'recording.json').read_text())
 
     def world(self, tick):
