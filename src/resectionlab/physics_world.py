@@ -730,6 +730,16 @@ _material_tables = {}
 
 
 def _closest_batched(p, triangles):
+# Scalp law revision 2 (opt-in, ``RESECTIONLAB_NATIVE_SCALP_LAW=2``). 22.5 MPa is the steep end of a tension curve that starts
+# soft; bent, as a reflected flap is, the layer works at its soft start. One linear modulus still stands for that curve.
+SCALP_LAW_ENV = 'RESECTIONLAB_NATIVE_SCALP_LAW'
+SCALP_LAW_2 = {
+    'youngPa': (4.4e6, 'derived: initial modulus 3 mu of the Ogden fit to human scalp in tension at 15-100 /s, mu 1.48 MPa, '
+                       'alpha 8.1 (Trotta and Ni Annaidh 2019, J Mech Behav Biomed Mater 100:103381, Table 6); slower loading '
+                       'is softer still, NOT MEASURED for human scalp there'),
+    'tensileTearStrain': (.26, 'verified-from-source: stretch at failure of human scalp 1.22 to 1.37, median 1.26 (the same '
+                               'paper, Table 2)'),
+}
     """``surgical_material_boundary._closest_points_reference`` with one triangle set per point: the same
     elementwise operations in the same order, so the same bits. p (m, 3), triangles (m, k, 3, 3) -> (m, k, 3)."""
     a, b, c = triangles[:, :, 0, :], triangles[:, :, 1, :], triangles[:, :, 2, :]
@@ -738,6 +748,13 @@ def _closest_batched(p, triangles):
     d1, d2 = np.sum(ab * ap, -1), np.sum(ac * ap, -1)
     bp = p - b
     d3, d4 = np.sum(ab * bp, -1), np.sum(ac * bp, -1)
+def scalp_law():
+    value = os.environ.get(SCALP_LAW_ENV, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'{SCALP_LAW_ENV} must be 1 or 2')
+    return int(value)
+
+
     cp = p - c
     d5, d6 = np.sum(ab * cp, -1), np.sum(ac * cp, -1)
     va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
@@ -752,6 +769,8 @@ def _closest_batched(p, triangles):
             done |= mask
     put((d1 <= 0) & (d2 <= 0), a)
     put((d3 >= 0) & (d4 <= d3), b)
+        if name == 'scalp' and scalp_law() == 2:
+            table = {**table, **SCALP_LAW_2}
     with np.errstate(divide='ignore', invalid='ignore'):
         v = np.where(d1 - d3 != 0, d1 / (d1 - d3), 0.)
         put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + v[..., None] * ab)
