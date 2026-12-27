@@ -102,10 +102,10 @@ export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBound
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
 export interface SurgicalView {episodeDisplay?:import('./surgical-episode').EpisodeDisplay}
 /** Native world episodes only (physics_episode.py, viewer/nativeWorld.ts): display constants and the families' rows. */
-export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:number;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[]};
+export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:number;/** Scalp law revision 2 only: the assumed modulus. */scalpModulusMpa?:number;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[]};
   fluidSpeciesV1?:import('./surgical-episode').NativeRows;woundsV1?:import('./surgical-episode').NativeRows;
   coagulationV1?:import('./surgical-episode').NativeRows;rigidBodies?:import('./surgical-episode').NativeRows;
-  releasedInstrumentsV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;
+  releasedInstrumentsV1?:import('./surgical-episode').NativeRows;staysV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;
   detachedCells?:import('./surgical-episode').NativeRows;temperatureV1?:import('./surgical-episode').NativeRows;
   fluidLedgerV1?:import('./surgical-episode').NativeRows}
 export interface SurgicalView {cusaPassiveContactModel?:{revision:0|1}}

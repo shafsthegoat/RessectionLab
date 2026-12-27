@@ -22,6 +22,7 @@ import {cachedSurface,retainSurface} from './surfaceCache';
 import type {SurfaceDiagnostics} from './surfacePolicy';
 import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,SurgicalWetting} from "./surgicalFieldOptics";
 import {ReleasedInstruments} from "./releasedInstruments";
+import {Stays} from "./stays";
 import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
 import {OperativeScenarioScene} from './operativeScenarioScene';
@@ -2657,6 +2658,7 @@ export class VolumeRenderer {
   private surgicalAnimation:{key:string;startedAt:number;speed:number;startSeconds:number;endSeconds:number}|null=null;
   private surgicalAnimationKey:string|null=null;
   private releasedInstruments?:ReleasedInstruments;
+  private stays?:Stays;
   private surgicalSlots = new Map<string,{key:string;group:THREE.Group;instrument?:string}>();
   /** What the engine changed in the drawn picture since the last submitted frame (`engineFrameTrace.ts`). */
   private engineTraceState?:EngineFrameTrace;
@@ -2766,7 +2768,7 @@ export class VolumeRenderer {
     // geometry resident while the ghost and recorded tools move by transforms.
     if(!interaction?.view){
       this.surgicalFieldResources?.clear();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
-      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=undefined;
+      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=this.stays=undefined;
       if(this.panes?.anatomy){
         const data=this.panes.anatomy.dataset;
         for(const key of ['releasedTools','renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
@@ -2867,6 +2869,7 @@ export class VolumeRenderer {
       if(this.panes?.anatomy)this.panes.anatomy.dataset.releasedTools=JSON.stringify([...released.drawn].map(([id,{group,slot}])=>
         ({id,instrument:slot.instrument,position:group.position.toArray(),quaternion:group.quaternion.toArray(),revision:view.episodeDisplay?.fieldRevisions.rigidBodies})));
     }
+    if(view.staysV1||this.stays)(this.stays??=new Stays()).update(this.surgicalGroup,view,disposeObject);
     const override=!interaction.preview&&interaction.practiceHud?this.posePacket:null;
     const retained=new Set<string>();
     for(const [name,stateSlot] of Object.entries(view.slots)){
