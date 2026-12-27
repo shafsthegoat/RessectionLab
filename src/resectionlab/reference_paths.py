@@ -79,6 +79,7 @@ table retains references to the same map rows until the next box fit or archive 
 ``cutting-refit-deposits`` refits the entire warm inventory on any new wall deposit
 and computes the dry cooling factor separately at each cell.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
+``grasp-rest-search`` looks for the tissue at a grip or a stay's bite in a rest-space ball as wide as the largest displacement.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
 ``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
