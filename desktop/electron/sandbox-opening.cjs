@@ -227,7 +227,11 @@ async function opening(h, spec) {
     await press('External scalp overview'); await delay(4000); await still('o-overview');
     await press('Layout'); await delay(500);
     await js(`(()=>{const e=document.querySelector('select[aria-label="Camera preset"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,'anterior');e.dispatchEvent(new Event('change',{bubbles:true}))})()`);
-    await press('Layout'); await delay(3000); await still('o-front');
+    await press('Layout');
+    // The view turns only after the anatomy's own surfaces are prepared, tens of seconds on a busy machine: wait until the picture shows the front.
+    const asked = Date.now();
+    while ((await camera()).forward[1] > -.95) { if (Date.now() - asked > 60000) throw Error('the front view did not come up in 60 s'); await delay(500); }
+    report.frontAfterMs = Date.now() - asked; await delay(1500); await still('o-front');
     const [left, top, right, bottom] = await js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return [r.left,r.top,r.right,r.bottom]})()`);
     const mid = (left + right) / 2, ears = {left: null, right: null};
     for (let y = top + 20; y < bottom - 10; y += 16) {
@@ -257,7 +261,12 @@ async function opening(h, spec) {
    * cut with a burr hole at each corner. Every side runs along one of the arrows' headings. A step that fails is recorded and the next one is tried on what is there. */
   const route = async () => {
     if (spec.caption) await caption(spec.caption + '\nStep: choosing the place from the front view');
-    const place = report.place = await placed(spec.place);
+    const place = report.place = await placed(spec.place).catch(async e => {
+      if (!spec.place.elseCentreRasMm) throw e;   // a development session only: the place the same rule gave on the desk, said in the record
+      await press('Surgeon / Microscope'); await delay(4000);
+      const px = pixelOf(await camera(), spec.place.elseCentreRasMm);
+      return {notRead: String(e.message ?? e), centre: await surfaceAt(Math.round(px.x), Math.round(px.y))};
+    });
     note('opening', 'place', JSON.stringify(place));
     const cam = report.camera = await camera(), outward = mul3(cam.forward, -1), centre = place.centre, corner = Math.cos(Math.PI / 8);
     const at = async (r, deg) => {
@@ -433,24 +442,35 @@ async function opening(h, spec) {
     }
     return report;
   };
-  /** Space and W, until the card has named a load and then names none for `freeMs` (the breakthrough as a hand feels it), the card names dura, or a limit. */
-  const drill = async (limitMm, limitMs, freeMs = 200) => {
-    const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion), t0 = Date.now(), trace = [];
-    let p = p0, loaded = 0, free = 0, why = 'time';
-    await key('Space', true); await key('KeyW', true);
+  /** The burr, fed by feel. W until the card names a load; then W in short presses, `pressMs` each, so that the hand never leans on the drill: in bone every
+   * press brings a load back on the card, and two presses in a row that bring none mean the burr has run through. Also ends when the card names dura, or at a limit. */
+  const drill = async (limitMm, limitMs, pressMs = 120) => {
+    const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion), t0 = Date.now(), trace = [], pecks = [];
+    let p = p0, mm = 0, n = 0, said = '', why = null, empty = 0;
+    const look = async () => {
+      p = await pose('right'); said = await card('Right', 'depth') ?? ''; mm = dot3(sub3(p.position, p0.position), axis); n = newtons(said);
+      trace.push([Date.now() - t0, Math.round(mm * 100) / 100, n, said]);
+      if (/dura/i.test(said)) why = 'the card names dura'; else if (mm > limitMm) why = 'depth limit'; else if (Date.now() - t0 > limitMs) why = 'time';
+      return why;
+    };
+    await key('Space', true);
     try {
-      while (Date.now() - t0 < limitMs) {
-        await sleep(40);
-        p = await pose('right');
-        const said = await card('Right', 'depth') ?? '', t = Date.now() - t0, mm = dot3(sub3(p.position, p0.position), axis), n = newtons(said);
-        trace.push([t, Math.round(mm * 100) / 100, n, said]);
-        if (/dura/i.test(said)) { why = 'the card names dura'; break; }
-        if (n >= 1) { loaded ||= t; free = 0; } else if (loaded && t - loaded > 800) { free ||= t; if (t - free >= freeMs) { why = 'ran free'; break; } }
-        if (mm > limitMm) { why = 'depth limit'; break; }
+      await key('KeyW', true);
+      while (!await look() && n < 1) await sleep(30);
+      await key('KeyW', false);
+      while (!why) {
+        while (n >= 1 && !await look()) await sleep(30);   // the burr eats on with the hand still
+        if (why) break;
+        const from = mm; let most = 0;
+        await holdKey('KeyW', pressMs);
+        for (const until = Date.now() + 450; Date.now() < until && !await look();) { most = Math.max(most, n); if (n >= 1) break; await sleep(30); }
+        pecks.push([Date.now() - t0, Math.round((mm - from) * 100) / 100, most]);
+        empty = most < .4 ? empty + 1 : 0;
+        if (!why && empty === 2) why = 'ran free';
       }
     } finally { await key('KeyW', false); await key('Space', false); }
     p = await freshPose('right', 2000);
-    return {why, tip: p.position, travelMm: dot3(sub3(p.position, p0.position), axis), ms: Date.now() - t0, trace: trace.filter((_, i) => i % 3 === 0 || i > trace.length - 8)};
+    return {why, tip: p.position, travelMm: dot3(sub3(p.position, p0.position), axis), ms: Date.now() - t0, pecks, trace: trace.filter((_, i) => i % 3 === 0 || i > trace.length - 8)};
   };
   // ---- the places: chosen on the displayed surface about the centre this driver picked (off the planned line) ----
   report.camera = await camera();
