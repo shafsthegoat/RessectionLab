@@ -355,8 +355,8 @@ test('native cards can show their accepted hand while the first wall installs af
   }
 });
 
-/** Mounts the steering with a fake field and pad, holds Q (a requested roll) and returns what the viewer and the panel were given. */
-function roll(armed){
+/** Mount the production steering over a fake field and pad and collect the first key's intent. */
+function steerKey(armed,code,c){
   const sent=[],previews=[],states=[],refs=[],effects=[];let state=0,ref=0;
   const element=()=>Object.assign(new EventTarget(),{dataset:{},focus(){},getAttribute:()=>null,setAttribute(){},removeAttribute(){},
     getBoundingClientRect:()=>({left:0,top:0,right:800,bottom:600,width:800,height:600})});
@@ -364,7 +364,6 @@ function roll(armed){
   viewport.dataset.steerProjection=JSON.stringify({position:[0,0,100],target:[0,0,0],up:[0,1,0],verticalFovDeg:30,heightPx:600});
   const globals={document:Object.assign(new EventTarget(),{hidden:false,querySelector:()=>viewport}),window:new EventTarget(),requestAnimationFrame:()=>1,cancelAnimationFrame(){}};
   const before=Object.fromEntries(Object.keys(globals).map(name=>[name,globalThis[name]]));Object.assign(globalThis,globals);
-  const c=controller({native:true},{right:{inserted:true}});
   Object.assign(c,{setLivePose:pose=>previews.push(pose),runLiveLoop:intent=>{sent.push(intent);return new Promise(()=>{});},liveInput:()=>true});
   const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
   const render=()=>{state=0;ref=0;internals.H={
@@ -375,13 +374,34 @@ function roll(armed){
   try{
     nodes(render()).find(n=>n.props['aria-label']==='Manipulation pad').props.ref.current=pad;
     cleanup=effects[0]();
-    pad.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{code:'KeyQ',repeat:false}));
+    pad.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{code,repeat:false}));
     const tree=render();
-    return {sent:sent.length,previews:previews.filter(Boolean).length,line:nodes(tree).some(n=>n.type==='p'&&text(n).startsWith('Requested tip'))};
+    return {sent,previews:previews.filter(Boolean).length,line:nodes(tree).some(n=>n.type==='p'&&text(n).startsWith('Requested tip'))};
   }finally{cleanup?.();Object.assign(globalThis,before);}
 }
 
+test('native scalpel input across a planned incision keeps the operator’s translation and roll',async()=>{
+  const {parseIncisionLine,lineCaptured}=await server.ssrLoadModule('/src/sandbox-line.ts');
+  const line=parseIncisionLine({pointsRasMm:[[0,-10,-5],[0,10,-5]],axisRas:[0,0,1]});
+  const send=(code,incisionLine)=>{
+    const c=controller({native:true,incisionLine},{right:{inserted:true,instrument:'scalpel'}});
+    assert.ok(lineCaptured(line,c.view.slots.right.position));
+    const {sent}=steerKey(true,code,c);
+    assert.equal(sent.length,1);
+    return sent[0];
+  };
+  for(const code of ['ArrowRight','KeyW','KeyQ']){
+    const free=send(code,null);
+    if(code==='ArrowRight')assert.ok(free.velocityMmPerSecond[0]>0);
+    assert.deepEqual(send(code,line),free,code);
+  }
+});
+
 test('the requested pose is previewed in Rehearse\'s live steering and not in the Sandbox, which sends the same input',()=>{
+  function roll(armed){
+    const {sent,...shown}=steerKey(armed,'KeyQ',controller({native:true},{right:{inserted:true}}));
+    return {sent:sent.length,...shown};
+  }
   assert.deepEqual(roll(undefined),{sent:1,previews:1,line:true});
   assert.deepEqual(roll(true),{sent:1,previews:0,line:false});
 });

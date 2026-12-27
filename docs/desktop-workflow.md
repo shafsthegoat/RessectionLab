@@ -469,7 +469,10 @@ every 1.5 s while a scalpel is in the field, because the episode stream does not
 - **F** with the scalpel selected takes the blade to a 4 mm stand-off above the nearest point of the line to the pointer (the line's start without a pointer
   point), the shaft along the published axis and the flat along the line's tangent. With the drill it goes to the burr port's axis (1.3 mm outside the table),
   with the craniotome to the start of the guarded kerf course (20 mm out), with the dural scissors to the seam's start and with the flap holder or membrane
-  forceps to the published grip when nothing is pointed at. Only the bring target; a step the stage still blocks is refused in words as before.
+  forceps to the published grip when nothing is pointed at. Only the bring target; a step the stage still blocks is refused in words as before. With the pointer off the field these planned targets apply to F alone, and the engine checks the approach.
+- **Native Sandbox.** The operator chooses the stroke and roll even when the scalpel touches the planned incision.
+  The arrow keys and W/S send held velocities. The plan leaves dragging, the wheel and Q/E unchanged.
+  The card can still report proximity to the line.
 - **On the line** (Python-engine sessions only). In the native Sandbox the line is a mark: the card still says whether the tip is on it, but the keys, drag and wheel move and turn the scalpel exactly as anywhere else (December 26: no steering the operator did not give). On the Python engine, while the scalpel's tip is within 4 mm of the line (measured across the axis) and no more than 8 mm above the skin, steering follows the
   line: a drag or the arrow keys move the tip along it (the request is projected onto the line, so it stays inside the ±0.5 mm corridor and a drag across the
   line does not slide it), W/S or the wheel set the depth along the axis (the hand's own depth: a drag across a tilted image plane does not change it) up to
