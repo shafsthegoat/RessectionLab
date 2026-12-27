@@ -265,6 +265,40 @@ def test_a_released_piece_falls_strikes_and_rests():
     assert state['position'][2] < height - 2. and w.grid.removed_sub_samples == removed
 
 
+@pytest.mark.parametrize('parts', [False, True])
+@pytest.mark.parametrize('order', ['grasped, then freed', 'freed, then grasped'])
+def test_a_free_piece_is_a_body_on_every_tick_until_it_rests(order, parts):
+    w = held_block(parts=parts)
+    cells = [int(np.ravel_multi_index((i, j, k), (28, 28, 24))) for i in range(12, 16) for j in range(12, 16) for k in (15, 16, 17)]
+    if order == 'freed, then grasped':
+        goal(w, 'release')
+    assert {w.grid.owner(c) for c in cells} == {0}
+    undercut(w)
+    removed, ids = w.grid.removed_sub_samples, set()
+
+    def tick():
+        w.tick()
+        owners = {w.grid.owner(c) for c in cells}
+        ids.update(owners)
+        assert len(owners) == 1 and 0 not in owners                       # every cell belongs to one and the same body
+        state = w.rigid.state(owners.pop())
+        assert state['sourceCells'] == 48 and w.attach.report()['held'] == 0 and w.grid.removed_sub_samples == removed
+        return state
+
+    for _ in range(12):
+        tick()
+    if order == 'freed, then grasped':
+        goal(w, 'grasp', parameters={'jawOpeningMm': 0.}, pose=pose(CENTRE - [0, 0, 1.]))
+    move(w, 'right', CENTRE + [0, 0, 4.])
+    for _ in range(28):
+        state = tick()
+    assert grasp(w)['body'] in ids and state['position'][2] > 17.
+    goal(w, 'release')
+    path = np.array([tick()['position'] for _ in range(100)])
+    assert len(ids) == 1 and not grasp(w)['holding']
+    assert path[-1, 2] < 14. and np.ptp(path[-40:], axis=0).max() < .05          # it lies on the floor of its pit
+
+
 def test_a_loaded_pull_parts_the_bed_and_loses_nothing():
     w = held_block(tear=.34, parts=True)
     removed, load, parted = w.grid.removed_sub_samples, [], 0
