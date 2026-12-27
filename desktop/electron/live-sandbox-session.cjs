@@ -36,10 +36,14 @@ async function sandboxSession(ctx) {
   if (process.argv.includes('--target') && !(retractor && target.x > 0 && target.y > 0)) throw Error('--target X,Y goes with --operation --retractor');
   // `--cross` with --target: both ways in one session on one cavity, the way named first and then the other: an attempt with nothing held, then for each way the hold, an attempt under it, the release and an attempt again. No loaded cuts.
   const cross = process.argv.includes('--cross') && !!target;
+  // `--rest N` with --target: does the hold change the card's working space? The cutter is brought to the target once, by the same rule, and left resting there switched off, with no cut made there; then N times
+  // the hold, a reading, the release and a reading, with the right hand not touched again. Where the tissue carries the tool or leaves it, the record says so and nothing is corrected. With `none` the same pauses with the left hand empty.
+  const resting = process.argv.includes('--rest') ? Number(process.argv[process.argv.indexOf('--rest') + 1]) : 0;
+  if (process.argv.includes('--rest') && !(resting > 0 && target && !cross)) throw Error('--rest N goes with --target and without --cross');
   // The places of a run made the other way serve the target's comparison: the same trough, without the places that way took for its hold.
   const known = placesFrom ? JSON.parse(require('node:fs').readFileSync(placesFrom, 'utf8')).sandboxSession : null, otherWay = !!known && (known.retractor ?? null) !== retractor;
   if (otherWay && !target) throw Error('--places-from and --retractor name different ways');
-  const knownPlaces = known?.places?.filter(row => !(otherWay || cross) || !['wall drawn aside', 'shelf'].includes(row.name)) ?? null;
+  const knownPlaces = known?.places?.filter(row => !(otherWay || cross || resting) || !['wall drawn aside', 'shelf'].includes(row.name)) ?? null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
   const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
@@ -71,7 +75,7 @@ async function sandboxSession(ctx) {
   const {execFileSync} = require('node:child_process');
   const wanted = id => operation ? id !== 'j' : !stepFilter || id === 'a' || stepFilter.includes(id);
   const out = {schema: 'resectionlab.sandbox-session.v1', requestedS: durationS, seed, size, record: !!ctx.record,
-    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind, ...(placesFrom ? {placesFrom} : {}), ...(retractor ? {retractor, spaces: [], ...(target ? {target, attempts: [], ...(cross ? {cross: true} : {})} : {})} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
+    ...(ctx.mixed ? {mixed: true} : {}), ...(operation ? {operation: true, runKind, ...(placesFrom ? {placesFrom} : {}), ...(retractor ? {retractor, spaces: [], ...(target ? {target, attempts: [], ...(cross ? {cross: true} : {}), ...(resting ? {resting} : {})} : {})} : {}), places: []} : {}), steps: {}, phases: [], excluded: [], cycles: [],
     // Which fields of an --operation record chose what was done next, and which only check it afterwards.
     ...(operation ? {readings: {steering: 'the hand cards and their depth words, the drawn surfaces and camera, the tools as drawn, the clock',
       placesFrom: "the operator's own earlier choice of places, of the side the wall was drawn to and of how the retractor's handle was leaned for it, made in the verification run from the card and the picture; a timed run or a film repeats that operation and does not read the bed",
@@ -242,6 +246,7 @@ async function sandboxSession(ctx) {
     return row;
   };
   const siteState = {A0: null};
+  const round = () => cross ? ', ' + siteState.way : resting ? ', cycle ' + siteState.cycle : '';
   const depthOf = (pos, ref) => dot3(sub3(pos, ref.position), shaft(ref.quaternion));
   // ---- F: bring to the working point (the app's own sequence of place and move goals) ----
   const cap = slot => slot[0].toUpperCase() + slot.slice(1);
@@ -973,26 +978,27 @@ async function sandboxSession(ctx) {
    * each, rested on it switched off, and the card's button pressed. What the card answers is kept as it stands, a refusal too. The pose beside it says whether two readings compare: the page's
    * own rule for one pose, 0.8 mm and 5 degrees. */
   const readSpaces = stage => !retractor ? null : phase('space', null, async () => {
-    const when = unheld ? UNHELD.when[stage] ?? stage : stage;
+    const when = unheld ? stage.replace(/^[^,]*/, name => UNHELD.when[name] ?? name) : stage, stays = resting && out.spaces[0];   // --rest: the tool stands where the first reading left it
     await takeHand('right');
-    const aim = target && await targetInView();
+    const aim = stays ? stays.px : target && await targetInView();
     if (target) siteState.wide ??= (await surfaceGrid(13, 2)).rows.filter(row => row?.[1] === -1).map(row => row[2]);   // the stiff parts of the whole view, once: at the first reading, before the retractor enters
     for (const [place, at] of target ? [['target', aim]] : [['A', siteState.chosen], ['trough middle', siteState.middle]]) {
       const row = {when, place, at: await now(), px: {x: Math.round(at.x), y: Math.round(at.y)}}, first = out.spaces.find(r => r.place === place && r.tip);
       out.spaces.push(row);
       try {
         if (target) row.tick = (await episode())?.newest?.revision ?? null;
-        let {ok, stopped, besideMm} = await cutterTo('c', row.px, target ? [] : undefined);
-        if (target && !ok) { row.offered = stopped; row.hand = await steerIn(row.px); ({ok, stopped} = row.hand); }
+        let {ok, stopped, besideMm} = stays || await cutterTo('c', row.px, target ? [] : undefined);
+        if (target && !ok && !stays) { row.offered = stopped; row.hand = await steerIn(row.px); ({ok, stopped} = row.hand); }
         Object.assign(row, {ok, besideMm, stopped});
         if (ok) {
-          row.reach = (await advanceToTouching('right', 12000)).state;
+          if (!stays) row.reach = (await advanceToTouching('right', 12000)).state;
           const button = 'Right hand measure working space', space = () => card('Right', 'working space');
           await wait(() => enabled(button), 'the card offers the working space', 6000);
           row.touch = await card('Right', 'depth');
           const {position, quaternion} = await freshPose('right', 5000);
           Object.assign(row, {tip: position, shaft: shaft(quaternion), tissueN: tissueN(row.touch), holding: await card('Left', 'holding')});
           await press(button);
+          if (stays) await delay_(300);   // the answer before this one can still be on the card
           await wait(async () => !/^Measuring/.test(await space() ?? 'Measuring'), 'the working space is answered', 6000);
           row.line = await space();
           if (first) {
@@ -1001,8 +1007,12 @@ async function sandboxSession(ctx) {
           }
         }
       } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; row.touch ??= await card('Right', 'depth'); }
+      if (resting) {   // also where the card gave no reading: where the tool is drawn, what is drawn under the target's pixel, the hold's card and a still
+        const {position, quaternion} = await freshPose('right', 5000), touch = await card('Right', 'depth');   // read again here: just after the change of hand the card can still say what it said of the other
+        Object.assign(row, {touch, tissueN: tissueN(touch), tip: row.tip ?? position, shaft: row.shaft ?? shaft(quaternion), holding: await card('Left', 'holding'), drawnAt: await surfaceAt(row.px.x, row.px.y), still: (await shot('rest-' + out.spaces.length)).app});
+      }
       note(`working space ${when}, ${place}:`, row.line ?? row.stopped ?? row.error, row.touch ?? '', row.fromFirst ? `${row.fromFirst.mm.toFixed(1)} mm and ${row.fromFirst.deg.toFixed(0)}° from the first reading` : '');
-      if (target) await tryTarget(row, aim);
+      if (target && !resting) await tryTarget(row, aim);
     }
   });
   /** --operation: tissue left standing across the trough hides the bed however far the wall is drawn, so an operator cuts it away; the cutter leaves the opening again. */
@@ -1168,7 +1178,7 @@ async function sandboxSession(ctx) {
     if (first) await readSpaces('before the retractor');
     if (unheld) tried.push({tool: 'nothing held'});
     await phase('hold', 'c', async () => {
-      if (unheld) { await cutterOut(); await sleep(UNHELD.holdS * 1000); }
+      if (unheld) { if (!resting) await cutterOut(); await sleep(UNHELD.holdS * 1000); }
       for (const tool of unheld ? [] : operation ? spec.hold.tools.slice(0, 1) : spec.hold.tools) {
         guard();
         const row = {tool};
@@ -1176,7 +1186,7 @@ async function sandboxSession(ctx) {
         let frazierDown = false;
         try {
           // Clear the cutter so its shaft and handpiece cannot stop the blade before it loads tissue.
-          if (native) row.cutterOut = await clearHand('right');
+          if (native && !resting) row.cutterOut = await clearHand('right');
           for (const shelf of operation ? knownPlaces?.filter(at => at.name === 'shelf') ?? [] : []) await cutShelf(shelf.place, spec);
           await contactStill('before-load');
           siteState.before = out.contactStills?.['before-load']?.bed;
@@ -1359,9 +1369,9 @@ async function sandboxSession(ctx) {
     out.holds.push({cycle: out.cycles.at(-1)?.index, tried, formed: formed?.tool ?? null});
     if (formed) out.holdKind = formed.tool;
     if (formed || unheld) { await contactStill('under-load'); if (cross) await bedInView(`under the ${siteState.way} hold`, true);
-    await readSpaces('under the hold' + (cross ? ', ' + siteState.way : '')); }
+    await readSpaces('under the hold' + round()); }
     // Pointed at the cut: F without a pointer aims at the withdrawn tip, in the open.
-    if (native && siteState.A0) await phase('hold', 'c', async () => {
+    if (native && siteState.A0 && !resting) await phase('hold', 'c', async () => {
       const at = workSurface(siteState.A0), opening = operation ? siteState.cutAt = (siteState.spent = [], await tissueInView()) ?? siteState.chosen : null;   // tissue in sight beside the blade, nearest to the place first cut at
       const aim = opening ? {px: opening} : await aimAt(at, siteState.A0), {ok, stopped, ms, besideMm, steered} = opening ? await cutterTo('c', opening) : await cutBring('c', aim.px, at);
       tried.at(-1).cutterBack = {ok, stopped, ms, opening, besideMm, steered};
@@ -1682,7 +1692,7 @@ async function sandboxSession(ctx) {
   // --operation: the hold is let go (G), the blade drawn out of the field and the tissue watched for 6 s. What comes back is read from the displayed
   // surface under the place the blade pressed.
   const stepR = async () => {
-    if (unheld) { await phase('hold', 'r', () => sleep(UNHELD.releaseS * 1000)); return void await readSpaces('after the release'); }
+    if (unheld) { await phase('hold', 'r', () => sleep(UNHELD.releaseS * 1000)); return void await readSpaces('after the release' + round()); }
     const result = {surface: []};
     await phase('hold', 'r', async () => {
       await takeHand('left');
@@ -1711,7 +1721,7 @@ async function sandboxSession(ctx) {
     const out_ = !(await pose('left'))?.inserted;
     record('r', result.released && out_, !result.released ? 'G did not let the hold go' : out_ ? null : result.cleared?.reason ?? 'the blade stayed in the field');
     out.release = result;
-    await readSpaces('after the release' + (cross ? ', ' + siteState.way : ''));
+    await readSpaces('after the release' + round());
   };
   // --operation: cutter, suction, cutter in one hand. The cavity the first cutter left must still be there for the second.
   const stepT = async spec => {
@@ -1751,11 +1761,11 @@ async function sandboxSession(ctx) {
     await phase('view', null, comeCloser);
     await run('b', () => stepB(spec));
     if (target) { await cutterOut(); await inspectCut('before the retractor'); }
-    if (cross) {
-      await bedInView('before the first hold', true);
-      for (const way of [retractor, retractor === 'upright' ? 'leaned' : 'upright']) {
-        siteState.way = way;
-        if (await run('c', () => stepC(spec, way === retractor))) await run('r', () => stepR());
+    if (cross || resting) {
+      if (cross) await bedInView('before the first hold', true);
+      for (const [k, way] of (cross ? [retractor, retractor === 'upright' ? 'leaned' : 'upright'] : Array(resting).fill(retractor)).entries()) {
+        Object.assign(siteState, {way, cycle: k + 1});
+        if (await run('c', () => stepC(spec, !k)) || unheld) await run('r', () => stepR());
       }
       await cutterOut(); await inspectCut('at the end'); await sleep(4000);
       return void (out.compared = true);
@@ -2574,7 +2584,7 @@ async function sandboxSession(ctx) {
     out.persistence = scenarioLib.combinePersistence(rowsPerCycle, resetRows);
     out.steps = finalizeSteps(sessionEpisodes);
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
-      leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
+      leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
     out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.compared || out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
