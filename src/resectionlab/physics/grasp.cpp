@@ -231,7 +231,7 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
 
     // The swept gap between the two facing tip discs, never the shaft or a predeclared grip site.
     const double aperture = std::clamp(h.aperture(shape), shape.minAperture, shape.maxAperture);
-    if (aperture > shape.minAperture && aperture >= previous) return "JAWS_NOT_CLOSING";
+    if ((whole_jaw() || aperture > shape.minAperture) && aperture >= previous) return "JAWS_NOT_CLOSING";
     const double opened = std::clamp(previous, aperture, shape.maxAperture);
     const auto a = jaws[0]->b0 + opened*jaws[0]->b1, b = jaws[1]->b0 + opened*jaws[1]->b1;
     const double radius = std::min(jaws[0]->radius, jaws[1]->radius);
@@ -577,6 +577,15 @@ void Grasp::exchanged(World& world, int slot) {
     pick_up(world, slot);
 }
 
+// The hand's contact is that of the last completed tick.
+bool Grasp::reaching(World& world, int slot) const {
+    const auto& h = world.hands().hand[slot];
+    const auto* o = control(world, slot);
+    if (!whole_jaw() || grips_[slot].holding() || !o || o->operation != "grasp" || !h.goal->spec.stroke() || !(o->movedMm > 0.)) return false;
+    const auto& c = world.find<Contact>()->hand(slot);
+    return !c.limited && !c.stiff && !c.tool && norm(h.goal->spec.pose.position-h.position) > STEER_POSITION_EPS_MM;
+}
+
 // Resolve the command before Contact gathers solids. A new tool starts out of the field when the
 // previous one was left in it. Steering a selected, mounted tool takes it back into the hand.
 void Grasp::prepare_contact(World& world, double dt) {
@@ -592,6 +601,8 @@ void Grasp::prepare_contact(World& world, double dt) {
     for (int slot : {LEFT, RIGHT}) {
         auto& h = world.hands().hand[slot];
         auto* o = control(world, slot);
+        reaching_[slot] = reaching(world, slot);
+        if (reaching_[slot]) set_aperture(h, previous_[slot]);
         // The held patch keeps the jaws apart (revision 2) before the hand's sweep and the tissue rows see them.
         const auto& g = grips_[slot];
         if (whole_jaw() && g.kind == "jaw" && g.instrument == h.instrument && !admitted(g) &&
@@ -1035,6 +1046,7 @@ void Grasp::after_hands(World& world, double dt) {
         }
         suction(world, slot);
         const bool grasp = o && o->operation == "grasp";
+        if (reaching_[slot]) continue;
         if (!g.holding() && (grasp || (o && aperture < previous_[slot]))) {
             const auto reason = close(world, slot, previous_[slot]);
             // Space closes the jaws but is not a retained grasp request.
@@ -1044,6 +1056,7 @@ void Grasp::after_hands(World& world, double dt) {
                 if (entry && entry->effect == "grasp") o->effectReason = reason;
             }
             if (grasp && !reason.empty()) {
+                if (whole_jaw() && aperture < previous_[slot]) set_aperture(h, previous_[slot]);
                 const auto& spec = h.goal->spec;
                 if (reason == "NO_MATERIAL_BETWEEN_JAWS" && spec.stroke() && o->reasonCode.empty() &&
                     norm(spec.pose.position-h.position) > STEER_POSITION_EPS_MM && o->movedMm > 0.) continue;

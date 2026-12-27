@@ -709,7 +709,10 @@ diagnostic. Earlier scenes keep the commanded opening.
 `RESECTIONLAB_NATIVE_GRIP=2` declares grip revision 2 on a fresh Sandbox (Grasp
 archive 6; without it 5, unchanged). The jaws hold the material between them
 along their whole length: they close until their inside faces touch it, draw it
-to their middle and stay at that opening, which the `hands` row reports. A piece whose last attachment goes while they hold
+to their middle and stay at that opening, which the `hands` row reports. A
+`grasp` with a pose reaches ahead with the jaws as open as they are, closes
+where the stroke ends or bone, a tool or the hand's limit stops it, and opens
+them again when nothing was between them. A piece whose last attachment goes while they hold
 it becomes a rigid body in that tick, turned as it was held, and the grip
 passes to it. The jaws draw that body by a damped spring no stronger than
 friction times the clamp, so bone, tissue, tools and other bodies stop it. It

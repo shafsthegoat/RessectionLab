@@ -187,8 +187,31 @@ def test_the_jaws_stop_on_what_they_hold_and_draw_it_to_their_middle():
     assert goal(w, 'activate', parameters={'jawOpeningMm': 3.})['holdEnds'][0]['reason'] == 'JAWS_OPENED'
 
 
+def test_a_grasp_reaches_ahead_with_open_jaws_and_closes_at_the_end_of_its_stroke():
+    w = block(coupon(jaws()), p=CENTRE + [0, 0, 1.])
+    w.grasp.set_grip_revision(2)
+    for x, half in ((10.5, 1.), (14., 1.)):            # the ridge of the test above, from over the surface
+        w.grid.clear_solid(dict(kind='box', centre=[x, 12., 14.5], axes=np.eye(3).tolist(), half=[half, 4., 1.6]))
+    opening = lambda: w.hands()[1]['jawOpeningMm']
+    goal(w, 'activate', parameters={'jawOpeningMm': 3.})
+    stroke = dict(kind='grasp', slot='right', pose=pose(CENTRE - [0, 0, 1.]), speedMmPerSecond=8., parameters={'jawOpeningMm': 0.})
+    w.set_goal(stroke)
+    seen = []
+    while not grasp(w)['holding']:
+        w.tick()
+        seen.append(opening())
+    assert len(seen) == 10 and set(seen[:-1]) == {3.} and seen[-1] == pytest.approx(2.2)       # 2 mm at 0.2 mm a tick
+    w = block(coupon(jaws()), p=CENTRE + [0, 0, 6.])     # nothing within the stroke: refused, and open as before
+    w.grasp.set_grip_revision(2)
+    goal(w, 'activate', parameters={'jawOpeningMm': 3.})
+    w.set_goal({**stroke, 'pose': pose(CENTRE + [0, 0, 4.])})
+    ends = [o for _ in range(10) for o in w.tick()['outcomes']]
+    assert [o['reasonCode'] for o in ends if o['status'] == 'refused'] == ['NO_MATERIAL_BETWEEN_JAWS']
+    assert opening() == 3. and not grasp(w)['holding']
+
+
 def test_a_held_piece_that_comes_free_is_handed_to_its_body_in_that_tick():
-    w = held_block()
+    w = held_block(parts=True)
     move(w, 'right', CENTRE + [0, 0, 1.5])
     for _ in range(12):
         w.tick()

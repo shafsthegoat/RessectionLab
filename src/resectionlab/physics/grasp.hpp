@@ -8,6 +8,8 @@
 //
 // GRIP REVISION 2 (opt-in, archive 6). The jaws hold the material between them along their whole length, in any layer:
 // friction and tear strain are the held label's and region's own. Revision 1 holds what lies between the two tip discs.
+// A grasp with a stroke reaches ahead with open jaws. They close where it ends, or where bone, a tool or the limit of the
+// hand stops it, and open again when nothing is between them. Revision 1 shuts them first and drives them in shut.
 // Held soft tissue whose last attachment goes becomes a rigid body in that tick (attach.hpp) and the grip passes to it.
 // A held body stays dynamic: the grip draws it (rigid.hpp GripDrive) with the same patch stiffness, as far as the clamp
 // and its friction hold, so bone, tissue and other tools stop it. Revision 1 moves it as a kinematic body through all of
@@ -113,6 +115,7 @@ private:
     std::vector<PlacedClamp> clamps_;
     void close_devices(World&);
     bool deploy(World&, int slot, Outcome&);
+    bool reaching(World&, int slot) const;
     void release(World&, int slot, const std::string& reason, const char* ending = "RELEASED");
     std::string close(World&, int slot, double previous, bool bodiesOnly = false);
     // The contact step's pressure stops the jaws on this patch (apertureRevision 2), not the patch's own size.
@@ -122,6 +125,7 @@ private:
     bool pick_up(World&, int slot);
     const Scene& scene_;
     std::array<Grip, 2> grips_;
+    std::array<bool, 2> reaching_{};           // this tick only
     std::array<std::uint32_t, 2> leaving_{};   // revision 2: the body each hand let go of and has not cleared
     std::uint64_t tears_ = 0, nextId_ = 1;
     std::vector<PlacedTool> placed_;
