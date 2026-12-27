@@ -18,6 +18,8 @@ export const CAVITY_LEVEL = 0.5;
 export interface CavityField {
   /** Lattice values in [0, 1], C order (x slowest); voxel position = origin + index·step. */
   values: Float32Array;
+  /** Point reads can use the native texture backing without materialising the lattice. */
+  at?(index: number): number;
   size: [number, number, number];
   origin: [number, number, number];
   step: number;
@@ -160,7 +162,7 @@ export function sampleCavity(field: CavityField, p: readonly number[], texels?: 
   for (let dx = 0; dx <= 1; dx++) for (let dy = 0; dy <= 1; dy++) for (let dz = 0; dz <= 1; dz++) {
     const w = (dx ? fx : 1 - fx) * (dy ? fy : 1 - fy) * (dz ? fz : 1 - fz);
     const i = ((bx + dx) * sy + by + dy) * sz + bz + dz;
-    out += w * (texels ? texels[i] / 255 : field.values[i]);
+    out += w * (texels ? texels[i] / 255 : field.at ? field.at(i) : field.values[i]);
   }
   return out;
 }

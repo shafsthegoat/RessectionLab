@@ -129,6 +129,13 @@ first unit finds the worker free. Building it took 0.5 to 0.65 s, and that unit
 waited. `native-reset-rebuild` selects the rebuild. Other paths still dispose the worker.
 [Test](../materialBoundarySurface.test.mjs): two Resets in a row, and one with a job in flight.
 
+The registered pia and its displacement followers keep one lookup buffer
+on each source geometry between episodes. Rebinding clears all old addresses
+and queues a whole-buffer update before any partial writes. When the source
+geometry is disposed, Three can still find the inactive attribute and delete
+its GL buffer. `native-reset-lookups` selects the earlier fresh allocation.
+See the [sheet binding test](../nativeRim.test.mjs).
+
 The worker remembers its depth queries for exterior cells between builds. While a
 cut is open that memory has a floor of 128 tiles, so a cut of a few tiles keeps it too
 ([test](../nativeRim.test.mjs)).
@@ -296,9 +303,14 @@ one-quarter occupancy and releases the coat on a dry ledger.
 See the [rim](../nativeRim.test.mjs) and [liquid](../liquidAdmission.test.mjs)
 lifetime checks.
 
-The native cavity clip keeps a set of live FIELD 6 cells. Box growth
-repopulates both dense arrays from that support and the incoming
-edit. A reset or replacement by an external field drops the set.
+The native cavity clip keeps a set of live FIELD 6 cells. Each of the
+255 native distances has a distinct half-float code. CPU picks recover
+the original Float32 samples from those codes before interpolation.
+Box growth copies the live codes to the larger texture. Bulk access to
+`field.values` and imported rows containing −128 retain a Float32 copy.
+Reset and external field replacement release the native storage.
+`RESECTIONLAB_REFERENCE_PATHS=native-cavity-dense` keeps the Float32
+copy from the start.
 [Clip tests](../materialBoundarySurface.test.mjs) compare the CPU samples,
 half-float texture, picks and lamp clipping. The [picking cache](../sourcePickingBvh.ts)
 ties mesh bindings to source disposal even when a build would exceed

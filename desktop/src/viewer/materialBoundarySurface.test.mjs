@@ -1021,6 +1021,43 @@ test('native tiles keep distant chunks resident, weld across a seam and match fr
   }
 });
 
+test('native cavity picks recover every distance from the shader backing across growth and Reset', async t => {
+  const {CavityClip}=await import('./cavityClip.ts');
+  const {sampleCavity}=await import('./sourceCavityField.ts');
+  const prior=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  t.after(()=>{if(prior==null)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=prior;});
+  const packed=new CavityClip(),dense=new CavityClip(),shape=[80,16,16];
+  const rows=Array.from({length:4},(_,k)=>[id(k+19,6,6),Int8Array.from({length:64},(_,i)=>Math.min(127,k*64+i-127))]);
+  const update=(rows,reset=false)=>{
+    process.env.RESECTIONLAB_REFERENCE_PATHS='native-cavity-dense';
+    const expected=dense.patchNative(new Map(rows),shape,reset);
+    process.env.RESECTIONLAB_REFERENCE_PATHS='';
+    assert.deepEqual(packed.patchNative(new Map(rows),shape,reset),expected);
+    assert.deepEqual(packed.uniforms.uCavity.value?.image.data,dense.uniforms.uCavity.value?.image.data);
+  };
+  update(rows);
+  for(const change of [[],[[id(19,6,6),rows[2][1]]],[[id(66,6,6),rows[0][1]]],[[id(20,6,6),null]]]){
+    update(change);
+    const f=packed.field;
+    for(let x=0;x<16;x++)for(let y=0;y<4;y++)for(let z=0;z<4;z++){
+      const p=[19+x/4-.375,6+y/4-.375,6+z/4-.375];
+      for(const q of [p,p.map(v=>v+.113)])assert.equal(sampleCavity(f,q),sampleCavity(dense.field,q));
+    }
+    assert.equal(f.mirror,undefined);
+    assert.equal(f.data,packed.uniforms.uCavity.value.image.data);
+  }
+  // Imported -128 collides with -127 on a whole upload. The CPU values must stay distinct.
+  update([[id(19,6,6),new Int8Array(64).fill(-128)]]);
+  update([[id(1,6,6),rows[1][1]]]);
+  assert.deepEqual(packed.field.values,dense.field.values);
+  update([],true);
+  assert.equal(packed.field,null);
+  update(rows,true);
+  assert.equal(packed.field.mirror,undefined);
+  assert.deepEqual(packed.field.values,dense.field.values);
+  packed.dispose();dense.dispose();
+});
+
 test('native clip growth preserves the exact field and half floats across edits on both sides',async()=>{
   const {CavityClip}=await import('./operativeSourceScene.ts');
   const clip=new CavityClip(),shape=[48,32,32],key=(x,y,z)=>(x*shape[1]+y)*shape[2]+z;

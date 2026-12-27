@@ -727,7 +727,24 @@ test('a sheet inside the brain is drawn and picked where the walls\' own field p
   atlas.unfollow(sheet);
   assert.equal(sheet.geometry.hasAttribute('nativeLookup'),false);
   assert.equal(sheet.raycast,raycast);
+  const original=pia.getAttribute('nativeLookup');
   atlas.dispose();
+  assert.equal(pia.hasAttribute('nativeLookup'),false);
+  assert.equal(sheet.geometry.getAttribute('nativeSpareLookup'),lookup);
+  assert.equal(pia.getAttribute('nativeSpareLookup'),original);
+  for(let i=0;i<2;i++){
+    const fresh=new NativeDisplacement(new THREE.Mesh(pia,new THREE.MeshStandardMaterial()),shape,true);
+    fresh.follow(sheet);
+    assert.equal(sheet.geometry.hasAttribute('nativeSpareLookup'),false);
+    assert.equal(sheet.geometry.getAttribute('nativeLookup'),lookup);
+    assert.equal(pia.getAttribute('nativeLookup'),original);
+    assert.ok(lookup.array.every(v=>v===0),'previous motion must not survive Reset');
+    fresh.publish(field);
+    assert.ok(lookup.array.some(v=>v>0));
+    assert.ok(lookup.updateRanges.some(r=>r.start===0&&r.count===lookup.array.length));
+    fresh.dispose();
+    assert.equal(sheet.geometry.getAttribute('nativeSpareLookup'),lookup);
+  }
 });
 test('native depth rays resolve the current offsets without realizing interior normals', async () => {
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');

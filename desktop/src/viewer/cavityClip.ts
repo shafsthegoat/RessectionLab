@@ -3,6 +3,30 @@ import * as THREE from 'three';
 import type {Point3} from './coordinates';
 import {sampleCavity, CAVITY_LEVEL, type CavityField} from './sourceCavityField.ts';
 import {UNDER_PIA_GATE, VACANCY_GATE_LEVEL} from './sourceSceneGeometry.ts';
+import {useReference} from './referencePaths.ts';
+
+// FIELD 6 samples are quantised *before* packing for the shader. All 255
+// distances from -127 to 127 have distinct half-float codes. Recover the
+// original Float32, including either side of the clip threshold, for CPU
+// interpolation. Decoding an arbitrary half float would change picks.
+const clipSample = new Float32Array(0x3c01);
+for (let d = -127; d <= 127; d++) {
+  const value = Math.fround(.5 - d / 254);
+  clipSample[THREE.DataUtils.toHalfFloat(value)] = value;
+}
+class PackedClip implements CavityField {
+  readonly step = .25;
+  readonly origin: Point3;
+  readonly size: Point3;
+  readonly data: Uint16Array;
+  mirror?: Float32Array;
+  constructor(origin: Point3, size: Point3, data: Uint16Array) {
+    this.origin = origin; this.size = size; this.data = data;
+  }
+  at(i: number) { return this.mirror ? this.mirror[i] : clipSample[this.data[i]]; }
+  // A bulk reader or a non-native value can still request the full array.
+  get values() { return this.mirror ??= Float32Array.from(this.data, code => clipSample[code]); }
+}
 
 /** Install the cavity clip in a surface material: fragments whose rest position (probed `probe` cells
  * inward along the rest normal, for the brain surfaces) lies where the field exceeds `level` are discarded.
@@ -106,7 +130,8 @@ export class CavityClip {
       this.uniforms.uCavityStep.value = field.step;
     }
     this.uniforms.uCavityOn.value = !!field;
-    return {compared: 0, changed: field?.values.length ?? 0, upload: field ? 'new' : 'none', texels: field?.values.length ?? 0};
+    const count = packed?.length ?? field?.values.length ?? 0;
+    return {compared: 0, changed: count, upload: field ? 'new' : 'none', texels: count};
   }
   /** Native FIELD 6 changes. Positive distances stay below the .5 clip
    * level. Leave capacity around the opening for later strokes. */
@@ -130,23 +155,30 @@ export class CavityClip {
       const old=base;
       base=low.map((v,a)=>Math.min(v-12,held?base[a]:v));
       const size=end.map((v,a)=>4*(v-base[a])) as Point3;
-      const values=new Float32Array(size[0]*size[1]*size[2]);
-      field={values,origin:base.map(v=>v-.375) as Point3,size,step:.25};
       // Avoid touching the empty padding or scanning the space between
       // distant cuts. Zero-initialised pages already match both formats.
-      if(live)packed=new Uint16Array(values.length);
+      const length=size[0]*size[1]*size[2],origin=base.map(v=>v-.375) as Point3;
+      if(live)packed=new Uint16Array(length);
+      field=packed&&!useReference('native-cavity-dense')?
+        new PackedClip(origin,size,packed):{values:new Float32Array(length),origin,size,step:.25};
       if(held&&live&&packed){
         const [,sy,sz]=held.size;
+        // Preserve even samples outside the native range supplied by callers.
+        const values=field instanceof PackedClip&&held instanceof PackedClip&&!held.mirror?undefined:field.values;
         for(const cell of live){
           if(changes.has(cell))continue;
           const [i,j,k]=xyz(cell);
           const from=4*((i-old[0])*sy*sz+(j-old[1])*sz+k-old[2]);
           const to=4*((i-base[0])*size[1]*size[2]+(j-base[1])*size[2]+k-base[2]);
           for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let c=0;c<4;c++){
-            const value=held.values[from+(a*sy+b)*sz+c];
+            const index=from+(a*sy+b)*sz+c;
             const at=to+(a*size[1]+b)*size[2]+c;
-            values[at]=value;
-            packed[at]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,value)));
+            if(!values&&held instanceof PackedClip)packed[at]=held.data[index];
+            else {
+              const value=held.values[index];
+              values![at]=value;
+              packed[at]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,value)));
+            }
           }
         }
       }else if(held){
@@ -154,7 +186,7 @@ export class CavityClip {
         const [sx,sy,sz]=held.size;
         for(let x=0;x<sx;x++)for(let y=0;y<sy;y++){
           const i=(x*sy+y)*sz;
-          values.set(held.values.subarray(i,i+sz),((x+dx)*size[1]+y+dy)*size[2]+dz);
+          field.values.set(held.values.subarray(i,i+sz),((x+dx)*size[1]+y+dy)*size[2]+dz);
         }
       }
     }
@@ -163,15 +195,19 @@ export class CavityClip {
     // A borrowed clip includes CPU values as well as the texture. A patch
     // inside the held bounds still needs private values before writing.
     if(held&&field===held&&!data)field={...held,values:held.values.slice()};
-    const {size:[,sy,sz],values}=field!;
+    const {size:[,sy,sz]}=field!;
+    let values=field instanceof PackedClip?field.mirror:field!.values;
     let changed=0;
     for(const [cell,d] of changes){
       if(d)live?.add(cell);else live?.delete(cell);
+      // -128 lies outside the engine range and clamps to the same texture
+      // value as -127. Keep the original CPU value for such imported rows.
+      if(!values&&d?.includes(-128))values=field!.values;
       const [x,y,z]=xyz(cell).map((v,a)=>4*(v-base[a]));
       for(let a=0;a<4;a++)for(let b=0;b<4;b++)for(let c=0;c<4;c++){
         const i=((x+a)*sy+y+b)*sz+z+c,value=d?Math.fround(.5-d[(a*4+b)*4+c]/254):0;
-        if(values[i]===value)continue;
-        values[i]=value;
+        if((values?values[i]:clipSample[(data??packed)![i]])===value)continue;
+        if(values)values[i]=value;
         if(data)data[i]=THREE.DataUtils.toHalfFloat(value);
         if(packed)packed[i]=THREE.DataUtils.toHalfFloat(Math.max(0,Math.min(1,value)));
         changed++;
