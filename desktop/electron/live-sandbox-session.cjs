@@ -2246,7 +2246,7 @@ async function sandboxSession(ctx) {
     return result;
   };
 
-  // ---- warmed resets (--reset-cycles N, 20 for the memory gate): the same short scripted cut (step b) before each Reset, every process measured after each one ----
+  // ---- warmed resets (--reset-cycles 10 uses one fixed warm-up Reset): the same short scripted cut (step b) before each Reset, every process measured after each one ----
   // Warm: the footprint has stopped rising, the median of the last five Resets no higher than that of the five before. 17 at most fit in a
   // session with the twenty; a run still rising then says so. Fewer than ten Resets are a diagnostic and take one to warm up.
   const MOST_WARM_UPS = 17;
@@ -2325,9 +2325,13 @@ async function sandboxSession(ctx) {
       for (let k = 0; k < 6; k++) {
         await delay_(5000);
         const rest = await processFootprints();
+        (row.restSamples ??= []).push(rest.processes);
         row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB' && key !== 'processes').map(([key, v]) => [key, Math.min(v ?? Infinity, row.lowest?.[key] ?? Infinity)]));
       }
-      row.lowest.all = Object.values(row.lowest).reduce((a, v) => a + v, 0);
+      // The lightest simultaneous app sample, never a sum of low points from different times.
+      const totals = row.restSamples.map(sample => Object.values(sample));
+      row.lowest.all = totals.every(v => v.length && v.every(Number.isFinite))
+        ? Math.min(...totals.map(v => v.reduce((a,b) => a+b, 0))) : null;
       row.load = loadavg()[0];
       row.workingSet = appMetrics();
       row.retained = await retained();
