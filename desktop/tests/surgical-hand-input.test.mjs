@@ -22,6 +22,17 @@ function hookHarness(){
 }
 
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+const pad=length=>(8-length%8)%8;
+/** An `RLS1` pose frame (episode stream contract): revision 1, one 112-byte row per hand with the tool inserted. */
+function poseFrame(loop,hands){
+  const payload=Buffer.alloc(88+112*hands.length);payload[47]=hands.length;
+  hands.forEach((name,i)=>{const at=88+112*i;payload.write(name,at,'utf8');payload.write('cusa',at+16,'utf8');payload.writeDoubleLE(1,at+48+48);payload[at+104]=1;payload[at+105]=255;});
+  const id=Buffer.from(loop),head=32+id.length+pad(32+id.length),out=Buffer.alloc(head+payload.length);
+  out.write('RLS1',0,'latin1');out.writeUInt16LE(1,4);out.writeUInt16LE(head,6);out.writeUInt32LE(payload.length,8);
+  out.writeUInt32LE(1,12);out.writeUInt32LE(1,16);out.writeUInt16LE(id.length,20);out.writeBigUInt64LE(1n,24);
+  id.copy(out,32);payload.copy(out,head);
+  return {loopId:loop,kind:'pose',seq:1,quantum:1,inputSeq:1,bytes:new Uint8Array(out)};
+}
 
 /** An opened stepping-revision-3 session on a practice branch; `posted` is what the hook put in the engine's mailbox. */
 async function session(){
@@ -32,10 +43,10 @@ async function session(){
     slots:{left:{...hand},right:{...hand}},metrics:{elapsedSeconds:0},removed:[],moved:[],history:[],flapComponents:[]};
   const result={caseHash:'case',branchId:'episode',position:1,branches:[{id:'episode',steps:1}],view,outcome:null,
     practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:0,stateId:'editable',checkpointSeal:'seal'}}};
-  const posted=[];let listener=null;
+  const posted=[];let listener=null,stream=null;
   const api={async surgicalRehearsal(){return result;},surgicalEpisode:()=>new Promise(()=>{}),
     async episodeInput(args){posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
-    episodeFieldConsumed(){},onEvent:cb=>{listener=cb;return()=>{};},onStream:()=>()=>{}};
+    episodeFieldConsumed(){},onEvent:cb=>{listener=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};}};
   const document=Object.assign(new EventTarget(),{documentElement:{dataset:{}}}),before={document:globalThis.document,window:globalThis.window,raf:globalThis.requestAnimationFrame,caf:globalThis.cancelAnimationFrame};
   Object.assign(globalThis,{document,window:new EventTarget(),requestAnimationFrame:()=>1,cancelAnimationFrame(){}});
   const harness=hookHarness(),render=()=>harness.render(source,api);
@@ -44,10 +55,29 @@ async function session(){
   const move=(slot,extra={})=>({kind:'steer',slot,parameters:{},apply:true,velocityMmPerSecond:[0,0,-1],speedMmPerSecond:2,...extra});
   return {posted,render,move,c:()=>render(),
     start(slot,at){const controller=new AbortController(),done=render().runLiveLoop(move(slot),render().result??undefined,{signal:controller.signal,inputAt:at});return {controller,done};},
-    started(){listener({id:posted[0]?.episodeId,event:'live',live:{kind:'started'}});},
+    /** One accepted pose of both hands on the state stream, both inserted and idle. */
+    pose(){const id=posted[0].episodeId;listener({id,event:'live',live:{kind:'started'}});stream(poseFrame(id,['left','right']));},
     commands:()=>posted.filter(p=>p.command==='setGoal'||p.command==='cancelGoal').map(p=>p.command==='setGoal'?p.goal.slot+':'+p.goal.kind:p.slot+':cancel'),
     close(){harness.close();Object.assign(globalThis,{document:before.document,window:before.window,requestAnimationFrame:before.raf,cancelAnimationFrame:before.caf});}};
 }
+
+test('a Bring, a tray change and a flap approach take their own hand at once: its input is put down and it is busy before anything is planned',async()=>{
+  for(const [name,take] of [['Bring',c=>c.sandbox.bring('right',null,30)],['tray change',c=>c.sandbox.chooseTool('right','bipolar_forceps',30)],
+    ['flap approach',c=>c.sandbox.graspAtGrip('right',{name:'dura',position:[0,0,5],outward:[0,0,1],noun:'dural flap'},{},30)]]){
+    const s=await session();
+    try{
+      const right=s.start('right',10),left=s.start('left',11);
+      s.pose();await flush();
+      const ended=[];globalThis.document.addEventListener('sandbox-hand-input-end',event=>ended.push(event.detail.slot));
+      void take(s.c());
+      assert.deepEqual(ended,['right'],name+': the steering is told in the same turn');
+      assert.ok(s.c().sandbox.toolChanges.right?.stage,name+': the hand is busy before any goal or plan has answered');
+      assert.equal(s.c().sandbox.toolChanges.left,undefined,name+': the other hand is not');
+      assert.equal((await right.done).reason!==undefined,true);
+      assert.equal(s.c().liveInput(s.move('left',{velocityMmPerSecond:[1,0,0]}),left.controller.signal,31),true,name+': the other hand goes on');
+    }finally{s.close();}
+  }
+});
 
 test('a hand\'s Withdraw ends what that hand holds first, and no later update or release of it follows; the other hand goes on',async()=>{
   const s=await session();

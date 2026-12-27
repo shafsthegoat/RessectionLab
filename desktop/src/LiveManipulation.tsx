@@ -181,7 +181,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   function publish(s: Hand, now: number, force = false, finish = false) {
     const {c} = latest.current, {params} = s, {canGrip, keys} = toolKeys(s.slot);
     const dirs = heldDirections(s.keys);
-    if (s.owner?.controller.signal.aborted || s.owner?.finishing) return;
+    // Every path to the engine comes through here: a hand whose tool is being changed or brought sends nothing.
+    if (s.owner?.controller.signal.aborted || s.owner?.finishing || closed(s.slot)) return;
     const grip = canGrip && s.keys.has(gripKey);
     const kind = grip ? 'grip' : 'steer';
     const apply = !grip && dirs.act;
@@ -355,7 +356,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     for (const s of hands()) {
       const instrument = latest.current.c.view?.slots[s.slot]?.instrument;
       if (instrument !== s.instrument) { if (s.instrument !== undefined) { drop(s); signalActivity(); } s.instrument = instrument; }
-      if (closed(s.slot)) continue;
+      if (closed(s.slot)) { if (s.drag || s.keys.size || s.completedDrag || s.planarEndpoint) { drop(s); signalActivity(); } continue; }
       continueCompletedDrag(s, now);
       updateInput(s, now, seconds);
     }
@@ -672,6 +673,12 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       surface.addEventListener('keyup', keyUp, options);
       surface.addEventListener('dblclick', doubleClick, options);
     }
+    // The controller took a hand (or both) for a tool change, a Bring or a command of its own: what is held or pending is put down.
+    document.addEventListener('sandbox-hand-input-end', event => {
+      const name = (event as CustomEvent<{slot?: string | null}>).detail?.slot;
+      for (const s of hands()) if (!name || s.slot === name) drop(s);
+      signalActivity();
+    }, {signal: listen.signal});
     window.addEventListener('pointerdown', cancelEndpoint, options);
     window.addEventListener('pointermove', checkEndpointExcursion, options);
     bindSteeringInterrupts({surfaces, window, document, signal: listen.signal, stop: () => stopAll(),

@@ -914,9 +914,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // --- Sandbox (docs/desktop-workflow.md): the same episode, started without a goal ------------------------------------
   /** Start the episode with no goal: the simulated clock runs and physics evolves while the hands stay still. */
   function startIdleEpisode(){return !!startEpisode(undefined,true);}
-  /** End the held input of one hand (a tool change or a Bring of its tool), or of both. */
+  /** End the held input of one hand (a tool change, a Bring or another command of its tool), or of both. */
   function endHands(reason:string,hand?:string){
     for(const gesture of [...(episode.current?.gestures.values()??[])])if(!hand||gesture.slot===hand){gesture.over=true;gesture.end(reason);}
+    // A drag or key that has sent nothing yet has no gesture here: the steering puts it down too, now, not at its next render.
+    liveDetail('sandbox-hand-input-end',{slot:hand??null});
   }
   async function discardAndStop(reason:string):Promise<boolean>{
     const owner=episode.current;
@@ -1047,6 +1049,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       stiffForceN:hand.stiffForceN,stopTip:hand.stopTip,stopShaft:hand.stopShaft,instrumentTip:hand.instrumentTip,instrumentShaft:hand.instrumentShaft}:null;
   }
   const mateOf=(name:string)=>name==='left'?'right':'left';
+  /** A tool sequence of this hand is over, however it ended: its progress words go and it takes input again. */
+  function freeHand(slot:string){
+    toolBusy.current.delete(slot);
+    setToolChanges(all=>all[slot]?.stage?{...all,[slot]:{...all[slot],stage:null}}:all);
+  }
   /** Where this hand last worked: the working point of the last bring while the tool has not left its stand-off, else its last tip. */
   function lastWorked(name:string):HandPose|null{
     const last=handMemory.current.last[name],anchor=handMemory.current.anchor[name];
@@ -1166,7 +1173,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!sandboxLifecycle().bring(slot)){setToolChange(slot,{stage:null,to:'',message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const stale=staleSince();
     toolBusy.current.add(slot);
-    setToolChange(slot,{stage:null,to:'',message:null});
+    // Busy from here, while the way is still being planned: the hand takes no key or drag until the Bring has ended.
+    setToolChange(slot,{stage:'moving',to:'',message:null});
     try{
       const mate=handNow(owner,mateOf(slot)),view=current.current.result?.view,mine=handNow(owner,slot);
       // The grip of a flap the pointer is over (a grasping tool only) is the working point; the approach is chosen so the handle and shaft keep the
@@ -1200,7 +1208,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const at=result.plan??planned.plan;
       if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,Math.hypot(...at.standoff.position.map((v,i)=>v-at.point[i])),at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
-    }finally{toolBusy.current.delete(slot);}
+    }finally{freeHand(slot);}
   }
   /** G over the grip of a flap: carry the open jaws onto the grip, then close them in the 1 mm stroke (sandbox.ts gripGoals). Both are ordinary goals of the
    * episode; the card says what the second one did (a hold taken, or nothing held, or the engine's reason). */
@@ -1208,16 +1216,20 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const owner=episode.current;
     if(!owner||owner.run.finished||owner.discarded||owner.run.paused)return false;
     const hand=handNow(owner,slot);
-    if(!hand||hand.grip||hand.held||!sandboxLifecycle().bring(slot))return false;
+    if(!hand||hand.grip||hand.held||toolBusy.current.has(slot)||!sandboxLifecycle().bring(slot))return false;
     const stale=staleSince(),goals=gripGoals(slot,grip,hand,closedParameters);
-    const carried=await sendGoalAndWait(owner,goals.carry,stale,inputAt);
-    // The carry may end at a contact limit short of the grip; only a refusal stops the grasp, which then says why.
-    if(!carried.ok&&carried.status!=='partial'&&carried.reason){
-      if(handNotes.current.take(slot,{text:`Refused: ${plainReason(carried.reason)}.`,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
-      return false;
-    }
-    const closed=await sendGoalAndWait(owner,goals.close,stale,inputAt);
-    return closed.ok;
+    toolBusy.current.add(slot);
+    setToolChange(slot,{stage:'moving',to:'',message:null});
+    try{
+      const carried=await sendGoalAndWait(owner,goals.carry,stale,inputAt);
+      // The carry may end at a contact limit short of the grip; only a refusal stops the grasp, which then says why.
+      if(!carried.ok&&carried.status!=='partial'&&carried.reason){
+        if(handNotes.current.take(slot,{text:`Refused: ${plainReason(carried.reason)}.`,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
+        return false;
+      }
+      const closed=await sendGoalAndWait(owner,goals.close,stale,inputAt);
+      return closed.ok;
+    }finally{freeHand(slot);}
   }
   /** A tray button: withdraw the hand if it is inserted, then exchange its instrument, then bring the new tool to the stand-off where
    * the old one was working, saying each step and every stop. */
@@ -1229,7 +1241,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!sandboxLifecycle().exchange(slot)){setToolChange(slot,{stage:null,to:instrument,message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const stale=staleSince();
     toolBusy.current.add(slot);
-    setToolChange(slot,{stage:null,to:instrument,message:null});
+    const worn=handNow(owner,slot);
+    setToolChange(slot,{stage:worn?.instrument===instrument?null:worn&&!worn.inserted?'exchanging':'withdrawing',to:instrument,message:null});
     const port:ToolChangePort={
       hand:name=>handNow(owner,name),
       keepsPlaced:owner.run.log.started?.engine==='native',
@@ -1269,7 +1282,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const result=await changeTool(port,slot,instrument,stage=>setToolChange(slot,{stage,to:instrument,message:null}),id=>names.find(t=>t.id===id)?.name??id);
       setToolChange(slot,result.message?{stage:null,to:instrument,message:result.message}:null);
       return result.ok;
-    }finally{toolBusy.current.delete(slot);}
+    }finally{freeHand(slot);}
   }
   /** A new Sandbox session starts running by itself. */
   function beginSandbox(){sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setFault(null);}

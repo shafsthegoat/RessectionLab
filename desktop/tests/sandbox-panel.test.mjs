@@ -476,6 +476,25 @@ test('the last apply key up switches that tool off at once: under a still drag, 
   }
 });
 
+test('a drag that has sent nothing yet is put down when its hand is taken for a tool change or a Bring',()=>{
+  for(const how of ['told','stage']){
+    const hands=twoHands();
+    try{
+      hands.tick();
+      hands.pointer('pointerdown',{clientX:300,clientY:300});
+      if(how==='told')globalThis.document.dispatchEvent(new CustomEvent('sandbox-hand-input-end',{detail:{slot:'right'}}));
+      else{hands.c.sandbox.toolChanges={right:{stage:'moving',to:'',message:null}};hands.pointer('pointermove',{clientX:330,clientY:300});hands.tick();}
+      assert.equal(hands.loops.length,0,how+': nothing is sent for the hand being changed');
+      // The change is over: the old press does not steer the hand again, a new one does.
+      hands.c.sandbox.toolChanges={};
+      hands.pointer('pointermove',{clientX:360,clientY:300});hands.tick();
+      assert.equal(hands.loops.length,0,how+': the old drag is gone');
+      hands.pointer('pointerdown',{clientX:300,clientY:300});hands.pointer('pointermove',{clientX:330,clientY:300});hands.tick();
+      assert.equal(hands.loops.length,1,how+': a fresh drag steers');
+    }finally{hands.done();}
+  }
+});
+
 test('an instrument change ends its own hand\'s input only, and a closed hand takes no key',()=>{
   const hands=twoHands();
   try{
