@@ -419,9 +419,17 @@ async function opening(h, spec) {
         row.cuts = [];
         for (const [from, far] of [ends, [...ends].reverse()]) {
           const first = row.cuts[0]?.draw, to = first ? add3(from, mul3(sub3(far, from), Math.min(1, (first.lengthMm - first.doneMm + 1) / first.lengthMm))) : far;   // the second cut runs 1 mm past the place the first one reached
-          const dir = unit3(sub3(to, from)), beside = await onLine(add3(from, mul3(dir, 6)));   // standing bone just past the hole
-          await take('craniotome', beside);
-          const bring = await bringTo('right', beside);
+          const dir = unit3(sub3(to, from));
+          // Standing bone just past the hole, straight above the line along the tool. Where a Bring is refused there, the card says to point at another place: further along the side.
+          let bring = null; const refused = [];
+          for (const along of [6, 9, 12]) {
+            const deep = add3(from, mul3(dir, along)), beside = await onLine(sub3(deep, mul3(down, await under(deep))));
+            await take('craniotome', beside);
+            bring = await bringTo('right', beside);
+            if (bring.ok) break;
+            refused.push({along, stopped: bring.stopped});
+          }
+          if (refused.length) (row.refused ??= []).push(...refused);
           if (!bring.ok) throw Error('Bring stopped: ' + bring.stopped);
           const cut = {offSquareDeg: await square('right', down), rollDeg: await rollTo('right', sub3(from, to), true) * 180 / Math.PI};   // the guard post trails the cut
           row.cuts.push(cut);
@@ -480,10 +488,15 @@ async function opening(h, spec) {
       row.jaws = await js(`(()=>{const e=document.querySelector('.sandbox-tool-settings input[aria-label^="Jaw opening"]');if(!e)return null;e.closest('details').open=true;e.focus();
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'${spec.cupOpeningMm ?? 6}');e.dispatchEvent(new Event('input',{bubbles:true}));e.blur();return e.value})()`);
       if (row.jaws === null) throw Error('the holder has no jaw setting');
-      row.bring = await bringTo('right', mid);
+      // F with a grasping tool within 14 mm of the start's published grip goes to that grip and not to the place pointed at (gripNear, sandbox.ts). A place this driver did
+      // not choose is not used: the holder is brought to the bone above the flap in the picture, lifted, and steered by hand over the seats.
+      row.aside = await beside([middleOf[0], Math.max(...holes.map(hole => hole[1])) + (spec.holderAsideMm ?? 7)]);
+      row.bring = await bringTo('right', row.aside);
       if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
       row.offSquareDeg = await square('right', down);
       row.rollDeg = await rollTo('right', seatDir) * 180 / Math.PI;   // one cup over each seat
+      row.raised = await reach('right', sub3((await pose('right')).position, mul3(down, 12)), {tolMm: 1.5});
+      row.across = await reach('right', sub3(mid, mul3(down, 12)), {tolMm: 1, limitMs: 25000});
       row.over = await reach('right', sub3(mid, mul3(down, 4)), {tolMm: .25});
       const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion);
       row.tries = [];
