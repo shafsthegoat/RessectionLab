@@ -1980,7 +1980,7 @@ app.on('browser-window-created', (_, win) => {
               heapSettings)).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
               .catch(error => { report.heapSampling = {error: String(error)}; });
           }, heapFrom * 1000);
-          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot, aim,
+          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, number, until, wait, send, byName, hand, shot, aim,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
             opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
@@ -1994,6 +1994,7 @@ app.on('browser-window-created', (_, win) => {
           if (video) {
             video.stop = true; await video.done;
             const f = video.frames;
+            if (argv.includes('--extract-pixel')) report.sandboxSession.captureTimes = {requests: f, rendererOrigin: await js('performance.timeOrigin')};
             report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0, intervalMs: video.intervalMs,
               missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
           }

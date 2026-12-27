@@ -6,8 +6,10 @@ import type {Point3, Affine, Shape3} from './viewer/coordinates';
 export type SurgicalPose = {position:Point3;quaternion:[number,number,number,number]};
 export interface PlanarBladeGeometry {sizeMm:Point3;centerLocalMm:Point3;shaft:{a:Point3;b:Point3;radiusMm:number};inContact:boolean}
 export type SuctionMouthGeometry = {startMm:Point3;endMm:Point3;innerRadiusMm:number;outerRadiusMm:number};
-export type SurgicalSlot = SurgicalPose & {instrument:string;active:boolean;inserted:boolean;grip:number[];parameters:Record<string,number>;contactGeometry?:Array<{a:Point3;b:Point3;radiusMm:number;part:string}>;planarBladeGeometry?:PlanarBladeGeometry;suctionMouthGeometry?:SuctionMouthGeometry};
-export interface SurgicalTool {physicalProfile?:{revision:1|2|3;profileId?:string;parts:string[];geometryHash:string;totalLengthMm?:number};id:string;name:string;category:string;geometry:string;materials:string[];effect:string;radiusMm:number;shaftRadiusMm:number;workingLengthMm:number;parameters?:Record<string,{min:number;max:number;default:number;unit?:string}>;approximation?:string}
+export type SurgicalSlot = SurgicalPose & {instrument:string;active:boolean;inserted:boolean;grip:number[];parameters:Record<string,number>;contactGeometry?:Array<{a:Point3;b:Point3;radiusMm:number;part:string}>;planarBladeGeometry?:PlanarBladeGeometry;suctionMouthGeometry?:SuctionMouthGeometry;
+  /** What POSE says of the tool this tick, where the engine publishes it: the opening of its jaws, and that it is driven. */
+  jawOpeningMm?:number;driven?:boolean};
+export interface SurgicalTool {/** The scene's own affine solid of this instrument (`nativeWorld.assembliesV1`). */assembly?:import('./viewer/releasedInstruments').NativeAssembly;physicalProfile?:{revision:1|2|3;profileId?:string;parts:string[];geometryHash:string;totalLengthMm?:number};id:string;name:string;category:string;geometry:string;materials:string[];effect:string;radiusMm:number;shaftRadiusMm:number;workingLengthMm:number;parameters?:Record<string,{min:number;max:number;default:number;unit?:string}>;approximation?:string}
 export interface SurgicalRegion {id:number;name:string;material:string;target:boolean;color:string}
 export interface ResectionChoice {
   decision:'stop'|'pause'|'redirect'|'continue';
@@ -105,6 +107,8 @@ export interface SurgicalView {episodeDisplay?:import('./surgical-episode').Epis
 export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:number;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[];
   /** Label -> kg/m³, as the engine weighs a freed body. */
   labelDensitiesV1?:[number,number][]};
+  /** Instruments left in the field, no hand holding them (POSE revision 5). */
+  leftInstruments?:import('./surgical-state-stream').LeftInstrument[];
   fluidSpeciesV1?:import('./surgical-episode').NativeRows;woundsV1?:import('./surgical-episode').NativeRows;
   coagulationV1?:import('./surgical-episode').NativeRows;rigidBodies?:import('./surgical-episode').NativeRows;
   releasedInstrumentsV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;

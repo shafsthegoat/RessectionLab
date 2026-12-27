@@ -315,6 +315,118 @@ std::vector<std::pair<std::int64_t, int>> Soft::tear_front(int region, const Mat
     return out;
 }
 
+std::vector<CellFace> Soft::part_front(int region, const MaterialGrid& grid, const std::vector<std::int64_t>& clamped,
+                                       const std::vector<std::int64_t>& others) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<CellFace> out;
+    const auto& failed = R.overstretched;
+    if (failed.empty() || !R.report.converged) return out;
+    // Zones that still hold together, each with its most stretched piece (first on a tie), as in tear_front.
+    std::vector<int> parent(R.pieces.size(), -1);
+    std::vector<double> tensile(R.pieces.size());
+    std::vector<Vec3> normal(R.pieces.size());
+    for (auto p : failed) {
+        double u[24], lam[3];
+        impl_->gather(R, R.pieces[p], R.u, u);
+        hex8::M3 axes;
+        hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+        tensile[p] = lam[2];
+        normal[p] = {axes[2], axes[5], axes[8]};
+        parent[p] = static_cast<int>(p);
+    }
+    const auto root = [&](int p) {
+        while (parent[p] != p) p = parent[p] = parent[parent[p]];
+        return p;
+    };
+    for (auto p : failed)
+        for (const auto& link : R.pieces[p].links) {
+            const int q = R.pieceIndex[link.second];
+            if (parent[q] < 0) continue;
+            int a = root(static_cast<int>(p)), b = root(q);
+            if (tensile[a] < tensile[b] || (tensile[a] == tensile[b] && a > b)) std::swap(a, b);
+            parent[b] = a;
+        }
+    const auto held = [&](std::int64_t cell) { return std::binary_search(clamped.begin(), clamped.end(), cell); };
+    const auto& sh = scene_->shape();
+    std::map<int, std::vector<int>> zones;   // by peak, the most stretched first
+    for (auto p : failed) zones[root(static_cast<int>(p))].push_back(static_cast<int>(p));
+    for (auto& [peak, zone] : zones) {
+        std::sort(zone.begin(), zone.end(), [&](int a, int b) { return tensile[a] != tensile[b] ? tensile[a] > tensile[b] : a < b; });
+        const auto seed = impl_->eijk(R, R.pieces[peak].gid);
+        const auto distance = [&](const std::vector<std::int64_t>& cells) {
+            double best = std::numeric_limits<double>::infinity();
+            for (auto cell : cells) {
+                const auto c = grid.index(cell);
+                double d = 0.;
+                for (int a = 0; a < 3; ++a) d += std::pow(c[a] - seed[a] * R.s - .5 * (R.s - 1), 2);
+                best = std::min(best, d);
+            }
+            return best;
+        };
+        if (distance(others) < distance(clamped)) continue;
+        // The section of the zone in one cell plane: the whole faces that can open, their area, and what jaws hold shut.
+        struct Section { std::vector<CellFace> faces; int area = 0, shut = 0; };
+        std::map<std::pair<int, std::int64_t>, Section> sections;
+        const auto section = [&](int axis, std::int64_t plane) -> const Section& {   // between cells plane - 1 and plane
+            const auto [it, fresh] = sections.try_emplace({axis, plane});
+            auto& out = it->second;
+            if (!fresh || plane < 1 || plane >= sh[static_cast<std::size_t>(axis)]) return out;
+            const int o1 = axis == 0 ? 1 : 0, o2 = axis == 2 ? 1 : 2;
+            std::set<std::int64_t> seen;
+            for (auto p : zone) {
+                const auto e = impl_->eijk(R, R.pieces[static_cast<std::size_t>(p)].gid);
+                if (plane < e[axis] * R.s || plane > (e[axis] + 1) * R.s) continue;
+                for (int i = 0; i < R.s; ++i)
+                    for (int j = 0; j < R.s; ++j) {
+                        std::int64_t c[3];
+                        c[o1] = e[o1] * R.s + i;
+                        c[o2] = e[o2] * R.s + j;
+                        c[axis] = plane - 1;
+                        if (c[o1] >= sh[static_cast<std::size_t>(o1)] || c[o2] >= sh[static_cast<std::size_t>(o2)]) continue;
+                        const auto low = impl_->cell_of(c[0], c[1], c[2]);
+                        ++c[axis];
+                        const auto high = impl_->cell_of(c[0], c[1], c[2]);
+                        if (!seen.insert(low).second || grid.owner(low) || grid.owner(high) || (grid.parted(low) >> axis & 1u) ||
+                            R.slot[scene_->labels()[static_cast<std::size_t>(low)]] < 0 ||
+                            R.slot[scene_->labels()[static_cast<std::size_t>(high)]] < 0) continue;
+                        const int stride = axis == 0 ? 16 : axis == 1 ? 4 : 1;
+                        const auto facing = (grid.mask(low) >> (3 * stride)) & grid.mask(high) &
+                            (axis == 0 ? 0xFFFFull : axis == 1 ? 0x000F000F000F000Full : 0x1111111111111111ull);
+                        if (!facing) continue;
+                        if (held(low) && held(high)) out.shut += __builtin_popcountll(facing);
+                        else {
+                            out.area += __builtin_popcountll(facing);
+                            out.faces.push_back({low, axis});
+                        }
+                    }
+            }
+            return out;
+        };
+        // Of the cell planes across the peak, the weakest section: the least bonded area that jaws do not hold shut, then
+        // the plane nearest the peak's middle. Where the peak has nothing left to open (its faces across the pull are
+        // open, or shut between the jaws), the next most stretched piece of the zone opens instead.
+        const Section* best = nullptr;
+        for (auto p : zone) {
+            const auto e = impl_->eijk(R, R.pieces[static_cast<std::size_t>(p)].gid);
+            int axis = 0;
+            for (int a = 1; a < 3; ++a)
+                if (std::fabs(dot(normal[p], R.normal[a])) > std::fabs(dot(normal[p], R.normal[axis]))) axis = a;
+            std::array<double, 3> least{1e300, 1e300, 1e300};
+            for (int layer = 0; layer <= R.s; ++layer) {
+                const auto& at = section(axis, e[axis] * R.s + layer);
+                const std::array<double, 3> score{double(at.shut), double(at.area), std::fabs(layer - .5 * R.s)};
+                if (at.area && score < least) {
+                    least = score;
+                    best = &at;
+                }
+            }
+            if (best) break;
+        }
+        if (best) out.insert(out.end(), best->faces.begin(), best->faces.end());
+    }
+    return out;
+}
+
 void Soft::cells_near(int region, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach,
                       std::vector<std::int64_t>& out) const {
     const auto& R = region_at(impl_->regions, region);

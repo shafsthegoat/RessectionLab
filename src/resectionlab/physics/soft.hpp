@@ -247,6 +247,25 @@ struct HoldSpring {
     Vec3 rest;                     // the held material point (rest frame)
     Vec3 target;                   // where it is pulled (world RAS mm)
     double stiffness = 0.;         // N/mm
+    int limit = -1;                // the HoldLimit it belongs to (derived every tick, never archived), -1: none
+    // Within a step, once a limit is passed: along ``axis`` (opens) or across it (slides) it is this load and no spring.
+    bool slides = false, opens = false;
+    Vec3 axis{}, load{};
+};
+
+// What springs that belong together (a pair of jaws, grasp.hpp) can pass on by clamping and friction: N ``along`` the
+// closing direction ``axis`` and ``across`` it, N mm about it (``twist``) and across it (``tilt``), about the middle of the
+// patch. The step passes on no more (soft_slide.hpp). Not in the paired block solve (couplingRevision 3).
+struct HoldLimit {
+    Vec3 axis;
+    double along = 0., across = 0., twist = 0., tilt = 0.;
+};
+
+struct HoldSlide {
+    int limit = -1;
+    Vec3 force, moment;            // N and N mm on the tissue that holding without the limits would have taken
+    int solves = 0;                // of the step, beyond the first
+    std::vector<std::pair<std::int64_t, Vec3>> back;   // the holds that slid and how far their targets went back, mm
 };
 
 struct DirichletRow {
@@ -361,6 +380,7 @@ struct RegionReport {
     double couplingResidualN = 0., couplingForceN = 0., couplingTravelMm = 0., couplingMs = 0.;
     bool couplingWake = false;
     std::vector<Reaction> holds, loads, dirichlet;
+    std::vector<HoldSlide> slides;
     std::vector<double> contactForces;   // N along the normal, per contact row
     std::int32_t activeContacts = 0;
     int pressureNodes = 0;   // distinct free nodes in the revision 4 contact patches
@@ -392,7 +412,7 @@ public:
     static constexpr std::uint32_t VERSION = 20;  // 20: S18 joint coupling, 19: S16 brain-dura coupling (inside 18), 18: atomic step and counters around the constitutive archive, 17: declared sheet law, 16: free deformable components
     // 15: synchronous small-region factor, 14: factor-preconditioned CG  // 13: mesh contact, 12: linear law with a declared solver revision (S8), 11: regional constitutive law and Gauss-point stress history, 10: explicit law revision   // 9: resting rows adopted from the rest field (S5), 8: immersed fraction (S5), 7: rest under acting rows (S5), 6: released ties, 5: immersion, settle and rest (no gravity parameter), 4: decided regions and install ticks, 3: automatic tool regions, 2: recent solutions
 
-    explicit Soft(std::shared_ptr<const Scene> scene);
+    explicit Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid = nullptr);
     ~Soft() override;
 
     std::string name() const override { return "soft"; }
@@ -457,6 +477,7 @@ public:
     // --- loads and constraints ---
     void set_load(int region, const PointLoad& load);
     void set_hold(int region, const HoldSpring& hold);
+    void set_hold_limit(int region, int id, const HoldLimit& limit);   // for this tick
     void set_dirichlet(int region, const DirichletRow& row);
     bool remove(int region, std::int64_t id);   // a load, hold or Dirichlet row
     void set_contacts(int region, const std::vector<ContactRow>& rows);
@@ -480,6 +501,11 @@ public:
     bool contains_sample(int region, std::size_t piece, int x, int y, int z) const;
     // One simultaneous advance of every connected over-threshold zone, on the solved material.
     std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;
+    // SEPARATION (attach.hpp): the cell faces where each connected over-threshold zone parts this tick. ``clamped``
+    // (ascending cells) stand between closed jaws: a face between two of them does not open, and a zone whose peak lies
+    // nearer to a cell of ``others`` (what other tools press on) is not theirs to part.
+    std::vector<CellFace> part_front(int region, const MaterialGrid& grid, const std::vector<std::int64_t>& clamped,
+                                     const std::vector<std::int64_t>& others) const;
     // Source cells (unsorted) of the active elements whose rest centre lies within ``reach`` plus the element's largest
     // nodal displacement of a segment: every deformed point of an element moves by at most that (a convex combination
     // of its nodes), so this holds every cell with a point within ``reach`` - cell reach (S4, the cutting family's
@@ -516,6 +542,7 @@ public:
 
 private:
     std::shared_ptr<const Scene> scene_;
+    const MaterialGrid* grid_;   // of the same world
     bool nonlinear_ = false;
     bool freeSoft_ = false;
     SoftParameters params_;

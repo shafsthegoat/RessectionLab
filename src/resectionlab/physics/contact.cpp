@@ -1972,7 +1972,7 @@ void Contact::after_hands(World& world, double dt) {
             posedSolids[slot] = tool_solids(shape,hands_[slot].actual,hands.hand[slot].aperture(shape));
         }
     }
-    if (grasp && soft && soft->free_soft()) for (int slot : {LEFT,RIGHT}) {
+    if (grasp && soft && (soft->free_soft() || grasp->whole_jaw())) for (int slot : {LEFT,RIGHT}) {
         if (hands_[slot].tracking && grasp->seat_jaws(world,slot)) {
             const auto& shape = world.tool_shape(slot);
             posedSolids[slot] = tool_solids(shape,hands_[slot].actual,hands.hand[slot].aperture(shape));

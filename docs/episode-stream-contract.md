@@ -86,13 +86,13 @@ words it: a stop by stiff anatomy that carries at least 5 mN more than the soft 
 0.013 N* if the soft reaction is at least 1 mN); soft contact alone says *tissue 0.013 N*; under R the set force comes
 first (*pressing 1.00 N*). A placed retractor carrying under 5 mN of soft load says *placed, resting on Vein · carrying no
 load*, and above it *holding tissue · 0.80 N*, updated as the tissue relaxes (`placedHoldText`, `handForceText` in
-`desktop/src/sandbox.ts`).
+`desktop/src/sandbox.ts`). This is the wording for a stream without the revision 4 fields below.
 
 **POSE layout revision 4: what stops the tool, and how hard the stiff thing itself pushes (December 26).** The POSE flag
 `1024` (`POSE_STOP`, always with `POSE_SPLIT`) declares that bytes 8–13 of each slot, the unused end of its 16-byte name,
 are `stiffForceN` (little-endian half float) and four codes (u8): `stopTip` and `stopShaft`, the anatomy the tool meets at its
 tip (within 3 mm of it along the shaft) and along its shaft, then `instrumentTip` and `instrumentShaft`, the other instrument
-it meets there. The slot stays 112 bytes; bytes 14–15 are zero. A page that does not know the flag ends the name at its first
+it meets there. The slot stays 112 bytes; bytes 14–15 are zero without revision 5. A page that does not know the flag ends the name at its first
 zero and reads the slot as before; a record without the flag has no such fields.
 
 An end can meet anatomy and an instrument at once, and then both are named. It carries one name of each sort: a vessel before
@@ -109,6 +109,19 @@ held short of that at rest (it moved less than 0.001 mm and the soft reaction ch
 decoded as null, is UNKNOWN: a tool moving along what it touches, an edge that cuts, jaws stopped short, a free piece pushing
 too, or a placed tool, whose arm shares the load. `stopForceN` stays the hand's whole force.
 
+**POSE layout revision 5: what the drawing of an instrument needs (December 26).** The POSE flag `2048`
+(`POSE_INSTRUMENT`, always with `POSE_STOP`) declares three things. Bytes 14–15 of each slot are `jawOpeningMm`, a
+little-endian half float: the opening the tick ended with, in the profile's own measure (the distance between the axes of
+the two jaws at their tips), 0 for a tool without jaws. Slot flag bit 128 is `driven`: the tool is in the field and either
+its switch is latched (`active`) or an `apply` of this hand was not refused this tick, the rule by which the world's
+cutting, suction, irrigation and heat run a tool. Under a press the switch stays off and this bit is set. After the last
+slot follows one 36-byte row, `<IHe7f`, for each instrument left in the field that no hand holds: its id, its index in
+`nativeWorld.assembliesV1`, its jaw opening, the position of its tip in RAS mm and its unit quaternion (x, y, z, w). It
+still collides and holds tissue, and creeps when its arm yields. Its id is not a rigid body's id. The number of rows is the
+rest of the payload divided by 36; without one the record has the size of revision 4. A record without the flag is refused
+when it is longer than its slots, and has none of these fields; an instrument is then drawn at the opening of its
+parameters.
+
 | Code | Name | | Code | Name |
 | --- | --- | --- | --- | --- |
 | 0 | nothing | | 7 | `otherInstrument` |
@@ -118,6 +131,12 @@ too, or a placed tool, whose arm shares the load. `stopForceN` stays the hand's 
 | 4 | `foldedScalp` | | 11 | `scalp` in place |
 | 5 | `vein` | | 12 | `tissue`: other stiff anatomy (brain outside the computed region, falx) |
 | 6 | `artery` | | 13 | `looseBody`, a free piece |
+
+The hand card and the tag word these fields alone (`desktop/src/sandbox-touch.ts`; the sentences are in the
+[desktop workflow](desktop-workflow.md)): *stopped on* from 5 mN of `stiffForceN`, or an unknown force with the hand
+5 mN past the soft reaction; else *touching*, with *no load* under 5 mN. A vein, artery or vessel under load, or with an
+unknown force, is said to have an UNKNOWN tolerance: no blunt injury to a vessel is modelled. A name is drawn on the tick that
+changes it.
 
 9 and 13 have no place on the tool: they come as `stopTip`, only when nothing else is named. The codes are a report, not state: no
 archive holds them, and a restored world names nothing, its force UNKNOWN, until its next tick.
@@ -720,6 +739,61 @@ With `RESECTIONLAB_NATIVE_APERTURE=2`, the started event's
 reports the admitted `jawOpeningMm`. Contact 10 stores the uncompressed
 opening for repeated closure. The last sweep's `apertureForceN` is a
 diagnostic. Earlier scenes keep the commanded opening.
+
+`RESECTIONLAB_NATIVE_GRIP=2` declares grip revision 2 on a fresh Sandbox (Grasp
+archive 7; without it 5, unchanged). The jaws hold the material between them
+along their whole length. They close at `jawClosingSpeedMmPerSecond` (20,
+assumed), push the air out and press the material until its own stiffness bears
+the clamp. The `hands` row reports the opening that results, between the jaws'
+axes. Only what both jaws press is held, another loose piece between them keeps
+them apart until it has left, and a `grasp` stays active until they have
+closed. A `grasp` with a pose reaches ahead with the jaws as open as they are,
+closes where the stroke ends or bone, a tool or the hand's limit stops it, and
+opens them again when nothing was between them. A piece whose last attachment
+goes while they hold it becomes a rigid body in that tick, turned as it was
+held, and the grip passes to it. That needs `RESECTIONLAB_NATIVE_SEPARATION=2`
+too; with the grip alone a free piece stays tissue until it is let go, and is a
+body then. Of several pieces the jaws keep the one with most of the material
+between them, or the attached tissue if that has more; the others are bodies as
+well. Held samples that are cut or aspirated away leave the grip, which ends
+when none is left. The jaws draw that body by a damped spring as stiff as the
+pressed material is in shear (`stiffnessNPerMm`), so bone, tissue, tools and
+other bodies stop it. On tissue and on a body they pass on at most the force
+they close with (`bearsN`, up to the clamp) along their closing direction and
+friction times that across it, in the step that applies it. Beyond that they
+slide on what they hold; samples that leave their faces are let go, and the
+grip ends by `GRIP_SLIP` when none is left. A stretch along the closing
+direction beyond that force ends it by `CLAMP_FORCE_LIMIT`.
+`World.grasp.hand()` reports the force passed on (`reactionN`, `momentNmm`),
+the force that holding without a limit would have taken (`demandN`), the
+stretch (`lagMm`) and the slide of the step (`slidMm`). On `release` it falls.
+The jaws may leave the dent they stand in, but come no deeper into it. The grip
+revision cannot change while jaws hold, close or stand in a piece they let go.
+The piece's `rigidBodies` row can start turned. An instrument picked up in the
+jaws stays fixed to them.
+
+`RESECTIONLAB_NATIVE_SEPARATION=2` declares separation revision 2 on a fresh
+Sandbox (Attach archive 5; without it 4, unchanged). Tissue that jaws pull
+past its region's `tensileTearStrain` parts along source-cell faces. The
+material grid keeps the parted faces (archive 4 once there is one) and no
+sub-sample is removed: `materialBoundaryV1`, `removed` and the volume by label
+do not change. A parted face carries no stiffness, tie or bond, so a piece is
+free when its last attachment parts or is cut, and whole cells go with it. The
+grip does not end by `GRIP_TEAR`. Tension then clears nothing except under an
+edge, a dissecting tip or a turning burr.
+
+A component of at most `debrisSamples` (64 sub-samples, 1 mm3) that no jaws
+hold becomes a crumb: its samples leave the grid and lie, counted by label, in
+the source cell where they land along gravity. A driven suction mouth takes
+crumbs within its bore and declared draw, up to its aspiration capacity.
+`world.attach.crumbs()` returns the loose amounts by cell and label and the
+aspirated amounts by label. Crumbs are not published or drawn.
+
+Tissue stops a body where it lies at rest. The pull has drawn the bed up, so a
+piece that comes free in the jaws overlaps the rest place of cells it only
+touches. Those cells do not stop it until it has been clear of them once
+(grid archive 4). Tissue left hanging over the piece still stops it like a
+stiff ledge: the jaws then end by `GRIP_SLIP`.
 
 `nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
 original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects

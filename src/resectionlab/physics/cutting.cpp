@@ -1578,6 +1578,11 @@ void Cutting::failure(World& world) {
             if (spinning) burred.insert(element(src.cell));
         }
         const auto* holds = world.find<Grasp>();
+        const auto* attach = world.find<Attach>();
+        // Separation revision 2 (attach.hpp): tension clears nothing but under an edge, a dissecting tip or a burr.
+        const auto parts = [&](std::int64_t gid) {
+            return attach && attach->separates() && !cleared.count(gid) && !burred.count(gid);
+        };
         const auto overloads = [&](std::int64_t cell, std::int64_t gid) {
             const auto& m = materials_[grid.label(cell)];
             return m.overloads && !cleared.count(gid) && !(m.sectionPressure && burred.count(gid)) &&
@@ -1592,7 +1597,7 @@ void Cutting::failure(World& world) {
                     (!materials_[grid.label(t.first)].sectionPressure || pressed ||
                      (known != lacerated_.end() && known->second & CAUSE_OVERLOAD));
                 if (spared) book_injury(t.first, CAUSE_OVERLOAD);
-                return spared;
+                return spared || parts(element(t.first));
             }), torn.end());
             if (!torn.empty()) {
                 for (const auto& src : sources) {
@@ -1683,6 +1688,7 @@ void Cutting::failure(World& world) {
                             if (bits) book_injury(cell, CAUSE_OVERLOAD);
                             continue;
                         }
+                        if (parts(e.gid)) continue;
                         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
                             if (!(bits >> sub & 1u) ||
                                 std::fabs(dot(grid.sample_centre(cell, sub) - centre, n)) > .5 * hs + 1e-9) continue;

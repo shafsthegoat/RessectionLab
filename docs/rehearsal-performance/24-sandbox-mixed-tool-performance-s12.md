@@ -109,6 +109,29 @@ run (`passed` in `live.json`), also when the same step worked in another cycle.
 The bleeding step takes its vessel from the scene's table, which no user can
 see: its row is marked as a privileged check and is not an operator's action.
 
+**Prepared extraction attempt (E1, unaudited development evidence only).** In a hidden
+1050 × 720 prepared Sandbox session with a CUSA at standoff, add
+`--session --steps x --extract-pixel X,Y --duration 240 --record` to
+`verify-live-practice.cjs START OUT --sandbox --stepping r3-40 --size 1050x720`.
+Choose a visible point after the microscope turn. Set `RESECTIONLAB_NATIVE_GRIP=2`,
+`RESECTIONLAB_NATIVE_SEPARATION=2` and `RESECTIONLAB_NATIVE_RECORD_DIR` before launch.
+`stepExtraction` in `live-sandbox-session.cjs` uses the drawn field and hand cards.
+`--cut-only` ends after aspiration and `--grip-only` tries a short pull on the uncut field.
+`--test-pull` includes the CUSA pass and ends with an in-place release after the short pull.
+The `--extraction-take` take leaves the base for the loaded pull, stopping the trench on a normal-tissue word or after three layers. Its additional stills come from decoding the movie to avoid stalls from PNG capture.
+After G, allow the 4 mm stroke at 2 mm/s to finish before checking for a hold.
+With `--debulk-minute` the operator attempts a minute of straight CUSA rows between visible olive endpoints before changing tools, at the 5 mm/s key speed, both powers 0.5 and 0.6 mm per layer. Stop early on a missing tumour response or a normal layer. The recorded elapsed time includes the card readings.
+Add `--recover` to keep the close view during the initial lift, zoom out progressively near the rim, and look for a new purchase on an empty hand card during pickup or lift. The operator rolls the tool and points at the middle of the largest nearby olive patch. A second attempt changes inclination and aims shallower. The card cannot distinguish a new bite of attached tissue from a regrasp of the same piece. Verify identity in the native recording.
+Each extraction probe and pointed F first requires a tissue-coloured centre and four neighbouring pixels in the composited app capture. Check the actual pixels and `extraction.picks` alongside each recorded pointer. No opaque shaft or label is a permitted target. Before a powered advance or turn, an explicit refusal on the working hand card aborts the cut. The wheel changes the view in equal steps over at least 4.5 s. The four lateral moves total 33 mm at nominal speed.
+For the other order, `--free-first` tries a short trench and a basal crossing between
+the visible ends of the cut strip before the exchange. Verify actual detachment in replay.
+With `--under-load` the second hand tries to cut at the exposed lip during the hold and the operator continues through withdrawal if the card still says it holds.
+In recovery mode, the first order aims the left CUSA at the visible side of the patch under traction. The free-first order makes up to six trench passes and a tilted basal return on the last one. A slip can trigger regrasp in either order. These controls do not certify that the supporting connection was cut or a free piece was picked up.
+The optional pixel suffix `X,Y,side,depth,jaws` sets the path width, depth and jaw opening
+in mm (defaults 0, 1.8, 7). The point probe advances in steps of at most 0.6 mm while
+the card still names tumour. Aim the jaws at the nearby green edge with the cutter withdrawn.
+Score from the recorded commands, state and film. The harness cannot certify extraction.
+
 **One continuous operation (`--operation`, December 23).** Replace
 `--mixed-session` with `--operation` and use `--duration 180`. The run has no
 Reset, no bone and no vessel chosen from the scene. In order: idle; the working
