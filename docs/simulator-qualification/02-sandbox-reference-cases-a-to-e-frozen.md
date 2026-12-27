@@ -705,19 +705,34 @@ every number in this table (volumes and flows within 1 %, the contact load withi
 
 The power is a simulation input. Nothing measured says that real forceps put 5 W, or 0.25 W, into such a field.
 
-On PTNT_9458 the unpowered CUSA at C1 stops on the `Vein` label (a model estimate) at 9.10 N, 4.5 mm short, and moves
-or injures nothing. Scissors open that vein by ordinary commands, and nothing flows: its pressure there is −10.3 mmHg.
-Air entry through such a wound is not represented and not flagged: UNKNOWN. `vessel-angiography-486` (class UNKNOWN,
-arterial pressure 69.7 mmHg ASSUMED) can be reached and cut the same way and bleeds 77 mm³/s (9.6–616). The sucker pressed
-on that wound tamponades it; lifted, the flow returns.
+**On PTNT_9458, from the default episode start** (the flaps folded back and in the way, as the app opens the case), with the
+goal kinds the app sends (place, move, steer, apply, withdraw). These are native runs; none was done in the app. The local
+records are in `runs/F1/12-default-setup` on the Windows PC.
+- **The estimated vein at C1.** The unpowered CUSA stops on the `Vein` label (a model estimate) at 9.16 N, 4.5 mm short, and
+  moves or injures nothing. Scissors open that vein and nothing flows: its pressure there is −10.3 mmHg. Air entry through
+  such a wound is not represented and not flagged: UNKNOWN.
+- **`vessel-angiography-486`, 14 mm from the site, was not reached.** Every approach tried stopped short of it, most on the
+  folded dura and the app's own five Bring ways on bone or folded scalp. That is no proof that no way exists.
+- **`vessel-angiography-380`, about 15 mm from the site, can be cut** along a chosen straight line with no tissue on it. Its
+  class is UNKNOWN and its arterial pressure of 69.7 mmHg is ASSUMED, so this shows the model at a declared place, not a finding
+  about the patient. A blunt dissector rests on it at 1.23 N and nothing opens. Closed scissors open 0.785 mm², which bleeds
+  77.4 mm³/s (9.7–618). About 22 mm³ stays in the tracked field and the rest is booked as spilled, so no pool is shown here.
+  Of the app's own 22 Bring ways to five fragments, one cut it, the open blades already on their way in; one more, to
+  `vessel-angiography-503`, came from below through brain and is no operative way.
+- **Suction at that wound is NOT shown.** On the two lines tried, the vein stops the sucker first; it takes 0 mm³ and the flow
+  does not change. Suction and the returning pool rest on the fixture above.
 
-**Sealing stays FAIL.** Where a seal forms it holds after power and suction stop, but whether it forms depends on the
-forceps' pose under both laws, and on a delivered power that is ASSUMED.
+**Sealing stays FAIL.** Forceps at an ASSUMED 5 W, turned to four rolls about one axis, on the same cut of
+`vessel-angiography-380`; the four start from one identical state under each law:
 
-| Law | Fixture | PTNT_9458 cut, forceps at two rolls 90° apart |
+| Law | Forceps at 0° | 45°, 90° and 135° |
 | --- | --- | --- |
-| Revision 0 (default) | tips on both stumps, closed on the wound or resting beside it: 0 J, no seal. One stump between the tips: 0.63 J seals the whole cut, the untreated stump included | one roll seals with 2.0 J (0 mm³/s 3 s after power-off); the other, 2.0 J at a share of 0.01, still 77.1 mm³/s |
-| `sealStumpRevision` 1 and `electrodeRevision` 1 (`RESECTIONLAB_NATIVE_SEAL=2`) | at 5 W one treated stump leaves 148 mm³/s; both treated, 0 mm³ in the 5 s after power and suction stop; at 0.25 W no seal | one roll seals (share 0.99); the other does not after three applications (0.07, 77.1 mm³/s): 4.3 to 4.7 of the 5 W go to blood and steam |
+| Revision 0 (default) | sealed with 0.63 J, 0 mm³ in the 5 s after power stops | sealed with 0.5 to 0.63 J, 0 mm³ in those 5 s |
+| `sealStumpRevision` 1 and `electrodeRevision` 1 (`RESECTIONLAB_NATIVE_SEAL=2`) | sealed on the second try, 0.5 mm deeper, with 0.81 J; 0 mm³ in those 5 s | never sealed in five tries each: 77.4 mm³/s, 387 mm³ in those 5 s |
+
+The default law passing here is no support for it: heat on one end of a cut vessel closes the other end too
+(`test_a_transection_with_one_treated_stump_seals_only_under_the_old_law`), and it overheats tissue as shown below. Under the
+revised law the result depends on the pose, and up to 4.6 of the 5 W go to the liquid between the tips and to heat above 100 °C.
 
 **Heating against ex vivo calf brain: FAIL at the 5 W setting under both laws.**
 [Colombo et al. 2026](https://doi.org/10.3390/engproc2026131009), Table 1, gives the largest surface temperature at 5 s of
@@ -739,8 +754,4 @@ measurement of the power real forceps deliver, and they do not say which part of
 of the power that reaches tissue in a wet field, or of sealing in vessels below 1 mm, so revision 0 stays the default and
 revision 1 opt-in. The conductivities are computed from Gabriel et al. 1996 at 4 MHz (`physics_world.SEAL_REVISIONS`); the
 thermal field uses skull-bone capacity and diffusivity for every tissue. Neither law checks that the matter between the tips
-conducts, and the lost power is a remainder, not a model of steam.
-
-Keeping the field dry did not help: with the left hand's sucker drawing beside the patient cut while the forceps worked,
-neither law sealed it. At the roll that failed before, 1.6 to 1.9 J reached tissue at a share of 0.0002; at the other the
-forceps was stopped at 10 N and delivered nothing. 386 mm³ was bled in the 5 s after both stopped.
+conducts (two dry pieces parted by air still take the full power), and the lost power is a remainder, not a model of steam.
