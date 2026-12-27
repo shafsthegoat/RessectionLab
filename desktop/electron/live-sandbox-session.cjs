@@ -4,6 +4,7 @@
 const {loadavg} = require('node:os');
 const {shaft} = require('./live-scenario.cjs');
 const twoHandLib = require('./live-sandbox-two-hand.cjs'), {twoHandRecord, twoHandRound} = twoHandLib;
+const {sweepCut} = require('./live-sandbox-sweep.cjs');
 const {sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
 const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
@@ -676,6 +677,19 @@ async function sandboxSession(ctx) {
     out.deepStrokes = (out.deepStrokes ?? []).concat([{label, ...row}]);
     note(label, `touching ${row.reach.state ?? 'not reached'} in ${Math.round(row.reach.ms)} ms, +${row.deepenMm} mm`, `removal ${row.subSamples} sub-samples / ${row.cells} cells (engine rows)`, row.effect ?? '-');
     return {rows: [row], gain: operation ? cutMm3(row.effect) : Math.max(row.subSamples, row.cells)};   // --operation: the card's words; the engine's counts stay in the row to check them
+  };
+  /** Whether the working view shows no vessel, dura or bone at a point (the app's own surface pick; it does not see the instruments). */
+  const clearInView = async point => {
+    const eye = (await camera()).position, ray = sub3(point, eye), material = await js(`(()=>{let out=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${q(eye)},direction:${q(ray.map(v => v / norm3(ray)))},reply:h=>{out=h?.material??null}}}));return out})()`);
+    return !['vessel', 'membrane', 'bone'].includes(material);
+  };
+  /** --operation: the cut face in sight debulked with the pedal held (live-sandbox-sweep.cjs). */
+  const sweep = async (label, ms, approachMs, again, pressed) => {
+    const result = await sweepCut({key, delay_, guard, card, pose, now, holdKey, advanceToTouching, view: camera, axis: at => shaft(at.quaternion), clear: clearInView},
+      {ms, approachMs, again, pressed});
+    (out.sweeps ??= []).push({label, rows: result.rows});
+    note(label, result.rows.length + ' presses', 'card ' + Math.round(result.gain) + ' mm³', result.rows.map(row => `${row.seconds.toFixed(1)} s ${row.passes} passes${row.ended ? ', ' + row.ended : ''}`).join(' | '));
+    return result;
   };
   /** --operation: a press cut when the hand card says it removed at least 1 mm3; how much it says, or 0. */
   const removedMm3 = text => Number(/Removed about ([\d.]+) mm/.exec(text ?? '')?.[1] ?? 0), cutMm3 = text => removedMm3(text) >= 1 ? removedMm3(text) : 0;
@@ -1426,6 +1440,14 @@ async function sandboxSession(ctx) {
       const began = Date.now(), elapsed = () => Date.now() - began, cutting = () => elapsed() - lookingMs;
       // Enough was cut under the load: --operation then looks for no further line beside a closed one.
       const enoughCut = () => operation && !!first && cutting() >= loadedMs && cardMm3(first) >= 10;
+      // --operation with a hold: the pedal stays down and the tip is swept over the cut face (unit Q1: strokes with a withdrawal after each had the cutter removing
+      // for 13 of 36 powered seconds). The hold is read after every press.
+      if (operation && !unheld) {
+        const swept = await sweep('loaded sweep', 60000, spec.holdCut.approachMs, lookAgain, async () => { loads.push(await load()); return loads.at(-1).held; });
+        (out.contactSteps ??= []).push({step: 'loaded cut', cycle: out.cycles.at(-1)?.index, strokes: swept.rows.length, seconds: loadedS = swept.rows.reduce((a, row) => a + row.seconds, 0), lookingS: lookingMs / 1000});
+        await contactStill('loaded-cut');
+        return swept;
+      }
       first = await tryStrokes(spec.holdCut, unheld ? 'cut deeper with nothing held' : 'cut deeper with the hold');
       loads.push(await load());
       // Loaded cutting: deeper CUSA strokes beside the holding retractor from the first one, for 60 s (--operation) or 30 s (--contact-steps), seeded from this cycle's stroke.
@@ -1794,8 +1816,19 @@ async function sandboxSession(ctx) {
       return void (out.compared = true);
     }
     if (cases) return;
+    siteState.spent ??= [];
+    const relook = async () => {
+      siteState.spent.push(siteState.cutAt ??= siteState.chosen);
+      await cutterOut();
+      const px = await tissueInView();
+      await cutterTo('k', siteState.cutAt = px ?? siteState.cutAt);
+      return !!px;
+    };
     for (let k = 1; ; k++) await run('k', async () => {
-      const r = await phase('cut', 'k', () => cutAround({...spec.revisit, azimuthDeg: (spec.revisit.azimuthDeg + 137 * k) % 360}, 'late cavity work ' + k));
+      const r = await phase('cut', 'k', async () => {
+        await takeHand('right');
+        return sweep('late cavity work ' + k, 60000, spec.revisit.approachMs, relook);
+      });
       record('k', true, null);
       return r;
     });
