@@ -184,7 +184,7 @@ export function matchesResetBaseline(baseline: SandboxBaseline, previousEpisodeI
 export interface SandboxPort {
   /** End every held hand input of the renderer: the goals are cancelled and a suction grip is released through the
    * ordinary deactivation. Returns when the release has been posted. */
-  endHands(reason: string): void;
+  endHands(reason: string, slot?: string): void;
   /** Ask the engine to pause (mailbox `pauseEpisode`). False: nothing running to pause. */
   pauseEngine(): boolean;
   resumeEngine(): boolean;
@@ -243,10 +243,10 @@ export class SandboxLifecycle {
   }
   /** Navigate sends no tool input: every held input ends first. */
   navigate() { if (this.transition) return false; this.port.endHands('Navigate mode.'); return true; }
-  /** An exchange replaces the tool a held input was made for. */
-  exchange(slot: string) { if (this.transition) return false; this.port.endHands('Exchange ' + slot + '.'); return true; }
-  /** Bringing a tool to the working point moves it by goals of its own: every held input ends first. */
-  bring(slot: string) { if (this.transition) return false; this.port.endHands('Bring ' + slot + ' to the working point.'); return true; }
+  /** An exchange replaces the tool a held input was made for. The other hand keeps what it holds. */
+  exchange(slot: string) { if (this.transition) return false; this.port.endHands('Exchange ' + slot + '.', slot); return true; }
+  /** Bringing a tool to the working point moves it by goals of its own: that hand's held input ends first. */
+  bring(slot: string) { if (this.transition) return false; this.port.endHands('Bring ' + slot + ' to the working point.', slot); return true; }
   /** Leaving the Sandbox tab pauses; the session and its state stay. */
   leave() { return this.pause('Left the Sandbox.'); }
   resume() { return !this.transition && (this.port.resumeEngine() || this.port.startIdle()); }

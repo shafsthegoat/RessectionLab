@@ -1,5 +1,5 @@
 import {useEffect, useRef, useState} from 'react';
-import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, heldVelocity, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
+import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, heldVelocity, isApplyKey, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerKeys, steerLimits, steerTarget} from './live-manipulation';
 import type {CompletedDrag, PlanarEndpointBinding} from './live-manipulation';
 import {liveManipulationMaxSeconds, liveLoopQuantumSeconds} from './surgical-live-loop';
 import type {SurgicalPose} from './surgical-types';
@@ -14,6 +14,16 @@ import {extractGoal,gripLimits,gripNear,handKeys,handKeysText,handHolds, heldWha
 type Drag = {surface: HTMLElement; id: number; x: number; y: number; tilt: boolean; lastDelta: [number, number]};
 type PlanarEndpoint = PlanarEndpointBinding & {surface: HTMLElement; id: number; origin: [number, number]; sample: [number, number] | null};
 type InputOwner = {controller: AbortController; kind: 'steer' | 'grip'; finishing: boolean; gripReleaseContext?: string};
+/** One hand's input stream: what it holds (keys, a drag, a powered stroke) and the gesture that carries it to the engine.
+ * A key or a drag belongs to the hand that was selected when it went down and stays with that hand until it is released;
+ * Tab only changes where the next one goes. So one hand can be steered and applying while the other is steered too. */
+const newHand = (slot: string) => ({slot, instrument: undefined as string | undefined, params: {} as Record<string, number>,
+  request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
+  drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
+  owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
+  stroke: null as 'touch' | 'feed' | 'dwell' | null,
+  velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0});
+type Hand = ReturnType<typeof newHand>;
 const gripKey = 'KeyG';
 const extractKey = 'KeyX';
 const gripRenewalMs = 250;
@@ -21,10 +31,11 @@ const completedDragWindowMs = 750;
 const endpointDeliveryWindowMs = 120;
 const endpointMaxPixels = 72;
 const coordinates = (point: number[]) => point.map(n => amount(n, 2)).join(', ');
-const steeringContext = ({result, view, slot}: SurgicalController) =>
+const steeringContext = ({result, view}: SurgicalController, slot: string) =>
   JSON.stringify([result?.caseHash, result?.branchId, view?.scene?.sceneId, slot]);
 const poseOf = (slot: {position: number[]; quaternion: number[]}): SurgicalPose =>
   ({position: [...slot.position] as SurgicalPose['position'], quaternion: [...slot.quaternion] as SurgicalPose['quaternion']});
+const hasShift = (keys: ReadonlySet<string>) => keys.has('ShiftLeft') || keys.has('ShiftRight');
 
 function microscope(projectionJson: string | undefined, tip: number[]) {
   if (!projectionJson) return null;
@@ -36,21 +47,18 @@ function microscope(projectionJson: string | undefined, tip: number[]) {
   return mmPerPx > 0 ? {basis, mmPerPx} : null;
 }
 
-/** `armed` (Sandbox Operate mode): the selected hand's instrument is taken whenever it is true and put down when it is
- * false, with no Take button. Without it the operator takes and puts down the instrument (Rehearse). */
+/** `armed` (Sandbox Operate mode): the instruments are taken whenever it is true and put down when it is false, with no
+ * Take button; both hands keep their own held input (`newHand`). Without it the operator takes and puts down the selected
+ * instrument (Rehearse). */
 export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalController; blocked: boolean; params: Record<string, number>; armed?: boolean}) {
   const [taken, setEngaged] = useState(false);
   const engaged = armed ?? taken;
-  const [pivot, setPivot] = useState<number[] | null>(null);
+  const [, setPivot] = useState<number[] | null>(null);
   const [requested, setRequested] = useState<SurgicalPose | null>(null);
   const [status, setStatus] = useState('');
   const pad = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLElement | null>(null);
-  const live = useRef({request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
-    drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
-    owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
-    stroke: null as 'touch' | 'feed' | 'dwell' | null,
-    velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0, last: 0, frame: 0});
+  const live = useRef({hands: new Map<string, Hand>(), last: 0, frame: 0});
   const view = c.view, slot = view?.slots[c.slot];
   // Revision 2: the gesture loops of the sidecar; revision 3: goals of the persistent episode (use-surgical routes them).
   const available = (!!c.liveLoopAvailable && view?.steppingModelV1?.revision === 2) ||
@@ -59,28 +67,55 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   // Sandbox only (`armed` is set): the keys of the selected tool come from the catalogue (sandbox.ts handKeys). G takes and
   // releases a retained hold (retractor hold, grasp) and X extracts; Frazier suction keeps its held-key grip.
   const keys = armed === undefined ? null : handKeys(view?.catalog.find(t => t.id === slot?.instrument), canGrip);
-  const latest = useRef({c, blocked, params, canGrip, keys});
-  latest.current = {c, blocked, params, canGrip, keys};
-  const active = heldDirections(live.current.keys);
-  const hasMotion = (directions: ReturnType<typeof heldDirections>) =>
-    directions.axial !== 0 || directions.planar.some(Boolean) || (directions.roll !== 0 && !live.current.pivot);
-  const hasHeldMotion = () => [...live.current.keys].some(key => steerKeys.has(key) &&
-    key !== 'Space' && (!live.current.pivot || (key !== 'KeyQ' && key !== 'KeyE')));
+  const latest = useRef({c, blocked, params, armed});
+  latest.current = {c, blocked, params, armed};
+
+  const hand = (name: string) => {
+    let s = live.current.hands.get(name);
+    if (!s) {
+      live.current.hands.set(name, s = newHand(name));
+      s.instrument = latest.current.c.view?.slots[name]?.instrument;
+    }
+    return s;
+  };
+  const hands = () => [...live.current.hands.values()];
+  const picked = () => hand(latest.current.c.slot);
+  const holder = (code: string) => hands().find(s => s.keys.has(code));
+  const dragging = () => hands().find(s => s.drag);
+  // Tool settings are those of the selected hand; a hand keeps the settings it was steered with while the other is selected.
+  if (slot) hand(c.slot).params = params;
+  const hasMotion = (s: Hand, directions: ReturnType<typeof heldDirections>) =>
+    directions.axial !== 0 || directions.planar.some(Boolean) || (directions.roll !== 0 && !s.pivot);
+  const hasHeldMotion = (s: Hand) => [...s.keys].some(key => steerKeys.has(key) &&
+    !isApplyKey(key) && (!s.pivot || (key !== 'KeyQ' && key !== 'KeyE')));
+  /** The keys and grip of a hand's own tool. */
+  function toolKeys(name: string) {
+    const {c, armed} = latest.current;
+    const canGrip = suctionGripAvailable(c.view, name);
+    return {canGrip, keys: armed === undefined ? null :
+      handKeys(c.view?.catalog.find(t => t.id === c.view?.slots[name]?.instrument), canGrip)};
+  }
+  /** Sandbox: a hand with no instrument, or whose instrument is being changed, takes no input. */
+  function closed(name: string) {
+    const {c, armed} = latest.current;
+    return armed !== undefined && (!c.view?.slots[name]?.instrument || c.sandbox?.toolChanges?.[name]?.stage != null);
+  }
+  /** Only the selected hand's words are shown. */
+  function say(s: Hand, text: string) { if (s.slot === latest.current.c.slot) setStatus(text); }
 
   /** Tells the operative viewer a manipulation is held, so it renders every display refresh until it ends. */
-  function signalActivity(held: boolean) {
-    field.current?.dispatchEvent(new CustomEvent('operative-live-activity', {detail: {held}}));
+  function signalActivity() {
+    field.current?.dispatchEvent(new CustomEvent('operative-live-activity', {detail: {held: hands().some(s => s.owner)}}));
   }
 
-  function accepted() {
+  function accepted(s: Hand) {
     const {c} = latest.current;
     // In an episode the newest engine pose (POSE frames) is newer than the installed view's.
-    const hand = c.episodeHand(c.slot) ?? c.view?.slots[c.slot];
-    return hand ? poseOf(hand) : null;
+    const pose = c.episodeHand(s.slot) ?? c.view?.slots[s.slot];
+    return pose ? poseOf(pose) : null;
   }
 
-  function clearRequest() {
-    const s = live.current;
+  function clearRequest(s: Hand) {
     s.request = null;
     s.velocity = null;
     s.lineDepth = null;
@@ -91,15 +126,13 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   }
 
   /** One press, one command: the engine checks the stroke, chooses its end and powers the tool, or refuses, in the same tick. */
-  function beginStroke() {
-    const s = live.current;
-    clearRequest();
+  function beginStroke(s: Hand) {
+    clearRequest(s);
     s.stroke = s.keys.has('KeyW') ? 'feed' : 'touch';
-    publish(performance.now(), true);
+    publish(s, performance.now(), true);
   }
 
-  function clearInput(keepMotionKeys = false) {
-    const s = live.current;
+  function clearInput(s: Hand, keepMotionKeys = false) {
     const drag = s.drag;
     s.stroke = null;
     if (!keepMotionKeys) s.keys.clear();
@@ -112,43 +145,56 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     s.wheelDirection = 0;
     s.rebase = false;
     if (drag?.surface.hasPointerCapture(drag.id)) drag.surface.releasePointerCapture(drag.id);
-    clearRequest();
+    clearRequest(s);
   }
 
-  function release() {
-    const owner = live.current.owner?.controller;
+  function release(s: Hand) {
+    const owner = s.owner?.controller;
     if (owner && !owner.signal.aborted) {
       const {c} = latest.current;
-      if (c.view?.steppingModelV1?.revision === 3) c.liveInput(null, owner.signal, live.current.inputAt);
+      if (c.view?.steppingModelV1?.revision === 3) c.liveInput(null, owner.signal, s.inputAt);
       owner.abort();
-      setStatus('Stopping…');
+      say(s, 'Stopping…');
     }
-    clearRequest();
+    clearRequest(s);
   }
 
-  function stop() {
-    if (live.current.owner) delete live.current.owner.gripReleaseContext;
-    clearInput();
-    release();
+  function stop(s: Hand) {
+    if (s.owner) delete s.owner.gripReleaseContext;
+    clearInput(s);
+    release(s);
   }
 
-  function publish(now: number, force = false, finish = false) {
-    const s = live.current, {c, params, canGrip, keys} = latest.current;
+  /** Escape, and whatever takes the input away (focus, window): every hand stops. */
+  function stopAll(inputAt?: number) {
+    for (const s of hands()) { if (inputAt !== undefined) s.inputAt = inputAt; stop(s); }
+  }
+
+  /** What a hand held goes with its instrument (and with the panel): nothing more is sent for it. */
+  function drop(s: Hand) {
+    const owner = s.owner;
+    s.owner = null;
+    owner?.controller.abort();
+    clearInput(s);
+  }
+
+  function publish(s: Hand, now: number, force = false, finish = false) {
+    const {c} = latest.current, {params} = s, {canGrip, keys} = toolKeys(s.slot);
     const dirs = heldDirections(s.keys);
     if (s.owner?.controller.signal.aborted || s.owner?.finishing) return;
     const grip = canGrip && s.keys.has(gripKey);
     const kind = grip ? 'grip' : 'steer';
     const apply = !grip && dirs.act;
     if (finish && (!s.request || grip || apply)) return;
-    const vacuum = grip ? params.aspiration ?? c.view?.slots[c.slot]?.parameters.aspiration ??
+    const vacuum = grip ? params.aspiration ?? c.view?.slots[s.slot]?.parameters.aspiration ??
       aspirationParameterSpecs(c.view,'frazier_suction').aspiration?.default : undefined;
     // Sandbox: a held Space closes the jaws, electrodes or blades of the tools that act closed (sandbox.ts handKeys).
     const parameters = c.action(grip ? 'activate' : apply ? 'apply' : 'move',
-      vacuum===undefined ? apply && keys ? {...params,...keys.closing} : params : {...params,aspiration:vacuum},liveLoopQuantumSeconds).parameters ?? {};
+      vacuum===undefined ? apply && keys ? {...params,...keys.closing} : params : {...params,aspiration:vacuum},liveLoopQuantumSeconds,s.slot).parameters ?? {};
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
-    const here = accepted(), onLine = !!c.sandbox.incisionLine && c.view?.slots[c.slot]?.instrument === 'scalpel' && !!here &&
+    const here = accepted(s), onLine = !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
-    const intent = steerIntent(c.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
+    const intent = steerIntent(s.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
     if (s.velocity) {
       intent.velocityMmPerSecond = s.velocity;
       delete intent.target;
@@ -168,63 +214,61 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (latest.current.blocked || c.pending || (!s.request && !apply && !grip)) return;
     const owner: InputOwner = {controller: new AbortController(), kind, finishing: finish};
     s.owner = owner;
-    signalActivity(true);
+    signalActivity();
     s.sent = key;
     s.sentAt = now;
-    setStatus(grip ? 'Requesting suction grip…' : 'Manipulating');
+    say(s, grip ? 'Requesting suction grip…' : 'Manipulating');
     void c.runLiveLoop(intent, c.result ?? undefined, {maxSeconds: liveManipulationMaxSeconds, signal: owner.controller.signal,inputAt:s.inputAt}).then(summary => {
       if (s.owner !== owner) return;
       s.owner = null;
       s.sent = '';
-      signalActivity(false);
+      signalActivity();
       const episode=c.view?.steppingModelV1?.revision===3;
       // Inputs pressed after a release belong to the next gesture. An engine or transport stop requires fresh input.
       if (grip) {
         // G-up cleared the previous gesture. A direction pressed since then
         // belongs to the next neutral move only while the operator still holds it.
-        const keepMotionKeys = owner.gripReleaseContext === steeringContext(latest.current.c) &&
+        const keepMotionKeys = owner.gripReleaseContext === steeringContext(latest.current.c, s.slot) &&
           summary?.reason === 'Hold released.' && summary.gripNeutralized === true &&
           (episode||summary.display?.status === 'acknowledged') && !s.drag && !s.wheelAt &&
-          [...s.keys].every(key => steerKeys.has(key) && key !== 'Space');
-        clearInput(keepMotionKeys);
-      } else if (summary?.reason !== 'Hold released.' || (!owner.finishing && !owner.controller.signal.aborted)) clearInput();
+          [...s.keys].every(key => steerKeys.has(key) && !isApplyKey(key));
+        clearInput(s, keepMotionKeys);
+      } else if (summary?.reason !== 'Hold released.' || (!owner.finishing && !owner.controller.signal.aborted)) clearInput(s);
       const reason = summary?.outcome?.reason ?? (summary?.reason === 'Idle.' ? summary.idle?.at(-1)?.reason : summary?.reason);
       const released=grip?'Grip released.':episode?'Steering input released.':'Stopped.';
-      setStatus(!summary ? 'Live manipulation unavailable.' : summary.gripNeutralized === false ? 'Grip release failed.' :
+      say(s, !summary ? 'Live manipulation unavailable.' : summary.gripNeutralized === false ? 'Grip release failed.' :
         !reason || reason === 'Hold released.' ? released : reason);
     });
   }
 
-  function hasContinuousInput() {
-    const s = live.current;
-    return !!s.wheelAt || s.keys.has('Space') || s.keys.has(gripKey) || hasHeldMotion();
+  function hasContinuousInput(s: Hand) {
+    return !!s.wheelAt || heldDirections(s.keys).act || s.keys.has(gripKey) || hasHeldMotion(s);
   }
 
-  function releaseIfIdle() {
-    if (!live.current.drag && !hasContinuousInput()) release();
+  function releaseIfIdle(s: Hand) {
+    if (!s.drag && !hasContinuousInput(s)) release(s);
   }
 
-  function finishMotion(now: number) {
-    const s = live.current;
+  function finishMotion(s: Hand, now: number) {
     s.gesture++;
-    if (s.drag || s.wheelAt || hasMotion(heldDirections(s.keys))) {
+    if (s.drag || s.wheelAt || hasMotion(s, heldDirections(s.keys))) {
       s.rebase = true;
-      updateInput(now, 1 / 60, true);
+      updateInput(s, now, 1 / 60, true);
       return;
     }
     // Space and G may remain held. Pin the next quantum to the current engine pose,
     // which can already be farther along than the last displayed pose.
-    clearRequest();
-    releaseIfIdle();
+    clearRequest(s);
+    releaseIfIdle(s);
     // A held Space keeps the device on: it works on at the tip from the moment the feed key is let go.
-    if (s.owner) publish(now, true);
+    if (s.owner) publish(s, now, true);
   }
 
-  function updateInput(now: number, seconds: number, force = false, finish = false) {
-    const s = live.current, {c, blocked} = latest.current;
+  function updateInput(s: Hand, now: number, seconds: number, force = false, finish = false) {
+    const {c, blocked} = latest.current;
     if (s.owner?.controller.signal.aborted || s.owner?.finishing ||
       (blocked && (!s.owner || c.pendingCommand !== 'liveLoop'))) return;
-    const pose = accepted();
+    const pose = accepted(s);
     if (!pose) return;
     const dirs = heldDirections(s.keys);
     const movedByPointer = s.dragPx.some(Boolean);
@@ -233,49 +277,49 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         s.stroke = null;
         s.rebase = true;
       } else {
-        if (c.sandbox.strokeDone(c.slot as EpisodeSlot)) s.stroke = 'dwell';
-        publish(now, force);
+        if (c.sandbox.strokeDone(s.slot as EpisodeSlot)) s.stroke = 'dwell';
+        publish(s, now, force);
         return;
       }
     }
     if (s.wheelAt && !s.wheel && s.request && (steerGap(s.request, pose).mm < .005 || now - s.wheelAt > 1500)) {
       s.wheelAt = 0;
-      if (!s.drag && !hasMotion(dirs)) {
-        finishMotion(now);
+      if (!s.drag && !hasMotion(s, dirs)) {
+        finishMotion(s, now);
         return;
       }
     }
-    const moving = hasMotion(dirs);
-    const neutralHold = !!s.owner && hasHeldMotion();
+    const moving = hasMotion(s, dirs);
+    const neutralHold = !!s.owner && hasHeldMotion(s);
     if (!moving && !neutralHold && !dirs.act && !s.keys.has(gripKey) && !movedByPointer && !s.wheelAt && (!s.drag || !s.request)) {
-      releaseIfIdle();
+      releaseIfIdle(s);
       return;
     }
     if (moving || movedByPointer || s.wheel || s.rebase) {
       const m = microscope(field.current?.dataset.steerProjection, pose.position);
       if (!m) {
-        stop();
-        setStatus('The operative image is unavailable.');
+        stop(s);
+        say(s, 'The operative image is unavailable.');
         return;
       }
       if (moving || movedByPointer || s.wheel) {
         // The native world integrates held translations on its clock. Advancing a pose target on every
         // display frame resends the same key, even when contact prevents the hand reaching it.
         if (c.sandbox.native && moving && !s.drag && !s.wheelAt && !s.pivot && !dirs.roll &&
-            !s.keys.has('ShiftLeft') && !s.keys.has('ShiftRight') && !(c.sandbox.incisionLine && c.view?.slots[c.slot]?.instrument === 'scalpel')) {
+            !hasShift(s.keys) && !(c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel')) {
           if (s.rebase || !s.velocity) s.velocity = heldVelocity(pose, m.basis, dirs);
           s.request = pose;
           s.rebase = false;
-          publish(now, force);
+          publish(s, now, force);
           return;
         }
         s.velocity = null;
         s.request = steerTarget(s.rebase ? pose : s.request ?? pose, pose, {dragPx: s.dragPx,
-          tilt: !!s.drag?.tilt || s.keys.has('ShiftLeft') || s.keys.has('ShiftRight'), wheel: s.wheel,
+          tilt: !!s.drag?.tilt || hasShift(s.keys), wheel: s.wheel,
           planar: dirs.planar, axial: dirs.axial, roll: dirs.roll, seconds}, m.basis, m.mmPerPx, s.pivot);
         // A scalpel on the planned incision is steered the way a hand follows a marked line (sandbox-line.ts followLine): the request is projected onto the line.
         const line = c.sandbox.incisionLine;
-        if (line && !s.pivot && c.view?.slots[c.slot]?.instrument === 'scalpel') {
+        if (line && !s.pivot && c.view?.slots[s.slot]?.instrument === 'scalpel') {
           // Depth is the hand's own: where it was plus what W, S or the wheel asked for, held within the leash of the accepted depth.
           const here = projectOnLine(line, pose.position).depthMm;
           const asked = (s.lineDepth == null || s.rebase ? here : s.lineDepth) + dirs.axial * steerLimits.speedMmPerSecond * seconds + s.wheel * steerLimits.wheelMmPerNotch;
@@ -283,7 +327,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
           const followed = followLine(line, s.request, pose, lineSteering.free, depth, dirs.planar.some(Boolean) || movedByPointer);
           if (followed) { s.request = leash(followed, pose); s.lineDepth = depth; } else s.lineDepth = null;
         } else s.lineDepth = null;
-      } else clearRequest();
+      } else clearRequest(s);
       s.dragPx = [0, 0];
       s.wheel = 0;
       s.rebase = false;
@@ -300,48 +344,55 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         c.setLivePose(ghost);
       }
     }
-    publish(now, force, finish);
+    publish(s, now, force, finish);
   }
 
   function tick(now: number) {
-    const s = live.current;
-    s.frame = requestAnimationFrame(tick);
-    const seconds = s.last ? Math.min(.05, (now - s.last) / 1000) : 0;
-    s.last = now;
-    continueCompletedDrag(now);
-    updateInput(now, seconds);
+    const state = live.current;
+    state.frame = requestAnimationFrame(tick);
+    const seconds = state.last ? Math.min(.05, (now - state.last) / 1000) : 0;
+    state.last = now;
+    for (const s of hands()) {
+      const instrument = latest.current.c.view?.slots[s.slot]?.instrument;
+      if (instrument !== s.instrument) { if (s.instrument !== undefined) { drop(s); signalActivity(); } s.instrument = instrument; }
+      if (closed(s.slot)) continue;
+      continueCompletedDrag(s, now);
+      updateInput(s, now, seconds);
+    }
   }
 
-  function continueCompletedDrag(now: number) {
-    const s = live.current, {c, blocked} = latest.current;
+  function continueCompletedDrag(s: Hand, now: number) {
+    const {c, blocked} = latest.current;
     const completed = s.completedDrag;
     if (!completed) return;
-    if (s.pivot || s.drag || hasContinuousInput() ||
-      !completedDragIsCurrent(completed, steeringContext(c), field.current?.dataset.steerProjection, now)) {
+    if (s.pivot || s.drag || hasContinuousInput(s) ||
+      !completedDragIsCurrent(completed, steeringContext(c, s.slot), field.current?.dataset.steerProjection, now)) {
       s.completedDrag = null;
       return;
     }
     if (s.owner || c.pending || blocked) return;
     s.completedDrag = null;
-    const pose = accepted();
+    const pose = accepted(s);
     const image = pose && microscope(completed.projection, pose.position);
     if (!pose || !image) return;
     // The previous loop and its display admission have ended. Rebase this
     // independent gesture from the accepted pose without inheriting energy or pivot.
     s.request = steerTarget(pose, pose, {dragPx: completed.delta, tilt: completed.tilt}, image.basis, image.mmPerPx, null);
-    publish(now, true, true);
-    clearRequest();
+    publish(s, now, true, true);
+    clearRequest(s);
   }
 
-  function togglePivot() {
-    const s = live.current, pose = accepted();
+  function togglePivot(s: Hand) {
+    const pose = accepted(s);
     s.pivot = s.pivot || !pose ? null : defaultPivot(pose);
-    finishMotion(performance.now());
+    finishMotion(s, performance.now());
     setPivot(s.pivot);
   }
 
-  function recordDrag(drag: Drag, x: number, y: number, tilt: boolean) {
-    const s = live.current;
+  /** Shift held for the other hand's keys does not tilt this hand's drag. */
+  const dragTilt = (s: Hand, shift: boolean) => shift && (hasShift(s.keys) || !hands().some(other => other !== s && hasShift(other.keys)));
+
+  function recordDrag(s: Hand, drag: Drag, x: number, y: number, tilt: boolean) {
     const dx = x - drag.x, dy = y - drag.y;
     drag.x = x;
     drag.y = y;
@@ -361,22 +412,25 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
   function keyDown(event: KeyboardEvent) {
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
     if (event.target !== event.currentTarget || event.metaKey || event.ctrlKey || event.altKey) return;
-    const s = live.current, {c, params, canGrip, keys} = latest.current;
-    const slot = c.view?.slots[c.slot];
+    const s = picked(), {c, armed} = latest.current, {canGrip, keys} = toolKeys(s.slot);
+    const slot = c.view?.slots[s.slot];
     const retained = !!keys?.take && !keys.take.momentary;
-    if (!slot || !(steerKeys.has(event.code) || event.code.startsWith('Shift') ||
-      event.code === 'Escape' || event.code === 'KeyP' || (event.code === gripKey && (canGrip || retained)) ||
+    // Enter applies as Space does (Sandbox): the second apply key, for one hand while Space is held for the other.
+    const steers = event.code === 'Enter' ? armed !== undefined : steerKeys.has(event.code) || event.code.startsWith('Shift');
+    if (!slot || !(steers || event.code === 'Escape' || event.code === 'KeyP' || (event.code === gripKey && (canGrip || retained)) ||
       (event.code === extractKey && !!keys?.extract))) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    s.planarEndpoint = null;
-    if (event.code === 'Escape') { s.inputAt=event.timeStamp;stop(); return; }
+    for (const each of hands()) each.planarEndpoint = null;
+    if (event.code === 'Escape') { stopAll(event.timeStamp); return; }
+    // A key already down is with the hand that took it until it is released.
+    if (holder(event.code) || closed(s.slot)) return;
     if ((event.code === gripKey && retained) || event.code === extractKey) {
       // A retained hold is a discrete goal of the hand (not a held gesture): G takes it, G again releases it, X extracts.
       if (event.repeat) return;
-      const name = c.slot as EpisodeSlot, holds = heldWhat(c.view, c.slot);
-      const held = handHolds(c.sandbox?.handState?.(name), c.view?.episodeDisplay?.hands[c.slot], holds);
-      const grasp = slot.parameters?.jawOpeningMm ?? params.jawOpeningMm;
+      const name = s.slot as EpisodeSlot, holds = heldWhat(c.view, s.slot);
+      const held = handHolds(c.sandbox?.handState?.(name), c.view?.episodeDisplay?.hands[s.slot], holds);
+      const grasp = slot.parameters?.jawOpeningMm ?? s.params.jawOpeningMm;
       // Over the grip of an exposure body (the dural flap) the closing stroke aims at the grip, as the engine test does; elsewhere it is the plain stroke.
       const tool = c.view?.catalog.find(t => t.id === slot.instrument), what = holds;
       const grip = event.code === gripKey ? gripNear(c.view, slot.position, tool?.effect, gripLimits.reachMm) : null;
@@ -388,72 +442,75 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const goal = event.code === gripKey ? takeGoal(keys!, name, held, grasp === undefined ? {} : {jawOpeningMm: grasp},
         {position: slot.position, quaternion: slot.quaternion}, grip, c.sandbox?.handState?.(name)?.softReactionN) : extractGoal(keys!, name, held, what);
       if (goal) c.runEpisodeControl(goal, event.timeStamp);
-      else if (event.code === extractKey) setStatus(held && what && what !== 'tissue' ? `X extracts only tissue held by forceps; ${what} is released with G.` : 'Grasp tissue first (G), then X extracts it.');
+      else if (event.code === extractKey) say(s, held && what && what !== 'tissue' ? `X extracts only tissue held by forceps; ${what} is released with G.` : 'Grasp tissue first (G), then X extracts it.');
       return;
     }
-    if (event.repeat || s.keys.has(event.code)) return;
+    if (event.repeat) return;
     s.completedDrag = null;
-    if (event.code === 'KeyP') { togglePivot(); return; }
+    if (event.code === 'KeyP') { togglePivot(s); return; }
     s.inputAt=event.timeStamp;
     if (event.code === gripKey) {
       if (slot.active) return;
-      const vacuum = params.aspiration ?? slot.parameters.aspiration ?? aspirationParameterSpecs(c.view, slot.instrument).aspiration?.default ?? 0;
-      if (!(vacuum > 0)) { setStatus('Set a positive suction vacuum to grip tissue.'); return; }
+      const vacuum = s.params.aspiration ?? slot.parameters.aspiration ?? aspirationParameterSpecs(c.view, slot.instrument).aspiration?.default ?? 0;
+      if (!(vacuum > 0)) { say(s, 'Set a positive suction vacuum to grip tissue.'); return; }
       s.keys.add(gripKey);
       s.gesture++;
-      clearRequest();
-      if (s.owner?.kind === 'steer') release();
-      else publish(performance.now(), true);
+      clearRequest(s);
+      if (s.owner?.kind === 'steer') release(s);
+      else publish(s, performance.now(), true);
       return;
     }
     s.keys.add(event.code);
     s.gesture++;
-    if (c.sandbox.native && slot.instrument === 'cusa' && !s.pivot && s.keys.has('Space') &&
-        (event.code === 'Space' || event.code === 'KeyW') && !s.drag && !s.wheelAt &&
-        [...s.keys].every(k => k === 'Space' || k === 'KeyW')) {
-      beginStroke();
+    if (c.sandbox.native && slot.instrument === 'cusa' && !s.pivot && heldDirections(s.keys).act &&
+        (isApplyKey(event.code) || event.code === 'KeyW') && !s.drag && !s.wheelAt &&
+        [...s.keys].every(k => isApplyKey(k) || k === 'KeyW')) {
+      beginStroke(s);
       return;
     }
-    if (event.code === 'Space') {
-      publish(performance.now(), true);
+    if (isApplyKey(event.code)) {
+      publish(s, performance.now(), true);
       return;
     }
     if (s.drag && event.code.startsWith('Shift')) s.drag.tilt = true;
     s.rebase = true;
-    updateInput(performance.now(), 1 / 60, true);
+    updateInput(s, performance.now(), 1 / 60, true);
   }
 
   function keyUp(event: KeyboardEvent) {
-    const s = live.current;
     if (event.target === event.currentTarget) lineSteering.free = event.altKey;
-    if (event.target !== event.currentTarget || !s.keys.delete(event.code)) return;
+    const s = event.target === event.currentTarget ? holder(event.code) : undefined;
+    if (!s) return;
+    s.keys.delete(event.code);
     event.preventDefault();
     event.stopImmediatePropagation();
     s.inputAt=event.timeStamp;
     if (event.code === gripKey) {
       const releasing = s.owner?.kind === 'grip' && !s.owner.controller.signal.aborted ? s.owner : null;
-      stop();
-      if (releasing) releasing.gripReleaseContext = steeringContext(latest.current.c);
+      stop(s);
+      if (releasing) releasing.gripReleaseContext = steeringContext(latest.current.c, s.slot);
       return;
     }
     if (s.drag && event.code.startsWith('Shift')) s.drag.tilt = event.shiftKey;
-    if (s.stroke && event.code === 'Space') {
+    // The other apply key still holds this hand's tool on.
+    if (isApplyKey(event.code) && heldDirections(s.keys).act) return;
+    if (s.stroke && isApplyKey(event.code)) {
       s.stroke = null;
-      clearRequest();
+      clearRequest(s);
       s.rebase = true;
-      releaseIfIdle();
+      releaseIfIdle(s);
       return;
     }
     if (event.code === 'KeyW') s.stroke = null;
-    if (event.code !== 'Space') { finishMotion(performance.now()); return; }
+    if (!isApplyKey(event.code)) { finishMotion(s, performance.now()); return; }
     s.gesture++;
-    releaseIfIdle();
-    if (s.owner) publish(performance.now(), true);
+    releaseIfIdle(s);
+    if (s.owner) publish(s, performance.now(), true);
   }
 
   useEffect(() => {
     if (!engaged || !available || !pad.current) return;
-    const s = live.current, element = pad.current;
+    const state = live.current, element = pad.current;
     const viewport = document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     field.current = viewport;
     const oldTabIndex = viewport?.getAttribute('tabindex') ?? null;
@@ -467,19 +524,19 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     }
     const surfaces = viewport ? [element, viewport] : [element];
     element.focus({preventScroll: true});
-    s.last = 0;
-    s.frame = requestAnimationFrame(tick);
+    state.last = 0;
+    state.frame = requestAnimationFrame(tick);
     const directlyOnSurface = (event: Event) => event.currentTarget === element ||
       event.target === viewport || (event.target instanceof HTMLCanvasElement && viewport?.contains(event.target));
-    const endpointIsIdle = () => {
+    const endpointIsIdle = (s: Hand) => {
       const {c, blocked} = latest.current;
-      return !blocked && !c.pending && c.view?.slots[c.slot]?.active === false &&
+      return !blocked && !c.pending && c.view?.slots[s.slot]?.active === false &&
         !s.owner && !s.request && !s.completedDrag && !s.pivot && !s.keys.size && !s.wheelAt;
     };
-    const endpointMatches = (press: PlanarEndpoint, event: PointerEvent) => {
+    const endpointMatches = (s: Hand, press: PlanarEndpoint, event: PointerEvent) => {
       const {c} = latest.current;
-      return event.currentTarget === press.surface && directlyOnSurface(event) && event.pointerId === press.id && endpointIsIdle() &&
-        planarEndpointIsCurrent(press, event, {now: performance.now(), context: steeringContext(c),
+      return event.currentTarget === press.surface && directlyOnSurface(event) && event.pointerId === press.id && endpointIsIdle(s) &&
+        planarEndpointIsCurrent(press, event, {now: performance.now(), context: steeringContext(c, s.slot),
           stateId: c.view?.stateId, projection: viewport?.dataset.steerProjection});
     };
     const withinEndpoint = (press: PlanarEndpoint, event: PointerEvent) => {
@@ -493,6 +550,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       if (latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') return;
       event.preventDefault();
       event.stopImmediatePropagation();
+      // The wheel goes with a drag in progress, else to the selected hand.
+      const s = dragging() ?? picked();
+      if (closed(s.slot)) return;
       s.completedDrag = null;
       s.planarEndpoint = null;
       (event.currentTarget as HTMLElement).focus({preventScroll: true});
@@ -507,7 +567,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       s.wheelAt = performance.now();
       s.inputAt=event.timeStamp;
       s.gesture++;
-      if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s.wheelAt, 0, s.rebase);
+      if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s, s.wheelAt, 0, s.rebase);
     };
     const pointerDown = (event: PointerEvent) => {
       if (event.button !== 0 || !event.isPrimary || !directlyOnSurface(event)) return;
@@ -515,82 +575,87 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       // capture phase while steering is armed. The other mouse buttons stay with the camera.
       event.preventDefault();
       event.stopImmediatePropagation();
-      if ((latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') || s.drag) return;
+      if ((latest.current.blocked && latest.current.c.pendingCommand !== 'liveLoop') || dragging()) return;
+      const s = picked();
+      if (closed(s.slot)) return;
       s.completedDrag = null;
       const surface = event.currentTarget as HTMLElement;
       surface.focus({preventScroll: true});
       surface.setPointerCapture(event.pointerId);
       if (!surface.hasPointerCapture(event.pointerId)) return;
-      s.drag = {surface, id: event.pointerId, x: event.clientX, y: event.clientY, tilt: event.shiftKey, lastDelta: [0, 0]};
+      s.drag = {surface, id: event.pointerId, x: event.clientX, y: event.clientY, tilt: dragTilt(s, event.shiftKey), lastDelta: [0, 0]};
       const {c} = latest.current;
       const projection = viewport?.dataset.steerProjection;
       if (projection && c.view?.stateId && event.isTrusted && event.pointerType === 'mouse' && event.buttons === 1 &&
-        !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && endpointIsIdle()) {
+        !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && endpointIsIdle(s)) {
         s.planarEndpoint = {surface, id: event.pointerId, origin: [event.clientX, event.clientY], sample: null,
           stamp: event.timeStamp, expiresAt: performance.now() + endpointDeliveryWindowMs,
-          context: steeringContext(c), stateId: c.view.stateId, projection};
+          context: steeringContext(c, s.slot), stateId: c.view.stateId, projection};
       }
     };
     const pointerMove = (event: PointerEvent) => {
-      const drag = s.drag;
-      const endpoint = s.planarEndpoint;
-      if (endpoint?.id === event.pointerId) {
-        s.planarEndpoint = null;
-        if (endpointMatches(endpoint, event)) {
+      const pressed = hands().find(s => s.planarEndpoint?.id === event.pointerId);
+      if (pressed?.planarEndpoint) {
+        const endpoint = pressed.planarEndpoint;
+        pressed.planarEndpoint = null;
+        if (endpointMatches(pressed, endpoint, event)) {
           // Some native senders deliver the release burst before capture takes
           // effect. Unpressed moves never drive the tool or keep energy on.
-          stop();
-          s.planarEndpoint = {...endpoint, sample: [event.clientX, event.clientY]};
+          stop(pressed);
+          pressed.planarEndpoint = {...endpoint, sample: [event.clientX, event.clientY]};
           return;
         }
       }
-      if (!drag || drag.id !== event.pointerId) return;
+      const s = dragging(), drag = s?.drag;
+      if (!s || !drag || drag.id !== event.pointerId) return;
       s.inputAt=event.timeStamp;
-      if (!(event.buttons & 1)) { stop(); return; }
-      recordDrag(drag, event.clientX, event.clientY, event.shiftKey);
+      if (!(event.buttons & 1)) { stop(s); return; }
+      recordDrag(s, drag, event.clientX, event.clientY, dragTilt(s, event.shiftKey));
       const now = performance.now();
-      if (s.rebase || now - s.sentAt >= 16) updateInput(now, 0, s.rebase);
+      if (s.rebase || now - s.sentAt >= 16) updateInput(s, now, 0, s.rebase);
     };
     const pointerUp = (event: PointerEvent) => {
+      const s = dragging() ?? hands().find(each => each.planarEndpoint?.id === event.pointerId);
+      if (!s) return;
       const drag = s.drag;
       s.inputAt=event.timeStamp;
       const now = performance.now();
       const endpoint = s.planarEndpoint;
       s.planarEndpoint = null;
-      if (!drag && endpoint?.sample && event.button === 0 && endpointMatches(endpoint, event) &&
+      if (!drag && endpoint?.sample && event.button === 0 && endpointMatches(s, endpoint, event) &&
         event.clientX === endpoint.sample[0] && event.clientY === endpoint.sample[1]) {
         const dx = event.clientX - endpoint.origin[0], dy = event.clientY - endpoint.origin[1];
-        const pose = accepted(), image = pose && microscope(endpoint.projection, pose.position);
+        const pose = accepted(s), image = pose && microscope(endpoint.projection, pose.position);
         if (pose && image && (dx || dy)) {
           s.gesture++;
           s.request = steerTarget(pose, pose, {dragPx: [dx, dy]}, image.basis, image.mmPerPx, null);
-          publish(now, true, true);
-          clearRequest();
+          publish(s, now, true, true);
+          clearRequest(s);
         }
         return;
       }
       if (drag?.id !== event.pointerId || drag.surface !== event.currentTarget) return;
-      const complete = !hasContinuousInput();
+      const complete = !hasContinuousInput(s);
       if (complete) {
         // A normal positional release may finish its last unsampled target once.
         // Any cancellation uses stop() and sends no further target.
-        recordDrag(drag, event.clientX, event.clientY, event.shiftKey);
+        recordDrag(s, drag, event.clientX, event.clientY, dragTilt(s, event.shiftKey));
         const projection = viewport?.dataset.steerProjection;
         if (s.owner?.finishing && !s.owner.controller.signal.aborted && !s.pivot && projection && s.dragPx.some(Boolean)) {
-          s.completedDrag = {delta: s.dragPx, tilt: drag.tilt, projection, context: steeringContext(latest.current.c),
+          s.completedDrag = {delta: s.dragPx, tilt: drag.tilt, projection, context: steeringContext(latest.current.c, s.slot),
             expiresAt: now + completedDragWindowMs};
-        } else updateInput(now, 0, true, true);
+        } else updateInput(s, now, 0, true, true);
       }
       s.drag = null;
       s.dragPx = [0, 0];
       s.rebase = false;
-      if (!complete) finishMotion(now);
-      else if (s.owner?.finishing) clearRequest();
-      else release();
+      if (!complete) finishMotion(s, now);
+      else if (s.owner?.finishing) clearRequest(s);
+      else release(s);
     };
-    const cancelEndpoint = () => { s.planarEndpoint = null; };
+    const cancelEndpoint = () => { for (const s of hands()) s.planarEndpoint = null; };
     const checkEndpointExcursion = (event: PointerEvent) => {
-      const endpoint = s.planarEndpoint;
+      const endpoint = hands().find(s => s.planarEndpoint)?.planarEndpoint;
       if (endpoint && (!(event.target instanceof Node) || !endpoint.surface.contains(event.target) ||
         !withinEndpoint(endpoint, event))) cancelEndpoint();
     };
@@ -609,10 +674,12 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     }
     window.addEventListener('pointerdown', cancelEndpoint, options);
     window.addEventListener('pointermove', checkEndpointExcursion, options);
-    bindSteeringInterrupts({surfaces, window, document, signal: listen.signal, stop, activePointer: () => s.drag?.id ?? null,
-      pointerEnded: id => { if (s.planarEndpoint?.id === id) s.planarEndpoint = null; }});
+    bindSteeringInterrupts({surfaces, window, document, signal: listen.signal, stop: () => stopAll(),
+      // A cancelled or lost pointer ends the hand it was dragging, not the other one.
+      activePointer: () => dragging()?.drag?.id ?? null, stopPointer: () => { const s = dragging(); if (s) stop(s); },
+      pointerEnded: id => { for (const s of hands()) if (s.planarEndpoint?.id === id) s.planarEndpoint = null; }});
     return () => {
-      cancelAnimationFrame(s.frame);
+      cancelAnimationFrame(state.frame);
       listen.abort();
       if (viewport) {
         if (oldTabIndex === null) viewport.removeAttribute('tabindex');
@@ -623,17 +690,14 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         else viewport.setAttribute('aria-describedby', oldDescription);
         delete viewport.dataset.operativeSteering;
       }
-      signalActivity(false);
+      for (const s of hands()) drop(s);
+      signalActivity();
       field.current = null;
-      const owner = s.owner;
-      s.owner = null;
-      owner?.controller.abort();
-      clearInput();
     };
   }, [engaged, available]);
 
   if (!available || !slot) return null;
-  const s = live.current;
+  const s = hand(c.slot), active = heldDirections(s.keys);
   const gap = requested ? steerGap(requested, poseOf(slot)) : null;
   const atRequestLimit = !!gap && (gap.mm >= steerLimits.leashMm - .005 || gap.deg >= steerLimits.leashDeg - .05);
   const outcome = c.result?.outcome;
@@ -646,33 +710,34 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     ?c.episode.last.outcomeClass:null);
   const gripOutcome=outcomeClass?episodeOutcomeText({goal:'move',status:'done',outcomeClass}):null;
   return <section aria-label="Live manipulation" className="live-manipulation" data-steer-engaged={engaged ? 'on' : 'off'}
-    data-steer-running={s.owner ? 'on' : 'off'} data-steer-request={requested ? JSON.stringify(requested) : ''} data-steer-pivot={pivot ? JSON.stringify(pivot) : ''}
+    data-steer-running={s.owner ? 'on' : 'off'} data-steer-request={requested ? JSON.stringify(requested) : ''} data-steer-pivot={s.pivot ? JSON.stringify(s.pivot) : ''}
     data-steer-grip={gripRunning ? slot.active ? 'active' : 'requested' : 'off'}>
     <div className="practice-mode">
       {armed === undefined && <button type="button" aria-pressed={engaged} disabled={(blocked || slot.active) && !engaged}
         title={engaged ? 'Stop steering and release momentary controls' : undefined}
-        onClick={() => { if (engaged) stop(); else c.cancel(); setEngaged(!engaged); }}>
+        onClick={() => { if (engaged) stop(picked()); else c.cancel(); setEngaged(!engaged); }}>
       {engaged ? 'Put down instrument' : 'Take instrument'}
       </button>}
-      <label className="surgical-note"><input type="checkbox" aria-label="Pivot behind the tip" checked={!!pivot}
-        disabled={!engaged} onChange={togglePivot}/> Pivot</label>
+      <label className="surgical-note"><input type="checkbox" aria-label="Pivot behind the tip" checked={!!s.pivot}
+        disabled={!engaged} onChange={() => togglePivot(picked())}/> Pivot</label>
     </div>
     {slot.active && !gripRunning && armed === undefined && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
     <div ref={pad} aria-label="Manipulation pad" aria-describedby="manipulation-pad-help" role="application" tabIndex={engaged ? 0 : -1}
       className={'practice-jog live-manipulation-pad' + (engaged ? '' : ' is-idle')}>
       <strong>{engaged ? 'Drag in the operative field or here' : armed === undefined ? 'Take the instrument to steer it' : 'Steering is off · Operate and Resume to steer'}</strong>
       <span id="manipulation-pad-help">Drag or arrows move · Shift tilts · W / S or wheel changes depth · Q / E roll · hold Space to apply · P toggles pivot · Escape stops</span>
+      {armed !== undefined && <span>Both hands: a held key or drag stays with its hand when Tab takes the other · Enter also applies</span>}
       {engaged && <span>Right-drag pans the camera · Shift and right-drag orbit</span>}
       {canGrip && <span>Hold G for suction grip · release G to turn off vacuum</span>}
       {engaged&&slot.instrument==='frazier_suction'&&view?.steppingModelV1?.revision===3&&!canGrip&&
         <span>Suction grip requires a declared traction model in this checkpoint.</span>}
     </div>
-    {keys && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held, slot.active, heldWhat(view, c.slot), gripNear(view, slot.position, view?.catalog.find(t => t.id === slot.instrument)?.effect, gripLimits.reachMm)?.noun ?? null)}</p>}
+    {keys && slot.instrument && <p className="surgical-note live-keys" aria-label="Keys of the selected tool">{handKeysText(keys, held, slot.active, heldWhat(view, c.slot), gripNear(view, slot.position, view?.catalog.find(t => t.id === slot.instrument)?.effect, gripLimits.reachMm)?.noun ?? null)}</p>}
     {gripRunning && slot.active && <p role="status" className="practice-pose">{held ? liveHand ? 'Tissue held' : `Tissue held · ${heldCellCount} source cell${heldCellCount === 1 ? '' : 's'}` :
       liveHand&&gripOutcome ? `No purchase · ${gripOutcome}` : 'Vacuum on · awaiting tissue contact'}</p>}
     {requested && <p className="practice-pose">Requested tip {coordinates(requested.position)} mm RAS · gap {amount(gap!.mm, 2)} mm, {amount(gap!.deg, 1)}°
       {atRequestLimit && ' · request at limit'}{active.act && !gripRunning && ' · Apply held'}</p>}
-    {pivot && <p className="practice-pose">Pivot {coordinates(pivot)} mm RAS</p>}
+    {s.pivot && <p className="practice-pose">Pivot {coordinates(s.pivot)} mm RAS</p>}
     {armed === undefined && engineStop && engineStop !== status && <p className="surgical-warning">{engineStop}</p>}
     {status && !(gripRunning && slot.active && s.keys.has(gripKey)) && (armed === undefined || s.owner || /unavailable|failed|Set a positive|Grasp tissue first/.test(status)) &&
       <p role="status" className="practice-hold-status">{status}</p>}

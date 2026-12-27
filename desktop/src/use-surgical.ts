@@ -907,8 +907,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // --- Sandbox (docs/desktop-workflow.md): the same episode, started without a goal ------------------------------------
   /** Start the episode with no goal: the simulated clock runs and physics evolves while the hands stay still. */
   function startIdleEpisode(){return !!startEpisode(undefined,true);}
-  function endHands(reason:string){
-    for(const gesture of [...(episode.current?.gestures.values()??[])])gesture.end(reason);
+  /** End the held input of one hand (a tool change or a Bring of its tool), or of both. */
+  function endHands(reason:string,hand?:string){
+    for(const gesture of [...(episode.current?.gestures.values()??[])])if(!hand||gesture.slot===hand)gesture.end(reason);
   }
   async function discardAndStop(reason:string):Promise<boolean>{
     const owner=episode.current;
@@ -1493,9 +1494,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     else setPath(p=>p.length<512?[...p,{position:point,quaternion:pose.quaternion}]:p);
     setRawPose({...pose,position:point});clearPreview();
   }
-  function action(operation:string,params:Record<string,number>=parameters,duration=1):SurgicalAction{
-    const supported=cusaActionParameters(view,slot,params);
-    return {slot,operation,parameters:suctionActionParameters(view,slot,operation,supported),duration,
+  function action(operation:string,params:Record<string,number>=parameters,duration=1,hand=slot):SurgicalAction{
+    const supported=cusaActionParameters(view,hand,params);
+    return {slot:hand,operation,parameters:suctionActionParameters(view,hand,operation,supported),duration,
       ...(['apply','move','hold','grasp','place'].includes(operation)?{path:path.length?path:[pose]}:{})};
   }
   const recordedOverlay=useMemo(()=>!activePreview?cranialRecordedOverlay(desiredResult,desiredView):undefined,[activePreview,desiredResult,desiredView]);

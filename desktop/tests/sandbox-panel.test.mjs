@@ -185,7 +185,7 @@ test('while paused or changing the tray says why it is off; a missing stream is 
   let tree=controls(c);
   assert.equal(text(find(tree,'small','Right hand progress')),'Withdrawing…');
   assert.equal(named(tree,'ToolTray').props.disabled,true,'one change at a time');
-  assert.equal(named(tree,'LiveManipulation').props.armed,false,'a hand changing tool is not steered');
+  assert.equal(named(tree,'LiveManipulation').props.armed,true,'the other hand stays armed; the changing one is closed inside the steering');
   assert.equal(text(find(trayOf(c),'p','Right hand tool change')),'Withdrawing…');
   tree=controls(controller({toolChanges:{right:{stage:null,to:'bipolar_forceps',message:'Release the held tissue first (press G), then choose the tool.'}}}));
   assert.match(text(find(tree,'small','Right hand tool change stopped')),/Release the held tissue first/);
@@ -335,4 +335,89 @@ function roll(armed){
 test('the requested pose is previewed in Rehearse\'s live steering and not in the Sandbox, which sends the same input',()=>{
   assert.deepEqual(roll(undefined),{sent:1,previews:1,line:true});
   assert.deepEqual(roll(true),{sent:1,previews:0,line:false});
+});
+
+/** The steering mounted over a fake field and pad for both hands: keys go to the hand selected when they go down. */
+function twoHands(){
+  const loops=[],inputs=[],states=[],refs=[],effects=[],frames=[];let state=0,ref=0;
+  const element=()=>Object.assign(new EventTarget(),{dataset:{},focus(){},getAttribute:()=>null,setAttribute(){},removeAttribute(){},
+    captured:null,setPointerCapture(id){this.captured=id;},hasPointerCapture(id){return this.captured===id;},releasePointerCapture(){this.captured=null;},
+    getBoundingClientRect:()=>({left:0,top:0,right:800,bottom:600,width:800,height:600})});
+  const viewport=element(),pad=element();
+  viewport.dataset.steerProjection=JSON.stringify({position:[0,0,100],target:[0,0,0],up:[0,1,0],verticalFovDeg:30,heightPx:600});
+  const globals={document:Object.assign(new EventTarget(),{hidden:false,querySelector:()=>viewport}),window:new EventTarget(),
+    requestAnimationFrame:fn=>{frames.push(fn);return frames.length;},cancelAnimationFrame(){},Node:EventTarget,HTMLCanvasElement:class{}};
+  const before=Object.fromEntries(Object.keys(globals).map(name=>[name,globalThis[name]]));Object.assign(globalThis,globals);
+  const c=controller({native:true},{left:{instrument:'brain_retractor',inserted:true},right:{inserted:true}});
+  c.action=(operation,parameters,duration,slot)=>({slot,operation,parameters});
+  Object.assign(c,{setLivePose(){},runLiveLoop:(intent,result,options)=>{loops.push({intent,signal:options.signal});return new Promise(()=>{});},
+    liveInput:(intent,signal)=>{inputs.push({intent,signal});return true;}});
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  const render=()=>{state=0;ref=0;internals.H={
+    useState:initial=>{const i=state++;if(!(i in states))states[i]=initial;return [states[i],value=>{states[i]=value;}];},
+    useRef:initial=>refs[ref++]??=({current:initial}),useEffect:effect=>effects.push(effect)};
+    try{return Steering({c,blocked:false,params:{},armed:true});}finally{internals.H=previous;}};
+  nodes(render()).find(n=>n.props['aria-label']==='Manipulation pad').props.ref.current=pad;
+  const cleanup=effects[0]();
+  const fire=(type,more)=>pad.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),more));
+  return {c,loops,inputs,select:slot=>{c.slot=slot;render();},
+    down:code=>fire('keydown',{code,repeat:false}),up:code=>fire('keyup',{code}),
+    pointer:(type,more)=>fire(type,{button:0,buttons:1,isPrimary:true,pointerId:1,pointerType:'mouse',...more}),
+    tick:()=>frames.splice(0).forEach(fn=>fn(performance.now()+32)),
+    done(){cleanup?.();Object.assign(globalThis,before);}};
+}
+const sentFor=(inputs,signal)=>inputs.filter(x=>x.signal===signal).map(x=>x.intent);
+
+test('each hand keeps what it holds when the other is taken: two gestures at once, and each release reaches its own hand',()=>{
+  const hands=twoHands();
+  try{
+    hands.down('Space');
+    assert.equal(hands.loops.length,1);assert.equal(hands.loops[0].intent.slot,'right');assert.equal(hands.loops[0].intent.apply,true);
+    hands.select('left');
+    hands.down('ArrowUp');
+    assert.equal(hands.loops.length,2,'the left hand moves in a gesture of its own');
+    assert.equal(hands.loops[1].intent.slot,'left');assert.equal(hands.loops[1].intent.apply,false);
+    assert.equal(hands.loops[0].signal.aborted,false,'the right hand is still applying');
+    hands.down('Enter');
+    assert.equal(sentFor(hands.inputs,hands.loops[1].signal).at(-1).apply,true,'Enter applies the picked hand while Space holds the other');
+    hands.up('Space');
+    assert.equal(hands.loops[0].signal.aborted,true,'Space was taken by the right hand and releases it');
+    assert.equal(hands.loops[1].signal.aborted,false);
+    hands.up('Enter');hands.up('ArrowUp');
+    assert.equal(hands.loops[1].signal.aborted,true);
+  }finally{hands.done();}
+});
+
+test('a drag stays with its hand when the other is taken; Escape and lost focus stop both',()=>{
+  for(const stop of ['Escape','blur']){
+    const hands=twoHands();
+    try{
+      hands.pointer('pointerdown',{clientX:400,clientY:300});
+      hands.pointer('pointermove',{clientX:420,clientY:300});hands.tick();
+      assert.equal(hands.loops.at(-1).intent.slot,'right');
+      hands.select('left');hands.down('KeyQ');
+      assert.equal(hands.loops.at(-1).intent.slot,'left');
+      const sent=hands.inputs.length;
+      hands.pointer('pointermove',{clientX:450,clientY:300});hands.tick();
+      assert.ok(hands.inputs.slice(sent).some(x=>x.intent?.slot==='right'),'the drag still steers the hand that began it');
+      if(stop==='Escape')hands.down('Escape');else globalThis.window.dispatchEvent(new Event('blur'));
+      assert.ok(hands.loops.every(loop=>loop.signal.aborted),stop);
+    }finally{hands.done();}
+  }
+});
+
+test('an instrument change ends its own hand\'s input only, and a closed hand takes no key',()=>{
+  const hands=twoHands();
+  try{
+    hands.tick();
+    hands.down('ArrowUp');
+    hands.select('left');hands.down('ArrowDown');
+    hands.c.view.slots.left={...hands.c.view.slots.left,instrument:undefined};
+    hands.c.sandbox.toolChanges={left:{stage:'withdrawing',to:'cusa',message:null}};
+    hands.tick();
+    assert.equal(hands.loops.find(loop=>loop.intent.slot==='left').signal.aborted,true);
+    assert.equal(hands.loops.find(loop=>loop.intent.slot==='right').signal.aborted,false);
+    const count=hands.loops.length;hands.down('KeyW');
+    assert.equal(hands.loops.length,count,'no input for a hand without its instrument');
+  }finally{hands.done();}
 });

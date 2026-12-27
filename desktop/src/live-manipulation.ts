@@ -167,24 +167,26 @@ export function steerIntent(slot: string, request: SurgicalPose | null, pivot: n
 }
 
 /** Held keys to steer directions (KeyboardEvent.code). */
+/** Space, and Enter as a second one (Sandbox: one hand applies while Space is held for the other). */
+export const isApplyKey = (code: string) => code === 'Space' || code === 'Enter';
 export function heldDirections(keys: ReadonlySet<string>) {
   const k = (code: string) => keys.has(code) ? 1 : 0;
   return {planar: [k('ArrowRight') - k('ArrowLeft'), k('ArrowUp') - k('ArrowDown')] as [number, number],
-    axial: k('KeyW') - k('KeyS'), roll: k('KeyE') - k('KeyQ'), act: keys.has('Space')};
+    axial: k('KeyW') - k('KeyS'), roll: k('KeyE') - k('KeyQ'), act: keys.has('Space') || keys.has('Enter')};
 }
-export const steerKeys = new Set(['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'KeyW', 'KeyS', 'KeyE', 'KeyQ', 'Space']);
+export const steerKeys = new Set(['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'KeyW', 'KeyS', 'KeyE', 'KeyQ', 'Space', 'Enter']);
 
 /** What ends a held steering input without the operator releasing it: focus leaving the operative surfaces, the window
  * losing focus or becoming hidden, and the pointer being cancelled or losing its capture. Each calls `stop` (every
  * goal of the hand is cancelled and a suction grip is released through the ordinary deactivation). */
 export function bindSteeringInterrupts(options: {surfaces: readonly EventTarget[]; window: EventTarget; document: EventTarget & {hidden: boolean};
-  signal: AbortSignal; stop: () => void; activePointer: () => number | null; pointerEnded?: (id: number) => void}) {
+  signal: AbortSignal; stop: () => void; activePointer: () => number | null; pointerEnded?: (id: number) => void; stopPointer?: () => void}) {
   const {surfaces, signal, stop} = options;
   const capture = {capture: true, signal};
   const pointerEnd = (event: Event) => {
     const id = (event as PointerEvent).pointerId;
     options.pointerEnded?.(id);
-    if (options.activePointer() === id) stop();
+    if (options.activePointer() === id) (options.stopPointer ?? stop)();
   };
   for (const surface of surfaces) {
     surface.addEventListener('focusout', event => {

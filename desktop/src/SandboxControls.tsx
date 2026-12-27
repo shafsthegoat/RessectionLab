@@ -218,8 +218,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     return ()=>document.removeEventListener('operative-inspect-state',listener);
   },[]);
   if(!view)return null;
-  const selectedChanging=sandbox.toolChanges[c.slot]?.stage!=null;
-  const steering=operate&&running&&!working&&!selectedChanging&&!!mounted;
+  // Both hands stay armed; LiveManipulation gives no input to an empty hand or one changing its tool.
+  const steering=operate&&running&&!working;
   const unavailable=!c.episodeAvailable
     ?'Live manipulation needs the binary state stream, which this build does not provide.'
     :view.steppingModelV1?.revision!==3?'This prepared start does not declare the persistent episode, so the Sandbox cannot run it.':null;
@@ -238,6 +238,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
     data-sandbox-baseline={sandbox.baselineRetained?'retained':'missing'} data-sim-seconds={sandbox.clockS??undefined}
+    // A button pressed with the mouse does not take the keyboard from the field: what either hand holds stays held.
+    onMouseDown={event=>{if((event.target as Element).closest?.('button'))event.preventDefault();}}
     data-episode-id={c.episode?.episodeId}>
     {world&&<WorldSwitch world={world} working={working}/>}
     <div className="sandbox-top">
@@ -344,9 +346,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     </div>
     <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
-    {mounted?<>{!inspecting&&<DepthChip cue={tag} tip={depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */}
-      <LiveManipulation key={c.slot+':'+(view.slots[c.slot]?.instrument??'')} c={c} blocked={blocked} params={params} armed={steering}/></>
+    {mounted?!inspecting&&<DepthChip cue={tag} tip={depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */
       :<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
+    {/* One input layer for both hands, never remounted on Tab or a tool change: the other hand keeps what it holds. */}
+    <LiveManipulation c={c} blocked={blocked} params={params} armed={steering}/>
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">
       <summary>Some views show the starting field</summary><p>{stale.map(field=>episodeStaleFields[field]).join(' · ')}</p></details>}
     {!!pendingSlots.length&&<p className="surgical-note" role="status">Instrument view is catching up · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}
