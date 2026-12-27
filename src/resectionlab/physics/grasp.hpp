@@ -47,6 +47,9 @@ struct Grip {
 // An arm carries a tool independently of either hand. The archived id survives handoff.
 // holdingForceN (5 N), armMobilityMmPerNs (100 mm/(N s)) and pickupRadiusMm (3 mm)
 // are assumed research instrument numbers. Overload yields along the reaction at up to the steering cap.
+// One that carries a line (stay.hpp) slides on to 95 % of its limit once it slips and then stands (ASSUMED: sliding friction
+// is below static). Stopping at the limit itself, it crept for minutes with the tissue it holds behind it.
+constexpr double ARM_SLIDES_AT = .95;
 struct PlacedTool {
     std::uint64_t id = 0;
     std::string instrument;

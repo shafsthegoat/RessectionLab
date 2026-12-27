@@ -169,6 +169,7 @@ def _instrument_input(engine, name, tool):
         # This resolves the operative revision, navigation alias and removal-field override in one place.
         params = engine.parameters({'instrument': name, 'parameters': {}})
         entry.update(CLOSURE_DEVICES.get(tool['effect'], {}))
+        entry.update({key: value for key, (value, _) in STAY_DEVICES.get(name, {}).items()})
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
         if tool['effect'] in ('probe', 'navigate'):
@@ -227,7 +228,11 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
                 **{key: value for key, value in region.items() if key not in ('id', 'material')},
                 **cutting.get(int(region['id']), {}), **density.get(int(region['id']), {})}
                for region in scene.regions]
-    instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
+    table = instrument_table(engine)
+    if table is not engine.tools:
+        engine = copy.copy(engine)   # the caller's engine keeps its own tray
+        engine.tools = table
+    instruments = [_instrument_input(engine, name, tool) for name, tool in table.items()]
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
     from .surgical_position import describe_position
@@ -251,6 +256,48 @@ CLOSURE_DEVICES = {
     'apply_clip': dict(clipForceN=.2, clipRadiusMm=1.),
     'place_dressing': dict(padRadiusMm=.95, padThicknessMm=.4, padMassKg=1.e-6),
 }
+# The lines that hold a flap open (physics/stay.hpp), opt-in: ``RESECTIONLAB_NATIVE_STAY=1`` adds their instruments to the scene.
+# (value, provenance); forces in N, lengths in mm.
+STAY_ENV = 'RESECTIONLAB_NATIVE_STAY'
+STAY_DEVICES = {
+    'scalp_hook': {
+        'stayStiffnessN': (63.8, 'unverified-secondary: pull of a scalp retraction hook on 200 mm of elastic tubing, 63.8 N per '
+                                 'unit strain (Quintana et al. 2025, J Neurol Surg B 86 S01, doi:10.1055/s-0045-1803346, as '
+                                 'quoted by a search summary; the unit of strain is our reading)'),
+        'stayPullN': (8., ASSUMED + ': inside the 6 to 13 N that the same line gives at 10 to 20 % stretch'),
+        'stayStrengthN': (40., ASSUMED + ': elastic tubing does not break in use'),
+        'stayBiteRadiusMm': (3., ASSUMED + ': the tissue a scalp hook gathers'),
+        'stayMassKg': (.002, ASSUMED + ': a small steel hook'),
+    },
+    'stay_suture': {
+        'stayStiffnessN': (50., ASSUMED + ': 4-0 thread, 0.15 to 0.2 mm across, about 2 GPa'),
+        'stayPullN': (2., ASSUMED + ': no measured pull of a dural stay suture was found'),
+        'stayStrengthN': (5.9, 'verified-from-source: least average knot-pull strength of 4-0 class I nonabsorbable suture, '
+                               '0.60 kgf (USP 35)'),
+        'stayBiteRadiusMm': (1., ASSUMED + ': a bite about 1 mm from the edge'),
+    },
+}
+# The pull a whole bite (half a ball of ``stayBiteRadiusMm``, stay.hpp) holds in each layer before it tears out (N). Neither is measured.
+STAY_PURCHASE = {
+    'scalp': (20., ASSUMED + ': more than the 6 to 13 N that hooks are used at'),
+    'dura': (5., ASSUMED + ': below the roughly 10 N at which a stitch 2 mm from the edge would shear two strips of 0.7 mm dura '
+                           'at its 7 MPa tensile strength'),
+}
+
+
+def _stay_declared():
+    value = os.environ.get(STAY_ENV, '0')
+    if value not in ('0', '1'):
+        raise ValueError(f'{STAY_ENV} must be 0 or 1')
+    return value == '1'
+
+
+def instrument_table(engine):
+    """The engine's instruments, with those of the stay law where it is declared."""
+    from .surgical_tools import RETAINING_TOOLS
+    return {**engine.tools, **RETAINING_TOOLS} if _stay_declared() and getattr(engine, '_operative', False) else engine.tools
+
+
 # Ordered pair: the first label supplies the one-sample opening, the second stays intact.
 # Replace by work per detached area from hydrated, rate-matched peel coupons (subtract
 # bending and friction). No separate periosteum in the host: scalp is the tied layer.
@@ -475,6 +522,8 @@ def cutting_properties(engine):
                 numbers['clipPurchase'] = 1.
             if interface in ('scalp', 'dura', 'membrane'):
                 numbers['threadPurchase'] = 1.
+            if _stay_declared() and interface in STAY_PURCHASE:
+                numbers['stayPurchaseN'] = STAY_PURCHASE[interface][0]
             for (layer, support), (energy, _) in INTERFACE_ENERGY_N_PER_MM.items():
                 if layer == interface:
                     numbers[f'peelNPerMm{1 + INTERFACE_CLASSES.index(support)}'] = energy
@@ -681,12 +730,29 @@ LAYER_PARAMETERS = {
                                '(firm at sutures, separable elsewhere) is UNKNOWN for this patient'),
     },
 }
+# Scalp law revision 2 (opt-in, ``RESECTIONLAB_NATIVE_SCALP_LAW=2``). 22.5 MPa is the steep end of a tension curve that starts
+# soft; bent, as a reflected flap is, the layer works at its soft start. One linear modulus still stands for that curve.
+SCALP_LAW_ENV = 'RESECTIONLAB_NATIVE_SCALP_LAW'
+SCALP_LAW_2 = {
+    'youngPa': (4.4e6, 'derived: initial modulus 3 mu of the Ogden fit to human scalp in tension at 15-100 /s, mu 1.48 MPa, '
+                       'alpha 8.1 (Trotta and Ni Annaidh 2019, J Mech Behav Biomed Mater 100:103381, Table 6); slower loading '
+                       'is softer still, NOT MEASURED for human scalp there'),
+    'tensileTearStrain': (.26, 'verified-from-source: stretch at failure of human scalp 1.22 to 1.37, median 1.26 (the same '
+                               'paper, Table 2)'),
+}
 LAYER_COMMON = {
     'robinCoefficient': (1.5, 'the brain region\'s far-field constant (revision 4), assumed-research for a layer'),
     'slidingPenaltyRatio': (100., 'the brain region\'s support penalty ratio, assumed-research'),
     'tiedPenaltyRatio': (100., ASSUMED + ': the support penalty ratio of the sliding support, applied to all components'),
     'contusionStrain': (1e9, 'not applicable: no contusion evidence for scalp or dura (NOT MEASURED); ledger off'),
 }
+
+
+def scalp_law():
+    value = os.environ.get(SCALP_LAW_ENV, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'{SCALP_LAW_ENV} must be 1 or 2')
+    return int(value)
 
 
 def layer_regions(engine, brain=()):
@@ -703,6 +769,8 @@ def layer_regions(engine, brain=()):
         if not labels:
             continue
         table = LAYER_PARAMETERS[name]
+        if name == 'scalp' and scalp_law() == 2:
+            table = {**table, **SCALP_LAW_2}
         provenance = {key: text for key, (_, text) in {**table, **LAYER_COMMON}.items()}
         out.append({'name': name, 'labels': labels, 'youngPa': [float(table['youngPa'][0])] * len(labels),
                     'poissonRatio': float(table['poissonRatio'][0]), 'prony': list(table['prony'][0]),
@@ -730,16 +798,6 @@ _material_tables = {}
 
 
 def _closest_batched(p, triangles):
-# Scalp law revision 2 (opt-in, ``RESECTIONLAB_NATIVE_SCALP_LAW=2``). 22.5 MPa is the steep end of a tension curve that starts
-# soft; bent, as a reflected flap is, the layer works at its soft start. One linear modulus still stands for that curve.
-SCALP_LAW_ENV = 'RESECTIONLAB_NATIVE_SCALP_LAW'
-SCALP_LAW_2 = {
-    'youngPa': (4.4e6, 'derived: initial modulus 3 mu of the Ogden fit to human scalp in tension at 15-100 /s, mu 1.48 MPa, '
-                       'alpha 8.1 (Trotta and Ni Annaidh 2019, J Mech Behav Biomed Mater 100:103381, Table 6); slower loading '
-                       'is softer still, NOT MEASURED for human scalp there'),
-    'tensileTearStrain': (.26, 'verified-from-source: stretch at failure of human scalp 1.22 to 1.37, median 1.26 (the same '
-                               'paper, Table 2)'),
-}
     """``surgical_material_boundary._closest_points_reference`` with one triangle set per point: the same
     elementwise operations in the same order, so the same bits. p (m, 3), triangles (m, k, 3, 3) -> (m, k, 3)."""
     a, b, c = triangles[:, :, 0, :], triangles[:, :, 1, :], triangles[:, :, 2, :]
@@ -748,13 +806,6 @@ SCALP_LAW_2 = {
     d1, d2 = np.sum(ab * ap, -1), np.sum(ac * ap, -1)
     bp = p - b
     d3, d4 = np.sum(ab * bp, -1), np.sum(ac * bp, -1)
-def scalp_law():
-    value = os.environ.get(SCALP_LAW_ENV, '1')
-    if value not in ('1', '2'):
-        raise ValueError(f'{SCALP_LAW_ENV} must be 1 or 2')
-    return int(value)
-
-
     cp = p - c
     d5, d6 = np.sum(ab * cp, -1), np.sum(ac * cp, -1)
     va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
@@ -769,8 +820,6 @@ def scalp_law():
             done |= mask
     put((d1 <= 0) & (d2 <= 0), a)
     put((d3 >= 0) & (d4 <= d3), b)
-        if name == 'scalp' and scalp_law() == 2:
-            table = {**table, **SCALP_LAW_2}
     with np.errstate(divide='ignore', invalid='ignore'):
         v = np.where(d1 - d3 != 0, d1 / (d1 - d3), 0.)
         put((vc <= 0) & (d1 >= 0) & (d3 <= 0), a + v[..., None] * ab)

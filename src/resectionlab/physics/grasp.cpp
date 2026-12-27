@@ -3,9 +3,10 @@
 #include "contact.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 
-#include <limits>
 #include <cstdlib>
+#include <limits>
 #include <set>
 
 namespace resectionlab::physics {
@@ -78,7 +79,6 @@ std::vector<Sample> rest_search(World& world, Vec3 centre, double radius) {
     return samples;
 }
 
-// Recover the translation from source to body coordinates from the two volume centroids. This works
 }  // namespace
 
 // Hard material, and tissue out of the solve, are where the scan has them. Tissue in the solve is found by its displaced elements.
@@ -142,6 +142,7 @@ namespace {
 
 std::vector<Sample> candidates(World& world, Vec3 centre, double radius) { return near_samples(world, centre, radius); }
 
+// Recover the translation from source to body coordinates from the two volume centroids. This works
 // for relocated bodies and unequal densities because *both* centroids use volume, independent of mass.
 Vec3 body_origin(const RigidBody& b, const MaterialGrid& grid) {
     Vec3 source, centred;
@@ -576,10 +577,17 @@ void Grasp::prepare_contact(World& world, double dt) {
     for (auto& p : placed_) {
         const auto& params = world.scene().instrument(p.instrument)->numbers;
         const double load = norm(p.reaction);
-        p.yielded = load > p.limit;
+        const auto* stay = world.find<Stay>();
+        const auto* line = stay ? stay->carried(p.id) : nullptr;
+        // Under a line, an arm that slips goes on to a little below the load it starts at, and stands still from there.
+        const double limit = (line && p.yielded ? ARM_SLIDES_AT : 1.)*p.limit;
+        p.yielded = load > limit;
         if (p.yielded) {
-            const double speed = (load-p.limit)*number(params, "armMobilityMmPerNs", 100.);
-            p.pose.position = p.pose.position + (dt*std::min(speed, STEER_MAX_SPEED_MM_PER_S)/load)*p.reaction;
+            const double speed = (load-p.limit*(line ? ARM_SLIDES_AT : 1.))*number(params, "armMobilityMmPerNs", 100.);
+            double travel = dt*std::min(speed, STEER_MAX_SPEED_MM_PER_S);
+            // A line is slack within a fraction of a millimetre: no farther than where it bears that much less.
+            if (line) travel = std::min(travel, (load-ARM_SLIDES_AT*p.limit)*line->give());
+            p.pose.position = p.pose.position + (travel/load)*p.reaction;
         }
     }
     for (int slot : {LEFT, RIGHT}) {
@@ -589,10 +597,12 @@ void Grasp::prepare_contact(World& world, double dt) {
         auto it = std::find_if(placed_.begin(), placed_.end(), [slot](const auto& p) {
             return p.attached && p.owner == slot;
         });
-        if (it == placed_.end() && o && o->operation == "release" && !grips_[slot].holding())
+        const auto* stay = world.find<Stay>();
+        const bool drawn = stay && stay->in_hand(slot);   // a line in the hand is what it lets go of
+        if (it == placed_.end() && o && o->operation == "release" && !grips_[slot].holding() && !drawn)
             it = std::find_if(placed_.begin(), placed_.end(), [slot](const auto& p){ return p.owner == slot; });
         if (it == placed_.end()) {
-            if (o && o->operation == "release" && !grips_[slot].holding()) finish(h, *o, "NOT_HOLDING");
+            if (o && o->operation == "release" && !grips_[slot].holding() && !drawn) finish(h, *o, "NOT_HOLDING");
             continue;
         }
         if (o && o->operation == "release") {
@@ -982,6 +992,7 @@ void Grasp::after_hands(World& world, double dt) {
         auto& h = world.hands().hand[slot];
         auto& g = grips_[slot];
         auto* o = control(world, slot);
+        if (auto* stay = world.find<Stay>(); stay && stay->command(world, slot, o)) continue;
         const auto aperture = h.aperture(world.tool_shape(slot));
         if (revision_ >= 5 && o && o->operation == "apply" && deploy(world,slot,*o)) continue;
         if (g.holding() && (!h.inserted || h.instrument != g.instrument ||
@@ -1071,6 +1082,7 @@ void Grasp::after_families(World& world, double) {
             for (std::size_t i = 0; i < std::min(sources.size(), forces.size()); ++i)
                 if (sources[i].placedId == p.id) p.reaction = p.reaction - forces[i]*sources[i].normal;
         }
+        if (const auto* stay = world.find<Stay>()) p.reaction = p.reaction + stay->pull_on(world, p);
     }
     for (int slot : {LEFT, RIGHT}) {
         auto& g = grips_[slot];

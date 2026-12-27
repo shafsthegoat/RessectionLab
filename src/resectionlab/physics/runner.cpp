@@ -5,6 +5,7 @@
 #include "grid.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "stay.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -116,6 +117,10 @@ HandView view_of(const World& world, int slot) {
             v.placedId = p->id;
             v.reaction = p->reaction;
         }
+    }
+    if (const auto* stay = world.find<Stay>()) for (const auto& line : stay->lines()) if (!line.arm && line.hand == slot) {
+        v.holding = "stay";
+        v.reaction = -1. * line.force;   // the line pulls the hand towards the tissue it holds
     }
     v.slot = slot_name(slot);
     v.instrument = hand.instrument;
