@@ -404,6 +404,8 @@ def both(a, w, bodies, ledger=None, tick=9):
     session = SimpleNamespace(a=a, ledger=ledger or S.Ledger())
     near, whole = S.material(session, state, a.targets['M']), S.whole_lesion(session, state)
     assert near['samples'] == whole['samples'] and near['balance'] == whole['balance'] == (sum(near['samples'].values()) == near['original'] and not any(near['recount'].values()))
+    rim = S.by_tissue(session, state)['tissues']['Tumour rim']        # the cortex cut away round it here is in no ledger, and its row says so
+    assert rim['samples'] == near['samples'] and rim['balance'] == near['balance']
     return {k: v for k, v in near['samples'].items() if v}, near
 
 
@@ -426,13 +428,13 @@ def test_every_original_sample_is_in_one_class_and_both_scales_add_up():
     g.now[cell(labels, 20, 20, 10)] = 0
     gone = [(5, cell(labels, 20, 20, 10) * 64 + s, 'aspiratedOut' if s < 60 else 'unresolved', 'x' if s < 60 else 'y') for s in range(64)]
     bodies = {b: {'restCentre': [20., 20., k]} for b, k in ((101, 12), (102, 16), (103, 18))}
-    got, m = both(a, w, bodies, S.Ledger(gone, {102: (7, True)}))
+    got, m = both(a, w, bodies, S.Ledger(gone, {102: [(7, True)]}))
     assert got == dict(looseInside=128, deliveredOutside=64, aspiratedOut=60, inTransit=64, unresolved=4)
     assert m['balance'] and m['unresolvedCauses'] == {'y': 4} and m['residual']['inside']['samples'] == 128 and m['residual']['inTransit']['samples'] == 64
-    assert not both(a, w, bodies, S.Ledger(gone[1:], {102: (7, True)}))[1]['balance']                        # one was never booked
-    twice = both(a, w, bodies, S.Ledger([gone[1], *gone[1:]], {102: (7, True)}))[1]
+    assert not both(a, w, bodies, S.Ledger(gone[1:], {102: [(7, True)]}))[1]['balance']                        # one was never booked
+    twice = both(a, w, bodies, S.Ledger([gone[1], *gone[1:]], {102: [(7, True)]}))[1]
     assert twice['recount'] == dict(bookedTwice=1, goneButNotBooked=1, bookedButStillThere=0) and not twice['balance']      # the totals alone agree
-    assert not both(a, w, bodies, S.Ledger([*gone, (6, cell(labels, 20, 20, 12) * 64, 'aspiratedOut', 'x')], {102: (7, True)}))[1]['balance']
+    assert not both(a, w, bodies, S.Ledger([*gone, (6, cell(labels, 20, 20, 12) * 64, 'aspiratedOut', 'x')], {102: [(7, True)]}))[1]['balance']
 
 
 def island():
@@ -468,13 +470,13 @@ def test_a_soft_piece_no_body_owns_is_loose_at_both_scales_and_in_transit_when_g
     (10., 0, (5, False), 'unresolved'),         # let go inside, drifted out
     (10., 0, (12, True), 'unresolved'),         # let go later than this state
     (7., 0, (5, True), 'looseInside'),          # fell back in
-    (7.6, 0, (5, True), 'looseInside')])        # partly past the rim is not past it
+    (7.6, 0, (5, True), 'inTransit')])          # part in, part out: across the rim
 def test_a_piece_is_delivered_only_whole_carried_out_let_go_outside_and_still_there(z, held, let_go, want):
     labels, a, w = island()
     w.grid.owners[cell(labels, 7, 7, 7)] = 9
     w.poses[9] = dict(position=[7., 7., z], quaternion=[0, 0, 0, 1.])
     w.held, w.tools = held, [('right', 'cusa', [7., 7., 7.], DOWN)]
-    assert both(a, w, {9: {'restCentre': [7., 7., 7.]}}, S.Ledger(released={9: let_go} if let_go else {}))[0] == {want: 64}
+    assert both(a, w, {9: {'restCentre': [7., 7., 7.]}}, S.Ledger(released={9: [let_go]} if let_go else {}))[0] == {want: 64}
 
 
 def test_a_piece_without_a_pose_or_past_the_side_of_the_image_is_unresolved():
@@ -482,7 +484,7 @@ def test_a_piece_without_a_pose_or_past_the_side_of_the_image_is_unresolved():
     w.grid.owners[cell(labels, 7, 7, 7)] = 9
     assert both(a, w, {})[0] == {'unresolved': 64}
     w.poses[9] = dict(position=[30., 7., 7.], quaternion=[0, 0, 0, 1.])
-    assert both(a, w, {9: {'restCentre': [7., 7., 7.]}}, S.Ledger(released={9: (5, True)}))[0] == {'unresolved': 64}
+    assert both(a, w, {9: {'restCentre': [7., 7., 7.]}}, S.Ledger(released={9: [(5, True)]}))[0] == {'unresolved': 64}
 
 
 def keys(*subs):
@@ -1015,6 +1017,97 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     table = tmp_path / 'table.json'
     assert S.main(['compare', str(out), str(out), '--out', str(table)]) == 0
     assert {r['verdict'] for r in json.loads(table.read_text())['rows']} == {'NOT MEASURED'}
+
+
+def test_what_a_tool_holds_is_the_piece_nearest_its_jaws_or_not_known():
+    """Two free crumbs no body owns: the engine says only that the hand holds tissue."""
+    labels = np.zeros((20, 20, 20), np.uint16)
+    labels[5:15, 5:15, 2:6] = labels[8, 8, 6:11] = labels[8, 11, 6:11] = 12       # two stalks, cut through below their tips
+    a, w = build(labels, {'M': ([8., 8., 10.], [(8, 8, 10)])})
+    w.grid.now[[cell(labels, 8, j, k) for j in (8, 11) for k in range(6, 10)]] = 0
+    ledger, tips = S.Ledger(), keys(cell(labels, 8, 8, 10) * 64, cell(labels, 8, 11, 10) * 64)
+
+    def classes(p, material='soft_tissue'):
+        w.tools, w.material = [('right', 'forceps', p, DOWN)], material
+        return [S.CLASSES[k] for k in S.State(w, a, {}, tick=9).partition(ledger).of(tips)[0]]
+    a.tools['forceps'] = dict(toolShape={'parts': [{'a0': [0, 0, -20], 'a1': [0, 0, 0], 'b0': [0, 0, 0], 'b1': [0, 0, 0], 'radius': .3, 'role': 'working'}]})
+    assert classes([8., 8., 10.4]) == ['inTransit', 'looseInside'] and classes([8., 8., 10.4], '') == ['looseInside'] * 2
+    assert classes([8., 9.5, 10.]) == ['looseInside'] * 2               # out of reach of either
+    a.tools['forceps']['toolShape']['parts'][0]['radius'] = .8
+    assert classes([8., 9.5, 10.]) == ['unresolved'] * 2                # as near to one as to the other
+
+
+def carry(folder, finish):
+    """A native recording of forceps that grip a loose chip, lift it past the rim of the block and extract it, or let it go there."""
+    from resectionlab import physics_world
+    from test_physics_contact import hands, pose
+    from test_physics_grasp import CENTRE, coupon, jaws
+    native, inputs = physics_world.module(), {}
+    keep, native_scene = {}, native.Scene
+
+    class Spy:
+        Scene = staticmethod(lambda *x: keep.update(inputs=x) or native_scene(*x))
+    import test_physics_grasp as grasp
+    grasp.native, was = Spy, grasp.native
+    try:
+        scene = coupon(jaws(), loose='rigid')
+    finally:
+        grasp.native = was
+    inputs = list(keep['inputs'])
+    given = hands(right=('pair', [12.5, 12.5, 18.5], [1., 0., 0., 0.]))
+    world = native.World(scene, given, 40.)
+    world.contact.set_parameters(dict(autoRegion=False))
+    world.soft.declare('block', CENTRE, (6., 6., 8.))
+    chip = int(np.ravel_multi_index((14, 14, 20), (28, 28, 24)))
+    world.rigid.make_body_from_cells(4, [chip], {2: 1100.})
+    folder.mkdir()
+    (folder / 'baseline.bin').write_bytes(world.snapshot())
+    goals = {0: dict(kind='grasp', slot='right'), 4: dict(kind='move', slot='right', pose=pose([12.5, 12.5, 21.5]), speedMmPerSecond=15.), 20: dict(kind=finish, slot='right')}
+    log = []
+    for tick in range(30):
+        if tick in goals:
+            log.append([tick, tick, {'command': 'setGoal', 'goal': goals[tick]}])
+            world.set_goal(goals[tick], tick)
+        world.tick()
+    (folder / 'final.bin').write_bytes(world.snapshot())
+    with open(folder / 'scene.pkl', 'wb') as stream:
+        pickle.dump([x if i != 2 else [{'name': {1: 'Cerebral cortex', 2: 'Tumour rim'}[r['id']], **r} for r in x] for i, x in enumerate(inputs)], stream)
+    (folder / 'recording.json').write_text(json.dumps(dict(hands=given, rateHz=40., sceneDigest=scene.digest, revision=30, finalDigest=world.digest(), log=log)))
+    case = folder / 'case.json'
+    case.write_text(json.dumps(dict(targets={})))
+    return folder, case
+
+
+@pytest.mark.parametrize('finish', ['extract', 'release'])
+def test_a_fragment_carried_out_by_forceps_is_in_one_class_at_every_step(finish, tmp_path, capsys):
+    from resectionlab import physics_world
+    if not physics_world.available():
+        pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}')
+    folder, case = carry(tmp_path / 'recording', finish)
+    trace, out = tmp_path / 'trace', tmp_path / 'table.json'
+    assert S.main(['trace', str(folder), str(trace), '--case', str(case), '--every', '10']) == 0
+    assert S.main(['material', str(folder), str(trace), '--case', str(case), '--out', str(out), '--at', '0', '3', '7', '19', '29']) == 0
+    got = json.loads(out.read_text())
+    chip = [m['tissues']['Tumour rim']['samples'] for m in got['moments']]
+    assert [next(k for k, v in c.items() if v and k != 'attachedInside') for c in chip] == ['looseInside', 'inTransit', 'inTransit', 'inTransit', 'deliveredOutside']
+    assert all(sum(c.values()) == 128 and m['balance'] for c, m in zip(chip, got['moments']))           # 64 more of the tissue never moved
+    assert got['moments'][0]['tissues']['Cerebral cortex']['samples']['attachedInside'] == got['moments'][-1]['tissues']['Cerebral cortex']['samplesAtTheStart']
+    held = got['carried'][0]
+    assert held['hand'] == 'right' and held['body'] == 4 and held['mm3ByTissue'] == {'Tumour rim': 1.}
+    if finish == 'extract':
+        assert got['carried'][1]['extractedAtTick'] == 21 and got['carried'][1]['mm3ByTissue'] == {'Tumour rim': 1.}
+    else:
+        assert held['wholeOutsideWhenLetGo'] is True and got['moments'][-1]['pieces'][0]['why'].startswith('let go outside')
+    assert '| Tumour rim | 1 | 0 | 0 | 1 | 0 | 0 | 2 |' in capsys.readouterr().out
+
+
+def test_a_piece_let_go_twice_is_judged_by_the_last_time_before_the_state():
+    labels, a, w = island()
+    w.grid.owners[cell(labels, 7, 7, 7)] = 9
+    w.poses[9] = dict(position=[7., 7., 10.], quaternion=[0, 0, 0, 1.])
+    body = {9: {'restCentre': [7., 7., 7.]}}
+    for releases, want in (([(5, True), (30, False)], 'deliveredOutside'), ([(5, True), (8, False)], 'unresolved'), ([(5, False), (8, True)], 'deliveredOutside')):
+        assert both(a, w, body, S.Ledger(released={9: releases}))[0] == {want: 64}
 
 
 def test_a_tick_with_aspiration_and_clearing_names_each_sample(tmp_path):

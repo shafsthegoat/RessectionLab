@@ -4,6 +4,7 @@
   score_sandbox_session.py trace RECORDING TRACE --case CASE.json [--every 40] [--max-seconds 420]
   score_sandbox_session.py score RECORDING TRACE --case CASE.json --out SCORE.json [--route A] [--session live.json]
                                  [--t0-tick N] [--moment NAME=TICK|NAME=SECONDSs ...] [--series]
+  score_sandbox_session.py material RECORDING TRACE --case CASE.json --out TABLE.json [--at TICK ...]
   score_sandbox_session.py compare A.json B.json --out TABLE.json [--repeat-a A2.json ...] [--repeat-b B2.json ...]
   score_sandbox_session.py stress-band RECORDING TRACE --case CASE.json --score SCORE.json --out OUT.json
   score_sandbox_session.py trace RECORDING TRACE --case CASE.json --stiffness 0.5
@@ -138,6 +139,11 @@ class Anatomy:
         self.group = self.region[self.labels[self.cells]]      # what bonds to what: a soft region, else a tissue by itself
         self.group = np.where(self.group >= 0, self.group, -1 - self.labels[self.cells].astype(np.int64))
         self.targets = {name: Target(self, name, t) for name, t in case['targets'].items()}
+
+    @property
+    def followed(self):
+        """The bond groups in which pieces that come apart are looked for: those of the targets, or of the soft regions."""
+        return {int(self.group[self.slot[t.cells[0]]]) for t in self.targets.values()} or {int(g) for g in np.unique(self.group[self.group >= 0])}
 
     def rest(self, cells, subs):
         cells = np.asarray(cells, np.int64)
@@ -509,50 +515,87 @@ class Partition:
     """The one answer to where every original sample is, for a target, a whole tissue, a view or a reach.
 
     What the grid still holds is attached, loose, in transit or delivered by the piece it belongs to, whole pieces only; what
-    left the grid is where the ``Ledger`` puts its identity. A piece counts as delivered when every corner of it was
-    outside the head while it was still held, it was let go there, and all of it is outside now. One that got outside in
-    any other way, has no known pose or left the imaged field at its side is unresolved."""
+    left the grid is where the ``Ledger`` puts its identity. A piece is in transit while a tool holds it or while it lies
+    across the rim, part in the head and part out. It counts as delivered when every corner of it was outside the head
+    while it was still held, it was let go there, and all of it is outside now. One that got outside in any other way, has
+    no known pose or left the imaged field at its side is unresolved. ``pieces`` says of each what it is and why."""
 
     def __init__(self, state, ledger):
         self.s, self.ledger, self.a = state, ledger, state.a
         a = self.a
-        self.held = {int(h['heldBody']) for h in state.world.hands() if h.get('heldBody')}
+        self.held, self.pieces = {int(h['heldBody']): h for h in state.world.hands() if h.get('heldBody')}, []
         self.bodies = {int(b): self.piece(int(b)) for b in np.unique(state.owner[(state.owner > 0) & (state.mask != 0)])}
         if ledger.bonds is None:
-            ledger.bonds = Bonds(a, np.asarray(state.world.grid.rest_mask(a.cells), np.uint64), {int(a.group[a.slot[t.cells[0]]]) for t in a.targets.values()})
+            ledger.bonds = Bonds(a, np.asarray(state.world.grid.rest_mask(a.cells), np.uint64), a.followed)
         self.loose_at, self.loose_bits, number = ledger.bonds.loose(state.mask, state.owner)
         self.soft = np.full((len(self.loose_at), 64), -1, np.int64)      # the class of each loose sample no body owns
-        for piece in np.unique(number[number >= 0]):
-            row, sub_ = np.nonzero(number == piece)
-            self.soft[row, sub_] = self.free(state.posed(self.loose_at[row], sub_))
+        self.free([np.nonzero(number == piece) for piece in np.unique(number[number >= 0])])
         self.row = np.full(len(a.cells), -1, np.int64)
         self.row[self.loose_at] = np.arange(len(self.loose_at))
         early = ledger.until(state.tick)
         self.keys, self.fates, self.causes = ledger.key[early], ledger.fate[early], ledger.cause[early]
         self.order = np.argsort(self.keys, kind='stable')
 
+    def named(self, what, why, slots, subs, **more):
+        """One piece as a row of ``pieces``; returns its class."""
+        labels, n = np.unique(self.a.labels[self.a.cells[slots]], return_counts=True)
+        self.pieces.append(dict(what=CLASSES[what], why=why, samples=int(len(subs)), byTissue={self.a.names[int(l)]: int(k) for l, k in zip(labels, n)}, **more))
+        return what
+
+    def rim(self, corners):
+        """(class, why) of a piece no tool holds, by where its ``corners`` lie."""
+        where = self.a.outside(corners)
+        if (where < 0).any():
+            return CLASSES.index('unresolved'), 'past the side of the image, or its place is not known'
+        if (where == 1).all():
+            return CLASSES.index('unresolved'), 'outside, but nobody saw it let go there'
+        if (where == 1).any():
+            return CLASSES.index('inTransit'), 'across the rim'
+        return CLASSES.index('looseInside'), 'loose in the head'
+
     def piece(self, body):
-        if body in self.held:
-            return CLASSES.index('inTransit')
-        if body not in self.s.pose:
-            return CLASSES.index('unresolved')
         slots = np.flatnonzero((self.s.owner == body) & (self.s.mask != 0))
         row, sub_ = np.nonzero(bits_of(self.s.mask[slots]))
-        centre, position, turn = self.s.pose[body]
-        where = self.a.outside((corners_at_rest(self.a, slots[row], sub_) - centre) @ turn.T + position)
-        let_go = self.ledger.released.get(body)
-        if (where == 1).all():
-            return CLASSES.index('deliveredOutside' if let_go and let_go[1] and let_go[0] <= self.s.tick else 'unresolved')
-        return CLASSES.index('unresolved' if (where < 0).any() else 'looseInside')
+        if body in self.held:
+            got = CLASSES.index('inTransit'), f"held by the {self.held[body]['slot']} hand"
+        elif body not in self.s.pose:
+            got = CLASSES.index('unresolved'), 'its place is not known'
+        else:
+            centre, position, turn = self.s.pose[body]
+            got = self.rim((corners_at_rest(self.a, slots[row], sub_) - centre) @ turn.T + position)
+            let_go = next((r for r in reversed(self.ledger.released.get(body, ())) if r[0] <= self.s.tick), None)
+            if got[1].startswith('outside') and let_go and let_go[1]:
+                got = CLASSES.index('deliveredOutside'), f'let go outside at tick {let_go[0]}'
+        return self.named(*got, slots[row], sub_, body=body)
 
-    def free(self, points):
-        """The class of a piece that came apart and was made no body: in a tool's grip, or loose."""
-        for h in self.s.world.hands():
-            if h.get('heldMaterial') and not h.get('heldBody') and h['instrument'] != BLADE:
-                tool = next((t for t in self.s.instruments if t.slot == h['slot']), None)
-                if tool is not None and tool.gap(tool.local(points)).min() <= .35:
-                    return CLASSES.index('inTransit')
-        return CLASSES.index('unresolved' if (self.a.outside(points) != 0).all() else 'looseInside')
+    def free(self, pieces):
+        """Places the pieces that came apart and were made no body: in a tool's grip, across the rim, or loose. The engine says
+        that a hand holds tissue, not which: it is the piece nearest its jaws, if neither another piece nor attached tissue
+        lies as near to within 0.1 mm."""
+        points = [self.s.posed(self.loose_at[row], sub_) for row, sub_ in pieces]
+        grip = {}
+        for h in self.s.world.hands() if pieces else ():
+            tool = next((t for t in self.s.instruments if t.slot == h['slot']), None)
+            if not h.get('heldMaterial') or h.get('heldBody') or h['instrument'] == BLADE or tool is None:
+                continue
+            gap = np.array([tool.gap(tool.local(p)).min() for p in points])
+            slot, sub_ = self.s.samples(self.s.near(*tool.world(np.array([[0., 0., 0.], [0., 0., -6.]])), 2.))
+            still = (self.s.owner[slot] == 0) & ~self.apart(slot, sub_)
+            joined = tool.gap(tool.local(self.s.posed(slot[still], sub_[still]))).min() if still.any() else np.inf
+            close = np.flatnonzero(gap <= min(.35, gap.min() + .1, joined + .1))
+            for k in close:
+                sure = len(close) == 1 and joined > gap[k] + .1
+                grip[k] = (CLASSES.index('inTransit'), f"held by the {h['slot']} hand") if sure else (
+                    CLASSES.index('unresolved'), f"in or beside the jaws of the {h['slot']} hand: which matter they hold is not known")
+        for k, (row, sub_) in enumerate(pieces):
+            self.soft[row, sub_] = self.named(*(grip.get(k) or self.rim(corners_of(self.a, points[k]))), self.loose_at[row], sub_, body=None)
+
+    def apart(self, slot, sub_):
+        """Which of the samples are in a piece that came apart and is no body."""
+        row = np.full(len(self.a.cells), -1, np.int64)
+        row[self.loose_at] = np.arange(len(self.loose_at))
+        there = row[slot]
+        return (there >= 0) & ((self.loose_bits[there] & BITS[sub_]) != 0) if len(self.loose_at) else np.zeros(len(slot), bool)
 
     def of(self, keys):
         """One class per sample and whether the grid still holds it."""
@@ -1246,8 +1289,8 @@ class Trace:
 class Ledger:
     """What became of every original sample that left the grid, by its own identity (cell and sample), once.
 
-    ``rows``: (tick, key, fate, cause), a key being cell * 64 + sample. ``released``: {body: (tick, wholly outside the head
-    when it was let go)}. Built from a trace by ``of``; a sample whose cause the record cannot name stays unresolved."""
+    ``rows``: (tick, key, fate, cause), a key being cell * 64 + sample. ``released``: {body: [(tick, wholly outside the
+    head when it was let go), ...]}, in order. Built from a trace by ``of``; a sample whose cause the record cannot name stays unresolved."""
 
     def __init__(self, rows=(), released=None, undecided=()):
         rows = sorted(rows, key=lambda r: (r[0], r[1]))
@@ -1290,10 +1333,8 @@ class Ledger:
             undecided += [tick] if any(w.startswith('not told apart') for _, w in got) else []
             out += [(tick, int(key), fate, why) for key, (fate, why) in zip(keys, got)]
         released = {}
-        for hand in (0, 1):
-            body = c['heldBody'][:, hand]
-            for i in np.flatnonzero((body[:-1] > 0) & (body[1:] != body[:-1])):
-                released[int(body[i])] = (int(c['tick'][i + 1]), bool(c['heldOutside'][i, hand] == 1))
+        for i, hand in zip(*np.nonzero((c['heldBody'][:-1] > 0) & (c['heldBody'][1:] != c['heldBody'][:-1]))):       # by tick
+            released.setdefault(int(c['heldBody'][i, hand]), []).append((int(c['tick'][i + 1]), bool(c['heldOutside'][i, hand] == 1)))
         ledger = cls(out, released, undecided)
         ledger.start = trace.start['mask']
         return ledger
@@ -1410,15 +1451,27 @@ class Observer:
             near = np.array([c for c in self.changed if world.grid.owner(int(c)) == b], np.int64)
             if not len(near):
                 near = self.a.cells[np.fromiter((world.grid.owner(int(c)) == b for c in self.a.cells), bool, len(self.a.cells))]
-            if not len(near):
+            if len(near):
+                self.book(world, b, near, int(d['tick']), bool(d['entered']))
+
+    def old_bodies(self, world):
+        """The pieces a recording begins with and lists no detachment for: a body with a pose. A folded flap has none."""
+        for b in np.unique(self.owner[(self.owner > 0) & (self.mask != 0)]).tolist():
+            try:
+                world.rigid.state(b)
+            except Exception:
                 continue
-            row, sub = np.nonzero(bits_of(world.grid.mask(near)))
-            weight = self.a.density[self.a.labels[near[row]]]
-            points = self.a.rest(near[row], sub)
-            labels, counts = np.unique(self.a.labels[near[row]], return_counts=True)
-            self.meta['bodies'][str(b)] = dict(tick=int(d['tick']), entered=bool(d['entered']), samples=int(len(row)),
-                                               restCentre=(weight[:, None] * points).sum(0) / weight.sum() if weight.sum() else points.mean(0),
-                                               byLabel={int(l): int(n) for l, n in zip(labels, counts)})
+            if str(b) not in self.meta['bodies']:
+                self.known.add(b)
+                self.book(world, b, self.a.cells[self.owner == b], 0, True)
+
+    def book(self, world, b, cells, tick, entered):
+        row, sub = np.nonzero(bits_of(world.grid.mask(cells)))
+        weight = self.a.density[self.a.labels[cells[row]]]
+        points = self.a.rest(cells[row], sub)
+        labels, counts = np.unique(self.a.labels[cells[row]], return_counts=True)
+        self.meta['bodies'][str(b)] = dict(tick=tick, entered=entered, samples=int(len(row)), restCentre=(weight[:, None] * points).sum(0) / weight.sum() if weight.sum() else points.mean(0),
+                                           byLabel={int(l): int(n) for l, n in zip(labels, counts)})
 
     def __call__(self, world, tick, result):
         grid = world.grid
@@ -1440,6 +1493,7 @@ class Observer:
             self.present = {k: ((np.asarray(grid.mask(t.cells), np.uint64)[t.row] & BITS[t.sub]) != 0) for k, t in self.a.targets.items()}
             self.where = {k: t.rest.copy() for k, t in self.a.targets.items()}
             self.new_bodies(world)
+            self.old_bodies(world)
             self.keep(world, tick)
             return False
         hands = world.hands()
@@ -1613,9 +1667,13 @@ def touches_kin(anatomy, mask, owner, slot, sub_):
     return out
 
 
+def corners_of(anatomy, points):
+    """The corners of the samples at ``points``, 2 % inside: one that lies on the edge of a column is not in the next."""
+    return (points[:, None] + .98 * (CORNERS[1:] @ np.linalg.qr(anatomy.axes)[0].T)[None]).reshape(-1, 3)
+
+
 def corners_at_rest(anatomy, slots, subs):
-    corners = (CORNERS[1:] @ np.linalg.qr(anatomy.axes)[0].T)[None]
-    return ((anatomy.centres[slots] + anatomy.offsets[subs])[:, None] + corners).reshape(-1, 3)
+    return corners_of(anatomy, anatomy.centres[slots] + anatomy.offsets[subs])
 
 
 def identify(recording, folder, anatomy, ticks, args):
@@ -1851,7 +1909,7 @@ class Session:
         out = ((mask[slot] & BITS[sub_]) != 0) & (owner[slot] == 0)
         if out.any():
             if self.ledger.bonds is None:
-                self.ledger.bonds = Bonds(self.a, self.rest, {int(self.a.group[self.a.slot[t.cells[0]]]) for t in self.a.targets.values()})
+                self.ledger.bonds = Bonds(self.a, self.rest, self.a.followed)
             if getattr(self, 'apart', (None,))[0] != self.kept[0]:
                 self.apart = self.kept[0], *self.ledger.bonds.loose(mask, owner)[:2]
             loose = dict(zip(self.apart[1].tolist(), self.apart[2].tolist()))
@@ -2197,7 +2255,7 @@ def room(session, target, view, spans, held):
     """Directions of the aspirator reached at the target in ``spans`` of ticks: beside a hand that really holds tissue with a
     loaded blade, or (``held`` False) alone. Only stays of 0.25 active seconds in one bin by one hand count, also as seconds."""
     c, tools, clock = session.trace.columns, np.array(session.trace.tools), session.clock
-    seconds, near, tried, shares, lost = {}, 0., 0., {}, 0.
+    near, tried, shares, lost = 0., 0., {}, 0.
     k = list(session.a.targets).index(target.name)
     for first, last in spans:
         spent, span = clock.spent(first, last), slice(first, last)
@@ -2320,6 +2378,67 @@ def whole_lesion(session, state, label=12):
                 balance=sum(counts.values()) == original and not any(wrong.values()), recount=wrong, goneBeforeTheRecording=int(part.before(a.labels[a.cells] == label).sum()))
 
 
+COLUMNS_OF_MATERIAL = dict(attachedInside='attached inside', looseInside='loose inside', inTransit='in the jaws or across the rim', deliveredOutside='outside', aspiratedOut='aspirated', unresolved='unresolved')
+
+
+def by_tissue(session, state):
+    """Where the matter of every tissue is, by identity: each sample the recording began with in one class. What was gone before
+    it began stands apart. A piece that came apart without being made a body is looked for only in the followed regions
+    (``Anatomy.followed``); elsewhere what no body owns reads as attached, and the row says so."""
+    a, part = session.a, state.partition(session.ledger)
+    of, rest, rows = a.labels[a.cells], np.asarray(state.world.grid.rest_mask(a.cells), np.uint64), {}
+    for label in np.unique(of).tolist():
+        mine = of == label
+        slots = np.flatnonzero(mine)
+        counts, gone = part.label(label), int(part.before(mine).sum())
+        counts[CLASSES.index('unresolved')] -= gone
+        wrong, whole = part.recount(slots, rest[slots]), int(popcount(rest[slots]).sum()) - gone
+        lost = (part.fates == CLASSES.index('unresolved')) & (a.labels[part.keys // 64] == label)
+        rows[a.names[label]] = dict(label=label, samplesAtTheStart=whole, goneBeforeTheRecording=gone, samples={k: int(n) for k, n in zip(CLASSES, counts)},
+                                    mm3={k: int(n) / 64. for k, n in zip(CLASSES, counts)}, balance=int(counts.sum()) == whole and not any(wrong.values()), recount=wrong,
+                                    unresolvedCauses={part.ledger.causes[c]: int(n) for c, n in zip(*np.unique(part.causes[lost], return_counts=True))},
+                                    loosePiecesLookedFor=bool(np.isin(a.group[slots], list(a.followed)).all()))
+    return dict(tick=int(state.tick), tissues=rows, balance=all(r['balance'] for r in rows.values()), pieces=sorted(part.pieces, key=lambda r: -r['samples']))
+
+
+def carried(session):
+    """Every time matter left by a tool that carries, in order: a piece held, by whom and from when to when, and whether all of it
+    was outside when it was let go; and every extraction, which the engine grants only a whole piece past one side of all
+    that is left of the head, and which takes it off the grid: it cannot come back."""
+    c, a, out = session.trace.columns, session.a, []
+    for hand, side in enumerate(('left', 'right')):
+        body = c['heldBody'][:, hand]
+        cut = np.r_[0, np.flatnonzero(np.diff(body)) + 1, len(body)]
+        for i, j in zip(cut, cut[1:]):
+            if i < j and body[i] > 0:
+                known_ = session.trace.bodies.get(int(body[i])) or {}
+                out.append(dict(hand=side, instrument=session.trace.tools[c['instrument'][i, hand]], body=int(body[i]), ticks=[int(c['tick'][i]), int(c['tick'][j - 1])], stillHeld=bool(j == len(body)),
+                                wholeOutsideWhenLetGo=None if j == len(body) else {1: True, 0: False}.get(int(c['heldOutside'][j - 1, hand])),
+                                mm3ByTissue={a.names[int(l)]: n / 64. for l, n in (known_.get('byLabel') or {}).items()}))
+    loss = session.losses[session.losses[:, 2] == LAWS.index('extract')]
+    for tick, hand in sorted({(int(t), int(h)) for t, h in loss[:, :2]}):
+        rows = loss[(loss[:, 0] == tick) & (loss[:, 1] == hand)]
+        out.append(dict(hand=('left', 'right')[hand], extractedAtTick=tick, mm3ByTissue={a.names[int(l)]: int(n) / 64. for l, n in rows[:, 3:]}))
+    return sorted(out, key=lambda r: r.get('extractedAtTick') or r['ticks'][0])
+
+
+def material_table(args):
+    """The material of a session at chosen ticks, tissue by tissue, with no t0, view or comparison: a raw ledger."""
+    case = json.loads(Path(args.case).read_text())
+    session = Session(args.recording, args.trace, case)
+    end = int(session.trace.columns['tick'][-1])
+    out = dict(schema='resectionlab.session-material.v1', source=session.trace.meta['source'], provenance=session.provenance(), columns=COLUMNS_OF_MATERIAL, moments=[], carried=carried(session),
+               undecidedTicks=[int(t) for t in session.ledger.undecided], what='original samples by identity; a raw ledger of one recording, not a score')
+    session.walk(sorted({min(t, end) for t in args.at}) or [0, end], lambda state: out['moments'].append(by_tissue(session, state)))
+    write(args.out, out)
+    for m in out['moments']:
+        print(f"\ntick {m['tick']}, mm3{'' if m['balance'] else ' - DOES NOT ADD UP'}\n| tissue | " + ' | '.join(COLUMNS_OF_MATERIAL.values()) + ' | at the start |\n' + '| --- ' * (len(COLUMNS_OF_MATERIAL) + 2) + '|')
+        for name, r in m['tissues'].items():
+            if any(n for k, n in r['samples'].items() if k != 'attachedInside') or r['label'] in (7, 8, 12):
+                print(f'| {name} | ' + ' | '.join(f"{r['mm3'][k]:.6g}" for k in COLUMNS_OF_MATERIAL) + f" | {r['samplesAtTheStart'] / 64.:.6g} |")
+    return 0 if all(m['balance'] for m in out['moments']) else 1
+
+
 def moment(session, state, start, route, case, live, clock, fine=True):
     """Every score of one state."""
     a = session.a
@@ -2412,7 +2531,7 @@ def score(args):
         began = time.time()
         state = get(tick)
         row = moment(session, state, start, route, case, live, clock, fine=not args.quick)
-        row['wholeLesion'] = whole_lesion(session, state)
+        row['wholeLesion'], row['material'] = whole_lesion(session, state), by_tissue(session, state)
         row['lossBefore'], row['exitsBefore'], row['stateSha256'] = session.lost(0, tick), exits(session, 0, tick), state_sha(state)
         out['moments'][name] = row
         print(name, tick, f'{time.time() - began:.1f} s', flush=True)
@@ -3215,6 +3334,8 @@ def main(argv=None):
     q.add_argument('--start-of', metavar='SCORE.json=MOMENT', help='this recording began at that saved state: t0, or 120 s for the decisive minute alone')
     q.add_argument('--equal-total', type=float, metavar='SECONDS', help='also score the state at this active second of the session: the earlier t0 + 300 s of the two routes')
     q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', type=int, nargs='?', const=0, metavar='SECONDS', help='every whole active second after t0, 300 of them or this many'); q.add_argument('--quick', action='store_true')
+    q = common('material', material_table)
+    q.add_argument('--at', type=int, nargs='*', default=[], metavar='TICK', help='the start and the end without any'); q.add_argument('--out', required=True)
     q = common('stress-band', stress_band)
     q.add_argument('--score', help='the score of this recording: its first feed is taken, as the protocol asks'); q.add_argument('--ticks', type=int, nargs=2, help='or any poses: then it is no control')
     q.add_argument('--hand', default='right', choices=('left', 'right')); q.add_argument('--out', required=True)
