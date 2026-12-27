@@ -713,7 +713,7 @@ diagnostic. Earlier scenes keep the commanded opening.
 
 `nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
 original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects
-the earlier laws for a new world. Under revision 2 Contact 11 bounds the reaction-driven target before the obstacle
+the earlier laws for a new world, `5` the later one below. Under revision 2 Contact 11 bounds the reaction-driven target before the obstacle
 sweep. At excess load the travel budget is the command distance plus
 `recoveryMmPerS` times the step. Below the cap it is at least the
 maximum steering distance for that step. The hand releases its
@@ -734,8 +734,14 @@ it can roll, turn along it and draw back along its shaft: a `releasePush` goal w
 along the turn it asks for, and a turning or outgoing step that is microns too deep over the 0.25 mm samples is lifted out, at
 most 0.05 mm off the place the goal holds. A straight push in is not lifted and stops as before, with the same force. Under revision 3
 a shaft on a generated bone edge refused a pure roll and a turn along the edge, and a cutter leaning on a vein came 2.6 mm of the
-50 mm back. A turn into bone now gives about 0.8 degrees before it stops, no deeper than 0.05 mm (none under revision 3, same
-edge). Stiff intact dura is NOT MEASURED: in the prepared exposure the dura is soft or a moved flap.
+50 mm back. A turn into bone now gives about 0.7 degrees past the first touch before it stops, no deeper than 0.05 mm (none under
+revision 3, same edge). Stiff intact dura is NOT MEASURED: in the prepared exposure the dura is soft or a moved flap.
+
+Under revision 4 that stop holds for one press only. Every further press starts from the lifted tip and may lift it 0.05 mm again:
+20 presses of 5 degrees took a shaft beside a bone edge 28 degrees and its tip 3.9 mm past the first touch (26 degrees and 5.4 mm at a
+folded flap; nothing at the other tool), with `stiffForceN` null. Revision 5 (opt-in, Contact 16) keeps the place the hand holds when
+a goal asks only for a turn (its position lies within 0.1 mm of that place): on the same edges 20 presses stay at 0.7 and 0.4 degrees
+and under 0.05 mm, and a turn back answers at once. It is not the default: it has run on generated edges only, not in a session.
 
 A withdrawal counts the distance commanded, under every revision, so a tool that is truly held (a cutter placed 0.82 mm inside a vein
 in the prepared exposure) is taken out of the field once that distance has been counted, without having moved. Two gaps stand beside

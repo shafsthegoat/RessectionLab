@@ -95,8 +95,10 @@ thresholds as strict expected failures with the measured value: a fold 0.0017 mm
 blade unloaded for five ticks, a 3 mN force cap answered with 6.2 mN on a retry, closed forceps torn off at 1.5 mm,
 the first tick of a sudden pull 27 % high, the scalp flap grip, the floating coupon at 4 mm/s, open dura on brain
 (`tests/test_physics_soft.py`, `test_physics_contact.py`, `test_physics_grasp.py`, `test_physics_gravity.py`,
-`test_physics_clearance.py`). A turn into bone gives about 0.8° before it stops, and each
-new key press that turns into a flap can shift the tip by up to 0.05 mm; intact stiff dura is NOT MEASURED. A
+`test_physics_clearance.py`). A turn into bone gives about 0.7° past the first touch before it stops (0.4° at a folded flap,
+nothing at the other tool), but each new key press lifts the tip up to 0.05 mm again: 20 presses walked it 3.9 mm off a bone edge
+and 5.4 mm off a flap. The opt-in law `RESECTIONLAB_NATIVE_PROJECTION=5` holds the stop
+([contract](../episode-stream-contract.md)); intact stiff dura is NOT MEASURED. A
 withdrawal counts the distance commanded: a tool that is truly held (placed inside a vessel, which a raw placement
 still accepts) is taken out of the field when that distance has been counted
 ([contract](../episode-stream-contract.md)). A tool pressed on the edge of a folded flap at the 10 N contact limit can slide

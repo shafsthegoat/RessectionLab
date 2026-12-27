@@ -441,6 +441,55 @@ def test_releasing_a_push_keeps_what_the_new_goal_does_not_pull_against():
         np.testing.assert_array_equal(a['position'], b['position'])
 
 
+@pytest.mark.parametrize('against', ['bone', 'flap'])
+def test_presses_of_a_turn_into_bone_do_not_walk_the_tip_off_it(monkeypatch, against):
+    """The shaft stands beside a block's (a raised flap's) edge and is turned into it again and again, each press from the accepted
+    pose, as a key sends them. Projection 5 keeps the place the hand holds: the stop stands. Under 4 every press lifted the tip anew."""
+    walked = {}
+    for projection in (4, 5):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_PROJECTION', str(projection))
+        world, top = bone_world()
+        for p in ([10., 10., top + 14.], [-9.6, 10., top + 14.], [-9.6, 10., top - 8.]):
+            move(world, 'right', p)
+            for _ in range(80):
+                world.tick()
+        if against == 'flap':
+            cells = world.grid.cells_with_material([0, 0, 0], [200, 200, 200])
+            at = np.array([np.add(world.grid.sample_centre(int(c), 0), .375) for c in cells])
+            layer = at[:, 2] > top - .6
+            for c in cells[layer]:
+                world.grid.set_owner(int(c), 1)
+            world.contact.set_moved_bodies(at[layer] + [0., 0., 4.], cells[layer])
+        beside = np.array([-1.6, 10., top - 8.])
+        move(world, 'right', beside)
+        for _ in range(40):
+            world.tick()
+        q = world.contact.hand('right')['quaternion']
+
+        def press(deg, ticks):
+            hand = world.contact.hand('right')
+            goal = (Rotation.from_euler('y', deg, degrees=True) * Rotation.from_quat(hand['quaternion'])).as_quat()
+            world.set_goal({'kind': 'move', 'slot': 'right', 'pose': pose(hand['position'], goal), 'speedMmPerSecond': 15.,
+                            'angularDegPerSecond': 30., 'parameters': {'releasePush': 1.}})
+            for _ in range(ticks):
+                world.tick()
+            hand = world.contact.hand('right')
+            world.cancel_goal('right')
+            assert hand['deepestStiffMm'] <= .05 + 1e-9
+            return (np.linalg.norm(np.subtract(hand['position'], beside)),
+                    np.degrees((Rotation.from_quat(hand['quaternion']) * Rotation.from_quat(q).inv()).as_rotvec()[1]))
+
+        first = press(30., 60)
+        assert stopped(world) == (None, 'bone') and first[0] <= .06
+        for _ in range(10):
+            last = press(5., 8)
+        walked[projection] = last[0], last[1] - first[1]
+        assert np.isnan(world.hands()[1]['stiffForceN'])
+        assert press(-5., 8)[1] == pytest.approx(last[1] - 5., abs=.1)      # and back at once
+    assert walked[5][0] <= .06 and walked[5][1] < .1
+    assert walked[4][0] > 1. and walked[4][1] > 5.
+
+
 def _steps(world, slot, ticks):
     world.tick()
     last, out = np.array(world.contact.hand(slot)['position']), []

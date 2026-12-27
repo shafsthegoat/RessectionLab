@@ -397,7 +397,7 @@ def _moved_bodies(engine):
     law = os.environ.get(MOVED_BODIES_ENV, '3')
     if law not in ('1', '2', '3'):
         raise ValueError(f'PHYSICS_CONTACT_INVALID: {MOVED_BODIES_ENV} is 1, 2 or 3')
-    current = law != '1' and os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4') in ('3', '4')
+    current = law != '1' and os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4') in ('3', '4', '5')
     return physics_clearance.displaced_bodies(engine) if current else None
 
 

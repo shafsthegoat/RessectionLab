@@ -299,7 +299,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     }
     params_.projectionRevision = 4;   // a new world; an archive keeps its own
     if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
-        for (std::uint32_t r : {1u, 2u, 3u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
+        for (std::uint32_t r : {1u, 2u, 3u, 5u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
     }
     // Read once per world, outside the tick. This execution choice is deliberately absent from the archive.
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
@@ -338,7 +338,7 @@ void Contact::set_parameters(const ContactParameters& p) {
         invalid("parameters");
     if (!(p.recoveryMmPerS >= 0. && p.recoveryMmPerS <= ContactParameters::maxRecoveryMmPerS))
         invalid("recoveryMmPerS must be in [0, 10]");
-    if (p.projectionRevision < 1 || p.projectionRevision > 4 ||
+    if (p.projectionRevision < 1 || p.projectionRevision > 5 ||
         (!moved_.empty() && (p.projectionRevision < 3 || (movedRevision_ == 2 && p.projectionRevision > 3)))) invalid("projection revision");
     if (p.projectionRevision >= 2 || p.recoveryMmPerS != params_.recoveryMmPerS) {
         if (!unloadOnly_) invalid("recovery parameter requires the unloading law");
@@ -457,7 +457,7 @@ void Contact::save(Writer& w) const {
 void Contact::load(Reader& r, std::uint32_t version) {
     if (version < 1 || version > VERSION) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: contact version");
     ContactParameters p;
-    p.projectionRevision = version == 15 ? 4 : version >= 12 ? 3 : version == 11 ? 2 : 1;
+    p.projectionRevision = version >= 15 ? version - 11 : version >= 12 ? 3 : version == 11 ? 2 : 1;
     declaredRecovery_ = version >= 9;
     unloadOnly_ = version >= 8;
     bodyReaction_ = version >= 7;
@@ -1721,7 +1721,14 @@ void Contact::after_hands(World& world, double dt) {
             c.offsetAngle = norm(asked) > 1e-9 ? std::clamp(dot(turn(h.quaternion), unit(asked)), 0., c.offsetAngle) : 0.;
             h.quaternion = turn_toward(c.actual.quaternion, h.goal->spec.pose.quaternion, c.offsetAngle).q;
         }
-        const Vec3 motion = h.position - (c.actual.position + c.offset);
+        const Vec3 place = c.actual.position + c.offset;
+        if (params_.projectionRevision >= 5 && h.goal->spec.hasPose && !h.goal->spec.hasPivot && any_nonzero(c.offset) &&
+            norm(h.goal->spec.pose.position - place) <= 2. * params_.stiffToleranceMm) {
+            // Asked for within the skin of where the hand holds the tool: only a turn. It keeps that place, from which the sweep
+            // measures how far a turn may lift. A press that started where the last one had lifted the tip walked it off the bone.
+            h.goal->spec.pose.position = h.position = place;
+        }
+        const Vec3 motion = h.position - place;
         if (!any_nonzero(motion)) continue;
         const Vec3 way = unit(motion);
         const Vec3 lean = way * std::min(0., dot(c.offset, way));
