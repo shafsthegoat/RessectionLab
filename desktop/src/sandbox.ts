@@ -334,12 +334,12 @@ export function adjacentTool(groups: readonly ToolGroup[], current: string, step
 const applyVerbs: Record<string, string> = {remove: 'removes tissue', coagulate: 'coagulates', suction: 'aspirates', irrigate: 'irrigates',
   incise: 'cuts', transect: 'cuts', sheet_cut: 'cuts membrane', dissect: 'dissects', elevate: 'elevates', retract: 'retracts', grasp: 'grasps',
   probe: 'stimulates', navigate: 'reports position', kerf: 'cuts bone', burr: 'drills bone', apply_clip: 'applies a clip', place_dressing: 'places a dressing',
-  approximate: 'approximates tissue', fixate: 'fixes bone'};
+  approximate: 'approximates tissue', fixate: 'fixes bone', stay: 'hooks the tissue at the tip, or unhooks it'};
 export interface HandKeys {
   /** Space, held: what applying does for this tool. */
   apply: string;
   /** G: a hold the hand keeps until it is released. `momentary` (suction): held key, released with the key. */
-  take: null | {type: 'suction' | 'hold' | 'grasp'; momentary: boolean; noun: string};
+  take: null | {type: 'suction' | 'hold' | 'grasp'; momentary: boolean; noun: string; /** taken where the hand is, without a closing stroke. */ still?: true};
   /** X: pull what is grasped out (only for a grasping tool). */
   extract: boolean;
   /** What a held Space adds to the tool's parameters: jaws and blades act closed (the engine acts at <= 0.5 mm). A coagulating
@@ -370,6 +370,7 @@ export function handKeys(tool: Pick<SurgicalTool, 'effect' | 'id'> | undefined, 
   const closing: Record<string, number> = closedJaws.has(effect) ? {jawOpeningMm: 0} : {};
   if (effect === 'retract') return {apply, take: {type: 'hold', momentary: false, noun: 'tissue held by the retractor'}, extract: false, closing};
   if (effect === 'grasp') return {apply, take: {type: 'grasp', momentary: false, noun: 'grasped tissue'}, extract: !tool?.id || extractionTools.includes(tool.id), closing};
+  if (effect === 'stay') return {apply, take: {type: 'hold', momentary: false, noun: 'the line, on the self-retaining arm', still: true}, extract: false, closing};
   if (effect === 'suction' && suctionGrip) return {apply, take: {type: 'suction', momentary: true, noun: 'tissue held by suction'}, extract: false, closing};
   return {apply, take: null, extract: false, closing};
 }
@@ -381,7 +382,7 @@ export function takeGoal(keys: HandKeys, slot: EpisodeSlot, held: boolean, param
   const take = keys.take;
   if (!take || take.momentary) return null;
   if (held) return {kind: 'release', slot};
-  if (take.type === 'hold' && softLoadN >= PLACED_LOAD_THRESHOLD_N) return {kind: 'hold', slot};
+  if (take.type === 'hold' && (take.still || softLoadN >= PLACED_LOAD_THRESHOLD_N)) return {kind: 'hold', slot};
   // The episode's closing stroke (episode stream contract, `hold` and `grasp` with a pose): the hand advances along its
   // shaft at the stroke speed until it holds. The goal names no path (the panel's path-carrying hold is refused).
   const stroke = accepted ? {pose: advanceAlongShaft(accepted, takeStroke.advanceMm), speedMmPerSecond: takeStroke.speedMmPerSecond} : {};
@@ -397,7 +398,7 @@ export function handKeysText(keys: HandKeys, held: boolean, active = false, what
   const take = keys.take;
   const extractable = keys.extract && (!held || what === null || what === 'tissue');
   const g = !take ? null : take.momentary ? held ? 'Release G to let go' : active ? 'G (hold) grips · nothing gripped yet, press the tip to tissue' : 'G (hold) grips tissue'
-    : held ? 'G releases' : `G ${take.type === 'grasp' ? 'grasps' : 'holds'} tissue at the tip`;
+    : held ? 'G releases' : take.still ? 'G leaves it on the self-retaining arm' : `G ${take.type === 'grasp' ? 'grasps' : 'holds'} tissue at the tip`;
   return [`Space (hold) ${keys.apply}`, g, extractable ? (held ? 'X extracts' : 'X extracts what is grasped') : null, 'F brings the tool to the working point'].filter(Boolean).join(' · ');
 }
 /** Whether a hand holds something. The engine's newest hand state decides on tissue: the drawn field trails it, so just after a
@@ -450,6 +451,11 @@ const reasonWords: Record<string, string> = {
   GRIP_TEAR: 'the held tissue tore', GRIP_SLIP: 'the grip slipped', SEAL_BROKEN: 'the suction seal broke',
   GRIPPED_MATERIAL_LOST: 'the held material separated', CLAMP_FORCE_LIMIT: 'the load exceeded the clamp force',
   MOVE_HELD_TOOL: 'steer the tool while holding tissue', JAWS_OPENED: 'the jaws opened', SUCTION_OFF: 'suction stopped',
+  // An elastic stay (physics/stay.hpp).
+  LINE_BROKE: 'the line broke', LINE_CUT: 'the line was cut', LINE_DROPPED: 'the line went with the instrument',
+  BITE_PULLED_OUT: 'the bite pulled out of the tissue', BITE_CUT_AWAY: 'the tissue it held was cut away',
+  NO_PURCHASE: 'this tissue holds no hook or stitch',
+  NO_TISSUE_AT_TIP: 'no tissue is at the tip', LINE_BLOCKED: 'bone is in the way of the line',
   EPISODE_PAUSED: 'the session is paused', NO_TISSUE_IN_CUTTING_REGION: 'no tissue in the cutting region',
   BELOW_CUTTING_LOAD: 'the tool did not press hard enough to cut this tissue',
   BLADE_FLAT_ACROSS_CUT: 'the flat of the blade is across the cut: turn the blade into the line with Q or E',

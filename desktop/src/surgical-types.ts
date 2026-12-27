@@ -104,14 +104,14 @@ export interface SurgicalView {cutBoundaryTransportV1?:import('./viewer/cutBound
 export interface SurgicalView {sourcePialBoundaryV1?:import('./operative-source-surfaces').SourcePialBoundaryView}
 export interface SurgicalView {episodeDisplay?:import('./surgical-episode').EpisodeDisplay}
 /** Native world episodes only (physics_episode.py, viewer/nativeWorld.ts): display constants and the families' rows. */
-export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:number;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[];
+export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:number;/** Scalp law revision 2 only: the assumed modulus. */scalpModulusMpa?:number;gravityRasUnit:[number,number,number]|null;fields?:string[];assembliesV1?:import('./viewer/releasedInstruments').NativeAssembly[];
   /** Label -> kg/m³, as the engine weighs a freed body. */
   labelDensitiesV1?:[number,number][]};
   /** Instruments left in the field, no hand holding them (POSE revision 5). */
   leftInstruments?:import('./surgical-state-stream').LeftInstrument[];
   fluidSpeciesV1?:import('./surgical-episode').NativeRows;woundsV1?:import('./surgical-episode').NativeRows;
   coagulationV1?:import('./surgical-episode').NativeRows;rigidBodies?:import('./surgical-episode').NativeRows;
-  releasedInstrumentsV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;
+  releasedInstrumentsV1?:import('./surgical-episode').NativeRows;staysV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;
   detachedCells?:import('./surgical-episode').NativeRows;bodyCellsV1?:import('./surgical-episode').NativeRows;
   crumbsV1?:import('./surgical-episode').NativeRows;looseLedgerV1?:import('./surgical-episode').NativeRows;startIslandsV1?:import('./surgical-episode').NativeRows;
   temperatureV1?:import('./surgical-episode').NativeRows;

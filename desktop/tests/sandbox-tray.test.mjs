@@ -84,6 +84,9 @@ test('G, X and Space follow what the catalogue says each tool is',()=>{
   assert.deepEqual(takeGoal(retractor,'left',true,{},identity),{kind:'release',slot:'left'},'G again releases');
   // a retractor whose card already reads tissue load is held where it stands; with less than the card's threshold it still advances
   assert.deepEqual(takeGoal(retractor,'left',false,{},identity,PLACED_LOAD_THRESHOLD_N),{kind:'hold',slot:'left'});
+  const hook=handKeys({effect:'stay',id:'scalp_hook'},true);
+  assert.deepEqual(takeGoal(hook,'left',false,{},identity),{kind:'hold',slot:'left'},'the arm takes a hook where the hand is, with no closing stroke');
+  assert.match(handKeysText(hook,false),/hooks the tissue at the tip.*G leaves it on the self-retaining arm/);
   assert.ok(takeGoal(retractor,'left',false,{},identity,PLACED_LOAD_THRESHOLD_N*.9).pose);
   assert.ok(takeGoal(forceps,'right',false,{},identity,.05).pose,'a grasp keeps its closing stroke');
   // grasp closes the jaws (the engine grasps at <= 0.5 mm) whatever opening the tool rests at; X extracts only while held

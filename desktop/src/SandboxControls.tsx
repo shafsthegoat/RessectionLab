@@ -253,7 +253,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     data-episode-id={c.episode?.episodeId}>
     <div className="sandbox-top">
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
-      <span className="surgical-note sandbox-model"> · Research model · uncalibrated</span>
+      <span className="surgical-note sandbox-model"> · Research model · uncalibrated{view.nativeWorldV1?.scalpModulusMpa&&` · Scalp stiffness ${view.nativeWorldV1.scalpModulusMpa} MPa, an assumed generic value`}</span>
       {sandbox.native&&releaseNote&&<> · {releaseNote}</>}</p>
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
     <SandboxFault c={c} onLeave={onLeave} onRestartEngine={onRestartEngine}/>
