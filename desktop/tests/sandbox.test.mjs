@@ -515,15 +515,15 @@ test('the card and the tag say what each tool touches from the tick: tip and sha
   assert.equal(said({stopShaft:'vein',instrumentShaft:'placedInstrument',stiffForceN:null}),'touching estimated vein and the holding instrument against the shaft · force unknown · estimated vein tolerance UNKNOWN');
   assert.equal(said({stopTip:'scalp',stopShaft:'scalp'}),'touching estimated scalp at the tip and against the shaft · no load');
   // A free piece has no place on the tool and no force of its own here; a contact limit is met against nothing; a code this page does not know is still met.
-  assert.equal(said({stopTip:'looseBody'}),'touching a loose piece');
-  assert.equal(said({stopTip:'contactLimit'}),null);
+  assert.equal(said({stopTip:'looseBody'}),'touching a loose piece · force unknown','its push is not given');
+  assert.equal(said({stopTip:'contactLimit'}),'held at the contact limit','no body is made up for it');
   assert.equal(said({stopShaft:undefined,stiffForceN:null}),'touching something this view cannot name against the shaft · force unknown');
   // Estimated and assumed are the layers' provenance, never the name: a supplied layer, a mixed kind and an unlisted one keep the plain word.
   assert.equal(said({stopTip:'bone'},[layer('skull','source-provided')]),'touching bone at the tip · no load');
-  assert.equal(said({stopTip:'bone'},[layer('skull'),layer('diploe','source-provided')]),'touching bone at the tip · no load');
+  assert.equal(said({stopTip:'bone'},[layer('skull'),layer('diploe','source-provided')]),'touching bone (mixed sources) at the tip · no load');
   assert.equal(said({stopTip:'artery'},[]),'touching artery at the tip · no load');
   assert.equal(said({stopTip:'vessel'}),'touching estimated vessel at the tip · no load','vein or artery unknown');
-  assert.equal(said({stopTip:'vessel'},[...case_,layer('sinus','source-provided')]),'touching vessel at the tip · no load');
+  assert.equal(said({stopTip:'vessel'},[...case_,layer('sinus','source-provided')]),'touching vessel (mixed sources) at the tip · no load');
   assert.equal(said({stopTip:'tissue'}),'touching stiff tissue at the tip · no load');
   assert.equal(said({stopTip:'foldedDura'}),'touching assumed folded dura at the tip · no load');
   // Two findings the engine has open (commit c5b887c2): the card renders what it says. Both are expected to change with the native fix.
@@ -642,4 +642,21 @@ test('a Bring or a last effect names what the tick names: no late or kept answer
   assert.equal(stopNote(tick({}),layers,'Stopped on the other instrument.'),'Stopped at contact.','a kept answer is not said');
   assert.equal(stopNote({softReactionN:0},layers,'Stopped on Vein at the tip.'),'Stopped on Vein at the tip.');
   assert.equal(stopNote(undefined,layers,null),'Stopped at contact.');
+});
+
+test('a hand held at its limit with nothing named says so on either card and the tag, once, whatever the tissue pushes',async()=>{
+  const {feltBy,touchingLine,touchDepthText,touchTag}=await import('../src/sandbox-touch.ts');
+  const {handForceText,depthWords,depthCue}=await import('../src/sandbox.ts');
+  for(const softReactionN of [0,.2]){
+    const h={contact:true,contactLimited:false,softReactionN,stopForceN:softReactionN,stiffForceN:0,stopTip:'contactLimit',stopShaft:null,instrumentTip:null,instrumentShaft:null};
+    const felt=feltBy(h,null,[]),forces=handForceText(h,null,felt.said),cue=depthCue({inserted:true,contact:true,aboveMm:null,exact:true});
+    const said=softReactionN?'held at the contact limit · tissue 0.20 N':'held at the contact limit';
+    assert.equal(touchingLine(forces).toLowerCase(),said.toLowerCase(),'the other hand');
+    assert.equal(felt.stopped,false);
+    assert.equal(touchDepthText(depthWords(cue,h,felt.stiff,felt.stopped),felt,forces),said);
+    assert.equal(touchTag(cue,depthWords(cue,h,felt.stiff,felt.stopped),felt,forces).text.toLowerCase(),said.toLowerCase());
+    // With the pose's own flag too, it is still said once.
+    const flagged={...h,contactLimited:true},both=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:null,exact:true});
+    assert.equal(touchDepthText(depthWords(both,flagged,felt.stiff,felt.stopped),felt,forces).split('contact limit').length,2);
+  }
 });

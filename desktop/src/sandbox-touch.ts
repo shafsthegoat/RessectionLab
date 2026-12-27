@@ -6,13 +6,15 @@ import type {DepthCue} from './sandbox';
 import type {StopBody} from './surgical-state-stream';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
 
+const limitText = 'held at the contact limit';
+
 export interface TouchFields {stiffForceN?: number | null; stopTip?: StopBody | null; stopShaft?: StopBody | null; instrumentTip?: StopBody | null; instrumentShaft?: StopBody | null}
 /** The fields of a hand's accepted pose the words are made of. */
 export type TouchedHand = TouchFields & {softReactionN?: number; stopForceN?: number; held?: boolean; grip?: boolean; instrument?: string};
 /** A retractor holding where it was placed rests on what it touches: it is not a stopped hand. */
 const placedHere = (h: TouchedHand) => !!h.held && !h.grip && h.instrument === 'brain_retractor';
 export interface Touch {
-  /** "estimated bone at the tip, estimated vein against the shaft" */
+  /** "estimated bone at the tip, estimated vein against the shaft"; empty where only the hand's own limit holds it. */
   on: string;
   /** What the named stiff things push the tool with, together, N (null: UNKNOWN; absent: only a free piece is met, whose push is not theirs). */
   forceN?: number | null;
@@ -23,7 +25,7 @@ export interface Touch {
 }
 
 const vesselBodies = new Set<StopBody>(['vein', 'artery', 'vessel']);
-/** A contact limit is the hand's own, met against nothing: the depth words say it. */
+/** A contact limit is the hand's own, met against nothing: it has no body's word. */
 const bodyWords: Record<StopBody, string | null> = {bone: 'bone', dura: 'dura', foldedDura: 'folded dura', foldedScalp: 'folded scalp', vein: 'vein', artery: 'artery',
   otherInstrument: 'the other instrument', placedInstrument: 'the holding instrument', contactLimit: null, vessel: 'vessel', scalp: 'scalp', tissue: 'stiff tissue',
   looseBody: 'a loose piece'};
@@ -39,7 +41,9 @@ function bodyName(body: StopBody, layers: ReadonlyArray<Layer>): string | null {
   const words = bodyWords[body], own = layersOf(body, layers);
   if (!words) return null;
   const all = (provenance: string) => own.length > 0 && own.every(l => l.provenance === provenance);
-  return all('estimated') ? `estimated ${words}` : all('assumed') ? `assumed ${words}` : words;
+  // Layers of one kind from different sources: the tick does not say which was met.
+  const mixed = own.length > 0 && !own.every(l => l.provenance === own[0].provenance) && own.some(l => l.provenance === 'estimated' || l.provenance === 'assumed');
+  return all('estimated') ? `estimated ${words}` : all('assumed') ? `assumed ${words}` : mixed ? `${words} (mixed sources)` : words;
 }
 
 /** What the tick names: null when nothing, undefined on a stream without the fields. A code this page does not know is met and unnamed. */
@@ -48,7 +52,8 @@ export function touchOf(h: TouchFields | undefined, layers: ReadonlyArray<Layer>
   const end = (...bodies: (StopBody | null | undefined)[]) =>
     bodies.map(body => body === null ? null : body === undefined ? 'something this view cannot name' : bodyName(body, layers)).filter(n => n !== null);
   const tip = end(h.stopTip, h.instrumentTip), shaft = end(h.stopShaft, h.instrumentShaft);
-  if (!tip.length && !shaft.length) return null;
+  // The limit comes as the tip's and only when nothing else is named; it is said whatever the tissue pushes, with no body made up for it.
+  if (!tip.length && !shaft.length) return h.stopTip === 'contactLimit' ? {on: '', together: false} : null;
   const tipWords = tip.join(' and '), shaftWords = shaft.join(' and ');
   const on = tipWords === shaftWords ? `${tipWords} at the tip and against the shaft`
     : [tip.length && `${tipWords} at the tip`, shaft.length && `${shaftWords} against the shaft`].filter(Boolean).join(', ');
@@ -76,7 +81,9 @@ export function stopNote(hand: TouchFields | null | undefined, layers: ReadonlyA
 export function touchText(h: {softReactionN?: number; stopForceN?: number}, touch: Touch, resting = false): string {
   const force = touch.forceN;
   const stop = !resting && (force === null ? namesStop(h) : force !== undefined && force >= PLACED_LOAD_THRESHOLD_N);
-  const said = force === undefined ? null : force === null ? 'force unknown' : force === 0 ? 'no load' : forceWords(force) + (touch.together ? ' together' : '');
+  if (!touch.on) return limitText;
+  // A free piece's push is not part of the stiff things' force and no other field gives it.
+  const said = force === undefined || force === null ? 'force unknown' : force === 0 ? 'no load' : forceWords(force) + (touch.together ? ' together' : '');
   return [`${stop ? 'stopped on' : 'touching'} ${touch.on}`, said, vesselText(touch, stop)].filter(Boolean).join(' · ');
 }
 /** A vessel that is pressed on: no injury by a blunt load is modelled and no published limit is known, so the sentence that names it
@@ -111,11 +118,10 @@ export function besideTouch(words: string | null): string | null {
   return ahead ? ahead.charAt(0).toUpperCase() + ahead.slice(1) : null;
 }
 type Words = {words: string | null; atLimit: boolean; text: string | null};
-const limitText = 'held at the contact limit';
 /** The selected hand's depth line: the depth words, then the forces (`handForceText`, which carries the sentence). */
 export function touchDepthText(words: Words, felt: {said?: string | null; stopped: boolean}, forces: string | null): string | null {
   if (!felt.said) return cardDepthText(words, forces, felt.stopped);
-  return [besideTouch(words.words), forces, words.atLimit && !felt.stopped ? limitText : null].filter(Boolean).join(' · ') || null;
+  return [besideTouch(words.words), forces, words.atLimit && !felt.stopped && !felt.said.startsWith(limitText) ? limitText : null].filter(Boolean).join(' · ') || null;
 }
 /** The instrument a hand is still drawn with after a tool change, or null. The engine's pose names the new tool at once; the picture
  * keeps the old one until the new one's shape has arrived (`drawn` is the hand's entry of the viewer's own frame record). */
@@ -133,5 +139,5 @@ export function touchTag(cue: DepthCue, words: Words, felt: {said?: string | nul
     return {...cue, text: text ? capital(text) : null};
   }
   const ahead = cue.state === 'above' && cue.words ? cue.words.charAt(0).toLowerCase() + cue.words.slice(1) : null;
-  return {...cue, state: 'touching', text: capital([forces, ahead, words.atLimit && !felt.stopped ? limitText : null].filter(Boolean).join(' · '))};
+  return {...cue, state: 'touching', text: capital([forces, ahead, words.atLimit && !felt.stopped && !felt.said.startsWith(limitText) ? limitText : null].filter(Boolean).join(' · '))};
 }

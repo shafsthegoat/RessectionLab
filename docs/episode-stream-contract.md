@@ -126,7 +126,8 @@ precision reads *<0.001 N*. A vein, artery or vessel with any force, or an unkno
 tolerance: no blunt injury to a vessel is modelled. A name and its force are written with the frame that draws the pose they
 come from.
 
-9 and 13 have no place on the tool: they come as `stopTip`, only when nothing else is named. The codes are a report, not state: no
+9 and 13 have no place on the tool: they come as `stopTip`, only when nothing else is named. The card says 9 as *held at the
+contact limit* and 13 as *touching a loose piece · force unknown*. The codes are a report, not state: no
 archive holds them, and a restored world names nothing, its force UNKNOWN, until its next tick.
 
 The flags come from slot-attributed control outcomes on the current tick. Stationary contact and contacts without a slot-attributed outcome have no per-hand flag. The global CONTACT flag is retained and also set when the current tick reports per-hand contact.
