@@ -421,9 +421,16 @@ async function opening(h, spec) {
           const cut = {offSquareDeg: await square('right', down), rollDeg: await rollTo('right', sub3(from, to), true) * 180 / Math.PI};   // the guard post trails the cut
           row.cuts.push(cut);
           const deep = p => add3(p, mul3(down, -(spec.kerfLiftMm ?? .3))), hole = add3(deep(from), mul3(dir, .6));
-          cut.over = await reach('right', add3(hole, mul3(down, -12)), {tolMm: .25});
-          cut.enter = await reach('right', hole, {tolMm: .3});
-          if (!cut.enter.ok) throw Error('the craniotome did not enter the hole, ' + (cut.enter.errMm?.toFixed(1) ?? '?') + ' mm short: ' + await card('Right', 'depth'));
+          // Into the hole, up to three times at slightly different places. A tool that stands on the edge is lifted out again before anything else is tried.
+          for (const shift of [0, -.6, .5]) {
+            const down12 = add3(hole, mul3(dir, shift));
+            cut.over = await reach('right', add3(down12, mul3(down, -12)), {tolMm: .25});
+            cut.enter = await reach('right', down12, {tolMm: .3});
+            if (cut.enter.ok) break;
+            (cut.missed ??= []).push({shift, errMm: cut.enter.errMm, card: await card('Right', 'depth')});
+            await reach('right', add3(down12, mul3(down, -14)), {tolMm: 1});
+          }
+          if (!cut.enter.ok) throw Error('the craniotome did not enter the hole, ' + (cut.enter.errMm?.toFixed(1) ?? '?') + ' mm short: ' + cut.missed.at(-1).card);
           cut.draw = await router(deep(from), deep(to), {limitMs: spec.kerfLimitMs ?? 50000, bulge: at => { const t = Math.min(1, at * norm3(sub3(to, from)) / norm3(sub3(far, from))); return 4 * t * (1 - t) * row.bulgeMm; }});
           cut.effect = await card('Right', 'last effect'); cut.depth = await card('Right', 'depth');
           note('opening', 'kerf', k + 1, JSON.stringify({done: cut.draw.doneMm, of: cut.draw.lengthMm, why: cut.draw.reason, card: cut.depth, effect: cut.effect}));
