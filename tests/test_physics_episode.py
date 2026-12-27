@@ -343,6 +343,21 @@ def test_a_later_episode_of_the_same_practice_continues_the_world_and_a_reset_st
     thread3.join(30)
 
 
+def test_reset_rebuilds_the_scene_if_the_closing_edge_changes(thermal, monkeypatch):
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session, steppingRevision=3, worldClockHz=40, retainBaseline=True)
+    for i, (revision, kept) in enumerate([('1', False), ('2', False), ('2', True), ('1', False)]):
+        if i:
+            reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
+                            expectedEpisodeId=reply['branchId'], practiceHistory='selected')
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_CLOSING_EDGE', revision)
+        runner, thread, events, _ = run_native(session, identity, reply, episode=f'closing-{i}')
+        runner.post('stopEpisode')
+        thread.join(30)
+        assert next(e for e in events if e['kind'] == 'started')['keptStart'] is kept
+
+
 def test_ten_resets_restore_the_kept_scene_and_settled_baseline_without_a_rebuild(thermal, monkeypatch):
     """S5: a Reset (stop, ``resetPractice``, a new episode) of the same start keeps the session's native scene and settled
     baseline: no scene build, no settle; the restored world, its baseline bytes and the start hands are those of a rebuild
