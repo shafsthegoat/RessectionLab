@@ -9,7 +9,7 @@ const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' '
   KeyL: ['l', 76], KeyQ: ['q', 81], KeyE: ['e', 69], KeyI: ['i', 73], KeyR: ['r', 82]};
 
 const SESSION_TOOLS = {cusa: 'CUSA / ultrasonic aspirator', brain_retractor: 'Brain retractor', frazier_suction: 'Frazier suction',
-  irrigation: 'Irrigation', micro_scissors: 'Micro scissors', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps', cranial_drill: 'Cranial drill',
+  irrigation: 'Irrigation', micro_scissors: 'Micro scissors', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps', membrane_forceps: 'Membrane forceps', cranial_drill: 'Cranial drill',
   craniotome: 'Craniotome', bone_flap_holder: 'Bone flap holder', dural_scissors: 'Dural scissors', periosteal_elevator: 'Periosteal elevator', scalpel: 'Scalpel'};
 const arrowFor = deg => { const a = ((deg % 360) + 360) % 360; return a < 45 || a >= 315 ? 'ArrowRight' : a < 135 ? 'ArrowUp' : a < 225 ? 'ArrowLeft' : 'ArrowDown'; };
 const sub3 = (a, b) => a.map((v, i) => v - b[i]);
