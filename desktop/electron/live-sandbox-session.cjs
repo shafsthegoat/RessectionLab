@@ -104,7 +104,7 @@ async function sandboxSession(ctx) {
   const grip = {on: false};
   const releaseAll = async (except = []) => { for (const code of [...down]) if (!except.includes(code) && !(grip.on && code === 'KeyG')) await key(code, false).catch(() => {}); };
   const holdKey = async (code, ms) => { await key(code, true); await delay_(ms); await key(code, false); };
-  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
+  const mouse = (type, x, y, buttons = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'left', buttons, clickCount: type === 'mouseMoved' ? 0 : 1});
   const now = () => js('performance.now()');
   const field = () => js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
   const ui = () => js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,baseline:s.dataset.sandboxBaseline,
@@ -2106,7 +2106,7 @@ async function sandboxSession(ctx) {
             // Look across the rim with the same Shift + right drag a user has in Operate mode.
             const {x, y} = await field(), endX = x + 105, endY = y - 55;
             const orbit = (type, x, y, buttons) => send('dispatchMouseEvent',
-              {type, x, y, button: type === 'mouseMoved' ? 'none' : 'right', buttons, modifiers: 8, clickCount: type === 'mouseMoved' ? 0 : 1});
+              {type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'right', buttons, modifiers: 8, clickCount: type === 'mouseMoved' ? 0 : 1});
             await orbit('mousePressed', x, y, 2);
             try { await orbit('mouseMoved', endX, endY, 2); }
             finally { await orbit('mouseReleased', endX, endY, 0); }
