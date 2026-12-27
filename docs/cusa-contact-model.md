@@ -1071,14 +1071,15 @@ and the measurement below. Rotation keeps the rigid angular inflation of revisio
 | sweep tolerance | 1e-7 mm | numerical |
 | bulge under rim pressure | — | UNKNOWN (not modelled) |
 
-**Renderer.** `operativeInstrument.ts` builds the tube only from `slot.cusaTip`. It draws the annular wall as a lathe of
-`[Ri, Ro] x [-L, 0]`, the shaft capsule from `shaft.aLocal`, `shaft.bLocal` and `shaft.radiusMm`, the face at
-`faceLocal` and the axis along `axisLocal`. The drawn metal is therefore the collision metal. Revision 2 is now drawn
+**Renderer.** `operativeInstrument.ts` builds the tube from the scene's assembly (`flatTube`) in a native episode, else
+from `slot.cusaTip`. It draws the annular wall as a lathe of `[Ri, Ro] x [-L, 0]` with its face at `faceLocal` and its axis
+along `axisLocal`, and the shaft from the contact cover, whose capsule the descriptor's `shaft` repeats. The drawn metal
+is therefore the collision metal. Revision 2 is drawn
 as what it collides with: a closed face with a flush darker mouth disc, the exact length from `exactLengthMm` and the
 shaft capsule from the contact cover. The previous drawing was an open 40 mm bore with a recessed lumen disc.
 `operativeInstrument.test.mjs` compares the drawn outer and inner radii, wall thickness, exact length, face plane,
-shaft radius, bore closure and open-bore depth with the descriptor to 1e-6. It does so for both revisions, with two
-face positions, and with axial rays into the bore and onto the rim.
+bore closure and open-bore depth with the descriptor to 1e-6. It does so for both revisions, with axial rays into the
+bore and onto the rim.
 
 **Measured on the generated tumour-core block** (30 substeps of 0.1 s, amplitude 1, aspiration 0.5, axial and 25°
 tilted strokes, Python reference, this Mac on December 10 with a baseline job running):

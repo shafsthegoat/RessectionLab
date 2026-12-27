@@ -26,6 +26,10 @@ export const POSE_SPLIT=512;
 /** POSE layout revision 4 (December 26): under this flag a slot's bytes 8-13 (the unused end of its name) are stiffForceN (half float)
  * and four STOP_BODIES codes: the anatomy met at the tip and along the shaft, then the other instrument met there. */
 export const POSE_STOP=1024;
+/** POSE layout revision 5 (December 26): under this flag a slot's bytes 14-15 are jawOpeningMm (half float), bit 128 of its flags says that the engine
+ * drove the tool this tick, and a 36-byte row for each instrument left in the field follows the slots. */
+export const POSE_INSTRUMENT=2048;
+const LEFT_BYTES=36;
 /** What stops a tool. 'vessel': whether a vein or an artery is UNKNOWN; 'tissue': stiff anatomy without a class of its own (brain outside the computed region,
  * falx); 'placedInstrument': one that holds tissue (a retractor under G or left in the field). 'contactLimit' and 'looseBody' come as the tip's and have no place. */
 export const STOP_BODIES=[null,'bone','dura','foldedDura','foldedScalp','vein','artery','otherInstrument','placedInstrument','contactLimit','vessel','scalp','tissue','looseBody'] as const;
@@ -56,14 +60,20 @@ export interface AcceptedSlotPose {instrument:string;position:[number,number,num
   softReactionN?:number;stopForceN?:number;placedReactionN?:number;
   /** POSE revision 4 (native episode): what the stiff contacts named here push with together, N (null: UNKNOWN), the anatomy they are at the tip and along the
    * shaft, and the other instrument there (null: nothing; absent: a code this page does not know). */
-  stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null}
+  stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null;
+  /** POSE revision 5 (native episode): how far the jaws are open, mm, and whether the engine drove the tool this tick. */
+  jawOpeningMm?:number;driven?:boolean}
+/** An instrument left in the field: no hand holds it, it still collides and holds tissue. `index` is its place in `nativeWorld.assembliesV1`. */
+export interface LeftInstrument {id:number;index:number;jawOpeningMm:number;position:[number,number,number];quaternion:[number,number,number,number]}
 /** The engine's accepted pose of one committed quantum: authoritative, draw at once. */
 export interface AcceptedPose {loopId:string;poseSeq:number;quantum:number;inputSeq:number;stateId:string;simulatedS:number;
   elapsedSeconds:number;lagS:number;committedEpochMs:number;startEpochMs:number;worldTicks:number;status:string|null;operation:string;outcomeClass:string;
   flags:number;slots:Record<string,AcceptedSlotPose>;mainReceivedEpochMs?:number;
   /** Episode POSE (native world, A4): the newest field revision published at or before this tick; 0 when not declared. The viewer installs
    * the POSE only over the geometry of a FIELD at least this revision (docs/episode-stream-contract.md). */
-  geometryRevision?:number}
+  geometryRevision?:number;
+  /** POSE revision 5 (native episode): the instruments left in the field, in the order they were left. */
+  left?:LeftInstrument[]}
 /** Typed bulk fields of a FIELD frame for the viewer (the same values are also in the reconstructed view). */
 export interface FieldArrays {pialRowsChanged?:Uint32Array;pialRows?:Uint32Array;
   // pialRows as float32: element 4r is the vertex index bits, 4r+1..4r+3 the x y z voxel position (same buffer).
@@ -121,7 +131,8 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   if(h.kind!==STREAM_POSE)fail('not a pose frame');
   const p=h.payload,view=new DataView(p.buffer,p.byteOffset,p.byteLength);
   const count=p[47];
-  if(p.byteLength!==POSE_BYTES+count*SLOT_BYTES)fail('pose size');
+  const slotsEnd=POSE_BYTES+count*SLOT_BYTES,carries=!!(view.getUint32(80,true)&POSE_INSTRUMENT);
+  if(carries?p.byteLength<slotsEnd||(p.byteLength-slotsEnd)%LEFT_BYTES!==0:p.byteLength!==slotsEnd)fail('pose size');
   const slots:Record<string,AcceptedSlotPose>={},flags=view.getUint32(80,true),contact=!!(flags&POSE_CONTACT),reaction=!!(flags&POSE_REACTION),split=!!(flags&POSE_SPLIT),stop=!!(flags&POSE_STOP);
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
@@ -133,13 +144,20 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
       ...(split?(()=>{const soft=half(view.getUint16(o+106,true)),stop=half(view.getUint16(o+108,true));
         return {reactionN:stop>0?stop:soft,softReactionN:soft,stopForceN:stop,placedReactionN:half(view.getUint16(o+110,true))};})():{}),
       ...(stop?{stiffForceN:known(half(view.getUint16(o+8,true))),stopTip:STOP_BODIES[p[o+10]],stopShaft:STOP_BODIES[p[o+11]],
-        instrumentTip:STOP_BODIES[p[o+12]],instrumentShaft:STOP_BODIES[p[o+13]]}:{})};
+        instrumentTip:STOP_BODIES[p[o+12]],instrumentShaft:STOP_BODIES[p[o+13]]}:{}),
+      ...(carries?{jawOpeningMm:half(view.getUint16(o+14,true)),driven:!!(bits&128)}:{})};
+  }
+  const left:LeftInstrument[]=[];
+  if(carries)for(let o=slotsEnd;o<p.byteLength;o+=LEFT_BYTES){
+    const f=(k:number)=>view.getFloat32(o+8+4*k,true);
+    left.push({id:view.getUint32(o,true),index:view.getUint16(o+4,true),jawOpeningMm:half(view.getUint16(o+6,true)),
+      position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)]});
   }
   return {loopId:frame.loopId,poseSeq:h.seq,quantum:h.quantum,inputSeq:h.inputSeq,simulatedS:view.getFloat64(0,true),
     elapsedSeconds:view.getFloat64(8,true),lagS:view.getFloat64(16,true),committedEpochMs:view.getFloat64(24,true),
     startEpochMs:view.getFloat64(32,true),worldTicks:view.getUint32(40,true),status:STATUS[p[44]]??null,operation:OPERATION[p[45]]??'other',
     outcomeClass:OUTCOME_CLASSES[p[46]]??'refused-other',stateId:'sha256:'+hex(p.subarray(48,80)),flags,slots,
-    ...(episode?{geometryRevision:view.getUint32(84,true)}:{}),
+    ...(episode?{geometryRevision:view.getUint32(84,true)}:{}),...(carries?{left}:{}),
     ...(frame.mainReceivedEpochMs!==undefined?{mainReceivedEpochMs:frame.mainReceivedEpochMs}:{})};
 }
 
@@ -159,7 +177,7 @@ export const FIELD_PIAL_POSITIONS=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMAT
 export const FIELD_MATERIAL_WALL=6;
 /** Native-world families (physics_episode.py), under their native publication names and row layouts. */
 export const FIELD_FLUID_SPECIES=8,FIELD_WOUNDS=9,FIELD_COAGULATION=10,FIELD_RIGID_BODIES=11,FIELD_DETACHED_CELLS=12,FIELD_TEMPERATURE=13;
-export const FIELD_FLUID_LEDGER=14,FIELD_INJURY=15,FIELD_RELEASED_INSTRUMENTS=16;
+export const FIELD_FLUID_LEDGER=14,FIELD_INJURY=15,FIELD_RELEASED_INSTRUMENTS=16,FIELD_BODY_CELLS=17;
 const RECORD_BYTES=32,DTYPE_U32=3,DTYPE_I32=2,DTYPE_F64=5;
 type Kind='dense'|'keyed';
 type Rows=Uint32Array|Int32Array|Float64Array;
@@ -178,7 +196,8 @@ const SPEC:Record<number,{name:string;kind:Kind;dtype:number;width:number}>={
   [FIELD_TEMPERATURE]:{name:'temperatureV1',kind:'keyed',dtype:DTYPE_F64,width:3},
   [FIELD_FLUID_LEDGER]:{name:'fluidLedgerV1',kind:'keyed',dtype:DTYPE_F64,width:12},
   [FIELD_INJURY]:{name:'injuryV1',kind:'keyed',dtype:DTYPE_U32,width:2},
-  [FIELD_RELEASED_INSTRUMENTS]:{name:'releasedInstrumentsV1',kind:'keyed',dtype:DTYPE_F64,width:5}};
+  [FIELD_RELEASED_INSTRUMENTS]:{name:'releasedInstrumentsV1',kind:'keyed',dtype:DTYPE_F64,width:5},
+  [FIELD_BODY_CELLS]:{name:'bodyCellsV1',kind:'keyed',dtype:DTYPE_U32,width:3}};
 const ITEM:Record<number,number>={[DTYPE_U32]:4,[DTYPE_I32]:4,[DTYPE_F64]:8};
 function typed(dtype:number,n:number):Rows{return dtype===DTYPE_U32?new Uint32Array(n):dtype===DTYPE_I32?new Int32Array(n):new Float64Array(n);}
 function view(dtype:number,buffer:ArrayBuffer):Rows{return dtype===DTYPE_U32?new Uint32Array(buffer):dtype===DTYPE_I32?new Int32Array(buffer):new Float64Array(buffer);}

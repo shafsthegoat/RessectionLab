@@ -41,7 +41,7 @@ export function wetComponents(fluid:Record<string,number>,shape:readonly number[
   return {wet,components:out};
 }
 
-function gaussianBlur(values:Float32Array,size:readonly number[],sigma:number){
+export function gaussianBlur(values:Float32Array,size:readonly number[],sigma:number){
   const radius=Math.max(1,Math.ceil(3*sigma)),kernel=new Float32Array(2*radius+1);let total=0;
   for(let k=-radius;k<=radius;k++){kernel[k+radius]=Math.exp(-k*k/(2*sigma*sigma));total+=kernel[k+radius];}
   for(let k=0;k<kernel.length;k++)kernel[k]/=total;
@@ -74,7 +74,7 @@ function bodyLattice(cells:number[],wet:Map<number,number>,shape:readonly number
 const CUBE_EDGES:[number,number][]=[[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]];
 /** Surface nets of {field > level}: vertices in lattice coordinates, outward-wound triangles, outward normals
  * (minus the field gradient) and the enclosed volume (lattice units). */
-function surfaceNets(l:Lattice,level:number,withNormals:boolean){
+export function surfaceNets(l:Lattice,level:number,withNormals:boolean){
   const {field,size:[sx,sy,sz]}=l,cube=new Int32Array((sx-1)*(sy-1)*(sz-1)).fill(-1);
   const at=(i:number,j:number,k:number)=>field[(i*sy+j)*sz+k];
   const pos:number[]=[],tri:number[]=[],corner=new Float32Array(8);

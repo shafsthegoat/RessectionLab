@@ -12,6 +12,8 @@
 #include <unordered_set>
 
 #include "archive.hpp"
+#include "contact.hpp"
+#include "cutting.hpp"
 #include "grasp.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
@@ -68,7 +70,8 @@ Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
 
 void Attach::set_parameters(const AttachParameters& p) {
     if (p.farSamples < 1 || !(p.farMm > 0.) || p.debrisSamples < 0 || !(p.friction >= 0.) || !std::isfinite(p.friction) ||
-        (p.supportRevision < 1 || p.supportRevision > 3))
+        (p.supportRevision < 1 || p.supportRevision > 3) || p.separationRevision < 1 || p.separationRevision > 3 ||
+        (p.separationRevision > 1 && revision_ < 4))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: parameters");
     params_ = p;
 }
@@ -144,11 +147,109 @@ void Attach::join(World& w, Bond bond, Vec3 pivot) {
 void Attach::before_hands(World& w, double) {
     for (auto& b : bonds_)
         if (!b.body && b.a.retained(w) && b.b.retained(w)) tension(w, b);
+    if (separates()) report_ = {};
     report_.entering = report_.adopted = report_.shared = 0;
     report_.adoptMs = 0.;
+    // What came free since the last tick, and a held piece whose hold has gone, is a body before the tissue is solved: solved
+    // as tissue without support it falls through what is under it for a tick.
+    if (asks_held(w) && checkedValid_ && (!deferred_.empty() || checked_ != w.find<MaterialGrid>()->revision())) check(w);
 }
 
-void Attach::after_families(World& world, double) {
+// The crumb falls straight down from where the tissue carried it to the last open cell above material.
+void Attach::crumble(World& world, const std::vector<CellBits>& bits, std::int32_t group) {
+    const auto& grid = *world.find<MaterialGrid>();
+    Vec3 at;
+    std::int64_t samples = 0;
+    std::map<std::uint16_t, std::int64_t> labels;
+    for (const auto& piece : bits) for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((piece.bits >> sub) & 1u) {
+        at = at + grid.sample_centre(piece.cell, sub);
+        ++labels[grid.label(piece.cell)];
+        ++samples;
+    }
+    at = (1. / samples) * at;
+    if (const auto* soft = world.find<Soft>(); soft && group >= 0) at = soft->deformed(group, {at}).front();
+    const auto cell_at = [&](Vec3 p) -> std::int64_t {
+        const auto v = scene_->to_voxel(p);
+        const std::int64_t i = std::llround(v.x), j = std::llround(v.y), k = std::llround(v.z);
+        const auto& n = scene_->shape();
+        return i < 0 || j < 0 || k < 0 || i >= n[0] || j >= n[1] || k >= n[2] ? -1 : grid.cell_of(i, j, k);
+    };
+    auto cell = cell_at(at);
+    if (cell < 0) cell = bits.front().cell;
+    if (const auto g = world.gravity(); any_nonzero(g)) {
+        const auto& sp = scene_->spacing();
+        const Vec3 step = (.5 * std::min({sp.x, sp.y, sp.z})) * unit(g);
+        for (;;) {
+            at = at + step;
+            const auto next = cell_at(at);
+            if (next < 0 || (next != cell && grid.mask(next) && !grid.owner(next))) break;
+            cell = next;
+        }
+    }
+    auto& there = crumbs_[cell];
+    for (const auto& [label, n] : labels) there[label] += n;
+}
+
+void Attach::draw_crumbs(World& world, double dt) {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& sp = scene_->spacing();
+    const double voxel = std::fabs(sp.x * sp.y * sp.z) / GRID_SAMPLES, half = .5 * std::max({sp.x, sp.y, sp.z});
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& hand = world.hands().hand[slot];
+        const auto& shape = world.tool_shape(slot);
+        const auto* mouth = shape.suctionMouth ? &*shape.suctionMouth : shape.flatTube ? &*shape.flatTube : nullptr;
+        const auto* entry = scene_->instrument(hand.instrument);
+        if (!mouth || !entry || !hand.inserted || crumbs_.empty()) continue;
+        bool driven = hand.active;
+        for (const auto& o : world.pending().outcomes)
+            driven = driven || (o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused");
+        const auto number = [&](const char* key, double fallback) {
+            for (const auto& [name, value] : entry->numbers) if (name == key) return value;
+            return fallback;
+        };
+        double aspiration = number("defaultAspiration", 0.);
+        for (const auto& [name, value] : hand.parameters) if (name == "aspiration") aspiration = value;
+        aspiration = std::clamp(aspiration, 0., 1.);
+        if (!driven || !(aspiration > 0.)) continue;
+        const auto tube = posed(*mouth, world.tool_pose(slot));
+        const Vec3 axis = unit(tube.end - tube.start);
+        const double ahead = tube.innerRadius + number("suctionDrawMm", 0.) * aspiration;
+        std::int64_t room = std::numeric_limits<std::int64_t>::max();
+        if (const double rate = number("aspirationCapacityMm3PerSecond", 0.); rate > 0.) {
+            const auto* cutting = world.find<Cutting>();
+            room = static_cast<std::int64_t>(rate * aspiration * dt / voxel) - (cutting ? cutting->hand(slot).removedSubSamples : 0);
+        }
+        // Half a cell on either side: where in its cell a crumb lies is not known.
+        const auto v = scene_->to_voxel(tube.end);
+        const std::int64_t reach = static_cast<std::int64_t>(std::ceil((ahead + half) / std::min({sp.x, sp.y, sp.z}))) + 1;
+        const std::int64_t c[3]{std::llround(v.x), std::llround(v.y), std::llround(v.z)};
+        const auto& n = scene_->shape();
+        std::vector<std::pair<double, std::int64_t>> near;
+        for (auto i = std::max<std::int64_t>(0, c[0] - reach); i <= std::min(n[0] - 1, c[0] + reach); ++i)
+            for (auto j = std::max<std::int64_t>(0, c[1] - reach); j <= std::min(n[1] - 1, c[1] + reach); ++j)
+                for (auto k = std::max<std::int64_t>(0, c[2] - reach); k <= std::min(n[2] - 1, c[2] + reach); ++k) {
+                    const auto cell = grid.cell_of(i, j, k);
+                    if (!crumbs_.count(cell)) continue;
+                    const Vec3 d = scene_->to_ras({double(i), double(j), double(k)}) - tube.end;
+                    const double z = dot(d, axis);
+                    if (z >= -half && z <= ahead + half && norm(d - z * axis) <= tube.innerRadius + half) near.push_back({norm(d), cell});
+                }
+        std::sort(near.begin(), near.end());
+        for (const auto& [distance, cell] : near) {
+            auto& there = crumbs_.at(cell);
+            for (auto it = there.begin(); it != there.end() && room > 0;) {
+                const auto taken = std::min(room, it->second);
+                aspirated_[it->first] += taken;
+                room -= taken;
+                it->second -= taken;
+                it = it->second ? std::next(it) : there.erase(it);
+            }
+            if (there.empty()) crumbs_.erase(cell);
+        }
+    }
+}
+
+void Attach::after_families(World& world, double dt) {
     auto* rigid = world.find<Rigid>();
     for (auto it = bonds_.begin(); it != bonds_.end();) {
         auto& b = *it;
@@ -170,7 +271,30 @@ void Attach::after_families(World& world, double) {
         }
         it = bonds_.erase(it);
     }
+    separate(world);
     check(world);
+    if (!crumbs_.empty()) draw_crumbs(world, dt);
+}
+
+void Attach::separate(World& world) {
+    report_.parted = 0;
+    auto* soft = world.find<Soft>();
+    auto* grid = world.find<MaterialGrid>();
+    const auto* grasp = world.find<Grasp>();
+    const auto* contact = world.find<Contact>();
+    if (!separates() || !soft || !grid || !grasp || !contact) return;
+    for (int region = 0; region < static_cast<int>(soft->region_count()); ++region) {
+        std::vector<std::int64_t> clamped, others;
+        for (int slot : {LEFT, RIGHT})
+            if (const auto& g = grasp->hand(slot); g.kind == "jaw")
+                for (const auto& p : g.points) if (p.region == region) clamped.push_back(p.cell);
+        if (clamped.empty()) continue;
+        std::sort(clamped.begin(), clamped.end());
+        clamped.erase(std::unique(clamped.begin(), clamped.end()), clamped.end());
+        for (const auto& row : contact->row_sources(region))
+            if (row.placedId || grasp->hand(row.slot).kind != "jaw") others.push_back(row.cell);
+        report_.parted += static_cast<std::int64_t>(grid->part(soft->part_front(region, *grid, clamped, others)));
+    }
 }
 
 void Attach::restored(World& world) {
@@ -328,7 +452,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                             I->nb[f] = other < 0 ? nullptr : &info(other);
                         }
                         O = I->nb[f];
-                        if (!O) continue;
+                        if (!O || (!atStart && (grid.parted(dir > 0 ? I->cell : O->cell) >> axis & 1u))) continue;
                         if (!((O->mask >> s.sub) & 1u)) continue;
                         if (O->same < 0) O->same = group(O->cell, grid) == C.group ? 1 : 0;
                         if (!O->same) {
@@ -381,7 +505,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                 const std::int64_t other = s.cellOffset ? neighbour(cell, axis, s.cellOffset) : cell;
                 if (other < 0) continue;
                 if (other != cell) {
-                    if (restrict && !local->count(other)) continue;
+                    if ((restrict && !local->count(other)) || (!atStart && (grid.parted(dir > 0 ? cell : other) >> axis & 1u))) continue;
                     const auto mask = static_mask(other);
                     if (!((mask >> s.sub) & 1u)) continue;
                     if (!same(other)) {
@@ -402,7 +526,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
 }
 
 void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
-                       const std::optional<Vec3>& displacement) {
+                       const std::optional<Vec3>& displacement, Quat orientation, Vec3 spin) {
     auto* rigid = world.find<Rigid>();
     std::map<std::uint16_t, double> densities;
     Vec3 first{};
@@ -423,14 +547,15 @@ void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const st
     while (rigid->bodies().count(nextId_) || nextId_ >= TOOL_OBSTACLE) nextId_ = nextId_ >= TOOL_OBSTACLE ? 1u << 20 : nextId_ + 1;
     d.body = nextId_++;
     // Rigid's mass integrates the voxel parts; the centre of mass equals the density-weighted sample centroid.
-    rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction);
+    rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction, orientation, spin);
     d.cells = static_cast<std::int64_t>(cells.size());
     d.massKg = rigid->body(d.body).mass;
     ledger_.push_back(d);
 }
 
 void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells,
-                         std::int32_t group_, std::optional<Vec3>& displacement, Vec3& velocity) const {
+                         std::int32_t group_, std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation, Vec3* spin,
+                         const std::vector<Vec3>& gripped) const {
     const auto* soft = world.find<Soft>();
     if (group_ < 0 || !soft) return;
     // The density-weighted centroid of the cells (as make_body computes it) at its deformed position.
@@ -447,6 +572,62 @@ void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vect
     const Vec3 centroid = (1. / total) * first;
     displacement = soft->displacement_at(group_, {centroid})[0];
     velocity = soft->velocity_at(group_, {centroid})[0];
+    if (!orientation) return;
+    // The rotation nearest the deformed piece's: of the best affine fit over its samples. Directions a flat piece does not
+    // fill take the unit map.
+    std::vector<Vec3> rest;
+    for (auto c : cells) {
+        const auto mask = grid.mask(c);
+        for (int s = 0; s < GRID_SAMPLES; ++s) if ((mask >> s) & 1u) rest.push_back(grid.sample_centre(c, s));
+    }
+    auto moved = soft->deformed(group_, rest);
+    Vec3 from, to;
+    const auto mean = [&] {
+        from = to = {};
+        for (std::size_t i = 0; i < rest.size(); ++i) from = from + rest[i], to = to + moved[i];
+        from = (1. / rest.size()) * from;
+        to = (1. / rest.size()) * to;
+    };
+    mean();
+    hex8::M3 cross{}, own{};
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const Vec3 a = moved[i] - to, b = rest[i] - from;
+        const double x[] = {a.x, a.y, a.z}, X[] = {b.x, b.y, b.z};
+        for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) cross[3*r+c] += x[r]*X[c], own[3*r+c] += X[r]*X[c];
+    }
+    const double small = 1e-3 * (own[0] + own[4] + own[8]) + 1e-12;
+    for (int i = 0; i < 3; ++i) cross[4*i] += small, own[4*i] += small;
+    const auto R = hex8::polar(hex8::mul3(cross, hex8::inverse3(own)));
+    // From the largest of the four components, so that a turn of any angle is found.
+    const double a = R[0], b = R[4], c = R[8], squares[] = {a-b-c, b-a-c, c-a-b, a+b+c};
+    const auto k = std::max_element(squares, squares + 4) - squares;
+    const double s = std::sqrt(std::max(0., 1. + squares[k]));
+    const double x = R[7]-R[5], y = R[2]-R[6], z = R[3]-R[1], xy = R[1]+R[3], yz = R[5]+R[7], zx = R[2]+R[6];
+    const Quat four[] = {{s*s, xy, zx, x}, {xy, s*s, yz, y}, {zx, yz, s*s, z}, {x, y, z, s*s}};
+    *orientation = unit(four[k]);
+    if (!gripped.empty()) {
+        rest = gripped;
+        moved = soft->deformed(group_, rest);
+        mean();
+    }
+    displacement = to + rotate(*orientation, centroid - from) - centroid;
+    // The samples' mean velocity and the spin with their angular momentum about the mean.
+    const auto v = soft->velocity_at(group_, rest);
+    velocity = {};
+    for (const auto& u : v) velocity = velocity + (1. / v.size()) * u;
+    Vec3 turning;
+    hex8::M3 spread{};
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const Vec3 r = moved[i] - to;
+        turning = turning + resectionlab::physics::cross(r, v[i]);
+        const double q[] = {r.x, r.y, r.z};
+        for (int m = 0; m < 3; ++m) for (int n = 0; n < 3; ++n) spread[3*m+n] += (m == n ? dot(r, r) : 0.) - q[m]*q[n];
+    }
+    const double floor = 1e-3 * (spread[0] + spread[4] + spread[8]) + 1e-12;
+    for (int m = 0; m < 3; ++m) spread[4*m] += floor;
+    const auto I = hex8::inverse3(spread);
+    *spin = {I[0]*turning.x + I[1]*turning.y + I[2]*turning.z, I[3]*turning.x + I[4]*turning.y + I[5]*turning.z,
+             I[6]*turning.x + I[7]*turning.y + I[8]*turning.z};
 }
 
 bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_t, std::uint64_t>& bits, bool& mobile) {
@@ -511,13 +692,26 @@ bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_
     return done(true);
 }
 
+bool Attach::asks_held(World& world) const {
+    const auto* grasp = world.find<Grasp>();
+    return separates() || (grasp && grasp->grip_revision() >= 2);
+}
+
 void Attach::check(World& world) {
-    auto* grid = world.find<MaterialGrid>();
-    if (!grid) return;
     const double start = now_ms();
-    const auto entry = std::make_tuple(report_.entering, report_.adopted, report_.shared, report_.adoptMs);
-    report_ = AttachReport();
-    std::tie(report_.entering, report_.adopted, report_.shared, report_.adoptMs) = entry;
+    if (!separates()) {
+        const auto entry = std::make_tuple(report_.entering, report_.adopted, report_.shared, report_.adoptMs);
+        report_ = AttachReport();
+        std::tie(report_.entering, report_.adopted, report_.shared, report_.adoptMs) = entry;
+    }
+    // One piece freed can free the next: jaws that went with it hold no other, a cell it took whole leaves a rest.
+    for (int i = 0; sweep(world) && separates() && i < 16; ++i) {}
+    report_.ms += now_ms() - start;
+}
+
+bool Attach::sweep(World& world) {
+    auto* grid = world.find<MaterialGrid>();
+    if (!grid) return false;
     const auto& shape = scene_->shape();
     // --- the cells edited since the last check, and the deferred (held) components ---
     std::vector<std::int64_t> changed;
@@ -528,13 +722,15 @@ void Attach::check(World& world) {
             for (auto cell : grid->emptied()) changed.push_back(cell);
         } else changed = since.cells;
     }
-    changed.insert(changed.end(), deferred_.begin(), deferred_.end());
-    deferred_.clear();
+    const auto waiting = std::exchange(deferred_, {});
+    const bool asks = asks_held(world);
+    if (!asks) changed.insert(changed.end(), waiting.begin(), waiting.end());
+    report_.held = report_.preexisting = 0;
     std::sort(changed.begin(), changed.end());
     changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
     checked_ = grid->revision();
     checkedValid_ = true;
-    if (changed.empty()) return;
+    if (changed.empty() && (!asks || waiting.empty())) return false;
 
     const auto neighbour = [&](std::int64_t cell, int axis, int dir) -> std::int64_t {
         auto ijk = grid->index(cell);
@@ -632,6 +828,10 @@ void Attach::check(World& world) {
                         if (d[0] < lo[0] || d[0] > hi[0] || d[1] < lo[1] || d[1] > hi[1] || d[2] < lo[2] || d[2] > hi[2]) continue;
                         const auto at = index(d[0], d[1], d[2]);
                         if (groups[at] != g0) continue;   // outside the local cells, empty, or another bond group
+                        if (grid->parted_cells()) {
+                            const auto& low = f % 2 ? d : c;
+                            if (grid->parted(grid->cell_of(low[0], low[1], low[2])) >> (f / 2) & 1u) continue;
+                        }
                         const auto entry = out[f] & masks[at] & ~seen[at];
                         if (!entry) continue;
                         seen[at] |= grow(entry, masks[at] & ~seen[at]);
@@ -659,9 +859,78 @@ void Attach::check(World& world) {
     for (const auto& [cell, sub] : starts) ++perGroup[group(cell, *grid)];
     auto* rigid = world.find<Rigid>();
     auto* soft = world.find<Soft>();
+    auto* grasp = world.find<Grasp>();
+    // A held piece that was free the last time is asked about again, whatever has been edited since: its hold may have ended.
+    std::vector<std::pair<std::int64_t, int>> again;
+    if (asks) for (auto cell : waiting) if (grid->valid(cell))
+        for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((static_mask(cell) >> sub) & 1u) again.push_back({cell, sub});
+    starts.insert(starts.begin(), again.begin(), again.end());
     std::unordered_map<std::int64_t, std::uint64_t> seenGlobal;
-    for (const auto& [cell, sub] : starts) {
-        if (perGroup[group(cell, *grid)] < 2) continue;
+    std::vector<Component> pieces;   // separation revision 2: all of them are known before the first becomes a body
+    bool freed = false;
+    const auto detach = [&](const Component& C, std::array<bool, 2> takes) {
+        const bool taken = takes[LEFT] || takes[RIGHT];
+        Detachment d;
+        d.tick = world.clock().ticks;
+        d.group = C.group;
+        d.soft = C.group >= 0;
+        d.samples = C.samples;
+        std::vector<CellBits> debris;
+        std::vector<std::int64_t> cells;
+        if (separates() && std::any_of(C.bits.begin(), C.bits.end(), [&](const auto& b) { return grid->owner(b.first) != 0; })) {
+            freed = true;   // a piece of this sweep took a cell they shared: the next sweep finds what is left of this one
+            return;
+        }
+        if (separates() && (taken || C.samples > params_.debrisSamples)) {
+            // Nothing is given up: a shared cell goes whole to the side that has more of it.
+            d.samples = 0;
+            for (const auto& [c, b] : C.bits) {
+                const auto own = __builtin_popcountll(b), all = __builtin_popcountll(grid->mask(c));
+                if (2 * own < all) continue;
+                cells.push_back(c);
+                d.samples += all;
+            }
+            if (cells.empty()) for (const auto& [c, b] : C.bits) debris.push_back({c, b});   // no cell is mostly its own: crumbs
+        } else if (C.samples <= params_.debrisSamples) {
+            for (const auto& [c, b] : C.bits) debris.push_back({c, b});
+        } else {
+            for (const auto& [c, b] : C.bits) {
+                if ((grid->mask(c) & ~b) == 0) cells.push_back(c);
+                else debris.push_back({c, b});
+            }
+        }
+        bool weighted = !cells.empty() && rigid;
+        for (auto c : cells) weighted = weighted && density_of_label_[grid->label(c)] > 0.;
+        if (!cells.empty() && !weighted) {
+            ++report_.unweighted;
+            return;
+        }
+        freed = true;
+        for (const auto& e : debris) d.debris += __builtin_popcountll(e.bits);
+        if (!debris.empty()) grid->clear_cells(debris);
+        if (!debris.empty() && separates()) crumble(world, debris, C.group);
+        report_.debrisSamples += d.debris;
+        if (cells.empty()) return;
+        std::optional<Vec3> displacement;
+        Quat orientation;
+        Vec3 spin;
+        std::vector<Vec3> gripped;
+        for (int slot : {LEFT, RIGHT}) if (takes[slot])
+            for (const auto& p : grasp->hand(slot).points) if (C.bits.count(p.cell)) gripped.push_back(grid->sample_centre(p.cell, p.sub));
+        if (soft) soft_motion(world, *grid, cells, C.group, displacement, d.velocity, separates() ? &orientation : nullptr, &spin, gripped);
+        make_body(world, *grid, d, cells, displacement, orientation, spin);
+        if (taken) {
+            auto bed = rigid->cells_touched(d.body, .25 * std::min({scene_->spacing().x, scene_->spacing().y, scene_->spacing().z}));
+            bed.erase(std::remove_if(bed.begin(), bed.end(), [&](auto c) { return group(c, *grid) < 0; }), bed.end());
+            grid->lay(d.body, std::move(bed));
+        }
+        if (separates() && grasp) grasp->hand_over(world, d.body, takes);
+        ++report_.freed;
+    };
+    for (std::size_t n = 0; n < starts.size(); ++n) {
+        const auto& [cell, sub] = starts[n];
+        const bool known = n < again.size();
+        if (!known && perGroup[group(cell, *grid)] < 2) continue;
         if ((seenGlobal[cell] >> sub) & 1u) continue;
         // A supported flood stops early, leaving a partly visited component. Its
         // frontier can separate a second seed from the same support. In revision 3
@@ -676,7 +945,7 @@ void Attach::check(World& world) {
         ++report_.floods;
         report_.floodedSamples += C.samples;
         if (C.far || C.tied) continue;
-        {
+        if (!known) {
             // Detached by the edits only if it was attached in the start's material: an island the start already had (a
             // segmentation fleck inside another tissue, a piece the prepared start had separated) stays anatomy.
             std::unordered_map<std::int64_t, std::uint64_t> seenStart;
@@ -695,44 +964,26 @@ void Attach::check(World& world) {
             ++report_.freed;
             continue;
         }
-        if (C.holds) {
+        // Jaws let a free piece go or go with it (Grasp::takers). Suction, a band or a suture keeps it as it is.
+        const bool jaws = separates() && grasp && grasp->grip_revision() >= 2 && !grasp->sucks(C.bits) &&
+            std::none_of(bonds_.begin(), bonds_.end(), [&](const Bond& b) {
+                return !b.body && (C.bits.count(b.a.cell) || C.bits.count(b.b.cell));
+            });
+        if (C.holds && !jaws) {
             ++report_.held;
-            deferred_.push_back(C.bits.begin()->first);
+            if (asks) for (const auto& [id, mask] : C.bits) deferred_.push_back(id);
+            else deferred_.push_back(C.bits.begin()->first);
             continue;
         }
-        // --- a free component ---
-        Detachment d;
-        d.tick = world.clock().ticks;
-        d.group = C.group;
-        d.soft = C.group >= 0;
-        d.samples = C.samples;
-        std::vector<CellBits> debris;
-        std::vector<std::int64_t> cells;
-        if (C.samples <= params_.debrisSamples) {
-            for (const auto& [c, b] : C.bits) debris.push_back({c, b});
-        } else {
-            for (const auto& [c, b] : C.bits) {
-                if ((grid->mask(c) & ~b) == 0) cells.push_back(c);
-                else debris.push_back({c, b});
-            }
-        }
-        bool weighted = !cells.empty() && rigid;
-        for (auto c : cells) weighted = weighted && density_of_label_[grid->label(c)] > 0.;
-        if (!cells.empty() && !weighted) {
-            ++report_.unweighted;
-            continue;
-        }
-        for (const auto& e : debris) d.debris += __builtin_popcountll(e.bits);
-        if (!debris.empty()) grid->clear_cells(debris);
-        report_.debrisSamples += d.debris;
-        if (cells.empty()) continue;
-        std::optional<Vec3> displacement;
-        if (soft) soft_motion(world, *grid, cells, C.group, displacement, d.velocity);
-        make_body(world, *grid, d, cells, displacement);
-        ++report_.freed;
+        if (separates()) pieces.push_back(std::move(C));
+        else detach(C, {});
     }
-    checked_ = grid->revision();   // our own clears and claims separate nothing else
-    report_.ms = now_ms() - start;
+    std::vector<const std::map<std::int64_t, std::uint64_t>*> between;
+    for (const auto& C : pieces) between.push_back(&C.bits);
+    const auto takers = grasp && !pieces.empty() ? grasp->takers(between) : std::array<int, 2>{-1, -1};
+    for (int i = 0; i < static_cast<int>(pieces.size()); ++i) detach(pieces[i], {takers[LEFT] == i, takers[RIGHT] == i});
+    if (!separates() || !freed) checked_ = grid->revision();   // our own clears and claims separate nothing else
+    return freed;
 }
 
 void Attach::publish(World& world, Publication& out, std::uint64_t revision, bool full) {
@@ -762,7 +1013,7 @@ void Attach::publish(World& world, Publication& out, std::uint64_t revision, boo
     published_ = std::move(now);
 }
 
-void Attach::save(Writer& w) const { save_as(w, revision_); }
+void Attach::save(Writer& w) const { save_as(w, version()); }
 
 std::uint32_t Attach::omitted_state(Writer& w) const {
     save_as(w, legacy_);   // called at registration: the state is the empty family's
@@ -787,6 +1038,17 @@ void Attach::save_as(Writer& w, std::uint32_t revision) const {
         w.boolean(d.entered);
     }
     if (revision >= 4) w.u32(params_.supportRevision);
+    if (revision >= 5) {
+        w.u32(params_.separationRevision);
+        w.u64(crumbs_.size());
+        for (const auto& [cell, labels] : crumbs_) {
+            w.i64(cell);
+            w.u64(labels.size());
+            for (const auto& [label, n] : labels) { w.u32(label); w.i64(n); }
+        }
+        w.u64(aspirated_.size());
+        for (const auto& [label, n] : aspirated_) { w.u32(label); w.i64(n); }
+    }
     if (revision >= 3) {
         w.u32(nextBond_); w.u64(bonds_.size());
         for (const auto& b : bonds_) {
@@ -797,8 +1059,8 @@ void Attach::save_as(Writer& w, std::uint32_t revision) const {
 }
 
 void Attach::load(Reader& r, std::uint32_t version) {
-    if (version < 1 || version > 4) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
-    revision_ = std::max(2u, version);
+    if (version < 1 || version > 5) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach version");
+    revision_ = std::clamp(version, 2u, 4u);
     bonds_.clear();
     nextId_ = r.u32();
     deferred_.resize(r.count(8));
@@ -820,6 +1082,23 @@ void Attach::load(Reader& r, std::uint32_t version) {
     params_.supportRevision = version >= 4 ? r.u32() : 1u;
     if (params_.supportRevision < 1 || params_.supportRevision > 3)
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach support revision");
+    params_.separationRevision = version >= 5 ? r.u32() : 1u;
+    if (version >= 5 && params_.separationRevision != 2 && params_.separationRevision != 3)
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach separation revision");
+    crumbs_.clear();
+    aspirated_.clear();
+    if (version >= 5) {
+        const auto amounts = [&](std::map<std::uint16_t, std::int64_t>& out) {
+            for (std::size_t i = r.count(12); i > 0; --i) {
+                const auto label = r.u32();
+                const auto n = r.i64();
+                if (label >= region_of_label_.size() || n <= 0 || !out.emplace(static_cast<std::uint16_t>(label), n).second)
+                    throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: crumb");
+            }
+        };
+        for (std::size_t i = r.count(16); i > 0; --i) amounts(crumbs_[r.i64()]);
+        amounts(aspirated_);
+    }
     if (version >= 3) {
         nextBond_ = r.u32(); bonds_.resize(r.count(80));
         for (auto& b : bonds_) {

@@ -15,11 +15,13 @@ import os
 import re
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from resectionlab import physics_world
+from resectionlab import physics_episode, physics_world
+from resectionlab import surgical_state_stream as stream
 
 if not physics_world.available():
     pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}', allow_module_level=True)
@@ -642,6 +644,92 @@ def test_a_bone_island_cut_free_falls_in_free_flight():
     world.publish(pub, 1, True)
     fields = {f['name']: f for f in pub.take()}
     assert len(fields['detachedCells']['keys']) == 147 and d['body'] in list(fields['rigidBodies']['keys'])
+
+
+def test_a_free_body_is_published_with_its_cells_and_its_place_is_published_empty():
+    """What the page draws a piece from: its cells and masks once (``bodyCellsV1``), and from the same tick nothing where
+    it was (``materialBoundaryV1``), nor over it, where the page draws the tissue's registered surface beside its cells. A
+    prepared start's folded flap (a small owner id) is neither."""
+    world = plate(below='air')
+    world.tick()
+    world.grid.set_owner(2 * 576 + 2 * 24 + 12, 3)
+    start = world.snapshot()
+    pub, fields = native.Publication(), physics_episode.NativeFields()
+
+    def publish(revision, full=False):
+        world.publish(pub, revision, full)
+        return {delta['name']: delta for delta in pub.take() if fields.take(delta) is not None}
+
+    def compare(world):
+        full, held = native.Publication(), physics_episode.NativeFields()
+        world.publish(full, 1, True)
+        for delta in full.take():
+            held.take(delta)
+        for field in (stream.WALL, stream.BODY_CELLS):
+            for have, want in zip(fields.rows[field], held.rows.get(field, fields.rows[field])):
+                assert np.array_equal(have, want), stream.TYPED[field][0]
+
+    assert 'bodyCellsV1' not in publish(1, True)
+    # One corner sample of the island goes first: the piece takes a cut cell along.
+    corner = 9 * 576 + 9 * 24 + 13
+    world.grid.clear(corner, 1)
+    ring(world)
+    assert 'bodyCellsV1' not in publish(2)
+    before = dict(zip(fields.rows[stream.WALL][0].tolist(), fields.rows[stream.WALL][1]))
+    world.tick()
+    (d,) = _detached(world)
+    assert {'bodyCellsV1', 'materialBoundaryV1', 'rigidBodies'} <= set(publish(3))
+    keys, rows = fields.rows[stream.BODY_CELLS]
+    island = [(i * 24 + j) * 24 + k for i in range(9, 16) for j in range(9, 16) for k in range(11, 14)]
+    assert keys.tolist() == island and set(rows[:, 0].tolist()) == {d['body']}
+    masks = rows[:, 1].astype(np.uint64) | rows[:, 2].astype(np.uint64) << np.uint64(32)
+    assert np.array_equal(masks, world.grid.mask(island)) and bin(int(masks[island.index(corner)])).count('1') == 63
+    after = dict(zip(fields.rows[stream.WALL][0].tolist(), fields.rows[stream.WALL][1]))
+    for cell in island:
+        label, low, high = after[cell][:3]
+        assert label & 0xffff == 2 and not label & 1 << 16 and low == high == 0
+        assert label & 1 << 18 or (after[cell][19:].view(np.int8) <= 0).all()
+    # Everything around it is published as before, and the grid still holds the piece's material.
+    assert all(np.array_equal(row, after[cell]) for cell, row in before.items() if cell not in set(island))
+    assert world.grid.removed_sub_samples == 1 + 64 * 32 * 3
+
+    def opened(rows, i, j, k):
+        cell = (i * 24 + j) * 24 + k
+        return any(key < 0 and (-1 - key) % 24 ** 3 == cell and (row[19:].view(np.int8) < 0).all() for key, row in rows.items())
+    for i in range(9, 16):
+        for j in range(9, 16):
+            assert opened(after, i, j, 10) and opened(after, i, j, 14) and opened(after, i, j, 16)
+    assert not opened(before, 12, 12, 14) and not any(opened(after, 4, j, k) for j in range(24) for k in (10, 14))
+    compare(world)
+    again = plate(below='air')
+    again.restore(world.snapshot())
+    compare(again)
+    world.tick()
+    assert not {'bodyCellsV1', 'materialBoundaryV1'} & set(publish(4))
+    # Reset: the piece is gone from the stream and its place is whole.
+    world.restore(start)
+    publish(5)
+    assert not len(fields.rows[stream.BODY_CELLS][0]) and not set(island) & set(fields.rows[stream.WALL][0].tolist())
+    assert not len(fields.rows[stream.WALL][0])
+
+
+def test_the_page_is_told_the_densities_that_place_a_body():
+    """The pose of a body is of its centre of mass, so the page needs the densities as well as the cells."""
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[:12, :, 11:14], labels[12:, :, 11:14] = 2, 4
+    densities = {2: 1000., 4: 2000.}
+    scene = native.Scene(labels, np.eye(4), [{'id': i, 'material': 'bone', 'densityKgPerM3': rho} for i, rho in densities.items()],
+                         [], MATERIAL, None, [0., 0., -G])
+    assert dict(physics_episode._native_world_display(SimpleNamespace(state={}), scene)['labelDensitiesV1']) == densities
+    world = native.World(scene)
+    world.tick()
+    ring(world)
+    world.tick()
+    (d,) = _detached(world)
+    cells = np.array([(i, j, k) for i in range(9, 16) for j in range(9, 16) for k in range(11, 14)])
+    weight = np.where(cells[:, 0] < 12, 1000., 2000.)
+    centre = weight @ cells / weight.sum()
+    assert np.allclose(world.rigid.state(d['body'])['position'], centre, atol=1e-9) and abs(centre[0] - 12.) > .5
 
 
 def test_a_bridged_island_stays_until_the_bridge_is_cleared():

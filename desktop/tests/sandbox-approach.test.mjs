@@ -192,6 +192,11 @@ test('a hand card keeps its name, tool, state, cue, the working space at a resti
   const stopped=handCardModel({slot:'right',tool:'CUSA',inserted:true,active:true,holding:null,progress:null,stopped:'The right hand could not reach the working point.',depth:'2.0 mm above the surface',effect:{text:'x',tone:'none'},selected:false});
   assert.deepEqual(stopped.lines.map(l=>l.kind),['stopped'],'the other hand shows no depth cue');
   assert.equal(handCardModel({slot:'left',tool:'t',inserted:true,active:true,holding:null,progress:null,stopped:null,depth:null,effect:null,selected:true}).state,'Inserted · active');
+  // What the other hand's tool touches is said on its own card; the selected hand says it in its depth line.
+  const both={slot:'left',tool:'Brain retractor',inserted:true,active:false,holding:'Holding tissue · 0.80 N',touching:'Touching estimated vein against the shaft · force unknown',
+    progress:null,stopped:null,depth:'touching estimated vein against the shaft · force unknown',effect:null,selected:false};
+  assert.deepEqual(handCardModel(both).lines.map(l=>l.kind),['holding','touching']);
+  assert.deepEqual(handCardModel({...both,selected:true}).lines.map(l=>l.kind),['holding','depth']);
 });
 test('the working space is offered for any inserted tool at rest and switched off, whether or not it touches',()=>{
   const rest={native:true,inserted:true,active:false,stillMs:restedMs,busy:false,measuring:false};

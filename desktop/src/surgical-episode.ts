@@ -15,7 +15,7 @@
 //   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
 //   (frames drawn while a received FIELD message newer than the drawn geometry waited).
 import {announceHandInput,endsInspectionCommand} from './viewer/inspectionExit.ts';
-import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
+import {applyRecord, decodePose, parseRecord, FIELD_BODY_CELLS, FIELD_MATERIAL_WALL, FIELD_RIGID_BODIES, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
 import {nativeBandEdits,type MaterialBoundaryRow,type MaterialBoundaryView} from './viewer/materialBoundarySurface.ts';
@@ -154,6 +154,12 @@ export class EpisodeFieldConsumer {
       if(after&&after!==current&&rec.field===FIELD_MATERIAL_WALL&&rec.op===RECORD_KEYED)wallRecords.set(after,rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
+    }
+    const bodies=buffers.get(FIELD_BODY_CELLS),poses=buffers.get(FIELD_RIGID_BODIES);
+    if(bodies&&(bodies!==this.buffers.get(FIELD_BODY_CELLS)||poses!==this.buffers.get(FIELD_RIGID_BODIES))){
+      // A free body's cells, the hole they left and its pose are one state. Without the pose none of it is taken.
+      const posed=new Set(poses?.keys?.subarray(0,poses.rows));
+      for(let i=0;i<bodies.rows;i++)if(!posed.has(bodies.data[3*i]))return fail(`free body ${bodies.data[3*i]} without a pose`);
     }
     const changed=[...new Set([...buffers.keys(),...this.buffers.keys()])].filter(field=>buffers.get(field)!==this.buffers.get(field));
     const cortex=message.cortex?{revision:message.cortex.revision,fields:{...held.cortex?.fields,...message.cortex.fields}}:held.cortex;
@@ -1144,10 +1150,11 @@ export function episodeOutcomeText(event:{goal:string;status:string;outcomeClass
 
 // --- the displayed view of an episode -------------------------------------------------------------------------------
 const FIELD_PIAL=1,FIELD_REMOVED=2,FIELD_MOVED=3,FIELD_DEFORMATION=4,FIELD_FLUID=5;
-/** The native world's families (FIELD ids 8 to 16, docs/episode-stream-contract.md): each reaches the view under its
+/** The native world's families (FIELD ids 8 to 17, docs/episode-stream-contract.md): each reaches the view under its
  * native name as `NativeRows` (ascending keys and their rows, a read-only snapshot the renderer may keep). */
 export const nativeFamilyFields=[[8,'fluidSpeciesV1'],[9,'woundsV1'],[10,'coagulationV1'],[11,'rigidBodies'],
-  [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1'],[16,'releasedInstrumentsV1']] as const;
+  [12,'detachedCells'],[13,'temperatureV1'],[14,'fluidLedgerV1'],[15,'injuryV1'],[16,'releasedInstrumentsV1'],
+  [17,'bodyCellsV1']] as const;
 export interface NativeRows {keys:Int32Array;rows:Float64Array|Uint32Array;width:number}
 export const episodeStaleFields={
   materialBoundaryV1:'Cavity wall', cusaV4:'Sub-cell removal', vesselBleedingV1:'Bleeding', fluidBodiesV2:'Fluid bodies',
@@ -1430,10 +1437,11 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
     const parameters=confirmed?.parameters??(instruments?{...instruments.defaults[slot.instrument],
       ...(useStart&&original?.instrument===slot.instrument?original.parameters:{})}:useStart?held.parameters:{});
     slots[name]={...(confirmed??(useStart?held:{grip:[]})),parameters,instrument:slot.instrument,position:[...slot.position],
-      quaternion:[...slot.quaternion],active:slot.active,inserted:slot.inserted};
+      quaternion:[...slot.quaternion],active:slot.active,inserted:slot.inserted,
+      ...(slot.driven===undefined?{}:{jawOpeningMm:slot.jawOpeningMm,driven:slot.driven})};
   }
   const stale=(Object.keys(episodeStaleFields) as EpisodeDisplay['stale']).filter(name=>!(name in fields)&&(name in base||name==='fragments'));
-  return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,
+  return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,...(pose?.left?{leftInstruments:pose.left}:{}),
     stateId:`episode:${episodeId}:${revision}`+(displaySerial===undefined?'':`:${displaySerial}`),
     episodeDisplay:{episodeId,revision,poseRevision:pose?.quantum??null,
       ...(corticalRevision===undefined?{}:{corticalRevision}),

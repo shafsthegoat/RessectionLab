@@ -8,6 +8,7 @@
 #include <exception>
 #include <limits>
 #include <numeric>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
@@ -43,6 +44,7 @@ struct Piece {
     std::int32_t anchor = 0;
     std::int64_t count = 0;
     std::vector<std::uint64_t> bits;
+    std::vector<std::uint8_t> parted;   // the element's parted cell faces (MaterialGrid::parted per cell), empty: none
     std::vector<LabelCount> labels;   // retained samples per label slot, ascending slots
     double stiffness = 1., mu = 0., kappa = 0., massKg = 0., weightKg = 0.;   // weight: buoyant (effective) mass
     std::array<std::int32_t, 8> nodes{};
@@ -184,6 +186,7 @@ struct Soft::Impl {
         std::vector<double> u, v;            // 3 per node
         std::map<std::int64_t, PointLoad> loads;
         std::map<std::int64_t, HoldSpring> holds;
+        std::map<int, HoldLimit> limits;     // derived: of this tick's holds
         std::map<std::int64_t, DirichletRow> dirichlet;
         std::vector<ContactRow> contacts;
         ExposureLedger exposure;
@@ -281,6 +284,7 @@ struct Soft::Impl {
 
 #include "soft_linear.hpp"
 
+#include "soft_slide.hpp"
 #include "soft_step.hpp"
 
 #include "soft_rest.hpp"
@@ -431,7 +435,8 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
 
 // ============================================================================================================ Soft
 
-Soft::Soft(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)), impl_(std::make_unique<Impl>()) {
+Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
+    : scene_(std::move(scene)), grid_(grid), impl_(std::make_unique<Impl>()) {
     const auto* input = scene_->soft();
     if (!input) invalid("the scene has no soft-tissue input");
     impl_->scene = scene_;
@@ -883,6 +888,10 @@ void Soft::set_hold(int region, const HoldSpring& hold) {
     if (!std::isfinite(hold.stiffness) || hold.stiffness < 0.) invalid("hold stiffness");
     if (R.loads.count(hold.id) || R.dirichlet.count(hold.id)) invalid("constraint id in use");
     R.holds[hold.id] = hold;
+}
+
+void Soft::set_hold_limit(int region, int id, const HoldLimit& limit) {
+    region_at(impl_->regions, region).limits[id] = limit;
 }
 
 void Soft::set_dirichlet(int region, const DirichletRow& row) {

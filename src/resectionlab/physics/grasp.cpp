@@ -114,6 +114,13 @@ Outcome* control(World& world, int slot) {
     return nullptr;
 }
 
+std::ptrdiff_t held_in(const Grip& g, const std::map<std::int64_t, std::uint64_t>& bits) {
+    return std::count_if(g.points.begin(), g.points.end(), [&](const auto& p) {
+        const auto it = bits.find(p.cell);
+        return it != bits.end() && ((it->second >> p.sub) & 1u);
+    });
+}
+
 void finish(Hand& hand, Outcome& outcome, const std::string& reason) {
     if (!reason.empty()) {
         outcome.status = "refused";
@@ -121,6 +128,76 @@ void finish(Hand& hand, Outcome& outcome, const std::string& reason) {
     }
     if (hand.goal) hand.goal->finish(outcome.status == "partial" ? GoalStatus::Partial :
         reason.empty() ? GoalStatus::Done : GoalStatus::Refused, outcome.reasonCode);
+}
+
+// The line between two jaws from their roots to their tips (it does not depend on their opening) and the reach of their faces
+// from it, in the tool's frame.
+struct Faces {
+    Vec3 root, run;
+    double radius = 0.;
+    double station(Vec3 x) const { return any_nonzero(run) ? std::clamp(dot(x-root, run)/dot(run, run), 0., 1.) : 1.; }
+    bool cover(Vec3 x, Vec3 axis) const {
+        const auto off = x-(root+station(x)*run);
+        return norm(off-dot(off, axis)*axis) <= radius+1e-9;
+    }
+};
+
+Faces faces_of(const ToolShape& shape) {
+    const ToolPart* jaws[2]{};
+    int n = 0;
+    for (const auto& part : shape.parts) if (tool_flag(part.form) == ToolFlag::Jaw && n < 2) jaws[n++] = &part;
+    if (n < 2) return {};
+    const auto &a = *jaws[0], &b = *jaws[1];
+    const double wide = shape.maxAperture;
+    const Vec3 root = .5*(a.a0+wide*a.a1+b.a0+wide*b.a1), tip = .5*(a.b0+wide*a.b1+b.b0+wide*b.b1);
+    return {root, tip-root, std::min(a.radius, b.radius)};
+}
+
+// The held patch in the tool's frame: its middle, and the mean distance and mean square distance from there across the closing
+// direction.
+struct Patch { Vec3 at; double arm = 0., square = 0.; };
+
+Patch patch_of(const Grip& g) {
+    Patch out;
+    if (g.points.empty()) return out;
+    const double part = 1./g.points.size();
+    for (const auto& p : g.points) out.at = out.at + part*g.at(p);
+    for (const auto& p : g.points) {
+        const auto r = g.at(p)-out.at;
+        const auto across = r-dot(r, g.axis)*g.axis;
+        out.arm += part*norm(across);
+        out.square += part*dot(across, across);
+    }
+    return out;
+}
+
+// What the jaws can pass on. Along the closing direction: their clamping force. Across it: friction on it, of one face alone, for
+// a pull along the closing direction can unload the other, and no more than shears the material as far as the faces ``reach``:
+// beyond that it is not between them. About it: the friction couple of an even pressure, less what the
+// shear of the last step uses (the friction limit surface as an ellipse, Howe and Cutkosky 1996). Tilting: the pressure moved
+// to the mean radius of the patch.
+HoldLimit limit_of(const Grip& g, const Patch& patch, double reach) {
+    const double shear = std::min(g.friction*g.clamp, g.stiffness*reach), used = shear > 0. ? std::min(1., g.tangential/shear) : 1.;
+    HoldLimit out;
+    out.axis = g.axis;
+    out.along = g.clamp;
+    out.across = shear;
+    out.twist = shear*patch.arm*std::sqrt(1.-used*used);
+    out.tilt = g.clamp*patch.arm;
+    return out;
+}
+
+void write_point(Writer& w, const GripPoint& p) {
+    w.i64(p.cell); w.u32(p.sub); w.i64(p.region); w.vec3(p.local);
+}
+
+GripPoint read_point(Reader& r, const Scene& scene) {
+    GripPoint p;
+    p.cell = r.i64(); p.sub = static_cast<int>(r.u32()); p.region = static_cast<int>(r.i64()); p.local = r.vec3();
+    if (p.cell < 0 || static_cast<std::size_t>(p.cell) >= scene.labels().size() || p.sub < 0 || p.sub >= GRID_SAMPLES ||
+        p.region < -2 || (p.region >= 0 && (!scene.soft() || static_cast<std::size_t>(p.region) >= scene.soft()->regions.size())))
+        throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grip point");
+    return p;
 }
 
 }  // namespace
@@ -231,7 +308,7 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
 
     // The swept gap between the two facing tip discs, never the shaft or a predeclared grip site.
     const double aperture = std::clamp(h.aperture(shape), shape.minAperture, shape.maxAperture);
-    if (aperture > shape.minAperture && aperture >= previous) return "JAWS_NOT_CLOSING";
+    if ((whole_jaw() || aperture > shape.minAperture) && aperture >= previous) return "JAWS_NOT_CLOSING";
     const double opened = std::clamp(previous, aperture, shape.maxAperture);
     const auto a = jaws[0]->b0 + opened*jaws[0]->b1, b = jaws[1]->b0 + opened*jaws[1]->b1;
     const double radius = std::min(jaws[0]->radius, jaws[1]->radius);
@@ -240,10 +317,19 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     const Vec3 axis = unit(direction), mid = .5*(a+b), centre = global(pose, mid);
     const double half = std::max(radius, .5*norm(b-a));
     const double reach = std::hypot(half, radius);
+    // Revision 2: the gap between the jaws at every station from their roots to their tips, as closing_load sees it.
+    const bool whole = whole_jaw(), pinch = whole && number(scene_.instrument(h.instrument)->numbers, "apertureRevision", 1.) != 2.;
+    const auto ar = jaws[0]->a0 + opened*jaws[0]->a1, br = jaws[1]->a0 + opened*jaws[1]->a1;
+    const Vec3 root = whole ? .5*(ar+br) : mid, run = mid-root, middle = .5*(root+mid);
+    const double searched = whole ? std::hypot(std::max(half, .5*norm(br-ar)), radius)+.5*norm(run) : reach;
+    const Faces along{root, run, radius};
     auto between = [&](Vec3 p) {
-        const Vec3 x = local(pose, p)-mid;
+        const Vec3 l = local(pose, p);
+        const double t = whole ? along.station(l) : 1.;
+        const double gap = whole ? std::max(radius, .5*norm((1.-t)*(br-ar)+t*(b-a))) : half;
+        const Vec3 x = whole ? l-(root+t*run) : l-mid;
         const double d = dot(x, axis);
-        return std::fabs(d) <= half && norm(x-d*axis) <= radius;
+        return std::fabs(d) <= gap && norm(x-d*axis) <= radius;
     };
     Grip g;
     g.instrument = h.instrument;
@@ -257,21 +343,13 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     double lo = half, hi = -half;
     auto add = [&](const Sample& s) {
         const Vec3 x = local(pose, s.position);
-        lo = std::min(lo, dot(x-mid, axis));
-        hi = std::max(hi, dot(x-mid, axis));
-        const auto& table = world.scene().label_table();
-        const auto label = grid.label(s.cell);
-        const auto it = std::lower_bound(table.begin(), table.end(), label,
-            [](const LabelEntry& entry, int key){ return entry.label < key; });
-        const double mu = number(it->properties, "gripFriction", .5);
-        if (g.points.empty() || mu < g.friction) {
-            g.material = it->material;
-            g.friction = mu;
-        }
+        const Vec3 line = whole ? root+along.station(x)*run : mid;
+        lo = std::min(lo, dot(x-line, axis));
+        hi = std::max(hi, dot(x-line, axis));
         g.points.push_back({s.cell, s.sub, s.region, x});
     };
     for (const auto& [id, body] : rigid.bodies()) {
-        if (norm(body.pose.position-centre) > body.radius+reach) continue;
+        if (norm(body.pose.position-centre) > body.radius+std::max(reach, searched)+norm(run)) continue;
         if (!body.instrument.empty()) {
             // A released assembly has no grid cells. Intersect the jaw sweep with
             // each cylindrical shank, including the two spherical end caps.
@@ -304,6 +382,10 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
                 if (between(p)) add({cell, sub, -1, p});
             }
         if (g.points.empty()) continue;
+        if (pinch) {
+            press(world, slot, g, aperture);
+            if (g.points.empty()) { g.beside.clear(); continue; }
+        }
         if (rigid.linked(id)) return "BODY_ATTACHED";
         if (body.motion != Motion::Dynamic) return "BODY_NOT_FREE";
         g.body = id;
@@ -311,15 +393,31 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
         break;
     }
     if (!g.body && bodiesOnly) return "NO_MATERIAL_BETWEEN_JAWS";
-    if (!g.body) for (const auto& sample : candidates(world, centre, reach))
+    if (!g.body && pinch && !grips_[slot].beside.empty()) {
+        // The jaws are closing on this tissue. They push it before they hold it: its thickness is the one it had between them open.
+        g.beside = grips_[slot].beside;
+        g.beside.erase(std::remove_if(g.beside.begin(), g.beside.end(), [&](const auto& p) {
+            return !grid.occupied(p.cell, p.sub) || grid.owner(p.cell); }), g.beside.end());
+    } else if (!g.body) for (const auto& sample : candidates(world, whole ? global(pose, middle) : centre, searched))
         if (between(sample.position)) add(sample);
-    if (g.points.empty()) return "NO_MATERIAL_BETWEEN_JAWS";
+    if (!g.body && pinch) press(world, slot, g, aperture);
+    if (g.points.empty()) {
+        if (pinch && closing_[slot]) grips_[slot].beside = std::move(g.beside);
+        return "NO_MATERIAL_BETWEEN_JAWS";
+    }
+    weakest(g, grid);
     const auto sp = world.scene().spacing();
     const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N;
+    if (pinch) {
+        g.asked = closing_[slot] ? asked_[slot] : aperture;
+        set_aperture(world.hands().hand[slot], g.thickness);
+        grips_[slot] = std::move(g);
+        return {};
+    }
     g.thickness = hi-lo+ds;
     // With pressure admission the hand reports centre-line distance.
     // Compare the two inside faces, then retain that same seated distance.
-    const bool seated = !g.body && number(params,"apertureRevision",1.) == 2.;
+    const bool seated = admitted(g);
     if (seated) g.thickness += jaws[0]->radius+jaws[1]->radius;
     const auto cups = number(params,"cupSeatRevision",1.);
     const bool centred = lo <= .5*ds && hi >= -.5*ds;
@@ -363,8 +461,8 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
             return "NO_MATERIAL_BETWEEN_JAWS";
         set_aperture(world.hands().hand[slot],g.thickness);
     }
-    if (g.body) rigid.set_gripped(g.body, true);
-    else if (const auto* soft = world.find<Soft>(); !seated && soft && soft->free_soft()) {
+    if (g.body) { if (!whole) rigid.set_gripped(g.body, true); }
+    else if (const auto* soft = world.find<Soft>(); !whole && !seated && soft && soft->free_soft()) {
         // Aperture drives jaw centre lines. Stop their inside faces at the
         // measured patch, without exceeding the sweep that captured it.
         const auto slope = dot(jaws[1]->b1-jaws[0]->b1,axis);
@@ -386,7 +484,10 @@ void Grasp::release(World& world, int slot, const std::string& reason, const cha
                                                         reason.empty() ? ending : reason});
     if (g.body) {
         auto& rigid = *world.find<Rigid>();
-        if (rigid.bodies().count(g.body)) rigid.set_gripped(g.body, false);
+        if (rigid.bodies().count(g.body)) {
+            rigid.set_gripped(g.body, false);
+            if (revision_ >= 6 && rigid.body(g.body).instrument.empty()) leaving_[slot].push_back(g.body);
+        }
     }
     for (std::size_t i = 0; i < g.points.size(); ++i)
         if (g.points[i].region >= 0) world.find<Soft>()->remove(g.points[i].region, spring(slot, i));
@@ -395,6 +496,253 @@ void Grasp::release(World& world, int slot, const std::string& reason, const cha
     g.kind.clear();
     g.reason = reason;
     if (reason.empty()) g = {};
+}
+
+void Grasp::set_grip_revision(std::uint32_t revision) {
+    if (revision < 1 || revision > 2) throw std::invalid_argument("PHYSICS_GRASP_INVALID: grip revision");
+    if (grip_revision() == revision) return;
+    for (int slot : {LEFT, RIGHT}) if (grips_[slot].holding() || opened_[slot] > 0. || !leaving_[slot].empty())
+        throw std::invalid_argument("PHYSICS_GRASP_INVALID: a hand holds, closes or still stands in what it let go");
+    revision_ = revision == 2 ? 7 : 5;
+}
+
+bool Grasp::sucks(const std::map<std::int64_t, std::uint64_t>& bits) const {
+    return std::any_of(grips_.begin(), grips_.end(), [&](const Grip& g) { return g.kind != "jaw" && held_in(g, bits); });
+}
+
+std::array<int, 2> Grasp::takers(const std::vector<const std::map<std::int64_t, std::uint64_t>*>& pieces) const {
+    std::array<int, 2> out{-1, -1};
+    for (int slot : {LEFT, RIGHT}) {
+        const auto& g = grips_[slot];
+        if (g.kind != "jaw" || g.body) continue;
+        auto rest = static_cast<std::ptrdiff_t>(g.points.size()), most = std::ptrdiff_t(0);
+        for (std::size_t i = 0; i < pieces.size(); ++i) {
+            const auto n = held_in(g, *pieces[i]);
+            rest -= n;
+            if (n > most) most = n, out[slot] = static_cast<int>(i);
+        }
+        if (most < rest) out[slot] = -1;
+    }
+    return out;
+}
+
+double Grasp::closing_speed(const std::string& instrument) const {
+    return number(scene_.instrument(instrument)->numbers, "jawClosingSpeedMmPerSecond", 20.);
+}
+
+double Grasp::clamp(World& world, int slot) const {
+    const auto& h = world.hands().hand[slot];
+    const double cap = number(scene_.instrument(h.instrument)->numbers, "gripForceCapN", 1.);
+    return std::min(cap, number(h.parameters, "gripForceN", cap));
+}
+
+// The jaws close to the opening ``next``, or until what stands between them bears their force. At each station from their roots
+// to their tips they push the air out (a gap of two sample spacings) and then press the material together, an incompressible
+// one-term Ogden block between two plates with the shear modulus E/3 of its soft region (grasp.hpp has the source of the
+// exponent). What no soft region holds does not give way. What both jaws press is held, the rest waits ``beside``.
+// Pulled across the closing direction, such a block under the force F shears between the faces that hold it: from its
+// middle to them 4 F l^2/(H (1-l^3)) N/mm, l its thickness over the free one H (small shear on a large strain, any
+// isotropic incompressible material). That is the patch's stiffness.
+void Grasp::press(World& world, int slot, Grip& g, double next) const {
+    struct Station {
+        double slope, base, line;                        // the gap between the faces is slope*opening+base, its middle at line
+        std::vector<std::pair<double, int>> points;      // where along the closing direction, which
+        std::vector<double> stacked;                     // the same without the air
+        double solid = 0., soft = 0., shear = 0., face = 0.;   // mm, deformable share, Pa, mm2
+        double gap(double opening) const { return slope*opening+base; }
+        double thinned(double opening) const { return (gap(opening)-(1.-soft)*solid)/(soft*solid); }
+    };
+    const auto& shape = world.tool_shape(slot);
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto* scene = scene_.soft();
+    const ToolPart* jaws[2]{};
+    int n = 0;
+    for (const auto& part : shape.parts) if (tool_flag(part.form) == ToolFlag::Jaw && n < 2) jaws[n++] = &part;
+    const auto &a = *jaws[0], &b = *jaws[1];
+    const auto faces = faces_of(shape);
+    const auto sp = scene_.spacing();
+    const double ds = std::min({sp.x,sp.y,sp.z})/GRID_N, volume = std::fabs(sp.x*sp.y*sp.z)/GRID_SAMPLES;
+    const int last = std::max(1, int(std::lround(norm(faces.run)/(2.*ds))));
+    std::vector<Station> stations(last+1);
+    for (int i = 0; i <= last; ++i) {
+        const double t = double(i)/last;
+        stations[i].slope = dot((1.-t)*(b.a1-a.a1)+t*(b.b1-a.b1), g.axis);
+        stations[i].base = dot((1.-t)*(b.a0-a.a0)+t*(b.b0-a.b0), g.axis)-a.radius-b.radius;
+        stations[i].line = dot(faces.root+t*faces.run, g.axis);
+    }
+    const auto held = std::exchange(g.points, {});
+    auto all = held;
+    all.insert(all.end(), g.beside.begin(), g.beside.end());
+    g.beside.clear();
+    std::sort(all.begin(), all.end(), [](const auto& p, const auto& q) { return std::tie(p.cell, p.sub) < std::tie(q.cell, q.sub); });
+    for (std::size_t i = 0; i < all.size(); ++i)
+        stations[std::lround(faces.station(all[i].local)*last)].points.emplace_back(dot(all[i].local, g.axis), int(i));
+    for (auto& s : stations) if (!s.points.empty()) {
+        std::sort(s.points.begin(), s.points.end());
+        for (std::size_t i = 0; i < s.points.size(); ++i) {
+            const double step = i ? s.points[i].first-s.points[i-1].first : 0.;
+            s.stacked.push_back(i ? s.stacked.back()+(step > 2.*ds ? ds : step) : .5*ds);
+            const auto label = grid.label(all[s.points[i].second].cell);
+            if (scene) for (const auto& r : scene->regions) {
+                const auto it = std::lower_bound(r.labels.begin(), r.labels.end(), label);
+                if (it == r.labels.end() || *it != label) continue;
+                s.shear += r.youngPa[it-r.labels.begin()]/3.;
+                s.soft += 1.;
+                break;
+            }
+        }
+        if (s.soft > 0.) s.shear /= s.soft;
+        s.soft /= s.points.size();
+        s.solid = s.stacked.back()+.5*ds;
+        s.face = s.points.size()*volume/s.solid;
+    }
+    const auto block = [](const Station& s, double thin) {
+        constexpr double alpha = -19.;
+        return 1e-6*s.face*s.shear*(2./alpha)*(std::pow(thin, -.5*alpha-1.)-std::pow(thin, alpha-1.));
+    };
+    const auto bears = [&](double opening) {
+        double force = 0.;
+        for (const auto& s : stations) if (s.gap(opening) < s.solid) {
+            const double thin = s.soft > 0. ? s.thinned(opening) : 0.;
+            if (thin < .01) return HUGE_VAL;
+            force += block(s, thin);
+        }
+        return force;
+    };
+    const double force = clamp(world, slot);
+    g.thickness = next;
+    g.bears = std::max(1e-12, bears(next));
+    if (g.bears > force) {
+        double least = next, most = shape.maxAperture;
+        for (int i = 0; i < 50; ++i) {
+            const double middle = .5*(least+most);
+            (bears(middle) > force ? least : most) = middle;
+        }
+        g.thickness = most;
+        g.bears = force;
+    }
+    std::vector<char> pressed(all.size(), 0);
+    g.stiffness = 0.;
+    for (const auto& s : stations) {
+        const double gap = s.gap(g.thickness);
+        const bool both = s.slope > 0. && gap < s.solid+1e-6;
+        if (both && s.soft > 0.) {
+            const double thin = std::min(s.thinned(g.thickness), 1.-1e-6);
+            g.stiffness += 4.*block(s, thin)*thin*thin/(s.soft*s.solid*(1.-thin*thin*thin));
+        } else if (both) g.stiffness += coupling_of(scene_.instrument(g.instrument)).stiffness;
+        for (std::size_t i = 0; i < s.points.size(); ++i) {
+            const auto [at, which] = s.points[i];
+            pressed[which] = both;
+            all[which].shift = both ? s.line+gap*(s.stacked[i]/s.solid-.5)-at : 0.;
+        }
+    }
+    for (std::size_t i = 0; i < all.size(); ++i) (pressed[i] && all[i].region != -2 ? g.points : g.beside).push_back(all[i]);
+    // The springs are numbered by the points: only a patch that is another one gets new ones.
+    if (held.size() != g.points.size() || !std::equal(held.begin(), held.end(), g.points.begin(), [](const auto& p, const auto& q) {
+            return p.cell == q.cell && p.sub == q.sub && p.region == q.region; }))
+        for (std::size_t i = 0; i < held.size(); ++i)
+            if (held[i].region >= 0) world.find<Soft>()->remove(held[i].region, spring(slot, i));
+}
+
+// The weakest interface between the jaws names the material and sets the friction.
+void Grasp::weakest(Grip& g, const MaterialGrid& grid) const {
+    const auto& table = scene_.label_table();
+    g.friction = std::numeric_limits<double>::infinity();
+    for (const auto& p : g.points) {
+        const auto it = std::lower_bound(table.begin(), table.end(), grid.label(p.cell),
+            [](const LabelEntry& entry, int key){ return entry.label < key; });
+        const double mu = number(it->properties, "gripFriction", .5);
+        if (!(mu < g.friction)) continue;
+        g.material = it->material;
+        g.friction = mu;
+    }
+}
+
+// The samples that are not ``ours`` leave the grip. The jaws are on the patch that is left within the tick.
+void Grasp::keep(World& world, int slot, const std::function<bool(const GripPoint&)>& ours) {
+    auto& g = grips_[slot];
+    for (std::size_t i = 0; i < g.points.size(); ++i)
+        if (g.points[i].region >= 0) world.find<Soft>()->remove(g.points[i].region, spring(slot, i));
+    for (auto* points : {&g.points, &g.beside})
+        points->erase(std::remove_if(points->begin(), points->end(), [&](const auto& p) { return !ours(p); }), points->end());
+    if (pinches(g) && !(g.points.empty() && g.beside.empty())) {
+        press(world, slot, g, g.asked);
+        set_aperture(world.hands().hand[slot], g.thickness);
+    }
+    if (!g.points.empty()) weakest(g, *world.find<MaterialGrid>());
+}
+
+// The jaws go ``back`` on a body or on fixed anatomy (RAS mm) and turn on it about ``at`` (rad).
+void Grasp::slide(World& world, int slot, Vec3 back, Vec3 turn, Vec3 at) {
+    auto& g = grips_[slot];
+    if (!any_nonzero(back) && !any_nonzero(turn)) return;
+    const auto pose = world.tool_pose(slot);
+    const auto to = inverse(unit(pose.quaternion));
+    const auto by = rotate(to, back), about = local(pose, at);
+    const auto angle = rotate(to, turn);
+    const auto turned = any_nonzero(angle) ? unit(Quat{-.5*angle.x, -.5*angle.y, -.5*angle.z, 1.}) : Quat{};
+    const auto moved = [&](Vec3 x) { return about+rotate(turned, x-about)-by; };
+    for (auto* points : {&g.points, &g.beside}) for (auto& p : *points) if (p.region < 0) p.local = moved(p.local);
+    if (g.body) g.relative = {moved(g.relative.position), unit(qmul(turned, g.relative.quaternion))};
+    g.slid = norm(back);
+    faces(world, slot);
+}
+
+// Out of the jaws' faces a sample is no longer held.
+void Grasp::faces(World& world, int slot) {
+    const auto& g = grips_[slot];
+    const auto jaws = faces_of(world.tool_shape(slot));
+    const auto ours = [&](const GripPoint& p) { return jaws.cover(p.local, g.axis); };
+    if (!std::all_of(g.points.begin(), g.points.end(), ours)) keep(world, slot, ours);
+}
+
+// A piece has come free. The jaws go with it (``takes``) or let it go. Of the others that lie between them with it they keep the
+// samples: that stack holds them apart until it has come apart.
+void Grasp::hand_over(World& world, std::uint32_t id, std::array<bool, 2> takes) {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& body = world.find<Rigid>()->body(id);
+    const auto origin = body_origin(body, grid);
+    for (int slot : {LEFT, RIGHT}) {
+        auto& g = grips_[slot];
+        const auto its = [&](const GripPoint& p) { return grid.owner(p.cell) == id && grid.occupied(p.cell, p.sub); };
+        if (g.kind != "jaw" || (std::none_of(g.points.begin(), g.points.end(), its) && std::none_of(g.beside.begin(), g.beside.end(), its))) continue;
+        const auto pose = world.tool_pose(slot);
+        for (std::size_t i = 0; i < g.points.size(); ++i)
+            if (g.points[i].region >= 0) world.find<Soft>()->remove(g.points[i].region, spring(slot, i));
+        for (auto* points : {&g.points, &g.beside}) for (auto& p : *points) if (its(p))
+            p = {p.cell, p.sub, takes[slot] ? -1 : -2, local(pose, global(body.pose, grid.sample_centre(p.cell, p.sub)-origin))};
+        if (takes[slot]) {
+            g.body = id;
+            g.relative = {local(pose, body.pose.position), qmul(inverse(unit(pose.quaternion)), body.pose.quaternion)};
+            g.strain = g.tearLimit = 0.;
+        } else leaving_[slot].push_back(id);
+        if (pinches(g)) {
+            const auto others = std::stable_partition(g.points.begin(), g.points.end(), [](const auto& p) { return p.region != -2; });
+            g.beside.insert(g.beside.end(), others, g.points.end());
+            g.points.erase(others, g.points.end());
+        }
+        keep(world, slot, [&](const auto& p) { return p.region == -2 ? pinches(g) : grid.owner(p.cell) == g.body; });
+    }
+}
+
+// The other pieces between the jaws where they are now. False: some have left, and the jaws close on the rest.
+bool Grasp::stacked(World& world, int slot, Grip& g) const {
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& bodies = world.find<Rigid>()->bodies();
+    const auto jaws = faces_of(world.tool_shape(slot));
+    const auto pose = world.tool_pose(slot);
+    std::map<std::uint32_t, Vec3> origin;
+    const auto before = g.beside.size();
+    g.beside.erase(std::remove_if(g.beside.begin(), g.beside.end(), [&](auto& p) {
+        if (p.region != -2) return false;
+        const auto body = bodies.find(grid.owner(p.cell));
+        if (body == bodies.end() || !grid.occupied(p.cell, p.sub)) return true;
+        const auto at = origin.try_emplace(body->first);
+        if (at.second) at.first->second = body_origin(body->second, grid);
+        p.local = local(pose, global(body->second.pose, grid.sample_centre(p.cell, p.sub)-at.first->second));
+        return !jaws.cover(p.local, g.axis);
+    }), g.beside.end());
+    return g.beside.size() == before;
 }
 
 // When a free body can stop a hand, the one-way rigid step runs before
@@ -416,7 +764,12 @@ void Grasp::prepare_carry(World& world, double dt) {
     }
 }
 
+bool Grasp::admitted(const Grip& g) const {
+    return !g.body && number(scene_.instrument(g.instrument)->numbers,"apertureRevision",1.) == 2.;
+}
+
 bool Grasp::seat_jaws(World& world, int slot) {
+    if (!whole_jaw() && !world.find<Soft>()->free_soft()) return false;
     const auto* o = control(world,slot);
     auto& h = world.hands().hand[slot];
     if (!o || !h.inserted || (o->operation != "grasp" && o->operation != "apply")) return false;
@@ -427,11 +780,12 @@ bool Grasp::seat_jaws(World& world, int slot) {
     const auto& g = grips_[slot];
     const auto& soft = *world.find<Soft>();
     if (!g.holding()) {
-        for (int r=0; r<int(soft.region_count()); ++r) if (soft.has_mobile(r)) {
+        if (whole_jaw()) close(world,slot,previous_[slot]);
+        else for (int r=0; r<int(soft.region_count()); ++r) if (soft.has_mobile(r)) {
             close(world,slot,previous_[slot]);
             break;
         }
-    } else if (g.kind == "jaw" && !g.body && !g.points.empty()) {
+    } else if (!whole_jaw() && g.kind == "jaw" && !g.body && !g.points.empty()) {
         const auto& p = g.points.front();
         if (p.region >= 0 && soft.mobile_component(p.region,world.find<MaterialGrid>()->sample_centre(p.cell,p.sub)) >= 0)
             set_aperture(h,g.thickness);
@@ -443,10 +797,16 @@ void Grasp::constrain(World& world, int slot, double dt) {
     auto& g = grips_[slot];
     const auto pose = world.tool_pose(slot);
     const auto& grid = *world.find<MaterialGrid>();
-    g.reaction = {};
-    for (const auto& p : g.points) if (!grid.occupied(p.cell, p.sub) || grid.owner(p.cell) != g.body) {
-        release(world, slot, "GRIPPED_MATERIAL_LOST");
-        return;
+    g.reaction = g.demand = g.moment = {};
+    g.slid = 0.;
+    const auto ours = [&](const GripPoint& p) { return grid.occupied(p.cell, p.sub) && (grid.owner(p.cell) == g.body || p.region == -2); };
+    if (!std::all_of(g.points.begin(), g.points.end(), ours) || (g.points.empty() && !g.beside.empty())) {
+        const bool parts = whole_jaw() && g.kind == "jaw";
+        if (parts) keep(world, slot, ours);
+        if (!parts || g.points.empty()) {
+            release(world, slot, "GRIPPED_MATERIAL_LOST");
+            return;
+        }
     }
     if (g.body) {
         auto& rigid = *world.find<Rigid>();
@@ -455,17 +815,52 @@ void Grasp::constrain(World& world, int slot, double dt) {
         if (!g.points.empty() && number(scene_.instrument(g.instrument)->numbers,"cupSeatRevision",1.) >= 2.)
             set_aperture(world.hands().hand[slot],g.thickness);
         const Pose target{global(pose, g.relative.position), unit(qmul(pose.quaternion, g.relative.quaternion))};
+        if (revision_ >= 6 && b.instrument.empty()) {
+            const auto patch = patch_of(g);
+            Pose held = g.relative;                      // the jaws bring the piece to the middle between them
+            for (const auto& p : g.points) held.position = held.position+(p.shift/g.points.size())*g.axis;
+            GripDrive drive;
+            drive.relative = held;
+            drive.at = patch.at;
+            drive.axis = g.axis;
+            drive.stiffness = g.stiffness;
+            drive.torsion = g.stiffness*patch.square;
+            const auto limit = limit_of(g, patch, faces_of(world.tool_shape(slot)).radius);
+            drive.force = {limit.along, limit.across};
+            drive.torque = {limit.twist, limit.tilt};
+            rigid.drive(g.body, slot, drive);
+            return;
+        }
         const Vec3 velocity = (1./dt)*(target.position-b.pose.position);
         g.reaction = b.force + b.mass*(world.gravity() - (.001/dt)*(velocity-b.velocity));
         rigid.target(g.body, target);
         return;
     }
     const double stiffness = g.stiffness / g.points.size();
+    // Jaws pass on no more than their limits. Each region solves its own part of the patch and gets that part of them. Fixed
+    // anatomy does not move: there the springs are cut here.
+    const bool limited = whole_jaw() && g.kind == "jaw";
+    if (limited) {
+        const auto patch = patch_of(g);
+        const auto whole = limit_of(g, patch, faces_of(world.tool_shape(slot)).radius);
+        std::map<int, std::size_t> share;
+        for (const auto& p : g.points) ++share[p.region];
+        for (const auto& [region, n] : share) {
+            const double part = double(n)/g.points.size();
+            const HoldLimit limit{rotate(unit(pose.quaternion), g.axis), part*whole.along, part*whole.across, part*whole.twist, part*whole.tilt};
+            if (region >= 0) { world.find<Soft>()->set_hold_limit(region, slot, limit); continue; }
+            Vec3 asked;
+            for (const auto& p : g.points) if (p.region < 0) asked = asked + stiffness*(global(pose, g.at(p))-grid.sample_centre(p.cell, p.sub));
+            const auto borne = GripLimit{limit.along, limit.across}.cut(asked, limit.axis, 1.);
+            g.demand = g.demand-asked;
+            if (any_nonzero(asked-borne)) slide(world, slot, (1./(stiffness*n))*(asked-borne), {}, global(pose, patch.at));
+        }
+    }
     for (std::size_t i = 0; i < g.points.size(); ++i) {
         const auto& p = g.points[i];
-        const auto rest = grid.sample_centre(p.cell, p.sub), target = global(pose, p.local);
+        const auto rest = grid.sample_centre(p.cell, p.sub), target = global(pose, g.at(p));
         if (p.region < 0) g.reaction = g.reaction + stiffness*(rest-target);
-        else world.find<Soft>()->set_hold(p.region, {spring(slot, i), rest, target, stiffness});
+        else world.find<Soft>()->set_hold(p.region, {spring(slot, i), rest, target, stiffness, limited ? slot : -1});
     }
 }
 
@@ -533,6 +928,15 @@ void Grasp::exchanged(World& world, int slot) {
     pick_up(world, slot);
 }
 
+// The hand's contact is that of the last completed tick.
+bool Grasp::reaching(World& world, int slot) const {
+    const auto& h = world.hands().hand[slot];
+    const auto* o = control(world, slot);
+    if (!whole_jaw() || grips_[slot].holding() || !o || o->operation != "grasp" || !h.goal->spec.stroke() || !(o->movedMm > 0.)) return false;
+    const auto& c = world.find<Contact>()->hand(slot);
+    return !c.limited && !c.stiff && !c.tool && norm(h.goal->spec.pose.position-h.position) > STEER_POSITION_EPS_MM;
+}
+
 // Resolve the command before Contact gathers solids. A new tool starts out of the field when the
 // previous one was left in it. Steering a selected, mounted tool takes it back into the hand.
 void Grasp::prepare_contact(World& world, double dt) {
@@ -548,6 +952,24 @@ void Grasp::prepare_contact(World& world, double dt) {
     for (int slot : {LEFT, RIGHT}) {
         auto& h = world.hands().hand[slot];
         auto* o = control(world, slot);
+        reaching_[slot] = reaching(world, slot);
+        if (reaching_[slot]) set_aperture(h, previous_[slot]);
+        // Revision 2: the jaws close at their speed, and what they hold keeps them apart, before the hand's sweep and the
+        // tissue rows see them.
+        auto& g = grips_[slot];
+        const double asked = asked_[slot] = h.aperture(world.tool_shape(slot));
+        const bool closes = whole_jaw() && !g.holding() && !reaching_[slot] && o && (o->operation == "grasp" || o->operation == "apply") &&
+                            asked < previous_[slot] && faces_of(world.tool_shape(slot)).radius > 0.;
+        if (!closes) opened_[slot] = 0., g.beside.resize(g.holding() ? g.beside.size() : 0);
+        else if (!(opened_[slot] > 0.)) opened_[slot] = previous_[slot];
+        const double next = previous_[slot]-dt*(closes || g.holding() ? closing_speed(h.instrument) : 0.);
+        closing_[slot] = closes && asked < next;
+        if (closing_[slot]) set_aperture(h, next);
+        if (pinches(g) && g.instrument == h.instrument && asked <= g.thickness) {
+            if (asked < g.thickness) g.asked = asked;
+            press(world, slot, g, stacked(world, slot, g) ? std::max(g.asked, g.thickness-dt*closing_speed(g.instrument)) : g.asked);
+            set_aperture(h, g.thickness);
+        }
         if (o && o->operation == "place" && pick_up(world, slot)) continue;
         auto it = std::find_if(placed_.begin(), placed_.end(), [slot](const auto& p) {
             return p.attached && p.owner == slot;
@@ -655,7 +1077,8 @@ std::string Grasp::extract(World& world, int slot, Outcome& outcome) {
             for (int axis = 0; axis < 3; ++axis) for (int sign : {-1,1}) {
                 auto c = cell;
                 int s = sub;
-                if (!neighbour(grid, scene, c, s, axis, sign)) continue;
+                if (!neighbour(grid, scene, c, s, axis, sign) ||
+                    (c != cell && (grid.parted(sign > 0 ? cell : c) >> axis & 1u))) continue;
                 // Reuse the detachment bond rule. A floor touching the piece in
                 // its reference configuration is not part of the lifted sample.
                 if (mobile && !std::binary_search(in.labels.begin(),in.labels.end(),grid.label(c))) {
@@ -941,6 +1364,7 @@ bool Grasp::deploy(World& w, int slot, Outcome& o) {
 }
 
 void Grasp::after_hands(World& world, double dt) {
+    const bool held[] = {grips_[LEFT].holding(), grips_[RIGHT].holding()};
     for (int slot : {LEFT, RIGHT}) {
         auto& h = world.hands().hand[slot];
         auto& g = grips_[slot];
@@ -986,6 +1410,7 @@ void Grasp::after_hands(World& world, double dt) {
         }
         suction(world, slot);
         const bool grasp = o && o->operation == "grasp";
+        if (reaching_[slot]) continue;
         if (!g.holding() && (grasp || (o && aperture < previous_[slot]))) {
             const auto reason = close(world, slot, previous_[slot]);
             // Space closes the jaws but is not a retained grasp request.
@@ -994,7 +1419,13 @@ void Grasp::after_hands(World& world, double dt) {
                 const auto* entry = scene_.instrument(h.instrument);
                 if (entry && entry->effect == "grasp") o->effectReason = reason;
             }
+            if (closing_[slot] && reason == "NO_MATERIAL_BETWEEN_JAWS") {
+                if (grasp) h.goal->ticks = 0;            // the jaws are still on their way: the goal lasts until they arrive
+                else o->effectReason.clear();
+                continue;
+            }
             if (grasp && !reason.empty()) {
+                if (opened_[slot] > 0.) set_aperture(h, opened_[slot]);
                 const auto& spec = h.goal->spec;
                 if (reason == "NO_MATERIAL_BETWEEN_JAWS" && spec.stroke() && o->reasonCode.empty() &&
                     norm(spec.pose.position-h.position) > STEER_POSITION_EPS_MM && o->movedMm > 0.) continue;
@@ -1009,16 +1440,23 @@ void Grasp::after_hands(World& world, double dt) {
                     ? "NO_MATERIAL_BETWEEN_JAWS" : "JAWS_NOT_CLOSING";
         }
         if (g.kind == "jaw") {
-            const auto& params = scene_.instrument(h.instrument)->numbers;
-            const double cap = number(params, "gripForceCapN", 1.);
-            g.clamp = std::min(cap, number(h.parameters, "gripForceN", cap));
+            g.clamp = clamp(world, slot);
             if (!g.clamp) release(world, slot, "NO_CLAMP_FORCE");
+            else if (pinches(g)) {
+                g.closing = g.bears < g.clamp && g.asked < g.thickness;
+                g.clamp = std::min(g.clamp, g.bears);
+            }
         }
         if (g.holding()) {
-            if (!g.body || carried_[slot] != g.body) constrain(world, slot, dt);
+            // A body taken after the rigid step is drawn from the next one.
+            if (!g.body || (carried_[slot] != g.body && !(revision_ >= 6 && world.find<Rigid>()->stepped()))) constrain(world, slot, dt);
             if (grasp) finish(h, *o, {});
         }
     }
+    // A free piece that only the hold kept is a body before the tissue is solved (attach.cpp before_hands).
+    auto* attach = world.find<Attach>();
+    if (attach && attach->waiting() && (whole_jaw() || attach->separates()) &&
+        ((held[LEFT] && !grips_[LEFT].holding()) || (held[RIGHT] && !grips_[RIGHT].holding()))) attach->check(world);
 }
 
 void Grasp::after_families(World& world, double) {
@@ -1037,7 +1475,28 @@ void Grasp::after_families(World& world, double) {
     }
     for (int slot : {LEFT, RIGHT}) {
         auto& g = grips_[slot];
+        auto& gone = leaving_[slot];
+        gone.erase(std::remove_if(gone.begin(), gone.end(), [&](auto id) {
+            return id == g.body || !world.find<Rigid>()->touches_tool(slot, id); }), gone.end());
         if (!g.holding()) continue;
+        const auto* drive = g.body ? world.find<Rigid>()->driven(g.body, slot) : nullptr;
+        if (drive) {
+            g.reaction = drive->onToolN;
+            g.moment = drive->onToolNmm;
+            // What the lag asks for beyond the limits the jaws do not hold: they slide on the piece until it asks for no more.
+            const auto axis = rotate(unit(world.tool_pose(slot).quaternion), g.axis);
+            const auto pull = drive->stiffness*drive->lagMm, turn = drive->torsion*drive->lagRad;
+            const auto held = drive->force.cut(pull, axis, 1.), turned = drive->torque.cut(turn, axis, 1.);
+            g.demand = -1.*pull;
+            g.lag = norm(held)/drive->stiffness;
+            const auto back = (1./drive->stiffness)*(pull-held);
+            slide(world, slot, back-dot(back, axis)*axis, drive->torsion > 0. ? (1./drive->torsion)*(turn-turned) : Vec3{},
+                  global(world.tool_pose(slot), drive->at));
+        }
+        const auto pose = world.tool_pose(slot);
+        const auto middle = global(pose, patch_of(g).at);
+        const auto axis = rotate(unit(pose.quaternion), g.axis);
+        bool slides = false;
         g.strain = 0.;
         bool torn = false;
         if (soft) for (int r = 0; r < static_cast<int>(soft->region_count()); ++r) {
@@ -1049,7 +1508,21 @@ void Grasp::after_families(World& world, double) {
             for (auto gid : elements) loaded_.emplace(r, gid);
             for (const auto& f : soft->report(r).holds) {
                 if (f.id > spring(slot, 0) || f.id < spring(slot, g.points.size()-1)) continue;
-                if ((-1-f.id)%2 == slot) g.reaction = g.reaction - f.force;
+                if ((-1-f.id)%2 != slot) continue;
+                g.reaction = g.reaction - f.force;
+                if (!whole_jaw()) continue;
+                const auto arm = global(pose, g.at(g.points[(-1-slot-f.id)/2]))-middle;
+                g.moment = g.moment - cross(arm-dot(arm, axis)*axis, f.force);
+            }
+            if (whole_jaw() && g.kind == "jaw") for (const auto& way : soft->report(r).slides) if (way.limit == slot) {
+                g.demand = g.demand-way.force;
+                for (const auto& [id, back] : way.back) {   // along the closing direction the jaws press it back
+                    const auto across = back-dot(back, axis)*axis;
+                    auto& p = g.points[(-1-slot-id)/2].local;
+                    p = p-rotate(inverse(unit(pose.quaternion)), across);
+                    g.slid = std::max(g.slid, norm(across));
+                    slides = true;
+                }
             }
             if (g.kind == "jaw" && contact && soft->has_mobile(r)) {
                 // Internal squeeze cancels in the net grip load. Do not count a
@@ -1076,15 +1549,22 @@ void Grasp::after_families(World& world, double) {
                 torn |= e.tensile > in.tensileTearStrain;
             }
         }
-        const auto axis = rotate(unit(world.tool_pose(slot).quaternion), g.axis);
+        if (slides) faces(world, slot);
         const double normal = dot(axis, g.reaction);
         g.tangential = norm(g.reaction - normal*axis);
         std::string reason;
-        if (torn) {
+        const auto* attach = world.find<Attach>();
+        if (torn && !(g.kind == "jaw" && attach && attach->separates())) {   // there the bed parts, the jaws keep what they hold
             ++tears_;  // The cutting family evaluates the same strains and makes the edit after us.
             reason = "GRIP_TEAR";
         } else if (g.kind == "suction") {
             if (norm(g.reaction) > g.vacuumLimit) reason = "SEAL_BROKEN";
+        } else if (whole_jaw() && !(g.body && !drive && !world.find<Rigid>()->body(g.body).instrument.empty())) {
+            // What the jaws passed on is within their limits. They have lost hold when they have slid off, or when their
+            // stretch asks more along the closing direction than keeps them shut.
+            if (!g.body) g.lag = norm(g.reaction)/g.stiffness;
+            if (g.points.empty()) reason = "GRIP_SLIP";
+            else if (std::fabs(dot(axis, g.demand)) > g.clamp && !g.closing) reason = "CLAMP_FORCE_LIMIT";
         } else if (g.tangential > g.friction*g.clamp) reason = "GRIP_SLIP";
         else if (std::fabs(normal) > g.clamp) reason = "CLAMP_FORCE_LIMIT";
         if (!reason.empty()) {
@@ -1115,9 +1595,16 @@ void Grasp::save(Writer& w) const {
         w.f64(g.strain); w.f64(g.tearLimit);
         w.u32(g.body); w.vec3(g.relative.position); w.quat(g.relative.quaternion);
         w.u64(g.points.size());
-        for (const auto& p : g.points) {
-            w.i64(p.cell); w.u32(p.sub); w.i64(p.region); w.vec3(p.local);
-        }
+        for (const auto& p : g.points) write_point(w, p);
+    }
+    if (revision_ >= 6) for (int slot : {LEFT, RIGHT}) {
+        const auto& g = grips_[slot];
+        w.f64(opened_[slot]); w.f64(g.asked); w.f64(g.bears);
+        for (const auto& p : g.points) w.f64(p.shift);
+        w.u64(g.beside.size());
+        for (const auto& p : g.beside) write_point(w, p);
+        w.u64(leaving_[slot].size());
+        for (auto id : leaving_[slot]) w.u32(id);
     }
     if (revision_ >= 5) {
         w.u64(clamps_.size());
@@ -1128,7 +1615,7 @@ void Grasp::save(Writer& w) const {
 }
 
 void Grasp::load(Reader& r, std::uint32_t v) {
-    if (v < 4 || v > 5) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grasp version");
+    if (v < 4 || v > 7 || v == 6) throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grasp version");
     revision_ = v;
     clamps_.clear();
     extracted_.clear();
@@ -1156,13 +1643,18 @@ void Grasp::load(Reader& r, std::uint32_t v) {
         if (g.holding() != (!g.points.empty() || g.body != 0) || (g.holding() && !scene_.instrument(g.instrument)) ||
             (g.holding() && g.kind != "jaw" && g.kind != "suction"))
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grip");
-        for (auto& p : g.points) {
-            p.cell = r.i64(); p.sub = static_cast<int>(r.u32()); p.region = static_cast<int>(r.i64()); p.local = r.vec3();
-            if (p.cell < 0 || static_cast<std::size_t>(p.cell) >= scene_.labels().size() ||
-                p.sub < 0 || p.sub >= GRID_SAMPLES || p.region < -1 || (p.region >= 0 &&
-                (!scene_.soft() || static_cast<std::size_t>(p.region) >= scene_.soft()->regions.size())))
-                throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: grip point");
-        }
+        for (auto& p : g.points) p = read_point(r, scene_);
+    }
+    leaving_ = {};
+    opened_ = {};
+    if (v >= 6) for (int slot : {LEFT, RIGHT}) {
+        auto& g = grips_[slot];
+        opened_[slot] = r.f64(); g.asked = r.f64(); g.bears = r.f64();
+        for (auto& p : g.points) p.shift = r.f64();
+        g.beside.resize(r.count(44));
+        for (auto& p : g.beside) p = read_point(r, scene_);
+        leaving_[slot].resize(r.count(4));
+        for (auto& id : leaving_[slot]) id = r.u32();
     }
     if (v >= 5) {
         clamps_.resize(r.count(112));

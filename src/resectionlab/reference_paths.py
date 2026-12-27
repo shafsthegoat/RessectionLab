@@ -173,6 +173,8 @@ every raster cell (surgical_removal_field.locations) instead of over the cells t
 Released instrument collision (physics/rigid.cpp): ``rigid-instrument-pairs`` packs anatomical boxes in ordered
 sets and scans them all at each advance, retaining the same visit order as the neighbourhood cache.
 It also compares every box of a loose tissue piece with every box of the cavity around it and with both tools.
+It also measures every pair that a pass could reach in the time left, instead of skipping those that provably cannot
+shorten the advance the pair of the last iteration leaves.
 ``rigid-moving-pairs`` scans all parts of a carried voxel body at every collision pass. The accelerated
 path keeps a neighbourhood in that body's frame and tests its members in world coordinates and order.
 ``rigid-fresh-cavity`` keeps just the current anatomy box for a free piece, packs it with ordered sets

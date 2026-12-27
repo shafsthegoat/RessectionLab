@@ -2,7 +2,7 @@ import {NativeHeatFinish} from './sourceCutFace.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {containerDrawnVolumeMm3} from './liquidLevel.ts';
-import {indexNativeMoves,movedDestinations,NativeDeformation,applyMatrix,bodyMatrix,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
+import {absentCells,indexNativeMoves,movedDestinations,NativeDeformation,applyMatrix,bodyMatrix,nativeBodyCells,nativeBodyPoses,nativeFluidBodies,
   nativeRestCentre,nativeWounds,nativeHeatBox,thermalTone,WALL_FULL} from './nativeWorld.ts';
 
 // A spherical cavity (radius R, centre C, voxel index = RAS mm) carved from solid material in an N^3 grid, as the native
@@ -119,28 +119,36 @@ test('native wounds: current position, flow, a sealed wound does not bleed', () 
 });
 
 test('native bodies: rest centre, and every rest point is moved exactly by the published pose', () => {
-  const cells = [(3 * N + 3) * N + 3, (3 * N + 3) * N + 4, (4 * N + 3) * N + 3];
-  const detached = {keys: Int32Array.from(cells), rows: Uint32Array.from([7, 7, 7]), width: 1};
-  assert.deepEqual([...nativeBodyCells(detached)], [[7, cells]]);
+  const cells = [(3 * N + 3) * N + 3, (3 * N + 3) * N + 4, (4 * N + 3) * N + 3], F = 2 ** 32 - 1;
   // One cell partly cut: its retained samples are the low half along k (bits with d < 2).
   const mask = [0, 0];
   for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) for (let d = 0; d < 2; d++) { const bit = (a * n + b) * n + d; mask[bit >> 5] |= 1 << (bit & 31); }
-  const cut = {keys: Int32Array.from([cells[1]]), data: Uint32Array.from([3, mask[0] >>> 0, mask[1] >>> 0, ...new Array(32).fill(0)]), width: 35, rows: 1};
-  const c0 = nativeRestCentre(cells, shape, affine, cut);
+  const rows = Uint32Array.from([7, F, F, 9, F, F, 7, mask[0], mask[1], 7, F, F]), keys = Int32Array.from([cells[2], 5, cells[1], cells[0]]);
+  const bodies = nativeBodyCells({keys, rows, width: 3}), body = bodies.get(7);
+  assert.deepEqual([...bodies.keys()].sort(), [7, 9]);
+  assert.deepEqual([...body.cells], cells);
+  assert.deepEqual([...body.masks], [F, F, mask[0] >>> 0, mask[1] >>> 0, F, F]);
+  const rest = nativeRestCentre(body, shape), c0 = affine.slice(0, 3).map(r => r[0] * rest[0] + r[1] * rest[1] + r[2] * rest[2] + r[3]);
   // Full cells at (3,3,3) and (4,3,3) (64 samples each), the cut cell's 32 samples centred at (3,3,3.75).
   const expected = [(3 * 64 + 4 * 64 + 3 * 32) / 160, 3, (3 * 64 + 3 * 64 + 3.75 * 32) / 160];
   c0.forEach((x, i) => assert.ok(Math.abs(x - expected[i]) < 1e-12));
-  const full = nativeRestCentre(cells, shape, affine, {keys: Int32Array.from([cells[0]]), data: Uint32Array.from([3 | WALL_FULL, 0, 0, ...new Array(32).fill(0)]), width: 35, rows: 1});
-  assert.ok(Math.abs(full[2] - 3 - 1 / 3) < 1e-12);
+  // Twice the density in the cell at (4,3,3): its samples count twice.
+  const heavy = nativeRestCentre(body, shape, cell => cell === cells[2] ? 2000 : 1000);
+  [(3 * 64 + 2 * 4 * 64 + 3 * 32) / 224, 3, (3 * 64 + 2 * 3 * 64 + 3.75 * 32) / 224].forEach((x, i) => assert.ok(Math.abs(heavy[i] - x) < 1e-12));
   // A pose rotated 90 degrees about z and dropped 49.03325 mm: the rest centre lands on the published centre, and a
   // rest point d away from it lands at p + R d.
-  const s = Math.SQRT1_2, rows = new Float64Array(13);
-  rows.set([c0[0], c0[1], c0[2] - 49.03325, 0, 0, s, s, 0, 0, -980.665, 0, 0, 0]);
-  const pose = nativeBodyPoses({keys: Int32Array.from([7]), rows, width: 13}).get(7);
+  const s = Math.SQRT1_2, row = new Float64Array(13);
+  row.set([c0[0], c0[1], c0[2] - 49.03325, 0, 0, s, s, 0, 0, -980.665, 0, 0, 0]);
+  const pose = nativeBodyPoses({keys: Int32Array.from([7]), rows: row, width: 13}).get(7);
   const m = bodyMatrix(pose, c0);
   applyMatrix(m, c0).forEach((x, i) => assert.ok(Math.abs(x - pose.position[i]) < 1e-12));
   const moved = applyMatrix(m, [c0[0] + 1, c0[1] + 2, c0[2] + 3]);
   [pose.position[0] - 2, pose.position[1] + 1, pose.position[2] + 3].forEach((x, i) => assert.ok(Math.abs(moved[i] - x) < 1e-12));
+  // What a body took along is absent at rest, like a resected cell; without one the removed list itself is returned.
+  const view = {removed: [2, 5], bodyCellsV1: {keys, rows, width: 3}};
+  assert.deepEqual(absentCells(view), [2, 5, ...cells]);
+  assert.equal(absentCells({...view}), absentCells(view));
+  assert.equal(absentCells({removed: view.removed}), view.removed);
 });
 
 test('native deformation: a sheet vertex moves by the trilinear field of the eight cell centres around it', () => {
@@ -167,37 +175,13 @@ function sheet(points, normal) {
   return g;
 }
 
-test('native posing: triangles of a detached body move exactly by its pose, the rest of the sheet stays', () => {
-  // A tilted, offset affine (RAS = L voxel + t): the pose is applied in RAS and the geometry lives in voxel space.
-  const A = [[.9, .1, 0, -20], [-.1, .9, 0, 15], [0, 0, 1.1, 4], [0, 0, 0, 1]];
-  const island = [];
-  for (let i = 3; i <= 5; i++) for (let j = 3; j <= 5; j++) island.push((i * N + j) * N + 4);
-  const cells = new Map([[7, island]]);
-  const c0 = nativeRestCentre(island, shape, A);
-  const s = Math.sin(.4), c = Math.cos(.4), pose = {position: [c0[0] + 3, c0[1] - 1, c0[2] + 12], quaternion: [s, 0, 0, c]};
-  const p = nativePose(shape, A, new NativeDeformation({}, shape), new Map([[7, pose]]), cells, new Map([[7, c0]]));
-  const points = [[4.2, 3.9, 4.4], [3.1, 5.2, 4.3], [4.9, 4.4, 4.45], [9.2, 9.1, 4.4]];   // three on the island, one fixed
-  const g = sheet(points, [0, 0, 1]);
-  assert.equal(poseNativeGeometry(g, p, attribute), 3);
-  const m = bodyMatrix(pose, c0), ras = v => A.slice(0, 3).map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]);
-  const P = g.getAttribute('position').array;
-  for (let v = 0; v < 3; v++) {
-    const want = applyMatrix(m, ras(points[v])), got = ras([P[3 * v], P[3 * v + 1], P[3 * v + 2]]);
-    got.forEach((x, i) => assert.ok(Math.abs(x - want[i]) < 1e-4, `vertex ${v}: ${got} vs ${want}`));   // float32 positions
-  }
-  assert.deepEqual(Array.from(P.slice(9, 12)), Array.from(Float32Array.from(points[3])));
-  // Back at rest when the body is gone: the rest copy restores every vertex exactly.
-  poseNativeGeometry(g, null, attribute);
-  assert.deepEqual(Array.from(g.getAttribute('position').array), Array.from(g.getAttribute(REST_POSITION).array));
-});
-
 test('native posing: a deformed sheet vertex equals the trilinear field at its rest position, and rim and wall stay welded', () => {
   const rows = {};
   // A non-uniform field (a lifted, twisting flap): every component varies across cells.
   for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) for (let k = 0; k < 10; k++)
     rows[String((i * N + j) * N + k)] = [.3 * Math.sin(i + .5 * j), .2 * Math.cos(.7 * k - j), .15 * i * j / 10 + .4 * Math.sin(k)];
   const field = new NativeDeformation(rows, shape);
-  const p = nativePose(shape, affine, field, new Map(), new Map(), new Map());
+  const p = nativePose(shape, affine, field);
   // The sheet's clipped edge and the wall's top share rest points (the band copies the edge by face and barycentric
   // weights) but carry different normals; one map of the rest point poses both.
   const rim = [[3.3, 4.7, 5.2], [3.8, 4.1, 5.25], [4.6, 3.9, 5.1], [5.05, 4.4, 5.3]];
@@ -241,8 +225,8 @@ test('native sheet bins match the full pose at seams, with changed support, a cl
     const rows = {}, eligible = id => Math.floor(id / N) % N !== 5;
     if (x !== null) for (let y = 3; y <= 6; y++) rows[(x*N+y)*N+4] = [.25,y/100,x/5];
     const field = new NativeDeformation(rows, shape, eligible);
-    const pose = field.empty ? null : nativePose(shape, affine, field, new Map(), new Map(), new Map());
-    const reference = nativePose(shape, affine, new NativeDeformation(rows, shape), new Map(), new Map(), new Map());
+    const pose = field.empty ? null : nativePose(shape, affine, field);
+    const reference = nativePose(shape, affine, new NativeDeformation(rows, shape));
     const expected = [], normals = [];
     let moved = 0;
     for (const p of points) {
@@ -436,8 +420,8 @@ test('R1: the row index and shared bins pose sheets bit for bit as the maps, thr
     if (x !== null) for (let y = 2; y <= 7; y++) if ((y + units) % 4) rows[(x * N + y) * N + 4] = [.25 + units / 64, y / 100 - units / 97, x / 5];
     units++;
     const a = new NativeDeformation(rows, shape, eligible), b = new NativeDeformation(rows, shape, eligible, index);
-    const pa = a.empty ? null : nativePose(shape, affine, a, new Map(), new Map(), new Map());
-    const pb = b.empty ? null : nativePose(shape, affine, b, new Map(), new Map(), new Map());
+    const pa = a.empty ? null : nativePose(shape, affine, a);
+    const pb = b.empty ? null : nativePose(shape, affine, b);
     if (pb) pb.shareBins = true;
     for (let i = 0; i < 2; i++) {
       assert.equal(poseNativeGeometry(dense[i], pb, attribute, eligible), poseNativeGeometry(maps[i], pa, attribute, eligible));

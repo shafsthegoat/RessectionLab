@@ -1507,8 +1507,8 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
  * the drawn surface, so it is not said while stiff anatomy or the other tool stops the hand: the tool stands on that, not
  * inside tissue. A limit flag while only tissue pushes back (no stop force, nothing stiff named) is a soft touch and is not
  * called a limit; `limited` says whether the card's force words may still use the flag. */
-export function depthWords(cue: DepthCue, forces: {softReactionN?: number; stopForceN?: number} | undefined, stiffNamed: boolean): {words: string | null; atLimit: boolean; text: string | null; limited: boolean} {
-  const stopped = !!forces && namesStop(forces);
+export function depthWords(cue: DepthCue, forces: {softReactionN?: number; stopForceN?: number} | undefined, stiffNamed: boolean,
+  stopped = !!forces && namesStop(forces)): {words: string | null; atLimit: boolean; text: string | null; limited: boolean} {
   const limited = stopped || stiffNamed || !((forces?.softReactionN ?? 0) > 0);
   const words = stopped && cue.state === 'inside' && cue.words ? 'Touching' : cue.words;
   const atLimit = cue.atLimit && limited;
@@ -1565,6 +1565,7 @@ export interface HandCardInput {slot: string; tool: string; inserted: boolean; a
   depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`), and whether it can be asked for now. */
   space?: string | null; spaceAsk?: boolean;
   /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
+  /** What the tool of a hand that is not selected touches and what pushes back on it, from the engine's tick. */ touching?: string | null;
   /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: Note | null; selected: boolean}
 export interface HandCardModel {
   /** Always the first thing on the card: "Left hand". */
@@ -1574,13 +1575,14 @@ export interface HandCardModel {
   state: string;
   /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the last effect, the depth cue, the working space there. */
   /** `again`: the working space said can be asked for anew. */
-  lines: Array<{kind: 'holding' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
+  lines: Array<{kind: 'holding' | 'touching' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
   const lines: HandCardModel['lines'] = [];
   if (input.effect?.admissionRefused) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   if (input.holding) lines.push({kind: 'holding', text: input.holding});
+  if (!input.selected && input.touching) lines.push({kind: 'touching', text: input.touching});
   if (input.progress) lines.push({kind: 'progress', text: input.progress});
   else if (input.stopped) lines.push({kind: 'stopped', text: input.stopped});
   // What the last action did comes before what is said of the pose: it is the line that must not be lost below the card's edge.
@@ -1634,11 +1636,14 @@ export function depthTag(cue: DepthCue, text: string | null, h: {softReactionN?:
 /** What pushes back on a hand's tool (POSE revision 3): a stop by stiff anatomy or the other tool says what it is stopped on
  * and the force the stop balances, with the soft reaction after it when there is one worth saying; soft contact alone says
  * the tissue's reaction. A hand at its contact limit with no such stop (a lean held by its turning, not by a push) says what it is in contact with,
- * never that it is stopped on it. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing. */
-export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null): string | null {
+ * never that it is stopped on it. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing.
+ * `said`: the sentence of what is touched from the engine's own tick (POSE revision 4, sandbox-touch.ts), null when it names
+ * nothing; it stands for the stop words above. */
+export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null,
+  said?: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
   const soft = h.softReactionN, tissue = soft >= SOFT_DISPLAY_THRESHOLD_N / 2 ? `tissue ${newtons(soft)}` : null;   // never "tissue 0.000 N"
-  const what = namesStop(h) ? stopText(h.stopForceN!, stoppedOn) : h.contactLimited && stoppedOn ? `in contact with ${stoppedOn}` : null;
+  const what = said !== undefined ? said : namesStop(h) ? stopText(h.stopForceN!, stoppedOn) : h.contactLimited && stoppedOn ? `in contact with ${stoppedOn}` : null;
   return [what, tissue].filter(Boolean).join(' · ') || null;
 }
 /** What the tissue pushes back on a hand's tool, shown whenever it touches something (POSE revision 2); null otherwise. */

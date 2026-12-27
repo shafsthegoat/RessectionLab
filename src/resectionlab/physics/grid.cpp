@@ -557,6 +557,47 @@ JournalSince MaterialGrid::changes_since(std::uint64_t revision) const {
     return out;
 }
 
+std::size_t MaterialGrid::part(const std::vector<CellFace>& faces) {
+    if (archiveVersion_ < VERSION) throw std::invalid_argument("MATERIAL_EDIT_INVALID: a world of an earlier format has no parted faces");
+    for (const auto& face : faces)
+        if (!valid(face.cell) || face.axis < 0 || face.axis > 2 ||
+            index(face.cell)[face.axis] + 1 >= scene_->shape()[static_cast<std::size_t>(face.axis)])
+            throw std::invalid_argument("MATERIAL_EDIT_INVALID: face");
+    std::size_t count = 0;
+    for (const auto& face : faces) {
+        if (parted(face.cell) >> face.axis & 1u) continue;
+        auto& bits = parting_[face.cell];
+        count += !(bits >> face.axis & 1u);
+        bits = static_cast<std::uint8_t>(bits | 1u << face.axis);
+    }
+    return count;
+}
+
+void MaterialGrid::lay(std::uint32_t body, std::vector<std::int64_t> cells) {
+    if (cells.empty()) beds_.erase(body);
+    else beds_[body] = std::move(cells);
+}
+
+void MaterialGrid::before_hands(World&, double) {
+    if (parting_.empty()) return;
+    std::vector<std::int64_t> cells;
+    for (const auto& [cell, axes] : parting_) {
+        parted_[cell] = static_cast<std::uint8_t>(parted_[cell] | axes);
+        cells.push_back(cell);
+        for (int axis = 0; axis < 3; ++axis)
+            if (axes >> axis & 1u) {
+                auto at = index(cell);
+                ++at[axis];
+                cells.push_back(cell_of(at[0], at[1], at[2]));
+            }
+    }
+    parting_.clear();
+    begin_edit();
+    std::sort(cells.begin(), cells.end());
+    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    for (auto cell : cells) touch(cell);
+}
+
 // --- archive ---
 
 void MaterialGrid::save(Writer& w) const {
@@ -596,10 +637,24 @@ void MaterialGrid::save(Writer& w) const {
         w.u32(gap.first);
         w.raw(gap.second.data(), gap.second.size());
     }
+    if (version() < PARTED_VERSION) return;
+    for (const auto* faces : {&parted_, &parting_}) {
+        w.u64(faces->size());
+        for (const auto& [cell, axes] : *faces) {
+            w.i64(cell);
+            w.u8(axes);
+        }
+    }
+    w.u64(beds_.size());
+    for (const auto& [body, cells] : beds_) {
+        w.u32(body);
+        w.u64(cells.size());
+        for (auto cell : cells) w.i64(cell);
+    }
 }
 
 void MaterialGrid::load(Reader& r, std::uint32_t version) {
-    if (version < 1 || version > VERSION) invalid("version");
+    if (version < 1 || version > PARTED_VERSION) invalid("version");
     std::unordered_map<std::int64_t, std::uint64_t> edits;
     const auto n_edits = r.count(16);
     std::int64_t previous = -1;
@@ -671,7 +726,33 @@ void MaterialGrid::load(Reader& r, std::uint32_t version) {
         r.raw(gap.second.data(), gap.second.size());
         for (auto v : gap.second) if (v < -127) invalid("gap value");
     }
-    archiveVersion_ = version;
+    std::map<std::int64_t, std::uint8_t> parted, parting;
+    if (version == PARTED_VERSION)
+        for (auto* faces : {&parted, &parting})
+            for (auto n = r.count(9); n; --n) {
+                const auto cell = r.i64();
+                const auto axes = r.u8();
+                if (!valid(cell) || (!faces->empty() && cell <= faces->rbegin()->first) || !axes || axes > 7) invalid("parted faces");
+                faces->emplace_hint(faces->end(), cell, axes);
+            }
+    std::map<std::uint32_t, std::vector<std::int64_t>> beds;
+    if (version == PARTED_VERSION)
+        for (auto n = r.count(20); n; --n) {
+            const auto body = r.u32();
+            if (!body || (!beds.empty() && body <= beds.rbegin()->first)) invalid("bed");
+            auto& cells = beds[body];
+            for (auto m = r.count(8); m; --m) {
+                const auto cell = r.i64();
+                if (!valid(cell) || (!cells.empty() && cell <= cells.back())) invalid("bed");
+                cells.push_back(cell);
+            }
+            if (cells.empty()) invalid("bed");
+        }
+    if (version == PARTED_VERSION && parted.empty() && parting.empty() && beds.empty()) invalid("parted faces");
+    archiveVersion_ = std::min(version, VERSION);
+    parted_ = std::move(parted);
+    parting_ = std::move(parting);
+    beds_ = std::move(beds);
     gaps_ = std::move(gaps);
     fronts_ = std::move(fronts);
     edits_ = std::move(edits);
@@ -689,6 +770,7 @@ void MaterialGrid::reset_derived() {
     site_.clear();
     in_band_.clear();
     band_.clear();
+    loose_gaps_.clear();
 }
 
 void MaterialGrid::restored(World&) {
@@ -719,6 +801,8 @@ std::vector<std::int64_t> MaterialGrid::band() const {
     sites.reserve(edits_.size() + emptied_.size());
     for (const auto& entry : edits_) sites.push_back(entry.first);
     sites.insert(sites.end(), emptied_.begin(), emptied_.end());
+    for (const auto& [cell, body] : owners_)
+        if (body >= LOOSE_BODY) sites.push_back(cell);
     std::sort(sites.begin(), sites.end());
     sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
     std::vector<std::int64_t> out;
@@ -739,8 +823,9 @@ std::vector<std::int64_t> MaterialGrid::band() const {
 
 std::vector<std::int64_t> MaterialGrid::wall_keys() const {
     auto keys = band();
-    for (const auto& entry : gaps_) keys.push_back(entry.first);
-    std::rotate(keys.begin(), keys.end() - gaps_.size(), keys.end());
+    for (const auto* gaps : {&loose_gaps_, &gaps_})
+        for (const auto& entry : *gaps) keys.push_back(entry.first);
+    std::rotate(keys.begin(), keys.end() - gaps_.size() - loose_gaps_.size(), keys.end());
     return keys;
 }
 
@@ -750,7 +835,8 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
         const auto cell = cells[row];
         std::uint32_t* w = out + row * WALL_WIDTH;
         if (cell < 0) {
-            const auto& gap = gaps_.at(cell);
+            const auto held = gaps_.find(cell);
+            const auto& gap = held != gaps_.end() ? held->second : loose_gaps_.at(cell);
             w[0] = gap.first | WALL_FULL | WALL_NO_PIA;
             w[1] = w[2] = 0;
             std::fill(w + 3, w + 19, WALL_NULL_WORD);
@@ -758,7 +844,8 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
             continue;
         }
         if (!valid(cell)) throw std::invalid_argument("MATERIAL_QUERY_INVALID: cell");
-        const auto m = mask(cell);
+        const bool gone = loose(cell);
+        const auto m = gone ? 0 : mask(cell);
         w[0] = label(cell);
         if (m == GRID_FULL) {
             w[0] |= WALL_FULL;
@@ -780,19 +867,170 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
             w[0] |= WALL_NO_UNCUT;
             std::fill(w + 19, w + 35, WALL_NULL_WORD);
         } else {
-            pack_samples(w + 19, front->second.data());
+            auto uncut = front->second;
+            if (gone)
+                for (auto& v : uncut)
+                    if (v > 0) v = -127;
+            pack_samples(w + 19, uncut.data());
         }
     }
+}
+
+// The registered surface of a tissue lies off its cells. Over a free body it left with the body: around ``cells``, each
+// sample outside the tissue whose nearest retained cell of it, within REACH mm, is a body's is opened, as a cut opens it
+// (``gap_cells``). ``changed``: the keys of the rows that changed.
+void MaterialGrid::open_over_bodies(const std::vector<std::int64_t>& cells, std::vector<std::int64_t>& changed) {
+    if (cells.empty()) return;
+    constexpr double REACH = 4.;
+    constexpr int SLOTS = 32;   // from here on clear of the archived ones
+    const auto& sp = scene_->spacing();
+    const double wide = REACH + 2. * cell_reach_;
+    const auto layers = std::int64_t(std::ceil(wide / std::min({sp.x, sp.y, sp.z}) + .5));
+    struct Offset { std::int64_t i, j, k; double mm; std::int64_t step; };
+    // From a point ``at`` of a cell (voxels from its centre) to the box of the cell ``o`` away, in mm.
+    const auto away = [&](const Offset& o, const Vec3& at) {
+        return norm(Vec3{std::max(0., std::abs(double(o.i) - at.x) - .5) * sp.x, std::max(0., std::abs(double(o.j) - at.y) - .5) * sp.y,
+                         std::max(0., std::abs(double(o.k) - at.z) - .5) * sp.z});
+    };
+    std::vector<Offset> offsets;   // nearest first: the first 27 are the cell and those beside it
+    for (auto i = -layers; i <= layers; ++i)
+        for (auto j = -layers; j <= layers; ++j)
+            for (auto k = -layers; k <= layers; ++k) {
+                Offset o{i, j, k, 0., 0};
+                o.mm = away(o, {});
+                if (o.mm <= wide + 2. * cell_reach_) offsets.push_back(o);
+            }
+    std::stable_sort(offsets.begin(), offsets.end(), [](const Offset& a, const Offset& b) { return a.mm < b.mm; });
+    // One tissue is one drawn surface: scalp or brain with its tumour, bone, dura. A vessel opens none.
+    std::vector<int> drawn;
+    for (const auto& name : classes_) drawn.push_back(name == "soft_tissue" || name == "tumor" ? 0 : name == "bone" ? 1 : name == "membrane" ? 2 : -1);
+    const auto tissue = [&](std::int64_t cell) { const int c = material_class(cell); return c < 0 ? -1 : drawn[static_cast<std::size_t>(c)]; };
+    for (int t = 0; t < 3; ++t) {
+        // The kind of every cell of a box that no step below leaves. Outside the grid and in a cut there is nothing to open.
+        std::array<std::int64_t, 3> lo{ni_, nj_, nk_}, hi{-1, -1, -1};
+        std::vector<std::int64_t> around;
+        for (auto cell : cells) {
+            if (tissue(cell) != t) continue;
+            around.push_back(cell);
+            const auto p = index(cell);
+            for (std::size_t a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a] - 2 * layers), hi[a] = std::max(hi[a], p[a] + 2 * layers);
+        }
+        if (around.empty()) continue;
+        enum : std::uint8_t { TISSUE = 1, BODY = 2, SEEN = 4 };
+        const auto nk = hi[2] - lo[2] + 1, plane = nk * (hi[1] - lo[1] + 1);
+        std::vector<std::uint8_t> kinds;
+        kinds.reserve(static_cast<std::size_t>(plane * (hi[0] - lo[0] + 1)));
+        for (auto i = lo[0]; i <= hi[0]; ++i)
+            for (auto j = lo[1]; j <= hi[1]; ++j)
+                for (auto k = lo[2]; k <= hi[2]; ++k) {
+                    const bool in = i >= 0 && j >= 0 && k >= 0 && i < ni_ && j < nj_ && k < nk_;
+                    const auto cell = in ? cell_of(i, j, k) : 0;
+                    kinds.push_back(!in ? SEEN : tissue(cell) != t ? 0 : loose(cell) ? TISSUE | BODY : mask(cell) ? TISSUE : SEEN);
+                }
+        for (auto& o : offsets) o.step = o.i * plane + o.j * nk + o.k;
+        for (auto& at : around) {
+            const auto p = index(at);
+            at = (p[0] - lo[0]) * plane + (p[1] - lo[1]) * nk + p[2] - lo[2];
+        }
+        std::vector<std::pair<Offset, bool>> near;
+        // Outward from the bodies, layer by layer. True: a body is within reach of the place.
+        const auto open = [&](std::int64_t at) {
+            near.clear();
+            double body = INFINITY, other = INFINITY;
+            std::int64_t nearest = 0;
+            for (const auto& o : offsets) {
+                if (o.mm > std::min(wide, body + 2. * cell_reach_)) break;
+                const auto kind = kinds[static_cast<std::size_t>(at + o.step)];
+                if (!(kind & TISSUE)) continue;
+                const bool free = kind & BODY;
+                if (free && body == INFINITY) nearest = at + o.step;
+                (free ? body : other) = std::min(free ? body : other, o.mm);
+                near.push_back({o, free});
+            }
+            if (body == INFINITY) return false;
+            if (other + 2. * cell_reach_ < body) return true;
+            Uncut opened;
+            const bool whole = other > body + 2. * cell_reach_ && body + cell_reach_ <= REACH;
+            opened.fill(whole ? -127 : 127);
+            if (!whole)
+                for (std::size_t s = 0; s < GRID_SAMPLES; ++s) {
+                    double best[2] = {INFINITY, INFINITY};
+                    for (const auto& [o, free] : near) {
+                        if (o.mm > std::min(best[0], best[1]) + cell_reach_) break;   // no nearer one follows
+                        best[free] = std::min(best[free], away(o, offsets_[s]));
+                    }
+                    if (best[1] < best[0] && best[1] <= REACH) opened[s] = -127;
+                }
+            const auto cell = [&](std::int64_t q) { return cell_of(q / plane + lo[0], q % plane / nk + lo[1], q % nk + lo[2]); };
+            const auto key = -1 - cell(at) - (SLOTS + t) * cells_;
+            const auto held = loose_gaps_.find(key);
+            if (held != loose_gaps_.end())
+                for (std::size_t s = 0; s < opened.size(); ++s) opened[s] = std::min(opened[s], held->second.second[s]);
+            if (held == loose_gaps_.end() ? std::count(opened.begin(), opened.end(), 127) == GRID_SAMPLES : opened == held->second.second) return true;
+            loose_gaps_[key] = {label(cell(nearest)), opened};
+            changed.push_back(key);
+            return true;
+        };
+        for (std::int64_t layer = 0; layer < layers && !around.empty(); ++layer) {
+            std::vector<std::int64_t> next;
+            for (auto at : around)
+                for (std::size_t n = 1; n < 27; ++n) {
+                    const auto beside = at + offsets[n].step;
+                    if (kinds[static_cast<std::size_t>(beside)]) continue;
+                    kinds[static_cast<std::size_t>(beside)] = SEEN;
+                    if (open(beside)) next.push_back(beside);
+                }
+            around = std::move(next);
+        }
+    }
+}
+
+// Every free body's cells (``changed`` null), or those of the changed cells that joined or left one.
+void MaterialGrid::publish_body_cells(Publication& out, std::uint64_t revision, const std::vector<std::int64_t>* changed) {
+    if (owners_.empty() && published_loose_.empty()) return;
+    std::vector<std::int64_t> keys, gone;
+    if (changed) {
+        for (auto cell : *changed)
+            if (loose(cell)) keys.push_back(cell);
+            else if (published_loose_.count(cell)) gone.push_back(cell);
+    } else
+        for (const auto& [cell, body] : owners_)
+            if (body >= LOOSE_BODY) keys.push_back(cell);
+    std::sort(keys.begin(), keys.end());
+    std::vector<std::uint32_t> rows;
+    rows.reserve(3 * keys.size());
+    for (auto cell : keys) {
+        const auto m = mask(cell);
+        rows.insert(rows.end(), {owner(cell), static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(m >> 32)});
+    }
+    if (changed) {
+        out.upsert(FIELD_BODY_CELLS, RowType::U32, 3, keys.data(), rows.data(), keys.size(), revision);
+        out.erase(FIELD_BODY_CELLS, RowType::U32, 3, gone.data(), gone.size(), revision);
+        for (auto cell : gone) published_loose_.erase(cell);
+    } else if (!keys.empty() || !published_loose_.empty()) {
+        out.replace(FIELD_BODY_CELLS, RowType::U32, 3, keys.data(), rows.data(), keys.size(), revision);
+        published_loose_.clear();
+    }
+    published_loose_.insert(keys.begin(), keys.end());
 }
 
 void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
     site_.assign(static_cast<std::size_t>(cells_), 0);
     in_band_.assign(static_cast<std::size_t>(cells_), 0);
     band_.clear();
+    std::vector<std::int64_t> bodies;
     for (const auto& entry : edits_) band_add_site(entry.first, &band_);
     for (auto cell : emptied_)
         if (!site_[static_cast<std::size_t>(cell)]) band_add_site(cell, &band_);
-    for (const auto& entry : gaps_) band_.push_back(entry.first);
+    for (const auto& [cell, body] : owners_)
+        if (body >= LOOSE_BODY) {
+            if (!site_[static_cast<std::size_t>(cell)]) band_add_site(cell, &band_);
+            bodies.push_back(cell);
+        }
+    std::vector<std::int64_t> opened;
+    open_over_bodies(bodies, opened);
+    for (const auto* gaps : {&loose_gaps_, &gaps_})
+        for (const auto& entry : *gaps) band_.push_back(entry.first);
     std::sort(band_.begin(), band_.end());
     std::vector<std::uint32_t> rows(band_.size() * WALL_WIDTH);
     wall_rows(band_.data(), band_.size(), rows.data());
@@ -803,6 +1041,7 @@ void MaterialGrid::publish_full(Publication& out, std::uint64_t revision) {
     std::vector<std::int32_t> order(keys.size());
     for (std::size_t i = 0; i < keys.size(); ++i) order[i] = static_cast<std::int32_t>(emptied_at_.at(keys[i]));
     out.replace(FIELD_REMOVED, RowType::I32, 1, keys.data(), order.data(), keys.size(), revision);
+    publish_body_cells(out, revision, nullptr);
 
     front_dirty_.clear();
     published_ = true;
@@ -824,9 +1063,18 @@ void MaterialGrid::publish(World&, Publication& out, std::uint64_t revision, boo
         out.upsert(FIELD_REMOVED, RowType::I32, 1, keys.data(), order.data(), keys.size(), revision);
     }
 
+    std::vector<std::int64_t> joined, added;
+    for (auto cell : since.cells)
+        if (!loose(cell) && published_loose_.count(cell) && mask(cell)) {
+            // A body gave material back: what was open over it closes again.
+            loose_gaps_.clear();
+            return publish_full(out, revision);
+        } else if (loose(cell) && !published_loose_.count(cell)) joined.push_back(cell);
+    open_over_bodies(joined, added);
+    publish_body_cells(out, revision, &since.cells);
+
     // Edits only clear material, so the set of edit sites and with it the band only grow between restores; a
     // restore republishes in full.
-    std::vector<std::int64_t> added;
     for (auto cell : since.cells)
         if (!site_[static_cast<std::size_t>(cell)] && edit_site(cell)) band_add_site(cell, &added);
     for (auto cell : front_dirty_)

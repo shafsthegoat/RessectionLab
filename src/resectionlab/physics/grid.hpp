@@ -13,6 +13,14 @@
 // cells emptied (the legacy ``removed`` list: a cell enters when its last sub-sample goes, or was empty at time zero),
 // the cleared sub-samples per label, and the owner body of a cell (0 = static anatomy). Edits only clear material.
 //
+// PARTED FACES (archive 4, written once there is one). Tissue can be separated without losing any. A parted face between
+// two cells carries no bond, no tie and no stiffness; both cells keep their samples. Whoever joins material across cells
+// stops there (the pieces and ties of soft.hpp, the floods of attach.hpp, the extraction test of grasp.cpp). It never heals.
+// Faces handed to ``part`` open at the start of the next tick, for every reader at once.
+// BEDS (same archive). Tissue stops a body where it lies at rest. The bed a piece is pulled out of is drawn along with it,
+// so the piece comes free overlapping the rest place of cells it only touches. Those cells do not stop it until it is
+// clear of them once (attach.cpp lays the bed, rigid.cpp ends it).
+//
 // Edit revision and journal (not archived): ``revision()`` rises by one per edit call and never goes back, not even
 // across a restore; ``changes_since(r)`` gives the cells edited after revision r, or ``overflow`` when the bounded
 // journal no longer holds them (or a restore happened since r): the reader then resamples fully.
@@ -28,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -48,6 +57,9 @@ constexpr std::uint32_t WALL_NO_UNCUT = 1u << 18;      // uncut words null (+127
 constexpr std::uint32_t WALL_NULL_WORD = 0x7f7f7f7fu;
 constexpr const char* FIELD_REMOVED = "removed";
 constexpr const char* FIELD_WALL = "materialBoundaryV1";
+// U32 x 3 per source cell a free body owns: the body's id and the sub-samples it kept (low, high word).
+constexpr const char* FIELD_BODY_CELLS = "bodyCellsV1";
+constexpr std::uint32_t LOOSE_BODY = 1u << 20;         // owners from here on are free bodies (attach.hpp); below, a start's flaps
 
 // Analytic solids for queries and edits; a sub-sample is inside when its centre is (boundary included).
 struct Capsule {
@@ -78,6 +90,12 @@ struct CellBits {
 // Cleared sub-samples per label of one edit, ascending labels.
 using LabelCounts = std::vector<std::pair<std::uint16_t, std::uint64_t>>;
 
+// The face of ``cell`` towards +axis (0 i, 1 j, 2 k).
+struct CellFace {
+    std::int64_t cell = 0;
+    int axis = 0;
+};
+
 struct NearestSample {
     std::int64_t cell = -1;
     int sub = -1;
@@ -97,10 +115,12 @@ public:
     explicit MaterialGrid(std::shared_ptr<const Scene> scene);
 
     std::string name() const override { return "materialGrid"; }
-    std::uint32_t version() const override { return archiveVersion_; }
+    static constexpr std::uint32_t PARTED_VERSION = 4;
+    std::uint32_t version() const override { return parted_.empty() && parting_.empty() && beds_.empty() ? archiveVersion_ : PARTED_VERSION; }
     void save(Writer& w) const override;
     void load(Reader& r, std::uint32_t version) override;
     void restored(World&) override;
+    void before_hands(World&, double) override;
     void publish(World&, Publication& out, std::uint64_t revision, bool full) override;
 
     // --- queries (rest frame) ---
@@ -145,6 +165,21 @@ public:
     LabelCounts clear_solid(const Solid& solid, std::uint32_t classes = ~0u);
     void set_owner(std::int64_t cell, std::uint32_t body);
     std::uint32_t owner(std::int64_t cell) const;
+    // Part faces inside the grid (from the next tick); returns how many were still whole. The cells on both sides are journaled then.
+    std::size_t part(const std::vector<CellFace>& faces);
+    // Bit a: the face of ``cell`` towards +axis a is parted.
+    unsigned parted(std::int64_t cell) const {
+        if (parted_.empty()) return 0;
+        const auto it = parted_.find(cell);
+        return it == parted_.end() ? 0u : it->second;
+    }
+    std::size_t parted_cells() const { return parted_.size(); }
+    // The cells (ascending) that do not stop a body yet; none once it has left them. Null without a bed.
+    void lay(std::uint32_t body, std::vector<std::int64_t> cells);
+    const std::vector<std::int64_t>* bed(std::uint32_t body) const {
+        const auto it = beds_.find(body);
+        return it == beds_.end() ? nullptr : &it->second;
+    }
 
     // --- ledgers ---
     const std::vector<std::int64_t>& emptied() const { return emptied_; }
@@ -176,13 +211,17 @@ private:
     using Gap = std::pair<std::int64_t, std::uint16_t>;  // target cell, removed label
     std::vector<Gap> gap_cells(const std::vector<CellBits>& edits) const;
     std::array<std::int64_t, 6> index_box(Vec3 lo, Vec3 hi) const;   // inclusive cell index box of a RAS box
-    bool edit_site(std::int64_t cell) const { return edits_.count(cell) || emptied_at_.count(cell); }
+    // A free body carries its material with it: what is drawn at rest there is the hole, as contact, fluid and heat have it.
+    bool loose(std::int64_t cell) const { return !owners_.empty() && owner(cell) >= LOOSE_BODY; }
+    bool edit_site(std::int64_t cell) const { return edits_.count(cell) || emptied_at_.count(cell) || loose(cell); }
     void touch(std::int64_t cell);   // journal one changed cell at the current revision
     void begin_edit() { ++revision_; }
     void reset_derived();
     LabelCounts apply(std::vector<CellBits> edits);
     void band_add_site(std::int64_t cell, std::vector<std::int64_t>* added);
     void publish_full(Publication& out, std::uint64_t revision);
+    void open_over_bodies(const std::vector<std::int64_t>& cells, std::vector<std::int64_t>& changed);
+    void publish_body_cells(Publication& out, std::uint64_t revision, const std::vector<std::int64_t>* changed);
 
     std::shared_ptr<const Scene> scene_;
     const MaterialSceneInput* material_;
@@ -205,6 +244,8 @@ private:
     std::unordered_map<std::int64_t, std::uint32_t> emptied_at_;   // derived: position in emptied_
     std::vector<std::uint64_t> removed_by_label_;
     std::unordered_map<std::int64_t, std::uint32_t> owners_;
+    std::map<std::int64_t, std::uint8_t> parted_, parting_;   // parting: from the next tick
+    std::map<std::uint32_t, std::vector<std::int64_t>> beds_;
 
     // journal (not state)
     std::uint64_t revision_ = 0, floor_ = 0;
@@ -219,6 +260,8 @@ private:
     std::size_t published_emptied_ = 0;
     std::vector<std::uint8_t> site_, in_band_;        // dense flags per cell
     std::vector<std::int64_t> band_;                  // ascending
+    std::set<std::int64_t> published_loose_;          // cells of free bodies the reader holds
+    std::map<std::int64_t, std::pair<std::uint16_t, Uncut>> loose_gaps_;   // as gaps_, over free bodies; kept until a restore
 };
 
 }  // namespace resectionlab::physics

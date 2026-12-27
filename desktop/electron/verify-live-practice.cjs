@@ -1980,7 +1980,7 @@ app.on('browser-window-created', (_, win) => {
               heapSettings)).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
               .catch(error => { report.heapSampling = {error: String(error)}; });
           }, heapFrom * 1000);
-          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, until, wait, send, byName, hand, shot,
+          report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, number, until, wait, send, byName, hand, shot, aim,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
             opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
@@ -1994,6 +1994,7 @@ app.on('browser-window-created', (_, win) => {
           if (video) {
             video.stop = true; await video.done;
             const f = video.frames;
+            if (argv.includes('--extract-pixel')) report.sandboxSession.captureTimes = {requests: f, rendererOrigin: await js('performance.timeOrigin')};
             report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0, intervalMs: video.intervalMs,
               missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
           }
@@ -2058,7 +2059,8 @@ app.on('browser-window-created', (_, win) => {
             return {engine:r.log.started?.engine,revision:r.consumer?.revision,gravity:f.nativeWorldV1?.gravityRasUnit??null,
               liquid:body?.bodies?.map(b=>({cells:b.cells.length,mm3:b.volumeMm3,level:b.levelMm,blood:b.bloodShare,settled:b.settled,inflow:b.bloodInflowCells?.length}))??null,
               wounds:w?Object.values(w.wounds).map(x=>({id:x.id,rate:x.rateMm3PerSecond,sealed:x.sealFraction>=1,at:x.positionRas})):null,
-              bodies:f.rigidBodies?Array.from(f.rigidBodies.keys).map((id,i)=>({id,at:Array.from(f.rigidBodies.rows.slice(13*i,13*i+3))})):null,
+              bodies:f.rigidBodies?Array.from(f.rigidBodies.keys).map((id,i)=>({id,at:Array.from(f.rigidBodies.rows.slice(13*i,13*i+3)),turn:Array.from(f.rigidBodies.rows.slice(13*i+3,13*i+7))})):null,
+              drawn:JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[],
               detached:f.detachedCells?.keys.length??0,deformed:f.deformation?Object.keys(f.deformation).length:0,
               coagulated:f.coagulationV1?Array.from(f.coagulationV1.rows).filter(o=>o>=1).length:0,
               hotCells:f.temperatureV1?f.temperatureV1.keys.length:0,

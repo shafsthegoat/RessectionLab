@@ -25,6 +25,7 @@
                 Piece entering;
                 entering.gid = gid;
                 entering.bits = element_bits(R, grid, gid);
+                entering.parted = parted_faces(R, grid, gid);
                 next->pieces.push_back(std::move(entering));
             } else next->pieces.insert(next->pieces.end(), first, last);
         }
@@ -51,7 +52,7 @@
             T.pieces.reserve(input.size());
             for (auto& p : input) {
                 if (p.slot >= 0) T.pieces.push_back(std::move(p));
-                else for (auto& part : split(T, p.gid, p.bits)) {
+                else for (auto& part : split(T, p.gid, p.bits, p.parted)) {
                     measure(T, part);
                     T.pieces.push_back(std::move(part));
                 }
@@ -203,7 +204,7 @@
             bool same = T.pieces.size() == R.pieces.size();
             for (std::size_t p = 0; same && p < T.pieces.size(); ++p)
                 same = T.pieces[p].gid == R.pieces[p].gid && T.pieces[p].anchor == R.pieces[p].anchor &&
-                       T.pieces[p].bits == R.pieces[p].bits;
+                       T.pieces[p].bits == R.pieces[p].bits && T.pieces[p].parted == R.pieces[p].parted;
             if (wakeRows) same = false;   // reference: every install is a topology change (before S4)
             // The far-field springs depend on the declared centre: a moved centre changes the equilibrium.
             const bool pending = R.pendingTopologyChange || parted,

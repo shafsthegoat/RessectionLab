@@ -645,7 +645,7 @@
         });
         for (std::size_t p = 0; p < P; ++p) {
             const auto& pk = peaks[p];
-            if (materialFailure && R.report.converged && R.in->tensileTearStrain > 0. && pk[0] > R.in->tensileTearStrain)
+            if (R.report.converged && R.in->tensileTearStrain > 0. && pk[0] > R.in->tensileTearStrain)
                 R.overstretched.push_back(p);
             R.exposure.peakTensile = std::max(R.exposure.peakTensile, pk[0]);
             R.exposure.peakCompressive = std::max(R.exposure.peakCompressive, pk[1]);

@@ -381,12 +381,31 @@ def _rebuild_reset():
 
 BODY_SOFT_ENV = 'RESECTIONLAB_NATIVE_BODY_SOFT'
 MOVED_BODIES_ENV = 'RESECTIONLAB_NATIVE_MOVED_BODIES'
+GRIP_ENV = 'RESECTIONLAB_NATIVE_GRIP'
+SEPARATION_ENV = 'RESECTIONLAB_NATIVE_SEPARATION'
 
 
 def _body_soft_revision():
     value = os.environ.get(BODY_SOFT_ENV, '1')
     if value not in ('1', '2', '3'):
         raise ValueError(f'{BODY_SOFT_ENV} must be 1, 2 or 3')
+    return int(value)
+
+
+def _grip_revision():
+    """2: the grip holds along the whole jaw and passes to a piece that comes free (``physics/grasp.hpp``)."""
+    value = os.environ.get(GRIP_ENV, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'{GRIP_ENV} must be 1 or 2')
+    return int(value)
+
+
+def _separation_revision():
+    """2: tissue pulled past its tear strain parts along cell faces and loses nothing (``physics/attach.hpp``); 3: and a free
+    piece gives way where it touches (``physics/rigid_yield.hpp``)."""
+    value = os.environ.get(SEPARATION_ENV, '1')
+    if value not in ('1', '2', '3'):
+        raise ValueError(f'{SEPARATION_ENV} must be 1, 2 or 3')
     return int(value)
 
 
@@ -413,14 +432,19 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
         raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids and scripted setups')
     body_soft = _body_soft_revision()
     support = int(os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'))
-    if not edits and not owned and body_soft == 1 and support == 2:
+    grip, separation = _grip_revision(), _separation_revision()
+    if not edits and not owned and body_soft == 1 and support == 2 and grip == 1 and separation == 1:
         return None, 0
     world = native.World(scene, hands, rate)
     world.rigid.set_body_soft_revision(body_soft)
-    if world.grid is None:
+    if world.grid is None:   # nor a grip, nor anything to part
         if not edits:
             return world.snapshot(), 0
         raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
+    if grip != 1:
+        world.grasp.set_grip_revision(grip)
+    if separation != 1:
+        world.attach.set_parameters({'separationRevision': separation})
     if support != 2:
         world.attach.set_parameters({'supportRevision': support})
     for body, cells in (owned or {}).items():
@@ -517,10 +541,13 @@ def _native_world_display(engine, scene):
     return {'schema': 'resectionlab.native-world-display.v1',
             **({'apertureParameters': aperture} if aperture else {}),
             'assembliesV1': [scene.tool_shape(t['id']) for t in instruments],
+            'labelDensitiesV1': [[row['label'], row['properties']['densityKgPerM3']] for row in scene.label_table
+                                 if 'densityKgPerM3' in row['properties']],
             'gravityRasUnit': None if not norm else (gravity / norm).tolist(),
             'fields': [stream.TYPED[f][0] for f in (stream.FLUID_SPECIES, stream.WOUNDS, stream.COAGULATION,
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
-                                                    stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS)]}
+                                                    stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS,
+                                                    stream.BODY_CELLS)]}
 
 
 def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest, admission):
@@ -977,7 +1004,8 @@ class NativeEpisodeRunner:
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
                      os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1'),
-                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(),
+                     os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
+                     _separation_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT', '1'),
@@ -1176,6 +1204,7 @@ class _Publication:
                  hands=None):
         self.owner, self.engine, self.runner = owner, engine, runner
         self.scene, self.hands = scene, hands
+        self.instrument_ids = [t['id'] for t in scene.instruments] if scene else []   # the order of nativeWorld.assembliesV1
         self.view_world = None         # a second native world the view thread restores snapshots into (never ticked)
         self.view_lock = threading.RLock()   # one reader of ``view_world`` at a time (persistence views, working-site queries)
         self.space_world = None       # and a third, for the working-space measure, so that a Bring does not wait behind it
@@ -1475,6 +1504,11 @@ class _Publication:
                 slots[hand['slot']].update(softReactionN=float(hand['softReactionN']), stopForceN=float(hand['stopForceN']))
             if 'stopBodies' in hand:
                 slots[hand['slot']].update(stiffForceN=float(hand['stiffForceN']), stopBodies=hand['stopBodies'])   # revision 4
+            if 'jawOpeningMm' in hand:
+                # Revision 5: the jaws' opening, and whether the world drove the tool this tick, by the rule of its own families
+                # (fluid_instruments.hpp and cutting.cpp, driven): the latched switch, or an apply that was not refused.
+                slots[hand['slot']].update(jawOpeningMm=float(hand['jawOpeningMm']), driven=bool(hand['inserted'] and (hand['active'] or any(
+                    o['slot'] == hand['slot'] and o['operation'] == 'apply' and o['status'] != 'refused' for o in frame['outcomes']))))
             if hand.get('holding') in ('placed', 'suction', 'jaw'):
                 holds[hand['slot']] = hand['holding']
         split = all('softReactionN' in hand for hand in frame['hands'])   # a build with the split view: POSE revision 3
@@ -1486,11 +1520,15 @@ class _Publication:
             if split and tool['owner'] in slots and 'reactionN' in tool:
                 slot = slots[tool['owner']]
                 slot['placedReactionN'] = slot.get('placedReactionN', 0.) + math.hypot(*tool['reactionN'])
+        left = []
         for tool in frame.get('placed') or ():
             # An instrument left in the field by this hand (the hand changed tool, or let go of it): the hand's own
             # bit says so; the hold it carries stays a hold of the world, not of the hand that holds another tool now.
             if not tool['attached'] and tool['owner'] in slots:
                 slots[tool['owner']]['placed'] = True
+                if 'jawOpeningMm' in tool:
+                    # It still collides and holds tissue, and no hand draws it: revision 5 carries its pose.
+                    left.append({**tool, 'index': self.instrument_ids.index(tool['instrument'])})
         for outcome in frame['outcomes']:
             controls[outcome['slot']] = {'status': _STATUS[outcome['status']], 'reasonCode': outcome['reasonCode']}
         for hand in frame['hands']:
@@ -1500,7 +1538,7 @@ class _Publication:
         if os.environ.get('RESECTIONLAB_NATIVE_POSE_TRACE') == '1' and (holds or frame.get('placed') or frame['revision'] % 40 == 0):
             print(f'native pose {frame["revision"]}: holds {holds} placed {[(t["id"], t["attached"]) for t in frame.get("placed") or ()]} '
                   f'holding {[(h["slot"], h.get("holding"), h.get("placedId")) for h in frame["hands"]]}', file=sys.stderr, flush=True)
-        shim = SimpleNamespace(state={'slots': slots, 'worldClockV2': {'ticks': frame['worldTicks']},
+        shim = SimpleNamespace(state={'slots': slots, 'left': left, 'worldClockV2': {'ticks': frame['worldTicks']},
                                       'holds': holds, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
         meta = {'simulatedS': frame['simSeconds'], 'lagS': frame['behindTicks'] / self.rate, 'status': 'accepted',
                 'operation': None, 'stateId': None, 'controls': controls}
