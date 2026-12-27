@@ -8,9 +8,13 @@
 // SUPPORT. A component (face-connected bonded sub-samples) is supported when its flood reaches the FAR FIELD: more
 // than ``farSamples`` sub-samples, a sample farther than ``farMm`` from the flood's seed (the bulk of the head is
 // never enclosed by a cut), or a cell on the scene's boundary (material continues beyond it). A soft component is also supported when a sample touches, across a face, a retained static
-// cell of one of its region's ``tiedLabels`` (an attached layer) or when a grasp holds one of its samples (then it is
-// re-examined every tick until the hold ends). Under grip revision 2 (grasp.hpp) a component that jaws alone hold is freed
-// like any other above ``debrisSamples``, turned as the held piece is turned, and the grip passes to its body.
+// cell of one of its region's ``tiedLabels`` (an attached layer) or when a grasp holds one of its samples. Then, under grip
+// or separation revision 2, all its cells are asked about every tick until the hold ends. (Revision 1 asks once more, about one
+// cell: the piece never becomes a body, not even let go.) Under separation AND grip revision 2 jaws keep nothing back: every
+// free piece between them becomes a body in the tick that frees it, and the grip passes to the one with most of the patch,
+// unless attached tissue has more (Grasp::takers).
+// Under either revision 2 the check also runs before the tissue is solved, on what was edited or let go since the last one: a
+// piece solved as tissue without support falls through what is under it (tissue does not collide with tissue).
 //
 // DETECTION. Incremental and deterministic: after every grid edit (the journal since the last check; a restore or an
 // overflowed journal falls back to every edited cell), the seeds are the retained samples of the edited cells and of
@@ -51,7 +55,7 @@
 // parted attachment carries no load, and the flood above finds what has come free. The grip does not end by GRIP_TEAR:
 // it stays on the material between the jaws. Cutting clears nothing by tension except under an edge, a dissecting tip or
 // a turning burr. A freed component gives nothing up either: a cell it shares goes whole to the side with more of it (the
-// other side's few samples with it), held or not; one without a whole cell stays where it is (``shared``).
+// other side's few samples with it), held or not; one with the greater part of no cell becomes crumbs.
 //   CRUMBS. A free component of at most ``debrisSamples`` that no jaws hold is a crumb, not a body: its samples leave the
 // fixed material and are booked, by label, at the source cell where it comes to lie, the last open one straight down (along
 // gravity) from where it was freed. There it stays until a driven suction mouth takes it: whole samples within the bore's
@@ -65,7 +69,7 @@
 // and separation on cell faces of the source grid (1 mm), a stair-stepped surface. Clearing the stretched slab instead
 // (revision 1) loses 0.25 mm of patient tissue per torn face and leaves no piece in the jaws.
 //
-// STATE: the next body id, the deferred (held) seeds and the ledger of detachments (archived). The last checked grid
+// STATE: the next body id, the deferred (held) cells and the ledger of detachments (archived). The last checked grid
 // revision is derived: a restored world takes its archived state as checked.
 //
 // PUBLICATION: ``detachedCells`` keyed by source cell (U32 rows of 1: the body id) for the cells of every body this
@@ -168,6 +172,8 @@ public:
     const auto& crumbs_aspirated() const { return aspirated_; }
     // Run the check now (between ticks; the tick runs it at the end of every tick).
     void check(World& world);
+    // A free piece still in a hold waits as tissue and is asked about again every tick (SUPPORT).
+    bool waiting() const { return !deferred_.empty(); }
     // ENTRY: a soft region's component (retained sub-samples by source cell, all of bond group ``group``) entering the
     // simulation. Returns true when it was made a rigid body (its cells are then owned by the body), at the region's
     // displacement and velocity at its centroid, as a piece an edit freed. Sets mobile for a free
@@ -186,6 +192,8 @@ private:
     std::vector<Bond> bonds_;
     void tension(World&, Bond&);
     void separate(World&);
+    bool asks_held(World&) const;
+    bool sweep(World&);
     void crumble(World&, const std::vector<CellBits>& bits, std::int32_t group);
     void draw_crumbs(World&, double dt);
     struct Component {
@@ -203,9 +211,12 @@ private:
     std::set<std::pair<std::int64_t, int>> held_samples(World& world) const;
     // A rigid voxel body of ``cells`` (whole cells), its density-weighted centroid moved by the soft displacement there.
     void make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
-                   const std::optional<Vec3>& displacement, Quat orientation = {});
+                   const std::optional<Vec3>& displacement, Quat orientation = {}, Vec3 spin = {});
+    // With ``orientation`` the motion of the ``gripped`` material (at rest positions), which the jaws hold where it is while
+    // the rest recoils to it, or of the whole piece where nothing holds it.
     void soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells, std::int32_t group,
-                     std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation = nullptr) const;
+                     std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation = nullptr, Vec3* spin = nullptr,
+                     const std::vector<Vec3>& gripped = {}) const;
     std::int32_t group(std::int64_t cell, const MaterialGrid& grid) const;
     std::shared_ptr<const Scene> scene_;
     AttachParameters params_;

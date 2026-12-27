@@ -712,9 +712,14 @@ along their whole length: they close until their inside faces touch it, draw it
 to their middle and stay at that opening, which the `hands` row reports. A
 `grasp` with a pose reaches ahead with the jaws as open as they are, closes
 where the stroke ends or bone, a tool or the hand's limit stops it, and opens
-them again when nothing was between them. A piece whose last attachment goes while they hold
-it becomes a rigid body in that tick, turned as it was held, and the grip
-passes to it. The jaws draw that body by a damped spring no stronger than
+them again when nothing was between them. A piece whose last attachment goes
+while they hold it becomes a rigid body in that tick, turned as it was held,
+and the grip passes to it. That needs `RESECTIONLAB_NATIVE_SEPARATION=2` too;
+with the grip alone a free piece stays tissue until it is let go, and is a body
+then. Of several pieces the jaws keep the one with most of the material between
+them, or the attached tissue if that has more; the others are bodies as well.
+Held samples that are cut or aspirated away leave the grip, which ends when
+none is left. The jaws draw that body by a damped spring no stronger than
 friction times the clamp, so bone, tissue, tools and other bodies stop it. It
 ends by `GRIP_SLIP` when the load exceeds that. On `release` it falls, and it
 does not touch those jaws until it has left them. Its `rigidBodies` row can

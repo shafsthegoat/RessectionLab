@@ -147,8 +147,12 @@ void Attach::join(World& w, Bond bond, Vec3 pivot) {
 void Attach::before_hands(World& w, double) {
     for (auto& b : bonds_)
         if (!b.body && b.a.retained(w) && b.b.retained(w)) tension(w, b);
+    if (separates()) report_ = {};
     report_.entering = report_.adopted = report_.shared = 0;
     report_.adoptMs = 0.;
+    // What came free since the last tick, and a held piece whose hold has gone, is a body before the tissue is solved: solved
+    // as tissue without support it falls through what is under it for a tick.
+    if (asks_held(w) && checkedValid_ && (!deferred_.empty() || checked_ != w.find<MaterialGrid>()->revision())) check(w);
 }
 
 // The crumb falls straight down from where the tissue carried it to the last open cell above material.
@@ -522,7 +526,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
 }
 
 void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
-                       const std::optional<Vec3>& displacement, Quat orientation) {
+                       const std::optional<Vec3>& displacement, Quat orientation, Vec3 spin) {
     auto* rigid = world.find<Rigid>();
     std::map<std::uint16_t, double> densities;
     Vec3 first{};
@@ -543,14 +547,15 @@ void Attach::make_body(World& world, MaterialGrid& grid, Detachment& d, const st
     while (rigid->bodies().count(nextId_) || nextId_ >= TOOL_OBSTACLE) nextId_ = nextId_ >= TOOL_OBSTACLE ? 1u << 20 : nextId_ + 1;
     d.body = nextId_++;
     // Rigid's mass integrates the voxel parts; the centre of mass equals the density-weighted sample centroid.
-    rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction, orientation);
+    rigid->make_body_from_cells(d.body, cells, densities, position, d.velocity, 0., params_.friction, orientation, spin);
     d.cells = static_cast<std::int64_t>(cells.size());
     d.massKg = rigid->body(d.body).mass;
     ledger_.push_back(d);
 }
 
 void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vector<std::int64_t>& cells,
-                         std::int32_t group_, std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation) const {
+                         std::int32_t group_, std::optional<Vec3>& displacement, Vec3& velocity, Quat* orientation, Vec3* spin,
+                         const std::vector<Vec3>& gripped) const {
     const auto* soft = world.find<Soft>();
     if (group_ < 0 || !soft) return;
     // The density-weighted centroid of the cells (as make_body computes it) at its deformed position.
@@ -568,18 +573,22 @@ void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vect
     displacement = soft->displacement_at(group_, {centroid})[0];
     velocity = soft->velocity_at(group_, {centroid})[0];
     if (!orientation) return;
-    // The rigid pose nearest the deformed piece (least squares over its samples): their mean and the rotation of the
-    // best affine fit. Directions a flat piece does not fill take the unit map.
+    // The rotation nearest the deformed piece's: of the best affine fit over its samples. Directions a flat piece does not
+    // fill take the unit map.
     std::vector<Vec3> rest;
     for (auto c : cells) {
         const auto mask = grid.mask(c);
         for (int s = 0; s < GRID_SAMPLES; ++s) if ((mask >> s) & 1u) rest.push_back(grid.sample_centre(c, s));
     }
-    const auto moved = soft->deformed(group_, rest);
+    auto moved = soft->deformed(group_, rest);
     Vec3 from, to;
-    for (std::size_t i = 0; i < rest.size(); ++i) from = from + rest[i], to = to + moved[i];
-    from = (1. / rest.size()) * from;
-    to = (1. / rest.size()) * to;
+    const auto mean = [&] {
+        from = to = {};
+        for (std::size_t i = 0; i < rest.size(); ++i) from = from + rest[i], to = to + moved[i];
+        from = (1. / rest.size()) * from;
+        to = (1. / rest.size()) * to;
+    };
+    mean();
     hex8::M3 cross{}, own{};
     for (std::size_t i = 0; i < rest.size(); ++i) {
         const Vec3 a = moved[i] - to, b = rest[i] - from;
@@ -589,9 +598,36 @@ void Attach::soft_motion(World& world, const MaterialGrid& grid, const std::vect
     const double small = 1e-3 * (own[0] + own[4] + own[8]) + 1e-12;
     for (int i = 0; i < 3; ++i) cross[4*i] += small, own[4*i] += small;
     const auto R = hex8::polar(hex8::mul3(cross, hex8::inverse3(own)));
-    const double w = std::sqrt(std::max(0., 1. + R[0] + R[4] + R[8])) / 2.;
-    if (w > 1e-3) *orientation = unit(Quat{(R[7]-R[5])/(4.*w), (R[2]-R[6])/(4.*w), (R[3]-R[1])/(4.*w), w});
+    // From the largest of the four components, so that a turn of any angle is found.
+    const double a = R[0], b = R[4], c = R[8], squares[] = {a-b-c, b-a-c, c-a-b, a+b+c};
+    const auto k = std::max_element(squares, squares + 4) - squares;
+    const double s = std::sqrt(std::max(0., 1. + squares[k]));
+    const double x = R[7]-R[5], y = R[2]-R[6], z = R[3]-R[1], xy = R[1]+R[3], yz = R[5]+R[7], zx = R[2]+R[6];
+    const Quat four[] = {{s*s, xy, zx, x}, {xy, s*s, yz, y}, {zx, yz, s*s, z}, {x, y, z, s*s}};
+    *orientation = unit(four[k]);
+    if (!gripped.empty()) {
+        rest = gripped;
+        moved = soft->deformed(group_, rest);
+        mean();
+    }
     displacement = to + rotate(*orientation, centroid - from) - centroid;
+    // The samples' mean velocity and the spin with their angular momentum about the mean.
+    const auto v = soft->velocity_at(group_, rest);
+    velocity = {};
+    for (const auto& u : v) velocity = velocity + (1. / v.size()) * u;
+    Vec3 turning;
+    hex8::M3 spread{};
+    for (std::size_t i = 0; i < rest.size(); ++i) {
+        const Vec3 r = moved[i] - to;
+        turning = turning + resectionlab::physics::cross(r, v[i]);
+        const double q[] = {r.x, r.y, r.z};
+        for (int m = 0; m < 3; ++m) for (int n = 0; n < 3; ++n) spread[3*m+n] += (m == n ? dot(r, r) : 0.) - q[m]*q[n];
+    }
+    const double floor = 1e-3 * (spread[0] + spread[4] + spread[8]) + 1e-12;
+    for (int m = 0; m < 3; ++m) spread[4*m] += floor;
+    const auto I = hex8::inverse3(spread);
+    *spin = {I[0]*turning.x + I[1]*turning.y + I[2]*turning.z, I[3]*turning.x + I[4]*turning.y + I[5]*turning.z,
+             I[6]*turning.x + I[7]*turning.y + I[8]*turning.z};
 }
 
 bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_t, std::uint64_t>& bits, bool& mobile) {
@@ -656,15 +692,26 @@ bool Attach::adopt(World& world, std::int32_t group_, const std::map<std::int64_
     return done(true);
 }
 
+bool Attach::asks_held(World& world) const {
+    const auto* grasp = world.find<Grasp>();
+    return separates() || (grasp && grasp->grip_revision() >= 2);
+}
+
 void Attach::check(World& world) {
-    auto* grid = world.find<MaterialGrid>();
-    if (!grid) return;
     const double start = now_ms();
-    const auto entry = std::make_tuple(report_.entering, report_.adopted, report_.shared, report_.adoptMs);
-    const auto parted = report_.parted;
-    report_ = AttachReport();
-    std::tie(report_.entering, report_.adopted, report_.shared, report_.adoptMs) = entry;
-    report_.parted = parted;
+    if (!separates()) {
+        const auto entry = std::make_tuple(report_.entering, report_.adopted, report_.shared, report_.adoptMs);
+        report_ = AttachReport();
+        std::tie(report_.entering, report_.adopted, report_.shared, report_.adoptMs) = entry;
+    }
+    // One piece freed can free the next: jaws that went with it hold no other, a cell it took whole leaves a rest.
+    for (int i = 0; sweep(world) && separates() && i < 16; ++i) {}
+    report_.ms += now_ms() - start;
+}
+
+bool Attach::sweep(World& world) {
+    auto* grid = world.find<MaterialGrid>();
+    if (!grid) return false;
     const auto& shape = scene_->shape();
     // --- the cells edited since the last check, and the deferred (held) components ---
     std::vector<std::int64_t> changed;
@@ -675,13 +722,15 @@ void Attach::check(World& world) {
             for (auto cell : grid->emptied()) changed.push_back(cell);
         } else changed = since.cells;
     }
-    changed.insert(changed.end(), deferred_.begin(), deferred_.end());
-    deferred_.clear();
+    const auto waiting = std::exchange(deferred_, {});
+    const bool asks = asks_held(world);
+    if (!asks) changed.insert(changed.end(), waiting.begin(), waiting.end());
+    report_.held = report_.preexisting = 0;
     std::sort(changed.begin(), changed.end());
     changed.erase(std::unique(changed.begin(), changed.end()), changed.end());
     checked_ = grid->revision();
     checkedValid_ = true;
-    if (changed.empty()) return;
+    if (changed.empty() && (!asks || waiting.empty())) return false;
 
     const auto neighbour = [&](std::int64_t cell, int axis, int dir) -> std::int64_t {
         auto ijk = grid->index(cell);
@@ -811,16 +860,83 @@ void Attach::check(World& world) {
     auto* rigid = world.find<Rigid>();
     auto* soft = world.find<Soft>();
     auto* grasp = world.find<Grasp>();
+    // A held piece that was free the last time is asked about again, whatever has been edited since: its hold may have ended.
+    std::vector<std::pair<std::int64_t, int>> again;
+    if (asks) for (auto cell : waiting) if (grid->valid(cell))
+        for (int sub = 0; sub < GRID_SAMPLES; ++sub) if ((static_mask(cell) >> sub) & 1u) again.push_back({cell, sub});
+    starts.insert(starts.begin(), again.begin(), again.end());
     std::unordered_map<std::int64_t, std::uint64_t> seenGlobal;
-    for (const auto& [cell, sub] : starts) {
-        if (grid->owner(cell)) continue;   // a piece freed just now took this shared cell: looked at again next tick
-        if (perGroup[group(cell, *grid)] < 2) continue;
+    std::vector<Component> pieces;   // separation revision 2: all of them are known before the first becomes a body
+    bool freed = false;
+    const auto detach = [&](const Component& C, std::array<bool, 2> takes) {
+        const bool taken = takes[LEFT] || takes[RIGHT];
+        Detachment d;
+        d.tick = world.clock().ticks;
+        d.group = C.group;
+        d.soft = C.group >= 0;
+        d.samples = C.samples;
+        std::vector<CellBits> debris;
+        std::vector<std::int64_t> cells;
+        if (separates() && std::any_of(C.bits.begin(), C.bits.end(), [&](const auto& b) { return grid->owner(b.first) != 0; })) {
+            freed = true;   // a piece of this sweep took a cell they shared: the next sweep finds what is left of this one
+            return;
+        }
+        if (separates() && (taken || C.samples > params_.debrisSamples)) {
+            // Nothing is given up: a shared cell goes whole to the side that has more of it.
+            d.samples = 0;
+            for (const auto& [c, b] : C.bits) {
+                const auto own = __builtin_popcountll(b), all = __builtin_popcountll(grid->mask(c));
+                if (2 * own < all) continue;
+                cells.push_back(c);
+                d.samples += all;
+            }
+            if (cells.empty()) for (const auto& [c, b] : C.bits) debris.push_back({c, b});   // no cell is mostly its own: crumbs
+        } else if (C.samples <= params_.debrisSamples) {
+            for (const auto& [c, b] : C.bits) debris.push_back({c, b});
+        } else {
+            for (const auto& [c, b] : C.bits) {
+                if ((grid->mask(c) & ~b) == 0) cells.push_back(c);
+                else debris.push_back({c, b});
+            }
+        }
+        bool weighted = !cells.empty() && rigid;
+        for (auto c : cells) weighted = weighted && density_of_label_[grid->label(c)] > 0.;
+        if (!cells.empty() && !weighted) {
+            ++report_.unweighted;
+            return;
+        }
+        freed = true;
+        for (const auto& e : debris) d.debris += __builtin_popcountll(e.bits);
+        if (!debris.empty()) grid->clear_cells(debris);
+        if (!debris.empty() && separates()) crumble(world, debris, C.group);
+        report_.debrisSamples += d.debris;
+        if (cells.empty()) return;
+        std::optional<Vec3> displacement;
+        Quat orientation;
+        Vec3 spin;
+        std::vector<Vec3> gripped;
+        for (int slot : {LEFT, RIGHT}) if (takes[slot])
+            for (const auto& p : grasp->hand(slot).points) if (C.bits.count(p.cell)) gripped.push_back(grid->sample_centre(p.cell, p.sub));
+        if (soft) soft_motion(world, *grid, cells, C.group, displacement, d.velocity, separates() ? &orientation : nullptr, &spin, gripped);
+        make_body(world, *grid, d, cells, displacement, orientation, spin);
+        if (taken) {
+            auto bed = rigid->cells_touched(d.body, .25 * std::min({scene_->spacing().x, scene_->spacing().y, scene_->spacing().z}));
+            bed.erase(std::remove_if(bed.begin(), bed.end(), [&](auto c) { return group(c, *grid) < 0; }), bed.end());
+            grid->lay(d.body, std::move(bed));
+        }
+        if (separates() && grasp) grasp->hand_over(world, d.body, takes);
+        ++report_.freed;
+    };
+    for (std::size_t n = 0; n < starts.size(); ++n) {
+        const auto& [cell, sub] = starts[n];
+        const bool known = n < again.size();
+        if (!known && perGroup[group(cell, *grid)] < 2) continue;
         if ((seenGlobal[cell] >> sub) & 1u) continue;
         auto C = flood(world, *grid, cell, sub, nullptr, false, held, seenGlobal);
         ++report_.floods;
         report_.floodedSamples += C.samples;
         if (C.far || C.tied) continue;
-        {
+        if (!known) {
             // Detached by the edits only if it was attached in the start's material: an island the start already had (a
             // segmentation fleck inside another tissue, a piece the prepared start had separated) stays anatomy.
             std::unordered_map<std::int64_t, std::uint64_t> seenStart;
@@ -839,70 +955,26 @@ void Attach::check(World& world) {
             ++report_.freed;
             continue;
         }
-        const bool passes = C.holds && grasp && grasp->grip_revision() >= 2 && (separates() || C.samples > params_.debrisSamples) &&
-            grasp->jaw_held(C.bits) && std::none_of(bonds_.begin(), bonds_.end(), [&](const Bond& b) {
+        // Jaws let a free piece go or go with it (Grasp::takers). Suction, a band or a suture keeps it as it is.
+        const bool jaws = separates() && grasp && grasp->grip_revision() >= 2 && !grasp->sucks(C.bits) &&
+            std::none_of(bonds_.begin(), bonds_.end(), [&](const Bond& b) {
                 return !b.body && (C.bits.count(b.a.cell) || C.bits.count(b.b.cell));
             });
-        if (C.holds && !passes) {
+        if (C.holds && !jaws) {
             ++report_.held;
-            deferred_.push_back(C.bits.begin()->first);
+            if (asks) for (const auto& [id, mask] : C.bits) deferred_.push_back(id);
+            else deferred_.push_back(C.bits.begin()->first);
             continue;
         }
-        // --- a free component ---
-        Detachment d;
-        d.tick = world.clock().ticks;
-        d.group = C.group;
-        d.soft = C.group >= 0;
-        d.samples = C.samples;
-        std::vector<CellBits> debris;
-        std::vector<std::int64_t> cells;
-        if (separates() && (C.holds || C.samples > params_.debrisSamples)) {
-            // Nothing is given up: a shared cell goes whole to the side that has more of it.
-            d.samples = 0;
-            for (const auto& [c, b] : C.bits) {
-                const auto own = __builtin_popcountll(b), all = __builtin_popcountll(grid->mask(c));
-                if (2 * own < all) continue;
-                cells.push_back(c);
-                d.samples += all;
-            }
-            if (cells.empty()) {
-                ++report_.shared;
-                continue;
-            }
-        } else if (C.samples <= params_.debrisSamples) {
-            for (const auto& [c, b] : C.bits) debris.push_back({c, b});
-        } else {
-            for (const auto& [c, b] : C.bits) {
-                if ((grid->mask(c) & ~b) == 0) cells.push_back(c);
-                else debris.push_back({c, b});
-            }
-        }
-        bool weighted = !cells.empty() && rigid;
-        for (auto c : cells) weighted = weighted && density_of_label_[grid->label(c)] > 0.;
-        if (!cells.empty() && !weighted) {
-            ++report_.unweighted;
-            continue;
-        }
-        for (const auto& e : debris) d.debris += __builtin_popcountll(e.bits);
-        if (!debris.empty()) grid->clear_cells(debris);
-        if (!debris.empty() && separates()) crumble(world, debris, C.group);
-        report_.debrisSamples += d.debris;
-        if (cells.empty()) continue;
-        std::optional<Vec3> displacement;
-        Quat orientation;
-        if (soft) soft_motion(world, *grid, cells, C.group, displacement, d.velocity, passes ? &orientation : nullptr);
-        make_body(world, *grid, d, cells, displacement, orientation);
-        if (passes && separates()) {
-            auto bed = rigid->cells_touched(d.body, .25 * std::min({scene_->spacing().x, scene_->spacing().y, scene_->spacing().z}));
-            bed.erase(std::remove_if(bed.begin(), bed.end(), [&](auto c) { return group(c, *grid) < 0; }), bed.end());
-            grid->lay(d.body, std::move(bed));
-        }
-        if (passes) grasp->hand_over(world, d.body);
-        ++report_.freed;
+        if (separates()) pieces.push_back(std::move(C));
+        else detach(C, {});
     }
-    // Our own clears and claims separate nothing else, except that a shared cell taken whole may leave a remainder.
-    if (!separates() || !report_.freed) checked_ = grid->revision();
-    report_.ms = now_ms() - start;
+    std::vector<const std::map<std::int64_t, std::uint64_t>*> between;
+    for (const auto& C : pieces) between.push_back(&C.bits);
+    const auto takers = grasp && !pieces.empty() ? grasp->takers(between) : std::array<int, 2>{-1, -1};
+    for (int i = 0; i < static_cast<int>(pieces.size()); ++i) detach(pieces[i], {takers[LEFT] == i, takers[RIGHT] == i});
+    if (!separates() || !freed) checked_ = grid->revision();   // our own clears and claims separate nothing else
+    return freed;
 }
 
 void Attach::publish(World& world, Publication& out, std::uint64_t revision, bool full) {

@@ -155,7 +155,8 @@ public:
     // source cells to static ownership; clear the grid masks separately for permanent excision.
     void make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cells,
                               const std::map<std::uint16_t,double>& densities, std::optional<Vec3> position = {},
-                              Vec3 velocity = {}, double restitution = 0., double friction = 0., Quat orientation = {});
+                              Vec3 velocity = {}, double restitution = 0., double friction = 0., Quat orientation = {},
+                              Vec3 angularVelocity = {});
     void add_hinge(std::uint32_t id, std::uint32_t child, Vec3 pivot, Vec3 axis, std::uint32_t parent = 0,
                    double lower = -1e30, double upper = 1e30, double frictionNm = 0.);
     void remove_hinge(std::uint32_t id);

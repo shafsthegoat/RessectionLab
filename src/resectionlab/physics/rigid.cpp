@@ -715,7 +715,8 @@ Tensor mass_tensor(const std::vector<Solid>& parts, const std::vector<double>& m
 
 void Rigid::make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cells,
                                  const std::map<std::uint16_t,double>& densities, std::optional<Vec3> position,
-                                 Vec3 velocity, double restitution, double friction, Quat orientation) {
+                                 Vec3 velocity, double restitution, double friction, Quat orientation,
+                                 Vec3 angularVelocity) {
     auto* grid = world_.find<MaterialGrid>();
     require(grid && !cells.empty(), "no grid or empty body");
     std::sort(cells.begin(),cells.end());
@@ -749,7 +750,7 @@ void Rigid::make_body_from_cells(std::uint32_t id, std::vector<std::int64_t> cel
     b.inertia = mass_tensor(b.parts,masses,centre);
     b.pose = {position.value_or(centre), unit(orientation)};
     for (auto& s : b.parts) s.box.centre = s.box.centre-centre;
-    add(std::move(b));
+    add(std::move(b), angularVelocity);
     // Claim only after *all* cells, densities, moments, pose and the id passed validation.
     for (auto cell : cells) grid->set_owner(cell,id);
 }
