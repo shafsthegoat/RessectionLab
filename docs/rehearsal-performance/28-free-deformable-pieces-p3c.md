@@ -420,6 +420,21 @@ original nested rings with `RESECTIONLAB_REFERENCE_PATHS=soft-anatomy-rings`.
 [Both sheet laws](../../tests/test_physics_soft.py) compare every digest
 through a sweep out of the image and back past an edited surface.
 
+For repeated long searches against static anatomy, keep up to 64
+results. Reuse requires the same source region, other-layer policy,
+grid revision, point and travel. Moving sheets and paired queries
+continue to search. Within a source cell, a retained centre can win
+without scanning its neighbours only when a strict affine lower
+bound excludes every other centre. Otherwise scan in canonical order.
+Select the preceding box traversal with
+`RESECTIONLAB_REFERENCE_PATHS=soft-anatomy-boxes`.
+The [partial edit and restore check](../../tests/test_physics_soft.py)
+compares both sheet laws and worker orders. For the blade's inverse
+map, bins one search radius wide replace half-radius bins. Select
+`cutting-fine-buckets` for the original search and run the
+[deformed draw comparison](../../tests/test_physics_cutting.py)
+with `-k draw_on_deformed_sheet` to check every tick.
+
 **The drill jumping on the next command.** D1's unpowered drill can
 leave the head between a touch and the operator stopping. The
 four-worker replay of `cafb93a8` with `--restore-at 7829` reproduced

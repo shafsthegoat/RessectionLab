@@ -191,6 +191,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         globalPad_ = names.find(",cutting-global-pad,") != std::string::npos;
         allStrains_ = names.find(",cutting-all-strains,") != std::string::npos;
+        fineBuckets_ = names.find(",cutting-fine-buckets,") != std::string::npos;
         serialFront_ = names.find(",cutting-serial-front,") != std::string::npos;
         perRowPuncture_ = names.find(",cutting-per-row-puncture,") != std::string::npos;
         thermal_.streamHeat = names.find(",cutting-stream-heat,") != std::string::npos ||
@@ -959,13 +960,23 @@ void Cutting::sharp_edges(World& world, int slot) {
         if (norm(displacement[n]) > 1e-9) moved.push_back(n);
     }
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> buckets;
+    // Only centres strictly within 2 hs can win. Use that as the bin width, so 27 probes cover the
+    // search instead of 125. Keep the same distance calculation and original sample index on ties.
+    const double bin = fineBuckets_ ? hs : 2. * hs;
+    const int span = fineBuckets_ ? 2 : 1;
     auto key = [&](Vec3 q) {
-        const auto ix = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.x / hs)) + (1 << 20));
-        const auto iy = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.y / hs)) + (1 << 20));
-        const auto iz = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.z / hs)) + (1 << 20));
+        const auto ix = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.x / bin)) + (1 << 20));
+        const auto iy = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.y / bin)) + (1 << 20));
+        const auto iz = static_cast<std::uint64_t>(static_cast<std::int64_t>(std::floor(q.z / bin)) + (1 << 20));
         return (ix << 42) | (iy << 21) | iz;
     };
-    for (const auto n : moved) buckets[key(points[n].p)].push_back(static_cast<std::uint32_t>(n));
+    Vec3 lo{INF, INF, INF}, hi{-INF, -INF, -INF};
+    for (const auto n : moved) {
+        const auto p = points[n].p;
+        buckets[key(p)].push_back(static_cast<std::uint32_t>(n));
+        lo = {std::min(lo.x,p.x), std::min(lo.y,p.y), std::min(lo.z,p.z)};
+        hi = {std::max(hi.x,p.x), std::max(hi.y,p.y), std::max(hi.z,p.z)};
+    }
     std::unordered_set<std::uint64_t> cleared;   // cell * 64 + sub, this tick
     std::unordered_set<std::int64_t> softCells;
     for (const auto& pt : points)
@@ -973,12 +984,14 @@ void Cutting::sharp_edges(World& world, int slot) {
     bool onSoft = false;   // an edge row lies on soft-active tissue (the contact family's admittance moves the tool)
     auto rest_of = [&](Vec3 q) {
         if (moved.empty()) return q;
+        if (!fineBuckets_ && (q.x < lo.x-bin || q.x > hi.x+bin || q.y < lo.y-bin || q.y > hi.y+bin ||
+                              q.z < lo.z-bin || q.z > hi.z+bin)) return q;
         double best = 4. * hs * hs;
         std::int64_t found = -1;
         const auto base = key(q);
-        for (int dx = -2; dx <= 2; ++dx)
-            for (int dy = -2; dy <= 2; ++dy)
-                for (int dz = -2; dz <= 2; ++dz) {
+        for (int dx = -span; dx <= span; ++dx)
+            for (int dy = -span; dy <= span; ++dy)
+                for (int dz = -span; dz <= span; ++dz) {
                     const auto kk = base + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
                                     (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
                                     static_cast<std::uint64_t>(static_cast<std::int64_t>(dz));

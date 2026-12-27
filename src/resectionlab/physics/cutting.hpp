@@ -196,6 +196,7 @@ private:
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
     bool allStrains_ = false;   // reference (S8): the failure test computes every piece's strain
     bool serialFront_ = false;
+    bool fineBuckets_ = false;    // cutting-fine-buckets: original 5 x 5 x 5 moving-sample search
     bool perRowPuncture_ = false;
     struct Point {
         std::int64_t cell = 0;

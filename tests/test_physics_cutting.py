@@ -271,6 +271,26 @@ def test_b2_fixed_coupon_under_a_deformable_layer(force):
         assert world.cutting.ledger()['removedByLabel'].get(1, 0) > 0
 
 
+def test_draw_on_deformed_sheet_replays_every_tick_with_the_original_edge_search(monkeypatch):
+    soft = {'regions': [dict(name='scalp', labels=[1], youngPa=[22.5e6], poissonRatio=.45, prony=[],
+                             cellsPerElement=2, tiedLabels=[2], tiedPenaltyRatio=100., tensileTearStrain=.183)]}
+    scene = coupon_scene(params('scalp'), soft=soft, support=params('bone'), tools=[scalpel_entry()])
+
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        world = native.World(scene, hands(right=('scalpel', (3., 5., 2.6), scalpel_pose(45))))
+        states = []
+        for i in range(80):
+            p = world.contact.hand('right')['position']
+            drive(world, 'right', (3. + .05*i, 5., p[2] - 5. / K_DRIVE))
+            world.tick()
+            states.append(world.digest())
+        assert world.cutting.ledger()['removedByLabel'].get(1, 0) > 0
+        return states
+
+    assert run('') == run('cutting-fine-buckets')
+
+
 def test_b2_outcome_flips_only_through_the_material_parameters():
     """The same geometry and stroke: the bone coupon with the brain's numbers cuts through, the brain coupon with the
     bone's does not."""

@@ -97,6 +97,26 @@
         return leaf.samples;
     }
 
+    // Large predicted travel can persist on a fixed, unsupported piece. Reuse only an identical static
+    // nearest-neighbour query. The grid revision covers masks, owners and restore. Region input fixes
+    // the source labels, and sliding can change when the layer law changes. No sheet tie or moving partner.
+    struct WideQuery {
+        const SoftRegionInput* region = nullptr;
+        std::uint64_t revision = 0;
+        bool layers = false;
+        Vec3 position, nearest;
+        double travel = 0., distance = 0.;
+        std::array<std::int64_t, 4> key{};
+    };
+    mutable std::mutex wideMutex;
+    mutable std::map<std::int64_t, WideQuery> wideQueries;
+    const bool fullAnatomySearch = [] {
+        const auto* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        std::string names = "," + std::string(paths ? paths : "") + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        return names.find(",soft-anatomy-boxes,") != std::string::npos;
+    }();
+
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
     bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
                      ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner = false, bool yielding = false) const {
@@ -137,16 +157,39 @@
             const auto n = cell_of(i, j, kk);
             if (!other(n)) return;
             const auto mask = grid.mask(n);
-            for (int t = 0; t < GRID_SAMPLES; ++t)
-                if ((mask >> t) & 1u) {
-                    const Vec3 y2 = grid.sample_centre(n, t);
-                    const double d = norm(p - y2);
-                    const std::array<std::int64_t, 4> key{i - at[0], j - at[1], kk - at[2], t};
-                    const bool previous = it != R.pairs.end() && it->second.target == GRID_SAMPLES*n + t;
-                    if (d < best || (d == best && (previous != incumbent ? previous : key < bestKey))) {
-                        best = d; q = y2; bestKey = key; incumbent = previous;
-                    }
+            const auto consider = [&](int t) {
+                const Vec3 y2 = grid.sample_centre(n, t);
+                const double d = norm(p - y2);
+                const std::array<std::int64_t, 4> key{i - at[0], j - at[1], kk - at[2], t};
+                const bool previous = it != R.pairs.end() && it->second.target == GRID_SAMPLES*n + t;
+                if (d < best || (d == best && (previous != incumbent ? previous : key < bestKey))) {
+                    best = d; q = y2; bestKey = key; incumbent = previous;
                 }
+            };
+            if (!anatomyRings && !fullAnatomySearch) {
+                // The closest centre in voxel space gives a lower bound in RAS. The next closest
+                // differs by at least one lattice step along one axis. Only skip a strict loser,
+                // even for a sheared affine, a clipped mask or a tie with the sheet's previous face.
+                const double x[] = {vox.x-i, vox.y-j, vox.z-kk};
+                double d2 = 0., extra = std::numeric_limits<double>::infinity();
+                int sub = 0;
+                for (double v : x) {
+                    const int l = static_cast<int>(std::clamp(std::floor(4*v + 2.), 0., 3.));
+                    const double delta = v - (.25*l - .375);
+                    d2 += delta*delta;
+                    const double toward = l == 0 ? delta : l == 3 ? -delta : std::fabs(delta);
+                    extra = std::min(extra, .0625 - .5*toward);
+                    sub = sub*4 + l;
+                }
+                const auto farther = [&](double r2) {
+                    return std::sqrt(r2)*sigmaMin*(1.-1e-12) > std::min(best, ANATOMY_MARGIN_MM+travel+s) + 1e-9;
+                };
+                if (farther(d2)) return;
+                if ((mask >> sub) & 1u) consider(sub);
+                if (farther(d2+extra)) return;
+            }
+            for (int t = 0; t < GRID_SAMPLES; ++t)
+                if ((mask >> t) & 1u) consider(t);
         };
         if (reach > 2 && !anatomyRings) {
             // A fast-moving or newly unsupported fragment can ask for
@@ -188,7 +231,29 @@
                 self(self,first ? a : right, first ? left : b);
                 self(self,first ? right : a, first ? b : left);
             };
-            search(search,lo,hi);
+            const bool cache = reach > 4 && !fullAnatomySearch && !R.sheet && !skipPartner && !moving.partner;
+            // layer_labels changes all other soft labels together between ordinary and excluded (2).
+            const bool layers = cache && std::find(R.sliding.begin(), R.sliding.end(), 2) != R.sliding.end();
+            bool hit = false;
+            if (cache) {
+                const std::lock_guard<std::mutex> lock(wideMutex);
+                const auto entry = wideQueries.find(source);
+                if (entry != wideQueries.end()) {
+                    const auto& w = entry->second;
+                    if (w.region == R.in && w.revision == grid.revision() && w.travel == travel &&
+                        w.position.x == p.x && w.position.y == p.y && w.position.z == p.z && w.layers == layers) {
+                        hit = true; best = w.distance; q = w.nearest; bestKey = w.key;
+                    }
+                }
+            }
+            if (!hit) {
+                search(search,lo,hi);
+                if (cache) {
+                    const std::lock_guard<std::mutex> lock(wideMutex);
+                    if (wideQueries.size() >= 64) wideQueries.erase(wideQueries.begin());
+                    wideQueries[source] = {R.in, grid.revision(), layers, p, q, travel, best, bestKey};
+                }
+            }
         } else {
             for (std::int64_t ring = 0; ring <= reach; ++ring) {
                 if (ring > 0) {
