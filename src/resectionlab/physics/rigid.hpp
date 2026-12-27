@@ -86,6 +86,8 @@ struct RigidBody {
     std::vector<CellBits> cells;     // retained masks at detachment, ascending source ids
 
     Vec3 omega() const;
+    // Fraction of a round pad's closing stroke to first purchase on this voxel body.
+    std::optional<double> pad_travel(Capsule sweep, double friction) const;
     Vec3 apply_inverse(Vec3 v) const;
     void set_omega(Vec3 v);
     double kinetic_j() const;

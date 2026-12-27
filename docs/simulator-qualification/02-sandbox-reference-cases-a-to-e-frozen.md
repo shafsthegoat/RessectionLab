@@ -423,6 +423,18 @@ samples), which the existing debris threshold already clears, and the flecks tha
 The other option (a tool pushing a body of negligible mass) needs a declared revision of the tool–body admittance in
 `rigid.cpp` and is not done.
 
+**Rigid cup purchase (opt-in).** Set `RESECTIONLAB_NATIVE_CUP_SEAT=2` before building the Sandbox scene.
+`physics_world._instrument_input` records `cupSeatRevision=2` on tools with two gripping cups. A scene without it
+keeps the original jaw sweep, including the zero opening it could display while holding a rigid piece.
+In [grasp.cpp](../../src/resectionlab/physics/grasp.cpp) the retained samples must lie between the closing tips
+on the same free body. [RigidBody::pad_travel](../../src/resectionlab/physics/rigid.cpp) sweeps each round tip
+against that body's posed boxes. Each load must be inside the contact's friction cone. At first contact the other
+cup must be within half a sub-sample of its purchase along its travel, a discretization assumption. A flat top
+offers no opposed purchase. The hand keeps the seated centre distance while the grip carries the load.
+The friction, clamp and tolerance are research assumptions. There is no measured cup force for this tool.
+Run `python -m pytest tests/test_physics_bone.py -k opposed_cups` with the native build. The 2 mm coupon seats
+two 0.54 mm tips at 3.08 mm, misses when off centre and keeps its opening after restore.
+
 **E, fluid.** Conservation is exact but cannot qualify bleeding. Pressure-flow and
 suction are analytic references; a measured Frazier flow-versus-vacuum curve, cortical
 bleeding rate and neurosurgical sealing data were not found. The sealing references

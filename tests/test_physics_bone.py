@@ -781,6 +781,44 @@ def test_a_flap_cut_all_the_way_round_is_free_however_wide_it_is():
     assert w.attach.parameters['supportRevision'] == 2
 
 
+def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch):
+    """Two parallel faces 2 mm apart. The reported aperture is tip centre distance (two 0.54 mm radii)."""
+    from test_physics_grasp import device
+    from test_physics_gravity import MATERIAL
+
+    labels = np.zeros((20, 20, 16), np.uint16)
+    labels[9:11, 7:12, 8:10] = 1
+    regions = [dict(id=1, material='bone', densityKgPerM3=1920., **cut.params('bone'))]
+    for revision, offset in [(1, 0.), (2, .5), (2, 0.)]:
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', str(revision))
+        holder = device('bone_flap_holder')
+        assert holder.get('cupSeatRevision', 1) == revision
+        scene = native.Scene(labels, np.eye(4), regions, [holder], MATERIAL, None, [0., 0., 0.])
+        hands = cut.hands(right=(holder['id'], [9.5+offset, 9., 8.5]), parameters={'jawOpeningMm': 6.})
+        w = native.World(scene, hands)
+        w.rigid.make_body_from_cells(7, np.flatnonzero(labels).tolist(), {1: 1920.})
+        w.tick()
+        w.set_goal(dict(kind='grasp', slot='right', parameters={'jawOpeningMm': 0.}))
+        w.tick()
+        grip = w.grasp.hand('right')
+        if offset:
+            assert not grip['holding']   # only one jaw reached its face
+            continue
+        assert grip['body'] == 7
+        if revision == 1:
+            assert w.hands()[1]['jawOpeningMm'] == 0.
+            continue
+        assert w.hands()[1]['jawOpeningMm'] == pytest.approx(2. + 2*.54)
+        saved = w.snapshot()
+        w.tick()
+        digest = w.digest()
+        w.restore(saved)
+        w.tick()
+        assert w.digest() == digest
+        assert w.grasp.hand('right')['body'] == 7
+        assert w.hands()[1]['jawOpeningMm'] == pytest.approx(3.08)
+
+
 def _families(archive):
     """The family sections of a physics world archive (world.hpp): [(name, version, start, stop)], plus the families
     section's own (body start, stop)."""
