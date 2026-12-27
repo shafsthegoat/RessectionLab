@@ -29,7 +29,7 @@ import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose} from './surgical
 import type {AcceptedPose,FieldArrays,StopBody,StreamFrame} from './surgical-state-stream';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {EpisodeRun} from './surgical-episode-run.ts';
-import {touchOf} from './sandbox-touch.ts';
+import {namedNow,stopNote} from './sandbox-touch.ts';
 import type {EpisodeApi,EpisodeControlEvent,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
 import {episodeGeometryPending,episodeOutcomeText,goalOfAction,goalOfIntent,suctionGripTransition} from './surgical-episode.ts';
 import type {EpisodeGoal,EpisodeSlot} from './surgical-episode';
@@ -695,10 +695,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         for(const effect of effects){
           const hand=owner.run.poses.newest?.slots[effect.slot],tool=current.current.result?.view.catalog.find(t=>t.id===hand?.instrument);
           let note=effectNote(effect,tool);
-          // The generic stop is replaced by what the tool is stopped on once the engine has been asked (the ask is made below, at most every 1.5 s).
+          // The generic stop says what the tool is on: the tick's own names, else what the engine was asked (below, at most every 1.5 s), which
+          // stays while the hand keeps the pose it was found stopped in (within 0.8 mm and 5 degrees).
           const named=contactNames.current[effect.slot];
-          // the name stays while the hand keeps the pose it was found stopped in (within 0.8 mm and 5 degrees)
-          if(effect.contactStop&&note?.text==='Stopped at contact.'&&named&&hand?.position&&!toolMoved(named,hand.position,hand.quaternion&&shaftAxis(hand),.8))note={text:named.text,tone:'effect',stop:true};
+          const kept=named&&hand?.position&&!toolMoved(named,hand.position,hand.quaternion&&shaftAxis(hand),.8)?named.text:null;
+          if(effect.contactStop&&note?.text==='Stopped at contact.'){const text=stopNote(hand,source?.compartments??[],kept);if(text!==note.text)note={text,tone:'effect',stop:true};}
           if(answersAppliedTool(effect,note)&&!toolBusy.current.has(effect.slot))setToolChange(effect.slot,null);
           const mm=current.current.result?.view.scene.resolutionMm;
           if(handNotes.current.takeEffect(effect.slot,effect,note,receivedAt,mm&&mm[0]*mm[1]*mm[2]/64,regionWords(source?.compartments)))changed=true;
@@ -1089,16 +1090,15 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const said=estimatedWords(owner.source.compartments),text=said(contactText(reply.contacts)),tool=reply.contacts.some(c=>c.kind==='tool'),other=handNow(owner,mate);
     // An answer that was still on its way when the other tool left can name it: that name is not kept (a tool left holding tissue is still there).
     const gone=tool&&mateWasIn&&!other?.inserted&&!other?.placed&&!placedLeft.current[mate]&&!placedLeft.current[slot];
-    if(text&&!gone&&handNow(owner,slot)?.inserted)contactNames.current[slot]={text,on:said(stoppedOnWords(reply.contacts)),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft'),tool};
+    // Kept for the card only where the tick does not name contacts; a working-space answer is returned to its own asker.
+    if(text&&!gone&&handNow(owner,slot)?.inserted&&handNow(owner,slot)?.stiffForceN===undefined)contactNames.current[slot]={text,on:said(stoppedOnWords(reply.contacts)),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft'),tool};
     else delete contactNames.current[slot];
     return {reply,text};
   }
   /** What the hand is touching now, as the card words it; null when the engine names nothing. */
   async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
-    // The tick's own names where it has any; the query only for what the tick does not name (soft tissue).
-    const named=touchOf(handNow(owner,slot)??undefined,owner.source.compartments);
-    if(named)return named.on;
-    return estimatedWords(owner.source.compartments)(contactList((await askTouching(owner,slot))?.reply.contacts));
+    return namedNow(handNow(owner,slot),owner.source.compartments??[],
+      async()=>estimatedWords(owner.source.compartments)(contactList((await askTouching(owner,slot))?.reply.contacts)));
   }
   /** What the hand was last found stopped on, while it keeps that pose (within 0.8 mm and 5 degrees): the card names it after its note has faded. */
   function stoppedOn(slot:string):{text:string;on:string|null;stiff:boolean}|null{return atPose(slot,contactNames.current[slot]);}

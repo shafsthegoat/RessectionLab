@@ -626,3 +626,20 @@ test('a force is never written as none while it is there, nor rounded up to a th
   assert.equal(soft(0),null);
   assert.deepEqual([.0965,.09996,.004996,.1,.005,.83,2.1,.0042].map(newtons),['0.096 N','0.099 N','0.0049 N','0.10 N','0.005 N','0.83 N','2.1 N','0.004 N']);
 });
+
+test('a Bring or a last effect names what the tick names: no late or kept answer stands in for a tick that names nothing or a tool that has left',async()=>{
+  const {namedNow,stopNote}=await import('../src/sandbox-touch.ts');
+  const layers=['vein','skull'].map(kind=>({kind,provenance:'estimated'}));
+  const tick=patch=>({stiffForceN:0,stopTip:null,stopShaft:null,instrumentTip:null,instrumentShaft:null,...patch});
+  let asked=0;
+  /** The engine's query, answering late with the mate that has since been withdrawn. */
+  const ask=()=>{asked++;return new Promise(resolve=>setTimeout(resolve,5,'the other instrument against the shaft, Vein at the tip'));};
+  assert.equal(await namedNow(tick({}),layers,ask),null,'the tick names nothing');
+  assert.equal(await namedNow(tick({stopShaft:'vein'}),layers,ask),'estimated vein against the shaft','the withdrawn mate is not in it');
+  assert.equal(asked,0,'a stream with the tick fields asks nothing');
+  assert.equal(await namedNow({softReactionN:.1},layers,ask),'the other instrument against the shaft, Vein at the tip','an older stream is worded from the query');
+  assert.equal(stopNote(tick({stopTip:'bone'}),layers,'Stopped on Vein at the tip.'),'Stopped at contact · it was on estimated bone at the tip.');
+  assert.equal(stopNote(tick({}),layers,'Stopped on the other instrument.'),'Stopped at contact.','a kept answer is not said');
+  assert.equal(stopNote({softReactionN:0},layers,'Stopped on Vein at the tip.'),'Stopped on Vein at the tip.');
+  assert.equal(stopNote(undefined,layers,null),'Stopped at contact.');
+});

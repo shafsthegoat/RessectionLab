@@ -58,6 +58,19 @@ export function touchOf(h: TouchFields | undefined, layers: ReadonlyArray<Layer>
   return {on, forceN: h.stiffForceN, together: new Set([...tip, ...shaft]).size > 1, ...(vessels.length ? {vessels: [...new Set(vessels)].join(' and ')} : {})};
 }
 
+/** What a hand is on for a Bring or a last effect: the tick's own names where the stream has them, and then nothing else is asked, so an
+ * answer still on its way or one kept from before cannot name what has been left or withdrawn. On an older stream, `ask`'s answer. */
+export async function namedNow(hand: TouchFields | null | undefined, layers: ReadonlyArray<Layer>, ask: () => Promise<string | null>): Promise<string | null> {
+  const touch = touchOf(hand ?? undefined, layers);
+  return touch === undefined ? ask() : touch?.on ?? null;
+}
+/** The note of a hand the engine stopped at contact: what it was on in that tick (a last effect is history, and says so); without the
+ * tick's fields `kept`, what a query found at this pose. */
+export function stopNote(hand: TouchFields | null | undefined, layers: ReadonlyArray<Layer>, kept: string | null): string {
+  const touch = touchOf(hand ?? undefined, layers);
+  if (touch === undefined) return kept ?? 'Stopped at contact.';
+  return touch ? `Stopped at contact · it was on ${touch.on}.` : 'Stopped at contact.';
+}
 /** The sentence of what is touched: a stop where the stiff things push with a load (or their push is UNKNOWN while the hand
  * pushes past the tissue), else a touch, then their own force. `resting`: a placed instrument, which is not a stopped hand. */
 export function touchText(h: {softReactionN?: number; stopForceN?: number}, touch: Touch, resting = false): string {
