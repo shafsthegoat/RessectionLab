@@ -670,3 +670,27 @@ test('keys pressed while the last gesture is still ending start the next one at 
     }finally{hands.done();}
   }
 });
+
+test('G switches suction off that stayed on after its release failed, and is a new grip again once it is off',async()=>{
+  const hands=twoHands(),sent=[];let on=false;
+  try{
+    hands.c.view.catalog.push({id:'frazier_suction',name:'Frazier suction',category:'Fluid',effect:'suction',materials:[],radiusMm:1});
+    hands.c.view.physics={suctionTractionV1:{enabled:true,profile:{schema:'resectionlab.suction-traction.v2'}}};
+    hands.c.view.slots.right={...hands.c.view.slots.right,instrument:'frazier_suction',parameters:{aspiration:1}};
+    hands.c.episodeHand=slot=>({...hands.c.view.slots[slot],active:slot==='right'&&on});
+    hands.c.runEpisodeControl=(goal,at)=>{sent.push([goal,at]);};
+    hands.select('right');hands.tick();
+    const g=async(reason,gripNeutralized)=>{
+      hands.fire('keydown',{code:'KeyG',stamp:10});on=true;hands.tick();hands.fire('keyup',{code:'KeyG',stamp:20});
+      hands.fire('keydown',{code:'KeyG',stamp:25});hands.fire('keyup',{code:'KeyG',stamp:26});   // while it is still being switched off
+      hands.loops.at(-1).end({reason,gripNeutralized});await Promise.resolve();await Promise.resolve();
+    };
+    await g('Grip release failed.',false);
+    assert.deepEqual([hands.loops.length,sent],[1,[]]);
+    hands.fire('keydown',{code:'KeyG',stamp:300});hands.fire('keyup',{code:'KeyG',stamp:350});
+    assert.deepEqual([hands.loops.length,sent],[1,[[{kind:'deactivate',slot:'right'},300]]],'asked once, when the operator says so');
+    on=false;
+    hands.fire('keydown',{code:'KeyG',stamp:400});
+    assert.deepEqual([hands.loops.length,hands.loops.at(-1).at,sent.length],[2,400,1]);
+  }finally{hands.done();}
+});

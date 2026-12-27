@@ -281,7 +281,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       } else if (summary?.reason !== 'Hold released.' || (!owner.finishing && !owner.controller.signal.aborted)) clearInput(s);
       const reason = summary?.outcome?.reason ?? (summary?.reason === 'Idle.' ? summary.idle?.at(-1)?.reason : summary?.reason);
       const released=grip?'Grip released.':episode?'Steering input released.':'Stopped.';
-      say(s, !summary ? 'Live manipulation unavailable.' : summary.gripNeutralized === false ? 'Grip release failed.' :
+      say(s, !summary ? 'Live manipulation unavailable.' : summary.gripNeutralized === false ? `Grip release failed.${armed === undefined ? '' : ' The suction is still on: press G to switch it off.'}` :
         !reason || reason === 'Hold released.' ? released : reason);
     });
   }
@@ -505,6 +505,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     s.inputAt=event.timeStamp;
     if (event.code === 'KeyP') { togglePivot(s); return; }
     if (event.code === gripKey) {
+      // Suction that is on with no gesture holding it: switching it off failed. G asks for that again, at the operator's word only.
+      if (armed !== undefined && !s.owner && c.episodeHand(s.slot)?.active) { c.runEpisodeControl({kind: 'deactivate', slot: s.slot as EpisodeSlot}, event.timeStamp); return; }
       if (slot.active) return;
       const vacuum = s.params.aspiration ?? slot.parameters.aspiration ?? aspirationParameterSpecs(c.view, slot.instrument).aspiration?.default ?? 0;
       if (!(vacuum > 0)) { say(s, 'Set a positive suction vacuum to grip tissue.'); return; }

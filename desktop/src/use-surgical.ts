@@ -425,7 +425,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!run)return;
     // A hand's one-shot (Withdraw, Let go, G, X) replaces whatever its held input was doing: that gesture ends first, so no later move or key
     // release of it can replace or cancel the one-shot. The other hand keeps what it holds.
-    endHands('Replaced.',goal.slot,inputAt,!['hold','grasp','release'].includes(goal.kind));
+    endHands('Replaced.',goal.slot,inputAt,['place','withdraw','exchange','extract','letGo'].includes(goal.kind));
     run.once(goal,inputAt);
   }
   // Live simulation loop: the sidecar steps quanta of an ordinary held action toward `intent` until a release, a
@@ -1370,10 +1370,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       baselineKept?sandboxWaits.startMs:sandboxWaits.openMs);
     return()=>clearTimeout(timer);
   },[sandboxWaiting,baselineKept]);
-  /** The newest engine pose of a hand and the instrument in it while an episode runs (POSE frames arrive faster than views). */
+  /** The newest engine pose of a hand, the instrument in it and whether that is on, while an episode runs (POSE frames arrive faster than views). */
   function episodeHand(slot:string){
     const pose=episode.current?.run.poses.newest?.slots[slot];
-    return pose?{position:[...pose.position],quaternion:[...pose.quaternion],instrument:pose.instrument} as SurgicalPose&{instrument:string}:null;
+    return pose?{position:[...pose.position],quaternion:[...pose.quaternion],instrument:pose.instrument,active:pose.active} as SurgicalPose&{instrument:string;active:boolean}:null;
   }
   /** Rehearse already resumed this prepared field without retaining a baseline: the Sandbox needs a fresh resume. */
   // A Rehearse resume still in flight counts: the Sandbox then reopens the field with its start retained (the plain resume sets no baseline).

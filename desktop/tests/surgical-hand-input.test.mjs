@@ -125,9 +125,9 @@ test('the steering is told which commands carry the tool away, and reads the ins
     s.start('right',10);s.pose();await flush();
     assert.equal(s.c().episodeHand('right').instrument,'cusa');
     const told=[];globalThis.document.addEventListener('sandbox-hand-input-end',event=>told.push([event.detail.slot,event.detail.moves]));
-    for(const kind of ['hold','grasp','release','extract','withdraw','letGo'])s.c().runEpisodeControl({kind,slot:'right'},20);
+    for(const kind of ['hold','grasp','release','deactivate','extract','withdraw','letGo'])s.c().runEpisodeControl({kind,slot:'right'},20);
     s.c().sandbox.setMode('navigate',30);
-    assert.deepEqual(told,[['right',false],['right',false],['right',false],['right',true],['right',true],['right',true],[null,false]]);
+    assert.deepEqual(told,[['right',false],['right',false],['right',false],['right',false],['right',true],['right',true],['right',true],[null,false]]);
     void s.c().sandbox.bring('right',null,40);
     assert.deepEqual(told.at(-1),['right',true]);
   }finally{s.close();}
