@@ -732,9 +732,11 @@ grip ends by `GRIP_SLIP` when none is left. A stretch along the closing
 direction beyond that force ends it by `CLAMP_FORCE_LIMIT`.
 `World.grasp.hand()` reports the force passed on (`reactionN`, `momentNmm`),
 the force that holding without a limit would have taken (`demandN`), the
-stretch (`lagMm`) and the slide of the step (`slidMm`). On `release` it falls,
-and it does not touch those jaws until it has left them. Its `rigidBodies` row
-can start turned. An instrument picked up in the jaws stays fixed to them.
+stretch (`lagMm`) and the slide of the step (`slidMm`). On `release` it falls.
+The jaws may leave the dent they stand in, but come no deeper into it. The grip
+revision cannot change while jaws hold, close or stand in a piece they let go.
+The piece's `rigidBodies` row can start turned. An instrument picked up in the
+jaws stays fixed to them.
 
 `RESECTIONLAB_NATIVE_SEPARATION=2` declares separation revision 2 on a fresh
 Sandbox (Attach archive 5; without it 4, unchanged). Tissue that jaws pull

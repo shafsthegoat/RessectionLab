@@ -507,6 +507,47 @@ def test_a_released_piece_falls_strikes_and_rests():
     assert state['position'][2] < height - 2. and w.grid.removed_sub_samples == removed
 
 
+def test_jaws_leave_the_dent_of_a_piece_they_let_go_but_do_not_pass_through_it():
+    pushed = {}
+    for way in ([0., 0., 4.], [6., 0., 0.], [-6., 0., 0.]):
+        w = free_piece()
+        goal(w, 'release', parameters={'jawOpeningMm': 0.})          # they stay closed, in the piece
+        move(w, 'right', FREE + way)
+        struck = 0.
+        for _ in range(20):
+            w.tick()
+            struck += sum(np.linalg.norm(c['impulseNs']) for c in w.rigid.contacts()['impulses'])
+        pushed[way[0]] = w.rigid.state(7)['position'][0] - 12., struck
+    assert abs(pushed[0.][0]) < .01 and pushed[0.][1] == 0.          # back out along the shaft: free
+    assert pushed[6.][0] > 1. and pushed[-6.][0] < -1. and min(pushed[6.][1], pushed[-6.][1]) > 0.
+
+
+def test_the_grip_revision_does_not_change_under_jaws_that_still_stand_in_a_piece():
+    w = free_piece()
+    with pytest.raises(ValueError, match='holds'):
+        w.grasp.set_grip_revision(1)
+    goal(w, 'release', parameters={'jawOpeningMm': 0.})
+    with pytest.raises(ValueError, match='let go'):
+        w.grasp.set_grip_revision(1)
+    move(w, 'right', FREE + [6., 0., 0.])
+    snap = w.snapshot()
+    w.tick()
+    digest = w.digest()
+    w.restore(snap)                                                    # the overlap is not state: the poses say it
+    w.tick()
+    assert w.digest() == digest
+    move(w, 'right', FREE + [0., 0., 8.])
+    for _ in range(40):
+        w.tick()
+    w.grasp.set_grip_revision(1)
+    snap = w.snapshot()
+    w.tick()
+    digest = w.digest()
+    w.restore(snap)
+    w.tick()
+    assert w.digest() == digest
+
+
 def test_a_grip_outlives_the_samples_it_loses_until_none_is_left():
     w = held_block()
     held = grasp(w)['samples']

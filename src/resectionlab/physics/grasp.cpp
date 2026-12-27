@@ -460,7 +460,9 @@ void Grasp::release(World& world, int slot, const std::string& reason, const cha
 
 void Grasp::set_grip_revision(std::uint32_t revision) {
     if (revision < 1 || revision > 2) throw std::invalid_argument("PHYSICS_GRASP_INVALID: grip revision");
-    if (grips_[LEFT].holding() || grips_[RIGHT].holding()) throw std::invalid_argument("PHYSICS_GRASP_INVALID: a hand holds");
+    if (grip_revision() == revision) return;
+    for (int slot : {LEFT, RIGHT}) if (grips_[slot].holding() || opened_[slot] > 0. || !leaving_[slot].empty())
+        throw std::invalid_argument("PHYSICS_GRASP_INVALID: a hand holds, closes or still stands in what it let go");
     revision_ = revision == 2 ? 7 : 5;
 }
 

@@ -30,10 +30,10 @@
 // GRIP_SLIP. A stretch that asks more than C along the closing direction opens them: CLAMP_FORCE_LIMIT. Only the uncoupled
 // soft step does this. The paired block solve of couplingRevision 3 takes the springs without limits, and the grip gives way
 // after it.
-// Let go, the piece and those jaws ignore each other until they are apart: the jaws stood in the dent they had made.
+// The jaws stand in the dent they press into a held body, whose shape stays its own. Let go, they may leave that dent but come
+// no deeper: every pair of shapes touches again at the depth it has at the start of the tick.
 #pragma once
 
-#include <algorithm>
 #include <functional>
 #include <map>
 #include <set>
@@ -110,11 +110,10 @@ public:
     void set_grip_revision(std::uint32_t revision);
     std::uint32_t grip_revision() const { return revision_ >= 6 ? 2 : 1; }
     bool whole_jaw() const { return revision_ >= 6; }
-    // The jaws of ``slot`` do not collide with the body they hold, nor with those they let go until they are clear of them.
-    bool passes(int slot, std::uint32_t body) const {
-        const auto& gone = leaving_[slot];
-        return body && (grips_[slot].body == body || std::find(gone.begin(), gone.end(), body) != gone.end());
-    }
+    // The jaws of ``slot`` do not collide with the body they hold. From one they have let go they may leave the dent they stand
+    // in, but come no deeper (Rigid::dents_).
+    bool passes(int slot, std::uint32_t body) const { return body && grips_[slot].body == body; }
+    const std::vector<std::uint32_t>& leaving(int slot) const { return leaving_[slot]; }
     // Which of the pieces that have just come free (retained samples by source cell) goes with each hand's jaws: the one with
     // most of the patch between them, unless attached tissue has more. -1: none, the jaws keep the attached rest.
     std::array<int, 2> takers(const std::vector<const std::map<std::int64_t, std::uint64_t>*>& pieces) const;

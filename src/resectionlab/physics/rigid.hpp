@@ -281,6 +281,8 @@ private:
     std::map<std::pair<std::uint32_t,int>, GripDrive> drives_;   // this tick's grips (derived, never archived)
     void pull(RigidBody&, double from, double to, double dt);
     void settle(RigidBody&, double dt, double h);
+    // How deep jaws that have let a piece go stand in it at the start of the tick, by body, slot and shape pair (derived).
+    std::map<std::pair<std::uint32_t,int>, std::map<std::pair<std::size_t,std::size_t>,double>> dents_;
     std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;
