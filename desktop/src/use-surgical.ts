@@ -2,7 +2,7 @@ import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceS
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
 import {inputBehind} from './sandbox.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -179,6 +179,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const toolBusy=useRef(new Set<string>());
   // Native Sandbox: the instrument a hand left in the field when it changed tool (a placed hold stays) and the pose it holds there.
   const placedLeft=useRef<Record<string,{instrument:string;pose:HandPose}>>({});
+  // Native Sandbox: what each grasping hand's moves may tell its jaws (sandbox.ts HandJaws), and how often the surgeon has set each hand's opening.
+  const handJaws=useRef(new HandJaws()),jawEdits=useRef<Record<string,number>>({});
+  // Each hand's G stroke (grasp, hold) or X that the engine has not ended yet.
+  const strokes=useRef<Partial<Record<EpisodeSlot,{kind:EpisodeGoal['kind'];entry:{seq:number|null}}>>>({});
   // Sandbox: where each hand last was in the field (its pose then) and the prepared start's site (the right hand's pose at the
   // baseline), the working-point memory of "bring to the working point" (F). Cleared by a reset and by a new source.
   const handMemory=useRef<{last:Record<string,HandPose|null>;site:HandPose|null;anchor:Record<string,{point:HandPose['position'];near:HandPose['position']}|null>;refused:Record<string,Array<{axis:number[];point:number[]}>>;admitted:Record<string,{axis:number[];point:number[]}|null>}>({last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}});
@@ -211,7 +215,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();forgetContacts();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();forgetContacts();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();placedLeft.current={};handJaws.current.reset();strokes.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     episode.current?.run.stop(reason);
@@ -429,7 +433,42 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     // A hand's one-shot (Withdraw, Let go, G, X) replaces whatever its held input was doing: that gesture ends first, so no later move or key
     // release of it can replace or cancel the one-shot. The other hand keeps what it holds.
     endHands('Replaced.',goal.slot,inputAt,['place','withdraw','exchange','extract','letGo'].includes(goal.kind));
-    run.once(goal,inputAt);
+    const entry=run.once(goal,inputAt);
+    if(!entry)return;
+    noteJaws(goal,entry);
+    if(goal.kind!=='grasp'&&goal.kind!=='hold'&&goal.kind!=='extract'){delete strokes.current[goal.slot];return;}
+    strokes.current[goal.slot]={kind:goal.kind,entry};
+    run.onGoalEnd(entry,event=>{
+      if(!event&&goal.kind==='grasp')handJaws.current.missed(goal.slot,entry);
+      if(strokes.current[goal.slot]?.entry===entry)delete strokes.current[goal.slot];
+    });
+  }
+  /** Escape: a G or X stroke still under way stops where it is. Its jaws stay as they are. */
+  function stopStrokes(inputAt?:number){
+    const owner=episode.current;
+    if(!owner||owner.run.finished)return;
+    for(const slot of Object.keys(strokes.current) as EpisodeSlot[]){
+      owner.run.goals({[slot]:null},inputAt);
+      handJaws.current.keep(slot,jawEdits.current[slot]??0);
+      delete strokes.current[slot];
+    }
+  }
+  /** What a goal of a hand just sent means for its jaws. A new instrument starts over. */
+  function noteJaws(goal:EpisodeGoal,entry:{seq:number|null}){
+    const edit=jawEdits.current[goal.slot]??0;
+    if(goal.kind==='grasp')handJaws.current.take(goal.slot,edit,entry);
+    else if(goal.kind==='release'||goal.kind==='extract'||goal.kind==='letGo')handJaws.current.keep(goal.slot,edit);
+    else if(goal.kind==='exchange')handJaws.current.reset(goal.slot);
+  }
+  /** The parameters of a command a hand's held input makes now (LiveManipulation, at send time): the tray's, without the jaw opening where the
+   * newest engine state or the hand's own G or X says the jaws are not to be told anything. */
+  function jawParameters(slot:string,tray:Record<string,number>,apply:boolean):Record<string,number>{
+    const owner=episode.current,view=current.current.result?.view;
+    if(!('jawOpeningMm' in tray)||!owner||owner.run.log.started?.engine!=='native')return tray;
+    const hand=handNow(owner,slot);
+    if(!hand||view?.catalog.find(t=>t.id===hand.instrument)?.effect!=='grasp')return tray;
+    const body=heldWhat(view,slot);
+    return handJaws.current.parameters(slot,tray,{grip:hand.grip||hand.held||!!body&&body!=='tissue',apply,edit:jawEdits.current[slot]??0});
   }
   // Live simulation loop: the sidecar steps quanta of an ordinary held action toward `intent` until a release, a
   // refusal or a limit, and streams shown states ('live' research events). Each shown state is merged into the
@@ -715,6 +754,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           if(answersAppliedTool(effect,note)&&!toolBusy.current.has(effect.slot))setToolChange(effect.slot,null);
           const mm=current.current.result?.view.scene.resolutionMm;
           if(handNotes.current.takeEffect(effect.slot,effect,note,receivedAt,mm&&mm[0]*mm[1]*mm[2]/64,regionWords(source?.compartments)))changed=true;
+          // "Release and retry": a refused motion is dead. A key or drag still held for it must not ask it again, powered, with the next key.
+          const newest=owner.run.sender.lastGoal(effect.slot);
+          if(note?.admissionRefused&&newest&&newest.seq!==null&&effect.inputSeq>=newest.seq&&[...owner.gestures.values()].some(g=>g.slot===effect.slot))
+            endHands('Simulation behind.',effect.slot,undefined,false);
           if(effect.contactStop&&owner.run.log.started?.engine==='native')void nameContact(owner,effect.slot);
         }
         if(changed)setNotesVersion(n=>n+1);
@@ -726,6 +769,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(current.current.sandbox!==false){
           const memory=handMemory.current;
           for(const [name,hand] of Object.entries(pose.slots)){
+            handJaws.current.pose(name,hand.grip||hand.held,pose.quantum,jawEdits.current[name]??0);
             if(!hand.inserted){if(restPose.current[name])forgetLeft(name);continue;}
             if(owner.run.log.started?.engine==='native'&&handNotes.current.reconcileGrasp(name,hand,now))setNotesVersion(n=>n+1);
             // A tool at rest in contact is asked what it is against (once per rest pose): a lean stopped by turning reports no stop.
@@ -768,6 +812,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       onGoal:event=>{
         if(!ownsEpisode(owner))return;
         liveDetail('surgical-episode-goal',{episodeId:owner.run.id,...event});
+        if(event.goal==='grasp')handJaws.current.takeEnded(event.slot,event.setSeq,event.revision);
         const latest=owner.run.poses.newest,hand=latest?.slots[event.slot];
         if((event.goal==='hold'||event.goal==='grasp')&&(event.status==='done'&&event.outcomeClass==='accepted'||event.status==='partial')){
           if(!latest||latest.quantum<event.revision)holdOutcomes.set(event.slot,event);
@@ -971,7 +1016,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(!ok)throw Error('The reset state could not be displayed.');
       setPath([]);setSlot('right');
       // A reset is the one thing that zeroes the clock and clears the notes of the hands.
-      sessionClock.current.reset();setClockS(0);handNotes.current.clear();forgetContacts();setToolChanges({});toolBusy.current.clear();placedLeft.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
+      sessionClock.current.reset();setClockS(0);handNotes.current.clear();forgetContacts();setToolChanges({});toolBusy.current.clear();placedLeft.current={};handJaws.current.reset();strokes.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
       return true;
     }finally{if(token===generation.current)busy.current=false;}
   }
@@ -1018,6 +1063,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(stale()||episode.current!==owner||owner.run.paused){resolve({ok:false,status:'cancelled',reason:null});return;}
       const entry=owner.run.once(goal,inputAt);
       if(!entry){resolve({ok:false,status:'refused',reason:'the session is not taking input'});return;}
+      noteJaws(goal,entry);
       // A goal the engine never ends must not hold a hand: after `goalWaitMs` it is stopped and the sequence says so.
       let settled=false,stallTimer:ReturnType<typeof setInterval>|undefined;
       const watchdog=setTimeout(()=>{if(settled)return;settled=true;clearInterval(stallTimer);owner.run.goals({[goal.slot]:null},inputAt);resolve({ok:false,status:'cancelled',reason:'NO_ANSWER'});},goalWaitMs);
@@ -1040,6 +1086,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(settled)return;
         settled=true;clearTimeout(watchdog);clearInterval(stallTimer);
         if(!event){
+          handJaws.current.missed(goal.slot,entry);
           resolve({ok:false,status:entry.disposition??'refused',reason:entry.refusalReason??owner.run.effectOf(entry.seq)?.noEffectReason??null});
           return;
         }
@@ -1240,6 +1287,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         return false;
       }
       const closed=await sendGoalAndWait(owner,goals.close,stale,inputAt);
+      // No POSE flag tells of a flap's grip: a stroke that ended at the flap keeps the jaws from moves, one that was refused does not.
+      if(closed.ok||closed.status==='partial')handJaws.current.keep(slot,jawEdits.current[slot]??0);
       return closed.ok;
     }finally{freeHand(slot);}
   }
@@ -1535,6 +1584,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   const readOnly=recordingOnly||!!desiredResult?.readOnly||!!desiredResult?.playback||!!desiredResult?.verification?.readOnly;
   const viewportMode=readOnly?'navigate':livePose?'steer':desiredResult?.practiceEpisode?
     practiceViewportMode(mode,pose,desiredView?.slots[slot],pendingPoseView.current===desiredView,!!desiredView?.episodeDisplay):mode;
+  // The 3D view's time chip reads the installed view, which only a new view renews. It is given the running clock of the
+  // status line: clockS, renewed four times a second in a render the status line already makes.
+  if(current.current.sandbox!==false&&clockS!==null&&desiredView?.episodeDisplay)desiredView.episodeDisplay.elapsedSeconds=clockS;
   const materialSection=!activePreview&&!episodeStatus&&desiredResult&&desiredView&&api?.inspectMaterialSection?{
     identity:{caseHash:desiredResult.caseHash,sceneId:desiredView.scene.sceneId,stateId:desiredView.stateId,
       branchId:desiredResult.branchId,position:desiredResult.playback?.position??desiredResult.position,
@@ -1547,7 +1599,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     playbackVersion,startPlayback,runPlayback,stopPlayback,showFlowTransfers,setShowFlowTransfers,setPlaybackDisplay,
     runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
-    sandbox:{strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
+    sandbox:{strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),jawParameters,strokePending:(slot:EpisodeSlot)=>strokes.current[slot]?.kind??null,stopStrokes,native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
       chooseTool,bring:bringHand,graspAtGrip,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
@@ -1566,7 +1618,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     },
     computingFullCase:fullCaseComputation.current.scenario,pauseFullCase,
     startFullCase:(scenario:'primary'|'vascular')=>{if(!canStartFullCase(scenario))return false;fullCaseComputation.current.start(scenario);setFullCaseVersion(n=>n+1);return true;},
-    setParameters:(p:Record<string,number>)=>{setParameters(p);clearPreview();},
+    setParameters:(p:Record<string,number>)=>{if(p.jawOpeningMm!==parameters.jawOpeningMm)jawEdits.current[slot]=(jawEdits.current[slot]??0)+1;setParameters(p);clearPreview();},
     clearPreview,setPlanningOverlay,
     create:(mapping?:SurgicalRegion[])=>{const issue=mapping?validateMapping(mapping):null;if(issue){setError(issue);return Promise.resolve(false);}return run('create',mapping?{mapping}:{});},
     cancel:()=>{clearPreview();setPath([]);const t=result?.view.slots[slot];if(t){setRawPose({position:t.position,quaternion:t.quaternion});setParameters({...t.parameters});}},
