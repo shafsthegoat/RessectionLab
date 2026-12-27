@@ -384,6 +384,30 @@ def test_active_time_leaves_out_a_logged_pause_and_keeps_a_stall(tmp_path):
     assert clock_of(tmp_path, times, .5, [5], 'page').why and S.Clock(SimpleNamespace(command=dict(rateHz=40., revision=80, log=[]), live_path=None)).why
 
 
+def opened(monkeypatch, open_ticks, intact=True, lost=(), reviewed=True):
+    """A session of 200 ticks whose dura is cut at tick 15, with anatomy in sight through it at ``open_ticks``."""
+    session, _ = ticks_of(200, ['', S.BLADE, 'cusa'])
+    labels = np.array([0, 6, 7])
+    session.trace.journal, session.command = dict(tick=np.array([15]), cell=np.array([1])), {'episodeId': 'e'}
+    session.a.labels, session.ledger = labels, S.Ledger([(t, 2 * 64, 'aspiratedOut', 'x') for t in lost])
+    session.provenance, session.state = lambda: {'intactStart': intact}, lambda tick: SimpleNamespace(tick=tick, world=None)
+    monkeypatch.setattr(S, 'State', lambda *_a, **_k: 'whole')
+    monkeypatch.setattr(S, 'in_sight', lambda state, *_: float(state.tick in open_ticks))
+    return S.check_t0(session, 60, [0, 0, -1], [0, 0, 0], dict(episodeId='e', t0Tick=60, frameSha256='f', reviewer='r') if reviewed else None)
+
+
+def test_t0_is_the_first_state_of_a_second_of_open_dura_before_any_work_on_the_brain(monkeypatch):
+    held = set(range(60, 150))
+    assert opened(monkeypatch, held) == dict(verified=True, reasons=[], openMm2={t: float(t in held) for t in (15, 35, 55, 59, *range(60, 101, 5))})
+    for more, says in ((dict(intact=False), 'intact'), (dict(lost=[30]), '1 samples of brain'), (dict(reviewed=False), 'no reviewed frame')):
+        got = opened(monkeypatch, held, **more)
+        assert not got['verified'] and any(says in r for r in got['reasons'])
+    assert 'already one tick before' in opened(monkeypatch, set(range(150)))['reasons'][0]
+    assert 'for the second after' in opened(monkeypatch, held - {75})['reasons'][0]
+    assert not opened(monkeypatch, held | {35})['reasons']        # a glimpse shorter than a second is not t0
+    assert 'from tick' in ' '.join(opened(monkeypatch, held | set(range(15, 60)))['reasons'])
+
+
 def test_windows_that_meet_share_no_tick():
     session, _ = ticks_of(40, ['', S.BLADE, 'cusa'], active=np.ones((40, 2), bool))
     parts = [S.hand_time(session, a, b)['poweredSeconds'] for a, b in ((0, 20), (20, 40), (0, 40))]
@@ -500,6 +524,7 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     assert end['wholeLesion']['balance'] and end['wholeLesion']['samples'] == m['samples']
     assert sum(end['lossBefore']['samples'].values()) == sum(taken['removedByLabel'].values()) and set(end['lossBefore']['byLaw']) == {'fragmentation'}
     assert 0 < got['moments']['middle']['targets']['M']['material']['samples']['aspiratedOut'] < m['samples']['aspiratedOut']
+    assert all(r['value'] is None and any('t0 is not verified' in w for w in r['withheld']) for r in got['scores']) and got['scores']
     session = S.Session(folder, trace, json.loads(case.read_text()))
     assert session.trace.columns['active'][:, 1].tolist() == [t > 40 for t in session.trace.columns['tick']]      # powered by its apply steps alone
     session.clock = S.Clock(session)
@@ -512,7 +537,7 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     assert all(r['equalsRecordedState'] for r in json.loads(order.read_text())['results'])
     table = tmp_path / 'table.json'
     assert S.main(['compare', str(out), str(out), '--out', str(table)]) == 0
-    assert {r['verdict'] for r in json.loads(table.read_text())['rows']} <= {'RAW OBSERVATION ONLY', 'NOT MEASURED'}
+    assert {r['verdict'] for r in json.loads(table.read_text())['rows']} == {'NOT MEASURED'}
 
 
 def test_a_tick_with_aspiration_and_clearing_names_each_sample(tmp_path):

@@ -1978,8 +1978,9 @@ def score(args):
             row['appMinusEngineMm2'] = row['appMm2'] - row['engineMm2']
         out['bedReadings'].append(row)
     if route and t0 is not None:
-        state = get(t0)
-        out['opening'] = opening_report(session, state, route, clock, t0)
+        out['opening'] = opening_report(session, get(t0), route, clock, t0)
+        review = json.loads(Path(args.t0_review).read_text()) if args.t0_review else None
+        out['t0'] = check_t0(session, t0, unit(route['inwardNormal'] if 'inwardNormal' in route else -np.asarray(route['outwardNormal'], float)), np.asarray(route['boneCentreRasMm'], float), review)
     out['holds'] = out_holds
     for h in out['holds']:
         h['tissue'] = retraction(session, h)
@@ -2010,6 +2011,7 @@ def score(args):
         out['clock']['afterT0'] = dict(ticks=ran, nominalTicks=int(case.get('equalActiveSeconds', 300) * clock.rate),
                                        activeSeconds=clock.seconds(at['equalEffort']) - base, simulatedSeconds=ran / clock.rate, stateMayBeLateByTicks=clock.slack(at['equalEffort']))
     out['reach'] = reach_summary(session, t0 or 0, end)
+    out['notComparable'] = ineligible(session, out, case, args.quick)
     out['scores'] = flat_scores(out, case)
     write(args.out, out)
     return 0
@@ -2115,16 +2117,77 @@ def opening_report(session, state, route, clock, t0):
         if body['tick'] <= t0 and not body['entered']:
             freed[k] = dict(tick=body['tick'], byLabel={session.a.names[int(l)]: n / 64. for l, n in body['byLabel'].items()})
     out['freedPiecesMm3'] = freed
-    # t0 itself: how much of what lies under the dura is first met from outside at that tick and 40 ticks before
-    view = View(centre, line, [0., 1., 0.] if abs(line[1]) < .9 else [0., 0., 1.], 35., .25)
-    seen = {}
-    for tick in (max(t0 - 40, 0), t0, t0 + 40):
-        s = session.state(tick) if tick != t0 else state
-        h = Hits(s, view, 51., 40., tools=False)
-        seen[tick] = float(np.isin(h.label, ANATOMY).sum() * .0625)
-    out['anatomyInSightMm2'] = seen
-    out['t0Corroborated'] = bool(seen[t0] > 0 and seen[t0 + 40] > 0)
     return out
+
+
+def in_sight(state, whole, centre, line):
+    """mm2 of what lies under the dura first met from outside where the dura lay over it: seen through an open dural edge."""
+    view = View(centre, line, [0., 1., 0.] if abs(line[1]) < .9 else [0., 0., 1.], 35., .25)
+    now = Hits(state, view, 51., 40., tools=False)
+    dura, under = (Hits(whole, view, 51., 40., labels, tools=False, flaps=False).depth for labels in ((6,), ANATOMY))
+    return float((np.isin(now.label, ANATOMY) & (dura < under)).sum() * .0625)
+
+
+def check_t0(session, t0, line, centre, review=None):
+    """Whether ``t0`` is the first state of an active second in which anatomy stays in sight through an open dural edge, from an
+    intact head and before any work on the brain, and a reviewed frame names it. Returns every reason why it is not."""
+    clock, ledger, why = session.clock, session.ledger, []
+    if not session.provenance()['intactStart']:
+        why.append('the recording does not begin with an intact head')
+    early = ledger.until(t0) & np.isin(session.a.labels[ledger.key // 64], ANATOMY)
+    if early.any():
+        why.append(f'{int(early.sum())} samples of brain, tumour or vessel left before t0')
+    if review is None:
+        why.append('no reviewed frame names this t0')
+    elif review.get('episodeId') != session.command.get('episodeId') or review.get('t0Tick') != t0 or not review.get('frameSha256') or not review.get('reviewer'):
+        why.append('the frame review is of another session or tick, or names no frame or reviewer')
+    if why and why[0].startswith('the recording'):
+        return dict(verified=False, reasons=why, openMm2={})      # nothing before it can be checked
+    later = clock.tick(clock.seconds(t0) + 1.)
+    j = session.trace.journal
+    dura = j['tick'][session.a.labels[j['cell']] == 6]
+    if later is None or not len(dura):
+        return dict(verified=False, reasons=why + ['the session ends within a second of t0' if later is None else 'the dura was never cut'], openMm2={})
+    ticks = sorted({*range(int(dura.min()), t0, 20), t0 - 1, *range(t0, later, 5), later, *(int(t) for t in np.unique(dura) if t0 <= t <= later)} - {-1})
+    whole, open_ = None, {}
+    for tick in ticks:
+        state = session.state(tick)
+        whole = whole or State(state.world, session.a, {}, rest=True)
+        open_[tick] = in_sight(state, whole, centre, line)
+    if any(not v for t, v in open_.items() if t >= t0):
+        why.append('no anatomy stays in sight through an open dural edge for the second after t0')
+    before = [t for t in ticks if t < t0]
+    if before and open_[before[-1]]:
+        why.append('anatomy was in sight already one tick before t0')
+    for a, b in runs(np.array([open_[t] > 0 for t in before], bool)):
+        if clock.seconds(before[b - 1]) - clock.seconds(before[a]) >= 1.:
+            why.append(f'anatomy was in sight for a second from tick {before[a]}')
+            break
+    return dict(verified=not why, reasons=why, openMm2=open_)
+
+
+def ineligible(session, out, case, quick):
+    """Every reason why this session's scores after t0 may not be compared. Empty: they may."""
+    why = [f't0 is not verified: {r}' for r in (out.get('t0') or {}).get('reasons', ['none was given'])]
+    why += [f'the active time is not known: {r}' for r in session.clock.why]
+    if session.stress:
+        why.append('the brain was made softer or stiffer: a stress test')
+    if session.trace.meta['resets']:
+        why.append('the session was reset')
+    if 'equalEffort' not in out['moments']:
+        why.append('the session has no state at 300 active seconds after t0')
+        last = out['endTick']
+    else:
+        last = out['moments']['equalEffort']['tick']
+    late = {k: session.clock.slack(m['tick']) for k, m in out['moments'].items() if k in case.get('momentsActiveSeconds', {})}
+    why += [f'{k}: the last completed state is known to {n} ticks, not to one' for k, n in late.items() if n is None or n > 1]
+    if any(t <= last for t in session.ledger.undecided):
+        why.append(f'{sum(t <= last for t in session.ledger.undecided)} ticks in which it is not known which samples the tool took')
+    why += [f'{k}: the classes of {name} do not add up' for k, m in out['moments'].items() for name, t in m['targets'].items() if not t['material']['balance']]
+    why += [f'{k}: the classes of the whole lesion do not add up' for k, m in out['moments'].items() if not m['wholeLesion']['balance']]
+    if quick:
+        why.append('scored with --quick, an exploratory reading')
+    return why
 
 
 FLOORS = dict(samples=1., area=.0625, share=.0625, gap=.25, contour=1., bins=1., angle=5., seconds=.25, load=.001)
@@ -2135,7 +2198,10 @@ def flat_scores(out, case):
     rows = []
 
     def add(name, value, unit_, floor, spread=None, how='', primary=False):
-        rows.append(dict(score=name, value=value, unit=unit_, floor=floor, range=spread, primary=primary, how=how))
+        # a score is a number after a verified t0 over known active time, or it is not measured: the raw readings stay above
+        withheld = out.get('notComparable')
+        rows.append(dict(score=name, value=None if withheld else value, unit=unit_, floor=floor, range=None if withheld else spread, primary=primary, how=how,
+                         **({'withheld': withheld} if withheld else {})))
     first, last = out['moments'].get('t0'), out['moments'].get('equalEffort')
     disk = math.pi * float(case.get('diskRadiusMm', 3.)) ** 2
     for name, row in out['moments'].items():
@@ -2349,6 +2415,7 @@ def main(argv=None):
     q.add_argument('--stiffness', type=float, help='stress test: scale the brain stiffness and drive the recorded commands again')
     q = common('score', score)
     q.add_argument('--out', required=True); q.add_argument('--route'); q.add_argument('--session'); q.add_argument('--t0-tick', type=int)
+    q.add_argument('--t0-review', metavar='JSON', help='{episodeId, t0Tick, frameSha256, reviewer}: the reviewed frame that shows t0')
     q.add_argument('--equal-total', type=float, metavar='SECONDS', help='also score the state at this active second of the session: the earlier t0 + 300 s of the two routes')
     q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', action='store_true'); q.add_argument('--quick', action='store_true')
     q = common('stress-band', stress_band)
