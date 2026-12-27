@@ -4,7 +4,8 @@
 // Pacing follows the declared catch-up policy of surgical_episode_loop (CATCH_UP_POLICY, run-owed-ticks): tick n is
 // due at anchor + n / rateHz on std::chrono::steady_clock; a tick is never shortened, skipped or rescaled; owed ticks
 // run back to back without sleeping; a pause freezes simulated time and its resume re-anchors pacing so nothing is
-// owed. An idle runner starts the next tick at once for a fresh input, at most one period before it is due; the ticks
+// owed for the pause. A goal change first affects the tick due at or after its input, never older debt.
+// An idle runner starts the next tick at once for a fresh input, at most one period before it is due; the ticks
 // after it keep the schedule, so simulated time leads the wall by one tick at most. Commands are applied only at tick
 // boundaries, and each applied command is logged with the runner revision (ticks run so far) at which it was applied:
 // baseline snapshot + command log replays to the same state. ``reset``
@@ -19,11 +20,13 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <future>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -134,6 +137,19 @@ struct Stats {
     std::vector<double> recentTickMs;  // the newest ticks' durations, oldest first (at most TICK_MS_RING)
 };
 
+// The live episode uses this decision before assigning a command to the native queue.
+// A refusal is an episode effect. It never enters the applied-command replay log.
+struct InputAdmission {
+    static constexpr std::int64_t warnTicks = 4, refuseTicks = 40;
+    std::int64_t behindTicks = 0;
+    bool blocked = false;
+    void observe(std::int64_t ticks) {
+        behindTicks = ticks;
+        if (ticks < warnTicks) blocked = false;
+        if (ticks >= refuseTicks) blocked = true;
+    }
+};
+
 class Runner {
 public:
     // ``prime`` (S4 START-UP): the world's first activation and settle run here, before the baseline is taken and
@@ -151,7 +167,11 @@ public:
     Runner& operator=(const Runner&) = delete;
 
     // Thread safe. Returns the command's input sequence (1, 2, ... per runner). Never blocks on a tick.
-    std::int64_t post(Command command);
+    // input_wall: event seconds from this runner's start. Paced goals default to the native receipt time.
+    // An unpaced recording uses its logged revisions directly and supplies no wall times.
+    std::int64_t post(Command command, std::optional<double> input_wall = std::nullopt);
+    int input_admission_revision() const { return timed_inputs_ ? 2 : 1; }
+    InputAdmission input_status(std::optional<double> wall = std::nullopt);
     // Unpaced only: drain + tick, n times (stops early while paused or after stop); returns ticks run.
     std::uint64_t step(std::uint64_t n);
     // Paced: stop the thread and wait for it. Idempotent; the destructor calls it.
@@ -201,6 +221,7 @@ private:
     using clock = std::chrono::steady_clock;
     struct Item {
         std::int64_t seq = 0;
+        double input_wall = 0.;
         Command command;
         std::shared_ptr<std::promise<std::string>> snapshot;   // internal snapshot request (not logged)
         std::function<void(const World&)> read;                // internal read-only request (not logged)
@@ -208,6 +229,7 @@ private:
     };
 
     void loop();
+    void take_ready(std::vector<Item>& items);   // caller holds mail_mu_
     bool apply(std::vector<Item>& items);   // returns true on stop
     void run_tick();
     void answer_read(Item& item);
@@ -232,7 +254,7 @@ private:
 
     mutable std::mutex mail_mu_;
     std::condition_variable mail_cv_;
-    std::vector<Item> mail_;
+    std::deque<Item> mail_;
     std::int64_t next_seq_ = 0;
 
     mutable std::mutex frame_mu_;
@@ -248,6 +270,8 @@ private:
     mutable std::mutex log_mu_;   // command log and stats
     std::vector<LoggedCommand> log_;
     Stats stats_;
+    InputAdmission admission_;  // under log_mu_, updated on every tick and at mailbox entry
+    std::optional<double> paused_at_;
     const bool measure_latency_;
     std::vector<TickTiming> timings_;
     std::vector<double> ring_;
@@ -257,6 +281,7 @@ private:
     clock::time_point start_, anchor_, pause_start_;
     std::uint64_t anchor_revision_ = 0;
     bool on_schedule_ = false;  // RESECTIONLAB_REFERENCE_PATHS=native-tick-on-schedule: no tick starts before it is due
+    bool timed_inputs_ = true;  // native-input-immediate restores application at the next mailbox drain
     bool fresh_ = false;        // a goal no tick has answered; a dwell alone asks for nothing new and may be about to be replaced
     double pendingReadMs_ = 0., pendingReadLateMs_ = 0.;
     std::mutex offline_mu_;   // unpaced reads and stepping, and reads after a stop, share the caller-owned world

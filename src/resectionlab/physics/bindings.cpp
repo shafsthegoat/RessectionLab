@@ -2470,11 +2470,17 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def_property_readonly("sheet_revision", &Runner::sheet_revision)
         .def_property_readonly("failure_revision", &Runner::failure_revision)
         .def("take_timings", &Runner::take_timings)
-        .def("post", [](Runner& r, py::handle command) {
+        .def_property_readonly("input_admission_revision", &Runner::input_admission_revision)
+        .def("input_status", [](Runner& r, std::optional<double> wall) {
+            const auto status = r.input_status(wall);
+            return py::dict("behindTicks"_a=status.behindTicks, "blocked"_a=status.blocked,
+                            "warnTicks"_a=InputAdmission::warnTicks, "refuseTicks"_a=InputAdmission::refuseTicks);
+        }, py::arg("wall") = py::none())
+        .def("post", [](Runner& r, py::handle command, std::optional<double> input_wall) {
             Command c = parse_command(command);
             py::gil_scoped_release release;
-            return r.post(std::move(c));
-        })
+            return r.post(std::move(c), input_wall);
+        }, py::arg("command"), py::arg("input_wall") = py::none())
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })
@@ -2567,7 +2573,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     const double travel = feed ? a.travelMm : std::min(a.travelMm, a.firstMm + .25);
                     command->goal.pose = {a.position + travel * chosen.axis, chosen.quaternion};
                     end = command->goal.pose.position;
-                    posted = r.post(std::move(*command));
+                    // This is the continuation of the stroke already checked at this boundary.
+                    posted = r.post(std::move(*command), 0.);
                 });
             }
             static const char* const status[] = {"stroke", "refused", "stale", "ambiguous"};

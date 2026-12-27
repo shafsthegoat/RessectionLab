@@ -324,6 +324,62 @@ def _replay(log, final_revision):
     return runner
 
 
+@pytest.mark.parametrize('immediate', [False, True])
+def test_a_held_goal_runs_for_its_own_ticks_when_the_world_is_behind(monkeypatch, immediate):
+    # A 2.5 s press with 759 ticks owed. The runner pays off 852 ticks before the
+    # release reaches it. Drive the same mailbox with explicit times instead of sleeps.
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'native-input-immediate' if immediate else '')
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    assert runner.input_admission_revision == (1 if immediate else 2)
+    press = (759 - .25) / RATE
+    goal = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.])
+    runner.post(dict(command='setGoal', goal=goal), input_wall=press)
+    assert runner.step(759) == 759
+    if not immediate:
+        assert runner.command_log() == []
+        assert runner.frame()['hands'][1]['position'] == _hands()['right']['position']
+    assert runner.step(852 - 759) == 852 - 759
+    runner.post(dict(command='cancelGoal', slot='right'), input_wall=press + 100 / RATE)
+    assert runner.step(12) == 12
+    assert runner.revision == runner.stats()['ticks'] == 864
+    log = runner.command_log()
+    assert [r for r, _, _ in log] == ([0, 852] if immediate else [759, 859])
+    assert runner.frame()['hands'][1]['position'] == pytest.approx([6., 106.5 if immediate else 12.5, -5.])
+    # Replay even the old, overlong motion with the new default runner.
+    monkeypatch.delenv('RESECTIONLAB_REFERENCE_PATHS')
+    assert _replay(log, runner.revision).snapshot() == runner.snapshot()
+
+
+def test_both_edges_already_in_the_mailbox_use_separate_tick_boundaries():
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    for bad in (-.1, float('inf'), float('nan')):
+        with pytest.raises(ValueError, match='input time'):
+            runner.post(dict(command='cancelGoal', slot='left'), input_wall=bad)
+    for slot, start in [('right', 4), ('left', 5)]:
+        goal = dict(kind='steer', slot=slot, velocityMmPerSecond=[0., 2., 0.])
+        runner.post(dict(command='setGoal', goal=goal), input_wall=start / RATE)
+    runner.post(dict(command='cancelGoal', slot='left'), input_wall=7 / RATE)
+    runner.post(dict(command='cancelGoal', slot='right'), input_wall=9 / RATE)
+    assert runner.step(11) == 11
+    assert [r for r, _, _ in runner.command_log()] == [4, 5, 7, 9]
+    assert [h['position'][1] for h in runner.frame()['hands']] == pytest.approx([.1, .25])
+
+
+def test_resume_retains_pre_pause_debt_and_duplicate_resume_does_not_move_the_schedule():
+    runner = native.Runner(_scene(), _hands(), RATE, real_time=False)
+    assert runner.step(20) == 20
+    runner.post({'command': 'pause'})
+    assert runner.step() == 0
+    runner.post({'command': 'resume'})
+    assert runner.step() == 1
+    runner.post({'command': 'resume'})
+    runner.post({'command': 'setGoal', 'goal': dict(kind='steer', slot='left', velocityMmPerSecond=[0., 1., 0.])},
+                input_wall=24.5 / RATE + runner.stats()['pausedWallSeconds'])
+    assert runner.step(5) == 5
+    assert [r for r, _, _ in runner.command_log()] == [20, 20, 21, 25]
+    assert runner.frame()['hands'][0]['position'][1] == pytest.approx(1 / RATE)
+
+
 def test_paced_run_and_replayed_command_log_give_the_same_state():
     runner = native.Runner(_scene(), _hands(), RATE, real_time=True)
     commands = [{'command': 'setGoal', 'goal': {'kind': 'place', 'slot': 'left', 'pose': _pose([0., 0., 0.], TILT)}},

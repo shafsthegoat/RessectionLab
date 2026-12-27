@@ -11,6 +11,7 @@ import path from 'node:path';
 import {createRequire} from 'node:module';
 
 const scenarioLib = createRequire(import.meta.url)('../electron/live-scenario.cjs');
+const {measureInputAdmission} = createRequire(import.meta.url)('../electron/live-render-metrics.cjs');
 
 const rank = (values, p) => {
   const v = values.filter(Number.isFinite).sort((a, b) => a - b);
@@ -310,6 +311,7 @@ function activeWindows(session, trace) {
 
 function summarizeSession(dir, run) {
   const s = run.sandboxSession;
+  measureInputAdmission(s);
   const gates = s.gates ?? scenarioLib.evaluateSessionGates({completed: false, error: 'no gate block in the receipt', programme: {steps: {}}});
   const env = [s.environmentStart, s.environmentEnd];
   const quiet = !s.indicative;
@@ -319,11 +321,12 @@ function summarizeSession(dir, run) {
   }] : []);
   const file = path.join(dir, 'session-trace.json');
   const trace = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
-  return {dir, units, activeWindows: activeWindows(s, trace), mixedCoverage: s.mixedCoverage,
+  return {dir, units, activeWindows: activeWindows(s, trace), mixedCoverage: s.mixedCoverage, inputAdmission: s.inputAdmission ?? null,
     delivery: deliveryStages(trace), firstDelivery: deliveryStages(trace, 'firstVisible'),
     cardDelivery: deliveryStages(trace, 'fieldOrCard'), responseDelivery: deliveryStages(trace, 'engineResponse'),
     responseAccounting: s.responseAccounting, firstVisibleAccounting: s.firstVisibleAccounting ?? null, kind: 'sandboxSession', viewport: run.viewport, seed: s.seed, requestedS: s.requestedS, wallS: s.end?.wallS ?? null, completed: s.completed === true,
-    passed: run.passed ?? false, error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
+    passed: !!run.passed && !(s.inputAdmission && gates.some(g => g.id === 'input-latency' && g.status === 'FAIL')),
+    error: run.error ?? s.error ?? null, record: !!s.record, recording: s.recording ?? null,
     machine: {quiet, label: quiet ? 'quiet' : 'indicative (machine not quiet)', start: env[0] ?? null, end: env[1] ?? null},
     timings: {launchToRunningS: s.timings?.launchToRunningS ?? run.launchToRunningS ?? null, resets: (s.resets ?? []).map(r => ({name: r.name, clickToRunningMs: r.runningMs, clickToVisibleMs: r.visibleMs ?? null, clickToSettledMs: r.settledMs}))},
     bringOutcomes: s.bringOutcomes ?? [], programme: s.programme ?? null, holdKind: s.holdKind ?? null, holds: s.holds ?? [], steps: s.steps ?? {}, cycles: s.cycles?.length ?? 0,
@@ -343,6 +346,10 @@ function sessionText(row) {
   const lines = [`${row.dir} · ${row.viewport?.join('x')} · seed ${row.seed} · ${row.requestedS} s requested, ${f(row.wallS)} s run · ${row.completed ? 'completed' : 'NOT completed'}`
     + ` · ${row.record ? 'RECORDED run: timings are not qualifying' : 'unrecorded'} · machine ${row.machine.label}`];
   if (row.error) lines.push('  ERROR: ' + String(row.error).split('\n')[0]);
+  const admission = row.inputAdmission;
+  lines.push('  INPUT ADMISSION ' + (admission ?
+    `${admission.acceptedBehind} accepted while behind, ${admission.refusedBehind} SIMULATION_BEHIND refusals${admission.complete ? '' : ' (partial counts)'}` :
+    'NOT MEASURED'));
   lines.push(`  load average start ${row.machine.start?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.start?.swap?.usedMiB ?? '-'} MiB; end ${row.machine.end?.loadAverage?.map(v => f(v, 2)).join('/') ?? '-'}, swap ${row.machine.end?.swap?.usedMiB ?? '-'} MiB`);
   lines.push(`  launch to a running field ${f(row.timings.launchToRunningS)} s; resets to a running field: ${row.timings.resets.map(r => `${r.name} ${f(r.clickToRunningMs / 1000)} s (visible ${r.clickToVisibleMs === null ? 'NOT MEASURED' : f(r.clickToVisibleMs / 1000) + ' s'}, settled ${f(r.clickToSettledMs / 1000)} s)`).join(', ') || 'none'}`);
   if (row.recording) lines.push(`  recording ${row.recording.file}: ${row.recording.frames} frames over ${f(row.recording.seconds)} s, ${row.recording.missed} missed, ${row.recording.failures} failures`);
@@ -475,7 +482,8 @@ function summarize(dir) {
       error:run.error??e.error??end?.failure?.message??null,recording:e.recording?{seconds:e.recording.seconds,frames:e.recording.frames,
         intervalMs:e.recording.intervalMs,missed:e.recording.missed,failures:e.recording.failures}:null,
       simulation:end?{ticks:end.ticks,ticksPerSecond:end.ticksPerSecond,simulatedOverWall:end.simulatedOverWall,
-        wallSeconds:end.wallSeconds,backlogEnd:end.behindTicksEnd,tickMs:end.tickMs,publishMs:end.publishMs,wallFields:end.wall??null}:null,
+        wallSeconds:end.wallSeconds,backlogEnd:end.behindTicksEnd,inputAdmission:end.inputAdmission??null,
+        tickMs:end.tickMs,publishMs:end.publishMs,wallFields:end.wall??null}:null,
       displayFps:m?.displayFps??null,responseMs:m?.responseMs??null,responseConditionalOnMatches:true,
       cutToVisibleMs:m?.cutToVisibleMs??null,cutDisplay:m?.cutDisplay??null,
       matched:m?.measured??null,inputs:m?.inputs??null,gestureCoverage:e.coverage??null,

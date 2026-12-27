@@ -530,6 +530,21 @@ function episodeFixture(baseExtra={}){
     stop:()=>{finish({status:'stopped',stateId:'s1'});return done;}};
 }
 
+test('only native goals send the ordinary press and release times across the app queue',async()=>{
+  for(const engine of ['native','python']){
+    const f=episodeFixture();
+    try{
+      f.event({kind:'started',engine});
+      const at=performance.now()-35;
+      f.run.goals({right:{slot:'right',kind:'steer',velocityMmPerSecond:[0,5,0]}},at);
+      f.run.goals({right:null},at+25);
+      assert.deepEqual(f.posted.map(p=>p.command),['setGoal','cancelGoal']);
+      assert.deepEqual(f.posted.map(p=>p.inputEpochMs),engine==='native'?
+        [performance.timeOrigin+at,performance.timeOrigin+(at+25)]:[undefined,undefined]);
+    }finally{await f.stop();}
+  }
+});
+
 test('native FIELD waits for its own settled display and a resend supersedes the pending acknowledgement',async()=>{
   const f=episodeFixture();
   try{

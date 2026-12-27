@@ -479,7 +479,27 @@ function memorySlopes(samples, start, {excludeMs = 30000, lowPointMs = 0, keys =
   }))};
 }
 
-module.exports = {installLiveRenderTrace, resetLiveRenderTrace, takeLiveRenderTrace, summarizeLiveRender, classifyInputs,
+// Session-wide because an admission can precede both the pose and the first
+// visible response. Do not turn a missing episode counter into zero.
+function measureInputAdmission(session) {
+  const episodes = (session.ends ?? []).map(({episodeId,summary}) => ({episodeId,
+    revision: summary?.inputAdmissionRevision, ...summary?.inputAdmission}));
+  const measured = episodes.filter(e => e.revision === 2 && Number.isSafeInteger(e.acceptedBehind) &&
+    Number.isSafeInteger(e.refusedBehind));
+  if (!measured.length) return;
+  const total = key => measured.reduce((sum,e) => sum + e[key], 0);
+  const acceptedBehind = total('acceptedBehind'), refusedBehind = total('refusedBehind');
+  const admission = session.inputAdmission = {episodes, acceptedBehind, refusedBehind, complete: measured.length === episodes.length};
+  for (const rows of [session.gates, session.gatesWithoutProbe]) {
+    for (const gate of rows ?? []) {
+      if (gate.id !== 'input-latency') continue;
+      if ((acceptedBehind || refusedBehind) && (!session.runKind || session.runKind === 'timed')) gate.status = 'FAIL';
+      else if (!admission.complete && gate.status === 'PASS') gate.status = 'NOT MEASURED';
+    }
+  }
+}
+
+module.exports = {measureInputAdmission, installLiveRenderTrace, resetLiveRenderTrace, takeLiveRenderTrace, summarizeLiveRender, classifyInputs,
   inputLatency, sampleMemory, summarizeMemory, trialSchedule, quantile, stats, shaft,
   SESSION_RATE_HZ, SESSION_WINDOW_MS, INPUT_CLASSES, mergeRanges, subtractRanges, rangesLength, sessionRangeMetrics, sessionWindows,
   sessionPhaseMetrics, sessionThirds, backlogTrend, leastSquares, memorySlopes};

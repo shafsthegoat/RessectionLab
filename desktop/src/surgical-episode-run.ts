@@ -339,7 +339,10 @@ export class EpisodeRun {
     const {command:name,...payload}=command;
     entry.dispatchedAt=performance.now();
     const discardDisplay=name==='stopEpisode'&&this.discarded&&this.log.started?.engine==='native';
-    void this.api.episodeInput({episodeId:this.id,command:name,...payload,...(discardDisplay?{discardDisplay:true}:{})}).then(receipt=>{
+    // Preserve the gesture time across the renderer queue and any pending hand transition.
+    const timed=this.log.started?.engine==='native'&&(name==='setGoal'||name==='cancelGoal');
+    const input=timed?{inputEpochMs:performance.timeOrigin+entry.inputAt}:{};
+    void this.api.episodeInput({episodeId:this.id,command:name,...payload,...input,...(discardDisplay?{discardDisplay:true}:{})}).then(receipt=>{
       const seq=sequence(receipt?.inputSeq);
       if(receipt?.episodeId===this.id&&receipt.accepted&&seq!==null){
         this.sender.numbered(entry,seq);

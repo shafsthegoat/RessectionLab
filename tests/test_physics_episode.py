@@ -100,6 +100,7 @@ def test_started_carries_every_key_the_python_episode_sends_but_the_material_wal
                                                        'continuesWorld', 'keptStart', 'startTimings'}
     world = native_started['nativeWorld']
     assert world['bodySoftRevision'] == 1
+    assert world['inputAdmissionRevision'] == 2
     assert world['contactParameters'] == {}  # thermal fixture has no material grid
     assert world['sheetRevision'] == 1
     assert world['schema'] == 'resectionlab.native-world-display.v1' and 'rigidBodies' in world['fields']
@@ -587,6 +588,79 @@ def _deliver(consumer, frames):
         if kind == stream.FIELD:
             revision = consumer.take(data[header[1]:]) or revision
     return revision
+
+
+def test_native_mailbox_keeps_the_gesture_clock_without_the_latency_meter():
+    owner = NativeEpisodeRunner('time', real_time=True)
+    owner._measure_latency = False
+    posts = []
+
+    def capture(item, *, input_wall):
+        posts.append((item['command'], input_wall))
+        return len(posts)
+
+    owner._runner = SimpleNamespace(post=capture, input_status=lambda: dict(behindTicks=0, blocked=False, warnTicks=4))
+    owner._epoch_start = int(time.time()) - 30
+    at = owner._epoch_start * 1000 + 19000
+    goal = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.])
+    owner.post('setGoal', goal=goal, inputEpochMs=at)
+    owner.post('cancelGoal', slot='right', inputEpochMs=at + 2500)
+    assert posts == [('setGoal', 19.), ('cancelGoal', 21.5)]
+    assert not owner._arrivals
+    before = time.time()
+    owner.post('setGoal', goal=goal, inputEpochMs=(before + 60) * 1000)
+    owner.post('cancelGoal', slot='right')
+    assert before - owner._epoch_start <= posts[2][1] <= posts[3][1] <= time.time() - owner._epoch_start
+    with pytest.raises(ValueError, match='inputEpochMs'):
+        owner.post('setGoal', goal=goal, inputEpochMs=float('nan'))
+
+
+def test_native_admission_counts_warns_blocks_and_rearms_on_the_runner_clock():
+    from test_physics_world import _hands, _scene, RATE
+
+    # Advance the real native mailbox on a recorded wall clock without sleeping.
+    runner = physics_world.module().Runner(_scene(), _hands(), RATE, real_time=False)
+    owner = NativeEpisodeRunner('bands')
+    owner._epoch_start = 0.  # the offline clock starts at zero
+    owner._runner = SimpleNamespace(input_status=lambda: runner.input_status(wall),
+                                    input_admission_revision=runner.input_admission_revision, post=runner.post)
+    goal = dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.])
+    wall = 3 / RATE
+    owner.post('setGoal', goal=goal, inputEpochMs=1000 * (owner._epoch_start + wall))
+    wall = 4 / RATE
+    owner.post('cancelGoal', slot='right', inputEpochMs=1000 * (owner._epoch_start + wall))
+    wall = 39 / RATE
+    owner.post('setGoal', goal=goal, inputEpochMs=1000 * (owner._epoch_start + wall))
+    wall = 40 / RATE
+    denied = [owner.post('setGoal', goal=goal)]
+    runner.step(1)  # back to 39 ticks of debt, still disarmed
+    denied.append(owner.post('setGoal', goal=dict(kind='activate', slot='right')))
+    runner.step(35)  # back to 4 ticks of debt, still disarmed
+    denied.append(owner.post('setGoal', goal=goal))
+    runner.step(1)
+    assert runner.input_status(wall) == dict(behindTicks=3, blocked=False, warnTicks=4, refuseTicks=40)
+    owner.post('cancelGoal', slot='right', inputEpochMs=1000 * (owner._epoch_start + wall))
+    runner.step(5)
+    assert [r for r, _, _ in runner.command_log()] == [3, 4, 39, 40]
+    assert runner.frame()['hands'][1]['position'][1] == pytest.approx(.25)
+    wall = (runner.revision + 759) / RATE
+    denied.append(owner.post('setGoal', goal=goal))
+    owner.post('cancelGoal', slot='right')
+    for kind in ('deactivate', 'release', 'letGo'):
+        owner.post('setGoal', goal=dict(kind=kind, slot='right'))
+    owner.post('stopEpisode')
+    assert owner._stop
+    assert owner._admission()['inputAdmission'] == dict(
+        warnTicks=4, refuseTicks=40, acceptedBehind=2, acceptedBehindByCommand={'cancelGoal': 1, 'setGoal': 1},
+        refusedBehind=4, reason='SIMULATION_BEHIND')
+    reader, _ = _publication(owner.fields)
+    events = []
+    reader.owner, reader.emit = owner, events.append
+    for seq, command, payload, _ in owner._pymail:
+        assert command == 'refuse'
+        reader._refuse(seq, payload)
+    assert [e['inputSeq'] for e in events if e['kind'] == 'goal' and e['reasonCode'] == 'SIMULATION_BEHIND'] == denied
+    assert [e['effects'][0]['inputSeq'] for e in events if e['kind'] == 'inputEffects'] == denied
 
 
 def test_native_publisher_retires_only_translated_commands(monkeypatch):

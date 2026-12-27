@@ -2416,7 +2416,7 @@ class BridgeRuntime:
                 if operation == "episodeInput":
                     # Persistent-episode commands (surgical_live_loop.EPISODE_COMMANDS): only the episode's mailbox is
                     # touched, never the engine; the episode applies them on its own thread between ticks.
-                    _keys(args, {"episodeId", "command", "goal", "slot", "revision", "path", "reason", "fields"})
+                    _keys(args, {"episodeId", "command", "goal", "slot", "revision", "path", "reason", "fields", "inputEpochMs"})
                     episode_id = _string(args.get("episodeId"), "episodeId", maximum=128)
                     runner = self._episode
                     sequence, answered = False, []
@@ -2431,6 +2431,9 @@ class BridgeRuntime:
 
                     if runner is not None and runner.episode_id == episode_id:
                         payload = {key: value for key, value in args.items() if key not in ("episodeId", "command")}
+                        if "inputEpochMs" in payload and (getattr(runner, "engine", None) != "native" or
+                                                          args.get("command") not in ("setGoal", "cancelGoal")):
+                            raise BridgeError("INVALID_ARGUMENT", "inputEpochMs requires a native goal or cancellation")
                         goal = args.get("goal")
                         try:
                             if getattr(runner, "engine", None) == "native" and isinstance(goal, dict) and "stroke" in goal:

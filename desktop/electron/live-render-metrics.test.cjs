@@ -1,7 +1,28 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {classifyInputs, summarizeLiveRender, trialSchedule, stats, summarizeMemory} = require('./live-render-metrics.cjs');
+const {classifyInputs, measureInputAdmission, summarizeLiveRender, trialSchedule, stats, summarizeMemory} = require('./live-render-metrics.cjs');
+
+test('admission counts span episodes, expose missing episodes and fail a timed latency gate even without a match', () => {
+  const end = (episodeId, acceptedBehind, refusedBehind) => ({episodeId, summary: {inputAdmissionRevision: 2,
+    inputAdmission: {warnTicks: 4, refuseTicks: 40, acceptedBehind, refusedBehind}}});
+  const session = {runKind: 'timed', ends: [end('first', 3, 2), end('second', 5, 0)],
+    gates: [{id:'input-latency',status:'PASS'}, {id:'frames',status:'PASS'}],
+    gatesWithoutProbe: [{id:'input-latency',status:'NOT MEASURED'}]};
+  measureInputAdmission(session);
+  measureInputAdmission(session);
+  assert.equal(session.inputAdmission.acceptedBehind, 8);
+  assert.equal(session.inputAdmission.refusedBehind, 2);
+  assert.deepEqual(session.gates.map(g=>g.status), ['FAIL', 'PASS']);
+  assert.equal(session.gatesWithoutProbe[0].status, 'FAIL');
+  const partial = {ends: [end('first', 0, 0), {episodeId:'legacy'}], gates:[{id:'input-latency',status:'PASS'}]};
+  measureInputAdmission(partial);
+  assert.equal(partial.inputAdmission.complete, false);
+  assert.equal(partial.gates[0].status, 'NOT MEASURED');
+  const film = {runKind:'film', ends: session.ends, gates:[{id:'input-latency',status:'NOT MEASURED'}]};
+  measureInputAdmission(film);
+  assert.equal(film.gates[0].status, 'NOT MEASURED');
+});
 
 const key = (type, code, at) => ({type, code, at});
 const slot = (z, active = false) => ({position: [0, 0, z], quaternion: [0, 0, 0, 1], active, inserted: true});
