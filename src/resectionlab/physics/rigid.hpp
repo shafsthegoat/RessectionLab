@@ -84,6 +84,7 @@ struct RigidBody {
     double quietSeconds = 0.;
     bool asleep = false, gridSupport = false, softSupport = false;
     std::vector<CellBits> cells;     // retained masks at detachment, ascending source ids
+    std::optional<std::array<double,36>> held;   // within a substep: velocity and spin per impulse and moment, its grips included
 
     Vec3 omega() const;
     // Fraction of a round pad's closing stroke to first purchase on this voxel body.
@@ -108,16 +109,31 @@ struct Hinge {
     Vec3 forceN, torqueNm;                 // tick mean on child, torque about the pivot
 };
 
+// What jaws can pass on: ``along`` their closing direction and ``across`` it, N (or N mm of a moment about it and across it).
+struct GripLimit {
+    double along = 0., across = 0.;
+    Vec3 cut(Vec3 v, Vec3 n, double scale) const;
+    bool settle(Vec3& j, std::array<double,2>& s, Vec3 n, Vec3 v, double scale) const;
+    void room(Vec3 j, std::array<double,2>& s, Vec3 n, Vec3 v, double scale) const;
+};
+
 // GRIP (grasp.hpp, grip revision 2). Jaws draw a body they hold after their tool: a spring at the patch and one against
-// turning, critically damped, implicit in every substep, at most ``forceN`` and ``torqueNmm``. The body stays dynamic.
-// The load on the tool is read after the substep's collisions, so a piece that is stopped loads the jaws with their whole
-// lag. Set by the grasp family every tick.
+// turning, critically damped, implicit in every substep, cut to what the jaws can pass on where it acts. The body stays
+// dynamic. A piece that is stopped loads what stops it with what the jaws pass on. Set by the grasp family every tick.
 struct GripDrive {
     Pose relative;                    // the body in the tool's frame
-    Vec3 at;                          // the middle of the patch in the tool's frame
+    Vec3 at, axis;                    // the middle of the patch and the closing direction in the tool's frame
     double stiffness = 0., torsion = 0.;   // N/mm, N mm/rad
-    double forceN = 0., torqueNmm = 0.;
-    Vec3 onToolN;                     // the mean load of the last step
+    GripLimit force, torque;
+    Vec3 onToolN, onToolNmm;          // the impulses passed on in the last step, per second: mean force and moment on the tool
+    Vec3 lagMm, lagRad;               // at its end: from the patch on the body to where the jaws have it, limits or not
+    // of one substep
+    Pose goal;
+    Vec3 closing, arm, pace, speed, spin, impulse, moment;
+    std::array<double,2> s{}, turning{};   // along and across
+    double damping = 0.;
+    Vec3 lag(const RigidBody&) const;
+    Vec3 twist(const RigidBody&) const;
 };
 
 class Soft;
@@ -269,7 +285,8 @@ private:
     std::int64_t stalls_ = 0;
     Work work_;
     std::map<std::pair<std::uint32_t,int>, GripDrive> drives_;   // this tick's grips (derived, never archived)
-    void pull(int slot, GripDrive&, RigidBody&, double from, double to, double dt, bool load);
+    void pull(RigidBody&, double from, double to, double dt);
+    void settle(RigidBody&, double dt, double h);
     std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;

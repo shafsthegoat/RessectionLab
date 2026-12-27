@@ -217,6 +217,14 @@
                 const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
                 ux += e.w[c] * x[3 * n]; uy += e.w[c] * x[3 * n + 1]; uz += e.w[c] * x[3 * n + 2];
             }
+            if (holds[h].slides || holds[h].opens) {
+                const Vec3 f = resisted(holds[h], {ux, uy, uz});
+                for (int c = 0; c < 8; ++c) {
+                    const auto n = 3 * static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
+                    y[n] += e.w[c] * f.x; y[n + 1] += e.w[c] * f.y; y[n + 2] += e.w[c] * f.z;
+                }
+                continue;
+            }
             const double k = holds[h].stiffness;
             for (int c = 0; c < 8; ++c) {
                 const auto n = static_cast<std::size_t>(piece.nodes[static_cast<std::size_t>(c)]);
