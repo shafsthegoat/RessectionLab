@@ -108,6 +108,7 @@ struct Hinge {
 
 class Soft;
 struct ContactRow;
+struct PointLoad;
 class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
@@ -116,6 +117,7 @@ public:
     std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
     bool coupled() const { return bodySoftRevision_ >= 2; }
     bool guarded() const { return bodySoftRevision_ == 3; }
+    bool yielding() const { return bodySoftRevision_ == 4; }   // rigid_soft.hpp
     void reject_impact() { ++rejected_; }
     int rejected_impacts() const { return rejected_; }
     void set_body_soft_revision(std::uint32_t revision);
@@ -214,12 +216,32 @@ private:
     struct Surface {
         std::set<std::int64_t> cells;
         std::vector<Solid> samples;
+        std::vector<std::pair<int,Vec3>> origin;    // revision 4: each sample's region and rest point
     };
     std::map<std::uint32_t,Surface> surfaces_;
     std::map<std::uint32_t, GridCache> anatomy_;   // derived, never archived
     std::vector<RigidBody> tools_;                  // this tick's tool obstacles (derived from the hands, never archived)
     std::array<Vec3,2> handImpulse_, handMoment_;
     std::array<bool,2> blockedTool_;
+    // bodySoftRevision 4 (rigid_soft.hpp)
+    using BodyLoad = std::pair<int,PointLoad>;
+    bool light(const RigidBody&, double dt) const;
+    bool faint(const RigidBody&, double dt) const;
+    void press_bodies(Soft&, int region, double dt, std::vector<ContactRow>&);
+    void react_bodies(int region, const std::vector<ContactRow>&, std::size_t begin, const std::vector<double>& forces);
+    void lay_surface(const RigidBody&, double dt);
+    void meet_tissue(double dt);
+    void hand_over(double dt);
+    void delivered();
+    bool unsettled(const RigidBody&) const;
+    bool hand_reaches(double dt) const;
+    static constexpr double SUPPORT_WAKE_MM = .15;
+    bool early_ = false;                                                  // the bodies move before the tissue's solve (admit_tools)
+    std::set<std::uint32_t> slept_;                                       // asleep when the tick began
+    std::set<std::uint32_t> solved_;                                      // moved by the tissue's step in this tick
+    std::map<std::uint32_t,std::vector<BodyLoad>> given_;                 // this tick's loads on tissue, by body
+    std::map<std::uint32_t,Vec3> entered_;                                // kg mm/s after this tick's weight and loads, before its collisions
+    std::map<std::uint32_t,std::pair<Vec3,Vec3>> stiff_;                  // force and torque of a loaded body's fixed supports
     void tool_obstacles(World& world);
     void react_on_hands(World&, double);
     RigidBody& anatomy(const RigidBody&, double seconds, const MaterialGrid&);

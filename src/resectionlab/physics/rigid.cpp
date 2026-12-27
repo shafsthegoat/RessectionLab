@@ -496,6 +496,15 @@ void Rigid::before_hands(World& world, double) {
     rejected_ = 0;
     checks_.clear();
     loaded_.clear();
+    slept_.clear();
+    given_.clear();
+    stiff_.clear();
+    solved_.clear();
+    entered_.clear();
+    if (auto* soft = yielding() ? world.find<Soft>() : nullptr) for (const auto& [id,b] : bodies_) if (b.asleep) {
+        slept_.insert(id);
+        for (const auto& [region,load] : soft->body_loads(id)) softLoad_ = softLoad_+load.force;      // its dead weight
+    }
     for (const auto& [id,s] : surfaces_) anatomy_.erase(id);
     surfaces_.clear();
     if (revision_ < 5) return;
@@ -562,7 +571,7 @@ Rigid::Rigid(World& world) : world_(world) {
 
 void Rigid::set_body_soft_revision(std::uint32_t revision) {
     require(world_.clock().ticks == 0 && revision_ == 8 && bodies_.empty(), "declare bodySoftRevision on a fresh world");
-    require(revision >= 1 && revision <= 3, "bodySoftRevision");
+    require(revision >= 1 && revision <= 4, "bodySoftRevision");
     bodySoftRevision_ = revision;
 }
 
@@ -771,16 +780,17 @@ void Rigid::anatomy_box(const RigidBody& a, double h, std::array<std::int64_t,3>
 }
 
 bool Rigid::grid_supported(const RigidBody& b, const MaterialGrid& grid) {
+    if (yielding() && world_.find<Soft>()) lay_surface(b,0.);
     const auto& floor = anatomy(b,0.,grid);
     // Within WAKE_BAND: the work budget can stop a body a few micrometres above its support.
     for (const auto& x : b.parts) for (const auto& y : floor.parts)
-        if (separation(posed_part(x,b.pose),y).distance <= WAKE_BAND) return true;
+        if (separation(posed_part(x,b.pose),y).distance <= (yielding() ? SUPPORT_WAKE_MM : WAKE_BAND)) return true;
     return false;
 }
 
 RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid) {
     const auto& scene = world_.scene();
-    const auto* soft = bodySoftRevision_ == 2 ? world_.find<Soft>() : nullptr;
+    const auto* soft = bodySoftRevision_ == 2 || yielding() ? world_.find<Soft>() : nullptr;
     const auto patch = surfaces_.find(a.id);
     auto fixed = [&](std::int64_t cell) {
         if (patch != surfaces_.end() && patch->second.cells.count(cell)) return false;
@@ -910,6 +920,7 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
 
 void Rigid::remove(std::uint32_t id) {
     require(bodies_.count(id), "unknown body");
+    if (auto* soft = yielding() ? world_.find<Soft>() : nullptr) soft->set_body_loads(id,{});
     if (auto* grid = world_.find<MaterialGrid>())
         for (auto cell : body(id).cells) if (grid->owner(cell.cell) == id) grid->set_owner(cell.cell,0);
     bodies_.erase(id);
@@ -1318,14 +1329,26 @@ void Rigid::cover(std::vector<Capsule>& out, double dt) const {
     if (!coupled()) return;
     for (const auto& [id,b] : bodies_) if (dynamic(b) && (!b.asleep || b.softSupport)) {
         if (guarded() && !b.cells.empty()) continue;
+        if (yielding() && faint(b,dt)) continue;
         const Vec3 travel = dt*b.velocity + (500.*dt*dt)*world_.gravity();
-        const double turn = std::min(2*b.radius,dt*rotation_speed(b));
+        // The bound on a slender body's spin is an order too large: tissue it cannot reach would be made deformable.
+        const double turn = std::min(2*b.radius,dt*(yielding() ? norm(b.omega())*b.radius : rotation_speed(b)));
         for (const auto& s : b.parts) {
             const auto p = posed_part(s,b.pose);
-            if (s.kind == SolidKind::Box) {
-                out.push_back({p.box.centre,p.box.centre+travel,norm(p.box.half)+turn});
-            } else {
-                const auto& c = p.capsule;
+            std::vector<Capsule> round;
+            if (s.kind == SolidKind::Box && yielding()) {
+                // A thin box is a row of capsules along its longest edge, not the ball about its corners.
+                const auto h = halves(p.box);
+                std::array<int,3> k{0,1,2};
+                std::sort(k.begin(),k.end(),[&](int i, int j) { return h[i] > h[j]; });
+                const int count = std::max(1,int(std::ceil(h[k[1]]/std::max(1.,h[k[2]]))));
+                for (int i = 0; i < count; ++i) {
+                    const auto m = p.box.centre+(h[k[1]]*((2*i+1.)/count-1.))*p.box.axes[k[1]];
+                    round.push_back({m-h[k[0]]*p.box.axes[k[0]],m+h[k[0]]*p.box.axes[k[0]],std::hypot(h[k[2]],h[k[1]]/count)});
+                }
+            } else if (s.kind != SolidKind::Box) round.push_back(p.capsule);
+            else out.push_back({p.box.centre,p.box.centre+travel,norm(p.box.half)+turn});
+            for (const auto& c : round) {
                 // Sample the shorter edge of the swept parallelogram. A
                 // body falling past the head keeps a bounded cover at speed.
                 auto along = c.b-c.a, across = travel;
@@ -1373,8 +1396,11 @@ double surface_gap(const std::vector<Solid>& solids, Vec3 p, Vec3& n, std::size_
 }
 }
 
+#include "rigid_soft.hpp"
+
 void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& rows) {
     if (!coupled() || bodies_.empty() || advanced_) return;
+    if (yielding()) return press_bodies(soft,region,dt,rows);
     const auto& grid = *world_.find<MaterialGrid>();
     const auto& scene = world_.scene();
     const auto& in = soft.region_input(region);
@@ -1503,6 +1529,7 @@ void Rigid::press(Soft& soft, int region, double dt, std::vector<ContactRow>& ro
 
 void Rigid::reactions(Soft& soft, int region, double dt, const std::vector<ContactRow>& rows,
                       std::size_t begin, const std::vector<double>& forces) {
+    if (yielding()) return react_bodies(region,rows,begin,forces);
     // Read the body unknown that was actually solved. For an unfinished
     // active set the proposed pressures of the NEXT round are not the
     // current step's impulse. Keep the tissue-side sum independent so the
@@ -1708,15 +1735,20 @@ bool Rigid::admit_tools(World& world, double dt) {
         swept |= any_nonzero(end.position-start.pose.position) ||
                  any_nonzero(logarithm(qmul(end.quaternion,conjugate(start.pose.quaternion))));
     }
-    if (!swept) return false;
+    if (!swept || (yielding() && !hand_reaches(dt))) return false;
     if (auto* grasp = world.find<Grasp>()) grasp->prepare_carry(world,dt);
+    early_ = yielding();
     after_hands(world,dt);
+    early_ = false;
     advanced_ = true;
     return blockedTool_[0] || blockedTool_[1];
 }
 
 void Rigid::after_hands(World& world, double dt) {
-    if (advanced_) return;
+    if (advanced_) {
+        if (yielding()) delivered();
+        return;
+    }
     impulses_.clear();
     deepest_ = 0.;
     stalls_ = 0;
@@ -1729,7 +1761,7 @@ void Rigid::after_hands(World& world, double dt) {
     work_ = Work();
     tools_.clear();
     if (bodies_.empty()) return;
-    if (bodySoftRevision_ == 2 && world.find<Soft>()) anatomy_.clear();
+    if ((bodySoftRevision_ == 2 || yielding()) && world.find<Soft>()) anatomy_.clear();
     tool_obstacles(world);
     const auto* grid = world.find<MaterialGrid>();
     bool active = false;
@@ -1757,7 +1789,9 @@ void Rigid::after_hands(World& world, double dt) {
                 else { b.asleep = false; b.quietSeconds = 0.; supportedAt_.erase(id); }
             }
         }
-        if (b.asleep && b.softSupport) {
+        if (yielding()) {
+            if (b.asleep && unsettled(b)) { b.asleep = false; b.quietSeconds = 0.; }
+        } else if (b.asleep && b.softSupport) {
             // The tissue still carries the load. Wake if its new reaction
             // would move the body beyond the same quiet-motion bound.
             const double change = norm(world.gravity()+b.force*(1./b.mass))*1000. +
@@ -1791,6 +1825,7 @@ void Rigid::after_hands(World& world, double dt) {
     }
     // REST (S4): the pose each awake body starts the tick from; a body that moved less than REST_TICK_MM over the tick
     // (centre plus the arc of its farthest point) while static obstacles pushed it is quiet, as is one at rest by speed.
+    if (yielding()) meet_tissue(dt);
     std::map<std::uint32_t, Pose> start;
     for (const auto& [id,b] : bodies_) if (dynamic(b) && !b.asleep) start.emplace(id, b.pose);
     frozen_.clear();
@@ -1808,7 +1843,8 @@ void Rigid::after_hands(World& world, double dt) {
     }
     for (auto& [id,b] : bodies_) {
         if (dynamic(b) && !b.asleep) {
-            bool stopped = norm(b.velocity)+norm(b.omega())*b.radius < 1e-6;
+            // Revision 4 asks what the body did over the tick: one the work budget froze in mid-motion has no speed either.
+            bool stopped = !yielding() && norm(b.velocity)+norm(b.omega())*b.radius < 1e-6;
             if (!stopped && start.count(id)) {
                 const auto& p0 = start.at(id);
                 const double turn = 2.*std::acos(std::min(1., std::abs(dot4(p0.quaternion, b.pose.quaternion))));
@@ -1820,7 +1856,7 @@ void Rigid::after_hands(World& world, double dt) {
                 [id=id](const auto& j) { return j.a == id || j.b == id; }));
             b.quietSeconds = supported ? b.quietSeconds+dt : 0.;
             if (b.quietSeconds >= .05) {
-                b.gridSupport = std::any_of(impulses_.begin(),impulses_.end(),
+                b.gridSupport = stiff_.count(id) || std::any_of(impulses_.begin(),impulses_.end(),
                     [id=id](const auto& j) { return j.a == id && !j.b; });
                 supportedAt_.erase(id);
                 // A body resting on the grid sleeps only within WAKE_BAND of it (the check a later edit repeats).
@@ -1841,6 +1877,7 @@ void Rigid::after_hands(World& world, double dt) {
             b.target.reset();
         }
     }
+    if (yielding()) hand_over(dt);
     if (revision_ >= 7) react_on_hands(world,dt);
     audit();
 }
@@ -1916,7 +1953,7 @@ void Rigid::save(Writer& w) const {
 void Rigid::load(Reader& r, std::uint32_t v) {
     require(v >= 4 && v <= 8, "archive version");
     bodySoftRevision_ = v >= 8 ? r.u32() : v >= 6 ? 2 : 1;
-    require(bodySoftRevision_ >= 1 && bodySoftRevision_ <= 3, "bodySoftRevision");
+    require(bodySoftRevision_ >= 1 && bodySoftRevision_ <= 4, "bodySoftRevision");
     revision_ = v;
     previous_ = {};
     if (v >= 5) for (auto& p : previous_) {
