@@ -50,7 +50,9 @@ pressure over the nodes supporting the recorded surface (1 or 3), including resu
 ``solver-4`` factors small contact systems synchronously. Both report factor work per pass.
 ``atomic-4`` to ``atomic-7`` declare failure policy 4, 5, 6 or 7 on the recorded start (any tick);
 ``coupling-2`` (S16) the brain-dura coupling with failure policy 3.
-Use coupling-{1,2,3}-atomic-5 for each interface under failure policy 5.
+Use coupling-{1,2,3}-atomic-5 for each interface under failure policy 5. ``stiffness-0.5`` (any factor; for
+``score_sandbox_session.py trace --stiffness``) scales the brain region's Young's moduli as ``modulusScale`` does, from a
+zero-tick start: a stress test of the model under the recorded commands.
 Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
 and expectations are left alone.
@@ -393,7 +395,7 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
+    if not override.startswith('stiffness-') and override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
         raise ValueError('unknown law override')
     if override in ('atomic-2', 'atomic-3', 'sheet-2'):
         params = {'failureRevision': 2 if override == 'atomic-2' else 3}
@@ -450,10 +452,19 @@ def override_start(original, inputs, meta, override):
         regions = inputs[5]['regions']
     if keep == 'soft':
         index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
-        regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
+        if override.startswith('stiffness-'):
+            scale = float(override.split('-', 1)[1])
+            old = dict(zip(regions[index]['labels'], regions[index]['youngPa']))
+            regions[index] = {**regions[index], 'youngPa': [scale * value for value in regions[index]['youngPa']]}
+            for row in inputs[2]:   # a wedge resistance taken from the modulus moves with it (physics_world.cutting numbers)
+                if row['id'] in old and math.isclose(row.get('wedgeResistanceMPa', 0.), old[row['id']] * 1e-6, rel_tol=1e-9):
+                    row['wedgeResistanceMPa'] *= scale
+        else:
+            regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
         scene = native.Scene(*inputs)
         world = native.World(scene, meta['hands'], float(meta['rateHz']))
-        world.soft.set_parameters({**original.soft.parameters, 'lawRevision': 4 if override == 'ogden-1-layers' else 2})
+        world.soft.set_parameters({**original.soft.parameters, **({} if override.startswith('stiffness-') else
+                                                                  {'lawRevision': 4 if override == 'ogden-1-layers' else 2})})
 
     # Parse only the tagged envelope (world.cpp). The binding validates
     # original before this operation and validates the new archive on restore.
@@ -491,8 +502,12 @@ def override_start(original, inputs, meta, override):
 
 
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False,
-                metadata=None, contact_history=None):
-    """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
+                metadata=None, contact_history=None, start=None, observe=None):
+    """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive).
+
+    ``start`` is ``(tick, snapshot)`` of this recording to begin from in place of its baseline. ``observe(world, tick,
+    result)`` is called before the first tick (``result`` None) and after each; it may read the world and never change
+    it, and a true return ends the replay there."""
     import pickle
     import time
     from resectionlab import physics_world
@@ -540,8 +555,11 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
         by_revision.setdefault(int(revision), []).append((int(seq), command))
     publication = native.Publication()
     regions = list(world.soft.regions) if world.soft is not None else []
-    ticks, stopped, full, last_goal = [], False, True, None
-    for revision in range(int(meta['revision']) + 1):
+    ticks, stopped, full, last_goal, first = [], False, True, None, 0
+    if start is not None:
+        first, world = int(start[0]), fresh(start[1])
+    ended = observe is not None and observe(world, first, None)
+    for revision in range(first, first if ended else int(meta['revision']) + 1):
         for seq, command in by_revision.get(revision, ()):
             name = command['command']
             if name == 'setGoal':
@@ -572,6 +590,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             previous_masks = dict(zip(*world.grid.edited()))
         result, ms = world.tick_timed(publication, revision + 1, full)
         publication.take()
+        if observe is not None and observe(world, revision + 1, result):
+            break
         full = False
         # The phase: ``cut`` while the session drives a tool (a goal applied within the last second), else ``idle``.
         if any(command['command'] == 'setGoal' for _, command in by_revision.get(revision, ())):

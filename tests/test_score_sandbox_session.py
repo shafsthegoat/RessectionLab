@@ -1,0 +1,268 @@
+"""The session scorer (``scripts/score_sandbox_session.py``) against answers known beforehand: rays through a plate, a hole
+cut by hand, distances checked by the independent measure of ``test_physics_clearance``, the six classes of a target's
+samples, and one tiny recorded cut traced in two parts. No patient data."""
+from __future__ import annotations
+
+import json
+import math
+import pickle
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'scripts')]
+import score_sandbox_session as S  # noqa: E402
+
+FULL = np.uint64(0xFFFFFFFFFFFFFFFF)
+CUSA = {'id': 'cusa', 'toolShape': {
+    'parts': [{'a0': [0, 0, -40], 'a1': [0, 0, 0], 'b0': [0, 0, -12], 'b1': [0, 0, 0], 'radius': 1.},
+              {'a0': [0, 0, -1], 'a1': [0, 0, 0], 'b0': [0, 0, -1], 'b1': [0, 0, 0], 'radius': 1.}],
+    'flatTube': {'start': [0, 0, -12], 'end': [0, 0, 0], 'innerRadius': .785, 'outerRadius': 1.}}}
+DOWN = [1., 0., 0., 0.]
+NAMES = {1: 'Skin', 4: 'Bone', 6: 'Dura', 7: 'Cerebral cortex', 12: 'Tumour rim', 13: 'Vein'}
+
+
+class Grid:
+    def __init__(self, labels):
+        self.rest = np.where(labels.ravel() > 0, FULL, np.uint64(0))
+        self.now, self.owners = self.rest.copy(), {}
+
+    def mask(self, cells):
+        return self.now[cells]
+
+    def rest_mask(self, cells):
+        return self.rest[cells]
+
+    def owner(self, cell):
+        return self.owners.get(int(cell), 0)
+
+
+class World:
+    """The parts of a restored world that a State reads: a grid, hands, rigid poses; nothing deforms."""
+    soft = contact = grasp = None
+
+    def __init__(self, labels):
+        self.grid, self.held, self.tools, self.poses = Grid(labels), 0, [], {}
+        self.rigid = SimpleNamespace(state=lambda b: self.poses[b])
+
+    def hands(self):
+        return [dict(slot=slot, inserted=True, instrument=name, position=p, quaternion=q, jawOpeningMm=0., heldBody=self.held) for slot, name, p, q in self.tools]
+
+
+def build(labels, targets):
+    """Anatomy, world of a small 1 mm identity grid; a target is ``{name: (point, cells)}`` of whole cells."""
+    regions = [{'id': k, 'name': v, 'densityKgPerM3': 1000.} for k, v in NAMES.items()]
+    case = {'targets': {n: {'rasMm': p, 'cells': {str(np.ravel_multi_index(c, labels.shape)): hex(int(FULL)) for c in cells}} for n, (p, cells) in targets.items()}}
+    return S.Anatomy((labels, np.eye(4), regions, [CUSA, {'id': S.BLADE, 'toolShape': {'parts': [{'a0': [0, 0, -20], 'a1': [0, 0, 0], 'b0': [0, 0, 0], 'b1': [0, 0, 0], 'radius': 1.}]}}], {}, None), case), World(labels)
+
+
+def head():
+    """20 x 20 cells: bone at k 14..15, cortex at 11..12, a tumour cell under it at (10, 10, 10), tissue below."""
+    labels = np.zeros((20, 20, 22), np.uint16)
+    labels[:, :, 14:16], labels[:, :, 11:13], labels[:, :, 2:11] = 4, 7, 7
+    labels[10, 10, 10] = 12
+    return labels
+
+
+def cell(labels, *ijk):
+    return int(np.ravel_multi_index(ijk, labels.shape))
+
+
+def view(target):
+    return lambda half, step: S.View(target.point, [0, 0, -1], [0, 1, 0], half, step)
+
+
+def test_a_target_is_seen_only_through_a_hole_and_each_lattice_counts_its_face():
+    labels = head()
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    m = a.targets['M']
+    covered = S.visibility(S.State(w, a, {}), m, view(m), 3., [])
+    assert covered['visibleSamples'] == 0 and covered['firstInDisk'] == {'Bone': 1.}
+    for k in (15, 14, 12, 11):
+        w.grid.now[cell(labels, 10, 10, k)] = 0
+    seen = S.visibility(S.State(w, a, {}), m, view(m), 3., [])
+    assert seen['visibleSamples'] == 16 and seen['range']['visibleSamples'] == [16, 16] and seen['visibleFraction'] == 16 / 64
+    assert seen['exposedMm2'] == pytest.approx(1., abs=.14)      # one 1 mm face; the lattices disagree by their own pitch
+    for sub in range(64):       # half of the cell over it back: half of the face
+        if S.SUB[sub, 0] < 2:
+            w.grid.now[cell(labels, 10, 10, 11)] |= S.BITS[sub]
+    assert S.visibility(S.State(w, a, {}), m, view(m), 3., [])['visibleSamples'] == 8
+    w.tools = [('right', 'cusa', [10., 10., 13.], DOWN)]
+    hidden = S.visibility(S.State(w, a, {}), m, view(m), 3., [])
+    assert hidden['visibleSamples'] == 0 and hidden['firstInDisk']['cusa'] == pytest.approx(1 / 9, abs=.01)
+
+
+def test_the_opening_is_measured_from_its_own_rim():
+    labels = head()
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    start = S.State(World(labels), a, {})
+    assert S.opening(S.State(w, a, {}), start, [10, 10, 15], [0, 0, -1], (4, 5), half=8.)['open'] is False
+    for i in range(20):
+        for j in range(20):
+            for k in (14, 15):
+                bits = np.uint64(0)
+                for s in range(64):
+                    x, y = i + S.OFFSET[s, 0], j + S.OFFSET[s, 1]
+                    if math.hypot(x - 9., y - 10.) > 5.:
+                        bits |= S.BITS[s]
+                w.grid.now[cell(labels, i, j, k)] = bits
+    hole = S.opening(S.State(w, a, {}), start, [10, 10, 15], [.1, 0, -1], (4, 5), half=8.)
+    assert hole['areaMm2'] == pytest.approx(25 * math.pi, rel=.03) and hole['maxChordMm'] == pytest.approx(10., abs=.5)
+    assert np.allclose(hole['inwardNormal'], [0, 0, -1], atol=1e-3) and np.allclose(hole['centreRasMm'], [9., 10., 15.5], atol=.15)
+    assert not hole['clipped']
+
+
+def test_contacts_agree_with_the_other_independent_distance_and_name_part_and_place():
+    from test_physics_clearance import tool_overlap
+    labels = np.zeros((11, 11, 40), np.uint16)
+    labels[5, 5, 9], labels[6, 5, 18], labels[6, 5, 30], labels[5, 4, 9] = 12, 13, 4, 7
+    a, w = build(labels, {'M': ([5., 5., 9.], [(5, 5, 9)])})
+    w.tools = [('right', 'cusa', [5., 5., 9.45], DOWN)]
+    state = S.State(w, a, {})
+    mine = S.solid_contacts(state, state.instruments[0])
+    other = tool_overlap(CUSA['toolShape'], [5., 5., 9.45], DOWN, labels, np.eye(4), reach_mm=1.5)
+    other = {(NAMES[k], part): g for (k, part), g in other.items()}
+    assert {k for k, v in mine.items() if v[0] < 1.4} == {k for k, v in other.items() if v < 1.4}
+    for k, g in other.items():
+        assert mine[k][0] == pytest.approx(g, abs=.09), k      # one samples to the cube's corner, the other to 1/16 mm short of it
+        assert mine[k][0] <= mine[k][2] <= mine[k][0] + .125 * math.sqrt(3) + 1e-9
+    report = S.checked(mine)
+    assert report['limiting'] == 'mixed: shaft on Bone, shaft on Vein'       # what yields is named only when nothing stiff is touched
+    w.grid.now[cell(labels, 6, 5, 18)] = w.grid.now[cell(labels, 6, 5, 30)] = 0
+    assert S.checked(S.solid_contacts(S.State(w, a, {}), state.instruments[0]))['limiting'] == 'mixed: tip on Cerebral cortex, tip on Tumour rim'
+
+
+def test_every_original_sample_is_in_one_class_and_the_classes_add_up():
+    labels = np.zeros((40, 40, 40), np.uint16)
+    labels[4:36, 4:36, 4:20] = 7
+    targets = [(20, 20, k) for k in (10, 12, 14, 16, 18)]
+    for c in targets:
+        labels[c] = 12
+    a, w = build(labels, {'M': ([20., 20., 14.], targets)})
+    m = a.targets['M']
+    g = w.grid
+    assert S.State(w, a, {}).target_classes(m, [])[0].tolist() == [0] * 320
+    ring = [(i, j, 14) for i in (19, 20, 21) for j in (19, 20, 21) if (i, j) != (20, 20)] + [(20, 20, 13), (20, 20, 15)]
+    for c in ring:      # cell 14 floats free of everything, though the engine has not freed it yet
+        g.now[cell(labels, *c)] = 0
+    for b, k, z in ((101, 12, 12.), (102, 16, 60.), (103, 18, 60.)):
+        g.owners[cell(labels, 20, 20, k)] = b
+        w.poses[b] = dict(position=[20., 20., z], quaternion=[0, 0, 0, 1.])
+    w.held, w.tools = 103, [('right', 'cusa', [20., 20., 60.], DOWN)]
+    g.now[cell(labels, 20, 20, 10)] = 0
+    order = {int(k): i for i, k in enumerate(m.key)}
+    fates = [(order[cell(labels, 20, 20, 10) * 64 + s], 5, 'aspiratedOut' if s < 60 else 'unresolved', 'x', None) for s in range(64)]
+    bodies = {b: {'restCentre': [20., 20., k]} for b, k in ((101, 12), (102, 16), (103, 18))}
+    state = S.State(w, a, bodies, tick=9)
+    session = SimpleNamespace(trace=SimpleNamespace(fates={'M': fates}))
+    got = S.material(session, state, m)
+    assert got['samples'] == dict(attachedInside=0, looseInside=128, deliveredOutside=64, aspiratedOut=60, inTransit=64, unresolved=4)
+    assert got['balance'] and got['unresolvedCauses'] == {'x': 4} and got['residual']['samples'] == 128
+    assert not S.material(SimpleNamespace(trace=SimpleNamespace(fates={'M': fates[1:]})), state, m)['balance']
+
+
+def test_outside_is_above_the_crown_and_not_a_hollow_in_the_head():
+    labels = head()
+    a, _ = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    assert a.outside(np.array([[10, 10, 13.], [10, 10, 17.], [40, 10, 5.], [10, 10, -3.]])).tolist() == [False, True, True, False]
+
+
+@pytest.mark.parametrize('a, b, ra, rb, more_a, more_b, want', [
+    (10, 14, [10, 10], [14, 14], [10], [14], 'B LARGER'),
+    (14, 10, [14, 14], [10, 10], [15], [10], 'A LARGER'),
+    (10, 11, [10, 10], [11, 11], [10], [11], 'INCONCLUSIVE'),          # one sample is the floor, and must be passed
+    (10, 14, [10, 10], [14, 14], [10], [9], 'INCONCLUSIVE'),           # the sign flips
+    (10, 14, [10, 10], [14, 14], [10], [19], 'INCONCLUSIVE'),          # the repeats of B differ by more than A and B
+    (10, 14, [8, 11], [13, 15], [10], [14], 'INCONCLUSIVE'),           # both ranges added
+    (10, 14, [10, 10], [14, 14], [], [14], 'RAW OBSERVATION ONLY'),
+    (10, 14, None, [14, 14], [10], [14], 'RAW OBSERVATION ONLY'),
+    (None, 14, [10, 10], [14, 14], [10], [14], 'NOT MEASURED')])
+def test_the_verdict_follows_the_protocol(a, b, ra, rb, more_a, more_b, want):
+    assert S.verdict(a, b, 1., ra, rb, more_a, more_b)['verdict'] == want
+
+
+def test_active_time_leaves_out_a_logged_pause(tmp_path):
+    ticks = np.arange(0, 400, 4)
+    at = 1000. + ticks * 25. + np.where(ticks > 200, 7000., 0.)
+    (tmp_path / 'session-trace.json').write_text(json.dumps({'poses': [[float(t), 0, int(k), k / 40, 0] for t, k in zip(at, ticks)]}))
+    live = tmp_path / 'live.json'
+    session = SimpleNamespace(command={'rateHz': 40})
+    for paused, want in ((7., 9.), (0., 16.)):
+        live.write_text(json.dumps({'sandboxSession': {'ends': [{'summary': {'pausedSeconds': paused}}]}}))
+        clock = S.Clock(session, live)
+        assert clock.seconds(360) - clock.seconds(0) == pytest.approx(want, abs=.11)
+        assert clock.tick(clock.seconds(0) + 3.) == 120
+    assert S.Clock(session, None).tick(300.) == 12000
+
+
+@pytest.fixture(scope='module')
+def recorded(tmp_path_factory):
+    """A real, tiny native recording: the aspirator pressed 2.5 s into a block whose top holds the target."""
+    from resectionlab import physics_world
+    if not physics_world.available():
+        pytest.skip(f'native physics world unavailable: {physics_world.unavailable_reason()}')
+    from test_physics_cutting import hands, tube_tool
+    native = physics_world.module()
+    labels = np.zeros((18, 18, 20), np.uint16)
+    labels[3:15, 3:15, 3:13] = 7
+    labels[8:10, 8:10, 11:13] = 12
+    inputs = (labels, np.eye(4), [{'id': k, 'material': 'soft_tissue', 'name': NAMES[k], 'densityKgPerM3': 1040., 'fragmentationRelativeRate': .5,
+                                   'fragmentationKind': float(k)} for k in (7, 12)], [{**tube_tool(), 'id': 'cusa'}],
+              {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none', 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64),
+               'piaValues': np.zeros((0, 64), np.int8), 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
+               'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}, None)
+    scene = native.Scene(*inputs)
+    given = hands(right=('cusa', (8.5, 8.5, 14.5)), parameters={'amplitude': .5})
+    world = native.World(scene, given, 40.)
+    folder = tmp_path_factory.mktemp('recording')
+    (folder / 'baseline.bin').write_bytes(world.snapshot())
+    log = []
+    for tick in range(140):
+        if tick in (0, 40):
+            goal = {'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., -5.], 'apply': tick == 40}
+            log.append([tick, tick, {'command': 'setGoal', 'goal': goal}])
+            world.set_goal(goal, tick)
+        world.tick()
+    (folder / 'final.bin').write_bytes(world.snapshot())
+    with open(folder / 'scene.pkl', 'wb') as stream:
+        pickle.dump(inputs, stream)
+    (folder / 'recording.json').write_text(json.dumps(dict(hands=given, rateHz=40., sceneDigest=scene.digest, revision=140, finalDigest=world.digest(), log=log)))
+    cells = {str(int(np.ravel_multi_index(c, labels.shape))): hex(int(FULL)) for c in np.argwhere(labels == 12)}
+    case = folder / 'case.json'
+    case.write_text(json.dumps(dict(targets={'M': dict(rasMm=[8.5, 8.5, 11.5], cells=cells, samples=512)}, routes={}, diskRadiusMm=1.)))
+    return folder, case, world
+
+
+def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys):
+    folder, case, world = recorded
+    trace, args = tmp_path / 'trace', ['--case', str(case)]
+    parts = 0
+    while not (json.loads((trace / 'trace.json').read_text())['done'] if (trace / 'trace.json').exists() else False):
+        assert S.main(['trace', str(folder), str(trace), *args, '--every', '50', '--max-seconds', '0']) == 0
+        parts += 1
+    assert parts == 3 and json.loads((trace / 'trace.json').read_text())['replay']['equal']
+    whole = tmp_path / 'whole'
+    assert S.main(['trace', str(folder), str(whole), *args, '--every', '50']) == 0
+    assert json.loads((trace / 'trace.json').read_text())['fates'] == json.loads((whole / 'trace.json').read_text())['fates']
+    out = tmp_path / 'score.json'
+    assert S.main(['score', str(folder), str(trace), *args, '--out', str(out), '--moment', 'middle=48']) == 0
+    got = json.loads(out.read_text())
+    end = got['moments']['inspection']
+    taken = world.cutting.ledger()
+    m = end['targets']['M']['material']
+    assert m['balance'] and m['samples']['aspiratedOut'] == taken['removedByLabel'][12] > 100 and m['samples']['unresolved'] == 0
+    assert end['wholeLesion']['balance'] and end['wholeLesion']['samples'] == m['samples']
+    assert sum(end['lossBefore']['samples'].values()) == sum(taken['removedByLabel'].values()) and set(end['lossBefore']['byLaw']) == {'fragmentation'}
+    assert 0 < got['moments']['middle']['targets']['M']['material']['samples']['aspiratedOut'] < m['samples']['aspiratedOut']
+    assert got['reach']['M']['minGapMm'] == 0. and end['bed']['engineMm2'] is None
+    assert end['targets']['M']['views']['common']['firstInDisk']['cusa'] > .9
+    order = tmp_path / 'order.json'
+    assert S.main(['stress-order', '--first', f'{trace}:50:100', '--second', f'{whole}:0:50', '--out', str(order)]) == 0
+    assert all(r['equalsRecordedState'] for r in json.loads(order.read_text())['results'])
+    table = tmp_path / 'table.json'
+    assert S.main(['compare', str(out), str(out), '--out', str(table)]) == 0
+    assert {r['verdict'] for r in json.loads(table.read_text())['rows']} <= {'RAW OBSERVATION ONLY', 'NOT MEASURED'}

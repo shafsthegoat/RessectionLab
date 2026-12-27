@@ -1,0 +1,1837 @@
+#!/usr/bin/env python3
+"""Scores one recorded Sandbox session after it has ended, and compares two scored sessions.
+
+  score_sandbox_session.py trace RECORDING TRACE --case CASE.json [--every 40] [--max-seconds 420]
+  score_sandbox_session.py score RECORDING TRACE --case CASE.json --out SCORE.json [--route A] [--session live.json]
+                                 [--t0-tick N] [--moment NAME=TICK ...] [--series]
+  score_sandbox_session.py compare A.json B.json --out TABLE.json [--repeat-a A2.json ...] [--repeat-b B2.json ...]
+  score_sandbox_session.py stress-band RECORDING TRACE --case CASE.json --ticks FIRST LAST --out OUT.json
+  score_sandbox_session.py trace RECORDING TRACE --case CASE.json --stiffness 0.5
+  score_sandbox_session.py stress-order --first TRACE:FROM:TO --second TRACE:FROM:TO --out OUT.json
+
+Everything here reads engine state the person or driver at the controls never saw. It is evidence about a finished run
+and must not be read by an operator, a policy or a driver.
+
+``trace`` replays the native recording (``native_tick_trace.replay_once``; a heavy job) and keeps, for every tick, both
+hands, what each touches and what left the grid; for every original sample of the case's targets, when and how it left;
+and a saved state every ``--every`` ticks. It stops cleanly at ``--max-seconds`` and continues when run again. The last
+part says whether the replay ended on the recording's own digest; a trace that did not is refused by ``score``.
+
+``score`` restores saved states (stepping the recording's own commands to the exact tick) and measures them with geometry
+of its own: the quarter-millimetre samples moved by the published displacement of the tissue or the pose of their body,
+the folded flaps, the declared solids of the tools. No contact, clearance or view code of the engine or the app is used,
+so a disagreement with them shows. Missing evidence is reported as null with the reason, never as zero.
+
+Definitions (mm, RAS+). A sample is 1/64 mm3 of a 1 mm cell. ``attached`` tissue belongs to no loose body and is joined
+through faces to the mass round it (24 mm box); ``loose`` is inside the head and not joined; ``in transit``
+is in a tool's grip; ``delivered`` lies outside the head and is not held; ``aspirated`` was removed by the ultrasonic
+aspirator's own law, which takes no more than its suction carries (the model has no other passage of solid through the
+tube); ``unresolved`` left the grid any other way (an edge, a puncture, a tear, a scrap the engine cleared), cause named.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import pickle
+import sys
+import time
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / 'src'), str(ROOT / 'scripts')]
+
+SUB = np.stack(np.meshgrid(*[np.arange(4)] * 3, indexing='ij'), -1).reshape(-1, 3)      # sample 16 a + 4 b + c
+OFFSET = (SUB - 1.5) / 4.
+HALF = .125
+BITS = np.uint64(1) << np.arange(64, dtype=np.uint64)
+STIFF = {'bone': (4, 5), 'dura': (6,), 'vein': (13,), 'artery': (14,), 'vessel': (15,)}
+ANATOMY = tuple(range(7, 16))       # what lies under the dura: brain, tumour, vessels
+LAWS = (None, 'fragmentation', 'sharpEdge', 'bluntSeparation', 'puncture', 'tear', 'extract', 'other')
+CLASSES = ('attachedInside', 'looseInside', 'deliveredOutside', 'aspiratedOut', 'inTransit', 'unresolved')
+TIP_MM, HANDLE_MM = 3., 40.         # the working end, and where the drawn shank and handle begin (behind the tip plane)
+REACH_MM, REACH_TICKS = .25, 10
+HOLD_N = .005
+TOUCH_MM = .1                        # a tool this near a sample's centre is on it
+VIEW_H = .03125                     # the ray lattice; the protocol's 0.125 and 0.0625 mm lattices are subsets of it
+BLADE = 'brain_retractor'
+
+
+def unit(v):
+    v = np.asarray(v, float)
+    return v / np.linalg.norm(v)
+
+
+def matrix(q):
+    x, y, z, w = unit(q)
+    return np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                     [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                     [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+
+
+def bits_of(masks):
+    return (np.asarray(masks, np.uint64)[:, None] & BITS).astype(bool)
+
+
+def sha(path):
+    return 'sha256:' + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def find_recording(path):
+    path = Path(path)
+    found = [path] if (path / 'recording.json').exists() else sorted(p.parent for p in path.glob('*/recording.json'))
+    if len(found) != 1:
+        raise SystemExit(f'{path} holds {len(found)} native recordings; name one')
+    return found[0]
+
+
+def write(path, value):
+    def plain(x):
+        if isinstance(x, np.ndarray):
+            return x.tolist()
+        if isinstance(x, np.generic):
+            return x.item()
+        raise TypeError(type(x))
+
+    def clean(x):       # NaN is not JSON, and an unknown is null
+        if isinstance(x, dict):
+            return {str(k): clean(v) for k, v in x.items()}
+        if isinstance(x, (list, tuple)):
+            return [clean(v) for v in x]
+        if isinstance(x, (float, np.floating)):
+            return round(float(x), 6) if math.isfinite(x) else None
+        return x
+    Path(path).write_text(json.dumps(clean(json.loads(json.dumps(value, default=plain))), indent=1) + '\n')
+
+
+# --- the scene and one posed state ------------------------------------------------------------------------------------
+class Anatomy:
+    """The declared start: labels, frame, tools; the same for every state of one recording."""
+
+    def __init__(self, inputs, case):
+        self.labels = np.asarray(inputs[0]).ravel()
+        self.shape = np.asarray(inputs[0]).shape
+        self.affine = np.asarray(inputs[1], float).reshape(4, 4)
+        self.axes = self.affine[:3, :3]
+        self.inverse = np.linalg.inv(self.affine)
+        self.names = {int(r['id']): r.get('name') or f'label {r["id"]}' for r in inputs[2]}
+        self.density = np.zeros(1 + max(self.names))
+        for r in inputs[2]:
+            self.density[int(r['id'])] = float(r.get('densityKgPerM3') or 0.)
+        self.tools = {t['id']: t for t in inputs[3]}
+        self.regions = [(r['name'], tuple(int(x) for x in r['labels'])) for r in (inputs[5] or {}).get('regions', ())] if len(inputs) > 5 else []
+        self.strides = np.array([self.shape[1] * self.shape[2], self.shape[2], 1])
+        self.cells = np.flatnonzero(self.labels)
+        self.ijk = np.stack(np.unravel_index(self.cells, self.shape), 1)
+        self.centres = self.ijk @ self.axes.T + self.affine[:3, 3]
+        self.offsets = OFFSET @ self.axes.T
+        self.region = np.full(1 + max(self.names), -1)
+        for k, (_, labels) in enumerate(self.regions):
+            self.region[list(labels)] = k
+        self.targets = {name: Target(self, name, t) for name, t in case['targets'].items()}
+
+    def rest(self, cells, subs):
+        cells = np.asarray(cells, np.int64)
+        return np.stack(np.unravel_index(cells, self.shape), 1) @ self.axes.T + self.affine[:3, 3] + self.offsets[subs]
+
+    def outside(self, points):
+        """In the air round the head: past the grid, or in unlabelled cells with nothing labelled farther up from them.
+
+        The grid ends inside the head, and unlabelled cells inside the skull are fluid, so joined air alone does not
+        tell the two apart. ``+k`` is the way out of every opening made here (the crown)."""
+        if not hasattr(self, 'top'):
+            solid = self.labels.reshape(self.shape) > 0
+            self.top = np.where(solid.any(2), self.shape[2] - 1 - solid[:, :, ::-1].argmax(2), -1)
+        ijk = np.rint(np.asarray(points, float) @ self.inverse[:3, :3].T + self.inverse[:3, 3]).astype(int)
+        side = ((ijk[:, :2] < 0) | (ijk[:, :2] >= np.array(self.shape[:2]))).any(1)
+        inside = np.clip(ijk[:, :2], 0, np.array(self.shape[:2]) - 1)
+        return side | (ijk[:, 2] > self.top[inside[:, 0], inside[:, 1]])
+
+
+class Target:
+    """One target's original samples, fixed before the run."""
+
+    def __init__(self, anatomy, name, given):
+        cells = np.array(sorted(int(c) for c in given['cells']), np.int64)
+        masks = np.array([int(given['cells'][str(c)], 16) for c in cells], np.uint64)
+        row, self.sub = np.nonzero(bits_of(masks))
+        self.name, self.cells, self.row, self.cell = name, cells, row, cells[row]
+        self.point = np.asarray(given['rasMm'], float)
+        self.rest = anatomy.rest(self.cell, self.sub)
+        self.key = self.cell * 64 + self.sub
+        self.label = anatomy.labels[self.cell]
+        if given.get('samples') and int(given['samples']) != len(row):
+            raise SystemExit(f'{name}: {len(row)} samples, the case says {given["samples"]}')
+
+
+class State:
+    """One posed state of a restored world: every sample where it is, by its tissue's displacement or its body's pose."""
+
+    def __init__(self, world, anatomy, bodies, tick=0):
+        self.world, self.a, self.bodies, self.tick = world, anatomy, bodies, int(tick)
+        a, grid = anatomy, world.grid
+        self.mask = np.asarray(grid.mask(a.cells), np.uint64)
+        self.owner = np.fromiter((grid.owner(int(c)) for c in a.cells), np.int64, len(a.cells))
+        self.slot = np.full(a.labels.size, -1, np.int64)
+        self.slot[a.cells] = np.arange(len(a.cells))
+        self.pose = {}
+        for b in np.unique(self.owner[self.mask != 0]):
+            if b and int(b) in bodies:
+                try:
+                    s = world.rigid.state(int(b))
+                    self.pose[int(b)] = (np.asarray(bodies[int(b)]['restCentre'], float), np.asarray(s['position'], float), matrix(s['quaternion']))
+                except Exception:       # the body left the world with its cells
+                    pass
+        self.flaps = sorted(int(b) for b in np.unique(self.owner[self.mask != 0]) if b and int(b) not in self.pose)
+        self.centre = self.move(np.arange(len(a.cells)), a.centres)
+        self.instruments = []
+        hands = world.hands()
+        for h in hands:
+            if h['inserted'] and h['instrument'] in a.tools:
+                self.instruments.append(Tool(a.tools[h['instrument']]['toolShape'], h['position'], h['quaternion'], h['jawOpeningMm'], h['slot'], h['instrument']))
+        held = {int(h.get('placedId') or 0) for h in hands if h['inserted']}
+        for p in (world.grasp.placed() if world.grasp is not None else ()):
+            if p['attached'] and int(p['id']) not in held and p['instrument'] in a.tools:
+                self.instruments.append(Tool(a.tools[p['instrument']]['toolShape'], p['position'], p['quaternion'], p['jawOpeningMm'], 'placed', p['instrument']))
+
+    def move(self, slots, points):
+        """``points`` at rest, each of the cell at ``slots``, where they are now. NaN for a folded flap (see flap_points)."""
+        out = np.array(points, float)
+        owner, region = self.owner[slots], self.a.region[self.a.labels[self.a.cells[slots]]]
+        for k, (name, _) in enumerate(self.a.regions):
+            here = (owner == 0) & (region == k)
+            if here.any() and self.world.soft is not None:
+                out[here] += np.asarray(self.world.soft.displacement_at(name, points[here]))
+        for b, (centre, position, turn) in self.pose.items():
+            here = owner == b
+            if here.any():
+                out[here] = (points[here] - centre) @ turn.T + position
+        if self.flaps:
+            out[np.isin(owner, self.flaps)] = np.nan
+        return out
+
+    def samples(self, slots):
+        """(slot, sub) of what is left in the cells at ``slots``."""
+        row, sub = np.nonzero(bits_of(self.mask[slots]))
+        return slots[row], sub
+
+    def posed(self, slot, sub):
+        return self.move(slot, self.a.centres[slot] + self.a.offsets[sub])
+
+    def near(self, a, b, reach, labels=None):
+        """Cells whose centre is within ``reach`` + a cell's half diagonal of the segment ``a`` to ``b``."""
+        a, b = np.asarray(a, float), np.asarray(b, float)
+        axis = b - a
+        box = reach + 1.
+        with np.errstate(invalid='ignore'):
+            some = np.flatnonzero((self.mask != 0) & ((self.centre >= np.minimum(a, b) - box) & (self.centre <= np.maximum(a, b) + box)).all(1))
+        t = np.clip((self.centre[some] - a) @ axis / max(axis @ axis, 1e-12), 0., 1.)
+        some = some[np.linalg.norm(self.centre[some] - a - t[:, None] * axis, axis=1) <= reach + .87]
+        return some if labels is None else some[np.isin(self.a.labels[self.a.cells[some]], labels)]
+
+    def flap_points(self, a, b, reach):
+        """(points, label) of the folded flaps' samples where the start declares them, near a segment."""
+        if not self.flaps or self.world.contact is None:
+            return np.zeros((0, 3)), np.zeros(0, int)
+        points, cells = self.world.contact.moved_samples(self.world.grid, tuple(map(float, a)), tuple(map(float, b)), float(reach))
+        return np.asarray(points, float).reshape(-1, 3), self.a.labels[np.asarray(cells, np.int64)].astype(int)
+
+    # what is where ------------------------------------------------------------------------------------------------
+    def target_classes(self, target, fates):
+        """The six classes of a target's original samples, one code per sample, and where the present ones are."""
+        slot = self.slot[target.cell]
+        present = (self.mask[slot] & BITS[target.sub]) != 0
+        code = np.full(len(slot), CLASSES.index('unresolved'))
+        where = np.full((len(slot), 3), np.nan)
+        for i, tick, fate, _cause, _p in fates:
+            if tick <= self.tick and not present[i]:
+                code[i] = CLASSES.index(fate)
+        if present.any():
+            here = np.flatnonzero(present)
+            where[here] = self.posed(slot[here], target.sub[here])
+            owner = self.owner[slot[here]]
+            held = {int(h['heldBody']) for h in self.world.hands() if h.get('heldBody')}
+            joined = self.joined(target)[here]
+            out = self.a.outside(np.nan_to_num(where[here], nan=0.)) & np.isfinite(where[here]).all(1)
+            code[here] = np.where(np.isin(owner, sorted(held)) & (owner > 0), CLASSES.index('inTransit'),
+                                  np.where((owner == 0) & joined, 0, np.where(out, CLASSES.index('deliveredOutside'), 1)))
+        return code, where, present
+
+    def joined(self, target, half=12):
+        """Which of the target's samples are joined through sample faces to the mass: matter at the edge of a box round
+        it, or the largest piece in the box."""
+        from scipy.ndimage import label
+        middle = np.rint(target.point @ self.a.inverse[:3, :3].T + self.a.inverse[:3, 3]).astype(int)
+        lo, hi = np.maximum(middle - half, 0), np.minimum(middle + half + 1, self.a.shape)
+        cells = np.ravel_multi_index(np.meshgrid(*[np.arange(l, h) for l, h in zip(lo, hi)], indexing='ij'), self.a.shape)
+        slot = self.slot[cells]
+        mask = np.where((slot >= 0) & (self.owner[slot] == 0), self.mask[slot], np.uint64(0))
+        dense = bits_of(mask.ravel()).reshape(*slot.shape, 4, 4, 4).transpose(0, 3, 1, 4, 2, 5).reshape([4 * n for n in slot.shape])
+        parts, _ = label(dense)
+        edge = np.zeros(parts.max() + 1, bool)
+        for face in (parts[0], parts[-1], parts[:, 0], parts[:, -1], parts[:, :, 0], parts[:, :, -1]):
+            edge[np.unique(face)] = True
+        if parts.max():
+            edge[1 + int(np.bincount(parts.ravel())[1:].argmax())] = True
+        edge[0] = False
+        ijk = (np.stack(np.unravel_index(target.cell, self.a.shape), 1) - lo) * 4 + SUB[target.sub]
+        return edge[parts[tuple(ijk.T)]]
+
+
+# --- a tool's declared solid, by distance (no engine contact code) -------------------------------------------------------
+class Tool:
+    def __init__(self, shape, position, quaternion, opening=0., slot='', name=''):
+        self.position, self.turn, self.slot, self.name = np.asarray(position, float), matrix(quaternion), slot, name
+        self.parts = []
+        for p in shape['parts']:
+            a, b = (np.asarray(p[k + '0'], float) + opening * np.asarray(p[k + '1'], float) for k in 'ab')
+            self.parts.append((a, b, float(p['radius'])))
+        tube = shape.get('flatTube')
+        self.tube = (float(tube['start'][2]), float(tube['end'][2]), float(tube['outerRadius'])) if tube else None
+        self.bore = float(tube['innerRadius']) if tube else None
+        self.back = min(min(a[2], b[2]) for a, b, _ in self.parts)
+
+    def local(self, points):
+        return (np.asarray(points, float) - self.position) @ self.turn
+
+    def world(self, local):
+        return np.asarray(local, float) @ self.turn.T + self.position
+
+    def gap(self, local):
+        out = np.full(len(local), np.inf)
+        for a, b, radius in self.parts:
+            ab = b - a
+            t = np.clip((local - a) @ ab / max(ab @ ab, 1e-12), 0., 1.)
+            out = np.minimum(out, np.linalg.norm(local - a - t[:, None] * ab, axis=1) - radius)
+        if self.tube:
+            low, high, radius = self.tube
+            along = np.maximum(low - local[:, 2], local[:, 2] - high)
+            across = np.hypot(local[:, 0], local[:, 1]) - radius
+            out = np.minimum(out, np.where((along <= 0) & (across <= 0), np.maximum(along, across), np.hypot(along.clip(0), across.clip(0))))
+        return out
+
+    def rays(self, origins, direction):
+        """Distance along each ray to the solid's first face; the open bore counts as closed."""
+        o, d = self.local(origins), np.asarray(direction, float) @ self.turn
+        d = np.broadcast_to(d, o.shape)
+        out = np.full(len(o), np.inf)
+        for a, b, radius in self.parts:
+            ab = b - a
+            length = np.linalg.norm(ab)
+            if length > 1e-9:
+                out = np.minimum(out, ray_cylinder(o - a, d, ab / length, length, radius))
+            for end in (a, b):
+                c = o - end
+                p, q = (c * d).sum(1), (c * c).sum(1) - radius * radius
+                h = p * p - q
+                t = -p - np.sqrt(np.maximum(h, 0.))
+                out = np.where((h >= 0) & (t >= 0) & (t < out), t, out)
+        if self.tube:
+            low, high, radius = self.tube
+            out = np.minimum(out, ray_cylinder(o - np.array([0., 0., low]), d, np.array([0., 0., 1.]), high - low, radius))
+        return out
+
+
+def ray_cylinder(o, d, axis, length, radius):
+    """First hit of each ray with a closed flat-ended cylinder from the origin along ``axis``."""
+    oz, dz = o @ axis, d @ axis
+    op, dp = o - oz[:, None] * axis, d - dz[:, None] * axis
+    a, b, c = (dp * dp).sum(1), (op * dp).sum(1), (op * op).sum(1) - radius * radius
+    with np.errstate(divide='ignore', invalid='ignore'):
+        t = (-b - np.sqrt(b * b - a * c)) / a
+        z = oz + t * dz
+        out = np.where((t >= 0) & (z >= 0) & (z <= length), t, np.inf)
+        for plane in (0., length):
+            t = (plane - oz) / dz
+            r = op + t[:, None] * dp
+            out = np.where((t >= 0) & ((r * r).sum(1) <= radius * radius) & (t < out), t, out)
+    return out
+
+
+def part_of(z):
+    return np.where(z >= -TIP_MM, 'tip', np.where(z >= -HANDLE_MM, 'shaft', 'handle'))
+
+
+CORNERS = np.concatenate([np.zeros((1, 3)), np.stack(np.meshgrid(*[[-HALF, HALF]] * 3, indexing='ij'), -1).reshape(-1, 3)])
+
+
+def solid_contacts(state, tool, reach=1.5, relabel=None):
+    """The nearest matter of each kind to each part of a posed tool: {(what, part): (gap, point, centre gap)} in mm.
+
+    ``gap`` is from the declared solid to the quarter-mm cubes of matter (their centres and corners; negative inside),
+    ``centre gap`` to the cubes' centres alone. The engine's contact holds tools off sample centres, so a tool resting on
+    something overlaps the cubes by up to 0.22 mm there: the two together bound the answer at this grid."""
+    a = state.a
+    ends = tool.world(np.array([[0., 0., 0.], [0., 0., tool.back]]))
+    found = {}
+
+    def take(names, points, gaps, z, middles):
+        parts = part_of(z)
+        for key in sorted(set(zip(names.tolist(), parts.tolist()))):
+            here = np.flatnonzero((names == key[0]) & (parts == key[1]))
+            i = here[np.argmin(gaps[here])]
+            if gaps[i] <= reach and gaps[i] < found.get(key, (np.inf,))[0]:
+                found[key] = (float(gaps[i]), points[i].tolist(), float(middles[here].min()))
+
+    slots = state.near(*ends, reach + max(r for _, _, r in tool.parts))
+    if len(slots):
+        slot, sub = state.samples(slots)
+        points = state.posed(slot, sub)
+        g = tool.gap(tool.local(points))
+        close = g <= reach + .25
+        slot, points = slot[close], points[close]
+        labels = a.labels[a.cells[slot]].astype(int)
+        if relabel is not None:
+            labels = relabel(slot, sub[close], labels)
+            keep = labels > 0
+            slot, points, labels = slot[keep], points[keep], labels[keep]
+        if len(slot):
+            owner = state.owner[slot]
+            corners = CORNERS @ np.linalg.qr(a.axes)[0].T        # a sample's own cube, axes of the grid
+            best, z = np.full(len(slot), np.inf), np.zeros(len(slot))
+            for c in corners:
+                q = tool.local(points + c)
+                g = tool.gap(q)
+                better = g < best
+                best, z = np.where(better, g, best), np.where(better, q[:, 2], z)
+            names = np.array([f'{"loose " if o else ""}{a.names[l]}' for o, l in zip(owner, labels)])
+            take(names, points, best, z, tool.gap(tool.local(points)))
+    points, labels = state.flap_points(*ends, reach + max(r for _, _, r in tool.parts))
+    if len(points):
+        q = tool.local(points)
+        g = tool.gap(q) - HALF      # a folded sample's turn is not published: a ball of its half width
+        names = np.array([f'folded {a.names[l]}' for l in labels])
+        take(names, points, g, q[:, 2], g + HALF)
+    for other in state.instruments:
+        if other.slot == tool.slot and other.name == tool.name:
+            continue
+        gap, point, mine, theirs = tool_gap(tool, other)
+        for k in range(len(gap)):
+            key = (f'{other.name} {theirs[k]}', str(mine[k]))
+            if gap[k] <= reach and gap[k] < found.get(key, (np.inf,))[0]:
+                found[key] = (float(gap[k]), point[k].tolist(), float(gap[k]))
+    return found
+
+
+def tool_gap(one, two):
+    """Distances from points every 0.25 mm along the axes of ``one``'s parts to the solid of ``two``, less the radius."""
+    points, radius = [], []
+    for a, b, r in one.parts:
+        n = max(2, int(np.linalg.norm(b - a) / .25) + 1)
+        points.append(a + np.linspace(0, 1, n)[:, None] * (b - a))
+        radius.append(np.full(n, r))
+    if one.tube:
+        z = np.arange(one.tube[0], one.tube[1] - one.tube[2], .25)
+        points.append(np.stack([0 * z, 0 * z, z], 1))
+        radius.append(np.full(len(z), one.tube[2]))
+    points, radius = np.concatenate(points), np.concatenate(radius)
+    world = one.world(points)
+    there = two.local(world)
+    return two.gap(there) - radius, world, part_of(points[:, 2]), part_of(there[:, 2])
+
+
+# --- the first thing each ray meets ---------------------------------------------------------------------------------------
+class View:
+    """Parallel rays (``scale`` None) or a camera's (``scale`` pixels at unit depth), on a square lattice of ``n`` steps
+    each way from the middle, ``step`` apart (mm, or pixels for a camera)."""
+
+    def __init__(self, middle, forward, up, half, step, scale=None, principal=None, name=''):
+        self.f = unit(forward)
+        self.r = unit(np.cross(self.f, up))
+        self.u = np.cross(self.r, self.f)
+        self.c, self.step, self.scale, self.name = np.asarray(middle, float), float(step), scale, name
+        self.principal = principal or (0., 0.)      # a camera's middle pixel relative to its own axis
+        self.n = int(math.ceil(half / step))
+        self.side = 2 * self.n + 1
+
+    def project(self, points):
+        d = points - self.c
+        x, y, z = d @ self.r, d @ self.u, d @ self.f
+        if self.scale:
+            with np.errstate(divide='ignore', invalid='ignore'):
+                x, y = x / z * self.scale - self.principal[0], y / z * self.scale - self.principal[1]
+        return x / self.step + self.n, y / self.step + self.n, z
+
+    def lattice(self):
+        s = (np.arange(self.side) - self.n) * self.step
+        y, x = np.meshgrid(s, s, indexing='ij')
+        if self.scale:
+            d = ((x.ravel() + self.principal[0]) / self.scale)[:, None] * self.r + ((y.ravel() + self.principal[1]) / self.scale)[:, None] * self.u + self.f
+            return np.broadcast_to(self.c, d.shape), d       # depth along f equals the ray parameter
+        return self.c + x.ravel()[:, None] * self.r + y.ravel()[:, None] * self.u - 400. * self.f, self.f
+
+
+FACES = [(axis, side) for axis in range(3) for side in (-1, 1)]
+
+
+def raster(view, corners, depth_limit=np.inf):
+    """(depth, face) at each lattice point over quads ``corners`` (n, 4, 3); face -1 where nothing is met."""
+    x, y, z = view.project(corners.reshape(-1, 3))
+    x, y, z = (v.reshape(-1, 4) for v in (x, y, z))
+    depth = np.full(view.side ** 2, np.inf)
+    face = np.full(view.side ** 2, -1, np.int64)
+    with np.errstate(invalid='ignore'):
+        ok = np.isfinite(x).all(1) & np.isfinite(y).all(1) & (z.min(1) > (0. if view.scale else -np.inf)) & (z.min(1) < depth_limit)
+    lo_x, hi_x = np.ceil(x.min(1) - 1e-6), np.floor(x.max(1) + 1e-6)
+    lo_y, hi_y = np.ceil(y.min(1) - 1e-6), np.floor(y.max(1) + 1e-6)
+    ok &= (hi_x >= 0) & (hi_y >= 0) & (lo_x < view.side) & (lo_y < view.side) & (hi_x >= lo_x) & (hi_y >= lo_y)
+    ids = np.flatnonzero(ok)
+    if not len(ids):
+        return depth, face
+    lo_x, lo_y = lo_x[ids].astype(np.int64), lo_y[ids].astype(np.int64)
+    wide, high = hi_x[ids].astype(np.int64) - lo_x + 1, hi_y[ids].astype(np.int64) - lo_y + 1
+    x, y, z = x[ids], y[ids], z[ids]
+    pixels, depths, owners = [], [], []
+    size = np.maximum(wide, high)
+    for k in np.unique(np.minimum(size, 64)):
+        sel = np.flatnonzero(np.minimum(size, 64) == k)
+        w, h = int(wide[sel].max()), int(high[sel].max())
+        for j in range(h):
+            for i in range(w):
+                px, py = lo_x[sel] + i, lo_y[sel] + j
+                keep = (i < wide[sel]) & (j < high[sel]) & (px >= 0) & (py >= 0) & (px < view.side) & (py < view.side)
+                s, px, py = sel[keep], px[keep], py[keep]
+                hit = np.full(len(s), np.inf)
+                for t in ((0, 1, 2), (0, 2, 3)):
+                    x0, y0, x1, y1, x2, y2 = x[s, t[0]], y[s, t[0]], x[s, t[1]], y[s, t[1]], x[s, t[2]], y[s, t[2]]
+                    area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+                    with np.errstate(divide='ignore', invalid='ignore'):
+                        b = ((px - x0) * (y2 - y0) - (x2 - x0) * (py - y0)) / area
+                        c = ((x1 - x0) * (py - y0) - (px - x0) * (y1 - y0)) / area
+                        zz = z[s, t[0]] + b * (z[s, t[1]] - z[s, t[0]]) + c * (z[s, t[2]] - z[s, t[0]])
+                        # a hair past the edge, so that neighbours whose corners differ by rounding leave no crack
+                        inside = (np.abs(area) > 1e-9) & (b >= -.02) & (c >= -.02) & (b + c <= 1.02)
+                    hit = np.where(inside & (zz < hit), zz, hit)
+                got = np.isfinite(hit)
+                pixels.append(py[got] * view.side + px[got]); depths.append(hit[got]); owners.append(ids[s[got]])
+    pixels, depths, owners = np.concatenate(pixels), np.concatenate(depths), np.concatenate(owners)
+    np.minimum.at(depth, pixels, depths)
+    first = depths <= depth[pixels]
+    face[pixels[first]] = owners[first]
+    return depth, face
+
+
+def surface(state, slots):
+    """The faces that bound matter in the cells at ``slots``: corners where they are now, slot, sub, cut face or not.
+
+    A face shows where the sample beside it is gone, was never there, moves with another body or layer, or has come away
+    by more than 0.1 mm. ``cut`` faces look onto a sample that was there at the start."""
+    a = state.a
+    slot, sub = state.samples(slots)
+    if not len(slot):
+        return np.zeros((0, 4, 3)), slot, sub, np.zeros(0, bool)
+    group = np.where(state.owner > 0, state.owner, -1 - a.region[a.labels[a.cells]])
+    if not hasattr(state, 'rest_mask'):
+        state.rest_mask = np.asarray(state.world.grid.rest_mask(a.cells), np.uint64)
+    shift = state.posed(slot, sub) - (a.centres[slot] + a.offsets[sub])
+    corners, slots_out, subs_out, cuts = [], [], [], []
+    weight = np.array([16, 4, 1])
+    for axis, side in FACES:
+        at_edge = SUB[sub, axis] == (0 if side < 0 else 3)
+        next_sub = np.where(at_edge, sub - 3 * side * weight[axis], sub + side * weight[axis])
+        next_cell = a.cells[slot] + np.where(at_edge, side * a.strides[axis], 0)
+        in_grid = ~at_edge | ((a.ijk[slot, axis] + side >= 0) & (a.ijk[slot, axis] + side < a.shape[axis]))
+        there = np.where(in_grid, state.slot[np.where(in_grid, next_cell, 0)], -1)
+        full = (there >= 0) & ((state.mask[there] & BITS[next_sub]) != 0)
+        same = full & (group[there] == group[slot])
+        open_ = ~same
+        moved = np.flatnonzero(same & (np.abs(shift).max(1) > .05))
+        if len(moved):
+            other = state.posed(there[moved], next_sub[moved]) - (a.centres[there[moved]] + a.offsets[next_sub[moved]])
+            open_[moved[np.linalg.norm(other - shift[moved], axis=1) > .1]] = True
+        i = np.flatnonzero(open_)
+        square = np.zeros((4, 3))
+        others = [k for k in range(3) if k != axis]
+        square[:, axis] = side * HALF
+        square[:, others[0]], square[:, others[1]] = (-HALF, HALF, HALF, -HALF), (-HALF, -HALF, HALF, HALF)
+        rest = a.centres[slot[i]] + a.offsets[sub[i]]
+        out = np.zeros((len(i), 4, 3))
+        for k in range(4):
+            c = square[k] @ a.axes.T
+            pulled = rest + .9 * c        # the displacement is read inside the sample's own piece of tissue
+            out[:, k] = state.move(slot[i], pulled) + (.1 * c if not state.pose else .1 * turned(state, slot[i], c))
+        corners.append(out); slots_out.append(slot[i]); subs_out.append(sub[i])
+        cuts.append((there[i] >= 0) & ~full[i] & ((state.rest_mask[there[i]] & BITS[next_sub[i]]) != 0))
+    return np.concatenate(corners), np.concatenate(slots_out), np.concatenate(subs_out), np.concatenate(cuts)
+
+
+def turned(state, slot, vector):
+    out = np.broadcast_to(vector, (len(slot), 3)).copy()
+    for b, (_, _, turn) in state.pose.items():
+        here = state.owner[slot] == b
+        out[here] = out[here] @ turn.T
+    return out
+
+
+class Hits:
+    """What each ray of a view meets first. ``label``: the tissue, 0 nothing, -1 an instrument, -2 a folded flap."""
+
+    def __init__(self, state, view, reach, depth, labels=None, tools=True, flaps=True, rest=False):
+        a = state.a
+        start = view.c if view.scale else view.c - 200. * view.f
+        slots = state.near(start, view.c + depth * view.f, reach, labels)
+        corners, self.slot, self.sub, cut = surface(state, slots)
+        self.depth, face = raster(view, corners)
+        got = face >= 0
+        self.label = np.zeros(len(face), int)
+        self.label[got] = a.labels[a.cells[self.slot[face[got]]]]
+        self.cut = np.zeros(len(face), bool)
+        self.cut[got] = cut[face[got]]
+        self.key = np.full(len(face), -1, np.int64)
+        self.key[got] = a.cells[self.slot[face[got]]] * 64 + self.sub[face[got]]
+        self.view, self.what = view, np.full(len(face), '', object)
+        if flaps:
+            points, kinds = state.flap_points(start, view.c + depth * view.f, reach)
+            if labels is not None:
+                points, kinds = points[np.isin(kinds, labels)], kinds[np.isin(kinds, labels)]
+            if len(points):
+                # a folded sample's turn is not published: a square of its mean projected width, facing the view
+                quad = .15 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) @ np.stack([view.r, view.u])
+                d, f = raster(view, points[:, None] + quad)
+                nearer = d < self.depth
+                self.depth[nearer], self.label[nearer], self.cut[nearer], self.key[nearer] = d[nearer], -2, False, -1
+                self.what[nearer] = [f'folded {a.names[k]}' for k in kinds[f[nearer]]]
+        if tools:
+            origins, direction = view.lattice()
+            for tool in state.instruments:
+                d = tool.rays(origins, direction) - (0. if view.scale else 400.)
+                nearer = d < self.depth
+                self.depth[nearer], self.label[nearer], self.cut[nearer], self.key[nearer] = d[nearer], -1, False, -1
+                self.what[nearer] = tool.name
+
+    def shares(self, a, where):
+        """{what: share of the rays ``where``}, tissue by name."""
+        n = max(int(where.sum()), 1)
+        out = {}
+        for k in np.unique(self.label[where]):
+            if k >= 0:
+                out[a.names[k] if k else 'nothing'] = float((self.label[where] == k).sum() / n)
+        for w in sorted(set(self.what[where & (self.label < 0)])):
+            out[w] = float((self.what[where] == w).sum() / n)
+        return out
+
+
+def variants(view):
+    """The lattices of the protocol inside one fine lattice: {name: indices of its rays}; the finest unshifted first."""
+    out = {}
+    for pitch in (.0625, .125):
+        step = int(round(pitch / view.step))
+        shifts = [0] if step < 2 else [0, step // 2]
+        for sy in shifts:
+            for sx in shifts:
+                k = [np.arange((view.n + s) % step, view.side, step) for s in (sy, sx)]
+                out[f'{pitch}{"" if not (sx or sy) else f" shifted {sx * view.step:g},{sy * view.step:g}"}'] = (
+                    pitch, (k[0][:, None] * view.side + k[1]).ravel())
+    return out
+
+
+def route_view(target, bone_centre, half, step):
+    f = unit(target.point - np.asarray(bone_centre, float))
+    up = np.array([0., 0., 1.]) - f[2] * f
+    up = up if np.linalg.norm(up) > .05 else np.array([0., 1., 0.])
+    return View(target.point, f, up, half, step, name='route')
+
+
+def visibility(state, target, view_of, radius, fates, fine=True):
+    """Visible fraction of a target's original material and what covers it, in one view, with every declared variant."""
+    code, where, present = state.target_classes(target, fates)
+    inside = present & (code != CLASSES.index('deliveredOutside'))
+    step = VIEW_H if fine else 2 * VIEW_H
+    probe = view_of(1., 1.)
+    d = where[inside] - target.point
+    half = max([radius] + ([float(np.abs(np.stack([d @ probe.r, d @ probe.u])).max()) + .25] if inside.any() else []))
+    view = view_of(min(half, 15.), step)
+    hits = Hits(state, view, view.n * step * math.sqrt(2) + .5, 25.)
+    s = (np.arange(view.side) - view.n) * step
+    y, x = np.meshgrid(s, s, indexing='ij')
+    disk = (x * x + y * y <= radius * radius).ravel()
+    keys = np.sort(target.key[inside])
+    n = len(target.key)
+    mine = np.zeros(len(hits.key), bool)
+    if len(keys):
+        at = np.clip(np.searchsorted(keys, hits.key), 0, len(keys) - 1)
+        mine = keys[at] == hits.key
+    rows = {}
+    for name, (pitch, rays) in variants(view).items():
+        hit = rays[mine[rays]]
+        in_disk = rays[disk[rays]]
+        rows[name] = dict(visibleSamples=int(len(np.unique(hits.key[hit]))), exposedMm2=float(len(hit) * pitch * pitch),
+                          cortexFirst=float((hits.label[in_disk] == 7).mean()))
+    best = rows[next(iter(rows))]
+    spread = {k: [min(r[k] for r in rows.values()), max(r[k] for r in rows.values())] for k in best}
+    return dict(visibleFraction=best['visibleSamples'] / n, **best, original=n, range=spread, variants=rows, halfWidthMm=view.n * step,
+                clipped=bool(half > 15.), firstInDisk=hits.shares(state.a, disk), optics='geometric only: fluid, light and colour are not in this reading')
+
+
+# --- the opening ------------------------------------------------------------------------------------------------------------
+def opening(state, start, centre, inward, labels, half=40., step=.25, depth=22.):
+    """The hole through one layer, seen along its own rim's normal: where rays that met the layer at the start pass now.
+
+    ``start``: the same world's first state. Returns the largest hole's area in its rim plane, centre, normal, chords and
+    the rim points on the outer face."""
+    from scipy.ndimage import binary_dilation, label
+    inward = unit(inward)
+    for _ in range(3):
+        up = np.array([0., 1., 0.]) if abs(inward[1]) < .9 else np.array([0., 0., 1.])
+        view = View(centre, inward, up, half, step)
+        view.c = view.c + .37 * step * (view.r + view.u)     # off the sample edges, which a view along the grid would graze
+        now, was = (Hits(s, view, half * 1.45, depth, labels, tools=False, flaps=s is state) for s in (state, start))
+        limit = depth
+        met = np.isfinite(was.depth) & (was.depth < limit)
+        gone = met & ~(np.isfinite(now.depth) & (now.depth < limit))
+        image = gone.reshape(view.side, view.side)
+        parts, count = label(image)
+        if not count:
+            return dict(areaMm2=0., open=False)
+        sizes = np.bincount(parts.ravel())[1:]
+        hole = parts == 1 + int(sizes.argmax())
+        rim = binary_dilation(hole, np.ones((3, 3))) & ~hole & np.isfinite(now.depth.reshape(hole.shape)) & (now.depth.reshape(hole.shape) < limit)
+        j, i = np.nonzero(rim)
+        if len(j) < 8:
+            return dict(areaMm2=float(sizes.max() * step ** 2), open=True, rim=None, reason='too few rim points for a plane')
+        points = view.c + ((i - view.n) * step)[:, None] * view.r + ((j - view.n) * step)[:, None] * view.u + now.depth.reshape(hole.shape)[j, i][:, None] * view.f
+        middle = points.mean(0)
+        normal = np.linalg.svd(points - middle, full_matrices=False)[2][2]
+        normal = normal if normal @ inward > 0 else -normal
+        done = normal @ inward > math.cos(math.radians(.5))
+        inward = normal
+        if done:
+            break
+    y, x = np.nonzero(hole)
+    cos = abs(view.f @ normal)
+    flat = view.c + ((x.mean() - view.n) * step) * view.r + ((y.mean() - view.n) * step) * view.u
+    flat = flat + view.f * (((middle - flat) @ normal) / (view.f @ normal))
+    from scipy.spatial import ConvexHull
+    pixel = np.stack([x, y], 1)[ConvexHull(np.stack([x, y], 1)).vertices] * step if len(x) > 3 and np.ptp(x) and np.ptp(y) else np.stack([x, y], 1) * step
+    tilt = np.stack([view.r - view.f * (view.r @ normal) / (view.f @ normal), view.u - view.f * (view.u @ normal) / (view.f @ normal)])
+    hull = pixel @ tilt         # the hole's own pixels, laid on the rim plane
+    chord = float(np.linalg.norm(hull[:, None] - hull[None], axis=-1).max()) + step
+    area = float(hole.sum() * step ** 2 / cos)
+    return dict(open=True, areaMm2=area, otherHolesMm2=float((sizes.sum() - sizes.max()) * step ** 2), holes=int(count), centreRasMm=flat, inwardNormal=normal,
+                maxChordMm=chord, equivalentDiameterMm=2 * math.sqrt(area / math.pi), rimPlaneRmsMm=float(np.sqrt((((points - middle) @ normal) ** 2).mean())),
+                rimRasMm=points[::max(1, len(points) // 200)], latticeMm=step, clipped=bool(hole[[0, -1]].any() or hole[:, [0, -1]].any()))
+
+
+def contour_distance(rim, outline):
+    from scipy.spatial import cKDTree
+    a, b = np.asarray(rim, float), np.asarray(outline, float)
+    d, e = cKDTree(b).query(a)[0], cKDTree(a).query(b)[0]
+    return dict(meanMm=float((d.mean() + e.mean()) / 2), maxMm=float(max(d.max(), e.max())))
+
+
+# --- trace ------------------------------------------------------------------------------------------------------------------
+COLUMNS = ('tick', 'position', 'quaternion', 'command', 'inserted', 'active', 'instrument', 'holding', 'heldBody', 'softN',
+           'stopN', 'stiffN', 'stopBodies', 'removed', 'gap', 'gapSample', 'touches')
+
+
+class Trace:
+    """Everything ``score`` needs from the ticks; resumable, one npz a part."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        self.meta = json.loads((self.folder / 'trace.json').read_text()) if (self.folder / 'trace.json').exists() else None
+
+    def load(self):
+        parts = [dict(np.load(p)) for p in sorted(self.folder.glob('ticks-*.npz'))]
+        self.columns = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        self.fates = {k: [tuple(x) for x in v] for k, v in self.meta['fates'].items()}
+        self.bodies = {int(k): v for k, v in self.meta['bodies'].items()}
+        self.tools = self.meta['instruments']
+        self.first = int(self.columns['tick'][0])
+        return self
+
+    def at(self, tick):
+        """Row of the state after ``tick`` ticks."""
+        return int(np.clip(np.searchsorted(self.columns['tick'], tick), 0, len(self.columns['tick']) - 1))
+
+    def snapshot(self, tick):
+        ticks = sorted(int(p.stem) for p in (self.folder / 'states').glob('*.z'))
+        best = max(t for t in ticks if t <= tick)
+        return best, zlib.decompress((self.folder / 'states' / f'{best:06d}.z').read_bytes())
+
+
+def annulus(tool):
+    low, high, radius = tool.tube
+    inner = tool.bore
+    ring = np.linspace(0, 2 * np.pi, 24, endpoint=False)
+    return np.concatenate([np.stack([r * np.cos(ring), r * np.sin(ring), np.full(24, high)], 1) for r in (inner, (inner + radius) / 2, radius)])
+
+
+def box_gap(points, centres, axes):
+    """Distance from every point to the nearest of the quarter-mm cubes at ``centres``; (gap, index of the cube)."""
+    d = np.abs((points[:, None] - centres[None]) @ axes) - HALF
+    g = np.linalg.norm(d.clip(0), axis=-1)
+    k = int(g.argmin())
+    return float(g.flat[k]), k % len(centres)
+
+
+class Observer:
+    """Called by the replay at every tick; writes a part of the trace."""
+
+    def __init__(self, folder, anatomy, meta, every, extra, limit):
+        self.folder, self.a, self.meta, self.every, self.extra, self.limit = Path(folder), anatomy, meta, every, extra, limit
+        self.rows, self.losses, self.began, self.world, self.stopped = [], [], time.time(), None, False
+        self.known, self.axes = set(), np.linalg.qr(anatomy.axes)[0]
+        self.tool = {k: Tool(t['toolShape'], [0, 0, 0], [0, 0, 0, 1]) for k, t in anatomy.tools.items()}
+        self.face = {k: annulus(t) for k, t in self.tool.items() if t.tube}
+        (self.folder / 'states').mkdir(parents=True, exist_ok=True)
+
+    def keep(self, world, tick):
+        path = self.folder / 'states' / f'{tick:06d}.z'
+        if not path.exists():
+            path.write_bytes(zlib.compress(bytes(world.snapshot()), 6))
+
+    def new_bodies(self, world):
+        for d in world.attach.detachments() if world.attach is not None else ():
+            b = int(d['body'])
+            if b in self.known or str(b) in self.meta['bodies']:
+                continue
+            self.known.add(b)
+            near = np.array([c for c in self.changed if world.grid.owner(int(c)) == b], np.int64)
+            if not len(near):
+                near = self.a.cells[np.fromiter((world.grid.owner(int(c)) == b for c in self.a.cells), bool, len(self.a.cells))]
+            if not len(near):
+                continue
+            row, sub = np.nonzero(bits_of(world.grid.mask(near)))
+            weight = self.a.density[self.a.labels[near[row]]]
+            points = self.a.rest(near[row], sub)
+            labels, counts = np.unique(self.a.labels[near[row]], return_counts=True)
+            self.meta['bodies'][str(b)] = dict(tick=int(d['tick']), entered=bool(d['entered']), samples=int(len(row)),
+                                               restCentre=(weight[:, None] * points).sum(0) / weight.sum() if weight.sum() else points.mean(0),
+                                               byLabel={int(l): int(n) for l, n in zip(labels, counts)})
+
+    def __call__(self, world, tick, result):
+        grid = world.grid
+        if result is not None and world.ticks != self.clock + 1:
+            self.meta['resets'].append(tick)
+        self.clock = world.ticks
+        if self.meta['resets']:     # replayed on to check the digest; nothing after a reset is booked or scored
+            self.world, self.reset_at = world, tick
+            return False
+        if result is None:
+            grid.set_journal_limit(1 << 22)
+            self.world, self.revision, self.changed = world, grid.revision, np.zeros(0, np.int64)
+            self.flags = world.cutting.ledger()['removedByFlag'] if world.cutting is not None else {}
+            self.count = grid.removed_by_label()
+            self.debris = world.attach.report()['debrisSamples'] if world.attach is not None else 0
+            self.present = {k: ((np.asarray(grid.mask(t.cells), np.uint64)[t.row] & BITS[t.sub]) != 0) for k, t in self.a.targets.items()}
+            self.where = {k: t.rest.copy() for k, t in self.a.targets.items()}
+            self.new_bodies(world)
+            self.keep(world, tick)
+            return False
+        hands = world.hands()
+        if grid.revision != self.revision:
+            cells, overflow = grid.changes_since(self.revision)
+            if overflow:
+                raise SystemExit(f'the grid journal overflowed at tick {tick}')
+            self.revision, self.changed = grid.revision, np.asarray(cells, np.int64)
+            self.new_bodies(world)
+            self.account(world, tick, result, hands)
+        row = self.row(world, tick, hands)
+        self.rows.append(row)
+        if tick % self.every == 0 or tick in self.extra:
+            self.keep(world, tick)
+            if time.time() - self.began > self.limit:
+                self.stopped = True
+                return True
+        return False
+
+    def account(self, world, tick, result, hands):
+        """Books what left the grid in this tick, by label and by the law that took it, and the fate of target samples."""
+        count = world.grid.removed_by_label()
+        lost = {l: n - self.count.get(l, 0) for l, n in count.items() if n != self.count.get(l, 0)}
+        self.count = count
+        if not lost:
+            return
+        flags = world.cutting.ledger()['removedByFlag']
+        sucked = flags.get('suction', 0) - self.flags.get('suction', 0)
+        self.flags = flags
+        rest, taken, laws = dict(lost), 0, {}
+        for o in result.get('outcomes', ()):
+            by = o.get('removedByLabel') or {}
+            if not by:
+                continue
+            slot = o['slot']
+            law = 'extract' if o['effect'] == 'extract' else world.cutting.hand(slot)['law']
+            law = law if law in LAWS else 'other'
+            laws[slot] = law
+            for l, n in by.items():
+                self.losses.append((tick, 0 if slot == 'left' else 1, LAWS.index(law), int(l), int(n)))
+                rest[l] = rest.get(l, 0) - int(n)
+                taken += int(n)
+        for l, n in rest.items():
+            if n:
+                self.losses.append((tick, -1, LAWS.index('other'), int(l), int(n)))
+        for name, t in self.a.targets.items():
+            now = (np.asarray(world.grid.mask(t.cells), np.uint64)[t.row] & BITS[t.sub]) != 0
+            gone = np.flatnonzero(self.present[name] & ~now)
+            self.present[name] = now
+            if not len(gone):
+                continue
+            total = sum(lost.values())
+            extracted = [s for s, law in laws.items() if law == 'extract']
+            cutters = [h for h in hands if laws.get(h['slot']) == 'fragmentation']
+            fate, cause = ['unresolved'] * len(gone), ['cleared by the engine'] * len(gone)
+            if extracted and len(laws) == 1:
+                fate, cause = ['deliveredOutside'] * len(gone), ['extracted'] * len(gone)
+            elif cutters and sucked == total:
+                fate, cause = ['aspiratedOut'] * len(gone), ['ultrasonic aspirator'] * len(gone)
+            elif cutters and sucked:
+                # the aspirator and something else in one tick: a sample in the aspirator's own zone went there
+                for h in cutters:
+                    q = (self.where[name][gone] - np.asarray(h['position'])) @ matrix(h['quaternion'])
+                    zone = (np.hypot(q[:, 0], q[:, 1]) <= 1.05) & (q[:, 2] >= -1.) & (q[:, 2] <= 1.1)
+                    for i in np.flatnonzero(zone):
+                        fate[i], cause[i] = 'aspiratedOut', 'ultrasonic aspirator, told by place in a tick with other losses'
+            elif laws:
+                cause = [' and '.join(sorted(set(laws.values())))] * len(gone)
+            for i, f, c in zip(gone, fate, cause):
+                self.meta['fates'][name].append([int(i), int(tick), f, c, [round(float(x), 3) for x in self.where[name][i]]])
+
+    def row(self, world, tick, hands):
+        out = {k: [] for k in COLUMNS if k != 'tick'}
+        touching = {}
+        for slot, _placed, cell, sub, _ in (world.contact.row_origins(0) if world.contact is not None else ()):
+            touching.setdefault(int(slot), set()).add((int(cell), int(sub)))
+        for name, t in self.a.targets.items():
+            live = np.flatnonzero(self.present[name])
+            if len(live):
+                owner = np.fromiter((world.grid.owner(int(c)) for c in t.cells), np.int64, len(t.cells))[t.row[live]]
+                self.fixed = getattr(self, 'fixed', {})
+                self.fixed[name] = live[owner == 0]
+                self.where[name][live] = t.rest[live] + np.asarray(world.soft.displacement_at('brain', t.rest[live])) if world.soft is not None else t.rest[live]
+            else:
+                self.fixed = getattr(self, 'fixed', {})
+                self.fixed[name] = live
+        for i, h in enumerate(hands):
+            soft = world.contact.hand(h['slot'])['softForceN'] if world.contact is not None else (np.nan,) * 3
+            held = h.get('holding') or ''
+            out['position'].append(h['position']); out['quaternion'].append(h['quaternion']); out['command'].append(h['commandPosition'])
+            out['inserted'].append(bool(h['inserted'])); out['active'].append(bool(h['active']))
+            out['instrument'].append(self.index(h['instrument'])); out['holding'].append(self.index(held)); out['heldBody'].append(int(h.get('heldBody') or 0))
+            out['softN'].append(soft); out['stopN'].append(h['stopForceN']); out['stiffN'].append(h.get('stiffForceN', np.nan))
+            out['stopBodies'].append(h.get('stopBodies', (-1,) * 4)); out['removed'].append(int(h['removedSubSamples']))
+            gaps, samples, touches = [], [], []
+            face = self.face.get(h['instrument']) if h['inserted'] else None
+            mine = touching.get(i, ())
+            for name, t in self.a.targets.items():
+                gap, sample = np.nan, -1
+                live = self.fixed[name]
+                if face is not None and len(live) and np.linalg.norm(np.asarray(h['position']) - t.point) < 25.:
+                    gap, k = box_gap(face @ matrix(h['quaternion']).T + np.asarray(h['position']), self.where[name][live], self.axes)
+                    sample = int(live[k])
+                gaps.append(gap); samples.append(sample)
+                touches.append(sum((c, s) in mine for c, s in zip(t.cell[live].tolist(), t.sub[live].tolist())) if mine else 0)
+            out['gap'].append(gaps); out['gapSample'].append(samples); out['touches'].append(touches)
+        out['tick'] = tick
+        return out
+
+    def index(self, name):
+        known = self.meta['instruments']
+        if name not in known:
+            known.append(name)
+        return known.index(name)
+
+    def finish(self, tick, done):
+        first = self.rows[0]['tick'] if self.rows else tick
+        if self.rows:
+            np.savez_compressed(self.folder / f'ticks-{first:06d}.npz', **{k: np.array([r[k] for r in self.rows]) for k in COLUMNS})
+        np.savez_compressed(self.folder / f'losses-{first:06d}.npz', losses=np.array(self.losses, np.int64).reshape(-1, 5))
+        if not self.meta['resets']:
+            self.keep(self.world, tick)
+        self.meta.update(next=tick, done=done, seconds=round(self.meta.get('seconds', 0) + time.time() - self.began, 1))
+        write(self.folder / 'trace.json', self.meta)
+
+
+def open_case(recording, case):
+    from resectionlab import physics_world
+    native = physics_world.module()
+    if native is None:
+        raise SystemExit('the native physics world is not available: ' + str(physics_world.unavailable_reason()))
+    recording = find_recording(recording)
+    with open(recording / 'scene.pkl', 'rb') as stream:
+        return recording, Anatomy(pickle.load(stream), case), Path(native.__file__)
+
+
+def trace(args):
+    import native_tick_trace as replay
+    case = json.loads(Path(args.case).read_text())
+    recording, anatomy, binary = open_case(args.recording, case)
+    folder = Path(args.trace)
+    folder.mkdir(parents=True, exist_ok=True)
+    old = Trace(folder)
+    source = dict(recording=str(recording), recordingSha256=sha(recording / 'recording.json'), caseSha256=sha(args.case), nativeSha256=sha(binary))
+    if old.meta:
+        if old.meta['source'] != source:
+            raise SystemExit('this trace was begun from another recording, case or build')
+        if old.meta['done']:
+            raise SystemExit('this trace is complete')
+        if (old.meta.get('stress') or {}).get('stiffness') != args.stiffness:
+            raise SystemExit('this trace was begun with another stiffness')
+        meta, start = old.meta, (old.meta['next'], old.snapshot(old.meta['next'])[1])
+    else:
+        meta, start = dict(schema='resectionlab.session-trace.v1', source=source, instruments=[''], bodies={}, resets=[], every=args.every,
+                           stress={'stiffness': args.stiffness} if args.stiffness else None,
+                           fates={k: [] for k in anatomy.targets}, targets={k: len(t.key) for k, t in anatomy.targets.items()}), None
+    seen = Observer(folder, anatomy, meta, args.every, set(args.at), args.max_seconds)
+    _, digest, expected, _ = replay.replay_once(recording, workers=args.workers, detail=False, start=start, observe=seen,
+                                                   override=f'stiffness-{args.stiffness:g}' if args.stiffness else None)
+    last = seen.rows[-1]['tick'] if seen.rows else (start[0] if start else 0)
+    if meta['resets']:
+        last = seen.reset_at
+    if not seen.stopped:
+        meta['replay'] = dict(digest=digest, recorded=expected, equal=digest == expected, ticks=last)
+    seen.finish(last, not seen.stopped)
+    print(json.dumps(dict(({} if seen.stopped else meta['replay']), ticks=last, done=not seen.stopped, seconds=meta['seconds'])))
+    return 0 if seen.stopped or digest == expected or args.stiffness else 1
+
+
+# --- score ------------------------------------------------------------------------------------------------------------------
+class Session:
+    """A traced recording opened for scoring: any tick's state, by restoring the last saved one and stepping to it."""
+
+    def __init__(self, recording, folder, case):
+        import native_tick_trace as replay
+        self.replay = replay
+        self.recording, self.a, self.binary = open_case(recording, case)
+        self.trace = Trace(folder)
+        meta = self.trace.meta
+        self.stress = meta and meta.get('stress')
+        if not meta or not meta.get('done') or not (meta['replay']['equal'] or self.stress):
+            raise SystemExit('the trace is not complete, or its replay did not end on the recording\'s digest')
+        self.trace.load()
+        parts = [np.load(p)['losses'] for p in sorted(Path(folder).glob('losses-*.npz'))]
+        self.losses = np.concatenate(parts) if parts else np.zeros((0, 5), np.int64)
+        self.command = json.loads((self.recording / 'recording.json').read_text())
+
+    def world(self, tick):
+        found = {}
+        begin, data = self.trace.snapshot(tick)
+
+        def observe(world, now, _result):
+            found['world'] = world
+            return now >= tick
+        self.replay.replay_once(self.recording, detail=False, start=(begin, data), observe=observe,
+                                override=f"stiffness-{self.stress['stiffness']:g}" if self.stress else None)
+        return found['world']
+
+    def state(self, tick):
+        if self.trace.meta['resets'] and tick >= self.trace.meta['resets'][0]:
+            raise SystemExit(f'tick {tick} lies after a reset of the session at {self.trace.meta["resets"][0]}; nothing after a reset is scored')
+        return State(self.world(tick), self.a, self.trace.bodies, tick)
+
+    def lost(self, first, last, laws=None):
+        """Samples that left the grid in ticks (first, last], by label name and by the law that took them."""
+        t = self.losses
+        keep = (t[:, 0] > first) & (t[:, 0] <= last)
+        out, by = {}, {}
+        for _, _, law, label, n in t[keep]:
+            law = LAWS[law] or 'other'
+            name = self.a.names[int(label)]
+            out[name] = out.get(name, 0) + int(n)
+            by.setdefault(law, {})[name] = by.setdefault(law, {}).get(name, 0) + int(n)
+        return dict(samples=out, mm3={k: v / 64. for k, v in out.items()}, byLaw=by, totalMm3=sum(out.values()) / 64.)
+
+
+class Clock:
+    """Active seconds of each tick: the page's own time of each published revision when the record has it, less the gaps in
+    which the engine was paused; otherwise ticks over the rate."""
+
+    def __init__(self, session, live):
+        self.rate = float(session.command['rateHz'])
+        self.rows, self.how, self.pauses = None, 'ticks over the rate (no page times in this record)', []
+        path = Path(live).with_name('session-trace.json') if live else None
+        if path is not None and path.exists():
+            poses = json.loads(path.read_text()).get('poses') or []
+            rows = np.array([[p[2], p[0] / 1000.] for p in poses if p[2] is not None], float)
+            if len(rows) > 10:
+                rows = rows[np.r_[True, np.diff(rows[:, 0]) > 0]]
+                gaps = np.diff(rows[:, 1]) - np.diff(rows[:, 0]) / self.rate
+                paused = json.loads(Path(live).read_text())['sandboxSession']
+                known = sum(float((e.get('summary') or {}).get('pausedSeconds') or 0.) for e in paused.get('ends') or [])
+                for i in np.flatnonzero(gaps > 1.) if known else ():
+                    self.pauses.append([float(rows[i, 0]), float(gaps[i])])
+                    rows[i + 1:, 1] -= gaps[i]
+                self.rows, self.known = rows, known
+                self.how = 'page time of each drawn revision, less logged pauses'
+
+    def seconds(self, tick):
+        return tick / self.rate if self.rows is None else float(np.interp(tick, self.rows[:, 0], self.rows[:, 1]))
+
+    def tick(self, seconds):
+        if self.rows is None:
+            return int(math.floor(seconds * self.rate + 1e-9))
+        return int(math.floor(np.interp(seconds, self.rows[:, 1], self.rows[:, 0]) + 1e-9))
+
+
+def runs(flags):
+    edges = np.flatnonzero(np.diff(np.r_[False, flags, False].astype(int)))
+    return list(zip(edges[::2], edges[1::2]))
+
+
+def feeds(session, target, first, last, line, powered=False):
+    """Every straight run of the aspirator toward a target in ticks [first, last]: progress, line, gap, reach, stop."""
+    c, trace_ = session.trace.columns, session.trace
+    lo, hi = trace_.at(first), trace_.at(last)
+    out = []
+    names = list(session.a.targets)
+    k = names.index(target.name)
+    line = unit(line)
+    for hand in (0, 1):
+        tool = np.array([trace_.tools[i] for i in c['instrument'][lo:hi + 1, hand]])
+        use = (tool == 'cusa') & c['inserted'][lo:hi + 1, hand] & (c['active'][lo:hi + 1, hand] == powered)
+        for a, b in runs(use):
+            a, b = a + lo, b + lo
+            p = c['position'][a:b, hand]
+            along = (p - target.point) @ line
+            top, begin, peak = along[0], None, 0
+            for i in range(1, b - a):
+                if begin is None:
+                    top = min(top, along[i])
+                    if along[i] - top > .25:
+                        begin, peak = int(np.flatnonzero(along[:i + 1] <= top + 1e-9)[-1]), i
+                elif along[i] > along[peak]:
+                    peak = i
+                if begin is not None and (along[peak] - along[i] > 1. or i == b - a - 1):
+                    out.append(feed(session, target, k, hand, a + begin, a + peak, a + i, line))
+                    begin, top = None, along[i]
+    return sorted(out, key=lambda f: f['ticks'][0])
+
+
+def feed(session, target, k, hand, begin, peak, end, line):
+    c, trace_ = session.trace.columns, session.trace
+    span = slice(begin, end + 1)
+    p, q = c['position'][span, hand], c['quaternion'][span, hand]
+    axis = np.array([matrix(x)[:, 2] for x in q])
+    angle = np.degrees(np.arccos(np.clip(axis @ line, -1, 1)))
+    d = p - target.point
+    aside = np.linalg.norm(d - (d @ line)[:, None] * line, axis=1)
+    gap = c['gap'][span, hand, k]
+    known = np.isfinite(gap)
+    near = int(np.nanargmin(gap)) if known.any() else None
+    reached = [(x, y) for x, y in runs(known & (np.nan_to_num(gap, nan=9.) <= REACH_MM)) if y - x >= REACH_TICKS and c['touches'][span, hand, k][x:y].any()]
+    along = d @ line
+    row = dict(hand=('left', 'right')[hand], ticks=[int(c['tick'][begin]), int(c['tick'][end])], advancedMm=float(along[peak - begin] - along[0]),
+               axisOffDeg=[float(angle.min()), float(angle.max())], asideMm=[float(aside.min()), float(aside.max())],
+               straight=bool(angle[:peak - begin + 1].max() <= 5. and aside[:peak - begin + 1].max() <= 1.),
+               shortOfPlaceMm=float(-along.max()), minGapMm=float(gap[near]) if near is not None else None,
+               minGapTick=int(c['tick'][begin + near]) if near is not None else None, reached=bool(reached),
+               reachedTick=int(c['tick'][begin + reached[0][0]]) if reached else None)
+    soft = np.linalg.norm(c['softN'][span, hand], axis=1)
+    push = np.nan_to_num(c['stopN'][span, hand]) + np.nan_to_num(c['stiffN'][span, hand]) + np.nan_to_num(soft)
+    ahead = ((c['command'][span, hand] - p) @ line) > .02
+    row['stop'] = None
+    for i in range(peak - begin, len(along) - 20):
+        window = slice(i, i + 20)
+        if np.ptp(along[window]) <= .25 and ((push[window] >= HOLD_N) | ahead[window]).all():
+            row['stop'] = stop_row(session, hand, begin + i, begin + i + 19, float(push[window].max()))
+            break
+    return row
+
+
+def stop_row(session, hand, a, b, force):
+    """What the engine says held a hand over rows a..b, and what the independent distance finds there."""
+    from resectionlab.surgical_state_stream import STOP_BODIES
+    c = session.trace.columns
+    codes = c['stopBodies'][a:b + 1, hand]
+    said = []
+    for k, what in enumerate(('tip on anatomy', 'shaft on anatomy', 'tip on instrument', 'shaft on instrument')):
+        values = codes[:, k][codes[:, k] > 0]
+        if len(values):
+            said.append(f'{what}: {STOP_BODIES[int(np.bincount(values).argmax())]}')
+    tick = int(c['tick'][b])
+    state = session.state(tick)
+    tool = next((t for t in state.instruments if t.slot == ('left', 'right')[hand]), None)
+    found = solid_contacts(state, tool) if tool else {}
+    return dict(tick=tick, forceN=force, stiffForceN=float(np.nanmax(c['stiffN'][a:b + 1, hand])) if np.isfinite(c['stiffN'][a:b + 1, hand]).any() else None,
+                engine=said or None, **checked(found))
+
+
+def checked(found, soft=('Cerebral cortex', 'Cerebral white matter', 'Deep gray matter', 'Cerebellum', 'Brainstem', 'Tumour rim')):
+    """``solid_contacts`` as rows, nearest first, and the pair that limits the tool: the nearest thing it touches among
+    what does not give way (bone, dura, vessels, scalp, another tool), or else the nearest tissue it touches."""
+    rows = [dict(what=w, part=p, gapMm=g, centreGapMm=m, pointRasMm=[round(x, 2) for x in at], yields=w in soft)
+            for (w, p), (g, at, m) in sorted(found.items(), key=lambda x: (x[1][2], x[0]))]
+    touching = [r for r in rows if r['centreGapMm'] <= TOUCH_MM]
+    first = [r for r in touching if not r['yields']] or touching
+    tied = [f"{r['part']} on {r['what']}" for r in first if r['centreGapMm'] - first[0]['centreGapMm'] < .05]
+    return dict(independent=rows[:12], limiting=('mixed: ' if len(tied) > 1 else '') + ', '.join(tied) if tied else None)
+
+
+def hold_rows(session):
+    """Every span in which a hand holds tissue with the blade: load, pose, and what it moved against the state before entry."""
+    c, trace_ = session.trace.columns, session.trace
+    out = []
+    for hand in (0, 1):
+        tool = np.array([trace_.tools[i] for i in c['instrument'][:, hand]])
+        held = np.array([bool(trace_.tools[i]) for i in c['holding'][:, hand]]) & (tool == BLADE) & c['inserted'][:, hand]
+        for a, b in runs(held):
+            if b - a < REACH_TICKS:
+                continue
+            entry = a
+            while entry > 0 and tool[entry - 1] == BLADE and c['inserted'][entry - 1, hand]:
+                entry -= 1
+            load = np.linalg.norm(c['softN'][a:b, hand], axis=1)
+            out.append(dict(hand=('left', 'right')[hand], ticks=[int(c['tick'][a]), int(c['tick'][b - 1])], enteredTick=int(c['tick'][entry]),
+                            loadN=dict(median=float(np.median(load)), min=float(load.min()), max=float(load.max()), first=float(load[0]), last=float(load[-1])),
+                            bladeMovedMm=float(np.linalg.norm(c['position'][a:b, hand] - c['position'][a, hand], axis=1).max())))
+    return out
+
+
+def retraction(session, hold):
+    """How far the tissue near the held blade lies from where it lay before the blade came in, at the middle of the hold."""
+    tick = (hold['ticks'][0] + hold['ticks'][1]) // 2
+    now, before = session.state(tick), session.state(max(hold['enteredTick'] - 1, 0))
+    tool = next((t for t in now.instruments if t.name == BLADE and t.slot in (hold['hand'], 'placed')), None)
+    if tool is None:
+        return dict(tick=tick, reason='the blade is not in this state')
+    slots = now.near(*tool.world(np.array([[0., 0., 0.], [0., 0., -6.]])), 5., (7, 8, 9, 10, 11, 12))
+    slot, sub = now.samples(slots[now.owner[slots] == 0])
+    points = now.posed(slot, sub)
+    q = tool.local(points)
+    near = (tool.gap(q) <= 1.) & (q[:, 2] > -6.)
+    out = dict(tick=tick, againstTick=before.tick, tissueWithinMm=1., samples=int(near.sum()), resolutionMm=.25, **checked(solid_contacts(now, tool)))
+    if near.any():
+        moved = np.linalg.norm(points[near] - before.posed(slot[near], sub[near]), axis=1)
+        out.update(movedMm=dict(median=float(np.median(moved)), max=float(moved.max())))
+    return out
+
+
+def room(session, target, view, first, last, held):
+    """Directions of the working aspirator that were reached at the target, in 5 degree bins about the view."""
+    c, trace_ = session.trace.columns, session.trace
+    lo, hi = trace_.at(first), trace_.at(last)
+    k = list(session.a.targets).index(target.name)
+    tools = np.array(trace_.tools)
+    good = np.zeros(hi - lo + 1, bool)
+    angles = np.zeros((hi - lo + 1, 2))
+    span = slice(lo, hi + 1)
+    for hand in (0, 1):
+        other = 1 - hand
+        cutter = (tools[c['instrument'][span, hand]] == 'cusa') & c['inserted'][span, hand]
+        reach = np.nan_to_num(c['gap'][span, hand, k], nan=9.) <= REACH_MM
+        touch = c['touches'][span, hand, k] > 0
+        free = np.nan_to_num(c['stopN'][span, hand]) == 0
+        blade = (tools[c['instrument'][span, other]] == BLADE) & c['inserted'][span, other] & (tools[c['holding'][span, other]] != '')
+        load = np.linalg.norm(c['softN'][span, other], axis=1) >= HOLD_N
+        apart = ~(c['stopBodies'][span, hand, 2:] > 0).any(1)
+        ok = cutter & reach & touch & free & apart & ((blade & load & (np.nan_to_num(c['stopN'][span, other]) == 0)) if held else ~blade)
+        axis = np.array([matrix(q)[:, 2] for q in c['quaternion'][span, hand][ok]]).reshape(-1, 3)
+        angles[ok] = np.degrees(np.stack([np.arctan2(axis @ view.r, axis @ view.f), np.arctan2(axis @ view.u, axis @ view.f)], 1))
+        good |= ok
+    out = {}
+    for shift in ((0, 0), (2.5, 0), (0, 2.5), (2.5, 2.5)):
+        cells = np.floor((angles + 2.5 + shift) / 5.).astype(int)
+        names, seconds = {}, {}
+        for a, b in runs(good):
+            i = a
+            while i < b:
+                j = i
+                while j < b and (cells[j] == cells[i]).all():
+                    j += 1
+                if j - i >= REACH_TICKS:
+                    key = ','.join(map(str, cells[i] * 5))
+                    seconds[key] = seconds.get(key, 0) + (j - i) / 40.
+                i = j
+        out[f'{shift[0]},{shift[1]}'] = seconds
+    base = out['0,0']
+    counts = [len(v) for v in out.values()]
+    return dict(directions=len(base), range=[min(counts), max(counts)], binsYawPitchDeg=base, qualifyingSeconds=float(good.sum() / 40.),
+                attempted=bool(np.any((tools[c['instrument'][span]] == 'cusa') & c['inserted'][span])))
+
+
+def clear_directions(state, point, forward, up, right, name='cusa', relabel=None):
+    """Of 121 leans of the tool's handle in the view, those at which its whole solid, tip 0.3 mm short of ``point``, is not
+    more than 0.2 mm inside bone, dura, a vessel or a folded flap and does not meet the other instrument. Straight lines
+    only: a clear line is not a path to it. Independent of the engine's own clearance query."""
+    a = state.a
+    stiff = tuple(l for v in STIFF.values() for l in v)
+    shape = a.tools[name]['toolShape']
+    free, blocked = [], {}
+    others = [t for t in state.instruments if t.name != name]
+    away = [(lean, tilt) for tilt in range(-20, 31, 5) for lean in range(-10, 41, 5)]
+    reach = max(-Tool(shape, [0, 0, 0], [0, 0, 0, 1]).back, 1.)
+    slots = np.flatnonzero((state.mask != 0) & np.isin(a.labels[a.cells], stiff) & (np.linalg.norm(state.centre - point, axis=1) < reach))
+    slot, sub = state.samples(slots)
+    folded, kinds = state.flap_points(np.asarray(point) + [0, 0, .01], point, reach)
+    points = np.concatenate([state.posed(slot, sub), folded])
+    names = np.concatenate([np.array([a.names[k] for k in a.labels[a.cells[slot]]], object), np.array([f'folded {a.names[k]}' for k in kinds], object)])
+    lump = np.floor(points / 2.).astype(np.int64) @ np.array([1 << 24, 1 << 12, 1])      # 2 mm blocks, to skip what is far from a line
+    order = np.argsort(lump, kind='stable')
+    points, names, lump = points[order], names[order], lump[order]
+    begin = np.flatnonzero(np.r_[True, np.diff(lump) != 0]) if len(lump) else np.zeros(0, int)
+    size = np.diff(np.r_[begin, len(lump)])
+    blocks = np.floor(points[begin] / 2.) * 2. + 1. if len(lump) else np.zeros((0, 3))
+    for lean, tilt in away:
+        handle = unit(-np.asarray(forward) + math.tan(math.radians(lean)) * np.asarray(right) + math.tan(math.radians(tilt)) * np.asarray(up))
+        z = -handle
+        x = unit(np.cross(z, [0., 0., 1.]))
+        turn = np.stack([x, np.cross(z, x), z], 1)
+        tool = Tool(shape, np.asarray(point) - .3 * z, [0, 0, 0, 1], name=name)
+        tool.turn = turn
+        q = tool.local(blocks)
+        close = np.repeat(np.hypot(q[:, 0], q[:, 1]) < 10. + 2., size)
+        g = tool.gap(tool.local(points[close]))
+        if len(g) and g.min() < -.2:
+            what = names[close][int(g.argmin())]
+            blocked[what] = blocked.get(what, 0) + 1
+        elif any(tool_gap(tool, o)[0].min() < 0 for o in others):
+            blocked['the other instrument'] = blocked.get('the other instrument', 0) + 1
+        else:
+            free.append([lean, tilt])
+    return dict(clear=len(free), of=len(away), blockedBy=blocked, directions=free)
+
+
+def bed(session, state, start, camera, chosen, axis, start_position):
+    """The bed of the hole as the driver's rule reads it, on engine geometry: cut faces more than 2 mm behind the uncut
+    surface along the same line of sight, the retractor masked, in the driver's own window of the working view."""
+    C, F, U = (np.asarray(camera[k], float) for k in ('position', 'forward', 'up'))
+    rect = camera['rect']
+    k = (rect[3] - rect[1]) / 2 / math.tan(math.radians(camera['fov'] / 2))
+    middle = ((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2)
+    surface_point = np.asarray(start_position, float) + 4. * np.asarray(axis)
+    scale = k / float((surface_point - C) @ F)
+    mx, my = chosen['x'], chosen['y'] - 4 * scale
+    step = max(3, round(.55 * scale))
+    q = 2. if scale < 25 else 2.8
+    view = View(C, F, U, 14.5 * step, q, scale=k, principal=(mx - middle[0], middle[1] - my))
+    half = 14.5 * step / scale * math.sqrt(2) + 2.
+    reach_from = C + (view.r * view.principal[0] + view.u * view.principal[1]) / k * (float((surface_point - C) @ F))
+    out = {}
+    shots = {}
+    for key, s in (('start', start), ('now', state)):
+        # the cone of sight at the field, as a cylinder round its middle ray
+        v = View(C, F, U, 14.5 * step, q, scale=k, principal=view.principal)
+        line = unit(reach_from + float((surface_point - C) @ F) * F - C)
+        target = C + line * float(np.linalg.norm(surface_point - C))
+        slots = s.near(target - 45. * line, target + 25. * line, half)
+        corners, slot, sub, cut = surface(s, slots)
+        depth, face = raster(v, corners)
+        is_cut = np.zeros(len(face), bool)
+        is_cut[face >= 0] = cut[face[face >= 0]]
+        points, _ = s.flap_points(target - 45. * line, target + 25. * line, half)
+        if len(points):
+            quad = .15 * np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) @ np.stack([v.r, v.u])
+            d, _f = raster(v, points[:, None] + quad)
+            is_cut[d < depth] = False
+            depth = np.minimum(depth, d)
+        masked = {}
+        origins, direction = v.lattice()
+        for tool in s.instruments:
+            masked[tool.name] = tool.rays(origins, direction) < depth
+        shots[key] = depth, is_cut, masked
+    (was, _, _), (now, is_cut, masked) = shots['start'], shots['now']
+    stretch = np.linalg.norm(view.lattice()[1], axis=1)      # depth along the ray, as the driver measures it
+    with np.errstate(invalid='ignore'):
+        deep = is_cut & np.isfinite(was) & np.isfinite(now) & ((now - was) * stretch > 2.)
+    pixel = (q / scale) ** 2
+    blade = masked.get(BLADE, np.zeros(len(deep), bool))
+    every = np.any(list(masked.values()), 0) if masked else np.zeros(len(deep), bool)
+    grid = max(1, int(round(step / q)))
+    coarse = [float((deep & ~blade).reshape(view.side, view.side)[a::grid, b::grid].sum() * (grid * q / scale) ** 2) for a in range(grid) for b in range(grid)]
+    out.update(engineMm2=float((deep & ~blade).sum() * pixel), engineUnderToolsMm2=float((deep & ~every).sum() * pixel), pixelMm=q / scale,
+               driverGridMm=step / scale, engineOnDriverGridMm2=[min(coarse), max(coarse)])
+    return out
+
+
+def app_beds(live, session, clock):
+    """The app's own readings of the bed, each with the tick on screen at that page time."""
+    rows = (live or {}).get('bedInView') or []
+    if not rows or clock.rows is None:
+        return []
+    raw = json.loads(Path(session.live_path).with_name('session-trace.json').read_text())['poses']
+    at, tick = np.array([p[0] for p in raw], float), np.array([p[2] or 0 for p in raw])
+    return [dict(label=r['label'], tick=int(tick[max(0, np.searchsorted(at, r['at'], side='right') - 1)]), appMm2=float(r['bedMm2'])) for r in rows]
+
+
+def material(session, state, target):
+    fates = session.trace.fates[target.name]
+    code, where, present = state.target_classes(target, fates)
+    counts = {c: int((code == i).sum()) for i, c in enumerate(CLASSES)}
+    causes = {}
+    for i, tick, fate, cause, _ in fates:
+        if tick <= state.tick and fate == 'unresolved':
+            causes[cause] = causes.get(cause, 0) + 1
+    # the end recount: from the start's bits, the bits now and the engine's own totals, without the list of fates
+    inside = present & np.isin(code, (0, 1))
+    out = dict(original=len(code), samples=counts, mm3={k: v / 64. for k, v in counts.items()}, balance=sum(counts.values()) == len(code) and
+               int(present.sum()) + sum(1 for f in fates if f[1] <= state.tick) == len(code), presentInGrid=int(present.sum()), unresolvedCauses=causes)
+    out['residual'] = dict(samples=int(inside.sum()), mm3=float(inside.sum() / 64.))
+    if inside.any():
+        p = where[inside]
+        out['residual'].update(centreRasMm=p.mean(0), lowRasMm=p.min(0), highRasMm=p.max(0), movedMm=float(np.linalg.norm(p - target.rest[inside], axis=1).mean()),
+                               farthestFromPlaceMm=float(np.linalg.norm(p - target.point, axis=1).max()))
+    return out
+
+
+def whole_lesion(session, state, label=12):
+    """The six classes of all of one label (every sample of the original lesion), from the grid's bits and the tick ledger."""
+    a, t = session.a, session.losses
+    tick = state.tick
+    mine = a.labels[a.cells] == label
+    count = np.array([bin(int(m)).count('1') for m in state.mask[mine]])
+    owner = state.owner[mine]
+    rest = sum(bin(int(m)).count('1') for m in state.world.grid.rest_mask(a.cells[mine]))
+    held = {int(h['heldBody']) for h in state.world.hands() if h.get('heldBody')}
+    out = a.outside(np.nan_to_num(state.centre[mine], nan=0.))
+    loose = owner > 0
+    transit = np.isin(owner, sorted(held)) & loose
+    gone = t[(t[:, 0] <= tick) & (t[:, 3] == label)]
+    law = gone[:, 2]
+    first = state.first_removed.get(label, 0)
+    counts = dict(attachedInside=int(count[~loose].sum()), looseInside=int(count[loose & ~transit & ~out].sum()),
+                  deliveredOutside=int(count[loose & ~transit & out].sum() + gone[law == LAWS.index('extract'), 4].sum()),
+                  aspiratedOut=int(gone[law == LAWS.index('fragmentation'), 4].sum()), inTransit=int(count[transit].sum()),
+                  unresolved=int(gone[~np.isin(law, (LAWS.index('extract'), LAWS.index('fragmentation'))), 4].sum()) + first)
+    return dict(original=int(rest), samples=counts, mm3={k: v / 64. for k, v in counts.items()}, balance=sum(counts.values()) == rest,
+                goneBeforeTheRecording=first, attachedMeans='owned by no loose body (the engine frees what comes apart)')
+
+
+def moment(session, state, start, route, case, live, clock, fine=True):
+    """Every score of one state."""
+    a = session.a
+    row = dict(tick=int(state.tick), activeSeconds=clock.seconds(state.tick), targets={}, hands=[])
+    for name, target in a.targets.items():
+        fates = session.trace.fates[name]
+        views = {'common': lambda half, step, t=target: View(t.point, -a.axes[:, 2], a.axes[:, 1], half, step, name='common')}
+        if route:
+            views = {'route': lambda half, step, t=target: route_view(t, route['boneCentreRasMm'], half, step), **views}
+        row['targets'][name] = dict(material=material(session, state, target),
+                                    views={k: visibility(state, target, v, case.get('diskRadiusMm', 3.), fates, fine) for k, v in views.items()})
+    i = session.trace.at(state.tick)
+    c = session.trace.columns
+    for tool in state.instruments:
+        hand = {'left': 0, 'right': 1}.get(tool.slot)
+        entry = dict(hand=tool.slot, instrument=tool.name, tipRasMm=tool.position, **checked(solid_contacts(state, tool)))
+        if hand is not None and state.tick:
+            entry.update(softN=float(np.linalg.norm(c['softN'][i, hand])), stopN=float(c['stopN'][i, hand]), stiffForceN=float(c['stiffN'][i, hand]),
+                         stopBodies=c['stopBodies'][i, hand])
+        row['hands'].append(entry)
+    camera = (live or {}).get('holdCamera')
+    sites = (live or {}).get('sites') or []
+    chosen = next((s['chosen'] for s in sites if 'chosen' in s), None)
+    pose = next((s['A0'] for s in sites if 'A0' in s), None)
+    if camera and chosen and pose:
+        row['bed'] = bed(session, state, start, camera, chosen, matrix(pose['quaternion'])[:, 2], pose['position'])
+    else:
+        row['bed'] = dict(engineMm2=None, reason='the session record has no working camera')
+    return row
+
+
+def score(args):
+    case = json.loads(Path(args.case).read_text())
+    session = Session(args.recording, args.trace, case)
+    a, c = session.a, session.trace.columns
+    live = None
+    session.live_path = args.session
+    if args.session:
+        live = json.loads(Path(args.session).read_text())['sandboxSession']
+    clock = Clock(session, args.session)
+    route = case.get('routes', {}).get(args.route) if args.route else None
+    if args.route and route is None:
+        raise SystemExit(f'the case has no route {args.route}')
+    start = session.state(0)
+    removed0 = start.world.grid.removed_by_label()
+    end = int(c['tick'][-1])
+    t0, windows = args.t0_tick, case.get('windowsActiveSeconds', {})
+    at = {}
+    for m in args.moment:
+        name, _, tick = m.partition('=')
+        at[name] = int(tick)
+    if t0 is not None:
+        base = clock.seconds(t0)
+        at['t0'] = t0
+        for name, second in case.get('momentsActiveSeconds', {}).items():
+            tick = clock.tick(base + second)
+            if tick <= end:
+                at.setdefault(name, tick)
+    out_holds = hold_rows(session)
+    if out_holds:
+        span = [clock.tick(base + s) for s in windows[case['decisiveWindow']]['seconds']] if t0 is not None and case.get('decisiveWindow') in windows else [0, end]
+        inside = [h for h in out_holds if h['ticks'][0] <= span[1] and h['ticks'][1] >= span[0]]
+        if inside:
+            h = max(inside, key=lambda h: h['ticks'][1] - h['ticks'][0])
+            for name, tick in (('beforeLoad', max(h['enteredTick'] - 1, 0)), ('underLoad', sum(h['ticks']) // 2), ('onRelease', min(h['ticks'][1] + 40, end))):
+                at.setdefault(name, tick)
+    at.setdefault('inspection', end)
+    apps = app_beds(live, session, clock)
+    out = dict(schema='resectionlab.session-score.v1', route=args.route, t0Tick=t0, endTick=end, source=dict(
+        **session.trace.meta['source'], scorerSha256=sha(__file__), scoringNativeSha256=sha(session.binary)), replay=session.trace.meta['replay'],
+        resets=session.trace.meta['resets'], stress=session.stress, clock=dict(how=clock.how, rateHz=clock.rate, pauses=clock.pauses, endSeconds=clock.seconds(end)), moments={}, notes=[])
+    if session.stress:
+        out['notes'].append(STRESS + 'brain stiffness scaled, the recorded commands driven again (open loop: no one reacts to what differs)')
+    if out['resets']:
+        out['notes'].append('the session was reset: a comparison across the reset is not valid')
+
+    def get(tick):
+        state = session.state(tick)
+        state.first_removed = removed0
+        return state
+    for name, tick in sorted(at.items(), key=lambda x: x[1]):
+        began = time.time()
+        state = get(tick)
+        row = moment(session, state, start, route, case, live, clock, fine=not args.quick)
+        row['wholeLesion'] = whole_lesion(session, state)
+        row['lossBefore'] = session.lost(0, tick)
+        out['moments'][name] = row
+        print(name, tick, f'{time.time() - began:.1f} s', flush=True)
+    out['bedReadings'] = []
+    for r in apps:
+        row = dict(r)
+        if live.get('holdCamera'):
+            sites = live['sites']
+            chosen, pose = next(s['chosen'] for s in sites if 'chosen' in s), next(s['A0'] for s in sites if 'A0' in s)
+            row.update(bed(session, get(min(r['tick'], end)), start, live['holdCamera'], chosen, matrix(pose['quaternion'])[:, 2], pose['position']))
+            row['appMinusEngineMm2'] = row['appMm2'] - row['engineMm2']
+        out['bedReadings'].append(row)
+    if route and t0 is not None:
+        state = get(t0)
+        out['opening'] = opening_report(session, state, start, route, clock, t0)
+    out['holds'] = out_holds
+    for h in out['holds']:
+        h['tissue'] = retraction(session, h)
+    if route and t0 is not None:
+        out['windows'] = {}
+        for name, w in windows.items():
+            target = a.targets[w['target']]
+            first, last = (min(clock.tick(clock.seconds(t0) + s), end) for s in w['seconds'])
+            line = target.point - np.asarray(route['boneCentreRasMm'], float)
+            entry = dict(target=w['target'], ticks=[first, last], complete=clock.tick(clock.seconds(t0) + w['seconds'][1]) <= end, removed=session.lost(first, last))
+            if w.get('feeds'):
+                entry['feeds'] = feeds(session, target, first, last, line)
+                entry['firstFeed'] = entry['feeds'][0] if entry['feeds'] else None
+            if w.get('room'):
+                view = route_view(target, route['boneCentreRasMm'], 1., 1.)
+                entry['room'] = room(session, target, view, first, last, w['room'] == 'held')
+                if w['room'] == 'held':
+                    entry['pairedWork'] = paired_work(session, target, first, last)
+            out['windows'][name] = entry
+        if args.series:
+            out['series'] = series(session, get, route, case, clock, t0, end)
+    out['reach'] = reach_summary(session, t0 or 0, end)
+    out['scores'] = flat_scores(out, case)
+    write(args.out, out)
+    return 0
+
+
+def paired_work(session, target, first, last):
+    """Whether, in one loaded hold, the active cutter took target samples and both tools were moved by overlapping input."""
+    c, trace_ = session.trace.columns, session.trace
+    lo, hi = trace_.at(first), trace_.at(last)
+    tools = np.array(trace_.tools)
+    k = [t for i, t, f, cause, _ in trace_.fates[target.name] if first < t <= last and (f == 'aspiratedOut' or f == 'unresolved')]
+    out = []
+    for hand in (0, 1):
+        blade = 1 - hand
+        load = np.linalg.norm(c['softN'][lo:hi + 1, blade], axis=1) >= HOLD_N
+        on = load & (tools[c['instrument'][lo:hi + 1, blade]] == BLADE) & c['inserted'][lo:hi + 1, blade]
+        for a, b in runs(on):
+            a, b = a + lo, b + lo
+            if b - a < REACH_TICKS:
+                continue
+            move = {}
+            for name, h in (('blade', blade), ('cutter', hand)):
+                p, q = c['position'][a:b, h], c['quaternion'][a:b, h]
+                turn = np.degrees(2 * np.arccos(np.clip(np.abs(q @ q[0]), 0, 1)))
+                move[name] = dict(mm=float(np.linalg.norm(p - p[0], axis=1).max()), deg=float(turn.max()))
+            step = [np.linalg.norm(np.diff(c['command'][a:b, h], axis=0), axis=1) > 1e-6 for h in (blade, hand)]
+            taken = [t for t in k if c['tick'][a] <= t <= c['tick'][b - 1] and c['active'][trace_.at(t), hand]]
+            ok = {n: m['mm'] >= .5 or m['deg'] >= 5. for n, m in move.items()}
+            out.append(dict(ticks=[int(c['tick'][a]), int(c['tick'][b - 1])], moved=move, ticksBothCommanded=int((step[0] & step[1]).sum()),
+                            targetSamplesTaken=len(taken), live=bool(taken and all(ok.values()) and (step[0] & step[1]).any())))
+    return dict(live=any(o['live'] for o in out), bouts=out)
+
+
+def reach_summary(session, first, last):
+    c, trace_ = session.trace.columns, session.trace
+    lo, hi = trace_.at(first), trace_.at(last)
+    out = {}
+    for k, name in enumerate(session.a.targets):
+        gap = c['gap'][lo:hi + 1, :, k]
+        if not np.isfinite(gap).any():
+            out[name] = dict(minGapMm=None, reached=False, reason='the aspirator was never within 25 mm')
+            continue
+        i, hand = np.unravel_index(np.nanargmin(gap), gap.shape)
+        held = [(x, y, h) for h in (0, 1) for x, y in runs(np.nan_to_num(gap[:, h], nan=9.) <= REACH_MM)
+                if y - x >= REACH_TICKS and c['touches'][lo:hi + 1, h, k][x:y].any()]
+        first_run = min(held, default=None)
+        out[name] = dict(minGapMm=float(gap[i, hand]), tick=int(c['tick'][lo + i]), reached=bool(held), secondsWithinReach=float((np.nan_to_num(gap, nan=9.) <= REACH_MM).any(1).sum() / 40.),
+                         firstReachedTick=int(c['tick'][lo + first_run[0]]) if first_run else None)
+    return out
+
+
+def series(session, get, route, case, clock, t0, end):
+    """The visible fraction and cover of each target at every whole active second after t0 (one lattice, five variants)."""
+    rows = []
+    for second in range(0, int(case.get('equalActiveSeconds', 300)) + 1):
+        tick = clock.tick(clock.seconds(t0) + second)
+        if tick > end:
+            break
+        state = get(tick)
+        row = dict(second=second, tick=tick)
+        for name, target in session.a.targets.items():
+            v = visibility(state, target, lambda half, step, t=target: route_view(t, route['boneCentreRasMm'], half, step), case.get('diskRadiusMm', 3.), session.trace.fates[name], False)
+            row[name] = {k: v[k] for k in ('visibleSamples', 'exposedMm2', 'cortexFirst', 'range', 'firstInDisk')}
+        rows.append(row)
+    return rows
+
+
+def opening_report(session, state, start, route, clock, t0):
+    line = unit(route['inwardNormal'] if 'inwardNormal' in route else -np.asarray(route['outwardNormal'], float))
+    centre = np.asarray(route['boneCentreRasMm'], float)
+    out = dict(openingActiveSeconds=clock.seconds(t0) - clock.seconds(0), priorLoss=session.lost(0, t0))
+    for name, labels in (('bone', (4, 5)), ('dura', (6,)), ('scalp', (1, 2, 3))):
+        out[name] = opening(state, start, centre, line, labels, half=float(route.get('openingHalfMm', 40.)))
+    b = out['bone']
+    if b.get('centreRasMm') is not None:
+        d = np.asarray(b['centreRasMm']) - centre
+        out['bone'].update(centreFromProposedMm=float(np.linalg.norm(d)), normalFromProposedDeg=float(np.degrees(np.arccos(np.clip(np.asarray(b['inwardNormal']) @ line, -1, 1)))))
+        if route.get('boneOutlineRasMm') is not None:
+            out['bone']['contourFromProposed'] = contour_distance(b['rimRasMm'], route['boneOutlineRasMm'])
+    freed = {}
+    for k, body in session.trace.bodies.items():
+        if body['tick'] <= t0 and not body['entered']:
+            freed[k] = dict(tick=body['tick'], byLabel={session.a.names[int(l)]: n / 64. for l, n in body['byLabel'].items()})
+    out['freedPiecesMm3'] = freed
+    # t0 itself: how much of what lies under the dura is first met from outside at that tick and 40 ticks before
+    view = View(centre, line, [0., 1., 0.] if abs(line[1]) < .9 else [0., 0., 1.], 35., .25)
+    seen = {}
+    for tick in (max(t0 - 40, 0), t0, t0 + 40):
+        s = session.state(tick) if tick != t0 else state
+        h = Hits(s, view, 51., 40., tools=False)
+        seen[tick] = float(np.isin(h.label, ANATOMY).sum() * .0625)
+    out['anatomyInSightMm2'] = seen
+    out['t0Corroborated'] = bool(seen[t0] > 0 and seen[t0 + 40] > 0)
+    return out
+
+
+FLOORS = dict(samples=1., area=.0625, share=.0625, gap=.25, contour=1., bins=1., angle=5., seconds=.25, load=.001)
+
+
+def flat_scores(out, case):
+    """The comparable scores of a session: value, unit, floor, measurement range and how each was obtained."""
+    rows = []
+
+    def add(name, value, unit_, floor, spread=None, how='', primary=False):
+        rows.append(dict(score=name, value=value, unit=unit_, floor=floor, range=spread, primary=primary, how=how))
+    first, last = out['moments'].get('t0'), out['moments'].get('equalEffort')
+    disk = math.pi * float(case.get('diskRadiusMm', 3.)) ** 2
+    for name, row in out['moments'].items():
+        for target, t in row['targets'].items():
+            for view, v in t['views'].items():
+                where = f'{target} {name} {view} view: '
+                add(where + 'visible original samples', v['visibleSamples'], 'samples', 1., v['range']['visibleSamples'], 'first hit of parallel rays on moved quarter-mm samples')
+                add(where + 'exposed area', v['exposedMm2'], 'mm2', .0625, v['range']['exposedMm2'], 'rays that meet it first, times pitch squared')
+                add(where + 'cortex-first share of the 3 mm disk', v['cortexFirst'], 'share', .0625 / disk, v['range']['cortexFirst'], 'first label met')
+            add(f'{target} {name}: residual inside', t['material']['residual']['samples'], 'samples', 1., None, 'grid bits against the original list')
+        if row['bed'].get('engineMm2') is not None:
+            add(f'bed {name}: engine geometry', row['bed']['engineMm2'], 'mm2', .0625, row['bed']['engineOnDriverGridMm2'], 'cut faces over 2 mm behind the uncut surface')
+    if first and last:
+        for target in first['targets']:
+            a, b = (m['targets'][target]['material'] for m in (first, last))
+            clean = not any(m['samples'][k] for m in (a, b) for k in ('unresolved', 'inTransit')) and a['balance'] and b['balance'] and a['presentInGrid'] == a['original']
+            leaves = [m['samples']['deliveredOutside'] + m['samples']['aspiratedOut'] for m in (a, b)]
+            add(f'{target}: net material out, t0 to equal effort', leaves[1] - leaves[0], 'samples', 1., [leaves[1] - leaves[0]] * 2 if clean else None,
+                'delivered outside plus aspirated, by original sample' + ('' if clean else '; not clean: earlier loss, transit or unresolved samples'), primary=target == 'M')
+    for name, w in (out.get('windows') or {}).items():
+        f = w.get('firstFeed')
+        if f:
+            add(f'{name}: smallest gap of the first feed', f['minGapMm'], 'mm', .25, None, 'annulus to the nearest attached original sample, every tick')
+        if 'room' in w:
+            add(f'{name}: directions reached', w['room']['directions'], 'bins', 1., w['room']['range'], '5 degree bins held 0.25 s at the target')
+    if out.get('opening'):
+        o = out['opening']
+        add('opening: active seconds to t0', o['openingActiveSeconds'], 's', .25, None, out['clock']['how'])
+        add('opening: material lost before t0', o['priorLoss']['totalMm3'], 'mm3', 1 / 64, None, 'grid ledger by tick')
+        for layer in ('bone', 'dura', 'scalp'):
+            add(f'opening: {layer} area', o[layer]['areaMm2'], 'mm2', .0625, None, 'rays through the layer, along its rim normal')
+    for h in out['holds']:
+        add(f'hold from tick {h["ticks"][0]}: median load', h['loadN']['median'], 'N', .001, [h['loadN']['min'], h['loadN']['max']], 'soft reaction, every tick')
+    return rows
+
+
+# --- compare ----------------------------------------------------------------------------------------------------------------
+def width(r):
+    return None if r is None or any(x is None for x in r) else abs(r[1] - r[0])
+
+
+def verdict(value_a, value_b, floor, range_a, range_b, repeats_a, repeats_b):
+    """The protocol's rule for one quantity. ``repeats_*``: the same score in the other valid repeats of each route.
+
+    A difference stands only when it is strictly larger than the floor, than the largest spread of repeats within a route
+    and than both routes' measurement ranges added, and has one sign in every order. Without repeats or a measurement
+    range there is nothing to judge by, and the raw numbers are all there is."""
+    if value_a is None or value_b is None:
+        return dict(verdict='NOT MEASURED', difference=None)
+    difference = value_b - value_a
+    out = dict(difference=difference, floor=floor)
+    ranges = width(range_a), width(range_b)
+    out['measurement'] = None if None in ranges else sum(ranges)
+    spread = [max(v) - min(v) for v in ([value_a] + repeats_a, [value_b] + repeats_b) if len(v) > 1 and None not in v]
+    out['repeatSpread'] = max(spread) if len(spread) == 2 else None
+    if out['repeatSpread'] is None or out['measurement'] is None:
+        missing = [n for n, k in (('repeats of both routes', 'repeatSpread'), ('measurement range of both', 'measurement')) if out[k] is None]
+        return dict(out, verdict='RAW OBSERVATION ONLY', reason='no ' + ' and no '.join(missing), threshold=None)
+    out['threshold'] = max(floor, out['repeatSpread'], out['measurement'])
+    signs = {np.sign(y - x) for x, y in zip([value_a] + repeats_a, [value_b] + repeats_b)}
+    if len(signs) > 1:
+        return dict(out, verdict='INCONCLUSIVE', reason='the sign changes between repeats')
+    if abs(difference) <= out['threshold']:
+        return dict(out, verdict='INCONCLUSIVE', reason='the difference is not larger than what the measure can tell apart')
+    return dict(out, verdict='B LARGER' if difference > 0 else 'A LARGER', reason='larger than the floor, the repeats and the measurement range')
+
+
+def compare(args):
+    load = lambda p: json.loads(Path(p).read_text())  # noqa: E731
+    a, b = load(args.a), load(args.b)
+    repeats = {'a': [load(p) for p in args.repeat_a], 'b': [load(p) for p in args.repeat_b]}
+    notes = []
+    for k in ('caseSha256', 'nativeSha256', 'scorerSha256'):
+        if len({r['source'].get(k) for r in (a, b, *repeats['a'], *repeats['b'])}) > 1:
+            notes.append(f'the sessions differ in {k}: not one comparison')
+    for name, r in (('A', a), ('B', b)):
+        if r['resets']:
+            notes.append(f'{name} was reset')
+        if 'equalEffort' not in r['moments']:
+            notes.append(f'{name} has no state at equal active seconds after t0')
+    if any('differ' in n or 'reset' in n for n in notes):
+        overall = 'INCONCLUSIVE'
+    elif not (repeats['a'] and repeats['b']):
+        overall = 'RAW OBSERVATIONS ONLY: these complete attempts, no repeatable winner and no cause'
+    else:
+        overall = 'judged score by score'
+    index = lambda r: {s['score']: s for s in r['scores']}  # noqa: E731
+    ia, ib, ra, rb = index(a), index(b), [index(r) for r in repeats['a']], [index(r) for r in repeats['b']]
+    rows = []
+    for name in dict.fromkeys([*ia, *ib]):
+        if name.startswith('hold from tick'):
+            continue        # holds are numbered by their tick; they have no counterpart to subtract
+        x, y = ia.get(name), ib.get(name)
+        one = x or y
+        judged = verdict((x or {}).get('value'), (y or {}).get('value'), one['floor'], (x or {}).get('range'), (y or {}).get('range'),
+                         [r.get(name, {}).get('value') for r in ra], [r.get(name, {}).get('value') for r in rb])
+        if overall == 'INCONCLUSIVE' and judged['verdict'] in ('A LARGER', 'B LARGER'):
+            judged.update(verdict='INCONCLUSIVE', reason='; '.join(notes))
+        rows.append(dict(score=name, unit=one['unit'], primary=one['primary'], a=(x or {}).get('value'), b=(y or {}).get('value'), **judged))
+    write(args.out, dict(schema='resectionlab.session-comparison.v1', a=args.a, b=args.b, repeatsA=args.repeat_a, repeatsB=args.repeat_b, notes=notes, overall=overall, rows=rows))
+    show = lambda v: '-' if v is None else f'{v:.4g}'  # noqa: E731
+    print(f'{overall}\n' + '\n'.join(notes) + '\n| Score | A | B | B - A | Smallest difference it can tell | Verdict |\n| --- | --- | --- | --- | --- | --- |')
+    for r in rows:
+        print(f'| {r["score"]} ({r["unit"]}) | {show(r["a"])} | {show(r["b"])} | {show(r["difference"])} | {show(r.get("threshold"))} | {r["verdict"]} |')
+    return 0
+
+
+# --- stress tests of the model -------------------------------------------------------------------------------------------------
+STRESS = 'a stress test of this model, not evidence about a patient: '
+
+
+def stress_band(args):
+    """The estimated vessel band moved or left out, everything else as recorded: what the recorded poses would then meet."""
+    case = json.loads(Path(args.case).read_text())
+    session = Session(args.recording, args.trace, case)
+    a, c = session.a, session.trace.columns
+    band = int(case.get('bandLabel', 13))
+    first, last = args.ticks
+    ticks = sorted(set(range(first, last + 1, args.step)) | {last})
+    out = dict(schema='resectionlab.stress-band.v1', what=STRESS + 'the labelled vein is an estimate; it is moved as a rigid whole at the recorded poses and nothing is simulated again',
+               ticks=[first, last], step=args.step, variants={})
+    hand = 0 if args.hand == 'left' else 1
+    states = [session.state(t) for t in ticks]
+    mine = a.cells[a.labels[a.cells] == band]
+    row, sub = np.nonzero(bits_of(states[0].world.grid.rest_mask(mine)))
+    veins = a.rest(mine[row], sub)
+    for name, shift in {'as recorded': [0., 0., 0.], 'absent': None, **{k: v for k, v in case['bandShiftsRasMm'].items() if v is not None}}.items():
+        rows = []
+        for tick, state in zip(ticks, states):
+            tool = next((t for t in state.instruments if t.slot == ('left', 'right')[hand]), None)
+            if tool is None:
+                continue
+            found = solid_contacts(state, tool, relabel=lambda _s, _b, labels: np.where(labels == band, 0, labels))
+            if shift is not None:
+                q = tool.local(veins + np.asarray(shift, float))
+                g = tool.gap(q) - .5 * HALF - .5 * HALF * math.sqrt(3)      # between a cube's half width and half diagonal
+                for part in ('tip', 'shaft', 'handle'):
+                    here = np.flatnonzero(part_of(q[:, 2]) == part)
+                    if len(here) and g[here].min() <= 1.5:
+                        i = here[g[here].argmin()]
+                        found[(a.names[band] + ' (estimated band)', part)] = (float(g[i]), (veins[i] + np.asarray(shift, float)).tolist())
+            rows.append((tick, found))
+        hits = lambda want: next(((t, k, v) for t, f in rows for k, v in sorted(f.items(), key=lambda x: x[1][0])  # noqa: E731
+                                  if v[0] <= .1 and want(k[0])), None)
+        stiff = lambda w: not any(s in w.lower() for s in ('cortex', 'white', 'gray', 'grey', 'tumour', 'cerebellum', 'brainstem'))  # noqa: E731
+        one = hits(stiff)
+        closest = min(((v[0], t, k[1]) for t, f in rows for k, v in f.items() if 'estimated band' in k[0]), default=None)
+        out['variants'][name] = dict(shiftRasMm=shift, firstStiffContact=dict(tick=one[0], what=one[1][0], part=one[1][1], gapMm=one[2][0]) if one else None,
+                                     bandClosestMm=closest[0] if closest else None, bandClosestTick=closest[1] if closest else None, bandClosestPart=closest[2] if closest else None,
+                                     atLastPose=checked(rows[-1][1])['independent'][:6] if rows else None)
+    out['limit'] = 'only poses the tool took are scored: nothing is said about how far it would have gone'
+    write(args.out, out)
+    for k, v in out['variants'].items():
+        print(k, v['firstStiffContact'], v['bandClosestMm'])
+    return 0
+
+
+def stress_order(args):
+    """The same short manoeuvre of two sessions, each from its own saved state, second first and then first second."""
+    import native_tick_trace as replay
+    runs_, out = {}, dict(schema='resectionlab.stress-order.v1', order=['second', 'first', 'first', 'second'], what=STRESS +
+                          'the recorded commands driven again, open loop. It shows whether the order of running changes the engine, not whether '
+                          'an operator would do the same again: that needs a new session from the same saved state')
+    for name, spec in (('first', args.first), ('second', args.second)):
+        folder, begin, end = spec.rsplit(':', 2)
+        t = Trace(folder)
+        runs_[name] = (t, *t.snapshot(int(begin)), int(end))
+        if runs_[name][1] != int(begin):
+            raise SystemExit(f'{folder} has no saved state at tick {begin}; the nearest before it is {runs_[name][1]}')
+    out['results'] = []
+    for name in out['order']:
+        t, begin, data, end = runs_[name]
+        got = {}
+
+        def observe(world, now, _result, got=got, end=end):
+            got.update(tick=now, state=world.snapshot() if now >= end else None)
+            return now >= end
+        replay.replay_once(t.meta['source']['recording'], detail=False, start=(begin, data), observe=observe)
+        saved = Path(t.folder) / 'states' / f'{end:06d}.z'
+        digest = hashlib.sha256(got['state']).hexdigest()
+        out['results'].append(dict(session=name, trace=str(t.folder), ticks=[begin, got['tick']], startSha256=hashlib.sha256(data).hexdigest(), endSha256=digest,
+                                   equalsRecordedState=digest == hashlib.sha256(zlib.decompress(saved.read_bytes())).hexdigest() if saved.exists() else None))
+    out['sameInEveryOrder'] = all(len({r['endSha256'] for r in out['results'] if r['session'] == n}) == 1 for n in runs_)
+    write(args.out, out)
+    print(json.dumps(out['results'], indent=1), out['sameInEveryOrder'])
+    return 0 if out['sameInEveryOrder'] and all(r['equalsRecordedState'] is not False for r in out['results']) else 1
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    s = p.add_subparsers(dest='command', required=True)
+
+    def common(name, handler, *trace_too):
+        q = s.add_parser(name)
+        q.add_argument('recording'); q.add_argument('trace'); q.add_argument('--case', required=True)
+        q.set_defaults(handler=handler)
+        return q
+    q = common('trace', trace)
+    q.add_argument('--every', type=int, default=40); q.add_argument('--at', type=int, nargs='*', default=[]); q.add_argument('--max-seconds', type=float, default=420.); q.add_argument('--workers', type=int, default=4)
+    q.add_argument('--stiffness', type=float, help='stress test: scale the brain stiffness and drive the recorded commands again')
+    q = common('score', score)
+    q.add_argument('--out', required=True); q.add_argument('--route'); q.add_argument('--session'); q.add_argument('--t0-tick', type=int)
+    q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', action='store_true'); q.add_argument('--quick', action='store_true')
+    q = common('stress-band', stress_band)
+    q.add_argument('--ticks', type=int, nargs=2, required=True); q.add_argument('--step', type=int, default=10); q.add_argument('--hand', default='right'); q.add_argument('--out', required=True)
+    q = s.add_parser('stress-order')
+    q.add_argument('--first', required=True); q.add_argument('--second', required=True); q.add_argument('--out', required=True)
+    q.set_defaults(handler=stress_order)
+    q = s.add_parser('compare')
+    q.add_argument('a'); q.add_argument('b'); q.add_argument('--out', required=True); q.add_argument('--repeat-a', nargs='*', default=[]); q.add_argument('--repeat-b', nargs='*', default=[])
+    q.set_defaults(handler=compare)
+    args = p.parse_args(argv)
+    return args.handler(args)
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
