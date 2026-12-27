@@ -320,6 +320,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
               onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
           </div>
         </div>
+        {running&&c.episode?.inputBehind&&!note?.admissionRefused&&
+          <small className="sandbox-effect is-refused" role="status" aria-label={`${handName(slot)} simulation delay`}>Simulation behind</small>}
         {model.lines.map(line=>line.kind==='holding'?<small key="holding" className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{line.text}</small>
           :line.kind==='progress'?<small key="progress" className="sandbox-progress" aria-label={`${handName(slot)} progress`}>{line.text}</small>
           :line.kind==='stopped'?<small key="stopped" className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`} title={line.text}>{line.text}</small>

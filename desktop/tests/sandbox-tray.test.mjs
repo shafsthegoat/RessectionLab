@@ -5,6 +5,20 @@ import test from 'node:test';
 import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,holdEndText,HandNotes,regionWords,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
   sandboxHotkey,refusalSentence,SessionClock,PLACED_LOAD_THRESHOLD_N,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
+import {handCardModel,inputBehind} from '../src/sandbox.ts';
+
+test('a delayed simulation warns on the native threshold and explains a refused motion on its hand',()=>{
+  const started={rateHz:40,nativeWorld:{inputAdmissionRevision:2,inputAdmission:{warnTicks:4}}};
+  assert.deepEqual([3,4,39,40,3].map(n=>inputBehind(n/40,started)),[false,true,true,true,false]);
+  assert.equal(inputBehind(2,{}),false);
+  const effect=effectNote({status:'refused',noEffectReason:'SIMULATION_BEHIND'});
+  assert.deepEqual(goalNote({goal:'steer',status:'refused',reason:'SIMULATION_BEHIND'}),effect);
+  const card=handCardModel({slot:'right',tool:'Dissector',inserted:true,active:false,progress:'Bringing',effect});
+  assert.equal(card.lines[0].text,'Simulation behind. Motion not started. Release and retry.');
+  assert.equal(card.lines[0].tone,'refused');
+  assert.equal(card.lines.filter(line=>line.kind==='effect').length,1);
+});
+
 const catalog=[
   {id:'cranial_drill',name:'Cranial drill',category:'Bone',effect:'burr'},{id:'cusa',name:'CUSA / ultrasonic aspirator',category:'Removal',effect:'remove'},
   {id:'brain_retractor',name:'Brain retractor',category:'Manipulation',effect:'retract'},{id:'scalpel',name:'Scalpel',category:'Cutting',effect:'incise'},

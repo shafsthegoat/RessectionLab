@@ -1,6 +1,7 @@
 import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceStartIssue,practiceViewportMode} from './practice-input.ts';
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
+import {inputBehind} from './sandbox.ts';
 import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
@@ -59,6 +60,7 @@ type EpisodeOwner = {run:EpisodeRun;source:ViewerVolume;generation:number;origin
   endpoint?:{response:SurgicalResponse;settle:(shown:boolean)=>void};
   gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void}>};
 export interface EpisodeStatus {episodeId:string;message:string|null;behind:boolean;
+  inputBehind?:boolean;
   last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null;
   /** The engine's own pause state (its `paused` and `resumed` events). */
   paused?:boolean;
@@ -736,7 +738,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           seq:pose.poseSeq,receivedAt:performance.now(),persistentEpisode:true,pollEpisodeFence:owner.run.log.started?.pollEpisodeFence===true,slotGeometryPending:owner.run.pendingSlotGeometry,
           slots:pose.slots});
         const behind=!!(pose.flags&4);
-        setEpisodeStatus(s=>s&&s.behind!==behind?{...s,behind}:s);
+        const warning=inputBehind(pose.lagS,owner.run.log.started);
+        setEpisodeStatus(s=>s&&(s.behind!==behind||s.inputBehind!==warning)?{...s,behind,inputBehind:warning}:s);
         for(const [slot,event] of holdOutcomes){
           if(pose.quantum<event.revision)continue;
           holdOutcomes.delete(slot);
