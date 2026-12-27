@@ -239,9 +239,49 @@ test('three measured key velocities give the key times that reach a 3D target, o
   assert.deepEqual(skew.map(v => Math.round(v * 1e9) / 1e9), [1, 1, 1]);
 });
 
+const parkedHand = async () => ({serial: 1, inserted: false, visible: false});
+
+test('opening feedback uses the last drawn instrument and the holding card, with no pose fallback', () => {
+  const {drawnHand} = require('./sandbox-opening.cjs');
+  const harness = {}, js = code => require('node:vm').runInNewContext(code, {
+    window: {__episodeHarness: harness}, document: {querySelector: selector => {
+      assert.equal(selector, '[aria-label="Right hand holding"]');
+      return {textContent: 'Holding scalp'};
+    }}});
+  assert.equal(drawnHand(js, 'right'), null);
+  const right = {instrument: 'scalpel', inserted: true, visible: false, position: [1, 2, 3], quaternion: [0, 0, 0, 1]};
+  harness.lastDrawnFrame = {serial: 19, slots: {right}};
+  assert.equal(drawnHand(js, 'right'), null);
+  right.visible = true;
+  assert.deepEqual({...drawnHand(js, 'right')}, {...right, serial: 19, held: true});
+  right.inserted = right.visible = false;
+  assert.equal(drawnHand(js, 'right').position, undefined);
+});
+
+test('the opening driver withdraws before a pick and repeats the check after the tray brings a tool in', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  let inserted = true, blocked = true;
+  const order = [], none = async () => null;
+  const h = {out: {}, now: none, takeHand: none, mouse: none, releaseAll: none, card: none, js: none, note: none,
+    camera: async () => ({forward: [0, 0, -1], rect: [0, 0, 50, 50]}), pixelOf: () => ({x: 15, y: 20}),
+    phase: (_name, _step, run) => run(), pose: slot => slot === 'left' && blocked || slot === 'right' && inserted
+      ? {inserted: true, visible: true} : parkedHand(),
+    clearHand: async () => { order.push('withdraw'); inserted = false; return {ok: true}; },
+    surfaceAt: async (x, y) => { assert.ok(!inserted && !blocked); order.push('pick'); return [x, y, 0]; },
+    trayExchange: async () => { order.push('exchange'); inserted = true; },
+    bringAt: async () => { order.push('F'); return {ok: false, stopped: 'blocked'}; }};
+  const spec = {startAt: 'dura', duraPixels: [[15, 20], [21, 20]]};
+  await assert.rejects(opening(h, spec), /unobstructed/);
+  assert.deepEqual(order, ['withdraw']);
+  blocked = false;
+  const result = await opening(h, spec);
+  assert.match(result.steps[0].error, /Bring stopped/);
+  assert.deepEqual(order, ['withdraw', 'pick', 'pick', 'exchange', 'withdraw', 'pick', 'F']);
+});
+
 test('the opening driver uses displayed pixels and rejects absent or off-field strokes before moving', async () => {
   const {opening} = require('./sandbox-opening.cjs');
-  const picks = [], h = {out: {}, camera: async () => ({forward: [0, 0, -1], rect: [10, 10, 70, 50]}),
+  const picks = [], h = {out: {}, pose: parkedHand, camera: async () => ({forward: [0, 0, -1], rect: [10, 10, 70, 50]}),
     surfaceAt: async (x, y) => { picks.push([x, y]); return null; }};
   await assert.rejects(opening(h, {incisionPixels: [[14, 16]]}), /at least two/);
   await assert.rejects(opening(h, {incisionPixels: [[70, 20], [20, 20]]}), /outside/);
@@ -258,7 +298,7 @@ test('sectioned scalp strokes pick the whole path before pressing and share the 
   const none = async () => null, inputs = [];
   const h = {out: {}, now: none, camera: async () => ({forward: [0, 0, -1], rect: [0, 0, 100, 100]}),
     surfaceAt: async (x, y) => [x, y, 0], takeHand: async () => { throw Error('before pressing'); },
-    phase: (_phase, _step, run) => run(), key: async k => inputs.push(k), releaseAll: none, card: none, js: none, pose: none, note: none};
+    phase: (_phase, _step, run) => run(), key: async k => inputs.push(k), releaseAll: none, card: none, js: none, pose: parkedHand, note: none};
   const spec = {incisionPixels: [[5, 8], [29, 8], [41, 20]], reenter: true, stopAfter: 'incision'};
   await assert.rejects(opening(h, {...spec, incisionSectionMm: 0}), /positive section/);
   const r = await opening(h, {...spec, incisionSectionMm: 12});
@@ -281,10 +321,11 @@ test('the opening driver reads the stop load separately from the soft load', () 
 test('a stopped stroke eases off before drawing and releases the keys when interrupted', async () => {
   const {opening} = require('./sandbox-opening.cjs');
   const inputs = [], none = async () => null;
-  const pose = async () => ({position: [15, 20, -4], inserted: true, quaternion: [0, 0, 0, 1]});
+  let brought = false;
+  const pose = async slot => slot !== 'right' || !brought ? parkedHand() : ({position: [15, 20, -4], inserted: true, quaternion: [0, 0, 0, 1]});
   let load = 10, count = 0;
   const h = {out: {}, takeHand: none, mouse: none, now: () => 0, trayExchange: none,
-    bringAt: async () => ({ok: true}), camera: async () => ({right: [1, 0, 0], up: [0, 1, 0],
+    bringAt: async () => { brought = true; return {ok: true}; }, camera: async () => ({right: [1, 0, 0], up: [0, 1, 0],
       forward: [0, 0, -1], rect: [10, 10, 70, 50]}), pixelOf: () => ({x: 15, y: 20}),
     surfaceAt: async (x, y) => [x, y, 0], shaft: () => [0, 0, -1], pose, freshPose: pose,
     phase: (_name, _step, run) => run(),
@@ -304,8 +345,9 @@ test('a load-guided draw returns to the pass loop and goes on to the next side',
   const {opening} = require('./sandbox-opening.cjs');
   let x = 15, z = 4;
   const pressed = new Set(), none = async () => null;
-  const pose = async () => ({position: [x, 20, z], inserted: true, quaternion: [0, 0, 0, 1]});
-  const h = {out: {}, takeHand: none, now: () => 0, bringAt: async () => ({ok: true}),
+  let brought = false;
+  const pose = async slot => slot !== 'right' || !brought ? parkedHand() : ({position: [x, 20, z], inserted: true, quaternion: [0, 0, 0, 1]});
+  const h = {out: {}, takeHand: none, now: () => 0, bringAt: async () => { brought = true; return {ok: true}; },
     camera: async () => ({right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], rect: [10, 10, 70, 50]}),
     pixelOf: () => ({x: 15, y: 20}), surfaceAt: async (u, v) => [u, v, 0],
     shaft: () => [0, 0, -1], pose, freshPose: pose, phase: (_name, _step, run) => run(),

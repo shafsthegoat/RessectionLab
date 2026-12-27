@@ -28,6 +28,16 @@ function stoppedLoad(text) {
   return stop ? Number(stop[1]) : null;
 }
 
+// Steering may read only the actual drawn instrument and its hand card.
+function drawnHand(js, slot) {
+  const label = slot === 'left' ? 'Left' : 'Right';
+  return js(`(()=>{const frame=window.__episodeHarness.lastDrawnFrame,p=frame?.slots?.[${JSON.stringify(slot)}];
+    if(!p || (p.inserted && !p.visible))return null;
+    const said=document.querySelector('[aria-label="${label} hand holding"]')?.textContent??'';
+    return {serial:frame.serial,instrument:p.instrument,inserted:p.inserted,visible:p.visible,
+      ...(p.inserted?{position:p.position,quaternion:p.quaternion}:{}),held:!!said&&!/nothing gripped/i.test(said)}})()`);
+}
+
 async function opening(h, spec) {
   const {js, q, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
     card, note, phase, sleep, out, shaft} = h;
@@ -68,7 +78,7 @@ async function opening(h, spec) {
     }
     return row;
   };
-  /** Steer the selected hand's tip to `target` with the arrows (camera plane) and W/S (along its shaft), from the poses the engine accepted. Works with
+  /** Steer the selected hand's tip to `target` with the arrows (camera plane) and W/S (along its shaft), from the tools as drawn. Works with
    * Space held (an active tool). Speeds are the production control's 5 mm/s; each press is at most `chunk` ms and the loop reads the pose back. */
   const steerTo = async (slot, target, {tries = 4, tolMm = .8, chunk = 1600} = {}) => {
     let p = null;
@@ -164,11 +174,22 @@ async function opening(h, spec) {
   report.camera = await camera();
   const outward = spec.outwardRas ? unit3(spec.outwardRas) : mul3(report.camera.forward, -1);
   const centre = spec.scalpCentreRasMm;
+  // A surface ray may pass through an instrument. Choose points only with both hands out.
+  report.picks = [];
   const onScreen = async ([x, y]) => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error('choose a finite pixel in the operative view');
     const [left, top, right, bottom] = (await camera()).rect;
     if (x < left || x >= right || y < top || y >= bottom) throw Error('point outside the operative view');
-    return surfaceAt(Math.round(x), Math.round(y));
+    const rightHand = await pose('right');
+    if (rightHand?.inserted && !rightHand.held) {
+      const cleared = await h.clearHand('right');
+      if (!cleared.ok) throw Error(cleared.reason ?? 'cannot withdraw before picking');
+    }
+    const hands = [await pose('left'), await pose('right')];
+    if (hands.some(p => !p || p.inserted || p.visible !== false)) throw Error('need an unobstructed drawn field before picking');
+    const pixel = [Math.round(x), Math.round(y)];
+    report.picks.push({pixel, frames: hands.map(p => p.serial)});
+    return surfaceAt(...pixel);
   };
   const e1 = unit3(cross3(outward, Math.abs(outward[2]) < 1 ? [0, 0, 1] : [0, 1, 0])), e2 = cross3(outward, e1);
   const onSurface = async (r, angle) => {
@@ -223,7 +244,12 @@ async function opening(h, spec) {
     }
     report.sections = sections;
   }
-  const bringTo = async (slot, point) => { const px = pixelOf(await camera(), point); return bringAt(slot, px, 60000); };
+  const bringTo = async (slot, point) => {
+    const px = pixelOf(await camera(), point);
+    // A tray exchange can already have brought in the new tool.
+    if (!await onScreen([px.x, px.y])) throw Error('no visible surface to point at for F');
+    return bringAt(slot, px, 60000);
+  };
   /** A tray change brings the new tool to the surface under the pointer: point at the next place first, as a user would. */
   const exchangeAt = async (instrument, point) => {
     if (point) { const px = pixelOf(await camera(), point); await mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(200); }
@@ -262,8 +288,8 @@ async function opening(h, spec) {
   };
 
   const openDura = async () => {
-    const [mid, next] = spec.duraPixels ? await Promise.all(spec.duraPixels.map(onScreen))
-      : await Promise.all([90, 120].map(a => onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + a) * deg)));
+    const at = i => spec.duraPixels ? onScreen(spec.duraPixels[i]) : onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + 90 + 30 * i) * deg);
+    const mid = await at(0), next = await at(1);
     if (!mid || !next) throw Error('the dural stroke leaves the displayed surface');
     report.duraLine = [mid, next];
     await step('dura', async row => {
@@ -395,6 +421,7 @@ async function opening(h, spec) {
     if (!first) throw Error('no displayed surface along the chosen arc');
     const approachPoint = spec.scalpApproachPixel ? await onScreen(spec.scalpApproachPixel) : first.p;
     if (!approachPoint) throw Error('the approach leaves the displayed surface');
+    await still('o-choice');
     row.bring = await bringTo('right', approachPoint);
     if (!row.bring.ok) throw Error('Bring to the arc start stopped: ' + row.bring.stopped);
     if (arc.length < 2 || arc.some(x => !x.p)) throw Error('the stroke leaves the displayed surface');
@@ -484,19 +511,22 @@ async function opening(h, spec) {
     });
   }
   // 4. The craniotome: into the first hole, below the inner table, round the long way to the second hole and on, leaving a bridge before the first.
-  const kerf = [];
+  const kerf = [], course = [], bridge = [];
   await step('kerf', async row => {
     const h0 = spec.holes[0];
     const at = await onSurface(h0.r, h0.deg * deg);
+    // As for the scalp, choose the whole course before the approach, including the bridge.
+    const end = h0.deg + 360 - spec.bridgeDeg;
+    for (let a = h0.deg + spec.kerfStepDeg; a <= end; a += spec.kerfStepDeg)
+      course.push([a, await onSurface(spec.flapRadiusMm, a * deg)]);
+    for (let a = end + spec.kerfStepDeg; a <= h0.deg + 360 + spec.kerfStepDeg; a += spec.kerfStepDeg)
+      bridge.push([a, await onSurface(spec.flapRadiusMm, a * deg)]);
     row.exchange = await exchangeAt('craniotome', at);
     row.bring = await bringTo('right', at);
     if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
     row.enter = await feed('right', spec.craniotomeDepthMm, 8000, false);
-    const p0 = await pose('right'), axis = shaft(p0.quaternion), depth = dot3(sub3(p0.position, at), axis);
     await key('Space', true);
-    const end = h0.deg + 360 - spec.bridgeDeg;
-    for (let a = h0.deg + spec.kerfStepDeg; a <= end; a += spec.kerfStepDeg) {
-      const s = await onSurface(spec.flapRadiusMm, a * deg);
+    for (const [a, s] of course) {
       if (!s) continue;
       const here = (await pose('right')).position;
       const roll = await rollTo('right', sub3(here, s), true);   // the guard post (local +X, 1.55 mm off the cutter) trails the cut
@@ -510,13 +540,10 @@ async function opening(h, spec) {
   });
   // 5. The bridge.
   await step('bridge', async row => {
-    const p0 = await pose('right'), axis = shaft(p0.quaternion), h0 = spec.holes[0];
-    const at = await onSurface(spec.flapRadiusMm, h0.deg * deg);
-    const depth = at ? dot3(sub3(p0.position, at), axis) : 0;
+    if (!kerf.length) throw Error('no kerf to extend');
     await key('Space', true);
     const track = [];
-    for (let a = h0.deg + 360 - spec.bridgeDeg + spec.kerfStepDeg; a <= h0.deg + 360 + spec.kerfStepDeg; a += spec.kerfStepDeg) {
-      const s = await onSurface(spec.flapRadiusMm, a * deg);
+    for (const [a, s] of bridge) {
       if (!s) continue;
       const here = (await pose('right')).position;
       await rollTo('right', sub3(here, s), true);
@@ -561,4 +588,4 @@ async function opening(h, spec) {
   return report;
 }
 
-module.exports = {opening, solve3, stoppedLoad};
+module.exports = {opening, solve3, stoppedLoad, drawnHand};

@@ -4,6 +4,14 @@ Part of [Rehearsal performance](../rehearsal-performance.md).
 
 ### Opening the skull from the intact head (B1, December 20)
 
+**Driver correction on December 27.** Earlier `--steps o` trials used the newest engine pose for feedback and
+could pick a surface behind a tool. Treat their results as development diagnostics. For this programme the
+driver now reads the displayed instrument in the last drawn frame and the hand card. It withdraws the right
+instrument before a surface pick, checks both hands are out of view and checks the pointed pixel again before
+**F**, including after a tray change. It chooses the kerf and bridge points before insertion. Missing or
+obstructed frames block a pick. The `opening.picks` rows record pixels and frame serials. Use
+`node --test desktop/electron/live-episode-session.test.cjs` to check the draw, withdrawal and refusal cases.
+
 **What a user can do today on the intact PTNT_9458 head, through the ordinary controls only.** The hidden harness
 `--sandbox --session --steps o --opening SPEC.json` (`desktop/electron/sandbox-opening.cjs`) does each step through
 the controls: F with the pointer on the field, W and S, the arrows, Q and E, Space, G, L and the tray. Nothing is
