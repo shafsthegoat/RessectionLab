@@ -2429,7 +2429,7 @@ async function sandboxSession(ctx) {
         if (stepFilter?.includes('m')) await run('m', () => stepM());
         // --steps o (unit B1): the skull opening on the intact head with the ordinary controls (sandbox-opening.cjs), once.
         if (stepFilter?.includes('o') && c === 0) await run('o', () => require('./sandbox-opening.cjs').opening({js, q, key, holdKey, releaseAll, mouse, now, pose,
-          freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot}, ctx.opening));
+          freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot, press}, ctx.opening));
         if (stepFilter?.includes('o')) break;   // the opening is one programme: the session ends after it
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         if (operation) {
