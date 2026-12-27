@@ -106,7 +106,7 @@ async function sandboxSession(ctx) {
   if (extraction && stepFilter?.join() !== 'x') throw Error('--extract-pixel X,Y requires --steps x');
   const pose = extraction || operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??(${extraction}?null:JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null')))?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
-    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : enginePose;
+    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,jaw:p.jawOpeningMm??null,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
   const lastSeq = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;let m=0;for(const x of r.log.sent)if(x.command==='setGoal'&&x.seq!==null&&x.seq>m)m=x.seq;return m})()`);
   const consumedSeq = () => js('globalThis.__resectionlabEpisode?.poses.newest?.inputSeq??null');
@@ -1811,11 +1811,13 @@ async function sandboxSession(ctx) {
     const letGo = process.argv.includes('--let-go') ? process.argv[process.argv.indexOf('--let-go') + 1].split(',').map(Number) : null;
     if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
-    let framing = 0, retries = 0, depthBelow = 0;
+    let framing = 0, retries = 0, depthBelow = 0, plumb = null;   // plumb: one way down for two hands that lean differently
     let working = 'right';
     // --two-hands: the forceps wait in the left hand while the right hand cuts; the right hand then withdraws its cutter.
     const twoHands = process.argv.includes('--two-hands');
-    if (twoHands) report.hand = 'left';
+    // --both-hands (take 10): the left forceps hold attached tumour under traction while the right hand works at its base; both hands' keys are down at once.
+    const bothHands = process.argv.includes('--both-hands');
+    if (twoHands || bothHands) report.hand = 'left';
     const words = (slot = working) => js(`[...document.querySelectorAll('[data-hand="${slot}"] small,[data-hand="${slot}"] [role="alert"]')].map(e=>e.innerText).join(' | ')`);
     const mark = async (name, still = true) => {
       await sleep(300);
@@ -1868,8 +1870,18 @@ async function sandboxSession(ctx) {
       if (on && await refused()) throw Error('Card refused approach before power');
       await key('Space', on); powered = on;
     };
+    // The card says the simulation is behind: nothing more is sent, the power goes off, and the hand goes on when the card is clear.
+    const waitClear = async () => {
+      if (!/simulation behind/i.test(await words())) return;
+      const was = powered, row = {at: await now(), hand: working, words: await words(), powered: was};
+      if (was) await power(false);
+      await wait(async () => !/simulation behind/i.test(await words()), 'the card no longer says that the simulation is behind', 30000);
+      row.clearedAt = await now(); (report.behind ??= []).push(row);
+      if (was) await power(true);
+    };
     const tip = () => pose(working), move = async (code, mm) => {
       if (mm < .18) return;
+      if (bothHands) await waitClear();
       if (powered && await refused()) throw Error('Card refused powered advance before turn');
       const before = await tip(), at = await now();
       await holdKey(code, Math.min(mm, 12) * 200); // 5 mm/s nominal, always remeasure after a press
@@ -1915,8 +1927,8 @@ async function sandboxSession(ctx) {
     // The first surface pick stays fixed in the drawing. Recompute the remaining distance after each
     // press, including the depth correction when the camera's arrow plane is oblique to the shaft.
     const aim = async (right, up, inward) => {
-      const axis = shaft((await tip()).quaternion);
-      const target = centre.map((v, i) => v + right * cam.right[i] + up * cam.up[i] + inward * axis[i]);
+      const axis = shaft((await tip()).quaternion), deeper = plumb ?? axis;
+      const target = centre.map((v, i) => v + right * cam.right[i] + up * cam.up[i] + inward * deeper[i]);
       const axes = [cam.right, cam.up, axis];
       for (const [i, plus, minus] of [[0, 'ArrowRight', 'ArrowLeft'], [1, 'ArrowUp', 'ArrowDown'], [2, 'KeyW', 'KeyS']]) {
         const d = solve3(axes, sub3(target, (await tip()).position))?.[i];
@@ -2006,6 +2018,111 @@ async function sandboxSession(ctx) {
         }
         log.id=requestAnimationFrame(watch)
       }watch()})()`);
+    /** Tab to the other hand and leave the keys that this hand holds down: they stay with it. */
+    const switchTo = async slot => {
+      if ((await selectedHand()) !== slot + ' hand') {
+        await key('Tab', true); await key('Tab', false);
+        await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 4000);
+      }
+      working = slot;
+    };
+    const workTogether = async (floor, open, grab) => {
+      plumb = shaft((await tip()).quaternion);
+      const sideways = (right, up) => centre.map((v, i) => v + right * cam.right[i] + up * cam.up[i]);
+      const leftAt = Number(process.argv[process.argv.indexOf('--both-hands') + 1]) || 0, deep = floor + grab - 4;
+      report.together = {sweeps: [], corrections: [], holds: []};
+      const beside = async (name, tries = [[4.2, -.5], [5, -2], [5, 1.5]]) => {
+        // The right tool comes to an uncovered place beside the held tissue; a place that its card refuses is changed for the next.
+        for (const [a, b] of tries) {
+          const seen = await visiblePixel(pixelOf(cam, sideways(a, b)), name, true, 14), came = await bringAt('right', seen);
+          working = 'right'; await mark(name);
+          if (came.ok && !await refused()) return;
+          report.together.corrections.push({at: await now(), what: name, words: came.stopped ?? await words()});
+          await clearHand('right');
+        }
+        throw Error('The right tool found no way beside the held tissue');
+      };
+      const takeHold = async name => {
+        await takeHand('left'); working = 'left';
+        await ctx.number('Jaw opening · mm', open - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+        await aim(leftAt, 0, Math.max(-1, deep - 6)); await aim(leftAt, 0, deep - .3);
+        await ctx.number('Jaw opening · mm', open); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+        await move('KeyW', .3); await sleep(1200);
+        await holdKey('KeyG', 100); await sleep(2900);
+        const now_ = await tip(); report.together.holds.push({name, held: now_.held, drawnJawMm: now_.jaw});
+        if (now_.held) await move('KeyS', 2);
+        await mark(name);
+        return now_.held && !(now_.jaw < 1.5);   // jaws drawn nearly shut have next to nothing between them
+      };
+      // 1. The left hand takes attached tumour and pulls; the right hand is out of its way.
+      await clearHand('right');
+      await trayExchange('left', 'tumor_forceps'); working = 'left';
+      const first = await bringAt('left', await visiblePixel(pixelOf(cam, sideways(leftAt, 0)), 'left-bring', true, 10));
+      working = 'left'; await mark('left-bring');
+      if (!first.ok) throw Error(first.stopped ?? 'The left forceps did not arrive');
+      await move('KeyS', 3);
+      if (!await takeHold('left-hold')) throw Error('The left hand has no hold');
+      // 2. The right hand cuts at the base while the left hand pulls more, then less, then more. Both hands' keys are down at once.
+      await beside('right-bring');
+      await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5); await press('right hand');
+      const cutAt = 2.8, together = async (code, leftCode, leftMm) => {
+        const from = await tip(), began = await now(), row = {code, leftCode, leftMm, at: began, right: [from.position]};
+        await key(code, true);
+        try { await switchTo('left'); row.left = [(await tip()).position]; await holdKey(leftCode, leftMm * 200); await sleep(60); row.left.push((await tip()).position); row.leftWords = await words(); await switchTo('right'); }
+        finally { await sleep(Math.max(0, 800 - ((await now()) - began))); await key(code, false); working = 'right'; }
+        await sleep(225); row.right.push((await tip()).position); row.words = await words(); row.ms = (await now()) - began; report.together.sweeps.push(row);
+      };
+      const correct = async error => {
+        // Stopped by the left tool, the held tissue or anything else: power off, back off, a little aside.
+        const said = await words(); await power(false); working = 'right';
+        report.together.corrections.push({at: await now(), what: String(error?.message ?? 'stopped').split('\n')[0], words: said});
+        await mark('right-stopped'); await move('KeyS', 2.5); await move('ArrowRight', .8);
+        await wait(async () => !await refused(), 'the card no longer names a stop', 8000);
+      };
+      await aim(cutAt + .4, -2, floor - .5);
+      for (const [k, [b, code, leftCode, leftMm]] of [[-2, 'ArrowUp', 'KeyS', 1], [2, 'ArrowDown', 'KeyW', 1.5], [-2, 'ArrowUp', 'KeyS', 1]].entries()) {
+        for (let attempt = 0; attempt < 3; attempt++) try {
+          if (!powered) await power(true);
+          await aim(cutAt + .8 * attempt, b, floor + 2 + k);
+          await together(code, leftCode, leftMm);
+          if (await refused()) throw Error('Card names a stop');
+          await aim(cutAt + .8 * attempt, -b, floor + 2 + k);
+          break;
+        } catch (error) {
+          if (!/^(Card|Drawn tip)/.test(error.message)) throw error;
+          await correct(error);
+          if (attempt === 2) report.together.corrections.push({at: await now(), what: 'pass ' + (k + 1) + ' given up'});
+        }
+        await mark('base-' + (k + 1));
+      }
+      await power(false);
+      await move('KeyS', 12); await move('ArrowRight', 3);
+      await switchTo('left');
+      if (!(await tip()).held) throw Error('The left hand lost its hold while the right hand cut');
+      // 3. The left hand lets go on purpose, the tissue goes back, and the hand takes it again.
+      await holdKey('KeyG', 100); await sleep(300); await mark('left-lets-go');
+      await move('KeyS', 3); await sleep(1500);
+      if (!await takeHold('left-again')) {
+        report.together.corrections.push({at: await now(), what: 'the second hold was empty: the right hand leaves, the left hand tries again', words: await words('left')});
+        if ((await tip()).held) await holdKey('KeyG', 100);
+        await clearHand('right'); await takeHand('left'); working = 'left'; await move('KeyS', 4);
+        if (!await takeHold('left-third')) throw Error('The left hand did not take the tissue again');
+      }
+      // 4. Aspirator out, suction in, through the tray, while the left hand holds.
+      await trayExchange('right', 'frazier_suction'); working = 'right'; await mark('right-suction');
+      await beside('suction-bring');
+      await aim(cutAt + .4, -2, floor + 1.5);
+      await power(true);
+      try { await aim(cutAt + .4, 2, floor + 1.5); await aim(cutAt + .4, -2, floor + 1.5); }
+      catch (error) { if (!/^(Card|Drawn tip)/.test(error.message)) throw error; report.together.corrections.push({at: await now(), what: error.message, words: await words()}); }
+      finally { await power(false); }
+      await mark('suctioned');
+      await clearHand('right');
+      // 5. The left hand parts it by pulling; the carry follows.
+      await takeHand('left'); working = 'left';
+      if (!(await tip()).held) throw Error('The left hand lost its hold during the exchange');
+      depthBelow = floor;
+    };
     /** Cut a lump round, then take it. Every step is decided from the drawn tip, the pointed surface and the card's words. */
     const cutFirst = async ([hx, hy, laps, dz, open, grab, ox = 0, oy = 0]) => {
       if (twoHands) { await trayExchange('left', 'tumor_forceps'); await takeHand('right'); await mark('two-hands'); }
@@ -2082,6 +2199,7 @@ async function sandboxSession(ctx) {
       for (let lap = 1; lap <= laps; lap++) await pass('trench-' + lap, ring, floor + lap * dz);
       await move('KeyS', floor + laps * dz + 6);
       await mark(laps ? 'trenched' : 'uncovered');
+      if (bothHands) { await workTogether(floor, open, grab); return; }
       if (twoHands) { await clearHand('right'); working = 'left'; await takeHand('left'); }
       else await trayExchange('right', 'tumor_forceps');
       point = await visiblePixel(pixelOf(cam, centre), 'bring', true);
@@ -2360,6 +2478,7 @@ async function sandboxSession(ctx) {
         await holdKey('KeyG', 100); await mark('release');
       }
       await sleep(process.argv.includes('--revisit') ? 5500 : 3500); await mark('rest');
+      if (bothHands) { record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.'); return; }
       await clearHand(working);
       if (panned) { await sleep(1000); await pan(-panned); } else await zoom(recover ? -framing : -12);
       await mark('return');
