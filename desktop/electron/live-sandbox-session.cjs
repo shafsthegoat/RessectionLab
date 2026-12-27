@@ -7,6 +7,7 @@ const {sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, 
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
 const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
+const {cardStop, stopsAt} = require('./live-card-stop.cjs');
 
 async function sandboxSession(ctx) {
   // R2: the contact steps of the mixed programme (held steers, loaded cutting), only with the harness's --contact-steps.
@@ -357,7 +358,7 @@ async function sandboxSession(ctx) {
         await delay_(80);
         const text = await card(cap(slot), 'depth') ?? '', shown = what => Number(new RegExp(what + ' ([\\d.]+) N').exec(text)?.[1] ?? 0);
         p = await pose(slot);
-        state = stopN(text) >= .1 ? 'stiff' : shown('tissue') >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
+        state = stopsAt(text, .1) ? 'stiff' : shown('tissue') >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
       }
     } finally { await key('KeyW', false); }
     const row = {state, softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth'), ms: Date.now() - began};
@@ -601,7 +602,7 @@ async function sandboxSession(ctx) {
         if (gone > best + .1) { best = gone; moved = Date.now(); }
         text = await card(cap(slot), 'depth') ?? '';
         // A cutter sweeping along bone goes on while it slides (`slide`): it is stopped when it also stands still.
-        if ((!slide || Date.now() - moved > 250) && stopN(text) >= .1 || enough(text)) break;
+        if ((!slide || Date.now() - moved > 250) && stopsAt(text, .1) || enough(text)) break;
       }
     } finally { await key(code, false); }
     return {movedMm: gone, stopped: text};
@@ -715,8 +716,6 @@ async function sandboxSession(ctx) {
   };
   /** The load the hand card reads on a tool from tissue, N. */
   const tissueN = text => Number(/tissue ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
-  /** The force the hand card gives a stop by something stiff, N, whether or not it names the thing; a stop whose force the engine does not resolve counts as one. */
-  const stopN = text => /stopped on [^·]*· force unknown/.test(text ?? '') ? Infinity : Number(/stopped on [^·]*· ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
   /** Draw a hand's tool with a key for `mm`, or until its card says it is stopped on something stiff. */
   const drawAside = async (slot, code, mm, enough) => {
     const from = (await freshPose(slot, 5000)).position, {stopped: text} = await moveBy(slot, code, mm, enough);
@@ -811,7 +810,7 @@ async function sandboxSession(ctx) {
     const delta = lateralOf(sub3(point, from), axis), offset = arrowSolve(lateralOf(cam.right, axis), lateralOf(cam.up, axis), delta);
     if (!offset || norm3(delta) <= .4 || norm3(delta) > maxMm) return null;
     // F can set the tip down on the edge of the folded dura beside the place. The card then reads a stop and every arrow press would end at once, so the tip is drawn back 3 mm first.
-    if (operation && stopN(await card('Right', 'depth')) >= .1) { await holdKey('KeyS', 600); await delay_(400); }
+    if (operation && stopsAt(await card('Right', 'depth'), .1)) { await holdKey('KeyS', 600); await delay_(400); }
     for (const [mm, plus, minus] of [[offset.right, 'ArrowRight', 'ArrowLeft'], [offset.up, 'ArrowUp', 'ArrowDown']]) {
       if (Math.abs(mm) < .25) continue;
       await moveBy('right', mm > 0 ? plus : minus, Math.abs(mm));
@@ -1261,7 +1260,7 @@ async function sandboxSession(ctx) {
                     for (const [mm, plus, minus] of [[step[0], 'ArrowRight', 'ArrowLeft'], [step[1], 'ArrowUp', 'ArrowDown']]) if (mm) await moveBy('left', mm > 0 ? plus : minus, Math.abs(mm));
                   }
                   // A blade that stands on the floor (0.3 N on the card) is not pressed in: it is lifted until the card says the tissue has let it go.
-                  const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = stopN(into.stopped) >= .1, shortMm = (await offLine()).mm;
+                  const into = await drawAside('left', 'KeyW', Math.max(1, (await offLine()).mm), text => tissueN(text) >= .3), stiff = stopsAt(into.stopped, .1), shortMm = (await offLine()).mm;
                   place.lines.push({at: line, stiff, card: into.card, insertedMm: into.movedMm, shortMm});
                   if (shortMm > 1.5) {
                     await delay_(700);
@@ -1275,12 +1274,12 @@ async function sandboxSession(ctx) {
                 // The wall is drawn away from the cavity's middle, as far as the way asks and then on a millimetre at a time, 3 mm at most, until the card reads a load.
                 const wall = right > 0 ? 'ArrowRight' : 'ArrowLeft';
                 place.aside = [await drawAside('left', wall, way.asideMm)];
-                while (place.aside.length < 4 && tissueN(place.aside.at(-1).card) < BLADE.loadN && stopN(place.aside.at(-1).stopped) < .1) place.aside.push(await drawAside('left', wall, 1));
+                while (place.aside.length < 4 && tissueN(place.aside.at(-1).card) < BLADE.loadN && !stopsAt(place.aside.at(-1).stopped, .1)) place.aside.push(await drawAside('left', wall, 1));
                 // The hold rests on soft tissue only: while the card gives a stop force in newtons the blade is let back by the shortest press, about 0.3 mm. The
                 // card may still name what the blade is in contact with after that, with no stop force; that name alone does not send the blade further back.
                 const ease = right > 0 ? 'ArrowLeft' : 'ArrowRight', pushed = async () => {
                   for (const began = Date.now();; await sleep(100)) {
-                    if (!(stopN(await card(cap('left'), 'depth')) > 0)) return false;
+                    if (cardStop(await card(cap('left'), 'depth')).kind === 'none') return false;
                     if (Date.now() - began > 600) return true;
                   }
                 };
