@@ -356,7 +356,7 @@ private:
     };
     void mark(std::int64_t cell);   // a cell's liquid changed outside the transport step
     void begin_system(World& world);
-    std::int32_t node(const MaterialGrid& grid, std::int64_t cell);
+    std::int32_t node(const MaterialGrid& grid, std::int64_t cell, Quanta* held = nullptr);
     void expand(const MaterialGrid& grid, std::int32_t i);
     void sync_system(const MaterialGrid& grid, const std::vector<Sink>& sinks);
     void end_system();
@@ -375,6 +375,7 @@ private:
     void coagulation(World& world, double dt);
     void deformation(World& world, std::vector<std::int64_t>* displaced);
     void solids(World& world, std::vector<std::int64_t>* displaced);
+    void draw_objects(const MaterialGrid& grid) const;   // the masks a dry field left undrawn
     std::uint64_t open_mask(const MaterialGrid& grid, std::int64_t cell) const;
     void annotate(World& world);
 

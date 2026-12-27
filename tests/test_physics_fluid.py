@@ -1600,6 +1600,67 @@ def test_returning_detached_material_pushes_the_liquid_in_its_source_cells():
     assert led['residualQuanta'] == led['spilledQuanta'] == 0
 
 
+def test_a_dry_field_draws_solids_late_and_reaches_the_reference_states(monkeypatch):
+    """A free piece tumbles through a field without liquid, whose masks are drawn only when open space is read (reference path
+    ``fluid-eager-solids``: on every tick). Liquid then poured around it finds the same room, and every tick, the removal of
+    the piece and a restore taken while the field was dry reach the reference's digests."""
+    shape = (16, 16, 24)
+    labels = np.ones(shape, np.uint16)
+    labels[1:15, 1:15, 2:] = 0
+    labels[5:10, 5:11, 12:14] = 2
+    base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p != 'fluid-eager-solids']
+    runs, first = [], []
+    for paths, restore in ((base + ['fluid-eager-solids'], False), (base, False), (base, True)):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(paths))
+        scene = box_scene(labels, regions=[dict(id=1, material='bone'), dict(id=2, material='bone')], fluid=F4)
+        world = native.World(scene)
+        world.rigid.make_body_from_cells(1, np.flatnonzero(labels == 2), {2: 1800.}, velocity=[3., 1., 0.])
+        world.fluid.declare(whole(shape))
+        seen = []
+        for tick in range(24):
+            if tick == 6:
+                if restore:
+                    kept = world.snapshot()
+                    world = native.World(scene)
+                    world.restore(kept)
+                x, y, z = np.round(world.rigid.state(1)['position']).astype(int)
+                around = [cell_of(shape, i, y, z) for i in range(x - 4, x + 5)]   # through the piece and out on both sides
+                first.append(([world.fluid.capacity(world, c) for c in around], world.fluid.fill_below(world, whole(shape), 8.3, 'irrigant')))
+            if tick == 18:
+                world.rigid.remove(1)
+            world.tick()
+            seen.append(world.digest())
+        assert world.fluid.ledger()['residualQuanta'] == 0
+        runs.append(seen)
+    print(f'[dry solids] capacities at the first reading {first[0][0]}, poured {first[0][1]:.2f} mm^3')
+    assert min(first[0][0]) == 0. < max(first[0][0]) and first[0][1] > 0. and first[1] == first[0] and first[2] == first[0]
+    assert runs[1] == runs[0] and runs[2] == runs[0]
+
+
+def test_flat_cells_match_the_map_lookups_through_bleeding_and_suction(monkeypatch):
+    """The transport's per-cell slots against the lookups they replace (reference path ``fluid-map-cells``): the vessel take's
+    wound fills a pool of two species, the sucker draws from it at the largest substep count; equal digests on every tick."""
+    base = [p for p in os.getenv('RESECTIONLAB_REFERENCE_PATHS', '').split(',') if p and p != 'fluid-map-cells']
+    runs = []
+    for paths in (base + ['fluid-map-cells'], base):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', ','.join(paths))
+        world = vessel_take()
+        seen = []
+        bring(world, 'micro_scissors', (14, 14, 7.6), jawOpeningMm=4.)
+        apply(world, 4, jawOpeningMm=0.)
+        world.fluid.fill_below(world, whole(TAKE_SHAPE), 8.4, 'irrigant')
+        bring(world, 'frazier_suction', (18, 14, 8.6))
+        world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'aspiration': 1.}})
+        most = 0
+        for _ in range(40):
+            world.tick()
+            seen.append(world.digest())
+            most = max(most, world.fluid.timing()['substeps'])
+        assert world.fluid.ledger()['aspiratedMm3'] > 50. and most > 4 and world.fluid.ledger()['residualQuanta'] == 0
+        runs.append(seen)
+    assert runs[0] == runs[1]
+
+
 # --- D1: a vessel opened by drilling bleeds what its supply delivers, cheaply, and the field rests once it is sealed ----
 D1_FEED = (np.array([-40.57, -9.43, 80.81]), np.array([-46.84, -13.94, 78.02]))   # RAS mm: D1's powered feed (proto.log)
 

@@ -60,6 +60,37 @@ The carried pool therefore stays opt-in. Before it could be a default it lacks (
 
 The cost that remains in a loaded cut with liquid in the field (6 ms a tick in the 1050 session at 440 s) is, from the code and not from a measurement, the family running its full awake path every tick: a cut moves the grid revision and displaces liquid every tick, so `solids` and `deformation` rebuild the contact faces of every wet cell, `begin_system` rebuilds the transport graph over the wet set and its neighbours, `settle_excess` walks each displaced cell's neighbourhood, and the fall routing and the pressure solve run on cells whose capacity just changed. None of it can be skipped or reused while the container changes under the liquid, so it scales with the wet set (2,000 to 3,000 cells here) and with the cells the cut opens.
 
+### Suction in a large pool and solids in a dry field (F1, December 27)
+
+Two costs of the fluid stage, reduced with every state unchanged:
+
+- **Cells by position.** The transport looked each cell up in maps on every substep. It now keeps the tick's cells in an array over the
+  tracked box, keeps each cell's total, and recomputes a cell's fill and mixture only after its liquid changed. Reference path
+  `fluid-map-cells`.
+- **Solids drawn when read.** Every moved tool and free body was drawn into the grid on every tick. With no liquid in the field only
+  its pose is kept, and it is drawn when open space is next read. Reference path `fluid-eager-solids`.
+
+The same commands on the build before and after, twice each, one job at a time on the Windows PC. The figures are the fluid stage in ms,
+p50 / p95, as the range of the two runs. The pool is the declared vessel fixture (90 mmHg, a 2.5 mm Frazier sucker).
+
+| Phase | Ticks per run | Wet cells, min / median / max | Before | After |
+| --- | --- | --- | --- | --- |
+| Suction, pool bled for 14 s first | 120 | 1,139 / 1,613 / 2,863 | 16.7 / 25.8–27.2 | 14.6–15.1 / 23.3–23.7 |
+| Suction, pool bled for 3 s first | 120 | 1,137 / 1,138 / 1,714 | 12.0–12.6 / 14.6–16.6 | 9.4–9.7 / 12.9–14.4 |
+| Free piece of 319 boxes moving, no liquid | 60 | 0 | 35.7–36.6 / 43.4–48.2 | 0.01–0.02 / 0.02 |
+| The same piece with a pool far below it | 60 | not recorded | 55.7–56.4 / 70.4–70.7 | 51.8–52.1 / 65.1–88.7 |
+
+- **The dry field is fixed.** Suction is only about 10 to 20 % cheaper. It still takes about 16 substeps a tick over the whole pool, and most of
+  the rest is the pressure solve and its assembly.
+- **The whole tick in the larger pool** is 26.0 to 26.3 ms at p95 on this PC, against 28.3 to 29.7 before. The gate of 25 ms is for the
+  Mac, where this is **NOT MEASURED**.
+- **Once any liquid is in the field a moving free piece is still drawn on every tick:** 36 ms for this one, unchanged.
+
+**States.** The digest after every tick is equal in 80 tests and 51,548 ticks, against the build before and against both reference paths.
+`test_a_dry_field_draws_solids_late_and_reaches_the_reference_states` and
+`test_flat_cells_match_the_map_lookups_through_bleeding_and_suction` hold it. **Not run on this build:** the world, grid and
+episode suites, and the replay of the recorded sessions.
+
 ### Default renderer on recorded units (R1, December 21)
 
 **What a surgeon would see.** On the units the engine sent during the first five minutes of a mixed session, the default renderer drew 45 to 46 completed frames a second while the tissue kept moving on every tick and liquid stood in the cavity. Every active ten-second stretch stayed at 30 frames or more, except one. In that stretch the engine itself stalled to 17–22 ticks a second and sent only about 19 units a second. The renderer drew 27–31 frames a second from them. The slow figures in A14's quiet sessions belonged to the opt-in direct path, not to the default.

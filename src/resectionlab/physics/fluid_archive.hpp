@@ -197,6 +197,7 @@ void Fluid::restored(World& world) {
     sys_->clear();
     sys_->occupied.clear();
     sys_->objects.clear();
+    sys_->undrawn = false;
     if (displacement_ && world.clock().ticks && world.find<MaterialGrid>()) {
         std::vector<std::int64_t> ignored;
         solids(world, &ignored);
