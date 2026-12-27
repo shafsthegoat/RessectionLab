@@ -424,6 +424,15 @@ The current rigid solver can push an unbacked piece. In `test_router_foot_pushes
 the guard moves a 1 or 5 mm³ piece 4.41 mm in zero gravity. Against a rigid backing the same stroke stops at
 contact (x = 9.41 mm). A piece wedged in a real hole may still block the tool.
 
+**Support across a partial cut (opt-in).** `RESECTIONLAB_NATIVE_SUPPORT=3` selects `supportRevision=3` in the
+episode's initial attach snapshot. Direct native tests use `world.attach.set_parameters({'supportRevision': 3})`.
+Revision 2 can stop a search at the support limit with part of a connected component still unexplored. Its
+visited samples then block a second search, which can mistake an attached piece for a free one. Revision 3 keeps
+the same support limits. It remembers which starting samples the search reached and lets each new rigid search
+traverse the entire retained material. New worlds still default to 2 and restore reads the archived revision.
+Run `python -m pytest tests/test_physics_bone.py -k stopped_flood`. Two bridges join unequal parts of a plate.
+The smaller part must remain attached after the first cut and come free with all 288 cells after the second.
+
 **Rigid cup purchase (opt-in).** Set `RESECTIONLAB_NATIVE_CUP_SEAT=2` before building the Sandbox scene.
 `physics_world._instrument_input` records `cupSeatRevision=2` on tools with two gripping cups. A scene without it
 keeps the original jaw sweep, including the zero opening it could display while holding a rigid piece.

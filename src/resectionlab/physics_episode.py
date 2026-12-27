@@ -412,7 +412,8 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
     if not isinstance(edits, list) or not all(isinstance(e, dict) for e in edits):
         raise ValueError('MATERIAL_EDIT_INVALID: expected a JSON list of solids and scripted setups')
     body_soft = _body_soft_revision()
-    if not edits and not owned and body_soft == 1:
+    support = int(os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'))
+    if not edits and not owned and body_soft == 1 and support == 2:
         return None, 0
     world = native.World(scene, hands, rate)
     world.rigid.set_body_soft_revision(body_soft)
@@ -420,6 +421,8 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
         if not edits:
             return world.snapshot(), 0
         raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
+    if support != 2:
+        world.attach.set_parameters({'supportRevision': support})
     for body, cells in (owned or {}).items():
         for cell in cells:
             world.grid.set_owner(int(cell), int(body))
@@ -942,6 +945,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_APERTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'),
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
                      os.environ.get(MOVED_BODIES_ENV, '3'))
         kept = None if _rebuild_reset() else starts.get(identity)

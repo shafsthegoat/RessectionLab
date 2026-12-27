@@ -743,6 +743,44 @@ def test_liquid_in_contact_cools_a_declared_label_only():
     assert out[True, True]['storedJ'] < .9 * out[True, False]['storedJ']
 
 
+def test_a_stopped_flood_cannot_sever_a_second_path(monkeypatch):
+    """An interior plate with two lobes joined by two bridges. A flood reaches half the source volume
+    before it reaches the smaller lobe. Neither side can detach until both bridges are gone."""
+    import test_physics_gravity as tg
+
+    labels = np.zeros((26, 26, 10), np.uint16)
+    labels[1:14, 1:24, 4:7] = 2
+    labels[15:23, 4:16, 4:7] = 2
+    labels[14, [4, 12], 4:7] = 2
+    regions = [dict(id=2, material='bone', densityKgPerM3=1920., **cut.params('bone'))]
+    scene = native.Scene(labels, np.eye(4), regions, [], tg.MATERIAL, None, [0., 0., 0.])
+    from resectionlab.physics_episode import _edited_start
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_START_EDITS', raising=False)
+    for revision in (2, 3):
+        w = native.World(scene)
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_SUPPORT', str(revision))
+        initial, _ = _edited_start(native, scene, cut.hands(), 40.)
+        if initial is not None:
+            w.restore(initial)
+        w.tick()
+        saved = w.snapshot()
+        w = native.World(scene)
+        w.restore(saved)
+        assert w.attach.parameters['supportRevision'] == revision
+        for y in (12., 4.):
+            w.grid.clear_solid(dict(kind='box', centre=[14., y, 5.], axes=tg.AXES, half=[.5, .5, 2.]), ['bone'])
+            w.tick()
+            print(revision, y, w.attach.detachments())
+            if y == 12.:
+                if revision == 2:
+                    assert w.attach.detachments()
+                    break
+                assert not w.attach.detachments()
+            else:
+                flap, = w.attach.detachments()
+                assert flap['samples'] == 8*12*3*64 and not flap['debris']
+
+
 def _wide_plate(revision, radius=35.):
     """A 3 mm bone plate across a 110 x 110 mm scene (it continues beyond the scene: supported) with a disc of ``radius``
     cut all the way round by a 1 mm kerf; the world's attach support revision set before the cut."""
@@ -891,6 +929,7 @@ def test_tray_opens_and_moves_a_plate(monkeypatch):
                dict(id=2, material='support')]
     scene = native.Scene(labels, np.eye(4), regions, tools, MATERIAL, None, [0., 0., -9.80665])
     w = native.World(scene)
+    w.attach.set_parameters({'supportRevision': 3})
     times = {}
 
     def tick(phase):
