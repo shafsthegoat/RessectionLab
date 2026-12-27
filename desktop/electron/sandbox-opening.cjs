@@ -163,7 +163,9 @@ async function opening(h, spec) {
   const deg = Math.PI / 180;
   const arc = [];
   const duraOnly = spec.startAt === 'dura';
-  if ((duraOnly || spec.duraPixels) && spec.duraPixels?.length !== 2) throw Error('choose two displayed points for the dural draw');
+  if (spec.tentMm !== undefined && (!(spec.tentMm > 0) || !Number.isFinite(spec.tentMm) ||
+      !spec.duraGripPixel || !(spec.duraPixels?.length >= 2))) throw Error('choose a positive lift, a grip and at least two displayed points');
+  if (!spec.tentMm && (duraOnly || spec.duraPixels) && spec.duraPixels?.length !== 2) throw Error('choose two displayed points for the dural draw');
   if (!duraOnly && spec.incisionPixels && spec.incisionPixels.length < 2) throw Error('choose at least two displayed points for the scalp draw');
   if (duraOnly) report.start = 'development window, scalp and bone already open';
   else if (spec.incisionPixels) {
@@ -175,24 +177,24 @@ async function opening(h, spec) {
   report.arc = arc;
   const bringTo = async (slot, point) => { const px = pixelOf(await camera(), point); return bringAt(slot, px, 60000); };
   /** A tray change brings the new tool to the surface under the pointer: point at the next place first, as a user would. */
-  const exchangeAt = async (instrument, point) => {
+  const exchangeAt = async (instrument, point, slot = 'right') => {
     if (point) { const px = pixelOf(await camera(), point); await mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(200); }
-    try { return await trayExchange('right', instrument); }
+    try { return await trayExchange(slot, instrument); }
     catch (error) {
       // A tray change can complete and its automatic, unpointed Bring stop. In that case the
       // explicit F under the pointer still has to find a clear way, just as it does by hand.
-      const tool = await pose('right');
-      const stopped = await card('Right', 'tool change stopped');
+      const tool = await pose(slot);
+      const stopped = await card(slot === 'right' ? 'Right' : 'Left', 'tool change stopped');
       // A withdrawn hand can still draw the *old* tool until F brings the new one in.
       // Honor an explicit retry on the card. Verify the drawn instrument before closing.
       if (point && tool && !tool.inserted && (tool.instrument === instrument ||
-          / is in the right hand; press F to try again\.$/.test(stopped ?? '')))
+          stopped?.endsWith(` is in the ${slot} hand; press F to try again.`)))
         return {instrument, withdrawn: true, previous: tool.instrument, automaticBring: String(error.message ?? error)};
       throw error;
     }
   };
 
-  const lift = async (row, tool, edge, middlePoint, pixel) => {
+  const grip = async (row, tool, edge) => {
     if (!edge) throw Error('no visible edge at the requested point');
     row.exchange = await exchangeAt(tool, edge);
     const hand = await pose('right');
@@ -210,6 +212,9 @@ async function opening(h, spec) {
     await holdKey('KeyG', 80); await delay(1800);
     row.afterGrasp = await pose('right');
     if (!row.afterGrasp?.held) throw Error('the hand card reports no grip');
+  };
+  const lift = async (row, tool, edge, middlePoint, pixel) => {
+    await grip(row, tool, edge);
     const across = pixel ? sub3(edge, middlePoint) : sub3(centre, edge);
     if (norm3(across) < .1) throw Error('choose a grip on the flap side of the line');
     const back = mul3(unit3(add3(outward, unit3(across))), 18);
@@ -219,12 +224,83 @@ async function opening(h, spec) {
     row.reflected = 'NOT MEASURED';
   };
 
+  // The second hand uses the same tray and keyboard as the first. A held card
+  // tells us when to stop. Only inspection of the recording can tell what lifted.
+  const tent = async (points, edge) => {
+    const held = async () => {
+      const p = await pose('right');
+      if (!p?.held) throw Error('the membrane forceps lost their grip');
+      return p;
+    };
+    const take = await step('dural-lift', async row => {
+      await grip(row, 'membrane_forceps', edge);
+      await holdKey('KeyS', spec.tentMm * 1000 / 5);
+      await delay(500);
+      row.tented = await held();
+      row.lift = dot3(sub3(row.tented.position, row.afterGrasp.position), outward);
+      if (row.lift <= 0) throw Error('the forceps did not rise');
+      row.tissueHeight = 'NOT MEASURED';
+    });
+    if (take.error) return;
+    const cut = await step('dural-scissors', async row => {
+      await held();
+      const px = pixelOf(await camera(), points[0]);
+      await takeHand('left');
+      row.exchange = await exchangeAt('dural_scissors', points[0], 'left');
+      if (!(await pose('left'))?.inserted) {
+        row.bring = await bringAt('left', px, 60000);
+        if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      }
+      const left = await pose('left');
+      if (!left?.inserted || left.instrument !== 'dural_scissors') throw Error('the scissors are not in the field');
+      const cam = await camera(), dir = unit3(sub3(points[1], points[0]));
+      const along = dot3(dir, cam.right), up = dot3(dir, cam.up);
+      // Free tilt about the tip, then roll to put the two jaws above and below the nick.
+      await key('ShiftLeft', true);
+      try {
+        if (Math.abs(along) > .1) await holdKey(along > 0 ? 'ArrowLeft' : 'ArrowRight', Math.round(1200 * Math.abs(along)));
+        if (Math.abs(up) > .1) await holdKey(up > 0 ? 'ArrowDown' : 'ArrowUp', Math.round(1200 * Math.abs(up)));
+      } finally { await key('ShiftLeft', false); }
+      // The blunt toe is on local -X. Match the sense as well as the plane.
+      row.rollDeg = await rollTo('left', outward, true) / deg;
+      if (!Number.isFinite(row.rollDeg) || Math.abs(row.rollDeg) > 45) throw Error('the scissors could not turn into the cut');
+      row.track = [];
+      for (const point of points) {
+        await held();
+        // The pointer supplied every vertex. Keep the blade midpoint above the original surface.
+        const at = await steerTo('left', add3(point, mul3(outward, .5 * take.lift)), {tolMm: .4});
+        row.track.push(at);
+        if (!at.ok) throw Error(at.reason ?? 'the scissors stopped short of the selected point');
+        await held();
+        await holdKey('Space', 450);
+        await delay(250);
+        at.effect = await card('Left', 'last effect');
+      }
+      row.through = 'NOT MEASURED';
+      await holdKey('KeyS', 1500);
+      await held();
+    });
+    if (cut.error) return;
+    await step('dural-flap', async row => {
+      await takeHand('right');
+      const p = await held();
+      const away = sub3(edge, points[0]);
+      const back = mul3(unit3(add3(outward, unit3(away))), 18);
+      row.pull = await steerTo('right', add3(p.position, back), {tries: 3, tolMm: 1.5});
+      await delay(1500);
+      row.after = await held();
+      row.reflected = 'NOT MEASURED';
+    });
+  };
   const openDura = async () => {
-    const [mid, next] = spec.duraPixels ? await Promise.all(spec.duraPixels.map(onScreen))
+    const points = spec.duraPixels ? await Promise.all(spec.duraPixels.map(onScreen))
       : await Promise.all([90, 120].map(a => onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + a) * deg)));
-    if (!mid || !next) throw Error('the dural stroke leaves the displayed surface');
-    report.duraLine = [mid, next];
-    await step('dura', async row => {
+    if (points.some(p => !p)) throw Error('the dural stroke leaves the displayed surface');
+    const [mid, next] = points;
+    report.duraLine = points;
+    const edge = spec.tentMm ? await onScreen(spec.duraGripPixel) : null;
+    if (spec.tentMm && (!edge || norm3(sub3(edge, mid)) < .1)) throw Error('choose a visible point beside the nick');
+    const nick = await step('dura', async row => {
       await takeHand('right');
       row.exchange = await exchangeAt('scalpel', mid);
       row.bring = await bringTo('right', mid);
@@ -234,12 +310,17 @@ async function opening(h, spec) {
       await key('Space', true);
       try {
         row.advance = await feed('right', spec.duraDepthMm ?? 4.5, 4000, false);
+        if (spec.tentMm) return;
         if (spec.duraDrawFeed) await key('KeyW', true);
         try { row.draw = await steerAcross('right', next, spec.duraDrawFeed ? {tries: 4, tolMm: .6} : {tries: 2, tolMm: 1}); }
         finally { if (spec.duraDrawFeed) await key('KeyW', false); }
       } finally { await key('Space', false); }
       row.through = 'NOT MEASURED';
     });
+    if (spec.tentMm) {
+      if (!nick.error) await tent(points, edge);
+      return;
+    }
     if (spec.scissorsPixel) await step('dural-scissors', async row => {
       const at = await onScreen(spec.scissorsPixel);
       if (!at) throw Error('no visible surface at the requested scissors point');

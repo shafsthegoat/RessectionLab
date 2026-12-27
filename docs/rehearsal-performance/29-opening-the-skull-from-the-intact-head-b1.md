@@ -104,6 +104,16 @@ Set `duraDrawFeed` to keep W pressed during the draw and
 `scissorsDepthMm` for the axial travel after tilt. With `steerGrip`
 enabled, an already inserted forceps approaches the lip with the
 motion keys after the tray change. A withdrawn hand still uses F.
+For the two-hand test set a positive `tentMm`, a `duraGripPixel`
+and at least two `duraPixels`. Use the first point for a tap with
+the blade and the rest for the route. G takes the lip and S asks
+for a short lift with the right hand. The left hand takes the
+scissors, tilts and rolls them, approaches the nick and attempts a
+close at each vertex. A missing grip on the right hand card stops
+the attempt. A displayed tip rise is not a measurement of tissue
+displacement. Check the deformed layer, the grip, each contact and
+the losses by label before judging the trial. Keep a failed tap or a
+deeper injury in the evidence even if the subsequent lift succeeds.
 The driver neither opens a window nor verifies the requested layer
 on behalf of the operator. The hand's pose comes from the drawn
 frame and the holding state from its card. The command summary

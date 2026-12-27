@@ -262,3 +262,23 @@ test('an interrupted dural draw releases both the axial key and the active tool'
   assert.equal(r.steps[0].error, 'interruption');
   assert.deepEqual(keys, [['Space', true], ['KeyW', true], ['KeyW', false], ['KeyW', true], ['KeyW', false], ['Space', false]]);
 });
+
+test('a point nick has no lateral draw and a lost grip stops the second hand', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const none = async () => null, exchanges = [], presses = [];
+  let tool = 'scalpel', z = 0, held = false;
+  const pose = async () => ({instrument: tool, position: [15, 20, z], inserted: true, held, quaternion: [0, 0, 0, 1]});
+  const h = {out: {}, takeHand: none, mouse: none, now: () => 0, bringAt: async () => ({ok: true}),
+    trayExchange: async (slot, name) => { exchanges.push([slot, name]); tool = name; },
+    camera: async () => ({forward: [0, 0, -1], rect: [10, 10, 70, 50]}), pixelOf: () => ({x: 15, y: 20}),
+    surfaceAt: async (x, y) => [x, y, 0], shaft: () => [0, 0, -1], pose, freshPose: pose, sleep: async () => { z -= 5; },
+    phase: (_name, _step, run) => run(), card: none, note: none, js: none, releaseAll: none,
+    key: async (code, down) => { if (down) presses.push(code); },
+    holdKey: async code => { presses.push(code); if (code === 'KeyG') held = true; if (code === 'KeyS') held = false; }};
+  const spec = {startAt: 'dura', duraPixels: [[15, 20], [35, 20], [35, 25]], tentMm: 2};
+  await assert.rejects(opening(h, spec), /a grip/);
+  const r = await opening(h, {...spec, duraGripPixel: [25, 24]});
+  assert.equal(r.steps[1].error, 'the membrane forceps lost their grip');
+  assert.deepEqual(presses, ['KeyE', 'Space', 'KeyW', 'KeyW', 'KeyG', 'KeyS']);
+  assert.deepEqual(exchanges, [['right', 'scalpel'], ['right', 'membrane_forceps']]);
+});
