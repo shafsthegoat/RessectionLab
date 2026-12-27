@@ -1812,10 +1812,13 @@ async function sandboxSession(ctx) {
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
     let framing = 0, retries = 0;
     let working = 'right';
-    const words = (slot = 'right') => js(`[...document.querySelectorAll('[data-hand="${slot}"] small,[data-hand="${slot}"] [role="alert"]')].map(e=>e.innerText).join(' | ')`);
+    // --two-hands: the forceps wait in the left hand while the right hand cuts; the right hand then withdraws its cutter.
+    const twoHands = process.argv.includes('--two-hands');
+    if (twoHands) report.hand = 'left';
+    const words = (slot = working) => js(`[...document.querySelectorAll('[data-hand="${slot}"] small,[data-hand="${slot}"] [role="alert"]')].map(e=>e.innerText).join(' | ')`);
     const mark = async (name, still = true) => {
       await sleep(300);
-      const row = {name, at: await now(), words: await words(), leftWords: await words('left'), drawn: await pose('right'), leftDrawn: await pose('left')};
+      const row = {name, at: await now(), words: await words('right'), leftWords: await words('left'), drawn: await pose('right'), leftDrawn: await pose('left')};
       // Scoring only. No operator decision reads the marks or the native records.
       const e = await episode();
       Object.assign(row, {revision: e?.newest?.revision, simulatedS: e?.newest?.simulatedS, hand: e?.newest?.right});
@@ -1992,6 +1995,7 @@ async function sandboxSession(ctx) {
       }watch()})()`);
     /** Cut a lump round, then take it. Every step is decided from the drawn tip, the pointed surface and the card's words. */
     const cutFirst = async ([hx, hy, laps, dz, open, grab, ox = 0, oy = 0]) => {
+      if (twoHands) { await trayExchange('left', 'tumor_forceps'); await takeHand('right'); await mark('two-hands'); }
       await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5);
       await press('right hand');
       const ring = [[-hx, hy], [hx, hy], [hx, -hy], [-hx, -hy], [-hx, hy]];
@@ -2029,9 +2033,10 @@ async function sandboxSession(ctx) {
       for (let lap = 1; lap <= laps; lap++) await pass('trench-' + lap, ring, floor + lap * dz);
       await move('KeyS', floor + laps * dz + 6);
       await mark('trenched');
-      await trayExchange('right', 'tumor_forceps');
+      if (twoHands) { await clearHand('right'); working = 'left'; await takeHand('left'); }
+      else await trayExchange('right', 'tumor_forceps');
       point = await visiblePixel(pixelOf(cam, centre), 'bring', true);
-      const brought = await bringAt('right', point);
+      const brought = await bringAt(working, point);
       await mark('bring');
       if (!brought.ok) throw Error(brought.stopped ?? 'Bring failed');
       await move('KeyS', 3);
@@ -2283,23 +2288,23 @@ async function sandboxSession(ctx) {
       }
       await holdKey('KeyG', 100); await mark('release');
       await sleep(3500); await mark('rest');
-      await clearHand('right'); await zoom(recover ? -framing : -12);
+      await clearHand(working); await zoom(recover ? -framing : -12);
       await mark('return');
       if (process.argv.includes('--revisit')) {
         // The other hand's suction in the cavity that the piece left: pointed at in the drawn view, held a few seconds, withdrawn.
-        cam = await camera(); working = 'left';
-        await takeHand('left');
+        cam = await camera(); working = twoHands ? 'right' : 'left';
+        await takeHand(working);
         point = await visiblePixel(pixelOf(cam, centre), 'revisit', true);
         centre = await surfaceAt(point.x, point.y);   // before any tool comes back
         if (!centre) throw Error('No visible surface in the cavity');
-        const back = await bringAt('left', point, 30000);
+        const back = await bringAt(working, point, 30000);
         await mark('revisit-bring');
         if (!back.ok) throw Error(back.stopped ?? 'The suction did not reach the cavity');
         await aim(0, 0, -.5);
         await power(true);
         try { await sleep(700); await aim(1.5, 0, 0); await aim(-1.5, 0, 0); await sleep(700); } finally { await power(false); }
         await mark('revisit-suction');
-        await clearHand('left'); await mark('revisit-end'); working = 'right';
+        await clearHand(working); await mark('revisit-end');
       }
       record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.');
     } catch (error) {
