@@ -122,7 +122,7 @@ export class EpisodeRun {
     }));
     try{
       const summary=await this.api.surgicalEpisode({requestId:this.id,caseHash,expectedStateId,expectedEpisodeId,practiceHistory:'selected',realTime,stateStream:true,
-        ...(this.sandbox?{sandbox:true as const,...(useReference('episode-engine-wall')?{cavityWall:true as const}:{})}:{})});
+        ...(this.sandbox?{sandbox:true as const,...(!useReference('episode-page-wall')?{cavityWall:true as const}:{})}:{})});
       this.log.summary=summary;
       if(summary?.status!=='failed'&&this.log.started)this.flush();
       return summary;
@@ -618,7 +618,7 @@ export class EpisodeRun {
       const orderedNative=this.orderedUnits&&this.nativeFront;
       const taken=this.consumer.take(message,orderedNative);
       if(taken){
-        if(useReference('episode-engine-wall'))cavityWall=message.cavityWall;
+        if(!useReference('episode-page-wall'))cavityWall=message.cavityWall;
         const sampled=new Set(taken.changed),sparsePial=this.log.started.pialRows==='sparse-packet';
         const cortex=this.consumer.cortex;
         const newCortex=cortex!==undefined&&cortex.revision!==previousCortex?.revision;

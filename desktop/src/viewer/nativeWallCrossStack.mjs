@@ -103,8 +103,8 @@ for(let x=8;x<12;x++)for(let y=7;y<12;y++)for(let z=8;z<12;z++)cells.push((x*sha
 const at=affine.slice(0,3).map(r=>r[0]*9.5+r[1]*9+r[2]*9+r[3]);
 const loose={detachedCells:{keys:Int32Array.from(cells),rows:new Uint32Array(cells.length).fill(1),width:1},
   rigidBodies:{keys:Int32Array.of(1),rows:Float64Array.from([...at,0,0,0,1,0,0,0,0,0,0]),width:13}};
-async function session(paths){
-  process.env.RESECTIONLAB_REFERENCE_PATHS=paths;
+async function session(engineWall){
+  process.env.RESECTIONLAB_REFERENCE_PATHS=engineWall?'':'episode-page-wall';
   const surfaces=new Map();
   for(const [name,body,layer,mesh] of [['pial',null,'Cortex',{positions:Float32Array.from(sheet.positions.flat()),normals:Float32Array.from(sheet.normals.flat()),triangles:pial.triangles}],['skullOuter','bone','Skull',plane(11.4,1)],['skullInner','bone','Skull',plane(7.6,-1)]]){
     const cells=new Int32Array(mesh.positions.length/3);
@@ -126,12 +126,12 @@ async function session(paths){
         // The bone on one side of the opening comes loose with the first bone cut and sinks: the sheets have moved when
         // the second one re-cuts the opening. The page's own wall is built as in its worker, from a copy of them.
         if(episode==='first'&&revision>4)Object.assign(view,loose);
-        if(!paths&&revision===2){
+        if(!engineWall&&revision===2){
           const {attachHead}=mb.backend;
           mb.backend.attachHead=(...args)=>attachHead(...structuredClone(args));
         }
         if(sent&&revision===7)new Int32Array(sent.record,0,1)[0]=9;
-        if(paths&&mb?.engineRims){
+        if(engineWall&&mb?.engineRims){
           // Hold back the worker's openings: the engine's wall of this unit is there, and nothing of it is drawn.
           const {backend}=mb,{build}=backend,jobs=[],before=triangles(scene);
           backend.build=job=>jobs.push(job);
@@ -162,7 +162,7 @@ async function session(paths){
       run=new EpisodeRun({id:episode,api,onView,onPose:()=>{},onGoal:()=>{},base:{stateId:'s',scene:{sceneId:'test',shape,affine,regions},removed:[],moved:[],slots:{}}});
       done=run.run('case','s','branch');
       // A Reset can find the job of a wall before it still in flight. The engine's new wall does not wait for it.
-      if(paths&&scene.materialBand)scene.materialBand.inFlight=++scene.materialBand.seq;
+      if(engineWall&&scene.materialBand)scene.materialBand.inFlight=++scene.materialBand.seq;
       event({id:episode,event:'live',live:{kind:'started',engine:'native',unitWindow:1,nativeWorld:{},materialBoundary:wallMeta}});
     }
     const bytes=Uint8Array.from(Buffer.from(unit,'base64'));
@@ -172,7 +172,7 @@ async function session(paths){
   finish({status:'stopped'});await done;scene.dispose();
   return {drawn,built,acks,waited,tries};
 }
-const engine=await session('episode-engine-wall'),page=await session('');
+const engine=await session(true),page=await session(false);
 const no=undefined,missing='the wall before it is not the one here';
 assert.deepEqual(engine.built,['engine','full','engine-refused,local','engine','engine','engine','engine-refused,full','engine','engine']);
 assert.deepEqual(engine.acks,[no,no,missing,no,no,no,'NATIVE_WALL_RECORD: version 9',no,no]);
