@@ -105,9 +105,12 @@ test('bodies are built once, posed by one matrix, rebuilt when their cells chang
   for (let i = 0; i < 4; i++) {
     update({bodyCellsV1, rigidBodies: pose(50 - i, .3 * i)});
     assert.equal(made.length, 1);
-    const [{at, cells, samples}] = bodies.placed();
+    const [{at, end, arm, cells, samples}] = bodies.placed();
     assert.deepEqual([cells, samples], [2, 128]);
     [1, 2, 50 - i].forEach((v, a) => assert.ok(Math.abs(at[a] - v) < .02, `${at}`));
+    // Its farthest drawn point, turned with it about its centre.
+    const reach = new THREE.Vector3(...arm).applyAxisAngle(new THREE.Vector3(1, 0, 0), .3 * i).add(new THREE.Vector3(...at));
+    assert.ok(Math.hypot(...arm) > .9 && reach.distanceTo(new THREE.Vector3(...end)) < 5e-4, `${end}`);
     // A rest point: p + R (x - c0).
     const rest = v => new THREE.Vector3(...affine.slice(0, 3).map(r => r[0] * v[0] + r[1] * v[1] + r[2] * v[2] + r[3]));
     const want = rest([20, 22, 33]).sub(rest([20, 20.5, 32])).applyAxisAngle(new THREE.Vector3(1, 0, 0), .3 * i).add(new THREE.Vector3(1, 2, 50 - i));
