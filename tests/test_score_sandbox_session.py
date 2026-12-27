@@ -355,11 +355,36 @@ def test_the_estimated_band_can_be_moved_or_left_out_at_a_recorded_pose():
     tool = state.instruments[0]
     vein, band = ('Vein', 'shaft'), ('Vein (estimated band)', 'shaft')
     recorded = S.solid_contacts(state, tool)
-    unmoved = S.shifted_band(state, tool, 13, [0., 0., 0.])
-    assert unmoved[band] == pytest.approx(recorded[vein], abs=1e-9) and vein not in unmoved       # not moved: the same contact
-    assert S.shifted_band(state, tool, 13, [-.5, 0., 0.])[band][0] == pytest.approx(recorded[vein][0] - .5, abs=.02)
-    assert not {vein, band} & set(S.shifted_band(state, tool, 13, None))
-    assert S.checked(unmoved)['independent'] and len(S.shifted_band(state, tool, 13, [9., 0., 0.])) == len(recorded) - 1
+    got = S.shifted_band(state, tool, 13, {'still': [0., 0., 0.], 'nearer': [-.5, 0., 0.], 'away': [9., 0., 0.], 'absent': None})
+    assert got['still'][band] == pytest.approx(recorded[vein], abs=1e-9) and vein not in got['still']       # not moved: the same contact
+    assert got['nearer'][band][0] == pytest.approx(recorded[vein][0] - .5, abs=.02)
+    assert not {vein, band} & set(got['absent']) and got['away'] == got['absent'] and len(got['away']) == len(recorded) - 1
+    assert S.checked(got['still'])['independent']
+
+
+def test_a_line_is_measured_inside_the_estimated_vein_wherever_it_is_moved():
+    labels = np.zeros((11, 11, 40), np.uint16)
+    labels[5, 5, 9], labels[4:7, 5, 18:20] = 12, 13
+    a, _ = build(labels, {'M': ([5., 5., 9.], [(5, 5, 9)])})
+    line = lambda shift, top=(5., 5., 30.): S.through(a, 13, top, [5., 5., 9.], np.array(shift))  # noqa: E731
+    assert line([0., 0., 0.]) == pytest.approx(2.) and line([1., 0., .3]) == pytest.approx(2.) and line([2., 0., 0.]) == 0.
+    assert line([0., 0., 0.], (15.5, 5., 30.)) == 0. and line([4.5, 0., 0.], (15.5, 5., 30.)) == pytest.approx(2. * math.hypot(1., .5))       # aslant, half a mm a mm
+
+
+def test_the_first_stop_of_a_feed_is_named_with_all_that_stopped_it_then():
+    vein, bone, far = ('Vein', 'shaft'), ('Skull cortical bone', 'shaft'), (.8, [0, 0, 0], .9, [0, 0, 0])
+    on = (.0, [0, 0, 0], .05, [0, 0, 0])
+    soft = {('Cerebral cortex', 'tip'): on}
+    rows = [(10, {vein: far, **soft}), (11, {vein: on, bone: on, **soft}), (12, {vein: on, ('Dura (assumed)', 'handle'): on})]
+    assert S.onsets(rows, 10) == dict(firstStiffTick=11, firstStiff=['shaft on Skull cortical bone', 'shaft on Vein'], laterStiff=[[12, 'handle on Dura (assumed)']], touchedFromTheStart=False)
+    assert S.onsets(rows[1:], 11)['touchedFromTheStart'] and S.onsets(rows[:1], 10)['firstStiffTick'] is None
+
+
+@pytest.mark.parametrize('text', ['0', '-1', 'nan', 'inf'])
+def test_a_stiffness_factor_is_finite_and_above_zero(text, capsys):
+    with pytest.raises(SystemExit):
+        S.main(['trace', 'r', 't', '--case', 'c', '--stiffness', text])
+    assert 'above zero' in capsys.readouterr().err
 
 
 def test_a_ray_meets_a_tool_at_the_same_place_whatever_its_length():
@@ -971,6 +996,22 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     order = tmp_path / 'order.json'
     assert S.main(['stress-order', '--first', f'{trace}:50:100', '--second', f'{whole}:0:50', '--out', str(order)]) == 0
     assert all(r['equalsRecordedState'] for r in json.loads(order.read_text())['results'])
+    with pytest.raises(SystemExit, match='no saved state at tick 90'):          # nothing to reproduce: it had passed
+        S.main(['stress-order', '--first', f'{trace}:50:90', '--second', f'{whole}:0:50', '--out', str(order)])
+    rows = session.replay.replay_once(folder, detail=False, start=(50, session.trace.snapshot(50)[1]), observe=lambda _w, tick, _r: tick >= 60)[0]
+    assert [r['tick'] for r in rows] == list(range(51, 61)) and {r['phase'] for r in rows} == {'cut'}
+    routed = tmp_path / 'routed.json'
+    routed.write_text(json.dumps({**json.loads(case.read_text()), 'routes': {'A': dict(boneCentreRasMm=[8.5, 8.5, 16.], inwardNormal=[0., 0., -1.])}, 'bandLabel': 7, 'bandShiftsRasMm': {'up': [0., 0., 1.]}}))
+    assert S.main(['score', str(folder), str(trace), '--case', str(routed), '--route', 'A', '--out', str(out), '--t0-tick', '20', '--series', '2']) == 0
+    seconds = json.loads(out.read_text())['series']
+    assert [r['tick'] for r in seconds] == [20, 60, 100] and len(seconds[0]['M']['common']['byLattice']) == 8 and seconds[0]['tools'] == {'right': 'cusa'}
+    at = session.state(100)
+    alone = S.visibility(at, session.a.targets['M'], S.views_of(session, session.a.targets['M'], json.loads(routed.read_text())['routes']['A'])['route'], 1., session.ledger)
+    assert all(seconds[2]['M']['route'][k] == alone[k] for k in ('visibleSamples', 'exposedMm2', 'cortexFirst', 'range', 'inSight', 'firstInDisk'))
+    band = tmp_path / 'band.json'
+    assert S.main(['stress-band', str(folder), str(trace), '--case', str(routed), '--ticks', '60', '75', '--out', str(band)]) == 0
+    swept = json.loads(band.read_text())
+    assert swept['poses'] == 16 and not swept['firstFeed'] and swept['trace'] == got['source']['recordingSha256'] and set(swept['variants']) == {'as recorded', 'absent', 'up'}
     table = tmp_path / 'table.json'
     assert S.main(['compare', str(out), str(out), '--out', str(table)]) == 0
     assert {r['verdict'] for r in json.loads(table.read_text())['rows']} == {'NOT MEASURED'}

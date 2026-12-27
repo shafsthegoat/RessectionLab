@@ -5,7 +5,7 @@
   score_sandbox_session.py score RECORDING TRACE --case CASE.json --out SCORE.json [--route A] [--session live.json]
                                  [--t0-tick N] [--moment NAME=TICK|NAME=SECONDSs ...] [--series]
   score_sandbox_session.py compare A.json B.json --out TABLE.json [--repeat-a A2.json ...] [--repeat-b B2.json ...]
-  score_sandbox_session.py stress-band RECORDING TRACE --case CASE.json --ticks FIRST LAST --out OUT.json
+  score_sandbox_session.py stress-band RECORDING TRACE --case CASE.json --score SCORE.json --out OUT.json
   score_sandbox_session.py trace RECORDING TRACE --case CASE.json --stiffness 0.5
   score_sandbox_session.py stress-order --first TRACE:FROM:TO --second TRACE:FROM:TO --out OUT.json
 
@@ -1645,7 +1645,7 @@ def identify(recording, folder, anatomy, ticks, args):
                 got['took'] = sum(int(n) for o in result.get('outcomes', ()) for n in (o.get('removedByLabel') or {}).values())
             return now >= tick
         replay.replay_once(recording, workers=args.workers, detail=False, start=start, observe=observe,
-                           override=f'stiffness-{args.stiffness:g}' if args.stiffness else None)
+                           override=f'stiffness-{args.stiffness!r}' if args.stiffness is not None else None)
         gone = got['before'] & ~got['now']
         slot = np.flatnonzero(gone)
         row, sub_ = np.nonzero(bits_of(gone[slot]))
@@ -1698,11 +1698,11 @@ def trace(args):
         meta, start = old.meta, old.snapshot(old.meta['next'], exact=True)
     else:
         meta, start = dict(schema=TRACE, source=source, instruments=[''], bodies={}, resets=[], every=args.every,
-                           stress={'stiffness': args.stiffness} if args.stiffness else None,
+                           stress={'stiffness': args.stiffness} if args.stiffness is not None else None,
                            targets={k: len(t.key) for k, t in anatomy.targets.items()}), None
     seen = Observer(folder, anatomy, meta, args.every, set(args.at), args.max_seconds)
     _, digest, expected, _ = replay.replay_once(recording, workers=args.workers, detail=False, start=start, observe=seen,
-                                                   override=f'stiffness-{args.stiffness:g}' if args.stiffness else None)
+                                                   override=f'stiffness-{args.stiffness!r}' if args.stiffness is not None else None)
     last = seen.rows[-1]['tick'] if seen.rows else (start[0] if start else 0)
     if meta['resets']:
         last = seen.reset_at
@@ -1711,7 +1711,7 @@ def trace(args):
     seen.finish(last, not seen.stopped)
     identify(recording, folder, anatomy, seen.mixed, args)
     print(json.dumps(dict(({} if seen.stopped else meta['replay']), ticks=last, done=not seen.stopped, seconds=meta['seconds'])))
-    return 0 if seen.stopped or digest == expected or args.stiffness else 1
+    return 0 if seen.stopped or digest == expected or args.stiffness not in (None, 1.) else 1
 
 
 # --- score ------------------------------------------------------------------------------------------------------------------
@@ -2990,6 +2990,8 @@ def controls(a, b, chord, mechanics, band):
                              and not r.get('notComparable') and r['provenance'].get('sceneButStiffnessSha256') == route['provenance'].get('sceneButStiffnessSha256')), None))
         if None in two:
             why.append(f'no valid A and B with the brain {scale:g} times as stiff')
+        elif any('120 s' not in r['moments'] for r in (a, b, *two)):
+            why.append(f'the runs with the brain {scale:g} times as stiff cannot be compared at 120 s')
         else:
             pairs.append((f'brain {scale:g} times as stiff', *two))
     if band is None or band.get('trace') != (a.get('source') or {}).get('recordingSha256') or not band.get('firstFeed'):
@@ -3052,63 +3054,113 @@ def compare(args):
 STRESS = 'a stress test of this model, not evidence about a patient: '
 
 
-def shifted_band(state, tool, band, shift, reach=1.5):
-    """What a posed tool meets with every sample of label ``band`` left out, or moved from rest by ``shift`` (mm) as a rigid whole."""
-    a = state.a
-    found = solid_contacts(state, tool, reach, without=band)
-    if shift is None:
-        return found
-    row, sub = np.nonzero(bits_of(state.mask) & ((a.labels[a.cells] == band) & (state.owner == 0))[:, None])
-    points = a.rest(a.cells[row], sub) + np.asarray(shift, float)
-    middle = tool.gap(tool.local(points))
-    close = middle <= reach + 2 * HALF
-    points, middle = points[close], middle[close]
-    gaps, parts = cube_gaps(tool, points, np.linalg.qr(a.axes)[0])
-    for part in ('tip', 'shaft', 'handle'):
-        here = np.flatnonzero((parts == part) & (gaps <= reach))
-        if len(here):
-            i, j = here[gaps[here].argmin()], here[middle[here].argmin()]
-            found[(a.names[band] + ' (estimated band)', part)] = (float(gaps[i]), points[i].tolist(), float(middle[j]), points[j].tolist())
-    return found
+def shifted_band(state, tool, band, shifts, reach=1.5):
+    """What a posed tool meets, for each of ``shifts``, with every attached sample of label ``band`` moved from rest by it (mm) as a
+    rigid whole, or left out where it is None."""
+    a, out = state.a, {}
+    others = solid_contacts(state, tool, reach, without=band)
+    row, sub = np.nonzero(bits_of(state.mask * ((a.labels[a.cells] == band) & (state.owner == 0))))
+    rest = a.rest(a.cells[row], sub)
+    for name, shift in shifts.items():
+        found = out[name] = dict(others)
+        if shift is None:
+            continue
+        points = rest + np.asarray(shift, float)
+        middle = tool.gap(tool.local(points))
+        close = middle <= reach + 2 * HALF
+        points, middle = points[close], middle[close]
+        gaps, parts = cube_gaps(tool, points, np.linalg.qr(a.axes)[0])
+        for part in ('tip', 'shaft', 'handle'):
+            here = np.flatnonzero((parts == part) & (gaps <= reach))
+            if len(here):
+                i, j = here[gaps[here].argmin()], here[middle[here].argmin()]
+                found[(a.names[band] + ' (estimated band)', part)] = (float(gaps[i]), points[i].tolist(), float(middle[j]), points[j].tolist())
+    return out
+
+
+def through(a, label, start, end, shift):
+    """Millimetres of the straight line ``start`` to ``end`` inside the imaged cells of ``label`` moved by ``shift``."""
+    p, q = ((np.asarray(x, float) - shift) @ a.inverse[:3, :3].T + a.inverse[:3, 3] for x in (start, end))
+    cuts = [np.zeros(1), np.ones(1)]
+    for k in range(3):
+        if abs(q[k] - p[k]) > 1e-12:
+            planes = np.arange(math.ceil(min(p[k], q[k]) - .5), math.floor(max(p[k], q[k]) + .5) + 1) + .5
+            cuts.append((planes - p[k]) / (q[k] - p[k]))
+    cuts = np.unique(np.clip(np.concatenate(cuts), 0., 1.))
+    cell = np.rint(p + ((cuts[1:] + cuts[:-1]) / 2)[:, None] * (q - p)).astype(int)
+    inside = ((cell >= 0) & (cell < np.array(a.shape))).all(1)
+    slot = np.where(inside, a.slot[np.where(inside, np.clip(cell, 0, np.array(a.shape) - 1) @ a.strides, 0)], -1)
+    return float((np.diff(cuts) * ((slot >= 0) & (a.labels[a.cells[slot]] == label))).sum() * np.linalg.norm(np.subtract(end, start)))
+
+
+def onsets(rows, first_tick):
+    """From (tick, what the tool meets) at every pose of a feed: when each stiff thing was first touched, and with what else."""
+    seen = {}
+    for tick, found in rows:
+        for r in checked(found)['touching']:
+            seen.setdefault((r['what'], r['part']), tick)
+    stiff = sorted((tick, f'{part} on {what}') for (what, part), tick in seen.items() if not any(s in what.lower() for s in ('cortex', 'white', 'gray', 'grey', 'tumour', 'cerebellum', 'brainstem')))
+    first = stiff[0][0] if stiff else None
+    return dict(firstStiffTick=first, firstStiff=[what for tick, what in stiff if tick == first], laterStiff=[[tick, what] for tick, what in stiff if tick != first],
+                touchedFromTheStart=first == first_tick if stiff else None)
 
 
 def stress_band(args):
-    """The estimated vessel band moved or left out, everything else as recorded: what the recorded poses would then meet."""
+    """The estimated vessel band moved or left out, everything else as recorded: what the poses of a feed would then meet, tick
+    by tick, one state at a time."""
     case = json.loads(Path(args.case).read_text())
     session = Session(args.recording, args.trace, case)
-    a, c = session.a, session.trace.columns
-    band = int(case.get('bandLabel', 13))
-    first, last = args.ticks
-    ticks = sorted(set(range(first, last + 1, args.step)) | {last})
-    out = dict(schema='resectionlab.stress-band.v1', what=STRESS + 'the labelled vein is an estimate; it is moved as a rigid whole at the recorded poses and nothing is simulated again',
-               ticks=[first, last], step=args.step, variants={})
-    hand = 0 if args.hand == 'left' else 1
-    states = [session.state(t) for t in ticks]
-    for name, shift in {'as recorded': [0., 0., 0.], 'absent': None, **{k: v for k, v in case['bandShiftsRasMm'].items() if v is not None}}.items():
-        rows = []
-        for tick, state in zip(ticks, states):
-            tool = next((t for t in state.instruments if t.slot == ('left', 'right')[hand]), None)
-            if tool is None:
-                continue
-            found = shifted_band(state, tool, band, shift)
-            rows.append((tick, found))
-        hits = lambda want: next(((t, k, v) for t, f in rows for k, v in sorted(f.items(), key=lambda x: x[1][0])  # noqa: E731
-                                  if v[2] <= TOUCH_MM and want(k[0])), None)
-        stiff = lambda w: not any(s in w.lower() for s in ('cortex', 'white', 'gray', 'grey', 'tumour', 'cerebellum', 'brainstem'))  # noqa: E731
-        one = hits(stiff)
-        closest = min(((v[2], t, k[1]) for t, f in rows for k, v in f.items() if 'estimated band' in k[0]), default=None)
-        out['variants'][name] = dict(shiftRasMm=shift, firstStiffContact=dict(tick=one[0], what=one[1][0], part=one[1][1], centreGapMm=one[2][2]) if one else None,
-                                     bandClosestCentreGapMm=closest[0] if closest else None, bandClosestTick=closest[1] if closest else None, bandClosestPart=closest[2] if closest else None,
-                                     atLastPose=checked(rows[-1][1])['independent'][:6] if rows else None)
-    out['limit'] = 'only poses the tool took are scored: nothing is said about how far it would have gone'
+    a, band, reach = session.a, int(case.get('bandLabel', 13)), 1.5
+    feed_, side, target, route, own = None, args.hand, None, None, session.trace.meta['source']['recordingSha256']
+    if args.score:
+        parent = json.loads(Path(args.score).read_text())
+        if parent['source']['recordingSha256'] != own:
+            raise SystemExit(f'{args.score} is the score of another recording')
+        windows = sorted((w['seconds'][0], name) for name, w in case.get('windowsActiveSeconds', {}).items() if w.get('feeds'))
+        feed_ = (parent.get('windows') or {}).get(windows[0][1], {}).get('firstFeed') if windows else None
+        if feed_ is None:
+            raise SystemExit(f'{args.score} has no first feed')
+        side, target, route = feed_['hand'], a.targets[case['windowsActiveSeconds'][windows[0][1]]['target']], case['routes'][parent['route']]
+    first, last = feed_['ticks'] if feed_ else args.ticks or (None, None)
+    if first is None:
+        raise SystemExit('name the score whose first feed is meant, or --ticks FIRST LAST')
+    shifts = {'as recorded': [0., 0., 0.], 'absent': None, **{k: v for k, v in case['bandShiftsRasMm'].items() if v is not None}}
+    rows, places = {k: [] for k in shifts}, []
+    start = np.asarray(route['boneCentreRasMm'], float) if route else None
+
+    def see(state):
+        tool = next((t for t in state.instruments if t.slot == side), None)
+        if tool is None:
+            return
+        for name, found in shifted_band(state, tool, band, shifts, reach).items():
+            rows[name].append((state.tick, found))
+        if route:
+            line, d = unit(target.point - start), tool.position - target.point
+            places.append((state.tick, float(d @ line), float(np.linalg.norm(d - (d @ line) * line)), float(np.degrees(np.arccos(np.clip(tool.turn[:, 2] @ line, -1, 1))))))
+    session.walk(range(first, last + 1), see)
+    out = dict(schema='resectionlab.stress-band.v2', trace=own, route=parent['route'] if feed_ else None, firstFeed=feed_ is not None and len(rows['absent']) == last - first + 1,
+               what=STRESS + 'the labelled vein is an estimate; it is moved as a rigid whole at the recorded poses and nothing is simulated again', ticks=[first, last], hand=side,
+               poses=len(rows['absent']), nearestSearchedMm=reach, variants={},
+               limit='only poses the tool took are scored: nothing is said about how far it would have gone; the dynamic effect is UNKNOWN')
+    at = {tick: dict(alongLineMm=along, asideMm=aside, axisOffDeg=off) for tick, along, aside, off in places}
+    for name, shift in shifts.items():
+        got = onsets(rows[name], first)
+        near = min(((v[2], tick, k[1]) for tick, f in rows[name] for k, v in f.items() if 'estimated band' in k[0]), default=None)
+        out['variants'][name] = dict(shiftRasMm=shift, straightLineInsideBandMm=(0. if shift is None else through(a, band, start, target.point, np.asarray(shift, float))) if route else None, **got,
+                                     placeAtFirstStiff=at.get(got['firstStiffTick']), bandClosestCentreGapMm=near[0] if near else None, bandClosestTick=near[1] if near else None, bandClosestPart=near[2] if near else None,
+                                     **({} if near or shift is None else {'bandFartherThanMm': reach}), atLastPose=checked(rows[name][-1][1])['independent'] if rows[name] else None)
+    base = out['variants']['as recorded']
+    for v in out['variants'].values():
+        v['sameFirstStiffAsRecorded'] = (v['firstStiffTick'], v['firstStiff']) == (base['firstStiffTick'], base['firstStiff'])
     write(args.out, out)
     for k, v in out['variants'].items():
-        print(k, v['firstStiffContact'], v['bandClosestCentreGapMm'])
+        print(k, v['firstStiffTick'], v['firstStiff'], v['bandClosestCentreGapMm'])
     return 0
 
 
 def stress_order(args):
-    """The same short manoeuvre of two sessions, each from its own saved state, second first and then first second."""
+    """The same short manoeuvre of two sessions, each from its own saved state, second first and then first second: whether the
+    engine reproduces it in either order, and nothing more. No repeat of a comparison: no one acts anew."""
     import native_tick_trace as replay
     runs_, out = {}, dict(schema='resectionlab.stress-order.v1', order=['second', 'first', 'first', 'second'], what=STRESS +
                           'the recorded commands driven again, open loop. It shows whether the order of running changes the engine, not whether '
@@ -3119,6 +3171,7 @@ def stress_order(args):
         runs_[name] = (t, *t.snapshot(int(begin)), int(end))
         if runs_[name][1] != int(begin):
             raise SystemExit(f'{folder} has no saved state at tick {begin}; the nearest before it is {runs_[name][1]}')
+        t.snapshot(int(end), exact=True)        # without the recorded end there is nothing to reproduce
     out['results'] = []
     for name in out['order']:
         t, begin, data, end = runs_[name]
@@ -3128,14 +3181,20 @@ def stress_order(args):
             got.update(tick=now, state=world.snapshot() if now >= end else None)
             return now >= end
         replay.replay_once(t.meta['source']['recording'], detail=False, start=(begin, data), observe=observe)
-        saved = Path(t.folder) / 'states' / f'{end:06d}.z'
         digest = hashlib.sha256(got['state']).hexdigest()
         out['results'].append(dict(session=name, trace=str(t.folder), ticks=[begin, got['tick']], startSha256=hashlib.sha256(data).hexdigest(), endSha256=digest,
-                                   equalsRecordedState=digest == hashlib.sha256(zlib.decompress(saved.read_bytes())).hexdigest() if saved.exists() else None))
+                                   equalsRecordedState=digest == hashlib.sha256(t.snapshot(end, exact=True)[1]).hexdigest()))
     out['sameInEveryOrder'] = all(len({r['endSha256'] for r in out['results'] if r['session'] == n}) == 1 for n in runs_)
     write(args.out, out)
     print(json.dumps(out['results'], indent=1), out['sameInEveryOrder'])
-    return 0 if out['sameInEveryOrder'] and all(r['equalsRecordedState'] is not False for r in out['results']) else 1
+    return 0 if out['sameInEveryOrder'] and all(r['equalsRecordedState'] for r in out['results']) else 1
+
+
+def factor(text):
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError('a stiffness factor is a finite number above zero')
+    return value
 
 
 def main(argv=None):
@@ -3149,7 +3208,7 @@ def main(argv=None):
         return q
     q = common('trace', trace)
     q.add_argument('--every', type=int, default=40); q.add_argument('--at', type=int, nargs='*', default=[]); q.add_argument('--max-seconds', type=float, default=420.); q.add_argument('--workers', type=int, default=4)
-    q.add_argument('--stiffness', type=float, help='stress test: scale the brain stiffness and drive the recorded commands again')
+    q.add_argument('--stiffness', type=factor, help='stress test: scale the brain stiffness and drive the recorded commands again')
     q = common('score', score)
     q.add_argument('--out', required=True); q.add_argument('--route'); q.add_argument('--session'); q.add_argument('--t0-tick', type=int)
     q.add_argument('--t0-review', metavar='JSON', help='{episodeId, t0Tick, frameSha256, reviewer}: the reviewed frame that shows t0')
@@ -3157,7 +3216,8 @@ def main(argv=None):
     q.add_argument('--equal-total', type=float, metavar='SECONDS', help='also score the state at this active second of the session: the earlier t0 + 300 s of the two routes')
     q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', type=int, nargs='?', const=0, metavar='SECONDS', help='every whole active second after t0, 300 of them or this many'); q.add_argument('--quick', action='store_true')
     q = common('stress-band', stress_band)
-    q.add_argument('--ticks', type=int, nargs=2, required=True); q.add_argument('--step', type=int, default=10); q.add_argument('--hand', default='right'); q.add_argument('--out', required=True)
+    q.add_argument('--score', help='the score of this recording: its first feed is taken, as the protocol asks'); q.add_argument('--ticks', type=int, nargs=2, help='or any poses: then it is no control')
+    q.add_argument('--hand', default='right', choices=('left', 'right')); q.add_argument('--out', required=True)
     q = s.add_parser('stress-order')
     q.add_argument('--first', required=True); q.add_argument('--second', required=True); q.add_argument('--out', required=True)
     q.set_defaults(handler=stress_order)

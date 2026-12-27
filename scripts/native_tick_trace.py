@@ -51,7 +51,7 @@ pressure over the nodes supporting the recorded surface (1 or 3), including resu
 ``atomic-4`` to ``atomic-7`` declare failure policy 4, 5, 6 or 7 on the recorded start (any tick);
 ``coupling-2`` (S16) the brain-dura coupling with failure policy 3.
 Use coupling-{1,2,3}-atomic-5 for each interface under failure policy 5. ``stiffness-0.5`` (any factor; for
-``score_sandbox_session.py trace --stiffness``) scales the brain region's Young's moduli as ``modulusScale`` does, from a
+``score_sandbox_session.py trace --stiffness``) scales the brain region's Young's moduli and no other declaration, from a
 zero-tick start: a stress test of the model under the recorded commands.
 Each override also runs with a different worker count,
 opposite task order and mid-session restore. Only these runs consult or write expected-LAW.json. All other archives
@@ -454,11 +454,9 @@ def override_start(original, inputs, meta, override):
         index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
         if override.startswith('stiffness-'):
             scale = float(override.split('-', 1)[1])
-            old = dict(zip(regions[index]['labels'], regions[index]['youngPa']))
+            if not (math.isfinite(scale) and scale > 0):
+                raise ValueError('a stiffness factor is a finite number above zero')
             regions[index] = {**regions[index], 'youngPa': [scale * value for value in regions[index]['youngPa']]}
-            for row in inputs[2]:   # a wedge resistance taken from the modulus moves with it (physics_world.cutting numbers)
-                if row['id'] in old and math.isclose(row.get('wedgeResistanceMPa', 0.), old[row['id']] * 1e-6, rel_tol=1e-9):
-                    row['wedgeResistanceMPa'] *= scale
         else:
             regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
         scene = native.Scene(*inputs)
@@ -505,9 +503,9 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                 metadata=None, contact_history=None, start=None, observe=None):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive).
 
-    ``start`` is ``(tick, snapshot)`` of this recording to begin from in place of its baseline. ``observe(world, tick,
-    result)`` is called before the first tick (``result`` None) and after each; it may read the world and never change
-    it, and a true return ends the replay there."""
+    ``start`` is ``(tick, snapshot)`` of this recording to begin from in place of its baseline. ``observe(world, tick, result)`` is called before the first tick (``result`` None) and
+    after each; it may read the world and set its diagnostic journal's limit, and changes no state. A true return ends the
+    replay there, with that tick's row."""
     import pickle
     import time
     from resectionlab import physics_world
@@ -558,6 +556,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
     ticks, stopped, full, last_goal, first = [], False, True, None, 0
     if start is not None:
         first, world = int(start[0]), fresh(start[1])
+        last_goal = max((r for r, given in by_revision.items() if r < first and any(c['command'] == 'setGoal' for _, c in given)), default=None)
     ended = observe is not None and observe(world, first, None)
     for revision in range(first, first if ended else int(meta['revision']) + 1):
         for seq, command in by_revision.get(revision, ()):
@@ -590,8 +589,7 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             previous_masks = dict(zip(*world.grid.edited()))
         result, ms = world.tick_timed(publication, revision + 1, full)
         publication.take()
-        if observe is not None and observe(world, revision + 1, result):
-            break
+        done = observe is not None and observe(world, revision + 1, result)
         full = False
         # The phase: ``cut`` while the session drives a tool (a goal applied within the last second), else ``idle``.
         if any(command['command'] == 'setGoal' for _, command in by_revision.get(revision, ())):
@@ -668,6 +666,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                     row['bodies'] = bodies
                     row['rigidStalls'] = world.rigid.contacts()['stalls']
         ticks.append(row)
+        if done:
+            break
     return ticks, world.digest(), meta['finalDigest'], world.snapshot()
 
 
