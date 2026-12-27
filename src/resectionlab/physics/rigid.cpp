@@ -1199,12 +1199,31 @@ void Rigid::collide(double remaining) {
                 // against can otherwise shrink its steps without end just above the skin.
                 const bool tool = other >= TOOL_OBSTACLE;
                 const double band = tool ? TOOL_BAND : skin;
-                auto visit = [&](Gap g) {
+                // Against a static obstacle an advance shorter than MIN_STEP is contact: a body rotating against
+                // it can otherwise shrink its conservative steps without end just above the band.
+                const auto stalls = [&](const Gap& g, double closing) {
+                    return !dynamic(b) && closing+angular > 0 && g.distance/(closing+angular) < MIN_STEP;
+                };
+                // The advance one shape pair of this obstacle leaves the pass. One that provably cannot shorten it
+                // changes nothing, so the pair that limited the last iteration is asked first.
+                double held = remaining;
+                const auto hold = [&](const Gap& g) {
+                    const double closing = -dot(dv,g.normal), speed = closing+angular;
+                    if (g.distance > band && !stalls(g,closing)) return speed > 0. ? g.distance/speed : remaining;
+                    return angular > 0. ? .005/(angular+std::max(0.,closing)) : remaining;
+                };
+                auto& last = limits_[{id,other}];
+                const bool bounded = !allPairs_ && !dynamic(b) && !b.plane;
+                if (bounded && last.first < a.parts.size() && last.second < b.parts.size())
+                    held = std::min(held,hold(separation(posed_part(a.parts[last.first],a.pose),posed_part(b.parts[last.second],b.pose))));
+                auto visit = [&](Gap g, std::size_t mine = 0, std::size_t theirs = 0) {
                     ++work_.pairTests;
                     const double closing = -dot(dv,g.normal);
-                    // Against a static obstacle an advance shorter than MIN_STEP is contact: a body rotating against
-                    // it can otherwise shrink its conservative steps without end just above the band.
-                    const bool stall = !dynamic(b) && closing+angular > 0 && g.distance/(closing+angular) < MIN_STEP;
+                    const bool stall = stalls(g,closing);
+                    if (const double h = bounded ? hold(g) : remaining; h < held) {
+                        held = h;
+                        last = {mine,theirs};
+                    }
                     if (g.distance > band && !stall) {
                         if (closing+angular > 0 && g.distance/(closing+angular) < remaining) {
                             step = std::min(step,g.distance/(closing+angular));
@@ -1276,9 +1295,11 @@ void Rigid::collide(double remaining) {
                 };
                 // A shape pair whose gap provably exceeds the contact band, the stall test and the advance this pass
                 // can still make changes nothing: skip it (the bound is checked with a margin far above roundoff).
-                const double cull = std::max(band, (norm(dv)+angular)*std::max(remaining, MIN_STEP)) + 1e-9;
+                const double fastest = norm(dv)+angular;
                 for (const auto& part : a.parts) {
                     const auto x = posed_part(part,a.pose);
+                    const std::size_t mine = &part-a.parts.data();
+                    const double cull = std::max(band, fastest*std::max(held, MIN_STEP)) + 1e-9;
                     if (b.plane) {
                         const auto n = *b.plane;
                         const auto p = support(x,-1.*n,0.);
@@ -1318,7 +1339,7 @@ void Rigid::collide(double remaining) {
                         for (const auto k : near.cells) {
                             const auto& y = b.parts[k];
                             if (!tool && face_gap_bound(x,y) > cull) { ++work_.culled; continue; }
-                            visit(separation(x,tool ? posed_part(y,b.pose) : y));
+                            visit(separation(x,tool ? posed_part(y,b.pose) : y),mine,k);
                         }
                     } else if (!other && !allPairs_ && x.kind == SolidKind::Box && cull < margin*.5) {
                         // A tissue piece in its cavity: the same neighbourhood, by the boxes' own bound.
@@ -1340,7 +1361,7 @@ void Rigid::collide(double remaining) {
                         for (const auto k : near.cells) {
                             const auto posed = posed_part(b.parts[k],b.pose);
                             if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
-                            visit(separation(x,posed));
+                            visit(separation(x,posed),mine,k);
                         }
                     } else for (const auto& y : b.parts) {
                         const auto posed = posed_part(y,b.pose);
@@ -1350,7 +1371,7 @@ void Rigid::collide(double remaining) {
                             continue;
                         }
                         if ((revision_ >= 5 || x.kind == SolidKind::Box) && face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
-                        visit(separation(x,posed));
+                        visit(separation(x,posed),mine,static_cast<std::size_t>(&y-b.parts.data()));
                     }
                 }
             };

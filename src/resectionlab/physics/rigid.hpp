@@ -216,6 +216,7 @@ private:
     };
     // Within a tick only. Keys in tool order for this same pair of assemblies.
     std::map<std::pair<std::uint32_t,std::size_t>, std::vector<Neighbours>> toolNeighbours_;
+    std::map<std::pair<std::uint32_t,std::uint32_t>, std::pair<std::size_t,std::size_t>> limits_;   // the shape pair that last limited two bodies (derived: any pair serves)
     struct GridCover {
         bool valid = false;
         std::uint64_t revision = 0;
