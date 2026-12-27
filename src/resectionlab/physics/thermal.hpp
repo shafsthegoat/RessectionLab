@@ -66,6 +66,7 @@ struct Thermal {
     bool mapHeat = false;
     bool scanFaces = false;
     bool mapRows = false;
+    bool refitDeposits = false;
     std::uint64_t gridRevision = 0;
     // Derived publication record (not state): the rows last written, ascending by cell.
     struct PublishedHeat { std::int64_t cell; double row[3]; };

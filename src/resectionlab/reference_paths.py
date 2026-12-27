@@ -71,6 +71,8 @@ carried (``fluidSteadyRevision`` 0); the pressure solve starts without the carri
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
 ``cutting-map-rows`` walks the ordered heat map at every compact diffusion pass. The direct lookup
 table retains references to the same map rows until the next box fit or archive restore.
+``cutting-refit-deposits`` refits the entire warm inventory on any new wall deposit
+and computes the dry cooling factor separately at each cell.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
 ``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
