@@ -718,7 +718,7 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
                      'sectionsMatch': ok, 'differing': differing, 'extra': extra})
     import os
     report = {'schema': 'resectionlab.native-replay.v1', **metadata, 'recording': str(recording), 'workers': workers,
-              'permute': permute, 'restoreAt': restore_at, 'repeat': len(runs), 'loadAverage': os.getloadavg(),
+              'permute': permute, 'restoreAt': restore_at, 'repeat': len(runs), 'loadAverage': os.getloadavg() if hasattr(os, 'getloadavg') else None,
               'build': build, 'recordedDigest': recorded, 'expectedDigest': digest_expected, 'expectedSource': source,
               'digests': [r['digest'] for r in runs],
               # Every section the expectation holds is reproduced; families it lacks (an optional family added since,

@@ -7,8 +7,14 @@ leave the interpreter. No samples or geometry enter the wire response.
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 import json
+import os
 import sys
-from time import monotonic_ns
+
+if os.name == "nt":
+    # Python 3.12's monotonic clock steps in 15.6 ms on Windows: a shorter stage would read as zero.
+    from time import perf_counter_ns as monotonic_ns
+else:
+    from time import monotonic_ns
 
 
 PREFIX = 'RESSECTIONLAB_REHEARSAL_TIMING '

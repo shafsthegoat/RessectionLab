@@ -333,8 +333,8 @@ test('sibling Sandbox worlds are found through their receipts beside the open st
   make('ptnt2-intact',{kind:'intact'},['intact-start.ressectionlab']);
   make('ptnt1-other-plan',{kind:'intact',configurationDigest:'sha256:d'},['intact-start.ressectionlab']);
   const found=await findWorlds(join(root,'ptnt1-corridor','cusa-standoff.ressectionlab'));
-  assert.equal(found.current,'prepared');assert.deepEqual(found.siblings.map(s=>[s.world,s.path.slice(root.length+1)]),[['intact','ptnt1-intact/intact-start.ressectionlab']]);
-  assert.equal((await findWorlds(join(root,'ptnt1-intact','intact-start.ressectionlab'))).siblings[0].path.endsWith('ptnt1-corridor/cusa-standoff.ressectionlab'),true);
+  assert.equal(found.current,'prepared');assert.deepEqual(found.siblings.map(s=>[s.world,s.path.slice(root.length+1)]),[['intact',join('ptnt1-intact','intact-start.ressectionlab')]]);
+  assert.equal((await findWorlds(join(root,'ptnt1-intact','intact-start.ressectionlab'))).siblings[0].path.endsWith(join('ptnt1-corridor','cusa-standoff.ressectionlab')),true);
   assert.equal(await findWorlds(join(root,'nowhere','x.ressectionlab')).catch(()=>null),null);
 });
 

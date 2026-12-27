@@ -11,13 +11,13 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { Sidecar } = require('./sidecar.cjs');
 
 const repo = path.resolve(__dirname, '../..');
-const python = process.env.RESSECTIONLAB_TEST_PYTHON || path.join(repo, '.venv/bin/python');
+const python = process.env.RESSECTIONLAB_TEST_PYTHON || require('./python.cjs').python;
 
 async function exercise(hidden) {
   const transferDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rehearsal-timing-test-'));
   const argumentCount = process.argv.length;
   if (hidden) process.argv.push('--automation-hidden');
-  const sidecar = new Sidecar({ python, cwd: repo, sourcePath: path.join(repo, 'src'), transferDir,
+  const sidecar = new Sidecar({ python, cwd: repo, sourcePath: require('./python.cjs').sourcePath, transferDir,
     runDir: path.join(transferDir, 'runs') });
   const traces = [];
   sidecar.on('rehearsalTiming', row => traces.push(row));

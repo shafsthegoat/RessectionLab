@@ -35,7 +35,7 @@ test('packaged default needs no app.asar catalog; native selection persists cano
   const rows=await f.selection.list();assert.equal(rows.length,12);assert.equal(rows.filter(row=>row.sourceLocation).length,6);
   const saved=JSON.parse(await fs.readFile(f.selection.record,'utf8'));assert.equal(saved.root,f.root);assert.equal(saved.schema,'case-library-selection-v1');
   assert.deepEqual(saved.catalogIds,rows.map(row=>row.id).sort());
-  assert.equal((await fs.stat(f.selection.record)).mode&0o777,0o600);
+  if(process.platform!=='win32')assert.equal((await fs.stat(f.selection.record)).mode&0o777,0o600);   // Windows keeps no such mode bits
   const fresh=new CaseLibrarySelection(f.options);assert.deepEqual(await fresh.restore(),{folder:f.root});assert.deepEqual(await fresh.list(),rows);
   await assert.rejects(()=>fresh.resolve(f.root),/current library/);assert.equal(opened.length,0);
   const entry=JSON.parse(f.catalog).entries[0],bundle=path.join(f.root,entry.bundle);await fs.mkdir(path.dirname(bundle),{recursive:true});await fs.writeFile(bundle,'tiny wrong bundle');

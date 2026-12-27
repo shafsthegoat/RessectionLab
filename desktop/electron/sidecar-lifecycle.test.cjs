@@ -21,8 +21,10 @@ test('stop waits for actual child exit even when shutdown and SIGTERM are ignore
     assert.equal(engine.stopping, true);
     await assert.rejects(engine.request('ping'), /not running/);
     await Promise.all([stopping,engine.stop()]);
-    assert.equal(child.signalCode, 'SIGKILL');
-    assert.ok(performance.now()-began >= 2900);
+    // Windows cannot ask a process to stop: the SIGTERM at 1.5 s already ends it, whatever it ignores.
+    const [signal, waited] = process.platform === 'win32' ? ['SIGTERM', 1400] : ['SIGKILL', 2900];
+    assert.equal(child.signalCode, signal);
+    assert.ok(performance.now()-began >= waited);
     await assert.rejects(fs.stat(transferDir), {code:'ENOENT'});
   } finally {
     if (child.exitCode === null && child.signalCode === null) {child.kill('SIGKILL');await once(child,'exit');}
