@@ -202,7 +202,8 @@ async function opening(h, spec) {
   };
   /** Draw the tip along `path`, watching the drawn tool. With `ride` the path lies below the bone: the tip is let up while the card names bone or something
    * stiff at `lightN` or more. A tool that stands still for 2.5 s is eased back with S and drawn on, three times, as a hand would;
-   * with `sink` (the craniotome, whose foot has met the underside of the bone) it goes on that many mm deeper instead, five times. */
+   * with `sink` (the craniotome, whose foot has met the underside of the bone) it goes on that many mm deeper instead, or higher where the card names
+   * a vessel or dura, eight times. */
   const follow = async (slot, path, {ride = false, sink = 0, lightN = 4, tolMm = .5, limitMs = 30000} = {}) => {
     const hold = holding(), t0 = Date.now(), trace = [], cam = await camera(), name = slot[0].toUpperCase() + slot.slice(1);
     const axis = shaft((await pose(slot)).quaternion), flat = v => sub3(v, mul3(axis, dot3(v, axis)));
@@ -224,9 +225,9 @@ async function opening(h, spec) {
         if (Date.now() - t0 > limitMs) { reason = 'time'; break; }
         if (done > best + .3) { best = done; since = Date.now(); }
         else if (Date.now() - since > 2500) {
-          if (eased === (sink ? 5 : 3)) { reason = 'stands still'; break; }
+          if (eased === (sink ? 8 : 3)) { reason = 'stands still'; break; }
           eased++; since = Date.now();
-          if (sink) lower += sink; else { await hold(['KeyS']); await sleep(250); await hold([]); continue; }
+          if (sink) lower += /vein|artery|vessel|dura/i.test(said) ? -sink : sink; else { await hold(['KeyS']); await sleep(250); await hold([]); continue; }
         }
         const at = Math.min(legs[i].mm + 1.5, gone() + 1.5), aim = sub3(add3(mul3(legs[i].along, at), mul3(axis, at * legs[i].rise + lower)), from);
         if (ride && /stiff|Skull|bone/.test(said) && newtons(said) >= lightN) { bone++; const side = flat(aim); await heading(hold, cam, axis, sub3(side, mul3(axis, norm3(side)))); }
