@@ -21,7 +21,8 @@ import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
 import {cachedSurface,retainSurface} from './surfaceCache';
 import type {SurfaceDiagnostics} from './surfacePolicy';
 import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,SurgicalWetting} from "./surgicalFieldOptics";
-import {ReleasedInstruments} from "./releasedInstruments";
+import {InstrumentsInField,leftRows,releasedRows} from "./releasedInstruments";
+import {prepareInstruments} from "./operativeInstrument";
 import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
 import {OperativeScenarioScene} from './operativeScenarioScene';
@@ -267,7 +268,8 @@ export function interactionOnlyChange(previous:SurgicalInteraction|null,next:Sur
 }
 type PosePacket={loopId:string;quantum:number;stateId:string;caseHash?:string;sceneId?:string;persistentEpisode?:true;
   pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[];geometryRevision?:number;
-  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean}>};
+  slots:Record<string,{instrument?:string;position:number[];quaternion:number[];active?:boolean;inserted?:boolean;jawOpeningMm?:number;driven?:boolean}>;
+  left?:SurgicalView['leftInstruments']};
 export class VolumeRenderer {
   readonly bounds: Bounds3;
   private readonly sourceClipBounds: Bounds3;
@@ -450,7 +452,8 @@ export class VolumeRenderer {
   /** POSE stream adapter (contracts STATE-STREAM.md R1): an accepted quantum's instrument poses, delivered outside
    * React, are drawn on the next refresh over the installed (possibly older) tissue state of the same scene, and
    * kept over older full states until a full state of that id arrives or the loop ends. */
-  private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
+  private posePacket:{loopId:string;quantum:number;stateId:string;slots:SurgicalView['slots'];left?:SurgicalView['leftInstruments'];
+    persistentEpisode?:true;pollEpisodeFence?:boolean;admittedAt:number}|null=null;
   private readonly onAcceptedPose=(event:Event)=>this.acceptPosePacket((event as CustomEvent).detail);
   private readonly onLiveEnd=()=>{this.posePacket=null;this.episodeGeometryDemand=null;this.pendingCorticalState=null;this.heldPoses=[];this.settledEpisode=null;};
   // A4 presentation rule (README "Pose and geometry of one tick"): a native POSE declares the newest field revision of its tick; it is installed
@@ -543,10 +546,11 @@ export class VolumeRenderer {
       if(installed.episodeDisplay?.slotGeometryPending?.includes(name))pending.add(name);
       const toolState=exchange?{instrument:pose.instrument!,grip:[],parameters:{}}:base;
       slots[name]={...toolState,position:[...pose.position] as Point3,quaternion:[...pose.quaternion] as [number,number,number,number],
-        active:pose.active??base.active,inserted:pose.inserted??base.inserted};
+        active:pose.active??base.active,inserted:pose.inserted??base.inserted,jawOpeningMm:pose.jawOpeningMm,driven:pose.driven};
     }
-    this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
+    this.posePacket={loopId:packet.loopId,quantum:packet.quantum,stateId:packet.stateId,slots,left:packet.left,persistentEpisode:packet.persistentEpisode,pollEpisodeFence:packet.pollEpisodeFence,admittedAt:performance.now()};
     this.showAcceptedPoses({...interaction,view:{...installed,stateId:packet.stateId,slots}},false,packet.persistentEpisode,pending);
+    this.showLeftInstruments(installed,packet.left);
     const pose=this.posePacket;
     pose.admittedAt=performance.now();
     // A pose is a change of the scene: without a new scene revision the microscope could reuse its previous picture.
@@ -2665,7 +2669,8 @@ export class VolumeRenderer {
   private surgicalFlowSource: SurgicalInteraction['flowDisplay'];
   private surgicalAnimation:{key:string;startedAt:number;speed:number;startSeconds:number;endSeconds:number}|null=null;
   private surgicalAnimationKey:string|null=null;
-  private releasedInstruments?:ReleasedInstruments;
+  private releasedInstruments?:InstrumentsInField;
+  private leftInstruments?:InstrumentsInField;
   private surgicalSlots = new Map<string,{key:string;group:THREE.Group;instrument?:string}>();
   /** What the engine changed in the drawn picture since the last submitted frame (`engineFrameTrace.ts`). */
   private engineTraceState?:EngineFrameTrace;
@@ -2775,7 +2780,7 @@ export class VolumeRenderer {
     // geometry resident while the ghost and recorded tools move by transforms.
     if(!interaction?.view){
       this.surgicalFieldResources?.clear();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
-      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=undefined;
+      disposeObject(this.surgicalGroup);this.surgicalGroup.clear();this.surgicalSlots?.clear();this.releasedInstruments=this.leftInstruments=undefined;
       if(this.panes?.anatomy){
         const data=this.panes.anatomy.dataset;
         for(const key of ['releasedTools','renderedToolSlots','surgicalStateId','removedCells','positionEffects','maxShiftMm','acceptedTools','steerProjection'])delete data[key];
@@ -2794,9 +2799,7 @@ export class VolumeRenderer {
     this.surgicalSlots??=new Map();
     this.displayWork.surgicalUpdates++;
     const view=interaction.preview??interaction.view;
-    const navigationInstrument=view.navigationV1?.instrument;
-    const instrumentFor=(id:string)=>view.catalog.find(tool=>tool.id===id)??
-      (navigationInstrument?.id===id?navigationInstrument:undefined);
+    if(view.nativeWorldV1?.assembliesV1)prepareInstruments(view.nativeWorldV1.assembliesV1);
     if(this.panes?.anatomy){
       this.panes.anatomy.dataset.surgicalStateId=view.stateId;
       if(view.episodeDisplay)this.panes.anatomy.dataset.episodeStale=JSON.stringify(view.episodeDisplay.stale);
@@ -2871,25 +2874,29 @@ export class VolumeRenderer {
     this.clipSurgicalFieldEffects();
     const selectiveCusa=cusaContactModel(view)?.profile.schema===SELECTIVE_CUSA_SCHEMA;
     if(view.releasedInstrumentsV1||this.releasedInstruments){
-      const released=this.releasedInstruments??=new ReleasedInstruments();
-      released.update(this.surgicalGroup,view,disposeObject,selectiveCusa);
+      const released=this.releasedInstruments??=new InstrumentsInField('rigidBody');
+      released.show(this.surgicalGroup,view,releasedRows(view),disposeObject);
       if(this.panes?.anatomy)this.panes.anatomy.dataset.releasedTools=JSON.stringify([...released.drawn].map(([id,{group,slot}])=>
         ({id,instrument:slot.instrument,position:group.position.toArray(),quaternion:group.quaternion.toArray(),revision:view.episodeDisplay?.fieldRevisions.rigidBodies})));
     }
     const override=!interaction.preview&&interaction.practiceHud?this.posePacket:null;
+    this.showLeftInstruments(view,override?.persistentEpisode?override.left:view.leftInstruments);
     const retained=new Set<string>();
     for(const [name,stateSlot] of Object.entries(view.slots)){
       const newest=override?.persistentEpisode?override.slots[name]:null;
       if(!(newest??stateSlot).instrument)continue;
       const old=this.surgicalSlots.get(name);
-      const pending=view.episodeDisplay?.slotGeometryPending?.includes(name)||newest&&newest.instrument!==stateSlot.instrument;
+      // The scene's assembly draws a taken-up instrument at once; without one its geometry is still to come.
+      const pending=!this.instrumentFor(view,(newest??stateSlot).instrument)?.assembly&&
+        (view.episodeDisplay?.slotGeometryPending?.includes(name)||newest&&newest.instrument!==stateSlot.instrument);
       if(pending&&old){
         updateSurgicalToolMesh(old.group,newest??stateSlot);
         old.group.userData.parked=!!view.operativeExposureV1&&!(newest??stateSlot).inserted;
         retained.add(name);
         continue;
       }
-      const recordedSlot=newest?{...stateSlot,position:newest.position,quaternion:newest.quaternion,active:newest.active,inserted:newest.inserted}:stateSlot;
+      const recordedSlot=newest?{...stateSlot,instrument:newest.instrument,position:newest.position,quaternion:newest.quaternion,active:newest.active,
+        inserted:newest.inserted,jawOpeningMm:newest.jawOpeningMm,driven:newest.driven}:stateSlot;
       // Planning guides remain visible through the existing exposure; canonical
       // withdrawn poses still belong to acceptedTools and collision state.
       if((interaction.planningOverlay||interaction.insertedInstrumentsOnly)&&!recordedSlot.inserted)continue;
@@ -2898,7 +2905,7 @@ export class VolumeRenderer {
       if(view.planarBladeManeuver&&name!=='left'&&!recordedSlot.inserted)continue;
       const effective=interaction.effectiveActivation?.[name];
       const slot=typeof effective==='boolean'?{...recordedSlot,active:effective}:recordedSlot;
-      const tool=instrumentFor(slot.instrument);if(!tool)continue;
+      const tool=this.instrumentFor(view,slot.instrument);if(!tool)continue;
       retained.add(name);const key=surgicalToolGeometryKey(tool,slot,false,selectiveCusa);
       if(old?.key===key)updateSurgicalToolMesh(old.group,slot);
       else {
@@ -2929,7 +2936,14 @@ export class VolumeRenderer {
   }
   private instrumentFor(view:SurgicalView,id:string){
     const navigationInstrument=view.navigationV1?.instrument;
-    return view.catalog.find(tool=>tool.id===id)??(navigationInstrument?.id===id?navigationInstrument:undefined);
+    const tool=view.catalog.find(tool=>tool.id===id)??(navigationInstrument?.id===id?navigationInstrument:undefined);
+    const assembly=view.nativeWorldV1?.assembliesV1?.find(row=>row.instrument===id);
+    return tool&&assembly?{...tool,assembly}:tool;
+  }
+  /** An instrument left on its arm in the field: no hand draws it and it is no free body, yet it collides and holds tissue. */
+  private showLeftInstruments(view:SurgicalView,left:SurgicalView['leftInstruments']){
+    if(this.surgicalGroup&&(left?.length||this.leftInstruments))
+      (this.leftInstruments??=new InstrumentsInField('leftInstrument')).show(this.surgicalGroup,view,leftRows(left),disposeObject);
   }
   private positionSurgicalGhost(interaction:SurgicalInteraction){
     const ghost=this.surgicalGhost,gizmo=this.surgicalGizmo;
@@ -3021,7 +3035,7 @@ export class VolumeRenderer {
       const recorded=view.slots[name],effective=interaction.effectiveActivation?.[name];
       if(!recorded)return;
       const slot=typeof effective==='boolean'?{...recorded,active:effective}:recorded,tool=this.instrumentFor(view,slot.instrument);
-      if(persistentEpisode&&pendingGeometry.has(name)){updates.push([entry.group,slot]);continue;}
+      if(persistentEpisode&&pendingGeometry.has(name)&&!tool?.assembly){updates.push([entry.group,slot]);continue;}
       if(!tool)return;
       const key=surgicalToolGeometryKey(tool,slot,false,selectiveCusa);
       if(key!==entry.key){

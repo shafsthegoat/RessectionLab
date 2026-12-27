@@ -80,6 +80,8 @@ assembly's aperture. The body pose is at the centre of mass, so subtract the
 rotated local offset before posing the mesh. A tray exchange has no bearing
 on the released tool. [Motion and Reset tests](../releasedInstruments.test.mjs)
 bound per-tick travel by the incoming speed and the gravity contribution.
+An instrument left on its arm, after G and a change of tool, is no free body: it holds tissue at its place.
+POSE carries its pose, and the same module draws it.
 
 **Bodies.** A rigid body made from cells starts at identity orientation with its centre at the centroid of its
 retained sub-samples, so a rest point x sits at p + R(q)(x − c0). The renderer takes c0 as the equal-weight
