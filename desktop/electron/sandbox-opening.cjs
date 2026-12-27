@@ -282,6 +282,19 @@ async function opening(h, spec) {
       row.effect = await card('Right', 'last effect'); row.depth = await card('Right', 'depth');
       await holdKey('KeyS', 3000);
     });
+    // Two shallow seats either side of the middle, while the bone still stands: the holder's cups take the ridge between them.
+    const seatDir = unit3(add3(cam.right, cam.up));
+    if (wanted('seats')) await step('seats', async row => {
+      row.seats = [];
+      for (const side of [-1, 1]) {
+        const px = pixelOf(await camera(), add3(centre, mul3(seatDir, side * 3))), p = await surfaceAt(Math.round(px.x), Math.round(px.y));
+        if (!row.exchange) row.exchange = await exchangeAt('cranial_drill', p);
+        const bring = await bringTo('right', p);
+        if (!bring.ok) throw Error('Bring stopped: ' + bring.stopped);
+        row.seats.push({p, feed: await feed('right', 4 + (spec.seatDepthMm ?? 2), 6000, true), effect: await card('Right', 'last effect')});
+        await holdKey('KeyS', 2000);
+      }
+    });
     if (last('burr')) return report;
     if (wanted('kerf')) for (let k = 0; k < bone.length; k++) {
       const from = through[k], to = through[(k + 1) % bone.length];
@@ -301,6 +314,35 @@ async function opening(h, spec) {
         if (!row.draw.ok) throw Error('the kerf stopped ' + (row.draw.lengthMm - row.draw.doneMm).toFixed(1) + ' mm short: ' + row.draw.reason);
       });
       if (cut.native?.bodies?.length) report.bodiesAfterKerf = {k, bodies: cut.native.bodies};
+    }
+    if (last('kerf')) return report;
+    if (wanted('pickup')) await step('pickup', async row => {
+      const mid = await at(0, 0);
+      row.exchange = await exchangeAt('bone_flap_holder', mid);
+      row.bring = await bringTo('right', mid);
+      if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      row.rollDeg = await rollTo('right', seatDir) * 180 / Math.PI;   // one cup over each seat
+      row.advance = await feed('right', 4 + (spec.cupDepthMm ?? 1.2), 3000, false);
+      await holdKey('KeyG', 80); await delay(1800);
+      row.afterGrasp = await pose('right');
+      if (!row.afterGrasp?.held) throw Error('the hand card reports no grip');
+      row.before = await native();
+      await holdKey('KeyS', 5000); await delay(1000);
+      row.lifted = await pose('right'); row.after = await native();
+      await still('o-pickup-lifted');
+      await holdKey(Math.cos(spec.hingeDeg * Math.PI / 180) < 0 ? 'ArrowRight' : 'ArrowLeft', 7000);
+      await holdKey('KeyL', 80); await delay(2500);
+      row.letGo = await native();
+    });
+    if (last('pickup')) return report;
+    if (wanted('dura')) {
+      const line = [], [r, turns] = [spec.duraHalfMm, [180, 135, 45]];   // from the free edge's middle to its corner and along the side to the hinge
+      const corners = [await at(r, spec.hingeDeg + turns[0]), await at(r / Math.SQRT1_2, spec.hingeDeg + turns[1]), await at(r / Math.SQRT1_2, spec.hingeDeg + turns[2])];
+      for (let i = 1; i < corners.length; i++) {
+        const n = Math.ceil(norm3(sub3(corners[i], corners[i - 1])) / 1.2);
+        for (let j = i > 1 ? 1 : 0; j <= n; j++) line.push(add3(corners[i - 1], mul3(sub3(corners[i], corners[i - 1]), j / n)));
+      }
+      await openDura(line, await at(r - 1.8, spec.hingeDeg + 180));
     }
     return report;
   };
@@ -343,7 +385,7 @@ async function opening(h, spec) {
   const deg = Math.PI / 180;
   const arc = [];
   const duraOnly = spec.startAt === 'dura';
-  if (spec.tentMm !== undefined && (!(spec.tentMm > 0) || !Number.isFinite(spec.tentMm) ||
+  if (!spec.place && spec.tentMm !== undefined && (!(spec.tentMm > 0) || !Number.isFinite(spec.tentMm) ||
       !spec.duraGripPixel || !(spec.duraPixels?.length >= 2))) throw Error('choose a positive lift, a grip and at least two displayed points');
   if (!spec.tentMm && (duraOnly || spec.duraPixels) && spec.duraPixels?.length !== 2) throw Error('choose two displayed points for the dural draw');
   if (!duraOnly && spec.incisionPixels && spec.incisionPixels.length < 2) throw Error('choose at least two displayed points for the scalp draw');
@@ -473,13 +515,13 @@ async function opening(h, spec) {
       row.reflected = 'NOT MEASURED';
     });
   };
-  const openDura = async () => {
-    const points = spec.duraPixels ? await Promise.all(spec.duraPixels.map(onScreen))
-      : await Promise.all([90, 120].map(a => onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + a) * deg)));
+  const openDura = async (line, lip) => {
+    const points = line ?? (spec.duraPixels ? await Promise.all(spec.duraPixels.map(onScreen))
+      : await Promise.all([90, 120].map(a => onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + a) * deg))));
     if (points.some(p => !p)) throw Error('the dural stroke leaves the displayed surface');
     const [mid, next] = points;
     report.duraLine = points;
-    const edge = spec.tentMm ? await onScreen(spec.duraGripPixel) : null;
+    const edge = lip ?? (spec.tentMm ? await onScreen(spec.duraGripPixel) : null);
     if (spec.tentMm && (!edge || norm3(sub3(edge, mid)) < .1)) throw Error('choose a visible point beside the nick');
     const nick = await step('dura', async row => {
       await takeHand('right');
