@@ -70,6 +70,7 @@ F7 (``fluid-wounds-awake``, ``fluid-no-hold``, ``fluid-cold-start``): any unseal
 carried (``fluidSteadyRevision`` 0); the pressure solve starts without the carried conduit set (``fluidSolveRevision`` 0).
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
+``grasp-rest-search`` looks for the tissue at a grip or a stay's bite in a rest-space ball as wide as the largest displacement.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
 ``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.

@@ -15,6 +15,15 @@
 
 namespace resectionlab::physics {
 
+// A retained sub-sample where it now is (region -1: outside the solve, where the scan has it).
+struct NearSample {
+    std::int64_t cell;
+    int sub, region;
+    Vec3 position;
+};
+// The retained, unowned material within ``radius`` mm of ``centre``, by ascending cell.
+std::vector<NearSample> near_samples(World&, Vec3 centre, double radius);
+
 struct GripPoint {
     std::int64_t cell;
     int sub, region;                 // -1 region: fixed anatomy or a body
