@@ -194,6 +194,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         fineBuckets_ = names.find(",cutting-fine-buckets,") != std::string::npos;
         serialFront_ = names.find(",cutting-serial-front,") != std::string::npos;
         perRowPuncture_ = names.find(",cutting-per-row-puncture,") != std::string::npos;
+        fullBridgeFlood_ = names.find(",bridge-full-flood,") != std::string::npos;
         thermal_.streamHeat = names.find(",cutting-stream-heat,") != std::string::npos ||
                               names.find(",cutting-scan-heat,") != std::string::npos;
         thermal_.mapHeat = names.find(",cutting-map-heat,") != std::string::npos;

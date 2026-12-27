@@ -457,6 +457,32 @@ def test_temperature_dose_irrigation_and_checkpoint():
     assert dry['peakSeconds47'] > 0.
 
 
+def test_bridge_search_matches_full_flood_with_and_without_a_second_path(monkeypatch):
+    import test_physics_gravity as tg
+
+    labels = np.zeros((32, 32, 24), np.uint16)
+    labels[:, :, 11:14] = 2
+    material = dict(id=2, material='bone', densityKgPerM3=1920., **cut.params('bone'))
+    scene = native.Scene(labels, np.eye(4), [material], [], tg.MATERIAL, None, [0., 0., -9.80665])
+
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = native.World(scene)
+        # The two slots leave a narrow neck, yet there are paths round either end.
+        for y in (11., 13.):
+            w.grid.clear_solid(dict(kind='box', centre=[16., y, 12.], axes=tg.AXES, half=[.5, .5, 2.]), ['bone'])
+            w.tick()
+            assert not w.attach.detachments()
+            yield w.snapshot()
+        for bridge in (True, False):
+            tg.ring(w, bridge=bridge)
+            w.tick()
+            assert len(w.attach.detachments()) == int(not bridge)
+            yield w.snapshot()
+
+    assert list(run('bridge-full-flood')) == list(run(''))
+
+
 @pytest.mark.parametrize('ratio', [.95, 1.05])
 def test_weight_breaks_a_retained_section(ratio):
     import test_physics_gravity as tg

@@ -41,7 +41,8 @@ void Cutting::bridges(World& world) {
                     const Cell left = next(seed, axis, -1), right = next(seed, axis, 1);
                     if (!retained(left) || !retained(right)) continue;
                     // Flood in one source plane for the section, then in 3D excluding that section.
-                    auto flood = [&](Cell start, int skip, const std::set<Cell>& blocked, unsigned limit) {
+                    auto flood = [&](Cell start, int skip, const std::set<Cell>& blocked, unsigned limit,
+                                     Cell target = -1) {
                         std::set<Cell> found{start};
                         std::vector<Cell> queue{start};
                         for (std::size_t i = 0; i < queue.size(); ++i)
@@ -49,14 +50,20 @@ void Cutting::bridges(World& world) {
                                 for (int sign : {-1,1}) {
                                     const Cell c = next(queue[i], a, sign);
                                     if (c < 0 || found.size() > limit) return std::set<Cell>{};
-                                    if (retained(c) && !blocked.count(c) && found.insert(c).second) queue.push_back(c);
+                                    if (retained(c) && !blocked.count(c) && found.insert(c).second) {
+                                        if (c == target) return found;
+                                        queue.push_back(c);
+                                    }
                                 }
                         return found;
                     };
                     auto section = flood(seed, axis, {}, 64);
                     if (section.empty()) continue;
                     for (Cell c : section) considered.emplace(c, axis);
-                    auto island = flood(left, -1, section, 4096);
+                    // A path around the section rules out this neck. Even if a complete
+                    // flood would hit the limit or boundary, so would the other side's
+                    // flood of the same component. Only an isolated side needs its loads.
+                    auto island = flood(left, -1, section, 4096, fullBridgeFlood_ ? -1 : right);
                     if (island.count(right)) continue;
                     if (island.empty()) island = flood(right, -1, section, 4096);
                     if (island.size() <= section.size()) continue;
