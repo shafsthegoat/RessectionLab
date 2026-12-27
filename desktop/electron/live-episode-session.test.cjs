@@ -241,6 +241,7 @@ test('the opening driver uses displayed pixels and rejects absent or off-field s
   await assert.rejects(opening(h, {incisionPixels: [[70, 20], [20, 20]]}), /outside/);
   await assert.rejects(opening(h, {arcFromDeg: 0, arcToDeg: 1, arcStepDeg: 0}), /positive/);
   await assert.rejects(opening(h, {startAt: 'dura'}), /two displayed points/);
+  await assert.rejects(opening(h, {startAt: 'stays', stays: [{edgePixel: [14, 16]}]}), /for each stay/);
   await assert.rejects(opening(h, {startAt: 'dura', duraPixels: [[13.6, 19], [16, 21]]}), /leaves the displayed surface/);
   assert.deepEqual(picks, [[14, 19], [16, 21]]);
   assert.match(h.out.opening.start, /development window/);

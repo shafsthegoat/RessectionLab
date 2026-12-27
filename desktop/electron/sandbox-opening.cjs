@@ -165,7 +165,9 @@ async function opening(h, spec) {
   const duraOnly = spec.startAt === 'dura';
   if ((duraOnly || spec.duraPixels) && spec.duraPixels?.length !== 2) throw Error('choose two displayed points for the dural draw');
   if (!duraOnly && spec.incisionPixels && spec.incisionPixels.length < 2) throw Error('choose at least two displayed points for the scalp draw');
-  if (duraOnly) report.start = 'development window, scalp and bone already open';
+  if (spec.startAt === 'stays') {
+    if (!spec.stays?.length || spec.stays.some(s => ![s.edgePixel, s.hingePixel].every(p => p?.length === 2))) throw Error('choose an edge and a hinge for each stay');
+  } else if (duraOnly) report.start = 'development window, scalp and bone already open';
   else if (spec.incisionPixels) {
     for (const pixel of spec.incisionPixels) arc.push({pixel, p: await onScreen(pixel)});
   } else {
@@ -245,6 +247,53 @@ async function opening(h, spec) {
       await lift(row, 'membrane_forceps', edge, mul3(add3(mid, next), .5), true);
     });
   };
+  /** Elastic stays on a flap that is already cut free: Space hooks the flap at its edge, the hand carries the line up and over the hinge, G leaves the
+   * instrument on the self-retaining arm, and the hand takes another tool. The edge and the hinge are displayed points, read when their turn comes. Both
+   * hands stay away for `freeSeconds`. Then the last hand chooses its instrument again, G takes it off its arm and Space unhooks. */
+  const retain = async () => {
+    const tool = spec.stayTool ?? 'scalp_hook', freeTool = {right: spec.freeTool ?? 'cranial_drill', left: 'suction'};
+    const lines = () => js(`(()=>{const v=window.__episodeHarness.lastView?.staysV1;return v?Array.from(v.keys).map((id,i)=>({id,bite:Array.from(v.rows.slice(9*i,9*i+3)),end:Array.from(v.rows.slice(9*i+3,9*i+6)),forceN:v.rows[9*i+6],inHand:v.rows[9*i+7]===1})):[]})()`);
+    const handOf = i => spec.stays[i].hand ?? (i % 2 ? 'left' : 'right');
+    for (const [i, places] of spec.stays.entries()) await step('stay-' + (i + 1), async row => {
+      const slot = handOf(i), [edge, hinge] = await Promise.all([places.edgePixel, places.hingePixel].map(onScreen));
+      if (!edge || !hinge) throw Error('no visible surface at a requested stay point');
+      Object.assign(row, {slot, edge, hinge, exchange: await trayExchange(slot, tool), bring: await bringTo(slot, edge)});
+      if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      row.advance = await feed(slot, 4, 2500, false);
+      await holdKey('Space', 120); await delay(700);
+      row.bite = await cardsOf(slot);
+      if (!(await lines()).some(l => l.inHand)) throw Error('no line in the hand: ' + row.bite.effect);
+      const flat = sub3(edge, hinge), along = unit3(sub3(flat, mul3(outward, dot3(flat, outward)))), reach = norm3(flat) + 12;
+      row.way = [];
+      for (const a of [50, 80, 110, 140]) {
+        const r = await steerTo(slot, add3(hinge, add3(mul3(along, reach * Math.cos(a * deg)), mul3(outward, reach * Math.sin(a * deg)))), {tries: 5, tolMm: 3, chunk: 4000});
+        row.way.push({deg: a, errMm: r.errMm, lines: await lines()});
+      }
+      await holdKey('KeyG', 80); await delay(900);
+      row.parked = {cards: await cardsOf(slot), lines: await lines()};
+      if (row.parked.lines.length !== i + 1 || row.parked.lines.some(l => l.inHand)) throw Error('the arm did not take the line: ' + row.parked.cards.effect);
+      row.leave = await trayExchange(slot, freeTool[slot]);
+      row.ok = true;
+    });
+    await step('hands-free', async row => {
+      row.held = [await lines()];
+      row.start = await still('o-hands-free-start');
+      const until = Date.now() + (spec.freeSeconds ?? 60) * 1000;
+      while (Date.now() < until) { await sleep(5000); row.held.push(await lines()); }
+      row.ok = row.held[0].length === spec.stays.length && row.held.every(l => l.length === row.held[0].length && l.every(s => !s.inHand));
+    });
+    await step('undo', async row => {
+      const slot = handOf(spec.stays.length - 1), before = (await lines()).length;
+      row.exchange = await trayExchange(slot, tool);
+      await holdKey('KeyG', 80); await delay(900);
+      row.taken = await lines();
+      if (!row.taken.some(l => l.inHand)) throw Error('the line was not taken back: ' + (await cardsOf(slot)).effect);
+      await holdKey('Space', 120); await delay(2500);
+      row.left = await lines();
+      row.ok = row.left.length === before - 1;
+    });
+  };
+  if (spec.startAt === 'stays') { report.start = 'development start, the flap already cut'; await retain(); return report; }
   if (duraOnly) { await openDura(); return report; }
   // 1. Scalpel arc through the scalp to the bone (the right hand starts with the scalpel on the intact head).
   await step('incision', async row => {
