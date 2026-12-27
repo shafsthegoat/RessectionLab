@@ -381,6 +381,10 @@ async function opening(h, spec) {
     if (wanted('pickup')) await step('pickup', async row => {
       const mid = await at(0, 0);
       row.exchange = await exchangeAt('bone_flap_holder', mid);
+      // Tool settings, Jaw opening: wide enough to straddle the ridge between the two seats.
+      row.jaws = await js(`(()=>{const e=document.querySelector('.sandbox-tool-settings input[aria-label^="Jaw opening"]');if(!e)return null;e.closest('details').open=true;e.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,'${spec.cupOpeningMm ?? 6}');e.dispatchEvent(new Event('input',{bubbles:true}));e.blur();return e.value})()`);
+      if (row.jaws === null) throw Error('the holder has no jaw setting');
       row.bring = await bringTo('right', mid);
       if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
       row.rollDeg = await rollTo('right', seatDir) * 180 / Math.PI;   // one cup over each seat
