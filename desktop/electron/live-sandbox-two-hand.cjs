@@ -123,7 +123,7 @@ async function placeBlade({clearHand, camera, target, pixelOf, pxPerMm, tissueAt
   let load = null;
   for (const [right, down] of BLADE_PLACES) {
     if (places.filter(place => place.shows).length >= 4) break;
-    const point = await pointAt(right, down), place = {right, down, shows: await tissueAt(point, 1.5)};
+    const point = await pointAt(right, down), place = {right, down, ...await tissueAt(point, 1.5)};
     places.push(place);
     if (!place.shows) continue;
     await clearHand('left');
@@ -140,7 +140,7 @@ async function placeBlade({clearHand, camera, target, pixelOf, pxPerMm, tissueAt
 async function twoHandRound(p, n) {
   const {js, key, delay_, guard, send, field, card, pose, note, takeHand, selectedHand, wait, trayExchange, bringAt, clearHand, pressToLoad, tissueAt, camera, pixelOf, pxPerMm, target, now, mouse, holdKey, wheel, press, enabled} = p;
   const left = ['brain_retractor', 'frazier_suction', 'tumor_forceps'][n % 3];
-  const round = {n, left, right: p.cutter, startedAt: await now(), phases: [], corrections: [], observations: []};
+  const round = {n, left, right: p.cutter, startedAt: await now(), phases: [], retraction: [], corrections: [], observations: []};
   const sleep = async ms => { for (const end = Date.now() + ms; Date.now() < end;) { guard(); await delay_(Math.min(100, end - Date.now())); } };
   const stopN = text => Number(/stopped on [^·]*· ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
   const cards = async () => Object.fromEntries(await Promise.all(HANDS.map(async slot => {
@@ -228,6 +228,31 @@ async function twoHandRound(p, n) {
   await takeHand('left');
   round.load = left === 'brain_retractor' ? await placeBlade(p) : await pressToLoad('left');
 
+  // First, while the blade still bears where it was pressed: the retraction is varied as the other tool works. No G hold is taken: the engine ends it as soon
+  // as its hand moves the blade (the card: "moving this hand takes it back"), so what has to be kept is the load, which the card says after each step.
+  await phase('vary retraction while the other tool cuts', async () => {
+    const said = async (code, ms, options) => {
+      await steer('left', code, ms, options);
+      round.retraction.push({code, shift: !!options?.shift, at: await now(), card: await card('Left', 'depth'), cutter: await card('Right', 'last effect')});
+    };
+    await takeHand('right');
+    await key('KeyW', true); await key('Space', true);
+    await sleep(600);
+    await said('ArrowLeft', 700); await said('ArrowRight', 700);
+    await said('ArrowUp', 500, {shift: true}); await said('ArrowDown', 500, {shift: true});
+    await said('KeyQ', 600); await said('KeyE', 600);
+    await wheel(-120); await wheel(120);
+    await key('KeyW', false);   // released with the left hand selected: it is the right hand's key
+    if (left === 'brain_retractor') { await said('KeyW', 400); await said('KeyS', 250); }   // pressed further and eased, the cutter still on
+    // The left hand by the pointer while the right one is still on.
+    await tab('left');
+    const at = await field();
+    await mouse('mouseMoved', at.x, at.y); await mouse('mousePressed', at.x, at.y, 1);
+    for (const dx of [10, 20, 30, 20, 10, 0]) { await mouse('mouseMoved', at.x - dx, at.y, 1); await sleep(150); }
+    await mouse('mouseReleased', at.x, at.y, 0);
+    await key('Space', false);
+  });
+
   // A powered press is decided on the sidecar's command reader, which reads nothing else until then (physics_episode._press): a release of the other
   // hand sent just after it shows what that hand loses. The stroke answers carry how long the reader was held (clearance.mailboxMs).
   await phase('one hand released as the other presses', async () => {
@@ -242,24 +267,6 @@ async function twoHandRound(p, n) {
       await key('Space', false); await key('KeyW', false); await sleep(300);
       await holdKey('KeyS', 300);
     }
-  });
-
-  await phase('vary retraction while the other tool cuts', async () => {
-    await takeHand('right');
-    await key('KeyW', true); await key('Space', true);
-    await sleep(600);
-    await steer('left', 'ArrowLeft', 700); await steer('left', 'ArrowRight', 700);
-    await steer('left', 'ArrowUp', 500, {shift: true}); await steer('left', 'ArrowDown', 500, {shift: true});
-    await steer('left', 'KeyQ', 600); await steer('left', 'KeyE', 600);
-    await wheel(-120); await wheel(120);
-    await key('KeyW', false);   // released with the left hand selected: it is the right hand's key
-    // The left hand by the pointer while the right one is still on.
-    await tab('left');
-    const at = await field();
-    await mouse('mouseMoved', at.x, at.y); await mouse('mousePressed', at.x, at.y, 1);
-    for (const dx of [10, 20, 30, 20, 10, 0]) { await mouse('mouseMoved', at.x - dx, at.y, 1); await sleep(150); }
-    await mouse('mouseReleased', at.x, at.y, 0);
-    await key('Space', false);
   });
 
   await phase('both tools activated, each steered', async () => {
