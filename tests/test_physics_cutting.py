@@ -958,6 +958,46 @@ def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip(cap):
         assert out[5.][1] == 0 and out[5.][0]['reason'] == 'BELOW_CUTTING_LOAD'
 
 
+def test_closing_edge_follows_a_displaced_sheet_and_leaves_the_old_site_empty(monkeypatch):
+    """A prescribed translation isolates edge geometry. No change to work or grip capacity."""
+    from resectionlab import surgical_tool_profiles as profiles
+    shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=12.)
+    soft = {'regions': [dict(name='dura', labels=[1], youngPa=[70.e6], poissonRatio=.45, cellsPerElement=1)]}
+
+    def close(dy, y, revision=None, gc=.1):
+        tool = dict(id='scissors', gripForceCapN=2., toolShape=shape)
+        if revision is not None:
+            tool['closingEdgeRevision'] = revision
+        scene = coupon_scene(dict(cuttingToughnessNPerMm=gc, wedgeResistanceMPa=0.), size=(20., 10., 1.),
+                             margin=12, plate=0, tools=[tool], soft=soft)
+        q = [math.sqrt(.5), 0., math.sqrt(.5), 0.]
+        start = hands(right=('scissors', (2., y, .5), q))
+        start['right']['parameters'] = {'jawOpeningMm': 12.}
+        w = native.World(scene, start)
+        w.contact.set_parameters({'autoRegion': False})
+        w.soft.declare('dura', (10., 5., .5), (12., 7., 2.))
+        w.soft.set_dirichlet('dura', 10, (10., 5., .5), (12., 7., 2.), (0., dy, 0.))
+        w.tick()
+        np.testing.assert_allclose(w.soft.deformed('dura', [[4., 5., .5]]), [[4., 5. + dy, .5]])
+        assert not w.grid.removed_sub_samples
+        w.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': 0.}})
+        w.tick()
+        cut = w.cutting.hand('right')
+        return w.grid.removed_sub_samples, cut['edgeLengthMm'], cut['law'], w.digest()
+
+    stationary = close(0., 5.)
+    assert stationary[0] > 0 and stationary[2] == 'sharpEdge'
+    assert close(7., 12.)[:2] == (0, 0.) and close(7., 5.)[1] > 0.
+    shifted = close(7., 12., 2)
+    assert shifted[:3] == stationary[:3]
+    assert close(7., 5., 2)[:2] == (0, 0.)
+    assert close(7., 12., 2, physics_world.CUTTING_PARAMETERS['dura']['cuttingToughnessNPerMm'][0])[0] == 0
+    with pytest.raises(ValueError, match='closingEdgeRevision'):
+        close(7., 12., 3)
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'cutting-fine-buckets')
+    assert close(7., 12., 2) == shifted
+
+
 # --- the real starts (optional local data) -------------------------------------------------------------------------------
 
 def _real(which):

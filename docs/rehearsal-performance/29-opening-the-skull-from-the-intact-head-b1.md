@@ -49,6 +49,22 @@ measure than the 19 reported above. No dura was cut in that step.
 The blade orientation message and native closing-scissors law are
 already present. A commanded close alone proves no cut.
 
+**Closing on moving tissue.** By default the closing blades price
+their sweep in the rest lattice but clear samples at their current
+positions. A uniformly displaced test sheet can appear present at
+the empty site and be missed between the jaws. Set
+`RESECTIONLAB_NATIVE_CLOSING_EDGE=2` at scene creation to opt in.
+The scissor instrument records `closingEdgeRevision` in the scene.
+The [edge search](../../src/resectionlab/physics/cutting.cpp)
+maps each query back with the displacement of the nearest active
+sample within two sub-sample pitches. A static obstruction takes
+priority. This local approximation can lose accuracy under large
+strain. It preserves the force cap and fracture work. In the
+[1 mm test sheet](../../tests/test_physics_cutting.py), a 2 N grip
+can cut the synthetic 0.1 N/mm material. The 17 N/mm dural proxy
+still stops it. A cut on a displaced synthetic sheet gives no
+evidence of opening the dura in the intact start.
+
 The [opening driver](../../desktop/electron/sandbox-opening.cjs) takes
 `incisionPixels`, an ordered list of at least two [x,y] points in
 viewport CSS pixels, as an alternative to the arc. Set `incisionPasses`
