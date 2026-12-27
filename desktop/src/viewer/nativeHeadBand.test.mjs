@@ -364,7 +364,10 @@ test('a re-cut opening updates the sheet index in place and matches a fresh buil
       const a=live.group.getObjectByName('source-surface:'+name)?.geometry.index,b=fresh.group.getObjectByName('source-surface:'+name)?.geometry.index;
       if(a&&b)assert.deepEqual(Array.from(a.array),Array.from(b.array),name);
     }
-    live.updateHeadCuts(new Map(cuts.map(c=>[c.kind,null])));
+    // An opening whose first cell changed comes back under another key; the old key ends in the same delta.
+    live.updateHeadCuts(new Map(cuts.flatMap(c=>[[c.kind+'/2',c],[c.kind,null]])));
+    assert.deepEqual(Array.from(skin.geometry.index.array),Array.from(again.array),'an opening under a new key stays open');
+    live.updateHeadCuts(new Map(cuts.map(c=>[c.kind+'/2',null])));
     assert.equal(skin.geometry.index,pristineOf(live,'skin'),'an ended opening restores the original index');
   } finally {live.dispose();fresh.dispose();}
 });

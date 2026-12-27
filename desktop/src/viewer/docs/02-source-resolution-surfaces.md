@@ -33,8 +33,10 @@ rim to agree within 0.00001 mm on tilted source sheets.
 
 A head delta that re-cuts an opening on the same sheet updates that sheet's
 working index in place. Only triangles whose hiding changed are written and
-uploaded, by ranges. An opening that ends restores the original index once no
-other opening uses that sheet. Replaced bone and drilled-hole wall materials are
+uploaded, by ranges. An opening that ends gives back only the triangles no
+other opening hides (an opening is keyed by its first cell, so one that grows or
+joins another goes on under a new key while its old key ends), and the original
+index once no other opening uses that sheet. Replaced bone and drilled-hole wall materials are
 disposed only after the next submitted frame
 (`OperativeSourceScene.releaseRetiredMaterials`). Their identical successors
 then reuse the cached WebGL program instead of compiling it again. The head
