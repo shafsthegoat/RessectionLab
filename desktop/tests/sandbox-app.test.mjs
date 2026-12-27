@@ -54,7 +54,7 @@ test('the main process keeps Sandbox work out of the unsaved-workspace prompts a
 test('the Sandbox panel is the Rehearse panel with a flag: one controller, one episode, one steering component',()=>{
   const panel=read('../src/SurgicalPanel.tsx'),controls=read('../src/SandboxControls.tsx'),hook=read('../src/use-surgical.ts');
   assert.match(panel,/if\(sandbox\)\{/);
-  assert.match(controls,/<LiveManipulation key=\{c\.slot\+':'\+\(view\.slots\[c\.slot\]\?\.instrument\?\?''\)\} c=\{c\} blocked=\{blocked\} params=\{params\} armed=\{steering\}\/>/);
+  assert.match(controls,/<LiveManipulation c=\{c\} blocked=\{blocked\} params=\{params\} armed=\{steering\}\/>/);
   assert.equal((hook.match(/new EpisodeRun\(/g)??[]).length,1,'no second episode controller');
   assert.match(hook,/if\(current\.current\.sandbox!==false\)void openForSandbox\(\);/);
   assert.match(hook,/run\('resumeSavedState',\{retainBaseline:true\}\)/);

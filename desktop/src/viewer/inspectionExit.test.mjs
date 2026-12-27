@@ -12,6 +12,8 @@ test('R2: every hand key ends a cut inspection; camera, pause, mode, Inspect, ha
   assert.equal(endsInspectionKey({code: 'KeyW', metaKey: true}), false);
   assert.equal(endsInspectionKey({code: 'KeyW', ctrlKey: true}), false);
   assert.equal(endsInspectionKey({code: 'Space', target: {tagName: 'input'}}), false);
+  assert.equal(endsInspectionKey({code: 'Enter', target: {tagName: 'DIV'}}), true);
+  assert.equal(endsInspectionKey({code: 'Enter', target: {tagName: 'BUTTON'}}), false);
   assert.equal(endsInspectionKey({code: 'KeyG', target: {isContentEditable: true}}), false);
   // A held key's repeats still mean the hand is moving.
   assert.equal(endsInspectionKey({code: 'KeyW', repeat: true}), true);

@@ -2022,7 +2022,20 @@ app.on('browser-window-created', (_, win) => {
           const {rawTrace} = report.sandboxSession;
           if (rawTrace?.latency) rawTrace.latency.relay = (rawTrace.latency.relay ?? []).concat(relay);
           delete report.sandboxSession.rawTrace;
-          if (rawTrace) fs.writeFileSync(path.join(output, 'session-trace.json'), JSON.stringify(rawTrace));
+          if (rawTrace) {
+            const s = report.sandboxSession;
+            s.nativeRecording = !!process.env.RESECTIONLAB_NATIVE_RECORD_DIR;
+            s.referencePaths = process.env.RESECTIONLAB_REFERENCE_PATHS ?? '';
+            // The kernel's per-process high-water marks include short spikes
+            // between samples. Query once after active work, before shutdown.
+            const pids = Object.keys(s.footprints?.at(-1)?.processes ?? {}).map(key => key.split('/')[1]);
+            if (process.platform === 'darwin' && pids.length && !s.highWater) try {
+              s.highWater = JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
+                ['-S','scripts/native_session_budget.py', '--footprints', ...pids.map(String)], {encoding:'utf8',timeout:5000}));
+            } catch { s.highWater = null; }
+            s.activeWindows = liveRender.activeWindows({...s, windowShown: report.windowShown}, rawTrace);
+            require('./sandbox-session-trace.cjs').writeSessionTrace(output, rawTrace);
+          }
           // What `scripts/live_tick_profile.py --recorded` reads (G4d): the terminal summary of the episode, with its control trace
           // (RESECTIONLAB_EPISODE_CONTROL_TRACE=1) and publication profile (RESECTIONLAB_EPISODE_PUBLICATION_PROFILE=1), in the fields the --episode session
           // writes: `episode.ends[].summary`. A session has one episode per Reset, so `episode.ends` holds the last one (it starts from the prepared

@@ -65,6 +65,7 @@ ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per d
 machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.
 ``native-dwell-waits`` keeps a native ``move`` or ``steer`` waiting one tick behind an open-ended ``apply`` no tick sampled.
 ``native-tick-on-schedule`` starts no native tick before it is due, also for a fresh input to an idle engine.
+``native-input-immediate`` admits all pending goals before the next native tick even when overdue and rebases on resume.
 ``bring-capsules-only`` sweeps a Bring's way without the flat tube, the handle and, to a registered site, the anatomy (``physics_clearance``, ``way_query.cpp``).
 Earlier controls include ``soft-scalar-kernels``,
 ``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,

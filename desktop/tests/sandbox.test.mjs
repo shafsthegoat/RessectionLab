@@ -43,6 +43,12 @@ test('hotkeys belong to the Sandbox only when no field owns the key',()=>{
   assert.equal(sandboxHotkey(key('KeyK',{target:{tagName:'SELECT'}})),null);
   assert.equal(sandboxHotkey(key('KeyK',{target:{tagName:'input'}})),null);
   for(const steering of ['Space','KeyW','KeyS','KeyQ','KeyE','KeyP','KeyG','Escape','ArrowUp'])assert.equal(sandboxHotkey(key(steering)),null,steering);
+  // On the field a held Tab is consumed without switching again; Shift+Tab and Tab on a button stay keyboard navigation.
+  const field={tagName:'DIV',getAttribute:name=>name==='role'?'application':null};
+  assert.equal(sandboxHotkey(key('Tab',{target:field})),'hand');
+  assert.equal(sandboxHotkey(key('Tab',{target:field,repeat:true})),'stay');
+  assert.equal(sandboxHotkey(key('Tab',{target:field,shiftKey:true})),null);
+  assert.equal(sandboxHotkey(key('Tab',{target:{tagName:'BUTTON',getAttribute:()=>null},repeat:true})),null);
 });
 
 test('the status line follows the engine state and is honest about time',()=>{
