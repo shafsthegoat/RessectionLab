@@ -10,14 +10,18 @@ import {wordedKey} from './sandbox-touch';
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
 
 /** The selected hand's depth cue, about seven times a second: the engine's per-hand contact flags (POSE) and the distance of the
- * accepted tip to the displayed operative surface along the shaft (viewer ray, read-only). Also where the tip is drawn in the pane. */
-export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
-  type Reading={cue:DepthCue;tip:[number,number]|null;material:string|null;engine?:{id:string;revision:number;inputSeq:number}};
+ * accepted tip to the displayed operative surface along the shaft (viewer ray, read-only). Also where the tip is drawn in the pane.
+ * A reading is of one episode, hand and `instrument`: none is returned until one of those has been taken. */
+export function useDepthCue(c:SurgicalController,slot:string,running:boolean,instrument?:string){
+  type Reading={cue:DepthCue;tip:[number,number]|null;material:string|null;engine?:{id:string;revision:number;inputSeq:number};
+    of?:string;seen?:{aboveMm:number|null;trustInside:boolean}};
   const nativeId=c.view?.nativeWorldV1?c.view.episodeDisplay?.episodeId:undefined;
   const noReading:Reading={cue:depthCue({inserted:false,contact:false,aboveMm:null}),tip:null,material:null};
   const [state,setState]=useState<Reading>(noReading);
   const last=useRef('');
-  const contactLatch=useRef<ContactLatch|null>(null);
+  const contactLatch=useRef<ContactLatch|null>(null),latchOf=useRef('');
+  // What a reading is of: another hand, tool or episode never takes it.
+  const of=`${nativeId??''}:${slot}:${instrument??''}`;
   const latest=useRef(c.sandbox);
   latest.current=c.sandbox;
   const ordinary=nativeId?undefined:c.sandbox;
@@ -26,7 +30,8 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
     const refresh=()=>{
       const hand=(ordinary??latest.current).handState(slot);
       let next:Reading=noReading;
-      if(!hand?.inserted)contactLatch.current=null;
+      if(!hand?.inserted||latchOf.current!==of)contactLatch.current=null;
+      latchOf.current=of;
       if(hand?.inserted){
         const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
         const hit=surfaceAlong(origin,axis);
@@ -34,7 +39,8 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
         const aboveMm=hit?hit.distance-depthRayBackMm:null;
         const flags=latchContact(contactLatch.current,{pos:hand.position,axis,contact:hand.contact,limited:!!hand.contactLimited},performance.now());
         contactLatch.current=flags.latch;
-        next={cue:depthCue({inserted:true,contact:flags.contact,contactLimited:flags.limited,aboveMm,trustInside:!!hit?.material}),tip:null,material:hit?.material??null};
+        next={cue:depthCue({inserted:true,contact:flags.contact,contactLimited:flags.limited,aboveMm,trustInside:!!hit?.material}),tip:null,material:hit?.material??null,
+          of,seen:{aboveMm,trustInside:!!hit?.material}};
         if(nativeId&&hand.engine.id===nativeId)next.engine=hand.engine;
         const field=fieldElement();
         if(field?.dataset.steerProjection){
@@ -44,7 +50,7 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
           if(at)next.tip=[rect.left+at[0],rect.top+at[1]];
         }
       }
-      const key=JSON.stringify([next.cue.text,next.cue.state,next.tip?.map(Math.round)]);
+      const key=JSON.stringify([next.of,next.cue.text,next.cue.state,next.seen&&[next.seen.aboveMm?.toFixed(1),next.seen.trustInside],next.tip?.map(Math.round)]);
       if(key!==last.current){last.current=key;setState(next);}
     };
     // An off-screen approach has only the depth cue. Sample its first
@@ -60,6 +66,7 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
       lastSeq=inputSeq;
       refresh();
     };
+    refresh();
     const timer=setInterval(refresh,140);
     if(nativeId){
       document.addEventListener('anatomy-frame',frame);
@@ -70,8 +77,8 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
       document.removeEventListener('anatomy-frame',frame);
       document.removeEventListener('surgical-accepted-pose',accepted);
     };
-  },[ordinary,slot,running,nativeId]);
-  return state;
+  },[ordinary,slot,running,nativeId,instrument]);
+  return state.of&&state.of!==of?noReading:state;
 }
 
 type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean};

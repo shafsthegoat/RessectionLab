@@ -45,7 +45,7 @@ function mount(Component,props){
     return tree;
   };
   render();
-  return {tree:render,unmount:()=>{for(const cell of cells)cell?.cleanup?.();}};
+  return {tree:render,redraw:()=>{dirty=true;render();},unmount:()=>{for(const cell of cells)cell?.cleanup?.();}};
 }
 function* walk(node){if(Array.isArray(node))for(const child of node)yield*walk(child);else if(node?.props){yield node;yield*walk(node.props.children);}}
 const text=node=>Array.isArray(node)?node.map(text).join(''):node?.props?text(node.props.children):typeof node==='string'||typeof node==='number'?String(node):'';
@@ -82,7 +82,10 @@ function session({selected='right'}={}){
   };
   const nodes=()=>[...walk(app.tree())];
   const line=label=>{const node=nodes().find(n=>n.props['aria-label']===label);return node?text(node):'';};
-  return {state,c,accept,draw,right:()=>line('Right hand depth'),left:()=>line('Left hand touching'),
+  return {state,c,accept,draw,line,right:()=>line('Right hand depth'),left:()=>line('Left hand touching'),
+    depthState:()=>nodes().find(n=>n.props['aria-label']===(c.slot==='right'?'Right':'Left')+' hand depth')?.props['data-depth-state'],
+    // A choice made in the panel: the props changed, nothing inside them did.
+    redraw:()=>app.redraw(),
     tag:()=>nodes().find(n=>n.type?.name==='DepthChip')?.props.cue.text??''};
 }
 
@@ -132,4 +135,43 @@ test('the other tool’s name never takes the drawn contact of the tool it repla
   await s.accept(1,{right:vein(.3)});await s.draw(1);
   await s.accept(2,{right:hand({instrument:'tumor_forceps',inserted:false})});
   assert.doesNotMatch(s.right()+s.tag(),/vein/);
+});
+
+/** The displayed surface 4.2 mm ahead of any tip along its shaft (`mm`), as the viewer's ray would find it. */
+function surface(t,mm){
+  const probe=event=>{if(event.detail.kind==='along')event.detail.reply({distance:10+mm,material:'brain',object:'field'});};
+  document.addEventListener('operative-surface-probe',probe);
+  t.after(()=>document.removeEventListener('operative-surface-probe',probe));
+}
+const later=(ms=200)=>new Promise(resolve=>setTimeout(resolve,ms));
+
+test('the newly picked hand takes no depth, limit or tag from the other one',async t=>{
+  surface(t,4.2);
+  const s=session();
+  await s.accept(1,{right:hand({contact:true,contactLimited:true}),left:hand({instrument:'frazier_suction',inserted:false})});await s.draw(1);await later();
+  assert.match(s.right(),/held at the contact limit/);
+  assert.match(s.tag(),/held at the contact limit/i);
+  s.c.slot='left';s.redraw();
+  assert.equal(s.line('Left hand depth'),'','a withdrawn hand has no depth, no contact and no limit');
+  assert.equal(s.tag(),'');
+  // And the other way: the distance of the hand just left is not the next one's before it is measured.
+  await s.accept(2,{left:hand({instrument:'frazier_suction'}),right:hand({inserted:false})});await s.draw(2);await later();
+  assert.match(s.line('Left hand depth'),/4\.2 mm ahead/);
+  s.c.slot='right';s.redraw();
+  assert.doesNotMatch(s.line('Right hand depth')+s.tag(),/mm ahead|Touching|contact limit/);
+});
+
+test('contact and the contact limit are said for the tick whose flags say them, and a surface close ahead is a distance, not a contact',async t=>{
+  surface(t,.3);
+  const s=session();
+  await s.accept(1,{right:hand({contact:true,contactLimited:true})});await s.draw(1);await later();
+  assert.equal(s.right(),'Touching · held at the contact limit');
+  await s.accept(2,{right:hand()});await s.draw(2);
+  assert.equal(s.right(),'Surface 0.3 mm ahead','the flags dropped and the words with them, at once');
+  assert.equal(s.tag(),'Surface 0.3 mm ahead');
+  assert.equal(s.depthState(),'above');
+  // A shaft against bone with the surface ahead: the line says touching and so does its state, which the drivers read.
+  await s.accept(3,{right:hand({stopShaft:'bone'})});await s.draw(3);
+  assert.match(s.right(),/touching estimated bone against the shaft/);
+  assert.equal(s.depthState(),'touching');
 });

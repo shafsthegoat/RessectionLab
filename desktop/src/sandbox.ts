@@ -1478,7 +1478,7 @@ const cueOf = (state: DepthState, mm: number | null, words: string | null, atLim
  * whether that measure may be called "inside" (the ray started in open air in front of the surface). The numbers are never guessed:
  * with no measure, the engine's flag alone says "Touching" and nothing else; a drawn surface behind a tip the engine says touches nothing
  * is not called a depth inside tissue. */
-export function depthCue(input: {inserted: boolean; contact: boolean; contactLimited?: boolean; aboveMm: number | null; trustInside?: boolean}): DepthCue {
+export function depthCue(input: {inserted: boolean; contact: boolean; contactLimited?: boolean; aboveMm: number | null; trustInside?: boolean; exact?: boolean}): DepthCue {
   if (!input.inserted) return cueOf('unknown', null, null);
   const s = input.aboveMm !== null && Number.isFinite(input.aboveMm) ? input.aboveMm : null;
   if (s !== null && s < -depthLimits.touchMm && input.trustInside)
@@ -1486,9 +1486,11 @@ export function depthCue(input: {inserted: boolean; contact: boolean; contactLim
   // The flag says some part of the tool touches something; the measure is from the tip along the shaft. With the drawn surface well ahead of the tip,
   // what is touched is at the tool's side. The distance reads the same with and without contact, so a contact that comes and goes only adds or drops its own words.
   const distance = s === null ? '' : `${s.toFixed(1)} mm ahead`;
-  if (input.contact || (s !== null && Math.abs(s) <= depthLimits.touchMm))
+  // `exact`: the flag is the tick's own (POSE revision 4), so a surface close ahead is a distance, not a contact.
+  const near = s !== null && Math.abs(s) <= depthLimits.touchMm;
+  if (input.contact || (near && !input.exact))
     return cueOf('touching', s === null ? null : Math.max(0, s), s !== null && s > depthLimits.besideMm ? `Touching at the side · surface ${distance}` : 'Touching', !!input.contactLimited);
-  if (s !== null && s > depthLimits.touchMm) return cueOf('above', s, `Surface ${distance}`);
+  if (s !== null && (s > depthLimits.touchMm || near)) return cueOf('above', Math.max(0, s), `Surface ${Math.max(0, s).toFixed(1)} mm ahead`);
   return cueOf('unknown', null, null);
 }
 

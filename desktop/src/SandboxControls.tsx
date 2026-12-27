@@ -3,7 +3,7 @@ import {MousePointer2,Move3d,Pause,Play,RotateCcw,ScanSearch} from 'lucide-react
 import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
-import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
+import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import {feltBy,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
@@ -202,7 +202,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     window.addEventListener('keydown',listener);
     return ()=>window.removeEventListener('keydown',listener);
   },[confirming]);
-  const depth=useDepthCue(c,c.slot,running&&!working);
+  const depth=useDepthCue(c,c.slot,running&&!working,mounted);
   // Forces and contact names are those of the pose the viewer has drawn (POSE revision 2 and on).
   const onScreen=useDrawnHands(nativeId,()=>setTick(t=>t+1));
   const drawnHand=(slot:string,instrument:string|null|undefined)=>{const hand=onScreen.slots[slot];return hand&&(!instrument||hand.instrument===instrument)?hand:undefined;};
@@ -227,9 +227,12 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2||freeContact===3?'Experimental tissue loading.':null;
   // The selected hand's depth words, corrected by the engine's forces; the tag beside the tip names a stop as the card does.
   const pushedBack=drawnHand(c.slot,mounted),felt=feltBy(pushedBack,sandbox.stoppedOn(c.slot),sandbox.layers);
-  const words=depthWords(depth.cue,pushedBack,felt.stiff,felt.stopped);
+  // From POSE revision 4 the words of contact and of the limit are the drawn tick's own; the ray gives only the distance.
+  const cue=pushedBack?.stiffForceN===undefined?depth.cue:depthCue({inserted:pushedBack.inserted,contact:pushedBack.contact,contactLimited:pushedBack.contactLimited,
+    aboveMm:depth.seen?.aboveMm??null,trustInside:depth.seen?.trustInside,exact:true});
+  const words=depthWords(cue,pushedBack,felt.stiff,felt.stopped);
   const tagForces=words.limited?pushedBack:pushedBack&&{...pushedBack,contactLimited:false};
-  const tag=felt.said===undefined?depthTag(depth.cue,words.text,tagForces,felt.on):touchTag(depth.cue,words,felt,tagForces?handForceText(tagForces,null,felt.said):null);
+  const tag=felt.said===undefined?depthTag(cue,words.text,tagForces,felt.on):touchTag(cue,words,felt,tagForces?handForceText(tagForces,null,felt.said):null);
   const stale=view.episodeDisplay?.stale??[];
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
@@ -326,7 +329,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
           :line.kind==='stopped'?<small key="stopped" className="sandbox-reason" role="alert" aria-label={`${handName(slot)} tool change stopped`} title={line.text}>{line.text}</small>
           :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
-            data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={depth.cue.state}>{line.text}</small>
+            data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={felt.said?'touching':cue.state}>{line.text}</small>
           :line.kind==='spaceAsk'?<button key="spaceAsk" type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`}
             title="How far this tool can be angled about its tip here; takes about a second" onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>{line.text}</button>
           :line.kind==='space'?<small key="space" className="sandbox-space"><span role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</span>
