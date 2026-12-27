@@ -86,7 +86,7 @@ words it: a stop by stiff anatomy that carries at least 5 mN more than the soft 
 0.013 N* if the soft reaction is at least 1 mN); soft contact alone says *tissue 0.013 N*; under R the set force comes
 first (*pressing 1.00 N*). A placed retractor carrying under 5 mN of soft load says *placed, resting on Vein · carrying no
 load*, and above it *holding tissue · 0.80 N*, updated as the tissue relaxes (`placedHoldText`, `handForceText` in
-`desktop/src/sandbox.ts`).
+`desktop/src/sandbox.ts`). This is the wording for a stream without the revision 4 fields below.
 
 **POSE layout revision 4: what stops the tool, and how hard the stiff thing itself pushes (December 26).** The POSE flag
 `1024` (`POSE_STOP`, always with `POSE_SPLIT`) declares that bytes 8–13 of each slot, the unused end of its 16-byte name,
@@ -118,6 +118,10 @@ too, or a placed tool, whose arm shares the load. `stopForceN` stays the hand's 
 | 4 | `foldedScalp` | | 11 | `scalp` in place |
 | 5 | `vein` | | 12 | `tissue`: other stiff anatomy (brain outside the computed region, falx) |
 | 6 | `artery` | | 13 | `looseBody`, a free piece |
+
+The hand card and the tag word these fields alone (`desktop/src/sandbox-touch.ts`; the sentences are in the
+[desktop workflow](desktop-workflow.md)): *stopped on* from 5 mN of `stiffForceN`, or an unknown force with the hand
+5 mN past the soft reaction; else *touching*, with *no load* under 5 mN. A name is drawn on the tick that changes it.
 
 9 and 13 have no place on the tool: they come as `stopTip`, only when nothing else is named. The codes are a report, not state: no
 archive holds them, and a restored world names nothing, its force UNKNOWN, until its next tick.

@@ -332,7 +332,7 @@ async function sandboxSession(ctx) {
         guard();
         const text = await card(cap(slot), 'depth');
         // --operation: the card's words. Its `inside` state is set before the card says anything, and its "Touching" is the engine's contact flag as shown.
-        const state = !operation ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /Touching|[\d.]+ N/.test(text ?? '') ? 'touching' : null;
+        const state = !operation ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /touching|stopped on|[\d.]+ N/i.test(text ?? '') ? 'touching' : null;
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
         // A wide blade can touch tissue while the displayed depth still reads above the surface.
@@ -357,7 +357,7 @@ async function sandboxSession(ctx) {
         await delay_(80);
         const text = await card(cap(slot), 'depth') ?? '', shown = what => Number(new RegExp(what + ' ([\\d.]+) N').exec(text)?.[1] ?? 0);
         p = await pose(slot);
-        state = shown('stopped on [^·]*·') >= .1 ? 'stiff' : shown('tissue') >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
+        state = stopN(text) >= .1 ? 'stiff' : shown('tissue') >= loadN ? 'loaded' : Date.now() - began > maxMs ? 'no load' : null;
       }
     } finally { await key('KeyW', false); }
     const row = {state, softN: p?.softReactionN ?? null, stopN: p?.stopForceN ?? null, card: await card(cap(slot), 'depth'), ms: Date.now() - began};
@@ -715,8 +715,8 @@ async function sandboxSession(ctx) {
   };
   /** The load the hand card reads on a tool from tissue, N. */
   const tissueN = text => Number(/tissue ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
-  /** The force the hand card gives a stop by something stiff, N, whether or not it names the thing. */
-  const stopN = text => Number(/stopped on [^·]*· ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
+  /** The force the hand card gives a stop by something stiff, N, whether or not it names the thing; a stop whose force the engine does not resolve counts as one. */
+  const stopN = text => /stopped on [^·]*· force unknown/.test(text ?? '') ? Infinity : Number(/stopped on [^·]*· ([\d.]+) N/.exec(text ?? '')?.[1] ?? 0);
   /** Draw a hand's tool with a key for `mm`, or until its card says it is stopped on something stiff. */
   const drawAside = async (slot, code, mm, enough) => {
     const from = (await freshPose(slot, 5000)).position, {stopped: text} = await moveBy(slot, code, mm, enough);
@@ -1280,7 +1280,7 @@ async function sandboxSession(ctx) {
                 // card may still name what the blade is in contact with after that, with no stop force; that name alone does not send the blade further back.
                 const ease = right > 0 ? 'ArrowLeft' : 'ArrowRight', pushed = async () => {
                   for (const began = Date.now();; await sleep(100)) {
-                    if (!/stopped on [^·]*· [\d.]+ N/.test(await card(cap('left'), 'depth') ?? '')) return false;
+                    if (!(stopN(await card(cap('left'), 'depth')) > 0)) return false;
                     if (Date.now() - began > 600) return true;
                   }
                 };

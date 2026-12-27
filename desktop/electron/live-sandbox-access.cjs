@@ -316,7 +316,7 @@ async function accessRetract(a) {
   try {
     while (Date.now() - began < 30000) {
       const p = await a.pose('left'), d = await a.depth('left');
-      if (p?.contact || /Touching|inside/.test(d ?? '')) break;
+      if (p?.contact || /touching|stopped on|inside/i.test(d ?? '')) break;
       await delay(120);
     }
   } finally { await a.keyTo('KeyW', false); }
@@ -442,7 +442,7 @@ async function accessDura(a) {
   await a.begin();
   const began = Date.now();
   await a.keyTo('KeyW', true);
-  try { while (Date.now() - began < 20000) { const p = await a.pose('right'), d = await a.depth('right'); if (p?.contact || /Touching|inside/.test(d ?? '')) break; await delay(120); } } finally { await a.keyTo('KeyW', false); }
+  try { while (Date.now() - began < 20000) { const p = await a.pose('right'), d = await a.depth('right'); if (p?.contact || /touching|stopped on|inside/i.test(d ?? '')) break; await delay(120); } } finally { await a.keyTo('KeyW', false); }
   for (let i = 0; i < 4; i++) { await a.holdKey('Space', 700); await delay(500); await a.holdKey('KeyW', 400); await delay(300); }
   await delay(1200);
   await a.step('the scissors closed four times at the dura', {effect: await a.effect('right'), right: await a.pose('right')}, 'x1-dura-cut');
@@ -461,7 +461,7 @@ async function accessAccess(a) {
   const steps = a.out.steps;
   const holdStep = steps.find(s => s.name === 'the retractor holds the cortex');
   const before = a.out.stages?.['before retraction']?.reach, after = a.out.stages?.['after retraction (hold kept)']?.reach;
-  const named = (stopStep?.cards?.right ?? []).concat(stopStep?.contactEvents?.map(e => e.text) ?? []).some(t => /Stopped on /.test(t ?? ''));
+  const named = (stopStep?.cards?.right ?? []).concat(stopStep?.contactEvents?.map(e => e.text) ?? []).some(t => /stopped on /i.test(t ?? ''));
   a.out.verdicts = {
     refusalNamesObstacles: !!refused && /in the way: .+ of \d+ ways/.test(refused.answer.reason ?? ''),
     steeredStopIsNamed: named,
@@ -519,6 +519,9 @@ async function resetSandbox(a) {
 
 // ---- stage angles: one material landmark, two declared angles from one baseline, and what limits each --------------------------------------------------------
 const STIFF_NAMES = /Vein|Artery|Vessel|bone|Diploe|Dura/i;
+/** The hand card's word for a region or tool of the touching query: the engine's tick names the kind of a stiff body, not the layer, and no soft tissue. */
+const cardWord = name => /vein|artery/i.exec(name)?.[0] ?? (/angiography|vessel/i.test(name) ? 'vessel' : /bone|diploe/i.test(name) ? 'bone' : /dura/i.test(name) ? 'dura'
+  : /scalp|galea|subcutaneous|head tissue/i.test(name) ? 'scalp' : /instrument|retractor|cusa|forceps|suction|scalpel|bipolar|drill/i.test(name) ? 'instrument' : 'tissue ');
 const dot3 = (u, v) => u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
 const unit3 = v => { const n = Math.hypot(...v); return v.map(x => x / n); };
 const turned = (v, about, rad) => { const k = unit3(about), c = Math.cos(rad), s = Math.sin(rad), d = dot3(k, v) * (1 - c);
@@ -713,7 +716,7 @@ async function accessAngles(a) {
       // The shaft limits where stiff anatomy is against it and not at the tip: where the lean stopped, or where the tool stopped short of the place.
       const shaftOnly = s => !s.atTip.some(n => STIFF_NAMES.test(n)) && s.atShaft.some(n => STIFF_NAMES.test(n));
       trial.shaftLimited = !!(trial.turnStop && shaftOnly(trial.turnStop)) || (!trial.reached && shaftOnly(trial));
-      const names = (s, list) => list.some(n => (s.card ?? []).join(' ').toLowerCase().includes(n.toLowerCase())), whats = list => list.map(c => c.what);
+      const names = (s, list) => list.some(n => (s.card ?? []).join(' ').toLowerCase().includes(cardWord(n).toLowerCase())), whats = list => list.map(c => c.what);
       // where the shaft limits the lean, the card must name the stiff structure the shaft met, not only something the tool touches
       const limiter = !trial.turnStop ? [] : shaftOnly(trial.turnStop) ? trial.turnStop.atShaft.filter(n => STIFF_NAMES.test(n)) : whats(trial.turnStop.touches);
       trial.cardNames = (trial.reached || names(facts, whats(touches))) && (!trial.turnStop || names(trial.turnStop, limiter));
