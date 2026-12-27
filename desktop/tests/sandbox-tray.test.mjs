@@ -54,7 +54,7 @@ test('Tab takes the other hand from the field or the steering pad only, never fr
   assert.equal(sandboxHotkey(key('Tab',el('BUTTON'))),null,'a focused button keeps ordinary keyboard navigation');
   assert.equal(sandboxHotkey(key('Tab',el('SELECT'))),null);
   assert.equal(sandboxHotkey(key('Tab',el('BODY'),{shiftKey:true})),null);
-  assert.equal(sandboxHotkey(key('Tab',el('BODY'),{repeat:true})),null);
+  assert.equal(sandboxHotkey(key('Tab',el('BODY'),{repeat:true})),'stay','a held Tab is consumed: no second switch, no focus move');
   assert.equal(sandboxHotkey(key('BracketRight',el('BODY'))),'toolNext');
   assert.equal(sandboxHotkey(key('BracketLeft',el('DIV'))),'toolPrevious');
   assert.equal(sandboxHotkey(key('KeyK',el('BODY'))),'pause');

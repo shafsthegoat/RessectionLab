@@ -9,14 +9,15 @@ export const HAND_INPUT_EVENT = 'operative-hand-input';
 
 type KeyLike = {code: string; ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; repeat?: boolean; target?: unknown};
 
-/** A key that moves or works a hand: the steering keys (arrows, W/S, Q/E), Space (apply), G (grip), X (exchange gesture), F (Bring to the
+/** A key that moves or works a hand: the steering keys (arrows, W/S, Q/E), Space or Enter (apply; Enter on a button presses that button
+ * instead), G (grip), X (exchange gesture), F (Bring to the
  * working point) and L (let go). Pause (P, K), mode (M), Inspect (I), the hand switch (Tab) and the tray steps ([ ]) are not hand motion. */
 export function endsInspectionKey(event: KeyLike): boolean {
   if (event.ctrlKey || event.metaKey || event.altKey) return false;
   const target = event.target as {tagName?: string; isContentEditable?: boolean} | null | undefined;
   const tag = target?.tagName?.toUpperCase();
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target?.isContentEditable) return false;
-  return /^(Arrow(Up|Down|Left|Right)|Key[WSQEGXFL]|Space)$/.test(event.code);
+  return /^(Arrow(Up|Down|Left|Right)|Key[WSQEGXFL]|Space)$/.test(event.code) || event.code === 'Enter' && tag !== 'BUTTON';
 }
 
 /** A posted episode command that moves or works a hand. A cancellation stops one: letting go of a key pressed before the inspection was asked

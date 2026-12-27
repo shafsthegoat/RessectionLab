@@ -98,10 +98,11 @@ export function exchangeBlock(slot: {inserted: boolean; active: boolean} | undef
 
 /** Sandbox hotkeys, acted on only when no field, select or button owns the key. Mouse and the steering keys stay with
  * LiveManipulation (arrows, W/S, Q/E, Space, G, X, P, Escape). Tab takes the other hand and [ ] step through the tool tray;
- * a focused button keeps Tab for ordinary keyboard navigation. */
+ * a focused button keeps Tab for ordinary keyboard navigation. A held Tab on the field is consumed (`stay`): it neither
+ * switches again nor moves the keyboard away, which would put both hands down. Shift+Tab stays ordinary navigation. */
 export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean;
-  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'bring' | 'letGo' | 'inspect' | 'toolNext' | 'toolPrevious' | null {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null;
+  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'stay' | 'bring' | 'letGo' | 'inspect' | 'toolNext' | 'toolPrevious' | null {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat && event.code !== 'Tab') return null;
   const target = event.target as {tagName?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null} | null | undefined;
   const tag = target?.tagName?.toUpperCase();
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target?.isContentEditable) return null;
@@ -109,7 +110,7 @@ export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: b
     // Tab moves between hands from the field, the steering pad or the page itself; anywhere else it is keyboard navigation.
     const steering = target?.getAttribute?.('role') === 'application' || target?.getAttribute?.('data-operative-steering') !== undefined &&
       target?.getAttribute?.('data-operative-steering') !== null;
-    return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? 'hand' : null;
+    return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? event.repeat ? 'stay' : 'hand' : null;
   }
   return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'KeyF' ? 'bring' : event.code === 'KeyL' ? 'letGo' : event.code === 'KeyI' ? 'inspect' : event.code === 'BracketRight' ? 'toolNext'
     : event.code === 'BracketLeft' ? 'toolPrevious' : null;
@@ -183,8 +184,8 @@ export function matchesResetBaseline(baseline: SandboxBaseline, previousEpisodeI
 /** The engine side of the Sandbox as the lifecycle needs it. Every method is the production path of the hook. */
 export interface SandboxPort {
   /** End every held hand input of the renderer: the goals are cancelled and a suction grip is released through the
-   * ordinary deactivation. Returns when the release has been posted. */
-  endHands(reason: string): void;
+   * ordinary deactivation, stamped with the input that asked for it. Returns when the release has been posted. */
+  endHands(reason: string, slot?: string, inputAt?: number): void;
   /** Ask the engine to pause (mailbox `pauseEpisode`). False: nothing running to pause. */
   pauseEngine(): boolean;
   resumeEngine(): boolean;
@@ -235,20 +236,20 @@ export class SandboxLifecycle {
   bind(port: SandboxPort) { this.port = port; }
   get working() { return this.transition !== null; }
   get busyReason() { return this.transition ? `The Sandbox is ${this.transition === 'reset' ? 'resetting' : 'ending'}; wait for it to finish.` : null; }
-  pause(reason = 'Paused.') {
+  pause(reason = 'Paused.', inputAt?: number) {
     if (this.transition) { this.wantPaused = true; return true; }
     this.epoch++;
-    this.port.endHands(reason);
+    this.port.endHands(reason, undefined, inputAt);
     return this.port.pauseEngine();
   }
   /** Navigate sends no tool input: every held input ends first. */
-  navigate() { if (this.transition) return false; this.port.endHands('Navigate mode.'); return true; }
-  /** An exchange replaces the tool a held input was made for. */
-  exchange(slot: string) { if (this.transition) return false; this.port.endHands('Exchange ' + slot + '.'); return true; }
-  /** Bringing a tool to the working point moves it by goals of its own: every held input ends first. */
-  bring(slot: string) { if (this.transition) return false; this.port.endHands('Bring ' + slot + ' to the working point.'); return true; }
+  navigate(inputAt?: number) { if (this.transition) return false; this.port.endHands('Navigate mode.', undefined, inputAt); return true; }
+  /** An exchange replaces the tool a held input was made for. The other hand keeps what it holds. */
+  exchange(slot: string, inputAt?: number) { if (this.transition) return false; this.port.endHands('Exchange ' + slot + '.', slot, inputAt); return true; }
+  /** Bringing a tool to the working point moves it by goals of its own: that hand's held input ends first. */
+  bring(slot: string, inputAt?: number) { if (this.transition) return false; this.port.endHands('Bring ' + slot + ' to the working point.', slot, inputAt); return true; }
   /** Leaving the Sandbox tab pauses; the session and its state stay. */
-  leave() { return this.pause('Left the Sandbox.'); }
+  leave(inputAt?: number) { return this.pause('Left the Sandbox.', inputAt); }
   resume() { return !this.transition && (this.port.resumeEngine() || this.port.startIdle()); }
   private begin(kind: 'reset' | 'end', reason: string) {
     if (this.transition) return false;

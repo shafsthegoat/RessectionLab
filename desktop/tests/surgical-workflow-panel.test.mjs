@@ -134,7 +134,7 @@ test('the live steering pad precedes changing episode and display warnings',asyn
   const view={stateId:'accepted',catalog:[],slots:{right:{...pose,instrument:'cusa',grip:[],inserted:true}},
     operativeExposureV1:{bodies:{}},steppingModelV1:{revision:3},
     episodeDisplay:{episodeId:'child',hands:{},stale:['history'],slotGeometryPending:['right']}};
-  const c={view,pose,path:[],slot:'right',episodeAvailable:true,episode:{episodeId:'child',behind:true},
+  const c={view,pose,path:[],slot:'right',episodeAvailable:true,episodeHand:()=>null,episode:{episodeId:'child',behind:true},
     result:{view,branchId:'child',practiceEpisode:{episodeId:'child',parent:{}}}};
   const html=renderToStaticMarkup(React.createElement(PracticeControls,{c,preparedEntry:true,params:{},duration:.1}));
   assert.match(html,/Take instrument.*Manipulation pad.*Stop live practice.*Stale episode fields.*Instrument view is catching up/);

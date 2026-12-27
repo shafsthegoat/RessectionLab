@@ -202,7 +202,12 @@ export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'releas
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number;reason?:string}
   |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string}|{command:'pauseEpisode'}|{command:'resumeEpisode'};
 export interface SentCommand {seq:number|null;at:number;inputAt:number;eventTimed?:boolean;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
-  refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number}
+  refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number;
+  /** What became of the send itself (`commandTransport`). Absent: still in the safety queue, or sent and not yet answered. */
+  transport?:'acknowledged'|'mailbox-refused'|'send-failed'|'queue-cancelled'|'safety-blocked'}
+/** A command the engine's mailbox never took (`mailbox-refused`, `send-failed`, `unacknowledged`) is a lost input. One the app's own safety
+ * queue dropped or refused is not: it says so (`queue-cancelled`, `safety-blocked`), as `queued` says one still waiting there. */
+export const commandTransport=(entry:SentCommand)=>entry.transport??(entry.dispatchedAt===undefined?'queued':'unacknowledged');
 
 // Key-ordered JSON (nested objects included): equal goals compare equal whatever their key order.
 const ordered=(v:unknown):unknown=>Array.isArray(v)?v.map(ordered):v&&typeof v==='object'
@@ -225,6 +230,8 @@ export class EpisodeGoalSender {
     if(endsInspectionCommand(command.command))announceHandInput(entry.slot);
     return entry;
   }
+  /** What a hand holds is what went out or waits to. A command refused inside its own send is on record only: the hand's next one, equal or not, is a new attempt. */
+  private hold(slot:EpisodeSlot,key:string,entry:SentCommand){if(!entry.refused)this.held.set(slot,{key,entry});}
   /** One display frame: the goal each hand's input asks for now (null: none). A hand whose goal is unchanged sends
    * nothing; a changed goal replaces the previous one (`setGoal`); a dropped one is cancelled. */
   frame(desired:Partial<Record<EpisodeSlot,EpisodeGoal|null>>,inputAt?:number):SentCommand[]{
@@ -237,14 +244,14 @@ export class EpisodeGoalSender {
       const goal=desired[slot]??null,key=canonical(goal);
       if(key===(this.held.get(slot)?.key??''))continue;
       const entry=goal?this.push({command:'setGoal',goal},{slot,goal},inputAt):this.push({command:'cancelGoal',slot},{slot},inputAt);
-      if(entry){this.held.set(slot,{key,entry});out.push(entry);}
+      if(entry){this.hold(slot,key,entry);out.push(entry);}
     }
     return out;
   }
   /** A one-shot goal (activate, hold, exchange...): sent whatever was sent before; the hand's held goal is then this. */
   once(goal:EpisodeGoal,inputAt?:number){
     const entry=this.push({command:'setGoal',goal},{slot:goal.slot,goal},inputAt);
-    if(entry)this.held.set(goal.slot,{key:canonical(goal),entry});
+    if(entry)this.hold(goal.slot,canonical(goal),entry);
     return entry;
   }
   /** `reason`: why the engine's wall could not be drawn. The engine then starts its wall anew. */
@@ -869,7 +876,7 @@ export class EpisodeResponseMeter {
           if(drawn)add(drawn,'removal',drawn.removal!.revision!);
         }
       }
-      const reason=s.refused?'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
+      const reason=s.refused?s.refusalReason??'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
       const observedEffect=engineEffects.some(physicalEffect);
       const refused=engineEffects.find(effect=>effect.status==='refused'||effect.status==='rejected');
       const disposition=engineEffects.find(effect=>effect.status==='cancelled'||effect.status==='superseded');
@@ -964,7 +971,7 @@ export class EpisodeResponseMeter {
         cuttingGoal(s)&&engineEffects.length>0&&engineEffects.every(effect=>!cutsMaterial(effect)&&!!effect.noRemovalReason)?
           {classification:'no-effect-by-law',reason:engineEffects[0].noRemovalReason!}:
         {classification:'unexplained',reason:'no directed stroke or field effect'};
-      commandEvidence.push({eventTimed:s.eventTimed,...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
+      commandEvidence.push({eventTimed:s.eventTimed,transport:commandTransport(s),...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
         fieldOrCardMs:earlier?.ms??firstMs,fieldOrCardEvidence,
         ...(this.hasInputEffects?{classificationEvidence,firstVisibleEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,

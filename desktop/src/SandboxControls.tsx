@@ -6,6 +6,7 @@ import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox
 import {adjacentTool,cardDepthText,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,namesStop,depthTag,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
+import {pressCapture,pressStamp} from './press-stamp';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
@@ -29,7 +30,7 @@ export function ToolTray({c,slot,disabled,reason,mounted}:{c:SurgicalController;
       <span className="sandbox-tray-label">{group.category}</span>
       <span className="sandbox-tray-tools">{group.tools.map(tool=><button key={tool.id} type="button" className={'sandbox-tool'+(tool.id===current?' is-current':'')}
         aria-pressed={tool.id===current} aria-label={tool.name} title={tool.name+(reason?` · ${reason}`:'')} disabled={disabled&&tool.id!==current}
-        onClick={()=>{if(tool.id!==current)void (direct??latest.current)(slot as EpisodeSlot,tool.id);focusPad();}}>{tool.short}</button>)}</span>
+        onClick={e=>{if(tool.id!==current)void (direct??latest.current)(slot as EpisodeSlot,tool.id,pressStamp(e));focusPad();}}>{tool.short}</button>)}</span>
     </div>)}</div>
   ),[catalog,slot,current,reason,disabled,direct]);
   if(!c.view)return null;
@@ -42,8 +43,7 @@ export function ToolTray({c,slot,disabled,reason,mounted}:{c:SurgicalController;
 
 /** The World switch of the Sandbox panel: the current start and its sibling for the same patient and plan. */
 export interface SandboxWorldControl {options:SandboxWorldOption[];start:SandboxStartInfo|null;opening:SandboxWorldId|null;error:string|null;onSwitch:(id:SandboxWorldId)=>void}
-function WorldSwitch({world,working}:{world:SandboxWorldControl;working:boolean}) {
-  const [asking,setAsking]=useState<SandboxWorldId|null>(null);
+function WorldSwitch({world,working,asking,setAsking}:{world:SandboxWorldControl;working:boolean;asking:SandboxWorldId|null;setAsking:(id:SandboxWorldId|null)=>void}) {
   useEffect(()=>{
     if(!asking)return;
     const listener=(event:KeyboardEvent)=>{if(event.code==='Escape')setAsking(null);};
@@ -59,7 +59,7 @@ function WorldSwitch({world,working}:{world:SandboxWorldControl;working:boolean}
         title={option.current?'The world of this session':'Switch to this world · this session is discarded'} onClick={()=>{if(!option.current)setAsking(option.id);}}>{option.label}</button>)}</div>
     {target&&<p role="alert" className="sandbox-confirm"><span>Switch world · this Sandbox session is discarded</span>
       <button type="button" aria-label={`Switch to ${target.label}`} onClick={()=>{setAsking(null);world.onSwitch(target.id);}}>Switch</button>
-      <button type="button" onClick={()=>setAsking(null)}>Keep working</button></p>}
+      <button type="button" autoFocus onClick={()=>setAsking(null)}>Keep working</button></p>}
     {label}
     {world.opening&&<p role="status" className="surgical-note">Opening the {world.opening==='intact'?'intact head':'prepared exposure'}…</p>}
     {world.error&&<p role="alert" className="surgical-warning">{world.error}</p>}
@@ -91,8 +91,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const paused=status.run==='paused',running=status.run==='running';
   const working=sandbox.resetting||sandbox.ending;
   const operate=sandbox.mode==='operate';
-  const toggleMode=()=>sandbox.setMode(operate?'navigate':'operate');
-  const togglePause=()=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause();};
+  const toggleMode=(inputAt:number)=>sandbox.setMode(operate?'navigate':'operate',inputAt);
+  const togglePause=(inputAt:number)=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause(inputAt);};
   const slots=view?Object.keys(view.slots):[];
   // The mounted tool and insertion/activation text can follow an accepted
   // native pose immediately. Keep controls, notes and tool-change progress
@@ -129,10 +129,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   // Inspect cut: the viewer flies to the near-axis view of the latest cut that sees its floor (the same request again returns).
   // Only the user asks for it: the view never leaves the work on its own.
   const inspectCut=()=>document.dispatchEvent(new CustomEvent('operative-inspect-cut',{detail:{action:'toggle'}}));
-  const bringTo=(slot:string)=>{
+  const bringTo=(slot:string,inputAt:number)=>{
     const field=document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
     const over=pointer.current.inside&&!!field&&document.elementFromPoint(pointer.current.x,pointer.current.y)!==null&&field.contains(document.elementFromPoint(pointer.current.x,pointer.current.y));
-    void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null);
+    void sandbox.bring(slot as EpisodeSlot,over?surfaceUnder(pointer.current.x,pointer.current.y):null,inputAt);
     focusPad();
   };
   const mounted=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.instrument:undefined)??view?.slots[c.slot]?.instrument;
@@ -142,7 +142,9 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   useEffect(()=>{
     const listener=(event:KeyboardEvent)=>{
       const action=sandboxHotkey(event);
-      if(!action)return;
+      // A question waits for its own answer: no key moves, changes or releases a tool behind it.
+      if(!action||asking)return;
+      if(action==='stay'){event.preventDefault();return;}
       if(action==='hand'){
         if(!view||working||slots.length<2)return;
         event.preventDefault();
@@ -152,13 +154,13 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       if(action==='letGo'){
         if(!sandbox.native||!running||working||sandbox.pausing||changing||!operate||!sandbox.handState(c.slot)?.instrument)return;
         event.preventDefault();
-        c.runEpisodeControl({kind:'letGo',slot:c.slot as EpisodeSlot});
+        c.runEpisodeControl({kind:'letGo',slot:c.slot as EpisodeSlot},event.timeStamp);
         return;
       }
       if(action==='bring'){
         if(!view||!mounted||working||!running||sandbox.pausing||changing||!operate)return;
         event.preventDefault();
-        bringTo(c.slot);
+        bringTo(c.slot,event.timeStamp);
         return;
       }
       if(action==='inspect'){
@@ -172,11 +174,11 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
         if(!view||current==null||trayBlock||working)return;
         event.preventDefault();
         const next=adjacentTool(toolGroups(view.catalog),current,action==='toolNext'?1:-1);
-        if(next&&next!==current)void sandbox.chooseTool(c.slot as EpisodeSlot,next);
+        if(next&&next!==current)void sandbox.chooseTool(c.slot as EpisodeSlot,next,event.timeStamp);
         return;
       }
       event.preventDefault();
-      if(action==='mode')toggleMode();else togglePause();
+      if(action==='mode')toggleMode(event.timeStamp);else togglePause(event.timeStamp);
     };
     hotkey.current=listener;
     if(nativeId)return;
@@ -212,14 +214,17 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   },[confirming]);
   const depth=useDepthCue(c,c.slot,running&&!working);
   const [inspecting,setInspecting]=useState(false),[inspectHidden,setInspectHidden]=useState<'hidden'|'none'|null>(null);
+  const [askingWorld,setAskingWorld]=useState<SandboxWorldId|null>(null);
+  const asking=confirming||askingWorld!==null;
   useEffect(()=>{
     const listener=(event:Event)=>{const state=(event as CustomEvent).detail?.state;setInspecting(state==='inspecting');setInspectHidden(state==='hidden'||state==='none'?state:null);};
     document.addEventListener('operative-inspect-state',listener);
     return ()=>document.removeEventListener('operative-inspect-state',listener);
   },[]);
   if(!view)return null;
-  const selectedChanging=sandbox.toolChanges[c.slot]?.stage!=null;
-  const steering=operate&&running&&!working&&!selectedChanging&&!!mounted;
+  // Both hands stay armed; LiveManipulation gives no input to an empty hand or one changing its tool. While Reset or a World
+  // switch is asked, both are put down: the question takes the keyboard, and a tool is steered again only by a fresh key or drag.
+  const steering=operate&&running&&!working&&!asking;
   const unavailable=!c.episodeAvailable
     ?'Live manipulation needs the binary state stream, which this build does not provide.'
     :view.steppingModelV1?.revision!==3?'This prepared start does not declare the persistent episode, so the Sandbox cannot run it.':null;
@@ -238,8 +243,10 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const pendingSlots=view.episodeDisplay?.slotGeometryPending??[];
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
     data-sandbox-baseline={sandbox.baselineRetained?'retained':'missing'} data-sim-seconds={sandbox.clockS??undefined}
+    // A button pressed with the mouse does not take the keyboard from the field: what either hand holds stays held.
+    onMouseDown={event=>{if((event.target as Element).closest?.('button'))event.preventDefault();}} {...pressCapture}
     data-episode-id={c.episode?.episodeId}>
-    {world&&<WorldSwitch world={world} working={working}/>}
+    {world&&<WorldSwitch world={world} working={working} asking={askingWorld} setAsking={setAskingWorld}/>}
     <div className="sandbox-top">
     <p role="status" className="sandbox-status"><strong>{status.text}</strong>{status.clock&&<> · {status.clock}</>}
       <span className="surgical-note sandbox-model"> · Research model · uncalibrated</span>
@@ -247,7 +254,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
     <SandboxFault c={c} onLeave={onLeave} onRestartEngine={onRestartEngine}/>
     <div className="sandbox-actions">
-      <button type="button" onClick={togglePause} disabled={working||!!unavailable||status.run==='pausing'||(!paused&&!running&&status.run!=='starting')}
+      <button type="button" onClick={e=>togglePause(pressStamp(e))} disabled={working||!!unavailable||status.run==='pausing'||(!paused&&!running&&status.run!=='starting')}
         aria-label={paused?'Resume':'Pause'} title={(paused?'Resume':'Pause')+' (K)'}>
         {paused?<Play size={14} aria-hidden="true"/>:<Pause size={14} aria-hidden="true"/>}<span>{paused?'Resume':'Pause'}</span><kbd>K</kbd>
       </button>
@@ -258,7 +265,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     </div>
     {confirming&&<p role="alert" className="sandbox-confirm"><span>Reset discards everything done in this Sandbox session.</span>
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
-      <button type="button" onClick={()=>setConfirming(false)}>Keep working</button></p>}
+      <button type="button" autoFocus onClick={()=>setConfirming(false)}>Keep working</button></p>}
     <div className="sandbox-actions">
       <button type="button" className="sandbox-inspect" aria-pressed={inspecting} aria-label="Inspect cut" disabled={working||!(running||paused)} onClick={()=>inspectCut()}
       title={inspecting?'Return to the working view (I)':'Move the view to the latest cut so its floor shows (I); again to return'}>
@@ -311,13 +318,13 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
             {sandbox.native&&<button type="button" aria-label={`Let go with ${handName(slot).toLowerCase()}`}
               disabled={!shown.instrument||!running||working||sandbox.pausing||changing||!operate}
               title={['Let go of the instrument. Press L while moving to throw it.',releaseNote].filter(Boolean).join(' ')}
-              onClick={()=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot});focusPad();}}>Let go<kbd>L</kbd></button>}
+              onClick={e=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot},pressStamp(e));focusPad();}}>Let go<kbd>L</kbd></button>}
             <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!shown.inserted||!running||working||sandbox.pausing||changing}
               title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
-              onClick={()=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'});focusPad();}}>Withdraw</button>
+              onClick={e=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'},pressStamp(e));focusPad();}}>Withdraw</button>
             <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!shown.instrument||!running||working||sandbox.pausing||changing||live?.grip||live?.held}
               title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
-              onClick={()=>bringTo(slot)}><span>Bring</span><kbd>F</kbd></button>
+              onClick={e=>bringTo(slot,pressStamp(e))}><span>Bring</span><kbd>F</kbd></button>
           </div>
         </div>
         {running&&c.episode?.inputBehind&&!note?.admissionRefused&&
@@ -339,16 +346,17 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     })}</div>
     </div>
     <div role="group" aria-label="Input mode" className="practice-mode sandbox-mode">
-      <button type="button" aria-pressed={operate} onClick={()=>sandbox.setMode('operate')} title="Steer the selected instrument (M toggles)">
+      <button type="button" aria-pressed={operate} onClick={e=>sandbox.setMode('operate',pressStamp(e))} title="Steer the selected instrument (M toggles)">
         <MousePointer2 size={13} aria-hidden="true"/> Operate</button>
-      <button type="button" aria-pressed={!operate} onClick={()=>sandbox.setMode('navigate')} title="Drag moves the camera; no tool input is sent (M toggles)">
+      <button type="button" aria-pressed={!operate} onClick={e=>sandbox.setMode('navigate',pressStamp(e))} title="Drag moves the camera; no tool input is sent (M toggles)">
         <Move3d size={13} aria-hidden="true"/> Navigate</button>
     </div>
     <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>
     {sandbox.mode==='navigate'&&<p className="surgical-note">Navigate: drag orbits the camera. Press M or choose Operate to steer.</p>}
-    {mounted?<>{!inspecting&&<DepthChip cue={tag} tip={depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */}
-      <LiveManipulation key={c.slot+':'+(view.slots[c.slot]?.instrument??'')} c={c} blocked={blocked} params={params} armed={steering}/></>
+    {mounted?!inspecting&&<DepthChip cue={tag} tip={depth.tip}/>/* the inspection hides the instruments, and the tag is the tool's */
       :<p className="surgical-note">Choose an instrument from the tray for the empty {c.slot} hand.</p>}
+    {/* One input layer for both hands, never remounted on Tab or a tool change: the other hand keeps what it holds. */}
+    <LiveManipulation c={c} blocked={blocked} params={params} armed={steering}/>
     {!!stale.length&&<details className="surgical-note" aria-label="Stale episode fields">
       <summary>Some views show the starting field</summary><p>{stale.map(field=>episodeStaleFields[field]).join(' · ')}</p></details>}
     {!!pendingSlots.length&&<p className="surgical-note" role="status">Instrument view is catching up · {pendingSlots.map(slot=>`${slot} hand`).join(', ')}</p>}
