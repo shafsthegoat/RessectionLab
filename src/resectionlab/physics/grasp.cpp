@@ -801,9 +801,9 @@ void Grasp::constrain(World& world, int slot, double dt) {
     g.slid = 0.;
     const auto ours = [&](const GripPoint& p) { return grid.occupied(p.cell, p.sub) && (grid.owner(p.cell) == g.body || p.region == -2); };
     if (!std::all_of(g.points.begin(), g.points.end(), ours) || (g.points.empty() && !g.beside.empty())) {
-        if (whole_jaw() && g.kind == "jaw") keep(world, slot, ours);
-        else g.points.clear();
-        if (g.points.empty()) {
+        const bool parts = whole_jaw() && g.kind == "jaw";
+        if (parts) keep(world, slot, ours);
+        if (!parts || g.points.empty()) {
             release(world, slot, "GRIPPED_MATERIAL_LOST");
             return;
         }

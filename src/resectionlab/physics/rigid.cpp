@@ -2151,10 +2151,18 @@ void Rigid::after_hands(World& world, double dt) {
         const auto it = drives_.lower_bound({id,LEFT});
         return it != drives_.end() && it->first.first == id;
     };
+    std::map<std::uint32_t,Vec3> stood;   // where a loose piece last stopped a body in jaws
     for (std::uint32_t i = 0; i < steps_; ++i) {
-        // A loose piece may hold up one that jaws draw along for a substep, not for the tick, while the hand goes on.
+        // A loose piece may hold up one that jaws draw along for a substep, not for the tick, while the hand goes on. It tries
+        // again as long as it gains ground.
         if (std::any_of(frozen_.begin(), frozen_.end(), [&](auto id) { return !held(id); }))
-            for (const auto& [key,g] : drives_) frozen_.erase(key.first);
+            for (const auto& [key,g] : drives_) if (frozen_.count(key.first)) {
+                const auto at = body(key.first).pose.position;
+                const auto last = stood.find(key.first);
+                if (last != stood.end() && norm(at-last->second) <= skin) continue;
+                stood[key.first] = at;
+                frozen_.erase(key.first);
+            }
         // The first seated pad can push a loose object before the other pad reaches
         // it. A unilateral drive at the contact point pays for both translation and
         // rotation. The bed, gravity and the other solids still oppose the stroke.
