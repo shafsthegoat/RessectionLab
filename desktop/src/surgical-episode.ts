@@ -202,7 +202,12 @@ export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'releas
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number}
   |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string}|{command:'pauseEpisode'}|{command:'resumeEpisode'};
 export interface SentCommand {seq:number|null;at:number;inputAt:number;eventTimed?:boolean;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
-  refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number}
+  refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number;
+  /** What became of the send itself (`commandTransport`). Absent: still in the safety queue, or sent and not yet answered. */
+  transport?:'acknowledged'|'mailbox-refused'|'send-failed'|'queue-cancelled'|'safety-blocked'}
+/** A command the engine's mailbox never took (`mailbox-refused`, `send-failed`, `unacknowledged`) is a lost input. One the app's own safety
+ * queue dropped or refused is not: it says so (`queue-cancelled`, `safety-blocked`), as `queued` says one still waiting there. */
+export const commandTransport=(entry:SentCommand)=>entry.transport??(entry.dispatchedAt===undefined?'queued':'unacknowledged');
 
 // Key-ordered JSON (nested objects included): equal goals compare equal whatever their key order.
 const ordered=(v:unknown):unknown=>Array.isArray(v)?v.map(ordered):v&&typeof v==='object'
@@ -956,7 +961,7 @@ export class EpisodeResponseMeter {
         cuttingGoal(s)&&engineEffects.length>0&&engineEffects.every(effect=>!cutsMaterial(effect)&&!!effect.noRemovalReason)?
           {classification:'no-effect-by-law',reason:engineEffects[0].noRemovalReason!}:
         {classification:'unexplained',reason:'no directed stroke or field effect'};
-      commandEvidence.push({eventTimed:s.eventTimed,...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
+      commandEvidence.push({eventTimed:s.eventTimed,transport:commandTransport(s),...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
         fieldOrCardMs:earlier?.ms??firstMs,fieldOrCardEvidence,
         ...(this.hasInputEffects?{classificationEvidence,firstVisibleEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,

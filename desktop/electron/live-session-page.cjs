@@ -137,15 +137,15 @@ function summarizeEpisode(run, latency, mixed = false) {
       ...(e.contactStop && e.acceptedHand?.instrument === 'cranial_drill' ? {acceptedHand: e.acceptedHand} : {})} : {})});
   return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
     ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse, drawnTool: summary.drawnTool} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
-      commands: summary.commandEvidence.map(({seq, slot, inputAt, eventTimed, sentAt, kind, classificationEvidence, responseEvidence, engineEffects, outcome, next}) =>
-        ({seq, slot, inputAt, eventTimed, sentAt, kind, classificationEvidence, responseEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
+      commands: summary.commandEvidence.map(({seq, slot, inputAt, eventTimed, transport, sentAt, kind, classificationEvidence, responseEvidence, engineEffects, outcome, next}) =>
+        ({seq, slot, inputAt, eventTimed, transport, sentAt, kind, classificationEvidence, responseEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
       native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
     poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
     rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,
       tickMs: r.tickMs && {p50: r.tickMs.p50, p95: r.tickMs.p95, max: r.tickMs.max}, publishMs: r.publishMs && {p50: r.publishMs.p50, p95: r.publishMs.p95, max: r.publishMs.max}})),
     meter: {inputs: summary.inputs, measured: summary.measured, commands: summary.commands, responseMs: summary.responseMs, staleGeometry: summary.staleGeometry,
       displayFps: summary.displayFps, tickRate: summary.tickRate, simulatedOverWall: summary.simulatedOverWall, unmatched: summary.unmatched,
-      commandEvidence: summary.commandEvidence.map(c => ({seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
+      commandEvidence: summary.commandEvidence.map(c => ({transport: c.transport, seq: c.seq, slot: c.slot, kind: c.kind, inputAt: c.inputAt, sentAt: c.sentAt, ms: c.ms, reason: c.reason,
         classificationEvidence: c.classificationEvidence, firstVisibleMs: c.firstVisibleMs, firstVisibleEvidence: c.firstVisibleEvidence,
         responseMs: c.responseMs, responseEvidence: c.responseEvidence,
         fieldOrCardEvidence: c.fieldOrCardEvidence, fieldOrCardMs: c.fieldOrCardMs, effects: (c.engineEffects ?? []).map(effect),

@@ -391,15 +391,18 @@ function sessionText(row) {
   if (row.workingSet) lines.push(`  working set: ${growth(row.workingSet)}`);
   if (row.footprintPeakMiB) lines.push(`  highest physical footprint, app and engine together: ${f(row.footprintPeakMiB, 0)} MiB`);
   if (row.resetGrowthMiB) lines.push(`  reset memory ${row.resetVerdict}, growth over ten warmed Resets, MiB: ${JSON.stringify(row.resetGrowthMiB.all)}`);
-  lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} lost ${row.accounting?.lost}, unexplained ${row.accounting?.unexplained} (commands ${row.accounting?.unexplainedCommands ?? 'not counted'}); by kind ${JSON.stringify(row.accounting?.kinds)}`);
+  const lostWords = a => `lost ${a?.lost} (commands ${a?.lostCommands ?? 'not counted'})`;
+  lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} ${lostWords(row.accounting)}, unexplained ${row.accounting?.unexplained} (commands ${row.accounting?.unexplainedCommands ?? 'not counted'}); by kind ${JSON.stringify(row.accounting?.kinds)}`);
+  for (const u of row.accounting?.lostRows ?? []) for (const c of u.lost ?? [u])
+    lines.push(`    lost: ${u.slot} ${u.kind} @${f(u.inputAt, 0)} command ${c.seq ?? `unnumbered #${c.command}`} ${c.transport ?? ''}: ${c.evidence}`);
   for (const u of row.accounting?.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   if (row.firstVisibleAccounting) {
-    lines.push(`  accounting by first visible response: ${JSON.stringify(row.firstVisibleAccounting.counts)} lost ${row.firstVisibleAccounting.lost}, unexplained ${row.firstVisibleAccounting.unexplained}`);
+    lines.push(`  accounting by first visible response: ${JSON.stringify(row.firstVisibleAccounting.counts)} ${lostWords(row.firstVisibleAccounting)}, unexplained ${row.firstVisibleAccounting.unexplained}`);
     for (const u of row.firstVisibleAccounting.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   }
   if (row.responseAccounting) {
     const a = row.responseAccounting;
-    lines.push('  accounting by first engine response: ' + JSON.stringify(a.counts) + ', lost ' + a.lost + ', unexplained ' + a.unexplained);
+    lines.push('  accounting by first engine response: ' + JSON.stringify(a.counts) + ', ' + lostWords(a) + ', unexplained ' + a.unexplained);
     for (const u of a.unexplainedRows ?? []) lines.push(`    unexplained: ${u.slot} ${u.kind} @${f(u.inputAt, 0)}: ${u.evidence}`);
   }
   for (const u of row.units) lines.push(`  UNIT window ${u.window} · ${u.units} sends · ${f(u.hz, 2)}/s · ${f(u.ticksPerUnit, 3)} ticks/unit · occupied before send decision (0 through full) ${u.occupancy.join('/')}`);

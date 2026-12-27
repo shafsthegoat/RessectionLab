@@ -7,7 +7,7 @@ import test from 'node:test';
 import {tmpdir} from 'node:os';
 import {runInNewContext} from 'node:vm';
 import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
-import {summarizeEpisode} from '../electron/live-episode-session.cjs';
+import {sessionAccounting,sessionInputRows,summarizeEpisode} from '../electron/live-episode-session.cjs';
 import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 
@@ -1829,4 +1829,35 @@ test('the serialized meter says of each hand\'s command whether an input event t
     assert.deepEqual(out.commandEvidence.map(row=>[row.slot,row.eventTimed]),[[slot,true],[slot,false]],slot);
     assert.deepEqual(out.drawnTool.map(m=>[m.slot,m.seq,m.ms]),[[slot,1,33]],slot);
   }
+});
+
+test('a command the mailbox never took is lost, one the safety queue refused says so, and neither hides behind an applied sibling',async()=>{
+  // The bridge answers by what is sent: a rejected call, a negative receipt, or a sequence.
+  let seq=0,finish,event;
+  const answers=new Map([['left:move','reject'],['right:steer','refuse'],['right:deactivate','reject']]);
+  const api={surgicalEpisode:()=>new Promise(resolve=>{finish=resolve;}),
+    episodeInput:async args=>{
+      const answer=answers.get((args.goal?.slot??args.slot)+':'+args.goal?.kind);
+      if(answer==='reject')throw new Error('channel closed');
+      return {episodeId:args.episodeId,accepted:answer!=='refuse',inputSeq:answer==='refuse'?null:++seq};
+    },
+    onEvent:cb=>{event=cb;return()=>{};},onStream:()=>()=>{}};
+  const run=new EpisodeRun({api,base:{stateId:'s0',removed:[],slots:{}},id:'episode-t',onView(){},onPose(){},onGoal(){}});
+  const done=run.run('case','s0','branch'),settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+  event({id:'episode-t',event:'live',live:{kind:'started'}});
+  const pose={position:[0,0,1],quaternion:[0,0,0,1]};
+  run.once({kind:'apply',slot:'left'},100);run.once({kind:'move',slot:'left',pose},100);       // one press: an accepted command and a rejected one
+  run.once({kind:'steer',slot:'right',velocityMmPerSecond:[0,0,1]},200);await settle();      // negative receipt
+  run.once({kind:'deactivate',slot:'right'},300);await settle();                             // the safety step itself fails to send
+  run.once({kind:'withdraw',slot:'right'},400);await settle();                               // and what follows it is refused here
+  const evidence=JSON.parse(JSON.stringify(run.meter.summary().commandEvidence));
+  assert.deepEqual(evidence.map(row=>[row.slot,row.inputAt,row.transport]),[['left',100,'acknowledged'],['left',100,'send-failed'],
+    ['right',200,'mailbox-refused'],['right',300,'send-failed'],['right',400,'safety-blocked']]);
+  const rows=sessionInputRows([{episodeId:'e',meter:{commandEvidence:evidence}}]),accounting=sessionAccounting(rows);
+  assert.deepEqual([accounting.lost,accounting.lostCommands],[3,3]);
+  assert.deepEqual([accounting.hands.left.lostCommands,accounting.hands.right.lostCommands],[1,2]);
+  assert.match(rows.at(-1).evidence,/SAFETY_TRANSITION_FAILED/);
+  // The loss is the same whichever response a view classifies the press by.
+  assert.equal(sessionAccounting(rows.map(row=>({...row,classification:'applied',evidence:'drawn'}))).lost,3);
+  run.stop('done');finish({status:'stopped',reason:'done',stateId:'s1'});await done;
 });

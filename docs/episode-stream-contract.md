@@ -215,6 +215,12 @@ disagrees with its POSE, or no frame past that tick leaves it `unexplained`.
 whose other command was drawn counts too. The classes are listed by press (one key press or pointer input), which is
 also the unit of the response clocks.
 
+**Lost inputs.** Each command says what became of its send (`transport`): `acknowledged`; `mailbox-refused` (the
+receipt was negative), `send-failed` (the call threw) and `unacknowledged` (sent, never answered) are lost, counted
+per command and per press whatever else in the press was applied; `queue-cancelled` and `safety-blocked` (the app's
+safety queue dropped or refused it, the latter with `SAFETY_TRANSITION_FAILED`) and `queued` are the app's own and
+are not transport losses. A genuine engine refusal is acknowledged and carries the engine's reason.
+
 **What stays unexplained in the recorded sessions of December 26.** On the reading that wants the tip in view, a
 command whose frame drew the shaft with the tip outside the picture has no class and reads `unexplained` (sixteen
 presses in seventeen comparison sessions, three in forty-three plain runs); the other readings count it as applied.

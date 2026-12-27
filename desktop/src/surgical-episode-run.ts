@@ -290,7 +290,12 @@ export class EpisodeRun {
     }else if(slot&&guarded){
       this.startTransition(slot,{command,entry},new Map());
     }else if(transition){
-      return false;
+      // The hand's safety step failed: nothing more of it goes to the engine, and each thing asked is recorded as refused here.
+      entry.transport='safety-blocked';
+      entry.refusalReason='SAFETY_TRANSITION_FAILED';
+      this.sender.refused(entry);
+      this.log.refused++;
+      queueMicrotask(()=>this.resolveGoal(entry));
     }else this.dispatch(command,entry);
     return true;
   }
@@ -303,6 +308,7 @@ export class EpisodeRun {
   private discard(input:QueuedInput|undefined,disposition:'superseded'|'cancelled'='cancelled'){
     if(!input)return;
     input.entry.disposition=disposition;
+    input.entry.transport='queue-cancelled';
     this.sender.refused(input.entry);
     this.resolveGoal(input.entry);
   }
@@ -340,12 +346,15 @@ export class EpisodeRun {
     void this.api.episodeInput({episodeId:this.id,command:name,...payload,...(discardDisplay?{discardDisplay:true}:{})}).then(receipt=>{
       const seq=sequence(receipt?.inputSeq);
       if(receipt?.episodeId===this.id&&receipt.accepted&&seq!==null){
+        entry.transport='acknowledged';
         this.sender.numbered(entry,seq);
       }else{
+        entry.transport='mailbox-refused';
         this.sender.refused(entry);
         this.log.refused++;
       }
     }).catch(cause=>{
+      entry.transport='send-failed';
       entry.refusalReason=String(cause);
       this.sender.refused(entry);
       this.log.refused++;this.log.failure=String(cause);
