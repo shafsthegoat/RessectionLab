@@ -118,6 +118,35 @@ def test_soft_laceration_and_restore():
     assert w.digest() == digest
 
 
+def test_breakthrough_unloads_at_the_declared_speed_and_a_plunge_still_cuts():
+    # Let the spring load against a plate and keep steering into free space.
+    peaks = []
+    for revision in (2, 3):
+        bit = tool(2., rotaryRevision=revision, couplingStiffnessNPerMm=2., couplingForceCapN=10.)
+        w = start(specimen(bit, [(4., SYNTH)]), [0., 0., 2.])
+        rows = advance(w, (0., 0., -5.), 90)
+        assert rows[-1]['z'] < -5.
+        peaks.append(max(-40*np.diff([r['z'] for r in rows])))
+    print('breakthrough mm/s', peaks)
+    assert peaks[0] > 7. and 5. < peaks[1] <= 7. + 1.e-7
+    # No material exemption. Driving a little further can still injure the second layer.
+    w = start(specimen(tool(rotaryRevision=3), [(2., SYNTH), (2., cut.params('scalp'))]), [0., 0., 1.25])
+    advance(w, (0., 0., -3.), 22)
+    assert set(w.cutting.ledger()['removedByLabel']) == {1}
+    advance(w, (0., 0., -3.), 16)
+    assert w.cutting.ledger()['removedByLabel'][2] > 0
+
+
+@pytest.mark.parametrize('revision', [2, 3])
+def test_side_edge_ends_at_the_flank(revision):
+    # Meet the edge of two stacked coupons from air. Both have the very same cutting energy.
+    bit = tool(.75, side=True, rotaryRevision=revision)
+    w = start(specimen(bit, [(2., SYNTH), (2., SYNTH)]), [-5.8, 0., -2.])
+    advance(w, (5., 0., 0.), 4)
+    removed = w.cutting.ledger()['removedByLabel']
+    assert removed[1] and (2 in removed) == (revision == 2)
+
+
 def test_source_and_native_tick():
     root = cut.ROOT / 'src/resectionlab/physics'
     source = '\n'.join((root / f).read_text() for f in ['rotary.cpp', 'bridge.cpp', 'thermal.cpp'])
@@ -954,7 +983,8 @@ def test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one(volume):
             assert piece['position'][0] < 7.
 
 
-def test_tray_opens_and_moves_a_plate(monkeypatch):
+@pytest.mark.parametrize('rotary', [2, 3])
+def test_tray_opens_and_moves_a_plate(monkeypatch, rotary):
     """RAS mm, no start edits. A 4 mm table over a rigid bed with 2 mm of free space for the guard.
     Two shallow drill seats leave a ridge the cups can straddle. Four separate through holes take the router."""
     from test_physics_grasp import device
@@ -962,7 +992,9 @@ def test_tray_opens_and_moves_a_plate(monkeypatch):
     from resectionlab.surgical_tool_profiles import PROFILE_INDEX
 
     monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', '2')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY', str(rotary))
     tools = [device(name) for name in ('cranial_drill', 'craniotome', 'bone_flap_holder')]
+    assert [t['rotaryRevision'] for t in tools[:2]] == [rotary, rotary]
     tools[1]['toolShape'] = pw.tool_shape_input(PROFILE_INDEX['craniotome_router'])
     labels = np.zeros((104, 64, 22), np.uint16)
     labels[:, :, 7:11] = 1
@@ -1011,15 +1043,17 @@ def test_tray_opens_and_moves_a_plate(monkeypatch):
         move('drill', xy, 6.75 if xy in holes else 10., speed=4.)
         goal('deactivate')
         move('withdraw', xy, 16.)
+    # The active flank must cross the plate's inner face at 6.5 mm.
+    depth = 6.45 if rotary == 3 else 6.75
     for i, (a, b) in enumerate(zip(holes, holes[1:] + holes[:1])):
         q = (Rotation.from_euler('Z', 180 + 90*i, degrees=True) * Rotation.from_quat(cut.DOWN)).as_quat()
         select('craniotome', a, q)
-        move('entry', a, 6.75, q)
+        move('entry', a, depth, q)
         goal('activate')
         if i == 3:
-            move('kerf', (12, 20), 6.75, q)
+            move('kerf', (12, 20), depth, q)
         assert not flaps()
-        move('kerf', b, 6.75, q)
+        move('kerf', b, depth, q)
         goal('deactivate')
         move('withdraw', b, 16., q)
     flap, = flaps()
