@@ -69,6 +69,8 @@ Earlier controls include ``soft-scalar-kernels``,
 F7 (``fluid-wounds-awake``, ``fluid-no-hold``, ``fluid-cold-start``): any unsealed wound keeps the fluid field awake; the pool is never
 carried (``fluidSteadyRevision`` 0); the pressure solve starts without the carried conduit set (``fluidSolveRevision`` 0).
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
+``cutting-map-rows`` walks the ordered heat map at every compact diffusion pass. The direct lookup
+table retains references to the same map rows until the next box fit or archive restore.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
 ``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
