@@ -264,6 +264,7 @@ private:
     bool fullAdmissible_ = false;   // reference (S7): test every stiff sample at every pose of a sweep
     bool longCover_ = false;   // reference (S6): the sweep cover only while more than a chunk of travel remains
     bool repeatedCoverCells_ = false;  // reference: read every station box in the cell cover
+    bool allCellSamples_ = false;      // reference: expand even cells beyond every sweep radius
     std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel,
                                       SweepCover* cover = nullptr) const;
     Probe probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,

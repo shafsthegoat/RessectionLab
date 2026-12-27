@@ -305,6 +305,7 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         fullAdmissible_ = names.find(",contact-full-admissible,") != std::string::npos;
         longCover_ = names.find(",contact-long-cover,") != std::string::npos;
         repeatedCoverCells_ = names.find(",contact-repeated-cover-cells,") != std::string::npos;
+        allCellSamples_ = names.find(",contact-all-cell-samples,") != std::string::npos;
     }
 }
 
@@ -696,8 +697,24 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
             if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}});
         }
     };
-    for (const auto cell : cells_near(segments, radii, nullptr))
+    // The station boxes can contain far more material than the sweep. A rest sample is at
+    // most (N-1)/(2N) voxels off centre along each affine column. By the triangle inequality
+    // even a skewed cell outside every expanded capsule cannot contribute a sample.
+    const auto& spacing = scene_->spacing();
+    const double bound = (.5 - .5 / GRID_N) * (spacing.x + spacing.y + spacing.z) + CULL_EPS_MM;
+    for (const auto cell : cells_near(segments, radii, nullptr)) {
+        if (!allCellSamples_ && solids.size() <= 32) {
+            const auto q = grid.index(cell);
+            const Vec3 centre = scene_->to_ras({double(q[0]), double(q[1]), double(q[2])});
+            bool near = false;
+            for (std::size_t i = 0; i < solids.size(); ++i) {
+                const auto& s = solids[i];
+                if (point_segment(centre, s.a, s.b-s.a) <= radii[i] + bound) { near = true; break; }
+            }
+            if (!near) continue;
+        }
         if (grid.mask(cell) && grid.owner(cell) == 0 && !any_soft_active(cell, soft, grid)) gather(cell, nullptr);
+    }
     for (const auto& m : moved_near(segments, radii)) gather(m.cell, &m.centre);
     return out;
 }
