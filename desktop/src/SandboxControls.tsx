@@ -332,7 +332,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
             {line.again&&<> <button type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`} title="Measure it again"
               onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>Again</button></>}</small>
           :line.kind==='injury'?<small key="injury" className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
-          :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={line.text}>{line.text}</small>)}
+          :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={/mm³: /.test(line.text)?`${line.text} Region names are the model's labels of the tissue.`:line.text}>{line.text}</small>)}
       </div>;
     })}</div>
     </div>

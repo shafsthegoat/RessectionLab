@@ -579,7 +579,7 @@ export class HandNotes {
   private readonly notes = new Map<string, HandNote>();
   /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
    * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
-  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; aspiratedMm3: number; irrigatedMm3: number}>();
+  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; aspiratedMm3: number; irrigatedMm3: number}>();
   /** Whether the hand's tool is being applied now: an open press. The press is checked and powered tick by tick, so the engine's latched
    * `active` flag stays off through it. */
   applying(slot: string) { return this.presses.get(slot)?.closedAt === null; }
@@ -588,7 +588,7 @@ export class HandNotes {
     const press = this.presses.get(slot);
     if (applying) {
       if (press && press.closedAt === null) return false;
-      this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0, aspiratedMm3: 0, irrigatedMm3: 0});
+      this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0, byLabel: {}, aspiratedMm3: 0, irrigatedMm3: 0});
       return true;
     }
     if (!press || press.closedAt !== null) return false;
@@ -597,14 +597,15 @@ export class HandNotes {
     if (note?.pending) this.notes.set(slot, {...note, pending: false, text: sentence('Nothing happened: ' + note.nothing)});
     return true;
   }
-  /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known. */
-  takeEffect(slot: string, effect: EpisodeInputEffect, note: Note | null, now: number, subSampleMm3?: number) {
+  /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known; `regionName`: how the card names a region of `removedByLabel`. */
+  takeEffect(slot: string, effect: EpisodeInputEffect, note: Note | null, now: number, subSampleMm3?: number, regionName: (label: string) => string = label => label) {
     const press = this.presses.get(slot), applied = effect.operation === 'apply' || effect.operation === 'activate';
     const live = !!press && (press.closedAt === null || applied && now - press.closedAt < HandNotes.tailMs);
     if (!live) return this.take(slot, note, now);
     if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) {
       press.removed = true;
       press.subSamples += effect.removedSubSamples ?? 0;
+      for (const [label, n] of Object.entries(effect.removedByLabel ?? {})) press.byLabel[label] = (press.byLabel[label] ?? 0) + n;
     }
     const own = !!(effect.aspiratedMm3 || effect.irrigatedMm3);
     press.aspiratedMm3 += effect.aspiratedMm3 ?? 0;
@@ -621,7 +622,10 @@ export class HandNotes {
       return this.take(slot, {...note, text, cut: text}, now);
     }
     const mm3 = subSampleMm3 ? press.subSamples * subSampleMm3 : 0;
-    const removed = !press.removed ? '' : mm3 ? `Removed ${mm3 < .1 ? 'under 0.1' : `about ${mm3 < 10 ? mm3.toFixed(1) : Math.round(mm3)}`} mm³ of tissue.` : 'Removed tissue.';
+    const volume = (v: number) => v < .1 ? 'under 0.1' : v < 10 ? v.toFixed(1) : String(Math.round(v));
+    // What the press took by region, largest first; nothing is listed on a stream that does not say (no `removedByLabel`) or for a total under 0.1 mm³.
+    const regions = mm3 < .1 ? '' : Object.entries(press.byLabel).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([label, n]) => `${volume(n * subSampleMm3!)} ${regionName(label)}`).join(', ');
+    const removed = !press.removed ? '' : mm3 ? `Removed ${mm3 < .1 ? '' : 'about '}${volume(mm3)} mm³${regions ? `: ${regions}` : ' of tissue'}.` : 'Removed tissue.';
     const done = [removed, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
     const rest = (note.nothing ?? note.also ?? note.text).replace(/\.$/, '');
     const then = note.pastIt ? 'The cutter is now past it.' : !rest ? ''
@@ -1239,6 +1243,14 @@ type Contact = {what: string; kind: string; depthMm: number; part?: string};
 function namedContacts(contacts: ReadonlyArray<Contact> | null | undefined) {
   const all = [...contacts ?? []].sort((x, y) => Number(x.kind === 'soft') - Number(y.kind === 'soft'));
   return [...all.filter(c => c.part !== 'shaft').slice(0, 3), ...all.filter(c => c.part === 'shaft').slice(0, 2)];
+}
+/** A region of `removedByLabel` as the card names it, marked as the cut-face legend marks its colours: the tumour labels and the vessels are said to be estimates where their layer is one.
+ * Every name is the model's label of the tissue, which the card's tooltip says. */
+export function regionWords(layers: ReadonlyArray<{name: string; kind?: string; provenance?: string}> = []) {
+  return (label: string) => {
+    const layer = layers.find(l => l.name === label), words = label.toLowerCase().replace(/^cerebral /, '');
+    return layer?.provenance === 'estimated' && surfaceKind(layer.kind) !== 'context' ? `estimated ${words}` : words;
+  };
 }
 /** The card's words for a vessel the case declares an estimate: `estimated vein`, in a contact's name and in an engine refusal that names it. The stroke
  * refusal names no body (`a vessel`), so it says `estimated` only where every vessel layer of the case is an estimate. */

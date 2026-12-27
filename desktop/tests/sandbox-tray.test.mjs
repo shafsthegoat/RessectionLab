@@ -2,7 +2,7 @@
 // that decides what a person sees at the hand, without the engine.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,holdEndText,HandNotes,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
+import {adjacentTool,answersAppliedTool,changeTool,effectNote,extractGoal,goalNote,handHolds,holdEndText,HandNotes,regionWords,handKeys,handKeysText,holdingText,heldWhat,noteForBodyHold,plainReason,sandboxClock,
   sandboxHotkey,refusalSentence,SessionClock,PLACED_LOAD_THRESHOLD_N,takeGoal,takeStroke,advanceAlongShaft,toolChangeText,toolGroups} from '../src/sandbox.ts';
 
 const catalog=[
@@ -333,6 +333,21 @@ test('an apply the engine has no answer for is said in a user\'s words: withdraw
   assert.equal(effectNote({...effect,noEffectReason:'TOOL_NOT_INSERTED'},{effect:'irrigate'}).text,'Nothing happened: the instrument is withdrawn. Bring it to the working point first (F).');
   assert.equal(effectNote({...effect,noEffectReason:'NOT_YET_NATIVE'},{effect:'probe'}).text,'Nothing happened: this tool cannot do that here.');
   assert.equal(goalNote({goal:'hold',status:'refused',outcomeClass:'refused-other',reason:'NOT_YET_NATIVE'}).text.includes('native'),false);
+});
+
+test('a press says what it took by region, largest first, and marks the tumour label and the vessels as the estimates they are', () => {
+  const layer = (name, kind, provenance = 'estimated') => ({name, kind, provenance});
+  const named = regionWords([layer('Cerebral cortex', 'grayMatter'), layer('Cerebral white matter', 'whiteMatter'), layer('Tumour rim', 'tumor'), layer('Vein', 'vein'), layer('Artery', 'artery', 'source-provided')]);
+  assert.deepEqual(['Cerebral cortex', 'Cerebral white matter', 'Tumour rim', 'Vein', 'Artery', 'Unlisted'].map(named), ['cortex', 'white matter', 'estimated tumour rim', 'estimated vein', 'artery', 'unlisted']);
+  const row = byLabel => ({inputSeq: 7, slot: 'right', revision: 1, status: 'accepted', operation: 'apply', removedByLabel: byLabel, removedCells: 1,
+    removedSubSamples: Object.values(byLabel).reduce((a, b) => a + b, 0), materialChanged: true});
+  const notes = new HandNotes(), say = (effect, now) => { notes.takeEffect('right', effect, effectNote(effect, {effect: 'remove'}, true), now, 1 / 64, named); return notes.get('right', now).text; };
+  notes.press('right', true, 0);
+  assert.equal(say(row({'Cerebral cortex': 13}), 10), 'Removed about 0.2 mm³: 0.2 cortex.');
+  assert.equal(say(row({'Tumour rim': 179}), 20), 'Removed about 3.0 mm³: 2.8 estimated tumour rim, 0.2 cortex.', 'the press adds up, and the largest is first');
+  notes.press('right', false, 30);
+  notes.press('right', true, 5000);
+  assert.equal(say(row({'Cerebral cortex': 3}), 5010), 'Removed under 0.1 mm³ of tissue.', 'too little to divide, and the last press is not carried over');
 });
 
 test('the card says what a whole press did: a stroke whose earlier ticks cut never ends as "Nothing happened"', () => {
