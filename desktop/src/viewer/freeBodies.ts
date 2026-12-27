@@ -8,8 +8,9 @@
  *
  * The surface has two kinds of face, as the head's cuts and the cavity wall have. Where the body ends at a cut it
  * follows the retained sub-samples (0.25 mm). Where the tissue itself ends, or the piece parted from its bed along
- * whole cells, the 1 mm labels are smoothed as `cavityTissue.ts` smooths them. The level is set so that the drawn
- * body holds as many sub-samples as the engine's, so that no body, however small, is lost to the smoothing. */
+ * whole cells, the 1 mm labels are smoothed as `cavityTissue.ts` smooths them. The drawn body has the engine's volume
+ * (through the level) and the engine's centre (through a shift), so that no body, however small, is lost to the
+ * smoothing or drawn beside the place where the engine has it. */
 import * as THREE from 'three';
 import type {NativeRows} from '../surgical-episode';
 import type {CutFaceKind} from './sourceCutFace.ts';
@@ -43,7 +44,7 @@ export interface BodySurface {
   centroid: Vec3;
 }
 
-const N = 4, PAD = 1, BLUR = Math.ceil(3 * TISSUE_SIGMA_CELLS), REACH = 5;
+const N = 4, PAD = 2, BLUR = Math.ceil(3 * TISSUE_SIGMA_CELLS), REACH = 4;
 /** How far (class fraction) a vertex must be inside its tissue to be on a cut face: about 0.3 mm. */
 const CUT_INSIDE = .15;
 
@@ -108,6 +109,7 @@ export function bodySurface(body: BodyCells, source: BodySource): BodySurface {
   // that the tissue's own surface, not the labels' steps, ends the body there.
   const size = dims.map(d => N * d) as [number, number, number], step = [size[1] * size[2], size[2], 1];
   const held = new Float32Array(size[0] * size[1] * size[2]).fill(-1);
+  const middle = [0, 0, 0];
   let samples = 0;
   for (let x = 0; x < dims[0]; x++) for (let y = 0; y < dims[1]; y++) for (let z = 0; z < dims[2]; z++) {
     const c = cellAt(low[0] + x, low[1] + y, low[2] + z), at = row.get(c);
@@ -116,6 +118,7 @@ export function bodySurface(body: BodyCells, source: BodySource): BodySurface {
       const bit = (a * N + b) * N + d, on = at === undefined ? 0 : masks[2 * at + (bit >> 5)] >>> (bit & 31) & 1;
       held[((N * x + a) * size[1] + N * y + b) * size[2] + N * z + d] = on;
       samples += on;
+      if (on) { middle[0] += N * x + a; middle[1] += N * y + b; middle[2] += N * z + d; }
     }
   }
   let front: number[] = [];
@@ -142,7 +145,10 @@ export function bodySurface(body: BodyCells, source: BodySource): BodySurface {
   const scale = mesh.volume > 0 && Math.abs(mesh.volume - samples) > .05 * samples ? Math.cbrt(samples / mesh.volume) : 1;
   const positions = new Float32Array(mesh.pos.length), normals = mesh.normals!;
   for (let i = 0; i < positions.length; i++) positions[i] = low[i % 3] - .5 + (centre[i % 3] + scale * (mesh.pos[i] - centre[i % 3]) + .5) / N;
-  const surface = {positions, normals, samples, volume: mesh.volume * scale ** 3, centroid: centroidOf(positions, mesh.tri, low)};
+  // Smoothed, a cell on a corner of a thin sheet lies up to 0.7 mm from its own middle.
+  const drawn = centroidOf(positions, mesh.tri, low), shift = drawn.map((v, a) => low[a] - .5 + (middle[a] / samples + .5) / N - v);
+  for (let i = 0; i < positions.length; i++) positions[i] += shift[i % 3];
+  const surface = {positions, normals, samples, volume: mesh.volume * scale ** 3, centroid: drawn.map((v, a) => v + shift[a]) as Vec3};
 
   // Which faces are cuts, and how deep in the tissue each vertex is.
   const depth = new Float32Array(count), total = new Float32Array(count);

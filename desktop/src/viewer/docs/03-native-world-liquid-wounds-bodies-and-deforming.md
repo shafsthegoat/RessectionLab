@@ -87,8 +87,8 @@ p + R(q)(x − c0), c0 the centroid of the retained sub-samples. That is the eng
 one density, as each tissue the engine frees at once does. The surface is built once, in rest voxel coordinates, and
 again only when the body's rows change (a cut into it, or new geometry); a frame writes one matrix per mesh. It ends at
 the 0.25 mm sub-samples where the piece was cut, and at the smoothed 1 mm labels where the tissue ends or where the
-piece parted along whole cells. Its level is chosen so that it encloses the engine's number of sub-samples: no body is
-too small to be drawn. Bone and scalp use the material of their sheet on their own surface and the layered cut face on
+piece parted along whole cells. It encloses the engine's number of sub-samples about the engine's centre, so no body is
+too small to be drawn or drawn beside its place. Bone and scalp use the material of their sheet on their own surface and the layered cut face on
 the rest; brain, tumour and vessel pieces use the cavity wall's finish with the tissue of each vertex's rest place.
 The place it left is the engine's too: the same tick publishes its cells as empty, so the wall, the head's cuts and the
 liquid see a hole, and `absentCells` adds them to the resected cells wherever the page asks what is still there at rest.
