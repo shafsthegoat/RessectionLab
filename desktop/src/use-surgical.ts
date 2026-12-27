@@ -29,6 +29,7 @@ import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose} from './surgical
 import type {AcceptedPose,FieldArrays,StopBody,StreamFrame} from './surgical-state-stream';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {EpisodeRun} from './surgical-episode-run.ts';
+import {touchOf} from './sandbox-touch.ts';
 import type {EpisodeApi,EpisodeControlEvent,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
 import {episodeGeometryPending,episodeOutcomeText,goalOfAction,goalOfIntent,suctionGripTransition} from './surgical-episode.ts';
 import type {EpisodeGoal,EpisodeSlot} from './surgical-episode';
@@ -1097,6 +1098,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   }
   /** What the hand is touching now, as the card words it; null when the engine names nothing. */
   async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
+    // The tick's own names where it has any; the query only for what the tick does not name (soft tissue).
+    const named=touchOf(handNow(owner,slot)??undefined,owner.source.compartments);
+    if(named)return named.on;
     return estimatedWords(owner.source.compartments)(contactList((await askTouching(owner,slot))?.reply.contacts));
   }
   /** What the hand was last found stopped on, while it keeps that pose (within 0.8 mm and 5 degrees): the card names it after its note has faded. */
@@ -1110,8 +1114,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   /** A hand the engine stopped at contact says what it is stopped on (the world's contact report has flags, not materials): the touching query on a copy of the world. */
   async function nameContact(owner:EpisodeOwner,slot:string,resting=false){
     const now=performance.now(),held=handNow(owner,slot);
-    // A tool at rest is not asked about while a tool is being changed or brought, or while it is switched on.
-    if(!held||resting&&(toolBusy.current.size||held.active))return;
+    // Where the engine's tick names what the tool touches (POSE revision 4) the card says that, and nothing is asked: a late answer
+    // would keep a name past its contact. A tool at rest is not asked about while a tool is being changed or brought, or while it is switched on.
+    if(!held||held.stiffForceN!==undefined||resting&&(toolBusy.current.size||held.active))return;
     if(!contactAskNeeded(contactAsked.current[slot],now,held.position,shaftAxis(held)))return;
     contactAsked.current[slot]={at:now,pos:[...held.position],axis:shaftAxis(held)};
     const found=await askTouching(owner,slot);
@@ -1519,7 +1524,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
     sandbox:{strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
-      chooseTool,bring:bringHand,graspAtGrip,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
+      chooseTool,bring:bringHand,graspAtGrip,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;
