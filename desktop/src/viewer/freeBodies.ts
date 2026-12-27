@@ -102,13 +102,14 @@ export class FreeBodies {
     const drawn = this.drawn.get(id);
     return !!drawn && same(drawn.cells, cells) && same(drawn.masks, masks);
   }
-  /** Where each body is drawn (RAS mm, through its mesh's own matrix), for checks against the engine's pose: `at` the
-   * drawn volume's centre of mass, `end` its farthest drawn point, which lay `arm` from that centre at rest. */
+  /** Where each body is drawn (RAS mm, through its mesh's own matrix) beside the engine's row it is drawn from (`pose`:
+   * position and quaternion): `at` the drawn volume's centre of mass, `end` its farthest drawn point, which lay `arm` from
+   * that centre at rest. Nothing is rounded. */
   placed() {
-    const round = (v: number[]) => v.map(x => Math.round(x * 1e4) / 1e4);
+    const poses = nativeBodyPoses(this.poses);
     return [...this.drawn.values()].map(({id, kind, cells, surface, mass, end, meshes}) => {
-      const now = (v: Vec3) => round(new THREE.Vector3(...v).applyMatrix4(meshes[0].matrix).toArray());
-      return {id, kind, cells: cells.length, samples: surface.samples, drawn: Math.round(surface.volume), at: now(mass), end: now(end.at), arm: round(end.arm)};
+      const now = (v: Vec3) => new THREE.Vector3(...v).applyMatrix4(meshes[0].matrix).toArray(), {position, quaternion} = poses.get(id)!;
+      return {id, kind, cells: cells.length, samples: surface.samples, drawn: surface.volume, at: now(mass), end: now(end.at), arm: end.arm, pose: [...position, ...quaternion]};
     });
   }
   /** `source` is asked for only when a body has to be built. `make` returns its meshes in rest voxel coordinates,

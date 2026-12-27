@@ -99,8 +99,8 @@ The place it left is the engine's too: the same tick publishes its cells as empt
 [gap rows](../../../../docs/episode-stream-contract.md) between them and the registered sheets or pia, so the wall, the head's
 cuts and the liquid see a hole with no sheet left over it, and `absentCells` adds them to the resected cells wherever the page asks what is still there at rest.
 Meshes are named `free-body:<id>` (and `:surface`), carry `userData.nativeBody`, and leave with the engine's row or a
-Reset. `data-source-surfaces` lists each one's kind, sub-samples and the centre of mass of its drawn volume in RAS mm, to be
-compared with the engine's row. The [tests](../freeBodies.test.mjs) check volume, tissue, layer, mixed densities, closed surface, cut and table
+Reset. `data-source-surfaces` lists each one's kind, sub-samples, drawn volume and the centre of mass of that volume in RAS mm
+beside the engine's row it is drawn from (`pose`), unrounded, so that a check compares one state with itself. The [tests](../freeBodies.test.mjs) check volume, tissue, layer, mixed densities, closed surface, cut and table
 positions, the pose under an oblique affine, one build per body, the held admission, and the clean-up.
 
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement

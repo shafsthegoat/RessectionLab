@@ -263,6 +263,25 @@ test('sectioned scalp strokes pick the whole path before pressing and share the 
   assert.deepEqual(inputs, []);
 });
 
+test('the opening driver judges a Reset by what it left, and sends no keys for a step that was not asked for', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const start = {replyStateId: 's', baselineStateId: 's', visible: {baseline: true}}, clean = {episode: 'b', owned: 0, bodies: [], drawn: []};
+  const run = async (reset, after) => {
+    const none = async () => null, inputs = [], states = [{episode: 'a', owned: 9, bodies: [{id: 1}], drawn: [{id: 1}]}, after];
+    const h = {out: {}, now: none, camera: async () => ({forward: [0, 0, -1], rect: [0, 0, 100, 100]}), surfaceAt: async (x, y) => [x, y, 0], reset: async () => reset,
+      phase: (_phase, _step, act) => act(), key: async k => inputs.push(k), holdKey: async k => inputs.push(k), releaseAll: none, card: none, pose: none, note: none,
+      js: async text => text.includes('detachedCells') ? states.shift() ?? after : null};
+    const report = await opening(h, {incisionPixels: [[5, 8], [29, 8]], scalpCentreRasMm: [0, 0, 0], duraPixels: [[13, 19], [16, 21]], holes: [], only: ['reset']});
+    assert.deepEqual([inputs, report.steps.map(s => s.name)], [[], ['reset']]);
+    return report.steps[0];
+  };
+  const good = await run(start, clean);
+  assert.deepEqual([good.ok, good.faults, good.error], [true, [], undefined]);
+  for (const [reset, after] of [[start, {...clean, episode: 'a'}], [{...start, replyStateId: 't'}, clean], [{...start, visible: {baseline: false}}, clean],
+    [start, {...clean, bodies: [{id: 2}]}], [start, {...clean, owned: 3}], [start, {...clean, drawn: [{id: 1}]}], [start, null]])
+    assert.ok(!(await run(reset, after)).ok);
+});
+
 test('the opening driver reads the stop load separately from the soft load', () => {
   const {stoppedLoad} = require('./sandbox-opening.cjs');
   assert.equal(stoppedLoad('Touching · stopped on Skull cortical bone at the tip and Scalp skin against the shaft · 10.0 N · tissue 0.23 N'), 10);
