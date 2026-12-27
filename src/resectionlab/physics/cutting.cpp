@@ -1376,6 +1376,7 @@ void Cutting::failure(World& world) {
     // What a hand's tool may clear by failure on a label with a ``bluntRevision``: a sharp edge, a dissecting tip, or
     // (revision 2) a turning burr.
     std::array<bool, 2> sharp{}, dissects{}, turning{};
+    std::array<std::vector<Capsule>, 2> drivenParts;
     for (int slot : {LEFT, RIGHT}) {
         for (const auto& part : world.tool_shape(slot).parts) {
             sharp[slot] |= tool_flag(part.form) == ToolFlag::SharpEdge;
@@ -1387,7 +1388,29 @@ void Cutting::failure(World& world) {
         turning[slot] = turning[slot] && driven;
         const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
         dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
+        if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
+            const auto& tool = world.tool_shape(slot);
+            drivenParts[slot] = posed(tool, world.tool_pose(slot), world.hands().hand[slot].aperture(tool));
+        }
     }
+    // A guard or chuck is still blunt when the spindle turns. Use the same nearest
+    // solid as section pressure, and only the lateral span of a side edge.
+    const auto cuttingSurface = [&](int slot, Vec3 p) {
+        const auto& caps = drivenParts[slot];
+        if (caps.empty()) return turning[slot];
+        double best = INF;
+        bool active = false;
+        for (std::size_t i = 0; i < caps.size(); ++i) {
+            const auto& c = caps[i];
+            const double gap = clearance({false, c.a, c.b, c.radius}, p, nullptr);
+            if (gap >= best) continue;
+            best = gap;
+            const auto form = world.tool_shape(slot).parts[i].form;
+            active = tool_flag(form) == ToolFlag::RotaryCutter &&
+                (form != Form::SideCutter || (dot(p-c.a,c.b-c.a) >= 0. && dot(p-c.b,c.b-c.a) <= 0.));
+        }
+        return active;
+    };
     for (std::size_t r = 0; r < soft->region_count(); ++r) {
         const int region = static_cast<int>(r);
         const auto& report = soft->report(region);
@@ -1436,7 +1459,7 @@ void Cutting::failure(World& world) {
                 if (!m.punctures || !(forces[i] / (src.area > 0. ? src.area : area) > m.punctureMPa)) continue;
                 if (revision_ >= 7 && !src.placedId && dissects[src.slot])
                     continue;  // no point puncture; bulk failure still uses tensile tear below
-                if (m.overloads && (src.placedId || !(sharp[src.slot] || (m.sectionPressure && turning[src.slot])))) {
+                if (m.overloads && (src.placedId || !(sharp[src.slot] || (m.sectionPressure && cuttingSurface(src.slot, src.world))))) {
                     // Blunt pressure injures, it does not clear.
                     const auto known = lacerated_.find(src.cell);
                     if (known != lacerated_.end() && known->second & CAUSE_OVERLOAD) continue;
@@ -1461,6 +1484,7 @@ void Cutting::failure(World& world) {
                     const auto moved = soft->deformed(region, rest);
                     const auto& own = solids[static_cast<std::size_t>(src.slot)];
                     for (std::size_t n = 0; n < moved.size(); ++n) {
+                        if (!drivenParts[src.slot].empty() && !cuttingSurface(src.slot, moved[n])) continue;
                         double best = INF;
                         for (const auto& s : own) best = std::min(best, clearance(s, moved[n], nullptr));
                         if (best < hs) close[count++] = {moved[n], subs[n]};
@@ -1496,10 +1520,11 @@ void Cutting::failure(World& world) {
         std::unordered_set<std::int64_t> cleared, burred;
         bool pressed = false;   // a blunt or placed tool is on this region
         for (const auto& src : sources) {
-            pressed |= src.placedId || !(sharp[src.slot] || dissects[src.slot] || turning[src.slot]);
+            const bool spinning = !src.placedId && cuttingSurface(src.slot, src.world);
+            pressed |= src.placedId || !(sharp[src.slot] || dissects[src.slot] || spinning);
             if (src.placedId) continue;
             if (sharp[src.slot] || dissects[src.slot]) cleared.insert(element(src.cell));
-            if (turning[src.slot]) burred.insert(element(src.cell));
+            if (spinning) burred.insert(element(src.cell));
         }
         const auto* holds = world.find<Grasp>();
         const auto overloads = [&](std::int64_t cell, std::int64_t gid) {
