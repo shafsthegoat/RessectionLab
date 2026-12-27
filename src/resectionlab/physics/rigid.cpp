@@ -2081,6 +2081,9 @@ void Rigid::after_hands(World& world, double dt) {
         return it != drives_.end() && it->first.first == id;
     };
     for (std::uint32_t i = 0; i < steps_; ++i) {
+        // A loose piece may hold up one that jaws draw along for a substep, not for the tick, while the hand goes on.
+        if (std::any_of(frozen_.begin(), frozen_.end(), [&](auto id) { return !held(id); }))
+            for (const auto& [key,g] : drives_) frozen_.erase(key.first);
         for (auto& [id,b] : bodies_) if (!frozen_.count(id)) {
             if (!loaded_.count(id)) kick(b,world.gravity(),held(id) ? h : .5*h);
             else if (!i) kick(b,world.gravity(),dt);

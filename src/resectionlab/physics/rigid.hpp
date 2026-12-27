@@ -43,7 +43,8 @@
 // its last advance are stopped where they stand and at most 128 before every dynamic body is. A stopped body stands
 // still for the rest of the tick (velocity and spin zero, no gravity kick, no re-scan or position projection against
 // static obstacles; a moving body that strikes it frees it), so the fallback keeps the no-penetration guarantee and a
-// wedged body keeps its overlap (counted in ``stalls``; the tick never fails and never does unbounded work). A body rotating in multi-point contact
+// wedged body keeps its overlap (counted in ``stalls``; the tick never fails and never does unbounded work). One that jaws
+// of grip revision 2 draw along goes on in the next substep if a loose piece had stopped it. A body rotating in multi-point contact
 // on a voxel staircase otherwise advances by ever smaller conservative steps. SLEEP: a dynamic body is quiet in a tick
 // when it ends it slower than 1e-6 mm/s, or when static obstacles pushed it and it moved less than 1e-3 mm over the
 // tick (centre plus rotation times its radius); quiet for 0.05 s it sleeps. A sleeping body wakes when an edit leaves
