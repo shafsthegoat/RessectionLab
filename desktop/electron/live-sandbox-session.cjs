@@ -2081,6 +2081,7 @@ async function sandboxSession(ctx) {
       };
       await aim(cutAt + .4, -2, floor - .5);
       for (const [k, [b, code, leftCode, leftMm]] of [[-2, 'ArrowUp', 'KeyS', 1], [2, 'ArrowDown', 'KeyW', 1.5], [-2, 'ArrowUp', 'KeyS', 1]].entries()) {
+        if (k === 2 && Date.now() - start.wall > (durationS - 85) * 1000) { report.together.lateBy = 'the third pass was left out: 85 s are needed for the rest'; break; }
         for (let attempt = 0; attempt < 3; attempt++) try {
           if (!powered) await power(true);
           await aim(cutAt + .8 * attempt, b, floor + 2 + k);
@@ -2113,7 +2114,7 @@ async function sandboxSession(ctx) {
       await beside('suction-bring');
       await aim(cutAt + .4, -2, floor + 1.5);
       await power(true);
-      try { await aim(cutAt + .4, 2, floor + 1.5); await aim(cutAt + .4, -2, floor + 1.5); }
+      try { await aim(cutAt + .4, 2, floor + 1.5); }
       catch (error) { if (!/^(Card|Drawn tip)/.test(error.message)) throw error; report.together.corrections.push({at: await now(), what: error.message, words: await words()}); }
       finally { await power(false); }
       await mark('suctioned');
