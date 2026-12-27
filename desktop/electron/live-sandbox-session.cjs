@@ -1871,18 +1871,21 @@ async function sandboxSession(ctx) {
       if (on && await refused()) throw Error('Card refused approach before power');
       await key('Space', on); powered = on;
     };
-    // The card says the simulation is behind: nothing more is sent, the power goes off, and the hand goes on when the card is clear.
+    // The card says the simulation is behind: nothing more is sent, the power goes off, and the hand goes on when the cards are clear.
+    const behindNow = () => js(`!!document.querySelector('[aria-label$="simulation delay"]')`);
     const waitClear = async () => {
-      if (!/simulation behind/i.test(await words())) return;
+      const late = await behindNow(), unstarted = /Motion not started/i.test(await words());
+      if (!bothHands || !late && !unstarted) return;
       const was = powered, row = {at: await now(), hand: working, words: await words(), powered: was};
       if (was) await power(false);
-      await wait(async () => !/simulation behind/i.test(await words()), 'the card no longer says that the simulation is behind', 30000);
+      if (unstarted) await sleep(1500);
+      await wait(async () => !await behindNow(), 'the card no longer says that the simulation is behind', 30000);
       row.clearedAt = await now(); (report.behind ??= []).push(row);
       if (was) await power(true);
     };
     const tip = () => pose(working), move = async (code, mm) => {
       if (mm < .18) return;
-      if (bothHands) await waitClear();
+      await waitClear();
       if (powered && await refused()) throw Error('Card refused powered advance before turn');
       const before = await tip(), at = await now();
       await holdKey(code, Math.min(mm, 12) * 200); // 5 mm/s nominal, always remeasure after a press
@@ -2035,47 +2038,58 @@ async function sandboxSession(ctx) {
       const beside = async (name, tries = [[4.2, -.5], [5, -2], [5, 1.5]]) => {
         // The right tool comes to an uncovered place beside the held tissue; a place that its card refuses is changed for the next.
         for (const [a, b] of tries) {
-          const seen = await visiblePixel(pixelOf(cam, sideways(a, b)), name, true, 14), came = await bringAt('right', seen);
+          const seen = await visiblePixel(pixelOf(cam, sideways(a, b)), name, true, 14);
+          await waitClear();
+          const came = await bringAt('right', seen);
           working = 'right'; await mark(name);
           if (came.ok && !await refused()) return;
           report.together.corrections.push({at: await now(), what: name, words: came.stopped ?? await words()});
-          await clearHand('right');
+          await waitClear(); await clearHand('right');
         }
         throw Error('The right tool found no way beside the held tissue');
       };
-      const takeHold = async name => {
+      const takeHold = async (name, pull) => {
         await takeHand('left'); working = 'left';
         for (let attempt = 0; attempt < 2; attempt++) {
           await ctx.number('Jaw opening · mm', open - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
-          await aim(leftAt, 0, Math.max(-1, deep - (attempt ? 1.5 : 6))); await aim(leftAt, 0, deep - .3); await sleep(950);
+          if (pull < 2) await aim(leftAt, 0, Math.max(-1, deep - 6));
+          await aim(leftAt, 0, deep - .3); await sleep(950);
           await ctx.number('Jaw opening · mm', open); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
           await move('KeyW', .3); await sleep(2200);
           // For the record only, no decision reads it: the tip position that the panel, and so G, works from.
           const panel = await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null')?.left?.position??null`), drawn = (await tip()).position;
-          await holdKey('KeyG', 100); await sleep(2900);
+          await waitClear(); await holdKey('KeyG', 100); await sleep(2900);
           const {held, jaw} = await tip(); report.together.holds.push({name, attempt, at: await now(), held, drawnJawMm: jaw, panel, drawn, words: await words()});
           await mark(name + (attempt ? '-second' : ''));
-          if (held) { await move('KeyS', 2); return jaw === null || jaw >= 1.5; }   // jaws drawn nearly shut have next to nothing between them
+          if (held) { await move('KeyS', pull); return jaw === null || jaw >= 1.5; }   // jaws drawn nearly shut have next to nothing between them
         }
         return false;
       };
       // 1. The left hand takes attached tumour and pulls; the right hand is out of its way.
-      await clearHand('right');
-      await trayExchange('left', 'tumor_forceps'); working = 'left';
+      await waitClear(); await clearHand('right');
+      await waitClear(); await trayExchange('left', 'tumor_forceps'); working = 'left';
+      await waitClear();
       const first = await bringAt('left', await visiblePixel(pixelOf(cam, sideways(leftAt, 0)), 'left-bring', true, 10));
       working = 'left'; await mark('left-bring');
       if (!first.ok) throw Error(first.stopped ?? 'The left forceps did not arrive');
       await move('KeyS', 3);
-      if (!await takeHold('left-hold')) throw Error('The left hand has no hold');
-      // 2. The right hand cuts at the base while the left hand pulls more, then less, then more. Both hands' keys are down at once.
+      if (!await takeHold('left-hold', 1)) throw Error('The left hand has no hold');
+      // 2. The right hand cuts at the base. During each of its powered strokes the left hand pulls more, then less: the keys of both hands are down at once.
       await beside('right-bring');
       await ctx.number('CUSA amplitude fraction', .5); await ctx.number('CUSA vacuum fraction', .5); await press('right hand');
-      const cutAt = 2.8, together = async (code, leftCode, leftMm) => {
-        const from = await tip(), began = await now(), row = {code, leftCode, leftMm, at: began, right: [from.position]};
+      const cutAt = 2.8, together = async (code, leftKeys) => {
+        const from = await tip(), began = await now(), row = {code, leftKeys, at: began, right: [from.position], left: []};
         await key(code, true);
-        try { await switchTo('left'); row.left = [(await tip()).position]; await holdKey(leftCode, leftMm * 200); await sleep(60); row.left.push((await tip()).position); row.leftWords = await words(); await switchTo('right'); }
-        finally { await sleep(Math.max(0, 800 - ((await now()) - began))); await key(code, false); working = 'right'; }
-        await sleep(225); row.right.push((await tip()).position); row.words = await words(); row.ms = (await now()) - began; report.together.sweeps.push(row);
+        const lifted = sleep(800).then(() => key(code, false));   // the stroke of 4 mm ends by the clock, whichever hand is chosen then
+        try {
+          await switchTo('left'); row.left.push((await tip()).position);
+          for (const leftKey of leftKeys) {
+            if (await behindNow()) { row.behind = await now(); break; }   // nothing more is sent; the next step waits for the card
+            await holdKey(leftKey, 340); row.left.push((await tip()).position);
+          }
+        } finally { await lifted; }
+        row.leftWords = await words(); await switchTo('right');
+        await sleep(150); row.right.push((await tip()).position); row.words = await words(); row.ms = (await now()) - began; report.together.sweeps.push(row);
       };
       const correct = async error => {
         // Stopped by the left tool, the held tissue or anything else: power off, back off, a little aside.
@@ -2085,14 +2099,16 @@ async function sandboxSession(ctx) {
         await wait(async () => !await refused(), 'the card no longer names a stop', 8000);
       };
       await aim(cutAt + .4, -2, floor - .5);
-      for (const [k, [b, code, leftCode, leftMm]] of [[-2, 'ArrowUp', 'KeyS', 1], [2, 'ArrowDown', 'KeyW', 1.5], [-2, 'ArrowUp', 'KeyS', 1]].entries()) {
+      for (let k = 0; k < 3; k++) {
         if (k === 2 && Date.now() - start.wall > (durationS - 85) * 1000) { report.together.lateBy = 'the third pass was left out: 85 s are needed for the rest'; break; }
         for (let attempt = 0; attempt < 3; attempt++) try {
+          await waitClear();
           if (!powered) await power(true);
-          await aim(cutAt + .8 * attempt, b, floor + 2 + k);
-          await together(code, leftCode, leftMm);
-          if (await refused()) throw Error('Card names a stop');
-          await aim(cutAt + .8 * attempt, -b, floor + 2 + k);
+          for (const [b, code] of [[-2, 'ArrowUp'], [2, 'ArrowDown']]) {
+            await aim(cutAt + .8 * attempt, b, floor + 2 + k); await waitClear();
+            await together(code, ['KeyS', 'KeyW']);
+            if (await refused()) throw Error('Card names a stop');
+          }
           break;
         } catch (error) {
           if (!/^(Card|Drawn tip)/.test(error.message)) throw error;
@@ -2102,20 +2118,20 @@ async function sandboxSession(ctx) {
         await mark('base-' + (k + 1));
       }
       await power(false);
-      await move('KeyS', 12); await move('ArrowRight', 3);
-      await switchTo('left');
+      await waitClear();
+      const out_ = await clearHand('right');
+      if (!out_.ok) throw Error('The aspirator was not withdrawn: ' + (out_.reason ?? 'it holds something'));
+      await takeHand('left'); working = 'left';
       if (!(await tip()).held) throw Error('The left hand lost its hold while the right hand cut');
-      // 3. The left hand lets go on purpose, the tissue goes back, and the hand takes it again.
-      await holdKey('KeyG', 100); await sleep(300); await mark('left-lets-go');
-      await move('KeyS', 3); await sleep(1500);
-      if (!await takeHold('left-again')) {
-        report.together.corrections.push({at: await now(), what: 'the second hold was empty: the right hand leaves, the left hand tries again', words: await words('left')});
-        if ((await tip()).held) await holdKey('KeyG', 100);
-        await clearHand('right'); await takeHand('left'); working = 'left'; await move('KeyS', 4);
-        if (!await takeHold('left-third')) throw Error('The left hand did not take the tissue again');
-      }
+      // 3. The left hand lets go on purpose; the jaw opening is set on its card and no key moves it for more than a second; then the tissue is seen free for two.
+      await waitClear(); await holdKey('KeyG', 100);
+      await wait(async () => !(await tip()).held, 'the left card no longer says that it holds', 4000);
+      await sleep(1200); await mark('left-lets-go');
+      await ctx.number('Jaw opening · mm', open - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(300);
+      await move('KeyS', 3); await sleep(2000); await mark('released-seen');
+      if (!await takeHold('left-again', 2)) throw Error('The left hand did not take the tissue again');
       // 4. Aspirator out, suction in, through the tray, while the left hand holds.
-      await trayExchange('right', 'frazier_suction'); working = 'right'; await mark('right-suction');
+      await waitClear(); await trayExchange('right', 'frazier_suction'); working = 'right'; await mark('right-suction');
       await beside('suction-bring');
       await aim(cutAt + .4, -2, floor + 1.5);
       await power(true);
@@ -2123,7 +2139,7 @@ async function sandboxSession(ctx) {
       catch (error) { if (!/^(Card|Drawn tip)/.test(error.message)) throw error; report.together.corrections.push({at: await now(), what: error.message, words: await words()}); }
       finally { await power(false); }
       await mark('suctioned');
-      await clearHand('right');
+      await waitClear(); await clearHand('right');
       // 5. The left hand parts it by pulling; the carry follows.
       await takeHand('left'); working = 'left';
       if (!(await tip()).held) throw Error('The left hand lost its hold during the exchange');
@@ -2476,7 +2492,7 @@ async function sandboxSession(ctx) {
           for (const [mm, plus, minus] of [[d[0], 'ArrowRight', 'ArrowLeft'], [d[1], 'ArrowUp', 'ArrowDown'], [d[2], 'KeyW', 'KeyS']]) { await move(mm > 0 ? plus : minus, Math.abs(mm)); await holds(); }
         }
         await mark('lowered');
-        await holdKey('KeyG', 100); await mark('release');
+        await waitClear(); await holdKey('KeyG', 100); await mark('release');
         await move('KeyS', 6);
       } else {
         for (let i = 0; i < 4; i++) { await move('ArrowRight', recover ? 8.25 : 10); await holds(); }
