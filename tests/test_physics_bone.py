@@ -1006,18 +1006,19 @@ def test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one(volume):
             assert piece['position'][0] < 7.
 
 
-@pytest.mark.parametrize('rotary', [2, 3])
-def test_tray_opens_and_moves_a_plate(monkeypatch, rotary):
+@pytest.mark.parametrize('rotary,cups', [(2, 2), (3, 2), (3, 3)])
+def test_tray_opens_and_moves_a_plate(monkeypatch, rotary, cups):
     """RAS mm, no start edits. A 4 mm table over a rigid bed with 2 mm of free space for the guard.
     Two shallow drill seats leave a ridge the cups can straddle. Four separate through holes take the router."""
     from test_physics_grasp import device
     from test_physics_gravity import MATERIAL
     from resectionlab.surgical_tool_profiles import PROFILE_INDEX
 
-    monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', '2')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', str(cups))
     monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY', str(rotary))
     tools = [device(name) for name in ('cranial_drill', 'craniotome', 'bone_flap_holder')]
     assert [t['rotaryRevision'] for t in tools[:2]] == [rotary, rotary]
+    assert tools[2]['cupSeatRevision'] == cups
     tools[1]['toolShape'] = pw.tool_shape_input(PROFILE_INDEX['craniotome_router'])
     labels = np.zeros((104, 64, 22), np.uint16)
     labels[:, :, 7:11] = 1
@@ -1092,10 +1093,30 @@ def test_tray_opens_and_moves_a_plate(monkeypatch, rotary):
         tick('flat')
     print('flat', w.grasp.hand('right'), flush=True)
     assert not w.grasp.hand('right')['holding']
-    w.restore(checkpoint)
-    select('bone_flap_holder', rest[:2], jawOpeningMm=6.)
-    move('seat', rest[:2], rest[2]+1.4)
-    goal('grasp', pose=cut.pose([*rest[:2], rest[2]-2.6]), speedMmPerSecond=2., parameters={'jawOpeningMm': 0.})
+
+    def close_at(height):
+        w.restore(checkpoint)
+        select('bone_flap_holder', rest[:2], jawOpeningMm=6.)
+        z = rest[2] + height
+        move('seat', rest[:2], z)
+        goal('grasp', pose=cut.pose([*rest[:2], z-4.]), speedMmPerSecond=2., parameters={'jawOpeningMm': 0.})
+        for _ in range(90):
+            if not w.hands()[1]['goal']:
+                return
+            tick('close')
+        pytest.fail('unfinished grasp stroke')
+
+    # The first 0.05 mm of the stroke brings the cups against the sloping
+    # shoulder. The older seat could close through it and push the plate into
+    # its bed. Keep the miss, then approach the opposed faces higher up.
+    close_at(1.4)
+    if cups == 3:
+        assert not w.grasp.hand('right')['holding']
+        assert w.hands()[1]['jawOpeningMm'] > 3.
+        assert math.dist(w.rigid.state(body)['position'], rest) < .02
+        close_at(1.65)
+        assert w.rigid.contacts()['deepestMm'] < .01
+        assert math.dist(w.rigid.state(body)['position'], rest) < .02
     grip = w.grasp.hand('right')
     print('seat', grip, flush=True)
     assert grip['body'] == body
