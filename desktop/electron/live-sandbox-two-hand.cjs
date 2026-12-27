@@ -33,9 +33,12 @@ const take = `(()=>{const t=window.__twoHand,run=globalThis.__resectionlabEpisod
 /** Appends to the run's two JSON-lines files and keeps the running summary. */
 function twoHandRecord(directory) {
   const files = {ticks: 'two-hand-ticks.jsonl', inputs: 'two-hand-inputs.jsonl'};
-  const state = {inEffect: {}, sent: {}, previous: null, down: new Set(), activeFrom: null, active: [], waiting: [], pending: []};
+  const state = {inEffect: {}, previous: null, down: new Set(), activeFrom: null, active: [], waiting: [], pending: [], events: new Set(), answered: new Set()};
   const summary = {files, ticks: 0, missingTicks: 0, bothCommanded: 0, bothMoved: 0, appliedWhileOtherMoved: 0, holdTicks: 0,
-    jumpMm: 2, jumps: [], maxStepMm: {left: 0, right: 0}, commands: {left: 0, right: 0}, inputs: {left: 0, right: 0}, consumedMs: {left: [], right: []}};
+    jumpMm: 2, jumps: [], maxStepMm: {left: 0, right: 0}, commands: {left: 0, right: 0}, inputs: {left: 0, right: 0}};
+  // Command posted to the first pose that consumed it, and the operator's own key or button event to that pose (its first command only: a held key is
+  // sent again with the same event time, and an app sequence such as F is not one input's answer).
+  const postedMs = {left: [], right: []}, inputMs = {left: [], right: []};
   const write = (file, rows) => { if (rows.length) fs.appendFileSync(path.join(directory, file), rows.map(row => JSON.stringify(row)).join('\n') + '\n'); };
   const short = c => c && c.command === 'setGoal' ? {seq: c.seq, inputAt: c.inputAt, kind: c.kind, apply: c.apply, stroke: c.stroke, velocity: c.velocity, target: c.target} : null;
   const moved = (a, b) => !!a && !!b && (Math.hypot(...a.position.map((v, i) => v - b.position[i])) > .02 || a.quaternion.some((v, i) => Math.abs(v - b.quaternion[i]) > .001));
@@ -43,6 +46,7 @@ function twoHandRecord(directory) {
     state.pending.push(...commands.filter(c => c.seq !== null && c.slot));
     state.pending.sort((a, b) => a.seq - b.seq);
     for (const c of commands) if (c.slot) summary.commands[c.slot]++;
+    for (const event of inputs) if (/^(key|pointer)/.test(event.type) && event.code !== 'KeyF') state.events.add(event.at);
     for (const c of commands) if (c.slot && c.seq !== null) state.waiting.push(c);
     const rows = [];
     for (const tick of ticks) {
@@ -54,7 +58,9 @@ function twoHandRecord(directory) {
       while (state.pending.length && state.pending[0].loop !== tick.loop && previous === null) state.pending.shift();
       state.waiting = state.waiting.filter(c => {
         if (c.loop !== tick.loop || c.seq > tick.seq) return c.loop === tick.loop;
-        summary.consumedMs[c.slot].push(tick.at - c.inputAt);
+        postedMs[c.slot].push(tick.at - c.at);
+        const own = c.slot + ' ' + c.inputAt;
+        if (state.events.has(c.inputAt) && !state.answered.has(own)) { state.answered.add(own); inputMs[c.slot].push(tick.at - c.inputAt); }
         return false;
       });
       const row = {loop: tick.loop, rev: tick.rev, at: tick.at, sim: tick.sim, inputSeq: tick.seq};
@@ -98,8 +104,8 @@ function twoHandRecord(directory) {
   const activeMs = (from = -Infinity) => state.active.reduce((a, [x, y]) => a + Math.max(0, y - Math.max(x, from)), 0);
   function result() {
     const q = (list, p) => { if (!list.length) return null; const v = [...list].sort((a, b) => a - b); return Math.round(v[Math.min(v.length - 1, Math.ceil(p * v.length) - 1)]); };
-    return {...summary, consumedMs: Object.fromEntries(HANDS.map(slot => [slot, {n: summary.consumedMs[slot].length, p50: q(summary.consumedMs[slot], .5),
-      p95: q(summary.consumedMs[slot], .95), max: q(summary.consumedMs[slot], 1)}])), activeMs: activeMs(), active: state.active};
+    const of = lists => Object.fromEntries(HANDS.map(slot => [slot, {n: lists[slot].length, p50: q(lists[slot], .5), p95: q(lists[slot], .95), max: q(lists[slot], 1)}]));
+    return {...summary, postedToPoseMs: of(postedMs), inputToPoseMs: of(inputMs), activeMs: activeMs(), active: state.active};
   }
   return {add, span, activeMs, result};
 }
@@ -155,14 +161,18 @@ async function twoHandRound(p, n) {
       await p.drain();
     }
   };
-  // The field of the round: the wanted tool in each hand, brought to a place read from the view, and the left one pressed until its card reads a load.
+  // The field of the round: the wanted tool in each hand, brought afresh to a place read from the view, and the left one pressed until its card reads a
+  // load. A tool left where the last round ended is withdrawn first: a new tool is not taken from there, and a cutter can rest against a vessel. The place
+  // moves a little from round to round.
   const ready = async slot => {
     const want = slot === 'left' ? left : p.cutter;
     await takeHand(slot);
+    if (/^Holding/.test(await card(slot === 'left' ? 'Left' : 'Right', 'holding') ?? '')) await holdKey('KeyG', 120);   // a hold left over from the last round
+    await clearHand(slot);
     if ((await pose(slot))?.instrument !== want) await trayExchange(slot, want);
     if (!(await pose(slot))?.inserted) {
       const cam = await camera(), at = pixelOf(cam, target()), mm = pxPerMm(cam);
-      const result = await bringAt(slot, {x: at.x + (slot === 'left' ? -6 : 1) * mm, y: at.y});
+      const result = await bringAt(slot, {x: at.x + (slot === 'left' ? -8 : [1, 2.5, -.5][n % 3]) * mm, y: at.y + (slot === 'left' ? 0 : [0, 1.5, -1.5][Math.floor(n / 3) % 3]) * mm});
       if (!result.ok) round.observations.push({name: 'bring ' + slot, at: await now(), stopped: result.stopped});
     }
   };
@@ -259,6 +269,7 @@ async function twoHandRound(p, n) {
     await steer('right', 'ArrowRight', 400); await steer('right', 'ArrowLeft', 400);
     await tab('left');
     await g(); await observe('released');
+    if (left === 'brain_retractor') await pressToLoad('left');   // a released blade is pressed on again before it is asked to hold
     await g(); await observe('gripped again');
     if (left === 'tumor_forceps' && /Holding|gripping/i.test(await card('Left', 'holding') ?? '')) { await steer('left', 'KeyS', 500); await observe('drawn back holding'); await holdKey('KeyG', 120); await sleep(800); }
     else if (left === 'brain_retractor' && /Holding/.test(await card('Left', 'holding') ?? '')) { await holdKey('KeyG', 120); await sleep(800); }
@@ -269,17 +280,19 @@ async function twoHandRound(p, n) {
     await takeHand('right');
     await key('Space', true);
     await tab('left');
-    await key('ArrowLeft', true);
     const at = await field();
     const right = (type, x, y, buttons, modifiers = 0) => send('dispatchMouseEvent', {type, x, y, button: type === 'mouseMoved' && !buttons ? 'none' : 'right', buttons, modifiers, clickCount: type === 'mouseMoved' ? 0 : 1});
-    for (const modifiers of [0, 8]) {   // right drag pans, with Shift it orbits; each is dragged back
+    // Right drag pans, with Shift it orbits; each is dragged back. The left key is reversed between the two, so the hand is not pushed into one side.
+    for (const [modifiers, code] of [[0, 'ArrowLeft'], [8, 'ArrowRight']]) {
+      await key(code, true);
       await right('mouseMoved', at.x, at.y, 0, modifiers); await right('mousePressed', at.x, at.y, 2, modifiers);
       for (const dx of [15, 30, 40]) { await right('mouseMoved', at.x + dx, at.y, 2, modifiers); await sleep(100); }
       await observe(modifiers ? 'orbited' : 'panned');
       for (const dx of [30, 15, 0]) { await right('mouseMoved', at.x + dx, at.y, 2, modifiers); await sleep(100); }
       await right('mouseReleased', at.x, at.y, 0, modifiers);
+      await key(code, false);
     }
-    await key('ArrowLeft', false); await key('Space', false);
+    await key('Space', false);
   });
 
   // The right hand exchanges by the tray while the left one is steered; then back to the cutter the same way.

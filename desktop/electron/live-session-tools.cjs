@@ -6,7 +6,7 @@ const {shaft} = require('./live-scenario.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const keyCodes = {KeyW: ['w', 87], KeyS: ['s', 83], KeyG: ['g', 71], Space: [' ', 32], ArrowLeft: ['ArrowLeft', 37],
   ArrowRight: ['ArrowRight', 39], ArrowUp: ['ArrowUp', 38], ArrowDown: ['ArrowDown', 40], Tab: ['Tab', 9], KeyX: ['x', 88], ShiftLeft: ['Shift', 16], KeyF: ['f', 70], KeyK: ['k', 75],
-  KeyL: ['l', 76], KeyQ: ['q', 81], KeyE: ['e', 69], KeyI: ['i', 73], KeyR: ['r', 82]};
+  KeyL: ['l', 76], KeyQ: ['q', 81], KeyE: ['e', 69], KeyI: ['i', 73], KeyR: ['r', 82], Enter: ['Enter', 13], Escape: ['Escape', 27]};
 
 const SESSION_TOOLS = {cusa: 'CUSA / ultrasonic aspirator', brain_retractor: 'Brain retractor', frazier_suction: 'Frazier suction',
   irrigation: 'Irrigation', micro_scissors: 'Micro scissors', bipolar_forceps: 'Bipolar forceps', tumor_forceps: 'Tumor forceps', membrane_forceps: 'Membrane forceps', cranial_drill: 'Cranial drill',

@@ -26,9 +26,12 @@ test('the two-hand record joins each tick to both hands\' commands in effect, co
     assert.deepEqual(result.commands, {left: 2, right: 1});
     assert.deepEqual(result.active, [[10, 2000], [5000, 6000]]);
     assert.equal(result.activeMs, 2990);
-    assert.equal(result.consumedMs.left.n, 2);
+    assert.equal(result.postedToPoseMs.left.n, 2);
     const rows = fs.readFileSync(path.join(directory, result.files.ticks), 'utf8').trim().split('\n').map(JSON.parse);
     assert.deepEqual(rows.map(row => [row.rev, row.left.command?.kind ?? null, row.right.command?.kind ?? null]),
       [[1, null, 'apply'], [2, 'steer', 'apply'], [3, 'steer', 'apply'], [6, null, 'apply'], [7, null, 'apply']]);
+    // Each key event answers once: a later command with the same event time is not a second answer, and one no event made (a sequence) is none.
+    record.add({commands: [command(4, 'left', 'steer', 40), command(5, 'left', 'move', 7000)], inputs: [], ticks: [tick(8, 5, hand(.7), hand(9))]});
+    assert.deepEqual([record.result().postedToPoseMs.left.n, record.result().inputToPoseMs.left.n, record.result().inputToPoseMs.right.n], [4, 2, 1]);
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });
