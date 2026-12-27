@@ -15,7 +15,8 @@ here is clinical validation.
 
 ## Foundation gates (goal of December 22, 2026)
 
-**BLOCKED** for starting RL or LLM tooling on the verified scope. The gaps, as of December 26:
+**BLOCKED** for starting RL or LLM tooling on the verified scope. Work on this goal was closed by the owner on the
+evening of December 26 with outcomes 2, 3 and 4 unmet; a narrower goal follows. The gaps, as they stood then:
 
 1. **Response and memory (outcome 4).** On the default build the two response clocks miss: 101 and 103 ms, 120
    and 131 ms at the 95th percentile against 100, in two quiet 180 s runs, with about a quarter of the frames
@@ -35,19 +36,37 @@ here is clinical validation.
    both long films for both reviewers: a vein is named as a stop and never drawn, a stop is named dura while the
    picture shows the tool over the scalp, the shaft is drawn through uncut cortex. Where the cutter's handle met
    the retractor's handle outside the picture, nobody watching could tell what stopped it.
-3. **Working space under a hold is shown on code that is not in this branch (outcome 2).** With the cutter resting
-   in one pose while the left hand takes, holds and releases the tissue, the hand card shows no gain of working
-   space under either placement and a loss under the upright one that repeats in both sessions (171 to 213 mm³ of
-   515 to 559); every release gives it back, and an empty left hand changes nothing. That is the repeatable change
-   the outcome asks to be shown, and it is unfavourable. But every such reading ran with the three clearance
-   corrections of `shaf/sandbox-win-clearance` laid over a pin, and merging that pull request is the owner's. In
-   three of eight holds read on every tick the retractor's shaft lay at a vein's contact skin throughout; the load
-   on the blade was soft tissue in all eight, and the card cannot yet tell those holds from the others.
+3. **Working space under a hold has not been read on the merged build (outcome 2).** With the cutter resting in
+   one pose while the left hand takes, holds and releases the tissue, the hand card shows no gain of working space
+   under either placement and a loss under the upright one that repeats in both sessions (171 to 213 mm³ of 515 to
+   559); every release gives it back, and an empty left hand changes nothing. That is the repeatable change the
+   outcome asks to be shown, and it is unfavourable. Those readings ran with three clearance corrections of the
+   Windows branch laid over a pin. That branch was merged at close-out (`82477c12`), and it also changes how Bring
+   tests its way against stiff anatomy, which the sessions did not have: the measurement has not been repeated on
+   the merged build. In three of eight holds read on every tick the retractor's shaft lay at a vein's contact skin
+   throughout; the load on the blade was soft tissue in all eight. The engine now publishes what each tool touches
+   (`c5b887c2`), and the card does not read it yet. The card does say what each cut took by layer (`5fc05e56`).
+
+**Left unlanded at close-out,** as patch files with a hand-over note beside each, under the ignored
+`testcases/outputs/sandbox-20261222/`:
+- `e1/wall-fix-bc.patch` (`e1/HANDOFF.md`): the page side of the engine's wall, with the head openings built on the
+  worker. Its suites pass; every live run with it missed the 100 ms clock where one run without it passed, cause
+  not settled; no Windows build, no independent review of its last part. The engine's wall therefore stays off by
+  default, and after a scalp, bone or dura cut the page still goes back to its own wall.
+- `t1/` (`t1/HANDOFF.md`): the force of a shaft held by its turn should read UNKNOWN and reads a small number; a
+  tool stopped by a loose piece over bone names the bone.
+- `p1/stop-words.UNCHECKED.patch` (`p1/HANDOFF.md`): the card and tag reading what each tool touches from the
+  engine's fields; written, never type-checked, tested or run.
+- `e1/nw/shader-draft.diff`: the first bone cut of a session stalls three times for 0.3 to 0.4 s while shader
+  programs compile, with the wall on or off; the draft shortens only the first.
+Also open: the engine process grows by about 180 to 200 MiB over the 180 s operation, mostly in its first 40 s
+(freed blocks the allocator keeps and small allocations whose owner is not known); the formal 180 s qualification
+has not been run on any build since `b0b62c43`; no film of the build as it now stands has been made or reviewed.
 
 Evidence build `b0b62c43` (engine as `d0a0c704`, native library `f3c589b3…`; viewer as `9e512346`; the operation's driver as of `b0b62c43`, its no-retractor baseline `147118e5`),
 Apple M2 Pro 16 GB, the prepared exposure of PTNT_9458, default app, ordinary keys and pointer in a hidden window at 1050 × 720; runs of December 26. Three corrections to
-the hand card's readings from `shaf/sandbox-win-clearance` were laid over the run copy and are not merged here (`ad261b28`, and the working-space speed-up and flat rim of
-`6ec43ce6` and `ddab82d8`); they change no physics. Other work used the machine that morning: every session quoted kept the live rate unless it says otherwise, and the
+the hand card's readings from `shaf/sandbox-win-clearance` were laid over the run copy (`ad261b28`, and the working-space speed-up and flat rim of
+`6ec43ce6` and `ddab82d8`); they change no physics. That branch was merged after these runs (`82477c12`). Other work used the machine that morning: every session quoted kept the live rate unless it says otherwise, and the
 180 s run is indicative. Rows that still rest on the build before (`85ffc195`, native `eb493522…`, runs of December 24 and 25, both window sizes) say so.
 Films, the comparison cut, the four reviews, the independent check's tables and receipts are on the owner's drive under `Dec 26 Sandbox materials/` and `qc/sandbox-20261222/`,
 and local under `testcases/outputs/sandbox-20261222/lead/` ([storage ledger](../local-storage-ledger.md)).
