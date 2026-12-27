@@ -752,8 +752,18 @@ aspirated amounts by label. Crumbs are not published or drawn.
 Tissue stops a body where it lies at rest. The pull has drawn the bed up, so a
 piece that comes free in the jaws overlaps the rest place of cells it only
 touches. Those cells do not stop it until it has been clear of them once
-(grid archive 4). Tissue left hanging over the piece still stops it like a
-stiff ledge: the jaws then end by `GRIP_SLIP`.
+(grid archive 4). Under revision 2 any other tissue in its way stops it like
+stone, and the jaws end by `GRIP_SLIP`.
+
+`RESECTIONLAB_NATIVE_SEPARATION=3` adds to revision 2 that a free piece of soft
+tissue gives way where it touches (`rigid_yield.hpp`): against fixed material
+and other such pieces it carries pressure in proportion to its overlap, as
+stiff as the equilibrium moduli of the layers squeezed. It is drawn out past
+an edge that stands in its way with the load that takes, lies as deep as its
+weight presses it, and slides down what is steeper than its friction (0.5)
+holds. Its row keeps one rigid pose, the overlap stands for
+what is flattened, and the fixed tissue is neither moved nor loaded by it.
+Tools and stiff bodies stop it as before.
 
 `nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
 original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects

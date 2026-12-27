@@ -1,11 +1,13 @@
 #include "rigid.hpp"
 
+#include "attach.hpp"
 #include "grasp.hpp"
 #include "contact.hpp"
 #include "soft.hpp"
 
-#include <set>
 #include <cstdlib>
+#include <functional>
+#include <set>
 
 namespace resectionlab::physics {
 namespace {
@@ -555,6 +557,8 @@ MassProperties solid_mass_properties(const std::vector<Solid>& parts, const std:
     return result;
 }
 
+#include "rigid_yield.hpp"
+
 static std::vector<Solid> assembly(const ToolShape& shape, Pose pose, double aperture) {
     std::vector<Solid> parts;
     for (const auto& t : tool_solids(shape, pose, aperture)) {
@@ -998,6 +1002,10 @@ void Rigid::remove(std::uint32_t id) {
     bodies_.erase(id);
     anatomy_.erase(id);
     surfaces_.erase(id);
+    if (yielding_) {
+        yielding_->lumps.erase(id);
+        yielding_->fixed.erase(id);
+    }
     for (auto it = hinges_.begin(); it != hinges_.end();) {
         if (it->second.child == id || it->second.parent == id) it = hinges_.erase(it);
         else ++it;
@@ -1341,6 +1349,7 @@ void Rigid::collide(double remaining) {
                 const auto other = b.id;
                 if (&b == &a || (dynamic(b) && other < id)) return;
                 if (still && (!dynamic(b) || frozen_.count(other))) return;
+                if (lumps_.count(id) && lumps_.count(other)) return;   // press_pieces
                 if (a.asleep && (b.asleep || b.motion == Motion::Static)) return;
                 const auto dv = a.velocity-b.velocity;
                 const auto dx = a.pose.position-b.pose.position;
@@ -1556,7 +1565,7 @@ void Rigid::collide(double remaining) {
                 if (slot <= RIGHT && grasp && grasp->passes(slot,id)) continue;
                 pair(tool,true);
             }
-            if (grid && !a.asleep && !still && !a.parts.empty()) {
+            if (grid && !a.asleep && !still && !a.parts.empty() && !lumps_.count(id)) {
                 // A long shaft already resting against skull can have a
                 // large proposed travel. Resolve immediate contacts before
                 // packing the distant grid. Always cover the entire advance.
@@ -1997,6 +2006,8 @@ bool Rigid::admit_tools(World& world, double dt) {
 
 void Rigid::after_hands(World& world, double dt) {
     if (advanced_) return;
+    std::set<std::uint32_t> pressed;           // what touched something in the last tick, below in the last substep
+    for (const auto& j : impulses_) pressed.insert({j.a,j.b});
     impulses_.clear();
     deepest_ = 0.;
     stalls_ = 0;
@@ -2012,6 +2023,8 @@ void Rigid::after_hands(World& world, double dt) {
     if (bodySoftRevision_ == 2 && world.find<Soft>()) anatomy_.clear();
     tool_obstacles(world);
     auto* grid = world.find<MaterialGrid>();
+    lumps_.clear();
+    for (const auto& [id,b] : bodies_) if (dynamic(b) && lump(b)) lumps_.insert(id);
     bool active = false;
     for (auto& [id,b] : bodies_) {
         // An edit can take the support from under a sleeping fragment. Recheck on a cold cache
@@ -2033,7 +2046,7 @@ void Rigid::after_hands(World& world, double dt) {
                 if (!check) it->second = grid->revision();
             }
             if (check) {
-                if (grid_supported(b, *grid)) supportedAt_[id] = grid->revision();
+                if (!lumps_.count(id) && grid_supported(b, *grid)) supportedAt_[id] = grid->revision();
                 else { b.asleep = false; b.quietSeconds = 0.; supportedAt_.erase(id); }
             }
         }
@@ -2075,20 +2088,26 @@ void Rigid::after_hands(World& world, double dt) {
     for (const auto& [id,b] : bodies_) if (dynamic(b) && !b.asleep) start.emplace(id, b.pose);
     frozen_.clear();
     const double h = dt/steps_;
-    // A gripped body gets its whole kick before the grip acts: held still it has no velocity between substeps.
+    // A gripped body gets its whole kick before the grip acts: held still it has no velocity between substeps. So does a soft
+    // piece that touched something in the substep before (for the first one: in the tick before). In flight it keeps the two halves.
     const auto held = [&](std::uint32_t id) {
         const auto it = drives_.lower_bound({id,LEFT});
         return it != drives_.end() && it->first.first == id;
     };
+    pressed_.clear();
+    const auto whole = [&](std::uint32_t id) { return held(id) || (lumps_.count(id) && pressed.count(id)); };
     for (std::uint32_t i = 0; i < steps_; ++i) {
         for (auto& [id,b] : bodies_) if (!frozen_.count(id)) {
-            if (!loaded_.count(id)) kick(b,world.gravity(),held(id) ? h : .5*h);
+            if (!loaded_.count(id)) kick(b,world.gravity(),whole(id) ? h : .5*h);
             else if (!i) kick(b,world.gravity(),dt);
         }
         for (auto& [id,b] : bodies_) if (held(id)) pull(b,double(i)/steps_,double(i+1)/steps_,dt);
+        if (!lumps_.empty()) press_pieces(h);
         constrain(.5*h,i == 0);
         collide(h);
-        for (auto& [id,b] : bodies_) if (!frozen_.count(id) && !loaded_.count(id) && !held(id)) kick(b,world.gravity(),.5*h);
+        for (auto& [id,b] : bodies_) if (!frozen_.count(id) && !loaded_.count(id) && !whole(id)) kick(b,world.gravity(),.5*h);
+        pressed.swap(pressed_);
+        pressed_.clear();
         constrain(.5*h);
         collide(0.);
         for (auto& [id,b] : bodies_) if (held(id)) settle(b,dt,h);
@@ -2101,7 +2120,8 @@ void Rigid::after_hands(World& world, double dt) {
                 const double turn = 2.*std::acos(std::min(1., std::abs(dot4(p0.quaternion, b.pose.quaternion))));
                 stopped = norm(b.pose.position-p0.position)+turn*b.radius <= REST_TICK_MM &&
                           (loaded_.count(id) || std::any_of(impulses_.begin(), impulses_.end(),
-                                      [id=id](const auto& j) { return j.a == id && j.external; }));
+                                      [&,id=id](const auto& j) {
+                                          return (j.a == id && j.external) || (lumps_.count(id) && (j.a == id || j.b == id)); }));
             }
             const bool supported = stopped && (loaded_.count(id) || std::any_of(impulses_.begin(), impulses_.end(),
                 [id=id](const auto& j) { return j.a == id || j.b == id; }));
@@ -2219,6 +2239,7 @@ void Rigid::load(Reader& r, std::uint32_t v) {
     }
     steps_ = r.u32();
     require(steps_ && steps_ <= 1000000, "archive steps");
+    yielding_.reset();
     deepest_ = r.f64();
     impulses_.resize(r.count(57));
     for (auto& j : impulses_) j = {r.u32(),r.u32(),r.vec3(),r.vec3(),r.boolean()};

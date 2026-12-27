@@ -54,6 +54,7 @@
 #include "grid.hpp"
 
 #include <map>
+#include <memory>
 #include <set>
 
 namespace resectionlab::physics {
@@ -139,6 +140,7 @@ struct ContactRow;
 class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
+    ~Rigid() override;
     std::string name() const override { return "rigid"; }
     std::uint32_t version() const override { return revision_; }
     std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
@@ -280,6 +282,14 @@ private:
     std::map<std::pair<std::uint32_t,int>, GripDrive> drives_;   // this tick's grips (derived, never archived)
     void pull(RigidBody&, double from, double to, double dt);
     void settle(RigidBody&, double dt, double h);
+    // A piece of soft tissue gives way where it touches (rigid_yield.hpp).
+    struct Yielding;
+    struct Lump;
+    std::unique_ptr<Yielding> yielding_;   // derived
+    std::set<std::uint32_t> lumps_, pressed_;   // this tick's pieces that do; those of them that touched something in this substep
+    const Lump* lump(const RigidBody&);
+    void press_flat(RigidBody&, RigidBody* other, double h);
+    void press_pieces(double h);
     std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;

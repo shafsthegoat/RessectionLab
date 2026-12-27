@@ -70,8 +70,8 @@ Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
 
 void Attach::set_parameters(const AttachParameters& p) {
     if (p.farSamples < 1 || !(p.farMm > 0.) || p.debrisSamples < 0 || !(p.friction >= 0.) || !std::isfinite(p.friction) ||
-        (p.supportRevision != 1 && p.supportRevision != 2) || (p.separationRevision != 1 && p.separationRevision != 2) ||
-        (p.separationRevision == 2 && revision_ < 4))
+        (p.supportRevision != 1 && p.supportRevision != 2) || p.separationRevision < 1 || p.separationRevision > 3 ||
+        (p.separationRevision > 1 && revision_ < 4))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: parameters");
     params_ = p;
 }
@@ -1074,7 +1074,7 @@ void Attach::load(Reader& r, std::uint32_t version) {
     if (params_.supportRevision != 1 && params_.supportRevision != 2)
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach support revision");
     params_.separationRevision = version >= 5 ? r.u32() : 1u;
-    if (params_.separationRevision != (version >= 5 ? 2u : 1u))
+    if (version >= 5 && params_.separationRevision != 2 && params_.separationRevision != 3)
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach separation revision");
     crumbs_.clear();
     aspirated_.clear();

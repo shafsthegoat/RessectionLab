@@ -401,10 +401,11 @@ def _grip_revision():
 
 
 def _separation_revision():
-    """2: tissue pulled past its tear strain parts along cell faces and loses nothing (``physics/attach.hpp``)."""
+    """2: tissue pulled past its tear strain parts along cell faces and loses nothing (``physics/attach.hpp``); 3: and a free
+    piece gives way where it touches (``physics/rigid_yield.hpp``)."""
     value = os.environ.get(SEPARATION_ENV, '1')
-    if value not in ('1', '2'):
-        raise ValueError(f'{SEPARATION_ENV} must be 1 or 2')
+    if value not in ('1', '2', '3'):
+        raise ValueError(f'{SEPARATION_ENV} must be 1, 2 or 3')
     return int(value)
 
 
