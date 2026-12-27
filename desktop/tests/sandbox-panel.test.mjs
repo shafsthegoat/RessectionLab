@@ -495,6 +495,25 @@ test('a drag that has sent nothing yet is put down when its hand is taken for a 
   }
 });
 
+test('a pivot is kept across hand selection and dropped with its instrument or episode',()=>{
+  const replaced={
+    'another instrument':h=>{h.c.view.slots.right={...h.c.view.slots.right,instrument:'bipolar_forceps',position:[50,0,0]};h.tick();},
+    'through an empty hand':h=>{const tool=h.c.view.slots.right;h.c.view.slots.right={...tool,instrument:undefined};h.tick();h.c.view.slots.right={...tool,instrument:'tumor_forceps',position:[50,0,0]};h.tick();},
+    'a new episode':h=>{h.c.episode={...h.c.episode,episodeId:'after-reset'};h.tick();}};
+  for(const [name,replace] of [['kept',h=>{h.select('left');h.tick();h.select('right');}],...Object.entries(replaced)]){
+    const hands=twoHands();
+    try{
+      hands.tick();
+      hands.down('KeyP');hands.up('KeyP');
+      replace(hands);
+      hands.down('ArrowUp');
+      const sent=hands.loops.at(-1).intent;
+      assert.equal(sent.slot,'right');
+      assert.equal(!!sent.pivot,name==='kept',name);
+    }finally{hands.done();}
+  }
+});
+
 test('an instrument change ends its own hand\'s input only, and a closed hand takes no key',()=>{
   const hands=twoHands();
   try{

@@ -21,7 +21,7 @@ const newHand = (slot: string) => ({slot, instrument: undefined as string | unde
   request: null as SurgicalPose | null, ghost: null as SurgicalPose | null, pivot: null as number[] | null, keys: new Set<string>(),
   drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
   owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
-  stroke: null as 'touch' | 'feed' | 'dwell' | null,
+  stroke: null as 'touch' | 'feed' | 'dwell' | null, episode: undefined as string | undefined,
   velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0});
 type Hand = ReturnType<typeof newHand>;
 const gripKey = 'KeyG';
@@ -75,6 +75,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (!s) {
       live.current.hands.set(name, s = newHand(name));
       s.instrument = latest.current.c.view?.slots[name]?.instrument;
+      s.episode = latest.current.c.episode?.episodeId;
     }
     return s;
   };
@@ -176,6 +177,15 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     s.owner = null;
     owner?.controller.abort();
     clearInput(s);
+  }
+
+  /** A hand whose instrument or episode is replaced keeps nothing of the old one: no held input, no asked pose and no pivot. */
+  function forget(s: Hand) {
+    drop(s);
+    s.pivot = null;
+    s.sent = '';
+    setPivot(null);
+    signalActivity();
   }
 
   function publish(s: Hand, now: number, force = false, finish = false) {
@@ -354,8 +364,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const seconds = state.last ? Math.min(.05, (now - state.last) / 1000) : 0;
     state.last = now;
     for (const s of hands()) {
-      const instrument = latest.current.c.view?.slots[s.slot]?.instrument;
-      if (instrument !== s.instrument) { if (s.instrument !== undefined) { drop(s); signalActivity(); } s.instrument = instrument; }
+      const instrument = latest.current.c.view?.slots[s.slot]?.instrument, episode = latest.current.c.episode?.episodeId;
+      if (instrument !== s.instrument) { if (s.instrument !== undefined) forget(s); s.instrument = instrument; }
+      if (episode !== s.episode) { if (s.episode !== undefined) forget(s); s.episode = episode; }
       if (closed(s.slot)) { if (s.drag || s.keys.size || s.completedDrag || s.planarEndpoint) { drop(s); signalActivity(); } continue; }
       continueCompletedDrag(s, now);
       updateInput(s, now, seconds);
