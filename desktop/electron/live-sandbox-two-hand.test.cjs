@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {twoHandRecord} = require('./live-sandbox-two-hand.cjs');
+const {placeBlade, twoHandRecord} = require('./live-sandbox-two-hand.cjs');
 
 const hand = (x, more = {}) => ({tool: 'cusa', position: [x, 0, 0], quaternion: [0, 0, 0, 1], inserted: true, active: false, held: false, grip: false, ...more});
 const command = (seq, slot, kind, inputAt, more = {}) => ({loop: 'e1', seq, at: inputAt, inputAt, command: kind ? 'setGoal' : 'cancelGoal', slot, kind, ...more});
@@ -35,4 +35,24 @@ test('the two-hand record joins each tick to both hands\' commands in effect, co
     record.add({commands: [command(4, 'left', 'steer', 40), command(5, 'left', 'move', 7000)], inputs: [], ticks: [tick(8, 5, hand(.7), hand(9))]});
     assert.deepEqual([record.result().postedToPoseMs.left.n, record.result().inputToPoseMs.left.n, record.result().inputToPoseMs.right.n], [4, 2, 1]);
   } finally { fs.rmSync(directory, {recursive: true, force: true}); }
+});
+
+test('the blade is tried where the picture shows tissue until the card reads a load, and is never left parked unrecorded', async () => {
+  const run = async (shown, states) => {
+    let inserted = false;
+    const brought = [];
+    const load = await placeBlade({camera: async () => ({}), target: () => null, pixelOf: () => ({x: 0, y: 0}), pxPerMm: () => 10,
+      tissueAt: async at => shown(at), clearHand: async () => { inserted = false; },
+      bringAt: async (slot, at) => { brought.push([at.x, at.y]); inserted = true; return {ok: true}; },
+      pressToLoad: async () => ({state: states.shift()}), pose: async () => ({inserted})});
+    return {load, brought};
+  };
+  const second = await run(at => at.x === -80, ['no load', 'loaded']);
+  assert.equal(second.load.state, 'loaded');
+  assert.deepEqual(second.brought, [[-80, 0], [-80, 30]]);
+  assert.deepEqual(second.load.places.map(place => [place.right, place.down, place.shows]).slice(-2), [[-8, 0, true], [-8, 3, true]]);
+  const none = await run(() => false, []);
+  assert.equal(none.load.state, 'no tissue place pressed');
+  assert.ok(none.load.places.length === 30 && none.load.places.every(place => !place.shows));
+  assert.deepEqual(none.brought, [[-80, 0]]);
 });
