@@ -59,6 +59,27 @@ pass starts with S to lift the blade, then arrows and W/S to approach
 the other end of the stroke and a fresh press. A tool-change card
 offering F after withdrawal can be followed even if the previous
 tool is still drawn. The chosen forceps must appear before G.
+For a longer outline pick the corners with `incisionPixels`, then
+give a positive `incisionSectionMm` and enable `reenter`. The
+driver divides each side into sections no longer than the requested
+chord length before rounding the intermediate pixels. It takes all
+the surface picks before the first draw. The optional `scalpApproachPixel`
+chooses a separate initial F site. Each section receives all requested
+passes before moving on, with an unloaded approach to each end.
+The two arrow keys can be held together for diagonal cuts.
+The report gives the side number, path, timing and track range of
+each section. Check missing material, tick times and frames separately.
+For a straight stroke set `scalpLoadN` to a positive force in N,
+use `reenter` and omit `drawFeed`. This operator keeps the arrows
+down across a depth correction. It reads the hand card's skull or
+stiff stop separately from the tissue force, eases with S at or
+above that load or at the contact limit against the skull. It advances
+again with W once clear. It reads the
+drawn tip relative to the displayed surface. With two or more passes
+the first targets `firstDrawMm` below the surface (default 3.5 mm).
+Further passes use `scalpDepthMm` including the 4 mm approach.
+Each section is a straight stroke. The readings record accepted
+travel and the card, and an endpoint alone never certifies a cut.
 With a pixel route use `gripPixel` for the
 forceps, or `stopAfter` equal to `incision`. A route without a centre
 ends after the flap attempt. A completed draw and a grip lasting

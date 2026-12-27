@@ -22,6 +22,12 @@ function solve3([e1, e2, e3], delta) {
   return [det(delta, e2, e3) / d, det(e1, delta, e3) / d, det(e1, e2, delta) / d];
 }
 
+// Only the stop force. The separate tissue load is not a skull stop.
+function stoppedLoad(text) {
+  const stop = text?.match(/stopped on [^·]*(?:skull|bone|something stiff)[^·]*·\s*(\d+(?:\.\d+)?)\s*N\b/i);
+  return stop ? Number(stop[1]) : null;
+}
+
 async function opening(h, spec) {
   const {js, q, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
     card, note, phase, sleep, out, shaft} = h;
@@ -82,7 +88,7 @@ async function opening(h, spec) {
     return {ok: p?.inserted && norm3(sub3(target, p.position)) <= tolMm * 2, errMm: p?.position ? norm3(sub3(target, p.position)) : null, p};
   };
   /** Steer only across the shaft (the arrows) toward `target`, with whatever keys the caller holds (W, Space) kept down. */
-  const steerAcross = async (slot, target, {tries = 3, tolMm = .8, chunk = 1500} = {}) => {
+  const steerAcross = async (slot, target, {tries = 3, tolMm = .8, chunk = 1500, diagonal = false} = {}) => {
     let p = null;
     for (let i = 0; i < tries; i++) {
       p = await pose(slot);
@@ -92,6 +98,16 @@ async function opening(h, spec) {
       const cam = await camera(), across = v => sub3(v, mul3(axis, dot3(v, axis)));
       const t = solve3([across(cam.right), across(cam.up), axis], delta);
       if (!t) return {ok: false, reason: 'camera axes and shaft do not span space', p};
+      // Draw an oblique side with the two arrows together so that the
+      // blade does not alternate between the flats of a staircase.
+      const travel = Math.min(Math.abs(t[0]), Math.abs(t[1]));
+      if (diagonal && travel >= .35) {
+        const x = t[0] < 0 ? 'ArrowLeft' : 'ArrowRight';
+        await key(x, true);
+        try { await holdKey(t[1] < 0 ? 'ArrowDown' : 'ArrowUp', Math.min(chunk, Math.SQRT2 * travel / 5 * 1000)); }
+        finally { await key(x, false); }
+        continue;
+      }
       for (const [mm, negative, positive] of [[t[0], 'ArrowLeft', 'ArrowRight'], [t[1], 'ArrowDown', 'ArrowUp']])
         if (Math.abs(mm) >= .2) await holdKey(mm < 0 ? negative : positive, Math.min(chunk, Math.abs(mm) / 5 * 1000));
     }
@@ -173,6 +189,40 @@ async function opening(h, spec) {
     for (let a = spec.arcFromDeg; a <= spec.arcToDeg; a += spec.arcStepDeg) arc.push({deg: a, p: await onSurface(spec.incisionRadiusMm, a * deg)});
   }
   report.arc = arc;
+  // Pick and record every target on the uncut, displayed surface. A later
+  // pick on an open line can be on the floor of the incision.
+  const sections = [];
+  if (spec.scalpLoadN !== undefined && (!(spec.scalpLoadN > 0) || !Number.isFinite(spec.scalpLoadN) ||
+      !spec.reenter || !(spec.scalpDepthMm > 4) || !spec.incisionPixels || spec.drawFeed ||
+      !Number.isFinite(spec.firstDrawMm ?? 3.5) || !((spec.firstDrawMm ?? 3.5) > 0)))
+    throw Error('choose a positive stop load, two displayed endpoints, a depth beyond approach, and re-entry without held feed');
+  if (spec.scalpApproachPixel && spec.incisionSectionMm === undefined) throw Error('choose a section length for a separate approach');
+  if (spec.incisionSectionMm !== undefined) {
+    const span = spec.incisionSectionMm;
+    if (!(Number.isFinite(span) && span > 0 && spec.incisionPixels && spec.reenter))
+      throw Error('choose displayed corners, a positive section length and re-entry');
+    if (arc.some(x => !x.p)) throw Error('the stroke leaves the displayed surface');
+    for (let i = 1; i < arc.length; i++) {
+      const a = arc[i - 1], b = arc[i], distance = norm3(sub3(b.p, a.p));
+      const count = Math.ceil(distance / span);
+      if (!count || count > norm3(sub3(b.pixel, a.pixel))) throw Error('choose distinct corners and resolvable sections');
+      const steps = Math.max(1, Math.round(distance / count / 2));
+      let previous = a;
+      for (let j = 0; j < count; j++) {
+        const path = [previous];
+        for (let k = 1; k <= steps; k++) {
+          const t = (j + k / steps) / count;
+          const pixel = add3(a.pixel, mul3(sub3(b.pixel, a.pixel), t)).map(Math.round);
+          const p = await onScreen(pixel);
+          if (!p) throw Error('the stroke leaves the displayed surface');
+          path.push({pixel, p});
+        }
+        sections.push({side: i, path});
+        previous = path.at(-1);
+      }
+    }
+    report.sections = sections;
+  }
   const bringTo = async (slot, point) => { const px = pixelOf(await camera(), point); return bringAt(slot, px, 60000); };
   /** A tray change brings the new tool to the surface under the pointer: point at the next place first, as a user would. */
   const exchangeAt = async (instrument, point) => {
@@ -250,19 +300,109 @@ async function opening(h, spec) {
       await lift(row, 'membrane_forceps', edge, mul3(add3(mid, next), .5), true);
     });
   };
+  // A straight draw controlled by the same depth card as the user. Move
+  // along the blade plane, backing off a stop without releasing the arrows.
+  const drawByLoad = async (order, pass, track) => {
+    const {forward, right, up} = await camera();
+    const flat = d => sub3(d, mul3(forward, dot3(d, forward)));
+    const start = order[0].p, end = order.at(-1).p;
+    const length = norm3(flat(sub3(end, start)));
+    if (length < .5) throw Error('choose a longer straight stroke');
+    const dir = unit3(flat(sub3(end, start)));
+    const station = p => dot3(sub3(p, start), dir);
+    const stations = order.map(o => station(o.p));
+    // Bring may have followed an oblique surface normal. Tilt the shaft
+    // into the plane containing this stroke and the line of sight.
+    const across = cross3(dir, forward);
+    for (let i = 0; i < 3; i++) {
+      const p = await pose('right');
+      const angle = Math.asin(Math.max(-1, Math.min(1, dot3(shaft(p.quaternion), across))));
+      if (Math.abs(angle) < 3 * deg) break;
+      await key('ShiftLeft', true);
+      try {
+        for (const [basis, negative, positive] of [[right, 'ArrowLeft', 'ArrowRight'], [up, 'ArrowDown', 'ArrowUp']]) {
+          const turn = dot3(across, basis) * angle / deg;
+          if (Math.abs(turn) > 1) await holdKey(turn > 0 ? positive : negative, Math.abs(turn) * 1000 / 30);
+        }
+      } finally { await key('ShiftLeft', false); }
+      await freshPose('right', 1500);
+    }
+    const roll = await rollTo('right', dir);
+    if (!Number.isFinite(roll) || Math.abs(roll) > 15 * deg) throw Error('the edge could not turn along the stroke');
+    const first = pass === 0 && spec.incisionPasses > 1;
+    const targetDepth = first ? spec.firstDrawMm ?? 3.5 : spec.scalpDepthMm - 4;
+    const record = {pass, rollDeg: roll / deg, targetDepth, start, end, readings: []};
+    track.push(record);
+    const pressed = new Set();
+    const drive = async codes => {
+      for (const code of pressed) if (!codes.includes(code)) { await key(code, false); pressed.delete(code); }
+      for (const code of codes) if (!pressed.has(code)) { pressed.add(code); await key(code, true); }
+    };
+    let drawing = false, reachedBone = false, last = -1, changed = Date.now();
+    const begin = changed;
+    try {
+      await drive(['Space', 'KeyW']);
+      while (Date.now() - begin < 5500 + length * 1150) {
+        await sleep(75);
+        // At the mouth of a cut there may be no depth label. Keep the
+        // original surface pick as the travel limit and the live tip as feedback.
+        const p = await pose('right'), depth = await card('Right', 'depth') ?? '';
+        if (!p?.inserted) throw Error('lost the drawn blade');
+        const mm = station(p.position);
+        let k = 1;
+        while (k + 1 < stations.length && mm > stations[k]) k++;
+        const s = Math.min(1, Math.max(0, (mm - stations[k - 1]) / (stations[k] - stations[k - 1])));
+        const surface = add3(order[k - 1].p, mul3(sub3(order[k].p, order[k - 1].p), s));
+        const below = dot3(sub3(p.position, surface), forward);
+        const force = stoppedLoad(depth);
+        // The card can still name the skull when the tissue carries
+        // the entire push. Don't feed into a fully deflected tool.
+        const held = /held at the contact limit · in contact with [^·]*(?:skull|bone)/i.test(depth);
+        if (force !== null || held) reachedBone = true;
+        const ease = (force !== null && force >= spec.scalpLoadN) || held;
+        if (!drawing && (reachedBone || below >= targetDepth - .2) && !ease) {
+          drawing = true;
+          changed = Date.now();
+        }
+        const next = ['Space'];
+        if (drawing) {
+          const horizon = Math.min(length - mm, 1.5);
+          const correction = flat(sub3(surface, p.position));
+          const delta = add3(mul3(dir, horizon - dot3(correction, dir)), correction);
+          const x = dot3(delta, right), y = dot3(delta, up);
+          if (Math.abs(x) >= .41 * Math.abs(y)) next.push(x < 0 ? 'ArrowLeft' : 'ArrowRight');
+          if (Math.abs(y) >= .41 * Math.abs(x)) next.push(y < 0 ? 'ArrowDown' : 'ArrowUp');
+          if (mm > last + .25) { last = mm; changed = Date.now(); }
+        }
+        if (ease || below > targetDepth + .3) next.push('KeyS');
+        else if (force === null && below < targetDepth - .15) next.push('KeyW');
+        record.readings.push({ms: Date.now() - begin, mm, below, depth, keys: [...pressed]});
+        record.errMm = norm3(flat(sub3(end, p.position)));
+        if (drawing && (record.errMm < .4 || mm >= length)) break;
+        if (Date.now() - changed > (drawing ? 3200 : 5400)) break;
+        await drive(next);
+      }
+    } finally { await drive([]); }
+    record.reachedBone = reachedBone;
+    record.stopped = record.errMm > 1.2;
+    record.effect = await card('Right', 'last effect');
+  };
   if (duraOnly) { await openDura(); return report; }
   // 1. Scalpel arc through the scalp to the bone (the right hand starts with the scalpel on the intact head).
   await step('incision', async row => {
     await takeHand('right');
     const first = arc.find(x => x.p);
     if (!first) throw Error('no displayed surface along the chosen arc');
-    row.bring = await bringTo('right', first.p);
+    const approachPoint = spec.scalpApproachPixel ? await onScreen(spec.scalpApproachPixel) : first.p;
+    if (!approachPoint) throw Error('the approach leaves the displayed surface');
+    row.bring = await bringTo('right', approachPoint);
     if (!row.bring.ok) throw Error('Bring to the arc start stopped: ' + row.bring.stopped);
     if (arc.length < 2 || arc.some(x => !x.p)) throw Error('the stroke leaves the displayed surface');
     const track = row.track = [];
-    for (let pass = 0; pass < spec.incisionPasses; pass++) {
-      const order = pass % 2 ? [...arc].reverse() : arc;
-      if (pass && spec.reenter) {
+    const draw = async (path, pass, section) => {
+      const order = pass % 2 ? [...path].reverse() : path;
+      const reposition = section ? !!(spec.scalpApproachPixel || section !== sections[0] || pass) : pass && spec.reenter;
+      if (reposition) {
         // Lift clear, then use the arrows and W/S to approach this end of the chosen
         // stroke. Reversing while loaded can leave the distal end untouched.
         await holdKey('KeyS', 2500);
@@ -273,6 +413,7 @@ async function opening(h, spec) {
         (row.returns ??= []).push(approach);
         if (!approach.ok) throw Error(approach.reason ?? 'could not reach the other end of the draw');
       }
+      if (spec.scalpLoadN) return drawByLoad(order, pass, track);
       for (let i = 1; i < order.length; i++) {
         const dir = sub3(order[i].p, order[i - 1].p);
         // Turn before loading. Release the axial key as soon as the draw ends, including on interruption.
@@ -282,12 +423,12 @@ async function opening(h, spec) {
         try {
           if (i === 1 && (!pass || spec.reenter)) {
             const plunge = await feed('right', spec.scalpDepthMm, 3000, false);
-            if (pass) row.returns.at(-1).plunge = plunge;
+            if (reposition) row.returns.at(-1).plunge = plunge;
             else row.plunge = plunge;
           }
           if (spec.drawFeed) await key('KeyW', true);
           else if (i % 3 === 1) await holdKey('KeyW', 250);
-          const r = await steerAcross('right', order[i].p, {tries: 3, tolMm: .6, chunk: 1600});
+          const r = await steerAcross('right', order[i].p, {tries: 3, tolMm: .6, chunk: 1600, diagonal: !!section});
           const p = r.p ?? await pose('right');
           track.push({pass, target: order[i], rollDeg: roll / deg, errMm: r.errMm, depthMm: dot3(sub3(order[i].p, p.position), outward),
             depth: await card('Right', 'depth'), effect: await card('Right', 'last effect')});
@@ -296,7 +437,21 @@ async function opening(h, spec) {
           await key('Space', false);
         }
       }
-      await still('o-draw-' + (pass + 1));
+      if (!section) await still('o-draw-' + (pass + 1));
+    };
+    if (!sections.length) {
+      for (let pass = 0; pass < spec.incisionPasses; pass++) await draw(arc, pass, null);
+    } else {
+      for (const section of sections) {
+        section.start = await now();
+        section.from = track.length;
+        try {
+          for (let pass = 0; pass < spec.incisionPasses; pass++) await draw(section.path, pass, section);
+        } finally {
+          section.end = await now();
+          section.to = track.length;
+        }
+      }
     }
     // Endpoints say where the tool travelled. A nick or a deep tip alone is not a through cut.
     row.traversed = track.length > 0 && track.every(t => t.errMm <= 1.2);
@@ -406,4 +561,4 @@ async function opening(h, spec) {
   return report;
 }
 
-module.exports = {opening, solve3};
+module.exports = {opening, solve3, stoppedLoad};
