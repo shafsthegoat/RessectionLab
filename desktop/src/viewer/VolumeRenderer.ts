@@ -4540,6 +4540,7 @@ export class VolumeRenderer {
     this.scanVolume.dispose();
     this.surfaceInteraction.dispose();this.microscopeOptics.dispose();
     this.orientationGuide.dispose();
+    this.operativeLight?.dispose();
     this.sectionCap?.dispose();
     this.environmentTarget.dispose();
     this.fusionTexture.dispose();

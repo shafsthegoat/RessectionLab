@@ -261,11 +261,14 @@ test('native shading across a spherical section is continuous through tile, cell
   // Native diffuse terms under a unit coaxial lamp, before local occlusion, relief and specular.
   const mix=(a,b,t)=>a+(b-a)*t;
   let step=0,first,prev,floor;const bowl=[];
+  const apertureAt=depth=>(light.deep+(1-light.deep-light.scatter)*Math.exp(-light.decayPerMm*depth)
+    +light.scatter*Math.exp(-light.scatterDecayPerMm*depth))*(distance/(distance+depth))**2;
+  assert.equal(apertureAt(0),1);
+  assert.ok(apertureAt(2)>apertureAt(10)&&apertureAt(10)>apertureAt(20)&&apertureAt(20)>.25);
   for(let v=0;v<depth.length;v++){
     const open=-inward[3*v+2],d=depth[v],w=tissue.subarray(4*v,4*v+4);
     const wrap=w.reduce((s,x,i)=>s+x*WALL_WRAP[i],0);
     const wrapGain=Math.min(2.2,(open+wrap)/((1+wrap)*open));
-    const apertureAt=depth=>mix(light.deep,1,Math.exp(-light.decayPerMm*depth))*(distance/(distance+depth))**2;
     const aperture=apertureAt(d);
     const t=Math.max(0,(d-.3)/(CAVITY_DEPTH_FALLOFF_MM-.3)),fall=t*t*(3-2*t);
     const fill=CORRIDOR_FILL*mix(1,.75,fall)*mix(CAVITY_STEEP_AMBIENT,1,open)*mix(light.wallFill,light.floorFill,open);

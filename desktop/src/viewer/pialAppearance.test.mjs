@@ -56,6 +56,10 @@ test('installing the appearance changes only the program key and shader text, ne
   assert.match(shader.vertexShader, /attribute vec3 sourcePialVoxel;/);
   assert.match(shader.vertexShader, /vFoldRest=sourcePialVoxel;/);
   assert.ok(shader.uniforms.uFold && shader.uniforms.uFoldCavity);
+  assert.equal(shader.uniforms.uOperativePia.value,false);
+  assert.match(shader.fragmentShader,/if\(uOperativePia\)[\s\S]*vec3 key=reflectedLight.directDiffuse/);
+  assert.match(shader.fragmentShader,/float oblique=max\(dot\(normal,/);
+  assert.match(shader.fragmentShader,/outgoingLight\+=key\*\(.*slope/);
   assert.match(shader.fragmentShader, /#include <opaque_fragment>/);
 });
 

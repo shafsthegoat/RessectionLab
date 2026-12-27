@@ -82,7 +82,7 @@ export const CORRIDOR_FILL = .45;
 /** Native aperture transmission at depth and the wall/floor gains for direct light and fill. Under a coaxial lamp a concave floor and a ball
  * have the same Lambert shading, so the light a bore keeps with depth has to outweigh it: walls take more of the scattered light than the
  * floor, and nothing at the bottom is brighter than the wall above it. */
-export const NATIVE_WALL_LIGHT = {deep:.22, decayPerMm:.5, grazing:1.05, wallFill:1.2, floorFill:.8} as const;
+export const NATIVE_WALL_LIGHT = {deep:.32, decayPerMm:.6, scatter:.22, scatterDecayPerMm:.09, grazing:1.36, wallFill:1.65, floorFill:.75} as const;
 /** Fine relief of a native wall (fraction of `WALL_RELIEF_MM`) and its reflectance grain (multiple of `WALL_RELIEF_ALBEDO`). */
 const NATIVE_WALL_RELIEF = .6, NATIVE_WALL_GRAIN = 1.5;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
@@ -558,24 +558,25 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wetSpec+=dot(directionalLights[i].color,LUM)*lampWhite*ndl*D*Vis*F;
           }
           #endif
-          ${front ? `// Occluded lamp and scattered light in a narrow opening.
-          // Suppress the coaxial specular return from a facing floor, including
-          // the clear coat and the separate narrow wet lobe. Leave the
-          // shallow, grazing lip illuminated and preserve recorded blood.
-          float apertureLight=${f(light.deep)}+${f(1-light.deep)}*exp(-${f(light.decayPerMm)}*max(vCavityDepth,0.));
+          ${front ? `// A short drop at the mouth plus a slower loss of scattered
+          // light down the corridor. Keep the posed floor darker than its flanks.
+          float depth=max(vCavityDepth,0.);
+          float apertureLight=${f(light.deep)}+${f(1-light.deep-light.scatter)}*exp(-${f(light.decayPerMm)}*depth)
+            +${f(light.scatter)}*exp(-${f(light.scatterDecayPerMm)}*depth);
           float facing=smoothstep(.18,.9,max(open,ndv));
           float diffuseGain=apertureLight*mix(${f(light.grazing)},1.,open);
-          float lip=1.-smoothstep(.03,.55,max(0.,vCavityDepth));
-          float glossGain=apertureLight*mix(.65,.045,facing);
-          // A moist edge on shallow sloping faces only. The bounded
-          // return follows shadowed tissue light and the moving normal.
-          float rim=lip*(1.-smoothstep(.32,.96,ndv))*wet;
-          vec3 edgeReturn=lampWhite*dot(reflectedLight.directDiffuse,LUM)*rim;
+          float glossGain=apertureLight*mix(.8,.23,facing);
+          // Base the wet response on the light that actually reaches
+          // this point. The separate GGX loop has no shadow sampler.
+          float incident=dot(reflectedLight.directDiffuse,LUM)*PI/max(1e-4,lampLum*albLum);
+          float lit=clamp(incident/max(.32,ndv),0.,1.);
+          float lip=(1.-smoothstep(.05,1.1,depth))*(1.-smoothstep(.35,.97,ndv));
+          vec3 edgeReturn=lampWhite*lit*lip*wet*.32;
           reflectedLight.directDiffuse*=diffuseGain;
           reflectedLight.indirectDiffuse*=apertureLight*mix(${f(light.wallFill)},${f(light.floorFill)},open);
           reflectedLight.directSpecular=reflectedLight.directSpecular*glossGain+edgeReturn;
           reflectedLight.indirectSpecular*=glossGain;
-          wetSpec*=mix(.55,1.,recordedFilm);
+          wetSpec*=lit*mix(.65,1.,recordedFilm);
           specDepth*=glossGain;` : ''}
           wetSpec*=wet*specDepth;
           float wl=dot(wetSpec,LUM);
@@ -586,15 +587,15 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         }`);
     if(materialBoundary==='front'){
       // Bound the final lamp return after Three has added sheen and clear
-      // coat. Dry facing floors show diffuse relief, with no white centre.
+      // coat. Facing floors retain a bounded reflection of the lamp.
       shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
         float floorFacing=smoothstep(.42,.9,dot(normal,normalize(vViewPosition)));
         float wetFloor=clamp(vBlood,0.,1.)*(1.-liningCover);
-        outgoingLight=mix(outgoingLight,totalDiffuse,floorFacing*(1.-.22*wetFloor));
+        outgoingLight=mix(outgoingLight,totalDiffuse,floorFacing*mix(.8,.6,wetFloor));
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v16' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v17' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }
 

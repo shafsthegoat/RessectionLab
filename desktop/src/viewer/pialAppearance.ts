@@ -251,7 +251,12 @@ export class PialAppearance {
           // and the posed normal, without making tissue transparent.
           float viewCos=clamp(dot(normal,normalize(vViewPosition)),0.,1.);
           vec3 key=reflectedLight.directDiffuse;
-          outgoingLight+=key*vec3(.19,.08,.055)*(1.-viewCos);
+          // A broad oblique component of the same illuminator shapes
+          // the slopes of the registered sheet. Redistribute the direct
+          // return only, so a tool or rim shadow still occludes it.
+          float oblique=max(dot(normal,normalize(vec3(-.42,.44,.8))),0.);
+          float slope=clamp(oblique/max(.35,viewCos),0.,1.5);
+          outgoingLight+=key*(.64*(slope-1.)+vec3(.19,.08,.055)*(1.-viewCos));
           vec3 reflection=reflect(-normalize(vViewPosition),normal);
           // The scope's annular illuminator reflects most strongly on
           // slightly tilted tissue. The second, wider return softens
@@ -260,7 +265,7 @@ export class PialAppearance {
           float ring=exp2(-1500.*(tilt-.048)*(tilt-.048));
           float softbox=pow(max(0.,dot(reflection,normalize(vec3(.85,.28,.45)))),16.);
           float light=clamp(dot(key,vec3(.21,.72,.07))/max(.05,dot(diffuseColor.rgb,vec3(.21,.72,.07))),0.,1.);
-          outgoingLight+=vec3(.34,.32,.30)*(.72*ring+softbox)*light;
+          outgoingLight+=vec3(.34,.32,.30)*(.45*ring+.9*softbox)*light;
           if(uLandmark.w>0.){
             float d=abs(length(vMarkDelta)-uLandmark.w);
             float w=clamp(.65*fwidth(d),.025,.105);
@@ -271,7 +276,7 @@ export class PialAppearance {
         #include <opaque_fragment>`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
           if(uOperativePia)roughnessFactor=mix(.255,.405,smoothstep(-.4,.55,foldValue));`);
     };
-    material.customProgramCacheKey = () => key + '/pial-appearance-v1/' + attribute + (cavity ? '/open' : '');
+    material.customProgramCacheKey = () => key + '/pial-appearance-v2/' + attribute + (cavity ? '/open' : '');
     material.needsUpdate = true;
   }
   dispose() { this.clearMark();this.set(null); }

@@ -214,14 +214,20 @@ from `desktop/` with the project Python environment. For a hidden app comparison
 [Sandbox session](../../../../docs/agent-index.md#build-and-test) with a prepared start, recording separately
 from the timed run.
 
-**Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) uses
-the posed normal toward the viewer's lamp along with the mouth direction.
-Light falls with depth on wall and floor alike, and the walls take more of
-the scattered light than the floor. Under a coaxial lamp a bore's round
-bottom and a ball have the same Lambert shading, so a floor brighter than
-its wall read as a ball lying in the cavity. The lamp itself stays near the
-axis: 6 degrees off it, the bone edge shadows the whole field of the working
-view. Gloss is strongest at shallow, oblique cut faces and remains suppressed on the facing floor.
+**Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) keeps the tissue colours from
+the local label weights. Under a coaxial lamp a round bore and a ball have much the same diffuse
+shading. Light falls rapidly at the lip and more slowly down the corridor, with a higher share of
+scattered light on steep walls. A narrow wet return follows the illuminated, sloping cut edge.
+The facing floor retains a smaller highlight. Both use the diffuse light reaching the surface,
+including its shadows. These are illustrative lighting parameters. Depth comes from the registered
+pia, and a cavity hidden by a tool or retained surface stays hidden.
+
+The lamp stays about five degrees off axis so it can reach narrow openings. On the
+[registered pia](../pialAppearance.ts), the posed normal redistributes part of the direct
+return toward a broad, oblique source in camera space. This makes opposing slopes read differently
+without displacing the surface. The microscope keeps its colour and depth target and the lamp
+keeps its shadow map across Reset. The renderer releases both at teardown.
+
 The [spherical section test](../nativeRim.test.mjs) requires the floor of a
 bowl to be no brighter than its walls at fixed tissue class, separately from
 the mixed-tissue continuity check.
