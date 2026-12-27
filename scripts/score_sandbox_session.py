@@ -168,8 +168,13 @@ class Target:
         self.rest = anatomy.rest(self.cell, self.sub)
         self.key = self.cell * 64 + self.sub
         self.label = anatomy.labels[self.cell]
+        self.digest = 'sha256:' + hashlib.sha256(json.dumps([self.key.tolist(), self.point.tolist()]).encode()).hexdigest()
         if given.get('samples') and int(given['samples']) != len(row):
             raise SystemExit(f'{name}: {len(row)} samples, the case says {given["samples"]}')
+        if given.get('label') and set(np.unique(self.label).tolist()) != {int(given['label'])}:
+            raise SystemExit(f'{name}: its samples are not all of label {given["label"]}')
+        if given.get('identitySha256') and given['identitySha256'] != self.digest:
+            raise SystemExit(f'{name}: its samples or its place are not the frozen ones')
 
 
 class State:
@@ -970,9 +975,11 @@ class Trace:
         """Row of the state after ``tick`` ticks."""
         return int(np.clip(np.searchsorted(self.columns['tick'], tick), 0, len(self.columns['tick']) - 1))
 
-    def snapshot(self, tick):
+    def snapshot(self, tick, exact=False):
         ticks = sorted(int(p.stem) for p in (self.folder / 'states').glob('[0-9]*.z'))      # not the ._ files macOS leaves on other disks
-        best = max(t for t in ticks if t <= tick)
+        best = max((t for t in ticks if t <= tick), default=None)
+        if best is None or (exact and best != tick):
+            raise SystemExit(f'{self.folder} has no saved state at tick {tick}')
         return best, zlib.decompress((self.folder / 'states' / f'{best:06d}.z').read_bytes())
 
 
@@ -1362,7 +1369,7 @@ def trace(args):
     folder = Path(args.trace)
     folder.mkdir(parents=True, exist_ok=True)
     old = Trace(folder)
-    source = dict(recording=str(recording), recordingSha256=sha(recording / 'recording.json'), caseSha256=sha(args.case), nativeSha256=sha(binary))
+    source = dict(recording=str(recording), targetsSha256={k: t.digest for k, t in anatomy.targets.items()}, recordingSha256=sha(recording / 'recording.json'), caseSha256=sha(args.case), nativeSha256=sha(binary))
     if old.meta:
         if old.meta['source'] != source:
             raise SystemExit('this trace was begun from another recording, case or build')
@@ -1370,7 +1377,7 @@ def trace(args):
             raise SystemExit('this trace is complete')
         if (old.meta.get('stress') or {}).get('stiffness') != args.stiffness:
             raise SystemExit('this trace was begun with another stiffness')
-        meta, start = old.meta, (old.meta['next'], old.snapshot(old.meta['next'])[1])
+        meta, start = old.meta, old.snapshot(old.meta['next'], exact=True)
     else:
         meta, start = dict(schema=TRACE, source=source, instruments=[''], bodies={}, resets=[], every=args.every,
                            stress={'stiffness': args.stiffness} if args.stiffness else None,
@@ -1393,20 +1400,68 @@ def trace(args):
 class Session:
     """A traced recording opened for scoring: any tick's state, by restoring the last saved one and stepping to it."""
 
-    def __init__(self, recording, folder, case):
+    def __init__(self, recording, folder, case, live=None):
         import native_tick_trace as replay
-        self.replay = replay
+        self.replay, self.trace = replay, Trace(folder)
         self.recording, self.a, self.binary = open_case(recording, case)
-        self.trace = Trace(folder)
-        meta = self.trace.meta
-        self.stress = meta and meta.get('stress')
-        if not meta or not meta.get('done') or not (meta['replay']['equal'] or self.stress):
-            raise SystemExit('the trace is not complete, or its replay did not end on the recording\'s digest')
+        self.command = json.loads((self.recording / 'recording.json').read_text())
+        self.live_path, self.live = live, None
+        self.authentic()
         self.trace.load()
+        self.whole()
+        self.losses, self.ledger = self.trace.losses, Ledger.of(self.trace, self.a)
+
+    def authentic(self):
+        """The trace is of this recording, these samples and this engine, and its replay ended where the recording did."""
+        meta = self.trace.meta
+        if not meta or not meta.get('done'):
+            raise SystemExit('the trace is not complete')
         if meta['schema'] != TRACE:
             raise SystemExit(f'the trace is {meta["schema"]}; trace the recording again for {TRACE}')
-        self.losses, self.ledger = self.trace.losses, Ledger.of(self.trace, self.a)
-        self.command = json.loads((self.recording / 'recording.json').read_text())
+        now = dict(recordingSha256=sha(self.recording / 'recording.json'), nativeSha256=sha(self.binary), targetsSha256={k: t.digest for k, t in self.a.targets.items()})
+        wrong = [k for k, v in now.items() if meta['source'].get(k) != v]
+        if wrong:
+            raise SystemExit(f'the trace was made from another {", ".join(k.removesuffix("Sha256") for k in wrong)}')
+        self.stress = meta.get('stress')
+        unchanged = not self.stress or float(self.stress['stiffness']) == 1.
+        last = Trace(self.trace.folder).snapshot(meta['next'], exact=True)[1] if not meta['resets'] else b''
+        ended = 'sha256:' + hashlib.sha256(last).hexdigest()
+        if unchanged and not (meta['replay']['equal'] and meta['replay']['recorded'] == self.command['finalDigest']):
+            raise SystemExit("the replay did not end on the recording's digest")
+        if not meta['resets'] and ended != (self.command['finalDigest'] if unchanged else meta['replay']['digest']):
+            raise SystemExit('the last saved state is not the one the replay ended on')
+        if self.live_path:
+            self.live = json.loads(Path(self.live_path).read_text())['sandboxSession']
+            names = {e.get('episodeId') for e in self.live.get('ends') or []}
+            if self.command.get('episodeId') not in names:
+                raise SystemExit(f'the session record is of episode {", ".join(map(str, names)) or "none"}, the recording of {self.command.get("episodeId")}')
+
+    def whole(self):
+        """No tick and no saved state is missing between the start and the end."""
+        meta, ticks = self.trace.meta, self.trace.columns['tick']
+        end = meta['next'] if not meta['resets'] else int(ticks[-1])
+        if not np.array_equal(ticks, np.arange(1, end + 1)):
+            raise SystemExit('the trace has missing or doubled ticks')
+        kept = {int(p.stem) for p in (self.trace.folder / 'states').glob('[0-9]*.z')}
+        missing = set(range(0, end, int(meta['every']))) - kept
+        if missing:
+            raise SystemExit(f'the trace has no saved state at tick {min(missing)}')
+
+    def provenance(self):
+        """What a comparison needs to know that two scores are of different runs from the same start."""
+        c, start = self.command, self.trace.start
+        stats = c.get('stats') or {}
+        return dict(episodeId=c.get('episodeId'), startedAt=self.recording.name[:15], recordingSha256=self.trace.meta['source']['recordingSha256'],
+                    logSha256='sha256:' + hashlib.sha256(json.dumps([[r, q] for r, _, q in c['log']], sort_keys=True).encode()).hexdigest(),
+                    finalDigest=c['finalDigest'], sceneDigest=c['sceneDigest'], startSha256='sha256:' + hashlib.sha256(self.trace.snapshot(0, exact=True)[1]).hexdigest(),
+                    intactStart=bool((start['owner'] == 0).all() and np.array_equal(start['mask'], self.rest)), traceSchema=self.trace.meta['schema'],
+                    endedOnTheRecordedState=not self.stress, stress=self.stress, resets=self.trace.meta['resets'], pausedWallSeconds=stats.get('pausedWallSeconds'))
+
+    @property
+    def rest(self):
+        if not hasattr(self, '_rest'):
+            self._rest = np.asarray(self.world(0).grid.rest_mask(self.a.cells), np.uint64)
+        return self._rest
 
     def world(self, tick):
         found = {}
@@ -1814,12 +1869,8 @@ def moment(session, state, start, route, case, live, clock, fine=True):
 
 def score(args):
     case = json.loads(Path(args.case).read_text())
-    session = Session(args.recording, args.trace, case)
-    a, c = session.a, session.trace.columns
-    live = None
-    session.live_path = args.session
-    if args.session:
-        live = json.loads(Path(args.session).read_text())['sandboxSession']
+    session = Session(args.recording, args.trace, case, args.session)
+    a, c, live = session.a, session.trace.columns, session.live
     clock = Clock(session, args.session)
     route = case.get('routes', {}).get(args.route) if args.route else None
     if args.route and route is None:
@@ -1828,8 +1879,11 @@ def score(args):
     end = int(c['tick'][-1])
     t0, windows = args.t0_tick, case.get('windowsActiveSeconds', {})
     at = {}
+    reserved = {'t0', 'beforeLoad', 'underLoad', 'onRelease', 'inspection', *case.get('momentsActiveSeconds', {})}
     for m in args.moment:
         name, _, tick = m.partition('=')
+        if name in reserved:
+            raise SystemExit(f'{name} is set by the schedule, not by hand')
         at[name] = clock.tick(clock.seconds(0) + float(tick[:-1])) if tick.endswith('s') else int(tick)
     if t0 is not None:
         base = clock.seconds(t0)
@@ -1850,7 +1904,7 @@ def score(args):
     apps = app_beds(live, session, clock)
     out = dict(schema='resectionlab.session-score.v1', route=args.route, t0Tick=t0, endTick=end, source=dict(
         **session.trace.meta['source'], scorerSha256=sha(__file__), scoringNativeSha256=sha(session.binary)), replay=session.trace.meta['replay'],
-        resets=session.trace.meta['resets'], stress=session.stress, clock=dict(how=clock.how, rateHz=clock.rate, pauses=clock.pauses, endSeconds=clock.seconds(end)), moments={}, notes=[])
+        resets=session.trace.meta['resets'], stress=session.stress, provenance=session.provenance(), clock=dict(how=clock.how, rateHz=clock.rate, pauses=clock.pauses, endSeconds=clock.seconds(end)), moments={}, notes=[])
     if session.stress:
         out['notes'].append(STRESS + 'brain stiffness scaled, the recorded commands driven again (open loop: no one reacts to what differs)')
     if out['resets']:

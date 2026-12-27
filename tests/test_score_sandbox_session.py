@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 import pickle
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -423,6 +424,45 @@ def recorded(tmp_path_factory):
     return record(tmp_path_factory.mktemp('recording'))
 
 
+def refusals(folder, trace, case, args, tmp_path):
+    """What the scorer must not open: another recording, moved samples, a gap in the ticks or states, a forged stress mark."""
+    def tried(match, change, recording=folder, case=case, more=()):
+        copy = tmp_path / f'copy{len(list(tmp_path.glob("copy*")))}'
+        shutil.copytree(trace, copy)
+        change(copy)
+        with pytest.raises(SystemExit, match=match):
+            S.main(['score', str(recording), str(copy), '--case', str(case), '--out', str(tmp_path / 'no.json'), *more])
+
+    def meta(copy, **values):
+        m = json.loads((copy / 'trace.json').read_text())
+        (copy / 'trace.json').write_text(json.dumps({**m, **values}))
+    nothing = lambda copy: None  # noqa: E731
+    other = tmp_path / 'other'
+    shutil.copytree(folder, other)
+    record = json.loads((other / 'recording.json').read_text())
+    (other / 'recording.json').write_text(json.dumps({**record, 'episodeId': 'another'}))
+    tried('another recording', nothing, recording=other)
+    moved = json.loads(case.read_text())
+    moved['targets']['M']['rasMm'][0] += 10
+    (tmp_path / 'moved.json').write_text(json.dumps(moved))
+    tried('another targets', nothing, case=tmp_path / 'moved.json')
+    replay = json.loads((trace / 'trace.json').read_text())['replay']
+    tried('did not end on', lambda c: meta(c, replay={**replay, 'equal': False}))
+    tried('did not end on', lambda c: meta(c, replay={**replay, 'equal': False}, stress={'stiffness': 1.}))
+    tried('session-trace.v1', lambda c: meta(c, schema='resectionlab.session-trace.v1'))
+    tried('no saved state at tick 50', lambda c: (c / 'states' / '000050.z').unlink())
+    tried('not the one the replay ended on', lambda c: shutil.copy(c / 'states' / '000100.z', c / 'states' / '000140.z'))
+    tried('missing or doubled ticks', lambda c: drop_row(next(c.glob('ticks-*.npz'))))
+    tried('set by the schedule', nothing, more=['--moment', 'inspection=3'])
+    (tmp_path / 'foreign.json').write_text(json.dumps({'sandboxSession': {'ends': [{'episodeId': 'x'}]}}))
+    tried('record is of episode x', nothing, more=['--session', str(tmp_path / 'foreign.json')])
+
+
+def drop_row(path):
+    rows = dict(np.load(path))
+    np.savez(path, **{k: np.delete(v, 7, 0) for k, v in rows.items()})
+
+
 def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys):
     folder, case, world = recorded
     trace, args = tmp_path / 'trace', ['--case', str(case)]
@@ -450,6 +490,7 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     assert S.hand_time(session, 0, 140)['poweredSeconds'] == 2.5
     assert got['reach']['M']['minGapMm'] == 0. and end['bed']['engineMm2'] is None
     assert end['targets']['M']['views']['common']['firstInDisk']['cusa'] > .9
+    refusals(folder, whole, case, args, tmp_path)
     order = tmp_path / 'order.json'
     assert S.main(['stress-order', '--first', f'{trace}:50:100', '--second', f'{whole}:0:50', '--out', str(order)]) == 0
     assert all(r['equalsRecordedState'] for r in json.loads(order.read_text())['results'])
