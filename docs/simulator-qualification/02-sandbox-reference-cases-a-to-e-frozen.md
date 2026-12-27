@@ -430,6 +430,21 @@ The current rigid solver can push an unbacked piece. In `test_router_foot_pushes
 the guard moves a 1 or 5 mm³ piece 4.41 mm in zero gravity. Against a rigid backing the same stroke stops at
 contact (x = 9.41 mm). A piece wedged in a real hole may still block the tool.
 
+**Powered contact at breakthrough (opt-in).** `RESECTIONLAB_NATIVE_ROTARY=3` sets `rotaryRevision=3` on
+the scene's rotary instruments. Replay reads the recorded scene. New scenes still use revision 2 without
+the switch. In revision 2 the edge could spend the whole elastic offset at up to 15 mm/s as the last layer
+gave way. In revision 3, while recovering that deflection, the edge may advance by the new command's travel
+plus the contact law's passive recovery (assumed 2 mm/s), subject to the existing drive limits. Continuing
+to feed after breakthrough can cut the next layer. The projected force coefficients and D1 target are unchanged.
+
+Only the cylindrical span of a side flute cuts. Its rounded ends, post and foot remain contact solids.
+The foot can push active soft tissue and load a rigid obstacle. There is no automatic stripping of an
+adherent interface. Orient the post behind the feed, enter a through hole with power off, and maintain
+clearance under the table while feeding sideways. A flute alongside underlying tissue can still cut it.
+Use `python -m pytest tests/test_physics_bone.py -k "breakthrough or side_edge or powered_guard"` for
+the spring, two-layer sweep and guard pressure controls. Both the recovery speed and the extent of the
+sharpened surface require independent validation before changing defaults.
+
 **Support across a partial cut (opt-in).** `RESECTIONLAB_NATIVE_SUPPORT=3` selects `supportRevision=3` in the
 episode's initial attach snapshot. Direct native tests use `world.attach.set_parameters({'supportRevision': 3})`.
 Revision 2 can stop a search at the support limit with part of a connected component still unexplored. Its

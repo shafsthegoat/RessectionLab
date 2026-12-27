@@ -12,6 +12,8 @@
 //   area of its web) adds the indentation thrust H A (n_axis . feed) of the label's ``indentationHardnessMPa`` while
 //   material is under its apex; that term does not depend on feed or speed. A burr has no chisel edge (area 0).
 //   Removal still follows the capsule envelope; the point profile enters the force only.
+// 3: the same projected thrust, with finite spring recovery during powered feed. Only the cylindrical span
+//   of a side flute is sharp. Its rounded ends and the rest of the assembly remain solids in contact.
 #include "cutting.hpp"
 #include "contact.hpp"
 
@@ -39,7 +41,7 @@ struct Engagement {
 // length integrates to R. For a side flute engaged over half its circumference it is L/pi.
 // kappa: half angle of a conical point (radians, 0: the round envelope's own normal is the profile).
 template<class Probe>
-void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, double kappa, Probe probe) {
+void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, double kappa, bool flankOnly, Probe probe) {
     const double R = cap.radius, L = norm(cap.b - cap.a);
     const Vec3 e = unit(cross(axis, std::fabs(axis.z) < .9 ? Vec3{0,0,1} : Vec3{1,0,0}));
     const Vec3 f = cross(axis, e);
@@ -55,7 +57,8 @@ void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, double kappa, 
         };
         for (int i = 0; i < slices; ++i)
             sample(cap.a + (cap.b - cap.a) * ((i + .5) / slices) + radial * R, radial, radial, L / slices, R);
-        // Round envelope of the working part. A side edge has no end feed.
+        if (flankOnly) continue;
+        // Round envelope of the working part, including the end caps of legacy side edges.
         for (int i = 0; i < rows; ++i) {
             const double step = .5 * M_PI / rows, theta = (i + .5) * step;
             for (int sign : {-1, 1}) {
@@ -74,8 +77,8 @@ void Cutting::rotary(World& world, int slot) {
     if (!hand.inserted) return;
     const auto* entry = scene_->instrument(hand.instrument);
     const double revision = entry ? value(entry->numbers, "rotaryRevision") : 0.;
-    if (revision != 1. && revision != 2.) return;
-    const bool projected = revision == 2.;
+    if (revision != 1. && revision != 2. && revision != 3.) return;
+    const bool projected = revision >= 2.;
     const double pointDeg = projected ? value(entry->numbers, "pointAngleDeg") : 0.;
     const double kappa = pointDeg > 0. && pointDeg < 180. ? .5 * pointDeg * M_PI / 180. : 0.;
     const double pointArea = projected ? std::max(0., value(entry->numbers, "pointAreaMm2")) : 0.;
@@ -109,7 +112,12 @@ void Cutting::rotary(World& world, int slot) {
     std::vector<std::size_t> edges;
     std::vector<std::pair<Vec3, Vec3>> segments;
     double radius = 0.;
-    const double travel = std::min(gap, 15. * dt);
+    double travel = std::min(gap, STEER_MAX_SPEED_MM_PER_S * dt);
+    // The cutting front is admitted before contact. While the hand unloads, only its new
+    // command and the declared passive recovery can advance that front, even at breakthrough.
+    const auto offset = contact->hand(slot).offset;
+    if (revision == 3. && dot(drive, offset) > 0.)
+        travel = std::min(travel, norm(drive - offset) + contact->parameters().recoveryMmPerS * dt);
     for (std::size_t i = 0; i < caps.size(); ++i) {
         if (tool_flag(shape.parts[i].form) != ToolFlag::RotaryCutter) continue;
         const auto& cap = caps[i];
@@ -120,7 +128,7 @@ void Cutting::rotary(World& world, int slot) {
         edges.push_back(i);
         radius = std::max(radius, cap.radius);
         segments.emplace_back(cap.a, cap.b);
-        integrate(cap, axis, feed, h, kappa, [&](Vec3 p, Vec3 n, double length, double area, double along) {
+        integrate(cap, axis, feed, h, kappa, side && revision == 3., [&](Vec3 p, Vec3 n, double length, double area, double along) {
             std::int64_t cell;
             int sub;
             // Look past a half sample for the uncut side, including a first encounter in this tick.
@@ -142,9 +150,13 @@ void Cutting::rotary(World& world, int slot) {
         }
     }
     if (edges.empty()) return;
+    const auto unloaded = [&] {
+        if (revision == 3. && travel < gap)
+            contact->set_target(slot, {from.position + dir * travel, hand.quaternion});
+    };
     const auto points = gather(world, segments, radius + travel + 2. * h);
     timing_.candidates += points.size();
-    if (points.empty()) return;
+    if (points.empty()) return unloaded();
     double cost = 0.;  // N mm/mm = 1000 u A
     for (const auto& [label, e] : engagement) {
         const auto& m = materials_[label];
@@ -201,7 +213,8 @@ void Cutting::rotary(World& world, int slot) {
             const auto& pt = points[n];
             for (auto i : edges) {
                 const auto& cap = caps[i];
-                const ToolSolid solid{false, cap.a, cap.b, cap.radius};
+                const bool flankOnly = revision == 3. && shape.parts[i].form == Form::SideCutter;
+                const ToolSolid solid{flankOnly, cap.a, cap.b, cap.radius};
                 if (clearance(solid, pt.p - shift, nullptr) > 0.) continue;
                 const auto& m = materials_[grid.label(pt.cell)];
                 if (!(m.energy > 0.)) { wall = true; break; }
@@ -220,7 +233,7 @@ void Cutting::rotary(World& world, int slot) {
         reached = d;
         if (j == steps) s.pendingJ = 0.;
     }
-    if (cost <= 0. && taken.empty() && reached == travel) return;
+    if (cost <= 0. && taken.empty() && reached == travel) return unloaded();
     s.thrust = force;
     s.feed = reached / dt;
     s.chip = s.feed / (hz * z);
