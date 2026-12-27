@@ -103,7 +103,7 @@ def write(path, value):
         if isinstance(x, (list, tuple)):
             return [clean(v) for v in x]
         if isinstance(x, (float, np.floating)):
-            return round(float(x), 6) if math.isfinite(x) else None
+            return float(x) if math.isfinite(x) else None        # every digit: what is compared is what was measured
         return x
     Path(path).write_text(json.dumps(clean(json.loads(json.dumps(value, default=plain))), indent=1) + '\n')
 
@@ -936,7 +936,7 @@ def visibility(state, target, view_of, radius, ledger, fine=True):
     best = rows[next(iter(rows))]
     spread = {k: [min(r[k] for r in rows.values()), max(r[k] for r in rows.values())] for k in best}
     return dict(visibleFraction=best['visibleSamples'] / n, **best, original=n, range=spread, variants=rows, halfWidthMm=view.n * step,
-                clipped=bool(half > 15.), firstInDisk=hits.shares(state.a, disk), optics='geometric only: fluid, light and colour are not in this reading')
+                clipped=bool(half > 15.), known=not half > 15., firstInDisk=hits.shares(state.a, disk), optics='geometric only: fluid, light and colour are not in this reading')
 
 
 # --- the opening ------------------------------------------------------------------------------------------------------------
@@ -1564,7 +1564,42 @@ class Session:
                     logSha256='sha256:' + hashlib.sha256(json.dumps([[r, q] for r, _, q in c['log']], sort_keys=True).encode()).hexdigest(),
                     finalDigest=c['finalDigest'], sceneDigest=c['sceneDigest'], startSha256='sha256:' + hashlib.sha256(self.trace.snapshot(0, exact=True)[1]).hexdigest(),
                     intactStart=bool((start['owner'] == 0).all() and np.array_equal(start['mask'], self.rest)), traceSchema=self.trace.meta['schema'],
-                    endedOnTheRecordedState=not self.stress, stress=self.stress, resets=self.trace.meta['resets'], pausedWallSeconds=stats.get('pausedWallSeconds'))
+                    endedOnTheRecordedState=not self.stress, stress=self.stress, resets=self.trace.meta['resets'], pausedWallSeconds=stats.get('pausedWallSeconds'),
+                    **self.setting(), controller=self.controller())
+
+    def setting(self):
+        """The scene without the brain's stiffness, as one digest, and that stiffness: what a mechanics control may change."""
+        with open(self.recording / 'scene.pkl', 'rb') as stream:
+            inputs = pickle.load(stream)
+        young, h = None, hashlib.sha256()
+        for r in (inputs[5] or {}).get('regions', ()):
+            if r['name'] == 'brain':
+                young = [float(x) for x in r['youngPa']]
+                r['youngPa'], r['provenanceJson'] = None, None
+
+        def take(x):
+            if isinstance(x, dict):
+                for k in sorted(x, key=str):
+                    h.update(str(k).encode()); take(x[k])
+            elif isinstance(x, (list, tuple)):
+                h.update(b'[')
+                for v in x:
+                    take(v)
+            elif isinstance(x, np.ndarray):
+                h.update(f'{x.dtype}{x.shape}'.encode()); h.update(np.ascontiguousarray(x).tobytes())
+            else:
+                h.update(repr(x).encode())
+        take(list(inputs))
+        return dict(brainYoungPa=young, sceneButStiffnessSha256='sha256:' + h.hexdigest())
+
+    def controller(self):
+        """What drove the session and through which window, from its record; None without one."""
+        if not self.live_path:
+            return None
+        whole = json.loads(Path(self.live_path).read_text())
+        return dict(harnessSha256=whole.get('harnessSha256'), engineModules=whole.get('engineModules'), rendererAssets=whole.get('rendererAssets'), stepping=whole.get('stepping'),
+                    fluidLaw=whole.get('fluidLaw'), removalField=whole.get('removalField'), cusaSettings=whole.get('cusaSettings'), size=self.live.get('size'), policySeed=self.live.get('seed'),
+                    completed=self.live.get('completed'), excluded=self.live.get('excluded'))
 
     @property
     def rest(self):
@@ -1608,6 +1643,9 @@ class Session:
             loose = dict(zip(self.apart[1].tolist(), self.apart[2].tolist()))
             out &= np.array([not loose.get(int(a), 0) >> int(b) & 1 for a, b in zip(slot, sub_)], bool)
         return out
+
+    def classes(self, tick, keys):
+        return self.state(tick).partition(self.ledger).of(keys)
 
     def state(self, tick):
         if self.trace.meta['resets'] and tick >= self.trace.meta['resets'][0]:
@@ -1788,7 +1826,7 @@ def feed(session, target, k, hand, begin, end, line, pushing, wanted, ended):
     near = int(np.nanargmin(gap)) if np.isfinite(gap).any() else None
     got = reach_runs(session, hand, k, begin, end)
     straight = [r[2] for r in got if on[r[0] - begin:r[1] - begin].all()]
-    row = dict(hand=('left', 'right')[hand], ticks=[int(begin) + 1, int(end)], activeSeconds=float(clock.spent(begin, end).sum()), endedBy=ended,
+    row = dict(hand=('left', 'right')[hand], ticks=[int(begin) + 1, int(end)], activeSeconds=float(clock.spent(begin, end).sum()), endedBy=ended, gapErrorMm=.01,
                askedOffLineDeg=float(math.degrees(math.acos(min(1., float(wanted @ line))))), advancedMm=float(max(along.max() - along[0], 0.)),
                axisOffDeg=[float(angle.min()), float(angle.max())], asideMm=[float(aside.min()), float(aside.max())], aligned=bool(on[0]), straight=bool(on.all()),
                shortOfPlaceMm=float(-along.max()), minGapMm=float(gap[near]) if near is not None else None, minGapTick=int(c['tick'][begin + near]) if near is not None else None,
@@ -1813,7 +1851,7 @@ def stop(session, hand, begin, end, along, line, pushing):
             break
         window = slice(i, j)
         if pushing[begin + i:begin + j].all() and along[window].max() - along[i] <= .25 and (back[window] >= HOLD_N).all():
-            return stop_row(session, hand, begin + i, begin + j - 1, float(back[window].max()))
+            return dict(stop_row(session, hand, begin + i, begin + j - 1, float(back[window].max())), afterSeconds=float(when[j]))
     return None
 
 
@@ -1873,7 +1911,7 @@ def hold_rows(session):
             while entry > 0 and tool[entry - 1] == BLADE and c['inserted'][entry - 1, hand]:
                 entry -= 1
             load = np.linalg.norm(c['softN'][a:b, hand], axis=1)
-            out.append(dict(hand=('left', 'right')[hand], ticks=[int(c['tick'][a]), int(c['tick'][b - 1])], enteredTick=int(c['tick'][entry]),
+            out.append(dict(hand=('left', 'right')[hand], released=b < len(held), ticks=[int(c['tick'][a]), int(c['tick'][b - 1])], enteredTick=int(c['tick'][entry]),
                             loadN=dict(median=float(np.median(load)), min=float(load.min()), max=float(load.max()), first=float(load[0]), last=float(load[-1])),
                             bladeMovedMm=float(np.linalg.norm(c['position'][a:b, hand] - c['position'][a, hand], axis=1).max())))
     return out
@@ -2147,7 +2185,14 @@ def score(args):
         raise SystemExit(f'the case has no route {args.route}')
     start = session.state(0)
     end = int(c['tick'][-1])
-    t0, windows = args.t0_tick, case.get('windowsActiveSeconds', {})
+    t0, windows, after = args.t0_tick, case.get('windowsActiveSeconds', {}), 0.
+    parent = None
+    if args.start_of:           # a repeat that began at a state another session was scored at
+        path, _, name = args.start_of.rpartition('=')
+        parent = json.loads(Path(path).read_text())
+        if session.provenance()['startSha256'] != (parent['moments'].get(name) or {}).get('stateSha256'):
+            raise SystemExit(f'this recording does not begin at the state {name} of {path}')
+        t0, after = 0, {'t0': 0., **case.get('momentsActiveSeconds', {})}[name]
     at = {}
     reserved = {'t0', 'beforeLoad', 'underLoad', 'onRelease', 'inspection', *case.get('momentsActiveSeconds', {})}
     for m in args.moment:
@@ -2158,23 +2203,28 @@ def score(args):
         if at[name] is None:
             raise SystemExit(f'{name}: the record knows no state at that time')
     if t0 is not None:
-        base = clock.seconds(t0)
+        base = None if clock.seconds(t0) is None else clock.seconds(t0) - after
         if base is None:
             raise SystemExit('the record does not know when the t0 tick was done')
-        at['t0'] = t0
+        if not after:
+            at['t0'] = t0
         for name, second in case.get('momentsActiveSeconds', {}).items():
             if clock.tick(base + second) is not None:       # a time the session did not reach has no state
                 at[name] = clock.tick(base + second)
         if args.equal_total is not None and clock.tick(args.equal_total) is not None:
             at['equalTotalTime'] = clock.tick(args.equal_total)
+    limit = at.get('equalEffort', end)        # nothing after it enters a comparison
     out_holds = hold_rows(session)
     if out_holds:
         span = [known(clock, base + s, end) for s in windows[case['decisiveWindow']]['seconds']] if t0 is not None and case.get('decisiveWindow') in windows else [0, end]
-        inside = [h for h in out_holds if h['ticks'][0] <= span[1] and h['ticks'][1] >= span[0]]
+        inside = [(max(h['ticks'][0], span[0] + 1), min(h['ticks'][1], span[1]), h) for h in out_holds if h['ticks'][0] <= span[1] and h['ticks'][1] > span[0]]
         if inside:
-            h = max(inside, key=lambda h: h['ticks'][1] - h['ticks'][0])
-            for name, tick in (('beforeLoad', max(h['enteredTick'] - 1, 0)), ('underLoad', sum(h['ticks']) // 2), ('onRelease', min(h['ticks'][1] + 40, end))):
-                at.setdefault(name, tick)
+            a_, b_, h = max(inside, key=lambda x: x[1] - x[0])          # the longest hold inside the window, cut to it
+            at.update(beforeLoad=max(h['enteredTick'] - 1, 0), underLoad=(a_ + b_) // 2)
+            h['chosen'] = [a_, b_]
+            let_go = clock.tick(clock.seconds(h['ticks'][1]) + 1.) if h['released'] and clock.seconds(h['ticks'][1]) is not None else None
+            if let_go is not None and (t0 is None or let_go <= limit):
+                at['onRelease'] = let_go             # one second after it was really let go; without that there is no such moment
     at.setdefault('inspection', end)
     apps = app_beds(session)
     out = dict(schema='resectionlab.session-score.v1', route=args.route, t0Tick=t0, endTick=end, source=dict(
@@ -2193,7 +2243,7 @@ def score(args):
         state = get(tick)
         row = moment(session, state, start, route, case, live, clock, fine=not args.quick)
         row['wholeLesion'] = whole_lesion(session, state)
-        row['lossBefore'] = session.lost(0, tick)
+        row['lossBefore'], row['exitsBefore'], row['stateSha256'] = session.lost(0, tick), exits(session, 0, tick), state_sha(state)
         out['moments'][name] = row
         print(name, tick, f'{time.time() - began:.1f} s', flush=True)
     out['bedReadings'] = []
@@ -2208,7 +2258,7 @@ def score(args):
     if route and t0 is not None:
         out['opening'] = opening_report(session, get(t0), route, clock, t0)
         review = json.loads(Path(args.t0_review).read_text()) if args.t0_review else None
-        out['t0'] = check_t0(session, t0, unit(route['inwardNormal'] if 'inwardNormal' in route else -np.asarray(route['outwardNormal'], float)), np.asarray(route['boneCentreRasMm'], float), review)
+        out['t0'] = parent['t0'] if parent else check_t0(session, t0, unit(route['inwardNormal'] if 'inwardNormal' in route else -np.asarray(route['outwardNormal'], float)), np.asarray(route['boneCentreRasMm'], float), review)
     out['holds'] = out_holds
     for h in out['holds']:
         h['tissue'] = retraction(session, h)
@@ -2221,7 +2271,7 @@ def score(args):
                 out['windows'][name] = dict(target=w['target'], complete=False, reason='the session ended before this window')
                 continue
             line = target.point - np.asarray(route['boneCentreRasMm'], float)
-            entry = dict(target=w['target'], ticks=[first, last], complete=clock.tick(base + w['seconds'][1]) is not None, removed=session.lost(first, last), **hand_time(session, first, last))
+            entry = dict(target=w['target'], ticks=[first, last], complete=clock.tick(base + w['seconds'][1]) is not None, removed=session.lost(first, last), exits=exits(session, first, last), **hand_time(session, first, last))
             if w.get('feeds'):
                 entry['feeds'] = feeds(session, target, first, last, line)
                 entry['firstFeed'] = entry['feeds'][0] if entry['feeds'] else None
@@ -2240,16 +2290,57 @@ def score(args):
             out['windows'][name] = entry
         if args.series:
             out['series'] = series(session, get, route, case, clock, t0, end)
-            out['newlyExposedSamples'] = {name: newly_exposed(out['series'], name) for name in a.targets}
+            out['newlyExposed'] = {name: dict(samples=newly_exposed(out['series'], name), range=None) for name in a.targets}
     if 'equalEffort' in at and t0 is not None:
         ran = at['equalEffort'] - t0
         out['clock']['afterT0'] = dict(ticks=ran, nominalTicks=int(case.get('equalActiveSeconds', 300) * clock.rate),
                                        activeSeconds=clock.seconds(at['equalEffort']) - base, simulatedSeconds=ran / clock.rate, stateMayBeLateByTicks=clock.slack(at['equalEffort']))
-    out['reach'] = reach_summary(session, t0 or 0, end)
+    out['reach'] = reach_summary(session, t0 or 0, limit)
+    if t0 is not None:
+        out['netExit'] = {name: net_exit(session, t, t0, limit) for name, t in a.targets.items()}
+        out['startedAt'] = dict(moment=args.start_of.rpartition('=')[2], secondsAfterT0=after) if parent else None
+        ends = at.get('equalEffort')
+        out['clock']['equalEffortEndsAtSecond'] = clock.seconds(ends) if ends is not None else None
+        out['clock']['equalTotalSeconds'] = args.equal_total
+    if limit < end:
+        out['engineeringTake'] = dict(what='the whole recording, past the 300 s: it decides nothing about them', ticks=[limit, end], reach=reach_summary(session, limit, end), exits=exits(session, limit, end))
     out['notComparable'] = ineligible(session, out, case, args.quick)
     out['scores'] = flat_scores(out, case)
     write(args.out, out)
     return 0
+
+
+def state_sha(state):
+    return 'sha256:' + hashlib.sha256(bytes(state.world.snapshot())).hexdigest()
+
+
+def exits(session, first, last):
+    """What became of every sample that left the grid in ticks (first, last], by tissue: {tissue: {class: samples, mm3: ...}}."""
+    g, out = session.ledger, {}
+    here = (g.tick > first) & (g.tick <= last)
+    label = session.a.labels[g.key[here] // 64]
+    for l in np.unique(label):
+        n = np.bincount(g.fate[here][label == l], minlength=len(CLASSES))
+        out[session.a.names[int(l)]] = dict({CLASSES[k]: int(v) for k, v in enumerate(n) if v}, mm3=float(n.sum() / 64.))
+    return out
+
+
+def net_exit(session, target, first, last):
+    """Change in delivered plus aspirated samples of a target over the comparison, its rate, and when nothing was left inside.
+    The range is over the states that may have been the last completed one at either end."""
+    g, clock = session.ledger, session.clock
+    mine = np.isin(g.key, target.key)
+
+    def out(tick):
+        carried = 0
+        code, _ = session.classes(tick, target.key)
+        carried = int(np.isin(code, (CLASSES.index('deliveredOutside'), CLASSES.index('aspiratedOut'))).sum())
+        return carried
+    starts, ends = ([out(t) for t in {tick, min(tick + (clock.slack(tick) or 0), int(session.trace.columns['tick'][-1]))}] for tick in (first, last))
+    n, seconds = out(last) - out(first), float(clock.spent(first, last).sum())
+    gone = np.sort(g.tick[mine & (g.tick <= last)])
+    return dict(samples=n, range=[min(ends) - max(starts), max(ends) - min(starts)], mm3=n / 64., fraction=n / len(target.key), mm3PerMinute=n / 64. / seconds * 60. if seconds else None,
+                exhaustedTick=int(gone[-1]) if len(gone) == len(target.key) else None, exhaustedAfterSeconds=float(clock.spent(first, int(gone[-1])).sum()) if len(gone) == len(target.key) and gone[-1] > first else None)
 
 
 def known(clock, seconds, end):
@@ -2468,7 +2559,8 @@ def ineligible(session, out, case, quick):
     if session.trace.meta['resets']:
         why.append('the session was reset')
     if 'equalEffort' not in out['moments']:
-        why.append('the session has no state at 300 active seconds after t0')
+        short = (out.get('startedAt') or {}).get('moment') not in (None, 't0') and (out.get('windows') or {}).get(case.get('decisiveWindow'), {}).get('complete')
+        why += [] if short else ['the session has no state at 300 active seconds after t0']
         last = out['endTick']
     else:
         last = out['moments']['equalEffort']['tick']
@@ -2483,53 +2575,80 @@ def ineligible(session, out, case, quick):
     return why
 
 
-FLOORS = dict(samples=1., area=.0625, share=.0625, gap=.25, contour=1., bins=1., angle=5., seconds=.25, load=.001)
-
-
 def flat_scores(out, case):
-    """The comparable scores of a session: value, unit, floor, measurement range and how each was obtained."""
-    rows = []
+    """The comparable scores of a session: value, unit, floor, measurement range and how each was obtained. A row whose range is
+    None is a raw observation. ``part`` says which repeats bear on it; ``target`` whose earlier loss would spoil it."""
+    rows, withheld = [], out.get('notComparable')
 
-    def add(name, value, unit_, floor, spread=None, how='', primary=False):
+    def add(name, value, unit_, floor, spread=None, how='', part='full', target=None, event=False, primary=False):
         # a score is a number after a verified t0 over known active time, or it is not measured: the raw readings stay above
-        withheld = out.get('notComparable')
-        rows.append(dict(score=name, value=None if withheld else value, unit=unit_, floor=floor, range=None if withheld else spread, primary=primary, how=how,
-                         **({'withheld': withheld} if withheld else {})))
-    first, last = out['moments'].get('t0'), out['moments'].get('equalEffort')
+        rows.append(dict(score=name, value=None if withheld else value, unit=unit_, floor=floor, range=None if withheld else spread, how=how, part=part, target=target,
+                         event=event, primary=primary, **({'withheld': withheld} if withheld else {})))
     disk = math.pi * float(case.get('diskRadiusMm', 3.)) ** 2
+    decisive = case.get('decisiveWindow')
+    scheduled = {'t0', 'equalTotalTime', 'beforeLoad', 'underLoad', 'onRelease', *case.get('momentsActiveSeconds', {})}
     for name, row in out['moments'].items():
+        if name not in scheduled:
+            continue        # a hand-picked or last state belongs to one take
+        part = 'decisive' if name in ('beforeLoad', 'underLoad', 'onRelease', '180 s') else 'total' if name == 'equalTotalTime' else 'full'
         for target, t in row['targets'].items():
             for view, v in t['views'].items():
                 where = f'{target} {name} {view} view: '
-                add(where + 'visible original samples', v['visibleSamples'], 'samples', 1., v['range']['visibleSamples'], 'first hit of parallel rays on moved quarter-mm samples')
-                add(where + 'exposed area', v['exposedMm2'], 'mm2', .0625, v['range']['exposedMm2'], 'rays that meet it first, times pitch squared')
-                add(where + 'cortex-first share of the 3 mm disk', v['cortexFirst'], 'share', .0625 / disk, v['range']['cortexFirst'], 'first label met')
-            add(f'{target} {name}: residual inside', t['material']['residual']['inside']['samples'], 'samples', 1., None, 'grid bits against the original list')
-        if row['bed'].get('engineMm2') is not None:
-            add(f'bed {name}: engine geometry', row['bed']['engineMm2'], 'mm2', .0625, row['bed']['engineOnDriverGridMm2'], 'cut faces over 2 mm behind the uncut surface')
-    if first and last:
-        for target in first['targets']:
-            a, b = (m['targets'][target]['material'] for m in (first, last))
-            clean = not any(m['samples'][k] for m in (a, b) for k in ('unresolved', 'inTransit')) and a['balance'] and b['balance'] and a['presentInGrid'] == a['original']
-            leaves = [m['samples']['deliveredOutside'] + m['samples']['aspiratedOut'] for m in (a, b)]
-            add(f'{target}: net material out, t0 to equal effort', leaves[1] - leaves[0], 'samples', 1., [leaves[1] - leaves[0]] * 2 if clean else None,
-                'delivered outside plus aspirated, by original sample' + ('' if clean else '; not clean: earlier loss, transit or unresolved samples'), primary=target == 'M')
-    for target, count in (out.get('newlyExposedSamples') or {}).items():
-        add(f'{target}: newly in sight for 2 s, 60 to 180 s', count, 'samples', 1., None, 'first hits at whole seconds')
+                ok = v['known']
+                add(where + 'visible original samples', v['visibleSamples'] if ok else None, 'samples', 1., v['range']['visibleSamples'] if ok else None, 'first hit of parallel rays on moved quarter-mm samples', part, target)
+                add(where + 'exposed area', v['exposedMm2'] if ok else None, 'mm2', .0625, v['range']['exposedMm2'] if ok else None, 'rays that meet it first, times pitch squared', part, target)
+                add(where + 'cortex-first share of the 3 mm disk', v['cortexFirst'] if ok else None, 'share', .0625 / disk, v['range']['cortexFirst'] if ok else None, 'first label met', part)
+            left = t['material']['residual']['inside']['samples']
+            add(f'{target} {name}: residual inside', left, 'samples', 1., [left] * 2 if t['material']['balance'] else None, 'attached or loose inside, by identity', part, target)
+    for target, x in (out.get('netExit') or {}).items():
+        mine = [m['targets'][target]['material'] for n, m in out['moments'].items() if n in ('t0', 'equalEffort')]
+        clean = len(mine) == 2 and all(m['balance'] and not m['samples']['unresolved'] and not m['samples']['inTransit'] for m in mine)
+        note = 'delivered plus aspirated, by identity' + ('' if clean else '; not clean: transit or unresolved samples at an end')
+        add(f'{target}: net material out, t0 to equal effort', x['samples'], 'samples', 1., x['range'] if clean else None, note, 'full', target, primary=target == 'M')
+        seconds = (out['clock'].get('afterT0') or {}).get('activeSeconds')
+        per = 60. / 64. / seconds if seconds else None
+        add(f'{target}: rate of net material out', x['mm3PerMinute'], 'mm3/min', per or 0., [v * per for v in x['range']] if clean and per else None, note, 'full', target)
+    for target, x in (out.get('newlyExposed') or {}).items():
+        add(f'{target}: newly in sight for 2 s, 60 to 180 s', x['samples'], 'samples', 1., x['range'], 'the smaller of two whole seconds, then the most', 'full', target)
     for name, w in (out.get('windows') or {}).items():
+        part, target = 'decisive' if name == decisive else 'full', w['target']
+        if not w.get('complete'):
+            continue
         f = w.get('firstFeed')
         if f:
-            add(f'{name}: smallest gap of the first feed', f['minGapMm'], 'mm', .25, None, 'annulus to the nearest attached original sample, every tick')
-        if 'room' in w:
-            add(f'{name}: directions reached', w['room']['directions'], 'bins', 1., w['room']['range'], '5 degree bins held 0.25 s at the target')
+            slack = f['gapErrorMm']
+            add(f'{name}: smallest gap of the first feed', f['minGapMm'], 'mm', .25, None if f['minGapMm'] is None else [max(f['minGapMm'] - slack, 0.), f['minGapMm']], 'working face to the nearest attached original sample, every tick', part, target)
+            add(f'{name}: the first feed reached it on its line', f['reached'], 'event', 0., None, 'gap 0.25 mm or less for 0.25 s with a force on it at the face', part, target, event=True)
+            add(f'{name}: the first feed was stopped', f['stop'] is not None, 'event', 0., None, 'half a second forward with no progress against an opposing force', part, event=True)
+            if f['stop']:
+                add(f'{name}: seconds to the stop', f['stop']['afterSeconds'], 's', 1 / 40, [f['stop']['afterSeconds'] - 1 / 40, f['stop']['afterSeconds'] + 1 / 40], 'active seconds of the feed', part)
+            add(f'{name}: travel of the first feed', f['advancedMm'], 'mm', .25, None, 'along the line', part)
+            add(f'{name}: axis off the line, first feed', f['axisOffDeg'][1], 'deg', 5., None, 'largest', part)
+        r = w.get('room')
+        if r:
+            add(f'{name}: directions reached', r['directions'], 'bins', 1., r['range'], '5 degree bins held 0.25 s on the target', part, target)
+            add(f'{name}: seconds on the target in those directions', r['qualifyingSeconds'] if r['attempted'] else None, 's', .25, None, 'stays of 0.25 s only', part, target)
+        for t, work in (w.get('pairedWorkByTarget') or {}).items():
+            add(f'{name}: live paired work at {t}', work['live'], 'event', 0., None, 'see paired_work', part, t, event=True)
+        for tissue, n in (w.get('exits') or {}).items():
+            add(f'{name}: {tissue} gone', sum(v for k, v in n.items() if k != 'mm3'), 'samples', 1., None, 'every way of leaving the grid', part)
     if out.get('opening'):
         o = out['opening']
         add('opening: active seconds to t0', o['openingActiveSeconds'], 's', .25, None, out['clock']['how'])
         add('opening: material lost before t0', o['priorLoss']['totalMm3'], 'mm3', 1 / 64, None, 'grid ledger by tick')
         for layer in ('bone', 'dura', 'scalp'):
             add(f'opening: {layer} area', o[layer]['areaMm2'], 'mm2', .0625, None, 'rays through the layer, along its rim normal')
+        for what, unit_, floor in (('centreFromProposedMm', 'mm', 1.), ('normalFromProposedDeg', 'deg', 5.), ('maxChordMm', 'mm', 1.)):
+            if o['bone'].get(what) is not None:
+                add(f'opening: bone {what}', o['bone'][what], unit_, floor, None, 'the rim made, against the proposed one')
+        if o['bone'].get('contourFromProposed'):
+            add('opening: bone rim from the proposed outline', o['bone']['contourFromProposed']['meanMm'], 'mm', 1., None, 'mean of both ways')
     for h in out['holds']:
-        add(f'hold from tick {h["ticks"][0]}: median load', h['loadN']['median'], 'N', .001, [h['loadN']['min'], h['loadN']['max']], 'soft reaction, every tick')
+        if h.get('chosen'):         # the hold the decisive window is judged by; others are in ``holds``
+            add('decisive hold: median load', h['loadN']['median'], 'N', .001, None, 'soft reaction, every tick', 'decisive')
+            add('decisive hold: blade travel', h['bladeMovedMm'], 'mm', .25, None, 'from where the hold began', 'decisive')
+            tissue = (h.get('tissue') or {}).get('movedMm')
+            add('decisive hold: tissue moved, median', tissue['median'] if tissue else None, 'mm', .25, None, 'within 1 mm of the blade, against before it came in', 'decisive')
     return rows
 
 
@@ -2538,67 +2657,164 @@ def width(r):
     return None if r is None or any(x is None for x in r) else abs(r[1] - r[0])
 
 
-def verdict(value_a, value_b, floor, range_a, range_b, repeats_a, repeats_b):
-    """The protocol's rule for one quantity. ``repeats_*``: the same score in the other valid repeats of each route.
+def verdict(floor, pairs, ranges, shorts=((), ()), event=False):
+    """The protocol's rule for one quantity. ``pairs``: (A, B) of the first attempt and then of every repeat, in the order they
+    ran; ``ranges``: the measurement range of each of those values, in the same shape; ``shorts``: values of the decisive
+    minute repeated alone, which widen the spread.
 
-    A difference stands only when it is strictly larger than the floor, than the largest spread of repeats within a route
-    and than both routes' measurement ranges added, and has one sign in every order. Without repeats or a measurement
-    range there is nothing to judge by, and the raw numbers are all there is."""
-    if value_a is None or value_b is None:
+    A difference stands only when in EVERY pair it is strictly larger than the floor, than the largest spread within a route
+    and than both routes' largest measurement ranges added, always with one sign. An event stands only when it happened in
+    every run of one route and in none of the other."""
+    a, b = [p[0] for p in pairs], [p[1] for p in pairs]
+    if a[0] is None or b[0] is None:
         return dict(verdict='NOT MEASURED', difference=None)
-    difference = value_b - value_a
-    out = dict(difference=difference, floor=floor)
-    ranges = width(range_a), width(range_b)
-    out['measurement'] = None if None in ranges else sum(ranges)
-    spread = [max(v) - min(v) for v in ([value_a] + repeats_a, [value_b] + repeats_b) if len(v) > 1 and None not in v]
-    out['repeatSpread'] = max(spread) if len(spread) == 2 else None
-    if out['repeatSpread'] is None or out['measurement'] is None:
-        missing = [n for n, k in (('repeats of both routes', 'repeatSpread'), ('measurement range of both', 'measurement')) if out[k] is None]
-        return dict(out, verdict='RAW OBSERVATION ONLY', reason='no ' + ' and no '.join(missing), threshold=None)
+    if event:
+        out = dict(difference=None, a=a, b=b)
+        if len(pairs) < 2:
+            return dict(out, verdict='RAW OBSERVATION ONLY', reason='no repeats of both routes')
+        if None in a + b + list(shorts[0]) + list(shorts[1]):
+            return dict(out, verdict='INCONCLUSIVE', reason='not known in every run')
+        a, b = {*a, *shorts[0]}, {*b, *shorts[1]}
+        if a == b and len(a) == 1:
+            return dict(out, verdict='SAME IN EVERY RUN')
+        return dict(out, verdict='ONLY IN A' if a == {True} and b == {False} else 'ONLY IN B' if b == {True} and a == {False} else 'INCONCLUSIVE', reason='it did not go one way in every run' if len(a) > 1 or len(b) > 1 else '')
+    out = dict(difference=b[0] - a[0], differences=[None if None in p else p[1] - p[0] for p in pairs], floor=floor)
+    if len(pairs) < 2:
+        return dict(out, verdict='RAW OBSERVATION ONLY', reason='no repeats of both routes', threshold=None)
+    wide = [[width(r) for r in side] for side in zip(*ranges)]
+    if None in a + b + list(shorts[0]) + list(shorts[1]):
+        return dict(out, verdict='INCONCLUSIVE', reason='not measured in every repeat', threshold=None)
+    if None in wide[0] + wide[1]:
+        return dict(out, verdict='RAW OBSERVATION ONLY', reason='no measurement range in every run', threshold=None)
+    out['measurement'] = max(wide[0]) + max(wide[1])
+    out['repeatSpread'] = max(max(v) - min(v) for v in (a + list(shorts[0]), b + list(shorts[1])))
     out['threshold'] = max(floor, out['repeatSpread'], out['measurement'])
-    signs = {np.sign(y - x) for x, y in zip([value_a] + repeats_a, [value_b] + repeats_b)}
-    if len(signs) > 1:
+    if len({np.sign(d) for d in out['differences']}) > 1:
         return dict(out, verdict='INCONCLUSIVE', reason='the sign changes between repeats')
-    if abs(difference) <= out['threshold']:
-        return dict(out, verdict='INCONCLUSIVE', reason='the difference is not larger than what the measure can tell apart')
-    return dict(out, verdict='B LARGER' if difference > 0 else 'A LARGER', reason='larger than the floor, the repeats and the measurement range')
+    if min(abs(d) for d in out['differences']) <= out['threshold']:
+        return dict(out, verdict='INCONCLUSIVE', reason='not every ordered difference is larger than what the measure can tell apart')
+    return dict(out, verdict='B LARGER' if out['difference'] > 0 else 'A LARGER', reason='every ordered difference is larger than the floor, the repeats and the measurement ranges')
+
+
+def refusals(a, b, ra, rb, sa, sb):
+    """Why these scores are not one valid comparison of two routes with a repeat in the other order. A repeat is another
+    recording: the same file, session, command log or state history twice is one run, however often it is given."""
+    runs_ = [('A', a), ('B', b), *((f'repeat {k + 1} of A', r) for k, r in enumerate(ra)), *((f'repeat {k + 1} of B', r) for k, r in enumerate(rb)),
+             *((f'short repeat {k + 1} of A', r) for k, r in enumerate(sa)), *((f'short repeat {k + 1} of B', r) for k, r in enumerate(sb))]
+    why = [f'{name}: {w}' for name, r in runs_ for w in r.get('notComparable') or ([] if 'notComparable' in r else ['an old score without its own checks'])]
+    who = [(name, r.get('provenance') or {}) for name, r in runs_]
+    for field, what in (('recordingSha256', 'recording'), ('episodeId', 'session'), ('logSha256', 'command log'), ('finalDigest', 'final state')):
+        seen = {}
+        for name, x in who:
+            if x.get(field) is None:
+                why.append(f'{name} does not say which {what} it is of')
+            elif x[field] in seen:
+                why.append(f'{name} is of the same {what} as {seen[x[field]]}: not a repeat')
+            else:
+                seen[x[field]] = name
+    for field, what in (('scorerSha256', 'scorer'), ('caseSha256', 'case'), ('nativeSha256', 'engine build')):
+        if len({r['source'].get(field) for _, r in runs_}) > 1:
+            why.append(f'the runs differ in the {what}')
+    for field, what in (('sceneDigest', 'scene'), ('traceSchema', 'trace'), ('controller', 'controller or window')):
+        values = [json.dumps(x.get(field), sort_keys=True) for _, x in who]
+        if len(set(values)) > 1 or 'null' in values:
+            why.append(f'the runs differ in the {what}, or do not say it')
+    if a.get('route') == b.get('route') or a.get('route') is None or b.get('route') is None:
+        why.append('A and B are not two named routes')
+    why += [f'{name} is of route {r.get("route")}' for name, r in runs_ if r.get('route') != (a if name.endswith('A') else b).get('route')]
+    if (a.get('provenance') or {}).get('startSha256') != (b.get('provenance') or {}).get('startSha256'):
+        why.append('A and B did not start from the same state')
+    began = lambda r: (r.get('provenance') or {}).get('startedAt') or ''  # noqa: E731
+    if not began(a) < began(b):
+        why.append('A was not run before B')
+    if ra or rb:
+        if len(ra) != len(rb):
+            why.append(f'{len(ra)} repeats of A and {len(rb)} of B: they are not pairs')
+        for k, (x, y) in enumerate(zip(ra, rb)):
+            if not began(b) < began(y) < began(x):
+                why.append(f'repeat {k + 1} was not run after the first pair, B before A')
+        for name, r, first, moment_ in [*((f'repeat {k + 1} of A', r, a, 't0') for k, r in enumerate(ra)), *((f'repeat {k + 1} of B', r, b, 't0') for k, r in enumerate(rb)),
+                                        *((f'short repeat {k + 1} of A', r, a, '120 s') for k, r in enumerate(sa)), *((f'short repeat {k + 1} of B', r, b, '120 s') for k, r in enumerate(sb))]:
+            start = ((first.get('moments') or {}).get(moment_) or {}).get('stateSha256')
+            if start is None or (r.get('provenance') or {}).get('startSha256') != start:
+                why.append(f'{name} did not start from the state its route was in at {moment_}')
+    return why
+
+
+def controls(a, b, chord, mechanics, band):
+    """(what is missing or invalid among the controls, the control pairs that a verdict must not flip in)."""
+    why, pairs = [], []
+    chords = [((r.get('opening') or {}).get('bone') or {}).get('maxChordMm') for r in (a, chord or {})]
+    if chord is None:
+        why.append('no attempt at B with a rim as wide as A\'s')
+    elif None in chords or abs(chords[0] - chords[1]) > 1.:
+        why.append(f'the chord control made a rim of {chords[1]} mm against {chords[0]} mm: not within 1 mm')
+    elif chord.get('notComparable'):
+        why.append('the chord control is not comparable: ' + '; '.join(chord['notComparable'][:2]))
+    else:
+        pairs.append(('chord', a, chord))
+    young = lambda r: (r.get('provenance') or {}).get('brainYoungPa')  # noqa: E731
+    for scale in (.5, 2.):
+        two = []
+        for route in (a, b):
+            base = young(route)
+            two.append(next((r for r in mechanics if r.get('route') == route.get('route') and base and young(r) and np.allclose(np.array(young(r)) / np.array(base), scale, rtol=1e-9)
+                             and not r.get('notComparable') and r['provenance'].get('sceneButStiffnessSha256') == route['provenance'].get('sceneButStiffnessSha256')), None))
+        if None in two:
+            why.append(f'no valid A and B with the brain {scale:g} times as stiff')
+        else:
+            pairs.append((f'brain {scale:g} times as stiff', *two))
+    if band is None or band.get('trace') != (a.get('source') or {}).get('recordingSha256') or not band.get('firstFeed'):
+        why.append('no re-scoring of the first feed of A with the estimated vein moved and left out')
+    return why, pairs
 
 
 def compare(args):
     load = lambda p: json.loads(Path(p).read_text())  # noqa: E731
     a, b = load(args.a), load(args.b)
-    repeats = {'a': [load(p) for p in args.repeat_a], 'b': [load(p) for p in args.repeat_b]}
-    notes = []
-    for k in ('caseSha256', 'nativeSha256', 'scorerSha256'):
-        if len({r['source'].get(k) for r in (a, b, *repeats['a'], *repeats['b'])}) > 1:
-            notes.append(f'the sessions differ in {k}: not one comparison')
-    for name, r in (('A', a), ('B', b)):
-        if r['resets']:
-            notes.append(f'{name} was reset')
-        if 'equalEffort' not in r['moments']:
-            notes.append(f'{name} has no state at equal active seconds after t0')
-    if any('differ' in n or 'reset' in n for n in notes):
-        overall = 'INCONCLUSIVE'
-    elif not (repeats['a'] and repeats['b']):
-        overall = 'RAW OBSERVATIONS ONLY: these complete attempts, no repeatable winner and no cause'
-    else:
-        overall = 'judged score by score'
+    ra, rb, sa, sb, mechanics = ([load(p) for p in x] for x in (args.repeat_a, args.repeat_b, args.short_a, args.short_b, args.mechanics))
+    given = bool(ra or rb)
+    why = refusals(a, b, ra, rb, sa, sb)
+    missing, flips = controls(a, b, load(args.chord) if args.chord else None, mechanics, load(args.band) if args.band else None)
     index = lambda r: {s['score']: s for s in r['scores']}  # noqa: E731
-    ia, ib, ra, rb = index(a), index(b), [index(r) for r in repeats['a']], [index(r) for r in repeats['b']]
+    of = {id(r): index(r) for r in (a, b, *ra, *rb, *sa, *sb, *(x for _, *two in flips for x in two))}
+    value = lambda r, name: of[id(r)].get(name, {}).get('value')  # noqa: E731
+    before = {t: [((r['moments'].get('t0') or {}).get('targets') or {}).get(t, {}).get('material', {}).get('samples') for r in (a, b, *ra, *rb)] for t in ('M', 'S')}
+    total = [r.get('clock', {}).get(k) for r in (a, b) for k in ('equalTotalSeconds', 'equalEffortEndsAtSecond')]
     rows = []
-    for name in dict.fromkeys([*ia, *ib]):
-        if name.startswith('hold from tick'):
-            continue        # holds are numbered by their tick; they have no counterpart to subtract
-        x, y = ia.get(name), ib.get(name)
-        one = x or y
-        judged = verdict((x or {}).get('value'), (y or {}).get('value'), one['floor'], (x or {}).get('range'), (y or {}).get('range'),
-                         [r.get(name, {}).get('value') for r in ra], [r.get(name, {}).get('value') for r in rb])
-        if overall == 'INCONCLUSIVE' and judged['verdict'] in ('A LARGER', 'B LARGER'):
-            judged.update(verdict='INCONCLUSIVE', reason='; '.join(notes))
-        rows.append(dict(score=name, unit=one['unit'], primary=one['primary'], a=(x or {}).get('value'), b=(y or {}).get('value'), **judged))
-    write(args.out, dict(schema='resectionlab.session-comparison.v1', a=args.a, b=args.b, repeatsA=args.repeat_a, repeatsB=args.repeat_b, notes=notes, overall=overall, rows=rows))
-    show = lambda v: '-' if v is None else f'{v:.4g}'  # noqa: E731
-    print(f'{overall}\n' + '\n'.join(notes) + '\n| Score | A | B | B - A | Smallest difference it can tell | Verdict |\n| --- | --- | --- | --- | --- | --- |')
+    for name in dict.fromkeys([*of[id(a)], *of[id(b)]]):
+        one = of[id(a)].get(name) or of[id(b)][name]
+        pairs = [(value(x, name), value(y, name)) for x, y in zip([a, *ra], [b, *rb])]
+        ranges = [tuple(of[id(r)].get(name, {}).get('range') for r in two) for two in zip([a, *ra], [b, *rb])]
+        short = ([value(r, name) for r in sa], [value(r, name) for r in sb]) if one['part'] == 'decisive' else ((), ())
+        judged = verdict(one['floor'], pairs, ranges, short, one['event'])
+        stop_ = list(why) if judged['verdict'] != 'NOT MEASURED' else []
+        if given:
+            stop_ += missing
+            if one['part'] == 'decisive' and not (sa and sb):
+                stop_.append('the decisive minute was not repeated from the 120 s states')
+        lost = before.get(one['target'] or '')
+        if lost and (None in lost or any(x[k] != lost[0][k] for x in lost for k in ('deliveredOutside', 'aspiratedOut')) or any(x[k] for x in lost for k in ('unresolved', 'inTransit'))):
+            stop_.append(f'{one["target"]} was not equally whole at t0 on both routes')
+        if one['part'] == 'total' and (None in total or total[0] != total[2] or total[0] != min(total[1], total[3])):
+            stop_.append('not both scored at the earlier of the two ends')
+        for what, x, y in flips:
+            p, q = value(x, name), value(y, name)
+            if judged['verdict'] in ('A LARGER', 'B LARGER') and (p is None or q is None or np.sign(q - p) != np.sign(judged['difference'])):
+                stop_.append(f'it does not go the same way with the control: {what}')
+            if judged['verdict'].startswith('ONLY') and (p, q) != (pairs[0][0], pairs[0][1]):
+                stop_.append(f'it does not go the same way with the control: {what}')
+        if stop_ and (given or judged['verdict'] != 'RAW OBSERVATION ONLY'):
+            judged.update(verdict='NOT MEASURED' if judged['verdict'] == 'NOT MEASURED' else 'INCONCLUSIVE', reason='; '.join(dict.fromkeys(stop_)))
+        rows.append(dict(score=name, unit=one['unit'], primary=one['primary'], **{'a': pairs[0][0], 'b': pairs[0][1], **{k: v for k, v in judged.items() if k not in 'ab'}},
+                         withheld=sorted({w for r in (a, b) for w in of[id(r)].get(name, {}).get('withheld', [])})))
+    stands = [r for r in rows if r['verdict'] in ('A LARGER', 'B LARGER', 'ONLY IN A', 'ONLY IN B')]
+    overall = (f'{len(stands)} of {len(rows)} scores differ by more than can be told apart, in both orders and with every control; the rest say why not' if stands else
+               'INCONCLUSIVE' + ('' if given else ': raw observations of these complete attempts only, no repeatable winner and no cause'))
+    write(args.out, dict(schema='resectionlab.session-comparison.v2', a=args.a, b=args.b, repeatsA=args.repeat_a, repeatsB=args.repeat_b, shortA=args.short_a, shortB=args.short_b,
+                         reasons=why, controlsMissing=missing, overall=overall, rows=rows))
+    show = lambda v: '-' if v is None else str(v) if isinstance(v, bool) else f'{v:.7g}'  # noqa: E731
+    print(f'{overall}\n' + '\n'.join(f'- {w}' for w in dict.fromkeys(why + (missing if given else []))) + '\n| Score | A | B | B - A | Smallest difference it can tell | Verdict |\n| --- | --- | --- | --- | --- | --- |')
     for r in rows:
         print(f'| {r["score"]} ({r["unit"]}) | {show(r["a"])} | {show(r["b"])} | {show(r["difference"])} | {show(r.get("threshold"))} | {r["verdict"]} |')
     return 0
@@ -2709,6 +2925,7 @@ def main(argv=None):
     q = common('score', score)
     q.add_argument('--out', required=True); q.add_argument('--route'); q.add_argument('--session'); q.add_argument('--t0-tick', type=int)
     q.add_argument('--t0-review', metavar='JSON', help='{episodeId, t0Tick, frameSha256, reviewer}: the reviewed frame that shows t0')
+    q.add_argument('--start-of', metavar='SCORE.json=MOMENT', help='this recording began at that saved state: t0, or 120 s for the decisive minute alone')
     q.add_argument('--equal-total', type=float, metavar='SECONDS', help='also score the state at this active second of the session: the earlier t0 + 300 s of the two routes')
     q.add_argument('--moment', nargs='*', default=[]); q.add_argument('--series', action='store_true'); q.add_argument('--quick', action='store_true')
     q = common('stress-band', stress_band)
@@ -2718,6 +2935,9 @@ def main(argv=None):
     q.set_defaults(handler=stress_order)
     q = s.add_parser('compare')
     q.add_argument('a'); q.add_argument('b'); q.add_argument('--out', required=True); q.add_argument('--repeat-a', nargs='*', default=[]); q.add_argument('--repeat-b', nargs='*', default=[])
+    q.add_argument('--short-a', nargs='*', default=[], help='the decisive minute again, from the 120 s state of A'); q.add_argument('--short-b', nargs='*', default=[])
+    q.add_argument('--chord', help='the score of the one attempt at B with a rim as wide as A\'s'); q.add_argument('--mechanics', nargs='*', default=[], help='scores of A and B with the brain half and twice as stiff')
+    q.add_argument('--band', help='the result of stress-band on the first feed of A')
     q.set_defaults(handler=compare)
     args = p.parse_args(argv)
     return args.handler(args)

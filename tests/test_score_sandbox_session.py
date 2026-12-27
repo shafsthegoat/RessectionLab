@@ -3,6 +3,7 @@ cut by hand, distances checked by the independent measure of ``test_physics_clea
 samples, and one tiny recorded cut traced in two parts. No patient data."""
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import pickle
@@ -283,18 +284,133 @@ def test_outside_is_above_the_crown_and_not_a_hollow_in_the_head():
     assert a.outside(np.array([[10, 10, 13.], [10, 10, 17.], [40, 10, 5.], [10, 10, -3.]])).tolist() == [0, 1, -1, -1]
 
 
-@pytest.mark.parametrize('a, b, ra, rb, more_a, more_b, want', [
-    (10, 14, [10, 10], [14, 14], [10], [14], 'B LARGER'),
-    (14, 10, [14, 14], [10, 10], [15], [10], 'A LARGER'),
-    (10, 11, [10, 10], [11, 11], [10], [11], 'INCONCLUSIVE'),          # one sample is the floor, and must be passed
-    (10, 14, [10, 10], [14, 14], [10], [9], 'INCONCLUSIVE'),           # the sign flips
-    (10, 14, [10, 10], [14, 14], [10], [19], 'INCONCLUSIVE'),          # the repeats of B differ by more than A and B
-    (10, 14, [8, 11], [13, 15], [10], [14], 'INCONCLUSIVE'),           # both ranges added
-    (10, 14, [10, 10], [14, 14], [], [14], 'RAW OBSERVATION ONLY'),
-    (10, 14, None, [14, 14], [10], [14], 'RAW OBSERVATION ONLY'),
-    (None, 14, [10, 10], [14, 14], [10], [14], 'NOT MEASURED')])
-def test_the_verdict_follows_the_protocol(a, b, ra, rb, more_a, more_b, want):
-    assert S.verdict(a, b, 1., ra, rb, more_a, more_b)['verdict'] == want
+@pytest.mark.parametrize('pairs, half, want', [
+    ([(10, 14), (10, 14)], 0., 'B LARGER'),
+    ([(14, 10), (15, 10)], 0., 'A LARGER'),
+    ([(10, 11), (10, 11)], 0., 'INCONCLUSIVE'),          # one sample is the floor, and must be passed
+    ([(10, 14), (10, 9)], 0., 'INCONCLUSIVE'),           # the sign flips
+    ([(10, 14), (10, 19)], 0., 'INCONCLUSIVE'),          # the repeats of B differ by more than A and B
+    ([(0, 5), (3, 4)], 0., 'INCONCLUSIVE'),              # the reversed order differs by one sample
+    ([(10, 14), (10, 14)], 1., 'INCONCLUSIVE'),          # both ranges added: 4 is not more than 4
+    ([(10, 14)], 0., 'RAW OBSERVATION ONLY'),
+    ([(10, 14), (10, None)], 0., 'INCONCLUSIVE'),
+    ([(10, 14), (10, 14)], None, 'RAW OBSERVATION ONLY'),
+    ([(None, 14), (10, 14)], 0., 'NOT MEASURED')])
+def test_the_verdict_follows_the_protocol(pairs, half, want):
+    ranges = [tuple(None if half is None or v is None else (v - half, v + half) for v in p) for p in pairs]
+    assert S.verdict(1., pairs, ranges)['verdict'] == want
+
+
+def test_the_ranges_of_repeats_the_short_repeats_and_events_count_too():
+    tight = [((10, 10), (15, 15))] * 2
+    assert S.verdict(1., [(10, 15)] * 2, tight)['verdict'] == 'B LARGER'
+    assert S.verdict(1., [(10, 15)] * 2, [tight[0], ((10, 10), (0, 20))])['verdict'] == 'INCONCLUSIVE'       # a repeat known only to 20 samples
+    assert S.verdict(1., [(10, 15)] * 2, [tight[0], (None, (15, 15))])['verdict'] == 'RAW OBSERVATION ONLY'
+    assert S.verdict(1., [(10, 15)] * 2, tight, ([4], [15]))['verdict'] == 'INCONCLUSIVE'
+    event = lambda *pairs, shorts=((), ()): S.verdict(0., list(pairs), [], shorts, event=True)['verdict']  # noqa: E731
+    assert event((False, True), (False, True)) == 'ONLY IN B' and event((True, False), (True, False)) == 'ONLY IN A'
+    assert event((False, True), (True, True)) == event((False, True), (None, True)) == event((False, True), (False, True), shorts=([True], [True])) == 'INCONCLUSIVE'
+    assert event((True, True), (True, True)) == 'SAME IN EVERY RUN' and event((False, True)) == 'RAW OBSERVATION ONLY'
+
+
+ORDER = itertools.count()
+
+
+def scored(route, value, **changes):
+    """The score file of one closed-loop run, as ``score`` writes it: M's net exit and a decisive-minute count."""
+    n = next(ORDER)
+    whole = dict(deliveredOutside=0, aspiratedOut=0, unresolved=0, inTransit=0)
+    row = dict(unit='samples', floor=1., range=[value, value], event=False, primary=True, target='M')
+    out = dict(route=route, notComparable=[], source=dict(scorerSha256='s', caseSha256='c', nativeSha256='n', recordingSha256=f'r{n}'),
+               provenance=dict(recordingSha256=f'r{n}', episodeId=f'e{n}', logSha256=f'l{n}', finalDigest=f'd{n}', sceneDigest='scene', traceSchema=S.TRACE, controller={'seed': 1}, startSha256='intact',
+                               startedAt=f'2027{n:04d}', brainYoungPa=[1000.], sceneButStiffnessSha256='x'),
+               moments={'t0': dict(stateSha256=f't0 {route}', targets={'M': {'material': {'samples': whole}}}), '120 s': dict(stateSha256=f'120 {route}')},
+               opening=dict(bone=dict(maxChordMm=30.)), scores=[dict(row, score='net', value=value, part='full'), dict(row, score='minute', value=value, part='decisive')])
+    for path, v in changes.items():
+        into = out
+        *keys_, last = path.split('__')
+        for k in keys_:
+            into = into[k]
+        into[last] = v
+    return out
+
+
+def study(tmp_path, change=None, bring=None):
+    """Compares a complete valid study in which B takes 5 more, after ``change`` was made to its parts."""
+    p = dict(a=scored('A', 10), b=scored('B', 15))
+    p.update(rb=scored('B', 15, provenance__startSha256='t0 B'), ra=scored('A', 10, provenance__startSha256='t0 A'),
+             sb=scored('B', 15, provenance__startSha256='120 B'), sa=scored('A', 10, provenance__startSha256='120 A'), chord=scored('B_chord', 15),
+             **{f'm{r}{k}': scored(r, v, provenance__brainYoungPa=[1000. * k]) for r, v in (('A', 10), ('B', 15)) for k in (.5, 2.)})
+    p['band'] = dict(trace=p['a']['source']['recordingSha256'], firstFeed=True)
+    if change:
+        change(p)
+    at = {}
+    for k, v in p.items():
+        if v is not None:
+            at[k] = str(tmp_path / f'{k}.json')
+            S.write(at[k], v)
+    at.update(bring(at) if bring else {})
+    some = lambda flag, *names: [flag, *(at[n] for n in names if n in at)] if any(n in at for n in names) else []  # noqa: E731
+    S.main(['compare', at['a'], at['b'], '--out', str(tmp_path / 'out.json'), *some('--repeat-a', 'ra'), *some('--repeat-b', 'rb', 'rb2'), *some('--short-a', 'sa'), *some('--short-b', 'sb'),
+            *some('--chord', 'chord'), *some('--mechanics', *(k for k in p if k[0] == 'm')), *some('--band', 'band')])
+    got = json.loads((tmp_path / 'out.json').read_text())
+    return {r['score']: r['verdict'] for r in got['rows']}, got
+
+
+def test_a_complete_valid_study_can_name_a_difference(tmp_path):
+    rows, got = study(tmp_path)
+    assert rows == {'net': 'B LARGER', 'minute': 'B LARGER'} and not got['reasons'] and not got['controlsMissing']
+
+
+@pytest.mark.parametrize('bring', [lambda at: dict(ra=at['a'], rb=at['b']), lambda at: dict(ra=at['b'], rb=at['a']), lambda at: dict(rb=at['b'])])
+def test_the_same_file_twice_is_never_a_repeat(tmp_path, bring):
+    rows, got = study(tmp_path, bring=bring)
+    assert set(rows.values()) == {'INCONCLUSIVE'} and got['overall'] == 'INCONCLUSIVE' and any('not a repeat' in w for w in got['reasons'])
+
+
+def put(path, value):
+    def change(p):
+        *keys_, last = path.split('/')
+        into = p
+        for k in keys_:
+            into = into[int(k)] if isinstance(into, list) else into[k]
+        into[last] = value(p) if callable(value) else value
+    return change
+
+
+@pytest.mark.parametrize('change, says', [
+    (put('ra/provenance/episodeId', lambda p: p['a']['provenance']['episodeId']), 'same session'),          # a copy under another name
+    (put('ra/provenance/logSha256', lambda p: p['a']['provenance']['logSha256']), 'same command log'),
+    (put('rb/provenance/recordingSha256', None), 'does not say'),
+    (put('ra/notComparable', ['the session was reset']), 'was reset'),
+    (put('rb/notComparable', ['the session has no state at 300 active seconds after t0']), 'no state at 300'),
+    (put('b/source/nativeSha256', 'other'), 'engine build'), (put('ra/source/caseSha256', 'other'), 'the case'),
+    (put('b/provenance/controller', {'seed': 2}), 'controller'), (put('b/provenance/controller', None), 'controller'),
+    (put('ra/provenance/startSha256', 'elsewhere'), 'did not start from the state'),
+    (put('b/provenance/startSha256', 'elsewhere'), 'did not start from the same state'),
+    (put('ra/provenance/startedAt', '20270000'), 'B before A'), (put('b/route', 'A'), 'not two named routes'), (put('ra/route', 'B'), 'is of route B'),
+    (put('rb2', lambda p: scored('B', 15, provenance__startSha256='t0 B')), 'not pairs'),
+    (put('b/moments/t0/targets/M/material/samples/aspiratedOut', 9), 'not equally whole'),
+    (put('b/moments/t0/targets/M/material/samples/unresolved', 1), 'not equally whole'),
+    (put('chord', None), 'as wide as A'), (put('chord/opening/bone/maxChordMm', 31.5), 'not within 1 mm'), (put('mA2.0', None), '2 times as stiff'),
+    (put('mB0.5/provenance/sceneButStiffnessSha256', 'other'), '0.5 times as stiff'), (put('mB0.5/scores/0/value', 5), 'with the control: brain 0.5'),
+    (put('chord/scores/0/value', 9), 'with the control: chord'), (put('band', None), 'estimated vein')])
+def test_a_missing_or_mismatched_part_of_the_study_names_no_winner(tmp_path, change, says):
+    rows, got = study(tmp_path, change)
+    row = next(r for r in got['rows'] if r['score'] == 'net')
+    assert row['verdict'] == 'INCONCLUSIVE' and says in row['reason']
+
+
+def test_the_decisive_minute_needs_its_own_repeats_and_no_repeats_leave_raw_numbers(tmp_path):
+    rows, _ = study(tmp_path, put('sa', None))
+    assert rows == {'net': 'B LARGER', 'minute': 'INCONCLUSIVE'}
+    rows, got = study(tmp_path, lambda p: p.update({k: None for k in p if k not in 'ab'}))
+    assert set(rows.values()) == {'RAW OBSERVATION ONLY'} and got['overall'].startswith('INCONCLUSIVE')
+
+
+def test_what_is_written_keeps_every_digit(tmp_path):
+    S.write(tmp_path / 'x', [.0625004, .0625, float('nan')])
+    assert json.loads((tmp_path / 'x').read_text()) == [.0625004, .0625, None]
 
 
 def ticks_of(n, tools, **columns):
@@ -340,7 +456,7 @@ def test_a_feed_is_its_own_line_gap_and_stop(monkeypatch):
     session, m, got = fed(monkeypatch, line, down, np.where(np.arange(n) >= 100, .5, 0.), gap=gap)
     assert len(got) == 1 and got[0]['straight'] and got[0]['advancedMm'] == pytest.approx(10.) and got[0]['reached'] is False
     assert got[0]['ticks'] == [19, n] and got[0]['minGapMm'] == .5 and got[0]['shortOfPlaceMm'] == 2.
-    assert got[0]['stop'] == dict(ticks=[101, 120], opposingN=.5)
+    assert got[0]['stop'] == dict(ticks=[101, 120], opposingN=.5, afterSeconds=pytest.approx(2.55))
     tilted = S.feeds(session, m, 0, n, S.unit([.1, 0, -1]))[0]
     assert not tilted['straight'] and tilted['reached'] is None and 'failed alignment' in tilted['reason']        # 5.7 degrees off the wanted line
     c = session.trace.columns
@@ -556,7 +672,7 @@ def record(folder, scrap=False):
     (folder / 'recording.json').write_text(json.dumps(dict(hands=given, rateHz=40., sceneDigest=scene.digest, revision=140, finalDigest=world.digest(), log=log)))
     cells = {str(int(np.ravel_multi_index(c, labels.shape))): hex(m) for c, m in left.items()}
     case = folder / 'case.json'
-    case.write_text(json.dumps(dict(targets={'M': dict(rasMm=[8.5, 8.5, 11.5], cells=cells, samples=sum(m.bit_count() for m in left.values()))}, routes={}, diskRadiusMm=1.)))
+    case.write_text(json.dumps(dict(targets={'M': dict(rasMm=[8.5, 8.5, 11.5], cells=cells, samples=sum(m.bit_count() for m in left.values()))}, routes={}, diskRadiusMm=1., momentsActiveSeconds={'equalEffort': 2.})))
     return (folder, case) if scrap else (folder, case, world)
 
 
@@ -620,7 +736,7 @@ def test_a_recorded_cut_is_traced_in_parts_and_scored(recorded, tmp_path, capsys
     one, two = (S.Session(folder, t, json.loads(case.read_text())).ledger for t in (trace, whole))
     assert len(one.key) == len(set(one.key.tolist())) and np.array_equal(one.key, two.key) and np.array_equal(one.fate, two.fate)
     out = tmp_path / 'score.json'
-    assert S.main(['score', str(folder), str(trace), *args, '--out', str(out), '--moment', 'middle=48']) == 0
+    assert S.main(['score', str(folder), str(trace), *args, '--out', str(out), '--moment', 'middle=48', '--t0-tick', '20']) == 0
     got = json.loads(out.read_text())
     end = got['moments']['inspection']
     taken = world.cutting.ledger()
