@@ -55,7 +55,6 @@ ANATOMY = tuple(range(7, 16))       # what lies under the dura: brain, tumour, v
 LAWS = (None, 'fragmentation', 'sharpEdge', 'bluntSeparation', 'puncture', 'tear', 'extract', 'other')
 CLASSES = ('attachedInside', 'looseInside', 'deliveredOutside', 'aspiratedOut', 'inTransit', 'unresolved')
 REACH_MM, REACH_S = .25, .25
-REACH_TICKS = 10
 HOLD_N, STOP_S = .005, .5
 TOUCH_MM = .1                        # a tool this near a sample's centre is on it
 VIEW_H = .03125                     # the ray lattice; the protocol's 0.125 and 0.0625 mm lattices are subsets of it
@@ -1725,8 +1724,7 @@ def asked(session, hand, begin, goal):
     row = max(begin - 1, 0)
     c = session.trace.columns
     if goal['kind'] == 'steer':
-        turn = goal.get('angularDegPerSecond') or goal.get('angularVelocityDegPerSecond') or 0.
-        return np.asarray(goal.get('velocityMmPerSecond') or (0., 0., 0.), float), bool(np.any(np.asarray(turn, float) != 0))
+        return np.asarray(goal.get('velocityMmPerSecond') or (0., 0., 0.), float), False       # a steer never turns; its degrees are a speed limit
     if goal['kind'] == 'move':
         pose = goal['pose']
         turn = 2 * math.degrees(math.acos(min(1., abs(float(np.dot(unit(pose['quaternion']), unit(c['quaternion'][row, hand])))))))
@@ -1900,47 +1898,74 @@ def retraction(session, hold):
     return out
 
 
-def room(session, target, view, first, last, held):
-    """Directions of the working aspirator that were reached at the target, in 5 degree bins about the view."""
-    c, trace_ = session.trace.columns, session.trace
-    lo, hi = trace_.at(first), trace_.at(last)
+def engaged(session, hand, first, last, name=BLADE):
+    """Rows in (first, last] in which ``hand``'s blade really holds tissue: left in place or gripping, in the head, loaded."""
+    c, tools, span = session.trace.columns, np.array(session.trace.tools), slice(first, last)
+    return (tools[c['instrument'][span, hand]] == name) & c['inserted'][span, hand] & (tools[c['holding'][span, hand]] != '') & (np.linalg.norm(c['softN'][span, hand], axis=1) >= HOLD_N)
+
+
+def unstopped(session, first, last):
+    """Rows in which the engine names nothing stiff and no other instrument against either tool. A stop named without a force
+    counts as a stop: how hard it is, the record does not say."""
+    c, span = session.trace.columns, slice(first, last)
+    return ~((np.nan_to_num(c['stopN'][span]) > 0) | (np.nan_to_num(c['stiffN'][span]) > 0) | (c['stopBodies'][span] != 0).any(2)).any(1)
+
+
+def dwell(session, target, hand, view, first, last, allowed):
+    """Rows (first, last] of ``hand``'s aspirator on the target, and the 5 degree bin of its axis in each: signed yaw and pitch
+    about the view, four half-bin offsets. Returns {offset: [(bin, from, to)]} of stays of 0.25 active seconds and the rows."""
+    c, spent, span = session.trace.columns, session.clock.spent(first, last), slice(first, last)
     k = list(session.a.targets).index(target.name)
-    tools = np.array(trace_.tools)
-    good = np.zeros(hi - lo + 1, bool)
-    angles = np.zeros((hi - lo + 1, 2))
-    span = slice(lo, hi + 1)
-    for hand in (0, 1):
-        other = 1 - hand
-        cutter = (tools[c['instrument'][span, hand]] == 'cusa') & c['inserted'][span, hand]
-        reach = np.nan_to_num(c['gap'][span, hand, k], nan=9.) <= REACH_MM
-        touch = np.nan_to_num(c['touchN'][span, hand, k]) > 0
-        free = np.nan_to_num(c['stopN'][span, hand]) == 0
-        blade = (tools[c['instrument'][span, other]] == BLADE) & c['inserted'][span, other] & (tools[c['holding'][span, other]] != '')
-        load = np.linalg.norm(c['softN'][span, other], axis=1) >= HOLD_N
-        apart = ~(c['stopBodies'][span, hand, 2:] > 0).any(1)
-        ok = cutter & reach & touch & free & apart & ((blade & load & (np.nan_to_num(c['stopN'][span, other]) == 0)) if held else ~blade)
-        axis = np.array([matrix(q)[:, 2] for q in c['quaternion'][span, hand][ok]]).reshape(-1, 3)
-        angles[ok] = np.degrees(np.stack([np.arctan2(axis @ view.r, axis @ view.f), np.arctan2(axis @ view.u, axis @ view.f)], 1))
-        good |= ok
+    good = np.zeros(last - first, bool)
+    for a, b, v in reach_runs(session, hand, k, first, last):
+        good[a - first:b - first] = v is True
+    good &= allowed & c['inserted'][span, hand]
+    axis = np.array([matrix(q)[:, 2] for q in c['quaternion'][span, hand]]).reshape(-1, 3)
+    angles = np.degrees(np.stack([np.arctan2(axis @ view.r, axis @ view.f), np.arctan2(axis @ view.u, axis @ view.f)], 1))
     out = {}
     for shift in ((0, 0), (2.5, 0), (0, 2.5), (2.5, 2.5)):
-        cells = np.floor((angles + 2.5 + shift) / 5.).astype(int)
-        names, seconds = {}, {}
+        cells, stays = np.floor((angles + 2.5 + shift) / 5.).astype(int), []
         for a, b in runs(good):
-            i = a
-            while i < b:
-                j = i
-                while j < b and (cells[j] == cells[i]).all():
-                    j += 1
-                if j - i >= REACH_TICKS:
-                    key = ','.join(map(str, cells[i] * 5))
-                    seconds[key] = seconds.get(key, 0) + (j - i) / 40.
-                i = j
-        out[f'{shift[0]},{shift[1]}'] = seconds
-    base = out['0,0']
-    counts = [len(v) for v in out.values()]
-    return dict(directions=len(base), range=[min(counts), max(counts)], binsYawPitchDeg=base, qualifyingSeconds=float(good.sum() / 40.),
-                attempted=bool(np.any((tools[c['instrument'][span]] == 'cusa') & c['inserted'][span])))
+            cut = [a, *(a + 1 + np.flatnonzero((cells[a + 1:b] != cells[a:b - 1]).any(1))).tolist(), b]
+            stays += [(','.join(map(str, cells[i] * 5)), first + i, first + j) for i, j in zip(cut, cut[1:]) if spent[i:j].sum() >= REACH_S - 1e-9]
+        out[f'{shift[0]},{shift[1]}'] = stays
+    return out, good
+
+
+def room(session, target, view, spans, held):
+    """Directions of the aspirator reached at the target in ``spans`` of ticks: beside a hand that really holds tissue with a
+    loaded blade, or (``held`` False) alone. Only stays of 0.25 active seconds in one bin by one hand count, also as seconds."""
+    c, tools, clock = session.trace.columns, np.array(session.trace.tools), session.clock
+    seconds, near, tried, shares, lost = {}, 0., 0., {}, 0.
+    k = list(session.a.targets).index(target.name)
+    for first, last in spans:
+        spent, span = clock.spent(first, last), slice(first, last)
+        for hand in (0, 1):
+            cutter = (tools[c['instrument'][span, hand]] == 'cusa') & c['inserted'][span, hand]
+            if held:
+                beside = engaged(session, 1 - hand, first, last)
+            else:
+                beside = ~((tools[c['instrument'][span, 1 - hand]] == BLADE) & c['inserted'][span, 1 - hand]) & ~c['active'][span, hand]
+            free = unstopped(session, first, last)
+            tried += float(spent[cutter & beside].sum())
+            near += float(spent[cutter & beside & (np.nan_to_num(c['gap'][span, hand, k], nan=99.) <= 2.)].sum())
+            lost += float(spent[dwell(session, target, hand, view, first, last, cutter & beside & ~free)[1]].sum())
+            for offset, stays in dwell(session, target, hand, view, first, last, cutter & beside & free)[0].items():
+                each = shares.setdefault(offset, {})
+                for key, a, b in stays:
+                    each[key] = each.get(key, 0.) + float(clock.spent(a, b).sum())
+    base = shares.get('0,0', {})
+    counts = [len(v) for v in shares.values()] or [0]
+    return dict(directions=len(base) if near else None, range=[min(counts), max(counts)] if near else None, binsYawPitchDeg=base, qualifyingSeconds=sum(base.values()),
+                secondsOnTargetAgainstAStop=lost, opportunitySeconds=tried, secondsWithin2mm=near, attempted=near > 0,
+                **({} if near else {'reason': 'the aspirator was never within 2 mm of the target under these conditions: not tried'}))
+
+
+def bins_between(solo, held):
+    """Bins the blade cost and gave, against the unpowered recheck alone; unequal time to look for them is said beside it."""
+    a, b = set(solo['binsYawPitchDeg']), set(held['binsYawPitchDeg'])
+    return dict(lost=sorted(a - b), gained=sorted(b - a), kept=sorted(a & b), soloSeconds=solo['opportunitySeconds'], heldSeconds=held['opportunitySeconds'],
+                comparable=solo['directions'] is not None and held['directions'] is not None)
 
 
 def clear_directions(state, point, forward, up, right, name='cusa', relabel=None):
@@ -2188,7 +2213,7 @@ def score(args):
     for h in out['holds']:
         h['tissue'] = retraction(session, h)
     if route and t0 is not None:
-        out['windows'] = {}
+        out['windows'], solo = {}, None
         for name, w in windows.items():
             target = a.targets[w['target']]
             first, last = (known(clock, base + s, end) for s in w['seconds'])
@@ -2200,11 +2225,18 @@ def score(args):
             if w.get('feeds'):
                 entry['feeds'] = feeds(session, target, first, last, line)
                 entry['firstFeed'] = entry['feeds'][0] if entry['feeds'] else None
-            if w.get('room'):
-                view = route_view(target, route['boneCentreRasMm'], 1., 1.)
-                entry['room'] = room(session, target, view, first, last, w['room'] == 'held')
-                if w['room'] == 'held':
-                    entry['pairedWork'] = paired_work(session, target, first, last)
+            if w.get('room') == 'solo':         # the straight unpowered recheck, not the whole minute of access work
+                spans = [(f['ticks'][0] - 1, f['ticks'][1]) for f in entry.get('feeds', []) if f['straight']]
+                entry['room'] = solo = room(session, target, route_view(target, route['boneCentreRasMm'], 1., 1.), spans, False)
+            elif w.get('room'):
+                entry['roomByTarget'], entry['pairedWorkByTarget'] = {}, {}
+                for name_, t in a.targets.items():
+                    view = route_view(t, route['boneCentreRasMm'], 1., 1.)
+                    entry['roomByTarget'][name_] = room(session, t, view, [(first, last)], True)
+                    entry['pairedWorkByTarget'][name_] = paired_work(session, t, view, first, last)
+                entry['room'], entry['pairedWork'] = entry['roomByTarget'][w['target']], entry['pairedWorkByTarget'][w['target']]
+                if solo:
+                    entry['againstSolo'] = bins_between(solo, entry['room'])
             out['windows'][name] = entry
         if args.series:
             out['series'] = series(session, get, route, case, clock, t0, end)
@@ -2239,33 +2271,63 @@ def newly_exposed(rows, target, first=60, last=180):
     return max(pairs) if pairs else None
 
 
-def paired_work(session, target, first, last):
-    """Whether, in one loaded hold, the active cutter took target samples and both tools were moved by overlapping input."""
-    c, trace_ = session.trace.columns, session.trace
-    lo, hi = trace_.at(first), trace_.at(last)
-    tools = np.array(trace_.tools)
-    gone = np.isin(session.ledger.key, target.key) & (session.ledger.fate == CLASSES.index('aspiratedOut'))
-    k = [t for t in session.ledger.tick[gone].tolist() if first < t <= last]
-    out = []
+def driven(session, hand, first, last):
+    """Rows (first, last] in which a person's own order was moving or turning the hand and its commanded pose changed."""
+    c, out = session.trace.columns, np.zeros(last - first, bool)
+    for start, stop, goal in orders(session, hand):
+        if stop <= first or start >= last or goal.get('internal'):
+            continue
+        way, turn = asked(session, hand, start, goal)
+        if way is not None and (np.linalg.norm(way) > 1e-6 or turn):
+            out[max(start, first) - first:min(stop, last) - first] = True
+    p, q = (np.asarray(c[f][max(first - 1, 0):last, hand], float) for f in ('command', 'commandTurn'))
+    if not first:
+        p, q = np.concatenate([p[:1], p]), np.concatenate([q[:1], q])
+    return out & ((np.linalg.norm(np.diff(p, axis=0), axis=1) > 1e-6) | (np.abs((q[1:] * q[:-1]).sum(1)) < 1 - 1e-12))
+
+
+def moved(session, hand, a, b):
+    """Farthest a tool got in rows a..b-1 from where it was at the first: mm and degrees, as it really went."""
+    p, q = session.trace.columns['position'][a:b, hand], session.trace.columns['quaternion'][a:b, hand]
+    return dict(mm=float(np.linalg.norm(p - p[0], axis=1).max()), deg=float(np.degrees(2 * np.arccos(np.clip(np.abs(q @ q[0]), 0, 1))).max()))
+
+
+def paired_work(session, target, view, first, last):
+    """Live paired work: within one unbroken loaded hold, a stay on the target in one bin with no stop on either tool, the
+    aspirator running in it and a target sample aspirated, delivered or newly come apart in it, while in the same hold both
+    hands were moved at one time by their own orders and both tools really went 0.5 mm or 5 degrees in that time."""
+    c, tools, clock = session.trace.columns, np.array(session.trace.tools), session.clock
+    free, ledger, out = unstopped(session, first, last), session.ledger, []
+    gone = np.isin(ledger.key, target.key) & np.isin(ledger.fate, [CLASSES.index(x) for x in ('aspiratedOut', 'deliveredOutside')])
+    tried = False
     for hand in (0, 1):
         blade = 1 - hand
-        load = np.linalg.norm(c['softN'][lo:hi + 1, blade], axis=1) >= HOLD_N
-        on = load & (tools[c['instrument'][lo:hi + 1, blade]] == BLADE) & c['inserted'][lo:hi + 1, blade]
-        for a, b in runs(on):
-            a, b = a + lo, b + lo
-            if b - a < REACH_TICKS:
+        cutter = (tools[c['instrument'][first:last, hand]] == 'cusa') & c['inserted'][first:last, hand]
+        both = driven(session, blade, first, last) & driven(session, hand, first, last)
+        for a, b in runs(engaged(session, blade, first, last)):
+            a, b = a + first, b + first
+            if clock.spent(a, b).sum() < REACH_S - 1e-9:
                 continue
-            move = {}
-            for name, h in (('blade', blade), ('cutter', hand)):
-                p, q = c['position'][a:b, h], c['quaternion'][a:b, h]
-                turn = np.degrees(2 * np.arccos(np.clip(np.abs(q @ q[0]), 0, 1)))
-                move[name] = dict(mm=float(np.linalg.norm(p - p[0], axis=1).max()), deg=float(turn.max()))
-            step = [np.linalg.norm(np.diff(c['command'][a:b, h], axis=0), axis=1) > 1e-6 for h in (blade, hand)]
-            taken = [t for t in k if c['tick'][a] <= t <= c['tick'][b - 1] and c['active'][trace_.at(t), hand]]
-            ok = {n: m['mm'] >= .5 or m['deg'] >= 5. for n, m in move.items()}
-            out.append(dict(ticks=[int(c['tick'][a]), int(c['tick'][b - 1])], moved=move, ticksBothCommanded=int((step[0] & step[1]).sum()),
-                            targetSamplesTaken=len(taken), live=bool(taken and all(ok.values()) and (step[0] & step[1]).any())))
-    return dict(live=any(o['live'] for o in out), bouts=out)
+            stays = dwell(session, target, hand, view, a, b, (cutter & free)[a - first:b - first])[0]['0,0']
+            work = []
+            for key, x, y in stays:
+                out_ = sorted(ledger.tick[gone & (ledger.tick > x) & (ledger.tick <= y)].tolist())
+                here = target.key[session.attached(x, target.key)]
+                apart = here[~session.attached(y, here)]
+                apart = apart[~np.isin(apart, ledger.key[ledger.until(y)])]
+                if c['active'][x:y, hand].any() and (len(out_) or len(apart)):
+                    work.append(dict(ticks=[x + 1, y], binYawPitchDeg=key, samplesOut=len(out_), samplesComeApart=len(apart), poweredSeconds=float(clock.spent(x, y)[c['active'][x:y, hand]].sum())))
+            together = [dict(ticks=[x + a + 1, y + a], blade=moved(session, blade, x + a, y + a), cutter=moved(session, hand, x + a, y + a)) for x, y in runs(both[a - first:b - first])]
+            enough = [t for t in together if all(t[k]['mm'] >= .5 or t[k]['deg'] >= 5. for k in ('blade', 'cutter'))]
+            load = np.linalg.norm(c['softN'][:, blade], axis=1)
+            side = [float((c['position'][i, blade] - target.point) @ view.r) for i in (a, b - 1)]
+            tried |= bool((cutter[a - first:b - first] & c['active'][a:b, hand]).any())
+            codes = c['stopBodies'][a:b, blade, 1]
+            out.append(dict(ticks=[a + 1, b], blade=('left', 'right')[blade], live=bool(work and enough), work=work, movedTogether=together,
+                            loadN=dict(before=float(load[a - 1]) if a else None, first=float(load[a]), last=float(load[b - 1]), after=float(load[b]) if b < len(load) else None),
+                            bladeSideMm=side, bladeMoved=moved(session, blade, a, b), endedWith='the window' if b == last else 'the load or the hold',
+                            bladeShaftStopTicks={int(v): int((codes == v).sum()) for v in np.unique(codes) if v}))
+    return dict(live=any(o['live'] for o in out) if tried else None, bouts=out, **({} if tried else {'reason': 'no aspirator ran beside a loaded hold: not tried'}))
 
 
 def reach_runs(session, hand, k, first, last):

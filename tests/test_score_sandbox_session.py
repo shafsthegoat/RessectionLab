@@ -402,28 +402,64 @@ def test_contacts_are_measured_from_the_declared_parts_to_the_cubes():
     assert blade.part(np.array([[0., 1., -4.5], [0., 1., -60.], [0., 5., -120.]])).tolist() == ['tip', 'shaft', 'handle']
 
 
-def test_room_counts_directions_reached_beside_a_loaded_blade_and_paired_work_needs_both_hands():
-    n = 90
+def paired(n=90, tilt=(30, 60), **columns):
+    """A left blade left in place under 0.01 N and a right aspirator running on the target; both are moved by their own orders,
+    and the aspirator leans 10 degrees over for 30 ticks."""
     q = np.tile(DOWN, (n, 2, 1)).astype(float)
-    for k in range(30, 60):
-        q[k, 1] = [math.cos(math.radians(5)), 0., math.sin(math.radians(5)), 0.]      # 10 degrees over
+    q[tilt[0]:tilt[1], 1] = [math.cos(math.radians(5)), 0., math.sin(math.radians(5)), 0.]
     p = np.zeros((n, 2, 3))
     p[:, 0, 0], p[:, 1, 1] = np.linspace(0, 1, n), np.linspace(0, .8, n)
     soft = np.zeros((n, 2, 3))
     soft[:, 0, 0] = .01
-    session, m = ticks_of(n, ['', S.BLADE, 'cusa', 'tissue'], quaternion=q, position=p, softN=soft, gap=np.full((n, 2, 1), .1), touchN=np.ones((n, 2, 1)),
-                          holding=np.tile([3, 0], (n, 1)), active=np.tile([False, True], (n, 1)))
+    session, m = ticks_of(n, ['', S.BLADE, 'cusa', 'placed', 'drill'], **{**dict(quaternion=q, position=p, softN=soft, gap=np.full((n, 2, 1), .1), touchN=np.full((n, 2, 1), .02),
+                          holding=np.tile([3, 0], (n, 1)), active=np.tile([False, True], (n, 1))), **columns})
+    session.command = {'log': [order(0, [0, 1., 0]), order(0, [1., 0, 0], slot='left')]}
+    session.attached, session.ledger = lambda tick, keys: np.ones(len(keys), bool), S.Ledger([(50, 0, 'aspiratedOut', 'x')])
     look = S.View([0, 0, 0], [0, 0, -1], [0, 1, 0], 1., 1.)
-    held = S.room(session, m, look, 1, n, True)
-    assert held['directions'] == 2 and sum(held['binsYawPitchDeg'].values()) == 90 / 40
-    assert S.room(session, m, look, 1, n, False)['directions'] == 0
-    assert not S.paired_work(session, m, 1, n)['live']      # nothing of the target was taken
-    session.ledger = S.Ledger([(50, 0, 'aspiratedOut', 'x')])
-    assert S.paired_work(session, m, 1, n)['live']
-    session.trace.columns['command'] = np.zeros((n, 2, 3))
-    assert not S.paired_work(session, m, 1, n)['live']      # a blade that drifts with no input is not paired work
-    soft[:, 0, 0] = .004
-    assert S.room(session, m, look, 1, n, True)['directions'] == 0
+    return session, S.room(session, m, look, [(0, n)], True), S.paired_work(session, m, look, 0, n), (m, look)
+
+
+def test_room_counts_stays_beside_a_real_hold_with_no_stop_on_either_tool():
+    session, held, _, (m, look) = paired()
+    assert held['directions'] == 2 and held['qualifyingSeconds'] == pytest.approx(90 / 40)
+    assert S.room(session, m, look, [(0, 9)], True)['qualifyingSeconds'] == 0.       # 9 ticks are not a quarter of a second
+    alone = S.room(session, m, look, [(0, 90)], False)
+    assert alone['directions'] is None and not alone['attempted']                    # never tried without the blade: not measured
+    none, stop, code = np.zeros((90, 2), int), np.full((90, 2), np.nan), np.zeros((90, 2, 4), int)
+    stop[:, 0], code[:, 0, 1] = 1., 5
+    for change in (dict(stiffN=stop), dict(stopBodies=code)):       # the blade's own shaft is stopped, its force named or not
+        got = paired(**change)[1]
+        assert got['directions'] == 0 and got['attempted'] and got['secondsOnTargetAgainstAStop'] == pytest.approx(90 / 40)
+    assert paired(holding=none)[1]['directions'] is None                             # it lies on tissue and holds nothing
+    assert S.bins_between(dict(held, binsYawPitchDeg={'0,0': 1., '5,0': 1.}), held)['lost'] == ['5,0']
+
+
+def test_live_paired_work_needs_the_aspirator_a_hold_a_stay_on_the_target_an_exit_in_it_and_both_hands():
+    session, _, got, (m, look) = paired()
+    assert got['live'] and got['bouts'][0]['work'][0]['ticks'] == [31, 60] and got['bouts'][0]['work'][0]['samplesOut'] == 1
+    session.trace.columns['gapSample'][:] = 1
+    again = lambda: S.paired_work(session, m, look, 0, 90)  # noqa: E731
+    session.ledger = S.Ledger([(50, 0, 'unresolved', 'cleared by the engine')])
+    session.attached = lambda tick, keys: np.array([k > 0 or tick < 50 for k in keys], bool)
+    assert not again()['live']                                                       # a scrap the engine cleared is no work of the tool
+    session.ledger = S.Ledger()
+    assert again()['live'] and again()['bouts'][0]['work'][0]['samplesComeApart'] == 1       # cut loose, still in the grid
+    n = 90
+    drill, stop, still = np.tile([1, 4], (n, 1)), np.zeros((n, 2)), np.zeros((n, 2, 3))
+    stop[:, 1] = 2.
+    for change in (dict(instrument=drill), dict(stopN=stop), dict(holding=np.zeros((n, 2), int)), dict(gap=np.full((n, 2, 1), .4)), dict(active=np.zeros((n, 2), bool)),
+                   dict(command=still), dict(position=still, command=paired()[0].trace.columns['command'])):
+        assert not paired(**change)[2]['live']
+    session = paired()[0]
+    session.command = {'log': [order(0, [0, 1., 0]), order(20, [1., 0, 0], slot='left'), [20, 0, {'command': 'cancelGoal', 'slot': 'right'}]]}
+    assert not S.paired_work(session, m, look, 0, 90)['live']                        # one hand after the other
+    turn = np.tile(DOWN, (n, 2, 1)).astype(float)
+    turn[:, 0] = [[math.cos(a / 2), 0., math.sin(a / 2), 0.] for a in np.radians(np.linspace(0, 8, n))]
+    p = np.zeros((n, 2, 3))
+    p[:, 1, 1] = np.linspace(0, .8, n)
+    session = paired(tilt=(0, 0), position=p, command=p, quaternion=turn, commandTurn=turn)[0]
+    session.command = {'log': [order(0, [0, 1., 0]), order(0, kind='move', slot='left', pose=dict(position=[0., 0, 0], quaternion=turn[-1, 0].tolist()))]}
+    assert S.paired_work(session, m, look, 0, 90)['live']                            # the blade was only turned, 8 degrees
 
 
 def test_newly_exposed_must_last_two_whole_seconds():
