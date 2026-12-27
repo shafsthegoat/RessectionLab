@@ -152,6 +152,17 @@ def test_the_estimated_band_can_be_moved_or_left_out_at_a_recorded_pose():
     assert S.checked(unmoved)['independent'] and len(S.shifted_band(state, tool, 13, [9., 0., 0.])) == len(recorded) - 1
 
 
+def test_a_ray_meets_a_tool_at_the_same_place_whatever_its_length():
+    tool = S.Tool({'parts': [{'a0': [0, 0, -40], 'a1': [0, 0, 0], 'b0': [0, 0, -5], 'b1': [0, 0, 0], 'radius': .5}]}, [0., 0., 0.], [0., 0., 0., 1.])
+    eye, seen = np.array([100., 0., -5.]), []
+    for z in (-41., -20., -4.8, -4., -2.):       # past one end, on the shaft, on the round end, past it by 0.5 and 2.5 mm
+        d = np.array([[0., 0., z]]) - eye
+        one = tool.rays(eye[None], d / np.linalg.norm(d))[0]
+        assert tool.rays(eye[None], d / 100.)[0] * np.linalg.norm(d) / 100. == pytest.approx(one)      # as the camera's rays are
+        seen.append(np.isfinite(one))
+    assert seen == [False, True, True, False, False]
+
+
 def test_every_original_sample_is_in_one_class_and_the_classes_add_up():
     labels = np.zeros((40, 40, 40), np.uint16)
     labels[4:36, 4:36, 4:20] = 7

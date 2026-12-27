@@ -319,7 +319,7 @@ class Tool:
         return out
 
     def rays(self, origins, direction):
-        """Distance along each ray to the solid's first face; the open bore counts as closed."""
+        """How many lengths of ``direction`` to the solid's first face along each ray; the open bore counts as closed."""
         o, d = self.local(origins), np.asarray(direction, float) @ self.turn
         d = np.broadcast_to(d, o.shape)
         out = np.full(len(o), np.inf)
@@ -330,9 +330,9 @@ class Tool:
                 out = np.minimum(out, ray_cylinder(o - a, d, ab / length, length, radius))
             for end in (a, b):
                 c = o - end
-                p, q = (c * d).sum(1), (c * c).sum(1) - radius * radius
-                h = p * p - q
-                t = -p - np.sqrt(np.maximum(h, 0.))
+                n, p, q = (d * d).sum(1), (c * d).sum(1), (c * c).sum(1) - radius * radius
+                h = p * p - n * q
+                t = (-p - np.sqrt(np.maximum(h, 0.))) / n
                 out = np.where((h >= 0) & (t >= 0) & (t < out), t, out)
         if self.tube:
             low, high, radius = self.tube
