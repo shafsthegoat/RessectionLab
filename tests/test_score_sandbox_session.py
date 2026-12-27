@@ -288,7 +288,42 @@ def test_the_opening_is_measured_from_its_own_rim():
     hole = S.opening(S.State(w, a, {}), start, [10, 10, 15], [.1, 0, -1], (4, 5), half=8.)
     assert hole['areaMm2'] == pytest.approx(25 * math.pi, rel=.03) and hole['maxChordMm'] == pytest.approx(10., abs=.5)
     assert np.allclose(hole['inwardNormal'], [0, 0, -1], atol=1e-3) and np.allclose(hole['centreRasMm'], [9., 10., 15.5], atol=.15)
-    assert not hole['clipped']
+    assert not hole['clipped'] and hole['recessMm2'] == 0. and hole['clearMm2'] == pytest.approx(hole['areaMm2'])
+
+
+def test_thinned_bone_is_no_opening_and_a_recess_beside_a_hole_is_told_apart():
+    labels = head()
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    start = S.State(w, a, {}, rest=True)
+    for i, j in itertools.product(range(4, 9), repeat=2):         # 1 mm of 2 drilled away
+        w.grid.now[cell(labels, i, j, 15)] = 0
+    thin = S.opening(S.State(w, a, {}), start, [10, 10, 15], [0, 0, -1], (4, 5), half=8.)
+    assert thin['open'] is False and thin['areaMm2'] == 0. and thin['recessMm2'] == pytest.approx(25., rel=.1)       # it had counted as 25 mm2 of opening
+    for i, j in itertools.product(range(12, 15), repeat=2):         # and a small true hole beside the wider recess
+        w.grid.now[cell(labels, i, j, 15)] = w.grid.now[cell(labels, i, j, 14)] = 0
+    both_ = S.opening(S.State(w, a, {}), start, [10, 10, 15], [0, 0, -1], (4, 5), half=8.)
+    assert both_['open'] and both_['clearMm2'] == pytest.approx(9., rel=.15) and np.allclose(both_['centreRasMm'][:2], [13., 13.], atol=.2)
+    for j in (12, 13, 14):          # a ledge thinned at its edge is part of the rim, not of the way through
+        w.grid.now[cell(labels, 11, j, 15)] = 0
+    ledge = S.opening(S.State(w, a, {}), start, [10, 10, 15], [0, 0, -1], (4, 5), half=8.)
+    assert ledge['clearMm2'] == pytest.approx(9., rel=.15) and ledge['recessMm2'] == pytest.approx(3., rel=.35)
+
+
+def test_a_freed_plate_and_a_folded_flap_are_reported_where_they_lie():
+    labels = np.zeros((20, 20, 22), np.uint16)
+    labels[2:18, 2:18, 14] = 6
+    labels[:, :, 2:11] = labels[10, 10, 16] = 12
+    a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
+    w.shape = labels.shape
+    w.grid.now[[cell(labels, i, j, 14) for i, j in itertools.product(range(5, 15), (4, 14))] + [cell(labels, 14, j, 14) for j in range(4, 15)]] = 0
+    folded(w, {cell(labels, i, j, 14): [4. - 2 * i, 0., 1.] for i, j in itertools.product(range(5, 14), range(5, 14))})       # turned over its low-i edge
+    w.grid.owners[cell(labels, 10, 10, 16)] = 3
+    w.poses[3] = dict(position=[10., 13., 20.], quaternion=[0., 0., 1., 0.])
+    rows = S.laid(S.State(w, a, {3: {'restCentre': [10., 10., 16.]}}))
+    flap = rows['flaps'][5]
+    assert flap['tissue'] == ['Dura'] and flap['mm3'] == 81. and flap['hinge']['cells'] == 9 and np.allclose(flap['hinge']['centreRasMm'], [-1., 9., 15.])
+    assert flap['seam']['cells'] == 9 + 2 * 9 - 2 and flap['highRasMm'][0] == -1.
+    assert rows['pieces'][3]['movedMm'] == 5. and rows['pieces'][3]['turnedDeg'] == pytest.approx(180.) and rows['pieces'][3]['mm3'] == 1.
 
 
 def test_contacts_agree_with_the_other_independent_distance_and_name_part_and_place():

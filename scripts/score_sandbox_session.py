@@ -1149,8 +1149,9 @@ def visibility(state, target, view_of, radius, ledger, fine=True, kept=None):
 
 # --- the opening ------------------------------------------------------------------------------------------------------------
 def opening(state, whole, centre, inward, labels, half=40., step=.25, depth=22.):
-    """The hole cut in one layer, seen along its own rim's normal: where the layer's outer face, met by a ray in the whole
-    head, is gone or more than 1 mm deeper now. ``clear`` is the part of it a ray passes without meeting the layer.
+    """The hole cut in one layer, seen along its own rim's normal. It is open where a ray that met the layer in the whole head
+    passes it all now (``clear``); its rim lies on the outer face round the part that is gone or over 1 mm deeper there.
+    Matter thinned but not passed is a recess: beside a hole it is reported apart, alone it is no opening.
 
     ``whole``: the same head at rest. Folded flaps are left out here (they are cover, scored with the views). Returns the
     largest hole's area in its rim plane, centre, normal, longest chord, and the rim on the outer face."""
@@ -1164,16 +1165,16 @@ def opening(state, whole, centre, inward, labels, half=40., step=.25, depth=22.)
         now, was = (Hits(s, Canvas(view, half * 1.45, depth, labels, flaps=False), tools=False).depth.reshape(view.side, view.side) for s in (state, whole))
         with np.errstate(invalid='ignore'):
             met = was < depth
-            gone = met & ~(now < was + 1.)
+            gone, clear = met & ~(now < was + 1.), met & ~(now < depth)
         parts, count = label(gone)
-        if not count:
-            return dict(open=False, areaMm2=0., clearMm2=0.)
-        sizes = np.bincount(parts.ravel())[1:]
+        sizes = np.bincount(parts[clear], minlength=count + 1)[1:] if count else np.zeros(1)      # by what passes, not by what is thinned
+        if not sizes.any():
+            return dict(open=False, areaMm2=0., clearMm2=0., recessMm2=float(gone.sum() * step ** 2))
         hole = parts == 1 + int(sizes.argmax())
         y, x = np.nonzero(hole)
         j, i = np.nonzero(binary_dilation(hole, np.ones((3, 3))) & met & ~gone)
         if len(j) < 8 or not np.ptp(x) or not np.ptp(y):
-            return dict(open=True, areaMm2=float(sizes.max() * step ** 2), reason='too small for a rim plane')
+            return dict(open=True, areaMm2=float(hole.sum() * step ** 2), clearMm2=float(sizes.max() * step ** 2), reason='too small for a rim plane')
         points = view.c + ((i - view.n) * step)[:, None] * view.r + ((j - view.n) * step)[:, None] * view.u + was[j, i][:, None] * view.f
         middle = points.mean(0)
         normal = np.linalg.svd(points - middle, full_matrices=False)[2][2]
@@ -1188,7 +1189,7 @@ def opening(state, whole, centre, inward, labels, half=40., step=.25, depth=22.)
     pixel = np.stack([x, y], 1)
     hull = pixel[ConvexHull(pixel).vertices] * step @ tilt          # the hole's own pixels, laid on the rim plane
     area = float(hole.sum() * step ** 2 / cos)
-    return dict(open=True, areaMm2=area, clearMm2=float((hole & ~(now < depth)).sum() * step ** 2 / cos), otherHolesMm2=float((sizes.sum() - sizes.max()) * step ** 2),
+    return dict(open=True, areaMm2=area, clearMm2=float((hole & clear).sum() * step ** 2 / cos), recessMm2=float((hole & ~clear).sum() * step ** 2 / cos), otherHolesMm2=float((sizes.sum() - sizes.max()) * step ** 2),
                 centreRasMm=flat, inwardNormal=normal, maxChordMm=float(np.linalg.norm(hull[:, None] - hull[None], axis=-1).max()) + step,
                 equivalentDiameterMm=2 * math.sqrt(area / math.pi), rimPlaneRmsMm=float(np.sqrt((((points - middle) @ normal) ** 2).mean())),
                 rimRasMm=points[::max(1, len(points) // 400)], latticeMm=step, viewsTried=turn + 1, clipped=bool(hole[[0, -1]].any() or hole[:, [0, -1]].any()))
@@ -2694,6 +2695,34 @@ def opening_report(session, state, route, clock, t0):
         if body['tick'] <= t0 and not body['entered']:
             freed[k] = dict(tick=body['tick'], byLabel={session.a.names[int(l)]: n / 64. for l, n in body['byLabel'].items()})
     out['freedPiecesMm3'] = freed
+    out['laid'] = laid(state)
+    return out
+
+
+def laid(state):
+    """Where the layers opened lie in this state. Every freed piece: how far and how much it has turned from its place in the
+    image. Every folded flap: its middle and box, its hinge (its cells beside attached ones of the same tissue, uncut) and
+    its cut seam (its cells beside a cell of that tissue cut empty), each where it is now."""
+    a, out = state.a, dict(pieces={}, flaps={})
+    volume = popcount(state.mask) / 64.
+    for b, (centre, position, turn) in state.pose.items():
+        mine = state.owner == b
+        if volume[mine].sum() >= 1.:
+            out['pieces'][b] = dict(mm3=float(volume[mine].sum()), tissue=a.names[int(np.bincount(a.labels[a.cells[mine]], volume[mine]).argmax())], centreRasMm=state.centre[mine & (state.mask != 0)].mean(0),
+                                    movedMm=float(np.linalg.norm(position - centre)), turnedDeg=float(np.degrees(np.arccos(np.clip((np.trace(turn) - 1) / 2, -1, 1)))))
+    rest = np.asarray(state.world.grid.rest_mask(a.cells), np.uint64)
+    for b in state.flaps:
+        mine = np.flatnonzero((state.owner == b) & (state.mask != 0))
+        hinge, seam = np.zeros(len(mine), bool), np.zeros(len(mine), bool)
+        for axis, side in FACES:
+            inside = (a.ijk[mine, axis] + side >= 0) & (a.ijk[mine, axis] + side < a.shape[axis])
+            there = np.where(inside, a.slot[np.where(inside, a.cells[mine] + side * a.strides[axis], 0)], -1)
+            same = (there >= 0) & (a.group[there] == a.group[mine]) & (state.owner[there] != b)
+            hinge |= same & (state.mask[there] != 0) & (state.owner[there] == 0)
+            seam |= same & (state.mask[there] == 0) & (rest[there] != 0)
+        where = lambda k: dict(cells=int(k.sum()), centreRasMm=state.centre[mine[k]].mean(0), lowRasMm=state.centre[mine[k]].min(0), highRasMm=state.centre[mine[k]].max(0)) if k.any() else dict(cells=0)  # noqa: E731
+        out['flaps'][b] = dict(tissue=sorted({a.names[int(k)] for k in np.unique(a.labels[a.cells[mine]])}), mm3=float(volume[mine].sum()), **where(np.ones(len(mine), bool)),
+                               hinge=where(hinge), seam=where(seam), placedBy='the start: the engine publishes the place, nothing here checks it independently')
     return out
 
 
@@ -2834,7 +2863,9 @@ def flat_scores(out, case):
         add('opening: active seconds to t0', o['openingActiveSeconds'], 's', .25, None, out['clock']['how'])
         add('opening: material lost before t0', o['priorLoss']['totalMm3'], 'mm3', 1 / 64, None, 'grid ledger by tick')
         for layer in ('bone', 'dura', 'scalp'):
-            add(f'opening: {layer} area', o[layer]['areaMm2'], 'mm2', .0625, None, 'rays through the layer, along its rim normal')
+            ok = not o[layer].get('clipped')
+            add(f'opening: {layer} area at the rim', o[layer]['areaMm2'] if ok else None, 'mm2', .0625, None, 'the outer face gone round what a ray passes, along the rim normal')
+            add(f'opening: {layer} area clear through', o[layer]['clearMm2'] if ok else None, 'mm2', .0625, None, 'rays that pass the whole layer')
         for what, unit_, floor in (('centreFromProposedMm', 'mm', 1.), ('normalFromProposedDeg', 'deg', 5.), ('maxChordMm', 'mm', 1.)):
             if o['bone'].get(what) is not None:
                 add(f'opening: bone {what}', o['bone'][what], unit_, floor, None, 'the rim made, against the proposed one')
