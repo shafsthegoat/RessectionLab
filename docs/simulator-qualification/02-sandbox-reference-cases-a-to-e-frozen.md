@@ -512,6 +512,13 @@ The flat-top attempt fails. The holder's tips enter the two seats at 6 mm openin
 carry the weight (0.073 N), move the piece 45 mm sideways clear of the opening and release it onto the table.
 The test checks the resting height and sleep after the holder leaves. The carried path has clearance throughout.
 
+With rotary 3 and cup seating 3, starting the closing stroke 1.40 mm above the resting centre
+meets the sloping shoulder of the seats. The cups stop without taking the plate. The same stroke
+started at 1.65 mm meets opposed faces and takes it. Seating 2 can appear to succeed at the lower
+height by pushing the plate into its bed before checking the grip again. That legacy result is a
+contact error. The comparison uses the known pose of this fixture and does not establish a
+placement tolerance for an operator.
+
 The two PTNT_9458 checks require the local intact start. A development edit removes only overlying skin and
 subcutaneous tissue. The drill and unpowered guard enter from air with automatic soft regions. The trial measures
 55 powered side-feed ticks and reports removal by label, including underlying tissue. Entry and some bone removal
