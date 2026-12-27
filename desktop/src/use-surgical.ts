@@ -425,7 +425,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!run)return;
     // A hand's one-shot (Withdraw, Let go, G, X) replaces whatever its held input was doing: that gesture ends first, so no later move or key
     // release of it can replace or cancel the one-shot. The other hand keeps what it holds.
-    endHands('Replaced.',goal.slot);
+    endHands('Replaced.',goal.slot,inputAt);
     run.once(goal,inputAt);
   }
   // Live simulation loop: the sidecar steps quanta of an ordinary held action toward `intent` until a release, a
@@ -915,8 +915,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   /** Start the episode with no goal: the simulated clock runs and physics evolves while the hands stay still. */
   function startIdleEpisode(){return !!startEpisode(undefined,true);}
   /** End the held input of one hand (a tool change, a Bring or another command of its tool), or of both. */
-  function endHands(reason:string,hand?:string){
-    for(const gesture of [...(episode.current?.gestures.values()??[])])if(!hand||gesture.slot===hand){gesture.over=true;gesture.end(reason);}
+  function endHands(reason:string,hand?:string,inputAt?:number){
+    for(const gesture of [...(episode.current?.gestures.values()??[])])if(!hand||gesture.slot===hand){gesture.over=true;gesture.end(reason,inputAt);}
     // A drag or key that has sent nothing yet has no gesture here: the steering puts it down too, now, not at its next render.
     liveDetail('sandbox-hand-input-end',{slot:hand??null});
   }
@@ -975,9 +975,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   if(lifecycle.current)lifecycle.current.bind(lifecyclePort);
   const sandboxLifecycle=()=>lifecycle.current??=new SandboxLifecycle(lifecyclePort);
   /** Pause: hand inputs end, then the engine pauses (cancels goals, deactivates transient tools). Idempotent. */
-  function pauseSandbox(){
+  function pauseSandbox(inputAt?:number){
     sandboxIntent.current='paused';
-    return sandboxLifecycle().pause();
+    return sandboxLifecycle().pause('Paused.',inputAt);
   }
   /** Leaving the Sandbox tab: the same pause; the session, its state and its baseline stay. */
   function leaveSandbox(){
@@ -985,13 +985,13 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return sandboxLifecycle().leave();
   }
   /** Operate or Navigate. Navigate sends no tool input: held inputs end first, then LiveManipulation is disarmed. */
-  function setSandboxInputMode(mode:SandboxInputMode){
-    if(mode==='navigate')sandboxLifecycle().navigate();
+  function setSandboxInputMode(mode:SandboxInputMode,inputAt?:number){
+    if(mode==='navigate')sandboxLifecycle().navigate(inputAt);
     setSandboxMode(mode);
   }
   /** An instrument exchange for a hand, from the episode's own catalogue (the engine refuses it while inserted, active or held). */
   function exchangeSandbox(slot:EpisodeSlot,instrument:string,inputAt?:number){
-    if(sandboxLifecycle().exchange(slot))runEpisodeControl({kind:'exchange',slot,instrument},inputAt);
+    if(sandboxLifecycle().exchange(slot,inputAt))runEpisodeControl({kind:'exchange',slot,instrument},inputAt);
   }
   const setToolChange=(slot:string,status:ToolChangeStatus|null)=>setToolChanges(all=>{
     if(!status&&!all[slot])return all;
@@ -1170,7 +1170,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:'',message:'The session is not running.'});return false;}
     if(owner.run.paused){setToolChange(slot,{stage:null,to:'',message:'Resume the session first (K), then press F.'});return false;}
     if(refuseBusy(slot,''))return false;
-    if(!sandboxLifecycle().bring(slot)){setToolChange(slot,{stage:null,to:'',message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
+    if(!sandboxLifecycle().bring(slot,inputAt)){setToolChange(slot,{stage:null,to:'',message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const stale=staleSince();
     toolBusy.current.add(slot);
     // Busy from here, while the way is still being planned: the hand takes no key or drag until the Bring has ended.
@@ -1216,7 +1216,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const owner=episode.current;
     if(!owner||owner.run.finished||owner.discarded||owner.run.paused)return false;
     const hand=handNow(owner,slot);
-    if(!hand||hand.grip||hand.held||toolBusy.current.has(slot)||!sandboxLifecycle().bring(slot))return false;
+    if(!hand||hand.grip||hand.held||toolBusy.current.has(slot)||!sandboxLifecycle().bring(slot,inputAt))return false;
     const stale=staleSince(),goals=gripGoals(slot,grip,hand,closedParameters);
     toolBusy.current.add(slot);
     setToolChange(slot,{stage:'moving',to:'',message:null});
@@ -1238,7 +1238,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:instrument,message:'The session is not running.'});return false;}
     if(owner.run.paused){setToolChange(slot,{stage:null,to:instrument,message:'Resume the session to change tools.'});return false;}
     if(refuseBusy(slot,instrument))return false;
-    if(!sandboxLifecycle().exchange(slot)){setToolChange(slot,{stage:null,to:instrument,message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
+    if(!sandboxLifecycle().exchange(slot,inputAt)){setToolChange(slot,{stage:null,to:instrument,message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const stale=staleSince();
     toolBusy.current.add(slot);
     const worn=handNow(owner,slot);

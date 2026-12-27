@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as React from 'react';
 import {useSurgical} from '../src/use-surgical.ts';
+import {EpisodeGoalSender} from '../src/surgical-episode.ts';
 
 function hookHarness(){
   const slots=[],layout=[],effects=[];let index=0,dirty=false;
@@ -43,22 +44,26 @@ async function session(){
     slots:{left:{...hand},right:{...hand}},metrics:{elapsedSeconds:0},removed:[],moved:[],history:[],flapComponents:[]};
   const result={caseHash:'case',branchId:'episode',position:1,branches:[{id:'episode',steps:1}],view,outcome:null,
     practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:0,stateId:'editable',checkpointSeal:'seal'}}};
-  const posted=[];let listener=null,stream=null;
+  const posted=[],sent=[];let listener=null,stream=null;
   const api={async surgicalRehearsal(){return result;},surgicalEpisode:()=>new Promise(()=>{}),
     async episodeInput(args){posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
     episodeFieldConsumed(){},onEvent:cb=>{listener=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};}};
   const document=Object.assign(new EventTarget(),{documentElement:{dataset:{}}}),before={document:globalThis.document,window:globalThis.window,raf:globalThis.requestAnimationFrame,caf:globalThis.cancelAnimationFrame};
   Object.assign(globalThis,{document,window:new EventTarget(),requestAnimationFrame:()=>1,cancelAnimationFrame(){}});
+  const push=EpisodeGoalSender.prototype.push;
+  EpisodeGoalSender.prototype.push=function(...args){const entry=push.apply(this,args);if(entry)sent.push(entry);return entry;};
   const harness=hookHarness(),render=()=>harness.render(source,api);
   render();await flush();
   let c=render();c.interaction.onDisplayReady(c.interaction.view);c=render();
   const move=(slot,extra={})=>({kind:'steer',slot,parameters:{},apply:true,velocityMmPerSecond:[0,0,-1],speedMmPerSecond:2,...extra});
   return {posted,render,move,c:()=>render(),
+    /** The sender's own record of what it posted, with its stamps. */
+    sent:()=>sent,
     start(slot,at){const controller=new AbortController(),done=render().runLiveLoop(move(slot),render().result??undefined,{signal:controller.signal,inputAt:at});return {controller,done};},
     /** One accepted pose of both hands on the state stream, both inserted and idle. */
     pose(){const id=posted[0].episodeId;listener({id,event:'live',live:{kind:'started'}});stream(poseFrame(id,['left','right']));},
     commands:()=>posted.filter(p=>p.command==='setGoal'||p.command==='cancelGoal').map(p=>p.command==='setGoal'?p.goal.slot+':'+p.goal.kind:p.slot+':cancel'),
-    close(){harness.close();Object.assign(globalThis,{document:before.document,window:before.window,requestAnimationFrame:before.raf,cancelAnimationFrame:before.caf});}};
+    close(){harness.close();EpisodeGoalSender.prototype.push=push;Object.assign(globalThis,{document:before.document,window:before.window,requestAnimationFrame:before.raf,cancelAnimationFrame:before.caf});}};
 }
 
 test('a Bring, a tray change and a flap approach take their own hand at once: its input is put down and it is busy before anything is planned',async()=>{
@@ -75,6 +80,23 @@ test('a Bring, a tray change and a flap approach take their own hand at once: it
       assert.equal(s.c().sandbox.toolChanges.left,undefined,name+': the other hand is not');
       assert.equal((await right.done).reason!==undefined,true);
       assert.equal(s.c().liveInput(s.move('left',{velocityMmPerSecond:[1,0,0]}),left.controller.signal,31),true,name+': the other hand goes on');
+    }finally{s.close();}
+  }
+});
+
+test('the command that ends a hand\'s held input carries the stamp of the input that asked for it',async()=>{
+  for(const [name,take] of [['Withdraw',c=>c.runEpisodeControl({kind:'withdraw',slot:'right'},40)],['Bring',c=>void c.sandbox.bring('right',null,40)],
+    ['tray change',c=>void c.sandbox.chooseTool('right','bipolar_forceps',40)],['direct exchange',c=>c.sandbox.exchange('right','bipolar_forceps',40)],
+    ['flap approach',c=>void c.sandbox.graspAtGrip('right',{name:'dura',position:[0,0,5],outward:[0,0,1],noun:'dural flap'},{},40)],
+    ['pause',c=>c.sandbox.pause(40)],['Navigate',c=>c.sandbox.setMode('navigate',40)]]){
+    const s=await session();
+    try{
+      s.start('right',10);s.pose();await flush();
+      const seen=[];globalThis.document.addEventListener('sandbox-hand-input-end',()=>seen.push(1));
+      take(s.c());
+      const cancel=s.sent().find(x=>x.command==='cancelGoal'&&x.slot==='right');
+      assert.ok(cancel,name+': the held input is cancelled');
+      assert.deepEqual([cancel.inputAt,cancel.eventTimed],[40,true],name);
     }finally{s.close();}
   }
 });

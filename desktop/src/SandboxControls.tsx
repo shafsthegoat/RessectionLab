@@ -6,6 +6,7 @@ import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox
 import {adjacentTool,cardDepthText,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,namesStop,depthTag,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
+import {pressCapture,pressStamp} from './press-stamp';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
@@ -29,7 +30,7 @@ export function ToolTray({c,slot,disabled,reason,mounted}:{c:SurgicalController;
       <span className="sandbox-tray-label">{group.category}</span>
       <span className="sandbox-tray-tools">{group.tools.map(tool=><button key={tool.id} type="button" className={'sandbox-tool'+(tool.id===current?' is-current':'')}
         aria-pressed={tool.id===current} aria-label={tool.name} title={tool.name+(reason?` · ${reason}`:'')} disabled={disabled&&tool.id!==current}
-        onClick={e=>{if(tool.id!==current)void (direct??latest.current)(slot as EpisodeSlot,tool.id,e.timeStamp);focusPad();}}>{tool.short}</button>)}</span>
+        onClick={e=>{if(tool.id!==current)void (direct??latest.current)(slot as EpisodeSlot,tool.id,pressStamp(e));focusPad();}}>{tool.short}</button>)}</span>
     </div>)}</div>
   ),[catalog,slot,current,reason,disabled,direct]);
   if(!c.view)return null;
@@ -90,8 +91,8 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const paused=status.run==='paused',running=status.run==='running';
   const working=sandbox.resetting||sandbox.ending;
   const operate=sandbox.mode==='operate';
-  const toggleMode=()=>sandbox.setMode(operate?'navigate':'operate');
-  const togglePause=()=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause();};
+  const toggleMode=(inputAt:number)=>sandbox.setMode(operate?'navigate':'operate',inputAt);
+  const togglePause=(inputAt:number)=>{if(working)return;if(paused)sandbox.resume();else if(running||status.run==='starting')sandbox.pause(inputAt);};
   const slots=view?Object.keys(view.slots):[];
   // The mounted tool and insertion/activation text can follow an accepted
   // native pose immediately. Keep controls, notes and tool-change progress
@@ -177,7 +178,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
         return;
       }
       event.preventDefault();
-      if(action==='mode')toggleMode();else togglePause();
+      if(action==='mode')toggleMode(event.timeStamp);else togglePause(event.timeStamp);
     };
     hotkey.current=listener;
     if(nativeId)return;
@@ -243,7 +244,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   return <section className="sandbox-controls" aria-label="Sandbox controls" data-sandbox-run={status.run} data-sandbox-mode={sandbox.mode}
     data-sandbox-baseline={sandbox.baselineRetained?'retained':'missing'} data-sim-seconds={sandbox.clockS??undefined}
     // A button pressed with the mouse does not take the keyboard from the field: what either hand holds stays held.
-    onMouseDown={event=>{if((event.target as Element).closest?.('button'))event.preventDefault();}}
+    onMouseDown={event=>{if((event.target as Element).closest?.('button'))event.preventDefault();}} {...pressCapture}
     data-episode-id={c.episode?.episodeId}>
     {world&&<WorldSwitch world={world} working={working} asking={askingWorld} setAsking={setAskingWorld}/>}
     <div className="sandbox-top">
@@ -253,7 +254,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     {unavailable&&<p role="alert" className="surgical-warning">{unavailable}</p>}
     <SandboxFault c={c} onLeave={onLeave} onRestartEngine={onRestartEngine}/>
     <div className="sandbox-actions">
-      <button type="button" onClick={togglePause} disabled={working||!!unavailable||status.run==='pausing'||(!paused&&!running&&status.run!=='starting')}
+      <button type="button" onClick={e=>togglePause(pressStamp(e))} disabled={working||!!unavailable||status.run==='pausing'||(!paused&&!running&&status.run!=='starting')}
         aria-label={paused?'Resume':'Pause'} title={(paused?'Resume':'Pause')+' (K)'}>
         {paused?<Play size={14} aria-hidden="true"/>:<Pause size={14} aria-hidden="true"/>}<span>{paused?'Resume':'Pause'}</span><kbd>K</kbd>
       </button>
@@ -317,13 +318,13 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
             {sandbox.native&&<button type="button" aria-label={`Let go with ${handName(slot).toLowerCase()}`}
               disabled={!shown.instrument||!running||working||sandbox.pausing||changing||!operate}
               title={['Let go of the instrument. Press L while moving to throw it.',releaseNote].filter(Boolean).join(' ')}
-              onClick={e=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot},e.timeStamp);focusPad();}}>Let go<kbd>L</kbd></button>}
+              onClick={e=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot},pressStamp(e));focusPad();}}>Let go<kbd>L</kbd></button>}
             <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!shown.inserted||!running||working||sandbox.pausing||changing}
               title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
-              onClick={e=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'},e.timeStamp);focusPad();}}>Withdraw</button>
+              onClick={e=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'},pressStamp(e));focusPad();}}>Withdraw</button>
             <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!shown.instrument||!running||working||sandbox.pausing||changing||live?.grip||live?.held}
               title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"
-              onClick={e=>bringTo(slot,e.timeStamp)}><span>Bring</span><kbd>F</kbd></button>
+              onClick={e=>bringTo(slot,pressStamp(e))}><span>Bring</span><kbd>F</kbd></button>
           </div>
         </div>
         {model.lines.map(line=>line.kind==='holding'?<small key="holding" className="sandbox-holding" aria-label={`${handName(slot)} holding`}>{line.text}</small>
@@ -343,9 +344,9 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     })}</div>
     </div>
     <div role="group" aria-label="Input mode" className="practice-mode sandbox-mode">
-      <button type="button" aria-pressed={operate} onClick={()=>sandbox.setMode('operate')} title="Steer the selected instrument (M toggles)">
+      <button type="button" aria-pressed={operate} onClick={e=>sandbox.setMode('operate',pressStamp(e))} title="Steer the selected instrument (M toggles)">
         <MousePointer2 size={13} aria-hidden="true"/> Operate</button>
-      <button type="button" aria-pressed={!operate} onClick={()=>sandbox.setMode('navigate')} title="Drag moves the camera; no tool input is sent (M toggles)">
+      <button type="button" aria-pressed={!operate} onClick={e=>sandbox.setMode('navigate',pressStamp(e))} title="Drag moves the camera; no tool input is sent (M toggles)">
         <Move3d size={13} aria-hidden="true"/> Navigate</button>
     </div>
     <ToolTray c={c} slot={c.slot} mounted={mounted} disabled={!!trayBlock||working||!!unavailable} reason={trayBlock}/>

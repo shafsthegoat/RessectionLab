@@ -22,7 +22,9 @@ const newHand = (slot: string) => ({slot, instrument: undefined as string | unde
   drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
   owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
   stroke: null as 'touch' | 'feed' | 'dwell' | null, episode: undefined as string | undefined,
-  velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0});
+  velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined,
+  /** The first move or notch of a drag or wheel batch not yet sent: the command that carries the batch keeps its stamp. */
+  batchAt: undefined as number|undefined, rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0});
 type Hand = ReturnType<typeof newHand>;
 const gripKey = 'KeyG';
 const extractKey = 'KeyX';
@@ -168,7 +170,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
 
   /** Escape, and whatever takes the input away (focus, window): every hand stops. */
   function stopAll(inputAt?: number) {
-    for (const s of hands()) { if (inputAt !== undefined) s.inputAt = inputAt; stop(s); }
+    for (const s of hands()) { s.inputAt = inputAt; s.batchAt = undefined; stop(s); }
   }
 
   /** What a hand held goes with its instrument (and with the panel): nothing more is sent for it. */
@@ -215,7 +217,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     const key = JSON.stringify(intent);
     if (s.owner) {
       const due = (key !== s.sent && (force || now - s.sentAt >= 16)) || (grip && now - s.sentAt >= gripRenewalMs);
-      if (s.owner.kind === kind && due && c.liveInput(intent, s.owner.controller.signal,s.inputAt)) {
+      if (key === s.sent) s.batchAt = undefined;
+      if (s.owner.kind === kind && due && c.liveInput(intent, s.owner.controller.signal,s.batchAt??s.inputAt)) {
+        s.batchAt = undefined;
         s.owner.finishing = finish;
         s.sent = key;
         s.sentAt = now;
@@ -229,7 +233,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     s.sent = key;
     s.sentAt = now;
     say(s, grip ? 'Requesting suction grip…' : 'Manipulating');
-    void c.runLiveLoop(intent, c.result ?? undefined, {maxSeconds: liveManipulationMaxSeconds, signal: owner.controller.signal,inputAt:s.inputAt}).then(summary => {
+    const inputAt = s.batchAt ?? s.inputAt;
+    s.batchAt = undefined;
+    void c.runLiveLoop(intent, c.result ?? undefined, {maxSeconds: liveManipulationMaxSeconds, signal: owner.controller.signal,inputAt}).then(summary => {
       if (s.owner !== owner) return;
       s.owner = null;
       s.sent = '';
@@ -459,8 +465,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     }
     if (event.repeat) return;
     s.completedDrag = null;
-    if (event.code === 'KeyP') { togglePivot(s); return; }
     s.inputAt=event.timeStamp;
+    s.batchAt = undefined;
+    if (event.code === 'KeyP') { togglePivot(s); return; }
     if (event.code === gripKey) {
       if (slot.active) return;
       const vacuum = s.params.aspiration ?? slot.parameters.aspiration ?? aspirationParameterSpecs(c.view, slot.instrument).aspiration?.default ?? 0;
@@ -497,6 +504,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     event.preventDefault();
     event.stopImmediatePropagation();
     s.inputAt=event.timeStamp;
+    s.batchAt = undefined;
     if (event.code === gripKey) {
       const releasing = s.owner?.kind === 'grip' && !s.owner.controller.signal.aborted ? s.owner : null;
       stop(s);
@@ -578,6 +586,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       s.wheelDirection = direction;
       s.wheelAt = performance.now();
       s.inputAt=event.timeStamp;
+      s.batchAt ??= event.timeStamp;
       s.gesture++;
       if (s.rebase || s.wheelAt - s.sentAt >= 16) updateInput(s, s.wheelAt, 0, s.rebase);
     };
@@ -621,7 +630,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const s = dragging(), drag = s?.drag;
       if (!s || !drag || drag.id !== event.pointerId) return;
       s.inputAt=event.timeStamp;
-      if (!(event.buttons & 1)) { stop(s); return; }
+      if (!(event.buttons & 1)) { s.batchAt = undefined; stop(s); return; }
+      s.batchAt ??= event.timeStamp;
       recordDrag(s, drag, event.clientX, event.clientY, dragTilt(s, event.shiftKey));
       const now = performance.now();
       if (s.rebase || now - s.sentAt >= 16) updateInput(s, now, 0, s.rebase);
@@ -692,9 +702,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     }, {signal: listen.signal});
     window.addEventListener('pointerdown', cancelEndpoint, options);
     window.addEventListener('pointermove', checkEndpointExcursion, options);
-    bindSteeringInterrupts({surfaces, window, document, signal: listen.signal, stop: () => stopAll(),
+    bindSteeringInterrupts({surfaces, window, document, signal: listen.signal, stop: at => stopAll(at),
       // A cancelled or lost pointer ends the hand it was dragging, not the other one.
-      activePointer: () => dragging()?.drag?.id ?? null, stopPointer: () => { const s = dragging(); if (s) stop(s); },
+      activePointer: () => dragging()?.drag?.id ?? null,
+      stopPointer: at => { const s = dragging(); if (s) { s.inputAt = at; s.batchAt = undefined; stop(s); } },
       pointerEnded: id => { for (const s of hands()) if (s.planarEndpoint?.id === id) s.planarEndpoint = null; }});
     return () => {
       cancelAnimationFrame(state.frame);
@@ -737,7 +748,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       {engaged ? 'Put down instrument' : 'Take instrument'}
       </button>}
       <label className="surgical-note"><input type="checkbox" aria-label="Pivot behind the tip" checked={!!s.pivot}
-        disabled={!engaged} onChange={() => togglePivot(picked())}/> Pivot</label>
+        disabled={!engaged} onChange={event => { const s = picked(); s.inputAt = event.timeStamp; s.batchAt = undefined; togglePivot(s); }}/> Pivot</label>
     </div>
     {slot.active && !gripRunning && armed === undefined && <p className="surgical-warning">Deactivate the selected instrument before steering.</p>}
     <div ref={pad} aria-label="Manipulation pad" aria-describedby="manipulation-pad-help" role="application" tabIndex={engaged ? 0 : -1}
