@@ -246,3 +246,19 @@ test('the opening driver uses displayed pixels and rejects absent or off-field s
   assert.match(h.out.opening.start, /development window/);
   assert.deepEqual(h.out.opening.steps, []);
 });
+
+test('an interrupted dural draw releases both the axial key and the active tool', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const keys = [], nothing = async () => null;
+  const pose = async () => ({position: [15, 20, 0], inserted: true, quaternion: [0, 0, 0, 1]});
+  const h = {out: {}, takeHand: nothing, mouse: nothing, now: () => 0, trayExchange: nothing,
+    bringAt: async () => ({ok: true}), camera: async () => ({right: [1, 0, 0], up: [0, 1, 0],
+      forward: [0, 0, -1], rect: [10, 10, 70, 50]}), pixelOf: () => ({x: 15, y: 20}),
+    surfaceAt: async (x, y) => [x, y, 0], shaft: () => [0, 0, -1], pose, freshPose: pose,
+    phase: (_name, _step, run) => run(), card: nothing, note: nothing, js: nothing, sleep: nothing, releaseAll: nothing,
+    key: async (code, down) => keys.push([code, down]),
+    holdKey: async code => { if (code === 'ArrowRight') throw Error('interruption'); }};
+  const r = await opening(h, {startAt: 'dura', duraPixels: [[15, 20], [35, 20]], duraDepthMm: 0, duraDrawFeed: true});
+  assert.equal(r.steps[0].error, 'interruption');
+  assert.deepEqual(keys, [['Space', true], ['KeyW', true], ['KeyW', false], ['KeyW', true], ['KeyW', false], ['Space', false]]);
+});

@@ -191,8 +191,16 @@ async function opening(h, spec) {
   const lift = async (row, tool, edge, middlePoint, pixel) => {
     if (!edge) throw Error('no visible edge at the requested point');
     row.exchange = await exchangeAt(tool, edge);
-    row.bring = await bringTo('right', edge);
-    if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+    const hand = await pose('right');
+    if (spec.steerGrip && hand?.inserted) {
+      // After a tray change the hand can already be in the opening. Use the arrows
+      // and W/S from there, stopping four millimetres short for the closing stroke.
+      row.approach = await steerTo('right', sub3(edge, mul3(shaft(hand.quaternion), 4)), {tolMm: .5});
+      if (!row.approach.ok) throw Error(row.approach.reason ?? 'could not steer to the lip');
+    } else {
+      row.bring = await bringTo('right', edge);
+      if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+    }
     row.advance = await feed('right', 4.5, 3000, false);
     await holdKey('KeyG', 80); await delay(1800);
     row.afterGrasp = await pose('right');
@@ -221,7 +229,9 @@ async function opening(h, spec) {
       await key('Space', true);
       try {
         row.advance = await feed('right', spec.duraDepthMm ?? 4.5, 4000, false);
-        row.draw = await steerAcross('right', next, {tries: 2, tolMm: 1});
+        if (spec.duraDrawFeed) await key('KeyW', true);
+        try { row.draw = await steerAcross('right', next, spec.duraDrawFeed ? {tries: 4, tolMm: .6} : {tries: 2, tolMm: 1}); }
+        finally { if (spec.duraDrawFeed) await key('KeyW', false); }
       } finally { await key('Space', false); }
       row.through = 'NOT MEASURED';
     });
@@ -236,7 +246,7 @@ async function opening(h, spec) {
       try { await holdKey('ArrowLeft', 1800); } finally { await key('ShiftLeft', false); }
       row.afterTilt = await freshPose('right');
       row.rollDeg = (await rollTo('right', outward)) / deg;
-      row.advance = await feed('right', 3., 1800, false);
+      row.advance = await feed('right', spec.scissorsDepthMm ?? 3., 1800, false);
       await holdKey('Space', 450);
       row.through = 'NOT MEASURED';
     });

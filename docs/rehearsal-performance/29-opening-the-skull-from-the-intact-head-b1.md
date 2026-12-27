@@ -94,6 +94,10 @@ the preceding work. It requires a field with an existing window and
 two `duraPixels`. Supply a `scissorsPixel` to test closing after the
 scalpel and a `duraGripPixel` to exercise the membrane forceps. These
 controls also work at the corresponding step of a full opening.
+Set `duraDrawFeed` to keep W pressed during the draw and
+`scissorsDepthMm` for the axial travel after tilt. With `steerGrip`
+enabled, an already inserted forceps approaches the lip with the
+motion keys after the tray change. A withdrawn hand still uses F.
 The driver neither opens a window nor verifies the requested layer
 on behalf of the operator. The hand's pose comes from the drawn
 frame and the holding state from its card. The command summary
