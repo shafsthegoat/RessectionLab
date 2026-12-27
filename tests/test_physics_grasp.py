@@ -142,7 +142,7 @@ def held_block(gravity=G, tear=0., parts=True, grip=2, **params):
     w = block(scene, p=CENTRE + [0, 0, 1.])
     w.attach.set_parameters(dict(farSamples=20000))   # the coupon is its own far field
     if parts:
-        w.attach.set_parameters(dict(separationRevision=2))
+        w.attach.set_parameters(dict(separationRevision=max(2, int(parts))))
     w.grasp.set_grip_revision(grip)
     for axis in (0, 1):
         for side in (-1, 1):
@@ -503,8 +503,9 @@ def strip(clamp, friction):
     return w
 
 
-def test_a_released_piece_falls_strikes_and_rests():
-    w = held_block()
+@pytest.mark.parametrize('revision', [2, 3])
+def test_a_released_piece_falls_strikes_and_rests(revision):
+    w = held_block(parts=revision)
     undercut(w)
     move(w, 'right', CENTRE + [0, 0, 4.], q=ASKEW)
     for _ in range(24):
@@ -579,9 +580,10 @@ def test_a_grip_outlives_the_samples_it_loses_until_none_is_left():
     assert [e['reason'] for e in w.tick()['holdEnds']] == ['GRIPPED_MATERIAL_LOST']
 
 
+@pytest.mark.parametrize('revision', [2, 3])
 @pytest.mark.parametrize('order', ['grasped, then freed', 'freed, then grasped'])
-def test_a_free_piece_is_a_body_on_every_tick_until_it_rests(order):
-    w = held_block(parts=True)
+def test_a_free_piece_is_a_body_on_every_tick_until_it_rests(order, revision):
+    w = held_block(parts=revision)
     cells = [int(np.ravel_multi_index((i, j, k), (28, 28, 24))) for i in range(12, 16) for j in range(12, 16) for k in (15, 16, 17)]
     if order == 'freed, then grasped':
         goal(w, 'release')
@@ -602,7 +604,8 @@ def test_a_free_piece_is_a_body_on_every_tick_until_it_rests(order):
     for _ in range(12):
         tick()
     if order == 'freed, then grasped':
-        goal(w, 'grasp', parameters={'jawOpeningMm': 0.}, pose=pose(CENTRE - [0, 0, 1.]))
+        # the jaws that let it go stand on it: a piece that yields goes down under them, so they reach a little deeper
+        goal(w, 'grasp', parameters={'jawOpeningMm': 0.}, pose=pose(CENTRE - [0, 0, 1. if revision == 2 else 1.7]))
     move(w, 'right', CENTRE + [0, 0, 4.], q=ASKEW)
     for _ in range(28):
         state = tick()
@@ -804,10 +807,11 @@ def test_parted_faces_carry_no_load_and_free_whole_cells():
     assert w.digest() == digest
 
 
+@pytest.mark.parametrize('revision', [2, 3])
 @pytest.mark.parametrize('drawn', [0., 2.])           # parted at rest, and after the pull has drawn piece and bed up
-def test_a_piece_leaves_the_bed_it_fits_and_meets_it_again(drawn):
+def test_a_piece_leaves_the_bed_it_fits_and_meets_it_again(drawn, revision):
     w = block(coupon(jaws(), gravity=G, density=1040.), p=CENTRE + [.75, .5, -1.])
-    w.attach.set_parameters(dict(farSamples=20000, separationRevision=2))
+    w.attach.set_parameters(dict(farSamples=20000, separationRevision=revision))
     w.grasp.set_grip_revision(2)
     goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
     if drawn:
@@ -830,7 +834,112 @@ def test_a_piece_leaves_the_bed_it_fits_and_meets_it_again(drawn):
     for _ in range(80):
         w.tick()
     state = w.rigid.state(body)
-    assert state['asleep'] and state['position'][2] > 14.4 and w.grid.removed_sub_samples == removed   # back on its floor or rim
+    assert state['asleep'] and state['position'][2] > (14.4 if revision == 2 else 14.3) and w.grid.removed_sub_samples == removed   # back on its floor or rim
+
+
+PIECE = [int(np.ravel_multi_index((i, j, k), (28, 28, 24))) for i in range(12, 16) for j in range(12, 16) for k in (20, 21, 22)]
+LAYER = .59 * 48. ** (1 / 3)                             # mm of each side that is squeezed (rigid_yield.hpp), for 48 mm3
+
+
+def loose_piece(revision, **scene):
+    w = native.World(coupon(jaws(), density=1040., piece=True, **scene), hands())
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.attach.set_parameters(dict(separationRevision=revision))
+    return w
+
+
+@pytest.mark.parametrize('revision', [2, 3])
+def test_a_soft_piece_is_drawn_out_past_lips_that_stand_in_its_way(revision):
+    """4 mm of 1 kPa tissue through a gap of 3 mm in the same tissue. Stiff boxes (revision 2) never move, whatever the pull."""
+    w = native.World(coupon(jaws(), gravity=G, density=1040.), hands(right=('pair', [12., 12., 10.5])))
+    w.contact.set_parameters(dict(autoRegion=False))
+    w.attach.set_parameters(dict(farSamples=20000, separationRevision=revision))
+    w.grasp.set_grip_revision(2)
+    cells = [int(np.ravel_multi_index((i, j, k), (28, 28, 24))) for i in range(12, 16) for j in range(12, 16) for k in (12, 13, 14)]
+    w.rigid.make_body_from_cells(7, cells, {1: 1040.}, friction=.5)
+    w.grid.clear_solid(dict(kind='box', centre=[12., 12., 14.5], axes=np.eye(3).tolist(), half=[1.5, 2.5, 1.5]))
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    assert grasp(w)['body'] == 7
+    move(w, 'right', [12., 12., 18.5])
+    peak = 0.
+    for i in range(60):
+        lost = w.tick()['holdEnds']
+        if i == 10:
+            snap = w.snapshot()                          # between the lips
+        peak = max(peak, np.linalg.norm(grasp(w)['reactionN']))
+        if lost:
+            break
+    z = w.rigid.state(7)['position'][2]
+    print('revision', revision, 'peak mN', 1e3 * peak, 'z', z, 'held', grasp(w)['holding'])
+    if revision == 2:
+        assert peak > .1 and z < 11.6
+        return
+    # Each lip presses .5 mm deep on at most 4 x 3 mm: 1.6 mN, friction .5, the weight .5 mN, and as much again to part them.
+    assert grasp(w)['body'] == 7 and z > 19. and peak < 6e-3
+    assert w.grid.removed_sub_samples == 64 * 3 * 5 * 3
+    digest = w.digest()
+    w.restore(snap)
+    for _ in range(49):
+        w.tick()
+    assert w.digest() == digest
+
+
+def test_a_soft_piece_thrown_down_on_a_slope_neither_bounces_nor_slides():
+    """950 mm/s, a fall of 46 mm; gravity 18 degrees off the surface's normal, friction .5. (The released piece of the prepared head.)"""
+    w = loose_piece(3, gravity=[2.02, -2.27, -9.32])
+    w.rigid.make_body_from_cells(7, PIECE[:22], {1: 1040.}, position=(8., 14., 19.), velocity=(190., -218., -950.), friction=.5)
+    path, struck = [], None
+    for i in range(40):
+        w.tick()
+        path.append(w.rigid.state(7)['position'])
+        struck = i if struck is None and w.rigid.contacts()['impulses'] else struck
+    path = np.array(path)
+    print('struck in tick', struck, 'highest after', path[struck:, 2].max(), 'way', np.ptp(path[struck + 4:], axis=0))
+    assert w.rigid.state(7)['asleep'] and path[struck:, 2].max() < 19. and np.ptp(path[struck + 4:], axis=0).max() < .5
+    assert 16. < path[-1, 2] < 18. and np.all((path[-1, :2] > 1.) & (path[-1, :2] < 24.))
+
+
+@pytest.mark.parametrize('floor', ['tissue', 'bone'])
+def test_a_dropped_soft_piece_never_passes_through_and_lies_as_deep_as_its_weight_presses_it(floor):
+    w = loose_piece(3, gravity=G, ledge=floor == 'bone')
+    top, x = (16., 8.) if floor == 'tissue' else (21., 19.5)
+    w.rigid.make_body_from_cells(7, PIECE, {1: 1040.}, position=(x, 12., top + 20.), friction=.5)
+    low = top + 20.
+    for _ in range(80):
+        w.tick()
+        low = min(low, w.rigid.state(7)['position'][2])
+        if not w.rigid.state(7)['asleep']:
+            force = 40. * sum(np.array(c['impulseNs']) for c in w.rigid.contacts()['impulses']) if w.rigid.contacts()['impulses'] else np.zeros(3)
+    state = w.rigid.state(7)
+    pressure = 48. * 1040e-9 * 9806.65 / 16.              # mN/mm2 on its 4 x 4 mm; E is 1 mN/mm2
+    soft = LAYER * (2. if floor == 'tissue' else 1.)
+    depth = pressure * soft / (1. + pressure)
+    print(floor, 'lowest', low - top, 'rests', state['position'][2] - top, 'expected', 1.5 - depth, 'force mN', 1e3 * force)
+    assert state['asleep'] and state['position'][2] == pytest.approx(top + 1.5 - depth, abs=.01)
+    assert force == pytest.approx([0., 0., state['mass'] * 9.80665], rel=.02, abs=1e-6)
+    assert low > top + 1.5 - soft
+
+
+def test_two_soft_pieces_that_meet_keep_their_momentum():
+    w = loose_piece(3)
+    half = lambda low: [c for c in PIECE if (np.unravel_index(c, (28, 28, 24))[0] < 14) == low]
+    w.rigid.make_body_from_cells(7, half(True), {1: 1040.}, position=(8., 12., 20.), velocity=(60., 0., 0.), friction=.5)
+    w.rigid.make_body_from_cells(8, half(False), {1: 1040.}, position=(12., 12.7, 20.4), friction=.5)
+
+    def momentum():
+        states = [w.rigid.state(b) for b in (7, 8)]
+        p = [np.array(s['momentumKgMS']) for s in states]
+        return np.concatenate([sum(p), sum(np.array(s['angularMomentumKgM2S']) + np.cross(np.array(s['position']) * 1e-3, q)
+                                       for s, q in zip(states, p))])
+    first, met = momentum(), 0
+    for _ in range(12):
+        w.tick()
+        met += bool(w.rigid.contacts()['impulses'])
+        assert momentum() == pytest.approx(first, abs=1e-12 * np.abs(first).max())
+    apart = np.array(w.rigid.state(8)['position']) - w.rigid.state(7)['position']
+    speed = [np.linalg.norm(w.rigid.state(b)['velocity']) for b in (7, 8)]
+    print('met', met, 'apart', apart, 'speed', speed)
+    assert met and apart[0] > 2. and speed[1] > 10.
 
 
 @pytest.mark.parametrize('wide', [1, 2])                 # one cell becomes a crumb, two a body

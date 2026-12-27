@@ -69,6 +69,9 @@
 // and separation on cell faces of the source grid (1 mm), a stair-stepped surface. Clearing the stretched slab instead
 // (revision 1) loses 0.25 mm of patient tissue per torn face and leaves no piece in the jaws.
 //
+// REVISION 3 is 2, and a free piece of soft tissue gives way where it touches (rigid_yield.hpp). Under 2 it stands on edges of
+// tissue like a stone.
+//
 // STATE: the next body id, the deferred (held) cells and the ledger of detachments (archived). The last checked grid
 // revision is derived: a restored world takes its archived state as checked.
 //

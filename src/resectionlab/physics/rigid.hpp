@@ -55,6 +55,7 @@
 #include "grid.hpp"
 
 #include <map>
+#include <memory>
 #include <set>
 
 namespace resectionlab::physics {
@@ -142,6 +143,7 @@ struct ContactRow;
 class Rigid final : public Family {
 public:
     explicit Rigid(World& world);
+    ~Rigid() override;
     std::string name() const override { return "rigid"; }
     std::uint32_t version() const override { return revision_; }
     std::uint32_t body_soft_revision() const { return bodySoftRevision_; }
@@ -290,6 +292,14 @@ private:
     void settle(RigidBody&, double dt, double h);
     // How deep jaws that have let a piece go stand in it at the start of the tick, by body, slot and shape pair (derived).
     std::map<std::pair<std::uint32_t,int>, std::map<std::pair<std::size_t,std::size_t>,double>> dents_;
+    // A piece of soft tissue gives way where it touches (rigid_yield.hpp).
+    struct Yielding;
+    struct Lump;
+    std::unique_ptr<Yielding> yielding_;   // derived
+    std::set<std::uint32_t> lumps_, pressed_;   // this tick's pieces that do; those of them that touched something in this substep
+    const Lump* lump(const RigidBody&);
+    void press_flat(RigidBody&, RigidBody* other, double h);
+    void press_pieces(double h);
     std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;
