@@ -6,6 +6,8 @@
 // the dura incised. Nothing is authored in the engine: the arc, the holes and the kerf are places this driver chooses on the
 // displayed surface (the app's own pick) and steers the hands to through the keys. Each step records what the cards said,
 // how long it took, the engine's effect rows in its window and a still; a step that fails is recorded and the next one runs.
+// SPEC.only names the steps to run (all but `reset` without it); SPEC.look[step] is a microscope view set before that step's still.
+// Each still's row has the engine's bodies beside the bodies the page drew (`native.bodies`, `native.drawn`: RAS mm).
 const sub3 = (a, b) => a.map((v, i) => v - b[i]);
 const add3 = (a, b) => a.map((v, i) => v + b[i]);
 const mul3 = (a, s) => a.map(v => v * s);
@@ -35,11 +37,13 @@ async function opening(h, spec) {
     return {inputs:rows.length,effects:fx.length,removedSubSamples:sum('removedSubSamples'),removedCells:sum('removedCells'),laws,reasons}})()`);
   const native = () => js(`(()=>{const v=window.__episodeHarness.lastView;if(!v)return null;const b=v.rigidBodies,d=v.detachedCells;
     return {bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)).map(x=>Math.round(x*100)/100)})):[],detachedCells:d?d.keys.length:0,
+      drawn:JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[],
       hot:v.temperatureV1?v.temperatureV1.keys.length:0,maxC:v.temperatureV1?Math.max(0,...Array.from(v.temperatureV1.rows).filter((_,i)=>i%(v.temperatureV1.width??1)===0)):null}})()`);
   const cardsOf = async slot => { const s = slot[0].toUpperCase() + slot.slice(1); return {effect: await card(s, 'last effect'), stopped: await card(s, 'tool change stopped'),
     holding: await card(s, 'holding'), progress: await card(s, 'progress'), depth: await card(s, 'depth')}; };
   const still = async name => { if (!h.shot) return null; const row = await h.shot(name); report.stills.push(row); return row; };
   const step = async (name, fn) => {
+    if (spec.only ? !spec.only.includes(name) : name === 'reset') return null;
     const t0 = await now(), row = {name, start: t0, ok: false};
     report.steps.push(row);
     try {
@@ -53,9 +57,10 @@ async function opening(h, spec) {
       row.end = await now(); row.seconds = (row.end - t0) / 1000;
       row.evidence = await evidence(t0, row.end).catch(() => null);
       row.cards = {right: await cardsOf('right').catch(() => null), left: await cardsOf('left').catch(() => null)};
-      row.native = await native().catch(() => null);
       row.pose = {right: await pose('right'), left: await pose('left')};
+      if (spec.look?.[name]) await h.aim(spec.look[name]).catch(error => { row.look = String(error); });
       await delay(600);
+      row.native = await native().catch(() => null);
       row.still = (await still('o-' + name).catch(() => null))?.field ?? null;
       note('opening', name, row.ok ? 'ok' : 'FAILED', row.error ?? '', JSON.stringify(row.evidence ?? {}).slice(0, 300));
     }
@@ -310,6 +315,8 @@ async function opening(h, spec) {
     row.bring = await bringTo('right', mid);
     row.ok = !!row.bring?.ok;
   });
+  // 10. Reset: the start again, with none of the bodies this session freed.
+  await step('reset', async () => { await h.reset('reset 1'); });
   return report;
 }
 
