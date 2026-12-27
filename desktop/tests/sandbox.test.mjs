@@ -375,7 +375,10 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   const space=(volumeMm3,...limits)=>({defined:true,volumeMm3,directions:limits.map((names,i)=>({azimuthDeg:i*45,leanDeg:30,limit:names.map(what=>({what,part:'shaft'}))}))});
   assert.equal(workingSpaceText(space(727.7,['Vein'],['Vein','Skull cortical bone'],[]),space(183.6,['Cerebral cortex'])),
     'Working space at the tip 728 mm³, 184 mm³ without leaning on tissue · limited most by Vein');
-  assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space at the tip 400 mm³, none without leaning on tissue');
+  assert.equal(workingSpaceText(space(400,[],[]),{defined:false,blockedBy:[{what:'Cerebral cortex',part:'shaft'}]}),'Working space at the tip 400 mm³, none without leaning on tissue · nothing stiff limits a lean of up to 30°');
+  // A tool clear of everything about its tip has nothing to name, and the line says so (leans are tried to 80 degrees).
+  const open={defined:true,volumeMm3:11400,directions:[0,90,180,270].map(azimuthDeg=>({azimuthDeg,leanDeg:80,limit:[]}))};
+  assert.equal(workingSpaceText(open,open),'Working space at the tip 11400 mm³, 11400 mm³ without leaning on tissue · nothing limits a lean of up to 80°');
   assert.equal(workingSpaceText({defined:false,blockedBy:[{what:'Vein',part:'tip'}]},{defined:false,blockedBy:[]}),'No working space at the tip: Vein at the tip');
   assert.equal(workingSpaceText(undefined,undefined),null);
   // A vessel the case declares an estimate is said to be one, wherever a card names it; bone is an estimate too and keeps its name.
@@ -399,7 +402,7 @@ test('the hand card says what stops the tool and what the tissue pushes back, sp
   const unmeasured=why=>({defined:false,notMeasured:why});
   assert.equal(workingSpaceText(unmeasured('budget'),unmeasured('budget')),'Working space not measured: it took too long here.');
   assert.equal(workingSpaceText(unmeasured('input'),unmeasured('input')),'Working space not measured: a tool was used.');
-  assert.equal(workingSpaceText(space(400,[],[]),unmeasured('budget')),'Working space at the tip 400 mm³, not measured without leaning on tissue');
+  assert.equal(workingSpaceText(space(400,[],[]),unmeasured('budget')),'Working space at the tip 400 mm³, not measured without leaning on tissue · nothing stiff limits a lean of up to 30°');
   // A stiff stop: what it is stopped on and the force the stop balances; the soft reaction after it when worth saying.
   assert.equal(handForceText({contact:true,softReactionN:.0004,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N');
   assert.equal(handForceText({contact:true,softReactionN:.013,stopForceN:2.5},'Vein'),'stopped on Vein · 2.5 N · tissue 0.01 N');

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as React from 'react';
 import {useSurgical} from '../src/use-surgical.ts';
+import {restedMs} from '../src/sandbox.ts';
 
 // Exercise the actual hook's effects and ordered async requests without a DOM.
 function hookHarness() {
@@ -631,7 +632,10 @@ test('a kept contact name ends with its tool, and with an answer that names noth
     pose(null,null);contacts=[{what:'Cerebral cortex',kind:'soft',depthMm:0,part:'tip'}];pose(null,'frazier_suction');
     assert.equal(c.sandbox.stoppedOn('right'),null,'another tool at the same place has not been asked about');
     await stop();assert.equal(c.sandbox.stoppedOn('right').on,'Cerebral cortex at the tip');
+    const before=asked.length;await c.sandbox.measureSpace('right');assert.equal(asked.length,before,'a tool only just come to rest is not measured yet');
+    await new Promise(done=>setTimeout(done,restedMs+20));
     contacts=[];await c.sandbox.measureSpace('right');assert.equal(c.sandbox.stoppedOn('right'),null,'an answer that names nothing ends the name');
+    assert.equal(asked.length,before+1);assert.equal(c.sandbox.spaceAskable('right'),true,'at rest with nothing named against it, it can still be measured');
     // asked while the retractor was in, answered after it left
     let answer;gate=new Promise(resolve=>{answer=resolve;});contacts=[{what:'left instrument (brain retractor)',kind:'tool',depthMm:0,part:'shaft'}];
     const asks=asked.length;pose(null,null);pose('brain_retractor','cusa');await stop();assert.equal(asked.length,asks+1,'asked with the retractor in');

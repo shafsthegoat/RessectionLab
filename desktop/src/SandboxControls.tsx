@@ -297,7 +297,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
         stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depthText:null,
         space:space?.text??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
-        spaceAsk:!!found&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage)&&space?.state!=='measuring',
+        spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
         injury:sandbox.handNote(slot+':injury')?.text??null,effect:note,selected:c.slot===slot});
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>

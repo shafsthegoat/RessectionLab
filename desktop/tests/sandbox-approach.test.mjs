@@ -4,7 +4,7 @@ import {createRequire} from 'node:module';
 const require_=createRequire(import.meta.url);
 import test from 'node:test';
 import {Vector3} from 'three';
-import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardModel,handKeys,handKeysText,
+import {gripGoals,bringLimits,bringWithApproaches,clearanceRule,extractGoal,gripLimits,gripNear,gripTargets,handCardModel,spaceOffered,restedMs,handKeys,handKeysText,
   fillsView,orientAlong,planBring,plainReason,rankApproaches,shaftAxis,shaftClearance,takeGoal,takeStroke} from '../src/sandbox.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
@@ -183,6 +183,8 @@ test('a hand card keeps its name, tool, state, cue, the working space at a resti
   assert.deepEqual(handCardModel({...resting,space:null,spaceAsk:true}).lines.map(l=>[l.kind,l.text]),[['depth','Touching'],['spaceAsk','Measure working space']],
     'the working space is asked for, not measured on its own');
   assert.deepEqual(handCardModel({...resting,space:null,spaceAsk:true,selected:false}).lines,[]);
+  assert.deepEqual(handCardModel({...resting,depth:'Surface 0.6 mm ahead',space:null,spaceAsk:true}).lines.map(l=>[l.kind,l.text]),[['depth','Surface 0.6 mm ahead'],['spaceAsk','Measure working space']],
+    'a tool resting clear of the surface is offered it too');
   assert.deepEqual(handCardModel({...resting,spaceAsk:true}).lines.map(l=>[l.kind,!!l.again]),[['depth',false],['space',true]],
     'a measured value can be measured anew: the field may have changed');
   const progress=handCardModel({slot:'right',tool:'CUSA',inserted:false,active:false,holding:null,progress:'Bringing it to the working point…',stopped:'old',depth:null,effect:{text:'x',tone:'none'},selected:false});
@@ -190,6 +192,17 @@ test('a hand card keeps its name, tool, state, cue, the working space at a resti
   const stopped=handCardModel({slot:'right',tool:'CUSA',inserted:true,active:true,holding:null,progress:null,stopped:'The right hand could not reach the working point.',depth:'2.0 mm above the surface',effect:{text:'x',tone:'none'},selected:false});
   assert.deepEqual(stopped.lines.map(l=>l.kind),['stopped'],'the other hand shows no depth cue');
   assert.equal(handCardModel({slot:'left',tool:'t',inserted:true,active:true,holding:null,progress:null,stopped:null,depth:null,effect:null,selected:true}).state,'Inserted · active');
+});
+test('the working space is offered for any inserted tool at rest and switched off, whether or not it touches',()=>{
+  const rest={native:true,inserted:true,active:false,stillMs:restedMs,busy:false,measuring:false};
+  assert.equal(spaceOffered(rest),true,'no contact and no name is asked for');
+  assert.equal(spaceOffered({...rest,stillMs:restedMs-1}),false,'still moving, or only just stopped');
+  assert.equal(spaceOffered({...rest,stillMs:0}),false,'moving');
+  assert.equal(spaceOffered({...rest,active:true}),false,'switched on');
+  assert.equal(spaceOffered({...rest,busy:true}),false,'a tool is being changed or brought');
+  assert.equal(spaceOffered({...rest,measuring:true}),false,'a measure is under way');
+  assert.equal(spaceOffered({...rest,inserted:false}),false,'withdrawn');
+  assert.equal(spaceOffered({...rest,native:false}),false,'only the native world answers it');
 });
 test('the compact stylesheet pins the hand names with the status band and keeps Withdraw and Bring on one row',()=>{
   const fs=require_('node:fs'),css=fs.readFileSync(new URL('../src/SurgicalPanel.css',import.meta.url),'utf8'),tsx=fs.readFileSync(new URL('../src/SandboxControls.tsx',import.meta.url),'utf8');

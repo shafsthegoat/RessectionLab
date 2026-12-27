@@ -37,7 +37,7 @@ function controller(sandbox={},slots={}){
   return {view,result,calls,preview:null,slot:'right',pose:hand,path:[],parameters:{},pending:false,mode:'navigate',playbackVersion:0,error:null,
     episodeAvailable:true,episode:{episodeId:'episode',message:null,behind:false,last:null,paused:false,simulatedS:4.25},
     sandbox:{active:true,mode:'operate',baselineRetained:true,pausing:false,resetting:false,ending:false,intent:'run',
-      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},clockS:4.25,toolChanges:{},handNote:()=>null,stoppedOn:()=>null,workingSpaceAt:()=>null,nextNoteFadeMs:()=>null,applying:()=>false,
+      status:{run:'running',text:'Running · real time',clock:'4.2 s simulated'},clockS:4.25,toolChanges:{},handNote:()=>null,stoppedOn:()=>null,workingSpaceAt:()=>null,spaceAskable:()=>false,nextNoteFadeMs:()=>null,applying:()=>false,
       chooseTool:(slot,id)=>calls.push(['tool',slot,id]),
       setMode:m=>calls.push('mode:'+m),exchange:(slot,id)=>calls.push(['exchange',slot,id]),pause:()=>calls.push('pause'),resume:()=>calls.push('resume'),
       reset:()=>calls.push('reset'),end:()=>calls.push('end'),leave:()=>calls.push('leave'),begin:()=>{},startIdle:()=>true,practiceResumed:()=>false,...sandbox},
@@ -243,6 +243,14 @@ test('each hand card has a Bring button (F) that asks for the working point; the
   const busy=controller({bring(){},toolChanges:{right:{stage:'moving',to:'',message:null}}});
   busy.view.slots.right.inserted=true;
   assert.equal(text(find(controls(busy),'small','Right hand progress')),'Bringing it to the working point…','the bring says each step on the card');
+});
+
+test('a card offers the working space of a resting tool the engine has named nothing against, and not of one switched on',()=>{
+  const asked=[],port={handState:()=>null,spaceAskable:slot=>slot==='right',measureSpace:async slot=>{asked.push(slot);}};
+  const offer=(more={},active=false)=>find(controls(controller({...port,...more},{right:{instrument:'cusa',inserted:true,active}})),'button','Right hand measure working space');
+  const button=offer();assert.equal(text(button),'Measure working space');button.props.onClick();assert.deepEqual(asked,['right']);
+  assert.equal(offer({spaceAskable:()=>false}),undefined,'moving, or a tool being changed');
+  assert.equal(offer({},true),undefined,'switched on');
 });
 
 test('a card says its tool is active while Space applies it, though the engine latches no activation',()=>{

@@ -1271,6 +1271,13 @@ export function stoppedOnWords(contacts: ReadonlyArray<Contact> | null | undefin
   const ends = ['tip', 'shaft'].map(part => named.find(c => c.part === part)).filter((c): c is Contact => !!c);
   return (ends.length ? ends : named.slice(0, 1)).map(contactPlace).join(' and ') || null;
 }
+/** A tool is at rest once it has kept its pose (0.2 mm, 5 degrees) this long. */
+export const restedMs = 250;
+/** Whether the working space of a hand's tool can be asked for: a tool of the native world, inserted, at rest and switched off, touching or not, with no tool being changed or
+ * brought and no measure under way. The measure leans the tool about its tip where it stands, so it needs no contact. */
+export function spaceOffered(hand: {native: boolean; inserted: boolean; active: boolean; stillMs: number; busy: boolean; measuring: boolean}): boolean {
+  return hand.native && hand.inserted && !hand.active && !hand.busy && !hand.measuring && hand.stillMs >= restedMs;
+}
 /** The working space at a resting tip is measured only when asked for: what the card says while it is being measured and when it was not. */
 export const measuringText = 'Measuring the working space…';
 export const notMeasuredText = 'Working space not measured';
@@ -1289,7 +1296,9 @@ export function workingSpaceText(hard: WorkingSpace | undefined, free: WorkingSp
   const most = limits(hard) ?? limits(free);
   const soft = free.defined ? `${Math.round(free.volumeMm3)} mm³ without leaning on tissue` : 'notMeasured' in free ? 'not measured without leaning on tissue'
     : 'none without leaning on tissue';
-  return `Working space at the tip ${Math.round(hard.volumeMm3)} mm³, ${soft}${most ? ` · limited most by ${most}` : ''}`;
+  // With nothing met in any direction there is nothing to name: the line says how far the tool was leaned instead.
+  const limit = most ? `limited most by ${most}` : `${free.defined ? 'nothing' : 'nothing stiff'} limits a lean of up to ${Math.round(Math.max(...hard.directions.map(d => d.leanDeg)))}°`;
+  return `Working space at the tip ${Math.round(hard.volumeMm3)} mm³, ${soft} · ${limit}`;
 }
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
