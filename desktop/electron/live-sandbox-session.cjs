@@ -234,8 +234,9 @@ async function sandboxSession(ctx) {
       await wait(async () => {
         if ((await pose(slot))?.instrument === instrument) return true;
         const stopped = await card(slot[0].toUpperCase() + slot.slice(1), 'tool change stopped');
-        if (stopped) throw Error(name + ' was not taken: ' + stopped);
-        return false;
+        // The card can also say why the tool now in the hand stays withdrawn: the exchange itself is done.
+        if (stopped && (await pose(slot))?.instrument !== instrument) throw Error(name + ' was not taken: ' + stopped);
+        return !!stopped;
       }, name + ' exchanged into the ' + slot + ' hand', remaining(90000));
       await waitIdleChange(slot, remaining(90000));
       await delay_(250);
