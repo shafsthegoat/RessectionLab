@@ -42,7 +42,21 @@ void Thermal::deposit(const Scene& scene, const MaterialGrid& grid, std::int64_t
     collect(cell, 0);
     neighbours(scene, grid, cell, collect);
     if (!count) outflow += fraction * workJ;
-    for (int i = 0; i < count; ++i) cells[wall[i]].joules += fraction * workJ / count;
+    for (int i = 0; i < count; ++i) {
+        const auto before = cells.size();
+        auto& row = cells[wall[i]];
+        row.joules += fraction * workJ / count;
+        // A new wall inside the halo leaves the current diffusion box valid.
+        // Keep the slot current so a moving edge need not refit every warm row.
+        if (cells.size() == before || box.covered != before || box.rows.empty() || refitDeposits) continue;
+        const auto p = grid.index(wall[i]);
+        const auto& lo = box.lo;
+        const auto& hi = box.hi;
+        if (p[0] <= lo[0] || p[0] >= hi[0] || p[1] <= lo[1] || p[1] >= hi[1] || p[2] <= lo[2] || p[2] >= hi[2]) continue;
+        const auto index = ((p[0]-lo[0])*(hi[1]-lo[1]+1) + p[1]-lo[1])*(hi[2]-lo[2]+1) + p[2]-lo[2];
+        box.rows[index] = &row;
+        box.covered = cells.size();
+    }
 }
 
 double Thermal::liquid_rate(const Scene& scene, const MaterialGrid& grid, std::int64_t cell) const {

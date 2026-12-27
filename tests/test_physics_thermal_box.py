@@ -51,3 +51,22 @@ def test_thermal_sweep_matches_both_orders_across_edits_and_restore(monkeypatch,
     result = run('')
     assert result[0][1]
     assert result == run('cutting-map-rows') == run('cutting-stream-heat') == run('cutting-map-heat')
+    assert result == run('cutting-refit-deposits')
+
+
+def test_hot_wall_moves_inside_and_beyond_the_cached_halo(monkeypatch):
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        bit = bone.tool(rotaryRevision=3)
+        w = bone.start(bone.specimen(bit, [(6., bone.SYNTH)]), [0., 0., 1.25])
+        bone.cut.steer(w, 'right', (0., 0., -4.))
+        trace = []
+        for i in range(56):
+            w.tick()
+            if i == 31:
+                w.restore(w.snapshot())
+            trace.append(w.digest())
+        assert w.cutting.heat()['peakC'] > 37.
+        return trace
+
+    assert run('') == run('cutting-refit-deposits')
