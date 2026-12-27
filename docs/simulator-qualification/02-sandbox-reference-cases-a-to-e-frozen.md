@@ -519,6 +519,13 @@ height by pushing the plate into its bed before checking the grip again. That le
 contact error. The comparison uses the known pose of this fixture and does not establish a
 placement tolerance for an operator.
 
+For a continuous retry, run `python -m pytest tests/test_physics_bone.py -k reopen_and_retry`.
+The same tray opens a fresh table. The first squeeze misses. With no grip reported, back out
+with the jaws open, approach the same ridge with the tips level with its crest and close again.
+On this fixture the second approach starts 0.60 mm higher. The test checks capture without a
+reset or a restored checkpoint, then more than 11 mm of lift. It uses fixed example targets
+and does not demonstrate reliable placement by eye on the patient.
+
 The two PTNT_9458 checks require the local intact start. A development edit removes only overlying skin and
 subcutaneous tissue. The drill and unpowered guard enter from air with automatic soft regions. The trial measures
 55 powered side-feed ticks and reports removal by label, including underlying tissue. Entry and some bone removal
