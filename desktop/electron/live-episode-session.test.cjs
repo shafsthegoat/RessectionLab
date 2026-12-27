@@ -263,6 +263,28 @@ test('an interrupted dural draw releases both the axial key and the active tool'
   assert.deepEqual(keys, [['Space', true], ['KeyW', true], ['KeyW', false], ['KeyW', true], ['KeyW', false], ['Space', false]]);
 });
 
+test('the bone route picks places only with the hand withdrawn and powers nothing after a refusal', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date']});
+  const pump = setInterval(() => t.mock.timers.tick(100), 0), wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+  try {
+    const {opening} = require('./sandbox-opening.cjs'), none = async () => null, order = [];
+    let at = null, refused = null;
+    const pose = async slot => ({instrument: 'cranial_drill', inserted: slot === 'right' && !!at, position: at ?? [0, 0, 0], quaternion: [0, 0, 0, 1]});
+    const h = {out: {}, takeHand: none, mouse: none, releaseAll: none, press: none, trayExchange: none, note: none, holdKey: none, now: Date.now, sleep: wait, q: JSON.stringify, shaft: () => [0, 0, -1],
+      camera: async () => ({right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], position: [0, 0, 200], rect: [0, 0, 99, 99]}), pixelOf: (_cam, p) => ({x: p[0], y: p[1]}),
+      surfaceAt: async (x, y) => { assert.equal(at, null, 'a place was picked with a tool in the picture'); return [x, y, 0]; }, pose, freshPose: pose,
+      clearHand: async slot => { if (slot === 'right') at = null; return {ok: true}; }, phase: (_name, _step, run) => run(),
+      bringAt: async (_slot, px) => { at = [px.x, px.y, 4]; refused = null; order.push('F'); return {ok: true}; },
+      card: async (_hand, line) => line === 'depth' ? 'Touching' : line === 'tool change stopped' ? refused : null,
+      js: async code => /poseRevision/.test(code) ? {now: 0, drawn: 99} : null,
+      key: async (code, down) => { if (down) order.push(code); if (code === 'Space' && down) refused = 'Cannot cut here.'; }};
+    const r = await opening(h, {place: {rightMm: 0, frontMm: 0, elseCentreRasMm: [50, 50, 0]}, hingeDeg: 0, scalpInradiusMm: 5, boneHolesMm: [[-8, -8], [8, -8], [0, 8]],
+      only: ['burr'], stopAfter: 'burr', drillLimitMm: 18, drillLimitMs: 60000});
+    for (const k of [0, 1, 2]) assert.match(r.steps[k].error, /did not run through: refused: Cannot cut here/);
+    assert.equal(order.filter(code => code === 'Space').length, 3);   // one press a hole: the one that was refused
+  } finally { clearInterval(pump); }
+});
+
 test('a point nick has no lateral draw and a lost grip stops the second hand', async () => {
   const {opening} = require('./sandbox-opening.cjs');
   const none = async () => null, exchanges = [], presses = [];

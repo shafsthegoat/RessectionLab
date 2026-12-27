@@ -23,31 +23,10 @@ function solve3([e1, e2, e3], delta) {
 }
 
 async function opening(h, spec) {
-  const {js, q, key, holdKey, releaseAll, mouse, now, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt,
+  const {js, q, key, holdKey, releaseAll, mouse, now, pose, freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, clearHand, bringAt,
     card, note, phase, sleep, out, shaft, press} = h;
   const report = out.opening = {spec, steps: [], stills: []};
-  const delay = ms => new Promise(resolve => setTimeout(resolve, ms)), capital = slot => slot[0].toUpperCase() + slot.slice(1);
-  /** A hand's tool as the last frame drew it, and whether its card says it holds something. Never the engine's pose, whatever the session around this driver uses. */
-  const pose = slot => js(`(()=>{const p=window.__episodeHarness.lastDrawnFrame?.slots?.[${q(slot)}],said=document.querySelector('[aria-label="${capital(slot)} hand holding"]')?.textContent??'';
-    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`);
-  /** The same, once it has stood still in the picture for 0.4 s. */
-  const freshPose = async (slot, maxMs = 8000) => {
-    const began = Date.now(); let p = await pose(slot), since = began;
-    while (Date.now() - since < 400 && Date.now() - began < maxMs) {
-      await delay(60); const next = await pose(slot);
-      if (!next || !p || norm3(sub3(next.position, p.position)) > .05 || next.quaternion.some((v, i) => Math.abs(v - p.quaternion[i]) > .002)) { p = next; since = Date.now(); }
-    }
-    return p;
-  };
-  /** Take a hand out of the picture with its own button. */
-  const clearHand = async slot => {
-    const p = await pose(slot);
-    if (!p?.inserted) return {skipped: true};
-    if (p.held) return {ok: false, reason: 'it holds something'};
-    await press('Withdraw ' + slot + ' hand');
-    for (const until = Date.now() + 15000; Date.now() < until; await delay(60)) if (!(await pose(slot))?.inserted) return {ok: true};
-    return {ok: false, reason: await card(capital(slot), 'tool change stopped') ?? 'it is still in the picture after 15 s'};
-  };
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
   const evidence = (from, to) => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r)return null;const rows=(r.meter?.summary?.().commandEvidence??[]).filter(c=>c.inputAt>=${from}&&c.inputAt<=${to});
     const fx=rows.flatMap(c=>(c.engineEffects??[]).map(e=>({...e,slot:c.slot})));const sum=f=>fx.reduce((a,e)=>a+(e[f]??0),0);
     const laws={};for(const e of fx)if(e.removalLaw)laws[e.removalLaw]=(laws[e.removalLaw]??0)+(e.removedSubSamples??0);
@@ -313,8 +292,8 @@ async function opening(h, spec) {
     });
     note('opening', 'place', JSON.stringify(place));
     const cam = report.camera = await camera(), outward = mul3(cam.forward, -1), centre = place.centre, corner = Math.cos(Math.PI / 8);
-    /** A place is chosen from what the picture shows, and the page's pick answers through an instrument: the hand is withdrawn by its own button before any look at the bone. */
-    const bare = async () => { for (const slot of ['right', 'left']) { const gone = await clearHand(slot); if (gone.ok === false) throw Error('the ' + slot + ' hand was not withdrawn before looking: ' + gone.reason); } };
+    /** A place is chosen from what the picture shows, and the page's pick answers through an instrument: each hand is withdrawn by its own button before any look at the bone. */
+    const bare = async () => { for (const slot of ['right', 'left']) { const gone = await clearHand(slot); if (gone.ok === false || gone.holding) throw Error('the ' + slot + ' hand was not withdrawn before looking: ' + (gone.reason ?? 'it holds something')); } };
     const at = (r, deg) => beside([r * Math.cos(deg * Math.PI / 180), r * Math.sin(deg * Math.PI / 180)]);
     /** The drawn surface `right` and `up` mm from the centre across the picture. */
     const beside = async ([right, up]) => {
