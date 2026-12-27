@@ -796,7 +796,7 @@ void MaterialGrid::wall_rows(const std::int64_t* cells, std::size_t count, std::
 }
 
 // The registered surface of a tissue lies off its cells. Over a free body it left with the body: around ``cells``, each
-// sample outside the tissue whose nearest cell of it, within REACH mm, is a body's is opened, as a cut opens it
+// sample outside the tissue whose nearest retained cell of it, within REACH mm, is a body's is opened, as a cut opens it
 // (``gap_cells``). ``changed``: the keys of the rows that changed.
 void MaterialGrid::open_over_bodies(const std::vector<std::int64_t>& cells, std::vector<std::int64_t>& changed) {
     if (cells.empty()) return;
@@ -825,7 +825,7 @@ void MaterialGrid::open_over_bodies(const std::vector<std::int64_t>& cells, std:
     for (const auto& name : classes_) drawn.push_back(name == "soft_tissue" || name == "tumor" ? 0 : name == "bone" ? 1 : name == "membrane" ? 2 : -1);
     const auto tissue = [&](std::int64_t cell) { const int c = material_class(cell); return c < 0 ? -1 : drawn[static_cast<std::size_t>(c)]; };
     for (int t = 0; t < 3; ++t) {
-        // The kind of every cell of a box that no step below leaves. Outside the grid counts as seen.
+        // The kind of every cell of a box that no step below leaves. Outside the grid and in a cut there is nothing to open.
         std::array<std::int64_t, 3> lo{ni_, nj_, nk_}, hi{-1, -1, -1};
         std::vector<std::int64_t> around;
         for (auto cell : cells) {
@@ -844,7 +844,7 @@ void MaterialGrid::open_over_bodies(const std::vector<std::int64_t>& cells, std:
                 for (auto k = lo[2]; k <= hi[2]; ++k) {
                     const bool in = i >= 0 && j >= 0 && k >= 0 && i < ni_ && j < nj_ && k < nk_;
                     const auto cell = in ? cell_of(i, j, k) : 0;
-                    kinds.push_back(!in ? SEEN : tissue(cell) != t ? 0 : loose(cell) ? TISSUE | BODY : TISSUE);
+                    kinds.push_back(!in ? SEEN : tissue(cell) != t ? 0 : loose(cell) ? TISSUE | BODY : mask(cell) ? TISSUE : SEEN);
                 }
         for (auto& o : offsets) o.step = o.i * plane + o.j * nk + o.k;
         for (auto& at : around) {

@@ -348,7 +348,7 @@ empty space within 4 mm or the band radius of lost samples, whichever is greater
 per axis. A uniformly positive clamp needs no row. These extensions never enter contact or
 the stroke limit. Restore replaces the table and republishes FULL to the episode.
 A free body takes the surface over it along: the grid also publishes rows for the samples outside a tissue
-whose nearest cell of that tissue, within 4 mm, is a free body's (−127 there, 127 elsewhere). They are derived from the
+whose nearest retained cell of that tissue, within 4 mm, is a free body's (−127 there, 127 elsewhere). They are derived from the
 owners when a body comes free, not archived, and stay open until a restore. Reopening a saved state derives them
 again for the bodies it holds, not for a piece already taken out.
 
