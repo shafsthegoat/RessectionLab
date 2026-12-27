@@ -75,11 +75,13 @@ function vesselText({vessels, forceN, together}: Touch, stop: boolean): string |
   return `${vessels} ${together ? 'may be loaded' : 'loaded'} · tolerance UNKNOWN`;
 }
 
-/** What the card redraws at once for, apart from the force numbers it renews a few times a second: what is named at each tip and shaft,
- * whether the stiff things' force is unknown or carries a load, and whether the hand stands stopped on them. */
-export function touchedKey(slots: Record<string, TouchedHand>): string {
-  return Object.entries(slots).map(([name, h]) => h.stiffForceN === undefined ? '' : [name, h.stopTip, h.stopShaft, h.instrumentTip, h.instrumentShaft,
-    h.stiffForceN === null ? '?' : h.stiffForceN >= PLACED_LOAD_THRESHOLD_N, namesStop(h), placedHere(h)].join(':')).join('|');
+/** Everything the card and the tag can say of each hand's pose, as they would word it: any change of it redraws them at once.
+ * A force is told apart from zero however small it is, and by the thresholds the words turn on. */
+export function wordedKey(slots: Record<string, TouchedHand & {instrument?: string; inserted?: boolean; contact?: boolean; contactLimited?: boolean; reactionN?: number; placedReactionN?: number}>): string {
+  const force = (n: number | null | undefined) => n === undefined ? '' : n === null ? '?' : n === 0 ? '0' : `${newtons(n)}${n >= PLACED_LOAD_THRESHOLD_N ? '!' : ''}`;
+  return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip,
+    force(h.reactionN), force(h.softReactionN), force(h.stopForceN), force(h.placedReactionN), force(h.stiffForceN), namesStop(h),
+    String(h.stopTip), String(h.stopShaft), String(h.instrumentTip), String(h.instrumentShaft)].join(':')).join('|');
 }
 /** What the card and the tag know of a hand. With the tick's fields (`said` is a sentence, or null when nothing is named) nothing the late
  * query found is used. Without them `said` is undefined and `found`, the query's answer, words it as before. */

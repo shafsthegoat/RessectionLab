@@ -484,7 +484,7 @@ test('tissue loaded past what it bears is counted from injuryV1 and told to the 
 });
 
 test('the card and the tag say what each tool touches from the tick: tip and shaft, anatomy and instrument, stop or touch, and the force or that it is unknown',async()=>{
-  const {touchOf,touchText,feltBy,besideTouch,touchDepthText,touchTag,touchedKey,touchingLine}=await import('../src/sandbox-touch.ts');
+  const {touchOf,touchText,feltBy,besideTouch,touchDepthText,touchTag,wordedKey,touchingLine}=await import('../src/sandbox-touch.ts');
   const {handForceText,depthWords,depthCue}=await import('../src/sandbox.ts');
   const layer=(kind,provenance='estimated')=>({kind,provenance}),case_=[layer('skull'),layer('diploe'),layer('dura','assumed'),layer('scalp'),layer('galea'),layer('vein'),layer('artery')];
   const nothing={stiffForceN:0,stopTip:null,stopShaft:null,instrumentTip:null,instrumentShaft:null};
@@ -506,7 +506,7 @@ test('the card and the tag say what each tool touches from the tick: tip and sha
   const blade=patch=>feltBy(tick({stopShaft:'vein',stiffForceN:null,stopForceN:1,instrument:'brain_retractor',...patch}),null,case_).said;
   assert.equal(blade({held:true}),'touching estimated vein against the shaft · force unknown · estimated vein tolerance UNKNOWN','a blade holding where it was placed');
   assert.equal(blade({held:false}),'stopped on estimated vein against the shaft · force unknown · estimated vein loaded · tolerance UNKNOWN','the same blade pushed by the hand');
-  assert.notEqual(touchedKey({left:tick({held:true,instrument:'brain_retractor',stopShaft:'vein'})}),touchedKey({left:tick({stopShaft:'vein'})}));
+  assert.notEqual(wordedKey({left:tick({held:true,instrument:'brain_retractor',stopShaft:'vein'})}),wordedKey({left:tick({stopShaft:'vein'})}));
   // Anatomy and the other instrument are named apart, and one force for two things is theirs together.
   assert.equal(said({stopTip:'dura',instrumentShaft:'otherInstrument',stiffForceN:.4}),'stopped on assumed dura at the tip, the other instrument against the shaft · 0.40 N together');
   assert.equal(said({stopShaft:'vein',instrumentShaft:'placedInstrument',stiffForceN:null}),'touching estimated vein and the holding instrument against the shaft · force unknown · estimated vein tolerance UNKNOWN');
@@ -545,13 +545,16 @@ test('the card and the tag say what each tool touches from the tick: tip and sha
   assert.equal(touchTag(clear,depthWords(clear,gone,after.stiff,after.stopped),after,handForceText(gone,after.on,after.said)).text,'Surface 9.0 mm ahead');
   const limit=depthCue({inserted:true,contact:true,contactLimited:true,aboveMm:null}),turned=tick({contactLimited:true,stopShaft:'bone',stiffForceN:null}),by=feltBy(turned,null,case_);
   assert.equal(touchDepthText(depthWords(limit,turned,by.stiff,by.stopped),by,handForceText(turned,null,by.said)),'touching estimated bone against the shaft · force unknown · held at the contact limit');
-  // Redrawn at once for a change of what is named or of its load's kind, not for the number.
-  const key=patch=>touchedKey({left:tick(patch),right:tick({})});
-  assert.equal(key({stopTip:'bone',stiffForceN:.8}),key({stopTip:'bone',stiffForceN:.9}));
-  for(const other of [{stiffForceN:0},{stopShaft:'vein',stiffForceN:.8},{instrumentTip:'otherInstrument',stiffForceN:.8},{stiffForceN:null}])
+  // Redrawn at once for any change of the words: what is named, a force as written, and a force that is not quite zero.
+  const key=patch=>wordedKey({left:tick(patch),right:tick({})});
+  assert.equal(key({stopTip:'bone',stiffForceN:.801}),key({stopTip:'bone',stiffForceN:.804}),'the same words');
+  for(const other of [{stiffForceN:.9},{stiffForceN:0},{stopShaft:'vein',stiffForceN:.8},{instrumentTip:'otherInstrument',stiffForceN:.8},{stiffForceN:null}])
     assert.notEqual(key({stopTip:'bone',stiffForceN:.8}),key({stopTip:'bone',...other}));
   assert.notEqual(key({stopTip:'bone',stiffForceN:.8}),key({}),'the name leaves with its contact');
-  assert.equal(touchedKey({left:{softReactionN:.1,stopForceN:0}}),'');
+  for(const [from,to] of [[0,.0001],[.0042,.0052]])assert.notEqual(key({stopTip:'bone',stiffForceN:from}),key({stopTip:'bone',stiffForceN:to}));
+  assert.notEqual(key({softReactionN:0}),key({softReactionN:.0002}),'the onset of a soft load');
+  assert.notEqual(key({softReactionN:1.5}),key({softReactionN:7.453125}));
+  assert.notEqual(key({stiffForceN:null,stopShaft:undefined}),key({stiffForceN:null,stopShaft:null}),'a body this view cannot name appears');
 });
 
 test('a vessel under load is said to be loaded with its tolerance UNKNOWN, on the card and on the tag; a touch without load stays a touch',async()=>{

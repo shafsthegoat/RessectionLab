@@ -1,10 +1,12 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {createPortal} from 'react-dom';
+import {createPortal,flushSync} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
 import {depthChipBox,depthChipPosition,depthCue,drawnTip,latchContact,shaftAxis} from './sandbox';
 import type {ContactLatch,DepthCue} from './sandbox';
 import {depthRayBackMm,surfaceAlong} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
+import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
+import {wordedKey} from './sandbox-touch';
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
 
 /** The selected hand's depth cue, about seven times a second: the engine's per-hand contact flags (POSE) and the distance of the
@@ -73,24 +75,51 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
 }
 
 type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean};
-/** What each hand is drawn with in the last frame of this episode (the viewer's own record; redrawn only when it changes). */
-export function useDrawnTools(nativeId:string|undefined){
-  const [tools,setTools]=useState<Record<string,DrawnTool>>({});
+export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>}
+const nothingDrawn:DrawnHands={slots:{},tools:{}};
+/** A held pose waits for its tissue geometry, so the frame record can name one this far back. */
+const posesKept=512;
+/** What the card and the tag say a hand's tool meets and bears is the pose the viewer has drawn it at (the frame record's
+ * `poseRevision`), not the newest accepted one, and changes in the same turn as the frame is submitted. Until the viewer
+ * has drawn a pose of this episode the accepted pose is all there is. `redraw` is called only when the words change. */
+export function useDrawnHands(nativeId:string|undefined,redraw:()=>void):DrawnHands{
+  const held=useRef<{episode?:string;shown:DrawnHands;key:string}>({shown:nothingDrawn,key:''});
   useEffect(()=>{
-    setTools({});
+    // A new episode has named nothing yet.
+    held.current={episode:nativeId,shown:nothingDrawn,key:''};
     if(!nativeId)return;
-    let held='';
+    const poses=new Map<number,Record<string,AcceptedSlotPose>>();
+    let framed=false;
+    const show=(slots:DrawnHands['slots'],tools:DrawnHands['tools'])=>{
+      const key=wordedKey(slots)+JSON.stringify(tools);
+      if(key===held.current.key)return;
+      held.current={episode:nativeId,shown:{slots,tools},key};
+      // Outside the viewer's own call stack, and still before the browser paints the frame.
+      queueMicrotask(()=>flushSync(redraw));
+    };
+    const accepted=(event:Event)=>{
+      const pose=(event as CustomEvent<AcceptedPose>).detail;
+      if(pose.loopId!==nativeId)return;
+      poses.set(pose.quantum,pose.slots);
+      if(poses.size>posesKept)poses.delete(poses.keys().next().value!);
+      if(!framed)show(pose.slots,held.current.shown.tools);
+    };
     const frame=(event:Event)=>{
       const drawn=(event as CustomEvent).detail.engineFrame;
       if(!drawn?.slots||!drawn.poseStateId?.startsWith('episode:'+nativeId+':'))return;
-      const next=Object.fromEntries(Object.entries(drawn.slots as Record<string,DrawnTool>).map(([slot,s])=>[slot,{instrument:s.instrument,visible:s.visible,inView:s.inView}]));
-      const key=JSON.stringify(next);
-      if(key!==held){held=key;setTools(next);}
+      const slots=poses.get(drawn.poseRevision);
+      framed||=!!slots;
+      show(slots??held.current.shown.slots,Object.fromEntries(Object.entries(drawn.slots as Record<string,DrawnTool>)
+        .map(([slot,s])=>[slot,{instrument:s.instrument,visible:s.visible,inView:s.inView}])));
     };
+    document.addEventListener('surgical-accepted-pose',accepted);
     document.addEventListener('anatomy-frame',frame);
-    return ()=>document.removeEventListener('anatomy-frame',frame);
+    return ()=>{
+      document.removeEventListener('surgical-accepted-pose',accepted);
+      document.removeEventListener('anatomy-frame',frame);
+    };
   },[nativeId]);
-  return tools;
+  return held.current.episode===nativeId?held.current.shown:nothingDrawn;
 }
 
 /** A small label beside the selected tip, offset away from the working point (down and to the right, or to the left of a tip near the field's right edge). */
