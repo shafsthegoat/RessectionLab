@@ -59,6 +59,20 @@ ends after the flap attempt. A completed draw and a grip lasting
 through a pull establish neither a continuous opening nor a retained
 reflection. Check the masks in the recording and inspect the frames.
 
+The [native incision test](../../tests/test_physics_cutting.py)
+(`-k "scalp_line or off_plan_scalp"`) reports the tip height and a
+separate count of 1 mm intervals with a new six-neighbour path
+from outside through cut scalp to retained bone. Each path must stay
+in its own interval, within 1 mm on either side of the target.
+This checks the source grid. It cannot establish current deformed
+clearance. A one-voxel unlabelled gap in the intact start separates
+the scalp from bone in 312 columns within 10 mm of the registered
+site. No column there touches directly along the outward axis.
+The 23 contacts on side faces can carry peel load. The dura has
+no face touching bone within 20 mm of the site. Neither layer has
+any bed resistance across a gap. These are segmentation limits of
+assumed layers. Patient attachments remain UNKNOWN.
+
 For a **development start only**, `startAt` equal to `dura` skips
 the preceding work. It requires a field with an existing window and
 two `duraPixels`. Supply a `scissorsPixel` to test closing after the

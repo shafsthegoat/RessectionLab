@@ -124,11 +124,12 @@ def move(world, slot, p, speed=15., q=DOWN, apply=False):
                     'apply': apply})
 
 
-def occupancy(world, shape, lo, hi):
+def occupancy(world, shape, lo, hi, *, rest=False):
     """Retained sub-samples of the cell box [lo, hi) as a boolean array (4 per cell per axis, voxel axes i, j, k)."""
     i, j, k = np.meshgrid(*(np.arange(a, b) for a, b in zip(lo, hi)), indexing='ij')
     cells = ((i * shape[1] + j) * shape[2] + k).ravel()
-    masks = np.asarray(world.grid.mask(cells), np.uint64).reshape(i.shape)
+    read = world.grid.rest_mask if rest else world.grid.mask
+    masks = np.asarray(read(cells), np.uint64).reshape(i.shape)
     bits = ((masks[..., None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1)).astype(bool)
     n = i.shape
     bits = bits.reshape(*n, 4, 4, 4)                    # (ci, cj, ck, a, b, c)
@@ -1042,6 +1043,73 @@ def _line_profile(scene, engine, centre, outward):
     return top, bone
 
 
+def _crossed_slab(rest, live, scalp, bone, outside, slab):
+    """A six-connected NEW path, within this slab alone. An original void may lie below the scalp."""
+    from scipy.ndimage import binary_dilation, label
+
+    near = binary_dilation(bone & live & slab)
+
+    def paths(solid):
+        cc, n = label(slab & ~solid)
+        above = np.bincount(cc[outside], minlength=n + 1) > 0
+        below = np.bincount(cc[near], minlength=n + 1) > 0
+        return cc, (above & below & (np.arange(n + 1) > 0))
+
+    if paths(rest)[1].any():
+        return False
+    cc, through = paths(live)
+    return bool(through[cc[rest & ~live & scalp]].any())
+
+
+def _scalp_line(scene, world, labels, start, tangent, outward, length, low, high):
+    """One independent 1 mm interval at a time, 1 mm each side. A necessary rest-grid check.
+    Does not prove an open deformed lumen, a freed flap or what a tool can enter."""
+    affine = np.asarray(scene.affine)
+    shape = np.asarray(scene.labels).shape
+    across = np.cross(outward, tangent)
+    across /= np.linalg.norm(across)
+    normal = np.cross(tangent, across)
+    bounds = [start + x * tangent + y * across + z * normal
+              for x in (0., length) for y in (-1., 1.) for z in (low, high)]
+    voxel = np.c_[bounds, np.ones(8)] @ np.linalg.inv(affine).T
+    lo = np.floor(voxel[:, :3].min(axis=0)).astype(int) - 1
+    hi = np.ceil(voxel[:, :3].max(axis=0)).astype(int) + 2
+    assert (lo >= 0).all() and (hi <= shape).all()
+    box = np.asarray(scene.labels)[tuple(slice(a, b) for a, b in zip(lo, hi))]
+
+    def layer(name):
+        out = np.isin(box, [i for i, cls in labels.items() if cls == name])
+        for k in range(3):
+            out = np.repeat(out, 4, axis=k)
+        return out
+
+    def project(axis):
+        coef = affine[:3, :3].T @ axis
+        ijk = np.ogrid[tuple(slice(s * 4) for s in box.shape)]
+        return (affine[:3, 3] - start) @ axis + sum((g / 4 + a - .375) * z for g, a, z in zip(ijk, lo, coef))
+
+    x, y, z = map(project, (tangent, across, normal))
+    rest = occupancy(world, shape, lo, hi, rest=True)
+    live = occupancy(world, shape, lo, hi)
+    scalp, bone = layer('scalp'), layer('bone')
+    region = (x >= 0.) & (x < length) & (np.abs(y) <= 1.) & (z >= low) & (z <= high)
+    outside = z > high - 1.
+    assert not np.any(region & outside & rest)
+    return [_crossed_slab(rest, live, scalp, bone, outside, region & (x >= i) & (x < i + 1))
+            for i in range(int(length))]
+
+
+def test_scalp_line_detects_a_gap_below_the_layer_and_rejects_a_side_path():
+    x, y, z = np.indices((8, 4, 12))
+    scalp, bone = (z >= 5) & (z < 9), z < 2
+    rest = scalp | bone
+    live = rest & ~((x == 3) & (y == 2) & scalp)
+    assert _crossed_slab(rest, live, scalp, bone, z == 11, x < 4)
+    assert not _crossed_slab(rest, live, scalp, bone, z == 11, x >= 4)
+    assert not _crossed_slab(live, live, scalp, bone, z == 11, x < 4)
+    assert not _crossed_slab(rest, live | (z == 5), scalp, bone, z == 11, x < 4)
+
+
 def _incision_passes(gc, angle, *, max_passes=8, alpha=45., press=4.):
     """Repeated passes of the scalpel (its point bevel at ``alpha`` degrees, belly leading) along one off-plan line on
     the intact start, each pressed and drawn 10 mm through goals with the instrument's own coupling: per pass the tip's
@@ -1104,7 +1172,8 @@ def _incision_passes(gc, angle, *, max_passes=8, alpha=45., press=4.):
     pub = native.Publication()
     world.publish(pub, 1, True)
     walls = {f['name']: len(f['keys']) for f in pub.take()}.get('materialBoundaryV1', 0)
-    return dict(top=top, bone=bone, rows=rows, walls=walls, times=times)
+    crossed = _scalp_line(scene, world, labels, start, t, outward, 10., bone - 4., top + 5.)
+    return dict(top=top, bone=bone, rows=rows, walls=walls, times=times, crossed=crossed)
 
 
 @pytest.mark.parametrize('gc', SCALP_TEARING)
@@ -1123,6 +1192,7 @@ def test_intact_start_off_plan_scalp_incisions_pass_by_pass(gc, angle):
     print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg: passes to bone {len(r["rows"]) if reached else "not in "}'
           f'{"" if reached else str(len(r["rows"]))}; wall rows {r["walls"]}; tick p50 {np.median(a):.2f} p95 '
           f'{np.percentile(a, 95):.2f} ms; load {os.getloadavg()[0]:.2f}')
+    print(f'Local paths from outside to bone in 1 mm intervals: {sum(r["crossed"])}/10 {r["crossed"]}')
     assert 'bone' not in r['rows'][-1][3]
     depths = [lowest for _, lowest, _, _ in r['rows']]
     assert all(b <= a + .05 for a, b in zip(depths, depths[1:]))   # no pass ends shallower than the last
