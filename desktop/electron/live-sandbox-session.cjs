@@ -55,8 +55,8 @@ async function sandboxSession(ctx) {
   const cases = Number(argument('--cases') ?? 0), twoHand = process.argv.includes('--two-hand') || cases > 0, activeS = Number(argument('--active-seconds') ?? durationS);
   if (process.argv.includes('--cases') && !(Number.isInteger(cases) && cases > 0 && activeS > 0)) throw Error('--cases N takes N of 1 or more and --active-seconds S');
   if (twoHand && (ctx.mixed || ctx.steps || ctx.resetCycles > 0 || retractor || target)) throw Error('--two-hand and --cases run their own programme: not with --mixed-session, --steps, --reset-cycles or --retractor');
-  // An operator's reading of a tool is the drawn one.
-  const eyes = operation || twoHand;
+  // An operator's reading of a tool is the drawn one: in the operation, the two-hand rounds and the opening (--steps o).
+  const eyes = operation || twoHand || !!stepFilter?.includes('o');
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
