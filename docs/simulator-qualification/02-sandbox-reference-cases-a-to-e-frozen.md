@@ -420,8 +420,9 @@ the way round in a 3 mm plate that continues beyond the scene comes free as one 
 revision 1 the same cut leaves the disc in place. The cheaper option offered for the fragments in a burr hole (a free
 soft piece smaller than one Hex8 element becomes debris) was not adopted. On PTNT_9458 one element is one cell (64
 samples), which the existing debris threshold already clears, and the flecks that stopped the craniotome are 1–5 cells.
-The other option (a tool pushing a body of negligible mass) needs a declared revision of the tool–body admittance in
-`rigid.cpp` and is not done.
+The current rigid solver can push an unbacked piece. In `test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one`
+the guard moves a 1 or 5 mm³ piece 4.41 mm in zero gravity. Against a rigid backing the same stroke stops at
+contact (x = 9.41 mm). A piece wedged in a real hole may still block the tool.
 
 **Rigid cup purchase (opt-in).** Set `RESECTIONLAB_NATIVE_CUP_SEAT=2` before building the Sandbox scene.
 `physics_world._instrument_input` records `cupSeatRevision=2` on tools with two gripping cups. A scene without it
@@ -434,6 +435,19 @@ offers no opposed purchase. The hand keeps the seated centre distance while the 
 The friction, clamp and tolerance are research assumptions. There is no measured cup force for this tool.
 Run `python -m pytest tests/test_physics_bone.py -k opposed_cups` with the native build. The 2 mm coupon seats
 two 0.54 mm tips at 3.08 mm, misses when off centre and keeps its opening after restore.
+
+**Opening and pickup checks.** Run `python -m pytest -s tests/test_physics_bone.py -k "tray_opens or router_foot or guard_enters"`.
+The [plate test](../../tests/test_physics_bone.py) starts with a 4 mm solid table and 2 mm clearance underneath.
+It drills two shallow seats 6 mm apart, drills four through holes and joins them with the long router, post trailing.
+The 36 × 30 mm outline stays attached with the final bridge present. Closing the kerf frees one 7.44 g body.
+The flat-top attempt fails. The holder's tips enter the two seats at 6 mm opening, close on the ridge between them,
+carry the weight (0.073 N), move the piece 45 mm sideways clear of the opening and release it onto the table.
+The test checks the resting height and sleep after the holder leaves. The carried path has clearance throughout.
+
+The two PTNT_9458 checks require the local intact start. A development edit removes only overlying skin and
+subcutaneous tissue. The drill and unpowered guard enter from air with automatic soft regions. The trial measures
+55 powered side-feed ticks and reports removal by label, including underlying tissue. Entry and some bone removal
+are the assertions here. They establish neither protection of the tissue underneath nor a complete patient opening.
 
 **E, fluid.** Conservation is exact but cannot qualify bleeding. Pressure-flow and
 suction are analytic references; a measured Frazier flow-versus-vacuum curve, cortical

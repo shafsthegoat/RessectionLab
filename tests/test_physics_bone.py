@@ -781,6 +781,203 @@ def test_a_flap_cut_all_the_way_round_is_free_however_wide_it_is():
     assert w.attach.parameters['supportRevision'] == 2
 
 
+@pytest.mark.parametrize('x,y,floor', [(72, 100, 99.8), (68, 80, 100.8)])
+def test_guard_enters_a_drilled_hole_from_air_on_the_intact_start(x, y, floor):
+    """Development exposure only. Keep the automatic soft region, the hole floor and every released fragment."""
+    import test_physics_contact as tc
+
+    engine, scene = tc._start('intact')
+    w = tc._world(engine, scene)
+    labels = engine.scene.labels
+    affine = np.asarray(engine.scene.affine)
+    frame = affine[:3, :3]
+    # Only skin and subcutaneous tissue above bone in the source grid, before the first tick.
+    i, j, k = np.ogrid[tuple(slice(n) for n in labels.shape)]
+    top = np.max(k*np.isin(labels, [4, 5]), axis=2)
+    expose = np.isin(labels, [1, 2]) & (abs(i-x) <= 8) & (abs(j-y) <= 8) & (k > top[..., None])
+    ids = np.flatnonzero(expose)
+    w.grid.clear_cells(ids, np.full(ids.size, 2**64 - 1, np.uint64))
+    w.tick()
+    origin = affine[:3, 3] + frame @ [x, y, floor]
+    air = origin + (114.-floor)*frame[:, 2]
+
+    def goal(kind, **kw):
+        w.set_goal(dict(kind=kind, slot='right', **kw))
+        w.tick()
+
+    def bring(tool, sign):
+        goal('exchange', instrument=tool)
+        u, v = sign*frame[:, 0], -frame[:, 2]
+        q = Rotation.from_matrix(np.column_stack((u, np.cross(v, u), v))).as_quat()
+        goal('place', pose=cut.pose(air, q))
+        assert math.dist(w.contact.hand('right')['position'], air) < .01
+
+    def feed(phase, velocity, n, reached=None):
+        cut.steer(w, 'right', frame @ velocity)
+        times = []
+        for _ in range(n):
+            _, ms = w.tick_timed()
+            times.append(ms['tickMs'])
+            hand = w.contact.hand('right')
+            assert hand['movedMm'] < 1.   # bounded travel at 40 Hz, including the first reaction
+            p = frame.T @ (hand['position'] - origin)
+            if reached and reached(p):
+                break
+        print(phase, p, 'ticks', len(times), 'ms', np.percentile(times, [50, 95, 100]))
+        assert not reached or reached(p)
+        return p
+
+    bring('cranial_drill', 1.)
+    goal('activate')
+    feed('drill', [0., 0., -4.], 200, lambda p: p[2] <= 0.)
+    goal('deactivate')
+    feed('withdraw', [0., 0., 10.], 80, lambda p: p[2] >= 114.-floor)
+    drilled = w.cutting.ledger()['removedByLabel'][4]
+    assert drilled > 0
+    bring('craniotome', -1.)
+    feed('entry', [0., 0., -5.], 140, lambda p: p[2] <= 0.)
+    goal('activate')
+    end = feed('side feed', [5., 0., 0.], 55)
+    print('removed', w.cutting.ledger()['removedByLabel'], 'pieces', w.attach.detachments())
+    assert end[0] > 1. and w.cutting.ledger()['removedByLabel'][4] > drilled
+
+
+@pytest.mark.parametrize('volume', [1, 5])
+def test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one(volume):
+    """Isolate the guard's contact with a 1 or 5 mm³ piece in zero gravity. No anatomical edits or disposal."""
+    from test_physics_grasp import device
+    from test_physics_gravity import MATERIAL
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+
+    labels = np.zeros((20, 20, 16), np.uint16)
+    labels[8, 10-volume//2:11+volume//2, 8] = 1
+    regions = [dict(id=1, material='soft_tissue', densityKgPerM3=1000.)]
+    tool = device('craniotome', toolShape=pw.tool_shape_input(PROFILE_INDEX['craniotome_router']))
+    scene = native.Scene(labels, np.eye(4), regions, [tool], MATERIAL, None, [0., 0., 0.])
+    for backed in (False, True):
+        w = native.World(scene, cut.hands(right=('craniotome', [11., 10., 8.7])))
+        w.rigid.make_body_from_cells(7, np.flatnonzero(labels).tolist(), {1: 1000.})
+        if backed:
+            w.rigid.plane(8, [7.5, 10., 8.], [1., 0., 0.])
+        w.tick()
+        cut.move(w, 'right', [7., 10., 8.7], speed=5.)
+        for _ in range(48):
+            w.tick()
+        x = w.contact.hand('right')['position'][0]
+        piece = w.rigid.state(7)
+        print('guard', volume, backed, x, piece['position'])
+        assert piece['mass'] == pytest.approx(volume*1.e-6)
+        if backed:
+            assert x >= 8.5 + .55 + .36 - .001
+        else:
+            assert x == pytest.approx(7., abs=.01)
+            assert piece['position'][0] < 7.
+
+
+def test_tray_opens_and_moves_a_plate(monkeypatch):
+    """RAS mm, no start edits. A 4 mm table over a rigid bed with 2 mm of free space for the guard.
+    Two shallow drill seats leave a ridge the cups can straddle. Four separate through holes take the router."""
+    from test_physics_grasp import device
+    from test_physics_gravity import MATERIAL
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', '2')
+    tools = [device(name) for name in ('cranial_drill', 'craniotome', 'bone_flap_holder')]
+    tools[1]['toolShape'] = pw.tool_shape_input(PROFILE_INDEX['craniotome_router'])
+    labels = np.zeros((104, 64, 22), np.uint16)
+    labels[:, :, 7:11] = 1
+    labels[:, :, 3:5] = 2
+    regions = [dict(id=1, material='bone', densityKgPerM3=1920., **cut.params('bone')),
+               dict(id=2, material='support')]
+    scene = native.Scene(labels, np.eye(4), regions, tools, MATERIAL, None, [0., 0., -9.80665])
+    w = native.World(scene)
+    times = {}
+
+    def tick(phase):
+        result, ms = w.tick_timed()
+        times.setdefault(phase, []).append(ms['tickMs'])
+        return result
+
+    def goal(kind, **kw):
+        w.set_goal(dict(kind=kind, slot='right', **kw))
+        return tick(kind)
+
+    def select(name, xy, q=cut.DOWN, **params):
+        if w.hands()[1]['inserted']:
+            goal('withdraw', distanceMm=.75, speedMmPerSecond=15.)
+            for _ in range(2):
+                tick('withdraw')
+            assert not w.hands()[1]['inserted']
+        goal('exchange', instrument=name)
+        goal('place', pose=cut.pose([*xy, 16.], q), parameters=params)
+
+    def move(phase, xy, z, q=cut.DOWN, speed=10.):
+        p = [*xy, z]
+        cut.move(w, 'right', p, speed=speed, q=q)
+        for i in range(480):
+            tick(phase)
+            if math.dist(w.contact.hand('right')['position'], p) < .04:
+                return
+        pytest.fail(f'{phase} to {p}: {w.contact.hand("right")}, {w.cutting.hand("right")}')
+
+    def flaps():
+        return [d for d in w.attach.detachments() if d['cells'] > 100]
+
+    holes = [(12, 15), (48, 15), (48, 45), (12, 45)]
+    for xy in [(27, 30), (33, 30), *holes]:
+        select('cranial_drill', xy)
+        goal('activate')
+        move('drill', xy, 6.75 if xy in holes else 10., speed=4.)
+        goal('deactivate')
+        move('withdraw', xy, 16.)
+    for i, (a, b) in enumerate(zip(holes, holes[1:] + holes[:1])):
+        q = (Rotation.from_euler('Z', 180 + 90*i, degrees=True) * Rotation.from_quat(cut.DOWN)).as_quat()
+        select('craniotome', a, q)
+        move('entry', a, 6.75, q)
+        goal('activate')
+        if i == 3:
+            move('kerf', (12, 20), 6.75, q)
+        assert not flaps()
+        move('kerf', b, 6.75, q)
+        goal('deactivate')
+        move('withdraw', b, 16., q)
+    flap, = flaps()
+    body = flap['body']
+    print('free', flap, flush=True)
+    assert flap['massKg'] == pytest.approx((flap['samples'] - flap['debris']) * 1920.e-9 / 64)
+    rest = np.array(w.rigid.state(body)['position'])
+    checkpoint = w.snapshot()
+    select('bone_flap_holder', (30, 22), jawOpeningMm=6.)
+    move('flat', (30, 22), rest[2]+2.7)
+    goal('grasp', pose=cut.pose([30, 22, rest[2]-1.3]), speedMmPerSecond=2., parameters={'jawOpeningMm': 0.})
+    for _ in range(24):
+        tick('flat')
+    print('flat', w.grasp.hand('right'), flush=True)
+    assert not w.grasp.hand('right')['holding']
+    w.restore(checkpoint)
+    select('bone_flap_holder', rest[:2], jawOpeningMm=6.)
+    move('seat', rest[:2], rest[2]+1.4)
+    goal('grasp', pose=cut.pose([*rest[:2], rest[2]-2.6]), speedMmPerSecond=2., parameters={'jawOpeningMm': 0.})
+    grip = w.grasp.hand('right')
+    print('seat', grip, flush=True)
+    assert grip['body'] == body
+    assert grip['reactionN'][2] == pytest.approx(-9.80665*flap['massKg'])
+    assert 1.08 < w.hands()[1]['jawOpeningMm'] < 6.
+    move('lift', rest[:2], 20.)
+    assert w.rigid.state(body)['position'][2] > rest[2] + 8.
+    move('carry', (75, 30), 20.)
+    move('lower', (75, 30), 14.)
+    goal('release')
+    move('withdraw', (75, 30), 20.)
+    for _ in range(8):
+        tick('settle')
+    parked = w.rigid.state(body)
+    print('parked', parked['position'], 'asleep', parked['asleep'],
+          {k: np.round(np.percentile(t, [50, 95, 100]), 3) for k, t in times.items()})
+    assert not w.grasp.hand('right')['holding'] and parked['asleep']
+    np.testing.assert_allclose(parked['position'], [75., 30., 12.5], atol=.2)
+
+
 def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch):
     """Two parallel faces 2 mm apart. The reported aperture is tip centre distance (two 0.54 mm radii)."""
     from test_physics_grasp import device
