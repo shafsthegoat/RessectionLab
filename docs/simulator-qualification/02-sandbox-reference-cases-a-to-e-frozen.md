@@ -445,6 +445,14 @@ Use `python -m pytest tests/test_physics_bone.py -k "breakthrough or side_edge o
 the spring, two-layer sweep and guard pressure controls. Both the recovery speed and the extent of the
 sharpened surface require independent validation before changing defaults.
 
+**Rotary unloading (opt-in).** Set `RESECTIONLAB_NATIVE_ROTARY_UNLOAD=2` to record
+`rotaryUnloadRevision=2` on the rotary instruments. The powered front can hold the tool behind the
+hand command even when its previous contact is already gone. As power is removed the remaining
+deflection can then unwind in one tick. Revision 2 applies the same hand recovery bound in that gap
+as on a stiff obstacle. In air the unloaded spring drops its remaining offset. The held command,
+the blade and the detached body keep their ordinary contact rules. See the `power_off` test in
+[test_physics_bone.py](../../tests/test_physics_bone.py). Passive recovery is an assumed speed.
+
 **Support across a partial cut (opt-in).** `RESECTIONLAB_NATIVE_SUPPORT=3` selects `supportRevision=3` in the
 episode's initial attach snapshot. Direct native tests use `world.attach.set_parameters({'supportRevision': 3})`.
 Revision 2 can stop a search at the support limit with part of a connected component still unexplored. Its

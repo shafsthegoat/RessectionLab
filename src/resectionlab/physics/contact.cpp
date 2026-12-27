@@ -1828,7 +1828,10 @@ void Contact::after_hands(World& world, double dt) {
         if (unloadOnly_) {
             // Archive 8. Only limit the return of a spring deflected by an
             // obstacle. The ordinary tissue admittance keeps its own response.
-            if (!edge && c.contact && (c.stiff || c.tool || holding)) {
+            // A powered front can leave spring travel in air after separation.
+            // Power-off removes the front constraint, not the stored deflection.
+            const bool coast = number(scene_->instrument(h.instrument)->numbers,"rotaryUnloadRevision",1.) == 2.;
+            if (!edge && ((c.contact && (c.stiff || c.tool || holding)) || (coast && any_nonzero(c.offset)))) {
                 const double step = norm(command.position - (from.position + c.offset)) + params_.recoveryMmPerS*dt;
                 const Vec3 travel = target.position - from.position;
                 if (dot(travel,c.offset) > 0. && norm(travel) > step) {

@@ -201,6 +201,8 @@ def _instrument_input(engine, name, tool):
                 entry.update({key: value for key, (value, _) in drive.items()})
                 if os.environ.get('RESECTIONLAB_NATIVE_ROTARY') == '3':
                     entry['rotaryRevision'] = 3
+                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD') == '2':
+                    entry['rotaryUnloadRevision'] = 2
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
