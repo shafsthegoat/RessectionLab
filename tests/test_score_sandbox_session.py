@@ -46,18 +46,18 @@ class World:
     soft = contact = grasp = None
 
     def __init__(self, labels):
-        self.grid, self.held, self.tools, self.poses = Grid(labels), 0, [], {}
+        self.grid, self.held, self.material, self.tools, self.poses = Grid(labels), 0, '', [], {}
         self.rigid = SimpleNamespace(state=lambda b: self.poses[b])
 
     def hands(self):
-        return [dict(slot=slot, inserted=True, instrument=name, position=p, quaternion=q, jawOpeningMm=0., heldBody=self.held) for slot, name, p, q in self.tools]
+        return [dict(slot=slot, inserted=True, instrument=name, position=p, quaternion=q, jawOpeningMm=0., heldBody=self.held, heldMaterial=self.material) for slot, name, p, q in self.tools]
 
 
 def build(labels, targets):
     """Anatomy, world of a small 1 mm identity grid; a target is ``{name: (point, cells)}`` of whole cells."""
     regions = [{'id': k, 'name': v, 'densityKgPerM3': 1000.} for k, v in NAMES.items()]
     case = {'targets': {n: {'rasMm': p, 'cells': {str(np.ravel_multi_index(c, labels.shape)): hex(int(FULL)) for c in cells}} for n, (p, cells) in targets.items()}}
-    return S.Anatomy((labels, np.eye(4), regions, [CUSA, {'id': S.BLADE, 'toolShape': {'parts': [{'a0': [0, 0, -20], 'a1': [0, 0, 0], 'b0': [0, 0, 0], 'b1': [0, 0, 0], 'radius': 1.}]}}], {}, None), case), World(labels)
+    return S.Anatomy((labels, np.eye(4), regions, [CUSA, {'id': S.BLADE, 'toolShape': {'parts': [{'a0': [0, 0, -20], 'a1': [0, 0, 0], 'b0': [0, 0, 0], 'b1': [0, 0, 0], 'radius': 1.}]}}], {}, {'regions': [{'name': 'brain', 'labels': [7, 12]}]}), case), World(labels)
 
 
 def head():
@@ -80,19 +80,19 @@ def test_a_target_is_seen_only_through_a_hole_and_each_lattice_counts_its_face()
     labels = head()
     a, w = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
     m = a.targets['M']
-    covered = S.visibility(S.State(w, a, {}), m, view(m), 3., [])
+    covered = S.visibility(S.State(w, a, {}), m, view(m), 3., S.Ledger())
     assert covered['visibleSamples'] == 0 and covered['firstInDisk'] == {'Bone': 1.}
     for k in (15, 14, 12, 11):
         w.grid.now[cell(labels, 10, 10, k)] = 0
-    seen = S.visibility(S.State(w, a, {}), m, view(m), 3., [])
+    seen = S.visibility(S.State(w, a, {}), m, view(m), 3., S.Ledger())
     assert seen['visibleSamples'] == 16 and seen['range']['visibleSamples'] == [16, 16] and seen['visibleFraction'] == 16 / 64
     assert seen['exposedMm2'] == pytest.approx(1., abs=.14)      # one 1 mm face; the lattices disagree by their own pitch
     for sub in range(64):       # half of the cell over it back: half of the face
         if S.SUB[sub, 0] < 2:
             w.grid.now[cell(labels, 10, 10, 11)] |= S.BITS[sub]
-    assert S.visibility(S.State(w, a, {}), m, view(m), 3., [])['visibleSamples'] == 8
+    assert S.visibility(S.State(w, a, {}), m, view(m), 3., S.Ledger())['visibleSamples'] == 8
     w.tools = [('right', 'cusa', [10., 10., 13.], DOWN)]
-    hidden = S.visibility(S.State(w, a, {}), m, view(m), 3., [])
+    hidden = S.visibility(S.State(w, a, {}), m, view(m), 3., S.Ledger())
     assert hidden['visibleSamples'] == 0 and hidden['firstInDisk']['cusa'] == pytest.approx(1 / 9, abs=.01)
 
 
@@ -163,16 +163,24 @@ def test_a_ray_meets_a_tool_at_the_same_place_whatever_its_length():
     assert seen == [False, True, True, False, False]
 
 
-def test_every_original_sample_is_in_one_class_and_the_classes_add_up():
+def both(a, w, bodies, ledger=None, tick=9):
+    """The classes of target M and of the whole of label 12, which are the same samples in these small heads."""
+    state = S.State(w, a, bodies, tick=tick)
+    session = SimpleNamespace(a=a, ledger=ledger or S.Ledger())
+    near, whole = S.material(session, state, a.targets['M']), S.whole_lesion(session, state)
+    assert near['samples'] == whole['samples'] and near['balance'] == whole['balance'] == (sum(near['samples'].values()) == near['original'] and not any(near['recount'].values()))
+    return {k: v for k, v in near['samples'].items() if v}, near
+
+
+def test_every_original_sample_is_in_one_class_and_both_scales_add_up():
     labels = np.zeros((40, 40, 40), np.uint16)
     labels[4:36, 4:36, 4:20] = 7
     targets = [(20, 20, k) for k in (10, 12, 14, 16, 18)]
     for c in targets:
         labels[c] = 12
     a, w = build(labels, {'M': ([20., 20., 14.], targets)})
-    m = a.targets['M']
     g = w.grid
-    assert S.State(w, a, {}).target_classes(m, [])[0].tolist() == [0] * 320
+    assert both(a, w, {})[0] == {'attachedInside': 320}
     ring = [(i, j, 14) for i in (19, 20, 21) for j in (19, 20, 21) if (i, j) != (20, 20)] + [(20, 20, 13), (20, 20, 15)]
     for c in ring:      # cell 14 floats free of everything, though the engine has not freed it yet
         g.now[cell(labels, *c)] = 0
@@ -181,15 +189,65 @@ def test_every_original_sample_is_in_one_class_and_the_classes_add_up():
         w.poses[b] = dict(position=[20., 20., z], quaternion=[0, 0, 0, 1.])
     w.held, w.tools = 103, [('right', 'cusa', [20., 20., 60.], DOWN)]
     g.now[cell(labels, 20, 20, 10)] = 0
-    order = {int(k): i for i, k in enumerate(m.key)}
-    fates = [(order[cell(labels, 20, 20, 10) * 64 + s], 5, 'aspiratedOut' if s < 60 else 'unresolved', 'x', None) for s in range(64)]
+    gone = [(5, cell(labels, 20, 20, 10) * 64 + s, 'aspiratedOut' if s < 60 else 'unresolved', 'x' if s < 60 else 'y') for s in range(64)]
     bodies = {b: {'restCentre': [20., 20., k]} for b, k in ((101, 12), (102, 16), (103, 18))}
-    state = S.State(w, a, bodies, tick=9)
-    session = SimpleNamespace(trace=SimpleNamespace(fates={'M': fates}))
-    got = S.material(session, state, m)
-    assert got['samples'] == dict(attachedInside=0, looseInside=128, deliveredOutside=64, aspiratedOut=60, inTransit=64, unresolved=4)
-    assert got['balance'] and got['unresolvedCauses'] == {'x': 4} and got['residual']['samples'] == 128
-    assert not S.material(SimpleNamespace(trace=SimpleNamespace(fates={'M': fates[1:]})), state, m)['balance']
+    got, m = both(a, w, bodies, S.Ledger(gone, {102: (7, True)}))
+    assert got == dict(looseInside=128, deliveredOutside=64, aspiratedOut=60, inTransit=64, unresolved=4)
+    assert m['balance'] and m['unresolvedCauses'] == {'y': 4} and m['residual']['inside']['samples'] == 128 and m['residual']['inTransit']['samples'] == 64
+    assert not both(a, w, bodies, S.Ledger(gone[1:], {102: (7, True)}))[1]['balance']                        # one was never booked
+    twice = both(a, w, bodies, S.Ledger([gone[1], *gone[1:]], {102: (7, True)}))[1]
+    assert twice['recount'] == dict(bookedTwice=1, goneButNotBooked=1, bookedButStillThere=0) and not twice['balance']      # the totals alone agree
+    assert not both(a, w, bodies, S.Ledger([*gone, (6, cell(labels, 20, 20, 12) * 64, 'aspiratedOut', 'x')], {102: (7, True)}))[1]['balance']
+
+
+def island():
+    """The auditor's block: one tumour cell in the top of the tissue, cut free on every side."""
+    labels = np.zeros((14, 14, 14), np.uint16)
+    labels[2:12, 2:12, 1:8] = 7
+    labels[7, 7, 7] = 12
+    a, w = build(labels, {'M': ([7., 7., 7.], [(7, 7, 7)])})
+    for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, -1)):
+        w.grid.now[cell(labels, *np.add([7, 7, 7], d))] = 0
+    return labels, a, w
+
+
+def test_a_soft_piece_no_body_owns_is_loose_at_both_scales_and_in_transit_when_gripped():
+    labels, a, w = island()
+    assert both(a, w, {})[0] == {'looseInside': 64}
+    only = np.flatnonzero(labels.ravel() == 7)
+    w.grid.now[only] = 0        # the largest piece left is still not the mass it was part of
+    assert both(a, w, {})[0] == {'looseInside': 64}
+    w.tools = [('right', 'cusa', [7., 7., 7.6], DOWN)]
+    assert both(a, w, {})[0] == {'looseInside': 64}
+    w.material = 'Tumour rim'
+    assert both(a, w, {})[0] == {'inTransit': 64}
+    labels[1, 1, 12] = 12       # a fleck that was imaged apart is not a piece that came apart
+    a, w = build(labels, {'M': ([7., 7., 7.], [(7, 7, 7), (1, 1, 12)])})
+    assert both(a, w, {})[0] == {'attachedInside': 128}
+
+
+@pytest.mark.parametrize('z, held, let_go, want', [
+    (7.5, 9, None, 'inTransit'), (10., 9, None, 'inTransit'), (7., 9, None, 'inTransit'),
+    (10., 0, (5, True), 'deliveredOutside'),
+    (10., 0, None, 'unresolved'),               # outside, but no one saw it let go there
+    (10., 0, (5, False), 'unresolved'),         # let go inside, drifted out
+    (10., 0, (12, True), 'unresolved'),         # let go later than this state
+    (7., 0, (5, True), 'looseInside'),          # fell back in
+    (7.6, 0, (5, True), 'looseInside')])        # partly past the rim is not past it
+def test_a_piece_is_delivered_only_whole_carried_out_let_go_outside_and_still_there(z, held, let_go, want):
+    labels, a, w = island()
+    w.grid.owners[cell(labels, 7, 7, 7)] = 9
+    w.poses[9] = dict(position=[7., 7., z], quaternion=[0, 0, 0, 1.])
+    w.held, w.tools = held, [('right', 'cusa', [7., 7., 7.], DOWN)]
+    assert both(a, w, {9: {'restCentre': [7., 7., 7.]}}, S.Ledger(released={9: let_go} if let_go else {}))[0] == {want: 64}
+
+
+def test_a_piece_without_a_pose_or_past_the_side_of_the_image_is_unresolved():
+    labels, a, w = island()
+    w.grid.owners[cell(labels, 7, 7, 7)] = 9
+    assert both(a, w, {})[0] == {'unresolved': 64}
+    w.poses[9] = dict(position=[30., 7., 7.], quaternion=[0, 0, 0, 1.])
+    assert both(a, w, {9: {'restCentre': [7., 7., 7.]}}, S.Ledger(released={9: (5, True)}))[0] == {'unresolved': 64}
 
 
 def keys(*subs):
@@ -221,7 +279,7 @@ def test_a_sample_is_credited_out_once_by_its_own_identity(events, taken, suctio
 def test_outside_is_above_the_crown_and_not_a_hollow_in_the_head():
     labels = head()
     a, _ = build(labels, {'M': ([10., 10., 10.], [(10, 10, 10)])})
-    assert a.outside(np.array([[10, 10, 13.], [10, 10, 17.], [40, 10, 5.], [10, 10, -3.]])).tolist() == [False, True, True, False]
+    assert a.outside(np.array([[10, 10, 13.], [10, 10, 17.], [40, 10, 5.], [10, 10, -3.]])).tolist() == [0, 1, -1, -1]
 
 
 @pytest.mark.parametrize('a, b, ra, rb, more_a, more_b, want', [
@@ -246,9 +304,9 @@ def ticks_of(n, tools, **columns):
     c.update(columns)
     c.setdefault('command', c['position'])
     trace = S.Trace('.')
-    trace.columns, trace.tools, trace.fates = c, tools, {'M': []}
-    target = SimpleNamespace(name='M', point=np.array([0., 0., 0.]))
-    return SimpleNamespace(trace=trace, a=SimpleNamespace(targets={'M': target})), target
+    trace.columns, trace.tools = c, tools
+    target = SimpleNamespace(name='M', point=np.array([0., 0., 0.]), key=np.arange(4))
+    return SimpleNamespace(trace=trace, ledger=S.Ledger(), a=SimpleNamespace(targets={'M': target})), target
 
 
 def test_a_feed_is_its_own_line_gap_and_stop(monkeypatch):
@@ -289,7 +347,7 @@ def test_room_counts_directions_reached_beside_a_loaded_blade_and_paired_work_ne
     assert held['directions'] == 2 and sum(held['binsYawPitchDeg'].values()) == 90 / 40
     assert S.room(session, m, look, 1, n, False)['directions'] == 0
     assert not S.paired_work(session, m, 1, n)['live']      # nothing of the target was taken
-    session.trace.fates['M'] = [(0, 50, 'aspiratedOut', 'x', None)]
+    session.ledger = S.Ledger([(50, 0, 'aspiratedOut', 'x')])
     assert S.paired_work(session, m, 1, n)['live']
     session.trace.columns['command'] = np.zeros((n, 2, 3))
     assert not S.paired_work(session, m, 1, n)['live']      # a blade that drifts with no input is not paired work

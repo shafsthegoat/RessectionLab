@@ -22,11 +22,12 @@ of its own: the quarter-millimetre samples moved by the published displacement o
 the folded flaps, the declared solids of the tools. No contact, clearance or view code of the engine or the app is used,
 so a disagreement with them shows. Missing evidence is reported as null with the reason, never as zero.
 
-Definitions (mm, RAS+). A sample is 1/64 mm3 of a 1 mm cell. ``attached`` tissue belongs to no loose body and is joined
-through faces to the mass round it (24 mm box); ``loose`` is inside the head and not joined; ``in transit``
-is in a tool's grip; ``delivered`` lies outside the head and is not held; ``aspirated`` was removed by the ultrasonic
-aspirator's own law, which takes no more than its suction carries (the model has no other passage of solid through the
-tube); ``unresolved`` left the grid any other way (an edge, a puncture, a tear, a scrap the engine cleared), cause named.
+Definitions (mm, RAS+). A sample is 1/64 mm3 of a 1 mm cell and keeps its identity (cell, place in the cell) for the whole
+session. ``attached`` tissue belongs to no loose body and is joined through sample faces to the mass it was imaged in
+(``Bonds``); ``loose`` is inside the head and not joined; ``in transit`` is in a tool's grip; ``delivered`` was carried
+wholly outside the head, let go there and is still there; ``aspirated`` was removed by the ultrasonic aspirator's own law and
+passed its suction (the model has no other passage of solid through the tube); ``unresolved`` is everything the record
+does not settle, with the cause: cut away, cleared by the engine, not told apart, outside without an observed release.
 """
 from __future__ import annotations
 
@@ -143,17 +144,16 @@ class Anatomy:
         return np.stack(np.unravel_index(cells, self.shape), 1) @ self.axes.T + self.affine[:3, 3] + self.offsets[subs]
 
     def outside(self, points):
-        """In the air round the head: past the grid, or in unlabelled cells with nothing labelled farther up from them.
-
-        The grid ends inside the head, and unlabelled cells inside the skull are fluid, so joined air alone does not
-        tell the two apart. ``+k`` is the way out of every opening made here (the crown)."""
+        """1 above everything the image holds in the same column (in the air over the skin), 0 not, -1 past the grid's side or
+        under it, where the image cannot tell. ``+k`` is the way out of every opening made here (the crown); joined air
+        alone would not do, since unlabelled cells inside the skull are fluid."""
         if not hasattr(self, 'top'):
             solid = self.labels.reshape(self.shape) > 0
             self.top = np.where(solid.any(2), self.shape[2] - 1 - solid[:, :, ::-1].argmax(2), -1)
         ijk = np.rint(np.asarray(points, float) @ self.inverse[:3, :3].T + self.inverse[:3, 3]).astype(int)
-        side = ((ijk[:, :2] < 0) | (ijk[:, :2] >= np.array(self.shape[:2]))).any(1)
+        side = ((ijk[:, :2] < 0) | (ijk[:, :2] >= np.array(self.shape[:2]))).any(1) | (ijk[:, 2] < 0)
         inside = np.clip(ijk[:, :2], 0, np.array(self.shape[:2]) - 1)
-        return side | (ijk[:, 2] > self.top[inside[:, 0], inside[:, 1]])
+        return np.where(side, -1, ijk[:, 2] > self.top[inside[:, 0], inside[:, 1]])
 
 
 class Target:
@@ -163,7 +163,7 @@ class Target:
         cells = np.array(sorted(int(c) for c in given['cells']), np.int64)
         masks = np.array([int(given['cells'][str(c)], 16) for c in cells], np.uint64)
         row, self.sub = np.nonzero(bits_of(masks))
-        self.name, self.cells, self.row, self.cell = name, cells, row, cells[row]
+        self.name, self.cells, self.masks, self.row, self.cell = name, cells, masks, row, cells[row]
         self.point = np.asarray(given['rasMm'], float)
         self.rest = anatomy.rest(self.cell, self.sub)
         self.key = self.cell * 64 + self.sub
@@ -248,45 +248,247 @@ class State:
         return np.asarray(points, float).reshape(-1, 3), self.a.labels[np.asarray(cells, np.int64)].astype(int)
 
     # what is where ------------------------------------------------------------------------------------------------
-    def target_classes(self, target, fates):
-        """The six classes of a target's original samples, one code per sample, and where the present ones are."""
-        slot = self.slot[target.cell]
-        present = (self.mask[slot] & BITS[target.sub]) != 0
-        code = np.full(len(slot), CLASSES.index('unresolved'))
-        where = np.full((len(slot), 3), np.nan)
-        for i, tick, fate, _cause, _p in fates:
-            if tick <= self.tick and not present[i]:
-                code[i] = CLASSES.index(fate)
-        if present.any():
-            here = np.flatnonzero(present)
-            where[here] = self.posed(slot[here], target.sub[here])
-            owner = self.owner[slot[here]]
-            held = {int(h['heldBody']) for h in self.world.hands() if h.get('heldBody')}
-            joined = self.joined(target)[here]
-            out = self.a.outside(np.nan_to_num(where[here], nan=0.)) & np.isfinite(where[here]).all(1)
-            code[here] = np.where(np.isin(owner, sorted(held)) & (owner > 0), CLASSES.index('inTransit'),
-                                  np.where((owner == 0) & joined, 0, np.where(out, CLASSES.index('deliveredOutside'), 1)))
-        return code, where, present
+    def partition(self, ledger):
+        if getattr(self, 'parted', None) is None or self.parted.ledger is not ledger:
+            self.parted = Partition(self, ledger)
+        return self.parted
 
-    def joined(self, target, half=12):
-        """Which of the target's samples are joined through sample faces to the mass: matter at the edge of a box round
-        it, or the largest piece in the box."""
+
+def popcount(masks):
+    return np.bitwise_count(np.asarray(masks, np.uint64)).astype(np.int64)
+
+
+class Bonds:
+    """Which samples of a soft region are no longer joined to the mass they were part of in the image.
+
+    Joined means through sample faces inside one bond group and no loose body, as the engine's detachment law has it. A
+    sample is attached while its piece keeps more than half of the piece of the image it belongs to (so a fleck that was
+    imaged apart is attached to itself), holds over 2^20 samples or reaches the scene's edge. The matter outside a window
+    round every changed cell is as imaged: its pieces are found once per window, so one state costs the window only."""
+
+    def __init__(self, anatomy, rest, groups):
+        self.a, self.rest, self.tables, self.window = anatomy, rest, {}, None
+        self.mine = np.isin(anatomy.group, list(groups)) & (rest != 0)
+        self.slots = np.flatnonzero(self.mine)
+        self.base, self.table = self.nodes(rest[self.slots])
+        self.count = int(self.base[-1])
+        self.at = np.full(len(rest), -1, np.int64)
+        self.at[self.slots] = np.arange(len(self.slots))
+        self.edges = self.joints(self.slots, self.slots, self.at, self.base, self.table, self.base, self.table)
+        self.edge_cells = np.searchsorted(self.base, self.edges, 'right') - 1
+        self.size = self.sizes(self.base, self.table)
+        self.piece = self.group(self.count, self.edges)
+        self.piece_size = np.bincount(self.piece, self.size)
+        self.border = ((anatomy.ijk == 0) | (anatomy.ijk == np.array(anatomy.shape) - 1)).any(1)
+
+    def nodes(self, masks):
+        """First node of every cell (one more at the end) and the node of every sample, as an index into a shared table."""
         from scipy.ndimage import label
-        middle = np.rint(target.point @ self.a.inverse[:3, :3].T + self.a.inverse[:3, 3]).astype(int)
-        lo, hi = np.maximum(middle - half, 0), np.minimum(middle + half + 1, self.a.shape)
-        cells = np.ravel_multi_index(np.meshgrid(*[np.arange(l, h) for l, h in zip(lo, hi)], indexing='ij'), self.a.shape)
-        slot = self.slot[cells]
-        mask = np.where((slot >= 0) & (self.owner[slot] == 0), self.mask[slot], np.uint64(0))
-        dense = bits_of(mask.ravel()).reshape(*slot.shape, 4, 4, 4).transpose(0, 3, 1, 4, 2, 5).reshape([4 * n for n in slot.shape])
-        parts, _ = label(dense)
-        edge = np.zeros(parts.max() + 1, bool)
-        for face in (parts[0], parts[-1], parts[:, 0], parts[:, -1], parts[:, :, 0], parts[:, :, -1]):
-            edge[np.unique(face)] = True
-        if parts.max():
-            edge[1 + int(np.bincount(parts.ravel())[1:].argmax())] = True
-        edge[0] = False
-        ijk = (np.stack(np.unravel_index(target.cell, self.a.shape), 1) - lo) * 4 + SUB[target.sub]
-        return edge[parts[tuple(ijk.T)]]
+        kinds, index = np.unique(masks, return_inverse=True)
+        for m in kinds.tolist():
+            if m not in self.tables:
+                parts, n = label(bits_of([m]).reshape(4, 4, 4))
+                self.tables[m] = parts.ravel().astype(np.int8) - 1, n
+        table = np.array([self.tables[m][0] for m in kinds.tolist()], np.int8).reshape(-1, 64)
+        n = np.array([self.tables[m][1] for m in kinds.tolist()], np.int64)
+        return np.r_[0, np.cumsum(n[index])].astype(np.int64), (table, index)
+
+    @staticmethod
+    def sizes(base, table):
+        rows, index = table
+        each = np.array([np.bincount(r[r >= 0], minlength=64)[:64] for r in rows]).reshape(-1, 64)
+        n = np.diff(base)
+        cell = np.repeat(np.arange(len(n)), n)
+        return each[index[cell], np.arange(len(cell)) - base[cell]].astype(np.int64)
+
+    def joints(self, some, there, at, base, table, base2, table2):
+        """Pairs of nodes that share a sample face: inside ``some`` cells, to cells that ``at`` places in the second table."""
+        a, out = self.a, []
+        for axis in range(3):
+            hi, lo = np.flatnonzero(SUB[:, axis] == 3), np.flatnonzero(SUB[:, axis] == 0)
+            for side in ((1,) if some is there else (1, -1)):
+                inside = np.flatnonzero((a.ijk[some, axis] + side >= 0) & (a.ijk[some, axis] + side < a.shape[axis]))
+                other = a.slot[a.cells[some[inside]] + side * a.strides[axis]]
+                ok = other >= 0
+                inside, other = inside[ok], other[ok]
+                ok = (at[other] >= 0) & (a.group[other] == a.group[some[inside]])
+                p, q = inside[ok], at[other[ok]]
+                mine, its = (hi, lo) if side > 0 else (lo, hi)
+                for begin in range(0, len(p), 200000):
+                    i, j = p[begin:begin + 200000], q[begin:begin + 200000]
+                    kinds = table[1][i].astype(np.int64) * len(table2[0]) + table2[1][j]     # few pairs of patterns, many cells
+                    kinds, index = np.unique(kinds, return_inverse=True)
+                    x, y = table[0][kinds // len(table2[0])][:, mine], table2[0][kinds % len(table2[0])][:, its]
+                    pair = np.where((x >= 0) & (y >= 0), x.astype(np.int64) * 64 + y, -1)
+                    pair.sort(1)
+                    pair[:, 1:][pair[:, 1:] == pair[:, :-1]] = -1
+                    each = pair[index] if len(kinds) else pair
+                    row, k = np.nonzero(each >= 0)
+                    out.append(np.stack([base[i[row]] + each[row, k] // 64, base2[j[row]] + each[row, k] % 64], 1))
+        return np.concatenate(out) if out else np.zeros((0, 2), np.int64)
+
+    @staticmethod
+    def group(n, edges):
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+        return connected_components(coo_matrix((np.ones(len(edges), np.int8), (edges[:, 0], edges[:, 1])), (n, n)), directed=False)[1]
+
+    def loose(self, mask, owner):
+        """(slots, bits not joined to the mass, piece number of every sample) for the cells that hold any."""
+        changed = np.flatnonzero(self.mine & ((mask != self.rest) | (owner != 0)))
+        none = np.zeros(0, np.int64), np.zeros(0, np.uint64), np.zeros((0, 64), np.int64)
+        if not len(changed):
+            return none
+        ijk = self.a.ijk[changed]
+        low, high = (ijk.min(0) - 1) // 8 * 8, (ijk.max(0) + 1) // 8 * 8 + 8
+        if self.window is None or (low < self.window[0]).any() or (high > self.window[1]).any():
+            if self.window is not None:
+                low, high = np.minimum(low, self.window[0]), np.maximum(high, self.window[1])
+            self.window = low, high
+            inside = ((self.a.ijk >= low) & (self.a.ijk < high)).all(1)
+            self.near = np.flatnonzero(inside & self.mine)
+            self.far = np.where(inside, -1, self.at)
+            keep = ~inside[self.slots][self.edge_cells].any(1)
+            self.outer = self.group(self.count, self.edges[keep])
+            cell = np.repeat(np.arange(len(self.slots)), np.diff(self.base))
+            beyond = ~inside[self.slots[cell]]
+            n = self.outer.max() + 1
+            self.outer_size = np.bincount(self.outer[beyond], self.size[beyond], n)
+            self.outer_border = np.bincount(self.outer[beyond], self.border[self.slots[cell[beyond]]], n) > 0
+        n = len(self.outer_size)
+        near = np.where(owner[self.near] == 0, mask[self.near], np.uint64(0))
+        some = self.near[near != 0]
+        base, table = self.nodes(near[near != 0])
+        at = np.full(len(mask), -1, np.int64)
+        at[some] = np.arange(len(some))
+        inner = self.joints(some, some, at, base, table, base, table)
+        cross = self.joints(some, None, self.far, base, table, self.base, self.table)
+        piece = self.group(int(base[-1]) + n, np.concatenate([inner, np.stack([cross[:, 0], base[-1] + self.outer[cross[:, 1]]], 1)]))
+        cell = np.repeat(np.arange(len(some)), np.diff(base))
+        size = np.bincount(piece, np.r_[self.sizes(base, table), self.outer_size])
+        border = np.bincount(piece, np.r_[self.border[some[cell]], self.outer_border]) > 0
+        node = np.arange(len(cell)) - base[cell]
+        first = (table[0][table[1][cell]] == node[:, None]).argmax(1)       # a sample of every node, and the imaged piece it was part of
+        row, whole = self.at[some[cell]], np.zeros(len(size))
+        whole[piece[:len(cell)]] = self.piece_size[self.piece[self.base[row] + self.table[0][self.table[1][row], first]]]
+        off = (size > 0) & (whole > 0) & ~border & (size <= whole / 2) & (size <= 1 << 20)
+        kept = table[0][table[1]].astype(np.int64)
+        number = np.where(kept >= 0, piece[base[:-1, None] + kept], -1)
+        gone = (number >= 0) & off[number]
+        bits = (gone * BITS).sum(1, dtype=np.uint64)
+        some, bits, number = some[bits != 0], bits[bits != 0], np.where(gone, number, -1)[bits != 0]
+        return some, bits, number
+
+
+class Partition:
+    """The one answer to where every original sample is, for a target, a whole tissue, a view or a reach.
+
+    What the grid still holds is attached, loose, in transit or delivered by the piece it belongs to, whole pieces only; what
+    left the grid is where the ``Ledger`` puts its identity. A piece counts as delivered when every corner of it was
+    outside the head while it was still held, it was let go there, and all of it is outside now. One that got outside in
+    any other way, has no known pose or left the imaged field at its side is unresolved."""
+
+    def __init__(self, state, ledger):
+        self.s, self.ledger, self.a = state, ledger, state.a
+        a = self.a
+        self.held = {int(h['heldBody']) for h in state.world.hands() if h.get('heldBody')}
+        self.bodies = {int(b): self.piece(int(b)) for b in np.unique(state.owner[(state.owner > 0) & (state.mask != 0)])}
+        if ledger.bonds is None:
+            ledger.bonds = Bonds(a, np.asarray(state.world.grid.rest_mask(a.cells), np.uint64), {int(a.group[a.slot[t.cells[0]]]) for t in a.targets.values()})
+        self.loose_at, self.loose_bits, number = ledger.bonds.loose(state.mask, state.owner)
+        self.soft = np.full((len(self.loose_at), 64), -1, np.int64)      # the class of each loose sample no body owns
+        for piece in np.unique(number[number >= 0]):
+            row, sub_ = np.nonzero(number == piece)
+            self.soft[row, sub_] = self.free(state.posed(self.loose_at[row], sub_))
+        self.row = np.full(len(a.cells), -1, np.int64)
+        self.row[self.loose_at] = np.arange(len(self.loose_at))
+        early = ledger.until(state.tick)
+        self.keys, self.fates, self.causes = ledger.key[early], ledger.fate[early], ledger.cause[early]
+        self.order = np.argsort(self.keys, kind='stable')
+
+    def piece(self, body):
+        if body in self.held:
+            return CLASSES.index('inTransit')
+        if body not in self.s.pose:
+            return CLASSES.index('unresolved')
+        slots = np.flatnonzero((self.s.owner == body) & (self.s.mask != 0))
+        row, sub_ = np.nonzero(bits_of(self.s.mask[slots]))
+        centre, position, turn = self.s.pose[body]
+        where = self.a.outside((corners_at_rest(self.a, slots[row], sub_) - centre) @ turn.T + position)
+        let_go = self.ledger.released.get(body)
+        if (where == 1).all():
+            return CLASSES.index('deliveredOutside' if let_go and let_go[1] and let_go[0] <= self.s.tick else 'unresolved')
+        return CLASSES.index('unresolved' if (where < 0).any() else 'looseInside')
+
+    def free(self, points):
+        """The class of a piece that came apart and was made no body: in a tool's grip, or loose."""
+        for h in self.s.world.hands():
+            if h.get('heldMaterial') and not h.get('heldBody') and h['instrument'] != BLADE:
+                tool = next((t for t in self.s.instruments if t.slot == h['slot']), None)
+                if tool is not None and tool.gap(tool.local(points)).min() <= .35:
+                    return CLASSES.index('inTransit')
+        return CLASSES.index('unresolved' if (self.a.outside(points) != 0).all() else 'looseInside')
+
+    def of(self, keys):
+        """One class per sample and whether the grid still holds it."""
+        s = self.s
+        slot, sub_ = self.a.slot[keys // 64], keys % 64
+        present = (s.mask[slot] & BITS[sub_]) != 0
+        code = np.full(len(keys), CLASSES.index('unresolved'))
+        owner = s.owner[slot]
+        code[present & (owner == 0)] = 0
+        row = self.row[slot]
+        apart = present & (owner == 0) & (row >= 0)
+        apart[apart] = self.soft[row[apart], sub_[apart]] >= 0
+        code[apart] = self.soft[row[apart], sub_[apart]]
+        for b, what in self.bodies.items():
+            code[present & (owner == b)] = what
+        if len(self.keys):
+            at = np.clip(np.searchsorted(self.keys, keys, sorter=self.order), 0, len(self.keys) - 1)
+            hit = self.order[at]
+            gone = ~present & (self.keys[hit] == keys)
+            code[gone] = self.fates[hit[gone]]
+        return code, present
+
+    def label(self, label):
+        """Samples of a whole tissue in each class."""
+        mine = self.a.labels[self.a.cells] == label
+        n = popcount(self.s.mask)
+        out = np.zeros(len(CLASSES), np.int64)
+        out[0] = n[mine & (self.s.owner == 0)].sum()
+        for b, what in self.bodies.items():
+            out[what] += n[mine & (self.s.owner == b)].sum()
+        soft = self.soft[mine[self.loose_at]]
+        out += np.bincount(soft[soft >= 0], minlength=len(CLASSES))
+        out[0] -= (soft >= 0).sum()
+        _, once = np.unique(self.keys, return_index=True)
+        once = once[(self.s.mask[self.a.slot[self.keys[once] // 64]] & BITS[self.keys[once] % 64]) == 0]
+        out += np.bincount(self.fates[once][self.a.labels[self.keys[once] // 64] == label], minlength=len(CLASSES))
+        slots = np.flatnonzero(mine)
+        rest = np.asarray(self.s.world.grid.rest_mask(self.a.cells[slots]), np.uint64)
+        out[CLASSES.index('unresolved')] += self.before(mine).sum() + self.recount(slots, rest)['goneButNotBooked']
+        return out
+
+    def before(self, mine):
+        """Samples of the image, cell by cell, that were gone when the recording began."""
+        if self.ledger.start is None:
+            return np.zeros(1, np.int64)
+        return popcount(np.asarray(self.s.world.grid.rest_mask(self.a.cells[mine]), np.uint64) & ~self.ledger.start[mine])
+
+    def recount(self, slots, wanted):
+        """Whether the bits ``wanted`` of the cells ``slots`` are each in the grid now or in the ledger, once: identities against
+        identities, not totals. Returns what is wrong, by count."""
+        lost = wanted & ~self.s.mask[slots]
+        if self.ledger.start is not None:
+            lost &= self.ledger.start[slots]
+        booked = np.zeros(len(self.a.cells), np.uint64)
+        slot, bit = self.a.slot[self.keys // 64], BITS[self.keys % 64]
+        np.bitwise_or.at(booked, slot, bit)
+        chosen = np.zeros(len(self.a.cells), np.uint64)
+        chosen[slots] = wanted
+        twice = len(self.keys) - len(np.unique(self.keys))
+        return dict(bookedTwice=int(twice), goneButNotBooked=int(popcount(lost & ~booked[slots]).sum()),
+                    bookedButStillThere=int(popcount(booked & chosen & self.s.mask).sum()))
 
 
 # --- a tool's declared solid, by distance (no engine contact code) -------------------------------------------------------
@@ -648,10 +850,12 @@ def route_view(target, bone_centre, half, step):
     return View(target.point, f, up, half, step, name='route')
 
 
-def visibility(state, target, view_of, radius, fates, fine=True):
+def visibility(state, target, view_of, radius, ledger, fine=True):
     """Visible fraction of a target's original material and what covers it, in one view, with every declared variant."""
-    code, where, present = state.target_classes(target, fates)
-    inside = present & (code != CLASSES.index('deliveredOutside'))
+    code, present = state.partition(ledger).of(target.key)
+    inside = present & np.isin(code, (0, 1, 4))
+    where = np.full((len(code), 3), np.nan)
+    where[inside] = state.posed(state.slot[target.cell[inside]], target.sub[inside])
     step = VIEW_H if fine else 2 * VIEW_H
     probe = view_of(1., 1.)
     d = where[inside] - target.point
@@ -786,10 +990,10 @@ class Ledger:
         self.causes = sorted({r[3] for r in rows})
         self.cause = np.array([self.causes.index(r[3]) for r in rows], np.int64)
         self.released, self.undecided = dict(released or {}), list(undecided)
+        self.start, self.bonds = None, None       # the grid when the recording began; what holds together (made when asked)
 
-    def for_target(self, target):
-        order = {int(k): i for i, k in enumerate(target.key)}
-        return [(order[int(k)], int(t), CLASSES[f], self.causes[c], None) for t, k, f, c in zip(self.tick, self.key, self.fate, self.cause) if int(k) in order]
+    def until(self, tick):
+        return self.tick <= tick
 
     @classmethod
     def of(cls, trace, anatomy):
@@ -823,7 +1027,9 @@ class Ledger:
             body = c['heldBody'][:, hand]
             for i in np.flatnonzero((body[:-1] > 0) & (body[1:] != body[:-1])):
                 released[int(body[i])] = (int(c['tick'][i + 1]), bool(c['heldOutside'][i, hand] == 1))
-        return cls(out, released, undecided)
+        ledger = cls(out, released, undecided)
+        ledger.start = trace.start['mask']
+        return ledger
 
 
 def attribute(keys, labels, owners, events, taken, suction, held):
@@ -1008,7 +1214,7 @@ class Observer:
         if known is None or not len(self.pieces[body]):
             return -1
         at = (self.pieces[body] - np.asarray(known['restCentre'])) @ matrix(s['quaternion']).T + np.asarray(s['position'])
-        return int(self.a.outside(at).all())
+        return int((self.a.outside(at) == 1).all())
 
     def row(self, world, tick, hands, driven):
         out = {k: [] for k in COLUMNS if k not in ('tick', 'suction')}
@@ -1200,7 +1406,6 @@ class Session:
         if meta['schema'] != TRACE:
             raise SystemExit(f'the trace is {meta["schema"]}; trace the recording again for {TRACE}')
         self.losses, self.ledger = self.trace.losses, Ledger.of(self.trace, self.a)
-        self.trace.fates = {name: self.ledger.for_target(t) for name, t in self.a.targets.items()}
         self.command = json.loads((self.recording / 'recording.json').read_text())
 
     def world(self, tick):
@@ -1544,46 +1749,37 @@ def app_beds(live, session, clock):
 
 
 def material(session, state, target):
-    fates = session.trace.fates[target.name]
-    code, where, present = state.target_classes(target, fates)
+    """The six classes of a target's original samples, each by its identity, checked against the grid's own bits."""
+    part = state.partition(session.ledger)
+    code, present = part.of(target.key)
     counts = {c: int((code == i).sum()) for i, c in enumerate(CLASSES)}
-    causes = {}
-    for i, tick, fate, cause, _ in fates:
-        if tick <= state.tick and fate == 'unresolved':
-            causes[cause] = causes.get(cause, 0) + 1
-    # the end recount: from the start's bits, the bits now and the engine's own totals, without the list of fates
-    inside = present & np.isin(code, (0, 1))
-    out = dict(original=len(code), samples=counts, mm3={k: v / 64. for k, v in counts.items()}, balance=sum(counts.values()) == len(code) and
-               int(present.sum()) + sum(1 for f in fates if f[1] <= state.tick) == len(code), presentInGrid=int(present.sum()), unresolvedCauses=causes)
-    out['residual'] = dict(samples=int(inside.sum()), mm3=float(inside.sum() / 64.))
-    if inside.any():
-        p = where[inside]
-        out['residual'].update(centreRasMm=p.mean(0), lowRasMm=p.min(0), highRasMm=p.max(0), movedMm=float(np.linalg.norm(p - target.rest[inside], axis=1).mean()),
-                               farthestFromPlaceMm=float(np.linalg.norm(p - target.point, axis=1).max()))
+    wrong = part.recount(state.slot[target.cells], target.masks)
+    out = dict(original=len(code), samples=counts, mm3={k: v / 64. for k, v in counts.items()}, fraction={k: v / len(code) for k, v in counts.items()},
+               presentInGrid=int(present.sum()), balance=sum(counts.values()) == len(code) and not any(wrong.values()), recount=wrong,
+               classOfSample=''.join('ALDSTU'[c] for c in code))
+    mine = np.isin(part.keys, target.key) & (part.fates == CLASSES.index('unresolved'))
+    out['unresolvedCauses'] = {part.ledger.causes[c]: int(n) for c, n in zip(*np.unique(part.causes[mine], return_counts=True))}
+    out['residual'] = {}
+    for name, codes in (('inside', (0, 1)), ('attached', (0,)), ('loose', (1,)), ('inTransit', (4,))):
+        here = np.flatnonzero(present & np.isin(code, codes))
+        row = dict(samples=len(here), mm3=len(here) / 64., fraction=len(here) / len(code))
+        if len(here):
+            p = state.posed(state.slot[target.cell[here]], target.sub[here])
+            row.update(centreRasMm=p.mean(0), lowRasMm=p.min(0), highRasMm=p.max(0), movedMm=float(np.linalg.norm(p - target.rest[here], axis=1).mean()),
+                       farthestFromPlaceMm=float(np.linalg.norm(p - target.point, axis=1).max()))
+        out['residual'][name] = row
     return out
 
 
 def whole_lesion(session, state, label=12):
-    """The six classes of all of one label (every sample of the original lesion), from the grid's bits and the tick ledger."""
-    a, t = session.a, session.losses
-    tick = state.tick
-    mine = a.labels[a.cells] == label
-    count = np.array([bin(int(m)).count('1') for m in state.mask[mine]])
-    owner = state.owner[mine]
-    rest = sum(bin(int(m)).count('1') for m in state.world.grid.rest_mask(a.cells[mine]))
-    held = {int(h['heldBody']) for h in state.world.hands() if h.get('heldBody')}
-    out = a.outside(np.nan_to_num(state.centre[mine], nan=0.))
-    loose = owner > 0
-    transit = np.isin(owner, sorted(held)) & loose
-    gone = t[(t[:, 0] <= tick) & (t[:, 3] == label)]
-    law = gone[:, 2]
-    first = state.first_removed.get(label, 0)
-    counts = dict(attachedInside=int(count[~loose].sum()), looseInside=int(count[loose & ~transit & ~out].sum()),
-                  deliveredOutside=int(count[loose & ~transit & out].sum() + gone[law == LAWS.index('extract'), 4].sum()),
-                  aspiratedOut=int(gone[law == LAWS.index('fragmentation'), 4].sum()), inTransit=int(count[transit].sum()),
-                  unresolved=int(gone[~np.isin(law, (LAWS.index('extract'), LAWS.index('fragmentation'))), 4].sum()) + first)
-    return dict(original=int(rest), samples=counts, mm3={k: v / 64. for k, v in counts.items()}, balance=sum(counts.values()) == rest,
-                goneBeforeTheRecording=first, attachedMeans='owned by no loose body (the engine frees what comes apart)')
+    """The same six classes for every sample of the whole original lesion: its own panel, never pooled with a target."""
+    a, part = session.a, state.partition(session.ledger)
+    mine = np.flatnonzero(a.labels[a.cells] == label)
+    rest = np.asarray(state.world.grid.rest_mask(a.cells[mine]), np.uint64)
+    counts = {c: int(n) for c, n in zip(CLASSES, part.label(label))}
+    wrong, original = part.recount(mine, rest), int(popcount(rest).sum())
+    return dict(original=original, samples=counts, mm3={k: v / 64. for k, v in counts.items()}, fraction={k: v / max(original, 1) for k, v in counts.items()},
+                balance=sum(counts.values()) == original and not any(wrong.values()), recount=wrong, goneBeforeTheRecording=int(part.before(a.labels[a.cells] == label).sum()))
 
 
 def moment(session, state, start, route, case, live, clock, fine=True):
@@ -1591,12 +1787,11 @@ def moment(session, state, start, route, case, live, clock, fine=True):
     a = session.a
     row = dict(tick=int(state.tick), activeSeconds=clock.seconds(state.tick), targets={}, hands=[])
     for name, target in a.targets.items():
-        fates = session.trace.fates[name]
         views = {'common': lambda half, step, t=target: View(t.point, -a.axes[:, 2], a.axes[:, 1], half, step, name='common')}
         if route:
             views = {'route': lambda half, step, t=target: route_view(t, route['boneCentreRasMm'], half, step), **views}
         row['targets'][name] = dict(material=material(session, state, target),
-                                    views={k: visibility(state, target, v, case.get('diskRadiusMm', 3.), fates, fine) for k, v in views.items()})
+                                    views={k: visibility(state, target, v, case.get('diskRadiusMm', 3.), session.ledger, fine) for k, v in views.items()})
     i = session.trace.at(state.tick)
     c = session.trace.columns
     for tool in state.instruments:
@@ -1630,7 +1825,6 @@ def score(args):
     if args.route and route is None:
         raise SystemExit(f'the case has no route {args.route}')
     start = session.state(0)
-    removed0 = start.world.grid.removed_by_label()
     end = int(c['tick'][-1])
     t0, windows = args.t0_tick, case.get('windowsActiveSeconds', {})
     at = {}
@@ -1664,7 +1858,6 @@ def score(args):
 
     def get(tick):
         state = session.state(tick)
-        state.first_removed = removed0
         return state
     for name, tick in sorted(at.items(), key=lambda x: x[1]):
         began = time.time()
@@ -1737,7 +1930,8 @@ def paired_work(session, target, first, last):
     c, trace_ = session.trace.columns, session.trace
     lo, hi = trace_.at(first), trace_.at(last)
     tools = np.array(trace_.tools)
-    k = [t for i, t, f, cause, _ in trace_.fates[target.name] if first < t <= last and (f == 'aspiratedOut' or f == 'unresolved')]
+    gone = np.isin(session.ledger.key, target.key) & (session.ledger.fate == CLASSES.index('aspiratedOut'))
+    k = [t for t in session.ledger.tick[gone].tolist() if first < t <= last]
     out = []
     for hand in (0, 1):
         blade = 1 - hand
@@ -1788,7 +1982,7 @@ def series(session, get, route, case, clock, t0, end):
         state = get(tick)
         row = dict(second=second, tick=tick)
         for name, target in session.a.targets.items():
-            v = visibility(state, target, lambda half, step, t=target: route_view(t, route['boneCentreRasMm'], half, step), case.get('diskRadiusMm', 3.), session.trace.fates[name], False)
+            v = visibility(state, target, lambda half, step, t=target: route_view(t, route['boneCentreRasMm'], half, step), case.get('diskRadiusMm', 3.), session.ledger, False)
             row[name] = {k: v[k] for k in ('visibleSamples', 'exposedMm2', 'cortexFirst', 'range', 'firstInDisk')}
         rows.append(row)
     return rows
@@ -1842,7 +2036,7 @@ def flat_scores(out, case):
                 add(where + 'visible original samples', v['visibleSamples'], 'samples', 1., v['range']['visibleSamples'], 'first hit of parallel rays on moved quarter-mm samples')
                 add(where + 'exposed area', v['exposedMm2'], 'mm2', .0625, v['range']['exposedMm2'], 'rays that meet it first, times pitch squared')
                 add(where + 'cortex-first share of the 3 mm disk', v['cortexFirst'], 'share', .0625 / disk, v['range']['cortexFirst'], 'first label met')
-            add(f'{target} {name}: residual inside', t['material']['residual']['samples'], 'samples', 1., None, 'grid bits against the original list')
+            add(f'{target} {name}: residual inside', t['material']['residual']['inside']['samples'], 'samples', 1., None, 'grid bits against the original list')
         if row['bed'].get('engineMm2') is not None:
             add(f'bed {name}: engine geometry', row['bed']['engineMm2'], 'mm2', .0625, row['bed']['engineOnDriverGridMm2'], 'cut faces over 2 mm behind the uncut surface')
     if first and last:
