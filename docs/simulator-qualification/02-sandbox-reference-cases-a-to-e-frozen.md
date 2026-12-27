@@ -433,6 +433,11 @@ traverse the entire retained material. New worlds still default to 2 and restore
 Run `python -m pytest tests/test_physics_bone.py -k stopped_flood`. Two bridges join unequal parts of a plate.
 The smaller part must remain attached after the first cut and come free with all 288 cells after the second.
 
+The bending check in [bridge.cpp](../../src/resectionlab/physics/bridge.cpp) can reject a candidate neck
+as soon as it finds another path between its sides. Only a separated island needs the full load calculation.
+`RESECTIONLAB_REFERENCE_PATHS=bridge-full-flood` keeps the complete search. The `bridge_search` test in
+`test_physics_bone.py` compares the two archives after each edit, including the last bridge.
+
 **Rigid cup purchase (opt-in).** Set `RESECTIONLAB_NATIVE_CUP_SEAT=2` before building the Sandbox scene.
 `physics_world._instrument_input` records `cupSeatRevision=2` on tools with two gripping cups. A scene without it
 keeps the original jaw sweep, including the zero opening it could display while holding a rigid piece.

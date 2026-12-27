@@ -71,6 +71,7 @@ carried (``fluidSteadyRevision`` 0); the pressure solve starts without the carri
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
+``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
 ``episode-engine-wall`` (off by default) has the Sandbox build the page's cavity wall from each unit's wall rows
 (``physics/wall.hpp``) and send it with them; the page's band worker is not used.
