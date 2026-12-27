@@ -119,9 +119,12 @@ flap. The hold under failure revision 7 is about 2 mN lighter than under revisio
   taken to yield, not removal. The folded position of the flaps is the model's assumption (its fold limit is 115°);
   the scans show them only at rest.
 - The operator's own cuts open no flowing vessel: the drawn vein is below atmospheric pressure in the semisitting
-  position the case declares. Bleeding was shown only from a wound the verifier made, which is labelled privileged.
+  position the case declares, so an opened vein bleeds nothing there (air entry: UNKNOWN, not represented). In the app,
+  bleeding was shown only from a wound the verifier made, which is labelled privileged; by ordinary native commands,
+  scissors open one angiography fragment 14 mm from the site (class UNKNOWN, arterial pressure assumed), which bleeds
+  ([contact and injury compared](../simulator-qualification/02-sandbox-reference-cases-a-to-e-frozen.md#vessel-contact-and-sealing-f1)).
 
-**Outside the verified scope.** Sealing by the bipolar (a dry view or energy delivered does not show sealing). The
+**Outside the verified scope.** Sealing by the bipolar (it depends on the forceps' pose and on an assumed power). The
 scissors, bipolar, drill and forceps as drawn instruments. Removal at C1 with the CUSA on. A prepared exposure with
 its flaps laid back as in surgery. The Bring sweep leaves out the CUSA's flat tube. Vessels under the cortex are
 hidden in the working view. The full opening from the intact head; the wet field beyond what a viewer was shown;
@@ -142,7 +145,7 @@ measured state; the numbers and their history are in the linked record.
 | Free interaction (phase 2) | free cuts, grasps and tool interactions; resistance and damage from geometry and material | Partly superseded by outcomes 1 to 3. Still open at the last measurement: a free brain grip and extraction on PTNT_9458 not shown; the scalp incision by ordinary keys not done | [P3c](../rehearsal-performance/28-free-deformable-pieces-p3c.md#free-deformable-pieces-p3c-december-20), [B1](../rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md#opening-the-skull-from-the-intact-head-b1-december-20) |
 | Gravity and dynamics (reference C) | free fall, hinge torque, momentum and energy within 1 %; no tunnelling | C1 to C4 PASS on the rigid core. Deformable pieces after separation and two-way contact of free bodies with soft tissue: FAIL, opt-in; deferred | [Q1 table](../simulator-qualification/03-qualification-status-q1.md#qualification-status-q1-december-14) |
 | Bone (reference D) | kerfs, drilling, fracture, fragments; parietal drilling peak force 1.44 to 2.16 N | D1 FAIL (1.376 N), D3 FAIL; drilling and breakthrough work on the intact head; deferred | [B1](../rehearsal-performance/29-opening-the-skull-from-the-intact-head-b1.md#opening-the-skull-from-the-intact-head-b1-december-20), [frozen cases](../simulator-qualification/02-sandbox-reference-cases-a-to-e-frozen.md#sandbox-reference-cases-a-to-e-frozen-december-14-2026) |
-| Wet field (reference E) | pressure-, wound- and treatment-responsive bleeding; balance residual at most 0.1 % | E1 to E3 PASS against the analytic law, balance exact; E4a calibrated, E4b not gateable; sealing by the bipolar on a real wound FAIL; what a viewer sees: see outcome 3 | [E results](../simulator-qualification/02-sandbox-reference-cases-a-to-e-frozen.md#sandbox-reference-cases-a-to-e-frozen-december-14-2026), [O1](../rehearsal-performance/33-contact-round-trip-on-the-default-renderer-r2.md) |
+| Wet field (reference E) | pressure-, wound- and treatment-responsive bleeding; balance residual at most 0.1 % | E1 to E3 PASS against the analytic law, balance exact; E4a calibrated, E4b not gateable; sealing by the bipolar FAIL: on the same cut one roll of the forceps seals and one 90° away does not ([numbers](../simulator-qualification/02-sandbox-reference-cases-a-to-e-frozen.md#vessel-contact-and-sealing-f1)); what a viewer sees: see outcome 3 | [E results](../simulator-qualification/02-sandbox-reference-cases-a-to-e-frozen.md#sandbox-reference-cases-a-to-e-frozen-december-14-2026), [O1](../rehearsal-performance/33-contact-round-trip-on-the-default-renderer-r2.md) |
 | Tissue response (references A and B) | held-out error at most 20 %, refinement at most 5 %; severed attachment transmits at most 1 % | FAIL: 3 PASS (A1b, rigid B1, drawn B2), 4 gating FAIL, 5 NOT MEASURED; the linear brain law is the default, Ogden opt-in; deferred | [Q2](../simulator-qualification/03-qualification-status-q1.md#q2-solver-and-contact-measurements) |
 | Sessions | 10 minutes, mixed tools, both sizes | No session passed its programme at the December 21 close; deferred (outcome 4 is the 180 s gate) | [protocol](../rehearsal-performance/14-pinned-local-operative-cutaway.md#free-sandbox-session-december-13) |
 | Independent motion review | actual footage, named | See outcome 3 | outcome 3 |
@@ -151,7 +154,7 @@ measured state; the numbers and their history are in the linked record.
 
 The Sandbox needs the binary state stream, which only the unpackaged app provides. The two prepared starts are built
 by the preparation scripts for one patient (EDEN2020 PTNT_9458); the intact variant is not a stage of the in-app
-preparation. Vessels and the tumour rim are stiff labels that nothing moves; the brain's stiffness, viscosity and
+preparation. Vessels and the tumour rim are stiff labels that nothing moves, and no blunt load injures a vessel at any force; the brain's stiffness, viscosity and
 injury limit are assumed, not measured on this patient; the flaps stand where the prepared start folds them and stop
 a tool there. The hand's card, not the working view, names what is touched, why a stroke is refused and that an
 injury was recorded, and it names a folded flap only by its tissue. Where a leftover of the pial layer is cleared, the drawn edge of the opening can stand up to 0.1 mm behind the supported one. Films from the hidden window hold about 10 frames

@@ -685,3 +685,44 @@ The review's other findings:
   with the same bytes as the full rebuild ([record](../rehearsal-performance/26-main-thread-work-proportional-to-change-a12.md#bleeding-supply-and-steady-flow-f6-december-20)).
 - **F6 check e** passed without measuring its graph clause. It is now e1, a bounded work check that passes, and e2,
   a strict expected failure until a `graphBuilds` counter and the reuse exist.
+
+<a id="vessel-contact-and-sealing-f1"></a>
+
+**Vessel contact, injury and sealing by ordinary commands (F1, December 26).** Read from state in one native script of
+hand goals, no verifier's edit
+(`test_intact_contact_against_a_cut_vessel_by_ordinary_commands`): a declared fixture, not a patient finding. A 1 mm
+arterial vessel (90 mmHg) lies on the floor of a cavity.
+
+| Take | State |
+| --- | --- |
+| Intact: blunt dissector resting on the vessel | 0.86–0.87 N of stiff contact, no cell cut or injured, no wound, no liquid. Vessels are stiff labels: displacement 0, and no blunt load injures one |
+| Injury: micro-scissors closed on it | one wound at the cut cell, opening 0.785 mm², 148 mm³/s (18–1,189 over the floored calibre); a pool of 139, 287 and 435 mm³ after 1, 2 and 3 s on the cavity floor |
+| Suction in the pool, then off | 591, 837 and 1,039 mm³ taken after 1, 2 and 3 s; the pool refills once it is off, because the source still flows |
+| Balance | 0 quanta at every reading |
+
+On PTNT_9458 the unpowered CUSA at C1 stops on the `Vein` label (a model estimate) at 9.10 N, 4.5 mm short, and moves
+or injures nothing. Scissors open that vein by ordinary commands, and nothing flows: its pressure there is −10.3 mmHg.
+Air entry through such a wound is not represented and not flagged: UNKNOWN. `vessel-angiography-486` (class UNKNOWN,
+arterial pressure 69.7 mmHg ASSUMED) can be reached and cut the same way and bleeds 77 mm³/s (9.6–616). The sucker pressed
+on that wound tamponades it; lifted, the flow returns.
+
+**Sealing stays FAIL.** Where a seal forms it holds after power and suction stop, but whether it forms depends on the
+forceps' pose under both laws, and on a delivered power that is ASSUMED.
+
+| Law | Fixture | PTNT_9458 cut, forceps at two rolls 90° apart |
+| --- | --- | --- |
+| Revision 0 (default) | tips on both stumps, closed on the wound or resting beside it: 0 J, no seal. One stump between the tips: 0.63 J seals the whole cut, the untreated stump included | one roll seals with 2.0 J (0 mm³/s 3 s after power-off); the other, 2.0 J at a share of 0.01, still 77.1 mm³/s |
+| `sealStumpRevision` 1 and `electrodeRevision` 1 (`RESECTIONLAB_NATIVE_SEAL=2`) | at 5 W one treated stump leaves 148 mm³/s; both treated, 0 mm³ in the 5 s after power and suction stop; at 0.25 W no seal | one roll seals (share 0.99); the other does not after three applications (0.07, 77.1 mm³/s): 4.3 to 4.7 of the 5 W go to blood and steam |
+
+Independent heating data say 5 W reaching the tissue is too much. [Colombo et al. 2026](https://doi.org/10.3390/engproc2026131009)
+give the peak surface temperature of ex vivo calf brain after 5 s of bipolar forceps at 4 MHz: 11–24 K of rise at a 5 W
+setting, 24–56 at 10 W and 32–116 at 15 W (medians of three forceps in white and grey matter, room at about 25 °C, emissivity
+not measured, no blood flow). The same tips here give 116, 170 and 223 K under revision 0 and 63 K under revision 1,
+which stops at 100 °C: **both FAIL**. About 0.09–0.24 W in the tissue would reproduce the 5 W medians, and at 0.25 W the
+revised law does not seal the fixture. No measurement was found of the power that reaches tissue in a wet field, or of
+sealing in vessels below 1 mm, so neither revision is a default. The conductivities are computed from Gabriel et al.
+1996 at 4 MHz (`physics_world.SEAL_REVISIONS`), and the thermal field uses skull-bone capacity and diffusivity for every tissue.
+
+Keeping the field dry did not help: with the left hand's sucker drawing beside the patient cut while the forceps worked,
+neither law sealed it. At the roll that failed before, 1.6 to 1.9 J reached tissue at a share of 0.0002; at the other the
+forceps was stopped at 10 N and delivered nothing. 386 mm³ was bled in the 5 s after both stopped.

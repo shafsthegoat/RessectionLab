@@ -952,6 +952,182 @@ def test_e4b_held_out():
               f'{err:+.1f} % (dispersion NOT READ: not gateable; outside 20 %: {abs(err) > 20.})')
 
 
+SEAL = {key: value for key, (value, _) in physics_world.SEAL_REVISIONS.items()}
+TAKE_SHAPE = (28, 28, 34)
+
+
+def vessel_take(numbers=None):
+    """A 1 mm arterial vessel (label 2) along y, lying on the floor (k = 8) of an open cavity from one face of the scene to
+    the other, with the operative tools' own shapes and the declared numbers of a new scene. No patient data."""
+    from resectionlab import surgical_tool_profiles as profiles
+    value = lambda table: {key: float(row[0]) for key, row in table.items()}
+    labels = np.ones(TAKE_SHAPE, np.uint16)
+    labels[2:26, 2:26, 8:] = 0
+    labels[14, :, 8] = 2
+    tools = []
+    for name, extra in (('dissector', {}), ('frazier_suction', {'maxVacuumKPa': 40.}), ('bipolar_forceps', {}),
+                        ('micro_scissors', {**value(physics_world.BLADE_WEDGE), **value(physics_world.SHARP_CAPACITY)})):
+        tools.append(dict(id=name, toolShape=physics_world.tool_shape_input(profiles.PROFILE_INDEX[name]), **extra))
+    regions = [{'id': 1, 'material': 'soft_tissue', **value(physics_world.CUTTING_PARAMETERS['brain'])},
+               {'id': 2, 'material': 'vessel', **value(physics_world.CUTTING_PARAMETERS['vessel']), 'vesselWall': 1.}]
+    fluid = {'segments': [{'id': 'fixture-artery', 'kind': 1, 'calibreMm': 1., 'lengthMm': 28.,
+                           'cells': np.flatnonzero(labels.ravel() == 2).astype(np.int64)}],
+             'numbers': {**value(physics_world.FLUID_PARAMETERS), **(numbers or {})}}
+    scene = native.Scene(labels, np.eye(4), regions, tools, MATERIAL, None, [0., 0., -G], fluid=fluid)
+    away = {'instrument': 'dissector', 'position': [14., 14., 60.], 'quaternion': DOWN, 'inserted': False, 'active': False,
+            'parameters': {}}
+    world = native.World(scene, {'left': {**away, 'position': [-40., 14., 60.]}, 'right': away})
+    world.fluid.declare(whole(TAKE_SHAPE))
+    return world
+
+
+def right(world):
+    return next(hand for hand in world.hands() if hand['slot'] == 'right')
+
+
+def bring(world, name, at, **parameters):
+    """Ordinary goals only: withdraw, exchange, place above the field, move down, wait until the tool rests."""
+    if right(world)['instrument'] != name:
+        if right(world)['inserted']:
+            world.set_goal({'kind': 'withdraw', 'slot': 'right'})
+        world.set_goal({'kind': 'exchange', 'slot': 'right', 'instrument': name})
+        for _ in range(400):
+            world.tick()
+            if right(world)['instrument'] == name:
+                break
+    while right(world)['inserted']:                             # a withdrawal still under way
+        world.tick()
+    for kind, z in (('place', at[2] + 12.), ('move', at[2])):
+        goal = {'kind': kind, 'slot': 'right', 'pose': {'position': [float(at[0]), float(at[1]), float(z)], 'quaternion': DOWN}}
+        world.set_goal({**goal, 'parameters': parameters} if kind == 'place' else {**goal, 'speedMmPerSecond': 10.})
+        for _ in range(60 if kind == 'move' else 2):
+            world.tick()
+    assert right(world)['instrument'] == name and right(world)['inserted']
+
+
+def apply(world, ticks, **parameters):
+    """Drive the tool for ``ticks``, stop it and take it away; the last driven tick's hand report."""
+    world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': parameters})
+    for _ in range(ticks):
+        world.tick()
+    report = world.fluid.hand('right')
+    world.set_goal({'kind': 'deactivate', 'slot': 'right'})
+    world.set_goal({'kind': 'withdraw', 'slot': 'right'})
+    for _ in range(4):
+        world.tick()
+    return report
+
+
+def test_intact_contact_against_a_cut_vessel_by_ordinary_commands():
+    """The controlled comparison (F1, December 26): the same scene, a blunt tool laid on the vessel against scissors closed across
+    it, then pooling, suction, the pool returning, and the forceps on each stump; flow read after suction and power stop."""
+    world = vessel_take(SEAL)
+    bring(world, 'dissector', (14, 14, 7.5))
+    touch, ledger = right(world), world.cutting.ledger()
+    print(f'[take A] intact contact: {touch["stiffForceN"]:.3f} N on body code {touch["stopBodies"][0]}, vessel cells cut '
+          f'{len(ledger["vesselCut"])}, wounds {len(world.fluid.wounds())}')
+    assert touch['stiffForceN'] > .1 and not ledger['vesselCut'] and not world.fluid.wounds() and not ledger['lacerated']
+
+    world = vessel_take(SEAL)
+    fluid = world.fluid
+    bring(world, 'micro_scissors', (14, 14, 7.6), jawOpeningMm=4.)
+    assert not fluid.wounds()
+    apply(world, 4, jawOpeningMm=0.)
+    for _ in range(40):                                        # until the closed blades have left the wound they plug
+        world.tick()
+    wound = fluid.wounds()[0]
+    assert np.allclose(wound['position'], (14., 14., 8.)) and wound['flowMm3PerS'] > 1.
+    cells, volume = fluid.liquid()
+    levels = np.unravel_index(cells, TAKE_SHAPE)[2]
+    assert np.median(levels) == 8 and 7 <= levels.min() and levels.max() <= 10   # on the floor (the blades nick it)
+    bring(world, 'frazier_suction', (18, 14, 8.6))
+    full = fluid.ledger()
+    apply(world, 60, aspiration=1.)
+    sucked = fluid.ledger()
+    for _ in range(40):
+        world.tick()
+    back = fluid.ledger()
+    taken = sucked['aspiratedMm3'] - full['aspiratedMm3']
+    print(f'[take B] cut at {wound["position"]}: {wound["flowMm3PerS"]:.1f} mm^3/s; pool {full["heldMm3"]:.1f} mm^3, suction took '
+          f'{taken:.1f}, left {sucked["heldMm3"]:.1f}, 1 s later {back["heldMm3"]:.1f} mm^3')
+    assert taken > 50. and sucked['heldMm3'] < full['heldMm3'] < back['heldMm3'] + taken
+
+    for n, side in enumerate((1.5, -1.5)):
+        bring(world, 'bipolar_forceps', (14, 14 + side, 8.), jawOpeningMm=2.)
+        before = fluid.ledger()['electricalJ']
+        report = apply(world, 60, jawOpeningMm=2.)
+        for _ in range(40):                                     # the warm wall goes on taking dose
+            world.tick()
+        assert fluid.ledger()['electricalJ'] > before and fluid.hand('right')['electrodeLostW'] == 0.
+        wound = fluid.wounds()[0]
+        print(f'[take B] forceps on stump {n + 1}: {fluid.ledger()["electricalJ"]:.3f} J in tissue so far, liquid and steam took '
+              f'{report["electrodeLostW"]:.2f} W at the end; seal share {wound["sealShare"]:.4f}, sealed {wound["sealed"]}, '
+              f'{wound["flowMm3PerS"]:.1f} mm^3/s')
+        assert wound['sealed'] == (n == 1)                      # one stump is not the vessel
+    bring(world, 'frazier_suction', (18, 14, 8.6))
+    apply(world, 40, aspiration=1.)
+    stop = fluid.ledger()
+    for _ in range(200):
+        world.tick()
+    end, wound = fluid.ledger(), fluid.wounds()[0]
+    print(f'[take B] 5 s after suction and power stopped: {wound["flowMm3PerS"]:.3f} mm^3/s, bled {end["addedMm3"] - stop["addedMm3"]:.3f} '
+          f'mm^3; residual {end["residualQuanta"]} quanta')
+    assert wound['sealed'] and end['addedMm3'] == stop['addedMm3'] and end['residualQuanta'] == 0
+
+
+def test_a_transection_with_one_treated_stump_seals_only_under_the_old_law():
+    """sealStumpRevision: heat on one stump alone. The law of every earlier recording (0) closes the whole wound; revision 1
+    keeps it bleeding until the other stump is dosed too."""
+    out = []
+    for revision in (0., 1.):
+        world, shape = vessel_world(numbers={'sealStumpRevision': revision})
+        cut(world, shape)
+        world.fluid.set_vessel_pressure(0, 60.)
+        world.tick()
+        world.fluid.add_damage([cell_of(shape, 9, 8, 7)], 5.)
+        world.tick()
+        one = world.fluid.wounds()[0]
+        world.fluid.add_damage([cell_of(shape, 7, 8, 7)], 5.)
+        world.tick()
+        out.append((one['sealed'], one['flowMm3PerS'], world.fluid.wounds()[0]['sealed']))
+    print(f'[stumps] one stump dosed, sealed: revision 0 {out[0][0]}, revision 1 {out[1][0]} ({out[1][1]:.2f} mm^3/s); both: '
+          f'{out[0][2]}, {out[1][2]}')
+    assert out[0] == (True, 0., True) and out[1][0] is False and out[1][1] > 0. and out[1][2] is True
+
+
+def test_electrodes_resting_on_the_surface_deliver_heat_and_a_wet_field_takes_its_share():
+    """electrodeRevision 1. Tips laid on the surface: nothing under revision 0, the declared 2 W in the tissue under 1. Under
+    saline the two shares add up to the declared power and no cell passes 100 C. One tip in the air, or the tips touching,
+    pass no current. The surface is at 7.5 mm; the tips' radius is 0.3 mm."""
+    def heat(revision, z=7.83, fill=None, gap=1.5, quaternion=DOWN):
+        hand = hands(right=('bipolar', (8., 8., z), quaternion), parameters={'right': {'electrodePowerW': 2.}})
+        world, _ = vessel_world(tools=[bipolar(gap=gap)], hand=hand, numbers={**SEAL, 'electrodeRevision': revision})
+        if fill:
+            world.fluid.fill_below(world, [1, 14, 1, 14, 0, 31], fill, 'irrigant')
+        for _ in range(4):
+            world.tick()
+        return world, world.fluid.hand('right')
+
+    old, dry = heat(0.)[1], heat(1.)
+    wet = heat(1., fill=12.)[1]
+    tilt = math.radians(30.) / 2.                                    # one tip 0.75 mm above the other
+    lifted = heat(1., z=8.3, quaternion=[math.cos(tilt), 0., math.sin(tilt), 0.])[1]
+    closed = heat(1., gap=.4)[1]
+    print(f'[electrodes] on the surface: revision 0 {old["electricalJ"]:.4f} J, revision 1 {dry[1]["electrodePowerW"]:.4f} W; under '
+          f'saline {wet["electrodePowerW"]:.4f} W tissue + {wet["electrodeLostW"]:.4f} W lost; lifted '
+          f'{lifted["electrodePowerW"]:.4f}, closed {closed["electrodePowerW"]:.4f} W')
+    assert old['electricalJ'] == 0. and dry[1]['electrodePowerW'] == pytest.approx(2., rel=1e-9)
+    assert dry[0].fluid.ledger()['electricalJ'] == pytest.approx(.2, rel=1e-9)
+    assert wet['electrodePowerW'] + wet['electrodeLostW'] == pytest.approx(2., rel=1e-9)
+    hot = heat(1.)[0]
+    hot.set_goal({'kind': 'activate', 'slot': 'right', 'parameters': {'electrodePowerW': 50.}})
+    for _ in range(40):
+        hot.tick()
+    assert hot.cutting.heat()['peakC'] <= 100. + 1e-9 and hot.fluid.hand('right')['electrodeLostW'] > 0.
+    assert 0. < wet['electrodePowerW'] < .5 * dry[1]['electrodePowerW']
+    assert lifted['electrodePowerW'] == closed['electrodePowerW'] == 0.
+
+
 def test_heat_on_an_intact_vessel_seals_nothing():
     world, shape = bipolar_world(power=5.)
     world.hands()   # the bipolar stands over (8, 8, 7): heat an intact stretch first
