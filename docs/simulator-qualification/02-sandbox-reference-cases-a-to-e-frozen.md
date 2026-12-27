@@ -689,16 +689,21 @@ The review's other findings:
 <a id="vessel-contact-and-sealing-f1"></a>
 
 **Vessel contact, injury and sealing by ordinary commands (F1, December 26).** Read from state in one native script of
-hand goals, no verifier's edit
-(`test_intact_contact_against_a_cut_vessel_by_ordinary_commands`): a declared fixture, not a patient finding. A 1 mm
-arterial vessel (90 mmHg) lies on the floor of a cavity.
+hand goals, no verifier's edit: a declared fixture, not a patient finding. A 1 mm arterial vessel (90 mmHg) lies on the
+floor of a cavity. `test_intact_contact_against_a_cut_vessel_by_ordinary_commands` runs the whole protocol and asserts
+every number in this table (volumes and flows within 1 %, the contact load within 2 %). Both sealing laws are declared.
 
 | Take | State |
 | --- | --- |
-| Intact: blunt dissector resting on the vessel | 0.86–0.87 N of stiff contact, no cell cut or injured, no wound, no liquid. Vessels are stiff labels: displacement 0, and no blunt load injures one |
-| Injury: micro-scissors closed on it | one wound at the cut cell, opening 0.785 mm², 148 mm³/s (18–1,189 over the floored calibre); a pool of 139, 287 and 435 mm³ after 1, 2 and 3 s on the cavity floor |
-| Suction in the pool, then off | 591, 837 and 1,039 mm³ taken after 1, 2 and 3 s; the pool refills once it is off, because the source still flows |
+| Intact: blunt dissector resting on the vessel | stopped by the vessel at 0.864 N; no cell cut or injured, no wound, no liquid. Vessels are stiff labels: displacement 0, and no blunt load injures one (not modelled, so no evidence of safety) |
+| Injury: micro-scissors closed on it and taken away | one wound at the cut cell, opening 0.785 mm², 148.0 mm³/s; a pool of 161, 309 and 457 mm³ after 1, 2 and 3 s, on the cavity floor |
+| Suction, in a pool that has grown to 1,241 mm³ | 567, 725 and 885 mm³ taken after 1, 2 and 3 s, 799 mm³ left |
+| Suction off | the pool is 947 and 1,095 mm³ after 1 and 2 s: the source still flows |
+| Forceps at 5 W, 1.5 s beside each side of the cut | after one side 147.6 mm³/s; after both the wound is sealed, and 0 mm³ flows in the 5 s after suction and power stop |
+| The same at 0.25 W, from the same state and for the same time | not sealed: 147.5 mm³/s, 738 mm³ more in those 5 s |
 | Balance | 0 quanta at every reading |
+
+The power is a simulation input. Nothing measured says that real forceps put 5 W, or 0.25 W, into such a field.
 
 On PTNT_9458 the unpowered CUSA at C1 stops on the `Vein` label (a model estimate) at 9.10 N, 4.5 mm short, and moves
 or injures nothing. Scissors open that vein by ordinary commands, and nothing flows: its pressure there is −10.3 mmHg.
@@ -714,14 +719,27 @@ forceps' pose under both laws, and on a delivered power that is ASSUMED.
 | Revision 0 (default) | tips on both stumps, closed on the wound or resting beside it: 0 J, no seal. One stump between the tips: 0.63 J seals the whole cut, the untreated stump included | one roll seals with 2.0 J (0 mm³/s 3 s after power-off); the other, 2.0 J at a share of 0.01, still 77.1 mm³/s |
 | `sealStumpRevision` 1 and `electrodeRevision` 1 (`RESECTIONLAB_NATIVE_SEAL=2`) | at 5 W one treated stump leaves 148 mm³/s; both treated, 0 mm³ in the 5 s after power and suction stop; at 0.25 W no seal | one roll seals (share 0.99); the other does not after three applications (0.07, 77.1 mm³/s): 4.3 to 4.7 of the 5 W go to blood and steam |
 
-Independent heating data say 5 W reaching the tissue is too much. [Colombo et al. 2026](https://doi.org/10.3390/engproc2026131009)
-give the peak surface temperature of ex vivo calf brain after 5 s of bipolar forceps at 4 MHz: 11–24 K of rise at a 5 W
-setting, 24–56 at 10 W and 32–116 at 15 W (medians of three forceps in white and grey matter, room at about 25 °C, emissivity
-not measured, no blood flow). The same tips here give 116, 170 and 223 K under revision 0 and 63 K under revision 1,
-which stops at 100 °C: **both FAIL**. About 0.09–0.24 W in the tissue would reproduce the 5 W medians, and at 0.25 W the
-revised law does not seal the fixture. No measurement was found of the power that reaches tissue in a wet field, or of
-sealing in vessels below 1 mm, so neither revision is a default. The conductivities are computed from Gabriel et al.
-1996 at 4 MHz (`physics_world.SEAL_REVISIONS`), and the thermal field uses skull-bone capacity and diffusivity for every tissue.
+**Heating against ex vivo calf brain: FAIL at the 5 W setting under both laws.**
+[Colombo et al. 2026](https://doi.org/10.3390/engproc2026131009), Table 1, gives the largest surface temperature at 5 s of
+bipolar forceps at 4 MHz (tips 1 mm wide, 3 mm apart, 1 mm deep, at 45°). The table shows the range of its medians over three
+forceps, in white and grey matter, less an ASSUMED start of 25 °C (the room; no start is stated per specimen). The model has the
+same tips upright in a uniform block that starts at 37 °C; its two columns are the hottest cell at any moment and the hottest
+cell of the top 1 mm layer at 5 s, the closer counterpart of the measurement.
+
+| Setting | Measured rise (K) | Revision 0: ever / top layer at 5 s | Revision 1: both |
+| --- | --- | --- | --- |
+| 5 W | 10.6–24.4 | 116.2 / 104.7 | 63.0 |
+| 10 W | 23.9–55.6 | 169.7 / 105.7 | 63.0 |
+| 15 W | 32.3–115.9 | 223.0 / 104.0 | 63.0 (inside the range) |
+
+Revision 1 holds a cell at 100 °C, so its rise does not follow the setting. To match the median forceps at the 5 W setting
+the model's own power input has to be 0.092 W (white) and 0.140 W (grey) under revision 0, and 0.155 and 0.235 W under
+revision 1; for grey at 10 W, 0.339 and 0.568 W. These are sensitivity fits of this model to chosen medians, not a
+measurement of the power real forceps deliver, and they do not say which part of the model disagrees. No measurement was found
+of the power that reaches tissue in a wet field, or of sealing in vessels below 1 mm, so revision 0 stays the default and
+revision 1 opt-in. The conductivities are computed from Gabriel et al. 1996 at 4 MHz (`physics_world.SEAL_REVISIONS`); the
+thermal field uses skull-bone capacity and diffusivity for every tissue. Neither law checks that the matter between the tips
+conducts, and the lost power is a remainder, not a model of steam.
 
 Keeping the field dry did not help: with the left hand's sucker drawing beside the patient cut while the forceps worked,
 neither law sealed it. At the roll that failed before, 1.6 to 1.9 J reached tissue at a share of 0.0002; at the other the

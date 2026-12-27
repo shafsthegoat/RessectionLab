@@ -1019,60 +1019,82 @@ def apply(world, ticks, **parameters):
 
 
 def test_intact_contact_against_a_cut_vessel_by_ordinary_commands():
-    """The controlled comparison (F1, December 26): the same scene, a blunt tool laid on the vessel against scissors closed across
-    it, then pooling, suction, the pool returning, and the forceps on each stump; flow read after suction and power stop."""
+    """The controlled comparison (F1): the same scene, a blunt tool laid on the vessel against scissors closed across it, then
+    pooling, suction, the pool returning, and the forceps on each stump at the declared default power and at 0.25 W (a simulation
+    input, the exposure the same); flow read after suction and power stop. The guide quotes the numbers asserted here."""
+    from resectionlab.surgical_state_stream import STOP_BODIES
     world = vessel_take(SEAL)
     bring(world, 'dissector', (14, 14, 7.5))
     touch, ledger = right(world), world.cutting.ledger()
-    print(f'[take A] intact contact: {touch["stiffForceN"]:.3f} N on body code {touch["stopBodies"][0]}, vessel cells cut '
+    print(f'[take A] intact contact: {touch["stiffForceN"]:.4f} N on {STOP_BODIES[touch["stopBodies"][0]]}, vessel cells cut '
           f'{len(ledger["vesselCut"])}, wounds {len(world.fluid.wounds())}')
-    assert touch['stiffForceN'] > .1 and not ledger['vesselCut'] and not world.fluid.wounds() and not ledger['lacerated']
+    assert STOP_BODIES[touch['stopBodies'][0]] == 'vessel' and touch['stiffForceN'] == pytest.approx(.864, rel=.02)
+    assert not ledger['vesselCut'] and not ledger['lacerated'] and not world.fluid.wounds()
+    assert world.fluid.ledger()['addedMm3'] == 0.
 
     world = vessel_take(SEAL)
     fluid = world.fluid
+
+    def read(tag, seconds=0):
+        for _ in range(40 * seconds):
+            world.tick()
+        now = fluid.ledger()
+        assert now['residualQuanta'] == 0
+        flow = fluid.wounds()[0]['flowMm3PerS'] if fluid.wounds() else 0.
+        print(f'[take B] {tag}: flow {flow:.3f} mm^3/s, pool {now["heldMm3"]:.3f}, bled {now["addedMm3"]:.3f}, aspirated '
+              f'{now["aspiratedMm3"]:.3f} mm^3')
+        return flow, now['heldMm3'], now['addedMm3'], now['aspiratedMm3']
+
     bring(world, 'micro_scissors', (14, 14, 7.6), jawOpeningMm=4.)
     assert not fluid.wounds()
     apply(world, 4, jawOpeningMm=0.)
-    for _ in range(40):                                        # until the closed blades have left the wound they plug
-        world.tick()
+    bleeding = [read(f'{s} s after the cut', 1) for s in (1, 2, 3)]
     wound = fluid.wounds()[0]
-    assert np.allclose(wound['position'], (14., 14., 8.)) and wound['flowMm3PerS'] > 1.
-    cells, volume = fluid.liquid()
+    cells, _ = fluid.liquid()
     levels = np.unravel_index(cells, TAKE_SHAPE)[2]
+    assert len(fluid.wounds()) == 1 and np.allclose(wound['position'], (14., 14., 8.))
+    assert wound['openingMm2'] == pytest.approx(math.pi / 4., rel=1e-9)                    # the whole 1 mm lumen
     assert np.median(levels) == 8 and 7 <= levels.min() and levels.max() <= 10   # on the floor (the blades nick it)
+    near = lambda *values: pytest.approx(values, rel=.01)
+    assert [row[0] for row in bleeding] == near(148.0, 148.0, 148.0) and [row[1] for row in bleeding] == near(161.1, 309.0, 457.0)
     bring(world, 'frazier_suction', (18, 14, 8.6))
-    full = fluid.ledger()
-    apply(world, 60, aspiration=1.)
-    sucked = fluid.ledger()
-    for _ in range(40):
-        world.tick()
-    back = fluid.ledger()
-    taken = sucked['aspiratedMm3'] - full['aspiratedMm3']
-    print(f'[take B] cut at {wound["position"]}: {wound["flowMm3PerS"]:.1f} mm^3/s; pool {full["heldMm3"]:.1f} mm^3, suction took '
-          f'{taken:.1f}, left {sucked["heldMm3"]:.1f}, 1 s later {back["heldMm3"]:.1f} mm^3')
-    assert taken > 50. and sucked['heldMm3'] < full['heldMm3'] < back['heldMm3'] + taken
+    suction = [read('sucker in the pool, off')]
+    world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'aspiration': 1.}})
+    suction += [read(f'suction {s} s', 1) for s in (1, 2, 3)]
+    world.set_goal({'kind': 'deactivate', 'slot': 'right'})
+    world.set_goal({'kind': 'withdraw', 'slot': 'right'})
+    refill = [read(f'suction off {s} s', 1) for s in (1, 2)]
+    assert [row[3] for row in suction] == near(0., 567.1, 725.2, 884.8)
+    assert [row[1] for row in suction] == near(1240.7, 821.4, 811.1, 799.2)
+    assert [row[1] for row in refill] == near(947.0, 1094.7)                               # the source still flows
 
-    for n, side in enumerate((1.5, -1.5)):
-        bring(world, 'bipolar_forceps', (14, 14 + side, 8.), jawOpeningMm=2.)
-        before = fluid.ledger()['electricalJ']
-        report = apply(world, 60, jawOpeningMm=2.)
-        for _ in range(40):                                     # the warm wall goes on taking dose
-            world.tick()
-        assert fluid.ledger()['electricalJ'] > before and fluid.hand('right')['electrodeLostW'] == 0.
-        wound = fluid.wounds()[0]
-        print(f'[take B] forceps on stump {n + 1}: {fluid.ledger()["electricalJ"]:.3f} J in tissue so far, liquid and steam took '
-              f'{report["electrodeLostW"]:.2f} W at the end; seal share {wound["sealShare"]:.4f}, sealed {wound["sealed"]}, '
-              f'{wound["flowMm3PerS"]:.1f} mm^3/s')
-        assert wound['sealed'] == (n == 1)                      # one stump is not the vessel
-    bring(world, 'frazier_suction', (18, 14, 8.6))
-    apply(world, 40, aspiration=1.)
-    stop = fluid.ledger()
-    for _ in range(200):
-        world.tick()
-    end, wound = fluid.ledger(), fluid.wounds()[0]
-    print(f'[take B] 5 s after suction and power stopped: {wound["flowMm3PerS"]:.3f} mm^3/s, bled {end["addedMm3"] - stop["addedMm3"]:.3f} '
-          f'mm^3; residual {end["residualQuanta"]} quanta')
-    assert wound['sealed'] and end['addedMm3'] == stop['addedMm3'] and end['residualQuanta'] == 0
+    before, sealing = world.snapshot(), {}
+    for watts in (5., .25):
+        world.restore(before)
+        shares = []
+        for side in (1.5, -1.5):
+            bring(world, 'bipolar_forceps', (14, 14 + side, 8.), jawOpeningMm=2.)
+            report = apply(world, 60, jawOpeningMm=2., electrodePowerW=watts)
+            for _ in range(40):                                 # the warm wall goes on taking dose
+                world.tick()
+            assert fluid.hand('right')['electrodeLostW'] == 0.
+            treated = fluid.wounds()[0]
+            shares.append((treated['sealShare'], treated['sealed'], treated['flowMm3PerS']))
+            print(f'[take B] {watts} W on the stump at y {side:+}: {report["electrodePowerW"]:.3f} W in tissue, '
+                  f'{report["electrodeLostW"]:.3f} W lost at the end; seal share {shares[-1][0]:.5f}, sealed {shares[-1][1]}, '
+                  f'{shares[-1][2]:.3f} mm^3/s')
+        bring(world, 'frazier_suction', (18, 14, 8.6))
+        apply(world, 40, aspiration=1.)
+        stop = read(f'{watts} W: suction and power stopped')
+        end = read(f'{watts} W: 5 s later', 5)
+        sealing[watts] = shares, end[0], end[2] - stop[2]
+        print(f'[take B] {watts} W: bled {sealing[watts][2]:.3f} mm^3 in the 5 s')
+    shares, flow, bled = sealing[5.]
+    assert [row[1] for row in shares] == [False, True] and shares[0][2] == pytest.approx(147.6, rel=.01)   # one stump is not the vessel
+    assert shares[0][0] < .01 < .99 < shares[1][0] and flow == bled == 0.
+    shares, flow, bled = sealing[.25]
+    assert [row[1] for row in shares] == [False, False] and shares[1][0] < .01
+    assert flow == pytest.approx(147.5, rel=.01) and bled == pytest.approx(737.9, rel=.01)
 
 
 def test_a_transection_with_one_treated_stump_seals_only_under_the_old_law():
