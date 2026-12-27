@@ -1165,6 +1165,7 @@ class _Publication:
                  hands=None):
         self.owner, self.engine, self.runner = owner, engine, runner
         self.scene, self.hands = scene, hands
+        self.instrument_ids = [t['id'] for t in scene.instruments] if scene else []   # the order of nativeWorld.assembliesV1
         self.view_world = None         # a second native world the view thread restores snapshots into (never ticked)
         self.view_lock = threading.RLock()   # one reader of ``view_world`` at a time (persistence views, working-site queries)
         self.space_world = None       # and a third, for the working-space measure, so that a Bring does not wait behind it
@@ -1461,6 +1462,11 @@ class _Publication:
                 slots[hand['slot']].update(softReactionN=float(hand['softReactionN']), stopForceN=float(hand['stopForceN']))
             if 'stopBodies' in hand:
                 slots[hand['slot']].update(stiffForceN=float(hand['stiffForceN']), stopBodies=hand['stopBodies'])   # revision 4
+            if 'jawOpeningMm' in hand:
+                # Revision 5: the jaws' opening, and whether the world drove the tool this tick, by the rule of its own families
+                # (fluid_instruments.hpp and cutting.cpp, driven): the latched switch, or an apply that was not refused.
+                slots[hand['slot']].update(jawOpeningMm=float(hand['jawOpeningMm']), driven=bool(hand['inserted'] and (hand['active'] or any(
+                    o['slot'] == hand['slot'] and o['operation'] == 'apply' and o['status'] != 'refused' for o in frame['outcomes']))))
             if hand.get('holding') in ('placed', 'suction', 'jaw'):
                 holds[hand['slot']] = hand['holding']
         split = all('softReactionN' in hand for hand in frame['hands'])   # a build with the split view: POSE revision 3
@@ -1472,11 +1478,15 @@ class _Publication:
             if split and tool['owner'] in slots and 'reactionN' in tool:
                 slot = slots[tool['owner']]
                 slot['placedReactionN'] = slot.get('placedReactionN', 0.) + math.hypot(*tool['reactionN'])
+        left = []
         for tool in frame.get('placed') or ():
             # An instrument left in the field by this hand (the hand changed tool, or let go of it): the hand's own
             # bit says so; the hold it carries stays a hold of the world, not of the hand that holds another tool now.
             if not tool['attached'] and tool['owner'] in slots:
                 slots[tool['owner']]['placed'] = True
+                if 'jawOpeningMm' in tool:
+                    # It still collides and holds tissue, and no hand draws it: revision 5 carries its pose.
+                    left.append({**tool, 'index': self.instrument_ids.index(tool['instrument'])})
         for outcome in frame['outcomes']:
             controls[outcome['slot']] = {'status': _STATUS[outcome['status']], 'reasonCode': outcome['reasonCode']}
         for hand in frame['hands']:
@@ -1486,7 +1496,7 @@ class _Publication:
         if os.environ.get('RESECTIONLAB_NATIVE_POSE_TRACE') == '1' and (holds or frame.get('placed') or frame['revision'] % 40 == 0):
             print(f'native pose {frame["revision"]}: holds {holds} placed {[(t["id"], t["attached"]) for t in frame.get("placed") or ()]} '
                   f'holding {[(h["slot"], h.get("holding"), h.get("placedId")) for h in frame["hands"]]}', file=sys.stderr, flush=True)
-        shim = SimpleNamespace(state={'slots': slots, 'worldClockV2': {'ticks': frame['worldTicks']},
+        shim = SimpleNamespace(state={'slots': slots, 'left': left, 'worldClockV2': {'ticks': frame['worldTicks']},
                                       'holds': holds, 'elapsedSeconds': frame['simSeconds'], 'contact': None})
         meta = {'simulatedS': frame['simSeconds'], 'lagS': frame['behindTicks'] / self.rate, 'status': 'accepted',
                 'operation': None, 'stateId': None, 'controls': controls}

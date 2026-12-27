@@ -40,6 +40,8 @@ _POSE = struct.Struct('<dddddIBBBB32sII')        # 88 bytes, then slots
 _SLOT = struct.Struct('<16s32sdddddddBB2xf')     # 112 bytes; the f32 is the slot's reaction (POSE_REACTION), else 0 (padding)
 _SLOT_SPLIT = struct.Struct('<16s32sdddddddBBeee')  # 112 bytes under POSE_SPLIT (revision 3): three f16 in bytes 106-111
 _SLOT_STOP = struct.Struct('<eBBBB2x')             # under POSE_STOP (revision 4): slot bytes 8-15, the unused end of the slot's name
+_SLOT_JAW = struct.Struct('<eBBBBe')               # under POSE_INSTRUMENT (revision 5): the same with the jaw opening in bytes 14-15
+_LEFT = struct.Struct('<IHe7f')                   # 36 bytes: one instrument left in the field, after the slots
 _FIELD = struct.Struct('<IIII32sHHId')            # 64 bytes, then tokens
 _SECTION = struct.Struct('<HHIQ')                 # 16 bytes
 STATUS = {'accepted': 0, 'partial': 1, 'rejected': 2}
@@ -68,6 +70,11 @@ POSE_STOP = 1024
 STOP_BODIES = (None, 'bone', 'dura', 'foldedDura', 'foldedScalp', 'vein', 'artery', 'otherInstrument', 'placedInstrument', 'contactLimit',
                'vessel', 'scalp', 'tissue', 'looseBody')    # runner.hpp StopBody
 _STOP_KEYS = ('stopTip', 'stopShaft', 'instrumentTip', 'instrumentShaft')
+# POSE layout revision 5 (December 26): under the flag, with POSE_STOP, a slot's bytes 14-15 are ``jawOpeningMm`` (half float, the opening the tick
+# ended with), its flag bit SLOT_DRIVEN says that the engine drove the tool this tick, and one _LEFT row per instrument left in the field follows
+# the slots: its id, its place in ``nativeWorld.assembliesV1``, its opening and its pose. No row, no byte: the record keeps its size.
+POSE_INSTRUMENT = 2048
+SLOT_DRIVEN = 128
 SLOT_CONTACT, SLOT_CONTACT_STOP, SLOT_PLACED = 16, 32, 64   # SLOT_PLACED: native episode, an instrument of this hand is left in the field
 
 # Operator-observable outcome classes (never the material or structure the engine met).
@@ -178,12 +185,15 @@ def pose_payload(engine, meta, flags=0):
     stops = split and all('stopBodies' in slot and len(name.encode()) < 8 for name, slot in slots.items())
     if stops:
         flags |= POSE_STOP
+    opening = stops and all('jawOpeningMm' in slot for slot in slots.values())
+    if opening:
+        flags |= POSE_INSTRUMENT
     for name in sorted(slots):
         slot = slots[name]
         x, y, z = slot['position']
         qx, qy, qz, qw = slot['quaternion']
         bits = ((1 if slot.get('active') else 0) | (2 if slot.get('inserted') else 0) | (4 if slot.get('grip') else 0)
-                | (8 if name in holds else 0) | (SLOT_PLACED if slot.get('placed') else 0))
+                | (8 if name in holds else 0) | (SLOT_PLACED if slot.get('placed') else 0) | (SLOT_DRIVEN if slot.get('driven') else 0))
         # A gesture-loop POSE keeps its original zero-filled padding. Episode POSE always supplies controls.
         control = None if controls is None else controls.get(name)
         klass = ACCEPTED if controls is None else OTHER
@@ -197,11 +207,16 @@ def pose_payload(engine, meta, flags=0):
                 flags |= CONTACT
                 if code not in _DWELL and klass in (CONTACT_LIMIT, CONTACT_STOP):
                     bits |= SLOT_CONTACT_STOP
-        label = _text(name, 16) if not stops else _text(name, 8) + _SLOT_STOP.pack(min(slot['stiffForceN'], 65504.), *slot['stopBodies'])
+        stop = (min(slot['stiffForceN'], 65504.), *slot['stopBodies']) if stops else ()
+        label = (_text(name, 16) if not stops else _text(name, 8) + (_SLOT_JAW.pack(*stop, slot['jawOpeningMm']) if opening
+                                                                    else _SLOT_STOP.pack(*stop)))
         head = (label, _text(slot.get('instrument') or '', 32), float(x), float(y), float(z),
                 float(qx), float(qy), float(qz), float(qw), bits, klass)
         parts.append(_SLOT_SPLIT.pack(*head, *(min(65504., float(slot.get(key) or 0.)) for key in _SPLIT_KEYS)) if split
                      else _SLOT.pack(*head, float(slot.get('reactionN') or 0.)))
+    if opening:
+        parts.extend(_LEFT.pack(tool['id'], tool['index'], tool['jawOpeningMm'], *tool['position'], *tool['quaternion'])
+                     for tool in state.get('left') or ())
     head = _POSE.pack(float(meta.get('simulatedS', 0.)), float(state.get('elapsedSeconds') or 0.),
                       float(meta.get('lagS', 0.)), float(meta.get('committedEpochMs', 0.)),
                       float(meta.get('startEpochMs', 0.)), int(clock.get('ticks') or 0),
@@ -227,8 +242,10 @@ def decode_pose(payload):
             split = None
         stop = {}
         if flags & POSE_STOP:
-            force, *codes = _SLOT_STOP.unpack_from(name, 8)
+            force, *codes, jaw = _SLOT_JAW.unpack_from(name, 8)
             name, stop = name[:8], {'stiffForceN': None if math.isnan(force) else force, **{k: STOP_BODIES[c] for k, c in zip(_STOP_KEYS, codes)}}
+            if flags & POSE_INSTRUMENT:
+                stop.update(jawOpeningMm=jaw, driven=bool(bits & SLOT_DRIVEN))
         slots[name.rstrip(b'\0').decode()] = {
             'instrument': instrument.rstrip(b'\0').decode(), 'position': [x, y, z], 'quaternion': [qx, qy, qz, qw],
             'active': bool(bits & 1), 'inserted': bool(bits & 2), 'grip': bool(bits & 4), 'held': bool(bits & 8),
@@ -241,7 +258,10 @@ def decode_pose(payload):
             'startEpochMs': started,
             'worldTicks': ticks, 'status': {v: k for k, v in STATUS.items()}.get(status),
             'operation': {v: k for k, v in OPERATION.items()}.get(operation, 'other'), 'outcomeClass': CLASS_NAMES[klass],
-            'stateId': 'sha256:' + state.hex(), 'flags': flags, 'geometryRevision': geometry, 'slots': slots}
+            'stateId': 'sha256:' + state.hex(), 'flags': flags, 'geometryRevision': geometry, 'slots': slots,
+            **({'left': [{'id': i, 'index': index, 'jawOpeningMm': jaw, 'position': pose[:3], 'quaternion': pose[3:]}
+                         for i, index, jaw, *pose in _LEFT.iter_unpack(payload[_POSE.size + count * _SLOT.size:])]}
+               if flags & POSE_INSTRUMENT else {})}
 
 
 # --- FIELD ----------------------------------------------------------------------------------------------------

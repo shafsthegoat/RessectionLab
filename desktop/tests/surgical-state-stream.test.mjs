@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,POSE_SPLIT,POSE_STOP,STOP_BODIES,half,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
+import {FieldStreamDecoder,decodePose,POSE_CONTACT,POSE_REACTION,POSE_SPLIT,POSE_STOP,POSE_INSTRUMENT,STOP_BODIES,half,applyRecord,coalesceRecords,RECORD_FULL,RECORD_RANGES,RECORD_KEYED,
   FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_DEFORMATION,FIELD_FLUID} from '../src/surgical-state-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from '../src/surgical-view-delta.ts';
 
@@ -76,6 +76,21 @@ test('a POSE record of layout revision 1 decodes unchanged and revision 2 adds e
   assert.deepEqual(Object.values(stops)[0],{...first,stiffForceN:1.5,stopTip:'bone',stopShaft:'vein',instrumentTip:null,instrumentShaft:'otherInstrument'});assert.deepEqual(Object.keys(stops),Object.keys(placed.slots));
   view.setUint16(payload+88+8,0x7e00,true);assert.equal(Object.values(decodePose({...frames[2],bytes},true).slots)[0].stiffForceN,null,'UNKNOWN');
   bytes[payload+88+10]=200;assert.equal(Object.values(decodePose({...frames[2],bytes},true).slots)[0].stopTip,undefined,'an unknown code is not nothing');
+  // Revision 5: under POSE_INSTRUMENT bytes 14-15 are the jaws' opening, bit 128 says that the engine drove the tool, and 36-byte rows of the
+  // instruments left in the field follow the slots. Without the flag none of it is read, and a longer record is refused.
+  bytes[payload+88+10]=0;view.setUint16(payload+88+14,0x4366,true);bytes[payload+88+104]|=128;
+  const plain=decodePose({...frames[2],bytes},true);
+  assert.equal('jawOpeningMm' in Object.values(plain.slots)[0],false);assert.equal('left' in plain,false);
+  const longer=new Uint8Array(bytes.length+36),row=new DataView(longer.buffer,bytes.length);longer.set(bytes);
+  row.setUint32(0,7,true);row.setUint16(4,2,true);row.setUint16(6,0x4000,true);[1.5,-2.25,90.125,0,.5,0,.5].forEach((v,i)=>row.setFloat32(8+4*i,v,true));
+  const size=new DataView(longer.buffer);size.setUint32(8,size.getUint32(8,true)+36,true);
+  assert.throws(()=>decodePose({...frames[2],bytes:longer},true),/pose size/);
+  view.setUint32(payload+80,view.getUint32(payload+80,true)|POSE_INSTRUMENT,true);longer.set(bytes.subarray(payload+80,payload+84),payload+80);
+  const drawn=decodePose({...frames[2],bytes},true),jawed=Object.values(drawn.slots);
+  assert.deepEqual([jawed[0].jawOpeningMm,jawed[0].driven,drawn.left],[half(0x4366),true,[]]);
+  const resting=decodePose({...frames[2],bytes:longer},true);
+  assert.deepEqual(resting.slots,drawn.slots);
+  assert.deepEqual(resting.left,[{id:7,index:2,jawOpeningMm:2,position:[1.5,-2.25,90.125],quaternion:[0,.5,0,.5]}]);
   assert.equal(half(0x3c00),1);assert.equal(half(0),0);assert.equal(half(0x0001),2**-24);
 });
 

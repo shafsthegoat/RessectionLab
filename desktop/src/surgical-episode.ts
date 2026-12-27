@@ -1391,10 +1391,11 @@ export function episodeView<V extends {stateId:string;slots:Record<string,{instr
     const parameters=confirmed?.parameters??(instruments?{...instruments.defaults[slot.instrument],
       ...(useStart&&original?.instrument===slot.instrument?original.parameters:{})}:useStart?held.parameters:{});
     slots[name]={...(confirmed??(useStart?held:{grip:[]})),parameters,instrument:slot.instrument,position:[...slot.position],
-      quaternion:[...slot.quaternion],active:slot.active,inserted:slot.inserted};
+      quaternion:[...slot.quaternion],active:slot.active,inserted:slot.inserted,
+      ...(slot.driven===undefined?{}:{jawOpeningMm:slot.jawOpeningMm,driven:slot.driven})};
   }
   const stale=(Object.keys(episodeStaleFields) as EpisodeDisplay['stale']).filter(name=>!(name in fields)&&(name in base||name==='fragments'));
-  return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,
+  return {...base,...fields,...(instruments?{catalog:instruments.catalog}:{}),slots,...(pose?.left?{leftInstruments:pose.left}:{}),
     stateId:`episode:${episodeId}:${revision}`+(displaySerial===undefined?'':`:${displaySerial}`),
     episodeDisplay:{episodeId,revision,poseRevision:pose?.quantum??null,
       ...(corticalRevision===undefined?{}:{corticalRevision}),

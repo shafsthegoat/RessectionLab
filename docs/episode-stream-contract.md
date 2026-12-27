@@ -92,7 +92,7 @@ load*, and above it *holding tissue · 0.80 N*, updated as the tissue relaxes (`
 `1024` (`POSE_STOP`, always with `POSE_SPLIT`) declares that bytes 8–13 of each slot, the unused end of its 16-byte name,
 are `stiffForceN` (little-endian half float) and four codes (u8): `stopTip` and `stopShaft`, the anatomy the tool meets at its
 tip (within 3 mm of it along the shaft) and along its shaft, then `instrumentTip` and `instrumentShaft`, the other instrument
-it meets there. The slot stays 112 bytes; bytes 14–15 are zero. A page that does not know the flag ends the name at its first
+it meets there. The slot stays 112 bytes; bytes 14–15 are zero without revision 5. A page that does not know the flag ends the name at its first
 zero and reads the slot as before; a record without the flag has no such fields.
 
 An end can meet anatomy and an instrument at once, and then both are named. It carries one name of each sort: a vessel before
@@ -108,6 +108,19 @@ when nothing stiff is met or the tool got where hand and tissue balance, and the
 held short of that at rest (it moved less than 0.001 mm and the soft reaction changed by at most 5 mN in the tick). NaN,
 decoded as null, is UNKNOWN: a tool moving along what it touches, an edge that cuts, jaws stopped short, a free piece pushing
 too, or a placed tool, whose arm shares the load. `stopForceN` stays the hand's whole force.
+
+**POSE layout revision 5: what the drawing of an instrument needs (December 26).** The POSE flag `2048`
+(`POSE_INSTRUMENT`, always with `POSE_STOP`) declares three things. Bytes 14–15 of each slot are `jawOpeningMm`, a
+little-endian half float: the opening the tick ended with, in the profile's own measure (the distance between the axes of
+the two jaws at their tips), 0 for a tool without jaws. Slot flag bit 128 is `driven`: the tool is in the field and either
+its switch is latched (`active`) or an `apply` of this hand was not refused this tick, the rule by which the world's
+cutting, suction, irrigation and heat run a tool. Under a press the switch stays off and this bit is set. After the last
+slot follows one 36-byte row, `<IHe7f`, for each instrument left in the field that no hand holds: its id, its index in
+`nativeWorld.assembliesV1`, its jaw opening, the position of its tip in RAS mm and its unit quaternion (x, y, z, w). It
+still collides and holds tissue, and creeps when its arm yields. Its id is not a rigid body's id. The number of rows is the
+rest of the payload divided by 36; without one the record has the size of revision 4. A record without the flag is refused
+when it is longer than its slots, and has none of these fields; an instrument is then drawn at the opening of its
+parameters.
 
 | Code | Name | | Code | Name |
 | --- | --- | --- | --- | --- |

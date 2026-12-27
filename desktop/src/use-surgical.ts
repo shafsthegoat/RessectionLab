@@ -531,19 +531,22 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
   function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
     position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;held?:boolean;contact:boolean;contactLimited?:boolean;
-    reactionN?:number;softReactionN?:number;stopForceN?:number;placedReactionN?:number;stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
+    reactionN?:number;softReactionN?:number;stopForceN?:number;placedReactionN?:number;stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null;
+    jawOpeningMm?:number;driven?:boolean}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
     if(typeof document==='undefined')return;
     const view=current.current.result?.view;
     const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
       quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,grip:!!slot.grip,held:!!slot.held,contact:slot.contact,contactLimited:slot.contactLimited,
       // The forces POSE revision 3 carries, and what stops the tool (revision 4): the card says what pushes back from these.
       stiffForceN:slot.stiffForceN,stopTip:slot.stopTip,stopShaft:slot.stopShaft,instrumentTip:slot.instrumentTip,instrumentShaft:slot.instrumentShaft,
-      reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN}])) satisfies Record<string,Pick<AcceptedPose['slots'][string],'active'|'inserted'|'grip'|'held'|'contact'>>;
+      reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN,
+      // What the drawing follows (revision 5): the jaws' opening and whether the engine drives the tool.
+      jawOpeningMm:slot.jawOpeningMm,driven:slot.driven}])) satisfies Record<string,Pick<AcceptedPose['slots'][string],'active'|'inserted'|'grip'|'held'|'contact'>>;
     document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
       seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
       outcomeClass:pose.outcomeClass,committedEpochMs:pose.committedEpochMs,startEpochMs:pose.startEpochMs,simulatedS:pose.simulatedS,
       lagS:pose.lagS,receivedAt:pose.receivedAt,persistentEpisode:pose.persistentEpisode,pollEpisodeFence:pose.pollEpisodeFence,slotGeometryPending:pose.slotGeometryPending,
-      ...(pose.geometryRevision?{geometryRevision:pose.geometryRevision}:{}),slots}}));
+      ...(pose.geometryRevision?{geometryRevision:pose.geometryRevision}:{}),...(pose.left?{left:pose.left}:{}),slots}}));
   }
   function receiveLive(run:LiveLoopRun,event:LiveEvent,decodedFrom?:number,arrays?:FieldArrays){
     if(!ownsLiveRun(run)||run.finished||run.streamFailed)return;
