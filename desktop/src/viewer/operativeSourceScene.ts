@@ -2251,6 +2251,56 @@ export class OperativeSourceScene {
     this.clearHeadCuts();
     this.updateHeadCuts(new Map(cuts.map(c=>[c.kind,c])));
   }
+  private headWall(geometry:THREE.BufferGeometry,layer:string,kind:HeadCut['kind'],owners:Int32Array) {
+    const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura','wall',owners,'head');
+    cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
+    piece.mesh.name = 'source-native-wall:'+kind;
+    piece.mesh.castShadow = false;
+    return piece;
+  }
+  private headSamples?:THREE.Group;
+  /** One wall of each head layer without an area, never in the scene: the first cut finds its shader program made. */
+  headWallSamples() {
+    if(this.headSamples || useReference('native-lazy-wall'))return;
+    const samples=this.headSamples=new THREE.Group(), added=this.addedPieces;
+    // Compile only clones. The ordinary sheets keep their original shader
+    // and do no heat lookup before the first dose. Material.clone omits
+    // onBeforeCompile and the cache key, including the preceding finishes.
+    const heated=(mesh:THREE.Mesh,bone:boolean,coordinate:string)=>{
+      const source=mesh.material as THREE.Material;
+      if(this.heat.has(source))return;
+      const copy=source.clone();
+      copy.onBeforeCompile=source.onBeforeCompile;
+      const key=source.customProgramCacheKey();
+      copy.customProgramCacheKey=()=>key;
+      this.heat.install(copy,bone,coordinate,true);
+      const g=geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2]));
+      g.setAttribute(coordinate,g.getAttribute('position'));
+      const sample=new THREE.Mesh(g,copy);
+      sample.receiveShadow=mesh.receiveShadow;
+      samples.add(sample);
+    };
+    for(const name of ['skin','skullInner','skullOuter','dura'] as const){
+      const sheet=this.headPiece(name);
+      if(sheet)heated(sheet.mesh,name.startsWith('skull'),'heatRest');
+    }
+    if(this.pialMesh)heated(this.pialMesh,false,this.pialMesh.geometry.hasAttribute('sourcePialVoxel')?'sourcePialVoxel':'position');
+    if(this.materialBand?.wall)heated(this.materialBand.wall.mesh,false,'position');
+    for(const kind of ['scalp','bone','dura'] as const){
+      const layer=this.bodies.get(kind)?.intact[0]?.layer;
+      if(!layer)continue;
+      const geometry=geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2]));
+      for(const name of ['cutDepth','cutTotal'])geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(3),1));
+      const piece=this.headWall(geometry,layer,kind,new Int32Array(3));
+      this.removePiece(piece,false);
+      samples.add(piece.mesh);
+      heated(piece.mesh,kind==='bone','heatRest');
+    }
+    samples.add(new THREE.Mesh(geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2])),
+      this.pialAppearance.fragmentMaterial()));
+    this.addedPieces=added;
+    return samples;
+  }
   private updateHeadCuts(delta:Map<string,HeadCut|null>) {
     if(!delta.size)return;
     // Several independent openings can share a source index. Restore only
@@ -2302,12 +2352,8 @@ export class OperativeSourceScene {
       const geometry = geometryOf(wall.positions,wall.normals,wall.wall);
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
-      const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura',
-        'wall',wall.owners,'head');
-      cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
-      piece.mesh.name = 'source-native-wall:'+kind;
+      const piece = this.headWall(geometry,layer,kind,wall.owners);
       piece.mesh.userData.rims = {rims,welded,rimVertices:cut.rimVertices,rimFallbacks:cut.rimFallbacks};
-      piece.mesh.castShadow = false;
       piece.mesh.visible = this.visibility(layer);
       this.headWalls.set(key,{piece,kind,opening});
     }
@@ -4205,6 +4251,7 @@ export class OperativeSourceScene {
     this.lumenBatches?.dispose();this.lumenBatches=undefined;
     const materials = new Set<THREE.Material>(this.lumenMaterials?.values());
     this.lumenMaterials=undefined;
+    if(this.headSamples)this.group.add(this.headSamples);
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();

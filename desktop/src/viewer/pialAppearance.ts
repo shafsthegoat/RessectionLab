@@ -14,6 +14,7 @@
  *   clip's carved/opening indicator at the rest point). All of it is illustrative: none of it is measured
  *   optics, and it never paints vessels the case does not carry. */
 import * as THREE from 'three';
+import type {NativeRows} from '../surgical-episode';
 
 /** Smoothing iterations (λ = 0.5 umbrella) defining the gyral scale: about 6 mm on a 0.7 mm pial mesh. */
 export const FOLD_ITERATIONS = 40;
@@ -99,6 +100,80 @@ export const PIAL_APPEARANCE = {crownLift: .07, sulcusShade: [.80, .66, .70] as 
 export class PialAppearance {
   readonly uniforms = {uFoldOn: {value: false}, uFold: {value: null as THREE.Data3DTexture | null}, uFoldOrigin: {value: new THREE.Vector3()},
     uFoldStep: {value: 1}, uFoldOutward: {value: new THREE.Vector3(0, 0, 1)}};
+  // A small ink ring on the registered material, never a billboard on
+  // top of the field. Clipped source faces take their part of it away.
+  private readonly landmark={value:new THREE.Vector4(0,0,0,0)};
+  private markedEpisode?:string;
+  private fragment?:{id:number;ink:THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>};
+  private clearMark(){
+    this.landmark.value.w=0;
+    this.markedEpisode=undefined;
+    this.fragment?.ink.removeFromParent();
+    this.fragment?.ink.material.dispose(); // The body owns its geometry.
+    this.fragment=undefined;
+  }
+  mark(episode:string,hit:THREE.Intersection|null){
+    this.clearMark();
+    const mesh=hit?.object,face=hit?.face,w=hit?.barycoord;
+    const rest=mesh instanceof THREE.Mesh&&mesh.geometry.getAttribute('sourcePialVoxel');
+    if(!rest||!face||!w)return;
+    const point=new THREE.Vector3(),corner=new THREE.Vector3();
+    for(const [index,weight] of [[face.a,w.x],[face.b,w.y],[face.c,w.z]])
+      point.addScaledVector(corner.fromBufferAttribute(rest,index),weight);
+    this.markedEpisode=episode;
+    this.landmark.value.set(point.x,point.y,point.z,.46);
+  }
+  // X2's bodyCellsV1 rows are sorted by rest cell. Transfer only the
+  // selected sub-sample, never the closest piece or the whole voxel.
+  syncEpisode(episode?:string,root?:THREE.Object3D,shape?:readonly number[],cells?:NativeRows){
+    const p=this.landmark.value;
+    if(!this.markedEpisode)return;
+    if(this.markedEpisode!==episode){this.clearMark();return;}
+    if(!root||!shape||cells?.width!==3){if(!p.w)this.clearMark();return;}
+    const x=Math.round(p.x),y=Math.round(p.y),z=Math.round(p.z);
+    if(x<0||x>=shape[0]||y<0||y>=shape[1]||z<0||z>=shape[2])return;
+    const key=(x*shape[1]+y)*shape[2]+z;
+    let lo=0,hi=cells.keys.length;
+    while(lo<hi){const mid=(lo+hi)>>>1;if(cells.keys[mid]<key)lo=mid+1;else hi=mid;}
+    const bit=16*Math.floor((p.x-x+.5)*4)+4*Math.floor((p.y-y+.5)*4)+Math.floor((p.z-z+.5)*4);
+    const held=cells.keys[lo]===key&&(cells.rows[lo*3+1+(bit>>>5)]&(1<<(bit&31)));
+    if(!held){if(!p.w||cells.keys[lo]===key)this.clearMark();return;}
+    const id=cells.rows[lo*3];
+    // Once transferred, do not reappear on the intact sheet. If a body
+    // splits, use the new owner of this same retained material sample.
+    p.w=0;
+    const body=root.getObjectByName('free-body:'+id);
+    if(this.fragment&&(this.fragment.id!==id||this.fragment.ink.parent!==body)){
+      this.fragment.ink.removeFromParent();
+      this.fragment.ink.material.dispose();
+      this.fragment=undefined;
+    }
+    if(!(body instanceof THREE.Mesh)||body.userData.nativeBody!==id)return;
+    if(this.fragment){this.fragment.ink.geometry=body.geometry;return;}
+    // Reuse the drawn triangles and their parent's transform. Only pixels
+    // that passed the actual body's depth test may receive ink.
+    const material=this.fragmentMaterial(new THREE.Vector3(p.x,p.y,p.z));
+    const ink=new THREE.Mesh(body.geometry,material);
+    ink.renderOrder=body.renderOrder+1;
+    ink.raycast=()=>{};
+    body.add(ink);
+    this.fragment={id,ink};
+  }
+  fragmentMaterial(rest=new THREE.Vector3()){
+    return new THREE.ShaderMaterial({
+      uniforms:{rest:{value:rest}},
+      side:THREE.DoubleSide,depthFunc:THREE.EqualDepth,depthWrite:false,
+      vertexShader:`uniform vec3 rest;varying vec3 delta;
+        void main(){delta=mat3(modelMatrix)*(position-rest);gl_Position=projectionMatrix*(modelViewMatrix*vec4(position,1.));}`,
+      fragmentShader:`varying vec3 delta;
+        void main(){
+          float d=abs(length(delta)-.46);
+          if(d>.125)discard;
+          gl_FragColor=vec4(mix(vec3(.17,1.,.76),vec3(.012,.025,.028),smoothstep(.04,.09,d)),1.);
+          #include <colorspace_fragment>
+        }`,
+    });
+  }
   private installed = new WeakSet<THREE.Material>();
   field: FoldField | null = null;
   set(field: FoldField | null, outwardVoxel?: readonly number[]) {
@@ -135,19 +210,20 @@ export class PialAppearance {
     if (this.installed.has(material)) return;
     this.installed.add(material);
     const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
+    const operative=material.userData.operativePia={value:false};
     const A = PIAL_APPEARANCE, v3 = (v: readonly number[]) => `vec3(${v.map(x => x.toFixed(3)).join(',')})`;
     material.onBeforeCompile = (shader, renderer) => {
       previous.call(material, shader, renderer);
-      Object.assign(shader.uniforms, this.uniforms);
+      Object.assign(shader.uniforms, this.uniforms,{uOperativePia:operative,uLandmark:this.landmark});
       if (cavity) Object.assign(shader.uniforms, {uFoldCavityOn: cavity.uCavityOn, uFoldCavity: cavity.uCavity, uFoldCavityOrigin: cavity.uCavityOrigin,
         uFoldCavityStep: cavity.uCavityStep});
       const declare = shader.vertexShader.includes(`attribute vec3 ${attribute};`) ? '' : `attribute vec3 ${attribute};\n`;
-      shader.vertexShader = declare + 'varying vec3 vFoldRest;\n' +
-        shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\nvFoldRest=${attribute};`);
+      shader.vertexShader = declare + 'uniform vec4 uLandmark;varying vec3 vMarkDelta;varying vec3 vFoldRest;\n' +
+        shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>\nvFoldRest=${attribute};vMarkDelta=mat3(modelMatrix)*(vFoldRest-uLandmark.xyz);`);
       const opening = cavity ? `if(uFoldCavityOn){vec3 q=vFoldRest+.6*uFoldOutward;
           vec3 c=((q-uFoldCavityOrigin)/uFoldCavityStep+.5).zyx/vec3(textureSize(uFoldCavity,0));
           if(all(greaterThan(c,vec3(0.)))&&all(lessThan(c,vec3(1.))))foldOpen=texture(uFoldCavity,c).r;}` : '';
-      shader.fragmentShader = 'uniform bool uFoldOn;uniform highp sampler3D uFold;uniform vec3 uFoldOrigin;uniform float uFoldStep;uniform vec3 uFoldOutward;varying vec3 vFoldRest;\n' +
+      shader.fragmentShader = 'uniform bool uOperativePia;uniform vec4 uLandmark;varying vec3 vMarkDelta;uniform bool uFoldOn;uniform highp sampler3D uFold;uniform vec3 uFoldOrigin;uniform float uFoldStep;uniform vec3 uFoldOutward;varying vec3 vFoldRest;\n' +
         (cavity ? 'uniform bool uFoldCavityOn;uniform highp sampler3D uFoldCavity;uniform vec3 uFoldCavityOrigin;uniform float uFoldCavityStep;\n' : '') +
         shader.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
         float foldValue=0.,foldOpen=0.;
@@ -170,10 +246,33 @@ export class PialAppearance {
           float sulcusFilm=smoothstep(.1,.7,-foldValue)*(1.-smoothstep(.3,.6,foldOpen));
           outgoingLight+=${A.arachnoid.toFixed(3)}*irradiance*sulcusFilm*(.08+pow(1.-ndv,3.))*vec3(.86,.9,.95)*.25;
         }
-        #include <opaque_fragment>`);
+        if(uOperativePia){
+          // Coated, softly scattering surface. Use the shadowed lamp return
+          // and the posed normal, without making tissue transparent.
+          float viewCos=clamp(dot(normal,normalize(vViewPosition)),0.,1.);
+          vec3 key=reflectedLight.directDiffuse;
+          outgoingLight+=key*vec3(.19,.08,.055)*(1.-viewCos);
+          vec3 reflection=reflect(-normalize(vViewPosition),normal);
+          // The scope's annular illuminator reflects most strongly on
+          // slightly tilted tissue. The second, wider return softens
+          // the shoulders without brightening every flat patch.
+          float tilt=1.-viewCos;
+          float ring=exp2(-1500.*(tilt-.048)*(tilt-.048));
+          float softbox=pow(max(0.,dot(reflection,normalize(vec3(.85,.28,.45)))),16.);
+          float light=clamp(dot(key,vec3(.21,.72,.07))/max(.05,dot(diffuseColor.rgb,vec3(.21,.72,.07))),0.,1.);
+          outgoingLight+=vec3(.34,.32,.30)*(.72*ring+softbox)*light;
+          if(uLandmark.w>0.){
+            float d=abs(length(vMarkDelta)-uLandmark.w);
+            float w=clamp(.65*fwidth(d),.025,.105);
+            outgoingLight=mix(outgoingLight,vec3(.012,.025,.028),1.-smoothstep(.125-w,.125+w,d));
+            outgoingLight=mix(outgoingLight,vec3(.17,1.,.76),1.-smoothstep(.065-w,.065+w,d));
+          }
+        }
+        #include <opaque_fragment>`).replace('#include <roughnessmap_fragment>',`#include <roughnessmap_fragment>
+          if(uOperativePia)roughnessFactor=mix(.255,.405,smoothstep(-.4,.55,foldValue));`);
     };
     material.customProgramCacheKey = () => key + '/pial-appearance-v1/' + attribute + (cavity ? '/open' : '');
     material.needsUpdate = true;
   }
-  dispose() { this.set(null); }
+  dispose() { this.clearMark();this.set(null); }
 }

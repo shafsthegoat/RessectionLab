@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {instrumentFinish} from './operativeInstrument.ts';
 import {renderTargetBytes} from './renderResourceEstimate.ts';
 import {renderAnatomyScene, type VesselSlabContext} from './vesselSlabContext.ts';
 
@@ -66,6 +67,7 @@ uniform vec2 uSize;
 uniform float uNear;
 uniform float uFar;
 uniform float uFocus;
+uniform float uPixelAngle;
 uniform float uPixelsPerMm;
 uniform float uAperture;
 uniform float uTolerance;
@@ -81,8 +83,34 @@ float distanceAt(vec2 uv){
 float cocAt(vec2 uv){
   return min(uMaxRadius,max(0.,abs(distanceAt(uv)-uFocus)-uTolerance)*uAperture*uPixelsPerMm);
 }
+// Opposite horizon slopes cancel on a plane. Only a nearby rise above
+// the tangent darkens a recess. Depth is from this draw, including tools.
+// Beyond 3 mm we leave occlusion to the lamp's geometric shadow.
+float horizon(float dz,float span){
+  return dz*inversesqrt(span*span+dz*dz)*(1.-smoothstep(1.,3.,abs(dz)));
+}
+float crease(vec2 axis,float z,float pixelMm,float radius){
+  vec2 offset=round(axis*radius/pixelMm);
+  vec2 delta=offset/uSize;
+  if(any(greaterThanEqual(abs(vUv-.5)+abs(delta),vec2(.5))))return 0.;
+  float span=length(offset)*pixelMm;
+  float a=z-distanceAt(vUv+delta),b=z-distanceAt(vUv-delta);
+  return max(0.,horizon(a,span)+horizon(b,span)-.08);
+}
+float contactLight(float z){
+  float pixelMm=z*uPixelAngle;
+  float nearSpan=max(2.*pixelMm,.24),farSpan=max(4.*pixelMm,.85);
+  float occ=0.;
+  for(int i=0;i<4;i++){
+    float a=float(i)*.78539816;
+    occ+=crease(vec2(cos(a),sin(a)),z,pixelMm,nearSpan);
+    occ+=crease(vec2(cos(a+.39269908),sin(a+.39269908)),z,pixelMm,farSpan);
+  }
+  return 1.-min(.46,.105*occ)*(1.-smoothstep(.16,.4,pixelMm));
+}
 void main(){
-  float coc=cocAt(vUv);
+  float z=distanceAt(vUv);
+  float coc=min(uMaxRadius,max(0.,abs(z-uFocus)-uTolerance)*uAperture*uPixelsPerMm);
   vec4 sum=texture2D(uColor,vUv);float weight=1.;
   if(coc>.5){
     // Golden-angle disk; a sample only spreads onto this pixel when it is
@@ -95,6 +123,9 @@ void main(){
     }
   }
   gl_FragColor=sum/weight;
+  // The depth buffer is sharp. Do not put in-focus creases back over
+  // the already defocused foreground at the edge of the opening.
+  if(uPixelAngle>0.&&z<uFar&&coc<3.)gl_FragColor.rgb*=mix(contactLight(z),1.,smoothstep(.5,3.,coc));
   vec2 centred=(vUv-.5)*uSize/(.5*min(uSize.x,uSize.y));
   float t=clamp((length(centred)-.62)/.5,0.,1.);
   gl_FragColor.rgb*=1.-uFalloff*t*t*(3.-2.*t);
@@ -125,7 +156,7 @@ export class MicroscopeOpticsPass {
     depthWrite: false,
     toneMapped: true,
     uniforms: {
-      uColor: {value: null}, uDepth: {value: null}, uSize: {value: new THREE.Vector2(1, 1)},
+      uPixelAngle: {value: 0}, uColor: {value: null}, uDepth: {value: null}, uSize: {value: new THREE.Vector2(1, 1)},
       uNear: {value: 0.1}, uFar: {value: 1000}, uFocus: {value: 160}, uPixelsPerMm: {value: 10},
       uAperture: {value: 0.02}, uTolerance: {value: 5}, uMaxRadius: {value: 6}, uFalloff: {value: 0.3},
       uOpening: {value: new THREE.Vector3()}, uOpeningStrength: {value: OPENING_FALLOFF.strength},
@@ -138,7 +169,7 @@ export class MicroscopeOpticsPass {
     return this.target ? renderTargetBytes(this.target) : 0;
   }
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, width: number, height: number,
-    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number) {
+    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number, walls?:()=>THREE.Object3D|undefined) {
     const ratio = renderer.getPixelRatio(),
       w = Math.max(1, Math.round(width * ratio)),
       h = Math.max(1, Math.round(height * ratio));
@@ -163,13 +194,20 @@ export class MicroscopeOpticsPass {
         // Compile against this render target and the actual scene lights.
         // Three prepares both sides of a translucent two-sided surface.
         this.nativeTools=[
-          new THREE.MeshStandardMaterial(),
-          new THREE.MeshStandardMaterial({side:THREE.DoubleSide}),
-          new THREE.MeshStandardMaterial({side:THREE.DoubleSide,transparent:true,depthWrite:false}),
+          instrumentFinish(new THREE.MeshStandardMaterial()),
+          instrumentFinish(new THREE.MeshStandardMaterial({side:THREE.DoubleSide})),
+          instrumentFinish(new THREE.MeshStandardMaterial({side:THREE.DoubleSide,transparent:true,depthWrite:false})),
+          instrumentFinish(new THREE.MeshStandardMaterial({transparent:true,depthWrite:false})),
+          // The revision 2/3 CUSA wall uses both maps. This detached
+          // compile sample needs the same defines, never a drawn texture.
+          instrumentFinish(new THREE.MeshStandardMaterial({side:THREE.DoubleSide,
+            metalnessMap:this.target.texture,roughnessMap:this.target.texture})),
         ];
         const variants=new THREE.Mesh(this.geometry,this.nativeTools);
         void renderer.compileAsync(variants,camera,scene).catch(()=>{});
       }
+      const programs=native&&walls?.();
+      if(programs)void renderer.compileAsync(programs,camera,scene).catch(()=>{});
       if(native&&restRevision!==undefined&&!context){
         this.viewMatrix.copy(camera.matrixWorld);
         this.projection.copy(camera.projectionMatrix);
@@ -181,6 +219,9 @@ export class MicroscopeOpticsPass {
       restore();
     }
     const u = this.material.uniforms;
+    // Projection includes the actual zoom, which may differ from the
+    // launch microscope's field after navigation.
+    u.uPixelAngle.value = native ? 2 / (h * camera.projectionMatrix.elements[5]) : 0;
     u.uColor.value = this.target.texture;
     u.uDepth.value = this.target.depthTexture;
     u.uSize.value.set(w, h);

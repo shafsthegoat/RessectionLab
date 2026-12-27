@@ -4,15 +4,45 @@ import type {SurgicalTool, SurgicalSlot} from '../surgical-types';
 type Shade = THREE.MeshStandardMaterial;
 const yAxis=new THREE.Vector3(0,1,0);
 
+/** Two broad strip reflections in the microscope housing. Evaluate on the
+ * drawn normal so the highlights follow the metal through roll and pitch.
+ * Share the same program with the warm-up meshes on the microscope pass. */
+export function instrumentFinish(m:Shade,finish=0){
+  m.onBeforeCompile=shader=>{
+    shader.uniforms.uMetalFinish={value:finish};
+    shader.vertexShader='varying vec3 vMetal;\n'+shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\nvMetal=position;');
+    shader.fragmentShader='varying vec3 vMetal;uniform int uMetalFinish;\n'+shader.fragmentShader
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      // Finish only. The tip, jaws and cutting edge keep their full solid.
+      if(uMetalFinish==1){
+        float phase=6.*atan(vMetal.z,vMetal.x+1.e-6)+3.*vMetal.y;
+        diffuseColor.rgb*=.36+.64*smoothstep(-.35,.15,cos(phase));
+      }else if(uMetalFinish==2){
+        diffuseColor.rgb*=.35+.65*smoothstep(-.9,-.3,cos(15.*vMetal.y));
+      }else if(uMetalFinish==3){
+        diffuseColor.rgb*=.35+.65*smoothstep(.06,.21,-vMetal.x);
+      }`)
+      .replace('#include <opaque_fragment>', `
+      vec3 reflected=reflect(-normalize(vViewPosition),normal);
+      float strip=dot(reflected,vec3(.89,.44,.1));
+      float panel=1.-smoothstep(.035,.18,abs(strip+.38));
+      float edge=1.-smoothstep(.0,.12,abs(strip-.68));
+      outgoingLight+=metalnessFactor*diffuseColor.rgb*(panel*.85+edge*.52);
+      #include <opaque_fragment>`);
+  };
+  return m;
+}
+
 // The accepted tube wall uses the upper half of the lathe's V range. A short
 // satin finish at its distal end makes the edge readable from behind the face.
 // The green and blue channels drive roughness and metalness, respectively.
 const cusaWallFinish=(()=>{
   const rows=128, texels=new Uint8Array(rows*4);
   for(let row=0;row<rows;row++){
-    const satin=THREE.MathUtils.smoothstep((row+.5)/rows,.95,.99);
-    texels[row*4+1]=Math.round(255*THREE.MathUtils.lerp(.32,.44,satin));
-    texels[row*4+2]=Math.round(255*THREE.MathUtils.lerp(.45,.20,satin));
+    const satin=THREE.MathUtils.smoothstep((row+.5)/rows,.963,.97);
+    texels[row*4+1]=Math.round(255*THREE.MathUtils.lerp(.24,.46,satin));
+    texels[row*4+2]=Math.round(255*THREE.MathUtils.lerp(row===122 ? .97 : .73,.12,satin));
     texels[row*4+3]=255;
   }
   const map=new THREE.DataTexture(texels,1,rows);
@@ -77,14 +107,15 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
   const group=new THREE.Group();
   group.name='instrument:'+tool.id;
   group.userData.physicsContactGeometry=true;
-  const material=(color:string,metalness:number,roughness:number)=>new THREE.MeshStandardMaterial({
+  const material=(color:string,metalness:number,roughness:number)=>instrumentFinish(new THREE.MeshStandardMaterial({
     color:ghost?'#8ce8d2':color,metalness,roughness,transparent:ghost,opacity:ghost?.2:1,depthWrite:!ghost,
-  });
+  }));
   // Removal field revision 2: the flat-faced CUSA tube from the engine descriptor (`slot.cusaTip`).
   const flat=tool.id==='cusa'?cusaTipDescriptor(slot):undefined;
-  const steel=material('#d5dce0',.68,.25), bevel=material('#edf3f4',.62,.18),
+  const steel=material('#d5dce0',.73,.24), bevel=material('#edf3f4',.62,.18),
     body=material('#75818b',.65,.35), insulation=material('#345c85',.14,.4),
     ceramic=material('#ddc9a6',.25,.39), recessed=material('#263039',.33,.55);
+  const patterned=(finish:number)=>ghost?steel:instrumentFinish(bevel.clone(),finish);
   group.userData.profileIndicator=insulation;
   const metalwork=(parent:THREE.Group,geometry:THREE.BufferGeometry,shade:Shade,y=0)=>{
     const mesh=new THREE.Mesh(geometry,shade);mesh.position.y=y;mesh.castShadow=!ghost;mesh.receiveShadow=!ghost;
@@ -104,7 +135,7 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     // The drawn metal is the engine's collision metal, every dimension from the descriptor (no hard-coded length).
     // Moderate metalness: without an environment map a near-mirror metal renders almost black, and the open
     // bore must read as darker than the wall and its rim face.
-    const titanium=material('#c3c8cb',.45,.32), bore=material('#2b2f33',.3,.7), face=material('#e8ebec',.4,.22);
+    const titanium=material('#c3c8cb',.72,.28), bore=material('#2b2f33',.3,.7), face=material('#e8ebec',.4,.22);
     for(const m of [titanium,bore,face])m.side=THREE.DoubleSide;
     const tube=new THREE.Group();tube.name='instrument:cusa-flat-tip';
     // Tool-local frame of the tip: origin at faceLocal, +Z along axisLocal.
@@ -117,7 +148,7 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     if(flat.revision===3){
       // The back, outer wall, annular rim and lumen skin meet at the declared edges.
       const profile=[new THREE.Vector2(ri,-length),new THREE.Vector2(ro,-length),new THREE.Vector2(ro,0)];
-      const wallFinish=ghost?titanium:titanium.clone();
+      const wallFinish=ghost?titanium:instrumentFinish(titanium.clone());
       if(ghost){
         profile.push(new THREE.Vector2(ri,0));
         face.polygonOffset=true;face.polygonOffsetFactor=-1;face.polygonOffsetUnits=-1;
@@ -137,7 +168,16 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
       lumen.position.z=-length/2;lumen.name='instrument:cusa-flat-bore';parts.push(lumen);
     }else{
       // Revision 2 collides with a SOLID cylinder r <= Ro, z in [-L, 0]: the face is closed metal.
-      const body=along(new THREE.Mesh(new THREE.CylinderGeometry(ro,ro,length,48,1,true),titanium));
+      // A satin distal band and a dark witness line sit flush on the cylinder.
+      const wall=new THREE.CylinderGeometry(ro,ro,length,48,1,true);
+      const uv=wall.getAttribute('uv');
+      for(let i=0;i<uv.count;i++)uv.setY(i,.5+.5*uv.getY(i));
+      const finish=ghost?titanium:instrumentFinish(titanium.clone());
+      if(!ghost){
+        finish.roughness=finish.metalness=1;
+        finish.roughnessMap=finish.metalnessMap=cusaWallFinish;
+      }
+      const body=along(new THREE.Mesh(wall,finish));
       body.position.z=-length/2;body.name='instrument:cusa-flat-tube';
       const ring=new THREE.Mesh(new THREE.RingGeometry(ri,ro,48,1),face);ring.name='instrument:cusa-flat-face';
       const mouth=new THREE.Mesh(new THREE.CircleGeometry(ri,48),bore);mouth.name='instrument:cusa-flat-mouth';
@@ -201,28 +241,11 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
     }else if(form==='proximal-shank'||form==='angled-neck'){
       solid(frame,r,length,steel);
     }else if(form==='shaft'){
-      const shank=cylinder(frame,r*.95,length,steel);
-      if(tool.id==='scalpel'){
-        shank.scale.x=.58;
-        shank.scale.z=.34;
-      }
-      // Short bands at the rear of the declared distal shaft. They never
-      // extend the modeled working length into an unreviewed handle.
-      for(const y of [.9,1.5,2.1])cylinder(frame,r,.15,body,-length/2+y).scale.copy(shank.scale);
+      solid(frame,r,length,steel);
     }else if(form==='fluted-burr'){
       const rotor=new THREE.Group();frame.add(rotor);
       rotor.name='instrument:profile-burr';
-      metalwork(rotor,new THREE.SphereGeometry(r*.95,24,18),steel);
-      // Six curved flutes share a bounded spherical head, each inside its cover.
-      for(let j=0;j<6;j++){
-        const curve=[];
-        for(let k=1;k<16;k++){
-          const theta=Math.PI*k/16,phi=j*Math.PI/3+.85*Math.cos(theta);
-          curve.push(new THREE.Vector3(r*.95*Math.sin(theta)*Math.cos(phi),
-            r*.95*Math.cos(theta),r*.95*Math.sin(theta)*Math.sin(phi)));
-        }
-        metalwork(rotor,new THREE.TubeGeometry(new THREE.CatmullRomCurve3(curve),18,r*.035,5,false),body);
-      }
+      metalwork(rotor,new THREE.SphereGeometry(r,48,24),patterned(1));
     }else if(form==='aspiration-lumen'&&cusaTube){
       // The shaft's open rim is at the centre of the contact and treatment sphere.
       continue;
@@ -232,48 +255,25 @@ export function operativeInstrument(tool:SurgicalTool,slot:SurgicalSlot,ghost:bo
       const shell=annularInstrumentShell(len,inner,outer);
       metalwork(frame,shell,form==='aspiration-lumen'?ceramic:steel);
       if(form!=='suction-lumen')cylinder(frame,inner*.995,.05,recessed,-len*.35);
-    }else if(['scissor-edge','blade-heel','blade-point','side-cutter','driver-bit'].includes(form)){
-      if(form==='side-cutter'||form==='driver-bit'){
-        const cutter=metalwork(frame,new THREE.CylinderGeometry(r*.87,r,length,form==='driver-bit'?6:8),body);
-        cutter.rotation.y=Math.PI/8;
-        // One flute band per ~1.6 mm of cutter, at least three. The 5 mm
-        // revision 1 cutter keeps its three bands; the 14 mm revision 3
-        // router flute carries the same pitch along its full checked length.
-        const bands=Math.max(3,Math.round(length/1.6));
-        if(form==='side-cutter')for(let j=0;j<bands;j++)cylinder(frame,r*.94,.11,bevel,length*(j/(bands+1)-.3));
-      }else{
-        // Tapered and beveled steel edge, constructed in the authored X/Z
-        // plane so a change in the shaft's roll also turns the cutting plane.
-        const tangent=direction.clone(),normal=new THREE.Vector3(0,1,0);
-        const edge=new THREE.Vector3().crossVectors(normal,tangent).normalize();
-        const vertices:number[]=[];
-        for(const [t,w] of [[0,.90],[1,form==='blade-point'?.04:.54]]){
-          const center=a.clone().lerp(b,t);
-          for(const [side,h] of [[-1,0],[.35,.19],[1,0],[.35,-.19]])
-            vertices.push(...center.clone().addScaledVector(edge,side*w*r).addScaledVector(normal,h*r).toArray());
-        }
-        const blade=new THREE.BufferGeometry();blade.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));
-        blade.setIndex([0,4,1,1,4,5,1,5,2,2,5,6,2,6,3,3,6,7,3,7,0,0,7,4,0,1,3,1,2,3,4,7,5,5,7,6]);
-        blade.computeVertexNormals();frame.position.set(0,0,0);frame.quaternion.identity();
-        metalwork(frame,blade,bevel);
-      }
+    }else if(form==='side-cutter'){
+      solid(frame,r,length,patterned(1));
+    }else if(form==='driver-bit'){
+      const cutter=metalwork(frame,new THREE.CylinderGeometry(r*.87,r,length,6),body);
+      cutter.rotation.y=Math.PI/8;
+    }else if(form==='blade-heel'||form==='blade-point'||form==='scissor-edge'){
+      // The edge contact solid is a capsule. Polish the cutting side
+      // in the tool's X/Z plane without narrowing the metal at the tip.
+      frame.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+        new THREE.Vector3(direction.z,0,-direction.x),direction,new THREE.Vector3(0,-1,0)));
+      solid(frame,r,length,patterned(3));
     }else if(form==='paddle-strip'){
-      // The cover is a row of round rods 1 mm apart. Each is drawn flat-faced across its width, with the rod's own rounded end, so that
-      // together they are one plate of the solid's outer size. Its faces and side edges lie up to 0.22 mm outside the round rods.
-      const profile=new THREE.Shape();
-      profile.absarc(length/2,0,r,-Math.PI/2,Math.PI/2,false);profile.absarc(-length/2,0,r,Math.PI/2,Math.PI*1.5,false);
-      const strip=new THREE.ExtrudeGeometry(profile,{depth:2*r,bevelEnabled:false,curveSegments:8});
-      strip.translate(0,0,-r);strip.applyMatrix4(new THREE.Matrix4().makeBasis(yAxis,new THREE.Vector3(0,0,1),new THREE.Vector3(1,0,0)));
-      metalwork(frame,strip,steel);
+      solid(frame,r,length,steel);
     }else if(form==='guard-post'||form==='guard-foot'){
       solid(frame,r,length,ceramic);
     }else if(form==='insulated-arm'||form==='forceps-arm'){
-      solid(frame,r*.95,length,form==='insulated-arm'?insulation:steel);
+      solid(frame,r,length,form==='insulated-arm'?insulation:body);
     }else if(['serrated-jaw','dressing-jaw','gripping-cup','clip-seat','needle-jaw','fine-jaw'].includes(form)){
-      solid(frame,r*.68,length,steel);
-      const grooved=['serrated-jaw','gripping-cup','clip-seat','dressing-jaw'].includes(form);
-      if(grooved)for(let j=0;j<4;j++)cylinder(frame,r*.94,length*.065,form==='clip-seat'?insulation:body,length*(.17+j*.085));
-      if(form==='needle-jaw')cylinder(frame,r*.86,length*.44,ceramic,length*.21);
+      solid(frame,r,length,form==='needle-jaw'?ceramic:patterned(2));
     }else{
       solid(frame,r,length,form==='electrode'?ceramic:form==='chuck'||form==='pivot'?body:steel);
     }

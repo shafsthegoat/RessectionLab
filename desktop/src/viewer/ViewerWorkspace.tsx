@@ -1307,7 +1307,10 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             }
             // Live field coordinates are not image registrations. A pointer
             // reading, or direct exploration of the source slices, places the MRI cursor.
-            if(operatorField)return;
+            if(operatorField){
+              if(surgicalView?.nativeWorldV1&&event.shiftKey)engine.current?.markCortex(event.clientX,event.clientY);
+              return;
+            }
             let sourceLayer:string|null=null;
             const point = engine.current?.pick(event.clientX, event.clientY, name=>{
               if (surgicalView) inspectRegion(name);
@@ -1363,7 +1366,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                   : materialSection.status==='loading'?'Loading accepted material section':'Accepted material section unavailable at this view'}
               </span>}
             {exportStatus&&<span className="rl-viewer-preparing" role="status" aria-label="3D PNG export status">{exportStatus}</span>}
-            {settings.operativeView==='surgeon'&&<span title={cutAppearanceNote}>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':'Operative field · illustrative material'}</span>}
+            {settings.operativeView==='surgeon'&&<span title={cutAppearanceNote}>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':
+              surgicalView?.nativeWorldV1&&geometrySource?.mri?.length&&!geometrySource.syntheticLesionSignal?'Illustrative material · MRI shading where registered':'Operative field · illustrative material'}</span>}
             {(rehearsalMode||passiveMode||modeled)&&<span className="rl-viewer-dot" />}
             {rehearsalMode
               ? `Research rehearsal · frame ${rehearsalState.frameIndex}/${rehearsalState.stepCount}`
