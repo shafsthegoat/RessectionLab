@@ -152,7 +152,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     if (a<0 || b<0 || a>=shape[x] || b>=shape[y]) continue;
     const start = i*stride[x]+j*stride[y], offset = a*cellStride[x]+b*cellStride[y];
     const bit = (i%n)*bitStride[x]+(j%n)*bitStride[y];
-    let first = -1, last = -1;
+    let first = -1, last = -1, maskLoss = false, retained = false;
     for (let k=0;k<nz;k+=n) {
       const c = low[z]+k/n, cell = offset+c*cellStride[z];
       if (c<0 || c>=shape[z]) continue;
@@ -165,6 +165,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
         if(physical)nodeOwner[q] = cell;
         const lost = mask && !(mask[s>>>5] & (1 << (s&31)));
         if (lost) carvedSamples++;
+        else if (physical) retained = true;
         uncut[q] = front ? front[s]*quantumMm : lost ? -half : half;
       }
       if(!physical)continue;
@@ -186,7 +187,13 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     // tissue along the column, on either side. A retained sample always stops the walk.
     let prev = -1;
     for (let k=0;k<nz;k++) {
-      if (nodeOwner[start+k*stride[z]]>=0) prev = k;
+      const q = start+k*stride[z];
+      if (nodeOwner[q]>=0) {
+        prev = k;
+        // A loose fragment entirely outside the registered layer is no
+        // evidence of an opening through that sheet.
+        if (!sampled[q] && uncut[q]<0 && height[k]+.5/n>floor && height[k]-.5/n<roof) maskLoss = true;
+      }
       column[k] = prev;
     }
     let next = -1;
@@ -201,7 +208,22 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
         // Copying the nearest value makes the lip follow jumps in the label
         // height. Use the one-sided derivative only where it is measured.
         const step = Math.sign(near-k), behind = from + step*stride[z];
-        if (sampled[q] || gapRows) distance = uncut[q];
+        if (gapRows) {
+          // A detached piece or a mask-only edit has no cutting solid to
+          // sample in the label-to-sheet gap. Extend only its lost samples.
+          // At a through-opening an older front can survive on the last
+          // physical cell. The mask still says the entire column is gone.
+          // A measured gap, even zero, always wins. An analytic cut alone
+          // keeps its positive clamp outside the measured band.
+          if (!sampled[q] && maskLoss && distance<0 && (!sampled[from] || !retained)) {
+            let blocked = false;
+            for (let t=k+step;t!==near;t+=step) {
+              const q1 = start+t*stride[z];
+              if (sampled[q1] && uncut[q1]>=0) { blocked = true; break; }
+            }
+            distance = blocked ? half : -half;
+          } else distance = uncut[q];
+        } else if (sampled[q]) distance = uncut[q];
         else if (fronts.has(nodeOwner[from]) && Math.abs(distance)<half*.99 &&
             near+step>=0 && near+step<nz && fronts.has(nodeOwner[behind]) && Math.abs(uncut[behind])<half*.99) {
           const slope = distance-uncut[behind];
