@@ -39,6 +39,37 @@ the dura step punctured 19 sub-samples of scalp, not dura. The CUSA brought to t
 29,950 ticks, runner tick p50 5.7, p95 35.0, p99 109.1, max 676.2 ms. Worst 10 s window 24.8 ticks/s (0.62×), in the
 bridge step. Simulated over wall 1.00.
 
+**Rechecking the soft layers (December 27).** Replaying the 29,950
+ticks of the second opening to recorded digest `db211bce` gives 2,078
+skin samples removed by the first scalpel (2,072 puncture, 6 sharp
+edge), zero ticks held during 911 forceps ticks, and 806 skin samples
+removed by the last scalpel (747 puncture, 59 sharp edge). The latter
+count is the native cutting ledger over ticks 28,958–29,664, a wider
+measure than the 19 reported above. No dura was cut in that step.
+The blade orientation message and native closing-scissors law are
+already present. A commanded close alone proves no cut.
+
+The [opening driver](../../desktop/electron/sandbox-opening.cjs) takes
+`incisionPixels`, an ordered list of at least two [x,y] points in
+viewport CSS pixels, as an alternative to the arc. Set `incisionPasses`
+and `scalpDepthMm` as for the arc. Set `drawFeed` to true to keep W
+down during the draw. With a pixel route use `gripPixel` for the
+forceps, or `stopAfter` equal to `incision`. A route without a centre
+ends after the flap attempt. A completed draw and a grip lasting
+through a pull establish neither a continuous opening nor a retained
+reflection. Check the masks in the recording and inspect the frames.
+
+For a **development start only**, `startAt` equal to `dura` skips
+the preceding work. It requires a field with an existing window and
+two `duraPixels`. Supply a `scissorsPixel` to test closing after the
+scalpel and a `duraGripPixel` to exercise the membrane forceps. These
+controls also work at the corresponding step of a full opening.
+The driver neither opens a window nor verifies the requested layer
+on behalf of the operator. The hand's pose comes from the drawn
+frame and the holding state from its card. The command summary
+can omit effects. Verify removals by label against the resident
+grid and cutting ledger before reporting an outcome.
+
 **What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
 *At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an
 incision can be pressed lightly and a flap can be held (hand-off items 7 and 9).
@@ -70,8 +101,7 @@ on one that does.
 - the soft solve's 46–85 ms ticks when a bone tool reaches the dura (D2);
 - freed fragments jamming the craniotome (attach);
 - a tool thrown 57 mm at the bone in D1's mixed session (contact);
-- the scalpel's card blaming force when the blade's flat is across the cut;
-- dural scissors with no native law;
+- a continuous through-cut with ordinary scalp controls, and closing scissors overcoming the declared dura proxy, remain unshown
 - the 60 mm far-field limit of flap size.
 
 Fixed here: the mixed session's powered-drill row is judged on its own target, rotary removal after the unpowered

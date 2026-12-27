@@ -232,3 +232,17 @@ test('three measured key velocities give the key times that reach a 3D target, o
   const skew = solve3([[1, 0, 0], [1, 1, 0], [1, 1, 1]], [3, 2, 1]);
   assert.deepEqual(skew.map(v => Math.round(v * 1e9) / 1e9), [1, 1, 1]);
 });
+
+test('the opening driver uses displayed pixels and rejects absent or off-field strokes before moving', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const picks = [], h = {out: {}, camera: async () => ({forward: [0, 0, -1], rect: [10, 10, 70, 50]}),
+    surfaceAt: async (x, y) => { picks.push([x, y]); return null; }};
+  await assert.rejects(opening(h, {incisionPixels: [[14, 16]]}), /at least two/);
+  await assert.rejects(opening(h, {incisionPixels: [[70, 20], [20, 20]]}), /outside/);
+  await assert.rejects(opening(h, {arcFromDeg: 0, arcToDeg: 1, arcStepDeg: 0}), /positive/);
+  await assert.rejects(opening(h, {startAt: 'dura'}), /two displayed points/);
+  await assert.rejects(opening(h, {startAt: 'dura', duraPixels: [[13.6, 19], [16, 21]]}), /leaves the displayed surface/);
+  assert.deepEqual(picks, [[14, 19], [16, 21]]);
+  assert.match(h.out.opening.start, /development window/);
+  assert.deepEqual(h.out.opening.steps, []);
+});

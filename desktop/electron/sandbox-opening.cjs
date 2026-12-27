@@ -27,12 +27,13 @@ async function opening(h, spec) {
     card, note, phase, sleep, out, shaft} = h;
   const report = out.opening = {spec, steps: [], stills: []};
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const probeAlong = (origin, direction) => js(`(()=>{let hit=null;document.dispatchEvent(new CustomEvent('operative-surface-probe',{detail:{kind:'along',origin:${q(origin)},direction:${q(direction)},reply:v=>{hit=v}}}));return hit})()`);
   const evidence = (from, to) => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r)return null;const rows=(r.meter?.summary?.().commandEvidence??[]).filter(c=>c.inputAt>=${from}&&c.inputAt<=${to});
     const fx=rows.flatMap(c=>(c.engineEffects??[]).map(e=>({...e,slot:c.slot})));const sum=f=>fx.reduce((a,e)=>a+(e[f]??0),0);
     const laws={};for(const e of fx)if(e.removalLaw)laws[e.removalLaw]=(laws[e.removalLaw]??0)+(e.removedSubSamples??0);
     const reasons={};for(const e of fx){const k=e.noRemovalReason??e.noEffectReason??e.contactStop;if(k)reasons[k]=(reasons[k]??0)+1;}
-    return {inputs:rows.length,effects:fx.length,removedSubSamples:sum('removedSubSamples'),removedCells:sum('removedCells'),laws,reasons}})()`);
+    const removedByLabel={};for(const e of fx)for(const [label,n] of Object.entries(e.removedByLabel??{}))removedByLabel[label]=(removedByLabel[label]??0)+n;
+    return {scope:'published effects only',inputs:rows.length,effects:fx.length,
+      ...(fx.length?{removedByLabel,removedSubSamples:sum('removedSubSamples'),removedCells:sum('removedCells'),laws,reasons}:{})}})()`);
   const native = () => js(`(()=>{const v=window.__episodeHarness.lastView;if(!v)return null;const b=v.rigidBodies,d=v.detachedCells;
     return {bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)).map(x=>Math.round(x*100)/100)})):[],detachedCells:d?d.keys.length:0,
       hot:v.temperatureV1?v.temperatureV1.keys.length:0,maxC:v.temperatureV1?Math.max(0,...Array.from(v.temperatureV1.rows).filter((_,i)=>i%(v.temperatureV1.width??1)===0)):null}})()`);
@@ -44,7 +45,7 @@ async function opening(h, spec) {
     report.steps.push(row);
     try {
       await phase('opening-' + name, 'o', async () => { Object.assign(row, await fn(row) ?? {}); });
-      row.ok = row.ok ?? true;
+      // A completed gesture does not establish which layer opened.
     } catch (error) {
       row.error = String(error.message ?? error).split('\n')[0];
       if (error?.constructor?.name === 'SessionOver') throw error;
@@ -137,32 +138,114 @@ async function opening(h, spec) {
         await sleep(250);
         const p = await pose(slot);
         travel = dot3(sub3(p.position, p0.position), axis);
-        trace.push([Date.now() - t0, Math.round(travel * 100) / 100, p.contact ? 1 : 0]);
+        trace.push([Date.now() - t0, Math.round(travel * 100) / 100, p.contact == null ? null : Number(p.contact)]);
         if (travel >= depthMm) break;
       }
     } finally { await key('KeyW', false); if (power) await key('Space', false); }
     return {travelMm: travel, ms: Date.now() - t0, reached: travel >= depthMm, trace: trace.filter((_, i) => i % 4 === 0)};
   };
   // ---- the places: chosen on the displayed surface about the centre this driver picked (off the planned line) ----
-  const centre = spec.scalpCentreRasMm, outward = unit3(spec.outwardRas);
-  const e1 = unit3(cross3(outward, [0, 0, 1])), e2 = cross3(outward, e1);
+  report.camera = await camera();
+  const outward = spec.outwardRas ? unit3(spec.outwardRas) : mul3(report.camera.forward, -1);
+  const centre = spec.scalpCentreRasMm;
+  const onScreen = async ([x, y]) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error('choose a finite pixel in the operative view');
+    const [left, top, right, bottom] = (await camera()).rect;
+    if (x < left || x >= right || y < top || y >= bottom) throw Error('point outside the operative view');
+    return surfaceAt(Math.round(x), Math.round(y));
+  };
+  const e1 = unit3(cross3(outward, Math.abs(outward[2]) < 1 ? [0, 0, 1] : [0, 1, 0])), e2 = cross3(outward, e1);
   const onSurface = async (r, angle) => {
     const p = add3(centre, add3(mul3(e1, r * Math.cos(angle)), mul3(e2, r * Math.sin(angle))));
-    const origin = add3(p, mul3(outward, 40)), hit = await probeAlong(origin, mul3(outward, -1));
-    return Number.isFinite(hit?.distance) ? add3(origin, mul3(outward, -hit.distance)) : null;
+    const px = pixelOf(await camera(), p);
+    return onScreen([px.x, px.y]);
   };
   const deg = Math.PI / 180;
   const arc = [];
-  for (let a = spec.arcFromDeg; a <= spec.arcToDeg; a += spec.arcStepDeg) arc.push({deg: a, p: await onSurface(spec.incisionRadiusMm, a * deg)});
+  const duraOnly = spec.startAt === 'dura';
+  if ((duraOnly || spec.duraPixels) && spec.duraPixels?.length !== 2) throw Error('choose two displayed points for the dural draw');
+  if (!duraOnly && spec.incisionPixels && spec.incisionPixels.length < 2) throw Error('choose at least two displayed points for the scalp draw');
+  if (duraOnly) report.start = 'development window, scalp and bone already open';
+  else if (spec.incisionPixels) {
+    for (const pixel of spec.incisionPixels) arc.push({pixel, p: await onScreen(pixel)});
+  } else {
+    if (!(spec.arcStepDeg > 0)) throw Error('choose a positive angular step');
+    for (let a = spec.arcFromDeg; a <= spec.arcToDeg; a += spec.arcStepDeg) arc.push({deg: a, p: await onSurface(spec.incisionRadiusMm, a * deg)});
+  }
   report.arc = arc;
-  report.camera = await camera();
   const bringTo = async (slot, point) => { const px = pixelOf(await camera(), point); return bringAt(slot, px, 60000); };
   /** A tray change brings the new tool to the surface under the pointer: point at the next place first, as a user would. */
   const exchangeAt = async (instrument, point) => {
     if (point) { const px = pixelOf(await camera(), point); await mouse('mouseMoved', Math.round(px.x), Math.round(px.y)); await delay(200); }
-    return trayExchange('right', instrument);
+    try { return await trayExchange('right', instrument); }
+    catch (error) {
+      // A tray change can complete and its automatic, unpointed Bring stop. In that case the
+      // explicit F under the pointer still has to find a clear way, just as it does by hand.
+      const tool = await pose('right');
+      if (point && tool?.instrument === instrument && !tool.inserted)
+        return {instrument, withdrawn: true, automaticBring: String(error.message ?? error)};
+      throw error;
+    }
   };
 
+  const lift = async (row, tool, edge, middlePoint, pixel) => {
+    if (!edge) throw Error('no visible edge at the requested point');
+    row.exchange = await exchangeAt(tool, edge);
+    row.bring = await bringTo('right', edge);
+    if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+    row.advance = await feed('right', 4.5, 3000, false);
+    await holdKey('KeyG', 80); await delay(1800);
+    row.afterGrasp = await pose('right');
+    if (!row.afterGrasp?.held) throw Error('the hand card reports no grip');
+    const across = pixel ? sub3(edge, middlePoint) : sub3(centre, edge);
+    if (norm3(across) < .1) throw Error('choose a grip on the flap side of the line');
+    const back = mul3(unit3(add3(outward, unit3(across))), 18);
+    row.pull = await steerTo('right', add3(row.afterGrasp.position, back), {tries: 3, tolMm: 1.5});
+    row.held = (await pose('right'))?.held ?? null;
+    await delay(1500);
+    row.reflected = 'NOT MEASURED';
+  };
+
+  const openDura = async () => {
+    const [mid, next] = spec.duraPixels ? await Promise.all(spec.duraPixels.map(onScreen))
+      : await Promise.all([90, 120].map(a => onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + a) * deg)));
+    if (!mid || !next) throw Error('the dural stroke leaves the displayed surface');
+    report.duraLine = [mid, next];
+    await step('dura', async row => {
+      await takeHand('right');
+      row.exchange = await exchangeAt('scalpel', mid);
+      row.bring = await bringTo('right', mid);
+      if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      row.rollDeg = (await rollTo('right', sub3(next, mid))) / deg;
+      if (!Number.isFinite(row.rollDeg) || Math.abs(row.rollDeg) > 45) throw Error('the blade could not turn into the cut');
+      await key('Space', true);
+      try {
+        row.advance = await feed('right', spec.duraDepthMm ?? 4.5, 4000, false);
+        row.draw = await steerAcross('right', next, {tries: 2, tolMm: 1});
+      } finally { await key('Space', false); }
+      row.through = 'NOT MEASURED';
+    });
+    if (spec.scissorsPixel) await step('dural-scissors', async row => {
+      const at = await onScreen(spec.scissorsPixel);
+      if (!at) throw Error('no visible surface at the requested scissors point');
+      row.exchange = await exchangeAt('dural_scissors', at);
+      row.bring = await bringTo('right', at);
+      if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+      row.beforeTilt = await pose('right');
+      await key('ShiftLeft', true);
+      try { await holdKey('ArrowLeft', 1800); } finally { await key('ShiftLeft', false); }
+      row.afterTilt = await freshPose('right');
+      row.rollDeg = (await rollTo('right', outward)) / deg;
+      row.advance = await feed('right', 3., 1800, false);
+      await holdKey('Space', 450);
+      row.through = 'NOT MEASURED';
+    });
+    if (spec.duraGripPixel) await step('dural-flap', async row => {
+      const edge = await onScreen(spec.duraGripPixel);
+      await lift(row, 'membrane_forceps', edge, mul3(add3(mid, next), .5), true);
+    });
+  };
+  if (duraOnly) { await openDura(); return report; }
   // 1. Scalpel arc through the scalp to the bone (the right hand starts with the scalpel on the intact head).
   await step('incision', async row => {
     await takeHand('right');
@@ -170,43 +253,44 @@ async function opening(h, spec) {
     if (!first) throw Error('no displayed surface along the chosen arc');
     row.bring = await bringTo('right', first.p);
     if (!row.bring.ok) throw Error('Bring to the arc start stopped: ' + row.bring.stopped);
-    await key('Space', true);
-    row.plunge = await feed('right', spec.scalpDepthMm, 8000, false);
-    // A light press, not the hand's cap: W is tapped (about 1.2 mm of command, 2.5 N at the scalpel's 2 N/mm), then the blade is drawn
-    // in its own plane with the arrows (Space held). Holding W saturates the 10 N cap along the shaft and leaves the draw no force.
-    const track = [], points = arc.filter(x => x.p);
-    // Passes along the arc and back, the blade turned into the line of the cut at each point (Q, E).
+    if (arc.length < 2 || arc.some(x => !x.p)) throw Error('the stroke leaves the displayed surface');
+    const track = row.track = [];
     for (let pass = 0; pass < spec.incisionPasses; pass++) {
-      const order = pass % 2 ? [...points].reverse() : points;
+      const order = pass % 2 ? [...arc].reverse() : arc;
       for (let i = 1; i < order.length; i++) {
         const dir = sub3(order[i].p, order[i - 1].p);
+        // Turn before loading. Release the axial key as soon as the draw ends, including on interruption.
         const roll = await rollTo('right', dir);
-        if (i % 3 === 1) await holdKey('KeyW', 250);
-        const r = await steerAcross('right', order[i].p, {tries: 2, tolMm: 1, chunk: 1500});
-        const p = r.p ?? await pose('right');
-        track.push({pass, deg: order[i].deg, rollDeg: Math.round(roll * 180 / Math.PI), errMm: r.errMm && Math.round(r.errMm * 100) / 100,
-          contact: p?.contact ?? null, depthMm: p?.position ? Math.round(dot3(sub3(order[i].p, p.position), outward) * 100) / 100 : null});
+        if (!Number.isFinite(roll) || Math.abs(roll) > Math.PI / 4) throw Error('the blade could not turn into the cut');
+        await key('Space', true);
+        try {
+          if (pass === 0 && i === 1) row.plunge = await feed('right', spec.scalpDepthMm, 3000, false);
+          if (spec.drawFeed) await key('KeyW', true);
+          else if (i % 3 === 1) await holdKey('KeyW', 250);
+          const r = await steerAcross('right', order[i].p, {tries: 3, tolMm: .6, chunk: 1600});
+          const p = r.p ?? await pose('right');
+          track.push({pass, target: order[i], rollDeg: roll / deg, errMm: r.errMm, depthMm: dot3(sub3(order[i].p, p.position), outward),
+            depth: await card('Right', 'depth'), effect: await card('Right', 'last effect')});
+        } finally {
+          if (spec.drawFeed) await key('KeyW', false);
+          await key('Space', false);
+        }
       }
+      await still('o-draw-' + (pass + 1));
     }
-    await key('Space', false);
-    row.track = track;
-    row.ok = track.length > 0;
+    // Endpoints say where the tool travelled. A nick or a deep tip alone is not a through cut.
+    row.traversed = track.length > 0 && track.every(t => t.errMm <= 1.2);
+    row.through = 'NOT MEASURED';
   });
+  if (spec.stopAfter === 'incision') return report;
   await holdKey('KeyS', 2500);
-  // 2. The scalp flap: forceps at the flap's free edge inside the arc, G, pull back toward the open side, release.
+  // 2. The scalp flap: forceps at the flap's free edge inside the arc, G, pull back toward the open side.
   await step('scalp-flap', async row => {
-    const edge = await onSurface(spec.incisionRadiusMm - 3, (spec.arcFromDeg + spec.arcToDeg) / 2 * deg);
-    row.exchange = await exchangeAt('tumor_forceps', edge);
-    row.bring = await bringTo('right', edge);
-    row.advance = await feed('right', 4.5, 3000, false);
-    await holdKey('KeyG', 80); await delay(1800);
-    row.afterGrasp = await pose('right');
-    const back = mul3(unit3(add3(mul3(outward, 1), mul3(unit3(sub3(centre, edge)), 1))), 18);
-    row.pull = await steerTo('right', add3(row.afterGrasp.position, back), {tries: 3, tolMm: 1.5});
-    row.held = (await pose('right'))?.held ?? null;
-    await delay(1500);
-    row.ok = !!(row.afterGrasp?.held || row.afterGrasp?.grip);
+    const edge = spec.gripPixel ? await onScreen(spec.gripPixel) : await onSurface(spec.incisionRadiusMm - 3, (spec.arcFromDeg + spec.arcToDeg) / 2 * deg);
+    if (!arc[0]?.p || !arc.at(-1)?.p) throw Error('no visible incision endpoints');
+    await lift(row, 'tumor_forceps', edge, mul3(add3(arc[0].p, arc.at(-1).p), .5), !!spec.gripPixel);
   });
+  if (spec.stopAfter === 'scalp-flap' || !centre) return report;
   // 3. Two burr holes with the cranial drill, on the bone under the scalp flap.
   for (const [i, hole] of spec.holes.entries()) {
     await step('burr-' + (i + 1), async row => {
@@ -290,19 +374,8 @@ async function opening(h, spec) {
     row.after = await native();
     row.ok = true;
   });
-  // 8. The dura: the scalpel's point through it at the floor of the opening, then a short draw in the blade's plane (dural scissors have
-  //    no native law yet: NOT_YET_NATIVE).
-  await step('dura', async row => {
-    const mid = await onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + 90) * deg);
-    row.exchange = await exchangeAt('scalpel', mid);
-    row.bring = await bringTo('right', mid);
-    await key('Space', true);
-    row.advance = await feed('right', 4.5, 4000, false);
-    const next = await onSurface(spec.flapRadiusMm * .4, (spec.holes[0].deg + 120) * deg);
-    if (next) { await rollTo('right', sub3(next, mid)); await holdKey('KeyW', 250); row.draw = await steerAcross('right', next, {tries: 2, tolMm: 1}); }
-    await key('Space', false);
-    row.ok = true;
-  });
+  // 8. The dural opening is a separate claim, scored from the actual material changes.
+  await openDura();
   // 9. Reach: the CUSA brought to the middle of the opening: what the engine says about the way there (the card), and a still.
   await step('reach', async row => {
     const mid = await onSurface(0, 0);
