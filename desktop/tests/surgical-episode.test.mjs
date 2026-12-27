@@ -1811,3 +1811,22 @@ test('ordered vectors and fluid keep immutable keyed columns through a later mer
   assert.deepEqual(b.fluid,{0:1,8:1});
   assert.equal(vectorRows(b.deformation).changed(old),1);
 });
+
+test('the serialized meter says of each hand\'s command whether an input event timed it, and when its tool was drawn',()=>{
+  for(const slot of ['left','right']){
+    const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>9);
+    const start={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:true};
+    const meter=new EpisodeResponseMeter(sender,{[slot]:start},'ep');
+    meter.hasInputEffects=true;meter.native=true;
+    sender.once({kind:'move',slot,pose:{position:[0,0,1],quaternion:[0,0,0,1]}},2);
+    const hand={...start,position:[0,0,1]};
+    meter.effect({inputSeq:1,revision:1,slot,status:'accepted',operation:'move',movedMm:1,acceptedHand:hand});
+    meter.pose({loopId:'ep',quantum:1,inputSeq:1,slots:{[slot]:hand},simulatedS:.025},25);
+    meter.frame(1,{episodeId:'ep',at:27,poseRevision:1,fieldRevision:1,slots:{[slot]:{...hand,inView:true}},removal:null});
+    meter.fence(1,35);
+    sender.frame({[slot]:null});
+    const out=JSON.parse(JSON.stringify(meter.summary()));
+    assert.deepEqual(out.commandEvidence.map(row=>[row.slot,row.eventTimed]),[[slot,true],[slot,false]],slot);
+    assert.deepEqual(out.drawnTool.map(m=>[m.slot,m.seq,m.ms]),[[slot,1,33]],slot);
+  }
+});
