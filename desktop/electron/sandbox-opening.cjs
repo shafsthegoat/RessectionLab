@@ -43,7 +43,7 @@ async function opening(h, spec) {
     return {scope:'published effects only',inputs:rows.length,effects:fx.length,
       ...(fx.length?{removedByLabel,removedSubSamples:sum('removedSubSamples'),removedCells:sum('removedCells'),laws,reasons}:{})}})()`);
   const native = () => js(`(()=>{const v=window.__episodeHarness.lastView;if(!v)return null;const b=v.rigidBodies,d=v.detachedCells;
-    return {bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)).map(x=>Math.round(x*100)/100)})):[],detachedCells:d?d.keys.length:0,
+    return {bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)),turn:Array.from(b.rows.slice(13*i+3,13*i+7))})):[],detachedCells:d?d.keys.length:0,
       drawn:JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[],
       hot:v.temperatureV1?v.temperatureV1.keys.length:0,maxC:v.temperatureV1?Math.max(0,...Array.from(v.temperatureV1.rows).filter((_,i)=>i%(v.temperatureV1.width??1)===0)):null}})()`);
   const cardsOf = async slot => { const s = slot[0].toUpperCase() + slot.slice(1); return {effect: await card(s, 'last effect'), stopped: await card(s, 'tool change stopped'),

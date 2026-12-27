@@ -220,6 +220,8 @@ export interface FreeBody extends BodyCells {
   label: number;
   /** Rest centre of mass, RAS mm. */
   centre: Vec3;
+  /** The point of its drawn surface farthest from the centre: voxel at rest, and its RAS mm from the drawn volume's centre at rest. */
+  end: {at: Vec3; arm: Vec3};
   surface: BodySurface;
   meshes: THREE.Mesh[];
 }
@@ -229,6 +231,16 @@ const same = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   return true;
 };
 
+function farthest({positions, centroid}: BodySurface, affine: readonly (readonly number[])[]) {
+  const at: Vec3 = [...centroid], arm: Vec3 = [0, 0, 0];
+  for (let i = 0, reach = 0; i < positions.length; i += 3) {
+    const [x, y, z] = affine.slice(0, 3).map(r => r[0] * (positions[i] - centroid[0]) + r[1] * (positions[i + 1] - centroid[1]) + r[2] * (positions[i + 2] - centroid[2]));
+    const d = x * x + y * y + z * z;
+    if (d > reach) { reach = d; for (let a = 0; a < 3; a++) at[a] = positions[i + a]; arm[0] = x; arm[1] = y; arm[2] = z; }
+  }
+  return {at, arm};
+}
+
 /** One drawn body per free body of the installed state. Poses are the state's own: nothing is extrapolated. */
 export class FreeBodies {
   readonly drawn = new Map<number, FreeBody>();
@@ -236,11 +248,14 @@ export class FreeBodies {
   private poses?: NativeRows;
   /** Of the last change of the bodies' cells: bodies built, and the time it took. */
   stats = {built: 0, buildMs: 0};
-  /** Where each body is drawn (RAS mm: the centre of its drawn volume through its mesh's own matrix), for checks
-   * against the engine's pose. */
+  /** Where each body is drawn (RAS mm, through its mesh's own matrix), for checks against the engine's pose: `at` the
+   * centre of its drawn volume, `end` its farthest drawn point, which lay `arm` from that centre at rest. */
   placed() {
-    return [...this.drawn.values()].map(({id, kind, cells, surface, meshes}) => ({id, kind, cells: cells.length, samples: surface.samples,
-      drawn: Math.round(surface.volume), at: new THREE.Vector3(...surface.centroid).applyMatrix4(meshes[0].matrix).toArray().map(v => Math.round(v * 1e4) / 1e4)}));
+    const round = (v: number[]) => v.map(x => Math.round(x * 1e4) / 1e4);
+    return [...this.drawn.values()].map(({id, kind, cells, surface, end, meshes}) => {
+      const now = (v: Vec3) => round(new THREE.Vector3(...v).applyMatrix4(meshes[0].matrix).toArray());
+      return {id, kind, cells: cells.length, samples: surface.samples, drawn: Math.round(surface.volume), at: now(surface.centroid), end: now(end.at), arm: round(end.arm)};
+    });
   }
   /** `source` is asked for only when a body has to be built. `make` returns its meshes in rest voxel coordinates,
    * placed in the frame that `source.affine` gives. */
@@ -260,8 +275,9 @@ export class FreeBodies {
         const labels = new Map<number, number>(), kinds = new Map<BodyKind | undefined, number>();
         for (const c of body.cells) labels.set(from.owner[c], (labels.get(from.owner[c]) ?? 0) + 1);
         for (const [label, count] of labels) kinds.set(from.kindOf(label), (kinds.get(from.kindOf(label)) ?? 0) + count);
+        const surface = bodySurface(body, from);
         const next = {...body, id, kind: kindOfBody(kinds), label: [...labels].sort((a, b) => b[1] - a[1])[0][0],
-          centre: nativeRestCentre(body, from.shape, affine), surface: bodySurface(body, from)};
+          centre: nativeRestCentre(body, from.shape, affine), surface, end: farthest(surface, affine)};
         if (old) drop(old);
         this.drawn.set(id, {...next, meshes: make(next)});
         built++;
