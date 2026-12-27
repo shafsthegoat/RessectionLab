@@ -128,18 +128,20 @@ async function twoHandRound(p, n) {
     await key('Tab', true); await key('Tab', false);
     await wait(async () => (await selectedHand()) === slot + ' hand', 'Tab selects the ' + slot + ' hand', 4000);
   };
-  /** Hold a steering key of the picked hand. Stopped on something stiff (its card), it is let go and backed off: an operator's correction. */
+  /** Hold a steering key of the picked hand. Stopped on something stiff, or newly told that tissue is loaded past what it bears (its card), it is let go
+   * and backed off: an operator's correction. */
   const steer = async (slot, code, ms, {shift = false} = {}) => {
     await tab(slot);
     const began = Date.now();
     let stopped = null;
+    const name = slot === 'left' ? 'Left' : 'Right', hurt = await card(name, 'injury');
     if (shift) await key('ShiftLeft', true);
     await key(code, true);
     try {
       while (Date.now() - began < ms) {
         await sleep(100);
-        const text = await card(slot === 'left' ? 'Left' : 'Right', 'depth');
-        if (stopN(text) >= .1) { stopped = text; break; }
+        const text = await card(name, 'depth'), injury = await card(name, 'injury');
+        if (stopN(text) >= .1 || injury && injury !== hurt) { stopped = injury && injury !== hurt ? injury : text; break; }
       }
     } finally { await key(code, false); if (shift) await key('ShiftLeft', false); }
     if (stopped) {
@@ -162,18 +164,36 @@ async function twoHandRound(p, n) {
     }
   };
   // The field of the round: the wanted tool in each hand, brought afresh to a place read from the view, and the left one pressed until its card reads a
-  // load. A tool left where the last round ended is withdrawn first: a new tool is not taken from there, and a cutter can rest against a vessel. The place
-  // moves a little from round to round.
+  // load. A tool left where the last round ended is withdrawn first: a new tool is not taken from there, and a cutter can rest against a vessel. Where the
+  // card says the cutter has no way or cannot cut there, it is pointed beside, as the card asks. The places move a little from round to round.
+  const PLACES = [[1, 0], [2.5, 0], [2.5, 1.5], [4, 0], [-.5, -1.5], [4, -2]];   // mm right of and below the registered site, as drawn
   const ready = async slot => {
-    const want = slot === 'left' ? left : p.cutter;
+    const want = slot === 'left' ? left : p.cutter, name = slot === 'left' ? 'Left' : 'Right';
     await takeHand(slot);
-    if (/^Holding/.test(await card(slot === 'left' ? 'Left' : 'Right', 'holding') ?? '')) await holdKey('KeyG', 120);   // a hold left over from the last round
+    if (/^Holding/.test(await card(name, 'holding') ?? '')) await holdKey('KeyG', 120);   // a hold left over from the last round
     await clearHand(slot);
-    if ((await pose(slot))?.instrument !== want) await trayExchange(slot, want);
-    if (!(await pose(slot))?.inserted) {
-      const cam = await camera(), at = pixelOf(cam, target()), mm = pxPerMm(cam);
-      const result = await bringAt(slot, {x: at.x + (slot === 'left' ? -8 : [1, 2.5, -.5][n % 3]) * mm, y: at.y + (slot === 'left' ? 0 : [0, 1.5, -1.5][Math.floor(n / 3) % 3]) * mm});
-      if (!result.ok) round.observations.push({name: 'bring ' + slot, at: await now(), stopped: result.stopped});
+    if ((await pose(slot))?.instrument !== want) {
+      // The tray change also brings the new tool to the old one's last place; it can be taken and that place refused.
+      try { await trayExchange(slot, want); }
+      catch (error) { if ((await pose(slot))?.instrument !== want) throw error; }
+    }
+    for (let k = 0; k < (slot === 'left' ? 1 : PLACES.length); k++) {
+      const [right, down] = slot === 'left' ? [-8, 0] : PLACES[(n + k) % PLACES.length];
+      if (!(await pose(slot))?.inserted) {
+        const cam = await camera(), at = pixelOf(cam, target()), mm = pxPerMm(cam);
+        const result = await bringAt(slot, {x: at.x + right * mm, y: at.y + down * mm});
+        if (!result.ok) round.observations.push({name: 'bring ' + slot, at: await now(), stopped: result.stopped});
+      }
+      if (slot === 'left') return;
+      let words = null;
+      if ((await pose(slot))?.inserted) {
+        await key('Space', true); await sleep(900);
+        words = await card(name, 'tool change stopped');
+        await key('Space', false); await sleep(200);
+        if (!/^Cannot cut/.test(words ?? '')) return;
+      }
+      round.corrections.push({slot, at: await now(), stopped: words ?? 'the cutter did not reach the place pointed at', back: 'pointed beside'});
+      await clearHand(slot);
     }
   };
   await p.releaseAll();
