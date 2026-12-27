@@ -120,7 +120,14 @@ opening stays with its exposure. When `nativeGapRows: 1` is declared, the
 [negative FIELD 6 keys](../../../../docs/episode-stream-contract.md#1-material-wall-field-record)
 extend the removed label's signed distance through air and other labels.
 Within a sheet's labels the physical row wins. Elsewhere the sheet uses the
-minimum of its extensions, with +127 outside their support. The native
+minimum of its extensions, with +127 outside an analytic cut's support.
+A mask-only loss (including a vacated free body) has no cutting solid to
+sample. If it overlaps the registered layer, a missing head sample may
+inherit the nearest mask-only loss along the column. When no physical
+sample remains in that column an older front on the last cell also
+allows the extension. A retained sample or a nonnegative measured gap
+stops the extension. Every measured gap, including zero, stays unchanged.
+The native
 episode now sends that minimum once per sheet and cell, omitting empty
 blocks on the wire. The representative label routes the distance and
 never assigns physical ownership. [The cross-stack check](../nativeWallCrossStack.mjs)

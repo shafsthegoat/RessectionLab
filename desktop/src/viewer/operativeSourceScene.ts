@@ -2357,11 +2357,17 @@ export class OperativeSourceScene {
       piece.mesh.visible = this.visibility(layer);
       this.headWalls.set(key,{piece,kind,opening});
     }
-    // Openings that ended (or moved to another sheet): unhide their triangles, or restore the original index.
+    // Openings that ended (or moved to another sheet, or took another key as they grew): unhide the triangles that no
+    // opening there now hides, or restore the original index.
     for(const {geometry,original,hidden} of retiring){
       if(geometry.index===original)continue;
-      if(!this.headPatches.some(p=>p.geometry===geometry))geometry.setIndex(original);
-      else hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden,new Uint32Array());
+      const now=this.headPatches.filter(p=>p.geometry===geometry);
+      if(!now.length)geometry.setIndex(original);
+      else {
+        const retained=new Set<number>();
+        for(const patch of now)for(const triangle of patch.hidden)retained.add(triangle);
+        hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden.filter(t=>!retained.has(t)),new Uint32Array());
+      }
     }
     for(const [g,index] of this.headInk)g.setIndex(index);
     this.headInk.clear();
