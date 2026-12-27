@@ -98,10 +98,11 @@ export function exchangeBlock(slot: {inserted: boolean; active: boolean} | undef
 
 /** Sandbox hotkeys, acted on only when no field, select or button owns the key. Mouse and the steering keys stay with
  * LiveManipulation (arrows, W/S, Q/E, Space, G, X, P, Escape). Tab takes the other hand and [ ] step through the tool tray;
- * a focused button keeps Tab for ordinary keyboard navigation. */
+ * a focused button keeps Tab for ordinary keyboard navigation. A held Tab on the field is consumed (`stay`): it neither
+ * switches again nor moves the keyboard away, which would put both hands down. Shift+Tab stays ordinary navigation. */
 export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; repeat: boolean;
-  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'bring' | 'letGo' | 'inspect' | 'toolNext' | 'toolPrevious' | null {
-  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return null;
+  shiftKey?: boolean; target?: unknown}): 'mode' | 'pause' | 'hand' | 'stay' | 'bring' | 'letGo' | 'inspect' | 'toolNext' | 'toolPrevious' | null {
+  if (event.ctrlKey || event.metaKey || event.altKey || event.repeat && event.code !== 'Tab') return null;
   const target = event.target as {tagName?: string; isContentEditable?: boolean; getAttribute?: (name: string) => string | null} | null | undefined;
   const tag = target?.tagName?.toUpperCase();
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA' || target?.isContentEditable) return null;
@@ -109,7 +110,7 @@ export function sandboxHotkey(event: {code: string; ctrlKey: boolean; metaKey: b
     // Tab moves between hands from the field, the steering pad or the page itself; anywhere else it is keyboard navigation.
     const steering = target?.getAttribute?.('role') === 'application' || target?.getAttribute?.('data-operative-steering') !== undefined &&
       target?.getAttribute?.('data-operative-steering') !== null;
-    return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? 'hand' : null;
+    return !event.shiftKey && (!tag || tag === 'BODY' || steering) ? event.repeat ? 'stay' : 'hand' : null;
   }
   return event.code === 'KeyM' ? 'mode' : event.code === 'KeyK' ? 'pause' : event.code === 'KeyF' ? 'bring' : event.code === 'KeyL' ? 'letGo' : event.code === 'KeyI' ? 'inspect' : event.code === 'BracketRight' ? 'toolNext'
     : event.code === 'BracketLeft' ? 'toolPrevious' : null;

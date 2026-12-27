@@ -143,6 +143,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
       const action=sandboxHotkey(event);
       // A question waits for its own answer: no key moves, changes or releases a tool behind it.
       if(!action||asking)return;
+      if(action==='stay'){event.preventDefault();return;}
       if(action==='hand'){
         if(!view||working||slots.length<2)return;
         event.preventDefault();
