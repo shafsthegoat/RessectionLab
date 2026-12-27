@@ -15,7 +15,8 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
     const auto& shape = scene.shape();
     // Only additions grow the ordered map. A new pulse or a diffusion front at
     // the edge needs a fresh fit, including a one-cell halo on every side.
-    if (box.covered != cells.size()) {
+    const bool refit = box.covered != cells.size();
+    if (refit) {
         auto lo = grid.index(cells.begin()->first), hi = lo;
         for (const auto& [cell, c] : cells) {
             const auto ijk = grid.index(cell);
@@ -71,14 +72,11 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
     const std::int64_t global[] = {shape[1]*shape[2], shape[2], 1};
     auto& out = box.energy;
     std::fill(out.begin(), out.end(), 0.);
-    for (auto& [cell, c] : cells) {
-        if (!c.joules) continue;
-        const auto q = grid.index(cell);
-        const auto i = address(q);
+    const auto scatter = [&](std::int64_t cell, HeatCell& c, const auto& q, std::int64_t i) {
         if (!conducts(i, cell)) {
             chips += c.joules;
             c.joules = 0.;
-            continue;
+            return;
         }
         double remainder = c.joules;
         for (int a = 0; a < 3; ++a) {
@@ -96,6 +94,28 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
         // Even subnormal input whose central term rounded away must be
         // cleared if its entire incoming sum is zero (skipped below).
         if (!remainder) c.joules = 0.;
+    };
+    // The compact box has the map's lexicographic order. Address the stable map nodes
+    // directly in both passes. Only a new deposit outside the inventory or a box refit
+    // needs another walk of the tree. Diffusion inserts populate their own slots below.
+    if (mapRows) {
+        for (auto& [cell, c] : cells) if (c.joules) {
+            const auto q = grid.index(cell);
+            scatter(cell, c, q, address(q));
+        }
+    } else {
+        if (refit) {
+            box.rows.assign(out.size(), nullptr);
+            for (auto& [cell, c] : cells) box.rows[address(grid.index(cell))] = &c;
+        }
+        std::size_t i = 0;
+        for (auto x = lo[0]; x <= hi[0]; ++x)
+            for (auto y = lo[1]; y <= hi[1]; ++y) {
+                const auto base = grid.cell_of(x,y,0);
+                for (auto z = lo[2]; z <= hi[2]; ++z, ++i)
+                    if (auto* c = box.rows[i]; c && c->joules)
+                        scatter(base + z, *c, std::array<std::int64_t,3>{x,y,z}, i);
+            }
     }
     auto at = cells.begin();
     std::size_t i = 0;
@@ -106,11 +126,14 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
                 const double energy = out[i];
                 if (!energy) continue;
                 const auto cell = base + z;
-                while (at != cells.end() && at->first < cell) ++at;
-                const bool present = at != cells.end() && at->first == cell;
+                HeatCell* row;
+                if (mapRows) {
+                    while (at != cells.end() && at->first < cell) ++at;
+                    row = at != cells.end() && at->first == cell ? &at->second : nullptr;
+                } else row = box.rows[i];
                 if (energy < 1e-5 * cap) {
                     outflow += energy;
-                    if (present) at->second.joules = 0.;
+                    if (row) row->joules = 0.;
                     continue;
                 }
                 double rate = COOL + liquid_rate(scene, grid, cell);
@@ -119,12 +142,14 @@ bool Thermal::packed_step(const Scene& scene, const MaterialGrid& grid, const do
                     for (const auto& [tip, flow] : irrigation)
                         if (norm(p - tip) <= 5.) rate += WET * flow;
                 }
-                if (!present) {
+                if (!row) {
                     at = cells.emplace_hint(at, cell, HeatCell{});
+                    row = &at->second;
+                    if (!mapRows) box.rows[i] = row;
                     if (x == lo[0] || x == hi[0] || y == lo[1] || y == hi[1] || z == lo[2] || z == hi[2])
                         box.covered = 0;
                 }
-                auto& c = at->second;
+                auto& c = *row;
                 c.joules = energy * std::exp(-step * rate);
                 cooled += energy - c.joules;
                 const double temp = AMBIENT + c.joules / cap;

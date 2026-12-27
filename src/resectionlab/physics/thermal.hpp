@@ -55,6 +55,7 @@ struct Thermal {
     struct HeatBox {
         std::array<std::int64_t, 3> lo{}, hi{};
         std::vector<double> energy;
+        std::vector<HeatCell*> rows;  // map nodes stay put across inserts; discarded on restore
         std::vector<std::uint8_t> conduct;
         std::uint64_t revision = 0;
         std::size_t covered = 0;
@@ -64,6 +65,7 @@ struct Thermal {
     bool streamHeat = false;
     bool mapHeat = false;
     bool scanFaces = false;
+    bool mapRows = false;
     std::uint64_t gridRevision = 0;
     // Derived publication record (not state): the rows last written, ascending by cell.
     struct PublishedHeat { std::int64_t cell; double row[3]; };

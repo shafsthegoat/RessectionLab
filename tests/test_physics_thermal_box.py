@@ -50,4 +50,4 @@ def test_thermal_sweep_matches_both_orders_across_edits_and_restore(monkeypatch,
 
     result = run('')
     assert result[0][1]
-    assert result == run('cutting-stream-heat') == run('cutting-map-heat')
+    assert result == run('cutting-map-rows') == run('cutting-stream-heat') == run('cutting-map-heat')

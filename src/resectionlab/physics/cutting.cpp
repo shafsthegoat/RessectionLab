@@ -198,6 +198,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
                               names.find(",cutting-scan-heat,") != std::string::npos;
         thermal_.mapHeat = names.find(",cutting-map-heat,") != std::string::npos;
         thermal_.scanFaces = names.find(",cutting-scan-heat,") != std::string::npos;
+        thermal_.mapRows = names.find(",cutting-map-rows,") != std::string::npos;
     }
     materials_.assign(65536, CutMaterial());
     for (const auto& entry : scene_->label_table()) {
@@ -364,6 +365,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
     thermal.streamHeat = thermal_.streamHeat;
     thermal.mapHeat = thermal_.mapHeat;   // an execution choice of this world, not archived
     thermal.scanFaces = thermal_.scanFaces;
+    thermal.mapRows = thermal_.mapRows;
     thermal.wetRate = thermal_.wetRate;   // scene-derived (LIQUID COOLING), not archived
     thermal_ = std::move(thermal);
     hands_ = hands;
