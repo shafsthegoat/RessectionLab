@@ -184,9 +184,11 @@ def _instrument_input(engine, name, tool):
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
         cups = os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT')
-        if (cups in ('2', '3') and
-                sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2):
-            entry['cupSeatRevision'] = int(cups)
+        if sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2:
+            if cups in ('2', '3'):
+                entry['cupSeatRevision'] = int(cups)
+            if os.environ.get('RESECTIONLAB_NATIVE_CUP_RELEASE') == '2':
+                entry['cupReleaseRevision'] = 2
         # ASSUMED existing grasp defaults for the whole patch. No measured
         # jaw stiffness or clinical force limit is implied by this choice.
         if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:

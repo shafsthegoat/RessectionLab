@@ -607,15 +607,24 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
         auto& h = hand[slot];
         auto& control = *controls[slot];
         const auto& shape = tool_shape(slot, scene);
+        const auto* grasp = world.find<Grasp>();
         // Grasp resolves the outcome at the tool's actual pose, after contact.
         if (scene.material() && shape.maxAperture > 0. &&
             (control.operation == "grasp" || control.operation == "release") &&
             std::none_of(control.parameters.begin(), control.parameters.end(),
-                         [](const auto& p){ return p.first == "jawOpeningMm"; }))
-            control.parameters.emplace_back("jawOpeningMm", control.operation == "grasp" ?
-                                             shape.minAperture : shape.defaultAperture);
+                         [](const auto& p){ return p.first == "jawOpeningMm"; })) {
+            double opening = control.operation == "grasp" ? shape.minAperture : shape.defaultAperture;
+            // Unclamping a wide rigid piece must not close the cups through its faces
+            // before the next rigid sweep. An explicit opening remains an operator command.
+            if (control.operation == "release" && grasp && grasp->hand(slot).body) {
+                const auto& params = scene.instrument(h.instrument)->numbers;
+                if (std::any_of(params.begin(), params.end(), [](const auto& p) {
+                        return p.first == "cupReleaseRevision" && p.second == 2.;
+                    })) opening = std::max(opening, h.aperture(shape));
+            }
+            control.parameters.emplace_back("jawOpeningMm", opening);
+        }
         Outcome o;
-        const auto* grasp = world.find<Grasp>();
         if (grasp && h.instrument.empty() && world.find<Rigid>()->version() >= 5) {
             o.slot = slot_name(slot);
             o.operation = control.operation;

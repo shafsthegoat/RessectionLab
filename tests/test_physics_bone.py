@@ -1177,7 +1177,8 @@ def test_reopen_and_retry_at_the_crest_without_restoring_the_plate(monkeypatch):
     assert w.rigid.state(flap['body'])['position'][2] > before + 11.
 
 
-def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch):
+@pytest.mark.parametrize('release', [1, 2])
+def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch, release):
     """Two parallel faces 2 mm apart. The reported aperture is tip centre distance (two 0.54 mm radii)."""
     from test_physics_grasp import device
     from test_physics_gravity import MATERIAL
@@ -1185,10 +1186,12 @@ def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch)
     labels = np.zeros((20, 20, 16), np.uint16)
     labels[9:11, 7:12, 8:10] = 1
     regions = [dict(id=1, material='bone', densityKgPerM3=1920., **cut.params('bone'))]
-    for revision, offset in [(1, 0.), (2, .5), (2, 0.)]:
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_RELEASE', str(release))
+    for revision, offset in [(1, 0.), (2, .5), (2, 0.), (3, 0.)]:
         monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', str(revision))
         holder = device('bone_flap_holder')
         assert holder.get('cupSeatRevision', 1) == revision
+        assert holder.get('cupReleaseRevision', 1) == release
         scene = native.Scene(labels, np.eye(4), regions, [holder], MATERIAL, None, [0., 0., 0.])
         hands = cut.hands(right=(holder['id'], [9.5+offset, 9., 8.5]), parameters={'jawOpeningMm': 6.})
         w = native.World(scene, hands)
@@ -1213,6 +1216,17 @@ def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch)
         assert w.digest() == digest
         assert w.grasp.hand('right')['body'] == 7
         assert w.hands()[1]['jawOpeningMm'] == pytest.approx(3.08)
+        w.set_goal(dict(kind='release', slot='right'))
+        w.tick()
+        assert not w.grasp.hand('right')['holding']
+        assert w.hands()[1]['jawOpeningMm'] == pytest.approx(3.08 if release == 2 else 2.)
+        w.tick()
+        if release == 2:
+            assert w.rigid.contacts()['deepestMm'] < 1e-6
+        w.restore(saved)
+        w.set_goal(dict(kind='release', slot='right', parameters={'jawOpeningMm': 4.}))
+        w.tick()
+        assert w.hands()[1]['jawOpeningMm'] == 4.
 
 
 def _plate_with_free_edge(monkeypatch, revision):
