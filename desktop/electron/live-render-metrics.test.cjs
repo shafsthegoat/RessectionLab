@@ -92,7 +92,7 @@ test('ranges subtract and merge', () => {
   assert.equal(m.rangesLength([[0, 2], [5, 6]]), 3);
 });
 
-test('a window counts the ticks between its first and last pose, frames in it and inputs by their time', () => {
+test('a window counts ticks over the whole interval, completed frames and active inputs', () => {
   const poses = poseRows('a', 0, 400);              // 10 s at 40 Hz
   const fences = Array.from({length: 300}, (_, i) => i * 1000 / 30);
   const inputs = [{inputAt: 100, classification: 'applied', ms: 40}, {inputAt: 200, classification: 'applied', ms: 80}, {inputAt: 300, classification: 'unexplained', ms: null},
@@ -112,16 +112,19 @@ test('an excluded interval is not simulation time and an episode boundary is not
   const poses = [...poseRows('a', 0, 200), ...poseRows('b', 8000, 200)];   // a runs 0-5 s, b starts at 8 s
   const row = m.sessionRangeMetrics({poses}, [[0, 14000]], [[5000, 8000]]);
   assert.equal(row.seconds, 11);
-  assert.equal(row.ticksPerSecond, 40);
+  assert.equal(row.ticksPerSecond, 400/11);
   const slow = m.sessionRangeMetrics({poses: poseRows('a', 0, 100, 20, 0.25)}, [[0, 5000]]);
   assert.equal(slow.ticksPerSecond, 20);
   assert.equal(slow.owedTicks.mean, 10);
   assert.equal(slow.owedTicks.max, 10);
 });
 
-test('the rate rows of the engine give tick milliseconds and the behind ticks of a window', () => {
+test('a percentile of percentiles is never a tick percentile', () => {
   const rates = [{at: 500, tickMs: {p50: 5, p95: 9, max: 12}, behindTicks: 0}, {at: 1500, tickMs: {p50: 6, p95: 20, max: 40}, behindTicks: 3}, {at: 12000, tickMs: {p50: 99, p95: 99, max: 99}, behindTicks: 9}];
-  const row = m.sessionRangeMetrics({rates}, [[0, 2000]]);
+  assert.equal(m.sessionRangeMetrics({rates}, [[0, 2000]]).tickMs, null);
+  const rawTicks = Array.from({length: 40}, (_,i)=>({at:i*25, tickMs:i<37?5:40}));
+  const row = m.sessionRangeMetrics({rates, rawTicks}, [[0, 2000]]);
+  assert.equal(row.tickMs.p95, 40);
   assert.equal(row.tickMs.p50, 5);
   assert.equal(row.tickMs.max, 40);
   assert.equal(row.behindTicksMax, 3);
@@ -185,4 +188,209 @@ test('frames at the reduced resolution of a moving view are counted apart from t
   assert.equal(m.sessionRangeMetrics({fences, reduced}, [[0, 1000]]).reducedFrames, 0);
   const unrecorded = m.sessionRangeMetrics({fences}, [[0, 2000]]);
   assert.deepEqual([unrecorded.reducedFrames, unrecorded.fullResolutionFps], [null, null], 'not recorded is not zero');
+});
+
+test('sliding rates include interior slow and fast windows, half-open ties, pauses and empty spans', () => {
+  const {slidingRates} = require('./live-render-metrics.cjs');
+  const normal = Array.from({length: 801}, (_, i) => i * 25);
+  const spans = [[0, 20000]];
+  const exact = slidingRates(normal, spans);
+  assert.deepEqual([exact.min, exact.max], [40, 40]);
+  // Two 400-tick buckets, a 405-tick window across their boundary.
+  const burst = [...normal.slice(5), ...Array(5).fill(9500)];
+  const r = slidingRates(burst, spans);
+  assert.deepEqual([r.min, r.max], [40, 40.5]);
+  assert.equal(burst.filter(t => t >= r.maxAt && t < r.maxAt + 10000).length, 405);
+  assert.equal(slidingRates([], [[100, 10100]]).min, 0);
+  assert.equal(slidingRates([], [[0, 9999], [10000, 19999]]), null);
+  assert.equal(slidingRates([0, 10000], [[0, 10000]]).max, .1);
+  assert.equal(slidingRates([0, 10000.1], [[0, 10000.1]]).min, 0);
+});
+
+test('separate same-hand tool and physical fences keep queue and approach, ignore card, count only active frames', () => {
+  const {activeWindows} = require('./live-render-metrics.cjs');
+  const id = 'A', inputAt = 10, slot = 'right', seq = 1;
+  const command = {slot, seq, inputAt, eventTimed: true, kind: 'steer'};
+  const hit = (revision, effect) => ({...command, revision, frameSerial: revision, effect, ms: 25 * revision,
+    timing: {consumedRevision: 3, stamps: {inputAt, intentAt: 60, dispatchAt: 65, fenceAt: inputAt + 25 * revision,
+      input: {tickStartEpochMs: 1070}}}});
+  const ticks = Array.from({length: 800}, (_, i) => ({revision: i + 1, tickMs: 10, endWall: (i + 1) / 40, softFallbacks: 0}));
+  const completed = [3,4,8,500].map(n => ({serial: n, at: n*25+3, frameStartedAt: n*25+1, fenceAt: n*25+10, poseRevision: n,
+    contentRevision: n === 8 ? n : n-1, wallRevision: n, geometryStale: n === 8}));
+  const episode = {episodeId: id, commands: [command], native: [{epochMs: 1000, ticks}], completed,
+    drawnTool: [hit(4,'move'),hit(3,'move')], engineResponse: [hit(2,'card')], firstVisible: [hit(8,'removal')]};
+  const s = {startedAt: 0, end: {at: 20000}, excluded: [[10000,13000]], trace:{inputs:1,fences:4}, phases: [{phase:'cut',start:0,end:250}],
+    ends:[{episodeId:id,summary:{engine:'native',rateHz:40,ticks:800,softFallbacks:0}}],completed:true,gates:[{id:'programme',status:'PASS'}]};
+  const trace = {latency:{clock:{valid:true,offset:1000,maxErrorMs:.2},episodes:[episode]},inputs:[command],fences:completed.map(f => f.fenceAt)};
+  const links = [], a = activeWindows(s, trace, links);
+  assert.equal(a.gates.physicalMs,'FAIL');
+  assert.equal(a.gates.toolMs,'PASS');
+  assert.equal(a.gates.inputAdmission, 'NOT MEASURED');
+  assert.equal(a.gates.inputWindowCoverage, 'PASS');
+  const gap = activeWindows({...s, excluded: [], ends: [{episodeId:id, summary: {...s.ends[0].summary,
+    inputAdmissionRevision: 2, inputAdmission: {acceptedBehind: 1, refusedBehind: 0}}}]}, trace);
+  assert.equal(gap.gates.inputAdmission, 'FAIL');
+  assert.equal(gap.gates.inputWindowCoverage, 'NOT MEASURED');
+  assert.equal(gap.inputWindows.toolMs.minSamples, 0);
+  assert.ok(gap.inputWindows.toolMs.at > inputAt);
+  assert.equal(gap.worstP95.physicalMs.p95, 200);
+  assert.equal(a.byActivity.cut.physicalMs.p95,200);
+  assert.equal(a.byActivity.cut.toolMs.p99,75);
+  assert.equal(a.byActivity.all.fieldAgeMs.p95,35);
+  assert.equal(a.staleFrames,1);
+  assert.equal(a.activeFrames,3);
+  assert.deepEqual(links.map(x=>[x.kind,x.inputAt,x.tick,x.tickEndAt,x.frameSerial,x.fenceAt]),[['tool',10,3,75,3,85],['physical',10,3,75,8,210]]);
+  assert.equal(a.presentation,'NOT MEASURED');
+  // A slow interval inside a much faster case is still an active-window failure.
+  for(let i=160;i<181;i++) ticks[i].tickMs=26;
+  const slow=activeWindows(s,trace);
+  assert.equal(slow.tickMs.p95,10);
+  assert.equal(slow.worstP95.tickMs.p95,26);
+  assert.equal(slow.gates.tickP95,'FAIL');
+  episode.tail={epochMs:1000,ticks:[{...ticks[0],tickMs:999}]};
+  assert.equal(activeWindows(s,trace).gates.tickRate,'NOT MEASURED');
+  episode.tail=null;
+  command.eventTimed=false;
+  assert.equal(activeWindows(s,trace).gates.physicalMs,'NOT MEASURED');
+});
+
+test('retained footprint uses each process separately after warm-up, resets never pooled', () => {
+  const {sessionFootprint} = require('./live-render-metrics.cjs');
+  const footprints = Array.from({length: 55},(_,i)=>({at:i*10000,sumMiB:4000,processes:{'renderer/1':10,'gpu/2':10,'main/3':10,'sidecar/4':10+(i%28)*2}}));
+  const session={footprints,warmUpMs:60000,startEpochMs:0,startedAt:0};
+  assert.equal(sessionFootprint(session,[[0,50000]]).ready,false);
+  const metrics = sessionFootprint(session, [[0,260000],[280000,540000]]);
+  assert.equal(metrics.ready,true);
+  assert.equal(metrics.cases.length,2);
+  assert.equal(metrics.within,false);
+  assert.ok(Math.abs(metrics.cases[0]['sidecar/4'].slopeMiBPerMin-12)<1e-8);
+  assert.equal(sessionFootprint(session,[[0,170000]]).ready,false);
+  footprints[4].processes['gpu/2']=null;
+  assert.equal(sessionFootprint(session,[[0,200000]]).complete,false);
+});
+
+test('steady short and slow long backlog growth cannot disappear into thresholds', () => {
+  for(const [count, speed] of [[12,1.4],[180,.9]]){
+    const windows=Array.from({length:count},(_,i)=>({start:i*10000,end:(i+1)*10000,owedTicks:{mean:speed*i/6,n:400}}));
+    assert.equal(m.backlogTrend(windows).growing,true);
+  }
+  const partial=m.sessionRangeMetrics({poses:poseRows('a',0,80),inputs:[{inputAt:0},{inputAt:5000}]},[[0,12000]],[[4000,6000]]);
+  assert.equal(partial.ticksPerSecond,8);
+  assert.equal(partial.inputs.n,1);
+});
+
+test('footprint slope uses unrounded chronological points and the raw peak', () => {
+  const samples=Array.from({length:40},(_,i)=>({at:i*10000,renderer:100+i*10.004/6}));
+  const slope=m.memorySlopes(samples.reverse(),0,{lowPointMs:30000});
+  assert.ok(slope.renderer.slopeMiBPerMin>10 && slope.renderer.slopeMiBPerMin<10.01);
+  assert.equal(slope.renderer.peakMiB,samples[0].renderer);
+  assert.equal(slope.renderer.fitSpanS,330);
+});
+
+test('a 12 MiB/min increase cannot pass on the low points of an incomplete collection cycle', () => {
+  // The independent J10 and J10b cases, copied as parameters rather than expected rounded slopes.
+  for (const [duration,period,phase,amplitude] of [[180,100,65,150],[210,180,10,200]]) {
+    const footprints = [];
+    for(let t=0;t<=duration;t+=10){
+      const renderer = 1000 + 12*t/60 + amplitude*((t+phase)%period)/period;
+      footprints.push({at: t*1000, processes:{'renderer/1':renderer,'gpu/2':500,'main/3':200,'sidecar/4':700},
+        sumMiB: renderer+1400});
+    }
+    const f = m.sessionFootprint({startedAt:0,startEpochMs:0,warmUpMs:30000,footprints}, [[0,duration*1000]]);
+    const fit = f.cases[0]['renderer/1'];
+    assert.equal(f.ready, false);
+    assert.equal(f.within, false);
+    if(period===180){
+      assert.ok(fit.oppositeSigns && fit.slopeMiBPerMin<0 && fit.rawSlopeMiBPerMin>0);
+      assert.ok(fit.endpointMiBPerMin>10);
+    }else assert.ok(fit.fitSpanS < 120);
+  }
+});
+
+test('ten timed Resets use fixed warm-up, per-PID simultaneous totals, every baseline and every time', () => {
+  const rest = i => ({'gpu/1':200,'sidecar/2':800,'main/3':100,'renderer/4':100+i});
+  const footprints = [{at:0,sumMiB:1200,processes:rest(0)}];
+  const resetCycles=Array.from({length:11},(_,i)=>({warmUp:i===0,afterReset:{baselineDigest:'same'},baselineDrawn:true,
+    resetToVisibleMs:2000,restSamples:Array.from({length:6},()=>rest(i*10))}));
+  const read=()=>m.sessionFootprint({footprints,resetCycles},[]).resets;
+  assert.equal(read().growthMiB,100);
+  assert.equal(read().within,true);
+  resetCycles[8].resetToVisibleMs=2000.001;
+  assert.equal(read().within,false);
+  resetCycles[8].resetToVisibleMs=1900;
+  resetCycles[10].restSamples=Array(6).fill(rest(101));
+  assert.equal(read().within,false);
+  delete resetCycles[9].restSamples[0]['gpu/1'];
+  assert.equal(read().ready,false);
+});
+
+test('complete sliding p95 windows include interior peaks and never join adjacent cases', () => {
+  const events = Array.from({length: 80}, (_,i)=>[i*250, Math.abs(i-40)<=1 ? 120 : 5]);
+  const worst=m.worstP95(events,[[0,20000]]);
+  assert.equal(worst.p95,120);
+  assert.equal(worst.n,40);
+  assert.equal(m.worstP95(events,[[0,10000],[10000,20000]]).p95,5);
+  assert.equal(m.worstP95(events,[[0,9000],[12000,17000]]),null);
+});
+
+test('case spans group disjoint inputs without stitching decisions, reset gaps or rounding', () => {
+  const s={startedAt:0,end:{at:40200},caseSpans:[{start:10,end:15010},{start:20200,end:40199.9}],
+    active:[[10,4010],[5010,15010],[20200,40199.9]],decision:[[4010,5010]],excluded:[[4010,5010],[15010,20200]],
+    trace:{fences:1}};
+  s.stepRuns=[{id:'c',start:10,end:200,ok:true},{id:'d',start:205,end:3700,ok:true,removed:50},
+    {id:'g',start:22000,end:30000,ok:true,removed:10}];
+  s.exchanges=[{at:3600,instrument:'cusa'}];
+  const r=m.activeWindows(s,{fences:[4500]});
+  assert.deepEqual(r.perCase.map(c=>c.programme),[
+    {opening:false,loadedCuts:true,exchanges:true,revisit:false},
+    {opening:false,loadedCuts:false,exchanges:false,revisit:true},
+  ]);
+  assert.deepEqual(r.endurance.durationS,[14,(40199.9-20200)/1000]);
+  assert.equal(r.perCase[0].completedFps.max,0);
+  assert.equal(r.perCase[0].runningFps.max,.1);
+  assert.equal(r.endurance.fourCases,'NOT MEASURED');
+});
+
+test('four separate case starts exclude warm-up in each PID fit and never turn a short pass into endurance', () => {
+  const offset=100000, spans=Array.from({length:4},(_,i)=>[i*260000,i*260000+240000]);
+  const footprints=spans.flatMap(([a],i)=>Array.from({length:25},(_,k)=>{
+    const processes={'main/1':80,'renderer/2':k<6?800:100+(i+1)*(k-6),'sidecar/3':900,'gpu/4':700};
+    return {at:a+offset+k*10000,processes,sumMiB:Object.values(processes).reduce((a,b)=>a+b)};
+  }));
+  const s={startedAt:0,startEpochMs:offset,end:{at:spans.at(-1)[1]},excluded:[],warmUpMs:60000,footprints,caseSpans:spans};
+  const r=m.activeWindows(s,{fences:[]});
+  assert.deepEqual(r.endurance.durationS,[240,240,240,240]);
+  assert.deepEqual(r.footprint.cases.map(c=>c['renderer/2'].slopeMiBPerMin),[6,12,18,24]);
+  assert.equal(r.footprint.within,false);
+  s.caseSpans=spans.map(([a])=>[a,a+60000]);
+  const short=m.activeWindows(s,{fences:[]});
+  assert.deepEqual(short.footprint.cases.map(c=>c.samples),[1,1,1,1]);
+  assert.equal(short.gates.retainedGrowth,'NOT MEASURED');
+  assert.equal(short.endurance.fourCases,'NOT MEASURED');
+});
+
+test('one rejected send fails the input gate even beside a delivered sibling and a safety cancellation', () => {
+  const cmd = {slot:'left',inputAt:123,kind:'withdraw',eventTimed:true};
+  const s = {startedAt:0,end:{at:11000},excluded:[]};
+  const commands = [
+    {...cmd,seq:1,classificationEvidence:{classification:'applied'}},
+    {...cmd,seq:null,classificationEvidence:{classification:'refused',reason:'Error: channel closed'}},
+    {...cmd,seq:null,classificationEvidence:{classification:'cancelled',reason:'RENDERER_SAFETY_QUEUE'}},
+    {...cmd,seq:2,classificationEvidence:{classification:'refused',reason:'CONTACT_FORCE_LIMIT'}},
+    {...cmd,seq:null},
+    {...cmd,seq:null,transport:'safety-blocked'},
+    {...cmd,seq:null,transport:'queue-cancelled'},
+    {...cmd,seq:null,transport:'queued'},
+    {...cmd,seq:null,transport:'send-failed'},
+    {...cmd,seq:null,transport:'unacknowledged'},
+    {...cmd,seq:null,transport:'mailbox-refused'},
+  ];
+  const report = m.activeWindows(s,{fences:[],latency:{episodes:[{episodeId:'e',commands}]}});
+  assert.equal(report.gates.inputs,'FAIL');
+  assert.equal(report.lostCommands,5);
+  assert.equal(report.unexplainedCommands,1);
+  assert.deepEqual(report.lostCommandRows.slice(2).map(c => c.transport),['send-failed','unacknowledged','mailbox-refused']);
+  assert.deepEqual(report.lostCommandRows.slice(0,2).map(c => [c.episodeId,c.ordinal,c.reason]),
+    [['e',2,'Error: channel closed'],['e',5,'no mailbox sequence']]);
+  assert.deepEqual(classifyInputs([key('keydown','Enter',0),key('keyup','Enter',1)]).map(c=>c.kind),['activation','release']);
 });

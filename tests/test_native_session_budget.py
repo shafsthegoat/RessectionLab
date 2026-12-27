@@ -49,7 +49,7 @@ def summarize(root, live, trace):
 def test_rollup_uses_active_events_and_a4_receipts(tmp_path):
     live, trace = fixture(tmp_path)
     result = summarize(tmp_path, live, trace)
-    assert result['status'] == budget.PASS
+    assert result['status'] == budget.NOT_MEASURED  # too short, no linked tool or physical clock
     assert result['wallSeconds'] == 25
     assert result['activeSeconds'] == 20
     assert result['activeTickCount'] == result['activeCompletedFrames'] == 800
@@ -73,7 +73,7 @@ def test_sustained_overspeed_backlog_and_total_rss(tmp_path):
     result = summarize(tmp_path, live, trace)
     assert result['tickHz'] > 40.4 and result['worstActive10sTickHz'] >= 39.6
     for name in ('tickRate', 'backlog', 'sampledAppRss'):
-        assert result['gates'][name] == budget.FAIL
+        assert result['diagnostics'][name] == budget.FAIL
 
 
 def test_sweep_checks_half_open_edges_and_empty_windows():
@@ -120,7 +120,7 @@ def test_a4_and_presentation_failures_are_explicit(tmp_path):
     assert result['status'] == budget.FAIL
     assert result['a4']['p95Ms'] == 100
     for gate in ('a4Latency', 'a4Accounting', 'staleGeometry', 'hiddenRecordingOff'):
-        assert result['gates'][gate] == budget.FAIL
+        assert result['diagnostics'][gate] == budget.FAIL
     assert result['gates']['tickRate'] == budget.NOT_MEASURED
 
 
@@ -130,7 +130,7 @@ def test_missing_a4_evidence_never_falls_back_to_cards(tmp_path):
         del row['firstVisibleClassification']
     result = summarize(tmp_path, live, trace)
     assert result['a4']['p95Ms'] is None
-    assert result['gates']['a4Latency'] == budget.NOT_MEASURED
+    assert result['diagnostics']['a4Latency'] == budget.NOT_MEASURED
     assert result['status'] == budget.NOT_MEASURED
 
 
@@ -153,12 +153,12 @@ def test_stage_classes_come_from_the_command_not_the_latency():
     assert table['bone']['stages']['worker']['p50'] is None
 
 
-def test_physical_effect_clock_starts_at_the_input_in_contact_and_at_the_effect_after_approach():
+def test_physical_effect_clock_includes_input_queue_and_approach():
     in_contact = {'effect': 'removal', 'ms': {'effect': 0.0, 'effectToFence': 40.0, 'total': 90.0}}
     approach = {'effect': 'removal', 'ms': {'effect': 700.0, 'effectToFence': 60.0, 'total': 800.0}}
     free = {'effect': 'move', 'ms': {'effect': 0.0, 'effectToFence': 30.0, 'total': 50.0}}
     assert budget.physical_effect_ms(in_contact, 'cut, already in contact') == 90.0
-    assert budget.physical_effect_ms(approach, 'cut, approaching') == 60.0
+    assert budget.physical_effect_ms(approach, 'cut, approaching') == 800.0
     assert budget.physical_effect_ms(free, 'tool motion, in view') is None
     assert budget.physical_effect_ms(free, 'tool motion, in contact') == 50.0
     heat = {'effect': 'heat', 'ms': {'effect': 0.0, 'effectToFence': 35.0, 'total': 70.0}}
@@ -176,10 +176,10 @@ def test_clocks_are_reported_by_activity_beside_what_they_leave_out_and_every_ou
               {'episode': 'e', 'seq': 3, 'kind': 'move', 'responseClassification': 'unexplained', 'responseEvidence': 'no frame'}]
     report = budget.clock_report([contact, moved], [contact, approach], commands, inputs)
     assert {k: (v['n'], v['p95'], v['over100']) for k, v in report['clock1ToolResponse'].items()} == {
-        'all': (2, 110.0, 1), 'cut, already in contact': (1, 70.0, 0), 'tool motion, in view': (1, 110.0, 1)}
+        'all': (1, 110.0, 1), 'tool motion, in view': (1, 110.0, 1)}
     assert {k: v['p95'] for k, v in report['clock2PhysicalEffect'].items()} == {
-        'all': 70.0, 'cut, already in contact': 70.0, 'cut, approaching': 60.0}
-    assert (report['clock2FirstContact']['p95'], report['clock2InContact']['p95']) == (60.0, 70.0)
+        'all': 790.0, 'cut, already in contact': 70.0, 'cut, approaching': 790.0}
+    assert (report['clock2FirstContact']['p95'], report['clock2InContact']['p95']) == (790.0, 70.0)
     assert report['approachTravel']['p95'] == 700.0
     assert report['acknowledgement'] == {'n': 2, 'p50': 30.0, 'p95': 30.0, 'p99': 30.0, 'over100': 0}
     assert [(row['outcome'], row['n']) for row in report['outcomes']] == [('applied', 2), ('unexplained', 1)]
@@ -246,3 +246,46 @@ def test_unmatched_clocks_keep_distinct_reasons_and_first_and_last_power_evidenc
     assert len(result['response']) == 1 and result['response'][0]['n'] == 1
     assert result['response'][0]['first'] == {'electricalJ': .125}
     assert result['response'][0]['last'] == {'noEffectReason': 'NO_ELECTRODE_HEAT_DELIVERED'}
+
+
+def test_sliding_overspeed_between_buckets_has_reproducible_worst_window():
+    times = list(range(125, 20000, 25)) + [9500] * 5
+    result = budget.sliding_rates(times, [(0, 20000)])
+    assert result['min'] == 40 and result['max'] == 40.5
+    assert sum(result['maxAt'] <= at < result['maxAt'] + 10000 for at in times) == 405
+    assert budget.sliding_rates([], [(0, 9999)]) is None
+
+
+def test_chunked_receipt_requires_every_part(tmp_path):
+    live, trace = fixture(tmp_path)
+    (tmp_path / 'trace-0.json').write_text(json.dumps(trace['fences']))
+    trace['fences'] = {'tracePages': [0, 1], 'count': 1000}
+    assert summarize(tmp_path, live, trace)['worstActive10sCompletedFps'] == 40
+    (tmp_path / 'trace-0.json').write_text('[]')
+    with pytest.raises(ValueError, match='Incomplete session trace'):
+        budget.read_trace(tmp_path)
+
+
+def test_recording_overhead_is_a_separate_paired_comparison(tmp_path):
+    a, b = tmp_path / 'off', tmp_path / 'on'
+    a.mkdir()
+    b.mkdir()
+    live, trace = fixture(tmp_path)
+    summarize(a, live, trace)
+    live['sandboxSession']['record'] = True
+    live['sandboxSession']['recording'] = {'frames': 200, 'seconds': 20, 'failures': 0}
+    for tick in trace['latency']['episodes'][0]['native'][0]['ticks']:
+        tick['tickMs'] += 2
+    summarize(b, live, trace)
+    assert budget.recording_overhead(a, b)['onMinusOff']['tickMs'] == 2
+    live['sandboxSession']['recording']['failures'] = 1
+    (b / 'live.json').write_text(json.dumps(live))
+    assert budget.recording_overhead(a, b) == budget.NOT_MEASURED
+    live['sandboxSession']['recording']['failures'] = 0
+    live['sandboxSession']['programme'] = {'requestedSteps': ['b']}
+    (b / 'live.json').write_text(json.dumps(live))
+    assert budget.recording_overhead(a, b) == budget.NOT_MEASURED
+    del live['sandboxSession']['programme']
+    live['sandboxSession']['seed'] = 3
+    (b / 'live.json').write_text(json.dumps(live))
+    assert budget.recording_overhead(a, b) == budget.NOT_MEASURED

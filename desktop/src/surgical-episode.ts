@@ -201,7 +201,7 @@ export interface EpisodeGoal {kind:'place'|'move'|'steer'|'apply'|'hold'|'releas
   stroke?:'touch'|'feed'}
 export type EpisodeCommand={command:'setGoal';goal:EpisodeGoal}|{command:'cancelGoal';slot:EpisodeSlot}|{command:'episodeAck';revision:number;reason?:string}
   |{command:'requestView';fields?:string[]}|{command:'stopEpisode';reason:string}|{command:'pauseEpisode'}|{command:'resumeEpisode'};
-export interface SentCommand {seq:number|null;at:number;inputAt:number;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
+export interface SentCommand {seq:number|null;at:number;inputAt:number;eventTimed?:boolean;command:EpisodeCommand['command'];slot?:EpisodeSlot;goal?:EpisodeGoal;
   refused?:boolean;refusalReason?:string;disposition?:'superseded'|'cancelled';dispatchedAt?:number}
 
 // Key-ordered JSON (nested objects included): equal goals compare equal whatever their key order.
@@ -218,7 +218,7 @@ export class EpisodeGoalSender {
   constructor(post:(command:EpisodeCommand,entry:SentCommand)=>boolean,now:()=>number=()=>performance.now()){this.post=post;this.now=now;}
   private push(command:EpisodeCommand,extra:Partial<SentCommand>={},inputAt?:number){
     const at=this.now();
-    const entry:SentCommand={seq:null,at,inputAt:inputAt??at,command:command.command,...extra};
+    const entry:SentCommand={seq:null,at,inputAt:inputAt??at,eventTimed:inputAt!==undefined,command:command.command,...extra};
     if(!this.post(command,entry))return null;
     this.sent.push(entry);
     // R2: a hand's goal ends a cut inspection, so the user sees the tool it moves (viewer/inspectionExit.ts).
@@ -551,6 +551,7 @@ export class EpisodeResponseMeter {
     const firstIntentAt=new Map<string,number>();
     const commandEvidence=[];
     const matches:ResponseMatch[]=[],firstVisible:ResponseMatch[]=[],fieldOrCard:ResponseMatch[]=[];
+    const drawnTool:ResponseMatch[]=[];
     const engineResponse:(ResponseMatch&{via:string;effectRevision:number;sourceRevision:number})[]=[];
     const cuttingGoal=(goal:SentCommand|undefined)=>goal?.goal?.kind==='apply'||goal?.goal?.apply===true;
     for(const s of goals){
@@ -808,6 +809,17 @@ export class EpisodeResponseMeter {
               !sameHand(row.acceptedHand,hand)||!directed(hand))return;
             return pose;
           };
+          // The hand card and a change of depth text can win A8 before the tool is drawn.
+          // For a cutting move, separately find the first directed, installed tool pose.
+          if(firstCut||liquid){
+            const shown=fenced.find(f=>{
+              if(f.at<s.at)return false;
+              const drawn=f.slots?.[slot],hand=motion(f.poseRevision)?.slots[slot];
+              return !!drawn&&(drawn.visible||drawn.inView)&&!!hand&&sameHand(hand,drawn);
+            });
+            if(shown)drawnTool.push({episodeId,inputAt:s.inputAt,slot,seq,kind,effect:'move',ms:shown.fenceAt-s.inputAt,
+              frameSerial:shown.serial,revision:shown.poseRevision,timing:this.latency(s,firstIntentAt.get(input)!,shown,'move',shown.poseRevision)});
+          }
           const accept=(f:typeof fenced[number],via:string,revision:number,sourceRevision=revision)=>{
             response={episodeId,inputAt:s.inputAt,slot,seq,kind,effect:via==='card'?'instrument':'move',
               via,ms:f.fenceAt-s.inputAt,frameSerial:f.serial,revision,sourceRevision,effectRevision:firstCut?.revision??revision,
@@ -916,7 +928,14 @@ export class EpisodeResponseMeter {
         atTarget?{classification:'no-effect-by-law',reason:'TARGET_ALREADY_REACHED: the tool was at its target, and contact held it there'}:
         parkedHidden?{classification:'outside-view',reason:'the tool is parked (not inserted), and the surgeon view does not draw a parked tool'}:
         replaced?{classification:'superseded',reason:'REPLACED_BEFORE_DRAWN: the engine applied it, and the next command of this hand replaced its pose before a frame drew it'}:
-        {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason};
+        {classification:'unexplained',reason:this.native?miss:observedEffect?'engine reported an effect without a matching completed frame':reason,
+          // Preserve the actual target and the hand used by showsGoalChange.
+          // The most recent drawn pose need not be the most recent accepted one.
+          ...(this.native&&(kind==='move'||kind==='steer')?{motion:{
+            beforeRevision:beforeTick?.quantum??null,before:before??null,
+            target:goalPose??null,velocity:s.goal?.velocityMmPerSecond??null,
+            fencedInWindow:steerFrames.length,firstSerial:steerFrames[0]?.serial??null,
+          }}:{})};
       // A4: the same accounting with the first visible response; an input without one keeps A3's classification.
       const firstVisibleEvidence=firstMs!==null?{classification:'applied',reason:ms!==null?drawnAs:
         'first visible response: the accepted change drawn with the tool in view (tip off screen) or leaving the view'}:classificationEvidence;
@@ -935,13 +954,17 @@ export class EpisodeResponseMeter {
       // An apply that delivered heat and moved the tool only passively answers with its drawn heat (R2).
       if(!response&&heatResponse&&cuttingGoal(s))response=heatResponse;
       if(this.native&&response)engineResponse.push(response);
+      for(let i=fieldStart;i<firstVisible.length;i++){
+        const match=firstVisible[i];
+        if(match.effect==='move'||match.effect==='instrument')drawnTool.push(match);
+      }
       const responseEvidence=response?{classification:'applied',reason:underNext?drawnAs:'first presented engine change: '+response.via}:
         fieldOrCardEvidence.classification!=='applied'?fieldOrCardEvidence:
         // The tissue carried an applying tool, against or across the asked direction, and every tick says why it removed nothing.
         cuttingGoal(s)&&engineEffects.length>0&&engineEffects.every(effect=>!cutsMaterial(effect)&&!!effect.noRemovalReason)?
           {classification:'no-effect-by-law',reason:engineEffects[0].noRemovalReason!}:
         {classification:'unexplained',reason:'no directed stroke or field effect'};
-      commandEvidence.push({...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
+      commandEvidence.push({eventTimed:s.eventTimed,...(this.native?{responseMs:response?.ms??null,responseEvidence}:{}),seq,slot,kind,inputAt:s.inputAt,sentAt:s.at,ms,firstVisibleMs:firstMs,reason,
         fieldOrCardMs:earlier?.ms??firstMs,fieldOrCardEvidence,
         ...(this.hasInputEffects?{classificationEvidence,firstVisibleEvidence,engineEffects}:{}),
         outcome:outcome??null,cancellation:seq===null?null:this.cancellations.get(seq)??null,
@@ -958,10 +981,19 @@ export class EpisodeResponseMeter {
     // was attached. Keep the one-frame interval measurement for older callers without the marker.
     const intervals=fenced.slice(1).map((f,i)=>f.at-fenced[i].at),frameMs=quantile(intervals,.5)??16.7;
     let stale=0,staleMs=0,unsettled=0;
+    // In the ordered lane both receipt time and revision increase. Avoid rescanning
+    // all preceding fields for each frame of a half-hour episode.
+    const ordered=this.fields.every((v,i,a)=>!i||v.revision>=a[i-1].revision&&v.at>=a[i-1].at);
+    const waitingFor=(revision:number,by:number)=>{
+      if(!ordered)return this.fields.find(m=>m.revision>revision&&m.at<by);
+      let l=0,r=this.fields.length;
+      while(l<r){const m=(l+r)>>>1;if(this.fields[m].revision<=revision)l=m+1;else r=m;}
+      return this.fields[l]?.at<by?this.fields[l]:undefined;
+    };
     for(const f of fenced){
       const revision=f.fieldRevision;
       if(revision===null)unsettled++;
-      const waiting=revision===null?undefined:this.fields.find(m=>m.revision>revision&&m.at<f.at-frameMs);
+      const waiting=revision===null?undefined:waitingFor(revision,f.at-frameMs);
       if(f.geometryStale||waiting){
         stale++;
         if(waiting)staleMs=Math.max(staleMs,f.at-waiting.at);
@@ -1014,7 +1046,7 @@ export class EpisodeResponseMeter {
           m.timing.hops[hop as keyof typeof m.timing.hops]??[]))]))}];
     }));
     const firstContact=poses.find(({pose})=>pose.slots.right?.contact);
-    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,firstVisible,fieldOrCard,engineResponse,firstVisibleBudget,commandEvidence,latencyBudget,
+    return {inputs:rows.length,measured:response.length,commands:goals.length,matches,firstVisible,fieldOrCard,engineResponse,drawnTool,firstVisibleBudget,commandEvidence,latencyBudget,
       cutToVisibleMs:{...stats(cutDisplay.map(row=>row.ms)),matchedCuts:cuts.length},cutDisplay,
       firstRightContact:firstContact?{revision:firstContact.pose.quantum,at:firstContact.at}:null,
       responseMs:{p50:quantile(response,.5),p95:quantile(response,.95),max:response.reduce<number|null>((max,ms)=>Math.max(max??0,ms),null)},

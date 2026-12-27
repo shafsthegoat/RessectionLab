@@ -59,6 +59,39 @@ function append(target, rows) {
   }
 }
 
+// Keep the second through fourth cases from pinning all earlier frame and
+// relay objects during harvest. We only write these JSON pages after the last
+// active sample. The parent live session can still append its final tail.
+class PagedRows {
+  constructor(directory, series, chunk, start=0, end=0, count=0) {
+    Object.assign(this,{directory,series,chunk,start,end,count});
+    this.pending=[];
+  }
+  file(i) { return path.join(this.directory, 'trace-' + (this.series == null ? '' : this.series+'-') + i + '.json'); }
+  flush() {
+    if (!this.pending.length) return;
+    fs.writeFileSync(this.file(this.end++), JSON.stringify(this.pending));
+    this.pending=[];
+  }
+  push(row) {
+    this.pending.push(row);
+    this.count++;
+    if (this.pending.length===this.chunk) this.flush();
+  }
+  concat(rows) { for (const row of rows) this.push(row); return this; }
+  *[Symbol.iterator]() {
+    let count=this.pending.length;
+    for (let i=this.start; i<this.end; i++) {
+      const page=JSON.parse(fs.readFileSync(this.file(i), 'utf8'));
+      count+=page.length;
+      yield* page;
+    }
+    if (count!==this.count) throw Error('Incomplete session trace');
+    yield* this.pending;
+  }
+  toJSON() { this.flush(); return {tracePages:[this.start,this.end], count:this.count, series:this.series}; }
+}
+
 class SessionTrace {
   constructor(directory, js, relay) {
     this.directory = fs.mkdtempSync(path.join(directory, '.session-'));
@@ -85,12 +118,16 @@ class SessionTrace {
   async read(Meter, summarize, latency) {
     await this.pending;
     const trace = {}, tasks = {}, runs = new Map(), episodes = new Map();
+    let series = 0;
+    const spool = name => new PagedRows(path.dirname(this.directory),series++,name==='native'?32:4096);
+    const large = latency && this.count > 600; // >20 min of two-second samples
     // Read the checkpoint first so the meter has its original starting
     // hands and clock. A second checkpoint of the same id supersedes it.
     const read = index => deserialize(fs.readFileSync(path.join(this.directory, String(index))));
     for (let i = 0; i < this.count; i++) {
       const page = read(i);
       append(trace, page.trace);
+      if (large) for (const name of Object.keys(page.tasks)) tasks[name] ??= spool(name);
       append(tasks, page.tasks);
       const index = this.checkpoints.get(page.id);
       if (index === undefined) continue;
@@ -113,6 +150,10 @@ class SessionTrace {
         const {id, finished, paused, log, harvestedAt, label} = page.checkpoint;
         Object.assign(run.log, log);
         const data = summarize({...run, id, finished, paused}, latency);
+        if (large && data.latency) {
+          for (const key of ['completed','native','fields','earlyCards'])
+            if (data.latency[key]) data.latency[key] = spool(key).concat(data.latency[key]);
+        }
         episodes.set(id, {...data, sent: data.sent + run.credits, harvestedAt, label});
         runs.delete(id);
       }
@@ -123,4 +164,33 @@ class SessionTrace {
   close() { fs.rmSync(this.directory, {recursive: true, force: true}); }
 }
 
-module.exports = {SessionTrace};
+// A half-hour raw trace can exceed V8's maximum string length. Page the long
+// arrays after harvest, preserving every row and the ordinary short receipt.
+// Only session-trace.json references pages. They are plain JSON for offline use.
+function writeSessionTrace(dir, trace) {
+  let page = 0;
+  const large = trace.fences?.length > 15000 || trace.poses?.length > 15000;
+  const split = (key, rows) => {
+    if (!Array.isArray(rows) || rows.length < (key === 'native' ? 32 : 2048)) return rows;
+    const start = page, chunk = key === 'native' ? 32 : 4096;
+    for (let i = 0; i < rows.length; i += chunk)
+      fs.writeFileSync(path.join(dir, 'trace-' + page++ + '.json'), JSON.stringify(rows.slice(i, i + chunk)));
+    return {tracePages: [start, page], count: rows.length};
+  };
+  fs.writeFileSync(path.join(dir, 'session-trace.json'), JSON.stringify(trace, large ? split : undefined));
+}
+
+function readSessionTrace(dir, lazy=false) {
+  const file = path.join(dir, 'session-trace.json');
+  if (!fs.existsSync(file)) return null;
+  const json = fs.readFileSync(file, 'utf8');
+  if (!json.includes('"tracePages"')) return JSON.parse(json);
+  return JSON.parse(json, (key, value) => {
+    if (!value?.tracePages) return value;
+    const pages = new PagedRows(dir, value.series, 0, ...value.tracePages, value.count);
+    if (lazy && ['completed','native','earlyCards','fields','stages','render','relay','work'].includes(key)) return pages;
+    return Array.from(pages);
+  });
+}
+
+module.exports = {SessionTrace, writeSessionTrace, readSessionTrace};
