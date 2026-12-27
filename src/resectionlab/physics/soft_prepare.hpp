@@ -213,7 +213,13 @@
             T.restKept = kept;
             T.pendingTopologyChange = !same || pending;
             T.preparedGraph = T.solverTopo;
-            R = std::move(T);
+            // The old region is freed by the preparation lane: its thousands of small arrays took 2 ms of the tick.
+            std::swap(R, T);
+            T.pending = {};
+            pool->prepare([spent = std::move(next)]() mutable {
+                spent.reset();
+                return true;
+            });
         }
         R.installed = true;
         R.late = late;

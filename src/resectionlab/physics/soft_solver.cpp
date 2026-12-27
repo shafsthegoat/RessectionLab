@@ -23,6 +23,7 @@ constexpr int POWER_STEPS = 6;
 constexpr double HI_FACTOR = 1.3, LO_RATIO = 30.;
 constexpr std::size_t COARSEST_DOFS = 150;
 constexpr int MAX_LEVELS = 8;
+constexpr std::size_t ROW_CHUNK = 128;     // rows or pieces per task of a new topology
 constexpr std::size_t PARALLEL_NODES = 600;    // smaller levels run their (same) chunks on the calling thread
 
 double now_ms() {
@@ -159,6 +160,16 @@ struct Level {
     std::vector<Dense> dense;
     // scratch
     std::vector<double> b, x, r, d;
+
+    // The large arrays of the level it replaces: all are sized and written anew, but their memory is mapped already.
+    void reuse(Level& old) {
+        slot.swap(old.slot);
+        col.swap(old.col);
+        val.swap(old.val);
+        A.swap(old.A);
+        W.swap(old.W);
+        nodeW.swap(old.nodeW);
+    }
 };
 
 // Run the fixed chunks of a level: on the pool for large levels, in order on this thread for small ones (the same
@@ -303,7 +314,7 @@ struct Solver::Impl {
         return table;
     }
 
-    static void pattern(Level& L, bool reference) {
+    static void pattern(Level& L, bool reference, Pool& pool) {
         const std::size_t P = L.pieces.size(), N = L.N;
         std::vector<std::int32_t> count(N + 1, 0);
         for (const auto& pc : L.pieces)
@@ -321,13 +332,12 @@ struct Solver::Impl {
                 corners[i] = a;
                 masks[n] |= 1 << a;
             }
+        // Rows in fixed chunks: first with indices from the start of the row, which is known once every chunk is counted.
         L.ptr.assign(N + 1, 0);
-        L.col.clear();
         L.slot.resize(64 * P);
         L.diagSlot.resize(N);
-        std::vector<std::int32_t> row;
         const auto& patterns = stencils();
-        for (std::size_t n = 0; n < N; ++n) {
+        const auto find_row = [&](std::size_t n, std::vector<std::int32_t>& row, std::vector<std::int32_t>& out) {
             const auto& shape = patterns[masks[n]];
             std::int32_t cols[27];
             std::fill_n(cols, shape.count, -1);
@@ -339,11 +349,12 @@ struct Solver::Impl {
                     const int i = shape.slot[a][b], m = L.pieces[p][b];
                     if (cols[i] != -1 && cols[i] != m) { simple = false; break; }
                     cols[i] = m;
-                    L.slot[64 * p + 8 * a + b] = L.ptr[n] + i;
-                    if (a == b) L.diagSlot[n] = L.ptr[n] + i;
+                    L.slot[64 * p + 8 * a + b] = i;
+                    if (a == b) L.diagSlot[n] = i;
                 }
             }
-            if (simple) L.col.insert(L.col.end(), cols, cols + shape.count);
+            const auto first = out.size();
+            if (simple) out.insert(out.end(), cols, cols + shape.count);
             else {
                 row.clear();
                 for (auto k = L.mPtr[n]; k < L.mPtr[n + 1]; ++k)
@@ -351,17 +362,34 @@ struct Solver::Impl {
                 std::sort(row.begin(), row.end());
                 row.erase(std::unique(row.begin(), row.end()), row.end());
                 const auto find = [&](int m) {
-                    return L.ptr[n] + static_cast<int>(std::lower_bound(row.begin(), row.end(), m) - row.begin());
+                    return static_cast<int>(std::lower_bound(row.begin(), row.end(), m) - row.begin());
                 };
                 for (auto k = L.mPtr[n]; k < L.mPtr[n + 1]; ++k) {
                     const auto p = L.mPiece[k];
                     for (int b = 0; b < 8; ++b) L.slot[64 * p + 8 * corners[k] + b] = find(L.pieces[p][b]);
                 }
                 L.diagSlot[n] = find(static_cast<int>(n));
-                L.col.insert(L.col.end(), row.begin(), row.end());
+                out.insert(out.end(), row.begin(), row.end());
             }
-            L.ptr[n + 1] = static_cast<std::int32_t>(L.col.size());
-        }
+            L.ptr[n + 1] = static_cast<std::int32_t>(out.size() - first);
+        };
+        std::vector<std::vector<std::int32_t>> found(ntasks(N, ROW_CHUNK));
+        run_level(L, pool, found.size(), [&](std::size_t t) {
+            std::vector<std::int32_t> row;
+            found[t].reserve(27 * ROW_CHUNK);
+            for (std::size_t n = t * ROW_CHUNK; n < std::min(N, (t + 1) * ROW_CHUNK); ++n) find_row(n, row, found[t]);
+        });
+        for (std::size_t n = 0; n < N; ++n) L.ptr[n + 1] += L.ptr[n];
+        L.col.resize(static_cast<std::size_t>(L.ptr[N]));
+        run_level(L, pool, found.size(), [&](std::size_t t) {
+            std::copy(found[t].begin(), found[t].end(), L.col.begin() + L.ptr[t * ROW_CHUNK]);
+            for (std::size_t n = t * ROW_CHUNK; n < std::min(N, (t + 1) * ROW_CHUNK); ++n) L.diagSlot[n] += L.ptr[n];
+        });
+        run_level(L, pool, ntasks(P, ROW_CHUNK), [&](std::size_t t) {
+            for (std::size_t p = t * ROW_CHUNK; p < std::min(P, (t + 1) * ROW_CHUNK); ++p)
+                for (int a = 0; a < 8; ++a)
+                    for (int b = 0; b < 8; ++b) L.slot[64 * p + 8 * a + b] += L.ptr[L.pieces[p][a]];
+        });
         // At intermediate sizes, balance the number of blocks instead of
         // handing a worker one short final row chunk. Whole rows remain
         // independent. Leave dot products and their partials unchanged.
@@ -405,7 +433,7 @@ struct Solver::Impl {
     }
 
     // The topology of the next coarser level (and this level's transfer data).
-    static Level coarsen(Level& F) {
+    static Level coarsen(Level& F, Pool& pool) {
         Level C;
         const std::size_t PF = F.pieces.size();
         const auto cel = [&](std::size_t p) {
@@ -528,15 +556,13 @@ struct Solver::Impl {
                 }
         }
         // Child weights, children per coarse piece, nodes per coarse piece.
-        F.W.assign(PF, {});
-        for (std::size_t p = 0; p < PF; ++p) {
-            const auto& ce = C.elem[static_cast<std::size_t>(F.pieceC[p])];
-            for (int a = 0; a < 8; ++a) {
-                double w[8];
-                coarse_weights(F.pos[static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a)])], ce, w);
-                for (int c = 0; c < 8; ++c) F.W[p][static_cast<std::size_t>(8 * a + c)] = w[c];
-            }
-        }
+        F.W.resize(PF);
+        run_level(F, pool, ntasks(PF, ROW_CHUNK), [&](std::size_t t) {
+            for (std::size_t p = t * ROW_CHUNK; p < std::min(PF, (t + 1) * ROW_CHUNK); ++p)
+                for (int a = 0; a < 8; ++a)
+                    coarse_weights(F.pos[static_cast<std::size_t>(F.pieces[p][static_cast<std::size_t>(a)])],
+                                   C.elem[static_cast<std::size_t>(F.pieceC[p])], &F.W[p][static_cast<std::size_t>(8 * a)]);
+        });
         const auto group = [&](const std::vector<std::int32_t>& owner, std::vector<std::int32_t>& gptr, std::vector<std::int32_t>& g) {
             gptr.assign(PC + 1, 0);
             for (auto q : owner) ++gptr[static_cast<std::size_t>(q) + 1];
@@ -1018,15 +1044,22 @@ struct Solver::Impl {
         }
     }
 
-    // Level l + 1 from explicit level-l matrices: exact Galerkin products.
-    void galerkin(std::size_t l, Pool& pool) {
+    // Level l + 1 from explicit level-l matrices: exact Galerkin products. ``changed``: the only level-l pieces whose
+    // matrices differ from the last time (a later round moves a few ranks); replaced by those of level l + 1.
+    void galerkin(std::size_t l, Pool& pool, std::vector<std::int32_t>* changed = nullptr) {
         Level& F = levels[l];
         Level& C = levels[l + 1];
-        const std::size_t PC = C.pieces.size();
-        C.A.resize(PC);
+        if (changed) {
+            for (auto& p : *changed) p = F.pieceC[static_cast<std::size_t>(p)];
+            std::sort(changed->begin(), changed->end());
+            changed->erase(std::unique(changed->begin(), changed->end()), changed->end());
+        }
+        const std::size_t PC = changed ? changed->size() : C.pieces.size();
+        C.A.resize(C.pieces.size());
         pool.run(ntasks(PC, 16), [&](std::size_t t) {
             const std::size_t end = std::min(PC, (t + 1) * 16);
-            for (std::size_t q = t * 16; q < end; ++q) {
+            for (std::size_t i = t * 16; i < end; ++i) {
+                const auto q = changed ? static_cast<std::size_t>((*changed)[i]) : i;
                 auto& Q = C.A[q];
                 std::fill(Q.begin(), Q.end(), 0.);
                 for (auto k = F.grpPtr[q]; k < F.grpPtr[q + 1]; ++k) {
@@ -1196,7 +1229,6 @@ bool Solver::ready() const { return impl_->ready; }
 void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::int32_t, 8>> pieces,
                       std::vector<std::array<std::int64_t, 3>> elements, std::vector<std::array<std::int64_t, 3>> nodes,
                       std::vector<std::int32_t> component, std::int32_t components, Pool& pool, bool reference) {
-    (void)pool;
     auto& I = *impl_;
     I.ref = ref;
     // Unit-modulus Galerkin projections of a child element at each of the 8 positions of its coarse element.
@@ -1217,8 +1249,10 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
         project(kd, W, I.refDev[static_cast<std::size_t>(s)]);
         project(kv, W, I.refVol[static_cast<std::size_t>(s)]);
     }
-    I.levels.clear();
+    std::vector<Level> old;
+    old.swap(I.levels);
     I.levels.emplace_back();
+    if (!old.empty()) I.levels[0].reuse(old[0]);
     Level& L0 = I.levels[0];
     L0.N = nodes.size();
     L0.pieces = std::move(pieces);
@@ -1226,16 +1260,17 @@ void Solver::topology(const hex8::Reference& ref, std::vector<std::array<std::in
     L0.pos = std::move(nodes);
     L0.comp = std::move(component);
     L0.ncomp = components;
-    Impl::pattern(L0, reference);
+    Impl::pattern(L0, reference, pool);
     // Coarsen while it pays: stop at a small problem, a weak reduction, or the level limit.
     while (I.levels.size() < static_cast<std::size_t>(MAX_LEVELS) && 3 * I.levels.back().N > COARSEST_DOFS) {
-        Level C = Impl::coarsen(I.levels.back());
+        Level C = Impl::coarsen(I.levels.back(), pool);
         if (static_cast<double>(C.N) > .8 * static_cast<double>(I.levels.back().N)) {
             // No useful reduction (many isolated pieces): this level becomes the coarsest.
             I.levels.back().pieceC.clear();
             break;
         }
-        Impl::pattern(C, reference);
+        if (I.levels.size() < old.size()) C.reuse(old[I.levels.size()]);
+        Impl::pattern(C, reference, pool);
         I.levels.push_back(std::move(C));
     }
     I.ready = !I.levels.front().pieces.empty();   // push_back may have invalidated L0
@@ -1406,8 +1441,12 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
         for (std::size_t p = 0; p < L0.pieces.size(); ++p)
             for (auto n : L0.pieces[p])
                 for (int i = 0; i < 3; ++i) I.pieceFixed[p] = I.pieceFixed[p] || fixed[3 * static_cast<std::size_t>(n) + static_cast<std::size_t>(i)];
+    std::vector<std::int32_t> changed;
     if (ranksOnly) {
-        for (const auto& [q, base] : I.coarseBase) I.levels[1].A[q] = base;
+        for (const auto& [q, base] : I.coarseBase) {
+            I.levels[1].A[q] = base;
+            changed.push_back(q);
+        }
     } else {
         I.assemble0(pool);
     }
@@ -1433,7 +1472,8 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
         if (l == 1) {
             if (!ranksOnly) I.galerkin1(pool);
             I.ranks1();
-        } else I.galerkin(l - 1, pool);
+            for (const auto& [q, base] : I.coarseBase) changed.push_back(q);
+        } else I.galerkin(l - 1, pool, ranksOnly && !values.reference ? &changed : nullptr);
         I.assemble_explicit(I.levels[l], pool);
         I.jacobi(I.levels[l], false, pool);
     }

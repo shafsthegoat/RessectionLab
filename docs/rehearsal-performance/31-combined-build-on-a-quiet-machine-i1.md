@@ -227,6 +227,11 @@ An install of the moving cover also keeps the caches of the scan's labels and
 of the grid's empty elements (December 24). On a recorded loaded operation the
 median install tick went from 22 to 13 ms (load 5 to 6, INDICATIVE), and seven
 recordings replay byte for byte. `soft-full-rebuild` makes both anew.
+The new mesh's block pattern is built in parallel, the replaced region is freed
+off the tick, and a later contact round redoes only the coarse products that
+its rows touch (T2, December 27; `soft-full-rebuild` redoes them all). Two
+patient recordings end on the digest of the build before it. The gain on a
+whole tick is NOT MEASURED.
 
 Replays with four workers, median of three passes; before is the recorded
 law with the former order (load 4.1–5.2), after is revision 6 (load
