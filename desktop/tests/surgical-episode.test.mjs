@@ -1843,6 +1843,7 @@ test('a command the mailbox never took is lost, one the safety queue refused say
     },
     onEvent:cb=>{event=cb;return()=>{};},onStream:()=>()=>{}};
   const run=new EpisodeRun({api,base:{stateId:'s0',removed:[],slots:{}},id:'episode-t',onView(){},onPose(){},onGoal(){}});
+  run.meter.native=run.meter.hasInputEffects=true;
   const done=run.run('case','s0','branch'),settle=()=>new Promise(resolve=>setTimeout(resolve,0));
   event({id:'episode-t',event:'live',live:{kind:'started'}});
   const pose={position:[0,0,1],quaternion:[0,0,0,1]};

@@ -48,7 +48,7 @@ async function session(){
   const api={async surgicalRehearsal(){return result;},surgicalEpisode:()=>new Promise(()=>{}),
     async episodeInput(args){posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
     episodeFieldConsumed(){},onEvent:cb=>{listener=cb;return()=>{};},onStream:cb=>{stream=cb;return()=>{};}};
-  const document=Object.assign(new EventTarget(),{documentElement:{dataset:{}}}),before={document:globalThis.document,window:globalThis.window,raf:globalThis.requestAnimationFrame,caf:globalThis.cancelAnimationFrame};
+  const document=Object.assign(new EventTarget(),{documentElement:{dataset:{}},querySelector:()=>null}),before={document:globalThis.document,window:globalThis.window,raf:globalThis.requestAnimationFrame,caf:globalThis.cancelAnimationFrame};
   Object.assign(globalThis,{document,window:new EventTarget(),requestAnimationFrame:()=>1,cancelAnimationFrame(){}});
   const push=EpisodeGoalSender.prototype.push;
   EpisodeGoalSender.prototype.push=function(...args){const entry=push.apply(this,args);if(entry)sent.push(entry);return entry;};
