@@ -3,6 +3,7 @@
 
 const {loadavg} = require('node:os');
 const {shaft} = require('./live-scenario.cjs');
+const twoHandLib = require('./live-sandbox-two-hand.cjs'), {twoHandRecord, twoHandRound} = twoHandLib;
 const {sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
 const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
@@ -47,6 +48,15 @@ async function sandboxSession(ctx) {
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
   const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
+  // `--two-hand`: rounds of work with both hands at once (live-sandbox-two-hand.cjs) for the duration. `--cases N` (with --operation or alone): N cases
+  // in one process with an ordinary Reset between them, each the operation and then two-hand rounds until its `--active-seconds` of input (--duration
+  // when absent); out.caseSpans, out.active and out.decision say when, and the clocks exclude decision time and Resets.
+  const argument = flag => process.argv.includes(flag) ? process.argv[process.argv.indexOf(flag) + 1] : null;
+  const cases = Number(argument('--cases') ?? 0), twoHand = process.argv.includes('--two-hand') || cases > 0, activeS = Number(argument('--active-seconds') ?? durationS);
+  if (process.argv.includes('--cases') && !(Number.isInteger(cases) && cases > 0 && activeS > 0)) throw Error('--cases N takes N of 1 or more and --active-seconds S');
+  if (twoHand && (ctx.mixed || ctx.steps || ctx.resetCycles > 0 || retractor || target)) throw Error('--two-hand and --cases run their own programme: not with --mixed-session, --steps, --reset-cycles or --retractor');
+  // An operator's reading of a tool is the drawn one.
+  const eyes = operation || twoHand;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
@@ -102,7 +112,7 @@ async function sandboxSession(ctx) {
   const enginePose = async slot => (await episode())?.newest?.[slot] ?? null;
   /** A hand's tool. --operation steers by what an operator sees: the tool as the last frame drew it, and whether the hand holds by its card's words. The engine's
    * contact flag and forces are not in it: those are `enginePose`, for the record only. */
-  const pose = operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null'))?.[${q(slot)}],
+  const pose = eyes ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null'))?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
     return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
@@ -129,7 +139,7 @@ async function sandboxSession(ctx) {
     }
   };
   const freshPose = async (slot, maxMs = 8000) => {
-    if (operation) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
+    if (eyes) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
       const began = Date.now();
       let p = await pose(slot), since = began;
       while (p && Date.now() - since < 400 && Date.now() - began < maxMs) {
@@ -154,7 +164,7 @@ async function sandboxSession(ctx) {
   const card = (slot, what) => js(`(()=>{const e=document.querySelector('[aria-label="${slot} hand ${what}"]');return e?e.textContent.trim():null})()`);
   const goalEnds = at => js(`window.__episodeHarness.goals.filter(g=>g.at>=${at}).map(g=>({slot:g.slot,goal:g.goal,status:g.status,outcomeClass:g.outcomeClass,revision:g.revision}))`);
   // --operation lasts at least the duration; on a slow machine up to 180 s longer, until its last step has been reached.
-  const until_ = () => start.wall + durationS * 1000 + (operation && !stepRuns.some(run => run.id === 'k') ? 180000 : 0);
+  const until_ = () => start.wall + (cases ? cases * (activeS * 4 + 900) : durationS) * 1000 + (operation && !cases && !stepRuns.some(run => run.id === 'k') ? 180000 : 0);
   const start = {wall: 0, t: 0};
   const guard = () => { if (Date.now() >= until_()) throw new SessionOver('The requested duration ended.'); };
   const sleep = async ms => { const end = Date.now() + ms; while (Date.now() < end) { guard(); await delay_(Math.min(100, end - Date.now())); } };
@@ -332,11 +342,11 @@ async function sandboxSession(ctx) {
         guard();
         const text = await card(cap(slot), 'depth');
         // --operation: the card's words. Its `inside` state is set before the card says anything, and its "Touching" is the engine's contact flag as shown.
-        const state = !operation ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /Touching|[\d.]+ N/.test(text ?? '') ? 'touching' : null;
+        const state = !eyes ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /Touching|[\d.]+ N/.test(text ?? '') ? 'touching' : null;
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
         // A wide blade can touch tissue while the displayed depth still reads above the surface.
-        const flagged = operation ? null : await pose(slot);
+        const flagged = eyes ? null : await pose(slot);
         if (Date.now() - began > 300 && flagged?.inserted && flagged.contact) return {ok: true, state: 'contact', trace: seen, ms: Date.now() - began};
         // The engine's own stop at a contact limit is touching too (the cue reads the displayed surface and can still say "above" for a wide blade).
         if (Date.now() - began > 1500 && /Contact limit reached|Stopped at contact/.test(await effectText(slot) ?? '')) return {ok: true, state: 'contact-limit', trace: seen, ms: Date.now() - began};
@@ -470,7 +480,7 @@ async function sandboxSession(ctx) {
    * opened); with `roomMm` only a place with that much more tissue straight above it in the picture, none of it falling more than 2.5 mm away or toward
    * the eye. Return null if the view shows no such wall. */
   const visiblePlace = async (name, near, {opening = false, reachMm = 6, roomMm = 0} = {}) => {
-    const nth = out.places.filter(row => row.name === name).length, known = knownPlaces?.filter(row => row.name === name);
+    const nth = out.places.slice(siteState.placesBefore ?? 0).filter(row => row.name === name).length, known = knownPlaces?.filter(row => row.name === name);
     if (known) {
       const place = known[Math.min(nth, known.length - 1)]?.place ?? null;
       out.places.push({name, at: await now(), place});
@@ -1758,7 +1768,7 @@ async function sandboxSession(ctx) {
   const OPERATION_STEPS = [['a', 'idle'], ['b', 'CUSA strokes at site A'], ['c', 'retractor pressed and held with G'], ['d', 'at least 60 s of CUSA cuts beside the loaded hold'],
     ['r', 'hold released, tissue watched'], ['t', 'CUSA, suction, CUSA in one hand'], ['f', 'cut at site B'], ['g', 'return to A and cut deeper'], ['k', 'late cavity work']].filter(([id]) => !(unheld && 'cr'.includes(id))).map(([id, name]) => ({id, name: unheld && id === 'd' ? `${UNHELD.cuts} CUSA cuts with nothing held` : name}));
   const operate = async (spec, run, views) => {
-    await phase('view', null, comeCloser);
+    if (!out.view) await phase('view', null, comeCloser);
     await run('b', () => stepB(spec));
     if (target) { await cutterOut(); await inspectCut('before the retractor'); }
     if (cross || resting) {
@@ -1783,6 +1793,7 @@ async function sandboxSession(ctx) {
       await cutterOut(); await inspectCut('at the end'); await sleep(4000);
       return void (out.compared = true);
     }
+    if (cases) return;
     for (let k = 1; ; k++) await run('k', async () => {
       const r = await phase('cut', 'k', () => cutAround({...spec.revisit, azimuthDeg: (spec.revisit.azimuthDeg + 137 * k) % 360}, 'late cavity work ' + k));
       record('k', true, null);
@@ -2343,6 +2354,39 @@ async function sandboxSession(ctx) {
     for (const [key, growth] of Object.entries(out.resetGrowthMiB)) note('reset memory', key, growth);
   };
 
+  // ---- both hands: rounds, and cases of them with an ordinary Reset between ----
+  let twoHands = null;
+  const drainTwoHands = async () => twoHands?.record.add(await js(twoHandLib.take));
+  const twoHandProgramme = async (run, views) => {
+    await js(twoHandLib.install);
+    twoHands = {record: twoHandRecord(ctx.traceDirectory), rounds: []};
+    const primitives = {js, key, delay_, guard, send, field, card, pose, note, takeHand, selectedHand, wait, trayExchange, bringAt, clearHand, pressToLoad, camera, pixelOf, pxPerMm,
+      target: () => workSurface(siteState.A0), now, mouse, holdKey, wheel, press, enabled, releaseAll, drain: drainTwoHands, cutter: cutterId.value, toolName: id => SESSION_TOOLS[id] ?? id};
+    for (let k = 0; k < Math.max(1, cases); k++) {
+      const span = {case: k + 1, start: await now(), end: null, rounds: [], activeS: 0};
+      if (cases) (out.caseSpans ??= []).push(span);
+      siteState.A0 ??= await pose('right');
+      if (operation) { persistenceCycles.push(views); await operate(programme[k % programme.length], run, views); }
+      else if (!out.view) await phase('view', null, comeCloser);
+      for (;;) {
+        guard(); await drainTwoHands();
+        span.activeS = Math.round(twoHands.record.activeMs(span.start) / 1000);
+        if (cases && span.activeS >= activeS) break;
+        const round = await run('2', () => twoHandRound(primitives, twoHands.rounds.length));
+        if (round) { twoHands.rounds.push(round); span.rounds.push(round.n); record('2', !round.observations.some(o => o.error), round.observations.find(o => o.error)?.error); }
+        persist(out);
+      }
+      span.end = await now();
+      note('case ' + (k + 1) + ' of ' + cases, span.activeS + ' s of input', span.rounds.length + ' two-hand rounds');
+      if (k + 1 < cases) {
+        await releaseAll(); await drainTwoHands();
+        await run('j', () => stepJ('case ' + (k + 1)));
+        for (const name of Object.keys(siteState)) delete siteState[name];
+        Object.assign(siteState, {A0: null, placesBefore: out.places?.length ?? 0});   // the Reset field is a new one
+      }
+    }
+  };
+
   // ---- run ----
   let consecutiveErrors = 0;
   const recoverState = async () => { await releaseAll(); try { if ((await ui())?.run === 'paused') { await press('Resume'); await wait(async () => (await ui())?.run === 'running', 'running after recovery', 30000); } } catch { /* the next step reports it */ } };
@@ -2431,6 +2475,7 @@ async function sandboxSession(ctx) {
           freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot}, ctx.opening));
         if (stepFilter?.includes('o')) break;   // the opening is one programme: the session ends after it
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
+        if (twoHand) { await twoHandProgramme(run, views); break; }
         if (operation) {
           persistenceCycles.push(views);
           await operate(spec, run, views);
@@ -2469,6 +2514,20 @@ async function sandboxSession(ctx) {
   try {
     await releaseAll();
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
+    if (twoHands) {
+      await delay_(1500); await drainTwoHands();
+      const {active, ...summary} = twoHands.record.result();
+      out.twoHand = {...summary, rounds: twoHands.rounds};
+      out.active = active;
+      out.decision = (out.caseSpans ?? [{start: out.startedAt, end: out.end.at}]).flatMap(span => {
+        const to = span.end ?? out.end.at, gaps = [];
+        let at = span.start;
+        for (const [a, b] of active) if (b > at && a < to) { if (a > at) gaps.push([at, a]); at = b; }
+        if (at < to) gaps.push([at, to]);
+        return gaps;
+      });
+      if (cases) out.excluded.push(...out.decision);
+    }
     await contactStill('end');
     if (operation) out.strokes = await js('window.__episodeHarness.strokes');
     if (ctx.mixed) out.nativeBleeding = await js('window.__sandboxSession.blood');
@@ -2585,7 +2644,8 @@ async function sandboxSession(ctx) {
     out.steps = finalizeSteps(sessionEpisodes);
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
-    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.compared || out.end.wallS >= durationS - 2);
+    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : cases ? out.caseSpans?.length === cases && out.caseSpans.every(s => s.end !== null && s.activeS >= activeS)
+      : out.compared || out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
