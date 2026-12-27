@@ -1811,7 +1811,7 @@ async function sandboxSession(ctx) {
     const letGo = process.argv.includes('--let-go') ? process.argv[process.argv.indexOf('--let-go') + 1].split(',').map(Number) : null;
     if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
-    let framing = 0, retries = 0;
+    let framing = 0, retries = 0, depthBelow = 0;
     let working = 'right';
     // --two-hands: the forceps wait in the left hand while the right hand cuts; the right hand then withdraws its cutter.
     const twoHands = process.argv.includes('--two-hands');
@@ -2037,12 +2037,40 @@ async function sandboxSession(ctx) {
           if (await refused()) throw Error('The card still names the stop after backing off');
         }
       };
-      const [layers, cx, cy] = cap_ ?? [0, hx, hy], floor = layers * dz;
+      let [layers, cx, cy] = cap_ ?? [0, hx, hy], floor = layers * dz;
       const rows = Array.from({length: Math.floor(2 * cy / 1.6 + 1.001)}, (_, i) => cy - 1.6 * i)
         .flatMap((b, i) => i % 2 ? [[cx, b], [-cx, b]] : [[-cx, b], [cx, b]]);
+      if (process.argv.includes('--feel')) {
+        // Touch the place with the cutter switched off and keep what the card says of it.
+        await aim(0, 0, -1.5);
+        for (let i = 0; i < 9 && !/tissue [\d.]+ N/.test(await words()); i++) await move('KeyW', .5);
+        await mark('touch'); await move('KeyS', 2.5);
+      }
       await aim(...(layers ? rows : ring)[0], -1);
       await mark('approach');
       for (let k = 1; k <= layers; k++) await pass('debulk-' + k, k % 2 ? rows : rows.slice().reverse(), k * dz);
+      // --to-tumour: look at the floor with the cutter aside. Another layer is taken, two at most, until the picture shows the olive tumour face where the lump will be.
+      if (process.argv.includes('--to-tumour')) for (let more = 0; ; more++) {
+        const cardSaid = await words();
+        await move('KeyS', floor + 4); await move('ArrowRight', 6);
+        const axis = shaft((await tip()).quaternion), still = await shot('ex-floor-' + layers);
+        const image = require('electron').nativeImage.createFromPath(require('node:path').join(ctx.traceDirectory, still.app)), {width} = image.getSize(), bits = image.toBitmap(), k = width / size[0];
+        const seen = [];
+        for (let i = -4; i <= 4; i++) for (let j = -4; j <= 4; j++) {
+          const at = pixelOf(cam, centre.map((v, n) => v + i / 4 * (hx - 1.2) * cam.right[n] + j / 4 * (hy - 1.2) * cam.up[n] + floor * axis[n]));
+          const o = 4 * (Math.round(at.y * k) * width + Math.round(at.x * k)), [b, g, r] = [bits[o], bits[o + 1], bits[o + 2]];
+          seen.push(g > 25 && g > .88 * r && g < 1.35 * r && b < .75 * g);
+        }
+        const olive = seen.filter(Boolean).length / seen.length;
+        (report.floors ??= []).push({layers, olive, card: cardSaid, image: still.app});
+        await mark('floor-' + layers);
+        if (olive >= .7) break;
+        if (more === 2) throw Error('No tumour face in the picture under the covering layers');
+        await aim(...(layers % 2 ? rows.at(-1) : rows[0]), floor - .5);
+        layers++; floor = layers * dz;
+        await pass('debulk-' + layers, layers % 2 ? rows : rows.slice().reverse(), floor);
+      }
+      depthBelow = floor;
       for (let lap = 1; lap <= laps; lap++) await pass('trench-' + lap, ring, floor + lap * dz);
       await move('KeyS', floor + laps * dz + 6);
       await mark('trenched');
@@ -2263,7 +2291,7 @@ async function sandboxSession(ctx) {
             await move('KeyS', mm);
             const current = await tip();
             if (!current?.held) break;
-            if (!framing && rise(current) >= 7) {
+            if (!framing && rise(current) >= 7 + (letGo ? depthBelow : 0)) {
               await mark('near-rim-' + retries);
               if (letGo) { await pan(letGo[2]); await mark('framed'); break; }
               await zoom(7); await press(SESSION_TOOLS.tumor_forceps);
