@@ -709,7 +709,8 @@ def test_a_synthetic_native_delta_round_trips_through_the_episode_consumer():
                 'woundsV1': ('f64', np.arange(12.)[None]), 'coagulationV1': ('f64', np.array([[1.25]])),
                 'rigidBodies': ('f64', np.arange(13.)[None]), 'detachedCells': ('u32', np.array([[7]], '<u4')),
                 'temperatureV1': ('f64', np.array([[61., 3., .5]])),
-                'fluidLedgerV1': ('f64', np.arange(12.)[None]), 'injuryV1': ('u32', np.array([[65, 1]], '<u4'))}
+                'fluidLedgerV1': ('f64', np.arange(12.)[None]), 'injuryV1': ('u32', np.array([[65, 1]], '<u4')),
+                'bodyCellsV1': ('u32', np.array([[1 << 20, 2**32 - 1, 7]], '<u4'))}
     for name, (kind, rows) in families.items():
         publication.replace(name, kind, np.array([33]), rows, 6)
     frames.clear()
