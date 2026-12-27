@@ -137,6 +137,29 @@ def test_breakthrough_unloads_at_the_declared_speed_and_a_plunge_still_cuts():
     assert w.cutting.ledger()['removedByLabel'][2] > 0
 
 
+@pytest.mark.parametrize('revision', [1, 2])
+def test_power_off_after_breakthrough_in_air(revision):
+    bit = tool(2., rotaryRevision=3, rotaryUnloadRevision=revision,
+               couplingStiffnessNPerMm=2., couplingForceCapN=10.)
+    w = start(specimen(bit, [(4., SYNTH)]), [0., 0., 2.])
+    advance(w, (0., 0., -5.), 60)
+    before = w.contact.hand('right')
+    lag = np.linalg.norm(before['offsetMm'])
+    assert lag > 1. and not before['contact']
+    snap = w.snapshot()
+    for _ in range(2):
+        w.set_goal(dict(kind='deactivate', slot='right'))
+        w.tick()
+        assert w.cutting.hand('right')['removedSubSamples'] == 0
+        release = w.contact.hand('right')
+        recovery = w.contact.parameters()['recoveryMmPerS'] / w.rate_hz
+        assert release['movedMm'] == pytest.approx(lag if revision == 1 else recovery)
+        assert np.linalg.norm(release['offsetMm']) < 1.e-8
+        w.tick()
+        assert w.contact.hand('right')['movedMm'] < 1.e-8
+        w.restore(snap)
+
+
 @pytest.mark.parametrize('revision', [2, 3])
 def test_side_edge_ends_at_the_flank(revision):
     # Meet the edge of two stacked coupons from air. Both have the very same cutting energy.
