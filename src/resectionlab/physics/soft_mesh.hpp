@@ -767,7 +767,11 @@
         if (fringe) R.embValid = false;  // new publication keys may be needed
         if (R.embValid)
             for (auto gid : changed) embed_element(R, gid, true);
-        return !changed.empty();
+        // Removal on the substrate side alone can eliminate the last bond. Reconsider support
+        // even if this layer retained every one of its pieces.
+        const bool bedEdited = R.in->peelRevision == 2 && !affected.empty() &&
+            std::any_of(cells.begin(), cells.end(), [&](auto cell) { return R.tied[grid.label(cell)]; });
+        return !changed.empty() || bedEdited;
     }
 
     // The compact solve and the v2 archive use the same canonical permutation. Only a graph change needs a

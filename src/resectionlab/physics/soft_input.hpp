@@ -32,6 +32,9 @@ struct SoftRegionInput {
     // across is cut away or moves with a body (a scalp to its pericranium, a dura to the inner table).
     double tiedPenaltyRatio = 100.;
     std::vector<std::uint16_t> tiedLabels;    // ascending, distinct, disjoint from labels and slidingLabels
+    // 1 retains the permanent penalty. 2 declares a brittle adhesive layer, see soft.hpp.
+    std::uint32_t peelRevision = 1;
+    double peelEnergyNPerMm = 0., peelStiffnessNPerMm3 = 0.;
     std::int32_t cellsPerElement = 2;         // 1, 2 or 4 source cells per element edge
     double contusionStrain = .21;             // exposure ledger threshold (max of compressive and shear strain)
     double contusionDoseStrainSeconds = .05;

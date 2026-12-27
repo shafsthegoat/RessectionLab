@@ -923,18 +923,20 @@ def test_blunt_pressure_is_the_force_over_the_tool_section():
 
 # --- closing jaws --------------------------------------------------------------------------------------------------------
 
-def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip():
+@pytest.mark.parametrize('cap', [1., physics_world.SHARP_CAPACITY['gripForceCapN'][0]])
+def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip(cap):
     """The dural scissors lying flat with a 1 mm sheet between the open blades: closing the jaws (the aperture
     parameter) sweeps each edge through the sheet; a step is taken while its cost (Gc x the area swept) is at most the
     grip x the edges' travel: the grip cuts the Gc 0.1 sheet and stops on the Gc 5 one."""
     from resectionlab import surgical_tool_profiles as profiles
     shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=12.)
-    tool = dict(id='scissors', gripForceCapN=1., toolShape=shape)
+    tool = dict(id='scissors', gripForceCapN=cap, toolShape=shape)
     q = [math.sqrt(.5), 0., math.sqrt(.5), 0.]   # local Z (tips) -> RAS +x, local X (opening) -> RAS +z, local Y -> RAS -y
     from scipy.spatial.transform import Rotation as R
     np.testing.assert_allclose(R.from_quat(q).as_matrix(), [[0, 0, 1], [0, -1, 0], [1, 0, 0]], atol=1e-12)
     out = {}
-    for gc in (.1, 5.):
+    dura = physics_world.CUTTING_PARAMETERS['dura']['cuttingToughnessNPerMm'][0]
+    for gc in (.1, 5., dura):
         scene = coupon_scene({'cuttingToughnessNPerMm': gc, 'wedgeResistanceMPa': 0.}, size=(20., 10., 1.), plate=0,
                              tools=[tool])
         start = hands(right=('scissors', (2., 5., .5), q))
@@ -946,11 +948,14 @@ def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip():
         world.tick()
         cut = world.cutting.hand('right')
         out[gc] = cut, world.cutting.ledger()['removedByLabel'].get(1, 0)
-        print(f'[P2b scissors] Gc {gc} N/mm: removed {out[gc][1]} sub-samples; engaged {cut["edgeLengthMm"]:.2f} mm, '
+        print(f'[P2b scissors] grip {cap} N, Gc {gc} N/mm: removed {out[gc][1]} sub-samples; engaged {cut["edgeLengthMm"]:.2f} mm, '
               f'line load {cut["lineLoadNPerMm"]:.3f} N/mm vs required {cut["requiredNPerMm"]:.3f}; law {cut["law"]}, '
               f'reason {cut["reason"]}')
     assert out[.1][1] > 0 and out[.1][0]['law'] == 'sharpEdge'
-    assert out[5.][1] == 0 and out[5.][0]['reason'] == 'BELOW_CUTTING_LOAD'
+    # A correct closing stroke still cannot cut this coupon at the declared dural proxy.
+    assert out[dura][1] == 0 and out[dura][0]['reason'] == 'BELOW_CUTTING_LOAD'
+    if cap == 1.:
+        assert out[5.][1] == 0 and out[5.][0]['reason'] == 'BELOW_CUTTING_LOAD'
 
 
 # --- the real starts (optional local data) -------------------------------------------------------------------------------

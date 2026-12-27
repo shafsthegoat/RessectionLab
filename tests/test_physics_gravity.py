@@ -321,6 +321,120 @@ def tied_layer(tied=True, *, gravity=(0., 0., -G), size=(8, 8, 4)):
     return world, world.soft
 
 
+def _peel_coupon(name, *, edge=1, adhesive=None, workers=1, gravity=(0., 0., 0.), hinge=False):
+    """A cut tongue, with its hinge continuous at x=4. Substrate inside the element for edge=2.
+    This is a mechanics coupon. No user controls or real clamp are being tested here."""
+    shape = (22, 10, 8)
+    labels = np.zeros(shape, np.uint16)
+    labels[1:21, 1:9, 1:3] = 2
+    labels[1:5, 1:9, 3] = 1
+    labels[5:19, 3:7, 3] = 1
+    regions = [{'id': 1, 'material': 'soft_tissue', 'densityKgPerM3': RHO},
+               {'id': 2, 'material': 'bone', 'densityKgPerM3': 1920.}]
+    law = {'name': name, 'labels': [1], 'youngPa': [physics_world.LAYER_PARAMETERS[name]['youngPa'][0]],
+           'poissonRatio': .45, 'cellsPerElement': edge, 'tiedLabels': [2], **(adhesive or {})}
+    scene = native.Scene(labels, np.eye(4), regions, [], MATERIAL, {'regions': [law]}, list(gravity))
+    world = native.World(scene)
+    world.soft.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+    # In bending, let the broad root continue out of the solved cover on the left.
+    world.soft.declare(name, (11., 5., 3.), (8.5 if hinge else 11., 5., 1.))
+    world.tick()
+    return world, np.arange(labels.size).reshape(shape)[:, :, 3]
+
+
+def _adhesive(name):
+    energy = physics_world.INTERFACE_ENERGY_N_PER_MM[name, 'bone'][0]
+    return dict(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=2. * energy)
+
+
+@pytest.mark.parametrize('name,edge', [('scalp', 2), ('dura', 1)])
+def test_peel_work_is_irreversible_excludes_compression_and_is_archived(name, edge):
+    world, cell = _peel_coupon(name, edge=edge, adhesive=_adhesive(name))
+    assert world.soft.region_input(name)['peelRevision'] == 2
+    fixed, _ = _peel_coupon(name, edge=edge)
+    assert world.digest() != fixed.digest()
+    initial = world.snapshot()
+    def drive(w, dz):
+        # Uniform translation for a constitutive check only. Energy per area is exactly k dz²/2.
+        w.soft.set_dirichlet(name, 10, (10., 5., 3.), (12., 6., 2.), (0., 0., dz))
+        w.tick()
+        return w.soft.tie_released(name, int(cell[18, 4]))
+    assert not drive(world, -1.01)
+    world.restore(initial)
+    assert not drive(world, .99)
+    assert drive(world, 1.01)
+    assert not drive(fixed, 1.01)
+    saved = world.snapshot()
+    fresh, _ = _peel_coupon(name, edge=edge, adhesive=_adhesive(name), workers=4)
+    fresh.restore(saved)
+    assert fresh.soft.tie_released(name, int(cell[18, 4]))
+    assert fresh.digest() == world.digest()
+    for w in (world, fresh):
+        w.soft.remove(name, 10)
+        w.tick()
+    assert fresh.digest() == world.digest()
+    assert world.grid.removed_sub_samples == 0
+
+
+@pytest.mark.parametrize('edge', [1, 2])
+def test_peel_follows_the_contacting_face_inside_or_between_elements(edge):
+    w, cells = _peel_coupon('scalp', edge=edge, adhesive=_adhesive('scalp'))
+    lip, beside = int(cells[18, 4]), int(cells[18, 5])
+    # Clear only the outermost quarter of bone under one cell. 48 of 64 samples remain.
+    w.grid.clear(lip - 1, 0x8888888888888888)
+    w.tick()
+    assert w.soft.report('scalp')['topologyChanged']
+    assert int(w.grid.mask(np.array([lip - 1]))[0]).bit_count() == 48
+    w.soft.set_dirichlet('scalp', 10, (10., 5., 3.), (12., 6., 2.), (1.01, 0., 0.))
+    w.tick()
+    assert not w.soft.tie_released('scalp', lip)  # the cut had already eliminated that bond
+    assert w.soft.tie_released('scalp', beside)  # adjacent retained bond fails in shear
+    assert w.grid.removed_sub_samples == 16
+
+
+@pytest.mark.parametrize('declaration', [{'peelRevision': 3}, {'peelRevision': 2}, {'peelEnergyNPerMm': .1},
+                                         dict(_adhesive('scalp'), peelStiffnessNPerMm3=float('nan'))])
+def test_peel_requires_explicit_positive_law(declaration):
+    with pytest.raises(ValueError, match='peel'):
+        _peel_coupon('scalp', adhesive=declaration)
+
+
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+def test_peel_a_cut_strip_with_a_clamp_stand_in_then_let_go(name):
+    """A mechanical test only. Three springs have no slip limit and are not the forceps.
+    The grip pulls the free lip of a nominal 1 mm coupon. No part of the tongue is posed."""
+    w, cells = _peel_coupon(name, adhesive=_adhesive(name), gravity=(0., 0., -G), hinge=True)
+    soft = w.soft
+    rest = np.array([[18., y, 3.] for y in (3., 4.5, 6.)])
+    hinge = np.array([[4., 4.5, 3.]])
+    peak = 0.
+    counts = []
+    for j in range(1, 113):
+        a = np.deg2rad(min(110., j * 1.25))
+        delta = np.array([14. * (np.cos(a) - 1.), 0., 14. * np.sin(a)])
+        for i, point in enumerate(rest):
+            soft.set_hold(name, 800 + i, point, point + delta, .1)
+        w.tick()
+        r = soft.report(name)
+        assert r['converged'] and not r['fallback']
+        peak = max(peak, sum(np.linalg.norm(v) for v in r['holds'].values()))
+        counts.append(sum(soft.tie_released(name, int(cell)) for cell in cells[5:19, 3:7].flat))
+    root = soft.deformed(name, hinge)[0]
+    folded = soft.deformed(name, rest)[1] - root
+    angle = np.rad2deg(np.arctan2(folded[2], folded[0]))
+    print(f'{name} stand-in, {peak:.3f} N peak, {counts[-1]} released cells, held at {angle:.2f} degrees')
+    assert counts[0] == 0 and counts[-1] == 56 and counts == sorted(counts) and len(set(counts)) > 3
+    assert angle > 90 and np.linalg.norm(root - hinge[0]) < 1.
+    assert not soft.tie_released(name, int(cells[3, 4]))
+    for i in range(len(rest)):
+        soft.remove(name, 800 + i)
+    for _ in range(40):
+        w.tick()
+    assert np.linalg.norm(soft.deformed(name, rest)[1] - rest[1]) < .1
+    assert soft.tie_released(name, int(cells[18, 4]))
+    assert w.grid.removed_sub_samples == 0
+
+
 def test_a_tied_layer_hangs_from_the_bone_in_any_posture():
     for g in ((0., 0., -G), (0., 0., G), (G, 0., 0.)):
         world, soft = tied_layer(gravity=g)

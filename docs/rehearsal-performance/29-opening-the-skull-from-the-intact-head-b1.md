@@ -70,6 +70,42 @@ frame and the holding state from its card. The command summary
 can omit effects. Verify removals by label against the resident
 grid and cutting ledger before reporting an outcome.
 
+**Interface peel, research option.** A permanent tie carries load
+through a face even after cutting just the opposite surface samples.
+It can also transmit unlimited tension. Set
+`RESECTIONLAB_NATIVE_PEEL=2` at scene creation to use the
+[breakable ties](../../src/resectionlab/physics/soft_supports.hpp)
+for scalp or dura against static bone. Scenes without this declaration
+retain the original law and bytes. Scene input 4 records the per-region
+revision, fracture work and stiffness. The world saves released source
+cells and whether the attachment check is due.
+
+Each retained pair of opposing sub-samples contributes its area
+through the parent element's shape functions, including bed surfaces
+inside coarse elements. An isotropic spring of stiffness per area
+`k` acts at each weighted node. After a converged step, sum
+`k A (max(0, opening)² + |slip|²) / 2` over the bonded area of a
+source cell. At or above `Gc` times that area, the cell loses its
+ties for subsequent solves. Compression alone cannot break a tie.
+Unilateral contact remains available. A release removes no samples
+and preserves the in-layer connections that carry bending.
+
+This is a constant-toughness simplification of the
+[linear elastic brittle interface model, Eq. 7](https://arxiv.org/pdf/1311.4596#page=6).
+[Porcine scalp peel experiments](https://doi.org/10.1016/j.jmbbm.2023.106139)
+motivate a separable skin-to-bone interface. Human calibration is UNKNOWN.
+The source does not resolve the pericranium independently. Both fracture
+energies reuse the assumed dissection proxies (scalp 0.1 and dura
+0.05 N/mm). The uniform opening to failure of 1 mm, equal shear and
+normal stiffness, cell-wide failure and discrete step timing are
+assumptions. The separate brain–dura law is unchanged. Select
+`RESECTIONLAB_NATIVE_COUPLING=3` for its existing tensile release.
+No fold angle is prescribed. The prepared exposure's 115° limit
+describes a different model. A fold onto the same layer still lacks
+self-contact. [Native checks](../../tests/test_physics_gravity.py)
+run with `-k peel`. They are mechanics fixtures, with no clinical
+or ordinary-control qualification.
+
 **What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
 *At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an
 incision can be pressed lightly and a flap can be held (hand-off items 7 and 9).

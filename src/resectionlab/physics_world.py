@@ -713,6 +713,14 @@ def layer_regions(engine, brain=()):
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
+        peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
+        if peel not in ('1', '2'):
+            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1 or 2')
+        if bone and peel == '2':
+            energy, provenance['peelEnergyNPerMm'] = INTERFACE_ENERGY_N_PER_MM[name, 'bone']
+            provenance['peelStiffnessNPerMm3'] = ASSUMED + ': linear spring, 1 mm separation at failure'
+            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=2. * energy,
+                           provenanceJson=json.dumps(provenance, sort_keys=True))
     return out
 
 

@@ -82,7 +82,7 @@ void Soft::restored(World&) {
         R.added = R.removed = R.dropped = 0;
         R.prepareMs = R.waitMs = R.fringeMs = 0.;
         R.installed = R.late = R.preparedGraph = false;
-        if (!freeSoft_) R.pendingTopologyChange = false;
+        if (!freeSoft_ && R.in->peelRevision == 1) R.pendingTopologyChange = false;
     }
 }
 

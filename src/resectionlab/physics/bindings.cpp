@@ -579,6 +579,9 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("tensileTearStrain")) g.tensileTearStrain = r["tensileTearStrain"].cast<double>();
         if (r.contains("immersionDensityKgPerM3")) g.immersionDensityKgPerM3 = r["immersionDensityKgPerM3"].cast<double>();
         if (r.contains("tiedPenaltyRatio")) g.tiedPenaltyRatio = r["tiedPenaltyRatio"].cast<double>();
+        if (r.contains("peelRevision")) g.peelRevision = r["peelRevision"].cast<std::uint32_t>();
+        if (r.contains("peelEnergyNPerMm")) g.peelEnergyNPerMm = r["peelEnergyNPerMm"].cast<double>();
+        if (r.contains("peelStiffnessNPerMm3")) g.peelStiffnessNPerMm3 = r["peelStiffnessNPerMm3"].cast<double>();
         if (r.contains("tiedLabels"))
             for (auto l : r["tiedLabels"].cast<std::vector<long long>>()) {
                 if (l < 1 || l > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: soft tied label");
@@ -1530,6 +1533,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["immersionDensityKgPerM3"] = g.immersionDensityKgPerM3;
                 d["tiedPenaltyRatio"] = g.tiedPenaltyRatio;
                 d["tiedLabels"] = g.tiedLabels;
+                if (g.peelRevision == 2) {
+                    d["peelRevision"] = g.peelRevision;
+                    d["peelEnergyNPerMm"] = g.peelEnergyNPerMm;
+                    d["peelStiffnessNPerMm3"] = g.peelStiffnessNPerMm3;
+                }
                 d["provenanceJson"] = g.provenanceJson;
                 return d;
             }, py::arg("region"))
@@ -1622,6 +1630,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 s.set_dirichlet(region_of(s, region), row);
             }, py::arg("region"), py::arg("id"), py::arg("centre"), py::arg("half"), py::arg("displacement"),
                py::arg("components") = 7u, py::arg("axes") = py::none())
+            .def("tie_released", [region_of](const Soft& s, py::handle region, std::int64_t cell) {
+                return s.tie_released(region_of(s, region), cell);
+            }, py::arg("region"), py::arg("cell"))
             .def("release_ties", [region_of, vec_of](Soft& s, py::handle region, py::handle centre, py::handle half,
                                                      py::object axes) {
                 OrientedBox box;
