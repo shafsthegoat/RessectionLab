@@ -185,6 +185,43 @@ std::vector<Vec3> Soft::velocity_at(int region, const std::vector<Vec3>& rest) c
     return out;
 }
 
+void Soft::follow_held(bool on) { impl_->followHeld = on; }
+
+bool Soft::at_rest(int region) const { return region_at(impl_->regions, region).atRest; }
+
+const HoldSpring* Soft::hold(int region, std::int64_t id) const {
+    const auto& holds = region_at(impl_->regions, region).holds;
+    const auto it = holds.find(id);
+    return it == holds.end() ? nullptr : &it->second;
+}
+
+std::vector<std::int64_t> Soft::elements_near(int region, Vec3 point, double radius) const {
+    const auto& R = region_at(impl_->regions, region);
+    std::vector<Vec3> at(R.nodeLattice.size());
+    for (std::size_t n = 0; n < at.size(); ++n)
+        at[n] = impl_->node_rest(R, R.nodeLattice[n]) + Vec3{R.u[3 * n], R.u[3 * n + 1], R.u[3 * n + 2]} - point;
+    std::vector<std::int64_t> out;
+    for (const auto& piece : R.pieces) {
+        if (!out.empty() && out.back() == piece.gid) continue;
+        double lo[3] = {1e300, 1e300, 1e300}, hi[3] = {-1e300, -1e300, -1e300};
+        for (auto n : piece.nodes) {
+            const auto& x = at[static_cast<std::size_t>(n)];
+            const double v[3] = {x.x, x.y, x.z};
+            for (int a = 0; a < 3; ++a) {
+                lo[a] = std::min(lo[a], v[a]);
+                hi[a] = std::max(hi[a], v[a]);
+            }
+        }
+        double d2 = 0.;
+        for (int a = 0; a < 3; ++a) {
+            const double d = std::max({lo[a], -hi[a], 0.});
+            d2 += d * d;
+        }
+        if (d2 <= radius * radius) out.push_back(piece.gid);
+    }
+    return out;
+}
+
 std::vector<Vec3> Soft::deformed(int region, const std::vector<Vec3>& rest) const {
     auto out = displacement_at(region, rest);
     for (std::size_t i = 0; i < out.size(); ++i) out[i] = rest[i] + out[i];

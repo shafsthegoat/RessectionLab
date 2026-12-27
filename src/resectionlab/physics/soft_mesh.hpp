@@ -266,6 +266,65 @@
         return points;
     }
 
+    // Whether a node of the element stands more than ``mm`` from the scan.
+    static bool displaced(const Region& R, std::int64_t gid, double mm) {
+        const auto range = by_gid(R.pieces, gid);
+        return std::any_of(range.first, range.second, [&](const Piece& piece) {
+            return std::any_of(std::begin(piece.nodes), std::end(piece.nodes), [&](auto n) {
+                const double* u = &R.u[3 * static_cast<std::size_t>(n)];
+                return norm(Vec3{u[0], u[1], u[2]}) > mm;
+            });
+        });
+    }
+
+    // HELD TISSUE (soft.hpp ``follow_held``): what a grip or a stay has drawn off its place, as far as it is joined to the
+    // hold, and HELD_RING elements beyond it, so that a layer comes away ahead of the pull and none of it is dropped. Beyond
+    // them the far-field springs stand for the layer. Drawn off is a hundredth of the greatest displacement, from 0.005 mm (a
+    // stiff strip under a small pull has to come free of those springs) to LOADED_BY_MM (counted from 0.03 mm, a scalp flap
+    // drew in the tissue 40 mm behind its hinge, 3,100 of 6,500 elements). An element once drawn off counts as such down to half
+    // of that: at a single threshold those at the edge left the solve, gave way for it and came back, every nine ticks.
+    static constexpr int HELD_RING = 2;
+    static std::int64_t element_at(const Region& R, const Scene& scene, Vec3 rest) {
+        const Vec3 v = scene.to_voxel(rest);
+        const std::int64_t e[3] = {static_cast<std::int64_t>(std::floor((v.x + .5) / R.s)), static_cast<std::int64_t>(std::floor((v.y + .5) / R.s)),
+                                   static_cast<std::int64_t>(std::floor((v.z + .5) / R.s))};
+        for (int a = 0; a < 3; ++a) if (e[a] < 0 || e[a] >= R.E[a]) return -1;
+        return gid_of(R, e[0], e[1], e[2]);
+    }
+    void include_held(Region& R) const {
+        const auto were = std::move(R.drawn);
+        R.drawn.clear();
+        if (!followHeld || R.holds.empty()) return;
+        R.heldOut = true;
+        std::map<std::int64_t, int> beyond;   // element -> steps past displaced tissue
+        std::vector<std::int64_t> queue;
+        const double drawn = std::clamp(.01 * peak_displacement(R.u), .005, LOADED_BY_MM);
+        const auto visit = [&](std::int64_t gid, int steps) {
+            if (steps > HELD_RING || !labelled(R, gid)) return;
+            if (R.topoValid && displaced(R, gid, std::binary_search(were.begin(), were.end(), gid) ? .5 * drawn : drawn)) steps = 0;
+            const auto [it, fresh] = beyond.emplace(gid, steps);
+            if (!fresh && it->second <= steps) return;
+            it->second = steps;
+            queue.push_back(gid);
+        };
+        for (const auto& [id, hold] : R.holds) if (const auto gid = element_at(R, *scene, hold.rest); gid >= 0) visit(gid, HELD_RING);
+        while (!queue.empty()) {
+            const auto gid = queue.back();
+            queue.pop_back();
+            const int steps = beyond.at(gid);
+            const auto e = eijk(R, gid);
+            for (int a = 0; a < 3; ++a) for (int d : {-1, 1}) {
+                auto f = e;
+                f[a] += d;
+                if (f[a] >= 0 && f[a] < R.E[a]) visit(gid_of(R, f[0], f[1], f[2]), steps + 1);
+            }
+        }
+        for (const auto& [gid, steps] : beyond) {
+            R.candidates.push_back(gid);
+            if (!steps) R.drawn.push_back(gid);
+        }
+    }
+
     static Leaving* leaving_entry(Region& R, std::int64_t gid) {
         const auto it = std::lower_bound(R.leaving.begin(), R.leaving.end(), gid, [](const Leaving& a, std::int64_t b) { return a.gid < b; });
         return it != R.leaving.end() && it->gid == gid ? &*it : nullptr;
@@ -456,6 +515,7 @@
             ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
             ids.erase(std::remove_if(ids.begin(), ids.end(), empty), ids.end());
         };
+        include_held(R);
         compact();
         if (ids == old && ids.size() <= static_cast<std::size_t>(maxElements)) return;
         // Hysteresis: keep old elements within one more edge of the shafts or support box.
@@ -474,15 +534,7 @@
         // Failure 7: an element that leaves the cover displaced stays until ``age_leaving`` and the step have led it back.
         // Elements that are back leave together, about once a second. Dropped at once they went to rest in one tick. Near
         // a tool that presses or holds, displaced tissue stays as it is: dropping it changed the load the tool feels.
-        const auto displaced = [&](std::int64_t gid, double mm) {
-            const auto range = by_gid(R.pieces, gid);
-            return std::any_of(range.first, range.second, [&](const Piece& piece) {
-                return std::any_of(std::begin(piece.nodes), std::end(piece.nodes), [&](auto n) {
-                    const double* u = &R.u[3 * static_cast<std::size_t>(n)];
-                    return norm(Vec3{u[0], u[1], u[2]}) > mm;
-                });
-            });
-        };
+        const auto displaced = [&](std::int64_t gid, double mm) { return Impl::displaced(R, gid, mm); };
         const auto points = load_points(R);
         const auto loaded = [&](std::int64_t gid) {
             const auto x = element_centre(R, gid);
@@ -492,6 +544,11 @@
         std::vector<Leaving> added;
         for (auto gid : trailing) {
             if (covered(gid)) {
+                ids.push_back(gid);
+                continue;
+            }
+            if (followHeld && !keepRecovering && R.topoValid && displaced(gid, R.holds.empty() ? RECOVERED_MM : LOADED_BY_MM)) {
+                R.heldOut = true;   // let go, it springs back in the solve and leaves once it is there
                 ids.push_back(gid);
                 continue;
             }
@@ -599,6 +656,30 @@
     }
 
     std::int64_t maxElements = 8000;
+    bool followHeld = false;
+    // An elastic layer that a hold keeps off its place.
+    bool held_layer(const Region& R) const { return followHeld && !R.holds.empty() && R.ratios.empty() && !R.in->ogden(); }
+    // Which rows a layer bears on retained material with. By default the nearest retained sub-sample gives a row its
+    // normal, so a point that slides a fraction of a sub-sample turns its own support. A held layer bears on the
+    // separating face of its partner instead, and keeps the partner while the two are equally near (the rows of sheet
+    // revision 2, without that revision's bending modes).
+    bool faces(const Region& R) const { return R.sheet || held_layer(R); }
+    static void write_faces(Writer& w, const Region& R) {
+        w.u64(R.pairs.size());
+        for (const auto& [sample,face] : R.pairs) {
+            w.i64(sample); w.i64(face.target); w.u32(face.side); w.boolean(face.active);
+        }
+    }
+    void read_faces(Reader& r, Region& R) const {
+        const auto end = std::int64_t(scene->labels().size())*GRID_SAMPLES;
+        for (auto n = r.count(21); n; --n) {
+            const auto sample = r.i64();
+            Region::Face face{r.i64(),r.u32(),r.boolean()};
+            if (sample < 0 || sample >= end || face.target < 0 || face.target >= end ||
+                face.side >= 6 || !R.pairs.emplace(sample,face).second)
+                throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: sheet contact");
+        }
+    }
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;

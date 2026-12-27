@@ -466,7 +466,8 @@
         const double s = std::min({sp.x, sp.y, sp.z}) / GRID_N;
         auto moving = moving_targets(R);
         const double k = anatomy_stiffness(R);
-        const bool yielding = keeps_state(R, params);
+        const bool yielding = keeps_state(R, params), facing = faces(R);
+        if (!facing) R.pairs.clear();
         const auto other = [&](std::int64_t cell) {
             const auto label = labels[static_cast<std::size_t>(cell)];
             return label && R.slot[label] < 0 && R.sliding[label] != 2 && !grid.owner(cell) && grid.mask(cell) != 0;
@@ -522,7 +523,7 @@
                             Region::Face face{};
                             if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell, yielding)) {
                                 out.first.push_back(row);
-                                if (R.sheet) out.second.emplace_back(source,face);
+                                if (facing) out.second.emplace_back(source,face);
                             }
                         }
                     }
@@ -594,7 +595,7 @@
     // force) and drop them (they are rebuilt from the state every tick).
     void finish_anatomy(Region& R, std::size_t external) {
         auto& rep = R.report;
-        if (R.sheet && rep.converged) {
+        if (faces(R) && rep.converged) {
             R.pairs.clear();
             for (std::size_t i = 0; i < R.trialPairs.size(); ++i) {
                 auto& [key,face] = R.trialPairs[i];

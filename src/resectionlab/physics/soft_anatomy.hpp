@@ -150,7 +150,8 @@
         const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
         double best = std::numeric_limits<double>::infinity();
         std::array<std::int64_t, 4> bestKey{};
-        const auto it = R.sheet ? R.pairs.find(source) : R.pairs.end();
+        const bool facing = faces(R);
+        const auto it = facing ? R.pairs.find(source) : R.pairs.end();
         bool incumbent = false;
         Vec3 q;
         const auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t kk) {
@@ -231,7 +232,7 @@
                 self(self,first ? a : right, first ? left : b);
                 self(self,first ? right : a, first ? b : left);
             };
-            const bool cache = reach > 4 && !fullAnatomySearch && !R.sheet && !skipPartner && !moving.partner;
+            const bool cache = reach > 4 && !fullAnatomySearch && !facing && !skipPartner && !moving.partner;
             // layer_labels changes all other soft labels together between ordinary and excluded (2).
             const bool layers = cache && std::find(R.sliding.begin(), R.sliding.end(), 2) != R.sliding.end();
             bool hit = false;
@@ -305,7 +306,7 @@
             }
             return k;
         };
-        if (R.sheet) {
+        if (facing) {
             // The material samples are grid-aligned boxes. Use their separating
             // face rather than the tangent of a sphere at each corner. Sliding
             // over one plane now leaves both its normal and its offset fixed.
