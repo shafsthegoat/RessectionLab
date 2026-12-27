@@ -1806,8 +1806,8 @@ async function sandboxSession(ctx) {
     const lump = process.argv.includes('--lump') ? process.argv[process.argv.indexOf('--lump') + 1].split(',').map(Number) : null;
     // --cap LAYERS,HX,HY: first take the layers above the lump off in rows 1.6 mm apart; the trench and the grasp then start from that floor.
     const cap_ = process.argv.includes('--cap') ? process.argv[process.argv.indexOf('--cap') + 1].split(',').map(Number) : null;
-    // --rest RIGHT,UP: where the piece is let go, mm from the working place in the picture's axes.
-    const rest = process.argv.includes('--rest') ? process.argv[process.argv.indexOf('--rest') + 1].split(',').map(Number) : [recover ? 33 : 40, 0];
+    // --let-go RIGHT,UP: where the piece is let go, mm from the working place in the picture's axes.
+    const rest = process.argv.includes('--let-go') ? process.argv[process.argv.indexOf('--let-go') + 1].split(',').map(Number) : [recover ? 33 : 40, 0];
     if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
     let framing = 0, retries = 0;
@@ -2279,7 +2279,7 @@ async function sandboxSession(ctx) {
       }
       await mark('across');
       // Lower the piece to 3 mm above the drawn surface that the card names, never by more than it says.
-      if (process.argv.includes('--rest')) for (let i = 0; i < 3; i++) {
+      if (process.argv.includes('--let-go')) for (let i = 0; i < 3; i++) {
         const ahead = Number(/Surface ([\d.]+) mm ahead/.exec(await words())?.[1] ?? 0) - 3;
         if (ahead < .5 || await refused()) break;
         await move('KeyW', Math.min(ahead, 8));
