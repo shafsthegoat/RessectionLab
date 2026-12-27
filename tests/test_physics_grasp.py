@@ -180,6 +180,23 @@ def test_grip_revision_2_holds_along_the_whole_jaw():
     assert held[1] > 2.5 * held[0] > 0   # 2 mm of jaw against the two tip discs
 
 
+def test_a_grip_that_ends_with_part_of_its_material_lets_go_of_the_rest():
+    """Revision 1: one lost sample ends the grip. The tissue that is left goes back to where it was."""
+    w = block(coupon(jaws()), p=CENTRE - [0, 0, 1.])
+    goal(w, 'grasp', parameters={'jawOpeningMm': 0.})
+    move(w, 'right', CENTRE + [0, 0, .5])
+    for _ in range(8):
+        w.tick()
+    below = lambda: w.soft.displacement_at('block', np.array([[12., 12., 12.]]))[0, 2]
+    lifted = below()
+    assert grasp(w)['holding'] and lifted > .02
+    w.grid.clear_solid(dict(kind='box', centre=[13., 12., 15.5], axes=np.eye(3).tolist(), half=[1., 5., 2.]))
+    assert [e['reason'] for e in w.tick()['holdEnds']] == ['GRIPPED_MATERIAL_LOST']
+    for _ in range(60):
+        w.tick()
+    assert abs(below()) < .02 * lifted
+
+
 def ridge(half, offset=0., clamp=1., p=CENTRE - [0, 0, 1.], opened=6., **scene):
     """Grip revision 2, open jaws round a ridge of the coupon ``2 half`` mm wide, its middle ``offset`` from theirs."""
     w = block(coupon(jaws(gripForceCapN=clamp), **scene), p=p)
