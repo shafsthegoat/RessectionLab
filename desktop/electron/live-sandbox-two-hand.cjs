@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const HANDS = ['left', 'right'];
+const LOAD_N = .005, BLADE_PLACES = [[-8, 0], [-6, 3], [-6, -3], [-4, 5], [-4, -5], [-10, 2], [6, 4], [6, -4]];   // mm right of and below the registered site, as drawn
 const OPPOSITE = {ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft', ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp', KeyQ: 'KeyE', KeyE: 'KeyQ', KeyW: 'KeyS', KeyS: 'KeyW'};
 
 /** Page side: every accepted pose (both hands) and every key and pointer event with the hand selected when it arrived. */
@@ -34,7 +35,7 @@ const take = `(()=>{const t=window.__twoHand,run=globalThis.__resectionlabEpisod
 function twoHandRecord(directory) {
   const files = {ticks: 'two-hand-ticks.jsonl', inputs: 'two-hand-inputs.jsonl'};
   const state = {inEffect: {}, previous: null, down: new Set(), activeFrom: null, active: [], waiting: [], pending: [], events: new Set(), answered: new Set()};
-  const summary = {files, ticks: 0, missingTicks: 0, bothCommanded: 0, bothMoved: 0, appliedWhileOtherMoved: 0, holdTicks: 0,
+  const summary = {files, ticks: 0, missingTicks: 0, bothCommanded: 0, bothMoved: 0, appliedWhileOtherMoved: 0, loadedMovedWhileOtherApplied: 0, holdTicks: 0,
     jumpMm: 2, jumps: [], maxStepMm: {left: 0, right: 0}, commands: {left: 0, right: 0}, inputs: {left: 0, right: 0}};
   // Command posted to the first pose that consumed it, and the operator's own key or button event to that pose (its first command only: a held key is
   // sent again with the same event time, and an app sequence such as F is not one input's answer).
@@ -81,6 +82,8 @@ function twoHandRecord(directory) {
       const movedL = moved(previous?.left, tick.left), movedR = moved(previous?.right, tick.right);
       if (movedL && movedR) summary.bothMoved++;
       if ((row.right?.command?.apply && movedL) || (row.left?.command?.apply && movedR)) summary.appliedWhileOtherMoved++;
+      // The same with the moved hand bearing on soft tissue: a loaded retractor being repositioned while the other tool works.
+      if ((row.right?.command?.apply && movedL && tick.left.softN >= LOAD_N) || (row.left?.command?.apply && movedR && tick.right.softN >= LOAD_N)) summary.loadedMovedWhileOtherApplied++;
       if (tick.left?.held || tick.left?.grip || tick.right?.held || tick.right?.grip) summary.holdTicks++;
       state.previous = tick;
     }
@@ -112,7 +115,7 @@ function twoHandRecord(directory) {
 
 /** One round of two-hand work. `p` are the session's own primitives (trusted input, card and drawn-tool reads); `n` chooses the left hand's tool. */
 async function twoHandRound(p, n) {
-  const {js, key, delay_, guard, send, field, card, pose, note, takeHand, selectedHand, wait, trayExchange, bringAt, clearHand, pressToLoad, camera, pixelOf, pxPerMm, target, now, mouse, holdKey, wheel, press, enabled} = p;
+  const {js, key, delay_, guard, send, field, card, pose, note, takeHand, selectedHand, wait, trayExchange, bringAt, clearHand, pressToLoad, tissueAt, camera, pixelOf, pxPerMm, target, now, mouse, holdKey, wheel, press, enabled} = p;
   const left = ['brain_retractor', 'frazier_suction', 'tumor_forceps'][n % 3];
   const round = {n, left, right: p.cutter, startedAt: await now(), phases: [], corrections: [], observations: []};
   const sleep = async ms => { for (const end = Date.now() + ms; Date.now() < end;) { guard(); await delay_(Math.min(100, end - Date.now())); } };
@@ -164,7 +167,7 @@ async function twoHandRound(p, n) {
     }
   };
   // The field of the round: the wanted tool in each hand, brought afresh to a place read from the view, and the left one pressed until its card reads a
-  // load. A tool left where the last round ended is withdrawn first: a new tool is not taken from there, and a cutter can rest against a vessel. Where the
+  // load. A blade is pointed only where the picture shows tissue, and tried elsewhere until the card says it bears on tissue that yields. A tool left where the last round ended is withdrawn first: a new tool is not taken from there, and a cutter can rest against a vessel. Where the
   // card says the cutter has no way or cannot cut there, it is pointed beside, as the card asks. The places move a little from round to round.
   const PLACES = [[1, 0], [2.5, 0], [2.5, 1.5], [4, 0], [-.5, -1.5], [4, -2]];   // mm right of and below the registered site, as drawn
   const ready = async slot => {
@@ -177,6 +180,7 @@ async function twoHandRound(p, n) {
       try { await trayExchange(slot, want); }
       catch (error) { if ((await pose(slot))?.instrument !== want) throw error; }
     }
+    if (slot === 'left' && left === 'brain_retractor') return;   // placed by pressing, below
     for (let k = 0; k < (slot === 'left' ? 1 : PLACES.length); k++) {
       const [right, down] = slot === 'left' ? [-8, 0] : PLACES[(n + k) % PLACES.length];
       if (!(await pose(slot))?.inserted) {
@@ -196,10 +200,28 @@ async function twoHandRound(p, n) {
       await clearHand(slot);
     }
   };
+  /** The blade at the first of `BLADE_PLACES` where the picture shows tissue and, brought there and pressed in, the card reads tissue yielding under it. */
+  async function placeBlade() {
+    let load = null;
+    const tried = [];
+    for (const [right, down] of BLADE_PLACES) {
+      if (tried.filter(place => place.press).length >= 4) break;
+      await clearHand('left');
+      const cam = await camera(), at = pixelOf(cam, target()), mm = pxPerMm(cam), point = {x: at.x + right * mm, y: at.y + down * mm};
+      const place = {right, down, shows: await tissueAt(point, 2)};
+      tried.push(place);
+      if (!place.shows) continue;
+      const result = await bringAt('left', point);
+      if (!result.ok) { place.stopped = result.stopped; continue; }
+      load = place.press = await pressToLoad('left');
+      if (load.state === 'loaded') break;
+    }
+    return load && {...load, places: tried};
+  }
   await p.releaseAll();
   await ready('right'); await ready('left');
   await takeHand('left');
-  round.load = await pressToLoad('left');
+  round.load = left === 'brain_retractor' ? await placeBlade() : await pressToLoad('left');
 
   // A powered press is decided on the sidecar's command reader, which reads nothing else until then (physics_episode._press): a release of the other
   // hand sent just after it shows what that hand loses. The stroke answers carry how long the reader was held (clearance.mailboxMs).

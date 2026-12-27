@@ -16,12 +16,13 @@ test('the two-hand record joins each tick to both hands\' commands in effect, co
     const tick = (rev, seq, left, right) => ({loop: 'e1', rev, seq, at: rev * 25, sim: rev / 40, left, right});
     record.add({commands: [command(1, 'right', 'apply', 10, {apply: true}), command(2, 'left', 'steer', 40)], inputs: [
       {at: 10, type: 'keydown', code: 'Space', picked: 'right'}, {at: 40, type: 'keydown', code: 'ArrowLeft', picked: 'left'}],
-    ticks: [tick(1, 1, hand(0), hand(5)), tick(2, 2, hand(.3), hand(5.2)), tick(3, 2, hand(.6), hand(5.4))]});
+    ticks: [tick(1, 1, hand(0), hand(5)), tick(2, 2, hand(.3, {softN: .02}), hand(5.2)), tick(3, 2, hand(.6), hand(5.4))]});
     // A later read: the left hand is let go, two ticks are not received, the right one jumps.
     record.add({commands: [command(3, 'left', null, 90)], inputs: [{at: 90, type: 'keyup', code: 'ArrowLeft', picked: 'left'}, {at: 2000, type: 'keyup', code: 'Space', picked: 'left'},
       {at: 5000, type: 'busy-start'}, {at: 6000, type: 'busy-end'}], ticks: [tick(6, 3, hand(.6), hand(5.4)), tick(7, 3, hand(.6), hand(9))]});
     const result = record.result();
     assert.deepEqual([result.ticks, result.missingTicks, result.bothCommanded, result.bothMoved, result.appliedWhileOtherMoved], [5, 2, 2, 2, 2]);
+    assert.equal(result.loadedMovedWhileOtherApplied, 1);   // the left hand moved under a soft load on one of the two
     assert.deepEqual(result.jumps.map(j => [j.rev, j.slot]), [[7, 'right']]);
     assert.deepEqual(result.commands, {left: 2, right: 1});
     assert.deepEqual(result.active, [[10, 2000], [5000, 6000]]);
