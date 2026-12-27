@@ -13,6 +13,38 @@ when selected explicitly. Rehearse and saved practice use the Python engine.
 [pause, resume and reset contract](../episode-stream-contract.md#pause-resume-and-reset). Research prototype: nothing
 here is clinical validation.
 
+## Real-time milestone (goal of December 26, 2026): state on December 27
+
+**No target passed.** Branch `shaf/realtime-simulation`, head `d1af7591`. What that head adds to the default app: the
+engine's cavity wall kept through head openings, scalp and dura that peel from bone under an opt-in interface law, a
+fresh blade cut that leaves a hinging strip, scissors closing revisions 2 and 3 (opt-in), a bone flap that the holder
+can seat on and carry (opt-in rotary, support and cup-seat revisions), input admission revision 2 (new motion is
+accepted under 4 ticks behind, accepted with a "Simulation behind" warning from 4 to 40, refused at 40; cancel,
+deactivate, release and Stop always pass; replaced path `native-input-immediate`), a per-hand input layer in which a
+held drag survives the other hand's tool change and every command carries the time of the input it answers, native
+tool keys that no planned line steers, and a gate meter over sliding ten-second windows
+(`desktop/scripts/summarize-live-practice.mjs --windows`, `scripts/native_session_budget.py --clocks`).
+An unpointed Bring still aims at planned starts; automated takes must point first.
+
+Apple M2 Pro 16 GB, PTNT_9458, hidden window at 1050 × 720, ordinary automated inputs at 1x, machine otherwise idle
+unless a row says otherwise. Recordings, films, scores and reviews are on the owner's drive under
+`December 27 artifacts/` (start at its `00-START-HERE.md`; [storage ledger](../local-storage-ledger.md)).
+
+| Target | State | Evidence on the integrated head |
+| --- | --- | --- |
+| 1 Open two routes from the intact head | **FAIL** | First scalp incision only: 73 (route A) and 64 (route B) of 122 stations of the planned U cut through to bone in about five minutes each, every place picked on the drawn view with both hands withdrawn, every Bring pointed, no planned-line steering. The flap forceps tear or slip and no flap is lifted. Burr holes, bone cuts, bone flap and dura were not reached on this head. Known beyond it (development builds, unreviewed drivers): eight burr holes and three of eight bone sides on route B, where the craniotome's foot then stops on the estimated vein near the midline; dural scissors cannot enter; a reflected flap is not retained. |
+| 2 Both tools live | **FAIL** | The engine takes both hands in one tick and the input layer is integrated, but no reviewed automated operator exists: the hidden two-hand drivers could choose a place behind an instrument and send power after a refusal; their corrections are unreviewed and the corrected round still logged 13 unexplained commands. |
+| 3 Tumour coming out | **FAIL** | Default forceps hold tissue at two jaw-tip discs and drop it at its tear strain. Unreviewed development work (grip and separation revisions 2 and 3, free-piece drawing) carries a cut-free piece out of the skull in a two-jaw pinch with every sample accounted for; the pieces so far are mostly cortex, and the hold is declared at the first jaw's touch. Whole-lesion removal was not attempted. |
+| 4 Both films | **FAIL** | A 1x side-by-side film of the two scalp incisions and a five-minute demo exist, assembled with plain `ffmpeg`; they cannot show drilling, bone flap, dura, two-tool work or extraction on reviewed code and say so on screen. |
+| 5 Sustain it | **FAIL (indicative)** | A 30-minute session on the prepared exposure stopped itself at 767 active seconds (four cuts in a row took no tissue). Within them: tick p95 28.5 ms against 25, sliding rate 33.5 to 43.1 Hz against 40 within 1 % (the first third holds), 29.2 to 46.2 completed frames per second against 30, no input lost or unexplained in 1,989 commands, 297 of 27,860 frames with an older wall, 649 commands accepted and 424 refused while behind. Intact scalp stage: tick p95 30.8 to 33.1 ms, worst windows 32.1 Hz and 16.8 fps. Response clocks NOT MEASURED (the stock operator gives no input times). Warmed Resets (19 in one process, the same short cut before each): 0.90 to 1.03 s to the first frame of the baseline state, every one back on the baseline state id, summed footprint 4,119 MiB after the first and 4,082 MiB after the tenth (3,790 to 4,604 on the way), within both limits but without the per-process method the gate asks for. Two hours across Resets NOT MEASURED. |
+
+Open defects found on December 27 that any film must disclose: on the prepared exposure `_dural_sheet`
+(`surgical_source_surfaces.py`) draws one continuous dural sheet whether or not the engine holds dura cells there, so
+a drawn flap can lie over tumour and stop nothing; a free piece beside other loose pieces is frozen by the collision
+pass's round budget; the first key press after a still is not answered; the clock in the 3D view shows the time of
+the last installed state, not the running time. Independent review of the forceps, free-piece drawing, operator and
+film-tool work is pending.
+
 ## Foundation gates (goal of December 22, 2026)
 
 **BLOCKED** for starting RL or LLM tooling on the verified scope. Work on this goal was closed by the owner on the
