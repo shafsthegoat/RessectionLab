@@ -185,6 +185,70 @@ def test_the_verdict_follows_the_protocol(a, b, ra, rb, more_a, more_b, want):
     assert S.verdict(a, b, 1., ra, rb, more_a, more_b)['verdict'] == want
 
 
+def ticks_of(n, tools, **columns):
+    """A session of ``n`` ticks at rest: what the per-tick scores read, with some columns replaced."""
+    c = dict(tick=np.arange(1, n + 1), position=np.zeros((n, 2, 3)), quaternion=np.tile(DOWN, (n, 2, 1)), inserted=np.ones((n, 2), bool), active=np.zeros((n, 2), bool),
+             instrument=np.tile([tools.index(S.BLADE), tools.index('cusa')], (n, 1)), holding=np.zeros((n, 2), int), softN=np.zeros((n, 2, 3)), stopN=np.zeros((n, 2)),
+             stiffN=np.full((n, 2), np.nan), stopBodies=np.zeros((n, 2, 4), int), gap=np.full((n, 2, 1), np.nan), touches=np.zeros((n, 2, 1), int))
+    c.update(columns)
+    c.setdefault('command', c['position'])
+    trace = S.Trace('.')
+    trace.columns, trace.tools, trace.fates = c, tools, {'M': []}
+    target = SimpleNamespace(name='M', point=np.array([0., 0., 0.]))
+    return SimpleNamespace(trace=trace, a=SimpleNamespace(targets={'M': target})), target
+
+
+def test_a_feed_is_its_own_line_gap_and_stop(monkeypatch):
+    n = 200
+    z = np.interp(np.arange(n), [0, 20, 100, 199], [12., 12., 2., 2.])      # advances 10 mm in 2 s, then stands with a load
+    p = np.zeros((n, 2, 3))
+    p[:, 1, 2] = z
+    stop = np.zeros((n, 2))
+    stop[100:, 1] = .5
+    gap = np.full((n, 2, 1), np.nan)
+    gap[:, 1, 0] = z - 1.5
+    session, m = ticks_of(n, ['', S.BLADE, 'cusa'], position=p, stopN=stop, gap=gap)
+    monkeypatch.setattr(S, 'stop_row', lambda _s, hand, a, b, force: dict(ticks=[a + 1, b + 1], forceN=force))
+    got = S.feeds(session, m, 1, n, [0, 0, -1])
+    assert len(got) == 1 and got[0]['straight'] and got[0]['advancedMm'] == pytest.approx(10.) and not got[0]['reached']
+    assert got[0]['minGapMm'] == .5 and got[0]['shortOfPlaceMm'] == 2. and got[0]['stop']['forceN'] == .5
+    assert not S.feeds(session, m, 1, n, S.unit([.1, 0, -1]))[0]['straight']        # 5.7 degrees off the wanted line
+    session.trace.columns['gap'][:, 1, 0] -= .3
+    session.trace.columns['touches'][:, 1, 0] = 1
+    assert S.feeds(session, m, 1, n, [0, 0, -1])[0]['reached']
+    session.trace.columns['touches'][:] = 0
+    assert not S.feeds(session, m, 1, n, [0, 0, -1])[0]['reached']        # near, but the engine names no contact on it
+
+
+def test_room_counts_directions_reached_beside_a_loaded_blade_and_paired_work_needs_both_hands():
+    n = 90
+    q = np.tile(DOWN, (n, 2, 1)).astype(float)
+    for k in range(30, 60):
+        q[k, 1] = [math.cos(math.radians(5)), 0., math.sin(math.radians(5)), 0.]      # 10 degrees over
+    p = np.zeros((n, 2, 3))
+    p[:, 0, 0], p[:, 1, 1] = np.linspace(0, 1, n), np.linspace(0, .8, n)
+    soft = np.zeros((n, 2, 3))
+    soft[:, 0, 0] = .01
+    session, m = ticks_of(n, ['', S.BLADE, 'cusa', 'tissue'], quaternion=q, position=p, softN=soft, gap=np.full((n, 2, 1), .1), touches=np.ones((n, 2, 1), int),
+                          holding=np.tile([3, 0], (n, 1)), active=np.tile([False, True], (n, 1)))
+    look = S.View([0, 0, 0], [0, 0, -1], [0, 1, 0], 1., 1.)
+    held = S.room(session, m, look, 1, n, True)
+    assert held['directions'] == 2 and sum(held['binsYawPitchDeg'].values()) == 90 / 40
+    assert S.room(session, m, look, 1, n, False)['directions'] == 0
+    assert not S.paired_work(session, m, 1, n)['live']      # nothing of the target was taken
+    session.trace.fates['M'] = [(0, 50, 'aspiratedOut', 'x', None)]
+    assert S.paired_work(session, m, 1, n)['live']
+    session.trace.columns['command'] = np.zeros((n, 2, 3))
+    assert not S.paired_work(session, m, 1, n)['live']      # a blade that drifts with no input is not paired work
+    soft[:, 0, 0] = .004
+    assert S.room(session, m, look, 1, n, True)['directions'] == 0
+
+
+def test_newly_exposed_must_last_two_whole_seconds():
+    rows = [{'second': k, 'M': {'visibleSamples': v}} for k, v in ((59, 90), (60, 1), (61, 40), (62, 3), (63, 4), (181, 90))]
+    assert S.newly_exposed(rows, 'M') == 3 and S.newly_exposed(rows[:1], 'M') is None
+
+
 def test_active_time_leaves_out_a_logged_pause(tmp_path):
     ticks = np.arange(0, 400, 4)
     at = 1000. + ticks * 25. + np.where(ticks > 200, 7000., 0.)

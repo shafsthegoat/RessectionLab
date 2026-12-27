@@ -3,7 +3,7 @@
 
   score_sandbox_session.py trace RECORDING TRACE --case CASE.json [--every 40] [--max-seconds 420]
   score_sandbox_session.py score RECORDING TRACE --case CASE.json --out SCORE.json [--route A] [--session live.json]
-                                 [--t0-tick N] [--moment NAME=TICK ...] [--series]
+                                 [--t0-tick N] [--moment NAME=TICK|NAME=SECONDSs ...] [--series]
   score_sandbox_session.py compare A.json B.json --out TABLE.json [--repeat-a A2.json ...] [--repeat-b B2.json ...]
   score_sandbox_session.py stress-band RECORDING TRACE --case CASE.json --ticks FIRST LAST --out OUT.json
   score_sandbox_session.py trace RECORDING TRACE --case CASE.json --stiffness 0.5
@@ -1443,7 +1443,7 @@ def score(args):
     at = {}
     for m in args.moment:
         name, _, tick = m.partition('=')
-        at[name] = int(tick)
+        at[name] = clock.tick(clock.seconds(0) + float(tick[:-1])) if tick.endswith('s') else int(tick)
     if t0 is not None:
         base = clock.seconds(t0)
         at['t0'] = t0
@@ -1502,7 +1502,7 @@ def score(args):
             target = a.targets[w['target']]
             first, last = (min(clock.tick(clock.seconds(t0) + s), end) for s in w['seconds'])
             line = target.point - np.asarray(route['boneCentreRasMm'], float)
-            entry = dict(target=w['target'], ticks=[first, last], complete=clock.tick(clock.seconds(t0) + w['seconds'][1]) <= end, removed=session.lost(first, last))
+            entry = dict(target=w['target'], ticks=[first, last], complete=clock.tick(clock.seconds(t0) + w['seconds'][1]) <= end, removed=session.lost(first, last), **hand_time(session, first, last))
             if w.get('feeds'):
                 entry['feeds'] = feeds(session, target, first, last, line)
                 entry['firstFeed'] = entry['feeds'][0] if entry['feeds'] else None
@@ -1514,10 +1514,29 @@ def score(args):
             out['windows'][name] = entry
         if args.series:
             out['series'] = series(session, get, route, case, clock, t0, end)
+            out['newlyExposedSamples'] = {name: newly_exposed(out['series'], name) for name in a.targets}
+    if 'equalEffort' in at and t0 is not None:
+        ran = at['equalEffort'] - t0
+        out['clock']['afterT0'] = dict(ticks=ran, nominalTicks=int(case.get('equalActiveSeconds', 300) * clock.rate),
+                                       activeSeconds=clock.seconds(at['equalEffort']) - clock.seconds(t0), simulatedSeconds=ran / clock.rate)
     out['reach'] = reach_summary(session, t0 or 0, end)
     out['scores'] = flat_scores(out, case)
     write(args.out, out)
     return 0
+
+
+def hand_time(session, first, last):
+    """Seconds in which a tool ran, and in which a hand held tissue, in ticks [first, last]."""
+    c = session.trace.columns
+    span = slice(session.trace.at(first), session.trace.at(last) + 1)
+    return dict(poweredSeconds=float(c['active'][span].any(1).sum() / 40.), heldSeconds=float((c['holding'][span] > 0).any(1).sum() / 40.))
+
+
+def newly_exposed(rows, target, first=60, last=180):
+    """The largest count of a target's samples in sight that lasts two whole seconds: the smaller of each pair, then the most."""
+    seen = {r['second']: r[target]['visibleSamples'] for r in rows}
+    pairs = [min(seen[k], seen[k + 1]) for k in range(first, last) if k in seen and k + 1 in seen]
+    return max(pairs) if pairs else None
 
 
 def paired_work(session, target, first, last):
@@ -1640,6 +1659,8 @@ def flat_scores(out, case):
             leaves = [m['samples']['deliveredOutside'] + m['samples']['aspiratedOut'] for m in (a, b)]
             add(f'{target}: net material out, t0 to equal effort', leaves[1] - leaves[0], 'samples', 1., [leaves[1] - leaves[0]] * 2 if clean else None,
                 'delivered outside plus aspirated, by original sample' + ('' if clean else '; not clean: earlier loss, transit or unresolved samples'), primary=target == 'M')
+    for target, count in (out.get('newlyExposedSamples') or {}).items():
+        add(f'{target}: newly in sight for 2 s, 60 to 180 s', count, 'samples', 1., None, 'first hits at whole seconds')
     for name, w in (out.get('windows') or {}).items():
         f = w.get('firstFeed')
         if f:
