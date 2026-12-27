@@ -1806,8 +1806,9 @@ async function sandboxSession(ctx) {
     const lump = process.argv.includes('--lump') ? process.argv[process.argv.indexOf('--lump') + 1].split(',').map(Number) : null;
     // --cap LAYERS,HX,HY: first take the layers above the lump off in rows 1.6 mm apart; the trench and the grasp then start from that floor.
     const cap_ = process.argv.includes('--cap') ? process.argv[process.argv.indexOf('--cap') + 1].split(',').map(Number) : null;
-    // --let-go RIGHT,UP: where the piece is let go, mm from the working place in the picture's axes.
-    const rest = process.argv.includes('--let-go') ? process.argv[process.argv.indexOf('--let-go') + 1].split(',').map(Number) : [recover ? 33 : 40, 0];
+    // --let-go RIGHT,UP[,PAN]: where the piece is let go, mm from the working place as the close view shows it, after the camera went PAN px across.
+    // The place is pointed at on uncovered bone once it is in the picture; the piece is carried 9 mm above it and lowered to 3 mm.
+    const letGo = process.argv.includes('--let-go') ? process.argv[process.argv.indexOf('--let-go') + 1].split(',').map(Number) : null;
     if (lump && (basal || supportCut || !recover)) throw Error('--lump goes with --extraction-take --recover');
     if (basal && supportCut) throw Error('The two cut orders need separate sessions');
     let framing = 0, retries = 0;
@@ -1840,6 +1841,18 @@ async function sandboxSession(ctx) {
         framing += n;
       } else for (let i = 0; i < Math.abs(n); i++) await wheel(Math.sign(n) * 110);
       await press('Operate'); await sleep(350);
+    };
+    // Operate, secondary drag: one slow camera move across, no change of scale.
+    let panned = 0;
+    const pan = async px => {
+      const p = await field(), n = 60;
+      for (let i = 0; i <= n + 1; i++) {
+        const f = Math.min(i, n) / n;
+        await send('dispatchMouseEvent', {type: !i ? 'mousePressed' : i > n ? 'mouseReleased' : 'mouseMoved',
+          x: p.x + px * (.5 - .5 * Math.cos(Math.PI * f)), y: p.y, button: !i || i > n ? 'right' : 'none', buttons: i > n ? 0 : 2, clickCount: !i || i > n ? 1 : 0});
+        await sleep(45);
+      }
+      panned += px; await sleep(300);
     };
     // Operate, Shift + secondary drag. This is the view used to choose the pointer pixel.
     const p = await field();
@@ -1881,7 +1894,7 @@ async function sandboxSession(ctx) {
         return [bits[o + 2], bits[o + 1], bits[o]];
       };
       const tissue = ([r,g,b]) => g > 25 && g > .88*r && g < 1.35*r && b < .75*g ||
-        entry && r > 48 && r > 1.08*g && r > 1.10*b;
+        (entry === 'bone' ? r > 60 && r >= g && g > 1.1*b : entry && r > 48 && r > 1.08*g && r > 1.10*b);
       const around = [[0,0],[-.5,0],[.5,0],[0,-.5],[0,.5]];
       const candidates = [];
       for (let j = -4; j <= 4; j++) for (let i = -4; i <= 4; i++) {
@@ -2252,12 +2265,13 @@ async function sandboxSession(ctx) {
             if (!current?.held) break;
             if (!framing && rise(current) >= 7) {
               await mark('near-rim-' + retries);
+              if (letGo) { await pan(letGo[2]); await mark('framed'); break; }
               await zoom(7); await press(SESSION_TOOLS.tumor_forceps);
             }
             if (rise(current) > 29) break;
           }
           if ((await tip())?.held) {
-            if (rise(await tip()) < 22) throw Error('Gripping but unable to raise the tip clear');
+            if (rise(await tip()) < (letGo ? 7 : 22)) throw Error('Gripping but unable to raise the tip clear');
             break;
           }
           if (lump) throw Error('Grip lost in withdrawal');
@@ -2271,24 +2285,40 @@ async function sandboxSession(ctx) {
         }
       }
       await mark('lift');
-      for (const [mm, plus, minus] of [[rest[0], 'ArrowRight', 'ArrowLeft'], [rest[1], 'ArrowUp', 'ArrowDown']]) {
-        for (let left = Math.abs(mm); left > .2; left -= 8.25) {
-          await move(mm > 0 ? plus : minus, Math.min(left, 8.25));
-          if (!(await tip())?.held) throw Error('Grip lost moving across');
+      const holds = async () => { if (!(await tip())?.held) throw Error('Grip lost on the way to the release place'); };
+      if (letGo) {
+        cam = await camera();
+        const seen = await visiblePixel(pixelOf(cam, centre.map((v, i) => v + letGo[0] * cam.right[i] + letGo[1] * cam.up[i])), 'let-go', 'bone');
+        const place = await surfaceAt(seen.x, seen.y);
+        if (!place) throw Error('No drawn surface at the release place');
+        // What is left to a point HEIGHT mm above the place, along the picture's right and up and the shaft.
+        const left = async height => {
+          const now_ = await tip(), axis = shaft(now_.quaternion);
+          return solve3([cam.right, cam.up, axis], place.map((v, i) => v - height * axis[i] - now_.position[i]));
+        };
+        const way = await left(9), steps = Math.ceil(Math.hypot(way[0], way[1]) / 8.25);
+        for (let k = 0; k < steps; k++) {
+          const d = await left(9), f = 1 / (steps - k);
+          for (const [mm, plus, minus] of [[f * d[0], 'ArrowRight', 'ArrowLeft'], [f * d[1], 'ArrowUp', 'ArrowDown']]) { await move(mm > 0 ? plus : minus, Math.abs(mm)); await holds(); }
+          const axis = shaft((await tip()).quaternion), height = -dot3(sub3((await tip()).position, place), axis);
+          await move(height > 9 ? 'KeyW' : 'KeyS', Math.abs(height - 9)); await holds();
         }
+        await mark('across');
+        for (const height of [3, 3]) {
+          const d = await left(height);
+          for (const [mm, plus, minus] of [[d[0], 'ArrowRight', 'ArrowLeft'], [d[1], 'ArrowUp', 'ArrowDown'], [d[2], 'KeyW', 'KeyS']]) { await move(mm > 0 ? plus : minus, Math.abs(mm)); await holds(); }
+        }
+        await mark('lowered');
+        await holdKey('KeyG', 100); await mark('release');
+        await move('KeyS', 6);
+      } else {
+        for (let i = 0; i < 4; i++) { await move('ArrowRight', recover ? 8.25 : 10); await holds(); }
+        await mark('across');
+        await holdKey('KeyG', 100); await mark('release');
       }
-      await mark('across');
-      // Lower the piece to 3 mm above the drawn surface that the card names, never by more than it says.
-      if (process.argv.includes('--let-go')) for (let i = 0; i < 3; i++) {
-        const ahead = Number(/Surface ([\d.]+) mm ahead/.exec(await words())?.[1] ?? 0) - 3;
-        if (ahead < .5 || await refused()) break;
-        await move('KeyW', Math.min(ahead, 8));
-        if (!(await tip())?.held) throw Error('Grip lost while lowering');
-        if (i === 2 || ahead <= 8) await mark('lowered');
-      }
-      await holdKey('KeyG', 100); await mark('release');
       await sleep(3500); await mark('rest');
-      await clearHand(working); await zoom(recover ? -framing : -12);
+      await clearHand(working);
+      if (panned) { await sleep(1000); await pan(-panned); } else await zoom(recover ? -framing : -12);
       await mark('return');
       if (process.argv.includes('--revisit')) {
         // The other hand's suction in the cavity that the piece left: pointed at in the drawn view, held a few seconds, withdrawn.
@@ -2313,6 +2343,7 @@ async function sandboxSession(ctx) {
       if (!(await tip())?.held && (await tip())?.inserted) {
         await move('KeyS', 9);
         if (framing) await zoom(-framing);
+        if (panned) await pan(-panned);
         await mark('revisit');
       }
       throw error;
