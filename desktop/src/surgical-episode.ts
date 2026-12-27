@@ -873,7 +873,7 @@ export class EpisodeResponseMeter {
           if(drawn)add(drawn,'removal',drawn.removal!.revision!);
         }
       }
-      const reason=s.refused?'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
+      const reason=s.refused?s.refusalReason??'mailbox refused':seq===null?'no mailbox sequence':outcome?.status==='refused'?'goal refused':'no matching physical change in a fenced frame';
       const observedEffect=engineEffects.some(physicalEffect);
       const refused=engineEffects.find(effect=>effect.status==='refused'||effect.status==='rejected');
       const disposition=engineEffects.find(effect=>effect.status==='cancelled'||effect.status==='superseded');
