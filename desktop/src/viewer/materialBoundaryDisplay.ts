@@ -361,7 +361,7 @@ export function posePialPatch(result: Pick<MaterialBandResult, 'patch' | 'native
   const geometry = into ?? new THREE.BufferGeometry();
   const resident=geometry.hasAttribute('nativeLookup');
   for (const [name, source] of Object.entries(pial.geometry.attributes)) {
-    if(name==='nativeLookup'||name==='nativeBase'||(resident&&name!=='position'&&name!=='normal'))continue;
+    if(name==='nativeLookup'||name==='nativeSpareLookup'||name==='nativeBase'||(resident&&name!=='position'&&name!=='normal'))continue;
     const attribute = source as THREE.BufferAttribute, size = attribute.itemSize, from = attribute.array as ArrayLike<number>;
     let target = geometry.getAttribute(name) as THREE.BufferAttribute | undefined;
     if (!target || target.count !== count || target.itemSize !== size) {

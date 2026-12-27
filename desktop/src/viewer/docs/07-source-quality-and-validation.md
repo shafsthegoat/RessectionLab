@@ -129,6 +129,13 @@ first unit finds the worker free. Building it took 0.5 to 0.65 s, and that unit
 waited. `native-reset-rebuild` selects the rebuild. Other paths still dispose the worker.
 [Test](../materialBoundarySurface.test.mjs): two Resets in a row, and one with a job in flight.
 
+The registered pia and its displacement followers keep one lookup buffer
+on each source geometry between episodes. Rebinding clears all old addresses
+and queues a whole-buffer update before any partial writes. When the source
+geometry is disposed, Three can still find the inactive attribute and delete
+its GL buffer. `native-reset-lookups` selects the earlier fresh allocation.
+See the [sheet binding test](../nativeRim.test.mjs).
+
 The worker remembers its depth queries for exterior cells between builds. While a
 cut is open that memory has a floor of 128 tiles, so a cut of a few tiles keeps it too
 ([test](../nativeRim.test.mjs)).

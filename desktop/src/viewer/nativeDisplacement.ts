@@ -62,6 +62,27 @@ type Binding={cubes:Map<number,Cube>;lookup:Float32Array;geometry:THREE.BufferGe
 // interior tiles. Resolve each at most once for the current publication.
 const readers=new WeakMap<THREE.BufferGeometry,(offsetsOnly:boolean)=>number>();
 const tileAtlases=new WeakMap<THREE.BufferGeometry,NativeDisplacement>();
+// Three deletes only attributes still attached when the geometry is disposed.
+// Keep one dormant buffer on each persistent source sheet between bindings.
+// An inactive sheet must not have "nativeLookup" (also a CPU pose flag).
+function sourceLookup(g:THREE.BufferGeometry,count:number) {
+  const spare=g.getAttribute('nativeSpareLookup');
+  if(spare)g.deleteAttribute('nativeSpareLookup');
+  if(spare instanceof THREE.BufferAttribute&&spare.count===count){
+    spare.array.fill(0);
+    spare.clearUpdateRanges();
+    // A moving follower may append a narrower edit before the first draw.
+    spare.addUpdateRange(0,spare.array.length);
+    spare.needsUpdate=true;
+    return spare;
+  }
+  return new THREE.BufferAttribute(new Float32Array(3*count),3);
+}
+function releaseLookup(g:THREE.BufferGeometry) {
+  const lookup=g.getAttribute('nativeLookup');
+  if(lookup&&!useReference('native-reset-lookups'))g.setAttribute('nativeSpareLookup',lookup);
+  g.deleteAttribute('nativeLookup');
+}
 export function nativeTileAtlas(g:THREE.BufferGeometry){return tileAtlases.get(g);}
 let nextReadStamp=0;
 export function syncNativeTile(g:THREE.BufferGeometry,offsetsOnly=false){return readers.get(g)?.(offsetsOnly);}
@@ -107,9 +128,9 @@ export class NativeDisplacement {
     this.pixels=new Float32Array(4*width*Math.ceil((this.next+65536)/width));
     this.initialSize=this.pixels.length;
     this.uniform={value:this.texture()};
-    const lookup=new Float32Array(n*3);
+    const attribute=sourceLookup(g,n),lookup=attribute.array;
     for(let i=0;i<n;i++){lookup[3*i]=-(1+2*i);lookup[3*i+2]=2+2*i;}
-    g.setAttribute('nativeLookup',new THREE.BufferAttribute(lookup,3));
+    g.setAttribute('nativeLookup',attribute);
     g.setAttribute('nativeBase',g.getAttribute('sourcePialVoxel'));
     this.install(sheet.material as THREE.Material,true);
     if(!sheet.customDepthMaterial){
@@ -296,7 +317,7 @@ export class NativeDisplacement {
     }
     held?.release();
     const rest=g.getAttribute('position') as THREE.BufferAttribute,[bx,by,bz]=this.blockShape;
-    const lookup=new THREE.BufferAttribute(new Float32Array(3*rest.count),3);
+    const lookup=sourceLookup(g,rest.count);
     g.setAttribute('nativeLookup',lookup);
     const material=mesh.material as THREE.Material,raycast=mesh.raycast,culled=mesh.frustumCulled;
     this.install(material,false);
@@ -307,7 +328,7 @@ export class NativeDisplacement {
     const f:Follower={mesh,rest,place:(i,out)=>this.followed(f,i,out),lookup,cubes:new Map(),head:new Int32Array(bx*by*bz),next:new Int32Array(rest.count),lo:Infinity,hi:-1,stamp:0,revision:-1,release:()=>{
       if(!this.followers.delete(mesh))return;
       this.releaseCubes(f.cubes);
-      g.deleteAttribute('nativeLookup');g.removeEventListener('dispose',f.release);
+      releaseLookup(g);g.removeEventListener('dispose',f.release);
       this.releaseMaterial(material);
       if(mesh.customDepthMaterial)this.releaseMaterial(mesh.customDepthMaterial);
       if(mesh.raycast===own)mesh.raycast=raycast;
@@ -785,7 +806,7 @@ export class NativeDisplacement {
     this.uniform.value.dispose();
     if(this.depth){this.depth.dispose();this.sheet.customDepthMaterial=undefined;}
     const g=this.sheet.geometry;
-    g.deleteAttribute('nativeLookup');g.deleteAttribute('nativeBase');
+    releaseLookup(g);g.deleteAttribute('nativeBase');
     for(const name of ['position','normal'])g.getAttribute(name).needsUpdate=true;
   }
 }
