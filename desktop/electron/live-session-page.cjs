@@ -176,7 +176,7 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
   document.addEventListener('surgical-accepted-pose', e => { const d = e.detail; s.poses.push([d.receivedAt, loopIndex(d.loopId), d.quantum, d.simulatedS, d.lagS]); });
   document.addEventListener('anatomy-frame', e => { if (e.detail.episodeGeometryStale) s.staleSerials.add(e.detail.serial);
     // Drawn at the reduced resolution of a moving view (drag, wheel, flight), not at the resolution of the working picture.
-    if (e.detail.interactive) s.reducedSerials.add(e.detail.serial);
+    if (e.detail.reducedResolution ?? e.detail.interactive) s.reducedSerials.add(e.detail.serial);
     // A4: a frame presented while a newer POSE waits for its geometry (both held at the older tick), and each held POSE's wait when released.
     const hold = e.detail.episodePoseHold;
     if (hold?.held) s.heldSerials.set(e.detail.serial, hold.held);
