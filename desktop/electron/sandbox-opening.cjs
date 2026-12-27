@@ -250,16 +250,20 @@ async function opening(h, spec) {
     while ((await camera()).forward[1] > -.95) { if (Date.now() - asked > 60000) throw Error('the front view did not come up in 60 s'); await delay(500); }
     report.frontAfterMs = Date.now() - asked; await delay(1500); await still('o-front');
     const [left, top, right, bottom] = await js(`(()=>{const r=document.querySelector('[data-accepted-tools][data-steer-projection]').getBoundingClientRect();return [r.left,r.top,r.right,r.bottom]})()`);
-    const mid = (left + right) / 2, ears = {left: null, right: null};
-    for (let y = top + 20; y < bottom - 10; y += 16) {
+    const mid = (left + right) / 2, ends = {left: [], right: []}, ears = {};
+    for (let y = top + 20; y < bottom - 10; y += 8) {
       if (!await surfaceAt(mid, y)) continue;
       for (const [side, end] of [['left', left + 1], ['right', right - 1]]) {
         let inside = mid, outside = end;
         while (Math.abs(outside - inside) > 1.5) { const x = (inside + outside) / 2; if (await surfaceAt(x, y)) inside = x; else outside = x; }
         const p = await surfaceAt(inside, y);
-        if (p && (!ears[side] || (side === 'left' ? p[0] < ears[side][0] : p[0] > ears[side][0]))) ears[side] = p;
+        if (p) ends[side].push({p, out: Math.abs(p[0])});
       }
     }
+    // The outermost point of the whole outline is one ear; the other is the outermost on the other side at the same height, where the temple is not in the way.
+    const most = list => list.reduce((best, e) => !best || e.out > best.out ? e : best, null), first = most([...ends.left, ...ends.right]);
+    for (const side of ['left', 'right']) ears[side] = most(ends[side].filter(e => Math.abs(e.p[2] - first.p[2]) < 12))?.p;
+    report.outline = ends;
     if (!ears.left || !ears.right) throw Error('the outline of the head is not in the picture');
     if (Math.abs(ears.left[1] - ears.right[1]) > 25 || Math.abs(ears.left[2] - ears.right[2]) > 40) throw Error('the outermost points are not the two ears: ' + JSON.stringify(ears));
     await press('Surgeon / Microscope'); await delay(4000);
@@ -371,8 +375,8 @@ async function opening(h, spec) {
       row.drill = await drill(spec.drillLimitMm, spec.drillLimitMs);
       row.effect = await card('Right', 'last effect'); row.depth = await card('Right', 'depth');
       row.up = await reach('right', sub3(row.drill.tip, mul3(shaft((await pose('right')).quaternion), 14)), {tolMm: 1});
-      if (/ran free|dura/.test(row.drill.why)) through[k] = row.drill.tip;
-      else throw Error('the drill did not run free: ' + row.drill.why + ' after ' + row.drill.travelMm.toFixed(1) + ' mm · ' + row.depth);
+      if (row.drill.why === 'ran through') through[k] = row.drill.tip;
+      else throw Error('the drill did not run through: ' + row.drill.why + ' after ' + row.drill.travelMm.toFixed(1) + ' mm · ' + row.depth);
     });
     // Two shallow seats either side of the middle, while the bone still stands: the holder's cups take the ridge between them.
     const seatDir = unit3(add3(cam.right, cam.up));
@@ -389,27 +393,51 @@ async function opening(h, spec) {
       }
     });
     if (last('burr')) return report;
+    const left = report.left = {};   // what the craniotome left standing on a side: the two places it reached
     if (wanted('kerf')) for (const k of spec.kerfsOnly ?? bone.keys()) {
-      const from = through[k], to = through[(k + 1) % bone.length];
-      const cut = await step('kerf-' + (k + 1), async row => {
-        if (!from || !to) throw Error('a burr hole is missing at one end');
-        const dir = unit3(sub3(to, from)), beside = await onLine(add3(from, mul3(dir, 6)));   // standing bone just past the hole, for a square approach
-        row.exchange = await take('craniotome', beside);
-        row.bring = await bringTo('right', beside);
-        if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
-        row.offSquareDeg = await square('right', down);
-        row.rollDeg = await rollTo('right', sub3(from, to), true) * 180 / Math.PI;   // the guard post trails the cut
-        const back = mul3(shaft((await pose('right')).quaternion), -1), deep = p => add3(p, mul3(back, spec.kerfLiftMm ?? .3)), hole = add3(deep(from), mul3(dir, .6));
-        row.over = await reach('right', add3(hole, mul3(back, 12)), {tolMm: .25});
-        row.enter = await reach('right', hole, {tolMm: .3});
-        if (!row.enter.ok) throw Error('the craniotome did not enter the hole, ' + (row.enter.errMm?.toFixed(1) ?? '?') + ' mm short: ' + await card('Right', 'depth'));
-        await key('Space', true);
-        try { row.draw = await follow('right', [deep(from), deep(to)], {sink: .5, tolMm: .6, limitMs: 45000}); } finally { await key('Space', false); }
-        row.effect = await card('Right', 'last effect'); row.depth = await card('Right', 'depth');
-        row.up = await reach('right', add3((await pose('right')).position, mul3(back, 14)), {tolMm: 1});
-        if (!row.draw.ok) throw Error('the kerf stopped ' + (row.draw.lengthMm - row.draw.doneMm).toFixed(1) + ' mm short: ' + row.draw.reason);
+      await step('kerf-' + (k + 1), async row => {
+        const ends = [through[k], through[(k + 1) % bone.length]];
+        if (!ends[0] || !ends[1]) throw Error('a burr hole is missing at one end');
+        row.cuts = [];
+        for (const [from, to] of [ends, [...ends].reverse()]) {
+          const dir = unit3(sub3(to, from)), beside = await onLine(add3(from, mul3(dir, 6)));   // standing bone just past the hole
+          await take('craniotome', beside);
+          const bring = await bringTo('right', beside);
+          if (!bring.ok) throw Error('Bring stopped: ' + bring.stopped);
+          const cut = {offSquareDeg: await square('right', down), rollDeg: await rollTo('right', sub3(from, to), true) * 180 / Math.PI};   // the guard post trails the cut
+          row.cuts.push(cut);
+          const deep = p => add3(p, mul3(down, -(spec.kerfLiftMm ?? .3))), hole = add3(deep(from), mul3(dir, .6));
+          cut.over = await reach('right', add3(hole, mul3(down, -12)), {tolMm: .25});
+          cut.enter = await reach('right', hole, {tolMm: .3});
+          if (!cut.enter.ok) throw Error('the craniotome did not enter the hole, ' + (cut.enter.errMm?.toFixed(1) ?? '?') + ' mm short: ' + await card('Right', 'depth'));
+          cut.draw = await router(deep(from), deep(to));
+          cut.effect = await card('Right', 'last effect'); cut.depth = await card('Right', 'depth');
+          note('opening', 'kerf', k + 1, JSON.stringify({done: cut.draw.doneMm, of: cut.draw.lengthMm, why: cut.draw.reason, card: cut.depth, effect: cut.effect}));
+          if (!cut.draw.ok) cut.back = await reach('right', hole, {tolMm: .5});   // out the way it came: its foot is under standing bone
+          cut.up = await reach('right', add3((await pose('right')).position, mul3(down, -14)), {tolMm: 1});
+          if (cut.draw.ok) break;
+        }
+        if (row.cuts.length === 2 && !row.cuts[1].draw.ok) {
+          left[k] = row.cuts.map(c => c.draw.tip);
+          throw Error('bone still stands over ' + norm3(sub3(left[k][0], left[k][1])).toFixed(1) + ' mm between the two cuts: ' + row.cuts.map(c => c.depth).join(' / '));
+        }
       });
-      if (cut.native?.bodies?.length) report.bodiesAfterKerf = {k, bodies: cut.native.bodies};
+    }
+    // Where the craniotome's foot finds no room (a vessel against the bone), the burr goes over what it left, hole beside hole.
+    if (wanted('bridge')) for (const k of Object.keys(left)) {
+      await step('bridge-' + (Number(k) + 1), async row => {
+        const [a, b] = left[k], n = Math.max(1, Math.ceil(norm3(sub3(b, a)) / 2.6)); row.holes = [];
+        for (let j = 0; j <= n; j++) {
+          const p = await onLine(add3(a, mul3(sub3(b, a), j / n)));
+          await take('cranial_drill', p);
+          const bring = await bringTo('right', p);
+          if (!bring.ok) { row.holes.push({stopped: bring.stopped}); continue; }
+          await square('right', down); await reach('right', sub3(p, mul3(down, 4)), {tolMm: .3});
+          const hole = await drill(spec.drillLimitMm, spec.drillLimitMs);
+          row.holes.push({...hole, effect: await card('Right', 'last effect')});
+          await reach('right', sub3(hole.tip, mul3(down, 14)), {tolMm: 1});
+        }
+      });
     }
     if (last('kerf')) return report;
     if (wanted('pickup')) await step('pickup', async row => {
@@ -465,35 +493,63 @@ async function opening(h, spec) {
     }
     return report;
   };
-  /** The burr, fed by feel. W until the card names a load; then W in short presses, `pressMs` each, so that the hand never leans on the drill: in bone every
-   * press brings a load back on the card, and two presses in a row that bring none mean the burr has run through. Also ends when the card names dura, or at a limit. */
-  const drill = async (limitMm, limitMs, pressMs = 120) => {
-    const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion), t0 = Date.now(), trace = [], pecks = [];
-    let p = p0, mm = 0, n = 0, said = '', why = null, empty = 0;
-    const look = async () => {
-      p = await pose('right'); said = await card('Right', 'depth') ?? ''; mm = dot3(sub3(p.position, p0.position), axis); n = newtons(said);
-      trace.push([Date.now() - t0, Math.round(mm * 100) / 100, n, said]);
-      if (/dura/i.test(said)) why = 'the card names dura'; else if (mm > limitMm) why = 'depth limit'; else if (Date.now() - t0 > limitMs) why = 'time';
-      return why;
-    };
-    await key('Space', true);
+  /** One stroke: the keys for `ms`, all up, then wait until the picture shows it. While the cut surface is made the picture stands still, up to two seconds, so a
+   * stroke is over when the drawn tool has moved and then stood for 0.4 s, or has not moved in 3 s. Returns how far it went. */
+  const stroke = async (slot, keys, ms, {power = false, eatMs = 0} = {}) => {
+    const from = await pose(slot), t0 = Date.now();
+    if (power) await key('Space', true);
     try {
-      await key('KeyW', true);
-      while (!await look() && n < 1) await sleep(30);
-      await key('KeyW', false);
-      while (!why) {
-        while (n >= 1 && !await look()) await sleep(30);   // the burr eats on with the hand still
-        if (why) break;
-        const from = mm; let most = 0;
-        await holdKey('KeyW', pressMs);
-        for (const until = Date.now() + 450; Date.now() < until && !await look();) { most = Math.max(most, n); if (n >= 1) break; await sleep(30); }
-        pecks.push([Date.now() - t0, Math.round((mm - from) * 100) / 100, most]);
-        empty = most < .4 ? empty + 1 : 0;
-        if (!why && empty === 2) why = 'ran free';
-      }
-    } finally { await key('KeyW', false); await key('Space', false); }
-    p = await freshPose('right', 2000);
-    return {why, tip: p.position, travelMm: dot3(sub3(p.position, p0.position), axis), ms: Date.now() - t0, pecks, trace: trace.filter((_, i) => i % 3 === 0 || i > trace.length - 8)};
+      for (const code of keys) await key(code, true);
+      await sleep(ms);
+      for (const code of keys) await key(code, false);
+      if (eatMs) await sleep(eatMs);
+    } finally { for (const code of keys) await key(code, false); if (power) await key('Space', false); }
+    const up = Date.now(); let p = null;
+    while (Date.now() - up < 3000) { p = await pose(slot); if (!p?.inserted || norm3(sub3(p.position, from.position)) > .15) break; await sleep(60); }
+    p = await freshPose(slot, 3000);
+    return {p, movedMm: p?.position ? norm3(sub3(p.position, from.position)) : null, ms: Date.now() - t0};
+  };
+  /** What a card's "Removed about N mm3: 57 skull cortical bone, 0.8 dura (assumed)." names, by name. */
+  const removedOn = said => Object.fromEntries([...(said ?? '').replace(/^[^:]*:/, '').matchAll(/(\d+(?:\.\d+)?) ([a-z][^,.]*)/gi)].map(m => [m[2].trim(), Number(m[1])]));
+  /** The burr: down until the card says it touches, then short strokes, each judged by what the card says it removed. Through when a stroke takes under 1 mm3 of bone. */
+  const drill = async (limitMm, limitMs, strokeMs = 200) => {
+    const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion), t0 = Date.now(), strokes = [];
+    let why = null, bitten = 0, mm = 0;
+    await key('KeyW', true);
+    try { while (!/Touching/.test(await card('Right', 'depth') ?? '') && Date.now() - t0 < 4000) await sleep(30); } finally { await key('KeyW', false); }
+    let before = await card('Right', 'last effect');
+    while (!why) {
+      const s = await stroke('right', ['KeyW'], strokeMs, {power: true, eatMs: 400});
+      let effect = await card('Right', 'last effect');
+      for (const until = Date.now() + 1500; effect === before && Date.now() < until;) { await sleep(60); effect = await card('Right', 'last effect'); }
+      const took = effect === before ? {} : removedOn(effect), bone = Object.entries(took).reduce((sum, [name, v]) => sum + (/bone|diploe/i.test(name) ? v : 0), 0);
+      mm = dot3(sub3(s.p.position, p0.position), axis); bitten += bone;
+      strokes.push({t: Date.now() - t0, mm: Math.round(mm * 100) / 100, effect: effect === before ? null : effect, depth: await card('Right', 'depth')});
+      before = effect;
+      if (bitten > 5 && bone < 1) why = 'ran through'; else if (mm > limitMm) why = 'depth limit'; else if (Date.now() - t0 > limitMs) why = 'time';
+    }
+    return {why, tip: (await freshPose('right', 2000)).position, travelMm: mm, ms: Date.now() - t0, strokes};
+  };
+  /** The craniotome from `from` towards `to` in strokes of at most 3 mm, its foot under the bone. Where it stands still it goes 0.5 mm deeper, or higher when the card names a vessel or dura. */
+  const router = async (from, to, limitMs = 60000) => {
+    const cam = await camera(), axis = shaft((await pose('right')).quaternion), t0 = Date.now(), d = sub3(to, from), flat = sub3(d, mul3(axis, dot3(d, axis))), mm = norm3(flat), along = unit3(flat), rise = dot3(d, axis) / mm, strokes = [];
+    let lower = 0, stalls = 0, reason = null, p = await freshPose('right', 3000);
+    for (;;) {
+      const gone = dot3(sub3(p.position, from), along), left = mm - gone;
+      if (left < .6) break;
+      if (Date.now() - t0 > limitMs) { reason = 'time'; break; }
+      const at = Math.min(mm, gone + 3), aim = sub3(add3(from, add3(mul3(along, at), mul3(axis, at * rise + lower))), p.position), t = solve3([cam.right, cam.up, axis], aim), most = Math.max(...t.map(Math.abs)), on = v => Math.abs(v) > .3 * most;
+      const keys = [on(t[0]) && (t[0] < 0 ? 'ArrowLeft' : 'ArrowRight'), on(t[1]) && (t[1] < 0 ? 'ArrowDown' : 'ArrowUp'), on(t[2]) && (t[2] < 0 ? 'KeyS' : 'KeyW')].filter(Boolean);
+      const s = await stroke('right', keys, Math.max(60, Math.min(600, norm3(aim) / 5 * 1000)), {power: true, eatMs: 250}), said = await card('Right', 'depth') ?? '';
+      if (!s.p?.inserted) { reason = 'the tool left the field'; break; }
+      const went = dot3(sub3(s.p.position, from), along) - gone;
+      strokes.push([Date.now() - t0, Math.round(gone * 100) / 100, Math.round(went * 100) / 100, keys.join('+'), said]);
+      p = s.p;
+      if (went > .3) { stalls = 0; continue; }
+      if (++stalls > 6) { reason = 'stands still'; break; }
+      lower += /vein|artery|vessel|dura/i.test(said) ? -.5 : .5;
+    }
+    return {ok: !reason, reason, lengthMm: Math.round(mm * 100) / 100, doneMm: Math.round(dot3(sub3(p.position, from), along) * 100) / 100, lowerMm: lower, tip: p.position, ms: Date.now() - t0, strokes};
   };
   // ---- the places: chosen on the displayed surface about the centre this driver picked (off the planned line) ----
   report.camera = await camera();
