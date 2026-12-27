@@ -258,6 +258,7 @@ struct ImpactMetric {
     std::array<std::array<double,6>,6> metric{};
     std::array<double,6> increment{};    // rigid unknown in this solve
     bool projected = false;
+    bool yielding = false;               // bodySoftRevision 4: rows no stiffer than the body warrants
     // Surface samples of each cell represented by this projected patch.
     // The rigid sweep follows them only after the tissue step commits.
     std::vector<std::pair<std::int64_t,Vec3>> surface;
@@ -275,6 +276,7 @@ struct ContactRow {
     // Transient P3c anatomy rows. Both embeddings use the actual retained side of a split.
     int source = -1, opposite = -1;
     Vec3 otherRest{};
+    bool fixed = false;                  // bodySoftRevision 4: the body against bone or another region (no tissue of this one)
 };
 
 struct Reaction {
@@ -450,6 +452,10 @@ public:
 
     // --- loads and constraints ---
     void set_load(int region, const PointLoad& load);
+    // The loads of a free body that no row of the step carries (bodySoftRevision 4), by region: negative ids, archived with
+    // the others. The same loads again leave a resting region at rest.
+    void set_body_loads(std::uint32_t body, const std::vector<std::pair<int, PointLoad>>& loads);
+    std::vector<std::pair<int, PointLoad>> body_loads(std::uint32_t body) const;
     void set_hold(int region, const HoldSpring& hold);
     void set_dirichlet(int region, const DirichletRow& row);
     bool remove(int region, std::int64_t id);   // a load, hold or Dirichlet row

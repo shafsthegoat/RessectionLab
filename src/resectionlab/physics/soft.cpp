@@ -856,6 +856,43 @@ void Soft::set_load(int region, const PointLoad& load) {
     R.loads[load.id] = load;
 }
 
+namespace {
+constexpr std::int64_t BODY_LOADS = 1 << 16;   // ids -1 - body * BODY_LOADS - index
+}
+
+void Soft::set_body_loads(std::uint32_t body, const std::vector<std::pair<int, PointLoad>>& given) {
+    if (given.size() >= static_cast<std::size_t>(BODY_LOADS)) invalid("body loads");
+    const auto top = -1 - static_cast<std::int64_t>(body) * BODY_LOADS;
+    for (std::size_t r = 0; r < impl_->regions.size(); ++r) {
+        auto& R = impl_->regions[r];
+        std::map<std::int64_t, PointLoad> next;
+        for (std::size_t i = 0; i < given.size(); ++i) if (given[i].first == static_cast<int>(r)) {
+            auto load = given[i].second;
+            load.id = top - static_cast<std::int64_t>(i);
+            next[load.id] = load;
+        }
+        const auto from = R.loads.lower_bound(top - BODY_LOADS + 1), to = R.loads.upper_bound(top);
+        const auto at = [](Vec3 a, Vec3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+        if (std::equal(from, to, next.begin(), next.end(), [&](const auto& a, const auto& b) {
+                return a.first == b.first && at(a.second.rest, b.second.rest) && at(a.second.force, b.second.force);
+            })) continue;
+        R.atRest = false;
+        R.loads.erase(from, to);
+        R.loads.insert(next.begin(), next.end());
+    }
+}
+
+std::vector<std::pair<int, PointLoad>> Soft::body_loads(std::uint32_t body) const {
+    const auto top = -1 - static_cast<std::int64_t>(body) * BODY_LOADS;
+    std::vector<std::pair<int, PointLoad>> out;
+    for (std::size_t r = 0; r < impl_->regions.size(); ++r) {
+        const auto& loads = impl_->regions[r].loads;
+        for (auto it = loads.lower_bound(top - BODY_LOADS + 1); it != loads.upper_bound(top); ++it)
+            out.emplace_back(static_cast<int>(r), it->second);
+    }
+    return out;
+}
+
 void Soft::set_hold(int region, const HoldSpring& hold) {
     auto& R = region_at(impl_->regions, region);
     R.atRest = false;
@@ -999,8 +1036,10 @@ void Soft::after_hands(World& world, double dt) {
     const auto weighs = [&](const Impl::Region& R) {
         return weight && std::any_of(R.nodeWeightKg.begin(), R.nodeWeightKg.end(), [](double w) { return w != 0.; });
     };
+    // A region rests under the weight of a body asleep on it (negative ids: a changed load has woken it already).
+    const auto weights = [](const Impl::Region& R) { return R.loads.empty() || R.loads.rbegin()->first < 0; };
     const auto undisturbed = [&](const Impl::Region& R) {
-        return R.loads.empty() && R.holds.empty() && R.dirichlet.empty() &&
+        return weights(R) && R.holds.empty() && R.dirichlet.empty() &&
                (R.atRest && R.restHeld ? !R.rowsReplaced : impl_->rows_quiet(R));
     };
     const auto stays = [](const Impl::Region& R, std::pair<bool, bool> f) { return R.atRest && Impl::all_left(R) && (f.second || !f.first || R.restKept); };
@@ -1057,7 +1096,7 @@ void Soft::after_hands(World& world, double dt) {
         });
         // S5: a region resting under acting rows stays at rest while exactly those rows come back (a still tool on a
         // resting field): the step from the rest state under the same constraints returns it, as under its weight.
-        const bool unloaded = R.loads.empty() && R.holds.empty() && R.dirichlet.empty();
+        const bool unloaded = weights(R) && R.holds.empty() && R.dirichlet.empty();
         // S16: the partner's field at the coupled corners against the field the last solve used. A resting region
         // wakes when the partner moved there by more than the rest travel (REST_MM) or the coupled set changed.
         std::vector<Vec3> seen;

@@ -187,7 +187,9 @@
         }
         S.contactActive.assign(R.contacts.size(), 0);
         for (std::size_t r = 0; r < R.contacts.size(); ++r) {
-            S.contactEmb.push_back(witness(R, R.contacts[r].rest, R.contacts[r].source));
+            // A body's fixed support moves no tissue: any piece, no weight.
+            if (R.contacts[r].fixed) S.contactEmb.emplace_back().piece = 0;
+            else S.contactEmb.push_back(witness(R, R.contacts[r].rest, R.contacts[r].source));
             S.contactActive[r] = R.contacts[r].active && S.contactEmb.back().piece >= 0;
         }
         // Fixed dofs: Dirichlet rows, then components without any support (held where they are).
@@ -239,7 +241,7 @@
             if (e.piece >= 0) loaded[R.component[R.pieces[e.piece].nodes[0]]] = 1;
         for (std::size_t r = 0; r < R.contacts.size(); ++r) {
             const auto p = S.contactEmb[r].piece;
-            if (p < 0) continue;
+            if (p < 0 || R.contacts[r].fixed) continue;
             const auto c = R.component[R.pieces[p].nodes[0]];
             anchored[c] = 1;
             if (!supported[c] && !loaded[c]) freeRows[c].push_back(r);
@@ -307,6 +309,7 @@
         constexpr double rotationTolerance = 1e-3;
         bool frictionApplied = false;
         const bool impact = std::any_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return bool(c.impact);});
+        const bool yielding = impact && std::all_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return !c.impact || c.impact->yielding;});
         std::vector<double> bodyShift;
         const int maxCorrections = ogden ? std::max(12, params.contactRounds) : 12;
         std::vector<hex8::StressField> memory, stress;
@@ -419,7 +422,7 @@
             // Failure 7: an elastic sheet (the dura) pressed on static anatomy flips hundreds of its thousand rows in
             // each of up to thirty rounds. Its first rounds are cheap: each asks whether its set still holds whenever its
             // residual has fallen thirtyfold. They come on top of the rounds that are solved to the tolerance.
-            const bool sheet = keeps_state(R, params) && R.ratios.empty() && !ogden && !impact && !useDual;
+            const bool sheet = keeps_state(R, params) && R.ratios.empty() && !ogden && (!impact || yielding) && !useDual;
             constexpr int CHEAP_ROUNDS = 24;
             constexpr double FALLING = .03;
             const int rounds = std::max(1, params.contactRounds) + (sheet ? CHEAP_ROUNDS : 0);
@@ -644,7 +647,8 @@
                         if (commit) rep.factor.violation=std::max(rep.factor.violation,
                             S.contactActive[c] ? gap : -gap);
                         if (want != static_cast<bool>(S.contactActive[c])) {
-                            const bool flicker = tolerant && c >= R.firstAnatomyRow && std::fabs(gap) <= FLICKER_MM;
+                            const bool flicker = tolerant && (c >= R.firstAnatomyRow || (row.impact && row.impact->yielding)) &&
+                                                 std::fabs(gap) <= FLICKER_MM;
                             if (!commit) {
                                 if (flicker) continue;
                                 return true;
@@ -798,7 +802,7 @@
                         continue;
                     }
                 }
-                if (guarded && impact) {
+                if (guarded && impact && !yielding) {
                     // A changed normal set invalidates its old Coulomb disk.
                     // Re-evaluate the tangential loads to the solve tolerance
                     // and never keep a load on a released row.
@@ -1010,7 +1014,7 @@
         if (guarded || sweep) {
             if (!rep.converged) return;
             if (sweep && !free_rows(R,*sweep,dt,gravity,&x)) { rep.converged = false; return; }
-            for (const auto& piece : R.pieces) {
+            if (sweep || !yielding) for (const auto& piece : R.pieces) {
                 double u[24];
                 gather(R,piece,x,u);
                 for (const auto& grad : R.ref.gauss) {
