@@ -385,6 +385,45 @@ def test_ten_resets_restore_the_kept_scene_and_settled_baseline_without_a_rebuil
     thread2.join(30)
 
 
+def test_the_seal_switch_makes_its_own_start_and_a_world_that_declares_it_continues(thermal, monkeypatch):
+    """RESECTIONLAB_NATIVE_SEAL: the kept start is rebuilt when the switch changes and kept while it does not; a world with both
+    sealing laws goes on in the next episode of its practice from its own archive (fluid version 6)."""
+    from test_physics_fluid import MATERIAL
+    monkeypatch.setattr(physics_world, 'material_input', lambda *_, **__: dict(MATERIAL))   # this start has no removal field
+    open_session, child = thermal
+    session, identity = open_session('s')
+    reply = child(session, steppingRevision=3, worldClockHz=40, retainBaseline=True)
+    seen = {}
+
+    def episode(name, switch):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_SEAL', switch)
+        runner, thread, events, _ = run_native(session, identity, reply, episode=name)
+        started = next(e for e in events if e['kind'] == 'started')
+        frame = runner._runner.frame()
+        runner.post('stopEpisode')
+        thread.join(30)
+        return started, session.native_sandbox_starts[identity]['scene'].digest, runner._runner.baseline(), frame
+
+    for n, switch in enumerate(('1', '2', '2', '1')):
+        if n:
+            reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
+                            expectedEpisodeId=reply['branchId'], practiceHistory='selected')
+        started, digest, baseline, _ = episode(f'native-{n}', switch)
+        assert started['keptStart'] is (n == 2) and started['continuesWorld'] is False, n
+        assert seen.setdefault(switch, (digest, baseline)) == (digest, baseline), n
+    assert seen['1'][0] != seen['2'][0]
+    reply = request(session, 'surgicalRehearsal', caseHash=identity, command='resetPractice',
+                    expectedEpisodeId=reply['branchId'], practiceHistory='selected')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_SEAL', '2')
+    runner, thread, events, _ = run_native(session, identity, reply, episode='native-first')
+    runner.post('setGoal', goal={'kind': 'place', 'slot': 'right', 'pose': pose(11., 10., -5.)})
+    wait_for(lambda: runner._runner.frame()['hands'][1]['position'][0] == 11.)
+    runner.post('stopEpisode')
+    thread.join(30)
+    started, _, _, frame = episode('native-next', '2')
+    assert started['continuesWorld'] is True and frame['hands'][1]['position'][0] == 11.
+
+
 def test_pause_freezes_simulated_time_refuses_goals_and_resume_owes_no_catch_up(thermal):
     open_session, child = thermal
     session, identity = open_session('s')

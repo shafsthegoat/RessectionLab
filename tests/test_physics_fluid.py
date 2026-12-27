@@ -1181,6 +1181,24 @@ def test_a_restore_carries_the_lost_power_the_archive_reported():
             reader.restore(archive)
 
 
+def test_the_seal_switch_takes_one_or_two_and_refuses_a_typo(monkeypatch):
+    from types import SimpleNamespace
+    engine = SimpleNamespace(state={}, scene=SimpleNamespace(properties={}, affine=np.eye(4), regions=[]))
+    declared = {}
+    for value in (None, '1', '2'):
+        monkeypatch.delenv('RESECTIONLAB_NATIVE_SEAL', raising=False)
+        if value:
+            monkeypatch.setenv('RESECTIONLAB_NATIVE_SEAL', value)
+        declared[value] = physics_world.fluid_input(engine)
+    assert declared[None] == declared['1'] and not set(SEAL) & set(declared['1']['numbers'])
+    assert {**declared['1']['numbers'], **SEAL} == declared['2']['numbers']
+    assert set(SEAL) <= set(json.loads(declared['2']['provenanceJson']))
+    for value in ('', '3', 'on', '2 '):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_SEAL', value)
+        with pytest.raises(ValueError, match='RESECTIONLAB_NATIVE_SEAL must be 1 or 2'):
+            physics_world.fluid_input(engine)
+
+
 def test_electrodes_resting_on_the_surface_deliver_heat_and_a_wet_field_takes_its_share():
     """electrodeRevision 1. Tips laid on the surface: nothing under revision 0, the declared 2 W in the tissue under 1. Under
     saline the two shares add up to the declared power and no cell passes 100 C. One tip in the air, or the tips touching,

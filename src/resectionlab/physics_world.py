@@ -1029,7 +1029,10 @@ def fluid_input(engine):
     scene = engine.scene
     numbers = {key: float(value) for key, (value, _) in FLUID_PARAMETERS.items()}
     provenance = {key: text for key, (_, text) in FLUID_PARAMETERS.items()}
-    if os.environ.get('RESECTIONLAB_NATIVE_SEAL') == '2':
+    seal = os.environ.get('RESECTIONLAB_NATIVE_SEAL', '1')
+    if seal not in {'1', '2'}:
+        raise ValueError('RESECTIONLAB_NATIVE_SEAL must be 1 or 2')
+    if seal == '2':
         numbers.update({key: value for key, (value, _) in SEAL_REVISIONS.items()})
         provenance.update({key: text for key, (_, text) in SEAL_REVISIONS.items()})
     profile = scene.properties.get('vesselBleedingV1') or {}
