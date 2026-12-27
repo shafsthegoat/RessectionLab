@@ -489,6 +489,21 @@ The friction, clamp and tolerance are research assumptions. There is no measured
 Run `python -m pytest tests/test_physics_bone.py -k opposed_cups` with the native build. The 2 mm coupon seats
 two 0.54 mm tips at 3.08 mm, misses when off centre and keeps its opening after restore.
 
+**A loaded cup on one side (opt-in).** `RESECTIONLAB_NATIVE_CUP_SEAT=3` records `cupSeatRevision=3`.
+The first round tip to meet a free piece arrests closure. If its load is within the friction cone,
+the remaining stroke can press the piece from that side. The substep impulse is limited by the
+grip force and the effective mass at the contact point, including rotation. The opposite impulse
+loads the hand. Both cups still need opposed contact to retain the piece. There is no snap to an edge
+and no purchase by vertical pressure on a flat top. The drive speed bound uses the hand's maximum
+steering speed as an assumption. The tip model, clamp load and contact tolerance need independent
+validation. A blocked purchase can still move the piece without capturing it.
+
+The `lower_cup` and `dissector_levers` tests in [test_physics_bone.py](../../tests/test_physics_bone.py)
+use an exposed edge on a 4 mm plate. The dissector raises one side through contact below the lip.
+For pickup, approach horizontally with one cup under the plate and one above it. The lower cup can
+raise the plate against the other cup as the jaws close. The bed can block motion in the other direction.
+These tests start with room under the edge. They do not establish access through an arbitrary kerf.
+
 **Opening and pickup checks.** Run `python -m pytest -s tests/test_physics_bone.py -k "tray_opens or router_foot or guard_enters"`.
 The [plate test](../../tests/test_physics_bone.py) starts with a 4 mm solid table and 2 mm clearance underneath.
 It drills two shallow seats 6 mm apart, drills four through holes and joins them with the long router, post trailing.
