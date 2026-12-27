@@ -15,6 +15,7 @@ import os
 import re
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -710,6 +711,25 @@ def test_a_free_body_is_published_with_its_cells_and_its_place_is_published_empt
     publish(5)
     assert not len(fields.rows[stream.BODY_CELLS][0]) and not set(island) & set(fields.rows[stream.WALL][0].tolist())
     assert not len(fields.rows[stream.WALL][0])
+
+
+def test_the_page_is_told_the_densities_that_place_a_body():
+    """The pose of a body is of its centre of mass, so the page needs the densities as well as the cells."""
+    labels = np.zeros((24, 24, 24), np.uint16)
+    labels[:12, :, 11:14], labels[12:, :, 11:14] = 2, 4
+    densities = {2: 1000., 4: 2000.}
+    scene = native.Scene(labels, np.eye(4), [{'id': i, 'material': 'bone', 'densityKgPerM3': rho} for i, rho in densities.items()],
+                         [], MATERIAL, None, [0., 0., -G])
+    assert dict(physics_episode._native_world_display(SimpleNamespace(state={}), scene)['labelDensitiesV1']) == densities
+    world = native.World(scene)
+    world.tick()
+    ring(world)
+    world.tick()
+    (d,) = _detached(world)
+    cells = np.array([(i, j, k) for i in range(9, 16) for j in range(9, 16) for k in range(11, 14)])
+    weight = np.where(cells[:, 0] < 12, 1000., 2000.)
+    centre = weight @ cells / weight.sum()
+    assert np.allclose(world.rigid.state(d['body'])['position'], centre, atol=1e-9) and abs(centre[0] - 12.) > .5
 
 
 def test_a_bridged_island_stays_until_the_bridge_is_cleared():

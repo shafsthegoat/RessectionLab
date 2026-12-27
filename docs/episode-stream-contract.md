@@ -258,7 +258,8 @@ X1 carries two additional accounting records through the same keyed buffers:
 `fluidLedgerV1` (id 14, F64 × 12, key 0 as above) and `injuryV1` (id 15, U32 × 2, source cell →
 cause bits, vessel cut 0/1). These are available to the view without a drawing of their own. A native
 `started` adds `nativeWorld` (`schema: resectionlab.native-world-display.v1`, the world's one `gravityRasUnit` or
-null without a posture, and the carried `fields`). The desktop derives from these rows the records it already
+null without a posture, the carried `fields`, and `labelDensitiesV1`: [label, kg/m³] of every label the engine can weigh). A
+unit in which a `bodyCellsV1` id has no `rigidBodies` row is incomplete and is refused whole. The desktop derives from these rows the records it already
 draws: `fluidBodiesV2` (level liquid, revision-4 container) and `vesselBleedingV1` (wound emitters at the wound's
 current position); see the [viewer contract](../desktop/src/viewer/docs/03-native-world-liquid-wounds-bodies-and-deforming.md#native-world-liquid-wounds-bodies-and-deforming-sheets-unit-d2).
 

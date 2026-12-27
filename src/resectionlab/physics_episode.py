@@ -517,6 +517,8 @@ def _native_world_display(engine, scene):
     return {'schema': 'resectionlab.native-world-display.v1',
             **({'apertureParameters': aperture} if aperture else {}),
             'assembliesV1': [scene.tool_shape(t['id']) for t in instruments],
+            'labelDensitiesV1': [[row['label'], row['properties']['densityKgPerM3']] for row in scene.label_table
+                                 if 'densityKgPerM3' in row['properties']],
             'gravityRasUnit': None if not norm else (gravity / norm).tolist(),
             'fields': [stream.TYPED[f][0] for f in (stream.FLUID_SPECIES, stream.WOUNDS, stream.COAGULATION,
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,

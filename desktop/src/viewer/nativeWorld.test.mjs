@@ -128,10 +128,13 @@ test('native bodies: rest centre, and every rest point is moved exactly by the p
   assert.deepEqual([...bodies.keys()].sort(), [7, 9]);
   assert.deepEqual([...body.cells], cells);
   assert.deepEqual([...body.masks], [F, F, mask[0] >>> 0, mask[1] >>> 0, F, F]);
-  const c0 = nativeRestCentre(body, shape, affine);
+  const rest = nativeRestCentre(body, shape), c0 = affine.slice(0, 3).map(r => r[0] * rest[0] + r[1] * rest[1] + r[2] * rest[2] + r[3]);
   // Full cells at (3,3,3) and (4,3,3) (64 samples each), the cut cell's 32 samples centred at (3,3,3.75).
   const expected = [(3 * 64 + 4 * 64 + 3 * 32) / 160, 3, (3 * 64 + 3 * 64 + 3.75 * 32) / 160];
   c0.forEach((x, i) => assert.ok(Math.abs(x - expected[i]) < 1e-12));
+  // Twice the density in the cell at (4,3,3): its samples count twice.
+  const heavy = nativeRestCentre(body, shape, cell => cell === cells[2] ? 2000 : 1000);
+  [(3 * 64 + 2 * 4 * 64 + 3 * 32) / 224, 3, (3 * 64 + 2 * 3 * 64 + 3.75 * 32) / 224].forEach((x, i) => assert.ok(Math.abs(heavy[i] - x) < 1e-12));
   // A pose rotated 90 degrees about z and dropped 49.03325 mm: the rest centre lands on the published centre, and a
   // rest point d away from it lands at p + R d.
   const s = Math.SQRT1_2, row = new Float64Array(13);

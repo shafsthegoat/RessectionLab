@@ -9,12 +9,14 @@
  * The surface has two kinds of face, as the head's cuts and the cavity wall have. Where the body ends at a cut it
  * follows the retained sub-samples (0.25 mm). Where the tissue itself ends, or the piece parted from its bed along
  * whole cells, the 1 mm labels are smoothed as `cavityTissue.ts` smooths them. The drawn body has the engine's volume
- * (through the level) and the engine's centre (through a shift), so that no body, however small, is lost to the
- * smoothing or drawn beside the place where the engine has it. */
+ * (through the level, then an even offset of its surface) and the engine's centre (through a shift), so that no body,
+ * however small, is lost to the smoothing or drawn beside the place where the engine has it.
+ *
+ * Its colour is that of the samples it holds. The tissue it was cut from has no part in it. */
 import * as THREE from 'three';
 import type {NativeRows} from '../surgical-episode';
 import type {CutFaceKind} from './sourceCutFace.ts';
-import {TISSUE_SIGMA_CELLS} from './cavityTissue.ts';
+import {TISSUE_CLASSES, TISSUE_PROBE_CELLS, TISSUE_SIGMA_CELLS, writeTissue, type WallTissue} from './cavityTissue.ts';
 import {gaussianBlur, surfaceNets} from './liquidBody.ts';
 import {bodyMatrix, nativeBodyCells, nativeBodyPoses, nativeRestCentre, type BodyCells, type Vec3} from './nativeWorld.ts';
 
@@ -28,6 +30,10 @@ export interface BodySource {
   /** Exterior direction at the craniotomy (voxel units). */
   outward: readonly number[];
   kindOf(label: number): BodyKind | undefined;
+  /** Class of a brain, tumour or vessel label (`wallTissueOf`). */
+  tissueOf(label: number): WallTissue | null;
+  /** The engine's density of a label (`labelDensitiesV1`), any unit. */
+  densityOf?(label: number): number;
   /** Whether a source cell outside the body still holds all its material: the bed of a piece that parted from it. */
   whole?(cell: number): boolean;
 }
@@ -38,6 +44,8 @@ export interface BodySurface {
   sheet: Uint32Array; wall: Uint32Array;
   /** Per vertex, mm below the tissue's outer surface and the tissue's thickness there (`cutFaceFinish`). */
   depth: Float32Array; total: Float32Array;
+  /** Of brain, per vertex: the tissues of the body's own samples there (`wallTissueAttributes`). */
+  tint?: Float32Array; tissue?: Float32Array;
   /** Sub-samples the engine holds, and the drawn volume in the same unit. */
   samples: number; volume: number;
   /** Centre of the drawn volume, rest voxel coordinates. */
@@ -47,6 +55,12 @@ export interface BodySurface {
 const N = 4, PAD = 2, BLUR = Math.ceil(3 * TISSUE_SIGMA_CELLS), REACH = 4;
 /** How far (class fraction) a vertex must be inside its tissue to be on a cut face: about 0.3 mm. */
 const CUT_INSIDE = .15;
+/** Sub-samples a cell of the body holds, from its mask. */
+const bitsOf = (masks: Uint32Array, at: number) => {
+  let n = 0;
+  for (let w = 0; w < 2; w++) for (let v = masks[2 * at + w]; v; v &= v - 1) n++;
+  return n;
+};
 
 /** Linear interpolation from cell centres to the four sub-sample centres of each cell but the outer `BLUR`. */
 function refine(field: Float32Array, size: number[]) {
@@ -86,14 +100,14 @@ export function bodySurface(body: BodyCells, source: BodySource): BodySurface {
     row.set(c, i);
     ijk(c).forEach((v, a) => { lo[a] = Math.min(lo[a], v); hi[a] = Math.max(hi[a], v); });
     const kind = source.kindOf(owner[c]);
-    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+    kinds.set(kind, (kinds.get(kind) ?? 0) + bitsOf(masks, i));
   });
   const kind = kindOfBody(kinds), low = lo.map(v => v - PAD), dims = hi.map((v, a) => v + PAD + 1 - low[a]);
   const cellAt = (x: number, y: number, z: number) => x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz ? -1 : (x * ny + y) * nz + z;
   const member = (c: number) => c >= 0 && (row.has(c) || source.kindOf(owner[c]) === kind);
 
   // The tissue on the cell grid, with and without the bed the piece parted from.
-  const wide = dims.map(d => d + 2 * BLUR), tissue = new Float32Array(wide[0] * wide[1] * wide[2]);
+  const wide = dims.map(d => d + 2 * BLUR), tissueSize = wide[0] * wide[1] * wide[2], tissue = new Float32Array(tissueSize);
   let own = tissue;
   for (let x = 0, w = 0; x < wide[0]; x++) for (let y = 0; y < wide[1]; y++) for (let z = 0; z < wide[2]; z++, w++) {
     const c = cellAt(low[0] - BLUR + x, low[1] - BLUR + y, low[2] - BLUR + z);
@@ -139,32 +153,63 @@ export function bodySurface(body: BodyCells, source: BodySource): BodySurface {
   for (let i = 0; i < held.length; i++) held[i] = Math.min(held[i], edge[i]);
   const level = levelOf(held, samples), mesh = surfaceNets({field: held, size, origin: [0, 0, 0]}, level, true);
 
-  // A body of a few sub-samples cannot be resolved by the level alone: scale it about its centre.
-  const count = mesh.pos.length / 3, centre = [0, 0, 0];
-  for (let i = 0; i < mesh.pos.length; i++) centre[i % 3] += mesh.pos[i] / count;
-  const scale = mesh.volume > 0 && Math.abs(mesh.volume - samples) > .05 * samples ? Math.cbrt(samples / mesh.volume) : 1;
-  const positions = new Float32Array(mesh.pos.length), normals = mesh.normals!;
-  for (let i = 0; i < positions.length; i++) positions[i] = low[i % 3] - .5 + (centre[i % 3] + scale * (mesh.pos[i] - centre[i % 3]) + .5) / N;
+  // The level gives the volume within a few percent. The rest is an even offset of the surface, below a quarter of a
+  // sub-sample a step. A body of a few sub-samples cannot be resolved so: what remains there scales it about its centre.
+  const p = mesh.pos, normals = mesh.normals!, count = p.length / 3;
+  let now = enclosed(p, mesh.tri);
+  for (let round = 0; round < 6 && Math.abs(now.volume - samples) > 1e-6 * samples; round++) {
+    const step = Math.max(-.25, Math.min(.25, (samples - now.volume) / now.area));
+    for (let i = 0; i < p.length; i++) p[i] += step * normals[i];
+    now = enclosed(p, mesh.tri);
+  }
+  const scale = now.volume > 0 ? Math.cbrt(samples / now.volume) : 1;
   // Smoothed, a cell on a corner of a thin sheet lies up to 0.7 mm from its own middle.
-  const drawn = centroidOf(positions, mesh.tri, low), shift = drawn.map((v, a) => low[a] - .5 + (middle[a] / samples + .5) / N - v);
-  for (let i = 0; i < positions.length; i++) positions[i] += shift[i % 3];
-  const surface = {positions, normals, samples, volume: mesh.volume * scale ** 3, centroid: drawn.map((v, a) => v + shift[a]) as Vec3};
+  const mean = middle.map((v, a) => low[a] - .5 + (v / samples + .5) / N), positions = new Float32Array(p.length);
+  for (let i = 0; i < p.length; i++) positions[i] = mean[i % 3] + scale * (p[i] - now.centre[i % 3]) / N;
+  const drawn = enclosed(positions, mesh.tri, mean), surface = {positions, normals, samples, volume: drawn.volume * N ** 3, centroid: drawn.centre};
 
-  // Which faces are cuts, and how deep in the tissue each vertex is.
-  const depth = new Float32Array(count), total = new Float32Array(count);
-  if (kind === 'brain') return {...surface, sheet: new Uint32Array(), wall: Uint32Array.from(mesh.tri), depth, total};
-  const share = (x: number, y: number, z: number) => {
+  /** Linear interpolation on the padded cell grid. `beyond` gives the cells outside it. */
+  function sampleAt(field: Float32Array, x: number, y: number, z: number, beyond = (_x: number, _y: number, _z: number) => 0) {
     const i = Math.floor(x), j = Math.floor(y), k = Math.floor(z), fx = x - i, fy = y - j, fz = z - k;
     let sum = 0;
     for (let c = 0; c < 8; c++) {
       const a = i + (c >> 2), b = j + (c >> 1 & 1), d = k + (c & 1);
       const p = a - low[0] + BLUR, q = b - low[1] + BLUR, r = d - low[2] + BLUR;
-      const value = p >= 0 && q >= 0 && r >= 0 && p < wide[0] && q < wide[1] && r < wide[2]
-        ? tissue[(p * wide[1] + q) * wide[2] + r] : member(cellAt(a, b, d)) ? 1 : 0;
+      const value = p >= 0 && q >= 0 && r >= 0 && p < wide[0] && q < wide[1] && r < wide[2] ? field[(p * wide[1] + q) * wide[2] + r] : beyond(a, b, d);
       sum += (c >> 2 ? fx : 1 - fx) * (c >> 1 & 1 ? fy : 1 - fy) * (c & 1 ? fz : 1 - fz) * value;
     }
     return sum;
-  };
+  }
+  const share = (x: number, y: number, z: number) => sampleAt(tissue, x, y, z, (a, b, d) => member(cellAt(a, b, d)) ? 1 : 0);
+
+  // Which faces are cuts, and how deep in the tissue each vertex is.
+  const depth = new Float32Array(count), total = new Float32Array(count);
+  if (kind === 'brain') return {...surface, sheet: new Uint32Array(), wall: Uint32Array.from(mesh.tri), depth, total, ...ownTissue()};
+  /** The classes of the retained samples about each vertex, smoothed and read just inside the surface as on the cut
+   * wall, and normalised among themselves. */
+  function ownTissue() {
+    const fields = new Map<number, Float32Array>();
+    cells.forEach((c, i) => {
+      const tissue = source.tissueOf(owner[c]), [x, y, z] = ijk(c).map((v, a) => v - low[a] + BLUR);
+      if (!tissue) return;
+      const at = TISSUE_CLASSES.indexOf(tissue);
+      if (!fields.has(at)) fields.set(at, new Float32Array(tissueSize));
+      fields.get(at)![(x * wide[1] + y) * wide[2] + z] = bitsOf(masks, i) / 64;
+    });
+    const tint = new Float32Array(3 * count), tissue = new Float32Array(4 * count), weights = new Float32Array(TISSUE_CLASSES.length);
+    if (!fields.size) fields.set(TISSUE_CLASSES.indexOf('grey'), new Float32Array(0));
+    if (fields.size > 1) for (const field of fields.values()) gaussianBlur(field, wide, TISSUE_SIGMA_CELLS);
+    for (let v = 0; v < count; v++) {
+      if (fields.size > 1) {
+        const at = [0, 1, 2].map(a => positions[3 * v + a] - TISSUE_PROBE_CELLS * normals[3 * v + a]);
+        let sum = 0;
+        for (const [c, field] of fields) sum += weights[c] = sampleAt(field, at[0], at[1], at[2]);
+        for (const c of fields.keys()) weights[c] /= sum;
+      } else for (const c of fields.keys()) weights[c] = 1;
+      writeTissue(weights, v, tint, tissue);
+    }
+    return {tint, tissue};
+  }
   const spacing = Math.hypot(...source.affine.slice(0, 3).map(r => r[0])) || 1, length = Math.hypot(...outward) || 1, away = outward.map(v => v / length);
   // Distance (cells) from a vertex to where the tissue ends along `away` or against it.
   const run = (v: number, sign: number) => {
@@ -193,20 +238,24 @@ export function bodySurface(body: BodyCells, source: BodySource): BodySurface {
   return {...surface, sheet: Uint32Array.from(sheet), wall: Uint32Array.from(wall), depth, total};
 }
 
-/** Centre of the volume a closed surface encloses (`near`: a point beside it, for precision). */
-function centroidOf(p: Float32Array, triangles: readonly number[], near: readonly number[]): Vec3 {
+/** Volume, area and centre of what a closed surface encloses (`near`: a point beside it, for precision). */
+function enclosed(p: ArrayLike<number>, triangles: readonly number[], near: readonly number[] = [p[0], p[1], p[2]]) {
   const sum = [0, 0, 0];
-  let volume = 0;
+  let volume = 0, area = 0;
   for (let t = 0; t < triangles.length; t += 3) {
-    const [a, b, c] = [0, 1, 2].map(k => near.map((o, r) => p[3 * triangles[t + k] + r] - o));
-    const six = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
-    volume += six;
-    for (let r = 0; r < 3; r++) sum[r] += six * (a[r] + b[r] + c[r]) / 4;
+    const i = 3 * triangles[t], j = 3 * triangles[t + 1], k = 3 * triangles[t + 2];
+    const ax = p[i] - near[0], ay = p[i + 1] - near[1], az = p[i + 2] - near[2], bx = p[j] - near[0], by = p[j + 1] - near[1], bz = p[j + 2] - near[2];
+    const cx = p[k] - near[0], cy = p[k + 1] - near[1], cz = p[k + 2] - near[2];
+    const six = ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
+    const ux = bx - ax, uy = by - ay, uz = bz - az, vx = cx - ax, vy = cy - ay, vz = cz - az;
+    volume += six / 6;
+    area += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+    sum[0] += six * (ax + bx + cx); sum[1] += six * (ay + by + cy); sum[2] += six * (az + bz + cz);
   }
-  return near.map((o, r) => o + sum[r] / volume) as Vec3;
+  return {volume, area, centre: near.map((o, r) => o + sum[r] / (24 * volume)) as Vec3};
 }
 
-/** The tissue most of a body's cells are of: the engine frees one bond group at a time. */
+/** The tissue most of a body's samples are of: the engine frees one bond group at a time. */
 function kindOfBody(kinds: ReadonlyMap<BodyKind | undefined, number>): BodyKind {
   let best: BodyKind = 'brain', most = 0;
   for (const [kind, count] of kinds) if (kind && count > most) { best = kind; most = count; }
@@ -216,11 +265,13 @@ function kindOfBody(kinds: ReadonlyMap<BodyKind | undefined, number>): BodyKind 
 export interface FreeBody extends BodyCells {
   id: number;
   kind: BodyKind;
-  /** The label most of its cells carry. */
-  label: number;
+  /** The labels of its samples, the one most of them carry first. */
+  labels: number[];
   /** Rest centre of mass, RAS mm. */
   centre: Vec3;
-  /** The point of its drawn surface farthest from the centre: voxel at rest, and its RAS mm from the drawn volume's centre at rest. */
+  /** Where the drawn volume has that centre, voxel at rest: its own centre, moved by what the densities move it. */
+  mass: Vec3;
+  /** The point of its drawn surface farthest from `mass`: voxel at rest, and its RAS mm from there. */
   end: {at: Vec3; arm: Vec3};
   surface: BodySurface;
   meshes: THREE.Mesh[];
@@ -231,7 +282,7 @@ const same = (a: ArrayLike<number>, b: ArrayLike<number>) => {
   return true;
 };
 
-function farthest({positions, centroid}: BodySurface, affine: readonly (readonly number[])[]) {
+function farthest({positions}: BodySurface, centroid: Vec3, affine: readonly (readonly number[])[]) {
   const at: Vec3 = [...centroid], arm: Vec3 = [0, 0, 0];
   for (let i = 0, reach = 0; i < positions.length; i += 3) {
     const [x, y, z] = affine.slice(0, 3).map(r => r[0] * (positions[i] - centroid[0]) + r[1] * (positions[i + 1] - centroid[1]) + r[2] * (positions[i + 2] - centroid[2]));
@@ -249,12 +300,12 @@ export class FreeBodies {
   /** Of the last change of the bodies' cells: bodies built, and the time it took. */
   stats = {built: 0, buildMs: 0};
   /** Where each body is drawn (RAS mm, through its mesh's own matrix), for checks against the engine's pose: `at` the
-   * centre of its drawn volume, `end` its farthest drawn point, which lay `arm` from that centre at rest. */
+   * drawn volume's centre of mass, `end` its farthest drawn point, which lay `arm` from that centre at rest. */
   placed() {
     const round = (v: number[]) => v.map(x => Math.round(x * 1e4) / 1e4);
-    return [...this.drawn.values()].map(({id, kind, cells, surface, end, meshes}) => {
+    return [...this.drawn.values()].map(({id, kind, cells, surface, mass, end, meshes}) => {
       const now = (v: Vec3) => round(new THREE.Vector3(...v).applyMatrix4(meshes[0].matrix).toArray());
-      return {id, kind, cells: cells.length, samples: surface.samples, drawn: Math.round(surface.volume), at: now(surface.centroid), end: now(end.at), arm: round(end.arm)};
+      return {id, kind, cells: cells.length, samples: surface.samples, drawn: Math.round(surface.volume), at: now(mass), end: now(end.at), arm: round(end.arm)};
     });
   }
   /** `source` is asked for only when a body has to be built. `make` returns its meshes in rest voxel coordinates,
@@ -264,6 +315,7 @@ export class FreeBodies {
     const rows = view.bodyCellsV1?.keys.length ? view.bodyCellsV1 : undefined;
     if (rows === this.rows && (view.rigidBodies === this.poses || !rows)) return;
     const poses = nativeBodyPoses(view.rigidBodies);
+    if (rows) for (let i = 0; i < rows.keys.length; i++) if (!poses.has(rows.rows[3 * i])) throw Error(`free body ${rows.rows[3 * i]} came without its pose`);
     if (rows !== this.rows) {
       const started = performance.now(), bodies = nativeBodyCells(rows);
       for (const [id, body] of this.drawn) if (!bodies.has(id)) { this.drawn.delete(id); drop(body); }
@@ -272,12 +324,14 @@ export class FreeBodies {
         const old = this.drawn.get(id);
         if (old && same(old.cells, body.cells) && same(old.masks, body.masks)) continue;
         from ??= source();
-        const labels = new Map<number, number>(), kinds = new Map<BodyKind | undefined, number>();
-        for (const c of body.cells) labels.set(from.owner[c], (labels.get(from.owner[c]) ?? 0) + 1);
-        for (const [label, count] of labels) kinds.set(from.kindOf(label), (kinds.get(from.kindOf(label)) ?? 0) + count);
-        const surface = bodySurface(body, from);
-        const next = {...body, id, kind: kindOfBody(kinds), label: [...labels].sort((a, b) => b[1] - a[1])[0][0],
-          centre: nativeRestCentre(body, from.shape, affine), surface, end: farthest(surface, affine)};
+        const held = new Map<number, number>(), kinds = new Map<BodyKind | undefined, number>(), {owner, shape} = from;
+        body.cells.forEach((c, i) => held.set(owner[c], (held.get(owner[c]) ?? 0) + bitsOf(body.masks, i)));
+        for (const [label, count] of held) kinds.set(from.kindOf(label), (kinds.get(from.kindOf(label)) ?? 0) + count);
+        const surface = bodySurface(body, from), densityOf = from.densityOf;
+        const mean = nativeRestCentre(body, shape), balance = densityOf ? nativeRestCentre(body, shape, c => densityOf(owner[c])) : mean;
+        const mass = surface.centroid.map((v, a) => v + balance[a] - mean[a]) as Vec3;
+        const next = {...body, id, kind: kindOfBody(kinds), labels: [...held].sort((a, b) => b[1] - a[1]).map(([label]) => label),
+          centre: affine.slice(0, 3).map(r => r[0] * balance[0] + r[1] * balance[1] + r[2] * balance[2] + r[3]) as Vec3, mass, surface, end: farthest(surface, mass, affine)};
         if (old) drop(old);
         this.drawn.set(id, {...next, meshes: make(next)});
         built++;
@@ -287,10 +341,8 @@ export class FreeBodies {
     this.rows = rows; this.poses = view.rigidBodies;
     const frame = new THREE.Matrix4().set(...affine.flat() as Parameters<THREE.Matrix4['set']>);
     for (const body of this.drawn.values()) {
-      const pose = poses.get(body.id);
-      // The engine publishes a free body's cells and its pose in one tick. One without a pose has no known place.
-      if (!pose) console.error(`free body ${body.id}: no pose`);
-      else for (const mesh of body.meshes) {
+      const pose = poses.get(body.id)!;
+      for (const mesh of body.meshes) {
         mesh.matrix.fromArray(bodyMatrix(pose, body.centre)).multiply(frame);
         mesh.matrixWorldNeedsUpdate = true;
       }

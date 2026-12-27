@@ -15,7 +15,7 @@
 //   tick that consumed it; display frame rate and physical tick rate apart; inputs never consumed; stale geometry
 //   (frames drawn while a received FIELD message newer than the drawn geometry waited).
 import {announceHandInput,endsInspectionCommand} from './viewer/inspectionExit.ts';
-import {applyRecord, decodePose, parseRecord, FIELD_MATERIAL_WALL, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
+import {applyRecord, decodePose, parseRecord, FIELD_BODY_CELLS, FIELD_MATERIAL_WALL, FIELD_RIGID_BODIES, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
 import type {SurgicalTool} from './surgical-types';
 import {nativeBandEdits,type MaterialBoundaryRow,type MaterialBoundaryView} from './viewer/materialBoundarySurface.ts';
@@ -154,6 +154,12 @@ export class EpisodeFieldConsumer {
       if(after&&after!==current&&rec.field===FIELD_MATERIAL_WALL&&rec.op===RECORD_KEYED)wallRecords.set(after,rec);
       if(after)buffers.set(rec.field,after);else buffers.delete(rec.field);
       measureEpisodeField('record-merge',started,{revision:message.revision,family:rec.field,rows:after?.rows});
+    }
+    const bodies=buffers.get(FIELD_BODY_CELLS),poses=buffers.get(FIELD_RIGID_BODIES);
+    if(bodies&&(bodies!==this.buffers.get(FIELD_BODY_CELLS)||poses!==this.buffers.get(FIELD_RIGID_BODIES))){
+      // A free body's cells, the hole they left and its pose are one state. Without the pose none of it is taken.
+      const posed=new Set(poses?.keys?.subarray(0,poses.rows));
+      for(let i=0;i<bodies.rows;i++)if(!posed.has(bodies.data[3*i]))return fail(`free body ${bodies.data[3*i]} without a pose`);
     }
     const changed=[...new Set([...buffers.keys(),...this.buffers.keys()])].filter(field=>buffers.get(field)!==this.buffers.get(field));
     const cortex=message.cortex?{revision:message.cortex.revision,fields:{...held.cortex?.fields,...message.cortex.fields}}:held.cortex;

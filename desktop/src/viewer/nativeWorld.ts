@@ -240,16 +240,16 @@ export function nativeBodyCells(rows:NativeRows|undefined){
   }
   return out;
 }
-/** Rest centre of mass of a body: the mean of its retained sub-sample centres (equal densities), RAS mm. */
-export function nativeRestCentre({cells,masks}:BodyCells,shape:readonly number[],affine:readonly (readonly number[])[]):Vec3{
-  const [,ny,nz]=shape,sum=[0,0,0];let count=0;
+/** Rest centre of mass of a body, voxel coordinates: the mean of its retained sub-sample centres, each weighted by the
+ * density of its cell (all equal without one), as the engine places its body (`attach.cpp`, `make_body`). */
+export function nativeRestCentre({cells,masks}:BodyCells,shape:readonly number[],density:(cell:number)=>number=()=>1):Vec3{
+  const [,ny,nz]=shape,sum=[0,0,0];let mass=0;
   cells.forEach((c,at)=>{
-    const p=ijkOf(c,ny,nz);
+    const p=ijkOf(c,ny,nz),m=density(c);
     for(let bit=0;bit<64;bit++)if(masks[2*at+(bit>>5)]>>>(bit&31)&1){
-      [bit>>4,bit>>2&3,bit&3].forEach((s,a)=>{sum[a]+=p[a]+(s+.5)/4-.5;});count++;}
+      [bit>>4,bit>>2&3,bit&3].forEach((s,a)=>{sum[a]+=m*(p[a]+(s+.5)/4-.5);});mass+=m;}
   });
-  const v=sum.map(x=>x/(count||1));
-  return affine.slice(0,3).map(r=>r[0]*v[0]+r[1]*v[1]+r[2]*v[2]+r[3]) as Vec3;
+  return sum.map(x=>x/(mass||1)) as Vec3;
 }
 /** The rigid map of a body: rest RAS point -> current RAS point, p + R(q)(x - c0), as a column-major 4x4 (three.js order). */
 export function bodyMatrix(pose:{position:readonly number[];quaternion:readonly number[]},rest:readonly number[]):number[]{

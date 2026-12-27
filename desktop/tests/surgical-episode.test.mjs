@@ -1593,6 +1593,8 @@ test('only ordered native views share immutable FULL and KEYED columns through r
   ]){
     const wide=(...rows)=>Type.from(rows.flatMap(v=>[v,1,2].slice(0,width)));
     const consumer=new EpisodeFieldConsumer();
+    // The bodies of the rows (7, 8, 9) stand somewhere throughout.
+    consumer.take({revision:1,base:0,records:[{field:11,width:13,revision:1,base:0,op:0,rows:3,keys:Int32Array.of(7,8,9),data:new Float64Array(39)}]},ordered);
     const take=rec=>{
       consumer.take({revision:rec.revision,base:rec.base,records:[{field,width,...rec}]},ordered);
       const b=consumer.buffers.get(field),view=episodeViewFields(consumer.buffers,[field])[name];
@@ -1600,9 +1602,9 @@ test('only ordered native views share immutable FULL and KEYED columns through r
       assert.equal(view.rows.buffer===b.data.buffer,ordered);
       return view;
     };
-    const first=take({revision:1,base:0,op:0,rows:2,keys:Int32Array.of(1,2),data:wide(7,8)});
-    const next=take({revision:2,base:1,op:2,rows:2,keys:Int32Array.of(3),deleted:Int32Array.of(1),data:wide(9)});
-    consumer.take({revision:3,base:2,records:[{field,width,revision:3,base:2,op:3,rows:0}]},ordered);
+    const first=take({revision:2,base:1,op:0,rows:2,keys:Int32Array.of(1,2),data:wide(7,8)});
+    const next=take({revision:3,base:2,op:2,rows:2,keys:Int32Array.of(3),deleted:Int32Array.of(1),data:wide(9)});
+    consumer.take({revision:4,base:3,records:[{field,width,revision:4,base:3,op:3,rows:0}]},ordered);
     assert.equal(episodeViewFields(consumer.buffers,[field])[name],undefined);
     consumer.release();
     assert.deepEqual(first,{keys:Int32Array.of(1,2),rows:wide(7,8),width});
@@ -1834,4 +1836,18 @@ test('ordered vectors and fluid keep immutable keyed columns through a later mer
   assert.deepEqual(a.fluid,{0:1,1234567:2});
   assert.deepEqual(b.fluid,{0:1,8:1});
   assert.equal(vectorRows(b.deformation).changed(old),1);
+});
+
+test('a free body that lost its pose on the way leaves the drawn state alone, and the complete unit is still taken',()=>{
+  const consumer=new EpisodeFieldConsumer(),id=2**20;
+  const record=(field,width,revision,keys,data)=>({field,op:0,width,revision,base:0,rows:keys.length,keys:Int32Array.from(keys),data});
+  consumer.take({revision:1,base:0,records:[record(11,13,1,[7],new Float64Array(13))]},true);
+  const before=[...consumer.buffers];
+  const cells=record(17,3,2,[40,41],Uint32Array.of(id,1,0,id,1,0)),poses=record(11,13,2,[7,id],new Float64Array(26));
+  assert.throws(()=>consumer.take({revision:2,base:1,records:[cells]},true),/free body 1048576 without a pose/);
+  assert.deepEqual([consumer.revision,[...consumer.buffers]],[1,before]);
+  assert.deepEqual(consumer.take({revision:2,base:1,records:[cells,poses]},true).changed.sort(),[11,17]);
+  // A pose that goes while its body stays is as incomplete as one that never came.
+  assert.throws(()=>consumer.take({revision:3,base:2,records:[record(11,13,3,[7],new Float64Array(13))]},true),/without a pose/);
+  assert.equal(consumer.revision,2);
 });

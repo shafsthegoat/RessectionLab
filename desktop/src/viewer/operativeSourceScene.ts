@@ -452,7 +452,7 @@ export class OperativeSourceScene {
     mesh.userData.sourceSurface = true;
     mesh.userData.sourceCells = cells;
     this.group.add(mesh);
-    const piece = {mesh, layer, kind, cells, group};
+    const piece: Piece = {mesh, layer, kind, cells, group};
     this.pieces.push(piece);
     this.addedPieces=true;
     return piece;
@@ -1041,45 +1041,46 @@ export class OperativeSourceScene {
   /** The native world's free bodies (`freeBodies.ts`), drawn in the materials of the surfaces they were cut from. */
   private readonly freeBodies = new FreeBodies();
   private readonly bodyMaterials = new Map<string, THREE.MeshStandardMaterial>();
-  private bodyTissue?: TissueClassField;
   private updateFreeBodies(view: SurgicalView) {
     const owner = this.owner;
     if (!owner || !view.nativeWorldV1) return;
     this.freeBodies.update(view, this.affine, () => {
-      const regions = view.scene.regions, kinds = new Map<number, BodyKind | undefined>(regions.map(r =>
-        [r.id, headKind(r) ?? (wallTissueOf(r.name, r.material) ? 'brain' : undefined)]));
+      const regions = view.scene.regions, tissues = new Map(regions.map(r => [r.id, wallTissueOf(r.name, r.material)]));
+      const kinds = new Map<number, BodyKind | undefined>(regions.map(r => [r.id, headKind(r) ?? (tissues.get(r.id) ? 'brain' : undefined)]));
+      const densities = new Map(view.nativeWorldV1?.labelDensitiesV1);
       const cut = new Set(materialBoundaryOf(view)?.rows.filter(row => Array.isArray(row[2])).map(row => row[0]));
-      this.bodyTissue ??= new TissueClassField(owner, this.shape, regions);
-      return {shape: this.shape, affine: this.affine, owner, outward: this.outwardVoxel, kindOf: label => kinds.get(label), whole: cell => !cut.has(cell)};
+      return {shape: this.shape, affine: this.affine, owner, outward: this.outwardVoxel, kindOf: label => kinds.get(label), whole: cell => !cut.has(cell),
+        tissueOf: label => tissues.get(label) ?? null, densityOf: label => densities.get(label) ?? 1};
     }, body => this.drawBody(body, view.scene.regions), body => {
       for (const piece of this.pieces.filter(p => body.meshes.includes(p.mesh))) this.removePiece(piece, true);
     });
-    if (!this.freeBodies.drawn.size) this.bodyTissue = undefined;
   }
-  private drawBody({id, kind, label, surface}: Omit<FreeBody, 'meshes'>, regions: SurgicalView['scene']['regions']) {
+  private drawBody({id, kind, labels, surface}: Omit<FreeBody, 'meshes'>, regions: SurgicalView['scene']['regions']) {
     const {positions, normals, depth, total} = surface, count = positions.length / 3, meshes: THREE.Mesh[] = [];
     const add = (index: Uint32Array, layer: string, look: string, role: SourceRole, attributes: Record<string, [Float32Array, number]>,
       finish?: (material: THREE.MeshStandardMaterial) => void) => {
       if (!index.length) return;
       const geometry = geometryOf(positions, normals, index), key = `${layer}/${look}/${role}`;
       for (const [name, [values, size]] of Object.entries(attributes)) geometry.setAttribute(name, new THREE.BufferAttribute(values, size));
-      const {mesh} = this.piece(geometry, layer, look, role, new Int32Array(), kind === 'brain' ? 'brain' : 'head', this.bodyMaterials.get(key), false);
+      const piece = this.piece(geometry, layer, look, role, new Int32Array(), kind === 'brain' ? 'brain' : 'head', this.bodyMaterials.get(key), false), {mesh} = piece;
+      if (kind === 'brain') piece.layers = layers;
       const material = mesh.material as THREE.MeshStandardMaterial;
       if (!this.bodyMaterials.has(key)) { finish?.(material); this.bodyMaterials.set(key, material); }
       mesh.name = `free-body:${id}` + (role === 'surface' ? ':surface' : '');
       mesh.userData.nativeBody = id;
-      mesh.visible = this.visibility(layer);
+      mesh.visible = this.shown(piece);
       meshes.push(mesh);
     };
+    const layers = labels.map(label => this.regionName.get(label)).filter(name => name !== undefined);
     if (kind === 'brain') {
-      const layer = (regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id)))?.name ?? 'cavity';
-      const {tint, tissue} = wallTissueAttributes(this.bodyTissue!, positions, normals.map(v => -v), undefined, undefined, true);
+      // The finish of the cut wall, on a piece that is of its own layers: hiding the cortex does not hide a freed tumour.
+      const cortex = regions.find(r => /cortex/i.test(r.name)) ?? regions.find(r => this.brainRegions.has(r.id));
       const none = new Float32Array(count), all = new Float32Array(count).fill(1);
-      add(surface.wall, layer, this.cavityLayerKinds.get(layer) ?? 'cortex', 'cavity', {cavityDepth: [none, 1], bloodFilm: [none, 1], clotFilm: [none, 1],
-        cavityKeep: [all, 1], cavityOpen: [all, 1], wallTint: [tint, 3], wallTissue: [tissue, 4]},
+      add(surface.wall, layers[0] ?? 'cavity', this.cavityLayerKinds.get(cortex?.name ?? '') ?? 'cortex', 'cavity', {cavityDepth: [none, 1], bloodFilm: [none, 1], clotFilm: [none, 1],
+        cavityKeep: [all, 1], cavityOpen: [all, 1], wallTint: [surface.tint!, 3], wallTissue: [surface.tissue!, 4]},
         material => cavityWallFinish(material, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms, 'front'));
     } else {
-      const layer = this.bodies.get(kind)?.intact[0]?.layer ?? this.regionName.get(label) ?? kind;
+      const layer = this.bodies.get(kind)?.intact[0]?.layer ?? layers[0] ?? kind;
       add(surface.sheet, layer, {bone: 'skull', scalp: 'skin', dura: 'dura'}[kind], 'surface', {});
       add(surface.wall, layer, {bone: 'diploe', scalp: 'extracranial', dura: 'dura'}[kind], 'wall', {cutDepth: [depth, 1], cutTotal: [total, 1]},
         material => cutFaceFinish(material, kind));
@@ -4134,6 +4135,8 @@ export class OperativeSourceScene {
 
   get sharedPia(){return this.pialMesh?.userData.sharedPialBoundary===true;}
 
+  private shown({layer, layers}: Piece) { return layers?.length ? layers.some(this.visibility) : this.visibility(layer); }
+
   private refreshVisibility() {
     const state = new Map<THREE.Mesh, boolean>();
     if (this.scalpCut) for(const bank of this.scalpCut.banks) state.set(bank.piece.mesh,this.scalpCut.open);
@@ -4143,7 +4146,7 @@ export class OperativeSourceScene {
       for (const f of display.flaps) state.set(f.piece.mesh, display.displaced);
       display.lines.visible = !!this.visibility(display.intact[0]?.layer ?? '');
     }
-    for (const piece of this.pieces) piece.mesh.visible = (state.get(piece.mesh) ?? true) && this.visibility(piece.layer);
+    for (const piece of this.pieces) piece.mesh.visible = (state.get(piece.mesh) ?? true) && this.shown(piece);
     this.lumenBatches?.invalidate();
     // In the ordinary opaque microscope the outer surface of the generated tumour is drawn only beside
     // removed tissue (behind a cut): elsewhere its coarse mesh pokes through the pia as pale rings.

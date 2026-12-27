@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {bodySurface, FreeBodies} from './freeBodies.ts';
+import {OperativeSourceScene} from './operativeSourceScene.ts';
 
 // A curved vault in layers: scalp (1), skull (2), dura (3), brain (4), 1 mm cells.
 const shape = [40, 40, 44], [nx, ny, nz] = shape, owner = new Uint16Array(nx * ny * nz);
@@ -11,7 +12,7 @@ for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < nz
   owner[cellOf(x, y, z)] = r < 59 ? 4 : r < 60 ? 3 : r < 65.3 ? 2 : r < 70 ? 1 : 0;
 }
 const identity = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]];
-const source = {shape, affine: identity, owner, outward: [0, 0, 1], kindOf: l => ({1: 'scalp', 2: 'bone', 3: 'dura', 4: 'brain'})[l]};
+const source = {shape, affine: identity, owner, outward: [0, 0, 1], kindOf: l => ({1: 'scalp', 2: 'bone', 3: 'dura', 4: 'brain'})[l], tissueOf: l => l === 4 ? 'grey' : null};
 /** The sub-samples of a label within `radius` of the axis (and above `floor`), as a round cut frees them. */
 function core(radius, label, floor = -Infinity) {
   const cells = [], masks = [];
@@ -84,6 +85,73 @@ test('no body is lost to the smoothing: a sub-sample, a cell of dura, a parted l
   assert.ok(spread(s) < .12 && spread(s) < .6 * spread(rough), `${spread(s)} against ${spread(rough)}`);
 });
 
+/** The scene as the app builds it, around one body: brain of cortex (1) with the body's own cells given their labels. */
+function sceneOf(cells, masks, labels, background = 1) {
+  const side = 24, grid = [side, side, side], id = 2 ** 20, own = new Uint16Array(side ** 3).fill(background);
+  const regions = [{id: 1, name: 'Cortex', material: 'soft_tissue'}, {id: 2, name: 'Skull', material: 'bone'}, {id: 3, name: 'Tumor core', material: 'tumor'},
+    {id: 4, name: 'Dense skull', material: 'bone'}, {id: 5, name: 'Vein', material: 'vessel'}];
+  const keys = Int32Array.from(cells, ([x, y, z]) => (x * side + y) * side + z);
+  keys.forEach((c, i) => { own[c] = labels[i]; });
+  const scene = new OperativeSourceScene({surfaces: new Map(), grid: {shape: grid, affine: identity}, outlines: {}, tracts: []}, regions, [0, 0, 1], () => new THREE.MeshStandardMaterial());
+  scene.setOwner(own, regions);
+  const rows = Uint32Array.from(cells.flatMap((_, i) => [id, masks[i][0], masks[i][1]]));
+  const view = (centre, extra = {}) => ({scene: {shape: grid, regions, affine: identity}, nativeWorldV1: {...extra}, removed: [], moved: [], bodyCellsV1: {keys, rows, width: 3},
+    rigidBodies: {keys: Int32Array.of(id), rows: Float64Array.of(...centre, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0), width: 13}});
+  return {scene, view, body: () => scene.freeBodies.drawn.get(id)};
+}
+const FULL = [2 ** 32 - 1, 2 ** 32 - 1];
+
+test('a freed piece has the tissue, the layer and the visibility of what it holds, not of the brain around it', () => {
+  const share = (mesh, c) => { const w = mesh.geometry.getAttribute('wallTissue'); return Array.from({length: w.count}, (_, v) => c < 4 ? w.array[4 * v + c] : 1 - [0, 1, 2, 3].reduce((s, k) => s + w.array[4 * v + k], 0)); };
+  const pair = [[11, 11, 11], [11, 11, 12]];
+  for (const [label, c, layer] of [[3, 3, 'Tumor core'], [5, 4, 'Vein']]) {
+    const {scene, view, body} = sceneOf(pair, [FULL, FULL], [label, label]);
+    scene.updateFreeBodies(view([11, 11, 11.5]));
+    const [mesh] = body().meshes, own = share(mesh, c);
+    assert.ok(Math.min(...own) > 1 - 1e-6, `label ${label}: ${Math.min(...own)} of its colour is its own`);
+    assert.equal(mesh.userData.compartment, layer);
+    scene.appearance(name => name !== 'Cortex', () => {}, false, []);
+    assert.ok(mesh.visible);
+    scene.appearance(name => name === 'Cortex', () => {}, false, []);
+    assert.ok(!mesh.visible);
+    scene.dispose();
+  }
+  // Tumour with a sliver of cortex on it: each where it is, in the shares it holds (64 and 8 samples).
+  const {scene, view, body} = sceneOf(pair, [FULL, [0x1111, 0]], [3, 1]);
+  scene.updateFreeBodies(view([11, 11, 11.4]));
+  const [mesh] = body().meshes, own = share(mesh, 3), at = mesh.geometry.getAttribute('position');
+  const far = own.filter((_, v) => at.getZ(v) < 11), near = own.filter((_, v) => at.getZ(v) > 11.6);
+  assert.ok(Math.min(...far) > .95 && near.length && Math.max(...near) < Math.min(...far), `${Math.min(...far)}, ${Math.max(...near)}`);
+  // It is shown as long as anything it holds is.
+  scene.appearance(name => name === 'Cortex', () => {}, false, []);
+  assert.ok(mesh.visible);
+  scene.dispose();
+});
+
+test('a body of two densities is drawn where the engine has it', () => {
+  // The engine's pose is of the centre of mass, here a sixth of the body's length from its middle.
+  const cells = [], labels = [];
+  for (let x = 9; x < 15; x++) for (let y = 10; y < 13; y++) { cells.push([x, y, 11]); labels.push(x < 12 ? 2 : 4); }
+  const {scene, view, body} = sceneOf(cells, cells.map(() => FULL), labels, 0), centre = (10 * 1000 + 13 * 2000) / 3000;
+  scene.updateFreeBodies(view([centre, 11, 11], {labelDensitiesV1: [[2, 1000], [4, 2000]]}));
+  const [drawn] = scene.freeBodies.placed(), box = new THREE.Box3();
+  for (const mesh of body().meshes) box.union(new THREE.Box3().setFromBufferAttribute(mesh.geometry.getAttribute('position')).applyMatrix4(mesh.matrix));
+  assert.ok(Math.abs(drawn.at[0] - centre) < 2e-3, `${drawn.at}`);
+  assert.ok(Math.abs((box.min.x + box.max.x) / 2 - 11.5) < .02, `${box.min.x} to ${box.max.x}`);
+  scene.dispose();
+});
+
+test('the drawn volume is the held one, for a plate, a sliver and a cut cell', () => {
+  const plate = [];
+  for (let x = 0; x < 20; x++) for (let y = 0; y < 20; y++) for (let z = 0; z < 4; z++) plate.push(cellOf(10 + x, 10 + y, 10 + z));
+  const solid = {...source, owner: new Uint16Array(owner.length).fill(2)};
+  const cut = m => ({cells: Int32Array.from(plate), masks: Uint32Array.from(plate.flatMap(() => m))});
+  for (const body of [cut(FULL), cut([0x33333333, 0x33333333]), cut([0xffff, 0]), core(5, 2), core(3, 3), core(5, 4, 20)]) {
+    const s = bodySurface(body, body.cells.length === plate.length ? solid : source);
+    assert.ok(closed(s) && Math.abs(s.volume / s.samples - 1) < 1e-3, `${s.volume} of ${s.samples}`);
+  }
+});
+
 test('bodies are built once, posed by one matrix, rebuilt when their cells change and gone with the state', () => {
   // A tilted, offset frame: the pose is applied in RAS and the geometry lives in voxel space.
   const affine = [[.9, .1, 0, -20], [-.1, .9, 0, 15], [0, 0, 1.1, 4], [0, 0, 0, 1]], id = 2 ** 20;
@@ -116,7 +184,11 @@ test('bodies are built once, posed by one matrix, rebuilt when their cells chang
     const want = rest([20, 22, 33]).sub(rest([20, 20.5, 32])).applyAxisAngle(new THREE.Vector3(1, 0, 0), .3 * i).add(new THREE.Vector3(1, 2, 50 - i));
     assert.ok(new THREE.Vector3(20, 22, 33).applyMatrix4(made[0].matrix).distanceTo(want) < 1e-9);
   }
-  update({bodyCellsV1: {...bodyCellsV1, rows: Uint32Array.of(id, full, full, id, full, 0)}, rigidBodies: pose(47, 0)});
+  // Cells without their pose are no state: nothing of them is drawn, nothing drawn before moves.
+  const before = made[0].matrix.clone(), rows = Uint32Array.of(id, full, full, id, full, 0);
+  for (const rigidBodies of [undefined, {...pose(47, 0), keys: Int32Array.of(id + 1)}]) assert.throws(() => update({bodyCellsV1: {...bodyCellsV1, rows}, rigidBodies}), /without its pose/);
+  assert.ok(made.length === 1 && !dropped.length && made[0].matrix.equals(before));
+  update({bodyCellsV1: {...bodyCellsV1, rows}, rigidBodies: pose(47, 0)});
   assert.equal(made.length, 2);
   assert.deepEqual(dropped, [made[0]]);
   assert.equal(sources, 2);

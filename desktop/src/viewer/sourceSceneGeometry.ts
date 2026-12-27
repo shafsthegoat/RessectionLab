@@ -26,7 +26,9 @@ export const UNDER_PIA_INSET_MM: Partial<Record<string, number>> = {white: 0.6, 
 /** Display-only outward offset of the assumed dura sheet (mm): clears the cortical vessels lying on the pia. */
 export const DURA_DISPLAY_LIFT_MM = 0.2;
 
-export type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head'};
+export type Piece = {mesh: THREE.Mesh; layer: string; kind: string; cells: Int32Array; group: 'brain' | 'vessel' | 'head';
+  /** Of a freed piece of brain: the layers of all it holds. It is shown while one of them is. */
+  layers?: string[]};
 /** Gate level of the removed-tissue field (σ 0.6 cell): about a cell beyond the removed boundary. */
 export const VACANCY_GATE_LEVEL = 0.12;
 /** Taubin rounds of the cavity wall: enough to round a cut's corners to the half-cell bound. */

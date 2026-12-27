@@ -187,7 +187,7 @@ export function wallTissueAttributes(field: TissueClassField, positions: Float32
   return {tint, tissue};
 }
 
-function writeTissue(w:Float32Array,v:number,tint:Float32Array,tissue:Float32Array){
+export function writeTissue(w:Float32Array,v:number,tint:Float32Array,tissue:Float32Array){
     let r = 0, g = 0, b = 0;
     for (let c = 0; c < K; c++) { const col = WALL_TISSUE_LINEAR[c]; r += w[c] * col[0]; g += w[c] * col[1]; b += w[c] * col[2]; }
     tint[3 * v] = r; tint[3 * v + 1] = g; tint[3 * v + 2] = b;
