@@ -416,7 +416,14 @@ async function opening(h, spec) {
           cut.draw = await router(deep(from), deep(to));
           cut.effect = await card('Right', 'last effect'); cut.depth = await card('Right', 'depth');
           note('opening', 'kerf', k + 1, JSON.stringify({done: cut.draw.doneMm, of: cut.draw.lengthMm, why: cut.draw.reason, card: cut.depth, effect: cut.effect}));
-          if (!cut.draw.ok) cut.back = await reach('right', hole, {tolMm: .5});   // out the way it came: its foot is under standing bone
+          if (!cut.draw.ok) {   // out the way it came, along the cut: its foot is under standing bone
+            for (let i = 0; i < 8; i++) {
+              const off = sub3(hole, (await pose('right')).position), far = norm3(off);
+              if (far < .6) break;
+              await stroke('right', mul3(off, Math.min(1, 5 / far)));
+            }
+            cut.backMm = norm3(sub3(hole, (await pose('right')).position));
+          }
           cut.up = await reach('right', add3((await pose('right')).position, mul3(down, -14)), {tolMm: 1});
           if (cut.draw.ok) break;
         }
@@ -497,8 +504,7 @@ async function opening(h, spec) {
     return report;
   };
   /** One stroke: the keys that carry the tool by `by` mm, held together and let go one by one (5 mm/s in all), then a wait until the picture shows it. While the cut
-   * surface is made the picture stands still, up to four seconds, so a stroke is over when the drawn tool has moved and then stood for 0.4 s, or has not moved in 4 s
-   * (1.5 s when the card already says it is stopped). Returns how far it went. */
+   * surface is made the picture stands still, up to six seconds. Returns how far it went. */
   const stroke = async (slot, by, {power = false, eatMs = 0} = {}) => {
     const from = await pose(slot), cam = await camera(), t0 = Date.now(), c = solve3([cam.right, cam.up, shaft(from.quaternion)], by), name = slot[0].toUpperCase() + slot.slice(1);
     if (!c) throw Error('camera axes and shaft do not span space');
@@ -510,19 +516,22 @@ async function opening(h, spec) {
       for (const [i, k] of keys.entries()) { await sleep((k.left - gone) * Math.sqrt(keys.length - i) / 5 * 1000); gone = k.left; await key(k.code, false); }
       if (eatMs) await sleep(eatMs);
     } finally { for (const k of keys) await key(k.code, false); if (power) await key('Space', false); }
-    const up = Date.now(); let p = null;
-    while (Date.now() - up < 4000) {
-      p = await pose(slot);
-      if (!p?.inserted || norm3(sub3(p.position, from.position)) > .15) break;
-      if (Date.now() - up > 1500 && newtons(await card(name, 'depth') ?? '') >= 9.5) break;
+    // The picture may still be held: less than two thirds of the way is believed only after it has stood for 2.5 s with the card at the contact limit, or for 6 s.
+    const asked = norm3(by); let p = await pose(slot), last = Date.now();
+    for (;;) {
       await sleep(60);
+      const q = await pose(slot);
+      if (!q?.inserted) return {p: q, movedMm: null, ms: Date.now() - t0};
+      if (norm3(sub3(q.position, p.position)) > .05) last = Date.now();
+      p = q;
+      const stood = Date.now() - last, moved = norm3(sub3(p.position, from.position));
+      if (stood > 300 && moved >= .66 * asked || stood > 6000 || stood > 2500 && newtons(await card(name, 'depth') ?? '') >= 9.5) break;
     }
-    p = await freshPose(slot, 3000);
     return {p, keys: keys.map(k => k.code).join('+'), movedMm: p?.position ? norm3(sub3(p.position, from.position)) : null, ms: Date.now() - t0};
   };
   /** What a card's "Removed about N mm3: 57 skull cortical bone, 0.8 dura (assumed)." names, by name. */
   const removedOn = said => Object.fromEntries([...(said ?? '').replace(/^[^:]*:/, '').matchAll(/(\d+(?:\.\d+)?) ([a-z][^,.]*)/gi)].map(m => [m[2].trim(), Number(m[1])]));
-  /** The burr: down until the card says it touches, then 1 mm strokes, each judged by what the card says it removed. Through when a stroke takes under 1 mm3 of bone and
+  /** The burr: down until the card says it touches, then strokes of 1.5 mm three times and 1 mm after, each judged by what the card says it removed. Through when a stroke takes under 1 mm3 of bone and
    * the card names no bone at the tip. With `untilMm` it stops that far along instead (a seat). */
   const drill = async (limitMm, limitMs, {untilMm = null} = {}) => {
     const p0 = await freshPose('right', 3000), axis = shaft(p0.quaternion), t0 = Date.now(), strokes = [];
@@ -531,7 +540,7 @@ async function opening(h, spec) {
     try { while (!/Touching/.test(await card('Right', 'depth') ?? '') && Date.now() - t0 < 4000) await sleep(30); } finally { await key('KeyW', false); }
     let before = await card('Right', 'last effect');
     while (!why) {
-      const s = await stroke('right', mul3(axis, untilMm === null ? 1 : .7), {power: true, eatMs: 400});
+      const s = await stroke('right', mul3(axis, untilMm !== null ? .7 : strokes.length < 3 ? 1.5 : 1), {power: true, eatMs: 400});
       let effect = await card('Right', 'last effect');
       for (const until = Date.now() + 4000; effect === before && Date.now() < until;) { await sleep(60); effect = await card('Right', 'last effect'); }
       const took = effect === before ? {} : removedOn(effect), bone = Object.entries(took).reduce((sum, [name, v]) => sum + (/bone|diploe/i.test(name) ? v : 0), 0), depth = await card('Right', 'depth') ?? '';
@@ -544,9 +553,9 @@ async function opening(h, spec) {
     }
     return {why, tip: (await freshPose('right', 2000)).position, travelMm: mm, ms: Date.now() - t0, strokes};
   };
-  /** The craniotome from `from` towards `to` in strokes of at most 3 mm, its foot under the bone. Where it stands still it is drawn back 0.8 mm, taken 0.6 mm deeper (higher
+  /** The craniotome from `from` towards `to` in strokes of at most 6 mm, its foot under the bone. Where it stands still it is drawn back 0.8 mm, taken 0.6 mm deeper (higher
    * when the card names a vessel or dura) and set going again, four times. */
-  const router = async (from, to, limitMs = 60000) => {
+  const router = async (from, to, limitMs = 50000) => {
     const axis = shaft((await pose('right')).quaternion), t0 = Date.now(), d = sub3(to, from), flat = sub3(d, mul3(axis, dot3(d, axis))), mm = norm3(flat), along = unit3(flat), rise = dot3(d, axis) / mm, strokes = [];
     let lower = 0, stalls = 0, reason = null, p = await freshPose('right', 3000);
     const gone = () => dot3(sub3(p.position, from), along), towards = at => sub3(add3(from, add3(mul3(along, at), mul3(axis, at * rise + lower))), p.position);
@@ -554,7 +563,7 @@ async function opening(h, spec) {
       const had = gone();
       if (mm - had < .6) break;
       if (Date.now() - t0 > limitMs) { reason = 'time'; break; }
-      const s = await stroke('right', towards(Math.min(mm, had + 3)), {power: true, eatMs: 250}), said = await card('Right', 'depth') ?? '';
+      const s = await stroke('right', towards(Math.min(mm, had + 6)), {power: true, eatMs: 250}), said = await card('Right', 'depth') ?? '';
       if (!s.p?.inserted) { reason = 'the tool left the field'; break; }
       p = s.p;
       strokes.push([Date.now() - t0, Math.round(had * 100) / 100, Math.round((gone() - had) * 100) / 100, s.keys, said]);
