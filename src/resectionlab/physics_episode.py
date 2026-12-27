@@ -435,14 +435,14 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
         return None, 0
     world = native.World(scene, hands, rate)
     world.rigid.set_body_soft_revision(body_soft)
+    if world.grid is None:   # nor a grip, nor anything to part
+        if not edits:
+            return world.snapshot(), 0
+        raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
     if grip != 1:
         world.grasp.set_grip_revision(grip)
     if separation != 1:
         world.attach.set_parameters({'separationRevision': separation})
-    if world.grid is None:
-        if not edits:
-            return world.snapshot(), 0
-        raise ValueError('MATERIAL_EDIT_INVALID: start has no native material grid')
     for body, cells in (owned or {}).items():
         for cell in cells:
             world.grid.set_owner(int(cell), int(body))
