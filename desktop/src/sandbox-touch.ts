@@ -18,8 +18,11 @@ export interface Touch {
   forceN?: number | null;
   /** More than one thing is named: the force is not divided among them. */
   together: boolean;
+  /** The blood vessels among them, "estimated vein": what load they bear without harm is not modelled. */
+  vessels?: string;
 }
 
+const vesselBodies = new Set<StopBody>(['vein', 'artery', 'vessel']);
 /** A contact limit is the hand's own, met against nothing: the depth words say it. */
 const bodyWords: Record<StopBody, string | null> = {bone: 'bone', dura: 'dura', foldedDura: 'folded dura', foldedScalp: 'folded scalp', vein: 'vein', artery: 'artery',
   otherInstrument: 'the other instrument', placedInstrument: 'the holding instrument', contactLimit: null, vessel: 'vessel', scalp: 'scalp', tissue: 'stiff tissue',
@@ -51,7 +54,8 @@ export function touchOf(h: TouchFields | undefined, layers: ReadonlyArray<Layer>
     : [tip.length && `${tipWords} at the tip`, shaft.length && `${shaftWords} against the shaft`].filter(Boolean).join(', ');
   // A free piece comes as the tip's and has no place on the tool.
   if (h.stopTip === 'looseBody' && tip.length === 1 && !shaft.length) return {on: tipWords, together: false};
-  return {on, forceN: h.stiffForceN, together: new Set([...tip, ...shaft]).size > 1};
+  const vessels = end(...[h.stopTip, h.stopShaft].filter(body => !!body && vesselBodies.has(body)));
+  return {on, forceN: h.stiffForceN, together: new Set([...tip, ...shaft]).size > 1, ...(vessels.length ? {vessels: [...new Set(vessels)].join(' and ')} : {})};
 }
 
 /** The sentence of what is touched: a stop where the stiff things push with a load (or their push is UNKNOWN while the hand
@@ -60,7 +64,15 @@ export function touchText(h: {softReactionN?: number; stopForceN?: number}, touc
   const force = touch.forceN;
   const stop = !resting && (force === null ? namesStop(h) : force !== undefined && force >= PLACED_LOAD_THRESHOLD_N);
   const said = force === undefined ? null : force === null ? 'force unknown' : force < PLACED_LOAD_THRESHOLD_N ? 'no load' : newtons(force) + (touch.together ? ' together' : '');
-  return [`${stop ? 'stopped on' : 'touching'} ${touch.on}`, said].filter(Boolean).join(' · ');
+  return [`${stop ? 'stopped on' : 'touching'} ${touch.on}`, said, vesselText(touch, stop)].filter(Boolean).join(' · ');
+}
+/** A vessel that is pressed on: no injury by a blunt load is modelled and no published limit is known, so the sentence that names it
+ * under load says its tolerance is UNKNOWN. Loaded: the stiff things' force carries a load, or the hand stands stopped on them; with
+ * several things named the force is not divided, so the vessel may bear none of it. A force the engine does not resolve may be a load. */
+function vesselText({vessels, forceN, together}: Touch, stop: boolean): string | null {
+  if (!vessels || typeof forceN === 'number' && forceN < PLACED_LOAD_THRESHOLD_N) return null;
+  if (!stop && typeof forceN !== 'number') return `${vessels} tolerance UNKNOWN`;
+  return `${vessels} ${together ? 'may be loaded' : 'loaded'} · tolerance UNKNOWN`;
 }
 
 /** What the card redraws at once for, apart from the force numbers it renews a few times a second: what is named at each tip and shaft,

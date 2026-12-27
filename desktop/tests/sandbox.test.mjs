@@ -500,16 +500,16 @@ test('the card and the tag say what each tool touches from the tick: tip and sha
   assert.equal(said({stopTip:'bone',stiffForceN:.83,stopForceN:.85,softReactionN:.02}),'stopped on estimated bone at the tip · 0.83 N');
   assert.equal(said({stopShaft:'vein'}),'touching estimated vein against the shaft · no load');
   assert.equal(said({stopShaft:'vein',stiffForceN:.004}),'touching estimated vein against the shaft · no load');
-  assert.equal(said({stopShaft:'vein',stiffForceN:null}),'touching estimated vein against the shaft · force unknown');
+  assert.equal(said({stopShaft:'vein',stiffForceN:null}),'touching estimated vein against the shaft · force unknown · estimated vein tolerance UNKNOWN');
   assert.equal(said({stopTip:'bone',stiffForceN:null,stopForceN:1.2}),'stopped on estimated bone at the tip · force unknown','the hand pushes past the tissue');
   assert.equal(said({stopTip:'bone',stiffForceN:null,stopForceN:1.2},case_,true),'touching estimated bone at the tip · force unknown','a placed instrument is not a stopped hand');
   const blade=patch=>feltBy(tick({stopShaft:'vein',stiffForceN:null,stopForceN:1,instrument:'brain_retractor',...patch}),null,case_).said;
-  assert.equal(blade({held:true}),'touching estimated vein against the shaft · force unknown','a blade holding where it was placed');
-  assert.equal(blade({held:false}),'stopped on estimated vein against the shaft · force unknown','the same blade pushed by the hand');
+  assert.equal(blade({held:true}),'touching estimated vein against the shaft · force unknown · estimated vein tolerance UNKNOWN','a blade holding where it was placed');
+  assert.equal(blade({held:false}),'stopped on estimated vein against the shaft · force unknown · estimated vein loaded · tolerance UNKNOWN','the same blade pushed by the hand');
   assert.notEqual(touchedKey({left:tick({held:true,instrument:'brain_retractor',stopShaft:'vein'})}),touchedKey({left:tick({stopShaft:'vein'})}));
   // Anatomy and the other instrument are named apart, and one force for two things is theirs together.
   assert.equal(said({stopTip:'dura',instrumentShaft:'otherInstrument',stiffForceN:.4}),'stopped on assumed dura at the tip, the other instrument against the shaft · 0.40 N together');
-  assert.equal(said({stopShaft:'vein',instrumentShaft:'placedInstrument',stiffForceN:null}),'touching estimated vein and the holding instrument against the shaft · force unknown');
+  assert.equal(said({stopShaft:'vein',instrumentShaft:'placedInstrument',stiffForceN:null}),'touching estimated vein and the holding instrument against the shaft · force unknown · estimated vein tolerance UNKNOWN');
   assert.equal(said({stopTip:'scalp',stopShaft:'scalp'}),'touching estimated scalp at the tip and against the shaft · no load');
   // A free piece has no place on the tool and no force of its own here; a contact limit is met against nothing; a code this page does not know is still met.
   assert.equal(said({stopTip:'looseBody'}),'touching a loose piece');
@@ -532,11 +532,11 @@ test('the card and the tag say what each tool touches from the tick: tip and sha
   assert.equal(besideTouch('Touching'),null);assert.equal(besideTouch('Touching at the side · surface 2.0 mm ahead'),'Surface 2.0 mm ahead');
   assert.equal(besideTouch('Surface 4.0 mm ahead'),'Surface 4.0 mm ahead');
   const vein=tick({stopShaft:'vein',stiffForceN:null,softReactionN:.02}),felt=feltBy(vein,null,case_),forces=handForceText(vein,null,felt.said);
-  assert.equal(forces,'touching estimated vein against the shaft · force unknown · tissue 0.02 N');
+  assert.equal(forces,'touching estimated vein against the shaft · force unknown · estimated vein tolerance UNKNOWN · tissue 0.02 N');
   const side=depthCue({inserted:true,contact:true,aboveMm:6});assert.equal(side.words,'Touching at the side · surface 6.0 mm ahead');
   assert.equal(touchDepthText(depthWords(side,vein,felt.stiff,felt.stopped),felt,forces),'Surface 6.0 mm ahead · '+forces);
-  assert.equal(touchTag(side,depthWords(side,vein,felt.stiff,felt.stopped),felt,forces).text,'Touching estimated vein against the shaft · force unknown · tissue 0.02 N');
-  assert.equal(touchingLine(forces),'Touching estimated vein against the shaft · force unknown · tissue 0.02 N');assert.equal(touchingLine(null),null);
+  assert.equal(touchTag(side,depthWords(side,vein,felt.stiff,felt.stopped),felt,forces).text,'Touching estimated vein against the shaft · force unknown · estimated vein tolerance UNKNOWN · tissue 0.02 N');
+  assert.equal(touchingLine(forces),'Touching estimated vein against the shaft · force unknown · estimated vein tolerance UNKNOWN · tissue 0.02 N');assert.equal(touchingLine(null),null);
   const clear=depthCue({inserted:true,contact:false,aboveMm:9}),loose=tick({contact:false,stopShaft:'bone'}),of=feltBy(loose,null,case_);
   const tag=touchTag(clear,depthWords(clear,loose,of.stiff,of.stopped),of,handForceText(loose,null,of.said));
   assert.deepEqual([tag.state,tag.text],['touching','Touching estimated bone against the shaft · no load · surface 9.0 mm ahead']);
@@ -552,6 +552,32 @@ test('the card and the tag say what each tool touches from the tick: tip and sha
     assert.notEqual(key({stopTip:'bone',stiffForceN:.8}),key({stopTip:'bone',...other}));
   assert.notEqual(key({stopTip:'bone',stiffForceN:.8}),key({}),'the name leaves with its contact');
   assert.equal(touchedKey({left:{softReactionN:.1,stopForceN:0}}),'');
+});
+
+test('a vessel under load is said to be loaded with its tolerance UNKNOWN, on the card and on the tag; a touch without load stays a touch',async()=>{
+  const {feltBy,touchingLine,touchTag}=await import('../src/sandbox-touch.ts');
+  const {handForceText,depthWords,depthCue}=await import('../src/sandbox.ts');
+  const layers=['vein','artery','skull'].map(kind=>({kind,provenance:'estimated'}));
+  const tick=patch=>({contact:true,softReactionN:0,stopForceN:0,stiffForceN:0,stopTip:null,stopShaft:null,instrumentTip:null,instrumentShaft:null,...patch});
+  const said=(patch,own=layers)=>feltBy(tick(patch),null,own).said;
+  // Loaded with a published force, at either end, moving on or resting where it was placed.
+  assert.equal(said({stopShaft:'vein',stiffForceN:2.1,stopForceN:2.2}),'stopped on estimated vein against the shaft · 2.1 N · estimated vein loaded · tolerance UNKNOWN');
+  assert.equal(said({stopTip:'artery',stiffForceN:.02,stopForceN:.02}),'stopped on estimated artery at the tip · 0.02 N · estimated artery loaded · tolerance UNKNOWN');
+  assert.equal(said({stopShaft:'vein',stiffForceN:.3,held:true,instrument:'brain_retractor'}),'touching estimated vein against the shaft · 0.30 N · estimated vein loaded · tolerance UNKNOWN');
+  // A supplied vessel is not called an estimate, and its tolerance is no better known.
+  assert.equal(said({stopTip:'vein',stiffForceN:1},[{kind:'vein',provenance:'source-provided'}]),'stopped on vein at the tip · 1.0 N · vein loaded · tolerance UNKNOWN');
+  // One force for several things is not divided: the vessel may bear it.
+  assert.equal(said({stopTip:'bone',stopShaft:'vein',stiffForceN:2.1}),
+    'stopped on estimated bone at the tip, estimated vein against the shaft · 2.1 N together · estimated vein may be loaded · tolerance UNKNOWN');
+  assert.equal(said({stopTip:'vein',stopShaft:'vein',stiffForceN:.5}),'stopped on estimated vein at the tip and against the shaft · 0.50 N · estimated vein loaded · tolerance UNKNOWN');
+  assert.match(said({stopTip:'artery',stopShaft:'vein',stiffForceN:.5}),/ · estimated artery and estimated vein may be loaded · tolerance UNKNOWN$/);
+  // No load is a touch; nothing else named is said to have a tolerance.
+  for(const none of [0,.004])assert.equal(said({stopShaft:'vein',stiffForceN:none}),'touching estimated vein against the shaft · no load');
+  assert.equal(said({stopTip:'bone',stiffForceN:2.1}),'stopped on estimated bone at the tip · 2.1 N');
+  // The card of the other hand and the tag say it in the same words.
+  const h=tick({stopShaft:'vein',stiffForceN:2.1,stopForceN:2.2}),felt=feltBy(h,null,layers),forces=handForceText(h,null,felt.said),cue=depthCue({inserted:true,contact:true,aboveMm:null});
+  assert.match(touchingLine(forces),/vein loaded · tolerance UNKNOWN$/);
+  assert.match(touchTag(cue,depthWords(cue,h,felt.stiff,felt.stopped),felt,forces).text,/2\.1 N · estimated vein loaded · tolerance UNKNOWN$/);
 });
 
 test('the depth tag beside the tip stays whole inside the field, however near the edge the tip is',async()=>{
