@@ -182,8 +182,12 @@ async function opening(h, spec) {
       // A tray change can complete and its automatic, unpointed Bring stop. In that case the
       // explicit F under the pointer still has to find a clear way, just as it does by hand.
       const tool = await pose('right');
-      if (point && tool?.instrument === instrument && !tool.inserted)
-        return {instrument, withdrawn: true, automaticBring: String(error.message ?? error)};
+      const stopped = await card('Right', 'tool change stopped');
+      // A withdrawn hand can still draw the *old* tool until F brings the new one in.
+      // Honor an explicit retry on the card. Verify the drawn instrument before closing.
+      if (point && tool && !tool.inserted && (tool.instrument === instrument ||
+          / is in the right hand; press F to try again\.$/.test(stopped ?? '')))
+        return {instrument, withdrawn: true, previous: tool.instrument, automaticBring: String(error.message ?? error)};
       throw error;
     }
   };
@@ -193,6 +197,7 @@ async function opening(h, spec) {
     row.exchange = await exchangeAt(tool, edge);
     row.bring = await bringTo('right', edge);
     if (!row.bring.ok) throw Error('Bring stopped: ' + row.bring.stopped);
+    if ((await pose('right'))?.instrument !== tool) throw Error('the chosen forceps is not drawn');
     row.advance = await feed('right', 4.5, 3000, false);
     await holdKey('KeyG', 80); await delay(1800);
     row.afterGrasp = await pose('right');
@@ -257,6 +262,17 @@ async function opening(h, spec) {
     const track = row.track = [];
     for (let pass = 0; pass < spec.incisionPasses; pass++) {
       const order = pass % 2 ? [...arc].reverse() : arc;
+      if (pass && spec.reenter) {
+        // Lift clear, then use the arrows and W/S to approach this end of the chosen
+        // stroke. Reversing while loaded can leave the distal end untouched.
+        await holdKey('KeyS', 2500);
+        const p = await freshPose('right', 3000);
+        if (!p?.inserted) throw Error('the blade is out of the field');
+        const aim = sub3(order[0].p, mul3(shaft(p.quaternion), 4));
+        const approach = await steerTo('right', aim, {tries: 6, tolMm: .3});
+        (row.returns ??= []).push(approach);
+        if (!approach.ok) throw Error(approach.reason ?? 'could not reach the other end of the draw');
+      }
       for (let i = 1; i < order.length; i++) {
         const dir = sub3(order[i].p, order[i - 1].p);
         // Turn before loading. Release the axial key as soon as the draw ends, including on interruption.
@@ -264,7 +280,11 @@ async function opening(h, spec) {
         if (!Number.isFinite(roll) || Math.abs(roll) > Math.PI / 4) throw Error('the blade could not turn into the cut');
         await key('Space', true);
         try {
-          if (pass === 0 && i === 1) row.plunge = await feed('right', spec.scalpDepthMm, 3000, false);
+          if (i === 1 && (!pass || spec.reenter)) {
+            const plunge = await feed('right', spec.scalpDepthMm, 3000, false);
+            if (pass) row.returns.at(-1).plunge = plunge;
+            else row.plunge = plunge;
+          }
           if (spec.drawFeed) await key('KeyW', true);
           else if (i % 3 === 1) await holdKey('KeyW', 250);
           const r = await steerAcross('right', order[i].p, {tries: 3, tolMm: .6, chunk: 1600});
