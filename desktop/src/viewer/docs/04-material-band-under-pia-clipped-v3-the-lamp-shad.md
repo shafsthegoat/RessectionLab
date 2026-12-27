@@ -120,7 +120,14 @@ opening stays with its exposure. When `nativeGapRows: 1` is declared, the
 [negative FIELD 6 keys](../../../../docs/episode-stream-contract.md#1-material-wall-field-record)
 extend the removed label's signed distance through air and other labels.
 Within a sheet's labels the physical row wins. Elsewhere the sheet uses the
-minimum of its extensions, with +127 outside their support. The native
+minimum of its extensions, with +127 outside an analytic cut's support.
+A mask-only loss (including a vacated free body) has no cutting solid to
+sample. If it overlaps the registered layer, a missing head sample may
+inherit the nearest mask-only loss along the column. When no physical
+sample remains in that column an older front on the last cell also
+allows the extension. A retained sample or a nonnegative measured gap
+stops the extension. Every measured gap, including zero, stays unchanged.
+The native
 episode now sends that minimum once per sheet and cell, omitting empty
 blocks on the wire. The representative label routes the distance and
 never assigns physical ownership. [The cross-stack check](../nativeWallCrossStack.mjs)
@@ -185,14 +192,63 @@ of 0.25 mm, the [overlap tests](../nativeRim.test.mjs) check both analytic
 distances within 0.09 mm on the wall and 0.06 mm on the rim for vertices
 within 0.05 mm of equal distance. Subsample detail remains unresolved.
 
-**Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) uses
-the posed normal toward the viewer's lamp along with the mouth direction.
-Light falls with depth on wall and floor alike, and the walls take more of
-the scattered light than the floor. Under a coaxial lamp a bore's round
-bottom and a ball have the same Lambert shading, so a floor brighter than
-its wall read as a ball lying in the cavity. The lamp itself stays near the
-axis: 6 degrees off it, the bone edge shadows the whole field of the working
-view. Gloss suppression and the tissue and film channels stay in place.
+### Sandbox microscope and material landmarks
+
+The [microscope](../microscopeOptics.ts) samples the depth buffer of the current opaque field, including
+both tools. Opposing samples at two physical scales darken nearby recesses. The screen-space estimate
+cannot see behind a surface or outside the pane and gives no contact verdict. The lamp shadow and
+the hand's contact report remain independent. The [cortical shader](../cranialDepth.ts) samples available
+MRI in the registered sheet's rest coordinates, including its clipped patches. Its windowed signal
+modulates colour and the shading normal only. The ordinary white-light view still suppresses synthetic
+lesion contrast. Wet highlights, light scattering and metal finishes are illustrative. The vein estimate
+keeps its own extent and motion, even if the label is broad or the model holds it rigid.
+
+In the opaque Sandbox microscope, choose Navigate and Shift-double-click exposed registered cortex to place a mint
+[ring](../pialAppearance.ts). Shift-double-click a different surface to clear it. Its centre is the
+barycentric rest point of the drawn triangle. Each part follows the sheet through deformation and
+clipping, so the ring can split or disappear. If the stream supplies `bodyCellsV1`, the exact retained
+sub-sample at its centre can transfer to the matching `free-body:<id>` in this episode. The mark then
+uses the piece's own depth-tested triangles and pose. Ownership loss clears it. Without that field
+there is no detached-volume tracking. The [orientation guide](../orientationGuide.ts) shows the camera
+frustum in mint on a sample of the original scalp surface when available. This is a locator on the
+head at rest. Neither aid supplies inputs to the operator or physics.
+
+[Instrument meshes](../operativeInstrument.ts) use the declared capsule radii at the shaft, working
+jaws, blade strips, scalpel edge, drill and router. The flats and flutes are changes in finish on those
+solids. The CUSA keeps the declared face and bore revision. For these checks run
+`node --experimental-strip-types --test src/viewer/{hostOperativeScene,operativeInstrument,orientationGuide,pialAppearance,sourceContextMaterial,nativeRim}.test.mjs`
+from `desktop/` with the project Python environment. For a hidden app comparison use the
+[Sandbox session](../../../../docs/agent-index.md#build-and-test) with a prepared start, recording separately
+from the timed run.
+
+**Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) keeps the tissue colours from
+the local label weights. Under a coaxial lamp a round bore and a ball have much the same diffuse
+shading. Light falls rapidly at the lip and more slowly down the corridor, with a higher share of
+scattered light on steep walls. A narrow wet return follows the illuminated, sloping cut edge.
+The facing floor retains a smaller highlight. Both use the diffuse light reaching the surface,
+including its shadows. These are illustrative lighting parameters. Depth comes from the registered
+pia, and a cavity hidden by a tool or retained surface stays hidden.
+
+On the first native publication, the microscope lamp moves to 6.6° off axis and keeps
+that angle at every zoom. Gloss on the facing floor is limited relative to its local diffuse
+brightness so a large reflection cannot erase the identifying hue. Each native front casts into
+the same shadow map as the rim and the tools. Its depth pass reads the same displacement atlas
+as its colour pass. The registered opening axis determines how obliquely the lamp enters the cut.
+Opposite slopes in the current depth buffer cancel on a plane and darken nearby concavities.
+Actual shadows and the wet-film response both follow the loaded geometry.
+
+Where source contrast is enabled, the cut uses the same windowed, trilinearly interpolated
+acquisition as the pia. Undeformed voxel coordinates anchor the sample. It changes brightness
+and the shading normal only, before injury and film colours. Out-of-bounds samples, disabled
+signal and synthetic lesion imprints in ordinary white light receive no intensity modulation.
+The signal does not change segmentation, collision, depth or the shadow silhouette.
+
+On the
+[registered pia](../pialAppearance.ts), the posed normal redistributes part of the direct
+return toward a broad, oblique source in camera space. This makes opposing slopes read differently
+without displacing the surface. The microscope keeps its colour and depth target and the lamp
+keeps its shadow map across Reset. The renderer releases both at teardown.
+
 The [spherical section test](../nativeRim.test.mjs) requires the floor of a
 bowl to be no brighter than its walls at fixed tissue class, separately from
 the mixed-tissue continuity check.

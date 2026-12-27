@@ -76,6 +76,7 @@ struct AttachParameters {
     // ``farMm``, no fixed ``farSamples``: a flap cut all the way round is free however wide it is). Cost: a global flood
     // of a bone component visits at most half its start component's samples (the start components are found once per
     // world, one pass over the scene) and runs only when an edit leaves two local components. 1: the rules above.
+    // 3 (opt-in): a stopped rigid flood no longer blocks a later seed's path to support.
     std::uint32_t supportRevision = 2;
 };
 

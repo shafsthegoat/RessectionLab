@@ -1082,10 +1082,14 @@ export class VolumeRenderer {
     return {mesh,source:geometry,smooth,smoothingPrepared:operativeVessel||hasSmooth||layer.surfaceDiagnostics?.sourceSurfaceOnly===true};
   }
   private operativeSignal?:{mri:Float32Array;signal:CorticalSignal|undefined};
-  private operativeScanSignal():CorticalSignal|undefined{
-    const mri=this.volume.mri;
+  private operativeScanSignal(volume=this.volume):CorticalSignal|undefined{
+    const mri=volume.mri;
     if(this.operativeSignal?.mri!==mri){
-      const window=scanTissueWindow(mri,this.volume.compartments.filter(l=>SCAN_SHADED_KINDS.has(l.displayKind??'')).map(l=>l.mask));
+      // Source materials can be built before the prospective volume is
+      // installed. Do not cache the old volume's lack of operative layers.
+      const masks=volume.compartments.filter(l=>SCAN_SHADED_KINDS.has(l.displayKind??'')&&l.mask?.length===mri.length).map(l=>l.mask);
+      if(!masks.length)return;
+      const window=scanTissueWindow(mri,masks);
       this.operativeSignal={mri,signal:window&&{texture:this.mriTexture,window,contrast:.9,worldToVoxel:matrix(inverseAffine(this.affine))}};
     }
     return this.operativeSignal.signal;
@@ -1934,6 +1938,7 @@ export class VolumeRenderer {
     this.onCameraChange?.(this.getCameraState());return centre.toArray() as Point3;
   }
 
+  private nativeLamp=false;
   private updateOperativeLight():void {
     if(!this.operativeLight)return;
     this.operativeLight.position.copy(this.camera.position);
@@ -1943,7 +1948,15 @@ export class VolumeRenderer {
       const direction=this.camera.position.clone().sub(this.controls.target).normalize();
       const right=new THREE.Vector3().crossVectors(this.camera.up,direction).normalize();
       // The microscope lamp is close to the viewing axis; a small offset keeps descending walls legible.
-      this.operativeLight.position.addScaledVector(right,(this.workspaceSettings.microscope?.fieldMm??26)*.05);
+      const field=this.workspaceSettings.microscope?.fieldMm??26;
+      this.nativeLamp=!!(this.surgicalInteraction?.preview??this.surgicalInteraction?.view)?.nativeWorldV1;
+      if(this.nativeLamp){
+        // A fixed 6.6-degree lamp baseline. Offset perpendicular to
+        // a side-entering shaft as well. Zoom does not move the light.
+        const distance=this.camera.position.distanceTo(this.controls.target);
+        this.operativeLight.position.addScaledVector(right,-distance*.095);
+        this.operativeLight.position.addScaledVector(right.crossVectors(direction,right),distance*.065);
+      }else this.operativeLight.position.addScaledVector(right,field*.05);
     }
     this.operativeLight.target.position.copy(this.controls.target);
   }
@@ -1955,6 +1968,9 @@ export class VolumeRenderer {
     const light=this.operativeLight;
     if(!light||!light.castShadow||this.workspaceSettings?.operativeView!=='surgeon')return;
     const view=this.surgicalInteraction?.preview??this.surgicalInteraction?.view;
+    // Opening a native state need not move the camera. Refit its
+    // lamp as soon as the first publication replaces the static view.
+    if(this.nativeLamp!==!!view?.nativeWorldV1)this.updateOperativeLight();
     const field=this.sourceScene?.cavity.field,opening=this.microscopeOpening(view)??null;
     // Pose and displacement alone change neither the lamp frustum nor
     // the opening. Test the actual camera and light, including a refit
@@ -2329,6 +2345,12 @@ export class VolumeRenderer {
         warmedWall=true;
         // Link the wall program at opening, even when the opening band has no cut triangles.
         void this.renderer.compileAsync(wall,this.camera,this.scene).catch(()=>{});
+        // A detached sample shares the actual displacement texture and
+        // per-tile depth program. It never participates in the scene.
+        if(wall.customDepthMaterial){
+          const shadow=new THREE.Mesh(wall.geometry,wall.customDepthMaterial);
+          void this.renderer.compileAsync(shadow,this.camera,this.scene).catch(()=>{});
+        }
       }
       this.engineTrace.mark('geometry');
       this.syncSourceDependentLayers();
@@ -2376,8 +2398,8 @@ export class VolumeRenderer {
     applyOperativeSurface(material,kind,this.workspaceSettings);
     // Source surfaces and the cavity use the same scan contrast policy as voxel walls.
     if(SCAN_SHADED_KINDS.has(kind)||role==='cavity'){
-      const signal=this.operativeScanSignal();
-      if(signal)material.userData.corticalSignalEnabled=installCorticalSignal(material,signal,this.microscopeScanContrast());
+      const signal=this.operativeScanSignal(volume);
+      if(signal)material.userData.corticalSignalEnabled=installCorticalSignal(material,signal,this.microscopeScanContrast(),role==='registered-pia');
     }
     this.surgicalWetting?.install(material);
     return material;
@@ -2435,6 +2457,10 @@ export class VolumeRenderer {
       material.color.set(palette?.resolve(appearance.color)??appearance.color);material.opacity=opacity;
       const transparent=opacity<1;if(material.transparent!==transparent){material.transparent=transparent;material.needsUpdate=true;}
       material.depthWrite=!transparent;
+      // The outer head was omitted under the old almost-coaxial lamp.
+      // The retained indexed sheets and real cut walls now shadow the field.
+      if(/^source-(?:surface|fixed|native-patch):(skin|skullInner|skullOuter)$|^source-native-wall:/.test(mesh.name))
+        mesh.castShadow=!!palette;
       applyOperativeSurface(material,kind,settings,accepted&&mesh.userData.sharedPialBoundary===true,palette);
       if(material.userData.corticalSignalEnabled)material.userData.corticalSignalEnabled.value=signal;
     },settings.microscope?.tissueStyle==='labels'||!!settings.microscope?.inspectionTransparency||!!settings.microscope?.inspectionCutaway,
@@ -3872,6 +3898,16 @@ export class VolumeRenderer {
           (!(mesh instanceof THREE.Mesh)||Array.isArray(mesh.material)||mesh.material.opacity>0)),
     ];
   }
+  /** Viewer-only. A new double-click off the registered cortex clears the mark. */
+  markCortex(clientX:number,clientY:number){
+    const view=this.surgicalInteraction?.view,scene=this.sourceScene;
+    if(!view?.nativeWorldV1||!view.episodeDisplay||!scene?.sharedPia||this.surgicalInteraction?.preview)return;
+    const rect=this.panes.anatomy.getBoundingClientRect();
+    this.pickRay.setFromCamera(new THREE.Vector2(2*(clientX-rect.left)/rect.width-1,1-2*(clientY-rect.top)/rect.height),this.camera);
+    const hit=this.firstSurfaceHit();
+    scene.pialAppearance.mark(view.episodeDisplay.episodeId,hit);
+    this.requestRender(false);
+  }
   /** Sandbox, read-only: the first displayed operative surface under a screen point, in RAS mm (no cursor event, no selection). */
   surfaceUnder(clientX: number, clientY: number): Point3 | null {
     const rect = this.panes.anatomy.getBoundingClientRect();
@@ -4211,6 +4247,9 @@ export class VolumeRenderer {
     const main = viewport(this.panes.anatomy);
     this.updateSectionCap();
     const anatomyStart=performance.now();
+    // Native live frames keep settled optical quality during a gesture.
+    const reducedResolution=this.interacting && (!renderedView?.nativeWorldV1 || !renderedView.episodeDisplay ||
+      useReference('native-motion-resolution'));
     let orientationGuideVisible=false;
     let surfaceQuality:{adaptive:boolean;width:number;height:number}|null=null;
     let scanQuality:ReturnType<ScanVolumeRenderer['render']>|null=null;
@@ -4218,6 +4257,8 @@ export class VolumeRenderer {
     if(main&&this.resultInspection&&renderedView&&!this.surgicalInteraction?.preview&&modeledAnatomy(this.volume)?.surfaceReference){
       this.resultInspection.render(this.renderer,this.volume,renderedView,this.surfaces,main.w,main.h);
     } else if (main) {
+      this.sourceScene?.pialAppearance.syncEpisode(renderedView?.episodeDisplay?.episodeId,this.scene,renderedView?.scene.shape,
+        (renderedView as {bodyCellsV1?:import('../surgical-episode').NativeRows}|undefined)?.bodyCellsV1);
       if (this.pendingFit) this.fitCamera(this.pendingFit);
       this.camera.aspect = main.w / main.h;
       this.camera.updateProjectionMatrix();
@@ -4225,26 +4266,27 @@ export class VolumeRenderer {
       if(this.surgicalFieldResources?.hasSupportedFilm)this.surgicalFieldResources.setFilmView(
         this.camera.getWorldDirection(this.fieldViewDirection),this.sourceScene?.fluidFloorVisible()===true);
       this.prepareVesselDepth(this.camera, main.w * pixelRatio, main.h * pixelRatio,
-        this.interacting ? Math.min(320, this.budget.longEdge) : 640);
+        reducedResolution ? Math.min(320, this.budget.longEdge) : 640);
       const cranialSurfaces=!this.scanVolume.active&&this.hasTranslucentCranialSurfaces();
       slabContext=this.visibleVesselSlabContext();
       // A replay with carved removal keeps the scan volume; passive replay has no removal to carve.
       const microscope=this.workspaceSettings.microscope;
-      if(!this.interacting&&!this.scanVolume.active&&microscope&&this.microscopeTissueView())
+      if(!reducedResolution&&!this.scanVolume.active&&microscope&&this.microscopeTissueView())
         // Settled surgeon view: illustrative depth of field about the focus plane and field falloff.
         surfaceQuality=this.microscopeOptics.render(this.renderer,this.scene,this.camera,main.w,main.h,
           {focusDistanceMm:this.camera.position.distanceTo(this.controls.target),fieldMm:microscope.fieldMm,opening:this.microscopeOpening(renderedView)},()=>{viewport(this.panes.anatomy);},
           slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
           renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
           !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
-          !this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.sceneRevision:undefined);
+          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.sceneRevision:undefined,()=>this.sourceScene?.headWallSamples());
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
-        surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,this.interacting,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
-      else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,this.interacting,()=>{viewport(this.panes.anatomy);},
+        surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,reducedResolution,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
+      else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,reducedResolution,()=>{viewport(this.panes.anatomy);},
         this.scanVolume.cinematicActive?this.motionBudget.longEdge:this.budget.longEdge,cranialSurfaces,slabContext)??null;
       if(this.workspaceSettings.showOrientationGuide!==false){
         this.orientationGuide.setPosture(renderedView?.positionEffects);
-        orientationGuideVisible=this.orientationGuide.render(this.renderer,this.camera,root,this.paneBounds!.panes.get(this.panes.orientationGuide)!);
+        orientationGuideVisible=this.orientationGuide.render(this.renderer,this.camera,root,this.paneBounds!.panes.get(this.panes.orientationGuide)!,
+          renderedView?.nativeWorldV1&&renderedView.episodeDisplay?this.sourceScene?.asset.surfaces.get('skin'):undefined);
       }
     }
     const slicesStarted=performance.now(),anatomyMs=slicesStarted-anatomyStart;
@@ -4317,7 +4359,7 @@ export class VolumeRenderer {
         if(data.steerProjection!==projection)data.steerProjection=projection;
       }else delete data.steerProjection;
     }
-    this.canvas.dispatchEvent(new CustomEvent('anatomy-frame',{bubbles:true,detail:{serial,at:frameStarted,submittedAt,cpuMs,cpuMeasurement:'CPU-frame-submission',interactive,volume:this.scanVolume.active,sliceDraws,vesselSlabContext:!!slabContext,vesselDepthSeparation:this.vesselDepthSeparation.active,longEdge:scanQuality?Math.max(scanQuality.width,scanQuality.height):interactive?this.budget.longEdge:1300,scanQuality,
+    this.canvas.dispatchEvent(new CustomEvent('anatomy-frame',{bubbles:true,detail:{serial,at:frameStarted,submittedAt,cpuMs,cpuMeasurement:'CPU-frame-submission',interactive,reducedResolution,volume:this.scanVolume.active,sliceDraws,vesselSlabContext:!!slabContext,vesselDepthSeparation:this.vesselDepthSeparation.active,longEdge:scanQuality?Math.max(scanQuality.width,scanQuality.height):reducedResolution?this.budget.longEdge:1300,scanQuality,
       resources:{...this.renderer.info.memory},drawCalls:this.renderer.info.render.calls,drawStatistics:{...this.renderer.info.render},gpuTimingSupported:this.gpuTimer?.supported??false,
       estimatedAllocation:this.estimateAllocation(),displayWork:{...this.displayWork},workers:{source:this.sourceWorkerActive?1:0,replay:this.replayWorker?1:0,modeled:this.modelWorker?1:0,picking:this.picking?.stats().workerLive??0},surfaceQuality,
       surfaceCache:{budgetBytes:RETIRED_SURFACE_BUDGET_BYTES,retiredBytes:this.retiredSurfaces.reduce((sum,entry)=>sum+entry.bytes,0),retiredEntries:this.retiredSurfaces.length},
@@ -4509,6 +4551,7 @@ export class VolumeRenderer {
     this.scanVolume.dispose();
     this.surfaceInteraction.dispose();this.microscopeOptics.dispose();
     this.orientationGuide.dispose();
+    this.operativeLight?.dispose();
     this.sectionCap?.dispose();
     this.environmentTarget.dispose();
     this.fusionTexture.dispose();

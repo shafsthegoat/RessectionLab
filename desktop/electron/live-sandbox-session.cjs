@@ -102,9 +102,10 @@ async function sandboxSession(ctx) {
   const enginePose = async slot => (await episode())?.newest?.[slot] ?? null;
   /** A hand's tool. --operation steers by what an operator sees: the tool as the last frame drew it, and whether the hand holds by its card's words. The engine's
    * contact flag and forces are not in it: those are `enginePose`, for the record only. */
+  const openingRun = stepFilter?.includes('o');
   const pose = operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null'))?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
-    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : enginePose;
+    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : openingRun ? slot => require('./sandbox-opening.cjs').drawnHand(js, slot) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
   const lastSeq = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;let m=0;for(const x of r.log.sent)if(x.command==='setGoal'&&x.seq!==null&&x.seq>m)m=x.seq;return m})()`);
   const consumedSeq = () => js('globalThis.__resectionlabEpisode?.poses.newest?.inputSeq??null');
@@ -129,13 +130,13 @@ async function sandboxSession(ctx) {
     }
   };
   const freshPose = async (slot, maxMs = 8000) => {
-    if (operation) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
+    if (operation || openingRun) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
       const began = Date.now();
       let p = await pose(slot), since = began;
-      while (p && Date.now() - since < 400 && Date.now() - began < maxMs) {
+      while (p && (!openingRun || p.inserted) && Date.now() - since < 400 && Date.now() - began < maxMs) {
         await delay_(60);
         const next = await pose(slot);
-        if (!next || norm3(sub3(next.position, p.position)) > .05 || next.quaternion.some((v, i) => Math.abs(v - p.quaternion[i]) > .002)) { p = next; since = Date.now(); }
+        if (!next || (openingRun && !next.inserted) || norm3(sub3(next.position, p.position)) > .05 || next.quaternion.some((v, i) => Math.abs(v - p.quaternion[i]) > .002)) { p = next; since = Date.now(); }
       }
       return p && pose(slot);
     }
@@ -2428,7 +2429,7 @@ async function sandboxSession(ctx) {
         if (stepFilter?.includes('m')) await run('m', () => stepM());
         // --steps o (unit B1): the skull opening on the intact head with the ordinary controls (sandbox-opening.cjs), once.
         if (stepFilter?.includes('o') && c === 0) await run('o', () => require('./sandbox-opening.cjs').opening({js, q, key, holdKey, releaseAll, mouse, now, pose,
-          freshPose, camera, pixelOf, surfaceAt, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot}, ctx.opening));
+          freshPose, camera, pixelOf, surfaceAt, clearHand, trayExchange, takeHand, bringAt, card, note, phase, sleep, out, shaft, shot}, ctx.opening));
         if (stepFilter?.includes('o')) break;   // the opening is one programme: the session ends after it
         if (!siteState.A0) { siteState.A0 = await pose('right'); out.sites.push({cycle: c, A0: {position: siteState.A0?.position, quaternion: siteState.A0?.quaternion}}); }
         if (operation) {
@@ -2593,6 +2594,7 @@ async function sandboxSession(ctx) {
     out.gatesWithoutProbe = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: totalNoProbe,
       windows: out.windows.filter(w => !w.probe), backlog: metricsLib.backlogTrend(out.windows.filter(w => !w.probe)), memory: out.memory,
       accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
+    metricsLib.measureInputAdmission(out);
     if (ctx.mixed) {
       const mixed = out.mixedCoverage = mixedSessionCoverage(out.mixedAttempt, sessionEpisodes, out.mixedFluid, out.mixedBleeding);
       const {hardImpact, drill, liquid, bleeding} = mixed, note = out.mixedAttempt?.error ?? out.mixedAttempt?.impact?.stopError ?? (!out.mixedAttempt ? 'Bone exercise was not reached' : '');

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <stdexcept>
 
 #if defined(__APPLE__)
@@ -194,6 +195,7 @@ Runner::Runner(std::unique_ptr<World> world, bool real_time, bool measure_latenc
 #endif
     dwell_waits_ = reference_path("native-dwell-waits");
     on_schedule_ = reference_path("native-tick-on-schedule");
+    timed_inputs_ = !reference_path("native-input-immediate");
     rate_ = world_->clock().rateHz;
     if (prime) {
         const auto t0 = std::chrono::steady_clock::now();
@@ -234,15 +236,55 @@ double Runner::since_start(clock::time_point t) const {
     return std::chrono::duration<double>(t - start_).count();
 }
 
-std::int64_t Runner::post(Command command) {
+InputAdmission Runner::input_status(std::optional<double> wall) {
+    // A stalled tick has not published its lag yet. Count elapsed time up to admission,
+    // even during that tick. Only an offline trace may supply the observation time.
+    if (wall && (real_time_ || !std::isfinite(*wall) || *wall < 0.))
+        throw std::invalid_argument("PHYSICS_INPUT_INVALID: expected offline wall time");
+    if (!timed_inputs_) return {};
+    std::lock_guard<std::mutex> lock(log_mu_);
+    const auto elapsed = paused_at_.value_or(wall.value_or(since_start(clock::now()))) - stats_.pausedWallSeconds;
+    const auto owed = std::floor(elapsed * rate_) - static_cast<double>(stats_.ticks);
+    if (owed >= static_cast<double>(std::numeric_limits<std::int64_t>::max()))
+        throw std::invalid_argument("PHYSICS_INPUT_INVALID: wall time out of range");
+    admission_.observe(static_cast<std::int64_t>(std::max(0., owed)));
+    return admission_;
+}
+
+std::int64_t Runner::post(Command command, std::optional<double> input_wall) {
+    Item item;
+    if (input_wall && (!std::isfinite(*input_wall) || *input_wall < 0.))
+        throw std::invalid_argument("PHYSICS_INPUT_INVALID: expected nonnegative input time");
+    const bool releasing = command.kind == Command::Kind::SetGoal &&
+        (command.goal.kind == GoalKind::Release || command.goal.kind == GoalKind::Deactivate ||
+         command.goal.kind == GoalKind::LetGo);
+    if (timed_inputs_ && ((command.kind == Command::Kind::SetGoal && !releasing) ||
+                          (command.kind == Command::Kind::CancelGoal && command.reason.empty()))) {
+        // Internal stops (contact, pause, shutdown) act on the state that triggered them.
+        // A clock discrepancy must not let a client hold the live mailbox into the future.
+        const auto now = since_start(clock::now());
+        item.input_wall = real_time_ ? std::min(input_wall.value_or(now), now) : input_wall.value_or(0.);
+    }
     std::lock_guard<std::mutex> lock(mail_mu_);
     if (real_time_ && !running_) throw std::runtime_error("PHYSICS_RUNNER_STOPPED");
-    Item item;
     item.seq = ++next_seq_;
     item.command = std::move(command);
     mail_.push_back(std::move(item));
     mail_cv_.notify_one();
     return mail_.back().seq;
+}
+
+void Runner::take_ready(std::vector<Item>& items) {
+    // This boundary precedes the tick due at anchor + (revision - anchor_revision) / rate.
+    // Keep the rest in sequence, including a release already waiting behind a press. While
+    // paying old debt the next tick is due even if the first input is not eligible yet.
+    const double boundary = since_start(due());
+    while (!mail_.empty() && (paused_ || mail_.front().input_wall <= boundary)) {
+        items.push_back(std::move(mail_.front()));
+        mail_.pop_front();
+        // Commands behind a resume use the shifted clock, even in the same batch.
+        if (real_time_ && timed_inputs_ && items.back().command.kind == Command::Kind::Resume) break;
+    }
 }
 
 void Runner::stop() {
@@ -268,7 +310,7 @@ std::uint64_t Runner::step(std::uint64_t n) {
         std::vector<Item> items;
         {
             std::lock_guard<std::mutex> lock(mail_mu_);
-            items.swap(mail_);
+            if (!mail_.empty()) take_ready(items);
         }
         if (apply(items) || paused_) break;
         run_tick();
@@ -294,7 +336,7 @@ void Runner::loop() {
             std::unique_lock<std::mutex> lock(mail_mu_);
             for (;;) {
                 if (!mail_.empty()) {
-                    items.swap(mail_);
+                    take_ready(items);
                     break;
                 }
                 if (paused_) {
@@ -314,7 +356,7 @@ void Runner::loop() {
         run_tick();
     }
     {
-        std::vector<Item> left;
+        std::deque<Item> left;
         {
             std::lock_guard<std::mutex> lock(mail_mu_);
             running_ = false;
@@ -393,9 +435,12 @@ bool Runner::apply(std::vector<Item>& items) {
                 if (!paused_) {
                     paused_ = true;
                     pause_start_ = now;
+                    std::lock_guard<std::mutex> lock(log_mu_);
+                    paused_at_ = since_start(now);
                 }
                 break;
             case Command::Kind::Resume: {
+                if (timed_inputs_ && !paused_) break;
                 clock::duration ahead{};   // a tick that ran early stays paid for
                 if (paused_) {
                     paused_ = false;
@@ -403,10 +448,14 @@ bool Runner::apply(std::vector<Item>& items) {
                     const double paused_for = std::chrono::duration<double>(now - pause_start_).count();
                     std::lock_guard<std::mutex> lock(log_mu_);
                     stats_.pausedWallSeconds += paused_for;
+                    paused_at_.reset();
                 }
-                // Re-anchor: the next tick is due now; neither the pause nor any earlier lag is owed.
-                anchor_ = now + ahead;
-                anchor_revision_ = revision_.load();
+                // Remove only the paused duration. Preserve pre-pause debt and any paid lead.
+                if (timed_inputs_) anchor_ += now - pause_start_;
+                else {
+                    anchor_ = now + ahead;
+                    anchor_revision_ = revision_.load();
+                }
                 pendingReadMs_ = pendingReadLateMs_ = 0.;
                 break;
             }
@@ -527,6 +576,7 @@ void Runner::run_tick() {
             timings_.push_back(std::move(timing));
         }
         stats_.ticks = revision;
+        if (real_time_ && timed_inputs_) admission_.observe(frame->behindTicks);
         stats_.readLateMs += pendingReadLateMs_;
         stats_.readDelayedTicks += pendingReadLateMs_ > 0.;
         pendingReadMs_ = pendingReadLateMs_ = 0.;

@@ -579,6 +579,9 @@ std::optional<SoftSceneInput> parse_soft(const py::object& value) {
         if (r.contains("tensileTearStrain")) g.tensileTearStrain = r["tensileTearStrain"].cast<double>();
         if (r.contains("immersionDensityKgPerM3")) g.immersionDensityKgPerM3 = r["immersionDensityKgPerM3"].cast<double>();
         if (r.contains("tiedPenaltyRatio")) g.tiedPenaltyRatio = r["tiedPenaltyRatio"].cast<double>();
+        if (r.contains("peelRevision")) g.peelRevision = r["peelRevision"].cast<std::uint32_t>();
+        if (r.contains("peelEnergyNPerMm")) g.peelEnergyNPerMm = r["peelEnergyNPerMm"].cast<double>();
+        if (r.contains("peelStiffnessNPerMm3")) g.peelStiffnessNPerMm3 = r["peelStiffnessNPerMm3"].cast<double>();
         if (r.contains("tiedLabels"))
             for (auto l : r["tiedLabels"].cast<std::vector<long long>>()) {
                 if (l < 1 || l > 65535) throw py::value_error("PHYSICS_SCENE_INVALID: soft tied label");
@@ -1530,6 +1533,11 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 d["immersionDensityKgPerM3"] = g.immersionDensityKgPerM3;
                 d["tiedPenaltyRatio"] = g.tiedPenaltyRatio;
                 d["tiedLabels"] = g.tiedLabels;
+                if (g.peelRevision == 2) {
+                    d["peelRevision"] = g.peelRevision;
+                    d["peelEnergyNPerMm"] = g.peelEnergyNPerMm;
+                    d["peelStiffnessNPerMm3"] = g.peelStiffnessNPerMm3;
+                }
                 d["provenanceJson"] = g.provenanceJson;
                 return d;
             }, py::arg("region"))
@@ -1622,6 +1630,9 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 s.set_dirichlet(region_of(s, region), row);
             }, py::arg("region"), py::arg("id"), py::arg("centre"), py::arg("half"), py::arg("displacement"),
                py::arg("components") = 7u, py::arg("axes") = py::none())
+            .def("tie_released", [region_of](const Soft& s, py::handle region, std::int64_t cell) {
+                return s.tie_released(region_of(s, region), cell);
+            }, py::arg("region"), py::arg("cell"))
             .def("release_ties", [region_of, vec_of](Soft& s, py::handle region, py::handle centre, py::handle half,
                                                      py::object axes) {
                 OrientedBox box;
@@ -2459,11 +2470,17 @@ PYBIND11_MODULE(_physics_cpp, m) {
         .def_property_readonly("sheet_revision", &Runner::sheet_revision)
         .def_property_readonly("failure_revision", &Runner::failure_revision)
         .def("take_timings", &Runner::take_timings)
-        .def("post", [](Runner& r, py::handle command) {
+        .def_property_readonly("input_admission_revision", &Runner::input_admission_revision)
+        .def("input_status", [](Runner& r, std::optional<double> wall) {
+            const auto status = r.input_status(wall);
+            return py::dict("behindTicks"_a=status.behindTicks, "blocked"_a=status.blocked,
+                            "warnTicks"_a=InputAdmission::warnTicks, "refuseTicks"_a=InputAdmission::refuseTicks);
+        }, py::arg("wall") = py::none())
+        .def("post", [](Runner& r, py::handle command, std::optional<double> input_wall) {
             Command c = parse_command(command);
             py::gil_scoped_release release;
-            return r.post(std::move(c));
-        })
+            return r.post(std::move(c), input_wall);
+        }, py::arg("command"), py::arg("input_wall") = py::none())
         .def("step", &Runner::step, py::arg("n") = 1, py::call_guard<py::gil_scoped_release>())
         .def("stop", &Runner::stop, py::call_guard<py::gil_scoped_release>())
         .def("frame", [](const Runner& r) { return frame_dict(r.frame()); })
@@ -2556,7 +2573,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     const double travel = feed ? a.travelMm : std::min(a.travelMm, a.firstMm + .25);
                     command->goal.pose = {a.position + travel * chosen.axis, chosen.quaternion};
                     end = command->goal.pose.position;
-                    posted = r.post(std::move(*command));
+                    // This is the continuation of the stroke already checked at this boundary.
+                    posted = r.post(std::move(*command), 0.);
                 });
             }
             static const char* const status[] = {"stroke", "refused", "stale", "ambiguous"};

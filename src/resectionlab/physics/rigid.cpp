@@ -409,6 +409,40 @@ void validate(RigidBody& b) {
 
 }  // namespace
 
+std::optional<double> RigidBody::pad_travel(Capsule sweep, double friction, bool* sticks) const {
+    const auto start = rotate(conjugate(pose.quaternion), sweep.a-pose.position);
+    const auto delta = rotate(conjugate(pose.quaternion), sweep.b-sweep.a);
+    if (!any_nonzero(delta) || cells.empty()) return {};
+    // The prefix of the swept ball is a capsule. Unlike the end-point gap its minimum is
+    // monotone, including on a thin lip that a fully closed jaw would have passed through.
+    auto gap = [&](double t) {
+        const Capsule prefix{start,start+t*delta,sweep.radius};
+        Gap best{1.e300,{},{}};
+        for (const auto& s : parts) {
+            const auto g = capsule_box(prefix,s.box);
+            if (g.distance < best.distance) best = g;
+        }
+        return best;
+    };
+    if (gap(0.).distance < -skin) {
+        if (!sticks) return {};
+        *sticks = false;
+        return 0.;
+    }
+    if (gap(1.).distance >= -skin) return {};
+    double lo = 0., hi = 1.;
+    for (int i = 0; i < 32; ++i) {
+        const double mid = .5*(lo+hi);
+        if (gap(mid).distance < 0.) hi = mid;
+        else lo = mid;
+    }
+    // A closing load outside the friction cone would skate along the face.
+    const bool inside = -dot(gap(hi).normal,unit(delta)) >= 1./std::sqrt(1.+friction*friction);
+    if (sticks) *sticks = inside;
+    else if (!inside) return {};
+    return lo;
+}
+
 Vec3 RigidBody::apply_inverse(Vec3 v) const {
     const auto q = pose.quaternion;
     return rotate(q, mul(inverse, rotate(conjugate(q), v)));
@@ -491,6 +525,7 @@ static std::vector<Solid> assembly(const ToolShape& shape, Pose pose, double ape
 
 void Rigid::before_hands(World& world, double) {
     advanced_ = false;
+    pads_ = {};
     softLoad_ = {};
     softOverlap_ = 0.;
     rejected_ = 0;
@@ -556,6 +591,9 @@ Rigid::Rigid(World& world) : world_(world) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(),names.end(),' '),names.end());
         allPairs_ = names.find(",rigid-instrument-pairs,") != std::string::npos;
+        movingPairs_ = names.find(",rigid-moving-pairs,") != std::string::npos;
+        freshCavity_ = allPairs_ || names.find(",rigid-fresh-cavity,") != std::string::npos;
+        scanHand_ = allPairs_ || names.find(",rigid-hand-parts,") != std::string::npos;
     }
     steps_ = static_cast<std::uint32_t>(std::clamp(std::ceil(1000./world.clock().rateHz), 1., 1000000.));
 }
@@ -659,7 +697,8 @@ public:
     bool erase(Index p) { occupied_[index(p)] = 0; return true; }
 };
 
-void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, std::vector<Solid>& out) {
+void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, std::vector<Solid>& out,
+                 bool compact = true) {
     if (points.empty()) return;
     auto lo = points.front(), hi = lo;
     for (const auto& p : points) for (int j = 0; j < 3; ++j) {
@@ -669,7 +708,7 @@ void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, st
     Index size;
     double bytes = 1.;
     for (int j = 0; j < 3; ++j) bytes *= (size[j] = hi[j]-lo[j]+1);
-    if (bytes <= 4*1024*1024 && bytes <= 64.*points.size()) {
+    if (compact && bytes <= 4*1024*1024 && bytes <= 64.*points.size()) {
         PackedSites sites(lo,size,points);
         pack(sites,scene,n,out);
     } else {
@@ -678,17 +717,19 @@ void pack_nearby(const Scene& scene, int n, const std::vector<Index>& points, st
     }
 }
 
-std::vector<Solid> voxel_parts(const Scene& scene, const MaterialGrid& grid, const std::vector<CellBits>& cells) {
-    std::set<Index> full, partial;
+std::vector<Solid> voxel_parts(const Scene& scene, const MaterialGrid& grid, const std::vector<CellBits>& cells,
+                               bool compact = false) {
+    std::vector<Index> full, partial;
+    full.reserve(cells.size());
     for (auto [cell,mask] : cells) {
         const auto ijk = grid.index(cell);
-        if (mask == GRID_FULL) full.insert(ijk);
+        if (mask == GRID_FULL) full.push_back(ijk);
         else for (int s = 0; s < GRID_SAMPLES; ++s) if ((mask >> s) & 1u)
-            partial.insert({4*ijk[0]+s/16,4*ijk[1]+(s/4)%4,4*ijk[2]+s%4});
+            partial.push_back({4*ijk[0]+s/16,4*ijk[1]+(s/4)%4,4*ijk[2]+s%4});
     }
     std::vector<Solid> parts;
-    if (!full.empty()) pack(full,scene,1,parts);
-    if (!partial.empty()) pack(partial,scene,GRID_N,parts);
+    pack_nearby(scene,1,full,parts,compact);
+    pack_nearby(scene,GRID_N,partial,parts,compact);
     return parts;
 }
 
@@ -773,8 +814,13 @@ void Rigid::anatomy_box(const RigidBody& a, double h, std::array<std::int64_t,3>
 bool Rigid::grid_supported(const RigidBody& b, const MaterialGrid& grid) {
     const auto& floor = anatomy(b,0.,grid);
     // Within WAKE_BAND: the work budget can stop a body a few micrometres above its support.
-    for (const auto& x : b.parts) for (const auto& y : floor.parts)
-        if (separation(posed_part(x,b.pose),y).distance <= WAKE_BAND) return true;
+    for (const auto& x : b.parts) {
+        const auto posed = posed_part(x,b.pose);
+        for (const auto& y : floor.parts) {
+            if (!freshCavity_ && face_gap_bound(posed,y) > WAKE_BAND+1e-9) continue;
+            if (separation(posed,y).distance <= WAKE_BAND) return true;
+        }
+    }
     return false;
 }
 
@@ -790,6 +836,20 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
         if (patch == surfaces_.end()) return;
         const auto& samples = patch->second.samples;
         solids.insert(solids.end(),samples.begin(),samples.end());
+    };
+    // Gravity, impact and the zero-time check repeatedly alternate between
+    // slightly different envelopes on the same step. Each exact grid query
+    // retains its own ordered neighbourhoods. Edits invalidate all.
+    const auto recall = [&](GridCache& cached, auto matches) {
+        auto& current = static_cast<GridCover&>(cached);
+        auto& recent = cached.recent;
+        const auto hit = std::find_if(recent.begin(), recent.end(), matches);
+        if (hit != recent.end()) std::swap(current,*hit);
+        else {
+            if (recent.size() < 8) recent.push_back(std::move(current));
+            else recent[cached.replace++ % recent.size()] = std::move(current);
+            current = {};
+        }
     };
     // A long instrument's bounding sphere can enclose most of a head. Cover
     // the actual segments in short boxes, enlarged by the conservative travel
@@ -841,23 +901,8 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
                 return cells.empty();
             }),boxes.end());
         }
-        // Gravity, impact and the zero-time check repeatedly alternate
-        // between slightly different envelopes on the same step. Reuse
-        // only a byte-for-byte equivalent grid query. Each packed cover
-        // retains its own ordered neighbourhoods. Edits invalidate all.
-        if (!allPairs_ && cached.valid && cached.revision == grid.revision() && cached.cover != boxes) {
-            auto& current = static_cast<GridCover&>(cached);
-            auto& recent = cached.recent;
-            const auto hit = std::find_if(recent.begin(), recent.end(), [&](const auto& cover) {
-                return cover.cover == boxes;
-            });
-            if (hit != recent.end()) std::swap(current,*hit);
-            else {
-                if (recent.size() < 8) recent.push_back(std::move(current));
-                else recent[cached.replace++ % recent.size()] = std::move(current);
-                current = {};
-            }
-        }
+        if (!allPairs_ && cached.valid && cached.revision == grid.revision() && cached.cover != boxes)
+            recall(cached, [&](const auto& cover) { return cover.cover == boxes; });
         if (!cached.valid || cached.cover != boxes || cached.revision != grid.revision()) {
             if (cached.valid && cached.revision != grid.revision()) cached.recent.clear();
             cached.body.motion = Motion::Static;
@@ -893,12 +938,15 @@ RigidBody& Rigid::anatomy(const RigidBody& a, double h, const MaterialGrid& grid
     Index lo, hi;
     anatomy_box(a, h, lo, hi);
     auto& cache = anatomy_[a.id];
+    if (!freshCavity_ && cache.valid && cache.revision == grid.revision() && (cache.lo != lo || cache.hi != hi))
+        recall(cache, [&](const auto& cover) { return cover.lo == lo && cover.hi == hi; });
     if (!cache.valid || cache.lo != lo || cache.hi != hi || cache.revision != grid.revision()) {
+        if (cache.valid && cache.revision != grid.revision()) cache.recent.clear();
         std::vector<CellBits> samples;
         for (auto cell : grid.cells_with_material(lo,hi))
             if (fixed(cell)) samples.push_back({cell,grid.mask(cell)});
         cache.body.motion = Motion::Static;
-        cache.body.parts = voxel_parts(scene,grid,samples);
+        cache.body.parts = voxel_parts(scene,grid,samples,!freshCavity_);
         append(cache.body.parts);
         cache.neighbours.clear();
         cache.lo = lo; cache.hi = hi;
@@ -927,6 +975,13 @@ void Rigid::load_body(std::uint32_t id, Vec3 force, Vec3 torque) {
     require(b.motion == Motion::Dynamic && finite(force) && finite(torque), "load");
     b.force = b.force + force;
     b.torque = b.torque + torque;
+    b.asleep = false;
+}
+
+void Rigid::press_pad(int slot, std::uint32_t id, Vec3 point, Vec3 axis, double travel, double limit) {
+    auto& b = bodies_.at(id);
+    if (advanced_ || !dynamic(b) || !(limit > 0. && travel > 0.)) return;
+    pads_[slot] = {id,point,axis,rotate(conjugate(b.pose.quaternion),point-b.pose.position),travel,limit};
     b.asleep = false;
 }
 
@@ -1235,25 +1290,41 @@ void Rigid::collide(double remaining) {
                             if (!tool && face_gap_bound(x,y) > cull) { ++work_.culled; continue; }
                             visit(separation(x,tool ? posed_part(y,b.pose) : y));
                         }
-                    } else if (!other && !allPairs_ && x.kind == SolidKind::Box && cull < margin*.5) {
-                        // A tissue piece in its cavity: the same neighbourhood, by the boxes' own bound.
-                        auto& sets = anatomy_.at(id).neighbours;
+                    } else if (!allPairs_ && x.kind == SolidKind::Box && cull < margin*.5 &&
+                               (!other || (b.motion == Motion::Kinematic &&
+                                ((!movingPairs_ && !b.cells.empty()) || (handTool && !scanHand_))))) {
+                        // A carried piece has a stationary set of boxes in its own frame. Bound
+                        // motion there as for the cavity. Still test survivors in the original
+                        // world coordinates and order. An impulse cannot displace a kinematic body.
+                        auto& sets = other ? bodyNeighbours_[{id,other}] : anatomy_.at(id).neighbours;
                         if (sets.empty()) sets.resize(a.parts.size());
                         auto& near = sets[&part-a.parts.data()];
-                        const auto h = halves(x.box);
-                        double moved = norm(x.box.centre-near.box.centre);
-                        for (int k = 0; k < 3; ++k) moved += h[k]*norm(x.box.axes[k]-near.box.axes[k]);
+                        auto box = x.box;
+                        if (other) {
+                            const auto inverse = conjugate(b.pose.quaternion);
+                            box.centre = rotate(inverse,box.centre-b.pose.position);
+                            for (auto& axis : box.axes) axis = rotate(inverse,axis);
+                        }
+                        const auto h = halves(box);
+                        double moved = norm(box.centre-near.box.centre);
+                        for (int k = 0; k < 3; ++k) moved += h[k]*norm(box.axes[k]-near.box.axes[k]);
                         if (!near.valid || cull+moved >= margin) {
-                            near.box = x.box;
+                            near.box = box;
                             near.cells.clear();
+                            // Held assemblies move rigidly over this tick too. A capsule outside
+                            // a box face by the margin cannot enter before the next rebuild.
+                            auto local = x;
+                            local.box = box;
                             for (std::size_t k = 0; k < b.parts.size(); ++k)
-                                if (b.parts[k].kind != SolidKind::Box || standing_gap(x.box,b.parts[k].box) <= margin)
+                                if (b.parts[k].kind == SolidKind::Box ? standing_gap(box,b.parts[k].box) <= margin :
+                                    face_gap_bound(b.parts[k],local) <= margin)
                                     near.cells.push_back(k);
                             near.valid = true;
                         }
                         work_.culled += b.parts.size()-near.cells.size();
                         for (const auto k : near.cells) {
                             const auto posed = posed_part(b.parts[k],b.pose);
+                            if (posed.kind != SolidKind::Box && face_gap_bound(posed,x) > cull) { ++work_.culled; continue; }
                             if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
                             visit(separation(x,posed));
                         }
@@ -1558,6 +1629,7 @@ void Rigid::reactions(Soft& soft, int region, double dt, const std::vector<Conta
 
 void Rigid::tool_obstacles(World& world) {
     toolNeighbours_.clear();
+    bodyNeighbours_.clear();
     tools_.clear();
     handImpulse_ = handMoment_ = {};
     blockedTool_ = {};
@@ -1599,10 +1671,16 @@ void Rigid::tool_obstacles(World& world) {
         for (auto& [id, b] : bodies_) {
             if (!b.asleep || !dynamic(b)) continue;
             bool near = false;
-            for (const auto& x : b.parts)
-                for (const auto& y : tool.parts)
-                    near = near || separation(posed_part(x, b.pose), revision_ >= 7 ? posed_part(y,tool.pose) : y).distance
-                        <= 1e-3 + (norm(tool.velocity)+rotation_speed(tool))/world.clock().rateHz;
+            const double reach = 1e-3 + (norm(tool.velocity)+rotation_speed(tool))/world.clock().rateHz;
+            for (const auto& x : b.parts) {
+                const auto part = posed_part(x,b.pose);
+                for (const auto& y : tool.parts) {
+                    const auto held = revision_ >= 7 ? posed_part(y,tool.pose) : y;
+                    if (!scanHand_ && face_gap_bound(held,part) > reach+1e-9) continue;
+                    if (separation(part,held).distance <= reach) { near = true; break; }
+                }
+                if (near) break;
+            }
             if (near) { b.asleep = false; b.quietSeconds = 0.; }
         }
         tools_.push_back(std::move(tool));
@@ -1796,6 +1874,26 @@ void Rigid::after_hands(World& world, double dt) {
     frozen_.clear();
     const double h = dt/steps_;
     for (std::uint32_t i = 0; i < steps_; ++i) {
+        // The first seated pad can push a loose object before the other pad reaches
+        // it. A unilateral drive at the contact point pays for both translation and
+        // rotation. The bed, gravity and the other solids still oppose the stroke.
+        for (int slot : {LEFT,RIGHT}) {
+            auto& pad = pads_[slot];
+            if (!pad.body || frozen_.count(pad.body)) continue;
+            auto& b = bodies_.at(pad.body);
+            if (!dynamic(b)) continue;
+            const auto p = b.pose.position + rotate(b.pose.quaternion,pad.local), n = pad.axis;
+            const double v = std::min(STEER_MAX_SPEED_MM_PER_S,pad.travel/dt);
+            const auto slip = p-pad.point;
+            if (dot(n,slip) > v*i*h + skin || norm(slip-dot(n,slip)*n) > skin+v*h) continue;
+            const double change = v-dot(n,speed(b,p));
+            if (change <= 0.) continue;
+            const Vec3 j = std::min(1000.*h*pad.limit, change/dot(n,response(b,p,n)))*n;
+            apply(b,p,j);
+            handImpulse_[slot] = handImpulse_[slot] - .001*j;
+            handMoment_[slot] = handMoment_[slot] - .001*cross(p-world.tool_pose(slot).position,j);
+            impulses_.push_back({b.id,TOOL_OBSTACLE+static_cast<std::uint32_t>(slot),p,.001*j,true});
+        }
         for (auto& [id,b] : bodies_) if (!frozen_.count(id)) {
             if (!loaded_.count(id)) kick(b,world.gravity(),.5*h);
             else if (!i) kick(b,world.gravity(),dt);

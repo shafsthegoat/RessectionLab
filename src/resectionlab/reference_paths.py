@@ -14,6 +14,9 @@ sample of the capsule around the stroke, tests them for each axis, and asks the 
 instead of building the cells near each axis tried, reading the cells' constants from the scene's table and gathering the stiff samples once
 for a wider capsule. Both answer number for number.
 
+For Bring on the pointed surface, ``bring-lean-first`` ranks all permitted ways by lean and withdrawal alone. By default a way that
+stays within the contact tolerance of stiff anatomy takes priority over one relying on the broader grid allowance.
+
 Sandbox Bring on any surface (``physics_clearance.choose_surface``): ``bring-soft-yield`` keeps the first version, in which soft material (brain, tumour, scalp)
 blocks a way like any other and a pointed place no clear way reaches is refused; the default lets a way press soft material aside and names it (the contact law
 stops the tool where the tissue resists), while bone, dura and vessel still refuse.
@@ -62,6 +65,7 @@ ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per d
 machines with at least six performance cores. Unpaced worlds and explicit replay sizes are unchanged.
 ``native-dwell-waits`` keeps a native ``move`` or ``steer`` waiting one tick behind an open-ended ``apply`` no tick sampled.
 ``native-tick-on-schedule`` starts no native tick before it is due, also for a fresh input to an idle engine.
+``native-input-immediate`` admits all pending goals before the next native tick even when overdue and rebases on resume.
 ``bring-capsules-only`` sweeps a Bring's way without the flat tube, the handle and, to a registered site, the anatomy (``physics_clearance``, ``way_query.cpp``).
 Earlier controls include ``soft-scalar-kernels``,
 ``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
@@ -69,11 +73,16 @@ Earlier controls include ``soft-scalar-kernels``,
 F7 (``fluid-wounds-awake``, ``fluid-no-hold``, ``fluid-cold-start``): any unsealed wound keeps the fluid field awake; the pool is never
 carried (``fluidSteadyRevision`` 0); the pressure solve starts without the carried conduit set (``fluidSolveRevision`` 0).
 ``cutting-stream-heat`` uses the ordered stream merge for compact and sparse thermal fields.
+``cutting-map-rows`` walks the ordered heat map at every compact diffusion pass. The direct lookup
+table retains references to the same map rows until the next box fit or archive restore.
+``cutting-refit-deposits`` refits the entire warm inventory on any new wall deposit
+and computes the dry cooling factor separately at each cell.
 ``soft-publication-map`` rebuilds ordered per-row trees for native pial and deformation publication.
 ``attach-materialize-supported`` builds the cell rows after every global attachment flood.
+``bridge-full-flood`` continues the candidate neck search after the opposite side is already reachable.
 ``episode-unit-allocations`` allocates a fresh desktop UNIT buffer for every native frame.
-``episode-engine-wall`` (off by default) has the Sandbox build the page's cavity wall from each unit's wall rows
-(``physics/wall.hpp``) and send it with them; the page's band worker is not used.
+``episode-page-wall`` restores the viewer worker for the Sandbox cavity wall. The engine normally sends it
+with each changed unit (``physics/wall.hpp``). The old ``episode-engine-wall`` switch now selects the default.
 ``episode-units`` restores the native desktop's separate POSE and fence-paced FIELD lanes.
 ``episode-rows-unbounded`` keeps every tick row of an episode instead of the newest ``ROWS_WINDOW`` and running
 aggregates (surgical_episode_loop.TickRows; no id depends on the rows).
@@ -164,8 +173,17 @@ every raster cell (surgical_removal_field.locations) instead of over the cells t
 Released instrument collision (physics/rigid.cpp): ``rigid-instrument-pairs`` packs anatomical boxes in ordered
 sets and scans them all at each advance, retaining the same visit order as the neighbourhood cache.
 It also compares every box of a loose tissue piece with every box of the cavity around it and with both tools.
+``rigid-moving-pairs`` scans all parts of a carried voxel body at every collision pass. The accelerated
+path keeps a neighbourhood in that body's frame and tests its members in world coordinates and order.
+``rigid-fresh-cavity`` keeps just the current anatomy box for a free piece, packs it with ordered sets
+and checks support against every part. The accelerated path reuses the same small cache of exact
+queries as a moving shaft, with compact packing and a conservative face bound for the support test.
+``rigid-hand-parts`` scans the entire held instrument against each box of a loose piece
+on every collision pass. The local-frame search reuses a conservative list for the same tick.
 Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
 station box before sorting the labelled cells, including those already read by the previous box.
+``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against
+the swept solids, including cells whose nearest sample cannot reach any solid.
 Replay scope of the engine (surgical_engine.replaying): ``state-id-memo`` hashes a committed state at every
 request instead of keeping the id the step computed; ``step-metrics`` computes metrics for every accepted outcome
 of a replay; ``scene-check-scope`` proves the scene metadata at the start and end of every replayed step instead of

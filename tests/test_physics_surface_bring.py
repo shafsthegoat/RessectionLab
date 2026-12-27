@@ -855,7 +855,11 @@ def test_a_way_is_blocked_by_stiff_anatomy_only_deeper_than_the_route_tolerance_
     rows = pc.tool_rows(scene, 'cusa', pose)
     (hard, _), _ = pc._penetration_split(world, bone, rows, np.array([0., 0., 2.]))
     assert pc.CONTACT_STIFF_MM < hard < pc.ROUTE_PENETRATION_MM, hard
-    assert pc.surface_clearance(scene, bone, world, 'cusa', pose, [0., 0., -1.], [])['clear'] is True
+    result = pc.surface_clearance(scene, bone, world, 'cusa', pose, [0., 0., -1.], [])
+    assert result['clear'] and hard <= result['maxStiffMm'] <= pc.ROUTE_PENETRATION_MM
+    native = pc.NativeWay(lambda *a: None)
+    clear = pc.surface_clearance(scene, bone, world, 'cusa', pose, [0., 0., -1.], [], native=native, stiff_limit=.05)
+    assert clear['blockerClass'] == 'stiff' and native.budget == pc.NativeWay.MAX_SWEEPS
     deep = Lattice(lambda p: np.where((p[:, 2] <= 0.) | ((p[:, 0] >= 0.) & (p[:, 2] <= 30.)), 4, 0))
     scene, world = _world(deep)
     (hard, _), _ = pc._penetration_split(world, deep, pc.tool_rows(scene, 'cusa', pose), np.array([0., 0., 2.]))

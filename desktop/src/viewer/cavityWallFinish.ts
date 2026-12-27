@@ -82,7 +82,7 @@ export const CORRIDOR_FILL = .45;
 /** Native aperture transmission at depth and the wall/floor gains for direct light and fill. Under a coaxial lamp a concave floor and a ball
  * have the same Lambert shading, so the light a bore keeps with depth has to outweigh it: walls take more of the scattered light than the
  * floor, and nothing at the bottom is brighter than the wall above it. */
-export const NATIVE_WALL_LIGHT = {deep:.22, decayPerMm:.5, grazing:1.05, wallFill:1.2, floorFill:.8} as const;
+export const NATIVE_WALL_LIGHT = {deep:.28, decayPerMm:1.1, scatter:.30, scatterDecayPerMm:.14, grazing:1.4, wallFill:1.45, floorFill:.36} as const;
 /** Fine relief of a native wall (fraction of `WALL_RELIEF_MM`) and its reflectance grain (multiple of `WALL_RELIEF_ALBEDO`). */
 const NATIVE_WALL_RELIEF = .6, NATIVE_WALL_GRAIN = 1.5;
 /** Streak geometry (mm): spot radius, streak half-width and the length over which a streak thins out. */
@@ -331,7 +331,7 @@ export const LINING_PALE = [.78, .70, .55] as const, LINING_TAN = [.62, .50, .35
 export const LINING_SOAKED = [.5, .2, .16] as const;
 
 export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: CavityFieldUniforms, marks?: WallMarkUniforms,
-  lining?: WallLiningFinishUniforms, materialBoundary?: 'facet'|'field'|'front') {
+  lining?: WallLiningFinishUniforms, materialBoundary?: 'facet'|'field'|'front', mouthAxis?:readonly number[]) {
   if (material.userData.cavityWallFinish) return;
   material.userData.cavityWallFinish = true;
   const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
@@ -345,6 +345,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     if (field) Object.assign(shader.uniforms, field);
+    if (front) shader.uniforms.uMouthAxis={value:new THREE.Vector3().fromArray(mouthAxis??[0,0,1])};
     // The generated-tissue finish multiplies the colour per channel (blue 1.55, red 0.70 times its grain): over
     // the cut wall that shifted whole regions toward grey-green. The wall has its own tissue variation.
     shader.fragmentShader = shader.fragmentShader.replace('if(uGeneratedFinish&&', 'if(false&&');
@@ -353,7 +354,7 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
     shader.vertexShader = 'attribute float cavityDepth;attribute float bloodFilm;attribute float clotFilm;attribute float cavityKeep;attribute vec3 wallTint;attribute vec4 wallTissue;attribute float cavityOpen;' +
       'varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestMm;varying vec3 vWallRestNormal;varying float vCavityOpen;varying mat3 vWallToView;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvWallToView=mat3(viewMatrix)*mat3(modelMatrix);vCavityDepth=cavityDepth;vBlood=bloodFilm;vClot=clotFilm;vCavityKeep=cavityKeep;vWallTint=wallTint;vWallTissue=wallTissue;vWallRest=position;vWallRestMm=mat3(modelMatrix)*position;vWallRestNormal=normal;vCavityOpen=cavityOpen;');
-    shader.fragmentShader = 'varying mat3 vWallToView;varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestMm;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
+    shader.fragmentShader = (front?'uniform vec3 uMouthAxis;':'')+'varying mat3 vWallToView;varying float vCavityDepth;varying float vBlood;varying float vClot;varying float vCavityKeep;varying vec3 vWallTint;varying vec4 vWallTissue;varying vec3 vWallRest;varying vec3 vWallRestMm;varying vec3 vWallRestNormal;varying float vCavityOpen;\n' +
       (ao ? 'uniform bool uCavityOn;uniform highp sampler3D uCavity;uniform vec3 uCavityOrigin;uniform float uCavityStep;uniform float uCavityLevel;\n' +
         'float wallCarvedAt(vec3 p){vec3 uvw=((p-uCavityOrigin)/uCavityStep+.5).zyx/vec3(textureSize(uCavity,0));' +
         'if(any(lessThan(uvw,vec3(0.)))||any(greaterThan(uvw,vec3(1.))))return -1.;return texture(uCavity,uvw).r;}\n' +
@@ -387,10 +388,20 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         // Above the pia (the cavity's open mouth) the wall is not drawn: the pial edge is the wall's top.
         .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\nif(vCavityKeep<0.)discard;\nfloat vVessel=clamp(1.-dot(vWallTissue,vec4(1.)),0.,1.);float liningCover=0.;')
         .replace('#include <color_fragment>', `#include <color_fragment>
+        #ifdef OPERATIVE_WALL_SIGNAL
+        vec3 lastSample=vec3(textureSize(uCorticalScan,0).zyx-1);
+        vec3 margin=min(vWallRest,lastSample-vWallRest);
+        bool acquired=uCorticalSignalEnabled&&all(greaterThanEqual(margin,vec3(0.)));
+        float scanLevel=acquired?operativeSoftTissueSignal(vWallRest,lastSample):.45;
+        #endif
         vec2 wallBands=vec2(wallBand(vWallRestMm,.90),wallBand(vWallRestMm+17.,.22));
         {
           // The tissue at the cut (engine label, smoothed and sharpened per vertex: cavityTissue.ts).
           diffuseColor.rgb=vWallTint;
+          #ifdef OPERATIVE_WALL_SIGNAL
+          // Neutral modulation only. Signal cannot change the tissue class.
+          diffuseColor.rgb*=exp2(1.65*(scanLevel-.45)*uCorticalContrast);
+          #endif
           float fall=${fall};
           float shade=${LAMP_DEPTH_GAIN('vCavityDepth')};
           // Neutral variation preserves the class tint. Blood colour comes from the recorded films and marks.
@@ -475,6 +486,13 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         }` : ''}
         float height=dot(wallBands,vec2(${mixP(WALL_RELIEF_MM[0])},${mixP(WALL_RELIEF_MM[1])}))${front ? `*${f(NATIVE_WALL_RELIEF)}` : binaryBand ? '*.5' : ''};
         vec3 reliefGradient=wallGradient(normal,-vViewPosition,height)*(1.-liningCover);
+        #ifdef OPERATIVE_WALL_SIGNAL
+        // A bounded optical normal change, with no extrapolation across
+        // acquisition edges and no alteration of the depth or shadow mesh.
+        vec3 scanSlope=wallGradient(normal,-vViewPosition,scanLevel);
+        if(acquired&&all(greaterThan(margin,fwidth(vWallRest))))
+          reliefGradient+=.58*scanSlope*(1.-liningCover);
+        #endif
         vec3 wetNormal=normalize(normal-1.25*reliefGradient);
         normal=normalize(normal-.74*reliefGradient);`)
         .replace('#include <clearcoat_normal_fragment_maps>', `#include <clearcoat_normal_fragment_maps>
@@ -558,19 +576,38 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
             wetSpec+=dot(directionalLights[i].color,LUM)*lampWhite*ndl*D*Vis*F;
           }
           #endif
-          ${front ? `// Occluded lamp and scattered light in a narrow opening.
-          // Suppress the coaxial specular return from a facing floor, including
-          // the clear coat and the separate narrow wet lobe. Leave the
-          // shallow, grazing lip illuminated and preserve recorded blood.
-          float apertureLight=${f(light.deep)}+${f(1-light.deep)}*exp(-${f(light.decayPerMm)}*max(vCavityDepth,0.));
+          ${front ? `// A short drop at the mouth plus a slower loss of scattered
+          // light down the corridor. Keep the posed floor darker than its flanks.
+          float depth=max(vCavityDepth,0.);
+          vec3 lampAxis=vec3(0.,0.,1.);
+          #if NUM_DIR_LIGHTS>0
+          // The shadow-casting microscope light comes first in Three.
+          lampAxis=directionalLights[0].direction;
+          #endif
+          float incidence=dot(normalize(vWallToView*uMouthAxis),lampAxis);
+          depth/=max(.45,incidence);
+          float apertureLight=${f(light.deep)}+${f(1-light.deep-light.scatter)}*exp(-${f(light.decayPerMm)}*depth)
+            +${f(light.scatter)}*exp(-${f(light.scatterDecayPerMm)}*depth);
           float facing=smoothstep(.18,.9,max(open,ndv));
           float diffuseGain=apertureLight*mix(${f(light.grazing)},1.,open);
-          float glossGain=apertureLight*mix(.18,.008,facing);
+          float glossGain=sqrt(apertureLight)*mix(1.2,.78,facing);
+          // Base the wet response on the light that actually reaches
+          // this point. The separate GGX loop has no shadow sampler.
+          float incident=dot(reflectedLight.directDiffuse,LUM)*PI/max(1e-4,lampLum*albLum);
+          float lit=clamp(incident/max(.32,ndv),0.,1.);
+          float lip=(1.-smoothstep(.05,1.1,depth))*(1.-smoothstep(.35,.97,ndv));
+          // Tilted, illuminated terraces catch the annular source, even
+          // below the lip. Occlusion and the retained film gate this lobe.
+          vec3 reflected=reflect(-V,wetNormal);
+          float tilt=1.-clamp(dot(reflected,lampAxis),0.,1.);
+          float annulus=exp2(-480.*(tilt-.105)*(tilt-.105));
+          vec3 edgeReturn=lampWhite*lit*lip*wet*.38;
+          edgeReturn+=lampWhite*lit*annulus*wet*sqrt(apertureLight)*.39;
           reflectedLight.directDiffuse*=diffuseGain;
           reflectedLight.indirectDiffuse*=apertureLight*mix(${f(light.wallFill)},${f(light.floorFill)},open);
-          reflectedLight.directSpecular*=glossGain;
+          reflectedLight.directSpecular=reflectedLight.directSpecular*glossGain+edgeReturn;
           reflectedLight.indirectSpecular*=glossGain;
-          wetSpec*=mix(.15,1.,recordedFilm);
+          wetSpec*=lit*mix(.9,1.,recordedFilm);
           specDepth*=glossGain;` : ''}
           wetSpec*=wet*specDepth;
           float wl=dot(wetSpec,LUM);
@@ -581,15 +618,21 @@ export function cavityWallFinish(material: THREE.MeshStandardMaterial, field?: C
         }`);
     if(materialBoundary==='front'){
       // Bound the final lamp return after Three has added sheen and clear
-      // coat. Dry facing floors show diffuse relief, with no white centre.
+      // coat. Facing floors retain a bounded reflection of the lamp.
       shader.fragmentShader=shader.fragmentShader.replace('#include <opaque_fragment>', `
-        float floorFacing=smoothstep(.28,.84,dot(normal,normalize(vViewPosition)));
+        float floorFacing=smoothstep(.88,.983,dot(normal,normalize(vViewPosition)));
         float wetFloor=clamp(vBlood,0.,1.)*(1.-liningCover);
-        outgoingLight=mix(outgoingLight,totalDiffuse,floorFacing*(1.-.22*wetFloor));
+        // Limit reflection relative to local diffuse value on a facing
+        // floor. A broad on-axis glint must not bleach the label to white.
+        const vec3 luma=vec3(.2126,.7152,.0722);
+        vec3 gloss=max(outgoingLight-totalDiffuse,vec3(0.));
+        float ceiling=max(.002,dot(totalDiffuse,luma)*mix(.20,.52,wetFloor));
+        float retained=ceiling/(ceiling+dot(gloss,luma));
+        outgoingLight=mix(outgoingLight,totalDiffuse+gloss*retained,floorFacing);
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + (front ? '/cavity-wall-finish-v15' : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
+  material.customProgramCacheKey = () => key + (front ? (mouthAxis?'/cavity-wall-finish-v19-registered':'/cavity-wall-finish-v19') : '/cavity-wall-finish-v12') + (ao ? '-ao' : '') + (marks ? (marks.sourceRest ? '-rest-marks' : '-marks') : '') + (lining ? '-lining' : '') + (materialBoundary ? '-'+materialBoundary : '');
   material.needsUpdate = true;
 }
 

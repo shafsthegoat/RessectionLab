@@ -221,7 +221,7 @@ export class OperativeSourceScene {
   private readonly vacancyBound: THREE.Mesh[] = [];
   readonly vacancy = new VacancyClip();
   private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array; removed: ReadonlySet<number>; fieldWall: boolean; content: string};
-  private admitted?: {owner?: Uint16Array; vesselRegions: ReadonlySet<number>; exposure: unknown; lumen: unknown; ordinary: unknown;
+  private admitted?: {native: boolean; owner?: Uint16Array; vesselRegions: ReadonlySet<number>; exposure: unknown; lumen: unknown; ordinary: unknown;
     removed: SurgicalView['removed']; boneCells?:readonly number[]};
   private decodedVacancy?: {packet: SourceVacancyPacket | undefined; value: DecodedVacancy | null};
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
@@ -911,12 +911,12 @@ export class OperativeSourceScene {
     // touched. Without that identity every layer runs its own cheaper content check, as before.
     const sameRemoved = !!last && sameCells && last.owner === this.owner;
     const boneCells = exposure?.bodies.bone?.cells;
-    this.admitted = {owner: this.owner, vesselRegions: this.vesselRegions, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
+    this.admitted = {native: !!view.nativeWorldV1, owner: this.owner, vesselRegions: this.vesselRegions, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
       removed:view.removed,boneCells};
     const sameExposureRemoval = sameRemoved || !!view.episodeDisplay && last?.owner === this.owner && !!exposure &&
       (['scalp', 'bone', 'dura'] as const).every(name =>
         exposure.bodies[name].cells.every(cell => held.has(cell) === removed.has(cell)));
-    const exposureSame = sameExposureRemoval && !!exposure && last?.exposure === exposure &&
+    const exposureSame = sameExposureRemoval && !!exposure && last?.exposure === exposure && last?.native === !!view.nativeWorldV1 &&
       (!!view.episodeDisplay || unchangedFields(view, ['operativeExposureV1']));
     if (exposure && !exposureSame) for (const name of ['scalp', 'bone', 'dura'] as const) {
       const body = exposure.bodies[name];
@@ -1580,7 +1580,7 @@ export class OperativeSourceScene {
     // The layer above must be open before this outline is visible at all.
     const above = name === 'scalp' ? null : name === 'bone' ? exposure.bodies.scalp : exposure.bodies.bone;
     const exposed = !above || bodyIsDisplaced(above, view.scene.shape, view.scene.affine);
-    const key = JSON.stringify([display.displaced, exposed, body.cutCount, body.seamEdges.length, body.seamEdges[0], body.seamEdges.at(-1),
+    const key = JSON.stringify([!!view.nativeWorldV1, display.displaced, exposed, body.cutCount, body.seamEdges.length, body.seamEdges[0], body.seamEdges.at(-1),
       name==='scalp'?this.scalpCut?.revision:0]);
     if (key === display.lineKey) return;
     display.lineKey = key;
@@ -1603,6 +1603,8 @@ export class OperativeSourceScene {
     const marked = name==='scalp' && this.scalpCut?.open ? cut.map((flag,i)=>this.scalpCut!.covered[i]?0:flag) : cut;
     // The bone's cut is drawn as the kerf itself (the engine's removed bone), not a seam line on the plan.
     if (name !== 'bone') for (const run of runs(marked)) display.lines.add(Object.assign(tube(run.map(point), name === 'scalp' ? 0.22 : 0.3, SEAM_COLORS[name], false), {name: `source-seam:${name}`}));
+    // Native free operation has no prescribed incision. Keep the actual seam.
+    if (view.nativeWorldV1) return;
     if (planned.every(Boolean)) display.lines.add(Object.assign(tube([...Array(cut.length).keys()].map(point), 0.3, PLANNED_COLOR, true), {name: `source-planned:${name}`}));
     else for (const run of runs(planned)) display.lines.add(Object.assign(tube(run.map(point), 0.25, PLANNED_COLOR, false), {name: `source-planned:${name}`}));
   }
@@ -2225,9 +2227,9 @@ export class OperativeSourceScene {
     const sheets: HeadSource['sheets'] = {};
     for (const name of ['skin', 'skullOuter', 'skullInner', 'dura'] as const) {
       const g = this.headPiece(name)?.mesh.geometry;
-      // A native pose (nativeWorld.ts) moves the drawn positions; the band is built in rest space.
-      if (g?.index) sheets[name] = {positions:(g.getAttribute(REST_POSITION) ?? g.getAttribute('position')).array as Float32Array,
-        normals:(g.getAttribute(REST_NORMAL) ?? g.getAttribute('normal')).array as Float32Array, triangles:g.index.array as Uint32Array};
+      // A native pose (nativeWorld.ts) moves the drawn positions; the band is built in rest space, also after the first one.
+      const rest = (at: string, drawn: string) => (g!.getAttribute(at)?.array ?? g!.getAttribute(drawn).array.slice()) as Float32Array;
+      if (g?.index) sheets[name] = {positions:rest(REST_POSITION,'position'), normals:rest(REST_NORMAL,'normal'), triangles:g.index.array as Uint32Array};
     }
     return {sheets, baseline, duraThicknessMm:this.duraThicknessMm};
   }
@@ -2248,6 +2250,56 @@ export class OperativeSourceScene {
   private installHeadCuts(cuts: HeadCut[]) {
     this.clearHeadCuts();
     this.updateHeadCuts(new Map(cuts.map(c=>[c.kind,c])));
+  }
+  private headWall(geometry:THREE.BufferGeometry,layer:string,kind:HeadCut['kind'],owners:Int32Array) {
+    const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura','wall',owners,'head');
+    cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
+    piece.mesh.name = 'source-native-wall:'+kind;
+    piece.mesh.castShadow = false;
+    return piece;
+  }
+  private headSamples?:THREE.Group;
+  /** One wall of each head layer without an area, never in the scene: the first cut finds its shader program made. */
+  headWallSamples() {
+    if(this.headSamples || useReference('native-lazy-wall'))return;
+    const samples=this.headSamples=new THREE.Group(), added=this.addedPieces;
+    // Compile only clones. The ordinary sheets keep their original shader
+    // and do no heat lookup before the first dose. Material.clone omits
+    // onBeforeCompile and the cache key, including the preceding finishes.
+    const heated=(mesh:THREE.Mesh,bone:boolean,coordinate:string)=>{
+      const source=mesh.material as THREE.Material;
+      if(this.heat.has(source))return;
+      const copy=source.clone();
+      copy.onBeforeCompile=source.onBeforeCompile;
+      const key=source.customProgramCacheKey();
+      copy.customProgramCacheKey=()=>key;
+      this.heat.install(copy,bone,coordinate,true);
+      const g=geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2]));
+      g.setAttribute(coordinate,g.getAttribute('position'));
+      const sample=new THREE.Mesh(g,copy);
+      sample.receiveShadow=mesh.receiveShadow;
+      samples.add(sample);
+    };
+    for(const name of ['skin','skullInner','skullOuter','dura'] as const){
+      const sheet=this.headPiece(name);
+      if(sheet)heated(sheet.mesh,name.startsWith('skull'),'heatRest');
+    }
+    if(this.pialMesh)heated(this.pialMesh,false,this.pialMesh.geometry.hasAttribute('sourcePialVoxel')?'sourcePialVoxel':'position');
+    if(this.materialBand?.wall)heated(this.materialBand.wall.mesh,false,'position');
+    for(const kind of ['scalp','bone','dura'] as const){
+      const layer=this.bodies.get(kind)?.intact[0]?.layer;
+      if(!layer)continue;
+      const geometry=geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2]));
+      for(const name of ['cutDepth','cutTotal'])geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(3),1));
+      const piece=this.headWall(geometry,layer,kind,new Int32Array(3));
+      this.removePiece(piece,false);
+      samples.add(piece.mesh);
+      heated(piece.mesh,kind==='bone','heatRest');
+    }
+    samples.add(new THREE.Mesh(geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2])),
+      this.pialAppearance.fragmentMaterial()));
+    this.addedPieces=added;
+    return samples;
   }
   private updateHeadCuts(delta:Map<string,HeadCut|null>) {
     if(!delta.size)return;
@@ -2300,20 +2352,22 @@ export class OperativeSourceScene {
       const geometry = geometryOf(wall.positions,wall.normals,wall.wall);
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
-      const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura',
-        'wall',wall.owners,'head');
-      cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
-      piece.mesh.name = 'source-native-wall:'+kind;
+      const piece = this.headWall(geometry,layer,kind,wall.owners);
       piece.mesh.userData.rims = {rims,welded,rimVertices:cut.rimVertices,rimFallbacks:cut.rimFallbacks};
-      piece.mesh.castShadow = false;
       piece.mesh.visible = this.visibility(layer);
       this.headWalls.set(key,{piece,kind,opening});
     }
-    // Openings that ended (or moved to another sheet): unhide their triangles, or restore the original index.
+    // Openings that ended (or moved to another sheet, or took another key as they grew): unhide the triangles that no
+    // opening there now hides, or restore the original index.
     for(const {geometry,original,hidden} of retiring){
       if(geometry.index===original)continue;
-      if(!this.headPatches.some(p=>p.geometry===geometry))geometry.setIndex(original);
-      else hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden,new Uint32Array());
+      const now=this.headPatches.filter(p=>p.geometry===geometry);
+      if(!now.length)geometry.setIndex(original);
+      else {
+        const retained=new Set<number>();
+        for(const patch of now)for(const triangle of patch.hidden)retained.add(triangle);
+        hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden.filter(t=>!retained.has(t)),new Uint32Array());
+      }
     }
     for(const [g,index] of this.headInk)g.setIndex(index);
     this.headInk.clear();
@@ -2389,11 +2443,11 @@ export class OperativeSourceScene {
       material.nativeCutFront&&material.subSamplesPerAxis===4&&nativeFirstSurface()&&
       !useReference('native-display-cpu')&&!materialBandReference());
     // The first scalp, bone or dura edit joins the band that is drawn: its worker, walls and shader programs stay.
-    if(head&&prior?.nativeFront&&material.nativeCutFront&&prior.direct===direct&&!prior.head&&prior.owner===owner&&!prior.inFlight&&prior.sentRows&&
+    if(head&&prior?.nativeFront&&material.nativeCutFront&&prior.direct===direct&&!prior.head&&prior.owner===owner&&(prior.engineRims||!prior.inFlight&&prior.sentRows)&&
       !useReference('native-head-rebuild')&&
       prior.target?.material.nativeBaselineRemoved===material.nativeBaselineRemoved&&prior.target?.view.episodeDisplay?.episodeId===view.episodeDisplay?.episodeId){
       const source={...this.headSource(material.nativeBaselineRemoved!),bandMm:material.bandMm};
-      if(prior.backend.attachHead?.(source,[...prior.sentRows.values()],material.uncutDistanceQuantumMm??material.pialDistanceQuantumMm,
+      if(prior.backend.attachHead?.(source,[...prior.sentRows?.values()??[]],material.uncutDistanceQuantumMm??material.pialDistanceQuantumMm,
         !!material.nativeGapRows)){
         prior.head=true;
         if(prior.record)prior.record.init={...prior.record.init,head:source};
@@ -2448,6 +2502,8 @@ export class OperativeSourceScene {
       (!mb.direct&&(typeof Worker==='undefined'||typeof window==='undefined'))||useReference('native-display-cpu'))return true;
     const keys=displacementKeys(rows);
     if(!keys.length)return true;
+    // Beside the engine's wall the pose is prepared here too: a unit is drawn in the frame that receives it.
+    if(mb.engineRims&&mb.guard?.worker){mb.guard.worker.terminate();mb.guard=undefined;}
     const previous=mb.guard;
     if(previous?.digest===result.digest&&previous.deformation===rows&&previous.removed===view.removed&&
       previous.packet===packet&&previous.fluid===view.fluid&&previous.wounds===view.woundsV1&&previous.coag===view.coagulationV1)return !!previous.reply;
@@ -2459,7 +2515,6 @@ export class OperativeSourceScene {
         const init:PoseInit={labels:mb.owner,shape:this.shape,affine:this.affine,regions:[...this.brainRegions],rest,triangles,
           persistent:!useReference('native-temporary-buffers'),fullReductions:useReference('native-full-reductions'),
           tent:useReference('native-cortical-tent')};
-        // Beside the engine's wall the pose is prepared here too: a unit is drawn in the frame that receives it.
         if(mb.direct||mb.engineRims)mb.guard={direct:new NativeBandPose(init),seq:0};
         else{
           const worker=new Worker(new URL('./nativeBandPose.worker.ts',import.meta.url),{type:'module'});
@@ -2541,7 +2596,9 @@ export class OperativeSourceScene {
     const mb=this.ensureMaterialBand(view,material,owner);
     const ready=mb.held?.result.digest===material.bandDigest?mb.held.result:mb.result;
     if(ready?.digest===material.bandDigest)return this.prepareNativePose(mb,view,ready);
-    if(!mb.inFlight){
+    const engine=engineWalls.get(material);
+    // The engine's new wall needs nothing of the job in flight, whose late result is dropped.
+    if(!mb.inFlight||engine?.base===null&&!engine.refused&&!mb.direct){
       mb.target??={view,material};
       mb.ahead=[material.bandDigest];
       this.sendMaterialBand(material,view,true);
@@ -2601,13 +2658,21 @@ export class OperativeSourceScene {
     // next one); a whole request, and every job of the reference protocol, waits for the job in flight.
     // The engine's own wall for this view needs no job: it is the changes from the wall before it, or a new wall.
     let built: MaterialBandResult | undefined;
-    const engine = mb.head || mb.direct || reference ? undefined : engineWalls.get(material);
-    if (engine && (engine.base === null || mb.engineRims && engine.base === mb.sentDigest)) try {
-      if (engine.base === null) mb.engineRims = new RimReader();
-      built = readNativeWall(engine.record, bandDigest);
-      mb.engineRims!.install(built);
-    } catch { built = undefined; }
-    if (!built) mb.engineRims = undefined;
+    // Its openings in scalp, bone and dura are the backend's, and the next unit waits until they are joined to it.
+    // One that cannot be used is built here, and the engine is asked for a new one (`EpisodeRun.unitInstalled`).
+    const engine = mb.direct || reference ? undefined : engineWalls.get(material);
+    if (mb.engineWall && engine?.base !== null) return;
+    if (engine && !engine.refused) try {
+      if (engine.base === null) { mb.engineRims = new RimReader(); mb.headCells = undefined; }
+      else if (!mb.engineRims || engine.base !== mb.sentDigest) throw Error('the wall before it is not the one here');
+      const wall = readNativeWall(engine.record, bandDigest);
+      mb.engineRims.install(wall);
+      built = wall;
+    } catch (cause) {
+      engine.refused = cause instanceof Error ? cause.message : String(cause);
+      this.logAsync({kind: 'band', outcome: 'engine-refused', cause: engine.refused, stateId: view?.stateId, doneAt: performance.now()});
+    }
+    if (!built) mb.engineRims = mb.headCells = undefined;
     if (!built && mb.inFlight && (reference || !mb.sentRows)) return;
     const nativeFront=!!material.nativeCutFront&&material.subSamplesPerAxis===4;
     // A Reset returns to the wall its episode started from. Draw that result again: building it takes the worker
@@ -2628,8 +2693,22 @@ export class OperativeSourceScene {
       uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary};
     const delta=nativeBandEdits.get(material);
     let edit: MaterialBandEdit | undefined;
-    if (built) mb.sentRows = null;
-    else if (!reference && mb.sentRows && nativeFront && delta && mb.sentDigest===delta.base) {
+    let openings = false;
+    if (built) {
+      mb.sentRows = null;
+      if (mb.head) {
+        const head = new Set(view!.scene.regions.filter(headKind).map(r => r.id));
+        const change = mb.headCells ? delta : undefined, cells = change ? mb.headCells! : new Set<number>();
+        for (const c of change?.drop ?? []) if (cells.delete(c)) openings = true;
+        for (const [cell,label] of change?.set ?? material.rows) {
+          if (head.has(label)) { cells.add(cell); openings = true; }
+          else if (cells.delete(cell)) openings = true;
+        }
+        mb.headCells = change || openings ? cells : undefined;
+        request.headOnly = true;
+        if (change) edit = {set: change.set, drop: change.drop, quantumMm: pialDistanceQuantumMm, law: materialBoundary, digest: bandDigest, nativeCortex: true};
+      }
+    } else if (!reference && mb.sentRows && nativeFront && delta && mb.sentDigest===delta.base) {
       const {set,drop}=delta;
       for(const c of drop)mb.sentRows.delete(c);
       for(const row of set)mb.sentRows.set(row[0],row);
@@ -2653,8 +2732,10 @@ export class OperativeSourceScene {
     this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: view?.stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null,
       reference,engine:!!built,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0,
       cortical:view?.episodeDisplay?.corticalRevision!==undefined||!!(nativeFront&&view?.episodeDisplay)});
-    if (built) { this.applyMaterialBand(mb.seq, built); return; }
+    mb.engineWall = built && openings ? {seq: mb.seq, result: built} : undefined;
+    if (built && !openings) { this.applyMaterialBand(mb.seq, built); return; }
     mb.backend.build({seq: mb.seq, request, edit, reference});
+    if (built) return;
     mb.record?.requests.push({rows:material.rows, nativeFront, nativeGapRows:!!material.nativeGapRows, quantumMm: pialDistanceQuantumMm, uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
   }
   /** A live state's band, sent to the worker when the state is received, before it is installed (the install waits for
@@ -2694,6 +2775,7 @@ export class OperativeSourceScene {
     this.logAsync({kind: 'band', outcome: 'failed', seq, stateId: sent?.stateId, sentAt: sent?.at, doneAt: performance.now()});
     const {view} = mb.target;
     this.failedBand = {owner: mb.owner, digest: mb.sentDigest};
+    mb.engineWall=undefined;
     if(mb.ahead.includes(mb.sentDigest)&&sent?.cortical){
       mb.inFlight=0;mb.sentDigest=null;mb.sentRows=null;mb.ahead=[];
       this.onAsyncChange?.();
@@ -2713,6 +2795,14 @@ export class OperativeSourceScene {
     // A result answers its own job and the jobs merged into it (all older); a result older than the drawn one is not
     // sent by the worker.
     if (!mb?.target || seq <= mb.appliedSeq || seq > mb.seq) return;
+    const joined = mb.engineWall;
+    if (joined) {
+      if (joined.seq !== seq) return;   // of a wall before the engine's new one
+      mb.engineWall = undefined;
+      joined.result.nativeUpdate!.head = result.nativeUpdate!.head;
+      joined.result.stats.ms = result.stats.ms;
+      result = joined.result;
+    }
     // Results are deltas. A coalesced response must carry every tile changed
     // since the last install, even if an earlier request was never displayed.
     const update=result.nativeUpdate,prior=mb.pendingNative;
@@ -2751,7 +2841,7 @@ export class OperativeSourceScene {
       mb.held = {seq, result, build, merge, at: performance.now()};
       this.bandHeld.clear();
       this.bandHeld.set(seq, {sent, firstSentAt, baseSeq});
-      if(sent?.cortical&&!mb.direct&&!sent.engine)this.onAsyncChange?.();
+      if(sent?.cortical&&!mb.direct&&(joined||!sent.engine))this.onAsyncChange?.();
       return;
     }
     if (superseded && mb.target.material.nativeCutFront) {
@@ -3045,7 +3135,7 @@ export class OperativeSourceScene {
     mb.wallMaterial = wallPiece.mesh.material as THREE.MeshStandardMaterial;
     if (created) {
       mb.wallMaterial.userData.bandShading=shading;
-      cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms, shading);
+      cavityWallFinish(mb.wallMaterial, this.cavity.uniforms, {...this.wallMarks, sourceRest: true}, this.wallLining.uniforms, shading, this.outwardVoxel);
     }
     wallPiece.mesh.name = 'source-cavity-wall';
     wallPiece.mesh.userData.materialBoundary = true;
@@ -4203,6 +4293,7 @@ export class OperativeSourceScene {
     this.lumenBatches?.dispose();this.lumenBatches=undefined;
     const materials = new Set<THREE.Material>(this.lumenMaterials?.values());
     this.lumenMaterials=undefined;
+    if(this.headSamples)this.group.add(this.headSamples);
     this.group.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();

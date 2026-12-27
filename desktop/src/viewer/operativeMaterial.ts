@@ -64,6 +64,8 @@ export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:s
   const pia=material.userData.illustrativePialFinish as {value:boolean}|undefined;
   if(pia)pia.value=acceptedRegisteredPia&&settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&
     !settings.microscope?.inspectionCutaway&&!settings.microscope?.inspectionTransparency&&!material.transparent&&material.opacity===1;
+  if(material.userData.operativePia)material.userData.operativePia.value=!!palette&&acceptedRegisteredPia&&
+    settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&!material.transparent;
   const wet=material.userData.wetFilm as {value:number;strength:number}|undefined;
   // The registered pia keeps its dielectric return. Only the assumed camera-facing film is bypassed.
   if(wet)wet.value=settings.operativeView==='surgeon'&&settings.microscope?.tissueStyle!=='labels'&&!pia?.value?wet.strength:0;
@@ -71,4 +73,5 @@ export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:s
   if(style){material.color.set(palette?.resolve(style.color)??style.color);material.roughness=pia?.value?ILLUSTRATIVE_PIAL_ROUGHNESS:style.roughness;material.metalness=0;}
   else if(material instanceof THREE.MeshPhysicalMaterial)material.roughness=.43;
   else material.roughness=kind==='tumor'?.48:['vessel','vessels','artery','vein','sinus'].includes(kind??'')?.32:.52;
+  if(palette&&style&&['vein','artery','sinus'].includes(kind??''))material.roughness=.31;
 }

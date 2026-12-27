@@ -5,6 +5,30 @@ import {applySourceContextMaterial,sourceContextOpacity} from './sourceContextMa
 import {SurfaceVolumePass} from './SurfaceVolumePass.ts';
 import {installCorticalSignal} from './cranialDepth.ts';
 
+test('native wall shares the windowed acquisition, using rest voxels before motion and injury',async()=>{
+  const {cavityWallFinish}=await import('./cavityWallFinish.ts');
+  const signal={texture:new THREE.Data3DTexture(new Float32Array(24),4,3,2),window:[9,107],worldToVoxel:new THREE.Matrix4()};
+  const mat=new THREE.MeshStandardMaterial();
+  const enabled=installCorticalSignal(mat,signal,false);
+  mat.userData.bandShading='front';
+  cavityWallFinish(mat,undefined,undefined,undefined,'front',[0,1,0]);
+  const s={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+  mat.onBeforeCompile(s,null);
+  assert.match(mat.customProgramCacheKey(),/retained-wall-signal/);
+  assert.equal(s.uniforms.uCorticalScan.value,signal.texture);
+  assert.equal(s.uniforms.uCorticalSignalEnabled,enabled);
+  assert.deepEqual(s.uniforms.uMouthAxis.value.toArray(),[0,1,0]);
+  assert.match(s.fragmentShader,/#define OPERATIVE_WALL_SIGNAL/);
+  assert.match(s.fragmentShader,/bool acquired=uCorticalSignalEnabled&&/);
+  assert.match(s.fragmentShader,/acquired\?operativeSoftTissueSignal\(vWallRest,lastSample\):\.45/);
+  assert.match(s.fragmentShader,/diffuseColor.rgb=vWallTint;[\s\S]*exp2\(1.65\*\(scanLevel-[\s\S]*vec3 fresh=/);
+  assert.match(s.fragmentShader,/normalize\(vWallToView\*uMouthAxis\)/);
+  assert.match(s.fragmentShader,/edgeReturn\+=lampWhite\*lit\*annulus\*wet/);
+  assert.match(s.fragmentShader,/ceiling=max.*dot\(totalDiffuse,luma\)/);
+  assert.match(s.fragmentShader,/totalDiffuse\+gloss\*retained,floorFacing/);
+  mat.dispose();signal.texture.dispose();
+});
+
 test('a checked native wall crop interpolates its own windowed signal and shades only acquisition end faces',()=>{
   const signal={texture:new THREE.Data3DTexture(new Float32Array(24),4,3,2),window:[9,107],worldToVoxel:new THREE.Matrix4()};
   const exact=new THREE.MeshStandardMaterial(),source=new THREE.MeshStandardMaterial();
@@ -16,6 +40,13 @@ test('a checked native wall crop interpolates its own windowed signal and shades
     return shader;
   };
   const crop=compile(exact),legacy=compile(source);
+  const pia=new THREE.MeshStandardMaterial();
+  const policy=installCorticalSignal(pia,signal,false,true),registered=compile(pia);
+  assert.equal(registered.uniforms.uCorticalSignalEnabled,policy);
+  assert.equal(policy.value,false);
+  assert.match(registered.vertexShader,/modelMatrix\*vec4\(sourcePialVoxel,1\.\)/);
+  assert.match(registered.fragmentShader,/acquired\?operativeSoftTissueSignal/);
+  assert.notEqual(source.customProgramCacheKey(),pia.customProgramCacheKey());
   assert.equal(crop.uniforms.uCorticalScan.value,signal.texture);
   assert.equal(signal.texture.magFilter,THREE.NearestFilter);
   assert.equal(crop.vertexShader,legacy.vertexShader);
@@ -27,7 +58,7 @@ test('a checked native wall crop interpolates its own windowed signal and shades
   assert.doesNotMatch(legacy.fragmentShader,/operativeSoftTissueSignal/);
   active.value=false;
   assert.equal(crop.uniforms.uCorticalSignalEnabled.value,false);
-  source.dispose();exact.dispose();signal.texture.dispose();
+  pia.dispose();source.dispose();exact.dispose();signal.texture.dispose();
 });
 
 test('head, cortex and lesion capture separate nearest depths with patient clipping during orbit and at rest',()=>{

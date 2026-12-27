@@ -86,6 +86,8 @@ struct RigidBody {
     std::vector<CellBits> cells;     // retained masks at detachment, ascending source ids
 
     Vec3 omega() const;
+    // Fraction of a round pad's closing stroke to first purchase on this voxel body.
+    std::optional<double> pad_travel(Capsule sweep, double friction, bool* sticks = nullptr) const;
     Vec3 apply_inverse(Vec3 v) const;
     void set_omega(Vec3 v);
     double kinetic_j() const;
@@ -161,6 +163,7 @@ public:
     void remove(std::uint32_t id);
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
     void load_body(std::uint32_t id, Vec3 forceN, Vec3 torqueNm);
+    void press_pad(int slot, std::uint32_t id, Vec3 point, Vec3 axis, double travel, double limit);
     void target(std::uint32_t id, Pose pose);
     const auto& bodies() const { return bodies_; }
     bool linked(std::uint32_t id) const {
@@ -186,7 +189,15 @@ private:
     std::vector<std::pair<std::uint32_t,Vec3>> checks_;
     struct Origin { std::string instrument; Pose pose; };
     std::array<Origin, 2> previous_, start_;  // start_ is local to this tick
-    bool advanced_ = false, allPairs_ = false;
+    bool advanced_ = false, allPairs_ = false, movingPairs_ = false;
+    bool freshCavity_ = false;
+    bool scanHand_ = false;
+    struct Pad {
+        std::uint32_t body = 0;
+        Vec3 point, axis, local;
+        double travel = 0., limit = 0.;
+    };
+    std::array<Pad,2> pads_{};
     struct Neighbours {
         Capsule origin;
         OrientedBox box;   // of a tissue piece's part
@@ -195,6 +206,7 @@ private:
     };
     // Within a tick only. Keys in tool order for this same pair of assemblies.
     std::map<std::pair<std::uint32_t,std::size_t>, std::vector<Neighbours>> toolNeighbours_;
+    std::map<std::pair<std::uint32_t,std::uint32_t>, std::vector<Neighbours>> bodyNeighbours_;
     struct GridCover {
         bool valid = false;
         std::uint64_t revision = 0;

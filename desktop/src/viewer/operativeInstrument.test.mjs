@@ -48,9 +48,10 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
             vertex.fromBufferAttribute(positions,j).applyMatrix4(mesh.matrixWorld);
             if(segment.distanceSq()===0)nearest.copy(segment.start);
             else segment.closestPointToPoint(vertex,true,nearest);
-            // The blade's strips are one flat plate, square across a round cover: no more than the cover's radius to each side.
-            const reach=tool.physicalProfile.parts[i]==='paddle-strip'?Math.SQRT2*radiusMm:radiusMm;
-            assert(vertex.distanceTo(nearest)<=reach+2e-5,tool.id+' '+frame.name+' must fit the checked profile');
+            const distance=vertex.distanceTo(nearest);
+            if(tool.id!=='frazier_suction'&&['shaft','blade-heel','blade-point','scissor-edge','paddle-strip','fluted-burr','side-cutter','forceps-arm','serrated-jaw','fine-jaw'].includes(tool.physicalProfile.parts[i]))
+              assert(Math.abs(distance-radiusMm)<2e-5,tool.id+' '+frame.name+' follows the full contact surface');
+            assert(distance<=radiusMm+2e-5,tool.id+' '+frame.name+' must fit the checked profile');
           }
           if(['blade-heel','blade-point','scissor-edge'].includes(tool.physicalProfile.parts[i])){
             const indices=mesh.geometry.index, p=new THREE.Vector3(),q=new THREE.Vector3(),r=new THREE.Vector3();
@@ -79,7 +80,7 @@ test('the 21 physical profile meshes of revisions 1-3 and proposed tools fit eve
         if(ghost&&GHOST_HIDDEN_FORMS.has(tool.physicalProfile.parts[i]))assert.equal(vertices,0);
         else assert(vertices>0);
       }
-      // The strips together are one plate of the solid's outer size, flat-faced with one rounded edge at each end.
+      // The paddle's rounded strips have the solid's outer size.
       const strips=cover.map((c,i)=>[c,group.children[i]]).filter(([,frame])=>frame.name==='instrument:paddle-strip');
       if(strips.length){
         const drawn=new THREE.Box3(),solid=new THREE.Box3();

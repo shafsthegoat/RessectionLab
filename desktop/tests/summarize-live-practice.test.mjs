@@ -170,3 +170,30 @@ test('session delivery follows the winning command, first covering FIELD and sam
   const {total, publication, laterField, encode, install, worker} = delivery.classes.hold;
   assert.deepEqual([total.n,total.p95,publication.p95,laterField.p95,encode.p95,install.p95,worker.p95],[1,120,5,40,1,3,7]);
 });
+
+test('paged long receipts preserve all rows and refuse incomplete parts', async t => {
+  const {writeSessionTrace,readSessionTrace} = await import('../electron/sandbox-session-trace.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'rslab-pages-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const trace={fences:Array.from({length:15001},(_,i)=>25*i),latency:{episodes:[{native:Array.from({length:50},(_,i)=>({tick:i}))}]}};
+  writeSessionTrace(dir,trace);
+  assert.deepEqual(readSessionTrace(dir),trace);
+  fs.writeFileSync(path.join(dir,'trace-0.json'),'[]');
+  assert.throws(()=>readSessionTrace(dir),/Incomplete session trace/);
+});
+
+test('long trace rows remain iterable at harvest and on disk without merging every case',async t=>{
+  const {readSessionTrace}=await import('../electron/sandbox-session-trace.cjs');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'rslab-series-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const parts={tracePages:[0,2],count:3,series:0};
+  fs.writeFileSync(path.join(dir,'session-trace.json'),JSON.stringify({latency:{stages:parts}}));
+  fs.writeFileSync(path.join(dir,'trace-0-0.json'),'[1,2]');
+  fs.writeFileSync(path.join(dir,'trace-0-1.json'),'[3]');
+  const trace=readSessionTrace(dir,true);
+  assert.deepEqual([...trace.latency.stages],[1,2,3]);
+  assert.deepEqual(readSessionTrace(dir).latency.stages,[1,2,3]);
+  trace.latency.stages.concat([4]);
+  fs.writeFileSync(path.join(dir,'session-trace.json'),JSON.stringify(trace));
+  assert.deepEqual(readSessionTrace(dir).latency.stages,[1,2,3,4]);
+});

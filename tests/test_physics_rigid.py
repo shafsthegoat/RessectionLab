@@ -1020,7 +1020,8 @@ def test_release_anatomy_neighbours_preserve_every_impact_and_restore(monkeypatc
         assert a.snapshot() == b.snapshot(), tick
 
 
-def test_a_piece_pushed_about_a_ragged_cavity_moves_as_under_the_full_pair_scan(monkeypatch):
+@pytest.mark.parametrize('reference', ['rigid-instrument-pairs', 'rigid-fresh-cavity', 'rigid-hand-parts'])
+def test_a_piece_pushed_about_a_ragged_cavity_moves_as_under_the_full_pair_scan(monkeypatch, reference):
     """A loose L-shaped piece under a moving probe: the same archive as the full scan on every tick, and after a restore."""
     from test_physics_contact import DOWN, hands, move
     labels = np.where(np.random.default_rng(3).random((16, 16, 10)) < .6, 2, 0).astype(np.uint16)
@@ -1030,7 +1031,7 @@ def test_a_piece_pushed_about_a_ragged_cavity_moves_as_under_the_full_pair_scan(
     for cell in piece:
         labels[cell] = 4
     worlds = []
-    for paths in ('rigid-instrument-pairs', ''):
+    for paths in (reference, ''):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
         w = native.World(native.Scene(labels, np.eye(4), _BONE, [_probe()], _MATERIAL, None, [0., 0., -G]),
                          hands(right=('probe', (6., 7., 8.), DOWN)))

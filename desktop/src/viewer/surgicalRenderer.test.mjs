@@ -36,6 +36,28 @@ function interaction(){return {view:{stateId:'accepted',scene:{shape:[3,3,3],res
 function renderer(){const r=Object.create(VolumeRenderer.prototype);Object.assign(r,{scene:new THREE.Scene(),camera:new THREE.PerspectiveCamera(),surgicalGroup:null,surgicalGhost:new THREE.Group(),surgicalGhostKey:null,
   surgicalGhostOffset:new THREE.Vector3(),surgicalGizmo:{attach(){},detach(){},setMode(){},setSize(){}},surgicalSlots:new Map(),surgicalEffects:null,surgicalEffectsView:null,surgicalPath:null,surgicalPathSource:null,
   displayWork:{surgicalUpdates:0,toolBuilds:0,effectBuilds:0,pathBufferBuilds:0,ghostOnlyUpdates:0,acceptedPoseUpdates:0,admissionSlices:0},controls:{enabled:true,target:new THREE.Vector3()},requestRender(){}});return r;}
+test('the first native publication opens the light baseline without camera movement',()=>{
+  const r=renderer(),input=interaction();
+  r.camera.position.set(0,0,160);
+  r.operativeLight=new THREE.DirectionalLight();r.operativeLight.castShadow=true;
+  r.workspaceSettings={operativeView:'surgeon',microscope:{fieldMm:23}};
+  r.microscopeOpening=()=>undefined;
+  r.updateOperativeLight();
+  const direction=()=>r.operativeLight.position.angleTo(r.camera.position)*180/Math.PI;
+  assert.ok(direction()<1);
+  r.surgicalInteraction=input;
+  input.view.nativeWorldV1={};
+  r.fitOperativeShadowCamera();
+  assert.ok(Math.abs(direction()-6.56634)<.001);
+  r.workspaceSettings.microscope.fieldMm=60;
+  r.updateOperativeLight();
+  assert.ok(Math.abs(direction()-6.56634)<.001);
+  r.surgicalInteraction=undefined;
+  r.fitOperativeShadowCamera();
+  assert.ok(direction()<1.1);
+  r.operativeLight.dispose();
+});
+
 test('declared exact Q1 body hides only represented rounded anatomy, restores it on exit and leaves source masks intact',()=>{
   const r=renderer(),input=interaction(),mask=Uint8Array.from({length:27},(_,i)=>i===13?1:0),other=Uint8Array.from({length:27},(_,i)=>i===5?1:0);
   r.volume={shape:[3,3,3],compartments:[{name:'body',mask},{name:'other',mask:other}]};r.surfaces=new Map([['body',new THREE.Mesh()],['other',new THREE.Mesh()]]);r.visible={};

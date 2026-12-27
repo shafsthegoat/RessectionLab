@@ -33,8 +33,10 @@ rim to agree within 0.00001 mm on tilted source sheets.
 
 A head delta that re-cuts an opening on the same sheet updates that sheet's
 working index in place. Only triangles whose hiding changed are written and
-uploaded, by ranges. An opening that ends restores the original index once no
-other opening uses that sheet. Replaced bone and drilled-hole wall materials are
+uploaded, by ranges. The first cell sets the opening key. If it changes, the
+old key can end in the same update that installs its successor. Retirement
+restores only faces that no current opening hides. The last opening to leave
+the sheet restores its original index. Replaced bone and drilled-hole wall materials are
 disposed only after the next submitted frame
 (`OperativeSourceScene.releaseRetiredMaterials`). Their identical successors
 then reuse the cached WebGL program instead of compiling it again. The head
@@ -235,7 +237,9 @@ and [shared texture tests](../acceptedSurfaceMotion.test.mjs) exercise these pat
 A native band gains its head part (`MaterialBandInit.head`) only with the first scalp,
 bone or dura edit beyond the baseline. That edit joins the band that is drawn: `attachHead`
 gives the worker the three layers against the rows it already holds, and the worker, the walls
-and their shader programs stay. With a build still in flight, another baseline or
+and their shader programs stay. With the engine's wall (default, `episode-page-wall` for the comparison) the worker builds the three
+layers alone (`headOnly`), and a unit that cut them is drawn when they have been joined
+to its wall. With a build still in flight, another baseline or
 `RESECTIONLAB_REFERENCE_PATHS=native-head-rebuild`, a whole new band is made. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result
 draws; `dropRetiringBand` then removes it in the same task. A Reset still keeps or drops the band as before.

@@ -50,6 +50,12 @@ struct Piece {
     std::int32_t slot = -1;
     std::vector<std::pair<int, std::int32_t>> links;   // (positive axis, neighbour slot)
     unsigned farFaces = 0, slidingFaces = 0, tiedFaces = 0;
+    struct Bond {
+        std::int64_t cell;
+        int face;
+        std::array<double,8> area{};  // mm² lumped at nodes of this piece
+    };
+    std::vector<Bond> bonds;
     // S16 coupling: faces on an intact interface with the partner region, and per face (2 axis + side) the four
     // face-corner weights (integral of the corner's shape function over the coupled area, mm^2; empty when none).
     unsigned coupledFaces = 0;
@@ -318,6 +324,12 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
             if (!g.slidingLabels[i] || (i && g.slidingLabels[i - 1] >= g.slidingLabels[i]) ||
                 std::binary_search(g.labels.begin(), g.labels.end(), g.slidingLabels[i]))
                 invalid("region " + g.name + ": sliding labels");
+        if (g.peelRevision == 2) {
+            if (g.tiedLabels.empty() || !(g.peelEnergyNPerMm > 0.) || !std::isfinite(g.peelEnergyNPerMm) ||
+                !(g.peelStiffnessNPerMm3 > 0.) || !std::isfinite(g.peelStiffnessNPerMm3))
+                invalid("region " + g.name + ": peel requires supports, positive energy and stiffness");
+        } else if (g.peelRevision != 1 || g.peelEnergyNPerMm != 0. || g.peelStiffnessNPerMm3 != 0.)
+            invalid("region " + g.name + ": peel declaration");
         for (std::size_t i = 0; i < g.tiedLabels.size(); ++i)
             if (!g.tiedLabels[i] || (i && g.tiedLabels[i - 1] >= g.tiedLabels[i]) ||
                 std::binary_search(g.labels.begin(), g.labels.end(), g.tiedLabels[i]) ||
@@ -345,7 +357,9 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
     bool layered = false;
     for (const auto& g : soft.regions) layered |= g.immersionDensityKgPerM3 != 0. || !g.tiedLabels.empty();
     const bool nonlinear = std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g){ return g.ogden(); });
-    const auto mark = w.begin("soft", nonlinear ? 3 : (layered ? 2 : 1));
+    const bool peel = std::any_of(soft.regions.begin(), soft.regions.end(), [](const auto& g){ return g.peelRevision == 2; });
+    const auto mark = w.begin("soft", peel ? 4 : (nonlinear ? 3 : (layered ? 2 : 1)));
+    if (peel) w.boolean(nonlinear);
     w.u64(soft.regions.size());
     for (const auto& g : soft.regions) {
         w.str(g.name);
@@ -378,6 +392,11 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
             w.f64(g.tiedPenaltyRatio);
             w.u64(g.tiedLabels.size());
             for (auto l : g.tiedLabels) w.u32(l);
+        }
+        if (peel) {
+            w.u32(g.peelRevision);
+            w.f64(g.peelEnergyNPerMm);
+            w.f64(g.peelStiffnessNPerMm3);
         }
     }
     w.u64(soft.pial.vertices.size());
@@ -1216,6 +1235,7 @@ void Soft::after_hands(World& world, double dt) {
         R.discarded = {};
         R.report.topologyChanged = changed;
         R.pendingTopologyChange = R.restKept = false;
+        if (R.in->peelRevision == 2 && R.report.solved && R.report.converged && !R.report.fallback) impl_->peel(R);
     }
 }
 

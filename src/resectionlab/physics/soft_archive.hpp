@@ -42,6 +42,12 @@ void Soft::save(Writer& w) const {
         w.u32(static_cast<std::uint32_t>(R.settlePasses));
         w.u64(R.releasedTies.size());
         for (auto cell : R.releasedTies) w.i64(cell);
+        // Optional scene input 4. A peel committed on this tick must still wake the attachment
+        // flood on the next one when saving between the two, also outside the free-soft law.
+        if (R.in->peelRevision == 2) {
+            w.u32(R.in->peelRevision);
+            if (!freeSoft_) w.boolean(R.pendingTopologyChange);
+        }
         if (freeSoft_) {
             w.u64(R.mobile.size());
             for (const auto& [gid,key] : R.mobile) { w.i64(gid); w.u32(key); }
@@ -242,6 +248,10 @@ void Soft::load(Reader& r, std::uint32_t version) {
             R.restHeld = R.rowsReplaced = R.restAdopt = false;
             R.settleMaxMm = 0.;
             R.settlePasses = 0;
+        }
+        if (R.in->peelRevision == 2) {
+            if (r.u32() != R.in->peelRevision) invalid("peel revision");
+            if (freeRevision == 1) R.pendingTopologyChange = r.boolean();
         }
         R.mobile.clear();
         R.pins.clear();

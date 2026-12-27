@@ -105,6 +105,16 @@ test('illustrative relief follows the verified pial rest coordinates and the acc
     assert.equal(shader.uniforms.uWetDensity.value,wet);
     assert.equal(material.roughness,.55);
     assert.equal(material.opacity,opacity);
+    const before=scene.group.children.slice(),samples=scene.headWallSamples();
+    assert.deepEqual(scene.group.children,before);
+    assert.equal(scene.headWallSamples(),undefined);
+    assert.equal(scene.heat.has(material),false);
+    const heated=samples.children.find(mesh=>scene.heat.has(mesh.material));
+    const warm={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    heated.material.onBeforeCompile(warm,{});
+    assert.equal(warm.uniforms.uHeatOn.value,false);
+    assert.match(warm.fragmentShader,/uniform highp sampler3D uHeat/);
+    assert.equal(samples.children.some(o=>o.material.isShaderMaterial),true);
     const posed=Array.from(geometry.getAttribute('position').array);
     assert.equal(posed[5],3.25);
     assert.deepEqual(geometry.getAttribute('sourcePialVoxel').array,rest);
@@ -161,4 +171,14 @@ test('native source styling only reuses the same scene, layer settings, clipping
   update();
   r.surgicalInteraction.preview=view;update();
   assert.deepEqual(seen,[false,true,false,false,false,false,true,false]);
+});
+
+test('a prospective registered surface can acquire scan contrast before the host volume commits',()=>{
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  const mri=Float32Array.from({length:512},(_,i)=>i);
+  const r=Object.assign(Object.create(VolumeRenderer.prototype),{affine,mriTexture:{},volume:{mri,compartments:[]}});
+  assert.equal(r.operativeScanSignal(),undefined);
+  const signal=r.operativeScanSignal({mri,compartments:[{displayKind:'grayMatter',mask:new Uint8Array(512).fill(1)}]});
+  assert.equal(signal.texture,r.mriTexture);
+  assert.deepEqual(signal.window,[25,485]);
 });

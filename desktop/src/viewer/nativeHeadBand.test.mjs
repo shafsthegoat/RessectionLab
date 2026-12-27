@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildHeadCuts, corticalRows} from './nativeHeadBand.ts';
+import {buildHeadCuts, corticalRows, NativeHeadCuts} from './nativeHeadBand.ts';
 import {directedLoops} from './materialBoundarySurface.ts';
 
 const shape = [12,12,14], id = (x,y,z) => (x*12+y)*14+z;
@@ -68,6 +68,60 @@ test('native masks cut each source layer with its own finish and a shared rim wi
   }
   t.diagnostic(`${samples} rim points, max error ${worst} mm`);
   assert.ok(worst<=1e-5);
+});
+
+test('mask-only scalp removal reaches the sloped roof without replacing any signed gap samples',()=>{
+  const edits=rows.filter(r=>r[1]<=2).map(([c,l])=>[c,l,[0,0],null]);
+  assert.equal(edits.length,100);
+  const signed=(cell,bytes)=>[cell,1,null,null,Buffer.from(bytes).toString('base64')];
+  const band=new NativeHeadCuts(base,source,regions,quantum,true);
+  const count=(set,drop=[])=>{
+    band.stage({set,drop});
+    const cut=[...band.build().values()].find(c=>c?.kind==='scalp');
+    return cut.opening.removed.reduce((s,v)=>s+v,0);
+  };
+  assert.equal(count(edits),400);
+  // One older front on an emptied cell must not close a through-opening.
+  const cell=id(7,6,11),gap=-1-id(7,6,12)-labels.length;
+  const full=signed(cell,new Int8Array(64).fill(-127));
+  full[2]=[0,0];
+  assert.equal(count([full]),400);
+  // Here every roof node lies in the gap. Positive and exactly-zero
+  // samples are distinct from missing data, even within a mixed row.
+  assert.equal(count([signed(gap,Int8Array.from({length:64},(_,s)=>[-127,0,127,-1][s>>4]))]),392);
+  assert.equal(count([signed(gap,new Int8Array(64).fill(127))]),384);
+  assert.equal(count([],[gap]),400);
+  // A retained outer cell stops the walk. The deeper losses remain.
+  assert.equal(count([],[cell]),384);
+});
+
+test('a measured gap blocks mask loss from reaching an unsampled roof beyond it',()=>{
+  const band=new NativeHeadCuts(base,{...source,sheets:{...source.sheets,skin:sheet(12.8)}},regions,quantum,true);
+  const edits=rows.filter(r=>r[1]<=2).map(([c,l])=>[c,l,[0,0],null]);
+  const gap=-1-id(7,6,12)-labels.length;
+  const count=()=>{
+    const [cut]=band.build().values();
+    return cut.opening.removed.reduce((s,v)=>s+v,0);
+  };
+  band.stage({set:edits,drop:[]});
+  assert.equal(count(),400);
+  band.stage({set:[[gap,1,null,null,Buffer.alloc(64,127).toString('base64')]],drop:[]});
+  assert.equal(count(),384);
+});
+
+test('an analytic scalp cut with no reach across the gap keeps the native positive clamp',()=>{
+  const edits=rows.filter(r=>r[1]<=2).map(([c,l])=>[c,l,[0,0],null,Buffer.alloc(64,129).toString('base64')]);
+  const band=new NativeHeadCuts(base,source,regions,quantum,true);
+  band.stage({set:edits,drop:[]});
+  const [cut]=band.build().values();
+  assert.equal(cut.opening.removed.reduce((s,v)=>s+v,0),100);
+});
+
+test('a mask-only cell entirely below a registered thin sheet does not open it',()=>{
+  const band=new NativeHeadCuts(base,{...source,sheets:{...source.sheets,dura:sheet(4)}},regions,quantum,true);
+  band.stage({set:[[id(6,6,2),5,[0,0],null]],drop:[]});
+  const [cut]=band.build().values();
+  assert.equal(cut.opening.removed.some(Boolean),false);
 });
 
 test('an edit confined to subcutaneous material leaves skin and bone closed, and baseline removals stay authored',()=>{
@@ -321,7 +375,18 @@ test('a re-cut opening updates the sheet index in place and matches a fresh buil
       const a=live.group.getObjectByName('source-surface:'+name)?.geometry.index,b=fresh.group.getObjectByName('source-surface:'+name)?.geometry.index;
       if(a&&b)assert.deepEqual(Array.from(a.array),Array.from(b.array),name);
     }
-    live.updateHeadCuts(new Map(cuts.map(c=>[c.kind,null])));
+    // A new first cell changes the opening key. At retirement some faces still belong
+    // to the narrower cut and others must become visible. Compare every sheet.
+    const smaller=buildHeadCuts(base,source,regions,rows,quantum);
+    const change=new Map(cuts.map(c=>[c.kind,null]));
+    for(const cut of smaller)change.set(cut.kind+'/new',cut);
+    live.updateHeadCuts(change);
+    fresh.installHeadCuts(buildHeadCuts(base,source,regions,rows,quantum));
+    for(const name of ['skin','skullOuter','skullInner','dura']){
+      const index=scene=>scene.group.getObjectByName('source-surface:'+name)?.geometry.index.array;
+      assert.deepEqual(index(live),index(fresh),name+' after a key change');
+    }
+    live.updateHeadCuts(new Map(smaller.map(c=>[c.kind+'/new',null])));
     assert.equal(skin.geometry.index,pristineOf(live,'skin'),'an ended opening restores the original index');
   } finally {live.dispose();fresh.dispose();}
 });
@@ -387,7 +452,7 @@ test('first head edit with the same baseline reuses the direct cortex and matche
   assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
 });
 
-test('the wall worker takes the head layers between two edits, and refuses them before its first build',async()=>{
+test('the wall worker takes the head layers between two edits, and before its first build',async()=>{
   const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
   const replies=[],previous=globalThis.self,Channel=globalThis.MessageChannel,channels=[];
   let next;
@@ -401,7 +466,9 @@ test('the wall worker takes the head layers between two edits, and refuses them 
     const request={nativeFront:true,quantumMm:quantum,rows:start,digest:'start'},args=[head,start,quantum,false];
     send({type:'init',init,persistent:true});
     send({type:'head',args});
-    assert.equal((await reply()).seq,-1);
+    send({type:'build',seq:1,request:{...request,rows}});
+    assert.ok((await reply()).result.nativeUpdate.head.size>=3);
+    send({type:'init',init:{...init,head:undefined},persistent:true});
     send({type:'build',seq:1,request});
     assert.equal((await reply()).result.nativeUpdate.head,undefined);
     send({type:'head',args});
@@ -411,5 +478,14 @@ test('the wall worker takes the head layers between two edits, and refuses them 
     assert.equal(result.nativeUpdate.reset,false);
     const fresh=new MaterialBandCore({...init,head}).build({...request,rows,digest:'cut'});
     assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
+    // Beside the engine's wall: the openings alone, whole and then by an edit.
+    send({type:'build',seq:3,request:{...request,headOnly:true}});
+    assert.equal((await reply()).result.nativeUpdate.head.size,0);
+    send({type:'apply',seq:4,edit:{set:rows.filter(r=>r[2]),drop:[],quantumMm:quantum,digest:'cut'}});
+    const alone=await reply();
+    assert.equal(alone.seq,4);
+    assert.equal(alone.result.digest,'cut');
+    assert.equal(alone.result.nativeUpdate.tiles.size,0);
+    assert.deepEqual(alone.result.nativeUpdate.head,fresh.nativeUpdate.head);
   }finally{for(const c of channels)c.port1.close();globalThis.MessageChannel=Channel;if(previous===undefined)delete globalThis.self;else globalThis.self=previous;}
 });

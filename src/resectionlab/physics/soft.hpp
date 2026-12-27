@@ -163,6 +163,12 @@
 // ELEVATION. ``release_ties(region, box)`` releases the tied faces of the region's cells whose centres lie in the box
 // (an elevator lifting a layer off its attachment; archived). A released face no longer ties.
 //
+// PEEL. Optional scene peelRevision 2 (soft input 4). Static ties are springs of declared stiffness per
+// area, lumped at the nodes by retained opposing sub-faces. After a converged step, each source cell whose
+// summed tensile and shear energy reaches Gc times bonded area loses its ties irreversibly. The existing
+// releasedTies archive stores that history. Compression still meets the anatomy rows. Regional Gc, uniform
+// stiffness and cell-wide failure are assumptions. No tissue deletion, angle target or change to in-layer links.
+//
 // SUPPORT. Far field: nodes of piece faces on the boundary of the active set where retained region material
 // continues get an isotropic spring k = c mu A / (4 r) (r from the declared centre, at least one element edge).
 // Tied (phase 3): piece faces touching, the same way, a retained static cell of a ``tiedLabels`` label get an isotropic

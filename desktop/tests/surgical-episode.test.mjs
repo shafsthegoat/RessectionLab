@@ -7,9 +7,10 @@ import test from 'node:test';
 import {tmpdir} from 'node:os';
 import {runInNewContext} from 'node:vm';
 import {SessionTrace} from '../electron/sandbox-session-trace.cjs';
-import {summarizeEpisode} from '../electron/live-episode-session.cjs';
+import {sessionAccounting,sessionInputRows,summarizeEpisode} from '../electron/live-episode-session.cjs';
 import {decodeEpisodeField,decodeEpisodeInputEffects,episodeInstruments,episodeOutcomeText,episodeView,episodeViewFields,episodeWall,EpisodeFieldConsumer,EpisodeGoalSender,EpisodeMaterialWall,EpisodePoseTrack,EpisodeResponseMeter,EpisodeViewFields,goalOfAction,goalOfIntent,pendingGoal} from '../src/surgical-episode.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
+import {engineWalls} from '../src/viewer/nativeWallRecord.ts';
 
 const pad=n=>(8-n%8)%8;
 function frame(kind,seq,inputSeq,payload,loop='episode-t'){
@@ -528,6 +529,21 @@ function episodeFixture(baseExtra={}){
       {kind:'goal',revision,slot:'right',goal,status,outcomeClass,setSeq,inputSeq:setSeq}}),
     stop:()=>{finish({status:'stopped',stateId:'s1'});return done;}};
 }
+
+test('only native goals send the ordinary press and release times across the app queue',async()=>{
+  for(const engine of ['native','python']){
+    const f=episodeFixture();
+    try{
+      f.event({kind:'started',engine});
+      const at=performance.now()-35;
+      f.run.goals({right:{slot:'right',kind:'steer',velocityMmPerSecond:[0,5,0]}},at);
+      f.run.goals({right:null},at+25);
+      assert.deepEqual(f.posted.map(p=>p.command),['setGoal','cancelGoal']);
+      assert.deepEqual(f.posted.map(p=>p.inputEpochMs),engine==='native'?
+        [performance.timeOrigin+at,performance.timeOrigin+(at+25)]:[undefined,undefined]);
+    }finally{await f.stop();}
+  }
+});
 
 test('native FIELD waits for its own settled display and a resend supersedes the pending acknowledgement',async()=>{
   const f=episodeFixture();
@@ -1203,6 +1219,11 @@ test('a steer the next command replaced before a frame drew it is timed to the f
   }
   // No frame of the session drew it.
   assert.equal(answer().row.classificationEvidence.classification,'unexplained');
+  const evidence=answer([2,0]).row.firstVisibleEvidence.motion;
+  assert.deepEqual(evidence.velocity,[0,0,5]);
+  assert.deepEqual(evidence.before.position,[0,0,0]);
+  assert.equal(evidence.fencedInWindow,0);
+  assert.equal(evidence.firstSerial,null);
   assert.deepEqual(answer([2,0]).response,[],'the next command had already taken the tool back');
   // A completed frame that still shows the old place is not the answer: the later one that shows the new place is.
   assert.deepEqual(answer([2,.02,0],[3,.02]).response,[85]);
@@ -1360,6 +1381,28 @@ test('native units before started and during a cut install in order, one credit 
     await new Promise(r=>setTimeout(r,0));
     assert.equal(f.run.consumer.revision,5);
     assert.deepEqual(f.consumed,[5]);
+  }finally{await f.stop();}
+});
+
+test('a refused cavity wall is reported at once, then once in 40 units until one can be used',async()=>{
+  const f=episodeFixture();
+  try{
+    f.event({kind:'started',engine:'native',unitWindow:1});
+    const wall=refused=>{
+      const view={schema:'resectionlab.material-boundary-view.v2',materialBoundary:'pia-clipped-v2',wordBits:32,shape:[1,1,1],affine:[],bandDigest:'d',
+        subSamplesPerAxis:4,rows:[]};
+      engineWalls.set(view,{base:'x',record:new ArrayBuffer(0),refused});
+      return view;
+    };
+    const reasons=[];
+    for(let i=1;i<=85;i++){
+      f.field(nativeUnit(i,i-1,[]));
+      const view=f.views.at(-1);
+      view.materialBoundaryV1=wall(i===83?undefined:'broken');
+      assert.ok(f.run.unitInstalled(view));
+      if(f.posted.at(-1).reason)reasons.push([i,f.posted.at(-1).reason]);
+    }
+    assert.deepEqual(reasons,[1,41,81,84].map(i=>[i,'broken']));
   }finally{await f.stop();}
 });
 
@@ -1810,4 +1853,78 @@ test('ordered vectors and fluid keep immutable keyed columns through a later mer
   assert.deepEqual(a.fluid,{0:1,1234567:2});
   assert.deepEqual(b.fluid,{0:1,8:1});
   assert.equal(vectorRows(b.deformation).changed(old),1);
+});
+
+test('the serialized meter says of each hand\'s command whether an input event timed it, and when its tool was drawn',()=>{
+  for(const slot of ['left','right']){
+    const sender=new EpisodeGoalSender((_,entry)=>{entry.seq=sender.sent.length+1;return true;},()=>9);
+    const start={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true,visible:true};
+    const meter=new EpisodeResponseMeter(sender,{[slot]:start},'ep');
+    meter.hasInputEffects=true;meter.native=true;
+    sender.once({kind:'move',slot,pose:{position:[0,0,1],quaternion:[0,0,0,1]}},2);
+    const hand={...start,position:[0,0,1]};
+    meter.effect({inputSeq:1,revision:1,slot,status:'accepted',operation:'move',movedMm:1,acceptedHand:hand});
+    meter.pose({loopId:'ep',quantum:1,inputSeq:1,slots:{[slot]:hand},simulatedS:.025},25);
+    meter.frame(1,{episodeId:'ep',at:27,poseRevision:1,fieldRevision:1,slots:{[slot]:{...hand,inView:true}},removal:null});
+    meter.fence(1,35);
+    sender.frame({[slot]:null});
+    const out=JSON.parse(JSON.stringify(meter.summary()));
+    assert.deepEqual(out.commandEvidence.map(row=>[row.slot,row.eventTimed]),[[slot,true],[slot,false]],slot);
+    assert.deepEqual(out.drawnTool.map(m=>[m.slot,m.seq,m.ms]),[[slot,1,33]],slot);
+  }
+});
+
+test('a command the mailbox never took is lost, one the safety queue refused says so, and neither hides behind an applied sibling',async()=>{
+  // The bridge answers by what is sent: a rejected call, a negative receipt, or a sequence.
+  let seq=0,finish,event;
+  const answers=new Map([['left:move','reject'],['right:steer','refuse'],['right:deactivate','reject']]);
+  const api={surgicalEpisode:()=>new Promise(resolve=>{finish=resolve;}),
+    episodeInput:async args=>{
+      const answer=answers.get((args.goal?.slot??args.slot)+':'+args.goal?.kind);
+      if(answer==='reject')throw new Error('channel closed');
+      return {episodeId:args.episodeId,accepted:answer!=='refuse',inputSeq:answer==='refuse'?null:++seq};
+    },
+    onEvent:cb=>{event=cb;return()=>{};},onStream:()=>()=>{}};
+  const run=new EpisodeRun({api,base:{stateId:'s0',removed:[],slots:{}},id:'episode-t',onView(){},onPose(){},onGoal(){}});
+  run.meter.native=run.meter.hasInputEffects=true;
+  const done=run.run('case','s0','branch'),settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+  event({id:'episode-t',event:'live',live:{kind:'started'}});
+  const pose={position:[0,0,1],quaternion:[0,0,0,1]};
+  run.once({kind:'apply',slot:'left'},100);run.once({kind:'move',slot:'left',pose},100);       // one press: an accepted command and a rejected one
+  run.once({kind:'steer',slot:'right',velocityMmPerSecond:[0,0,1]},200);await settle();      // negative receipt
+  run.once({kind:'deactivate',slot:'right'},300);await settle();                             // the safety step itself fails to send
+  run.once({kind:'withdraw',slot:'right'},400);await settle();                               // and what follows it is refused here
+  const evidence=JSON.parse(JSON.stringify(run.meter.summary().commandEvidence));
+  assert.deepEqual(evidence.map(row=>[row.slot,row.inputAt,row.transport]),[['left',100,'acknowledged'],['left',100,'send-failed'],
+    ['right',200,'mailbox-refused'],['right',300,'send-failed'],['right',400,'safety-blocked']]);
+  const rows=sessionInputRows([{episodeId:'e',meter:{commandEvidence:evidence}}]),accounting=sessionAccounting(rows);
+  assert.deepEqual([accounting.lost,accounting.lostCommands],[3,3]);
+  assert.deepEqual([accounting.hands.left.lostCommands,accounting.hands.right.lostCommands],[1,2]);
+  assert.match(rows.at(-1).evidence,/SAFETY_TRANSITION_FAILED/);
+  // The loss is the same whichever response a view classifies the press by.
+  assert.equal(sessionAccounting(rows.map(row=>({...row,classification:'applied',evidence:'drawn'}))).lost,3);
+  run.stop('done');finish({status:'stopped',reason:'done',stateId:'s1'});await done;
+});
+
+test('a command refused behind a failed safety step swallows nothing after it: each later one is recorded, and the first after a recovery is sent',async()=>{
+  const pose={position:[0,0,1],quaternion:[0,0,0,1]},move={kind:'move',slot:'left',pose},settle=()=>new Promise(resolve=>setTimeout(resolve,0));
+  for(const blocked of [{kind:'letGo',slot:'left'},move]){
+    let seq=0,broken=true;const calls=[];
+    const api={episodeInput:async args=>{calls.push((args.goal?.slot??args.slot)+':'+(args.goal?.kind??args.command));
+      return broken?{episodeId:args.episodeId,accepted:false}:{episodeId:args.episodeId,accepted:true,inputSeq:++seq};}};
+    const run=new EpisodeRun({api,base:{stateId:'s0',removed:[],slots:{}},id:'episode-t',onView(){},onPose(){},onGoal(){}});
+    run.once({kind:'deactivate',slot:'left'},100);await settle();     // the safety step fails
+    run.once(blocked,125);
+    run.goals({left:move},190);run.goals({left:move},200);            // two presses that ask for the same
+    run.goals({right:{...move,slot:'right'}},210);await settle();
+    assert.deepEqual(run.log.sent.map(row=>[row.slot,row.goal?.kind,row.inputAt,row.transport]),[['left','deactivate',100,'mailbox-refused'],
+      ['left',blocked.kind,125,'safety-blocked'],['left','move',190,'safety-blocked'],['left','move',200,'safety-blocked'],['right','move',210,'mailbox-refused']],blocked.kind);
+    assert.deepEqual(calls,['left:deactivate','right:move'],blocked.kind+': nothing of the blocked hand goes out, power is not retried, and the other hand is not blocked');
+    // The way out is the hand's own next safety step; what is asked behind it goes out when that is done.
+    broken=false;calls.length=0;
+    run.once({kind:'release',slot:'left'},300);
+    const sent=run.goals({left:move},310);
+    assert.deepEqual([sent.length,sent[0]?.transport,sent[0]?.refused],[1,undefined,undefined],blocked.kind);
+    assert.deepEqual(run.goals({left:move},320),[],'an unrefused goal is held as before');
+  }
 });

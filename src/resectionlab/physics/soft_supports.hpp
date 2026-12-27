@@ -10,6 +10,7 @@
         const auto e = eijk(R, p.gid);
         p.farFaces = p.slidingFaces = p.tiedFaces = p.coupledFaces = 0;
         p.coupleW.clear();
+        if (R.in->peelRevision == 2) bonds(R, grid, p, e);
         for (int axis = 0; axis < 3; ++axis)
             for (int side = 0; side < 2; ++side) {
                 const unsigned face = 1u << (2 * axis + side);
@@ -27,7 +28,7 @@
                 // Sliding: a retained face sample whose neighbouring source cell across the face is a sliding label.
                 // Tied: the same with a tied label.
                 bool touch = false, tie = false;
-                const bool wantSlide = !R.in->slidingLabels.empty(), wantTie = !R.in->tiedLabels.empty();
+                const bool wantSlide = !R.in->slidingLabels.empty(), wantTie = R.in->peelRevision == 1 && !R.in->tiedLabels.empty();
                 const auto done = [&] { return (touch || !wantSlide) && (tie || !wantTie); };
                 const int layer = side ? R.m - 1 : 0;
                 for (int i = 0; i < R.m && !done(); ++i)
@@ -63,9 +64,83 @@
                         }
                     }
                 if (touch) p.slidingFaces |= face;
-                if (tie) p.tiedFaces |= face;
+                if (wantTie && tie) p.tiedFaces |= face;
                 if (!R.paired && !R.coupleLabel.empty()) couple_face(R, grid, p, e, axis, side);
             }
+    }
+
+    // Tied source-cell faces can fall inside an element. Integrate the trilinear weights at the centres
+    // of facing sub-squares that survive on BOTH sides. Each square belongs to exactly one piece.
+    void bonds(const Region& R, const MaterialGrid& grid, Piece& p, const std::array<std::int64_t,3>& e) const {
+        p.bonds.clear();
+        const auto& sh = scene->shape();
+        for (int i = 0; i < R.s; ++i) for (int j = 0; j < R.s; ++j) for (int k = 0; k < R.s; ++k) {
+            const int offset[3] = {i,j,k};
+            const std::array<std::int64_t,3> own{e[0]*R.s+i,e[1]*R.s+j,e[2]*R.s+k};
+            if (own[0] >= sh[0] || own[1] >= sh[1] || own[2] >= sh[2]) continue;
+            const auto cell = cell_of(own[0],own[1],own[2]);
+            if (R.slot[grid.label(cell)] < 0 || R.releasedTies.count(cell)) continue;
+            for (int f = 0; f < 6; ++f) {
+                const int a = f/2, b = (a+1)%3, d = (a+2)%3, side = f%2;
+                auto q = own;
+                q[a] += side ? 1 : -1;
+                if (q[a] < 0 || q[a] >= sh[a]) continue;
+                const auto other = cell_of(q[0],q[1],q[2]);
+                if (!R.tied[grid.label(other)] || grid.owner(other)) continue;
+                const auto mask = grid.mask(other);
+                Piece::Bond bond{cell,f};
+                bool active = false;
+                for (int u = 0; u < 4; ++u) for (int v = 0; v < 4; ++v) {
+                    int r[3];
+                    r[a] = side ? 0 : 3; r[b] = u; r[d] = v;
+                    if (!((mask >> (16*r[0]+4*r[1]+r[2])) & 1u)) continue;
+                    r[a] = side ? 3 : 0;
+                    for (int l = 0; l < 3; ++l) r[l] += 4*offset[l];
+                    if (!bit(p.bits,local(R,r[0],r[1],r[2]))) continue;
+                    active = true;
+                    double t[3];
+                    t[a] = double(offset[a]+side)/R.s;
+                    t[b] = (r[b]+.5)/R.m;
+                    t[d] = (r[d]+.5)/R.m;
+                    for (int c = 0; c < 8; ++c) {
+                        double w = R.area[a]/(R.m*R.m);
+                        for (int l = 0; l < 3; ++l) w *= hex8::CORNER[c][l] ? t[l] : 1.-t[l];
+                        bond.area[c] += w;
+                    }
+                }
+                if (active) {
+                    p.bonds.push_back(bond);
+                    p.tiedFaces |= 1u << f;
+                }
+            }
+        }
+    }
+
+    // A source cell is the unit of irreversible release shared with the attachment flood. Accumulate
+    // ALL its bonded areas, even if the blade split the parent piece. Compression does no fracture work.
+    static void peel(Region& R) {
+        struct Work { double area = 0., opening = 0.; };
+        std::map<std::int64_t,Work> work;
+        for (const auto& p : R.pieces) for (const auto& b : p.bonds) {
+            auto& w = work[b.cell];
+            const Vec3 normal = R.normal[b.face/2] * (b.face%2 ? -1. : 1.);
+            for (int c = 0; c < 8; ++c) if (b.area[c] > 0.) {
+                const auto n = 3*p.nodes[c];
+                const Vec3 u{R.u[n],R.u[n+1],R.u[n+2]};
+                const Vec3 opening = u - normal * std::min(0.,physics::dot(u,normal));
+                w.area += b.area[c];
+                w.opening += b.area[c] * physics::dot(opening,opening);
+            }
+        }
+        bool changed = false;
+        for (const auto& [cell,w] : work)
+            if (.5*R.in->peelStiffnessNPerMm3*w.opening >= R.in->peelEnergyNPerMm*w.area)
+                changed |= R.releasedTies.insert(cell).second;
+        if (!changed) return;
+        R.atRest = R.restHeld = R.restAdopt = false;
+        R.pendingTopologyChange = R.fullCheck = true;
+        R.topoValid = false;
+        R.schedule.invalidate(R.discarded);
     }
 
     // S16. The interface of own cell ``own`` with ``across`` is intact: across holds a label of the coupled partner,
@@ -326,6 +401,10 @@
             const auto& p = R.pieces[R.pieceIndex[slot]];
             massKg += p.massKg / 8.;
             weightKg += p.weightKg / 8.;
+            for (const auto& b : p.bonds) {
+                const double k = b.area[c] * R.in->peelStiffnessNPerMm3;
+                for (int i = 0; i < 3; ++i) s[4 * i] += k;
+            }
             for (int a = 0; a < 3; ++a) {
                 const unsigned face = 1u << (2 * a + hex8::CORNER[c][a]);
                 if (p.farFaces & face) muArea += p.mu * R.area[a] / 4.;
@@ -336,7 +415,7 @@
                     for (int i = 0; i < 3; ++i)
                         for (int j = 0; j < 3; ++j) s[3 * i + j] += k * nv[i] * nv[j];
                 }
-                if (p.tiedFaces & face) {
+                if ((p.tiedFaces & face) && R.in->peelRevision == 1) {
                     const double k = R.in->tiedPenaltyRatio * p.mu * R.area[a] / R.height[a] / 4.;
                     for (int i = 0; i < 3; ++i) s[4 * i] += k;
                 }

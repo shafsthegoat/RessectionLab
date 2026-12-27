@@ -405,6 +405,12 @@ assumed rate. Scenes without the number keep the earlier law bit for bit.
 0.0058 J after 1 s against 0.0196 J dry. An undeclared label, or a dry pocket, gives exactly the dry value. Bone dust
 and the kerf's temperature tint are illustrative.
 
+**Guard pressure.** On a tool declaring `rotaryRevision=3`, pressure and tensile failure use the nearest
+part at the tissue contact. Earlier revisions treated the whole powered instrument as turning. The post,
+foot, chuck and rounded ends of a side cutter retain the label's blunt response. A pressure overload remains
+in the injury ledger even where it removes no samples. `test_a_powered_guard_can_overload_without_puncturing`
+presses the foot alone into a soft block and checks both laws.
+
 **A flap of any size comes free (O1, December 21).** Attach v4 declares `supportRevision` (archived; new worlds 2,
 archives before v4 1, selectable through the attach parameters). A v4 world always archives its attach section, even
 while it holds nothing; an archive without the section was written before v4 (the empty family was left out) and
@@ -420,8 +426,110 @@ the way round in a 3 mm plate that continues beyond the scene comes free as one 
 revision 1 the same cut leaves the disc in place. The cheaper option offered for the fragments in a burr hole (a free
 soft piece smaller than one Hex8 element becomes debris) was not adopted. On PTNT_9458 one element is one cell (64
 samples), which the existing debris threshold already clears, and the flecks that stopped the craniotome are 1–5 cells.
-The other option (a tool pushing a body of negligible mass) needs a declared revision of the tool–body admittance in
-`rigid.cpp` and is not done.
+The current rigid solver can push an unbacked piece. In `test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one`
+the guard moves a 1 or 5 mm³ piece 4.41 mm in zero gravity. Against a rigid backing the same stroke stops at
+contact (x = 9.41 mm). A piece wedged in a real hole may still block the tool.
+
+**Powered contact at breakthrough (opt-in).** `RESECTIONLAB_NATIVE_ROTARY=3` sets `rotaryRevision=3` on
+the scene's rotary instruments. Replay reads the recorded scene. New scenes still use revision 2 without
+the switch. In revision 2 the edge could spend the whole elastic offset at up to 15 mm/s as the last layer
+gave way. In revision 3, while recovering that deflection, the edge may advance by the new command's travel
+plus the contact law's passive recovery (assumed 2 mm/s), subject to the existing drive limits. Continuing
+to feed after breakthrough can cut the next layer. The projected force coefficients and D1 target are unchanged.
+
+Only the cylindrical span of a side flute cuts. Its rounded ends, post and foot remain contact solids.
+The foot can push active soft tissue and load a rigid obstacle. There is no automatic stripping of an
+adherent interface. Orient the post behind the feed, enter a through hole with power off, and maintain
+clearance under the table while feeding sideways. A flute alongside underlying tissue can still cut it.
+Use `python -m pytest tests/test_physics_bone.py -k "breakthrough or side_edge or powered_guard"` for
+the spring, two-layer sweep and guard pressure controls. Both the recovery speed and the extent of the
+sharpened surface require independent validation before changing defaults.
+
+**Rotary unloading (opt-in).** Set `RESECTIONLAB_NATIVE_ROTARY_UNLOAD=2` to record
+`rotaryUnloadRevision=2` on the rotary instruments. The powered front can hold the tool behind the
+hand command even when its previous contact is already gone. As power is removed the remaining
+deflection can then unwind in one tick. Revision 2 applies the same hand recovery bound in that gap
+as on a stiff obstacle. In air the unloaded spring drops its remaining offset. The held command,
+the blade and the detached body keep their ordinary contact rules. See the `power_off` test in
+[test_physics_bone.py](../../tests/test_physics_bone.py). Passive recovery is an assumed speed.
+
+**Support across a partial cut (opt-in).** `RESECTIONLAB_NATIVE_SUPPORT=3` selects `supportRevision=3` in the
+episode's initial attach snapshot. Direct native tests use `world.attach.set_parameters({'supportRevision': 3})`.
+Revision 2 can stop a search at the support limit with part of a connected component still unexplored. Its
+visited samples then block a second search, which can mistake an attached piece for a free one. Revision 3 keeps
+the same support limits. It remembers which starting samples the search reached and lets each new rigid search
+traverse the entire retained material. New worlds still default to 2 and restore reads the archived revision.
+Run `python -m pytest tests/test_physics_bone.py -k stopped_flood`. Two bridges join unequal parts of a plate.
+The smaller part must remain attached after the first cut and come free with all 288 cells after the second.
+
+The bending check in [bridge.cpp](../../src/resectionlab/physics/bridge.cpp) can reject a candidate neck
+as soon as it finds another path between its sides. Only a separated island needs the full load calculation.
+`RESECTIONLAB_REFERENCE_PATHS=bridge-full-flood` keeps the complete search. The `bridge_search` test in
+`test_physics_bone.py` compares the two archives after each edit, including the last bridge.
+
+The compact heat sweep reuses its fit while a new wall stays inside the cached halo and computes
+the dry cooling factor once per sweep. Select `RESECTIONLAB_REFERENCE_PATHS=cutting-refit-deposits`
+to refit the entire warm inventory on every insertion and compute dry cooling per cell.
+The [thermal checks](../../tests/test_physics_thermal_box.py) compare the state after each tick.
+
+`RESECTIONLAB_REFERENCE_PATHS=rigid-hand-parts` scans all parts of a moving instrument against a
+loose piece on every collision pass. The local search retains a conservative list in the tool
+frame for that tick. The ragged cavity test in [test_physics_rigid.py](../../tests/test_physics_rigid.py)
+compares the two archives after each tick and after restore.
+
+**Rigid cup purchase (opt-in).** Set `RESECTIONLAB_NATIVE_CUP_SEAT=2` before building the Sandbox scene.
+`physics_world._instrument_input` records `cupSeatRevision=2` on tools with two gripping cups. A scene without it
+keeps the original jaw sweep, including the zero opening it could display while holding a rigid piece.
+In [grasp.cpp](../../src/resectionlab/physics/grasp.cpp) the retained samples must lie between the closing tips
+on the same free body. [RigidBody::pad_travel](../../src/resectionlab/physics/rigid.cpp) sweeps each round tip
+against that body's posed boxes. Each load must be inside the contact's friction cone. At first contact the other
+cup must be within half a sub-sample of its purchase along its travel, a discretization assumption. A flat top
+offers no opposed purchase. The hand keeps the seated centre distance while the grip carries the load.
+The friction, clamp and tolerance are research assumptions. There is no measured cup force for this tool.
+Run `python -m pytest tests/test_physics_bone.py -k opposed_cups` with the native build. The 2 mm coupon seats
+two 0.54 mm tips at 3.08 mm, misses when off centre and keeps its opening after restore.
+
+**A loaded cup on one side (opt-in).** `RESECTIONLAB_NATIVE_CUP_SEAT=3` records `cupSeatRevision=3`.
+The first round tip to meet a free piece arrests closure. If its load is within the friction cone,
+the remaining stroke can press the piece from that side. The substep impulse is limited by the
+grip force and the effective mass at the contact point, including rotation. The opposite impulse
+loads the hand. Both cups still need opposed contact to retain the piece. There is no snap to an edge
+and no purchase by vertical pressure on a flat top. The drive speed bound uses the hand's maximum
+steering speed as an assumption. The tip model, clamp load and contact tolerance need independent
+validation. A blocked purchase can still move the piece without capturing it.
+
+The `lower_cup` and `dissector_levers` tests in [test_physics_bone.py](../../tests/test_physics_bone.py)
+use an exposed edge on a 4 mm plate. The dissector raises one side through contact below the lip.
+For pickup, approach horizontally with one cup under the plate and one above it. The lower cup can
+raise the plate against the other cup as the jaws close. The bed can block motion in the other direction.
+These tests start with room under the edge. They do not establish access through an arbitrary kerf.
+
+**Opening and pickup checks.** Run `python -m pytest -s tests/test_physics_bone.py -k "tray_opens or router_foot or guard_enters"`.
+The [plate test](../../tests/test_physics_bone.py) starts with a 4 mm solid table and 2 mm clearance underneath.
+It drills two shallow seats 6 mm apart, drills four through holes and joins them with the long router, post trailing.
+The 36 × 30 mm outline stays attached with the final bridge present. Closing the kerf frees one 7.44 g body.
+The flat-top attempt fails. The holder's tips enter the two seats at 6 mm opening, close on the ridge between them,
+carry the weight (0.073 N), move the piece 45 mm sideways clear of the opening and release it onto the table.
+The test checks the resting height and sleep after the holder leaves. The carried path has clearance throughout.
+
+With rotary 3 and cup seating 3, starting the closing stroke 1.40 mm above the resting centre
+meets the sloping shoulder of the seats. The cups stop without taking the plate. The same stroke
+started at 1.65 mm meets opposed faces and takes it. Seating 2 can appear to succeed at the lower
+height by pushing the plate into its bed before checking the grip again. That legacy result is a
+contact error. The comparison uses the known pose of this fixture and does not establish a
+placement tolerance for an operator.
+
+For a continuous retry, run `python -m pytest tests/test_physics_bone.py -k reopen_and_retry`.
+The same tray opens a fresh table. The first squeeze misses. With no grip reported, back out
+with the jaws open, approach the same ridge with the tips level with its crest and close again.
+On this fixture the second approach starts 0.60 mm higher. The test checks capture without a
+reset or a restored checkpoint, then more than 11 mm of lift. It uses fixed example targets
+and does not demonstrate reliable placement by eye on the patient.
+
+The two PTNT_9458 checks require the local intact start. A development edit removes only overlying skin and
+subcutaneous tissue. The drill and unpowered guard enter from air with automatic soft regions. The trial measures
+55 powered side-feed ticks and reports removal by label, including underlying tissue. Entry and some bone removal
+are the assertions here. They establish neither protection of the tissue underneath nor a complete patient opening.
 
 **E, fluid.** Conservation is exact but cannot qualify bleeding. Pressure-flow and
 suction are analytic references; a measured Frazier flow-versus-vacuum curve, cortical

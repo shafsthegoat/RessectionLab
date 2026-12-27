@@ -124,11 +124,12 @@ def move(world, slot, p, speed=15., q=DOWN, apply=False):
                     'apply': apply})
 
 
-def occupancy(world, shape, lo, hi):
+def occupancy(world, shape, lo, hi, *, rest=False):
     """Retained sub-samples of the cell box [lo, hi) as a boolean array (4 per cell per axis, voxel axes i, j, k)."""
     i, j, k = np.meshgrid(*(np.arange(a, b) for a, b in zip(lo, hi)), indexing='ij')
     cells = ((i * shape[1] + j) * shape[2] + k).ravel()
-    masks = np.asarray(world.grid.mask(cells), np.uint64).reshape(i.shape)
+    read = world.grid.rest_mask if rest else world.grid.mask
+    masks = np.asarray(read(cells), np.uint64).reshape(i.shape)
     bits = ((masks[..., None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1)).astype(bool)
     n = i.shape
     bits = bits.reshape(*n, 4, 4, 4)                    # (ci, cj, ck, a, b, c)
@@ -271,6 +272,26 @@ def test_b2_fixed_coupon_under_a_deformable_layer(force):
         assert world.cutting.ledger()['removedByLabel'].get(1, 0) > 0
 
 
+def test_draw_on_deformed_sheet_replays_every_tick_with_the_original_edge_search(monkeypatch):
+    soft = {'regions': [dict(name='scalp', labels=[1], youngPa=[22.5e6], poissonRatio=.45, prony=[],
+                             cellsPerElement=2, tiedLabels=[2], tiedPenaltyRatio=100., tensileTearStrain=.183)]}
+    scene = coupon_scene(params('scalp'), soft=soft, support=params('bone'), tools=[scalpel_entry()])
+
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        world = native.World(scene, hands(right=('scalpel', (3., 5., 2.6), scalpel_pose(45))))
+        states = []
+        for i in range(80):
+            p = world.contact.hand('right')['position']
+            drive(world, 'right', (3. + .05*i, 5., p[2] - 5. / K_DRIVE))
+            world.tick()
+            states.append(world.digest())
+        assert world.cutting.ledger()['removedByLabel'].get(1, 0) > 0
+        return states
+
+    assert run('') == run('cutting-fine-buckets')
+
+
 def test_b2_outcome_flips_only_through_the_material_parameters():
     """The same geometry and stroke: the bone coupon with the brain's numbers cuts through, the brain coupon with the
     bone's does not."""
@@ -373,6 +394,62 @@ def test_b1_retained_bridge_carries_load_and_severed_attachment_transmits_nothin
     assert abs(after_two) / before <= limit
     assert abs(error) <= allowed
     assert world.soft.report('strip')['converged']
+
+
+@pytest.mark.parametrize('name', ['scalp', 'dura'])
+def test_fresh_cut_releases_only_the_cut_lip_for_peeling(name):
+    """One fresh transverse cut across a supported strip. B1's idealized blade and fracture
+    cost isolate connectivity. The three springs have no tray clamp or slip limit."""
+    from scipy.ndimage import label
+    from test_physics_gravity import _adhesive
+
+    law = dict(name=name, labels=[1], youngPa=[physics_world.LAYER_PARAMETERS[name]['youngPa'][0]],
+               poissonRatio=.45, cellsPerElement=1, tiedLabels=[2], **_adhesive(name))
+    scene = coupon_scene(dict(cuttingToughnessNPerMm=.1, wedgeResistanceMPa=0.), size=(22, 4, 1),
+                         tools=[blade(edge=5.)], soft=dict(regions=[law]))
+    w = native.World(scene, hands(right=('blade', (18., 2., 3.), ACROSS)))
+    w.contact.set_parameters({'autoRegion': False})
+    w.soft.declare(name, (12., 2., .5), (9., 2., 1.))
+    w.tick()
+    shape = np.asarray(scene.labels).shape
+    strip = np.arange(np.prod(shape)).reshape(shape)[3:25, 3:7, 5]
+    assert occupancy(w, shape, (3, 3, 5), (25, 7, 6)).all()
+    for end, speed, ticks in ((-1., 1., 180), (25., 15., 80)):
+        move(w, 'right', (18., 2., end), speed=speed, q=ACROSS)
+        for _ in range(ticks):
+            w.tick()
+    assert not w.contact.hand('right')['contact']
+    cut = w.grid.removed_sub_samples
+    assert cut > 0 and w.cutting.ledger()['removedByLabel'] == {1: cut}
+    components, count = label(occupancy(w, shape, (3, 3, 5), (25, 7, 6)))
+    assert count == 2 and components[0, 8, 2] != components[-1, 8, 2]
+    # The uncut end of the strip remains continuous to the fixed bed. Pull only the near lip.
+    lip = np.array([[17., y, .5] for y in (.5, 2., 3.5)])
+    root = np.array([[3., 2., .5], [19., 2., .5]])
+    peak = 0.
+    for j in range(1, 113):
+        a = np.deg2rad(min(110., j * 1.25))
+        delta = 14. * np.array([np.cos(a) - 1., 0., np.sin(a)])
+        for i, point in enumerate(lip):
+            w.soft.set_hold(name, 800 + i, point, point + delta, .1)
+        w.tick()
+        r = w.soft.report(name)
+        assert r['converged'] and not r['fallback']
+        peak = max(peak, sum(np.linalg.norm(v) for v in r['holds'].values()))
+    ref = w.soft.deformed(name, root)
+    folded = w.soft.deformed(name, lip)[1] - ref[0]
+    angle = np.rad2deg(np.arctan2(folded[2], folded[0]))
+    assert np.linalg.norm(ref[0] - root[0]) < 1. and np.linalg.norm(ref[1] - root[1]) < 1.e-6
+    assert angle > 90. and w.soft.tie_released(name, int(strip[15, 2]))
+    assert not w.soft.tie_released(name, int(strip[19, 2]))
+    for i in range(len(lip)):
+        w.soft.remove(name, 800 + i)
+    for _ in range(40):
+        w.tick()
+    error = np.linalg.norm(w.soft.deformed(name, lip)[1] - lip[1])
+    print(f'{name} fresh lip, cut {cut}, {peak:.3f} N peak, angle {angle:.2f} degrees, released error {error:.4f} mm')
+    assert error < .1 and w.soft.tie_released(name, int(strip[15, 2]))
+    assert w.grid.removed_sub_samples == cut
 
 
 # --- the sharp-edge law: energy bookkeeping, draw depth, an edge resting in a kerf, below the required load -----------
@@ -903,18 +980,23 @@ def test_blunt_pressure_is_the_force_over_the_tool_section():
 
 # --- closing jaws --------------------------------------------------------------------------------------------------------
 
-def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip():
+@pytest.mark.parametrize('cap', [1., physics_world.SHARP_CAPACITY['gripForceCapN'][0]])
+@pytest.mark.parametrize('revision', [None, 3])
+def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip(cap, revision):
     """The dural scissors lying flat with a 1 mm sheet between the open blades: closing the jaws (the aperture
     parameter) sweeps each edge through the sheet; a step is taken while its cost (Gc x the area swept) is at most the
     grip x the edges' travel: the grip cuts the Gc 0.1 sheet and stops on the Gc 5 one."""
     from resectionlab import surgical_tool_profiles as profiles
     shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=12.)
-    tool = dict(id='scissors', gripForceCapN=1., toolShape=shape)
+    tool = dict(id='scissors', gripForceCapN=cap, toolShape=shape)
+    if revision:
+        tool['closingEdgeRevision'] = revision
     q = [math.sqrt(.5), 0., math.sqrt(.5), 0.]   # local Z (tips) -> RAS +x, local X (opening) -> RAS +z, local Y -> RAS -y
     from scipy.spatial.transform import Rotation as R
     np.testing.assert_allclose(R.from_quat(q).as_matrix(), [[0, 0, 1], [0, -1, 0], [1, 0, 0]], atol=1e-12)
     out = {}
-    for gc in (.1, 5.):
+    dura = physics_world.CUTTING_PARAMETERS['dura']['cuttingToughnessNPerMm'][0]
+    for gc in (.1, 5., dura):
         scene = coupon_scene({'cuttingToughnessNPerMm': gc, 'wedgeResistanceMPa': 0.}, size=(20., 10., 1.), plate=0,
                              tools=[tool])
         start = hands(right=('scissors', (2., 5., .5), q))
@@ -925,12 +1007,60 @@ def test_closing_scissors_cut_what_lies_between_the_edges_under_the_grip():
         world.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': 0.}})
         world.tick()
         cut = world.cutting.hand('right')
+        if revision == 3:
+            assert world.hands()[1]['jawOpeningMm'] == pytest.approx(cut['jawAperture'])
+            if gc == dura:
+                assert cut['jawAperture'] > 0.
         out[gc] = cut, world.cutting.ledger()['removedByLabel'].get(1, 0)
-        print(f'[P2b scissors] Gc {gc} N/mm: removed {out[gc][1]} sub-samples; engaged {cut["edgeLengthMm"]:.2f} mm, '
+        print(f'[P2b scissors] grip {cap} N, Gc {gc} N/mm: removed {out[gc][1]} sub-samples; engaged {cut["edgeLengthMm"]:.2f} mm, '
               f'line load {cut["lineLoadNPerMm"]:.3f} N/mm vs required {cut["requiredNPerMm"]:.3f}; law {cut["law"]}, '
               f'reason {cut["reason"]}')
     assert out[.1][1] > 0 and out[.1][0]['law'] == 'sharpEdge'
-    assert out[5.][1] == 0 and out[5.][0]['reason'] == 'BELOW_CUTTING_LOAD'
+    # A correct closing stroke still cannot cut this coupon at the declared dural proxy.
+    assert out[dura][1] == 0 and out[dura][0]['reason'] == 'BELOW_CUTTING_LOAD'
+    if cap == 1.:
+        assert out[5.][1] == 0 and out[5.][0]['reason'] == 'BELOW_CUTTING_LOAD'
+
+
+def test_closing_edge_follows_a_displaced_sheet_and_leaves_the_old_site_empty(monkeypatch):
+    """A prescribed translation isolates edge geometry. No change to work or grip capacity."""
+    from resectionlab import surgical_tool_profiles as profiles
+    shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=12.)
+    soft = {'regions': [dict(name='dura', labels=[1], youngPa=[70.e6], poissonRatio=.45, cellsPerElement=1)]}
+
+    def close(dy, y, revision=None, gc=.1):
+        tool = dict(id='scissors', gripForceCapN=2., toolShape=shape)
+        if revision is not None:
+            tool['closingEdgeRevision'] = revision
+        scene = coupon_scene(dict(cuttingToughnessNPerMm=gc, wedgeResistanceMPa=0.), size=(20., 10., 1.),
+                             margin=12, plate=0, tools=[tool], soft=soft)
+        q = [math.sqrt(.5), 0., math.sqrt(.5), 0.]
+        start = hands(right=('scissors', (2., y, .5), q))
+        start['right']['parameters'] = {'jawOpeningMm': 12.}
+        w = native.World(scene, start)
+        w.contact.set_parameters({'autoRegion': False})
+        w.soft.declare('dura', (10., 5., .5), (12., 7., 2.))
+        w.soft.set_dirichlet('dura', 10, (10., 5., .5), (12., 7., 2.), (0., dy, 0.))
+        w.tick()
+        np.testing.assert_allclose(w.soft.deformed('dura', [[4., 5., .5]]), [[4., 5. + dy, .5]])
+        assert not w.grid.removed_sub_samples
+        w.set_goal({'kind': 'apply', 'slot': 'right', 'parameters': {'jawOpeningMm': 0.}})
+        w.tick()
+        cut = w.cutting.hand('right')
+        return w.grid.removed_sub_samples, cut['edgeLengthMm'], cut['law'], w.digest()
+
+    stationary = close(0., 5.)
+    assert stationary[0] > 0 and stationary[2] == 'sharpEdge'
+    assert close(7., 12.)[:2] == (0, 0.) and close(7., 5.)[1] > 0.
+    shifted = close(7., 12., 2)
+    assert shifted[:3] == stationary[:3]
+    assert close(7., 5., 2)[:2] == (0, 0.)
+    assert close(7., 12., 2, physics_world.CUTTING_PARAMETERS['dura']['cuttingToughnessNPerMm'][0])[0] == 0
+    assert close(7., 12., 3)[0] > 0 and close(7., 5., 3)[:2] == (0, 0.)
+    with pytest.raises(ValueError, match='closingEdgeRevision'):
+        close(7., 12., 4)
+    monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'cutting-fine-buckets')
+    assert close(7., 12., 2) == shifted
 
 
 # --- the real starts (optional local data) -------------------------------------------------------------------------------
@@ -959,6 +1089,73 @@ def _line_profile(scene, engine, centre, outward):
             bone = s
             break
     return top, bone
+
+
+def _crossed_slab(rest, live, scalp, bone, outside, slab):
+    """A six-connected NEW path, within this slab alone. An original void may lie below the scalp."""
+    from scipy.ndimage import binary_dilation, label
+
+    near = binary_dilation(bone & live & slab)
+
+    def paths(solid):
+        cc, n = label(slab & ~solid)
+        above = np.bincount(cc[outside], minlength=n + 1) > 0
+        below = np.bincount(cc[near], minlength=n + 1) > 0
+        return cc, (above & below & (np.arange(n + 1) > 0))
+
+    if paths(rest)[1].any():
+        return False
+    cc, through = paths(live)
+    return bool(through[cc[rest & ~live & scalp]].any())
+
+
+def _scalp_line(scene, world, labels, start, tangent, outward, length, low, high):
+    """One independent 1 mm interval at a time, 1 mm each side. A necessary rest-grid check.
+    Does not prove an open deformed lumen, a freed flap or what a tool can enter."""
+    affine = np.asarray(scene.affine)
+    shape = np.asarray(scene.labels).shape
+    across = np.cross(outward, tangent)
+    across /= np.linalg.norm(across)
+    normal = np.cross(tangent, across)
+    bounds = [start + x * tangent + y * across + z * normal
+              for x in (0., length) for y in (-1., 1.) for z in (low, high)]
+    voxel = np.c_[bounds, np.ones(8)] @ np.linalg.inv(affine).T
+    lo = np.floor(voxel[:, :3].min(axis=0)).astype(int) - 1
+    hi = np.ceil(voxel[:, :3].max(axis=0)).astype(int) + 2
+    assert (lo >= 0).all() and (hi <= shape).all()
+    box = np.asarray(scene.labels)[tuple(slice(a, b) for a, b in zip(lo, hi))]
+
+    def layer(name):
+        out = np.isin(box, [i for i, cls in labels.items() if cls == name])
+        for k in range(3):
+            out = np.repeat(out, 4, axis=k)
+        return out
+
+    def project(axis):
+        coef = affine[:3, :3].T @ axis
+        ijk = np.ogrid[tuple(slice(s * 4) for s in box.shape)]
+        return (affine[:3, 3] - start) @ axis + sum((g / 4 + a - .375) * z for g, a, z in zip(ijk, lo, coef))
+
+    x, y, z = map(project, (tangent, across, normal))
+    rest = occupancy(world, shape, lo, hi, rest=True)
+    live = occupancy(world, shape, lo, hi)
+    scalp, bone = layer('scalp'), layer('bone')
+    region = (x >= 0.) & (x < length) & (np.abs(y) <= 1.) & (z >= low) & (z <= high)
+    outside = z > high - 1.
+    assert not np.any(region & outside & rest)
+    return [_crossed_slab(rest, live, scalp, bone, outside, region & (x >= i) & (x < i + 1))
+            for i in range(int(length))]
+
+
+def test_scalp_line_detects_a_gap_below_the_layer_and_rejects_a_side_path():
+    x, y, z = np.indices((8, 4, 12))
+    scalp, bone = (z >= 5) & (z < 9), z < 2
+    rest = scalp | bone
+    live = rest & ~((x == 3) & (y == 2) & scalp)
+    assert _crossed_slab(rest, live, scalp, bone, z == 11, x < 4)
+    assert not _crossed_slab(rest, live, scalp, bone, z == 11, x >= 4)
+    assert not _crossed_slab(live, live, scalp, bone, z == 11, x < 4)
+    assert not _crossed_slab(rest, live | (z == 5), scalp, bone, z == 11, x < 4)
 
 
 def _incision_passes(gc, angle, *, max_passes=8, alpha=45., press=4.):
@@ -1023,7 +1220,8 @@ def _incision_passes(gc, angle, *, max_passes=8, alpha=45., press=4.):
     pub = native.Publication()
     world.publish(pub, 1, True)
     walls = {f['name']: len(f['keys']) for f in pub.take()}.get('materialBoundaryV1', 0)
-    return dict(top=top, bone=bone, rows=rows, walls=walls, times=times)
+    crossed = _scalp_line(scene, world, labels, start, t, outward, 10., bone - 4., top + 5.)
+    return dict(top=top, bone=bone, rows=rows, walls=walls, times=times, crossed=crossed)
 
 
 @pytest.mark.parametrize('gc', SCALP_TEARING)
@@ -1042,6 +1240,7 @@ def test_intact_start_off_plan_scalp_incisions_pass_by_pass(gc, angle):
     print(f'[P2b2 incision Gc {gc:g}] {angle:.0f} deg: passes to bone {len(r["rows"]) if reached else "not in "}'
           f'{"" if reached else str(len(r["rows"]))}; wall rows {r["walls"]}; tick p50 {np.median(a):.2f} p95 '
           f'{np.percentile(a, 95):.2f} ms; load {os.getloadavg()[0]:.2f}')
+    print(f'Local paths from outside to bone in 1 mm intervals: {sum(r["crossed"])}/10 {r["crossed"]}')
     assert 'bone' not in r['rows'][-1][3]
     depths = [lowest for _, lowest, _, _ in r['rows']]
     assert all(b <= a + .05 for a, b in zip(depths, depths[1:]))   # no pass ends shallower than the last
@@ -1246,6 +1445,39 @@ def vessel_scene(d, *, h=1., gc_wall=GC_WALL, ratio=WALL_RATIO, grip=2., revisio
 
 
 SCISSORS_ACROSS = [math.sqrt(.5), 0., math.sqrt(.5), 0.]   # tips -> RAS +x, opening -> RAS z, blade normal -> RAS -y
+
+
+@pytest.mark.parametrize('vessel', [False, True])
+def test_back_of_open_scissors_loads_a_sheet_or_vessel_without_cutting(vessel):
+    """Keep the 2 mm aperture. Move the back of the lower blade into the material."""
+    from resectionlab import surgical_tool_profiles as profiles
+    shape = physics_world.tool_shape_input(profiles.PROFILE_INDEX['dural_scissors'], default_aperture=2.)
+
+    def press(revision):
+        tool = dict(id='back', gripForceCapN=2., closingEdgeRevision=revision, toolShape=shape)
+        if vessel:
+            scene = vessel_scene(1., tools=[tool])[0]
+        else:
+            scene = coupon_scene(dict(cuttingToughnessNPerMm=.1), size=(20., 10., 1.), plate=0, tools=[tool])
+        world = native.World(scene, hands(right=('back', (7.5, 4., 3.), SCISSORS_ACROSS),
+                                          parameters={'jawOpeningMm': 2.}))
+        world.tick()
+        assert not world.grid.removed_sub_samples
+        steer(world, 'right', (0., 0., -4.))
+        peak = 0.
+        for _ in range(48):
+            world.tick()
+            assert world.hands()[1]['jawOpeningMm'] == 2.
+            peak = max(peak, np.linalg.norm(world.contact.hand('right')['forceN']))
+        print('open scissors', 'vessel' if vessel else 'sheet', revision, 'load', peak,
+              'removed', world.grid.removed_sub_samples, 'vessels', len(world.cutting.ledger()['vesselCut']))
+        return world, peak
+
+    old, _ = press(2)
+    assert old.grid.removed_sub_samples > 0
+    new, force = press(3)
+    assert force > 0. and not new.grid.removed_sub_samples
+    assert not new.cutting.ledger()['vesselCut']
 
 
 def close_scissors_on(d, *, h=1., grip=2., revision=1, ticks=4, **kw):

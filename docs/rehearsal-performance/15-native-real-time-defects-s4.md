@@ -256,43 +256,90 @@ setup 7.41% and publication 5.00%. The old binary cannot isolate heat.
 
 ##### Hidden native session budget (December 20)
 
-Use the hidden Sandbox session harness at 1440 × 900 and 1050 × 720
-with `--sandbox --session --stepping r3-40 --duration 480 --seed 20261203`.
-Leave recording off. Enable `RESSECTIONLAB_EPISODE_LATENCY=1` before
-launch to save native tick rows and display fences. Keep each run in a
-new directory. As for unpaced replay, serialize large trace checks through
-`scripts/dev_job.py`.
+Launch the hidden verifier with `--sandbox --session --stepping r3-40
+--size 1050x720 --seed 20261203` and `RESSECTIONLAB_EPISODE_LATENCY=1`.
+Use a fresh directory per run, recording off and no reference paths.
+Serialize captures and large analyses through `scripts/dev_job.py`.
+Keep the entire directory including any numbered trace pages.
 
 ```sh
-.venv/bin/python scripts/native_session_budget.py RUN_DIR [OTHER_RUN_DIR ...]
+.venv/bin/python scripts/native_session_budget.py --stages RUN_DIR
+.venv/bin/python scripts/native_session_budget.py --clocks RUN_DIR
+.venv/bin/python scripts/native_session_budget.py RUN_DIR --recorded PAIRED_RECORDING_DIR
+node desktop/scripts/summarize-live-practice.mjs --text RUN_DIR
+node --test desktop/electron/live-render-metrics.test.cjs desktop/tests/summarize-live-practice.test.mjs
 .venv/bin/python -m pytest tests/test_native_session_budget.py -q
 ```
 
-The [analyzer](../../scripts/native_session_budget.py) aligns the native
-clock with renderer time. It matches every episode with its terminal
-tick count and checks contiguous revisions, including the paged tail.
-A missing or conflicting row cannot yield a passing simulation rate.
-Active time excludes the intervals recorded by the harness for operations
-such as Reset. The minimum rate checks every half-open 10-second
-window wholly inside an active span. It includes intervening stalls and
-counts completed GPU fences. Session rate must also stay in 39.6–40.4 Hz.
+The [shared calculation](../../desktop/electron/live-render-metrics.cjs)
+rebuilds `activeWindows` from raw ticks and fences. Legacy buckets are
+diagnostics. Each half-open 10 s interval inside a continuous active span
+must contain 396–404 completed ticks and at least 300 observed GPU fence
+completions. The sweep checks both sides of every count transition. Never
+bridge a Reset or pause. A shorter span supplies no rate evidence.
+The report also shows running-case rates across operator decisions.
+Each episode needs a complete, ordered sequence through its terminal count.
 
-Use **A4** for the first drawn physical response attributed to the input.
-A tip entering the frustum and a later physical effect can occur well
-after a command was applied. The card and engine-response meters remain
-separate. Visibility here is measured at the GPU fence. OS presentation
-and pixel-level occlusion are unmeasured. Retain unexplained inputs,
-including a release without a visible change. Metered stale frames can
-include a coherent old pair held for newer geometry. Review the drawn
-wall against its actual POSE separately.
+Inspect `byActivity`, `perCase`, `worstP95` and the deadline counts.
+Use unrounded nearest-rank p50/p95/p99 over individual observations.
+Tick p95 must be at most 25 ms. Each response p95 must be under 100 ms.
+The meter checks each case, the whole run and the worst nonempty sliding
+10 s window for each clock. A window with one response uses that response.
+If no full window contains a sample, that clock is NOT MEASURED.
+`inputWindows` reports the minimum witness count and a window start for
+each clock. Any empty window leaves full-window coverage NOT MEASURED
+without hiding slow responses in other windows. Check `inputAdmission`
+for revision 2 counts from every episode. Either a warning-band admission
+or a refusal for excessive debt fails this timing check.
+Both start at the first ordinary app event, after automation has decided
+what to do. Include the app queue. Once the event arrives, the response
+clock continues to the first matching GPU fence. In particular, an exchange
+can be accepted while the instrument is withdrawn and only become visible
+after a subsequent placement. Inspect overlaps with `session.decision`
+before attributing the entire interval to rendering. Follow
+`stages.responseLinks` by episode,
+hand and event through dispatch, native tick, effect revision, field,
+POSE, wall, submission and first completed matching frame. An action
+can cause both tool motion and physical change. Card changes cannot
+stand in for a drawn tool. Check clock uncertainty, exclusions, refusals
+and unexplained inputs alongside the matched distributions. A press can send
+several commands. Inspect `lostCommandRows` by episode and command ordinal.
+Mailbox refusal, a failed send or a missing acknowledgement count as
+loss. A command still queued at the end is unexplained. On older traces
+without transport evidence, a null sequence counts as loss unless the
+renderer recorded a safety-queue cancellation or supersession. For a missed
+move or steer, inspect the command's `classificationEvidence.motion` for
+the accepted starting pose, target or velocity and eligible frame count.
+Frame age uses the drawn field's tick. Inspect coherence with drawn POSE separately
+from lag behind the newest delivered engine wall. Fence polling can see
+completion late. A hidden compositor can emit `Display::FrameDisplayed`
+at predicted display times without the app's frame serial. Keep those
+events separate from renderer fences. Presentation, worst display gap
+and pixel occlusion remain **NOT MEASURED**.
 
-Memory slopes use the four process series in the harness, after warm-up
-and for at least 120 seconds. The sampled app peak sums simultaneous
-working sets including Chromium utilities. Shared pages may be counted
-more than once. Physical footprint, allocations and swap are distinct.
-The status covers just the measured gates in this directory. Multiple
-paired runs, warmed resets, persistence and physics qualification require
-additional evidence.
+On macOS, sample physical footprint per PID, including utilities. The
+largest simultaneous sample gives a lower bound on peak. Summed kernel
+lifetime maxima give a conservative upper bound. A peak straddling
+8 GiB is unresolved. Exclude the first 60 s of each case, then fit
+30 s low points over at least 120 s per process. Check raw and endpoint
+trends for contradictions before accepting at most 10 MiB/min.
+`oppositeSigns` flags a raw slope that disagrees in sign with the low
+points. A low fit under the limit cannot certify a pass if the raw fit or
+the endpoint rate exceeds it, or the retained points span under 120 s. For
+`--reset-cycles 10`, warm once, then require ten identical baselines
+visible within 2 s each and at most 100 MiB growth between the warm and
+last resting totals. No forced collection.
+
+Review load and swap at both ends. Compare recording separately with the
+same programme and build. Compare the capture count, missed frames, active
+seconds and observation counts. Different requested steps, unequal case
+counts and missing or failed capture metadata leave overhead unmeasured.
+Reference, diagnostic and indicative runs
+cannot certify endurance. Require a continuous 1800 active seconds and
+four such cases in one process with ordinary Resets between. Check
+opening, loaded deep work, exchanges and revisits in each case together
+with no fallback, growing backlog, reduced frames or unaccounted inputs.
+Missing evidence remains **NOT MEASURED**.
 
 ##### Compact thermal diffusion (December 20)
 

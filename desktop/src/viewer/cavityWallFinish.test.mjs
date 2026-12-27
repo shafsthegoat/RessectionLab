@@ -112,11 +112,15 @@ test('binary material bands use the carved field to soften lighting while preser
     return {path: material.customProgramCacheKey(), fragment: code.fragmentShader};
   };
   const binary = shader('field'), distance = shader('facet'), front = shader('front');
-  assert.match(front.fragment, /float apertureLight=.*vCavityDepth/);
+  assert.match(front.fragment, /float depth=max\(vCavityDepth,0\.\)/);
+  assert.match(front.fragment, /float apertureLight=.*exp.*\n\s+\+.*exp/);
+  assert.match(front.fragment, /float incident=dot\(reflectedLight.directDiffuse,LUM\)/);
+  assert.match(front.fragment, /wetSpec\*=lit\*/);
+  assert.match(front.fragment, /edgeReturn=lampWhite\*lit\*lip\*wet/);
   assert.match(front.fragment, /open=mix\(open,ndv/);
   assert.match(front.fragment, /specDepth\*=glossGain/);
   assert.match(front.fragment, /float facing=smoothstep.*open/);
-  assert.match(front.fragment, /outgoingLight=mix\(outgoingLight,totalDiffuse,floorFacing/);
+  assert.match(front.fragment, /outgoingLight=mix\(outgoingLight,totalDiffuse\+gloss\*retained,floorFacing/);
   assert.doesNotMatch(binary.fragment+distance.fragment,/floorFacing/);
   assert.doesNotMatch(front.fragment, /vec3 facet=cross|bandCarveAt/);
   assert.doesNotMatch(binary.fragment + distance.fragment, /apertureLight/);

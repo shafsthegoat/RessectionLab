@@ -261,11 +261,14 @@ test('native shading across a spherical section is continuous through tile, cell
   // Native diffuse terms under a unit coaxial lamp, before local occlusion, relief and specular.
   const mix=(a,b,t)=>a+(b-a)*t;
   let step=0,first,prev,floor;const bowl=[];
+  const apertureAt=depth=>(light.deep+(1-light.deep-light.scatter)*Math.exp(-light.decayPerMm*depth)
+    +light.scatter*Math.exp(-light.scatterDecayPerMm*depth))*(distance/(distance+depth))**2;
+  assert.equal(apertureAt(0),1);
+  assert.ok(apertureAt(2)>apertureAt(10)&&apertureAt(10)>apertureAt(20)&&apertureAt(20)>.25);
   for(let v=0;v<depth.length;v++){
     const open=-inward[3*v+2],d=depth[v],w=tissue.subarray(4*v,4*v+4);
     const wrap=w.reduce((s,x,i)=>s+x*WALL_WRAP[i],0);
     const wrapGain=Math.min(2.2,(open+wrap)/((1+wrap)*open));
-    const apertureAt=depth=>mix(light.deep,1,Math.exp(-light.decayPerMm*depth))*(distance/(distance+depth))**2;
     const aperture=apertureAt(d);
     const t=Math.max(0,(d-.3)/(CAVITY_DEPTH_FALLOFF_MM-.3)),fall=t*t*(3-2*t);
     const fill=CORRIDOR_FILL*mix(1,.75,fall)*mix(CAVITY_STEEP_AMBIENT,1,open)*mix(light.wallFill,light.floorFill,open);
@@ -596,6 +599,39 @@ test('ordered native rim slots preserve held surfaces through edits, shrink and 
   assert.ok(steps>0);
 });
 
+test('native front casts the atlas pose with one shared depth program until the atlas retires',async()=>{
+  const THREE=await import('three');
+  const {NativeDisplacement}=await import('./nativeDisplacement.ts');
+  const make=()=>{
+    const g=new THREE.BufferGeometry();
+    for(const k of ['position','normal','sourcePialVoxel'])
+      g.setAttribute(k,new THREE.BufferAttribute(new Float32Array(9).fill(4),3));
+    return new THREE.Mesh(g,new THREE.MeshStandardMaterial());
+  };
+  const sheet=make(),a=make(),b=make(),atlas=new NativeDisplacement(sheet,shape,true);
+  for(const mesh of [a,b]){
+    mesh.userData.materialBoundary=true;
+    atlas.wall(mesh);
+    assert.equal(mesh.castShadow,true);
+    assert.ok(mesh.customDepthMaterial.isMeshDepthMaterial);
+    assert.notEqual(mesh.customDepthMaterial,sheet.customDepthMaterial);
+    for(const [m,lib] of [[mesh.material,THREE.ShaderLib.standard],[mesh.customDepthMaterial,THREE.ShaderLib.depth]]){
+      const shader={uniforms:{},vertexShader:lib.vertexShader,fragmentShader:lib.fragmentShader};
+      m.onBeforeCompile(shader,null);
+      assert.equal(shader.uniforms.nativeField,atlas.uniform);
+      assert.match(shader.vertexShader,/vec3 nativePoint=position;/);
+      assert.match(shader.vertexShader,/transformed\+=nativeDelta;/);
+    }
+  }
+  assert.equal(a.customDepthMaterial,b.customDepthMaterial);
+  let disposed=0;
+  a.customDepthMaterial.addEventListener('dispose',()=>disposed++);
+  a.geometry.dispose();b.geometry.dispose();
+  assert.equal(disposed,0);
+  atlas.dispose();
+  assert.equal(disposed,1);
+});
+
 test('deferred atlas uploads keep one span per row and preserve every pending edit',async()=>{
   const THREE=await import('three');
   const {NativeDisplacement}=await import('./nativeDisplacement.ts');
@@ -727,7 +763,24 @@ test('a sheet inside the brain is drawn and picked where the walls\' own field p
   atlas.unfollow(sheet);
   assert.equal(sheet.geometry.hasAttribute('nativeLookup'),false);
   assert.equal(sheet.raycast,raycast);
+  const original=pia.getAttribute('nativeLookup');
   atlas.dispose();
+  assert.equal(pia.hasAttribute('nativeLookup'),false);
+  assert.equal(sheet.geometry.getAttribute('nativeSpareLookup'),lookup);
+  assert.equal(pia.getAttribute('nativeSpareLookup'),original);
+  for(let i=0;i<2;i++){
+    const fresh=new NativeDisplacement(new THREE.Mesh(pia,new THREE.MeshStandardMaterial()),shape,true);
+    fresh.follow(sheet);
+    assert.equal(sheet.geometry.hasAttribute('nativeSpareLookup'),false);
+    assert.equal(sheet.geometry.getAttribute('nativeLookup'),lookup);
+    assert.equal(pia.getAttribute('nativeLookup'),original);
+    assert.ok(lookup.array.every(v=>v===0),'previous motion must not survive Reset');
+    fresh.publish(field);
+    assert.ok(lookup.array.some(v=>v>0));
+    assert.ok(lookup.updateRanges.some(r=>r.start===0&&r.count===lookup.array.length));
+    fresh.dispose();
+    assert.equal(sheet.geometry.getAttribute('nativeSpareLookup'),lookup);
+  }
 });
 test('native depth rays resolve the current offsets without realizing interior normals', async () => {
   const {NativeCorticalMotion}=await import('./nativeCorticalMotion.ts');

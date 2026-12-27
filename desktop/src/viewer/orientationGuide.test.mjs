@@ -93,3 +93,18 @@ test('overlay draws only its scissor, preserves rendering state even on failure,
   let disposed=0;for(const mesh of [guide.mannequin.body,guide.mannequin.head]){mesh.geometry.addEventListener('dispose',()=>disposed++);mesh.material.addEventListener('dispose',()=>disposed++);}
   guide.dispose();assert.equal(disposed,4);
 });
+
+test('native locator projects the source scalp through the main camera and retires with its asset',()=>{
+  const guide=new OrientationGuide(element()),main=camera([0,4,0]);
+  const skin={positions:Float32Array.of(0,0,1,1,0,0,-1,0,0),normals:Float32Array.of(0,0,1,1,0,0,-1,0,0)};
+  const locator=guide.showHead(main,skin,2);
+  assert.deepEqual(locator.geometry.attributes.position.array,skin.positions);
+  assert.ok(locator.material.uniforms.scope.value.equals(new THREE.Matrix4().multiplyMatrices(main.projectionMatrix,main.matrixWorldInverse)));
+  assert.equal(guide.showHead(main,skin,2),locator);
+  let disposed=0;
+  for(const resource of [locator.material,locator.geometry])resource.addEventListener('dispose',()=>disposed++);
+  assert.equal(guide.showHead(main,undefined,2),undefined);
+  assert.equal(disposed,2);
+  assert.equal(guide.mannequin.model.visible,true);
+  guide.dispose();
+});

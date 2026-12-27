@@ -68,7 +68,7 @@ Attach::Attach(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) {
 
 void Attach::set_parameters(const AttachParameters& p) {
     if (p.farSamples < 1 || !(p.farMm > 0.) || p.debrisSamples < 0 || !(p.friction >= 0.) || !std::isfinite(p.friction) ||
-        (p.supportRevision != 1 && p.supportRevision != 2))
+        (p.supportRevision < 1 || p.supportRevision > 3))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: parameters");
     params_ = p;
 }
@@ -663,7 +663,16 @@ void Attach::check(World& world) {
     for (const auto& [cell, sub] : starts) {
         if (perGroup[group(cell, *grid)] < 2) continue;
         if ((seenGlobal[cell] >> sub) & 1u) continue;
-        auto C = flood(world, *grid, cell, sub, nullptr, false, held, seenGlobal);
+        // A supported flood stops early, leaving a partly visited component. Its
+        // frontier can separate a second seed from the same support. In revision 3
+        // cache which rigid seeds it reached, but never use that cache as a barrier.
+        const bool independent = params_.supportRevision >= 3 && group(cell, *grid) < 0;
+        std::unordered_map<std::int64_t, std::uint64_t> visited;
+        auto C = flood(world, *grid, cell, sub, nullptr, false, held, independent ? visited : seenGlobal);
+        if (independent) for (const auto& start : starts) {
+            const auto it = visited.find(start.first);
+            if (it != visited.end()) seenGlobal[start.first] |= it->second;
+        }
         ++report_.floods;
         report_.floodedSamples += C.samples;
         if (C.far || C.tied) continue;
@@ -809,7 +818,7 @@ void Attach::load(Reader& r, std::uint32_t version) {
     }
     // v4 (O1): the support revision; an archive before it keeps the distance and sample rules (support revision 1).
     params_.supportRevision = version >= 4 ? r.u32() : 1u;
-    if (params_.supportRevision != 1 && params_.supportRevision != 2)
+    if (params_.supportRevision < 1 || params_.supportRevision > 3)
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach support revision");
     if (version >= 3) {
         nextBond_ = r.u32(); bonds_.resize(r.count(80));

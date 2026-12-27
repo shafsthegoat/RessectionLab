@@ -183,6 +183,10 @@ def _instrument_input(engine, name, tool):
                                      innerRadius=flat.inner_radius(engine), outerRadius=flat.outer_radius(engine),
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
+        cups = os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT')
+        if (cups in ('2', '3') and
+                sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2):
+            entry['cupSeatRevision'] = int(cups)
         # ASSUMED existing grasp defaults for the whole patch. No measured
         # jaw stiffness or clinical force limit is implied by this choice.
         if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:
@@ -196,12 +200,21 @@ def _instrument_input(engine, name, tool):
             drive = ROTARY_DRIVES.get(part['form'])
             if drive:
                 entry.update({key: value for key, (value, _) in drive.items()})
+                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY') == '3':
+                    entry['rotaryRevision'] = 3
+                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD') == '2':
+                    entry['rotaryUnloadRevision'] = 2
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):
             entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
+            closing = os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')
+            if closing not in ('1', '2', '3'):
+                raise ValueError('RESECTIONLAB_NATIVE_CLOSING_EDGE must be 1, 2 or 3')
+            if closing != '1':
+                entry['closingEdgeRevision'] = int(closing)
     return entry
 
 
@@ -710,6 +723,14 @@ def layer_regions(engine, brain=()):
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
+        peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
+        if peel not in ('1', '2'):
+            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1 or 2')
+        if bone and peel == '2':
+            energy, provenance['peelEnergyNPerMm'] = INTERFACE_ENERGY_N_PER_MM[name, 'bone']
+            provenance['peelStiffnessNPerMm3'] = ASSUMED + ': linear spring, 1 mm separation at failure'
+            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=2. * energy,
+                           provenanceJson=json.dumps(provenance, sort_keys=True))
     return out
 
 

@@ -177,6 +177,12 @@ On the native Sandbox microscope target, prepare the standard tool
 programs asynchronously against the scene lights once. The pass owns
 the materials until disposal so an exchange cannot drop the last
 program reference between tools. The warm-up mesh never enters the scene.
+During a native episode camera gestures retain the settled resolution and microscope pass.
+Use `RESECTIONLAB_REFERENCE_PATHS=native-motion-resolution` to compare the older reduced-resolution path.
+The pass also requests the cut scalp, bone, dura and fragment mark programs on the first
+native draw. Set `RESECTIONLAB_REFERENCE_PATHS=native-lazy-wall` for the original on-demand compilation. It compiles detached copies of the heat
+variants for those walls, the original sheets, pia and any existing cavity. None of
+these samples is drawn. The source scene releases them on disposal.
 Other targets and lighting variants can still incur first-use work.
 
 ## Estimated envelope inspection

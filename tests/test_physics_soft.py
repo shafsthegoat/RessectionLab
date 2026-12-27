@@ -1601,7 +1601,40 @@ def test_anatomy_box_search_matches_full_rings_outside_the_image(monkeypatch, sh
         assert out[2][1] > 0 and out[4][1] > 0
         return out
 
-    assert run('') == run('soft-anatomy-rings')
+    assert run('') == run('soft-anatomy-boxes') == run('soft-anatomy-rings')
+
+
+@pytest.mark.parametrize('sheet', [1, 2])
+def test_anatomy_nearest_centres_match_exhaustive_search_after_partial_cuts_and_restore(monkeypatch, sheet):
+    # A moving sheet sees full cells, holes, oblique edge ties and changing owners under a fixed load.
+    def floor(labels):
+        labels[:, :, 3] = 2
+
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_SHEET', str(sheet))
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w, s = coupon((6, 6, 1), cells_per_element=1, young=70e6, nu=.45, region_name='dura',
+                      extra_labels=floor, gravity=(0., 0., -9.81))
+        s.set_parameters({'workers': workers, 'permuteTasks': workers > 1})
+        s.declare('dura', (3., 3., .5), (4., 4., 1.))
+        s.set_density('dura', [1040.])
+        out = []
+        for j, dx in enumerate((0., .125, .125 + 1e-10, .25, .48, .51, -.125, -.125 - 1e-10, 0.)):
+            if j == 1:
+                w.grid.clear_solid(dict(kind='capsule', a=[1., 1., -.1], b=[4., 5., -.1], radius=.35), ['bone'])
+                snapshot = w.snapshot()
+            if j == 3:
+                w.grid.set_owner((6 * 14 + 6) * 9 + 3, 17)
+            if j == 6:
+                w.restore(snapshot)
+            s.set_dirichlet('dura', 1, (3., 3., .5), (4., 4., 1.), (dx, .125, -.01))
+            w.tick()
+            r = s.report('dura')
+            assert r['converged'] and r['anatomyRows'] > 0
+            out.append((w.digest(), r['anatomyRows'], r['anatomyActive'], r['anatomyForceN']))
+        return out
+
+    assert run('', 4) == run('soft-anatomy-boxes', 1)
 
 
 def test_sheet_pairs_restore_on_load_and_are_released_on_separation(monkeypatch):

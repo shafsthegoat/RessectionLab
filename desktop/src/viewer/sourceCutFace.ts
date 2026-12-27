@@ -174,8 +174,9 @@ export class NativeHeatFinish {
     texture.needsUpdate = true;
     u.uHeat.value = texture;
   }
-  install(material: THREE.Material, bone: boolean, coordinate = 'position') {
-    if (!this.uniforms.uHeatOn.value || this.installed.has(material)) return;
+  has(material: THREE.Material) { return this.installed.has(material); }
+  install(material: THREE.Material, bone: boolean, coordinate = 'position', compileOnly = false) {
+    if ((!compileOnly && !this.uniforms.uHeatOn.value) || this.installed.has(material)) return;
     this.installed.add(material);
     const previous = material.onBeforeCompile, key = material.customProgramCacheKey();
     material.onBeforeCompile = (shader, renderer) => {

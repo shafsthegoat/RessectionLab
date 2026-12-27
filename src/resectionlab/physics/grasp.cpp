@@ -321,8 +321,48 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
     // Compare the two inside faces, then retain that same seated distance.
     const bool seated = !g.body && number(params,"apertureRevision",1.) == 2.;
     if (seated) g.thickness += jaws[0]->radius+jaws[1]->radius;
-    if (aperture > g.thickness || lo > .5*ds || hi < -.5*ds) return "NO_MATERIAL_BETWEEN_JAWS";
+    const auto cups = number(params,"cupSeatRevision",1.);
+    const bool centred = lo <= .5*ds && hi >= -.5*ds;
+    if ((!g.body || cups != 3.) && (aperture > g.thickness || !centred)) return "NO_MATERIAL_BETWEEN_JAWS";
     if (seated) g.thickness = aperture;
+    if (g.body && (cups == 2. || cups == 3.)) {
+        // Rigid purchase requires both cups on opposed faces of this same free piece. Stop
+        // at the first cup's contact. Allow half a sample of uncertainty at the other cup.
+        double seat[2]{aperture,aperture};
+        bool sticks[2]{};
+        bool hit[2]{};
+        for (int i : {0,1}) {
+            const auto& j = *jaws[i];
+            const auto start = global(pose,j.b0+opened*j.b1), end = global(pose,j.b0+aperture*j.b1);
+            const auto travel = rigid.body(g.body).pad_travel({start,end,j.radius},g.friction,
+                                                          cups == 3. ? &sticks[i] : nullptr);
+            if (!travel) {
+                if (cups == 2.) return "NO_MATERIAL_BETWEEN_JAWS";
+                continue;
+            }
+            hit[i] = true;
+            seat[i] = opened + *travel*(aperture-opened);
+        }
+        g.thickness = std::max(seat[0],seat[1]);
+        if (cups == 3.) {
+            if (!hit[0] && !hit[1]) return "NO_MATERIAL_BETWEEN_JAWS";
+            set_aperture(world.hands().hand[slot],g.thickness);
+            const int first = seat[0] > seat[1] ? 0 : 1;
+            const auto& j = *jaws[first];
+            const auto difference = norm(j.b1)*std::abs(seat[0]-seat[1]);
+            if (!centred || !sticks[0] || !sticks[1] || difference > .5*ds) {
+                if (sticks[first] && difference > .5*ds) {
+                    const auto n = rotate(pose.quaternion,-1.*unit(j.b1));
+                    const auto p = global(pose,j.b0+g.thickness*j.b1) + j.radius*n;
+                    rigid.press_pad(slot,g.body,p,n,.5*difference,g.clamp);
+                }
+                return "NO_MATERIAL_BETWEEN_JAWS";
+            }
+        }
+        for (int i : {0,1}) if ((g.thickness-seat[i])*norm(jaws[i]->b1) > .5*ds)
+            return "NO_MATERIAL_BETWEEN_JAWS";
+        set_aperture(world.hands().hand[slot],g.thickness);
+    }
     if (g.body) rigid.set_gripped(g.body, true);
     else if (const auto* soft = world.find<Soft>(); !seated && soft && soft->free_soft()) {
         // Aperture drives jaw centre lines. Stop their inside faces at the
@@ -411,6 +451,9 @@ void Grasp::constrain(World& world, int slot, double dt) {
     if (g.body) {
         auto& rigid = *world.find<Rigid>();
         const auto& b = rigid.body(g.body);
+        // A move can carry the same closed-jaw request as the grasp stroke.
+        if (!g.points.empty() && number(scene_.instrument(g.instrument)->numbers,"cupSeatRevision",1.) >= 2.)
+            set_aperture(world.hands().hand[slot],g.thickness);
         const Pose target{global(pose, g.relative.position), unit(qmul(pose.quaternion, g.relative.quaternion))};
         const Vec3 velocity = (1./dt)*(target.position-b.pose.position);
         g.reaction = b.force + b.mass*(world.gravity() - (.001/dt)*(velocity-b.velocity));

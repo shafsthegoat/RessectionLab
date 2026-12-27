@@ -216,6 +216,12 @@ test('session inputs: an applied input takes its shortest time, and every class 
     row(2, 'right', 'move', 100, null, 'superseded', 'REPLACED_BEFORE_DRAWN'), row(3, 'right', 'move', 100, null, 'unexplained', 'no frame')]}}]);
   assert.deepEqual([held[0].classification, held[0].commands, held[0].unexplainedCommands], ['applied', 3, 1]);
   assert.deepEqual([sessionAccounting(held).unexplained, sessionAccounting(held).unexplainedCommands], [0, 1]);
+  // So is a command the mailbox dropped beside an applied one of the same press, and each hand's stream is counted by itself.
+  const dropped = sessionAccounting(sessionInputRows([{episodeId: 'e3', meter: {commandEvidence: [row(1, 'right', 'move', 100, 60, 'applied', 'ok'),
+    row(2, 'right', 'move', 100, null, 'refused', 'MAILBOX_REFUSED'), row(3, 'left', 'move', 100, 40, 'applied', 'ok')]}}]));
+  assert.deepEqual([dropped.lost, dropped.lostCommands], [1, 1]);
+  assert.deepEqual(dropped.lostRows.flatMap(row => row.lost.map(command => [row.slot, command.seq])), [['right', 2]]);
+  assert.deepEqual([dropped.hands.right.commands, dropped.hands.right.lostCommands, dropped.hands.left.commands, dropped.hands.left.lostCommands], [2, 1, 1, 0]);
   assert.equal(sessionAccounting([]).n, 0);
   // arrow keys: solve the key times that move the tip by a lateral vector
   const solved = arrowSolve([2, 0, 0], [0, 3, 0], [4, -6, 0]);
@@ -231,4 +237,137 @@ test('three measured key velocities give the key times that reach a 3D target, o
   assert.equal(solve3([[1, 0, 0], [2, 0, 0], [0, 0, 1]], [1, 1, 1]), null);
   const skew = solve3([[1, 0, 0], [1, 1, 0], [1, 1, 1]], [3, 2, 1]);
   assert.deepEqual(skew.map(v => Math.round(v * 1e9) / 1e9), [1, 1, 1]);
+});
+
+const parkedHand = async () => ({serial: 1, inserted: false, visible: false});
+
+test('opening feedback uses the last drawn instrument and the holding card, with no pose fallback', () => {
+  const {drawnHand} = require('./sandbox-opening.cjs');
+  const harness = {}, js = code => require('node:vm').runInNewContext(code, {
+    window: {__episodeHarness: harness}, document: {querySelector: selector => {
+      assert.equal(selector, '[aria-label="Right hand holding"]');
+      return {textContent: 'Holding scalp'};
+    }}});
+  assert.equal(drawnHand(js, 'right'), null);
+  const right = {instrument: 'scalpel', inserted: true, visible: false, position: [1, 2, 3], quaternion: [0, 0, 0, 1]};
+  harness.lastDrawnFrame = {serial: 19, slots: {right}};
+  assert.equal(drawnHand(js, 'right'), null);
+  right.visible = true;
+  assert.deepEqual({...drawnHand(js, 'right')}, {...right, serial: 19, held: true});
+  right.inserted = right.visible = false;
+  assert.equal(drawnHand(js, 'right').position, undefined);
+});
+
+test('the opening driver withdraws before a pick and repeats the check after the tray brings a tool in', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  let inserted = true, blocked = true;
+  const order = [], none = async () => null;
+  const h = {out: {}, now: none, takeHand: none, mouse: none, releaseAll: none, card: none, js: none, note: none,
+    camera: async () => ({forward: [0, 0, -1], rect: [0, 0, 50, 50]}), pixelOf: () => ({x: 15, y: 20}),
+    phase: (_name, _step, run) => run(), pose: slot => slot === 'left' && blocked || slot === 'right' && inserted
+      ? {inserted: true, visible: true} : parkedHand(),
+    clearHand: async () => { order.push('withdraw'); inserted = false; return {ok: true}; },
+    surfaceAt: async (x, y) => { assert.ok(!inserted && !blocked); order.push('pick'); return [x, y, 0]; },
+    trayExchange: async () => { order.push('exchange'); inserted = true; },
+    bringAt: async () => { order.push('F'); return {ok: false, stopped: 'blocked'}; }};
+  const spec = {startAt: 'dura', duraPixels: [[15, 20], [21, 20]]};
+  await assert.rejects(opening(h, spec), /unobstructed/);
+  assert.deepEqual(order, ['withdraw']);
+  blocked = false;
+  const result = await opening(h, spec);
+  assert.match(result.steps[0].error, /Bring stopped/);
+  assert.deepEqual(order, ['withdraw', 'pick', 'pick', 'exchange', 'withdraw', 'pick', 'F']);
+});
+
+test('the opening driver uses displayed pixels and rejects absent or off-field strokes before moving', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const picks = [], h = {out: {}, pose: parkedHand, camera: async () => ({forward: [0, 0, -1], rect: [10, 10, 70, 50]}),
+    surfaceAt: async (x, y) => { picks.push([x, y]); return null; }};
+  await assert.rejects(opening(h, {incisionPixels: [[14, 16]]}), /at least two/);
+  await assert.rejects(opening(h, {incisionPixels: [[70, 20], [20, 20]]}), /outside/);
+  await assert.rejects(opening(h, {arcFromDeg: 0, arcToDeg: 1, arcStepDeg: 0}), /positive/);
+  await assert.rejects(opening(h, {startAt: 'dura'}), /two displayed points/);
+  await assert.rejects(opening(h, {startAt: 'dura', duraPixels: [[13.6, 19], [16, 21]]}), /leaves the displayed surface/);
+  assert.deepEqual(picks, [[14, 19], [16, 21]]);
+  assert.match(h.out.opening.start, /development window/);
+  assert.deepEqual(h.out.opening.steps, []);
+});
+
+test('sectioned scalp strokes pick the whole path before pressing and share the return endpoint', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const none = async () => null, inputs = [];
+  const h = {out: {}, now: none, camera: async () => ({forward: [0, 0, -1], rect: [0, 0, 100, 100]}),
+    surfaceAt: async (x, y) => [x, y, 0], takeHand: async () => { throw Error('before pressing'); },
+    phase: (_phase, _step, run) => run(), key: async k => inputs.push(k), releaseAll: none, card: none, js: none, pose: parkedHand, note: none};
+  const spec = {incisionPixels: [[5, 8], [29, 8], [41, 20]], reenter: true, stopAfter: 'incision'};
+  await assert.rejects(opening(h, {...spec, incisionSectionMm: 0}), /positive section/);
+  const r = await opening(h, {...spec, incisionSectionMm: 12});
+  assert.equal(r.steps[0].error, 'before pressing');
+  assert.deepEqual(r.sections.map(s => s.side), [1, 1, 2, 2]);
+  for (let i = 1; i < r.sections.length; i++) assert.deepEqual(r.sections[i - 1].path.at(-1), r.sections[i].path[0]);
+  assert.deepEqual(r.sections[0].path.at(-1).pixel, [17, 8]);
+  assert.deepEqual(inputs, []);
+});
+
+test('the opening driver reads the stop load separately from the soft load', () => {
+  const {stoppedLoad} = require('./sandbox-opening.cjs');
+  assert.equal(stoppedLoad('Touching · stopped on Skull cortical bone at the tip and Scalp skin against the shaft · 10.0 N · tissue 0.23 N'), 10);
+  assert.equal(stoppedLoad('Touching · stopped on something stiff · 3.1 N · tissue 1.3 N'), 3.1);
+  assert.equal(stoppedLoad('Touching · tissue 9.0 N'), null);
+  assert.equal(stoppedLoad('Stopped on forceps · 4.0 N'), null);
+  assert.equal(stoppedLoad(null), null);
+});
+
+test('a stopped stroke eases off before drawing and releases the keys when interrupted', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  const inputs = [], none = async () => null;
+  let brought = false;
+  const pose = async slot => slot !== 'right' || !brought ? parkedHand() : ({position: [15, 20, -4], inserted: true, quaternion: [0, 0, 0, 1]});
+  let load = 10, count = 0;
+  const h = {out: {}, takeHand: none, mouse: none, now: () => 0, trayExchange: none,
+    bringAt: async () => { brought = true; return {ok: true}; }, camera: async () => ({right: [1, 0, 0], up: [0, 1, 0],
+      forward: [0, 0, -1], rect: [10, 10, 70, 50]}), pixelOf: () => ({x: 15, y: 20}),
+    surfaceAt: async (x, y) => [x, y, 0], shaft: () => [0, 0, -1], pose, freshPose: pose,
+    phase: (_name, _step, run) => run(),
+    card: async () => count === 2 ? 'Held at the contact limit · in contact with Skull cortical bone at the tip · tissue 9.5 N'
+      : 'Stopped on Skull at the tip · ' + load + ' N',
+    note: none, js: none, sleep: async () => { if (++count > 3) throw Error('interrupt'); }, releaseAll: none,
+    key: async (code, down) => { inputs.push([code, down]); if (down && code === 'KeyS') load = 2; }, holdKey: none};
+  const spec = {incisionPixels: [[15, 20], [35, 20]], incisionPasses: 1, reenter: true, scalpLoadN: 4, scalpDepthMm: 12, stopAfter: 'incision'};
+  await assert.rejects(opening(h, {...spec, drawFeed: true}), /without held feed/);
+  const r = await opening(h, spec);
+  assert.equal(r.steps[0].error, 'interrupt');
+  assert.deepEqual(inputs, [['Space', true], ['KeyW', true], ['KeyW', false], ['KeyS', true],
+    ['KeyS', false], ['ArrowRight', true], ['Space', false], ['ArrowRight', false]]);
+});
+
+test('a load-guided draw returns to the pass loop and goes on to the next side', async () => {
+  const {opening} = require('./sandbox-opening.cjs');
+  let x = 15, z = 4;
+  const pressed = new Set(), none = async () => null;
+  let brought = false;
+  const pose = async slot => slot !== 'right' || !brought ? parkedHand() : ({position: [x, 20, z], inserted: true, quaternion: [0, 0, 0, 1]});
+  const h = {out: {}, takeHand: none, now: () => 0, bringAt: async () => { brought = true; return {ok: true}; },
+    camera: async () => ({right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, -1], rect: [10, 10, 70, 50]}),
+    pixelOf: () => ({x: 15, y: 20}), surfaceAt: async (u, v) => [u, v, 0],
+    shaft: () => [0, 0, -1], pose, freshPose: pose, phase: (_name, _step, run) => run(),
+    card: async () => 'Stopped on Skull at the tip · 2 N', note: none, js: none, releaseAll: none,
+    key: async (code, down) => down ? pressed.add(code) : pressed.delete(code),
+    holdKey: async (code, ms) => {
+      if (code === 'KeyS') z = 4;
+      if (code === 'ArrowRight') x += ms / 200;
+    },
+    sleep: async () => {
+      if (pressed.has('KeyW')) z = -3.5;
+      if (pressed.has('ArrowRight')) x += 5;
+      if (pressed.has('ArrowLeft')) x -= 5;
+    }};
+  const r = await opening(h, {incisionPixels: [[15, 20], [25, 20], [35, 20]], incisionPasses: 2,
+    incisionSectionMm: 11, reenter: true, scalpLoadN: 4, scalpDepthMm: 12, stopAfter: 'incision'});
+  assert.equal(r.steps[0].error, undefined);
+  assert.deepEqual(r.sections.map(s => [s.from, s.to]), [[0, 2], [2, 4]]);
+  assert.deepEqual(r.steps[0].track.map(t => [t.pass, t.start[0], t.end[0], t.errMm]),
+    [[0, 15, 25, 0], [1, 25, 15, 0], [0, 25, 35, 0], [1, 35, 25, 0]]);
+  assert.equal(r.steps[0].through, 'NOT MEASURED');
+  assert.equal(pressed.size, 0);
 });

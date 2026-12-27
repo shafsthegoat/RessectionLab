@@ -4,6 +4,14 @@ Part of [Rehearsal performance](../rehearsal-performance.md).
 
 ### Opening the skull from the intact head (B1, December 20)
 
+**Driver correction on December 27.** Earlier `--steps o` trials used the newest engine pose for feedback and
+could pick a surface behind a tool. Treat their results as development diagnostics. For this programme the
+driver now reads the displayed instrument in the last drawn frame and the hand card. It withdraws the right
+instrument before a surface pick, checks both hands are out of view and checks the pointed pixel again before
+**F**, including after a tray change. It chooses the kerf and bridge points before insertion. Missing or
+obstructed frames block a pick. The `opening.picks` rows record pixels and frame serials. Use
+`node --test desktop/electron/live-episode-session.test.cjs` to check the draw, withdrawal and refusal cases.
+
 **What a user can do today on the intact PTNT_9458 head, through the ordinary controls only.** The hidden harness
 `--sandbox --session --steps o --opening SPEC.json` (`desktop/electron/sandbox-opening.cjs`) does each step through
 the controls: F with the pointer on the field, W and S, the arrows, Q and E, Space, G, L and the tray. Nothing is
@@ -39,6 +47,157 @@ the dura step punctured 19 sub-samples of scalp, not dura. The CUSA brought to t
 29,950 ticks, runner tick p50 5.7, p95 35.0, p99 109.1, max 676.2 ms. Worst 10 s window 24.8 ticks/s (0.62×), in the
 bridge step. Simulated over wall 1.00.
 
+**Rechecking the soft layers (December 27).** Replaying the 29,950
+ticks of the second opening to recorded digest `db211bce` gives 2,078
+skin samples removed by the first scalpel (2,072 puncture, 6 sharp
+edge), zero ticks held during 911 forceps ticks, and 806 skin samples
+removed by the last scalpel (747 puncture, 59 sharp edge). The latter
+count is the native cutting ledger over ticks 28,958–29,664, a wider
+measure than the 19 reported above. No dura was cut in that step.
+The blade orientation message and native closing-scissors law are
+already present. A commanded close alone proves no cut.
+
+**Closing on moving tissue.** By default the closing blades price
+their sweep in the rest lattice but clear samples at their current
+positions. A uniformly displaced test sheet can appear present at
+the empty site and be missed between the jaws. Set
+`RESECTIONLAB_NATIVE_CLOSING_EDGE=2` at scene creation to opt in.
+The scissor instrument records `closingEdgeRevision` in the scene.
+The [edge search](../../src/resectionlab/physics/cutting.cpp)
+maps each query back with the displacement of the nearest active
+sample within two sub-sample pitches. A static obstruction takes
+priority. This local approximation can lose accuracy under large
+strain. It preserves the force cap and fracture work. In the
+[1 mm test sheet](../../tests/test_physics_cutting.py), a 2 N grip
+can cut the synthetic 0.1 N/mm material. The 17 N/mm dural proxy
+still stops it. A cut on a displaced synthetic sheet gives no
+evidence of opening the dura in the intact start.
+
+**Which side of the scissors cuts.** With the original profile,
+either side of each edge can cut as the hand moves, even with
+the jaws wide open. A vessel touched by the back of the blade
+can be recorded as severed. For a separate research assumption set
+`RESECTIONLAB_NATIVE_CLOSING_EDGE=3` at scene creation. This
+retains revision 2's treatment of displaced tissue, with cutting
+confined to the inward sweep during closure, outside the blunt toe.
+Contact and overload remain active on the backs. Closing at the
+last admitted pose spends the same grip budget before contact.
+The tool keeps the gap the edges reached when it runs out of work.
+This is an idealised shear, with
+no measured sharpness or injury threshold for a particular pair of
+scissors. A contact without removal can still register tissue injury.
+See the open-back and closure tests in
+[the cutting suite](../../tests/test_physics_cutting.py).
+
+The [opening driver](../../desktop/electron/sandbox-opening.cjs) takes
+`incisionPixels`, an ordered list of at least two [x,y] points in
+viewport CSS pixels, as an alternative to the arc. Set `incisionPasses`
+and `scalpDepthMm` as for the arc. Set `drawFeed` to true to keep W
+down during the draw. `scalpDepthMm` is measured from the approach
+pose, including its initial clearance. With `reenter`, each subsequent
+pass starts with S to lift the blade, then arrows and W/S to approach
+the other end of the stroke and a fresh press. A tool-change card
+offering F after withdrawal can be followed even if the previous
+tool is still drawn. The chosen forceps must appear before G.
+For a longer outline pick the corners with `incisionPixels`, then
+give a positive `incisionSectionMm` and enable `reenter`. The
+driver divides each side into sections no longer than the requested
+chord length before rounding the intermediate pixels. It takes all
+the surface picks before the first draw. The optional `scalpApproachPixel`
+chooses a separate initial F site. Each section receives all requested
+passes before moving on, with an unloaded approach to each end.
+The two arrow keys can be held together for diagonal cuts.
+The report gives the side number, path, timing and track range of
+each section. Check missing material, tick times and frames separately.
+For a straight stroke set `scalpLoadN` to a positive force in N,
+use `reenter` and omit `drawFeed`. This operator keeps the arrows
+down across a depth correction. It reads the hand card's skull or
+stiff stop separately from the tissue force, eases with S at or
+above that load or at the contact limit against the skull. It advances
+again with W once clear. It reads the
+drawn tip relative to the displayed surface. With two or more passes
+the first targets `firstDrawMm` below the surface (default 3.5 mm).
+Further passes use `scalpDepthMm` including the 4 mm approach.
+Each section is a straight stroke. The readings record accepted
+travel and the card, and an endpoint alone never certifies a cut.
+With a pixel route use `gripPixel` for the
+forceps, or `stopAfter` equal to `incision`. A route without a centre
+ends after the flap attempt. A completed draw and a grip lasting
+through a pull establish neither a continuous opening nor a retained
+reflection. Check the masks in the recording and inspect the frames.
+
+The [native incision test](../../tests/test_physics_cutting.py)
+(`-k "scalp_line or off_plan_scalp"`) reports the tip height and a
+separate count of 1 mm intervals with a new six-neighbour path
+from outside through cut scalp to retained bone. Each path must stay
+in its own interval, within 1 mm on either side of the target.
+This checks the source grid. It cannot establish current deformed
+clearance. A one-voxel unlabelled gap in the intact start separates
+the scalp from bone in 312 columns within 10 mm of the registered
+site. No column there touches directly along the outward axis.
+The 23 contacts on side faces can carry peel load. The dura has
+no face touching bone within 20 mm of the site. Neither layer has
+any bed resistance across a gap. These are segmentation limits of
+assumed layers. Patient attachments remain UNKNOWN.
+
+For a **development start only**, `startAt` equal to `dura` skips
+the preceding work. It requires a field with an existing window and
+two `duraPixels`. Supply a `scissorsPixel` to test closing after the
+scalpel and a `duraGripPixel` to exercise the membrane forceps. These
+controls also work at the corresponding step of a full opening.
+The driver neither opens a window nor verifies the requested layer
+on behalf of the operator. The hand's pose comes from the drawn
+frame and the holding state from its card. The command summary
+can omit effects. Verify removals by label against the resident
+grid and cutting ledger before reporting an outcome.
+
+**Interface peel, research option.** A permanent tie carries load
+through a face even after cutting just the opposite surface samples.
+It can also transmit unlimited tension. Set
+`RESECTIONLAB_NATIVE_PEEL=2` at scene creation to use the
+[breakable ties](../../src/resectionlab/physics/soft_supports.hpp)
+for scalp or dura against static bone. Scenes without this declaration
+retain the original law and bytes. Scene input 4 records the per-region
+revision, fracture work and stiffness. The world saves released source
+cells and whether the attachment check is due. A moving tool can
+trigger preparation of a new region four ticks before installation.
+At installation, merge any releases in those four ticks and update
+support on the affected elements. The moving probe test compares
+released cells at every tick against `soft-full-rebuild`.
+
+Each retained pair of opposing sub-samples contributes its area
+through the parent element's shape functions, including bed surfaces
+inside coarse elements. An isotropic spring of stiffness per area
+`k` acts at each weighted node. After a converged step, sum
+`k A (max(0, opening)² + |slip|²) / 2` over the bonded area of a
+source cell. At or above `Gc` times that area, the cell loses its
+ties for subsequent solves. Compression alone cannot break a tie.
+Unilateral contact remains available. A release removes no samples
+and preserves the in-layer connections that carry bending.
+
+This is a constant-toughness simplification of the
+[linear elastic brittle interface model, Eq. 7](https://arxiv.org/pdf/1311.4596#page=6).
+[Porcine scalp peel experiments](https://doi.org/10.1016/j.jmbbm.2023.106139)
+motivate a separable skin-to-bone interface. Human calibration is UNKNOWN.
+The source does not resolve the pericranium independently. Both fracture
+energies reuse the assumed dissection proxies (scalp 0.1 and dura
+0.05 N/mm). The uniform opening to failure of 1 mm, equal shear and
+normal stiffness, cell-wide failure and discrete step timing are
+assumptions. On coupling 1 the dura and the brain meet by contact
+and no brain to dura tether is modelled (bridging attachments UNKNOWN
+on this patient). Select
+`RESECTIONLAB_NATIVE_COUPLING=3` for its existing tensile release.
+No fold angle is prescribed. The prepared exposure's 115° limit
+describes a different model. A fold onto the same layer still lacks
+self-contact. [Native checks](../../tests/test_physics_gravity.py)
+run with `-k peel`. They are mechanics fixtures, with no clinical
+or ordinary-control qualification. The [fresh-cut check](../../tests/test_physics_cutting.py)
+(`-k fresh_cut`) drives a straight test blade through a 1 mm strip on
+a plate. It uses B1’s idealized 0.1 N/mm fracture cost. Three springs
+pull the new lip above its remaining hinge. The test checks the
+opposite lip, the retained root and the released bed after unloading.
+The springs have no forceps slip limit.
+
 **What the opening shows about reach.** Nothing yet through the keys: no opening exists after these steps, so
 *At the working point · pointed surface (Scalp skin)* is the honest answer. The question becomes measurable once an
 incision can be pressed lightly and a flap can be held (hand-off items 7 and 9).
@@ -70,8 +229,7 @@ on one that does.
 - the soft solve's 46–85 ms ticks when a bone tool reaches the dura (D2);
 - freed fragments jamming the craniotome (attach);
 - a tool thrown 57 mm at the bone in D1's mixed session (contact);
-- the scalpel's card blaming force when the blade's flat is across the cut;
-- dural scissors with no native law;
+- a continuous through-cut with ordinary scalp controls, and closing scissors overcoming the declared dura proxy, remain unshown
 - the 60 mm far-field limit of flap size.
 
 Fixed here: the mixed session's powered-drill row is judged on its own target, rotary removal after the unpowered
