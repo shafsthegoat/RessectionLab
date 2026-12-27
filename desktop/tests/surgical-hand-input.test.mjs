@@ -1,0 +1,67 @@
+// What the production hook sends for the two hands' held input, over a fake episode bridge: which command ends which
+// hand's gesture, and with what input stamp.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as React from 'react';
+import {useSurgical} from '../src/use-surgical.ts';
+
+function hookHarness(){
+  const slots=[],layout=[],effects=[];let index=0,dirty=false;
+  const internals=React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE,previous=internals.H;
+  const same=(a,b)=>a&&b&&a.length===b.length&&a.every((v,i)=>Object.is(v,b[i]));
+  const effect=queue=>(fn,deps)=>{const i=index++;if(!slots[i]||!same(slots[i].deps,deps)){const old=slots[i];slots[i]={deps,cleanup:old?.cleanup};queue.push(()=>{old?.cleanup?.();slots[i].cleanup=fn();});}};
+  const dispatcher={
+    useRef(value){const i=index++;return slots[i]??=({current:value});},
+    useState(value){const i=index++;if(!(i in slots))slots[i]=typeof value==='function'?value():value;return [slots[i],v=>{slots[i]=typeof v==='function'?v(slots[i]):v;dirty=true;}];},
+    useMemo(fn,deps){const i=index++;if(!slots[i]||!same(slots[i].deps,deps))slots[i]={value:fn(),deps};return slots[i].value;},
+    useLayoutEffect:effect(layout),useEffect:effect(effects),
+  };
+  return {render(source,api){let result;do{dirty=false;index=0;internals.H=dispatcher;try{result=useSurgical(source,api,true,false,false,false,false);}finally{internals.H=previous;}
+    for(const run of layout.splice(0))run();for(const run of effects.splice(0))run();}while(dirty);return result;},
+    close(){for(const item of slots)item?.cleanup?.();internals.H=previous;}};
+}
+
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+/** An opened stepping-revision-3 session on a practice branch; `posted` is what the hook put in the engine's mailbox. */
+async function session(){
+  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],regions=[{id:1,name:'brain',material:'soft_tissue',color:'#ccc',target:false}];
+  const source={caseHash:'case',shape:[2,2,2],affine,frame:'RAS+',mri:new Float32Array(8),compartments:[{name:'brain',kind:'soft_tissue',color:'#ccc',mask:new Uint8Array(8).fill(1)}]};
+  const hand={position:[0,0,0],quaternion:[0,0,0,1],parameters:{},instrument:'cusa',inserted:true,active:false,grip:[]};
+  const view={stateId:'editable',steppingModelV1:{revision:3,worldClockHz:40},scene:{sceneId:'scene',shape:source.shape,resolutionMm:[1,1,1],affine,regions},catalog:[],
+    slots:{left:{...hand},right:{...hand}},metrics:{elapsedSeconds:0},removed:[],moved:[],history:[],flapComponents:[]};
+  const result={caseHash:'case',branchId:'episode',position:1,branches:[{id:'episode',steps:1}],view,outcome:null,
+    practiceEpisode:{episodeId:'episode',parent:{branchId:'main',position:0,stateId:'editable',checkpointSeal:'seal'}}};
+  const posted=[];let listener=null;
+  const api={async surgicalRehearsal(){return result;},surgicalEpisode:()=>new Promise(()=>{}),
+    async episodeInput(args){posted.push(args);return {episodeId:args.episodeId,accepted:true,inputSeq:posted.length};},
+    episodeFieldConsumed(){},onEvent:cb=>{listener=cb;return()=>{};},onStream:()=>()=>{}};
+  const document=Object.assign(new EventTarget(),{documentElement:{dataset:{}}}),before={document:globalThis.document,window:globalThis.window,raf:globalThis.requestAnimationFrame,caf:globalThis.cancelAnimationFrame};
+  Object.assign(globalThis,{document,window:new EventTarget(),requestAnimationFrame:()=>1,cancelAnimationFrame(){}});
+  const harness=hookHarness(),render=()=>harness.render(source,api);
+  render();await flush();
+  let c=render();c.interaction.onDisplayReady(c.interaction.view);c=render();
+  const move=(slot,extra={})=>({kind:'steer',slot,parameters:{},apply:true,velocityMmPerSecond:[0,0,-1],speedMmPerSecond:2,...extra});
+  return {posted,render,move,c:()=>render(),
+    start(slot,at){const controller=new AbortController(),done=render().runLiveLoop(move(slot),render().result??undefined,{signal:controller.signal,inputAt:at});return {controller,done};},
+    started(){listener({id:posted[0]?.episodeId,event:'live',live:{kind:'started'}});},
+    commands:()=>posted.filter(p=>p.command==='setGoal'||p.command==='cancelGoal').map(p=>p.command==='setGoal'?p.goal.slot+':'+p.goal.kind:p.slot+':cancel'),
+    close(){harness.close();Object.assign(globalThis,{document:before.document,window:before.window,requestAnimationFrame:before.raf,cancelAnimationFrame:before.caf});}};
+}
+
+test('a hand\'s Withdraw ends what that hand holds first, and no later update or release of it follows; the other hand goes on',async()=>{
+  const s=await session();
+  try{
+    const right=s.start('right',10),left=s.start('left',11);
+    assert.deepEqual(s.commands(),['right:steer','left:steer']);
+    s.c().runEpisodeControl({kind:'withdraw',slot:'right'},20);
+    assert.equal((await right.done).reason,'Replaced.','the right gesture is over');
+    assert.deepEqual(s.commands().slice(2),['right:cancel','right:withdraw']);
+    // The keys are still down: the steering's next update and its key release arrive for the ended gesture.
+    assert.equal(s.c().liveInput(s.move('right'),right.controller.signal,21),false);
+    s.c().liveInput(null,right.controller.signal,22);right.controller.abort();
+    assert.equal(s.commands().length,4,'nothing of the old gesture reaches the engine after Withdraw');
+    assert.equal(s.c().liveInput(s.move('left',{velocityMmPerSecond:[1,0,0]}),left.controller.signal,23),true);
+    assert.equal(s.commands().at(-1),'left:steer');
+  }finally{s.close();}
+});

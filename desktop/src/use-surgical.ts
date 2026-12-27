@@ -57,7 +57,8 @@ type EpisodeOwner = {run:EpisodeRun;source:ViewerVolume;generation:number;origin
   units?:Array<{view:SurgicalView;at:number}>;
   drawing?:SurgicalView; queued?:{view:SurgicalView;at:number};
   endpoint?:{response:SurgicalResponse;settle:(shown:boolean)=>void};
-  gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void}>};
+  gestures:Map<AbortSignal,{slot:EpisodeSlot;end:(reason:string,inputAt?:number)=>void;finish:(event:EpisodeGoalEvent|null)=>void;
+    /** Ended from outside its own control (another command of the hand, a lifecycle step): nothing more of it is sent. */ over?:boolean}>};
 export interface EpisodeStatus {episodeId:string;message:string|null;behind:boolean;
   last:{slot:string;goal:string;status:string;outcomeClass:string|null}|null;
   /** The engine's own pause state (its `paused` and `resumed` events). */
@@ -420,7 +421,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     return ok?step.receipt:null;
   }
   function runEpisodeControl(goal:EpisodeGoal,inputAt?:number){
-    startEpisode()?.run.once(goal,inputAt);
+    const run=startEpisode()?.run;
+    if(!run)return;
+    // A hand's one-shot (Withdraw, Let go, G, X) replaces whatever its held input was doing: that gesture ends first, so no later move or key
+    // release of it can replace or cancel the one-shot. The other hand keeps what it holds.
+    endHands('Replaced.',goal.slot);
+    run.once(goal,inputAt);
   }
   // Live simulation loop: the sidecar steps quanta of an ordinary held action toward `intent` until a release, a
   // refusal or a limit, and streams shown states ('live' research events). Each shown state is merged into the
@@ -611,6 +617,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const gesture=signal&&episode.current?.gestures.get(signal);
     if(gesture){
       if(!intent){gesture.end('Hold released.',inputAt);return true;}
+      if(gesture.over)return false;
       if(handNotes.current.press(gesture.slot,!!intent.apply,performance.now()))setNotesVersion(n=>n+1);
       const goal=goalOfIntent(intent);
       if(goal===undefined||intent.slot!==gesture.slot)return false;
@@ -909,7 +916,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function startIdleEpisode(){return !!startEpisode(undefined,true);}
   /** End the held input of one hand (a tool change or a Bring of its tool), or of both. */
   function endHands(reason:string,hand?:string){
-    for(const gesture of [...(episode.current?.gestures.values()??[])])if(!hand||gesture.slot===hand)gesture.end(reason);
+    for(const gesture of [...(episode.current?.gestures.values()??[])])if(!hand||gesture.slot===hand){gesture.over=true;gesture.end(reason);}
   }
   async function discardAndStop(reason:string):Promise<boolean>{
     const owner=episode.current;
