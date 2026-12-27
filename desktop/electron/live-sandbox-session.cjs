@@ -1828,6 +1828,7 @@ async function sandboxSession(ctx) {
       row.drawnBodies = await js(`JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[]`);
       report.marks.push(row);
       note('extraction', name, row.words);
+      if (bothHands) return;   // no extra still time: the take has four minutes
       if (continuous || recover) await sleep(650); // take the still from the movie without stalling capture for PNGs
       else if (still) await shot?.('ex-' + name);
     };
@@ -2044,15 +2045,19 @@ async function sandboxSession(ctx) {
       };
       const takeHold = async name => {
         await takeHand('left'); working = 'left';
-        await ctx.number('Jaw opening · mm', open - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
-        await aim(leftAt, 0, Math.max(-1, deep - 6)); await aim(leftAt, 0, deep - .3);
-        await ctx.number('Jaw opening · mm', open); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
-        await move('KeyW', .3); await sleep(1200);
-        await holdKey('KeyG', 100); await sleep(2900);
-        const now_ = await tip(); report.together.holds.push({name, held: now_.held, drawnJawMm: now_.jaw});
-        if (now_.held) await move('KeyS', 2);
-        await mark(name);
-        return now_.held && !(now_.jaw < 1.5);   // jaws drawn nearly shut have next to nothing between them
+        for (let attempt = 0; attempt < 2; attempt++) {
+          await ctx.number('Jaw opening · mm', open - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+          await aim(leftAt, 0, Math.max(-1, deep - (attempt ? 1.5 : 6))); await aim(leftAt, 0, deep - .3); await sleep(950);
+          await ctx.number('Jaw opening · mm', open); await press(SESSION_TOOLS.tumor_forceps); await sleep(250);
+          await move('KeyW', .3); await sleep(2200);
+          // For the record only, no decision reads it: the tip position that the panel, and so G, works from.
+          const panel = await js(`JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null')?.left?.position??null`), drawn = (await tip()).position;
+          await holdKey('KeyG', 100); await sleep(2900);
+          const {held, jaw} = await tip(); report.together.holds.push({name, attempt, at: await now(), held, drawnJawMm: jaw, panel, drawn, words: await words()});
+          await mark(name + (attempt ? '-second' : ''));
+          if (held) { await move('KeyS', 2); return jaw === null || jaw >= 1.5; }   // jaws drawn nearly shut have next to nothing between them
+        }
+        return false;
       };
       // 1. The left hand takes attached tumour and pulls; the right hand is out of its way.
       await clearHand('right');
