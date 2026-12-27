@@ -1131,6 +1131,42 @@ def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch)
         assert w.hands()[1]['jawOpeningMm'] == pytest.approx(3.08)
 
 
+def test_a_carried_piece_meets_a_free_chip_as_under_the_full_pair_scan(monkeypatch):
+    from test_physics_grasp import device
+    from test_physics_gravity import MATERIAL
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', '2')
+    holder = device('bone_flap_holder')
+    labels = np.zeros((20, 24, 16), np.uint16)
+    labels[9:11, 7:12, 8:10] = 1
+    labels[9, 14, 8] = 2
+    regions = [dict(id=i, material='bone', densityKgPerM3=1920., **cut.params('bone')) for i in (1, 2)]
+    scene = native.Scene(labels, np.eye(4), regions, [holder], MATERIAL, None, [0., 0., 0.])
+    hands = cut.hands(right=(holder['id'], [9.5, 9., 8.5]), parameters={'jawOpeningMm': 6.})
+
+    def run(paths):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = native.World(scene, hands)
+        for i in (1, 2):
+            w.rigid.make_body_from_cells(6+i, np.flatnonzero(labels == i).tolist(), {i: 1920.})
+        w.tick()
+        w.set_goal(dict(kind='grasp', slot='right', parameters={'jawOpeningMm': 0.}))
+        w.tick()
+        assert w.grasp.hand('right')['body'] == 7
+        q = (Rotation.from_euler('z', 12., degrees=True) * Rotation.from_quat(cut.DOWN)).as_quat()
+        cut.move(w, 'right', [9.5, 14., 8.5], speed=5., q=q)
+        history = []
+        for tick in range(40):
+            if tick == 12:
+                w.restore(w.snapshot())
+            w.tick()
+            history.append(w.digest())
+        assert w.rigid.state(8)['position'][1] > 14.
+        return history
+
+    assert run('') == run('rigid-moving-pairs')
+
+
 def _families(archive):
     """The family sections of a physics world archive (world.hpp): [(name, version, start, stop)], plus the families
     section's own (body start, stop)."""

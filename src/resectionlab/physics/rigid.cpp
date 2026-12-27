@@ -583,6 +583,7 @@ Rigid::Rigid(World& world) : world_(world) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(),names.end(),' '),names.end());
         allPairs_ = names.find(",rigid-instrument-pairs,") != std::string::npos;
+        movingPairs_ = names.find(",rigid-moving-pairs,") != std::string::npos;
     }
     steps_ = static_cast<std::uint32_t>(std::clamp(std::ceil(1000./world.clock().rateHz), 1., 1000000.));
 }
@@ -1262,19 +1263,28 @@ void Rigid::collide(double remaining) {
                             if (!tool && face_gap_bound(x,y) > cull) { ++work_.culled; continue; }
                             visit(separation(x,tool ? posed_part(y,b.pose) : y));
                         }
-                    } else if (!other && !allPairs_ && x.kind == SolidKind::Box && cull < margin*.5) {
-                        // A tissue piece in its cavity: the same neighbourhood, by the boxes' own bound.
-                        auto& sets = anatomy_.at(id).neighbours;
+                    } else if (!allPairs_ && x.kind == SolidKind::Box && cull < margin*.5 &&
+                               (!other || (!movingPairs_ && b.motion == Motion::Kinematic && !b.cells.empty()))) {
+                        // A carried piece has a stationary set of boxes in its own frame. Bound
+                        // motion there as for the cavity. Still test survivors in the original
+                        // world coordinates and order. An impulse cannot displace a kinematic body.
+                        auto& sets = other ? bodyNeighbours_[{id,other}] : anatomy_.at(id).neighbours;
                         if (sets.empty()) sets.resize(a.parts.size());
                         auto& near = sets[&part-a.parts.data()];
-                        const auto h = halves(x.box);
-                        double moved = norm(x.box.centre-near.box.centre);
-                        for (int k = 0; k < 3; ++k) moved += h[k]*norm(x.box.axes[k]-near.box.axes[k]);
+                        auto box = x.box;
+                        if (other) {
+                            const auto inverse = conjugate(b.pose.quaternion);
+                            box.centre = rotate(inverse,box.centre-b.pose.position);
+                            for (auto& axis : box.axes) axis = rotate(inverse,axis);
+                        }
+                        const auto h = halves(box);
+                        double moved = norm(box.centre-near.box.centre);
+                        for (int k = 0; k < 3; ++k) moved += h[k]*norm(box.axes[k]-near.box.axes[k]);
                         if (!near.valid || cull+moved >= margin) {
-                            near.box = x.box;
+                            near.box = box;
                             near.cells.clear();
                             for (std::size_t k = 0; k < b.parts.size(); ++k)
-                                if (b.parts[k].kind != SolidKind::Box || standing_gap(x.box,b.parts[k].box) <= margin)
+                                if (b.parts[k].kind != SolidKind::Box || standing_gap(box,b.parts[k].box) <= margin)
                                     near.cells.push_back(k);
                             near.valid = true;
                         }
@@ -1585,6 +1595,7 @@ void Rigid::reactions(Soft& soft, int region, double dt, const std::vector<Conta
 
 void Rigid::tool_obstacles(World& world) {
     toolNeighbours_.clear();
+    bodyNeighbours_.clear();
     tools_.clear();
     handImpulse_ = handMoment_ = {};
     blockedTool_ = {};
