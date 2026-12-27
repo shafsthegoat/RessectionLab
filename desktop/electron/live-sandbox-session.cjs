@@ -2369,6 +2369,7 @@ async function sandboxSession(ctx) {
     for (let k = 0; k < Math.max(1, cases); k++) {
       const span = {case: k + 1, start: await now(), end: null, rounds: [], activeS: 0};
       if (cases) (out.caseSpans ??= []).push(span);
+      const stepsBefore = stepRuns.length;
       siteState.A0 ??= await pose('right');
       if (operation) { persistenceCycles.push(views); await operate(programme[k % programme.length], run, views); }
       else if (!out.view) await phase('view', null, comeCloser);
@@ -2381,6 +2382,7 @@ async function sandboxSession(ctx) {
         persist(out);
       }
       span.end = await now();
+      span.steps = stepRuns.slice(stepsBefore).map(({id, ok, reason}) => ({id, ok, reason}));
       note('case ' + (k + 1) + ' of ' + cases, span.activeS + ' s of input', span.rounds.length + ' two-hand rounds');
       if (k + 1 < cases) {
         await releaseAll(); await drainTwoHands();
