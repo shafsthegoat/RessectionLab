@@ -221,7 +221,7 @@ export class OperativeSourceScene {
   private readonly vacancyBound: THREE.Mesh[] = [];
   readonly vacancy = new VacancyClip();
   private vacancyKey?: {decoded: DecodedVacancy | null; owner?: Uint16Array; removed: ReadonlySet<number>; fieldWall: boolean; content: string};
-  private admitted?: {owner?: Uint16Array; vesselRegions: ReadonlySet<number>; exposure: unknown; lumen: unknown; ordinary: unknown;
+  private admitted?: {native: boolean; owner?: Uint16Array; vesselRegions: ReadonlySet<number>; exposure: unknown; lumen: unknown; ordinary: unknown;
     removed: SurgicalView['removed']; boneCells?:readonly number[]};
   private decodedVacancy?: {packet: SourceVacancyPacket | undefined; value: DecodedVacancy | null};
   /** Verification switch: withhold faces over vacancy (default) or draw every face the clip leaves. */
@@ -911,12 +911,12 @@ export class OperativeSourceScene {
     // touched. Without that identity every layer runs its own cheaper content check, as before.
     const sameRemoved = !!last && sameCells && last.owner === this.owner;
     const boneCells = exposure?.bodies.bone?.cells;
-    this.admitted = {owner: this.owner, vesselRegions: this.vesselRegions, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
+    this.admitted = {native: !!view.nativeWorldV1, owner: this.owner, vesselRegions: this.vesselRegions, exposure, lumen: view.vesselLumenV1, ordinary: this.ordinaryVesselExterior,
       removed:view.removed,boneCells};
     const sameExposureRemoval = sameRemoved || !!view.episodeDisplay && last?.owner === this.owner && !!exposure &&
       (['scalp', 'bone', 'dura'] as const).every(name =>
         exposure.bodies[name].cells.every(cell => held.has(cell) === removed.has(cell)));
-    const exposureSame = sameExposureRemoval && !!exposure && last?.exposure === exposure &&
+    const exposureSame = sameExposureRemoval && !!exposure && last?.exposure === exposure && last?.native === !!view.nativeWorldV1 &&
       (!!view.episodeDisplay || unchangedFields(view, ['operativeExposureV1']));
     if (exposure && !exposureSame) for (const name of ['scalp', 'bone', 'dura'] as const) {
       const body = exposure.bodies[name];
@@ -1580,7 +1580,7 @@ export class OperativeSourceScene {
     // The layer above must be open before this outline is visible at all.
     const above = name === 'scalp' ? null : name === 'bone' ? exposure.bodies.scalp : exposure.bodies.bone;
     const exposed = !above || bodyIsDisplaced(above, view.scene.shape, view.scene.affine);
-    const key = JSON.stringify([display.displaced, exposed, body.cutCount, body.seamEdges.length, body.seamEdges[0], body.seamEdges.at(-1),
+    const key = JSON.stringify([!!view.nativeWorldV1, display.displaced, exposed, body.cutCount, body.seamEdges.length, body.seamEdges[0], body.seamEdges.at(-1),
       name==='scalp'?this.scalpCut?.revision:0]);
     if (key === display.lineKey) return;
     display.lineKey = key;
@@ -1603,6 +1603,8 @@ export class OperativeSourceScene {
     const marked = name==='scalp' && this.scalpCut?.open ? cut.map((flag,i)=>this.scalpCut!.covered[i]?0:flag) : cut;
     // The bone's cut is drawn as the kerf itself (the engine's removed bone), not a seam line on the plan.
     if (name !== 'bone') for (const run of runs(marked)) display.lines.add(Object.assign(tube(run.map(point), name === 'scalp' ? 0.22 : 0.3, SEAM_COLORS[name], false), {name: `source-seam:${name}`}));
+    // Native free operation has no prescribed incision. Keep the actual seam.
+    if (view.nativeWorldV1) return;
     if (planned.every(Boolean)) display.lines.add(Object.assign(tube([...Array(cut.length).keys()].map(point), 0.3, PLANNED_COLOR, true), {name: `source-planned:${name}`}));
     else for (const run of runs(planned)) display.lines.add(Object.assign(tube(run.map(point), 0.25, PLANNED_COLOR, false), {name: `source-planned:${name}`}));
   }

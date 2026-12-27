@@ -429,10 +429,19 @@ test('native host exposure survives a new cortical mask, then rebuilds for a bod
   view.nativeWorldV1={};
   const {bone,scalp}=view.operativeExposureV1.bodies;
   scalp.cutCells=[];
+  // Extend the intact skin beyond the flap so this fixture actually has an outline.
+  for(let x=1;x<=10;x++) for(let y=2;y<=11;y++){
+    const cell=id(x,y,14);
+    volume.compartments[0].mask[cell]=owner[cell]=1;
+  }
   bone.centersMm=bone.centersMm.map(([x,y,z])=>[x,y,z+1]);
+  display.update({...view,nativeWorldV1:undefined},volume,owner);
+  const outline=display.group.getObjectByName('planned-craniotomy-outline');
+  assert.ok(outline?.visible);
   display.update(view,volume,owner);
   const mesh=display.picks.find(m=>m.userData.compartment==='bone');
   assert.ok(mesh);
+  assert.equal(outline.visible,false);
   const next={...volume,compartments:volume.compartments.map(layer=>({...layer,mask:layer.mask.slice()}))};
   const unrelated=id(11,12,7);
   display.update({...view,removed:[unrelated]},next,owner);
