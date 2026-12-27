@@ -580,6 +580,15 @@ test('a vessel under load is said to be loaded with its tolerance UNKNOWN, on th
   assert.match(touchTag(cue,depthWords(cue,h,felt.stiff,felt.stopped),felt,forces).text,/2\.1 N · estimated vein loaded · tolerance UNKNOWN$/);
 });
 
+test('a hand still drawn with the tool it gave up is said so until the new one is drawn',async()=>{
+  const {stillDrawn}=await import('../src/sandbox-touch.ts');
+  assert.equal(stillDrawn({instrument:'scalpel',visible:true},'tumor_forceps'),'scalpel');
+  assert.equal(stillDrawn({instrument:'scalpel',visible:false,inView:true},'tumor_forceps'),'scalpel','the tip is off screen and the tool is not');
+  assert.equal(stillDrawn({instrument:'scalpel',visible:false},'tumor_forceps'),null,'nothing of it is on screen');
+  assert.equal(stillDrawn({instrument:'tumor_forceps',visible:true},'tumor_forceps'),null);
+  assert.equal(stillDrawn(undefined,'tumor_forceps'),null);
+});
+
 test('the depth tag beside the tip stays whole inside the field, however near the edge the tip is',async()=>{
   const {depthChipPosition,depthChipBox,drawnTip}=await import('../src/sandbox.ts');
   const field={left:300,right:780,top:90,bottom:690};

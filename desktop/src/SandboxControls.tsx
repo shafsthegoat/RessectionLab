@@ -4,9 +4,9 @@ import {LiveManipulation} from './LiveManipulation';
 import type {SandboxStartInfo,SandboxWorldId,SandboxWorldOption} from './sandbox';
 import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox-line.ts';
 import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,newtons,noteForBodyHold,PLACED_LOAD_THRESHOLD_N,placedHoldText,handForceText,depthTag,depthWords,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
-import {DepthChip,useDepthCue} from './SandboxDepth';
+import {DepthChip,useDepthCue,useDrawnTools} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
-import {feltBy,touchDepthText,touchedKey,touchingLine,touchTag} from './sandbox-touch';
+import {feltBy,stillDrawn,touchDepthText,touchedKey,touchingLine,touchTag} from './sandbox-touch';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
@@ -217,6 +217,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
     return ()=>window.removeEventListener('keydown',listener);
   },[confirming]);
   const depth=useDepthCue(c,c.slot,running&&!working);
+  const drawnTools=useDrawnTools(nativeId);
   const [inspecting,setInspecting]=useState(false),[inspectHidden,setInspectHidden]=useState<'hidden'|'none'|null>(null);
   useEffect(()=>{
     const listener=(event:Event)=>{const state=(event as CustomEvent).detail?.state;setInspecting(state==='inspecting');setInspectHidden(state==='hidden'||state==='none'?state:null);};
@@ -309,6 +310,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
         spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
         injury:sandbox.handNote(slot+':injury')?.text??null,effect:note,selected:c.slot===slot});
+      const old=stillDrawn(drawnTools[slot],card?.instrument),oldName=old&&(view.catalog.find(t=>t.id===old)?.name??old);
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
         <button type="button" className="sandbox-hand-pick" aria-pressed={c.slot===slot} disabled={c.pending||working} onClick={()=>{c.selectSlot(slot);focusPad();}}
@@ -316,7 +318,7 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
           <strong>{slot} hand</strong><span>{model.tool}</span>
         </button>
         <div className="sandbox-hand-row">
-          <small className="sandbox-hand-state">{model.state}</small>
+          <small className="sandbox-hand-state">{model.state}{oldName&&` · ${oldName} still drawn`}</small>
           <div className="sandbox-hand-actions">
             {sandbox.native&&<button type="button" aria-label={`Let go with ${handName(slot).toLowerCase()}`}
               disabled={!shown.instrument||!running||working||sandbox.pausing||changing||!operate}

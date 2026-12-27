@@ -102,6 +102,12 @@ export function touchDepthText(words: Words, felt: {said?: string | null; stoppe
   if (!felt.said) return cardDepthText(words, forces, felt.stopped);
   return [besideTouch(words.words), forces, words.atLimit && !felt.stopped ? limitText : null].filter(Boolean).join(' · ') || null;
 }
+/** The instrument a hand is still drawn with after a tool change, or null. The engine's pose names the new tool at once; the picture
+ * keeps the old one until the new one's shape has arrived (`drawn` is the hand's entry of the viewer's own frame record). */
+export function stillDrawn(drawn: {instrument?: string; visible?: boolean; inView?: boolean} | undefined, held: string | undefined): string | null {
+  if (!held || !drawn?.instrument || drawn.instrument === held) return null;
+  return drawn.visible !== false || drawn.inView ? drawn.instrument : null;
+}
 const capital = (words: string) => words.charAt(0).toUpperCase() + words.slice(1);
 export const touchingLine = (forces: string | null) => forces && capital(forces);
 /** The tag beside the tip, from a stream with the tick's fields: the card's own words of what is touched and what pushes back,

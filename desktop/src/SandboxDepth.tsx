@@ -72,6 +72,27 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean){
   return state;
 }
 
+type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean};
+/** What each hand is drawn with in the last frame of this episode (the viewer's own record; redrawn only when it changes). */
+export function useDrawnTools(nativeId:string|undefined){
+  const [tools,setTools]=useState<Record<string,DrawnTool>>({});
+  useEffect(()=>{
+    setTools({});
+    if(!nativeId)return;
+    let held='';
+    const frame=(event:Event)=>{
+      const drawn=(event as CustomEvent).detail.engineFrame;
+      if(!drawn?.slots||!drawn.poseStateId?.startsWith('episode:'+nativeId+':'))return;
+      const next=Object.fromEntries(Object.entries(drawn.slots as Record<string,DrawnTool>).map(([slot,s])=>[slot,{instrument:s.instrument,visible:s.visible,inView:s.inView}]));
+      const key=JSON.stringify(next);
+      if(key!==held){held=key;setTools(next);}
+    };
+    document.addEventListener('anatomy-frame',frame);
+    return ()=>document.removeEventListener('anatomy-frame',frame);
+  },[nativeId]);
+  return tools;
+}
+
 /** A small label beside the selected tip, offset away from the working point (down and to the right, or to the left of a tip near the field's right edge). */
 export function DepthChip({cue,tip}:{cue:DepthCue;tip:[number,number]|null}) {
   const field=fieldElement(),box=useRef<HTMLDivElement>(null);
