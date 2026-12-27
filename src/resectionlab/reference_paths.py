@@ -169,6 +169,9 @@ sets and scans them all at each advance, retaining the same visit order as the n
 It also compares every box of a loose tissue piece with every box of the cavity around it and with both tools.
 ``rigid-moving-pairs`` scans all parts of a carried voxel body at every collision pass. The accelerated
 path keeps a neighbourhood in that body's frame and tests its members in world coordinates and order.
+``rigid-fresh-cavity`` keeps just the current anatomy box for a free piece, packs it with ordered sets
+and checks support against every part. The accelerated path reuses the same small cache of exact
+queries as a moving shaft, with compact packing and a conservative face bound for the support test.
 Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
 station box before sorting the labelled cells, including those already read by the previous box.
 ``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against
