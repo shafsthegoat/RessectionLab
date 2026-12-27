@@ -8,8 +8,12 @@ const path = require('node:path');
 
 const HANDS = ['left', 'right'];
 const LOAD_N = .005;
-// Where the blade may go, mm right of and below the registered site as drawn: beside the cutter's places, nearest first, the left side before the right.
-const BLADE_PLACES = [-6, -8, -4, -10, 8, 10].flatMap(right => [0, 3, -3, 5, -5].map(down => [right, down]));
+// Where the blade may go, mm right of and below the registered site as drawn: a grid across the opening, mostly above the site (run 12: a vein lies to its
+// left and dura to its right), clear of the cutter's places (round 2 mm right of the site), nearest first, then left and upper first.
+const CUTTER_AT = 2;
+const BLADE_PLACES = [-10, -8, -6, -4, -2, 0, 2, 4, 6, 8, 10].flatMap(right => [-14, -12, -10, -8, -6, -4, -2, 0, 2, 4, 6, 8].map(down => [right, down]))
+  .filter(([right, down]) => Math.hypot(right - CUTTER_AT, down) >= 3)
+  .sort(([a, b], [c, d]) => Math.hypot(a - CUTTER_AT, b) - Math.hypot(c - CUTTER_AT, d) || a - c || b - d);
 const OPPOSITE = {ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft', ArrowUp: 'ArrowDown', ArrowDown: 'ArrowUp', KeyQ: 'KeyE', KeyE: 'KeyQ', KeyW: 'KeyS', KeyS: 'KeyW'};
 
 /** Page side: every accepted pose (both hands) and every key and pointer event with the hand selected when it arrived. */
@@ -33,11 +37,13 @@ const take = `(()=>{const t=window.__twoHand,run=globalThis.__resectionlabEpisod
       velocity:r(g?.velocityMmPerSecond),target:g?.pose&&{position:r(g.pose.position),quaternion:r(g.pose.quaternion)},refused:e.refused||undefined,disposition:e.disposition});}
   return {ticks:t.ticks.splice(0),inputs:t.inputs.splice(0),commands};})()`;
 
-/** Appends to the run's two JSON-lines files and keeps the running summary. */
+/** Appends to the run's two JSON-lines files and keeps the running summary. The counts compare only consecutive ticks on which a hand holds the same
+ * instrument, inserted: a tick the page did not receive says nothing. `apply` is power the hand's newest consumed command asks for, which a goal that ended
+ * by itself still shows; what the engine applied and removed is read from the native recording, not from here. The load is the whole tool's soft reaction. */
 function twoHandRecord(directory) {
   const files = {ticks: 'two-hand-ticks.jsonl', inputs: 'two-hand-inputs.jsonl'};
   const state = {inEffect: {}, previous: null, down: new Set(), activeFrom: null, active: [], waiting: [], pending: [], events: new Set(), answered: new Set()};
-  const summary = {files, ticks: 0, missingTicks: 0, bothCommanded: 0, bothMoved: 0, appliedWhileOtherMoved: 0, loadedMovedWhileOtherApplied: 0, holdTicks: 0,
+  const summary = {files, ticks: 0, missingTicks: 0, bothLastCommandsAct: 0, bothMoved: 0, powerAskedWhileOtherMoved: 0, retractorMovedLoadedWhilePowerAsked: 0, holdTicks: 0,
     jumpMm: 2, jumps: [], maxStepMm: {left: 0, right: 0}, commands: {left: 0, right: 0}, inputs: {left: 0, right: 0}};
   // Command posted to the first pose that consumed it, and the operator's own key or button event to that pose (its first command only: a held key is
   // sent again with the same event time, and an app sequence such as F is not one input's answer).
@@ -71,7 +77,7 @@ function twoHandRecord(directory) {
       rows.push(row);
       summary.ticks++;
       const commanded = slot => !!row[slot]?.command && ['move', 'steer', 'apply'].includes(row[slot].command.kind);
-      if (commanded('left') && commanded('right')) summary.bothCommanded++;
+      if (commanded('left') && commanded('right')) summary.bothLastCommandsAct++;
       const step = {};
       for (const slot of HANDS) {
         const a = previous?.[slot], b = tick[slot];
@@ -81,11 +87,12 @@ function twoHandRecord(directory) {
           if (step[slot] > summary.jumpMm && summary.jumps.length < 50) summary.jumps.push({rev: tick.rev, slot, mm: step[slot]});
         }
       }
-      const movedL = moved(previous?.left, tick.left), movedR = moved(previous?.right, tick.right);
-      if (movedL && movedR) summary.bothMoved++;
-      if ((row.right?.command?.apply && movedL) || (row.left?.command?.apply && movedR)) summary.appliedWhileOtherMoved++;
-      // The same with the moved hand bearing on soft tissue: a loaded retractor being repositioned while the other tool works.
-      if ((row.right?.command?.apply && movedL && tick.left.softN >= LOAD_N) || (row.left?.command?.apply && movedR && tick.right.softN >= LOAD_N)) summary.loadedMovedWhileOtherApplied++;
+      const movedIn = slot => step[slot] !== null && moved(previous[slot], tick[slot]);
+      if (movedIn('left') && movedIn('right')) summary.bothMoved++;
+      const pairs = [['left', 'right'], ['right', 'left']].filter(([mover, other]) => movedIn(mover) && row[other]?.command?.apply);
+      if (pairs.length) summary.powerAskedWhileOtherMoved++;
+      // A loaded retractor being repositioned while power is asked of the other tool: loaded on both sides of the step.
+      if (pairs.some(([mover]) => tick[mover].tool === 'brain_retractor' && previous[mover].softN >= LOAD_N && tick[mover].softN >= LOAD_N)) summary.retractorMovedLoadedWhilePowerAsked++;
       if (tick.left?.held || tick.left?.grip || tick.right?.held || tick.right?.grip) summary.holdTicks++;
       state.previous = tick;
     }
@@ -116,13 +123,13 @@ function twoHandRecord(directory) {
 }
 
 /** The left hand's blade at the first of `BLADE_PLACES` where the picture shows tissue and, brought there and pressed in, the card reads tissue yielding
- * under it (four places shown at most). Every place looked at is recorded; if none can be brought to, the blade is still stood beside the site. */
+ * under it (six places shown at most). Every place looked at is recorded; if none can be brought to, the blade is still stood beside the site. */
 async function placeBlade({clearHand, camera, target, pixelOf, pxPerMm, tissueAt, bringAt, pressToLoad, pose}) {
   const pointAt = async (right, down) => { const cam = await camera(), at = pixelOf(cam, target()), mm = pxPerMm(cam); return {x: at.x + right * mm, y: at.y + down * mm}; };
   const places = [];
   let load = null;
   for (const [right, down] of BLADE_PLACES) {
-    if (places.filter(place => place.shows).length >= 4) break;
+    if (places.filter(place => place.shows).length >= 6) break;
     const point = await pointAt(right, down), place = {right, down, ...await tissueAt(point, 1.5)};
     places.push(place);
     if (!place.shows) continue;

@@ -21,8 +21,8 @@ test('the two-hand record joins each tick to both hands\' commands in effect, co
     record.add({commands: [command(3, 'left', null, 90)], inputs: [{at: 90, type: 'keyup', code: 'ArrowLeft', picked: 'left'}, {at: 2000, type: 'keyup', code: 'Space', picked: 'left'},
       {at: 5000, type: 'busy-start'}, {at: 6000, type: 'busy-end'}], ticks: [tick(6, 3, hand(.6), hand(5.4)), tick(7, 3, hand(.6), hand(9))]});
     const result = record.result();
-    assert.deepEqual([result.ticks, result.missingTicks, result.bothCommanded, result.bothMoved, result.appliedWhileOtherMoved], [5, 2, 2, 2, 2]);
-    assert.equal(result.loadedMovedWhileOtherApplied, 1);   // the left hand moved under a soft load on one of the two
+    assert.deepEqual([result.ticks, result.missingTicks, result.bothLastCommandsAct, result.bothMoved, result.powerAskedWhileOtherMoved], [5, 2, 2, 2, 2]);
+    assert.equal(result.retractorMovedLoadedWhilePowerAsked, 0);   // the loaded hand holds no retractor
     assert.deepEqual(result.jumps.map(j => [j.rev, j.slot]), [[7, 'right']]);
     assert.deepEqual(result.commands, {left: 2, right: 1});
     assert.deepEqual(result.active, [[10, 2000], [5000, 6000]]);
@@ -42,17 +42,34 @@ test('the blade is tried where the picture shows tissue until the card reads a l
     let inserted = false;
     const brought = [];
     const load = await placeBlade({camera: async () => ({}), target: () => null, pixelOf: () => ({x: 0, y: 0}), pxPerMm: () => 10,
-      tissueAt: async at => shown(at), clearHand: async () => { inserted = false; },
+      tissueAt: async at => ({shows: shown(at), saw: ['drape']}), clearHand: async () => { inserted = false; },
       bringAt: async (slot, at) => { brought.push([at.x, at.y]); inserted = true; return {ok: true}; },
       pressToLoad: async () => ({state: states.shift()}), pose: async () => ({inserted})});
     return {load, brought};
   };
-  const second = await run(at => at.x === -80, ['no load', 'loaded']);
+  const second = await run(at => at.x === -80 && (at.y === 0 || at.y === -20), ['no load', 'loaded']);
   assert.equal(second.load.state, 'loaded');
-  assert.deepEqual(second.brought, [[-80, 0], [-80, 30]]);
-  assert.deepEqual(second.load.places.map(place => [place.right, place.down, place.shows]).slice(-2), [[-8, 0, true], [-8, 3, true]]);
+  assert.deepEqual(second.brought, [[-80, 0], [-80, -20]]);   // nearest the cutter first, then the upper of two alike
+  assert.deepEqual(second.load.places.filter(place => place.shows).map(place => [place.right, place.down, place.press.state]), [[-8, 0, 'no load'], [-8, -2, 'loaded']]);
   const none = await run(() => false, []);
   assert.equal(none.load.state, 'no tissue place pressed');
-  assert.ok(none.load.places.length === 30 && none.load.places.every(place => !place.shows));
+  assert.ok(none.load.places.length > 100 && none.load.places.every(place => !place.shows && place.saw[0] === 'drape' && Math.hypot(place.right - 2, place.down) >= 3));
   assert.deepEqual(none.brought, [[-80, 0]]);
+});
+
+test('the two-hand counts need consecutive ticks, the same inserted tools and, for a loaded retractor, the load on both sides of the step', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'two-hand-'));
+  try {
+    const record = twoHandRecord(directory);
+    const blade = (x, softN, more = {}) => hand(x, {tool: 'brain_retractor', softN, ...more});
+    const tick = (rev, left, right) => ({loop: 'e1', rev, seq: 2, at: rev * 25, sim: rev / 40, left, right});
+    record.add({commands: [command(1, 'right', 'apply', 10, {apply: true}), command(2, 'left', 'steer', 20)], inputs: [], ticks: [
+      tick(1, blade(0, .02), hand(0)), tick(2, blade(.3, .02), hand(.1)),   // loaded before and after: counts
+      tick(3, blade(.6, 0), hand(.2)), tick(4, blade(.9, .02), hand(.3)),   // unloaded on one side: does not
+      tick(9, blade(1.2, .02), hand(.4)),   // a gap
+      tick(10, blade(1.5, .02, {tool: 'frazier_suction'}), hand(.5)),   // another instrument than the tick before
+      tick(11, blade(1.8, .02, {inserted: false}), hand(.6))]});
+    const result = record.result();
+    assert.deepEqual([result.bothMoved, result.powerAskedWhileOtherMoved, result.retractorMovedLoadedWhilePowerAsked], [3, 3, 1]);
+  } finally { fs.rmSync(directory, {recursive: true, force: true}); }
 });

@@ -3,7 +3,8 @@
 // taken to the cut face in sight and swept from side to side with Space held, stepped across the face between passes and fed in between layers, all with
 // the ordinary keys. Where the card says something touches the tool at its side, the next layer is wider and at the same depth. The driver goes by the
 // drawn view and the hand card only. It lets the pedal go and draws back only where the card says the tool is stopped or will not cut, or a whole layer
-// removed nothing.
+// removed nothing. A sideways or across move is looked at on the picture before its key goes down and again as the tip goes, and the pedal is not pressed
+// where neither side is clear. A pass's pedal time runs from the pedal key's press to its release.
 
 const WIDER_MM = 4;   // how much wider than asked a layer may grow while the side still touches
 const SIDE = /at the side|against the shaft/;
@@ -26,8 +27,10 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
   const began = await now();
   let side = 'ArrowRight', across = 'ArrowUp', pedalMs = 0;
   const due = async (pressing = 0) => pedalMs + pressing < ms && await now() - began < 2 * ms;
-  /** Holds what is down until the drawn tool has gone `mm` along `axis`, stands still for half a second, or its card says it is stopped on something. */
-  const travel = async (axis, mm) => {
+  const ahead = (at, axis, way, d) => p.clear(at.map((v, i) => v + way * d * axis[i]));
+  /** Holds what is down until the drawn tool has gone `mm` along `axis`, stands still for half a second, its card says it is stopped on something, or (with
+   * `way`, the side it goes to) the picture no longer shows a clear millimetre ahead of it. */
+  const travel = async (axis, mm, way = 0) => {
     const from = (await pose('right'))?.position;
     const start = await now();
     let best = 0, moved = start, side = false;
@@ -37,6 +40,7 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
       await delay_(60);
       const at = (await pose('right'))?.position, gone = at && from ? Math.abs(along(minus(at, from), axis)) : 0, t = await now();
       if (gone > best + .15) { best = gone; moved = t; }
+      if (way && at && best < mm && !await ahead(at, axis, way, 1)) return {gone: best, side, stopped: 'the picture shows something hard ahead'};
       // A stop the card still shows from the move before is not this one's: it is given a quarter of a second to move off.
       const depth = await card('Right', 'depth');
       side ||= SIDE.test(depth ?? '');
@@ -50,21 +54,37 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
     while (await due()) {
       guard();
       await p.advanceToTouching('right', approachMs);
-      const told = await effect(), from = await now(), row = {effect: null, seconds: 0, passes: 0, ended: null};
+      const told = await effect(), row = {effect: null, seconds: 0, passes: 0, ended: null};
       let said = null, counted = 0, stuck = 0, width = widthMm, count = passes, inLayer = 0, touched = false;
       const view = await p.view(), start = (await pose('right')).position;
       /** How far the tip may go to one side: to the edge of the sweep, and short of anything hard the picture shows on the way. */
       const room = async way => {
         const at = (await pose('right')).position, mm = width / 2 - way * along(minus(at, start), view.right);
-        for (let d = 1; d <= mm; d++) if (!await p.clear(at.map((v, i) => v + way * d * view.right[i]))) return d - 1;
+        for (let d = 1; d <= mm; d++) if (!await ahead(at, view.right, way, d)) return d - 1;
         return mm;
       };
-      // The side key goes down first: a bare Space asks the engine for one stroke instead of cutting as the tool is steered. From here to the pedal's
-      // release a steering key stays down, and W goes down only beside one.
-      await press(side); await press('Space');
+      const wayOf = code => code === 'ArrowRight' || code === 'ArrowUp' ? 1 : -1;
+      /** The across key whose step the picture shows clear: the one due, else the other, else none. */
+      const clearStep = async () => {
+        const at = (await pose('right')).position;
+        for (const code of [across, OTHER[across]]) {
+          let open = true;
+          for (let d = 1; open && d <= Math.ceil(stepMm); d++) open = await ahead(at, view.up, wayOf(code), d);
+          if (open) return across = code;
+        }
+        return null;
+      };
+      // The way is looked at before the pedal. The side key goes down first: a bare Space asks the engine for one stroke instead of cutting as the tool is
+      // steered. From here to the pedal's release a steering key stays down, and W goes down only beside one.
+      let reach = await room(wayOf(side));
+      if (reach < 1) { side = OTHER[side]; reach = await room(wayOf(side)); }
+      let from = await now();
+      if (reach < 1) row.ended = 'no clear way to either side';
+      else { await press(side); from = await now(); await press('Space'); }
       while (!row.ended && await due(await now() - from)) {
         guard();
-        const pass = await travel(view.right, await room(side === 'ArrowRight' ? 1 : -1));
+        const pass = await travel(view.right, reach ?? await room(wayOf(side)), wayOf(side));
+        reach = null;
         row.passes++;
         touched ||= pass.side;
         const text = await effect();
@@ -75,11 +95,15 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
         if (stuck > 1) { row.ended = 'stopped both ways: ' + pass.stopped; break; }
         const turn = OTHER[side];
         if (++inLayer < count) {
-          await press(across); await lift(side);
-          const step = await travel(view.up, stepMm);
-          touched ||= step.side;
-          if (step.stopped) across = OTHER[across];
-          await press(turn); await lift(across);
+          const stepKey = await clearStep();
+          if (stepKey) {
+            await press(stepKey); await lift(side);
+            const step = await travel(view.up, stepMm, wayOf(stepKey));
+            touched ||= step.side;
+            if (step.refused) { row.ended = 'refused: ' + step.stopped; break; }
+            if (step.stopped) across = OTHER[across];
+            await press(turn); await lift(stepKey);   // the key that went down, not the one due next
+          } else { await press(turn); await lift(side); }
         } else {
           // Deeper only when nothing touched at the side through the layer; otherwise a wider one here.
           if (touched) {
@@ -101,10 +125,11 @@ async function sweepCut(p, {ms, widthMm = 10, rows: passes = 6, stepMm = 1.5, fe
         side = turn;
       }
       await lift('Space');
+      const up = await now();
       for (const code of [...down]) await lift(code);
       const text = await effect();
       if (text && text !== told) said = text;
-      const downMs = await now() - from;
+      const downMs = row.ended === 'no clear way to either side' ? 0 : up - from;
       pedalMs += downMs;
       Object.assign(row, {effect: said, seconds: downMs / 1000});
       rows.push(row);

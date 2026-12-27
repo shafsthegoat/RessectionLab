@@ -330,7 +330,7 @@ function summarizeSession(dir, run) {
     sites: s.sites ?? [], exchanges: (s.exchanges ?? []).map(e => ({slot: e.slot, instrument: e.instrument, ms: e.ms})),
     total: s.total ?? null, windows: s.windows ?? [], phases: s.phaseMetrics ?? {}, thirds: s.thirds ?? [], backlog: s.backlog ?? null,
     resolutionMeasured: Array.isArray(trace?.reduced), resetVerdict: s.resetVerdict ?? null, resetGrowthMiB: s.resetGrowthMiB ?? null,
-    memory: s.memory ?? null, workingSet: s.workingSet ?? null, footprintPeakMiB: s.footprints?.length ? Math.max(...s.footprints.map(row => row.sumMiB)) : null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
+    memory: s.memory ?? null, workingSet: s.workingSet ?? null, footprintPeakMiB: s.footprints?.some(row => Number.isFinite(row.sumMiB)) ? Math.max(...s.footprints.map(row => row.sumMiB).filter(Number.isFinite)) : null, accounting: s.accounting ?? null, persistence: s.persistence ?? [], persistenceViews: s.persistenceViews ?? [],
     gates, gateLines: scenarioLib.sessionGateText(gates), gatesWithoutProbe: s.gatesWithoutProbe ?? null, probeWindows: s.probeWindows ?? null,
     gateTable: scenarioLib.sessionGateTable(gates, s.windows ?? [], {size: (run.viewport ?? []).join(' × '), withoutProbe: s.gatesWithoutProbe ?? null}),
     pace: {wallS: s.end?.wallS ?? null, cycles: (s.cycles ?? []).map(c => ({index: c.index, seconds: c.endedAt ? Math.round((c.endedAt - c.startedAt) / 100) / 10 : null})),
@@ -390,7 +390,7 @@ function sessionText(row) {
   lines.push(`  memory${row.workingSet ? ' (footprint, low points)' : ' (working set)'}: ${growth(row.memory)}`);
   if (row.workingSet) lines.push(`  working set: ${growth(row.workingSet)}`);
   if (row.footprintPeakMiB) lines.push(`  highest physical footprint, app and engine together: ${f(row.footprintPeakMiB, 0)} MiB`);
-  if (row.resetGrowthMiB) lines.push(`  reset memory ${row.resetVerdict}, growth over ten warmed Resets, MiB: ${JSON.stringify(row.resetGrowthMiB.all)}`);
+  if (row.resetVerdict) lines.push(`  reset memory ${row.resetVerdict}, growth over ten warmed Resets, MiB: ${JSON.stringify(row.resetGrowthMiB?.all ?? null)}`);
   const lostWords = a => `lost ${a?.lost} (commands ${a?.lostCommands ?? 'not counted'})`;
   lines.push(`  accounting: ${JSON.stringify(row.accounting?.counts)} ${lostWords(row.accounting)}, unexplained ${row.accounting?.unexplained} (commands ${row.accounting?.unexplainedCommands ?? 'not counted'}); by kind ${JSON.stringify(row.accounting?.kinds)}`);
   for (const u of row.accounting?.lostRows ?? []) for (const c of u.lost ?? [u])
