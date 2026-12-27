@@ -1589,18 +1589,23 @@ export function handCardModel(input: HandCardInput): HandCardModel {
 }
 
 /** A force as the card says it: two decimals under 1 N, three under 0.01 N, one decimal above. */
-export const newtons=(n:number)=>`${n<.01?n.toFixed(3):n<1?n.toFixed(2):n.toFixed(1)} N`;
+/** A force in newtons at the card's precision. A value just under a threshold that is acted on (5 mN, 0.1 N) is not rounded up to it. */
+export const newtons = (n: number) => {
+  const digits = n < .01 ? 3 : n < 1 ? 2 : 1, written = n.toFixed(digits);
+  return `${[PLACED_LOAD_THRESHOLD_N, .1].some(at => n < at && Number(written) >= at) ? (Math.floor(n * 10 ** (digits + 1)) / 10 ** (digits + 1)).toFixed(digits + 1) : written} N`;
+};
+/** A force that is there: below the display's precision it is its bound, never zero. */
+export const forceWords = (n: number) => n > 0 && n < .001 ? '<0.001 N' : newtons(n);
 /** A placed instrument (a retractor held by G, or left in the field) whose soft load is below this is said to carry no load:
  * the engine places it where contact has it, and resting on stiff anatomy (bone, a vessel) it loads no tissue (grasp.cpp). */
 export const PLACED_LOAD_THRESHOLD_N = .005;
-/** A soft reaction below this is not said after a stiff stop (it would read 0.000 N). */
-export const SOFT_DISPLAY_THRESHOLD_N = .001;
 /** What a placed instrument does, as the engine has it (POSE revision 3 placedReactionN): holding tissue with its load, or
  * placed and resting on what it touches with no load. Without the field (an older stream) the earlier words. `left`: the
  * hand changed tool and the instrument stays in the field. `touching`: what the hand was stopped on, when the card knows. */
 export function placedHoldText(tool: string, reactionN: number | undefined, left: boolean, touching: string | null = null): string {
   if (reactionN === undefined) return left ? `${tool} stays in the field holding tissue` : 'Holding tissue';
-  if (reactionN < PLACED_LOAD_THRESHOLD_N) return `${tool} ${left ? 'left in the field' : 'placed'}${touching ? `, resting on ${touching}` : ''} · carrying no load`;
+  // The placed load is the tissue's push on it: what stiff anatomy bears is in the touching line.
+  if (reactionN < PLACED_LOAD_THRESHOLD_N) return `${tool} ${left ? 'left in the field' : 'placed'}${touching ? `, resting on ${touching}` : ''} · ${reactionN === 0 ? 'no load on tissue' : `${forceWords(reactionN)} on tissue`}`;
   return left ? `${tool} stays in the field holding tissue · ${newtons(reactionN)}` : `Holding tissue · ${newtons(reactionN)} · moving this hand takes it back`;
 }
 /** The card's one sentence of where the tip is and what pushes back: the depth words, then the forces. A named stop says the contact limit itself. */
@@ -1632,7 +1637,7 @@ export function depthTag(cue: DepthCue, text: string | null, h: {softReactionN?:
 export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null,
   said?: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
-  const soft = h.softReactionN, tissue = soft >= SOFT_DISPLAY_THRESHOLD_N / 2 ? `tissue ${newtons(soft)}` : null;   // never "tissue 0.000 N"
+  const soft = h.softReactionN, tissue = soft > 0 ? `tissue ${forceWords(soft)}` : null;
   const what = said !== undefined ? said : namesStop(h) ? stopText(h.stopForceN!, stoppedOn) : h.contactLimited && stoppedOn ? `in contact with ${stoppedOn}` : null;
   return [what, tissue].filter(Boolean).join(' · ') || null;
 }

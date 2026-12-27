@@ -121,9 +121,10 @@ too, or a placed tool, whose arm shares the load. `stopForceN` stays the hand's 
 
 The hand card and the tag word these fields alone (`desktop/src/sandbox-touch.ts`; the sentences are in the
 [desktop workflow](desktop-workflow.md)): *stopped on* from 5 mN of `stiffForceN`, or an unknown force with the hand
-5 mN past the soft reaction; else *touching*, with *no load* under 5 mN. A vein, artery or vessel under load, or with an
-unknown force, is said to have an UNKNOWN tolerance: no blunt injury to a vessel is modelled. A name is drawn on the tick that
-changes it.
+5 mN past the soft reaction; else *touching*. *no load* is said only of a force of exactly zero; a force under the written
+precision reads *<0.001 N*. A vein, artery or vessel with any force, or an unknown one, is said to have an UNKNOWN
+tolerance: no blunt injury to a vessel is modelled. A name and its force are written with the frame that draws the pose they
+come from.
 
 9 and 13 have no place on the tool: they come as `stopTip`, only when nothing else is named. The codes are a report, not state: no
 archive holds them, and a restored world names nothing, its force UNKNOWN, until its next tick.

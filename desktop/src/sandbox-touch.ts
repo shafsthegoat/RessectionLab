@@ -1,7 +1,7 @@
 // What a hand's tool touches, as the hand card and the tag beside the tip say it, from the engine's own tick (POSE
 // revision 4, docs/episode-stream-contract.md). Nothing is asked of the engine afterwards and nothing is kept: a name is
 // said while the tick names it. A stream without the fields is worded from the late contact query instead (sandbox.ts).
-import {cardDepthText,namesStop,newtons,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
+import {cardDepthText,forceWords,namesStop,newtons,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
 import type {DepthCue} from './sandbox';
 import type {StopBody} from './surgical-state-stream';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
@@ -63,14 +63,14 @@ export function touchOf(h: TouchFields | undefined, layers: ReadonlyArray<Layer>
 export function touchText(h: {softReactionN?: number; stopForceN?: number}, touch: Touch, resting = false): string {
   const force = touch.forceN;
   const stop = !resting && (force === null ? namesStop(h) : force !== undefined && force >= PLACED_LOAD_THRESHOLD_N);
-  const said = force === undefined ? null : force === null ? 'force unknown' : force < PLACED_LOAD_THRESHOLD_N ? 'no load' : newtons(force) + (touch.together ? ' together' : '');
+  const said = force === undefined ? null : force === null ? 'force unknown' : force === 0 ? 'no load' : forceWords(force) + (touch.together ? ' together' : '');
   return [`${stop ? 'stopped on' : 'touching'} ${touch.on}`, said, vesselText(touch, stop)].filter(Boolean).join(' · ');
 }
 /** A vessel that is pressed on: no injury by a blunt load is modelled and no published limit is known, so the sentence that names it
- * under load says its tolerance is UNKNOWN. Loaded: the stiff things' force carries a load, or the hand stands stopped on them; with
+ * under load says its tolerance is UNKNOWN. Loaded: the stiff things' force is above zero, or the hand stands stopped on them; with
  * several things named the force is not divided, so the vessel may bear none of it. A force the engine does not resolve may be a load. */
 function vesselText({vessels, forceN, together}: Touch, stop: boolean): string | null {
-  if (!vessels || typeof forceN === 'number' && forceN < PLACED_LOAD_THRESHOLD_N) return null;
+  if (!vessels || forceN === 0) return null;
   if (!stop && typeof forceN !== 'number') return `${vessels} tolerance UNKNOWN`;
   return `${vessels} ${together ? 'may be loaded' : 'loaded'} · tolerance UNKNOWN`;
 }
