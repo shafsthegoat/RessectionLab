@@ -2493,14 +2493,37 @@ async function sandboxSession(ctx) {
         }
         await mark('lowered');
         await waitClear(); await holdKey('KeyG', 100); await mark('release');
-        await move('KeyS', 6);
+        if (bothHands) {
+          // As after the first release: the card no longer says that it holds, a pause, the opening set on the card, and only then a key.
+          await wait(async () => !(await tip()).held, 'the left card no longer says that it holds', 4000);
+          await sleep(1200); await ctx.number('Jaw opening · mm', lump[4] - .5); await press(SESSION_TOOLS.tumor_forceps); await sleep(300);
+          await move('KeyS', 8); await mark('lifted-clear'); await sleep(2000);
+        } else await move('KeyS', 6);
       } else {
         for (let i = 0; i < 4; i++) { await move('ArrowRight', recover ? 8.25 : 10); await holds(); }
         await mark('across');
         await holdKey('KeyG', 100); await mark('release');
       }
       await sleep(process.argv.includes('--revisit') ? 5500 : 3500); await mark('rest');
-      if (bothHands) { record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.'); return; }
+      if (bothHands) {
+        // Back to the cavity: the suction, already in the right hand, once across it at a place pointed at in the drawn view.
+        await waitClear(); await clearHand('left'); await pan(-panned); await mark('return');
+        cam = await camera(); await takeHand('right'); working = 'right';
+        point = await visiblePixel(pixelOf(cam, centre), 'revisit', true, 16);
+        centre = await surfaceAt(point.x, point.y);   // before any tool comes back
+        if (!centre) throw Error('No visible surface in the cavity');
+        await waitClear();
+        const back = await bringAt('right', point, 30000);
+        await mark('revisit-bring');
+        report.revisit = {brought: back.ok, stopped: back.stopped ?? null};
+        if (back.ok) try { await aim(-1.5, 0, -1); await power(true); await aim(1.5, 0, -1); }
+        catch (error) { if (!/^(Card|Drawn tip)/.test(error.message)) throw error; report.revisit.stopped = error.message + ' | ' + await words(); }
+        finally { await power(false); }
+        await mark('revisit-suction');
+        await waitClear(); await clearHand('right'); await sleep(3000); await mark('revisit-end');
+        record('x', false, 'Development attempt only. Check separation, transport and rest by replay and film.');
+        return;
+      }
       await clearHand(working);
       if (panned) { await sleep(1000); await pan(-panned); } else await zoom(recover ? -framing : -12);
       await mark('return');
