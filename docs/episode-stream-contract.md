@@ -184,6 +184,9 @@ or `NO_POSE_CHANGE` without it). A missing previous frame supplies no such evide
 Since A11, travel under 1 µm (the desktop meter's smallest drawn translation) counts as an
 unchanged pose. Its row keeps the measured `movedMm` and gains the same reason. The desktop
 meter counts a move as a tool effect only above the same 1 µm.
+Rotation is measured the same way: a change of orientation at or under the meter's smallest drawn
+turn (1 − |q·q′| ≤ 1e-9, about 0.005°), such as the last digits a held tool's solve rewrites, is
+not reported as `rotated`.
 For stationary suction the native fluid result `NO_LIQUID_AT_MOUTH` or `NO_LIQUID_ASPIRATED`
 also explains an apply when contact moved the hand passively. This requires an apply-only goal
 and no liquid or material effect. A moving goal retains its own travel evidence.

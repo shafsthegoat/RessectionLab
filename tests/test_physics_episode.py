@@ -1486,6 +1486,9 @@ def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
     assert report(frame)['noEffectReason'] == 'CONTACT_NO_TRAVEL'
     rotation = report({'hands': [dict(hand, quaternion=[1., 0., 0., 0.])]})
     assert rotation['rotated'] and 'noEffectReason' not in rotation
+    # A hold the solver recomputes differs in the last digits only: nothing turned that could be drawn.
+    held = report({'hands': [dict(hand, quaternion=[Q[0] + 1.6e-8, *Q[1:]])]})
+    assert 'rotated' not in held and held['noEffectReason'] == 'CONTACT_NO_TRAVEL'
     outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
     assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'
 

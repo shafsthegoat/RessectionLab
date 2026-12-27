@@ -1127,6 +1127,7 @@ class _Publication:
     """The publisher thread's state: what it has sent, its acknowledgements and the terminal figures."""
 
     DRAWN_TRAVEL_MM = 1e-3   # the desktop meter's smallest drawn translation (surgical-episode.ts `translated`)
+    DRAWN_TURN = 1e-9        # and its smallest drawn rotation, as 1 - |q.q'| (`rotated`)
 
     def __init__(self, owner, engine, runner, emit, emit_binary, view_pool, state_id, start_actions, rate, scene=None,
                  hands=None):
@@ -1562,7 +1563,7 @@ class _Publication:
             if outcome['operation'] == 'move' and row['movedMm'] < self.DRAWN_TRAVEL_MM and previous and revision is not None:
                 before = next((h for h in previous['hands'] if h['slot'] == hand['slot']), None)
                 if before and before['instrument'] == hand['instrument']:
-                    if before['quaternion'] != hand['quaternion']:
+                    if 1. - abs(sum(a * b for a, b in zip(before['quaternion'], hand['quaternion']))) > self.DRAWN_TURN:
                         row['rotated'] = True
                     elif sum((a - b) ** 2 for a, b in zip(before['position'], hand['position'])) < self.DRAWN_TRAVEL_MM ** 2 and status in ('accepted', 'partial'):
                         row['noEffectReason'] = code or ('CONTACT_NO_TRAVEL' if hand.get('contact') else 'NO_POSE_CHANGE')
