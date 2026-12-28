@@ -16,6 +16,14 @@ double number(const NumericMap& values, const char* key, double fallback) {
     return fallback;
 }
 
+// A rigid chip has no soft modulus. The old fallback happened to equal
+// the hand spring. A firmer hand should not stiffen either seal or bite.
+double interface_stiffness(const InstrumentEntry* entry) {
+    if (entry && number(entry->numbers, "handHoldRevision", 1.) == 2.)
+        return number(entry->numbers, "interfaceStiffnessNPerMm", 2.);
+    return coupling_of(entry).stiffness;
+}
+
 Quat inverse(Quat q) { return {-q.x, -q.y, -q.z, q.w}; }
 Vec3 local(Pose pose, Vec3 p) { return rotate(inverse(unit(pose.quaternion)), p - pose.position); }
 Vec3 global(Pose pose, Vec3 p) { return pose.position + rotate(unit(pose.quaternion), p); }
@@ -663,7 +671,7 @@ void Grasp::press(World& world, int slot, Grip& g, double next) {
         if (both && s.soft > 0.) {
             const double thin = std::min(s.thinned(g.thickness), 1.-1e-6);
             g.stiffness += 4.*block(s, thin)*thin*thin/(s.soft*s.solid*(1.-thin*thin*thin));
-        } else if (both) g.stiffness += coupling_of(scene_.instrument(g.instrument)).stiffness;
+        } else if (both) g.stiffness += interface_stiffness(scene_.instrument(g.instrument));
         for (std::size_t i = 0; i < s.points.size(); ++i) {
             const auto [at, which] = s.points[i];
             pressed[which] = both;
@@ -856,7 +864,7 @@ void Grasp::press_layers(World& world, int slot, Grip& g, double next) {
             const double thin = std::min(slab.thin, 1.-1e-6);
             const auto weight = slab.weight*(std::pow(thin, ALPHA-1.)-std::pow(thin, -.5*ALPHA-1.));
             l.stiffness += slab.weight > 0. ? 4.*weight*thin*thin/(slab.soft*slab.solid*(1.-thin*thin*thin))
-                                            : coupling_of(scene_.instrument(g.instrument)).stiffness;
+                                            : interface_stiffness(scene_.instrument(g.instrument));
             here.insert(slab.owner);
         }
         const double share = std::max(s.force, 1e-15);
@@ -1521,7 +1529,7 @@ bool Grasp::draw_piece(World& world, int slot, double dt) {
             seal.relative = {local(pose, body.pose.position), qmul(inverse(unit(pose.quaternion)), body.pose.quaternion)};
             seal.leak = 1.-area/(M_PI*a*a);
             // As under ``suction``: a compliant layer one bore radius thick.
-            seal.stiffness = coupling_of(entry).stiffness;
+            seal.stiffness = interface_stiffness(entry);
             if (const auto* soft = scene_.soft()) for (const auto& r : soft->regions) {
                 const auto it = std::lower_bound(r.labels.begin(), r.labels.end(), grid.label(seal.points.front().cell));
                 if (it != r.labels.end() && *it == grid.label(seal.points.front().cell)) seal.stiffness = 1e-6*r.youngPa[it-r.labels.begin()]*area/a;

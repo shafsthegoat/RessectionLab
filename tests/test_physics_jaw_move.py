@@ -134,14 +134,18 @@ def test_finger_closure_captures_the_ridge_without_a_jump_or_tear(speed):
     assert not grasp(world)['holding'] and world.hands()[1]['jawOpeningMm'] == pytest.approx(6.)
 
 
-def slit(width, solver, contact_rounds=24):
+def slit(width, solver, contact_rounds=24, *, ridge=False):
     """Half-mm cells, cortex slit 7 mm deep, instrument and region as in the prepared exposure."""
     import numpy as np
     from resectionlab import physics_world
     from test_physics_grasp import native, device, hands, DOWN
     labels = np.zeros((40, 36, 28), np.uint16)
     labels[2:-2, 2:-2, 2:-2] = 7
-    labels[20-width:20+width, :, 12:] = 0
+    if ridge:
+        labels[:20-width, :, 18:] = 0
+        labels[20+width:, :, 18:] = 0
+    else:
+        labels[20-width:20+width, :, 12:] = 0
     affine = np.diag([.5, .5, .5, 1.])
     affine[:3, 3] = [-9.75, -8.75, -12.75]
     material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none',
@@ -158,13 +162,13 @@ def slit(width, solver, contact_rounds=24):
     scene = native.Scene(labels, affine, tissue, [device('tumor_forceps')], material,
                          dict(regions=[region], solverRevision=solver))
     initial = hands(right=('tumor_forceps', [0., 0., 1.], DOWN))
-    initial['right']['parameters'] = {'jawOpeningMm': 0.}
+    initial['right']['parameters'] = {'jawOpeningMm': 6. if ridge else 0.}
     world = native.World(scene, initial, 40.)
     world.soft.set_parameters(dict(workers=2, contactRounds=contact_rounds))
     world.grasp.set_grip_revision(3)
     world.contact.set_parameters(dict(autoRegion=False))
     world.soft.declare('brain', [0., 0., -2.5], [6., 5., 5.])
-    world.set_goal(dict(kind='move', slot='right', pose=dict(position=[0., 0., -4.], quaternion=DOWN),
+    world.set_goal(dict(kind='move', slot='right', pose=dict(position=[0., 0., -2.25 if ridge else -4.], quaternion=DOWN),
                         speedMmPerSecond=10.))
     for _ in range(26):
         world.tick()

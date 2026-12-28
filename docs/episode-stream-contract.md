@@ -1078,7 +1078,30 @@ The summary counts each accepted mailbox command in the warning band (`acceptedB
 `summarize-live-practice.mjs` add those counts across episodes. Either count fails a timed session's input latency
 gate, including when a refused goal has no matching frame. Recordings and untimed checks cannot qualify.
 
-**Native admission revision 3** is opt-in with `RESECTIONLAB_NATIVE_INPUT_ADMISSION=3`. The episode
+### Hand tracking under load
+
+Set `RESECTIONLAB_NATIVE_HAND_HOLD=2` before creating an operative
+scene to record `handHoldRevision=2` and the actual coupling on each instrument, including the
+navigation pointer and optional bone punch. Omission or 1 keeps the original scene. Replay uses
+the recorded scene. No environment setting rewrites an existing instrument.
+
+| Tool class | Tracking stiffness N/mm | Force cap N | Maximum offset mm |
+| --- | --- | --- | --- |
+| Cutting blades with their own 20 N declaration | 56 | 20 | .3571 |
+| Other cutting, powered, grasping, retracting, sensing and placement tools | 56 | 10 by default | .1786 at 10 N |
+
+These are **ASSUMED** simulator settings. A common translational spring models hand tracking.
+In the loaded scalp fixture 8–15 N then needs .14–.27 mm of deflection. Tool-specific force
+caps, rotational coupling, motor power, jaw clamp and stay limits do not change. A rigid chip's
+grip or suction seal still uses the pre-change `interfaceStiffnessNPerMm` (normally 2).
+Spring travel is measured between command and achieved pose. A separately reported grip or line
+reaction need not enter that spring. This is no force or injury calibration.
+See [the loaded-hand checks](../tests/test_physics_hand_hold.py) and
+[admission and replay](../tests/test_physics_episode.py).
+
+### Native admission revision 3
+
+This rule is opt-in with `RESECTIONLAB_NATIVE_INPUT_ADMISSION=3`. The episode
 declares it at start, in its summary and on the recording. It keeps revision 2's native scheduling,
 warning threshold and hysteresis. `RESECTIONLAB_REFERENCE_PATHS=native-input-block-all` selects the
 revision 2 refusals and `native-input-immediate` still selects revision 1.
