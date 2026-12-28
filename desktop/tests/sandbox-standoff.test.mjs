@@ -2,9 +2,11 @@
 // (src/sandbox.ts, src/live-manipulation.ts projectToPane): pure geometry and sequences against a fake engine port.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import {Quaternion,Vector3} from 'three';
 import {approachFor,bringLimits,bringWithApproaches,markPointed,goalNote,bringToStandoff,changeTool,depthCue,latchContact,exteriorPlacement,heldWhat,handKeys,holdingText,orientAlong,placementHops,planBring,plainReason,
-  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint} from '../src/sandbox.ts';
+  refusalSentence,sandboxHotkey,shaftAxis,siteBringPlan,arrivalText,siteOutcome,siteFailure,contactText,restContactNote,contactAskNeeded,toolMoved,forgetWorking,siteQuestion,standoffGap,standoffPose,strokeCard,workingPoint,workingSourceText} from '../src/sandbox.ts';
+import {unassistedWords} from '../src/field-display.ts';
 import {microscopeBasis,projectToPane} from '../src/live-manipulation.ts';
 
 const dist=(a,b)=>Math.hypot(...a.map((v,i)=>v-b[i]));
@@ -482,6 +484,27 @@ test('a pointed Bring answered by a registered site, or stopped by the other ins
   assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);
 });
 
+test('a stopped Bring reports the contact the pose names without guessing the other hand was in the way',async()=>{
+  const stop=async contactName=>{
+    const e=engine({start:{inserted:true,position:[3,-2,5]},mate:{inserted:true,holding:true},
+      results:{move:()=>({ok:false,status:'partial',reason:'CONTACT_FORCE_LIMIT'})}});
+    e.port.contactName=contactName;
+    const result=await bringWithApproaches(e.port,'left',[plan0],()=>{},e.port.other);
+    assert.equal(result.ok,false);
+    assert.deepEqual(e.calls.map(c=>c.kind),['move'],'the pointed hand stays at contact');
+    assert.match(result.message,/13 mm short of the working point/);
+    return result.message;
+  };
+  for(const met of ['assumed folded dura at the tip and against the shaft','right instrument at the tip','a loose piece']){
+    const message=await stop(async()=>met);
+    assert.ok(message.includes(met),message);
+    assert.doesNotMatch(message,/may be what it met|move the right instrument away/);
+  }
+  for(const ask of [undefined,async()=>null,async()=>{throw new Error('lost pose');}]){
+    assert.match(await stop(ask),/stopped against something in its way/);
+  }
+});
+
 test('a Bring move ends at the first contact the engine reports: short of the stand-off the tissue has moved, at it the way is done',async()=>{
   const stand=plan0.standoff.position;
   const stoppedAt=(e,mm)=>()=>{e.state.position=[stand[0],stand[1],stand[2]+mm];return {ok:false,status:'cancelled',reason:'FIRST_CONTACT'};};
@@ -598,4 +621,63 @@ test('a registered site beside the pointed place is not called the working point
   // Within a grid cell of the pointed place it is the working point, and a pointed surface is the place itself whatever it was snapped by.
   assert.equal(arrivalText('registered-site',4,undefined,undefined,undefined,undefined,1),'Last Bring: at the working point · registered cortex site · 4 mm clear');
   assert.equal(siteOutcome('right',{...reply,surface:'Cerebral cortex'},null,true).plan.offsetMm,undefined);
+});
+
+test('unassisted, no Bring sentence names a parenchymal label or a vessel that is only estimated; assisted, they stay',()=>{
+  // The label table the scene is built from: [name, material, display kind, , role].
+  const table=readFileSync(new URL('../../src/resectionlab/surgical_host_rehearsal.py',import.meta.url),'utf8');
+  const rows=[...table.matchAll(/^    \('([^']+)', '([^']+)', '([^']+)', '#[0-9a-f]{6}', '([^']+)', /gm)].map(([,name,kind,displayKind,role])=>({name,kind,displayKind,role}));
+  const hidden=rows.filter(row=>unassistedWords(rows)(row.name)!==row.name);
+  assert.ok(hidden.length>=7&&hidden.some(row=>row.kind==='tumor')&&hidden.some(row=>row.role==='cortex')&&hidden.every(row=>row.kind!=='vessel'),JSON.stringify(hidden));
+  const spaced=word=>word.replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase();
+  const names=new Set(hidden.flatMap(row=>[row.name.toLowerCase(),spaced(row.role),spaced(row.displayKind)]).filter(word=>word!=='tissue'));   // `tissue` alone names no region
+  const leaks=text=>[...names].filter(name=>text.toLowerCase().includes(name)).concat(/vessel|voxel|registered|prepared|planned/i.exec(text)?.[0]??[]);
+  const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],distanceFromPointMm:.4,veinEstimateVoxels:45};
+  const plan=siteOutcome('right',site,null,true,false).plan;
+  const say=(source,labels,offsetMm,yielding)=>arrivalText(source,4,45,undefined,yielding,undefined,offsetMm,labels);
+  for(const source of Object.keys(workingSourceText))for(const offsetMm of [undefined,.4,3.9])for(const yielding of [undefined,['brain']]){
+    const text=say(source,false,offsetMm,yielding);
+    assert.deepEqual(leaks(text),[],text);
+    assert.doesNotMatch(text,/undefined| ·  |· ·/);
+  }
+  assert.equal(say(plan.source,false,plan.offsetMm),'Last Bring: at the working point · surface near the pointer · 4 mm clear');
+  assert.equal(say(plan.source,false),'Last Bring: at the working point · surface nearby · 4 mm clear','without a pointer it claims none');
+  assert.equal(say(plan.source,false,3.9),'Brought to a surface 3.9 mm from the place pointed at · steer to it by hand');
+  assert.equal(arrivalText('pointer',4,45,'Scalp skin',undefined,undefined,undefined,false),'Last Bring: at the working point · pointed surface (Scalp skin) · 4 mm clear');
+  assert.equal(say('registered-site',true),'Last Bring: at the working point · registered cortex site · 4 mm clear · vessel estimated on the way to it (45 voxels)');
+  // A world that is not ready answers with the reason of the registered-site search, which names what lies under the dura.
+  for(const code of ['NO_REGISTERED_PIA','CORTEX_NOT_EXPOSED','NO_SITE_NEAR']){
+    const refusal=labels=>siteOutcome('right',{status:'refused',code,reason:'the dura is closed: the cortex is not exposed'},null,true,labels).refused;
+    assert.deepEqual(leaks(refusal(false)),[],refusal(false));
+    assert.match(refusal(true),/\(the dura is closed: the cortex is not exposed\)/);
+  }
+  // A blocked way: the engine names every blocker of the scene, in view or not. Unassisted says how near the best way gets and names none of them.
+  const all=rows.map(row=>row.name);
+  const reason=`no clear approach for the suction to ${all[0]} within 60 degrees of its surface normal; straight in, ${all.at(-1)} would stop it 12 mm short of the stand-off; in the way: ${all.join(', ')}`;
+  for(const code of ['SURFACE_BLOCKED','NO_CLEAR_APPROACH','NO_FACING_WAY','NO_SURFACE','OWN_INSTRUMENT','A_CODE_OF_LATER']){
+    const refusal=labels=>siteOutcome('right',{status:'refused',code,reason,straightStopMm:12.4},null,true,labels).refused,plain=refusal(false);
+    assert.deepEqual(all.filter(name=>plain.toLowerCase().includes(name.toLowerCase())),[],plain);
+    assert.deepEqual(leaks(plain),[],plain);
+    assert.ok(refusal(true).includes(reason),'assisted keeps the engine sentence');
+  }
+  const blocked=more=>siteOutcome('right',{status:'refused',code:'SURFACE_BLOCKED',reason,...more},null,true,false).refused.split('. ')[0];
+  assert.equal(blocked({straightStopMm:12.4}),'There is no clear way to the working point: something is in the way; straight in, the tool would stop 12 mm short of the stand-off');
+  assert.equal(blocked({straightStopMm:0}),'There is no clear way to the working point: something is in the way; straight in, the tool would stop just short of the stand-off');
+  assert.equal(blocked({}),'There is no clear way to the working point: something is in the way');
+  // Another instrument is the operator's own doing: it is named, and said to be all that is in the way only where it is.
+  const name='left instrument (brain retractor)';
+  assert.match(blocked({instrumentInTheWay:{name,everyWay:true}}),/: the left instrument \(brain retractor\) is in the way$/);
+  assert.match(blocked({instrumentInTheWay:{name,everyWay:false}}),/: something is in the way, in some directions the left instrument \(brain retractor\)$/);
+});
+
+test('a Bring reports a blocked opening direction even if it reached the same point another way',()=>{
+  for (const followed of [true,false]) {
+    const bore={followed,offsetMm:1.87};
+    const site={status:'site',surface:'Bone',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],bore};
+    const {plan}=siteOutcome('left',site,null,true);
+    assert.deepEqual(plan.point,[1,2,3]);
+    const message=arrivalText(plan.source,4,undefined,plan.surface,undefined,undefined,undefined,true,plan.bore);
+    assert.match(message,followed?/parallel to the opening/:/opening direction blocked/);
+    assert.match(message,/point 1.9 mm off centre/);
+  }
 });

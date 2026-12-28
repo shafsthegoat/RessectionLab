@@ -315,6 +315,7 @@ py::dict hand_dict(const HandView& v) {
         d["goal"] = py::none();
     }
     d["holding"] = v.holding.empty() ? py::object(py::none()) : py::object(py::str(v.holding));
+    if (v.gripContents) d["gripContents"] = v.gripContents;
     d["heldMaterial"] = v.heldMaterial; d["heldBody"] = v.heldBody; d["placedId"] = v.placedId;
     d["reactionN"] = std::vector<double>{v.reaction.x, v.reaction.y, v.reaction.z};
     d["gripReason"] = v.gripReason;
@@ -332,6 +333,16 @@ py::dict hand_dict(const HandView& v) {
     d["tissueReactionN"] = v.tissueReaction;
     d["softReactionN"] = v.softReaction;
     d["stopForceN"] = v.stopForce;
+    if (v.softLoad > 0.) d["softContactN"] = v.softLoad;
+    if (v.footLoad > 0.) d["footLoadN"] = v.footLoad;
+    if (v.underMm > 0.) d["underEdgeMm"] = v.underMm;
+    if (v.footAgainst) d["footAgainstBone"] = true;
+    if (v.tableAngle >= 0.) d["tableAngleDeg"] = v.tableAngle;
+    if (v.overloadCount) {
+        d["overloadCount"] = v.overloadCount;
+        d["overloadTool"] = v.overloadTool;
+        d["overloadBody"] = int(v.overloadBody);
+    }
     d["stiffForceN"] = v.stiffForce;
     d["stopBodies"] = py::make_tuple(int(v.stop[0]), int(v.stop[1]), int(v.stop[2]), int(v.stop[3]));
     d["removedSubSamples"] = v.removedSubSamples;
@@ -339,6 +350,8 @@ py::dict hand_dict(const HandView& v) {
     d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));
     d["cutReason"] = v.cutReason.empty() ? py::object(py::none()) : py::object(py::str(v.cutReason));
     d["cutEdgeMm"] = v.cutEdgeMm;
+    d["thrustN"] = v.thrustN;
+    d["feedMmPerSecond"] = v.feedMmPerSecond;
     return d;
 }
 
@@ -1276,6 +1289,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                 const auto& p = a.parameters();
                 py::dict d;
                 d["farSamples"] = p.farSamples; d["farMm"] = p.farMm; d["debrisSamples"] = p.debrisSamples; d["supportRevision"] = p.supportRevision;
+                if (p.supportRevision == 6) {
+                    d["vesselLabels"] = p.vesselLabels;
+                    d["tiedLabels"] = p.tiedLabels;
+                }
                 d["separationRevision"] = p.separationRevision;
                 d["friction"] = p.friction;
                 return d;
@@ -1288,6 +1305,8 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     else if (key == "farMm") p.farMm = item.second.cast<double>();
                     else if (key == "debrisSamples") p.debrisSamples = item.second.cast<std::int64_t>();
                     else if (key == "supportRevision") p.supportRevision = item.second.cast<std::uint32_t>();
+                    else if (key == "vesselLabels") p.vesselLabels = item.second.cast<std::vector<std::uint16_t>>();
+                    else if (key == "tiedLabels") p.tiedLabels = item.second.cast<std::vector<std::uint16_t>>();
                     else if (key == "separationRevision") p.separationRevision = item.second.cast<std::uint32_t>();
                     else if (key == "friction") p.friction = item.second.cast<double>();
                     else throw py::value_error("PHYSICS_ATTACH_INVALID: unknown parameter " + key);

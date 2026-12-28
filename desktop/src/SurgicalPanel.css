@@ -191,10 +191,11 @@
 .sandbox-fault{display:grid;gap:5px;padding:6px 8px;border-left:3px solid #d98b86;background:#3a2626;color:#f3d6d3}
 .sandbox-fault p{margin:0;overflow-wrap:anywhere}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
-/* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
-.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:clamp(174px,calc(100vh - 546px),324px)}
+/* Reserve the ordinary pair of cards. A loaded hand needs its full reading even when
+   the other hand is selected. The panel's single scrollbar still serves the tray. */
+.sandbox-hands{display:flex;flex-direction:column;gap:4px;min-height:clamp(212px,calc(100vh - 546px),324px)}
 .sandbox-hands>*{flex:none}
-.sandbox-hands>.sandbox-hand{flex:1 1 0;min-height:0;overflow-y:auto;scrollbar-width:thin;align-content:start}
+.sandbox-hands>.sandbox-hand{flex:1 0 auto;align-content:start}
 @media(max-width:1130px){
   .sandbox-hands>.sandbox-hand.is-selected{flex-grow:1.35}
   .sandbox-hand .sandbox-hand-actions{gap:2px}

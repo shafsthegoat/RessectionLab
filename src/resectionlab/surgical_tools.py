@@ -90,7 +90,13 @@ NAVIGATION_POINTER = _tool('Navigation pointer', 'Navigation', 'probe', [], 'nav
 
 
 def navigation_pointer_parameters(params, revision=1):
-    """Operative geometry of the pointer: the existing slender probe profile."""
+    """Original operative alias. A native scene may select a dedicated ball in physics_world."""
     return {**params, 'radiusMm': NAVIGATION_POINTER['radiusMm'],
             'operativeToolProfileV1': operative_profile('cortical_probe', revision),
             **({'operativeToolAssemblyRevision': 2} if revision in (2, 3) else {})}
+
+
+# Native-only. Do not append to the frozen operative catalogue or to a
+# previously recorded scene. Width and opening in mm per Aesculap FK948B.
+BONE_PUNCH = dict(_tool('Kerrison punch', 'Bone', 'punch', ['bone'], 'punch', .5),
+                  id='bone_punch', shaftRadiusMm=.85, workingLengthMm=140.)

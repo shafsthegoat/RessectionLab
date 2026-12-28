@@ -219,12 +219,26 @@ def _instrument_input(engine, name, tool):
             entry['stayTransferRevision'] = 2.
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
+            plane = os.environ.get('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1')
+            if plane not in ('1', '2'):
+                raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE must be 1 or 2')
+            if plane == '2':
+                if os.environ.get('RESECTIONLAB_NATIVE_PEEL') not in ('2', '3'):
+                    raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE=2 needs PEEL=2 or 3')
+                entry.update(bondReleaseRevision=2, bondReleaseClass=1 + INTERFACE_CLASSES.index('dura'))
         if tool['effect'] in ('probe', 'navigate'):
             entry['readoutRadiusMm'] = params['radiusMm']
             entry['mappingReadout'] = float(tool['effect'] == 'probe')
             # Sensing electrodes are not powered coagulators.
             entry['electrodePowerW'] = 0.
         index = params['operativeToolProfileV1']
+        if name == 'navigation_pointer' and os.environ.get('RESECTIONLAB_NATIVE_POINTER') == '2':
+            # The native scene freezes both the revision and the actual
+            # assembly. Loading a recorded scene never consults the switch.
+            from .surgical_tool_profiles import PROFILE_INDEX, NAVIGATION_BALL_RADIUS_MM
+            index = PROFILE_INDEX[name]
+            entry.update(pointerGeometryRevision=2, radiusMm=NAVIGATION_BALL_RADIUS_MM,
+                         readoutRadiusMm=NAVIGATION_BALL_RADIUS_MM)
         shape = tool_shape_input(index, params.get('operativeToolAssemblyRevision', 1), params['jawOpeningMm'])
         if index == flat.profile_index():
             shape['flatTube'] = dict(start=(0., 0., -flat.exact_length(engine)), end=(0., 0., 0.),
@@ -270,21 +284,33 @@ def _instrument_input(engine, name, tool):
                 shape['flatTube'] = dict(start=burr['a0'], end=burr['b0'], outerRadius=r,
                                          innerRadius=.1, openBore=False)
                 entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2, burrFaceRevision=2)
+        shoe = os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD', '1')
+        if shoe not in ('1', '2'):
+            raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD must be 1 or 2')
+        if shoe == '2' and os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') != '2':
+            raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD=2 needs ROUTER_SHOE=2')
         if os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
             flute = next((p for p in shape['parts'] if p['form'] == 'side-cutter'), None)
             if flute:
                 # Assumed dimensions in mm. The closed cylinder replaces only the working
                 # capsule for contact. The blunt shoe is tangent to its distal face and
-                # its nose is flush with the leading edge. The post trails along +X.
+                # its original nose is flush with the leading edge. The post trails along +X.
                 entry.update(rotaryRevision=3, rotaryUnloadRevision=2, routerShoeRevision=2)
                 shape['flatTube'] = dict(start=flute['a0'], end=flute['b0'], outerRadius=flute['radius'],
                                          innerRadius=.1, openBore=False)
-                r, x = .27, 1.15
+                r, x, lead = .27, 1.15, 0.
+                if shoe == '2':
+                    # Rotatable duraguard US4071030A describes forward projection.
+                    # No scale. Dimension assumed as one sample of the 1 mm fixture.
+                    lead = .25
+                    entry.update(shoeLeadRevision=2, assumedShoeLeadMm=lead, assumedShoeThicknessMm=2. * r)
                 for part in shape['parts']:
                     if part['form'] == 'guard-post':
                         part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
                     elif part['form'] == 'guard-foot':
-                        part.update(a0=(x, 0., r), b0=(r - flute['radius'], 0., r), radius=r)
+                        part.update(a0=(x, 0., r), b0=(r - flute['radius'] - lead, 0., r), radius=r)
+        if entry.get('rotaryRevision') == 3 and os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE') == '2':
+            entry['rotaryPunctureRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
             blade = revision_of('BLADE')
@@ -306,6 +332,20 @@ def _instrument_input(engine, name, tool):
                 raise ValueError('RESECTIONLAB_NATIVE_CLOSING_EDGE must be 1, 2 or 3')
             if closing != '1':
                 entry['closingEdgeRevision'] = int(closing)
+    return entry
+
+
+def bone_punch_input():
+    # Assumed capacity. The catalogue opening is the unloaded travel,
+    # not a strength rating or a measured maximum bone thickness.
+    from .surgical_tools import BONE_PUNCH
+    from .surgical_tool_profiles import bone_punch_assembly
+    entry = dict(BONE_PUNCH, toolShape=bone_punch_assembly(), biteRevision=1,
+                 biteThicknessMm=1.5, biteForceN=80., biteShearRatio=.4)
+    if os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD') == '2':
+        entry.update(punchDimensionsRevision=2, fk948bCatalogueWidthMm=1., fk948bCatalogueOpeningMm=8.,
+                     assumedFootThicknessMm=1., assumedFootReachMm=1.35, assumedPostRadiusMm=.35,
+                     assumedRamAxisOffsetMm=.85, otherDimensionsAssumed=1)
     return entry
 
 
@@ -333,6 +373,8 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
         engine = copy.copy(engine)   # the caller's engine keeps its own tray
         engine.tools = table
     instruments = [_instrument_input(engine, name, tool) for name, tool in table.items()]
+    if getattr(engine, '_operative', False) and os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH') == '1':
+        instruments.append(bone_punch_input())
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
     from .surgical_position import describe_position
@@ -776,14 +818,30 @@ SLIDING_MATERIALS = ('bone', 'dura')
 # fit to cycle-three elastic averages. W = 2 mu/alpha² (sum lambda_bar^alpha - 3).
 # Units here are kPa. No SD of the simultaneous parameters was reported.
 OGDEN_1 = {'C': (1.43, -19.), 'CR': (.66, -24.3), 'BG': (.70, -18.7), 'CC': (.35, -25.3)}
+# Elastic cycle-average variant. Only CR is calibrated (bonded A1a, 1 mm).
+# The existing native Ogden kernel already supports an empty memory vector.
+OGDEN_ELASTIC = 'ogden-elastic-1'
+ELASTIC_NU = .49
+ELASTIC_CR_SCALE = .7192866084977152
 BRAIN_LAW_ENV = 'RESECTIONLAB_NATIVE_BRAIN_LAW'
 CONTACT_ENV = 'RESECTIONLAB_NATIVE_CONTACT'
 SOFT_SOLVER_ENV = 'RESECTIONLAB_NATIVE_SOFT_SOLVER'   # S8: '2' declares the soft family's solver revision 2
 
 
-def ogden_brain(region, labels):
+def ogden_parameters(site, brain_law):
+    mu, alpha = OGDEN_1[site]
+    if brain_law == OGDEN_ELASTIC:
+        return (mu * ELASTIC_CR_SCALE if site == 'CR' else mu), alpha
+    if brain_law != 'ogden-1':
+        raise ValueError('unknown Ogden brain law')
+    return mu, alpha
+
+
+def ogden_brain(region, labels, *, brain_law='ogden-1'):
     """Return an opt-in scene input. Only exact anatomical names override the existing grey/white classification."""
     from .surgical_tissue_mechanics_v4 import tissue_class
+    if brain_law == OGDEN_ELASTIC:
+        region = dict(region, poissonRatio=ELASTIC_NU, prony=[])
     by_id = {row['id']: row for row in labels}
     young, alpha, evidence = [], [], []
     for label in region['labels']:
@@ -793,7 +851,7 @@ def ogden_brain(region, labels):
         sites = {'cerebral cortex': 'C', 'cortex': 'C', 'corona radiata': 'CR',
                  'basal ganglia': 'BG', 'corpus callosum': 'CC'}
         site = sites.get(name, 'CR' if cls == 'white' else 'C') if cls != 'tumour' else 'C'
-        mu, exponent = OGDEN_1[site]
+        mu, exponent = ogden_parameters(site, brain_law)
         if cls == 'tumour':
             mu *= 1038. / 866.  # assumed transfer of the v4 indentation modulus ratio
         young.append(2000. * (1. + region['poissonRatio']) * mu)
@@ -805,6 +863,12 @@ def ogden_brain(region, labels):
     provenance = {'materialLaw': 'ogden-1', 'parameters': evidence,
                   'source': 'Budday Acta Biomater 2017 Table 7 simultaneous fit, verified-from-source',
                   'prony': 'assumed-research, retained from scene', 'baseProvenance': region.get('provenanceJson')}
+    if brain_law == OGDEN_ELASTIC:
+        # The scene digest binds this declaration as well as the actual native
+        # constants. Keep ogden-1 provenance byte-for-byte on its own path.
+        provenance.update(brainLaw=brain_law, crScale=ELASTIC_CR_SCALE,
+                          source='Budday 2017 Table 7 simultaneous, CR scale and common nu calibrated on A1a only',
+                          poissonRatio=ELASTIC_NU, prony='none, third-cycle elastic mean only')
     return dict(region, materialLaw='ogden-1', youngPa=young, ogdenAlpha=alpha,
                 provenanceJson=json.dumps(provenance, sort_keys=True))
 
@@ -849,10 +913,10 @@ def soft_input(engine):
                 'immersionDensityKgPerM3': CSF_DENSITY[0],
                 'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
     material_law = os.environ.get(BRAIN_LAW_ENV, 'linear-corotational')
-    if material_law not in ('linear-corotational', 'ogden-1'):
-        raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational or ogden-1')
-    if regions and material_law == 'ogden-1':
-        regions[0] = ogden_brain(regions[0], scene.regions)
+    if material_law not in ('linear-corotational', 'ogden-1', OGDEN_ELASTIC):
+        raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational, ogden-1 or {OGDEN_ELASTIC}')
+    if regions and material_law != 'linear-corotational':
+        regions[0] = ogden_brain(regions[0], scene.regions, brain_law=material_law)
     out = {'regions': regions + layer_regions(engine, set(soft))}
     contact = os.environ.get(CONTACT_ENV, '1')
     if contact not in ('1', '4'):
@@ -860,8 +924,8 @@ def soft_input(engine):
     if contact == '4':
         out['contactRevision'] = 4
     solver = os.environ.get(SOFT_SOLVER_ENV, '1')
-    if solver not in ('1', '2', '3', '4'):
-        raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2, 3 or 4')
+    if solver not in ('1', '2', '3', '4', '5', '6'):
+        raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2, 3, 4, 5 or 6')
     if solver != '1':   # absent for revision 1, so earlier scenes keep their digest
         out['solverRevision'] = int(solver)
     if revision_of('SCALP_LAW') >= 2:
@@ -949,13 +1013,22 @@ def layer_regions(engine, brain=()):
                     **({'viscositySeconds': SCALP_LAW_3_VISCOSITY_S[0]} if law2 and revision_of('SCALP_LAW') == 3 else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
-        if peel not in ('1', '2'):
-            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1 or 2')
-        if bone and peel == '2':
+        if peel not in ('1', '2', '3'):
+            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1, 2 or 3')
+        if bone and peel in ('2', '3'):
             energy, provenance['peelEnergyNPerMm'] = (
                 AREOLAR_PEEL_N_PER_MM if tied != bone else INTERFACE_ENERGY_N_PER_MM[name, 'bone'])
             provenance['peelStiffnessNPerMm3'] = ASSUMED + ': linear spring, 1 mm separation at failure'
-            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=2. * energy,
+            stiffness = 2. * energy
+            if peel == '3' and name == 'dura':
+                # Parameter revision of the same cohesive spring. The native scene
+                # archives both its numeric stiffness and this provenance.
+                opening = .125
+                stiffness = 2. * energy / opening ** 2
+                provenance.update(peelOpeningRevision=3, peelOpeningMm=opening,
+                                  peelStiffnessNPerMm3=ASSUMED + ': RMS failure opening of half a 0.25 mm sample. '
+                                  'PMID 484154 reports adhesion force per width, no critical stretch.')
+            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=stiffness,
                            provenanceJson=json.dumps(provenance, sort_keys=True))
     return out
 

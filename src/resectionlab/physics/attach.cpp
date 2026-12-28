@@ -41,6 +41,28 @@ inline Step step(int sub, int axis, int dir) {
     return {dir, sub - a * stride + (dir > 0 ? 0 : 3) * stride};
 }
 
+bool includes_label(const std::vector<std::uint16_t>& labels, std::uint16_t label) {
+    return std::binary_search(labels.begin(), labels.end(), label);
+}
+
+// Only the vessel side can ask for support. In particular, no chain of
+// reciprocal declarations may turn two loose pieces into a foundation.
+bool valid_ties(const AttachParameters& p, const Scene& scene) {
+    const auto valid = [&](const std::vector<std::uint16_t>& labels, bool vessel) {
+        std::uint16_t previous = 0;
+        for (auto label : labels) {
+            if (label <= previous || p.supportRevision != 6) return false;
+            previous = label;
+            const auto& table = scene.label_table();
+            if (std::none_of(table.begin(), table.end(), [&](const auto& e) {
+                return e.label == label && (e.material == "vessel") == vessel;
+            })) return false;
+        }
+        return true;
+    };
+    return valid(p.vesselLabels, true) && valid(p.tiedLabels, false);
+}
+
 }  // namespace
 
 Attach::Attach(World& world) : scene_(world.scene_ptr()), grid_(world.find<MaterialGrid>()) {
@@ -71,12 +93,19 @@ Attach::Attach(World& world) : scene_(world.scene_ptr()), grid_(world.find<Mater
 
 void Attach::set_parameters(const AttachParameters& p) {
     if (p.farSamples < 1 || !(p.farMm > 0.) || p.debrisSamples < 0 || !(p.friction >= 0.) || !std::isfinite(p.friction) ||
-        (p.supportRevision < 1 || p.supportRevision > 4) || p.separationRevision < 1 || p.separationRevision > 4 ||
-        (p.separationRevision > 1 && revision_ < 4))
+        (p.supportRevision < 1 || p.supportRevision > 6) || !valid_ties(p, *scene_) || p.separationRevision < 1 || p.separationRevision > 4 ||
+        (revision_ < 4 && (p.separationRevision > 1 || p.supportRevision >= 5)))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: parameters");
     if (p.separationRevision != params_.separationRevision &&
         (!crumbs_.empty() || !aspirated_.empty() || (grid_ && (grid_->parted_cells() || grid_->beds()))))
         throw std::invalid_argument("PHYSICS_ATTACH_INVALID: separationRevision cannot change while crumbs, parted faces or beds exist");
+    if (p.vesselLabels != params_.vesselLabels || p.tiedLabels != params_.tiedLabels ||
+        (p.supportRevision >= 5) != (params_.supportRevision >= 5) ||
+        (p.supportRevision >= 5 && (p.farSamples != params_.farSamples || p.farMm != params_.farMm))) {
+        islandsBuilt_ = false;
+        islands_.clear();
+        publishedIslands_.clear();
+    }
     params_ = p;
 }
 
@@ -414,6 +443,12 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
     constexpr std::uint64_t LOW[] = {0xFFFFull, 0x000F000F000F000Full, 0x1111111111111111ull};
     constexpr int UP[] = {48, 12, 3};
     const auto start_mask = [&](std::int64_t c) -> std::uint64_t {
+        // Support 5 excludes an exposure body's bed just as ENTRY does. A loose
+        // body acquired during the run still belonged to the material at start.
+        if (params_.supportRevision >= 5) {
+            const auto owner = grid.owner(c);
+            if (owner && owner < LOOSE_BODY) return 0;
+        }
         if (startEmptied_.count(c)) return 0;
         const auto it = startMasks_.find(c);
         return it != startMasks_.end() ? it->second : grid.rest_mask(c);
@@ -496,10 +531,31 @@ const std::map<std::int64_t, Attach::Island>& Attach::islands(const MaterialGrid
             if (dir > 0 ? (m >> UP[a]) & k & LOW[a] : (k >> UP[a]) & m & LOW[a]) s.held = true;
         }
     });
+    const auto supported = [&](const Sum& s) {
+        return s.held || s.samples > params_.farSamples || norm(s.hi - s.lo) > params_.farMm;
+    };
+    // Look up the root of the specific part across the face, after all bed
+    // components have been classified. A neighbouring loose part does not count.
+    if (!params_.vesselLabels.empty()) each([&](std::int64_t c, std::uint64_t m, std::int64_t r) {
+        if (!includes_label(params_.vesselLabels, grid.label(c)) || supported(sums.at(r))) return;
+        const auto ijk = index_of(c);
+        for (int a = 0; a < 3; ++a) for (int dir : {-1, 1}) {
+            if (ijk[a] + dir < 0 || ijk[a] + dir >= shape[a]) continue;
+            const auto o = c + dir * next[a];
+            if (!masks[o] || !includes_label(params_.tiedLabels, grid.label(o))) continue;
+            for (const auto& [k, y] : parts_of(o)) {
+                if (!(dir > 0 ? (m >> UP[a]) & k & LOW[a] : (k >> UP[a]) & m & LOW[a])) continue;
+                if (supported(sums.at(root(y)))) {
+                    sums.at(r).held = true;
+                    return;
+                }
+            }
+        }
+    });
     std::unordered_map<std::int64_t, std::uint32_t> ids;
     each([&](std::int64_t c, std::uint64_t m, std::int64_t r) {
         const auto& s = sums.at(r);
-        if (s.held || s.samples > params_.farSamples || norm(s.hi - s.lo) > params_.farMm) return;
+        if (supported(s)) return;
         const auto id = ids.try_emplace(r, static_cast<std::uint32_t>(ids.size() + 1)).first->second;
         auto& there = islands_[c];
         if (!there.id) there.id = id;                            // a cell of two islands goes with the first
@@ -537,11 +593,27 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
         return it != supported->end() && ((it->second >> sub) & 1u);
     };
     // SUPPORT REVISION 2 for a rigid (bone) group: no distance rule; the sample limit is half the start component's.
-    const bool connectivity = params_.supportRevision >= 2 && C.group < 0;
+    // A vessel cannot support itself merely by retaining half its original
+    // volume after the bed goes. Keep its boundary and far-field support.
+    const bool vessel = !params_.vesselLabels.empty() && C.group < 0 &&
+                        grid.material_classes().at(grid.material_class(cell0)) == "vessel";
+    const bool connectivity = params_.supportRevision >= 2 && C.group < 0 && !vessel;
     const std::int64_t farLimit = connectivity ? support_limit(grid, cell0) : params_.farSamples;
     const auto* softIn = scene_->soft();
     const SoftRegionInput* region = C.group >= 0 && softIn ? &softIn->regions[static_cast<std::size_t>(C.group)] : nullptr;
     const Vec3 origin = scene_->to_ras(Vec3{double(grid.index(cell0)[0]), double(grid.index(cell0)[1]), double(grid.index(cell0)[2])});
+    // Both flood implementations call this only across an intact face with a
+    // retained sample on each side. A failed bed flood exhausts that component,
+    // so a second contact need not walk it again. Bed labels cannot be vessels.
+    std::unordered_map<std::int64_t, std::uint64_t> looseBed;
+    const auto held_bed = [&](std::int64_t here, std::int64_t other, int sub) {
+        if (!vessel || restrict || !includes_label(params_.vesselLabels, grid.label(here)) ||
+            !includes_label(params_.tiedLabels, grid.label(other))) return false;
+        if (supported && reached(other, sub)) return true;
+        if ((looseBed[other] >> sub) & 1u) return false;
+        const auto bed = flood(world, grid, other, sub, nullptr, atStart, held, looseBed, supported);
+        return bed.far || bed.tied;
+    };
     if (!restrict && !hashFlood_) {
         // S9: the same flood (the same stack, the same pushes in the same order, the same early stop) with each cell's
         // lookups (static mask, bond group, held samples, seen bits, face neighbours) made once per cell instead of
@@ -608,6 +680,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                         if (!((O->mask >> s.sub) & 1u)) continue;
                         if (O->same < 0) O->same = group(O->cell, grid) == C.group ? 1 : 0;
                         if (!O->same) {
+                            if (!C.tied && held_bed(I->cell, O->cell, s.sub)) C.tied = true;
                             if (region && std::binary_search(region->tiedLabels.begin(), region->tiedLabels.end(), grid.label(O->cell)) &&
                                 !(softFamily && !(atStart && supported) && softFamily->tie_released(C.group, I->cell)))
                                 C.tied = true;
@@ -661,6 +734,7 @@ Attach::Component Attach::flood(World& world, const MaterialGrid& grid, std::int
                     const auto mask = static_mask(other);
                     if (!((mask >> s.sub) & 1u)) continue;
                     if (!same(other)) {
+                        if (!C.tied && held_bed(cell, other, s.sub)) C.tied = true;
                         // A face against a tied label's retained static cell attaches a layer.
                         if (region && std::binary_search(region->tiedLabels.begin(), region->tiedLabels.end(), grid.label(other)) &&
                             !(softFamily && !(atStart && supported) && softFamily->tie_released(C.group, cell)))
@@ -956,6 +1030,11 @@ bool Attach::sweep(World& world) {
                 if (n >= 0) seedCells.insert(n);
             }
     }
+    // A bed edit can take the last contact without splitting the vessel.
+    // Claims and clears by a remote detachment touch every bed cell, so the
+    // next sweep of this same check also visits vessels over the released end.
+    if (!params_.vesselLabels.empty()) for (auto cell : seedCells)
+        if (includes_label(params_.vesselLabels, grid->label(cell))) hung.insert(cell);
     // The local box: the changed cells dilated by two cells.
     std::unordered_set<std::int64_t> local;
     for (auto cell : changed) {
@@ -1137,10 +1216,26 @@ bool Attach::sweep(World& world) {
         if (separates() && grasp) grasp->hand_over(world, d.body, takes);
         ++report_.freed;
     };
+    // A mobile soft component and a deferred hold can lose structural
+    // support without clearing or claiming the cells underneath a vessel.
+    // Add its vessel neighbours to this sweep even if they were never edited.
+    const auto ordinaryEnd = starts.size();
+    const auto wake_vessels = [&](const Component& bed) {
+        if (params_.vesselLabels.empty()) return;
+        for (const auto& [c, bits] : bed.bits) {
+            if (!includes_label(params_.tiedLabels, grid->label(c))) continue;
+            for (int a = 0; a < 3; ++a) for (int dir : {-1, 1}) {
+                const auto other = neighbour(c, a, dir);
+                if (other < 0 || !includes_label(params_.vesselLabels, grid->label(other)) || !hung.insert(other).second) continue;
+                auto mask = static_mask(other);
+                for (; mask; mask &= mask - 1) starts.emplace_back(other, __builtin_ctzll(mask));
+            }
+        }
+    };
     for (std::size_t n = 0; n < starts.size(); ++n) {
-        const auto& [cell, sub] = starts[n];
+        const auto [cell, sub] = starts[n];
         const bool known = n < asked;
-        if (n >= again.size() && perGroup[group(cell, *grid)] < 2) continue;
+        if (n >= again.size() && n < ordinaryEnd && perGroup[group(cell, *grid)] < 2) continue;
         if ((seenGlobal[cell] >> sub) & 1u) continue;
         if (whole) if (const auto it = supported.find(cell); it != supported.end() && ((it->second >> sub) & 1u)) continue;
         // A supported flood stops early, leaving a partly visited component. Its
@@ -1167,8 +1262,18 @@ bool Attach::sweep(World& world) {
             // segmentation fleck inside another tissue, a piece the prepared start had separated) stays anatomy.
             std::unordered_map<std::int64_t, std::uint64_t> seenStart;
             const std::unordered_map<std::int64_t, std::uint64_t> none;
-            const auto before = flood(world, *grid, cell, sub, nullptr, true, held, seenStart, whole ? &none : nullptr);
-            if (!before.far && !before.tied) {
+            const auto looseAtStart = [&] {
+                // A remote bed can already belong to a newly detached body.
+                // The start inventory still has its original contact masks.
+                if (includes_label(params_.vesselLabels, grid->label(cell))) {
+                    const auto& initial = islands(*grid);
+                    const auto it = initial.find(cell);
+                    return it != initial.end() && ((it->second.bits >> sub) & 1u);
+                }
+                const auto before = flood(world, *grid, cell, sub, nullptr, true, held, seenStart, whole ? &none : nullptr);
+                return !before.far && !before.tied;
+            };
+            if (looseAtStart()) {
                 ++report_.preexisting;
                 if (!whole) continue;
                 C.entered = true;                                // START ISLANDS: with its surroundings gone nothing holds it
@@ -1179,6 +1284,7 @@ bool Attach::sweep(World& world) {
         if (soft && C.group >= 0 && C.samples > params_.debrisSamples && soft->resolves(C.group,C.samples)) {
             std::vector<std::int64_t> retained;
             for (const auto& [id,mask] : C.bits) retained.push_back(id);
+            wake_vessels(C);
             soft->retain(C.group,*grid,retained);
             ++report_.freed;
             continue;
@@ -1189,6 +1295,7 @@ bool Attach::sweep(World& world) {
                 return !b.body && (C.bits.count(b.a.cell) || C.bits.count(b.b.cell));
             });
         if (C.holds && !jaws) {
+            wake_vessels(C);
             ++report_.held;
             if (asks) for (const auto& [id, mask] : C.bits) deferred_.push_back(id);
             else deferred_.push_back(C.bits.begin()->first);
@@ -1286,6 +1393,12 @@ void Attach::save_as(Writer& w, std::uint32_t revision) const {
         w.boolean(d.entered);
     }
     if (revision >= 4) w.u32(params_.supportRevision);
+    if (revision >= 4 && params_.supportRevision == 6) {
+        for (const auto* labels : {&params_.vesselLabels, &params_.tiedLabels}) {
+            w.u64(labels->size());
+            for (auto label : *labels) w.u32(label);
+        }
+    }
     if (revision >= 5) {
         w.u32(params_.separationRevision);
         w.u64(crumbs_.size());
@@ -1327,8 +1440,23 @@ void Attach::load(Reader& r, std::uint32_t version) {
         d.entered = version >= 2 ? r.boolean() : false;
     }
     // v4 (O1): the support revision; an archive before it keeps the distance and sample rules (support revision 1).
+    const auto previousSupport = params_.supportRevision;
     params_.supportRevision = version >= 4 ? r.u32() : 1u;
-    if (params_.supportRevision < 1 || params_.supportRevision > 4)
+    if (previousSupport >= 5 || params_.supportRevision >= 5) {
+        islandsBuilt_ = false;
+        islands_.clear();
+        publishedIslands_.clear();
+    }
+    for (auto* labels : {&params_.vesselLabels, &params_.tiedLabels}) {
+        labels->clear();
+        if (params_.supportRevision == 6) for (auto n = r.count(4); n > 0; --n) {
+            const auto label = r.u32();
+            if (label > 65535 || labels->size() >= 65535)
+                throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: vessel tie label");
+            labels->push_back(static_cast<std::uint16_t>(label));
+        }
+    }
+    if (params_.supportRevision < 1 || params_.supportRevision > 6 || !valid_ties(params_, *scene_))
         throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: attach support revision");
     params_.separationRevision = version >= 5 ? r.u32() : 1u;
     if (version >= 5 && (params_.separationRevision < 2 || params_.separationRevision > 4))

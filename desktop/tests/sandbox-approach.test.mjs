@@ -248,3 +248,17 @@ test('a hand in the field keeps its own approach (no search), and one admitted a
   const far=planBring('left',{pointer:[0,0,0],baseline,outward,view,admitted:{...admitted,point:[90,0,0]}});
   assert.ok(far.ok&&far.alternatives.length>0,'far from where it was admitted the search is open again');
 });
+
+test('two live hand cards grow inside the pinned band without hiding a reading or adding a scroll region',()=>{
+  const css=require_('node:fs').readFileSync(new URL('../src/SurgicalPanel.css',import.meta.url),'utf8');
+  const rules=selector=>css.split('}').filter(rule=>rule.split('{').at(-2)?.trim().endsWith(selector)).map(rule=>rule.split('{').at(-1));
+  for(const selector of ['.sandbox-top','.sandbox-hands','.sandbox-hands>.sandbox-hand','.sandbox-hand','.sandbox-tray-scroll']){
+    assert.ok(rules(selector).length,selector);
+    for(const body of rules(selector)){
+      assert.doesNotMatch(body,/(?:^|;)\s*(?:(?:max-)?height|overflow(?:-[xy])?)\s*:\s*(?!auto\b|visible\b)/,selector);
+      assert.doesNotMatch(body,/overflow(?:-[xy])?\s*:\s*auto/,selector);
+    }
+  }
+  assert.match(rules('.sandbox-hands').join(';'),/min-height:\s*clamp\(/,'reserve space at rest');
+  assert.match(rules('.sandbox-hands>.sandbox-hand').join(';'),/flex:\s*1 0 auto/,'reserve each card’s intrinsic content height even when the other hand is selected');
+});

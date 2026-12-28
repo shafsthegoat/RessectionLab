@@ -12,7 +12,7 @@ const last=note=>({kind:'effect',text:note.text,tone:note.tone,...(note.tone==='
 const ended=(now,before=[])=>trouble(card(...before),card(...now));
 const source=readFileSync(new URL('../src/sandbox.ts',import.meta.url),'utf8');
 const codes=[...new Set([...source.matchAll(/\b([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)\b/g)].map(m=>m[1]))];
-const effects=['remove','coagulate','suction','irrigate','retract','grasp','probe','burr','kerf','incise','transect','sheet_cut','dissect','elevate','apply_clip','place_dressing'];
+const effects=['remove','coagulate','suction','irrigate','retract','grasp','probe','burr','kerf','incise','transect','sheet_cut','dissect','elevate','apply_clip','place_dressing','punch'];
 
 test('an inspection after a cut changes nothing (K3, session 244, request 17)',()=>{
   const before=[{kind:'effect',tone:'effect',text:'Removed about 1.8 mm³ of tissue. Last feed · 0.34 N thrust · 0.16 mm/s.'},{kind:'depth',text:'stopped on estimated bone at the tip · 2.1 N · tissue 0.77 N'}];
@@ -49,7 +49,7 @@ test('every removal the card can say is one, once: also with a stop, a feed or a
   for(let i=0;i<6;i++)notes.takeEffect('right',cut,effectNote(cut),30+i,.015625);
   assert.match(ended([last(notes.get('right',40))],[first]),/no power on/);
   for(const [note,why] of [[effectNote(cut),'a removal alone'],[effectNote({...cut,electricalJ:3}),'with heat'],...['remove','incise','transect','sheet_cut','kerf'].map(effect=>[effectNote({status:'applied',operation:'apply',materialChanged:true},{effect}),effect]),
-    [{text:'Cut along 8 mm.',tone:'effect'},'a blade'],[{text:'Removed under 0.1 mm³ of tissue. Then stopped with the guard foot against bone.',tone:'effect'},'with a stop'],[{text:holdEndText('GRIP_TEAR',false),tone:'none'},'a tear']])
+    [effectNote({status:'applied',operation:'apply',removedSubSamples:4},{effect:'punch'}),'a punch'],[{text:'Cut along 8 mm.',tone:'effect'},'a blade'],[{text:'Removed under 0.1 mm³ of tissue. Then stopped with the guard foot against bone.',tone:'effect'},'with a stop'],[{text:holdEndText('GRIP_TEAR',false),tone:'none'},'a tear']])
     assert.match(ended([last(note)])??'',/no power on/,`${why}: ${note.text}`);
 });
 

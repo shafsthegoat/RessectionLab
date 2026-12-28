@@ -86,6 +86,17 @@ bool between_ticks(GoalKind k) { return k == GoalKind::Exchange || k == GoalKind
 bool pose_target(GoalKind k) { return k == GoalKind::Move || k == GoalKind::Steer; }
 bool stroke_kind(GoalKind k) { return k == GoalKind::Hold || k == GoalKind::Grasp; }
 
+// A stationary aperture edit is still an ordinary move, without a powered stroke.
+// Earlier recordings with tray settings on their pose targets keep their no-op.
+static bool jaw_motion(const NumericMap& parameters) {
+    bool edit = false, opening = false;
+    for (const auto& [key, value] : parameters) {
+        if (key == "jawMotionRevision" && value == 1.) edit = true;
+        if (key == "jawOpeningMm") opening = true;
+    }
+    return edit && opening;
+}
+
 bool GoalSpec::steering() const {
     return kind == GoalKind::Move || kind == GoalKind::Steer || kind == GoalKind::Withdraw || stroke();
 }
@@ -337,6 +348,7 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
         return control;
     }
     if (!steered.moved) {
+        if (!ticks && !spec.apply && jaw_motion(spec.parameters)) return control;
         noEffectReason = "TARGET_ALREADY_REACHED";
         finish(GoalStatus::Done);
         return std::nullopt;
@@ -625,7 +637,12 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
             control.parameters.emplace_back("jawOpeningMm", opening);
         }
         Outcome o;
-        if (grasp && h.instrument.empty() && world.find<Rigid>()->version() >= 5) {
+        if (control.operation == "move" && jaw_motion(control.parameters) && shape.maxAperture <= 0.) {
+            o.slot = slot_name(slot);
+            o.operation = control.operation;
+            o.status = "refused";
+            o.reasonCode = "TOOL_HAS_NO_JAWS";
+        } else if (grasp && h.instrument.empty() && world.find<Rigid>()->version() >= 5) {
             o.slot = slot_name(slot);
             o.operation = control.operation;
             o.status = "refused";

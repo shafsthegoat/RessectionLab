@@ -154,6 +154,7 @@ test('the last effect of a hand reads what physically happened, from the engine 
   assert.equal(effectNote(row({electricalJ:.125,materialChanged:true}),{effect:'coagulate'}).text,'Delivered 0.125 J of heat.');
   assert.equal(effectNote(row({movedMm:.00059,noRemovalReason:'NO_ELECTRODE_HEAT_DELIVERED'}),{effect:'coagulate'}).text,
     'Nothing happened: the electrodes delivered no heat.');
+  assert.equal(effectNote(row({status:'refused',noEffectReason:'TOOL_HAS_NO_JAWS',operation:'move'})).text,'Refused: this tool has no jaws.');
   assert.equal(effectNote(row({status:'refused',noEffectReason:'EPISODE_PAUSED',operation:undefined})).text,'Refused: the session is paused.');
   assert.equal(effectNote(row({status:'refused',noEffectReason:'The hand must be withdrawn before an exchange',operation:'exchange'})).tone,'refused');
   assert.equal(effectNote(row({operation:'move',movedMm:.4,contactStop:'Contact limit reached.'})).text,'Stopped at contact.');
@@ -463,8 +464,105 @@ test('a stalled rotary tool reports the part that met bone and never recommends 
     notes.takeEffect('right',effect,note,50,1/64);
     assert.match(notes.get('right',50).text,new RegExp('Removed .*'+part+'.*bone'));
   }
+  for(const [code,part] of [['FOOT','guard foot'],['POST','guard post'],['FLUTE','flute'],['HEAD','burr']]){
+    const note=effectNote({...row,noRemovalReason:code+'_ON_STIFF'},{effect:'kerf'});
+    assert.equal(note.text,'Stopped with the '+part+' against stiff tissue.');
+    assert.equal(note.stop,true);
+  }
   for(const tool of [{effect:'kerf'},{effect:'burr'},{effect:'remove',id:'cranial_drill'}])
     assert.equal(effectNote(row,tool).nothing,'no new chip at the cutting edge');
   assert.match(effectNote(row,{effect:'incise'}).text,/press hard enough/);
   assert.match(effectNote({...row,status:'refused',noEffectReason:'SIMULATION_BEHIND'},{effect:'kerf'}).text,/Simulation behind/);
+});
+
+test('the punch uses Apply alone and reports overload separately from a bite',()=>{
+  const tool={id:'bone_punch',name:'Kerrison punch',effect:'punch',category:'Bone'};
+  const keys=handKeys(tool,false);
+  assert.deepEqual(keys.closing,{jawOpeningMm:0});
+  assert.equal(keys.take,null);
+  assert.equal(toolGroups([tool])[0].tools[0].action,'bites between the jaws');
+  const outcome={operation:'apply',status:'accepted'};
+  assert.equal(effectNote({...outcome,noRemovalReason:'PUNCH_CLOSED'},tool),null);
+  assert.equal(effectNote({...outcome,noRemovalReason:'PUNCH_TOO_THICK'},tool).nothing,'bite too thick');
+  assert.equal(effectNote({...outcome,noRemovalReason:'PUNCH_OVER_CAPACITY'},tool).nothing,'bite exceeds jaw force');
+  assert.match(effectNote({...outcome,removedSubSamples:1},tool).text,/Took a bite/);
+});
+
+test('a light cut and a slowing feed are reported together, without inferring an exit', async()=>{
+  const {decodeEpisodeInputEffects}=await import('../src/surgical-episode.ts');
+  const notes=new HandNotes();
+  notes.press('right',true,0);
+  const cut={operation:'apply',inputSeq:5,status:'accepted',slot:'right',removedSubSamples:12,thrustN:.484,feedMmPerSecond:.211};
+  const decode=e=>decodeEpisodeInputEffects({revision:15,effects:[e]})[0];
+  const say=(effect,t)=>{
+    const e=decode(effect);
+    notes.takeEffect('right',e,effectNote(e,{effect:'burr'}),t,1/64);
+    return notes.get('right',t).text;
+  };
+  assert.match(say(cut,10),/Last feed · 0.48 N thrust · 0.21 mm\/s/);
+  const idle={operation:'apply',inputSeq:6,status:'accepted',slot:'right',noRemovalReason:'BELOW_CUTTING_LOAD'};
+  assert.match(say(idle,35),/Last feed · 0.48 N thrust · 0.21 mm\/s/);
+  assert.doesNotMatch(say(idle,60),/breakthrough|through|dura|safe/i);
+  assert.match(say({...cut,feedMmPerSecond:4},85),/4.00 mm\/s/);
+  notes.press('right',false,100);
+  notes.press('right',true,200);
+  assert.doesNotMatch(say(idle,225),/thrust|feed/);
+  assert.throws(()=>decode({...cut,feedMmPerSecond:-1}),/input effect value/);
+  assert.throws(()=>decode({...cut,thrustN:NaN}),/input effect value/);
+});
+
+test('moving through the bed updates feed even on a tick with no new chip',()=>{
+  const notes=new HandNotes(),tool={effect:'burr'},moving={operation:'apply',status:'accepted'};
+  notes.press('right',true,0);
+  const say=(e,t)=>{
+    notes.takeEffect('right',e,effectNote(e,tool),t,1/64);
+    return notes.get('right',t).text;
+  };
+  say({...moving,removedSubSamples:416,thrustN:7.44,feedMmPerSecond:3.18},25);
+  const bed={...moving,thrustN:.12,feedMmPerSecond:6,noRemovalReason:'BELOW_CUTTING_LOAD'};
+  const result=say(bed,100);
+  assert.match(result,/Last feed · 0.12 N thrust · 6.00 mm\/s/);
+  assert.match(result,/6.5 mm³/);
+  notes.press('right',false,120);
+  notes.press('right',true,180);
+  assert.match(say(bed,210),/Last feed · 0.12 N thrust · 6.00 mm\/s/);
+  notes.press('right',false,230);
+  assert.match(notes.get('right',240).text,/0.12 N thrust/);
+});
+
+test('a specific guard stop survives empty ticks of that press only until the cutter removes material again',()=>{
+  for(const [slot,part,reason,change] of [
+    ['left','guard post against bone','ROUTER_POST_ON_BONE','roll'],
+    ['right','guard foot against stiff tissue','FOOT_ON_STIFF','opening'],
+  ]){
+    const notes=new HandNotes(), tool={id:'craniotome',effect:'kerf'};
+    const say=(t,fields)=>{
+      const e={slot,status:'accepted',operation:'apply',...fields};
+      notes.takeEffect(slot,e,effectNote(e,tool),t,1/64,null);
+      return notes.get(slot,t).text;
+    };
+    const chip={removedSubSamples:64,thrustN:1.2,feedMmPerSecond:3};
+    const idle={noRemovalReason:'BELOW_CUTTING_LOAD'};
+    notes.press(slot,true,0);
+    say(20,chip);
+    assert.match(say(2375,{noRemovalReason:reason}),new RegExp(part+'.*'+change));
+    for(const at of [2400,4875]){
+      const text=say(at,idle);
+      assert.match(text,new RegExp('Removed .*Last feed .*'+part+'.*'+change));
+      assert.doesNotMatch(text,/harder|more load|through|closed cut/);
+    }
+    assert.match(say(4900,{noRemovalReason:'ROUTER_FLUTE_ON_BONE'}),/flute against bone/);
+    assert.doesNotMatch(say(4925,idle),/guard/);
+    assert.doesNotMatch(say(4950,chip),/guard|flute/);
+    assert.doesNotMatch(say(4975,idle),/guard|flute/);
+    notes.press(slot,false,5000);notes.press(slot,true,5100);
+    say(5125,{noRemovalReason:reason});
+    assert.match(say(5150,idle),new RegExp(part+'.*'+change));
+    assert.match(say(5175,{status:'refused',noEffectReason:'SIMULATION_BEHIND'}),/Simulation behind/);
+    say(5200,{noRemovalReason:'NO_TISSUE_IN_CUTTING_REGION'});
+    assert.doesNotMatch(say(5225,idle),/guard|flute/);
+    say(5250,{noRemovalReason:reason});
+    notes.press(slot,false,5275);notes.press(slot,true,5300);
+    assert.doesNotMatch(say(5325,idle),/guard|flute/);
+  }
 });

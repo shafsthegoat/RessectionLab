@@ -258,9 +258,10 @@ def test_a_tool_is_not_offered_a_way_through_the_material_of_the_world_and_the_r
     chosen, tried, why = _choose(scene, cap, world, [0., 0., -10.2])
     n = len(tried)
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and n >= 100
-    assert str(why) == ('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; the way that gets nearest (0 degrees) is stopped by '
-                        f'Skull cortical bone 0 mm behind the stand-off; in the way: Skull cortical bone ({n} of {n} ways)')
+    assert str(why) == ('no clear approach for the cusa to Dura (assumed) within 80 degrees of its surface normal; '
+                        f'in the way: Skull cortical bone ({n} of {n} ways)')
     assert all(t['blocker'] == 'Skull cortical bone' for t in tried) and len(tried) >= 100
+    assert why.told == {}     # no other instrument, and without the native sweep no distance is claimed
 
 
 def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_refuses_naming_it():
@@ -276,6 +277,7 @@ def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_ref
     across.posed_tool = lambda slot: {'capsules': np.array([[-50., 0., 2.5, 50., 0., 2.5, 3.]])}
     chosen, tried, why = _choose(scene, slot, across, [0., 0., -7.9])
     assert chosen is None and why.code == 'SURFACE_BLOCKED' and 'left instrument (brain retractor)' in why and 'Skull cortical bone' in why
+    assert why.told == {'instrumentInTheWay': {'name': 'left instrument (brain retractor)', 'everyWay': False}}
     assert why.startswith('no clear approach for the cusa to Skull cortical bone')
 
 
@@ -498,6 +500,7 @@ def test_on_the_intact_head_bring_is_offered_on_the_scalp_at_any_place_and_names
         assert covered['status'] in ('site', 'refused')
         if covered['status'] == 'refused':
             assert covered['code'] in ('SURFACE_BLOCKED', 'NO_SURFACE') and ('in the way' in covered['reason'] or 'no tissue surface' in covered['reason'])
+            assert (covered['code'] == 'SURFACE_BLOCKED') == ('straightStopMm' in covered)
         open_air = bridge.sandbox_working_site(session, {'caseHash': identity, 'pointRasMm': [0., 0., 400.], 'slot': 'right'}, runner.working_site)
         assert open_air['status'] == 'refused' and open_air['reason'].startswith('no tissue surface within 6 mm of that place')
     finally:

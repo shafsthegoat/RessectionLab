@@ -6,7 +6,7 @@ import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox
 import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
-import {feltBy,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
+import {feltBy,jawHoldText,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
 import {pressCapture,pressStamp} from './press-stamp';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose} from './surgical-state-stream';
@@ -298,7 +298,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       const placedOwn=!!live?.held&&!live.grip&&keys.take?.type!=='grasp'&&!keys.take?.momentary&&(!what||what==='tissue');
       // What this tool touches, as the engine's tick names it (the late query's answer only on a build without those fields).
       const own=feltBy(forces,sandbox.stoppedOn(slot),sandbox.layers),touched=own.on;
-      const holdingOwn=nativeId&&!forces?null:live?.grip&&keys.take?.type==='grasp'&&!what?'Jaws gripping':placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},what,!!(forces?.active??hand.active));
+      const holdingOwn=nativeId&&!forces?null:live?.grip&&keys.take?.type==='grasp'&&!what?jawHoldText(forces):placedOwn&&placedN!==undefined?placedHoldText(tool?.name??'Instrument',placedN,false,touched):holdingText(tool?.name,keys,live?live:{grip:hand.grip.length>0||!!view.holds?.[slot],held:false},what,!!(forces?.active??hand.active));
       // An instrument this hand left in the field (native world): it stays a hold; choosing it in the tray takes it back.
       const leftName=c.sandbox.placedInstrument?.(slot),leftTool=view.catalog.find(t=>t.id===leftName)?.name??null;
       const holding=live?.placed?[holdingOwn,`${placedHoldText(leftTool??'A placed instrument',placedOwn?undefined:placedN,true)}${leftTool?' · choose it in the tray to take it back':''}`].filter(Boolean).join(' · '):holdingOwn;
@@ -319,6 +319,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         space:space?.text??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
         spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
+        directInjury:sandbox.handNote('injury-'+slot)?.text,
         injury:c.slot===slot?sandbox.handNote('injury')?.text??null:null,effect:note,selected:c.slot===slot});
       const old=stillDrawn(onScreen.tools[slot],card?.instrument),oldName=old&&(view.catalog.find(t=>t.id===old)?.name??old);
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
@@ -358,7 +359,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           :line.kind==='space'?<small key="space" className="sandbox-space"><span role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</span>
             {line.again&&<> <button type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`} title="Measure it again"
               onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>Again</button></>}</small>
-          :line.kind==='injury'?<small key="injury" className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
+          :line.kind==='injury'?<small key={line.text} className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={/mm³: /.test(line.text)?`${line.text} Region names are the model's labels of the tissue.`:line.text}>{line.text}</small>)}
       </div>;
     })}</div>

@@ -297,34 +297,96 @@ def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, othe
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
 
 
+def _thin_route_blocked(world, pose_rows, indices, reach, travel, turn, begin, end, tolerance, initial):
+    """Cover the interval with the midpoint capsules enlarged by a bound on either endpoint's travel.
+    Refine only possible hits. The direct move can turn in place and may finish turning before it stops translating.
+    """
+    check_bring()
+    mid = (begin + end) * .5
+    rows = pose_rows(mid)[indices].copy()
+    margin = (travel + turn * reach) * ((end - begin) * .5)
+    rows[:, 6] += margin
+    # A hand starting in contact can leave it. Never lend another capsule that allowance.
+    rows[:, 6] -= initial - tolerance
+    depth = anatomy_penetration(world, rows, np.zeros(3), distal_mm=math.inf)
+    if depth <= tolerance + 1.e-10:
+        return False
+    if depth > tolerance + max(margin) + 1.e-10:
+        return True  # already deeper than allowed at the midpoint
+    if max(margin) <= tolerance * .25:
+        # A conservative refusal near a grazing sample, except while withdrawing from existing contact.
+        if not np.any(initial > tolerance):
+            return True
+        last = pose_rows(end)[indices].copy()
+        last[:, 6] -= initial - tolerance
+        return anatomy_penetration(world, last, np.zeros(3), distal_mm=math.inf) > tolerance + 1.e-10
+    return any(_thin_route_blocked(world, pose_rows, indices, reach, travel, turn, lo, hi, tolerance, initial)
+               for lo, hi in ((begin, mid), (mid, end)))
+
+
 def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, step_mm=1.5, soft=False):
-    """The straight way a hand already in the field takes to ``goal_pose`` (the controls' ``move`` goal: position and orientation turn together
-    along the line): the smallest gap to the other tools over poses every ``step_mm``, and the blocker and distance along the way where it first
-    is closer than ``CLEARANCE_MARGIN_MM``. Same answer shape as ``approach_clearance``. ``soft``: tissue the tool would touch blocks the way too."""
+    """Check an inserted hand's direct Bring, including narrow parts that could never exceed the grid allowance.
+    Same answer shape as approach_clearance. The previous sampled sweep is selectable with bring-route-grid-allowance.
+    ``soft``: tissue the tool would touch blocks the way too.
+    """
     a, b = np.asarray(start_pose['position'], float), np.asarray(goal_pose['position'], float)
     qa, qb = _unit(start_pose['quaternion']), _unit(goal_pose['quaternion'])
     if float(np.dot(qa, qb)) < 0.:
         qb = -qb
     length = float(np.linalg.norm(b - a))
-    count = max(1, int(math.ceil(length / step_mm)))
     min_gap, blocker, at = math.inf, None, None
-    # Where the hand already is, it already is: only a way that goes deeper into stiff anatomy than its start (and than the limit) is blocked.
-    distal = DISTAL_MM if reference_paths.use_reference('bring-capsules-only') else math.inf
-    allowed = max(ROUTE_PENETRATION_MM, anatomy_penetration(world, tool_rows(scene, instrument, start_pose), a, distal_mm=distal) + .25)
+    old = reference_paths.use_reference('bring-capsules-only')
+    distal = DISTAL_MM if old else math.inf
+    old = old or reference_paths.use_reference('bring-route-grid-allowance')
+    aperture = None if old else start_pose.get('jawOpeningMm')
+    start = tool_rows(scene, instrument, {k: start_pose[k] for k in ('position', 'quaternion')}, aperture)
+    allowed = max(ROUTE_PENETRATION_MM, anatomy_penetration(world, start, a, distal_mm=distal) + .25)
+    # Use the same probe floor as surgical_freedom. A narrower axis test could fall between grid samples.
+    thin = np.flatnonzero((start[:, 6] > 0.) & (start[:, 6] < ROUTE_PENETRATION_MM + FREEDOM_PROBE_MM))
+    sweep = not old and len(thin) > 0 and getattr(world, 'grid', None) is not None
+    distance = length
+    if sweep:
+        tolerance = world.contact.parameters()['stiffToleranceMm'] if getattr(world, 'contact', None) else .05
+        initial = np.array([max(tolerance, anatomy_penetration(world, [row], a, distal_mm=math.inf)) for row in start[thin]])
+        reach = np.linalg.norm(start[thin, :6].reshape(-1, 2, 3) - a, axis=2).max(axis=1)
+        half = math.acos(min(1., float(qa @ qb)))
+        # Native move without pivot (hands.cpp steer_pose). The Bring defaults are 15 mm/s and 30 degrees/s.
+        turn_distance = math.degrees(2 * half) * 15. / 30.
+        distance = max(length, turn_distance)
+        turn = math.radians(30. / 15.) * distance if half else 0.
+
+    def position(t):
+        fraction = min(1., t * distance / length) if sweep and length else t
+        return a + (b - a) * fraction
+
+    def pose_rows(t):
+        if sweep and half > 1.e-8:
+            theta = half * min(1., t * distance / turn_distance)
+            q = qa * math.sin(half - theta) + qb * math.sin(theta)
+        else:
+            q = qa + (qb - qa) * t
+        return tool_rows(scene, instrument, {'position': position(t).tolist(), 'quaternion': _unit(q).tolist()}, aperture)
+
+    count = max(1, int(math.ceil(distance / step_mm)))
     for i in range(count + 1):
         check_bring()
         t = i / count
-        pose = {'position': (a + (b - a) * t).tolist(), 'quaternion': _unit(qa + (qb - qa) * t).tolist()}
-        rows = tool_rows(scene, instrument, pose)
+        rows = pose_rows(t)
+        along = min(t * distance, length)
         for name, other in others:
             gap = rows_gap(rows, other)
             min_gap = min(min_gap, gap)
             if gap < CLEARANCE_MARGIN_MM and blocker is None:
-                blocker, at = name, t * length
-        if blocker is None and anatomy_penetration(world, rows, np.asarray(pose['position'], float), distal_mm=distal) > allowed:
-            blocker, at = OPENING_ANATOMY, t * length
+                blocker, at = name, along
+        if blocker is None and anatomy_penetration(world, rows, position(t), distal_mm=distal) > allowed:
+            blocker, at = OPENING_ANATOMY, along
+        if blocker is None and sweep and i:
+            if _thin_route_blocked(world, pose_rows, thin, reach, distance if length else 0., turn, (i - 1) / count, t, tolerance, initial):
+                blocker, at = OPENING_ANATOMY, along
+            elif np.any(initial > tolerance):
+                initial = np.array([max(tolerance, anatomy_penetration(world, [row], a, distal_mm=math.inf)) for row in rows[thin]])
         if soft and blocker is None and _meets_soft(world, rows):
-            blocker, at = 'soft tissue', t * length
+            blocker, at = 'soft tissue', along
         if blocker is not None:
             break
     return {'clear': blocker is None, 'minGapMm': None if math.isinf(min_gap) else float(min_gap), 'blocker': blocker, 'at': at}
@@ -352,14 +414,15 @@ def way_over(scene, world, instrument, hand, pose, others):
     tool or stiff anatomy is. Soft tissue does not stop a tool, but a blade cuts the skin it touches on its way: the hand is then drawn back along its shaft,
     taken over at that height and let down along the new approach (which the caller has swept), by the least of ``LIFTS_MM`` that is clear.
     ``RESECTIONLAB_REFERENCE_PATHS=bring-through-soft`` keeps the straight way through soft tissue."""
-    start = {'position': list(hand['position']), 'quaternion': list(hand['quaternion'])}
+    jaw = {'jawOpeningMm': hand['jawOpeningMm']} if hand.get('jawOpeningMm') is not None else {}
+    start = {'position': list(hand['position']), 'quaternion': list(hand['quaternion']), **jaw}
     direct = route_clearance(scene, world, instrument, start, pose, others)
     if not direct['clear'] or reference_paths.use_reference('bring-through-soft'):
         return direct, 0., not direct['clear']
     if route_clearance(scene, world, instrument, start, pose, others, soft=True)['clear']:
         return direct, 0., False
     for lift in LIFTS_MM:
-        up, over = ({'position': (np.asarray(p['position'], float) - shaft_axis(p['quaternion']) * lift).tolist(), 'quaternion': p['quaternion']} for p in (start, pose))
+        up, over = ({'position': (np.asarray(p['position'], float) - shaft_axis(p['quaternion']) * lift).tolist(), 'quaternion': p['quaternion'], **jaw} for p in (start, pose))
         if route_clearance(scene, world, instrument, start, up, others)['clear'] and route_clearance(scene, world, instrument, up, over, others, soft=True)['clear']:
             return direct, lift, False
     return direct, 0., True
@@ -1151,11 +1214,13 @@ def _tool_surface(point, names):
 
 class Refusal(str):
     """A refusal sentence that carries its ``code`` (what the desktop switches its wording on): ``NO_SURFACE`` (nothing solid at the pointed place, or it is buried
-    deeper than the probe reaches), ``OWN_INSTRUMENT``, ``NO_FACING_WAY`` (no direction faces the surface), ``SURFACE_BLOCKED`` (every way meets something named)."""
+    deeper than the probe reaches), ``OWN_INSTRUMENT``, ``NO_FACING_WAY`` (no direction faces the surface), ``SURFACE_BLOCKED`` (every way meets something named).
+    ``told``: what a display that may not repeat the names of anatomy says instead (``blocked_ways``)."""
 
-    def __new__(cls, text, code):
+    def __new__(cls, text, code, told=None):
         self = super().__new__(cls, text)
         self.code = code
+        self.told = told or {}
         return self
 
 
@@ -1485,6 +1550,24 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
     return result
 
 
+def blocked_ways(geometry, tried, point, axis, roll_quaternion, native):
+    """What can be said of blocked ways without naming anatomy, and what stops the tool on the straight way (None: not measured). ``straightStopMm``: how far short of the stand-off the tool is stopped as it comes in along ``axis``,
+    the first way tried, by one more native sweep (none: not told). The ``at`` of a tried way is another place: the blocked pose nearest the stand-off.
+    ``instrumentInTheWay``: another instrument that blocks ways, and whether it blocks all of them."""
+    told, straight, blocked = {}, None, [t for t in tried if t.get('blocker')]
+    if native is not None:
+        pose = {'position': (np.asarray(point, float) - axis * STANDOFF_MM).tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
+        native.budget = max(native.budget, 1)
+        answer = native.sweep(pose, axis, SWEEP_BACK_MM)
+        if answer is not None and not answer['clear']:
+            straight = _tissue_now(geometry, {}, answer, SWEEP_BACK_MM)
+            told['straightStopMm'] = straight['at']
+    names = [t['blocker'] for t in blocked if t['blockerClass'] == 'tool']
+    if names:
+        told['instrumentInTheWay'] = {'name': max(dict.fromkeys(names), key=names.count), 'everyWay': len(names) == len(blocked)}
+    return told, straight and straight['blocker']
+
+
 def surface_axes(normal, outward=None, previous=None):
     """The approach axes (toward the tissue) for a surface with outward unit ``normal``, as ``(axis, degrees from the normal axis, base)``, cheapest first:
     the normal axis and cones of ``TILTS_DEG`` about it, then the corridor's own axis (``-outward``, when it is not the normal's) and cones about it. Only
@@ -1607,11 +1690,183 @@ def _above_cut(scene, geometry, world, instrument, inserted, hand, others, point
     return None
 
 
+# Assumed local scale in RAS mm. A section spans two of the 0.25 mm samples on a 1 mm grid.
+BORE_SECTION_MM = .5
+BORE_RADIUS_MM = 4.
+
+
+def _bore_cylinder(points):
+    """Estimate a minimum-radius cylinder enclosing a local cut. Work on hull vertices in RAS mm."""
+    from scipy.optimize import minimize
+    from scipy.spatial import ConvexHull, QhullError
+
+    centre = points.mean(axis=0)
+    local = points - centre
+    try:
+        hull = ConvexHull(local)
+    except QhullError:
+        return None
+    v = local[hull.vertices]
+    if len(v) > 512:
+        return None
+
+    def fit(axis):
+        # Two tilt and two lateral coordinates. Each hull vertex constrains
+        # the squared radius. The axis passes through the centroid plane.
+        u = _unit(np.cross(axis, np.eye(3)[np.argmin(abs(axis))]))
+        basis = np.column_stack((u, np.cross(axis, u)))
+
+        def project(x):
+            a = axis + basis @ x[:2]
+            norm = np.linalg.norm(a)
+            a /= norm
+            offsets = v - basis @ x[2:4]
+            z = offsets @ a
+            return a, offsets - z[:, None] * a, z / norm
+
+        def margins(x):
+            radial = project(x)[1]
+            return x[4] - np.sum(radial * radial, axis=1)
+
+        def jacobian(x):
+            _, radial, z = project(x)
+            lateral = 2 * radial @ basis
+            return np.column_stack((lateral * z[:, None], lateral, np.ones(len(v))))
+
+        x = np.zeros(5)
+        x[4] = -margins(x).min()
+        optimum = minimize(lambda x: x[4], x, jac=lambda x: np.array([0., 0., 0., 0., 1.]),
+                       method='SLSQP', constraints=[dict(type='ineq', fun=margins, jac=jacobian)],
+                       callback=lambda _: check_bring(), options=dict(maxiter=24, ftol=1.e-8))
+        if optimum.success and BORE_SECTION_MM**2 <= optimum.fun <= BORE_RADIUS_MM**2:
+            return math.sqrt(optimum.fun), centre + basis @ optimum.x[2:4], project(optimum.x)[0]
+
+    # A shallow opening and a deep one need different starting directions.
+    axes = np.linalg.eigh(local.T @ local)[1].T
+    fits = [fit(axis) for axis in axes]
+    return min(filter(None, fits), key=lambda f: f[0], default=None)
+
+
+def _cut_bore(geometry, world, point, normal, outward):
+    """Fit a single connected cut in the local bone. No history of tool choices or pointer pixels."""
+    grid = getattr(world, 'grid', None)
+    if not hasattr(grid, 'rest_mask') or 'bone' not in getattr(grid, 'material_classes', ()):
+        return None
+    check_bring()
+    affine = np.asarray(geometry.affine, float)
+    inv = np.linalg.inv(affine[:3, :3])
+    ijk = inv @ (point - affine[:3, 3])
+    reach = (2 * BORE_RADIUS_MM + BORE_SECTION_MM) * np.linalg.norm(inv, axis=1)
+    lo = np.maximum(0, np.floor(ijk - reach).astype(int))
+    hi = np.minimum(geometry.shape, np.ceil(ijk + reach).astype(int) + 1)
+    shape = hi - lo
+    if min(shape) < 1 or math.prod(shape) > 32768:
+        return None
+    labels = np.asarray(geometry.labels)[tuple(slice(a, b) for a, b in zip(lo, hi))]
+    bone = [r['id'] for r in geometry.regions if r.get('material') == 'bone']
+    where = np.argwhere(np.isin(labels, bone))
+    if not len(where):
+        return None
+    cells = np.ravel_multi_index((where + lo).T, geometry.shape)
+    removed = np.asarray(grid.rest_mask(cells), np.uint64) & ~np.asarray(grid.mask(cells), np.uint64)
+    edited = np.flatnonzero(removed)
+    if not len(edited):
+        return None
+    from scipy.ndimage import label
+    check_bring()
+    masks = np.zeros(shape, dtype=np.uint64)
+    if hasattr(grid, 'owner'):
+        edited = [i for i in edited if not grid.owner(int(cells[i]))]
+    masks[tuple(where[edited].T)] = removed[edited]
+    sub = ((masks[..., None] >> np.arange(64, dtype=np.uint64)) & 1).astype(bool)
+    volume = sub.reshape(*shape, 4, 4, 4).transpose(0, 3, 1, 4, 2, 5).reshape(*(4 * shape))
+    components, _ = label(volume)
+    indices = np.argwhere(volume)
+    if len(indices) < 32:
+        return None
+    points = ((indices + .5) / 4 + lo - .5) @ affine[:3, :3].T + affine[:3, 3]
+    ids = components[tuple(indices.T)]
+    selected = ids == ids[np.argmin(np.linalg.norm(points - point, axis=1))]
+    part = indices[selected]
+    if not 32 <= len(part) <= 65536 or np.any(part == 0) or np.any(part == 4 * shape - 1):
+        return None
+    fit = _bore_cylinder(points[selected])
+    if fit is None:
+        return None
+    radius, centre, axis = fit
+    if axis @ (outward if outward is not None else normal) > 0:
+        axis = -axis
+    off = np.linalg.norm(np.cross(point - centre, axis))
+    if off > radius + BORE_SECTION_MM:
+        return None
+    z = (points[selected] - point) @ axis
+    if z.min() > BORE_SECTION_MM or z.max() < -BORE_SECTION_MM or np.ptp(z) < 2 * BORE_SECTION_MM:
+        return None
+    # A slot, open notch or pair of merged holes need not have a bore.
+    # Require a ring of retained bone around a substantially empty core.
+    start = centre + ((point - centre) @ axis) * axis
+    solid = dict(kind='capsule', a=tuple(start + z.min() * axis), b=tuple(start + z.max() * axis),
+                 radius=radius + BORE_SECTION_MM)
+    samples, _ = _occupied_centres(grid, geometry, solid, posed_flaps=False, classes=['bone'])
+    side = _unit(np.cross(axis, np.eye(3)[np.argmin(abs(axis))]))
+    v = samples - start
+    x, y, h = v @ side, v @ np.cross(axis, side), v @ axis
+    r = np.hypot(x, y)
+    for a in np.arange(z.min(), z.max() - BORE_SECTION_MM, BORE_SECTION_MM):
+        section = (h >= a) & (h < a + BORE_SECTION_MM)
+        if not section.any() or r[section].min() < radius - BORE_SECTION_MM:
+            continue
+        angles = np.sort(np.arctan2(y[section], x[section]))
+        if np.diff(angles, append=angles[0] + 2 * math.pi).max() < 2 * math.pi / 3:
+            return axis, float(off)
+    return None
+
+
+def _bore_axis(geometry, world, hand, point, normal, label):
+    """The withdrawn shaft's direction only where retained bone surrounds an open section of that line near the site."""
+    if hand['inserted'] or 'quaternion' not in hand or 'position' not in hand:
+        return None
+    grid = getattr(world, 'grid', None)
+    if 'bone' not in getattr(grid, 'material_classes', ()):
+        return None
+    axis = shaft_axis(hand['quaternion'])
+    tip = np.asarray(hand['position'], float)
+    delta = point - tip
+    centre = tip + (delta @ axis) * axis
+    if np.linalg.norm(point - centre) > TIP_MM or abs(delta @ axis) > SWEEP_BACK_MM:
+        return None
+    if axis @ normal > -max(FACING_MIN, math.cos(math.radians(OPEN_MAX_DEG))):
+        return None
+    check_bring()
+    solid = {'kind': 'capsule', 'a': tuple(centre), 'b': tuple(centre), 'radius': math.hypot(BORE_RADIUS_MM, TIP_MM)}
+    samples, cells = _occupied_centres(grid, geometry, solid, posed_flaps=False, classes=['bone'])
+    if not len(samples):
+        return None
+    distance = np.linalg.norm(samples - point, axis=1)
+    nearest = int(np.argmin(distance))
+    if distance[nearest] > BORE_SECTION_MM or region_name(geometry, cells[nearest]) != label:
+        return None
+    # Cross sections perpendicular to the old shaft, in RAS mm. A flat face or one wall cannot
+    # surround an empty core. Require bone all around it (no empty third of a turn).
+    side = _unit(np.cross(axis, [0., 0., 1.] if abs(axis[2]) < .95 else [1., 0., 0.]))
+    offsets = samples - centre
+    x, y, z = offsets @ side, offsets @ np.cross(axis, side), offsets @ axis
+    radius = np.hypot(x, y)
+    for height in np.arange(-TIP_MM, TIP_MM, BORE_SECTION_MM):
+        ring = (z >= height) & (z < height + BORE_SECTION_MM) & (radius <= BORE_RADIUS_MM)
+        if not ring.any() or radius[ring].min() < BORE_SECTION_MM:
+            continue
+        angles = np.sort(np.arctan2(y[ring], x[ring]))
+        if np.diff(angles, append=angles[0] + 2 * math.pi).max() < 2 * math.pi / 3:
+            return axis
+    return None
+
+
 def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None, *, press=True, native_way=None):
     """The pointed place as the hand's working point, and the way to it.
 
     Returns ``(chosen, tried, why)``: ``chosen`` has ``site`` (the point), ``axis`` (toward the tissue), ``normal``, ``tiltDeg`` (from the surface
-    normal), ``rule`` (``surface normal`` or ``corridor axis``: the axis the cone is about), ``surface`` (the region or instrument it is on),
+    normal), ``rule`` (``surface normal`` or ``corridor axis``: the cone axis, or an estimated opening or previous bore axis on a return), ``surface`` (the region or instrument it is on),
     ``minGapMm``, ``costMm`` and ``viaExterior``; ``tried`` lists what was checked; ``why`` is a sentence, which names the obstacle, when nothing is clear.
     """
     point = np.asarray(point, float)
@@ -1642,7 +1897,25 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
             best = _above_cut(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll_quaternion, surface, tried)
             if best is not None:
                 return best, tried, None
-    for axis, tilt, rule in surface_axes(normal, outward, previous):
+    axes = surface_axes(normal, outward, previous)
+    bore_info = None
+    if surface['kind'] == 'tissue' and not reference_paths.use_reference('bring-normal-first'):
+        fitted = None if reference_paths.use_reference('bring-bore-centre') else _cut_bore(geometry, world, point, normal, outward)
+        bore = _bore_axis(geometry, world, hand, point, normal, surface['label'])
+        rule = 'previous bore axis'
+        if fitted is not None:
+            measured, offset = fitted
+            bore_info = dict(offsetMm=offset, followed=False)
+            # Avoid turning a shaft already parallel within the fit's angular resolution.
+            if bore is None or bore @ measured < math.cos(math.radians(1.)):
+                bore, rule = measured, 'opening axis'
+            if bore @ normal > -max(FACING_MIN, math.cos(math.radians(OPEN_MAX_DEG))):
+                bore = None
+                bore_info['reason'] = 'not-facing'
+        if bore is not None:
+            tilt = math.degrees(math.acos(float(np.clip(-bore @ normal, -1., 1.))))
+            axes = [(bore, tilt, rule)] + [a for a in axes if a[0] @ bore < 1. - 1e-12]
+    for axis, tilt, rule in axes:
         if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
             break
         # A rest-grid estimate after budget exhaustion cannot improve a
@@ -1662,6 +1935,15 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         if not result['clear']:
             blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1
             continue
+        back = 0.
+        if rule in ('previous bore axis', 'opening axis') and result['maxStiffMm'] > tol:
+            # A pointed rim can graze the tip at the usual stand-off. Check the entire
+            # approach one section farther back before changing the shaft direction.
+            farther = {**pose, 'position': (standoff - axis * BORE_SECTION_MM).tolist()}
+            retry = surface_clearance(scene, geometry, world, instrument, farther, axis, others, native=native_way, stiff_limit=tol)
+            tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, 'boreBackMm': BORE_SECTION_MM, **retry})
+            if retry['clear'] and retry['maxStiffMm'] <= tol:
+                pose, result, back = farther, retry, BORE_SECTION_MM
         via_exterior, lift, gap = False, 0., result['minGapMm']
         if inserted:
             direct, lift, via_exterior = way_over(scene, world, instrument, hand, pose, others)
@@ -1672,6 +1954,10 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         candidate = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior, 'liftMm': lift,
                      'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
                      'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
+        if rule in ('previous bore axis', 'opening axis') and result['maxStiffMm'] <= tol:
+            if bore_info:
+                candidate['bore'] = dict(bore_info, followed=True)
+            return {**candidate, 'boreBackMm': back}, tried, None
         if prefer_clear and result['maxStiffMm'] > tol:
             if fallback is None or cost < fallback['costMm']:
                 fallback = candidate
@@ -1684,16 +1970,20 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     if best is None and press and any(t.get('blockerClass') == 'soft' for t in tried) and not reference_paths.use_reference('bring-soft-yield'):
         best = _yielding_way(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll_quaternion, surface, tried)
     if best is not None:
+        if bore_info:
+            best['bore'] = bore_info
         return best, tried, None
     named = ', '.join(f'{name} ({count} of {len(tried)} ways)' for name, count in sorted(blockers.items(), key=lambda kv: -kv[1]) if name)
     if not tried:
         return None, tried, Refusal(f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it', 'NO_FACING_WAY')
     reach = max(t['tiltDeg'] for t in tried)
-    # The way that got nearest (blocked farthest from the stand-off) is the one the surgeon would change: say what stops it and where, then what stops every way.
-    nearest = max((t for t in tried if t.get('blocker')), key=lambda t: (t['at'] if t['at'] is not None else -1., -t['tiltDeg']), default=None)
-    closest = f'the way that gets nearest ({nearest["tiltDeg"]:.0f} degrees) is stopped by {nearest["blocker"]} {nearest["at"]:.0f} mm behind the stand-off; ' if nearest else ''
-    return None, tried, Refusal(f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
-                                f'{closest}in the way: {named or "something"}', 'SURFACE_BLOCKED')
+    # What stops the tool as it comes straight in, and where, when a sweep on the tissue as it is now says so; then what is in the way of all of them.
+    told, stopped_by = blocked_ways(geometry, tried, point, axes[0][0], roll_quaternion, native_way)
+    short = told.get('straightStopMm', 0.)
+    straight = f'straight in, {stopped_by} would stop it {"just" if short < .5 else f"{short:.0f} mm"} short of the stand-off; ' if stopped_by else ''
+    note = 'the opening axis is unavailable. ' if bore_info else ''
+    return None, tried, Refusal(f'{note}no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
+                                f'{straight}in the way: {named or "something"}', 'SURFACE_BLOCKED', told)
 
 
 # A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.

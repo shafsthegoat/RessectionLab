@@ -43,7 +43,7 @@ function poseFrame(loop,quantum,inputSeq,hands){
   names.forEach((name,i)=>{const at=88+112*i,h=hands[name];payload.write(name,at,'utf8');payload.write(h.instrument,at+16,'utf8');
     if(h.jawBits!=null){payload.writeUInt32LE(payload.readUInt32LE(80)|2048,80);payload.writeUInt16LE(h.jawBits,at+14);}
     if(h.stopTip!=null){payload.writeUInt32LE(payload.readUInt32LE(80)|1024,80);payload[at+10]=h.stopTip;}
-    h.position.forEach((v,k)=>payload.writeDoubleLE(v,at+48+8*k));payload.writeDoubleLE(1,at+48+48);
+    h.position.forEach((v,k)=>payload.writeDoubleLE(v,at+48+8*k));(h.quaternion??[0,0,0,1]).forEach((v,k)=>payload.writeDoubleLE(v,at+72+8*k));
     payload[at+104]=(h.active?1:0)|(h.inserted?2:0)|(h.grip?4:0)|(h.held?8:0);payload[at+105]=255;});
   payload.writeDoubleLE(quantum/40,0);payload.writeDoubleLE(100+quantum/40,8);
   const id=Buffer.from(loop),head=32+id.length+pad(32+id.length),out=Buffer.alloc(head+payload.length);

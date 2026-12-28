@@ -198,6 +198,60 @@ def test_a_straight_way_through_the_rim_is_blocked_and_one_beside_it_is_not():
     assert beside['clear'] is True
 
 
+class ThinScene(FakeScene):
+    def posed_tool(self, name, pose, aperture):
+        row = super().posed_tool(name, pose, aperture)['capsules'][0]
+        row[6] = .35
+        row[1] += aperture / 2
+        row[4] += aperture / 2
+        return {'capsules': np.array([row])}
+
+
+def test_thin_return_checks_the_actual_jaw_against_a_fold_between_steps(monkeypatch):
+    # In the old test even a sample on the axis was only .35 mm deep against a .7 mm allowance.
+    fold = np.array([[.75, 1., -2.]])
+    contact = SimpleNamespace(moved_body_revision=2, moved_samples=lambda *_: (fold, [0]),
+                              parameters=lambda: {'stiffToleranceMm': .05})
+    world = SimpleNamespace(grid=FakeGrid([]), contact=contact)
+    start = {'position': [0., 0., 0.], 'quaternion': Q0, 'jawOpeningMm': 2.}
+    goal = {'position': [1.5, 0., 0.], 'quaternion': Q0}
+
+    def route(hand):
+        return pc.route_clearance(ThinScene(), world, 'thin', hand, goal, [])
+
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'bring-route-grid-allowance'}))
+    assert route(start)['clear']
+    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    assert route(dict(start, jawOpeningMm=0.))['clear']
+    assert route(start)['blocker'] == pc.OPENING_ANATOMY
+
+
+def test_a_thin_shaft_turning_in_place_cannot_cross_a_stiff_sample():
+    # Midway through a quarter turn the shaft crosses this cell. Neither endpoint touches it.
+    world = SimpleNamespace(grid=FakeGrid([np.array([-5., 0., -5.])]))
+    start = {'position': [0., 0., 0.], 'quaternion': Q0}
+    goal = dict(start, quaternion=[0., .5**.5, 0., .5**.5])
+    assert not pc.route_clearance(ThinScene(), world, 'thin', start, goal, [])['clear']
+
+
+def test_a_thin_tool_finishes_travel_before_a_long_turn():
+    # At 15 mm/s and 30 deg/s the 1.5 mm move ends after 3 degrees. Halfway through the turn
+    # the tool is at its final position, not .75 mm short of it.
+    world = SimpleNamespace(grid=FakeGrid([np.array([-3.5, 0., -5.])]))
+    start = {'position': [0., 0., 0.], 'quaternion': Q0}
+    goal = {'position': [1.5, 0., 0.], 'quaternion': [0., .5**.5, 0., .5**.5]}
+    result = pc.route_clearance(ThinScene(), world, 'thin', start, goal, [])
+    assert not result['clear'] and result['at'] == pytest.approx(1.5)
+
+
+def test_a_thin_tool_may_back_out_of_initial_stiff_contact():
+    world = SimpleNamespace(grid=FakeGrid([np.array([-.2, 0., -1.])]))
+    start = {'position': [0., 0., 0.], 'quaternion': Q0}
+    goal = dict(start, position=[2., 0., 0.])
+    assert pc.route_clearance(ThinScene(), world, 'thin', start, goal, [])['clear']
+    assert not pc.route_clearance(ThinScene(), world, 'thin', goal, start, [])['clear']
+
+
 class StrokeScene(FakeScene):
     spacing = [1., 1., 1.]
     instruments = [dict(id='cusa', numbers=dict(defaultAmplitude=.5, defaultAspiration=.5,

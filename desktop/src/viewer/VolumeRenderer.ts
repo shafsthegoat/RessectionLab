@@ -557,7 +557,7 @@ export class VolumeRenderer {
     const pose=this.posePacket;
     pose.admittedAt=performance.now();
     // A pose is a change of the scene: without a new scene revision the microscope could reuse its previous picture.
-    if(installed.nativeWorldV1){this.requestSurgicalRender(installed);this.drawInstalled(()=>this.posePacket===pose);}
+    if(installed.nativeWorldV1){this.requestSurgicalRender(installed,true);this.drawInstalled(()=>this.posePacket===pose);}
   }
   private refinementStarted=0;
   private readonly onControlsStart = () => { if (this.flight) { cancelAnimationFrame(this.flight.frame); this.flight = undefined; this.showInstruments(); } this.interaction.start(); };
@@ -1197,7 +1197,7 @@ export class VolumeRenderer {
     const target=interaction.preview??interaction.view;
     if(target===this.publishedSurgicalView&&target===this.lastSubmittedSurgicalView&&!this.pendingSurgicalPublication&&!this.graphicsLost&&
       (!interaction.requireSettledGeometry||this.publishedSettledGeometry)){this.publishedSurgicalInteraction=interaction;interaction.onDisplayReady?.(target);return;}
-    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestSurgicalRender(target);
+    this.pendingSurgicalPublication=interaction;this.creditInstalledUnit();this.requestSurgicalRender(target,!!interaction.onUnitInstalled);
     this.checkNativeFence?.();
     if(target?.nativeWorldV1&&interaction.onUnitInstalled&&!interaction.preview&&target!==this.lastSubmittedSurgicalView)
       this.drawInstalled(()=>this.pendingSurgicalPublication===interaction&&!this.deferredPending&&!this.modelStage&&!this.requestedSourceMotion);
@@ -2956,7 +2956,7 @@ export class VolumeRenderer {
     if(appearanceChanged||motionApplied)this.surgicalAppearanceWork={stateId:view.stateId,startedAt,ms:performance.now()-startedAt,motionMs,motionApplied,effectMs,sourceMs};
     if(view.episodeDisplay)measureEpisodeField('viewer-install',startedAt,{episodeId:view.episodeDisplay.episodeId,revision:view.episodeDisplay.revision});
     if(!interaction.preview){this.admitDeferred(view.stateId);if(interaction.practiceHud)this.extendContinuous();}
-    this.requestSurgicalRender(view);
+    this.requestSurgicalRender(view,!!interaction.onUnitInstalled);
   }
   private instrumentFor(view:SurgicalView,id:string){
     const navigationInstrument=view.navigationV1?.instrument;
@@ -3078,7 +3078,7 @@ export class VolumeRenderer {
     this.displayWork.acceptedPoseUpdates++;
     const slots:Record<string,DrawnSlot>={};
     for(const [name,{group,instrument}] of this.surgicalSlots){const slot=view.slots[name],effective=interaction.effectiveActivation?.[name];
-      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:view.nativeWorldV1?instrument??slot.instrument:slot.instrument,visible:group.visible};}
+      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:view.nativeWorldV1?instrument??slot.instrument:slot.instrument,visible:group.visible,jawOpeningMm:slot.jawOpeningMm};}
     for(const [name,slot] of Object.entries(view.slots))slots[name]??={position:slot.position,quaternion:slot.quaternion,active:!!slot.active,inserted:!!slot.inserted,instrument:slot.instrument,visible:false};
     this.engineTrace.setPoses(view.stateId,slots,this.posePacket?.quantum??null);
     this.extendContinuous();
@@ -3093,7 +3093,7 @@ export class VolumeRenderer {
       const effective=interaction.effectiveActivation?.[name];
       slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,
         instrument:view.nativeWorldV1?this.surgicalSlots.get(name)?.instrument??slot.instrument:slot.instrument,
-        visible:this.surgicalSlots.get(name)?.group.visible??false};
+        visible:this.surgicalSlots.get(name)?.group.visible??false,jawOpeningMm:slot.jawOpeningMm};
     }
     const field=(view as {cusaV4?:{removalFieldV1?:{removedSubSamples?:number}}}).cusaV4?.removalFieldV1;
     // An episode view (surgical-episode.ts episodeView) names the POSE revision of its hands.
@@ -4180,13 +4180,39 @@ export class VolumeRenderer {
   }
 
 
-  private requestSurgicalRender(view?:SurgicalView|null){
+  // A native publication advances the clock even at rest. It must still
+  // install, composite, fence and publish. Only its resolved microscope
+  // colour and depth can survive, and only across unit/pose requests.
+  private resolvedUnit?:{revision:number;view:SurgicalView;inputs:string;outcome:SurgicalInteraction['outcome']};
+  private microscopeRevision(view:SurgicalView){
+    const d=view.episodeDisplay,ui=this.surgicalInteraction,prior=this.resolvedUnit;
+    this.resolvedUnit=undefined;
+    if(!d||!ui?.onUnitInstalled||ui.preview||this.surgicalGhost?.visible||this.surgicalPath?.visible||
+      ui.planningOverlay||ui.flowDisplay||ui.playbackDisplay||ui.materialSection||this.surgicalFieldResources?.pending||
+      useReference('native-unit-redraw'))return this.sceneRevision;
+    // Ordered FIELD keeps untouched lanes by identity. Compare their revisions
+    // as well (an ordered buffer can be edited in place). POSE can run ahead
+    // of the view, and either hand can leave an instrument on its arm.
+    const inputs=JSON.stringify([d.episodeId,d.fieldRevisions,d.corticalRevision,d.slotGeometryRevisions,d.slotGeometryPending,
+      d.hands,d.stale,view.slots,view.leftInstruments,this.posePacket?.slots,this.posePacket?.left,
+      ui.effectiveActivation,ui.selectedSlot,ui.mode,ui.readOnly,ui.insertedInstrumentsOnly]);
+    const same=prior&&inputs===prior.inputs&&ui.outcome===prior.outcome&&
+      Object.keys(view).length===Object.keys(prior.view).length&&
+      (Object.keys(view) as (keyof SurgicalView)[]).every(k=>k==='stateId'||k==='episodeDisplay'||k==='slots'||k==='leftInstruments'||
+        view[k]===prior.view[k]);
+    const revision=same?prior.revision:this.sceneRevision;
+    this.resolvedUnit={revision,view,inputs,outcome:ui.outcome};
+    return revision;
+  }
+
+  private requestSurgicalRender(view?:SurgicalView|null,unit=false){
     // Surgical overlays, pose and field lighting live in the 3D scene.
     // Raster commits, cursor, layers, framing, layout and fusion have
     // independent slice invalidations even in the same installation.
-    this.requestRender(!(view?.nativeWorldV1&&view.episodeDisplay&&!useReference('native-full-redraw')));
+    this.requestRender(!(view?.nativeWorldV1&&view.episodeDisplay&&!useReference('native-full-redraw')),false,unit);
   }
-  private requestRender(slicesChanged=true,continuousRefresh=false): void {
+  private requestRender(slicesChanged=true,continuousRefresh=false,unit=false): void {
+    if(!continuousRefresh&&!unit)this.resolvedUnit=undefined;
     this.scanVolume?.invalidate?.();
     clearTimeout(this.refineTimer);this.refineTimer=undefined;
     if(slicesChanged)this.sliceRevision++;
@@ -4301,7 +4327,7 @@ export class VolumeRenderer {
           slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
           renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
           !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
-          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.sceneRevision:undefined,()=>this.sourceScene?.headWallSamples());
+          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.microscopeRevision(renderedView):undefined,()=>this.sourceScene?.headWallSamples(),this.sourceScene?.nativeAtlas);
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,reducedResolution,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,reducedResolution,()=>{viewport(this.panes.anatomy);},
@@ -4382,6 +4408,14 @@ export class VolumeRenderer {
         if(data.steerProjection!==projection)data.steerProjection=projection;
       }else delete data.steerProjection;
     }
+    const gl=this.renderer.getContext() as WebGL2RenderingContext;
+    // The Sandbox reads depth synchronously on anatomy-frame. Start the
+    // submitted draws before those probes. Keep the final fence and flush
+    // after all listeners, including any work they submit themselves.
+    if(renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!useReference('native-late-flush')){
+      try{gl.flush();}
+      catch{this.rendering=false;this.failSurgicalFrame(publication,'The GPU could not submit the requested image frame. Reopen the source before continuing.');return;}
+    }
     this.canvas.dispatchEvent(new CustomEvent('anatomy-frame',{bubbles:true,detail:{serial,at:frameStarted,submittedAt,cpuMs,cpuMeasurement:'CPU-frame-submission',interactive,reducedResolution,volume:this.scanVolume.active,sliceDraws,vesselSlabContext:!!slabContext,vesselDepthSeparation:this.vesselDepthSeparation.active,longEdge:scanQuality?Math.max(scanQuality.width,scanQuality.height):reducedResolution?this.budget.longEdge:1300,scanQuality,
       resources:{...this.renderer.info.memory},drawCalls:this.renderer.info.render.calls,drawStatistics:{...this.renderer.info.render},gpuTimingSupported:this.gpuTimer?.supported??false,
       estimatedAllocation:this.estimateAllocation(),displayWork:{...this.displayWork},workers:{source:this.sourceWorkerActive?1:0,replay:this.replayWorker?1:0,modeled:this.modelWorker?1:0,picking:this.picking?.stats().workerLive??0},surfaceQuality,
@@ -4415,7 +4449,6 @@ export class VolumeRenderer {
     if(surgicalAnimationActive)this.needsFrame=true;
     const pulse=this.scenarios?.tick(performance.now(),!!this.microscopeTissueView());
     if(pulse!=null&&!this.scenarioPulse)this.scenarioPulse=setTimeout(()=>{this.scenarioPulse=undefined;this.requestRender(false);},pulse);
-    const gl=this.renderer.getContext() as WebGL2RenderingContext;
     if(this.disposed||this.graphicsLost){this.rendering=false;return;}
     let sync:WebGLSync|null=null;
     try{sync=gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE,0);}catch{/* Report the matching request below. */}

@@ -21,8 +21,14 @@ PROFILE_IDS = (
     'scalpel_long_blade', 'craniotome_router',
     # Flat-faced CUSA tube, selected only by the removal field's cusaTipRevision 2.
     'cusa_flat_tip',
+    # Native pointer geometry revision 2. Preserve all recorded profile indices.
+    'navigation_pointer',
 )
 PROFILE_INDEX = {name: index for index, name in enumerate(PROFILE_IDS, 1)}
+# Medtronic Navigation 9732296 long pointer, 2.5 mm ball diameter.
+# https://accessgudid.nlm.nih.gov/devices/00885074416922
+# The shaft, handle and tracking reference remain research assumptions.
+NAVIGATION_BALL_RADIUS_MM = 1.25
 # Instrument geometry revision 3 keeps every revision 2 device except these two,
 # whose distal working lengths reach through real scalp and skull thickness.
 REVISION_3_PROFILES = {'scalpel': 'scalpel_long_blade', 'craniotome': 'craniotome_router'}
@@ -134,6 +140,12 @@ def profile_segments(index, aperture_mm):
         end=(.6,0,0) if name=='dissector' else (0,0,0)
         form={'dissector':'blunt-hook','subcortical_probe':'probe-tip','fixation_driver':'driver-bit'}[name]
         part((0,0,-3),end,.48,form)
+    elif name=='navigation_pointer':
+        # The distal pole is the tracked point
+        # (local origin), one radius beyond the centre of the ball.
+        r = NAVIGATION_BALL_RADIUS_MM
+        shaft(-r)
+        axial(-r, -r, r, 'probe-tip')
     elif name=='cortical_probe':
         shaft(-4)
         for side in (-1,1):
@@ -177,6 +189,7 @@ ASSEMBLIES = {
     'periosteal_elevator':(165.,65.,4.3,'flat'),
     'dissector':(175.,76.,3.,'pencil'),
     'cortical_probe':(165.,72.,3.8,'pencil'),
+    'navigation_pointer':(165.,72.,3.8,'pencil'),
     'subcortical_probe':(165.,72.,3.8,'pencil'),
     'fixation_driver':(136.,48.,6.5,'driver'),
     'bipolar_forceps':(195.,75.,2.1,'spring'),
@@ -263,3 +276,27 @@ def assembly_geometry_hash(index):
     endpoints=[assembly_segments(index,jaw,2) for jaw in (0.,12.)]
     contract=['operative-full-device-segments-mm-v2',PROFILE_IDS[index-1],[0.,12.],endpoints]
     return 'sha256:'+sha256(json.dumps(contract,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def bone_punch_assembly():
+    """Opt-in native profile, outside the numbered operative geometry revisions.
+
+    FK948B catalogue width and opening. All other dimensions are assumptions.
+    The rod slides axially above a fixed shoe. Its end advances by changing
+    aperture and its rear stays inside the fixed head. Local +X is the bite.
+    """
+    parts = []
+
+    def member(a, b, radius, form, *, working=False, slides=False):
+        parts.append(dict(a0=a, b0=b, a1=(0., 0., 0.), b1=(0., 0., -1. if slides else 0.),
+                          radius=radius, role='working' if working else 'shaft', form=form))
+
+    member((0., 0., -40.), (0., 0., -11.), .85, 'shaft')
+    member((0., 0., -11.), (0., 0., .5), .35, 'guard-post')
+    member((0., 0., .5), (.85, 0., .5), .5, 'guard-foot', working=True)
+    member((.85, 0., -11.), (.85, 0., -.5), .5, 'blunt-toe', working=True, slides=True)
+    member((0., 0., -40.), (0., 0., -140.), .85, 'proximal-shank')
+    member((0., 0., -140.), (-10., 0., -188.), 3., 'lever-arm')
+    member((0., 0., -140.), (11., 0., -183.), 3., 'lever-arm')
+    return dict(profileId='bone_punch', parts=parts, distalCount=4, minAperture=0.,
+                maxAperture=8., defaultAperture=8.)

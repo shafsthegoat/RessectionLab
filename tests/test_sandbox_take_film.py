@@ -57,7 +57,7 @@ def test_clean_film_verified_against_capture_times(tmp_path):
 
 def test_10fps_in_30fps_container_is_reported_without_failing(tmp_path):
     film = make_film(tmp_path / "thirty.mp4", "fps=30")
-    code, result = verify(film)
+    code, result = verify(film, "--file-only")
     assert code == 0
     assert result["containerAverageFps"] == pytest.approx(30, rel=.02)
     assert result["decodedFrames"] == 60
@@ -69,22 +69,59 @@ def test_10fps_in_30fps_container_is_reported_without_failing(tmp_path):
 
 def test_exact_and_near_duplicates_are_distinguished(tmp_path):
     film = make_film(tmp_path / "repeated.mp4", "tpad=stop=3:stop_mode=clone")
-    code, result = verify(film)
+    code, result = verify(film, "--file-only")
     assert code == 0
     assert result["exactDuplicates"] == 3
 
     near = make_film(tmp_path / "near.mp4", "drawbox=x=0:y=0:w=2:h=2:color=white:t=fill:enable='gte(n,2)'",
                      source="color=black:size=128x96:rate=10:duration=0.4")
-    code, result = verify(near)
+    code, result = verify(near, "--file-only")
     assert code == 0
     assert result["exactDuplicates"] == 2
     assert result["nearDuplicatesExcludingExact"] == 1
     assert result["uniqueConsecutiveFrames"] == 2
 
 
+@pytest.mark.parametrize("extra, gap, code", [(.15, 250, 0), (.17, 270, 1)])
+def test_the_gate_is_no_gap_over_250_ms(tmp_path, extra, gap, code):
+    # Matroska: the MP4 muxer marks the last frame after a retimed gap as discarded.
+    film = make_film(tmp_path / "gate.mkv", rf"settb=1/1000,setpts=PTS+{extra}/TB*gte(N\,10)")
+    got, result = verify(film, "--file-only")
+    assert result["worstGap"]["ms"] == pytest.approx(gap)
+    assert got == code, result["failures"]
+    assert result["failures"] == ([] if code == 0 else ["decoded presentation gap exceeds 250 ms (1 of 19, worst 270.0 ms)"])
+
+
+@pytest.mark.parametrize("bounds, inside, before", [
+    ((3000, 3800), 0, 1),     # the still window before the session
+    ((2900, 3800), 1, 0),     # the gap reaches into the session
+    ((100, 3800), 1, 0),      # the gap is inside the session
+    (None, None, None),       # no session in the receipt
+])
+def test_a_long_gap_fails_wherever_it_is_and_the_report_says_where(tmp_path, bounds, inside, before):
+    # Matroska: the MP4 muxer marks the last frame after a retimed gap as discarded.
+    film = make_film(tmp_path / "gap.mkv", r"setpts=PTS+2/TB*gte(N\,10)")
+    epochs = [1_000_000 + i * 100 + (2000 if i >= 10 else 0) for i in range(20)]
+    live = live_receipt(tmp_path / "live.json", epochs)
+    if bounds:
+        receipt = json.loads(live.read_text())
+        receipt["sandboxSession"] |= {"startedAt": bounds[0], "end": {
+            "at": bounds[1], "wallS": (bounds[1] - bounds[0]) / 1000}}
+        live.write_text(json.dumps(receipt))
+    code, result = verify(film, "--live", live)
+    assert code == 1 and result["failures"] == ["decoded presentation gap exceeds 250 ms (1 of 19, worst 2100.0 ms)"]
+    assert result["worstGap"] == {"fromS": .9, "ms": 2100}
+    if bounds:
+        held = result["sessionGaps"]
+        assert (held["startFilmS"], held["endFilmS"]) == pytest.approx([ms / 1000 for ms in bounds])
+        assert (len(held["over250Ms"]), len(held["beforeOver250Ms"])) == (inside, before)
+    else:
+        assert result["sessionGaps"] is None
+
+
 def test_two_second_gap_fails_and_sheets_report_missing_coverage(tmp_path):
     film = make_film(tmp_path / "gap.mp4", r"setpts=PTS+2/TB*gte(N\,10)")
-    code, result = verify(film)
+    code, result = verify(film, "--file-only")
     assert code == 1
     assert result["worstGap"] == {"fromS": .9, "ms": 2100}
     assert result["gapsOver250Ms"] == [{"fromS": .9, "toS": 3, "ms": 2100}]
@@ -120,10 +157,39 @@ def test_retimed_film_fails_against_wall_timestamps(tmp_path, mapping):
     assert "local film PTS drift from recorded capture clock exceeds tolerance" in result["failures"]
 
 
+@pytest.mark.parametrize("remake", [
+    "fps=30",                               # every source frame repeated until the next one
+    r"settb=1/1000,setpts=N*160",             # as many frames as the receipt has, evenly spaced
+])
+def test_a_film_made_again_at_a_steady_rate_cannot_hide_a_gap_of_its_source(tmp_path, remake):
+    source = make_film(tmp_path / "source.mkv", r"settb=1/1000,setpts=PTS+1.2/TB*gte(N\,10)")
+    epochs = [1_000_000 + i * 100 + (1200 if i >= 10 else 0) for i in range(20)]
+    live = live_receipt(tmp_path / "live.json", epochs)
+    code, result = verify(source, "--live", live)
+    assert code == 1 and result["failures"] == ["decoded presentation gap exceeds 250 ms (1 of 19, worst 1300.0 ms)"]
+
+    # Beside the source's receipt, which `verify` finds by itself: the frames are not the recorder's.
+    again = tmp_path / "again.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(source), "-vf", remake, "-fps_mode", "passthrough",
+                    "-enc_time_base", "1/1000", "-c:v", "libx264", "-qp", "0", str(again)], check=True)
+    code, result = verify(again)
+    assert result["worstGap"]["ms"] < 250, "the gap itself is no longer to be seen"
+    assert code == 1 and result["status"] == "FAIL"
+    assert set(result["failures"]) & {"per-frame wall times cannot be paired with decoded presentations",
+                                      "local film PTS drift from recorded capture clock exceeds tolerance"}
+
+    # Without the receipt nothing tells it from a field at rest: that fails too, and the file alone is never a PASS.
+    live.unlink()
+    code, result = verify(again)
+    assert code == 1 and len(result["failures"]) == 1 and "no capture time of each frame" in result["failures"][0]
+    code, result = verify(again, "--file-only")
+    assert code == 0 and result["status"] == "FILE ONLY, no acceptance check"
+
+
 def test_decode_error_fails_and_preserves_receipt(tmp_path):
     film = make_film(tmp_path / "broken.mp4")
     film.write_bytes(film.read_bytes()[:500])
-    code, result = verify(film)
+    code, result = verify(film, "--file-only")
     assert code == 1
     assert result["decodeErrors"]
     assert "video decode/probe error" in result["failures"]
@@ -167,7 +233,7 @@ def test_events_join_paged_app_command_to_operator_wall_window(tmp_path):
 
 def test_short_vfr_spacing_preserves_decoded_frames_and_pts(tmp_path):
     film = make_film(tmp_path / "burst.mkv", r"settb=1/1000,setpts=if(eq(N\,1)\,9\,PTS)")
-    code, result = verify(film)
+    code, result = verify(film, "--file-only")
     assert code == 0, result["decodeErrors"]
     assert result["decodedFrames"] == 20
     assert [row["ptsS"] for row in result["presentations"][:3]] == [0, .009, .2]

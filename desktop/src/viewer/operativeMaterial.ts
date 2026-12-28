@@ -42,7 +42,7 @@ export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorks
     case 'bone':case 'skull':return {color:operativeColors.bone,roughness:.86};
     case 'membrane':return {color:operativeColors.dura,roughness:.4};
     // Illustrative, uncalibrated wet collagen under the same lamp as the dry cut edge.
-    case 'dura':return {color:'#c7d1d5',roughness:.30};
+    case 'dura':return {color:'#afc6cc',roughness:.50};
     case 'csf':case 'ventricles':return {color:operativeColors[kind],roughness:.44};
     default:return null;
   }

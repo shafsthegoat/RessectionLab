@@ -506,6 +506,83 @@ tangent and hierarchy setup and iteration on coupled rows. Compare reuse of a
 preconditioner with a fresh exact tangent, and a persistent face set, under the
 same residual and digest checks. No new fit is justified by these comparisons.
 
+#### Elastic Ogden brain and hand probes
+
+The linear default and the original `ogden-1` remain selectable. For a **new**
+native scene use `RESECTIONLAB_NATIVE_BRAIN_LAW=ogden-elastic-1`. The digest
+covers the region's `brainLaw` in `provenanceJson`, its moduli, exponents, ν
+and empty Prony list. Old recordings keep their own inputs. One Ogden energy
+acts in all directions. The selector uses the existing native `ogden-1` kernel.
+
+[Budday et al. 2017, Table 7 and §2.6](https://doi.org/10.1016/j.actbio.2016.10.036)
+fit the cycle-three elastic mean under homogeneous kinematics. Cortex, basal
+ganglia and corpus callosum keep their simultaneous fits. CR μ alone has a
+factor of 0.7192866085, calibrated on A1a. White uses CR as a proxy. Tumour
+uses the assumed cortex ratio 1038/866. At each assumed ν in .45, .49, .495
+and .499 the CR multiplier was the least-squares scale on the 11 A1a strains
+(20 loading increments, 1 mm, no relaxation). The lowest A1a error among
+those below 5% spatial change selected common ν .49. The law makes no
+prediction of stress relaxation. Neither variant establishes a rupture load.
+
+Run `scripts/physics_reference.py --brain-law ogden-elastic-1 --cases A1a,A1b,A1c --out DIR`.
+The original `both` comparison is unchanged. Mac e2852f2c, binary 49e19298,
+solver 1, three cycles, 40 and 80 Hz at 1 and 0.5 mm, zero failed bonded ticks.
+
+| Case | NRMSE | Peak magnitude low | h/2 | Gate |
+| --- | ---: | ---: | ---: | --- |
+| A1a, calibration | 0.47% | 0.13% | 4.43% | PASS |
+| A1b, held out | 3.44% | 2.12% | 1.47% | PASS |
+| A1c, held out | 17.83% | 38.43% | 6.82% | FAIL |
+
+Bonded A1c reaches 0.3004 kPa. Affine boundary motion gives 0.4879 kPa by
+construction, matching the homogeneous reference. On 125 elements the
+diagnostic fails three unloaded turns with solver 1. The runner preserves
+the bonded score and reports a failed diagnostic without imputing missing reactions.
+The two checks answer different questions. See also
+[Budday et al. 2019, Fig. 2](https://doi.org/10.1002/pamm.201900269).
+
+Run `scripts/physics_brain_manipulation.py --out FRESH_DIR` for 40 Hz
+cortex coupons with ordinary instrument goals, a fixed base and 2 mm elements.
+Add `--scale 1` to omit the half and double moduli. Add `--force-mn 50`
+(also 100 or 200) to command each hand from its reported reaction. Check
+actual loads, convergence, stroke limits and parting before interpreting
+opening. A split ends the servo. A tongue marker stops when the tissue parts.
+`reachMm` is the greatest rest distance to the nearest initial tip among nodes
+displaced at least 0.5 mm. A coupon boundary can truncate this distance.
+For a zero-tick recording use `scripts/native_tick_trace.py RECORDING --replay
+--law-override ogden-elastic-1 --out RESULT.json`. This rebuilds the soft
+family, preserving the recorded stepping and failure revisions. An override
+has no prior expected digest unless separately recorded. Do not rebaseline
+an original recording to its result.
+
+For an independent, opt-in solver experiment declare
+`RESECTIONLAB_NATIVE_SOFT_SOLVER=5` on a new Ogden scene, or add
+`--solver-revision 5` to the elastic reference run and `--solver 5 --law
+ogden-elastic-1` to the hand probes. The scene fixes this revision. It accepts
+a finite Newton imbalance at most 1e−15 N across the whole free vector
+(ASSUMED numerical floor), or the original relative tolerance. The report
+retains the relative value even when the denominator nearly vanishes.
+The 125-element homogeneous shear diagnostic then converges on all 7,200 ticks.
+The bonded scores above remain the original solver's results.
+
+A finite velocity predictor can overshoot recoil. Solver 5 retries a failed
+prediction once from the entering free field with unchanged constraints and
+loads. `coldRestarts` counts this attempt. The report retains both histories
+and includes the cost of both. An infeasible boundary still fails and policy
+7 still restores the entering field and stops velocity. On twist tick 47 the
+floor alone leaves a failed 3.46e7 N trial. The retry reaches 8.93e−14 N in
+four more corrections. This can exceed 25 ms even on the small coupon.
+
+For inversion checks add `--audit-inversions` to `scripts/native_tick_trace.py
+RECORDING --replay --out RESULT.json`. This optional read takes place after
+the timed tick. Use `invertedTicks` for the affected ticks and each
+`perTick[].gaussAudit` for counts by region. The minimum includes all eight
+Gauss points per retained piece, even for a partially filled cell. Its location
+is in rest RAS mm. A negative determinant indicates a folded element mapping.
+It does not establish material occupancy at that point. Check occupancy
+separately. An empty region has no minimum. Audit and replay equality answer
+separate questions, so the audit does not change the digest check's exit code.
+
 #### Earlier diagnoses and options (Q1 and Q3)
 
 The A and B diagnoses below describe Q1, including its 44.9% and 18.3% indentation changes.
@@ -597,3 +674,34 @@ human dura's numbers, pinned over a 10 mm opening) carries 0.61 N (27G) and 1.74
 The manifest also records the discrepancies found against the named references (the
 2020 scalp paper is about acellular scalp, with native tissue as its control) and the
 three weakest points of this specification.
+
+#### Ogden region growth
+
+Declare `RESECTIONLAB_NATIVE_SOFT_SOLVER=6` when creating a new Ogden
+scene. The elastic reference and manipulation probes take
+`--solver-revision 6` and `--solver 6` respectively. As with revision 5,
+the scene digest binds the revision. Existing worlds retain their solver.
+The absolute floor and the single retry of revision 5 still apply.
+
+A growing region can bring in nodes beside a displaced edge. Starting them
+at rest can fold an element or leave the linearized solve without a useful
+direction. Revision 6 retains the inherited nodal motion exactly and
+initializes new displacement and velocity from connected piece edges in
+successive layers. Eight half-weight Jacobi sweeps smooth only the new
+values. This interpolation is an assumed numerical boundary treatment.
+A new component with no predecessor starts at rest. A hold retains its
+target and the step embeds it on the updated mesh.
+
+If a linear solve fails in one component, another may still supply a small
+descending direction. Revision 6 requests a safeguarded step in that case.
+For elastic Ogden this step projects negative eigenvalues of the local
+material tangent to zero. The actual constitutive force, line search,
+contact constraints, convergence test and failure policy stay in effect.
+
+Run `tests/test_physics_reference.py -k "ogden_held_region or ogden_rest_region or ogden_pending_growth"`.
+The held test widens a region on a 4 × 12 × 12 mm tongue attached to a fixed
+bed. One move brings the grip 1 mm across and 1 mm up. A second moves 2 mm
+across. Both test the 168 to 312 element transition and a restore on the
+preceding tick. A second test also restores the pending asynchronous
+installation while the jaws hold tissue. This is a numerical regression. It does not calibrate tissue
+or establish a frame-time bound.

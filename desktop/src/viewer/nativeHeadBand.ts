@@ -5,11 +5,12 @@ import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NativeCrossi
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import {cutFaceBands, type CutFaceKind} from './cutFaceBands.ts';
 import {facingVertices, type Facing} from './cutGap.ts';
+import {cutEndsAtFace, retainedBone} from './retainedBone.ts';
 import {terminateThroughColumn} from './headCutTermination.ts';
 
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
 export type Sheet = NonNullable<BandBase['pial']>;
-export type HeadSource = {sheets: Partial<Record<HeadSheet, Sheet>>; duraThicknessMm: number; baseline: readonly number[]};
+export type HeadSource = {exactBoneFaces?:boolean; sheets: Partial<Record<HeadSheet, Sheet>>; duraThicknessMm: number; baseline: readonly number[]};
 export interface HeadCut {
   kind: CutFaceKind;
   wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
@@ -464,6 +465,12 @@ export function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, 
   const {lattice, top, both: twin, pial, uncut, pia, known, nodeOwner, sampled, half, removed} = field, both = twin ? field.bottom : undefined;
   const nx = lattice.size[x], ny = lattice.size[y], count = uncut.length;
   for (let i=0;i<nx;i++) for (let j=0;j<ny;j++) field.column(i,j,held);
+  if (both && gapRows && fronts.size && [...held.masks].some(([cell,mask])=>cutEndsAtFace(base,labels,cell,mask,z,-sign,fronts))) {
+    const {crown,...part}=retainedBone(base,held.masks,labels,z,sign,low[z],hi[z]+margin[z]+1,top,both,source.exactBoneFaces,{i:low[x]*n,j:low[y]*n,ny});
+    const {depth,total}=field.depths(part.wall.positions,strata);
+    for(const v of crown)depth[v]=0;
+    return {kind,opening:{axis:z,from:[low[x],low[y]],size:[nx,ny],n,removed},...part,depth,total};
+  }
   const shade = cache && fronts.size ? uncut : uncut.slice();
   // Legacy masks use the fraction estimate. Continuous cuts use their
   // signed distances for both the sheet clip and the wall, including full

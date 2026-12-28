@@ -1111,6 +1111,8 @@
         std::vector<std::int64_t> lattice, rep;
         std::vector<std::vector<std::int32_t>> members;
         number_nodes(R, next, &lattice, &rep, &members);
+        std::vector<int> source;
+        if (R.extendField && !R.u.empty()) source.assign(lattice.size(), -1);
         std::vector<double> u(lattice.size() * 3, 0.), v(lattice.size() * 3, 0.);
         std::vector<std::vector<double>> history(R.history.size(), std::vector<double>(lattice.size() * 3, 0.));
         for (std::size_t n = 0; n < members.size(); ++n)
@@ -1118,6 +1120,7 @@
                 const auto pp = parent[static_cast<std::size_t>(slot / 8)];
                 if (pp < 0) continue;
                 const auto old = R.pieces[static_cast<std::size_t>(pp)].nodes[static_cast<std::size_t>(slot % 8)];
+                if (!source.empty()) source[n] = old;
                 for (int i = 0; i < 3; ++i) {
                     u[3 * n + i] = R.u[3 * static_cast<std::size_t>(old) + i];
                     v[3 * n + i] = R.v[3 * static_cast<std::size_t>(old) + i];
@@ -1132,6 +1135,7 @@
         R.u = std::move(u);
         R.v = std::move(v);
         R.history = std::move(history);
+        if (std::find(source.begin(), source.end(), -1) != source.end()) extend_field(R, source);
         derive(R, grid);
     }
 

@@ -10,6 +10,9 @@ const HELP = `node desktop/scripts/sandbox-operator-client.mjs --dir DIR COMMAND
 The world runs at 1x all the time, also while you think. Every command waits for its result and then prints compact JSON: "status", why it ended ("ended"),
 and a new observation: its "id", "app" (PNG of the window) and "field" (PNG of the operative pane, sharper), "screen" (the words in sight and the places of
 buttons and tools; "…" stands for words that are cut off or covered) and "drawn" (the pixel of each tool's tip; null when the tip is not in sight).
+"samePicture": the field picture is pixel for pixel the one you were given before. "pictureAgeMs": how long the window had drawn nothing newer when it was taken. The world has gone on
+meanwhile: if that is seconds, what you did last may not be on the picture yet, and the next one can look different at once.
+The tip of a tool with jaws is the point midway between their ends. A grasping tool shows it with one jaw in sight: if the other is buried, that point can lie under tissue.
 Points are [x, y] in window pixels = pixels of the app PNG. From a pixel (a, b) of the field PNG: x = pane[0] + a / fieldScale, y = pane[1] + b / fieldScale.
 
 Look at the picture, then decide. A command that acts names the observation you decided on: --on ID. It is sent only if that is the newest one, not older than "staleS"
@@ -39,6 +42,11 @@ feed   '{"hand":"right","key":"W","until":"touch","maxS":4}'         W (in) or S
 stroke '{"hand":"right","path":[[630,390],[650,400]],"apply":true}'  carry the tip along a line you give (up to 8 points), "apply": powered, "feed": with W, "pxPerS" 25. Only while the tip
                                                                      is in sight; ends on touching or stopping unless "through":true. A tip in the tissue is carried with a drag of act.
 hold   '{"hand":"left","keys":["space"],"ms":1500}'                  hold keys, watching; with power only while the tip is in sight; "through":true as above
+hands  FILE.jsonl  or  '{"file":"FILE.jsonl","maxS":40}'
+                        play both hands from a file of two-hands rows (v1: take, sample, end; docs/episode-stream-contract.md), up to 15 s, or "maxS" up to 60. Both hands are in the field first.
+                        You see nothing while it plays. It ends at the first row the app refuses and at what ends any command; both hands then stop where they are and a hold stays.
+                        A file or a timeline that takes a hold answers when the jaws have stopped, 4 s at most.
+                        "receipts" tells what became of the rows, equal ones together: "seq":[first,last]; a take that was "anchored" gives the pose it began at.
 cancel                  let go of everything held by hand now, also while a command runs; what waits behind it is not sent. A hold taken with G stays, and a tool
                         on its way (Bring) goes on: stop that with act '{"events":[{"key":"escape"}]}'. Escape by itself is sent whatever the picture, also without --on.
 end                     finish the take.
@@ -68,8 +76,13 @@ if (cmd === 'history') {
 }
 
 let args = {};
-if (body) { try { args = JSON.parse(body.startsWith('@') ? fs.readFileSync(body.slice(1), 'utf8') : body); } catch (error) { say(2, `That is not JSON: ${error.message}`); } }
+if (cmd === 'hands' && body && !body.trim().startsWith('{')) args = {file: body};
+else if (body) { try { args = JSON.parse(body.startsWith('@') ? fs.readFileSync(body.slice(1), 'utf8') : body); } catch (error) { say(2, `That is not JSON: ${error.message}`); } }
 if (Array.isArray(args)) args = {events: args};
+if (cmd === 'hands' && args.file) {
+  const {file, ...more} = args;
+  try { args = {...more, rows: fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(line => line.trim()).map((line, i) => { try { return JSON.parse(line); } catch { throw Error(`line ${i + 1} is not JSON`); } })}; } catch (error) { say(2, `${file}: ${error.message}`); }
+}
 const stop = cmd === 'act' && args.events?.length === 1 && Object.keys(args.events[0] ?? {}).join() === 'key' && /^escape$/i.test(args.events[0].key);
 if (!['observe', 'cancel', 'end'].includes(cmd) && !stop && on === undefined) say(2, 'Which picture did you decide this on? --on ID (the "id" of the last observation, once you have looked at it)');
 const {why, ...rest} = args;
@@ -83,7 +96,7 @@ const name = leave({cmd, args: rest, ...(why ? {why} : {}), on: on ?? null}), an
 // An asker that is stopped, or gives up, takes its command back.
 const back = (code, message) => { if (cmd !== 'cancel') leave({cmd: 'cancel', args: {}}); say(code, message); };
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => back(5, 'Stopped: the command is cancelled.'));
-for (const until = Date.now() + (waitS || (rest.maxS ?? 5) + 60) * 1000; !fs.existsSync(answer);) {
+for (const until = Date.now() + (waitS || (rest.maxS ?? (cmd === 'hands' ? 15 : 5)) + 60) * 1000; !fs.existsSync(answer);) {
   if (Date.now() > until) back(1, 'No result came: the command is cancelled. Look again (observe).');
   if (over()) { await sleep(300); if (!fs.existsSync(answer)) say(2, over()); }
   await sleep(30);

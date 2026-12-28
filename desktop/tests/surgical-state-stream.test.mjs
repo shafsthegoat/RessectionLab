@@ -87,6 +87,16 @@ test('a POSE record of layout revision 1 decodes unchanged and revision 2 adds e
   assert.throws(()=>decodePose({...frames[2],bytes:longer},true),/pose size/);
   view.setUint32(payload+80,view.getUint32(payload+80,true)|POSE_INSTRUMENT,true);longer.set(bytes.subarray(payload+80,payload+84),payload+80);
   const drawn=decodePose({...frames[2],bytes},true),jawed=Object.values(drawn.slots);
+  assert.equal('gripContents' in jawed[0],false);
+  // The native publication distinguishes attached, free and mixed grips. Contact can be zero throughout.
+  const held = bytes.slice(), gripView = new DataView(held.buffer);
+  held[payload+88+104]|=4;
+  gripView.setUint16(payload+88+6,0x2400,true);
+  for(const [code,contents] of [[1,'attached'],[2,'free'],[3,'mixed']]){
+    gripView.setUint32(payload+80,view.getUint32(payload+80,true)|(code<<12),true);
+    const hand=Object.values(decodePose({...frames[2],bytes:held},true).slots)[0];
+    assert.deepEqual([hand.gripContents,hand.gripReactionN],[contents,half(0x2400)]);
+  }
   assert.deepEqual([jawed[0].jawOpeningMm,jawed[0].driven,drawn.left],[half(0x4366),true,[]]);
   const resting=decodePose({...frames[2],bytes:longer},true);
   assert.deepEqual(resting.slots,drawn.slots);

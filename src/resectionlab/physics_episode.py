@@ -424,7 +424,7 @@ def _moved_bodies(engine):
     return physics_clearance.displaced_bodies(engine) if current else None
 
 
-def _edited_start(native, scene, hands, rate, owned=None, moved=None):
+def _edited_start(native, scene, hands, rate, owned=None, moved=None, vessel_ties=None):
     """The baseline the Runner restores before retaining its own Reset snapshot (None: the built world as it is).
 
     ``owned`` ({body: cells}, ``physics_world.moved_body_cells``): the cells of exposure bodies moved off their rest
@@ -450,7 +450,10 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
     if separation != 1:
         world.attach.set_parameters({'separationRevision': separation})
     if support != 2:
-        world.attach.set_parameters({'supportRevision': support})
+        parameters = {'supportRevision': support}
+        if support == 6 and vessel_ties is not None:
+            parameters.update({key: vessel_ties[key] for key in ('vesselLabels', 'tiedLabels')})
+        world.attach.set_parameters(parameters)
     for body, cells in (owned or {}).items():
         for cell in cells:
             world.grid.set_owner(int(cell), int(body))
@@ -530,6 +533,16 @@ def _scripted_setup(world, scene, edit):
         world.soft.release_ties(edit['region'], edit['centre'], edit['half'], edit.get('axes'))
     else:
         raise ValueError(f'MATERIAL_EDIT_INVALID: unknown start edit {kind!r}')
+
+
+def _native_instruments(engine, scene):
+    entries = _episode_instruments(engine)
+    if any(t['numbers'].get('biteRevision') == 1 for t in scene.instruments):
+        from .surgical_tools import BONE_PUNCH
+        shape = scene.tool_shape(BONE_PUNCH['id'])
+        entries[BONE_PUNCH['id']] = dict(BONE_PUNCH, defaultParameters={'jawOpeningMm': shape['defaultAperture']},
+                                         parameterLimits={'jawOpeningMm': [shape['minAperture'], shape['maxAperture']]})
+    return entries
 
 
 def _native_world_display(engine, scene):
@@ -658,6 +671,7 @@ class NativeEpisodeRunner:
         self._stop_seq = None
         self._paused = False                # the mailbox view: a pauseEpisode was posted and no resumeEpisode after it
         self._apply_only = set()            # stationary apply goals, distinct from powered movement
+        self._jaw_moves = set()             # explicit device moves, never the tray's remembered aperture
         self._seqmap = {}                   # native sequence -> the stream's inputSeq
         self._entry_native, self._entry_python = [0], [0]   # ordered: input sequence applied once native seq applied
         self._pymail = collections.deque()  # commands the publisher thread serves: (seq, command, payload, arrived)
@@ -899,6 +913,10 @@ class NativeEpisodeRunner:
             self._track(native, seq, arrived if command['command'] == 'setGoal' else None)
             if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
                 self._apply_only.add(native)
+            if command['command'] == 'setGoal' and command['goal']['kind'] == 'move':
+                parameters = command['goal'].get('parameters') or {}
+                if parameters.get('jawMotionRevision') == 1 and 'jawOpeningMm' in parameters:
+                    self._jaw_moves.add(native)
             if command['command'] == 'cancelGoal' and not command.get('internal'):
                 self._pending_cancels[native] = (seq, command['slot'])
             if command['command'] in ('pause', 'resume'):
@@ -1078,8 +1096,11 @@ class NativeEpisodeRunner:
         record = os.environ.get(RECORD)
         rate = float(engine.state['worldClockV2']['rateHz'])
         # S5: the scene and the settled baseline of this committed start, kept by the session (see the module notes).
+        support = os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2')
+        vessel_ties = (engine.scene.properties.get('surfaceEstimateV1') or {}).get('vesselTies') if support == '6' else None
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
+                     os.environ.get('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_EDGE_BALANCE', '1'),
@@ -1095,9 +1116,12 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY', '2'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_CONTACT', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH', '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE', '1'),
-                     os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'),
+                     os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD', '1'),
+                     support, json.dumps(vessel_ties, sort_keys=True) if vessel_ties else None,
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
                      os.environ.get(MOVED_BODIES_ENV, '3'))
         kept = None if _rebuild_reset() else starts.get(identity)
@@ -1145,7 +1169,7 @@ class NativeEpisodeRunner:
             baseline, start_edits = kept['baseline'], kept['startEdits']
         elif snapshot is None:
             owned = physics_world.moved_body_cells(engine)
-            baseline, start_edits = _edited_start(native, scene, hands, rate, owned, _moved_bodies(engine))
+            baseline, start_edits = _edited_start(native, scene, hands, rate, owned, _moved_bodies(engine), vessel_ties)
         else:
             baseline, start_edits = snapshot, 0
         timings['startMs'] = (self.clock() - mark) * 1e3
@@ -1164,7 +1188,7 @@ class NativeEpisodeRunner:
                 starts.pop(identity, None)
                 kept = None
                 baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine),
-                                                        _moved_bodies(engine))
+                                                        _moved_bodies(engine), vessel_ties)
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).
@@ -1255,7 +1279,7 @@ class NativeEpisodeRunner:
                 'stateId': state_id, 'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
                 'fieldIntervalsSeconds': intervals, 'pialRows': 'band', 'inputEffects': True,
                 'pollEpisodeFence': True, 'prioritizeCutWall': False, 'movedPublished': False,
-                'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _episode_instruments(engine),
+                'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _native_instruments(engine, scene),
                 'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
                           for name, slot in engine.state['slots'].items()},
                 'engine': ENGINE, 'nativeWorld': _native_world_display(engine, scene), 'nativeBuild': {'schema': receipt.get('schema'),
@@ -1284,6 +1308,21 @@ class NativeEpisodeRunner:
                 and stats['pythonEntries'] == 0}
 
 
+_ROTARY_BONE_NOTES = {
+    'FOOT_ON_STIFF': 'ROUTER_FOOT_ON_BONE', 'POST_ON_STIFF': 'ROUTER_POST_ON_BONE',
+    'FLUTE_ON_STIFF': 'ROUTER_FLUTE_ON_BONE', 'HEAD_ON_STIFF': 'BURR_ON_BONE',
+}
+
+
+def _contact_reason(reason, hand):
+    """Name the layer only when this tick names it unambiguously at the stopped hand."""
+    if reason in _ROTARY_BONE_NOTES:
+        bodies = {stream.STOP_BODIES[c] for c in hand.get('stopBodies', ()) if c}
+        if bodies == {'bone'}:
+            return _ROTARY_BONE_NOTES[reason]
+    return reason
+
+
 class _Publication:
     """The publisher thread's state: what it has sent, its acknowledgements and the terminal figures."""
 
@@ -1302,6 +1341,7 @@ class _Publication:
         self.emit, self.emit_binary, self.view_pool = emit, emit_binary, view_pool
         self.state_id, self.start_actions, self.rate = state_id, start_actions, rate
         self.publisher = FieldPublisher(coalesce=emit_binary is not None, moved=False)
+        self.reported_overloads = {}
         self.fence_cuts = getattr(owner, 'wall', None) is not None
         self.view_fields = EpisodeViewFields(owner.episode_id)
         self.static_views = {}
@@ -1483,6 +1523,7 @@ class _Publication:
                                  'tickQueue': int(self.runner.revision > revision)})
         if not frame['control']:
             owner.contact_stop(frame['hands'])
+        self._overloads(frame, revision)
         fields_changed = self._take_fields(revision) if rows is None else self.ingest(rows, revision)
         if owner._measure_latency:
             self.timings[-1]['fieldChanged'] = fields_changed
@@ -1555,6 +1596,21 @@ class _Publication:
         if self.owner._measure_latency:
             self.timings[-1].update(fieldPublishedEpochMs=published, unitBytes=len(data))
 
+    def _overloads(self, frame, revision):
+        # A cumulative count and latest source survive skipped view samples.
+        # The ledger remains authoritative when there is no attributable hand.
+        for hand in frame['hands']:
+            count = hand.get('overloadCount', 0)
+            if not count:
+                continue
+            slot = hand['slot']
+            prior = self.reported_overloads.get(slot, 0)
+            if count > prior:
+                self.emit({'schema': EPISODE_STREAM, 'episodeId': self.owner.episode_id, 'kind': 'overload',
+                           'slot': slot, 'revision': revision, 'count': count - prior,
+                           'instrument': hand['overloadTool'], 'body': stream.STOP_BODIES[hand['overloadBody']]})
+            self.reported_overloads[slot] = count
+
     def _pauses(self, frame):
         owner = self.owner
         with owner._lock:
@@ -1585,6 +1641,8 @@ class _Publication:
             slots[hand['slot']] = {'instrument': hand['instrument'], 'position': hand['position'],
                                    'quaternion': hand['quaternion'], 'active': hand['active'],
                                    'inserted': hand['inserted'], 'grip': hand.get('holding') == 'jaw'}
+            if hand.get('holding') == 'jaw' and hand.get('gripContents'):
+                slots[hand['slot']].update(gripContents=hand['gripContents'], gripReactionN=math.hypot(*hand['reactionN']))
             if 'tissueReactionN' in hand:
                 # What the world pushes back on the tool this tick, 0 out of contact (runner.hpp HandView.tissueReaction).
                 slots[hand['slot']]['reactionN'] = float(hand['tissueReactionN']) if hand.get('contact') else 0.
@@ -1593,6 +1651,9 @@ class _Publication:
                 slots[hand['slot']].update(softReactionN=float(hand['softReactionN']), stopForceN=float(hand['stopForceN']))
             if 'stopBodies' in hand:
                 slots[hand['slot']].update(stiffForceN=float(hand['stiffForceN']), stopBodies=hand['stopBodies'])   # revision 4
+            for key in ('footAgainstBone', 'softContactN', 'footLoadN', 'underEdgeMm', 'tableAngleDeg'):
+                if key in hand:
+                    slots[hand['slot']][key] = hand[key]
             if 'jawOpeningMm' in hand:
                 # Revision 5: the jaws' opening, and whether the world drove the tool this tick, by the rule of its own families
                 # (fluid_instruments.hpp and cutting.cpp, driven): the latched switch, or an apply that was not refused.
@@ -1692,10 +1753,17 @@ class _Publication:
                 row['irrigatedMm3'] = float(outcome.get('irrigatedMm3') or 0.)
                 row['liquidChanged'] = True
             hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
+            if (revision is not None and status in ('accepted', 'partial') and
+                    hand.get('feedMmPerSecond', 0.) > 0. and outcome.get('effect') in (None, 'rotaryCutter')):
+                # The rotary solve can advance without crossing a sample centre on this tick.
+                # Use the paired readings, never the pose spacing or total contact reaction.
+                row.update(thrustN=hand['thrustN'], feedMmPerSecond=hand['feedMmPerSecond'])
             if owner._measure_latency and revision is not None and status in ('accepted', 'partial'):
                 # Independent of a later command's pose. The meter can verify that this exact
                 # hand survived a skipped POSE or a cancel arriving before the first fence.
                 row['acceptedHand'] = {k: hand[k] for k in ('instrument', 'position', 'quaternion', 'active', 'inserted')}
+                if hand.get('jawOpeningMm') is not None:
+                    row['acceptedHand']['jawOpeningMm'] = hand['jawOpeningMm']
             holding = hand.get('holding')
             if holding or outcome['operation'] in ('hold', 'grasp', 'release', 'extract') or hand.get('gripReason'):
                 row.update(holding=holding, reactionN=hand['reactionN'], heldMaterial=hand['heldMaterial'],
@@ -1705,7 +1773,7 @@ class _Publication:
                     holding and outcome['operation'] in ('grasp', 'hold', 'activate'))
             if outcome['operation'] in ('exchange', 'letGo'):
                 row['toolStateChanged'] = status == 'accepted'
-            why = outcome.get('effectReason')
+            why = _contact_reason(outcome.get('effectReason'), hand)
             if outcome.get('electricalJ'):
                 row['electricalJ'] = outcome['electricalJ']
                 row['materialChanged'] = True
@@ -1732,13 +1800,20 @@ class _Publication:
                 row['contactStop'] = code          # the hand's force cap held the tool: it moved less than asked
             elif code:
                 row['noEffectReason'] = code
-            # Travel under DRAWN_TRAVEL_MM cannot be drawn: it keeps the no-travel reason of an unmoved hand (A11).
-            if outcome['operation'] == 'move' and row['movedMm'] < self.DRAWN_TRAVEL_MM and previous and revision is not None:
+            # A stationary tip still changes the tool if a commanded aperture actually moves.
+            short = row['movedMm'] < self.DRAWN_TRAVEL_MM
+            if outcome['operation'] == 'move' and previous and revision is not None and (short or native in owner._jaw_moves):
                 before = next((h for h in previous['hands'] if h['slot'] == hand['slot']), None)
                 if before and before['instrument'] == hand['instrument']:
-                    if before['quaternion'] != hand['quaternion']:
+                    changed = (status in ('accepted', 'partial') and before.get('jawOpeningMm') is not None
+                               and hand.get('jawOpeningMm') is not None and native in owner._jaw_moves
+                               and before['jawOpeningMm'] != hand['jawOpeningMm'])
+                    if changed:
+                        row['toolStateChanged'] = True
+                    if short and before['quaternion'] != hand['quaternion']:
                         row['rotated'] = True
-                    elif sum((a - b) ** 2 for a, b in zip(before['position'], hand['position'])) < self.DRAWN_TRAVEL_MM ** 2 and status in ('accepted', 'partial'):
+                    elif (short and not changed and status in ('accepted', 'partial') and
+                          sum((a - b) ** 2 for a, b in zip(before['position'], hand['position'])) < self.DRAWN_TRAVEL_MM ** 2):
                         row['noEffectReason'] = code or ('CONTACT_NO_TRAVEL' if hand.get('contact') else 'NO_POSE_CHANGE')
             effects.append(row)
         for event in frame['goalEvents']:
@@ -1802,6 +1877,7 @@ class _Publication:
                     if native in owner._seqmap:
                         del owner._seqmap[native]
                         owner._apply_only.discard(native)
+                        owner._jaw_moves.discard(native)
                         owner._arrivals.pop(native, None)
 
     # -- fields -----------------------------------------------------------------------------------------------------
@@ -2081,9 +2157,10 @@ class _Publication:
         spent = {'restoreMs': round((restored - began) * 1e3, 1), 'queryMs': round((time.perf_counter() - restored) * 1e3, 1),
                  'checked': len(tried), **({'tissueNow': way_stats} if way_stats else {})}
         if chosen is None:
-            return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent}
+            return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent, **getattr(why, 'told', {})}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],
                 'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'liftMm': chosen.get('liftMm', 0.), 'from': self._hand_at(world, slot), 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []), 'touchBackMm': chosen.get('touchBackMm', 0.),
+                'boreBackMm': chosen.get('boreBackMm', 0.), **({'bore': chosen['bore']} if 'bore' in chosen else {}),
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def _native_view_locked(self):

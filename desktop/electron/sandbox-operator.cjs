@@ -21,6 +21,8 @@ const EXPOSED = [
   ['app', 'the whole app window as drawn, one image pixel per window pixel'],
   ['field', 'the operative field pane of the same capture, at the resolution of the display'],
   ['fieldScale', 'field image pixels per window pixel: how the two pictures belong together'],
+  ['samePicture', 'the field picture is pixel for pixel the one given before it'],
+  ['pictureAgeMs', 'how long the window had drawn no newer moment of the world when the picture was taken'],
   ['withheld', 'why there is no picture: the window shows another display of tissue labels than this take'],
   ['fault', 'why there is no picture: a fixed sentence'],
   ['t.app', 'the clock as the 3D view prints it'],
@@ -51,7 +53,7 @@ const EXPOSED = [
   ['screen.settings.[].value', 'the number printed in it'],
   ['screen.settings.[].at.[]', 'where it is'],
   ['screen.pane.[]', 'the edges of the operative field on the screen (left, top, right, bottom)'],
-  ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null'],
+  ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null. The tip of a tool with jaws is the point between their ends: while one end of a grasping tool is in sight it is given though what they hold covers it, and with the other end buried it can lie under tissue'],
 ];
 
 /** Nothing was sent. */
@@ -71,6 +73,9 @@ const HOLDS = new Set(['left', 'right', 'up', 'down', 'w', 's', 'q', 'e', 'shift
 /** What the tools that change tissue without power do to it (`effect` in src/resectionlab/surgical_tools.py): a blade cuts by being drawn, an elevator or a
  * dissector separates by being pushed, a forceps tears what it holds by being pulled. */
 const BY_HAND = new Set(['incise', 'transect', 'sheet_cut', 'dissect', 'elevate', 'grasp']);
+/** The card credits a press with what its last ticks did for 1.5 s after it ends (HandNotes.tailMs in desktop/src/sandbox.ts); the rest is for drawing and reading it.
+ * Until then a change said on the card of that hand cannot be told from the press's own. */
+const POWER_TAIL_MS = 1750, MOVED_TAIL_MS = 1750;   // the second as in the page (installEyes, MOVED_MS)
 const POWER = ['space', 'enter'], STEERS = new Set([...HOLDS, 'x', 'p', 'escape']);
 /** The keys that change which tool is where: the operator looks before anything follows them. */
 const CHANGES = new Set(['f', 'l', '[', ']']);
@@ -79,8 +84,12 @@ const keyName = name => {
   if (!Object.hasOwn(KEYS, n)) throw new Refused(`There is no such key. Keys: ${Object.keys(KEYS).join(' ')}`);
   return n;
 };
-const LIMITS = {actS: 5, hardS: 15, moveS: 4, maxPx: 250, hardPx: 600, feedMm: 15, hardMm: 40, keepMs: 3000, hardKeepMs: 10000, staleS: 30, hardStaleS: 120, pointerPxPerS: 1500, strokePxPerS: 25,
+const SETTLE_MS = 4000;
+/** A Withdraw carries the tool out at its own pace, some 4 s on S4's session 36: the command that asks for one lasts at least this long. */
+const WITHDRAW_MS = 10000;
+const LIMITS = {actS: 5, hardS: 15, handsS: 60, moveS: 4, maxPx: 250, hardPx: 600, feedMm: 15, hardMm: 40, keepMs: 3000, hardKeepMs: 10000, staleS: 30, hardStaleS: 120, pointerPxPerS: 1500, strokePxPerS: 25,
   steerMmPerS: 5,   // the app's own steering speed (docs/desktop-workflow.md)
+  driveS: 30,   // how long a file of the take may wait for the drive
   sinceLook: .03};   // the part of the field that may look different from the picture a command was decided on: a tool that has moved, a view, blood
 
 const number = (value, name, min, max) => {
@@ -205,10 +214,12 @@ const linesOf = (hand, ...kinds) => (hand?.lines ?? []).filter(l => kinds.includ
 const refusals = hand => (hand?.lines ?? []).filter(l => l.refused || l.kind === 'reason').map(l => l.text);
 const behind = words => Object.values(words?.hands ?? {}).some(hand => refusals(hand).some(text => /^simulation behind/i.test(text)));
 const holds = hand => linesOf(hand, 'holding').some(text => !/nothing|requested|^jaws gripping/i.test(text));
+/** What a hand holds has come away from the rest of the tissue. */
+const cameFree = (old, hand) => linesOf(old, 'holding').some(text => /^attached tissue/i.test(text)) && linesOf(hand, 'holding').some(text => /^free piece/i.test(text));
 /** What a hand's "last effect" line says it did to tissue, or null. The row and its tone come first (`installEyes`): an inspection is another element, and why
  * nothing was cut has the tone of nothing done, whatever words are in it. In the row of an effect a stop or a hold stands as well as a removal, so its head is
  * read, the only place where the card says one (HandNotes.takeEffect, appliedWords in desktop/src/sandbox.ts); what follows it is not what was done. */
-const REMOVAL = /^(?:Delivered [^·]+ · )?(Removed (?:tissue|(?:under |about )?[\d.]+ mm³)|Cut (?:along [\d.]+ mm|tissue|membrane|bone)\b)/, TORN = 'Hold ended · the held tissue tore';
+const REMOVAL = /^(?:Delivered [^·]+ · )?(Removed (?:tissue|(?:under |about )?[\d.]+ mm³)|Cut (?:along [\d.]+ mm|tissue|membrane|bone)\b|Took a bite)/, TORN = 'Hold ended · the held tissue tore';
 const tookOf = line => line.kind !== 'effect' ? null : line.tone === 'effect' ? REMOVAL.exec(line.text)?.[1] ?? null : line.tone === 'none' && line.text.startsWith(TORN) ? TORN : null;
 const took = hand => (hand?.lines ?? []).filter(tookOf);
 /** Whether a line was on the card before. The end of a long one goes out of sight and comes back as the card fills up ("…"): that is no new line. */
@@ -216,9 +227,9 @@ const among = (lines, text) => lines.some(old => { const [a, b] = [old, text].ma
 /** The line that says a hand has just taken tissue, or undefined. */
 const newlyTook = (old, hand) => took(hand).find(line => !took(old).some(then => tookOf(then) === tookOf(line)) && !among(linesOf(old, 'effect'), line.text));
 /** What has gone wrong between two readings of the cards, for any command: a refusal, the simulation behind, a hold lost, a tool that is no longer the one
- * in the hand, an injury, tissue changed by a hand that was not to change any. `ours`: what this command itself does (`tool`, `hold`, `power`, `stop`). A hand
- * that is being moved or just was (`moved`) with a tool that works by being moved (`works`, BY_HAND) changes tissue by design. The other hand, one that is not
- * moved, one the app carries (a Bring) and any other tool do not. Null while nothing has. */
+ * in the hand, held tissue that came free, an injury, tissue changed by a hand that was not to change any. `ours`: what this command itself does (`tool`, `hold`,
+ * `stop`), and `power`, the hands that have or just had it. A hand that is being moved or just was (`moved`) with a tool that works by being moved (`works`,
+ * BY_HAND) changes tissue by design. The other hand, one that is not moved, one the app carries (a Bring) and any other tool do not. Null while nothing has. */
 function trouble(before, now, ours = {}) {
   for (const [slot, hand] of Object.entries(now?.hands ?? {})) {
     const old = before?.hands?.[slot];
@@ -227,9 +238,10 @@ function trouble(before, now, ours = {}) {
     if (fresh) return /^simulation behind/i.test(fresh) ? 'simulation behind' : `refused (${slot} hand): ${fresh}`;
     if (!ours.tool && old.tool && hand.tool && old.tool !== hand.tool) return `the ${slot} hand now has ${hand.tool}`;
     if (!ours.hold && holds(old) && hand.state && !holds(hand)) return `the ${slot} hand no longer holds`;
+    if (cameFree(old, hand)) return `what the ${slot} hand holds has come free`;
     const hurt = linesOf(hand, 'injury').find(text => !among(linesOf(old, 'injury'), text));
     if (hurt) return `${slot} hand: ${hurt}`;
-    const change = !ours.power && !(now.moved?.includes(slot) && BY_HAND.has(now.works?.[slot])) && newlyTook(old, hand);
+    const change = !ours.power?.includes(slot) && !(now.moved?.includes(slot) && BY_HAND.has(now.works?.[slot])) && newlyTook(old, hand);
     if (change) return `tissue was changed with no power on (${slot} hand): ${change.text}`;
   }
   return null;
@@ -268,8 +280,9 @@ function changedSince(then, now) {
     if (old.tool && hand.tool && old.tool !== hand.tool) changes.push(`${slot} hand now has ${hand.tool}`);
     if (old.state && hand.state && old.state !== hand.state) changes.push(`${slot} hand: ${hand.state}`);
     for (const text of [...refusals(hand), ...linesOf(hand, 'injury', 'progress')]) if (![...refusals(old), ...linesOf(old, 'injury', 'progress')].includes(text)) changes.push(`${slot} hand: ${text}`);
-    if (linesOf(old, 'progress').length && hand.state && !linesOf(hand, 'progress').length) changes.push(`${slot} hand: the change it was in is over`);
+    if (linesOf(old, 'progress').length && hand.state && !linesOf(hand, 'progress').length) changes.push(`${slot} hand: its card no longer says "${linesOf(old, 'progress')[0]}"`);
     if (holds(old) && hand.state && !holds(hand)) changes.push(`${slot} hand no longer holds`);
+    if (cameFree(old, hand)) changes.push(`what the ${slot} hand holds has come free`);
   }
   if (then.selected && now.selected && then.selected !== now.selected) changes.push(`the ${now.selected} hand is selected`);
   if (then.mode && now.mode && then.mode !== now.mode) changes.push(`${now.mode} is on`);
@@ -449,14 +462,15 @@ function installEyes() {
     if (!assembly?.parts?.length) return [[[0, 0, -5], [0, 0, -40], 1.5], [[0, 0, -40], [0, 0, -80], 2.5], [[0, 0, -80], [0, 0, -190], 9], ...(/retractor|spatula/i.test(slot.instrument ?? '') ? [[[0, 0, 0], [0, 0, -40], 9]] : [])];
     return [...assembly.parts.map(p => [p.a0.map((v, i) => v + x * p.a1[i]), p.b0.map((v, i) => v + x * p.b1[i]), p.radius]), ...(tube ? [[tube.start, tube.end, tube.outerRadius]] : [])];
   };
+  /** A point of a tool's own frame where the tool is drawn. */
+  const placed = ({position, quaternion: [x, y, z, w]}, [a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]].map((v, i) => v + position[i]); };
   /** Whether a drawn instrument stands before a point as the eye sees it. A tool's own slender end (the parts that begin less than 40 mm from the tip)
    * does not hide its tip: from behind, the end of the rod that is seen is the tip. Its shank and handle further back do. */
   const bodyBefore = (point, from, slot, own) => {
-    const [x, y, z, w] = slot.quaternion, turn = ([a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]].map((v, i) => v + slot.position[i]); };
     const ray = sub(from, point), length = Math.hypot(...ray), to = unit(ray);
     return bodyOf(slot).some(([a, b, radius]) => {
       if (own && Math.max(a[2], b[2]) > -39.9) return false;
-      a = turn(a); b = turn(b);
+      a = placed(slot, a); b = placed(slot, b);
       const line = sub(b, a), long = dot(line, line), mid = a.map((v, i) => (v + b[i]) / 2), near = dot(sub(mid, point), to), reach = Math.sqrt(long) / 2 + radius;
       if (Math.hypot(...sub(sub(mid, point), to.map(v => v * near))) > reach) return false;   // the sight line passes it by
       for (let s = Math.max(0, near - reach); s <= Math.min(length, near + reach); s += .1) {
@@ -470,6 +484,19 @@ function installEyes() {
    * picture, not of the engine: the viewer's own pick at that pixel (the first drawn surface), the bodies of the drawn tools, and what is printed over the
    * field. No distance is allowed for: a tip at or under the surface drawn there is not in sight, and nothing else is said of it. */
   const why = {};   // for the record only: what kept a tip back
+  const ahead = (x, y, from, away) => { let hit = null; document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'under', x, y, reply: point => { hit = point; }}})); return hit ? away - Math.hypot(...sub(hit, from)) : -Infinity; };
+  /** The tip of a tool with jaws is the point between their ends, so what the jaws hold covers it while they are in plain sight. It is in sight with the
+   * end of a jaw: the side of it towards the eye is drawn and uncovered. A grasped piece bulges between the jaws as far as it likes; jaws that hold nothing (a
+   * bipolar's, scissors') are in tissue when what covers the tip (`cover`, mm) is nearer to the eye than that end, and then the tip is not in sight. */
+  const jawInSight = (slot, slots, view, away, cover) => {
+    const p = slots[slot], {assembly, effect} = (window.__episodeHarness?.lastView?.catalog ?? []).find(t => t.id === p.instrument) ?? {}, parts = assembly?.parts ?? [], open = p.jawOpeningMm ?? p.parameters?.jawOpeningMm ?? 2;
+    const ends = parts.flatMap(q => [[q.a0, q.a1], [q.b0, q.b1]].filter(([at, by]) => by.some(Boolean) && Math.abs(at[2]) < .5).map(([at, by]) => [at.map((v, i) => v + open * by[i]), q.radius]));
+    return ends.some(([end, radius]) => {
+      const at = placed(p, end), near = at.map((v, i) => v + unit(sub(view.from, at))[i] * radius), seen = view.of(near);
+      return seen?.inside && (effect === 'grasp' || away - seen.away >= cover) && ahead(seen.x, seen.y, view.from, seen.away) <= EPS_MM && !papered(seen.x, seen.y)
+        && !Object.entries(slots).some(([name, other]) => other?.position && other.hidden !== 'hidden mesh' && (other.inserted || other.visible) && bodyBefore(near, view.from, other, name === slot));
+    });
+  };
   const tip = (slot, view, slots) => {
     const not = reason => { why[slot] = reason; return null; };
     delete why[slot];
@@ -477,9 +504,8 @@ function installEyes() {
     if (!p || p.hidden || mesh?.drawn === false || !p.inserted && !p.visible) return not('not drawn');
     const at = view.of(p.position);
     if (!at?.inside) return not('out of the pane');
-    let hit = null;
-    document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'under', x: at.x, y: at.y, reply: point => { hit = point; }}}));
-    if (hit && Math.hypot(...sub(hit, view.from)) < at.away - EPS_MM) return not(`surface ${(at.away - Math.hypot(...sub(hit, view.from))).toFixed(2)} mm in front`);
+    const cover = ahead(at.x, at.y, view.from, at.away);
+    if (cover > EPS_MM && !jawInSight(slot, slots, view, at.away, cover)) return not(`surface ${cover.toFixed(2)} mm in front`);
     for (const [name, other] of Object.entries(slots))
       if (other?.position && other.hidden !== 'hidden mesh' && (other.inserted || other.visible) && bodyBefore(p.position, view.from, other, name === slot)) return not(`${name} tool in front`);
     return pane().contains(document.elementFromPoint(at.x, at.y)) && !papered(at.x, at.y) ? [Math.round(at.x), Math.round(at.y)] : not('something printed over it');
@@ -487,6 +513,10 @@ function installEyes() {
   /** What the tool drawn in each hand does to tissue, from the app's own catalogue. For the bridge's rule only: no operator is told. */
   const works = () => Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, (window.__episodeHarness?.lastView?.catalog ?? []).find(t => t.id === p?.instrument)?.effect ?? null]));
   const tips = () => { const slots = window.__episodeHarness?.lastDrawnFrame?.slots, view = slots && eye(); return Object.fromEntries(cards().map(node => [node.dataset.hand, view ? tip(node.dataset.hand, view, slots) : null])); };
+
+  // When the window last drew another moment of the world. A frame drawn again of the same one, for a pointer or a view that moves, does not count.
+  const fresh = {at: null, of: null};
+  document.addEventListener('anatomy-frame', e => { const of = e.detail?.engineFrame?.poseRevision ?? null; if (of !== fresh.of) { fresh.of = of; fresh.at = performance.now(); } });
 
   // --- what the page itself has heard of the inputs, to confirm that what was let go is up ---
   const heard = {keys: new Set(), buttons: 0, log: []}, note = e => { if (heard.log.length < 4000) heard.log.push({at: e.timeStamp, type: e.type, ...(e.code ? {code: e.code} : {button: e.button, x: e.clientX, y: e.clientY})}); };
@@ -563,8 +593,9 @@ function installEyes() {
   window.__operatorEyes = {
     /** What a running command goes by: the cards in sight, the label beside the tip, and the tips in sight. */
     look: () => ({hands: hands(), tag: tag(), mode: printed(litIn(root()?.querySelectorAll('[aria-label="Input mode"] button'))) || null,
-      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved()}),
+      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
     display, tips, serial: () => window.__episodeHarness?.lastDrawnFrame?.serial ?? null,
+    sinceNew: () => fresh.at === null ? null : performance.now() - fresh.at,
     /** For the record only: the clock of the status line, in sight or not. */
     seconds: () => { const m = /([\d.,]+) s simulated/.exec(status()); return m ? Number(m[1].replaceAll(',', '')) : null; },
     paused: () => /^paused/i.test(status()),
@@ -597,7 +628,7 @@ function installEyes() {
     /** The controls that print a label, where they are, and the next turn of the wheel that brings one that is out of sight into it. */
     named: label => find(label).map(place),
     /** The same for the card of a hand: its heading and its lines. */
-    cardOf: slot => { const node = cards().find(c => c.dataset.hand === slot); if (!node) return null; const seen = inSight(node.querySelector('.sandbox-hand-pick')) && inSight(node.querySelector('.sandbox-hand-state')); return {seen, turn: seen ? null : turn(node)}; },
+    cardOf: slot => { const node = cards().find(c => c.dataset.hand === slot); if (!node) return null; const line = node.querySelector('.sandbox-hand-state'), seen = inSight(node.querySelector('.sandbox-hand-pick')) && inSight(line); return {seen, turn: seen ? null : turn(line)}; },   // its first lines, not its middle: a tall card in the middle of the panel has them under the header
     /** Where the lists of the panel stand: the wheel's last turn is over when this no longer changes. */
     scrolled: () => [...document.querySelectorAll('.surgical-panel, .surgical-panel *')].concat(lists(root() ?? document.body)).filter(n => n.scrollTop).map(n => n.scrollTop.toFixed(1)).join(),
   };
@@ -633,11 +664,50 @@ if (!isMainThread && workerData?.pictures) parentPort.on('message', ({id, bits, 
   } catch (error) { parentPort.postMessage({id, error: String(error.message ?? error)}); }
 });
 
+// ---- two hands from a file ---------------------------------------------------------------------------------------------------------
+const HAND_FIELDS = {end: ['v', 'source', 'slot', 'seq', 'tMs', 'kind']};
+HAND_FIELDS.sample = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'action'];
+HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond'];
+/** The rows of a two-hands file (v1, sandbox-hand-stream.cjs), or a refusal: whatever is not in that contract does not get to the page, so a file cannot
+ * place a hand, change a tool or press anything else. `used`: the last seq of each source and hand, which the page does not take twice. */
+function handRows(rows, used = new Map()) {
+  if (!Array.isArray(rows) || !rows.length || rows.length > 20000) throw new Refused('hands wants the rows of a two-hands file, 1 to 20000 of them');
+  const last = new Map(), wrong = (i, text) => { throw new Refused(`Row ${i + 1} of the hands file: ${text}`); }, list = (a, n) => Array.isArray(a) && a.length === n && a.every(Number.isFinite);
+  let before = 0;
+  rows.forEach((r, i) => {
+    if (!r || typeof r !== 'object' || !Object.hasOwn(HAND_FIELDS, r.kind ?? '')) wrong(i, 'kind is take, sample or end');
+    const other = Object.keys(r).find(key => !HAND_FIELDS[r.kind].includes(key));
+    if (other) wrong(i, `${r.kind} has no ${JSON.stringify(other).slice(0, 40)}; it has ${HAND_FIELDS[r.kind].join(', ')}`);
+    if (r.v !== 1 || !['left', 'right'].includes(r.slot) || typeof r.source !== 'string' || !r.source || r.source.length > 40) wrong(i, 'v is 1, slot is left or right, source is a name');
+    if (!Number.isFinite(r.tMs) || r.tMs < before) wrong(i, 'tMs is in ms and never goes back');
+    before = r.tMs;
+    const key = r.source + ' ' + r.slot, above = last.get(key) ?? used.get(key) ?? 0;
+    if (!Number.isSafeInteger(r.seq) || r.seq <= above) wrong(i, `seq of ${key} goes on from ${above}`);
+    if (!last.has(key) && r.kind !== 'take') wrong(i, `${key} begins with a take`);
+    last.set(key, r.seq);
+    if (r.kind === 'end') return;
+    if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
+    if (!(r.kind === 'take' && r.position === undefined && r.quaternion === undefined) && !(list(r.position, 3) && list(r.quaternion, 4) && Math.abs(Math.hypot(...r.quaternion) - 1) < .001)) wrong(i, 'position is [x, y, z] in mm, quaternion a unit [x, y, z, w]');
+    if (r.action !== undefined && (r.active || !['take', 'release', 'extract'].includes(r.action))) wrong(i, 'action is take, release or extract, with active false');
+  });
+  return rows;
+}
+/** What the operator is told of a stream, with nothing left out: each hand's receipts in order, equal ones together as [first seq, last seq]; a pose only where a hand was taken. */
+function handReceipts(receipts) {
+  const out = [], open = {};
+  for (const {source, slot, seq, status, position, quaternion} of receipts) {
+    const run = open[slot];
+    if (run && run.source === source && run.status === status && status !== 'anchored') { run.seq[1] = seq; run.count++; continue; }
+    out.push(open[slot] = {source, slot, seq: [seq, seq], count: 1, status, ...(status === 'anchored' ? {position, quaternion} : {})});
+  }
+  return out;
+}
+
 // ---- the bridge ------------------------------------------------------------------------------------------------------------------
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 /** The commands and what each may be told; `ALWAYS` goes with any that acts. */
 const COMMANDS = {observe: ['pointer'], act: ['events', 'maxS'], tipTo: ['hand', 'x', 'y', 'tolPx', 'maxS', 'maxPx'], feed: ['hand', 'key', 'until', 'maxS', 'maxMm'],
-  stroke: ['hand', 'path', 'apply', 'feed', 'through', 'pxPerS', 'tolPx', 'maxS', 'maxPx'], hold: ['hand', 'keys', 'ms', 'through'], cancel: [], end: []};
+  stroke: ['hand', 'path', 'apply', 'feed', 'through', 'pxPerS', 'tolPx', 'maxS', 'maxPx'], hold: ['hand', 'keys', 'ms', 'through'], hands: ['rows', 'maxS'], cancel: [], end: []};
 const ALWAYS = ['keep', 'keepMs', 'staleS'];
 /** What an operator is told of a fault of this bridge. The fault itself is in the record. */
 const FAULTS = {json: 'That command is not JSON.', window: 'The window did not answer (code window). What was held has been let go; look again.', picture: 'No picture could be taken (code picture). Look again.'};
@@ -646,13 +716,28 @@ const REACHED = /^(done|reached|contact: |already )/;
 
 /** Serve one operator until `end`, the session's time or `idleS` without a command. `h`: {js, send, mouse, capture, size: [w, h], over: () => boolean}:
  * `send` a trusted key or wheel event, `mouse` one of Electron's own mouse events, which keep the field's pointer capture as a hand's do. */
-async function serve(h, {dir, record = dir + '-record', idleS = 900, display = null}) {
+async function serve(h, {dir, record = dir + '-record', idleS = 900, display = null, play = null, driveS = LIMITS.driveS}) {
   const {js, send, mouse, capture, size: [width, height], over} = h, q = JSON.stringify, now = () => performance.now();
   for (const name of ['in', 'out', 'obs']) fs.mkdirSync(path.join(dir, name), {recursive: true});
   fs.mkdirSync(record, {recursive: true});
-  const file = (...parts) => path.join(dir, ...parts), put = (target, value) => { fs.writeFileSync(target + '.part', JSON.stringify(value) + '\n'); fs.renameSync(target + '.part', target); };
-  const note = row => fs.appendFileSync(path.join(record, 'operator-log.jsonl'), JSON.stringify(row) + '\n');   // everything, for a reviewer
-  const tell = row => fs.appendFileSync(file('operator-log.jsonl'), JSON.stringify(row) + '\n');                // what the operator did and was shown
+  // This process also carries every pose and command of the app, and the drive can take hundreds of ms: files are written beside it, one after the other in the order asked.
+  // Little waits in memory, since a command is over only when its answer is written. A take whose files are lost, or that the drive leaves waiting, ends and says so.
+  let writing = Promise.resolve(), broken; const lost = new Promise(resolve => { broken = resolve; });
+  const unwritten = (why, error) => {
+    if (report.unwritten) return;
+    report.faults.push({fault: 'write', error: String(error?.stack ?? error).slice(0, 1200)});
+    report.unwritten = report.ended = why; report.finished = false; halt(why); broken();
+  };
+  const later = job => {
+    const slow = setTimeout(() => unwritten(`The drive left a file of this take waiting for ${driveS} s`, 'no answer from the drive'), driveS * 1000);
+    const done = writing.then(job).finally(() => clearTimeout(slow));
+    writing = done.catch(error => unwritten('A file of this take could not be written', error));
+    return Promise.race([writing, lost]);
+  };
+  const file = (...parts) => path.join(dir, ...parts), put = (target, value) => { const body = JSON.stringify(value) + '\n'; return later(async () => { await fs.promises.writeFile(target + '.part', body); await fs.promises.rename(target + '.part', target); }); };
+  const append = (target, row) => { const body = JSON.stringify(row) + '\n'; void later(() => fs.promises.appendFile(target, body)); };
+  const note = row => append(path.join(record, 'operator-log.jsonl'), row);   // everything, for a reviewer
+  const tell = row => append(file('operator-log.jsonl'), row);                // what the operator did and was shown
   /** An answer, or an error when none comes: a window that hangs must not hold a command, and with it a key, for ever. */
   const answered = (promise, ms, what) => { let timer; return Promise.race([promise, new Promise((_, no) => { timer = setTimeout(() => no(Error(`no answer in ${ms} ms: ${what}`)), ms); })]).finally(() => clearTimeout(timer)); };
   const eyes = call => answered(js(`window.__operatorEyes.${call}`), 5000, call), picture = () => answered(capture(), 8000, 'capture'), clockNow = () => eyes('seconds()').catch(() => null);
@@ -661,7 +746,8 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   const fault = (code, error, seq) => { const row = {fault: code, seq, at: new Date().toISOString(), error: String(error?.stack ?? error).slice(0, 1200)}; report.faults.push(row); note(row); return FAULTS[code]; };
 
   // --- the end of the command in hand: whatever ends it lets go at once, and nothing of it is sent after that ---
-  let halted = null, deadline = Infinity, inHand = false, letting = null;
+  let halted = null, deadline = Infinity, inHand = false, letting = null, streaming = false;
+  const handSeq = new Map();   // the last seq the page has had of each source and hand
   const halt = reason => { if (halted === null) { halted = reason; far = went?.(); letting = letGo(); } };
   const check = () => {
     if (halted === null && over()) halt('the session time is over');
@@ -672,7 +758,9 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
 
   // --- keys: each carries the moment it is let go, from the moment it goes down ---
   const down = new Map();   // name -> {timer, up}
-  let pointer = {x: Math.round(width / 2), y: height - 5}, button = null, events = [], began = 0, lastPower = -Infinity, notice = null;
+  let pointer = {x: Math.round(width / 2), y: height - 5}, button = null, events = [], began = 0, notice = null;
+  const powered = {left: -Infinity, right: -Infinity};   // when each hand last had power, from a key or a row of a hands file
+  const carried = {left: -Infinity, right: -Infinity};   // when a row of a hands file last moved or closed each hand; what keys and the pointer move, the page knows
   const modifiers = less => (down.has('alt') && less !== 'alt' ? 1 : 0) + (down.has('shift') && less !== 'shift' ? 8 : 0);
   const dispatch = async (method, payload, row) => { const entry = {ms: Math.round(now() - began), ...row}; events.push(entry); await answered(send(method, payload), 1000, row.up ?? row.down ?? method); entry.ackMs = Math.round(now() - began); };
   const keyEvent = (name, isDown) => {
@@ -687,7 +775,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     clearTimeout(entry.timer);
     return entry.up ??= (async () => {
       for (let i = 0; i < 4; i++) {
-        try { await keyEvent(name, false); if (POWER.includes(name)) lastPower = now(); down.delete(name); return; }
+        try { await keyEvent(name, false); if (POWER.includes(name)) for (const slot of entry.hands) powered[slot] = now(); down.delete(name); return; }
         catch (error) { fault('window', error); await delay(40); }
       }
       down.delete(name); report.ended ??= 'the window did not answer';
@@ -717,10 +805,11 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   }, 250);
   const keyDown = async (name, until) => {
     check();
-    const from = now();
-    down.set(name, {timer: null, up: null});
+    // Power and a suction's hold belong to the hand that is selected as the key goes down. Not known: either.
+    const hand = POWER.includes(name) || name === 'g' ? await eyes('hand()').catch(() => null) : null;
+    check();
+    down.set(name, {timer: null, up: null, hands: hand ? [hand] : ['left', 'right']});
     lease(name, until ?? deadline, false);
-    if (POWER.includes(name)) lastPower = from;
     await keyEvent(name, true);
     if (halted !== null) { await keyUp(name); check(); }
   };
@@ -768,6 +857,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   const letGo = async (keep = []) => {
     const rank = name => POWER.includes(name) ? 0 : ['shift', 'alt'].includes(name) ? 2 : 1, list = [...down.keys()].filter(name => !keep.includes(name)).sort((a, b) => rank(a) - rank(b));
     release();
+    if (streaming) await js(`window.__sandboxHandPlayer?.stop(${q(halted ?? 'let go')})`).catch(error => fault('window', error));   // both hands of a stream end where they are
     for (const name of list) await keyUp(name);
     return list;
   };
@@ -854,12 +944,21 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   let words = null, ours = {}, went = null, far;   // `went`: how far the command in hand has got; `far`: what it said as it was cut short
   const tenths = ms => Math.round(ms / 100) / 10;
   const look = async () => {
-    const seen = await eyes('look()'), why = trouble(words, seen, {...ours, power: ours.power || now() - lastPower < 3000 || POWER.some(name => down.has(name))});
+    const seen = await eyes('look()'), on = [...POWER, 'g'].flatMap(name => down.get(name)?.hands ?? []);
+    const moved = [...seen.moved ?? [], ...['left', 'right'].filter(slot => now() - carried[slot] < MOVED_TAIL_MS)];
+    const why = trouble(words, {...seen, moved}, {...ours, power: ['left', 'right'].filter(slot => on.includes(slot) || now() - powered[slot] < POWER_TAIL_MS)});
     // A line that is out of sight for a moment is not a new one when it is back.
     words = {...seen, hands: {...words?.hands, ...seen.hands}};
     if (why) halt(why);
     check();
     return seen;
+  };
+  /** A grasp or an extraction goes on after the key or the last row that began it. The picture is of its outcome, unless that takes longer than SETTLE_MS: then
+   * the card still names the stroke. Nothing is sent meanwhile, and whatever ends a command ends this. */
+  const grasped = async () => {
+    const from = now(), until = from + SETTLE_MS;
+    if (!down.size) deadline = Math.max(deadline, until + 500);
+    for (let quiet = 0; (quiet < 3 || now() - from < 400) && now() < Math.min(until, deadline - 200);) { await delay(60); quiet = Object.values((await look()).hands).some(hand => linesOf(hand, 'progress').length) ? 0 : quiet + 1; }
   };
   /** Not into a simulation that is behind: power, a grasp or a change of tool sent then lands on a tool that is not where it is drawn. */
   const ready = () => { if (behind(words)) throw new Refused('Simulation behind: let it catch up (observe), or draw back with S'); };
@@ -888,14 +987,14 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       const {event, key} = reached, at = now();
       return {heldS: tenths(at - from), ofS: tenths(plan.lengthMs), event: event + 1, events: list.length, ...(key ? {key: {name: key.name, heldS: tenths(Math.min(key.ms, at - key.from)), ofS: tenths(key.ms)}} : {})};
     };
-    let late = 0, lane = Promise.resolve(), clicked = null, settle = false, bring = null;   // `late`: a click that had to scroll moves what follows it by as much
+    let late = 0, lane = Promise.resolve(), clicked = null, settle = false, bring = null, withdraw = null;   // `late`: a click that had to scroll moves what follows it by as much
     const watching = {on: true}, watcher = (async () => { while (watching.on && halted === null) { await look().catch(error => { if (!(error instanceof Stopped)) { fault('window', error); halt(FAULTS.window); } }); await delay(45); } })();
     // The pointer hand works beside the keys: its events follow one another, and a key goes down or up on time meanwhile.
     let failed = null;
     const pointing = step => { lane = lane.then(async () => { check(); await step(); }).catch(error => { failed ??= error; halt(error instanceof Refused ? error.message : error instanceof Stopped ? halted : FAULTS.window); }); };
     const consequence = control => {   // a click on a control, once it is known which
       const what = changesTool(control);
-      if (what) { ready(); ours.tool = ours.hold = true; settle = true; bring = /^bring (left|right)/i.exec(control.label)?.[1].toLowerCase() ?? null; }
+      if (what) { ready(); ours.tool = ours.hold = true; settle = true; [bring, withdraw] = ['bring', 'withdraw'].map(word => new RegExp(`^${word} (left|right)`, 'i').exec(control.label)?.[1].toLowerCase() ?? null); }
     };
     try {
       for (const op of plan.ops) {
@@ -908,9 +1007,8 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
         else if (op.op === 'key') {
           await judgeKey(op.key);
           if ([...POWER, ...CHANGES, 'g', 'x'].includes(op.key)) ready();
-          if (POWER.includes(op.key)) ours.power = true;
           if (op.key === 'escape') ours.stop = true;
-          if (['g', 'x', 'l'].includes(op.key)) ours.hold = ours.power = true;
+          if (['g', 'x', 'l'].includes(op.key)) ours.hold = true;
           if (CHANGES.has(op.key)) { ours.tool = ours.hold = true; settle = true; if (op.key === 'f') bring = await eyes('hand()'); }
           if (op.ms > 100) reached.key = {name: op.key, ms: op.ms, from: now()};
           await keyDown(op.key, op.ms === undefined ? undefined : now() + op.ms + op.slack);
@@ -938,9 +1036,11 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       for (const name of [...down.keys()]) if (!plan.down.includes(name)) while (down.has(name)) await pause(now() + 5);
       // A change of tool is over when its card says so and the tool has come to rest: a Withdraw carries it for seconds with no word of progress.
       if (settle) {
-        for (let quiet = 0, since = now(), then = null; quiet < 3 || now() - since < 500;) {
+        // The card of a hand that is not selected has no depth words, so the tools as they are drawn are watched as well, and a Withdraw is waited for by its state.
+        if (withdraw && !down.size) deadline = Math.max(deadline, now() + WITHDRAW_MS);
+        for (let quiet = 0, since = now(), then = null; quiet < 3 || now() - since < 500 || withdraw && !/^withdrawn/i.test(words.hands[withdraw]?.state ?? 'withdrawn');) {
           await pause(now() + 80);
-          const {hands} = await look(), rest = Object.values(hands).map(hand => [hand.state, ...linesOf(hand, 'depth').map(text => parseFloat(/[\d.]+(?= mm)/.exec(text)?.[0]))]);
+          const {hands, where = {}} = await look(), rest = Object.entries(hands).map(([slot, hand]) => [hand.state, ...where[slot] ?? [], ...linesOf(hand, 'depth').map(text => parseFloat(/[\d.]+(?= mm)/.exec(text)?.[0]))]);
           const moved = !then || rest.some((row, i) => row.length !== then[i]?.length || row.some((v, k) => typeof v === 'number' ? Math.abs(v - then[i][k]) > .25 : v !== then[i][k]));
           then = rest;
           quiet = moved || Object.values(hands).some(hand => linesOf(hand, 'progress').length) ? 0 : quiet + 1;
@@ -949,6 +1049,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
         const again = bring && words.hands[bring]?.lines.find(l => l.refused && l.kind === 'effect');
         if (again) { halt(`refused (${bring} hand): ${again.text}`); check(); }
       }
+      if (!settle && plan.ops.some(op => op.op === 'key' && op.down && ['g', 'x'].includes(op.key))) await grasped();
       return {ended: 'done'};
     } catch (error) { halt(error instanceof Refused || error instanceof Stopped ? error.message : FAULTS.window); throw failed ?? error; }
     finally { if (halted !== null) await letting; await lane; watching.on = false; await watcher; }
@@ -1004,6 +1105,42 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   };
   const px = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   const moves = {
+    /** Two hands from a file, played in the page on the page's own clock. The operator does not look meanwhile; the bridge does, as during any other command. */
+    async hands({rows, maxS = LIMITS.hardS, keep}, row) {
+      handRows(rows, handSeq);
+      const seconds = rows.at(-1).tMs / 1000;
+      if (seconds > maxS) throw new Refused(`The file lasts ${seconds.toFixed(1)} s and maxS is ${maxS} (at most ${LIMITS.handsS})`);
+      if (down.size || keep.length) throw new Refused('No key is held or kept while a hands file plays');
+      for (const slot of new Set(rows.map(r => r.slot))) if (!/^inserted/i.test(words.hands[slot]?.state ?? '')) throw new Refused(`The ${slot} hand is not in the field: Bring it first`);
+      const player = (play ?? (() => { try { return require('./sandbox-hand-stream.cjs').play; } catch { throw new Refused('This build plays no hands files'); } })()).toString();
+      ready();
+      const from = now(), acted = rows.filter(r => r.action), near = list => { const t = now() - from; return list.some(r => r.tMs < t + 200 && t - r.tMs < 3000); };
+      const pose = r => q([r.position, r.quaternion, r.jawOpeningMm]), before = {}, moving = rows.filter(r => { const last = before[r.slot], is = r.position && pose(r); if (is) before[r.slot] = is; return is && last && is !== last; });
+      const mark = (list, when) => { const t = now() - from; for (const r of list) if (r.tMs < t + 200) when[r.slot] = Math.max(when[r.slot], Math.min(now(), from + r.tMs)); };
+      const active = rows.filter(r => r.active);
+      went = () => ({heldS: tenths(now() - from), ofS: tenths(rows.at(-1).tMs)});
+      let record = null, lost = null;
+      events.push({ms: Math.round(from - began), stream: rows.length}); streaming = true;
+      const played = js(`(${player})(${q(rows)})`).then(value => { record = value; }, error => { lost = error; });
+      const beat = setInterval(() => { js('window.__sandboxHandPlayer?.beat()').catch(() => {}); }, 250);
+      try {
+        while (!record && !lost) { ours.hold = near(acted); mark(active, powered); mark(moving, carried); await look(); await Promise.race([played, delay(45)]); }
+      } finally {
+        // However it ends, both hands have ended before anything else is done, and what was played is on record.
+        if (!record && !lost) { await letting; await answered(played, 3000, 'the end of a hands file').catch(error => fault('window', error)); }
+        clearInterval(beat); streaming = false;
+        const sent = record?.dispatched ?? [], looked = (now() - from) / 1000;
+        for (const d of sent) { const key = d.source + ' ' + d.slot; handSeq.set(key, Math.max(handSeq.get(key) ?? 0, d.seq)); report.inputs.push({command: seq, at: d.inputAt, type: 'hand sample', slot: d.slot, seq: d.seq}); }
+        if (!record) for (const r of rows) { const key = r.source + ' ' + r.slot; handSeq.set(key, Math.max(handSeq.get(key) ?? 0, r.seq + 1)); }   // not known how far it came
+        row.played = {rows: rows.length, sent: sent.filter(d => !d.automatic).length, seconds: +looked.toFixed(1), operatorLooked: false, note: 'played from a file: the operator saw nothing between the picture it was decided on and the one after it'};
+        row.receipts = handReceipts(record?.receipts ?? []);
+        note({hands: seq, record, ...(lost ? {error: String(lost?.stack ?? lost)} : {})});
+      }
+      if (lost) throw lost;
+      const {stopped} = record, r = stopped?.receipt;
+      if (!stopped && acted.length) await grasped();
+      return {ended: stopped ? `the page ended it: ${stopped.reason}${r ? ` (${r.slot} hand, seq ${r.seq})` : ''}` : 'done'};
+    },
     async tipTo({hand, x, y, tolPx = 4, maxS = LIMITS.moveS, maxPx = LIMITS.maxPx}) {
       const goal = pointOf([x, y], 'x, y'); within(goal); number(tolPx, 'tolPx', 2, 60); number(maxS, 'maxS', .2, LIMITS.hardS); number(maxPx, 'maxPx', 5, LIMITS.hardPx);
       free(['left', 'right', 'up', 'down']);
@@ -1115,16 +1252,16 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   painter.on('message', ({id, ...done}) => { const {resolve, reject} = painting.get(id); painting.delete(id); if (done.error) reject(new Error(done.error)); else resolve(done); });
   painter.on('error', error => { for (const {reject} of painting.values()) reject(error); painting.clear(); });
   const given = new Set(), seen = new Map(), costs = [];
-  let newest = null, paints = 0;
+  let newest = null, paints = 0, lastField = null;
   const paneBox = (pane, w, tall) => { const [l, t, r, b] = pane ?? [0, 0, width, height], scale = w / width; return [Math.max(0, l * scale), Math.max(0, t * scale), Math.min(w, r * scale), Math.min(tall, b * scale)].map(Math.round); };
   const observe = async seq => {
     const id = seq + Array.from({length: 2}, () => 'bcdfghjkmnpqrstvwxz'[randomInt(19)]).join(''), wall = Date.now(), t = {wall: new Date(wall).toISOString()}, t0 = now();
-    const raw = await eyes('screen()'), before = await eyes('serial()'), t1 = now();
+    const raw = await eyes('screen()'), before = await eyes('serial()'), ageBefore = await eyes('sinceNew()'), t1 = now();
     const mark = shown => { if (report.display.seen.at(-1)?.display !== shown) report.display.seen.push({display: shown ?? null, from: seq, at: t.wall}); };
     const other = shown => display && shown !== display && {id, t, withheld: `This take is ${display}, and the window shows another display of tissue labels: no picture until it is back`};
     mark(raw.screen.display);
     if (other(raw.screen.display)) return {shown: other(raw.screen.display), hidden: {}};
-    const image = await picture(), t2 = now(), after = await eyes('serial()'), tips = await eyes('tips()'), shownAfter = await eyes('display()');
+    const image = await picture(), t2 = now(), ageAfter = await eyes('sinceNew()'), t2b = now(), after = await eyes('serial()'), tips = await eyes('tips()'), shownAfter = await eyes('display()');
     mark(shownAfter);
     if (other(shownAfter)) return {shown: other(shownAfter), hidden: {}};
     const {width: w, height: tall} = image.getSize(), names = {app: file('obs', id + '-app.png'), field: file('obs', id + '-field.png')};
@@ -1132,13 +1269,16 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     const box = paneBox(raw.screen.pane, w, tall), bits = image.toBitmap(), key = ++paints, grid = cells(bits, w, box);
     const done = new Promise((resolve, reject) => painting.set(key, {resolve, reject}));
     painter.postMessage({id: key, bits, stride: w, files: [{name: names.app, box: [0, 0, w, tall], shrink: w / width}, {name: names.field, box}]});
-    const t3 = now(), {encodeMs, writeMs, sha256} = await done;
+    const t3 = now(), {encodeMs, writeMs, sha256} = await answered(done, driveS * 1000, 'the picture files');
     // A tip is given only where the frame before the picture and the one after it agree.
     const drawn = Object.fromEntries(Object.entries(raw.look.tips).map(([slot, at]) => [slot, at && tips[slot] && px(at, tips[slot]) <= 3 ? {tip: at} : null]));
     const buttons = raw.controls.filter(c => !forbidden(c.judged)).map(({label, at, pressed, off}) => ({label, at, ...(pressed ? {pressed} : {}), ...(off ? {off} : {})}));
     const cost = Object.fromEntries(Object.entries({readMs: t1 - t0, captureMs: t2 - t1, copyMs: t3 - t2, encodeMs, writeMs, wall}).map(([name, value]) => [name, Math.round(value)]));
     costs.push(cost);
-    const shown = expose({id, ...names, fieldScale: w / width, t: {...raw.t, ...t}, screen: {...raw.screen, buttons}, drawn});
+    // A newer moment drawn while the picture was taken may be on it or not: then the age is the most it can be.
+    const age = ageBefore === null || ageAfter === null ? null : ageAfter < ageBefore ? ageBefore + t2 - t1 : ageAfter - (t2b - t2);
+    const same = sha256[1] === lastField; lastField = sha256[1];
+    const shown = expose({id, ...names, samePicture: same, ...(age === null ? {} : {pictureAgeMs: Math.max(0, Math.round(age))}), fieldScale: w / width, t: {...raw.t, ...t}, screen: {...raw.screen, buttons}, drawn});
     newest = id;
     given.add(id);
     seen.set(id, {wall, look: raw.look, grid, pane: raw.screen.pane});
@@ -1182,7 +1322,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
 
   // --- the loop ---
   let seq = 0, lastAt = Date.now(), finishedAt = null;
-  put(file('ready.json'), {at: new Date().toISOString(), window: [width, height], idleS});
+  await put(file('ready.json'), {at: new Date().toISOString(), window: [width, height], idleS});
   try {
     while (!report.ended) {
       if (over()) { report.ended = 'the session time is over'; break; }
@@ -1221,10 +1361,10 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
           if (old) result = {status: 'STALE', ended: old};
           else {
             row.started = new Date().toISOString(); hidden.appStarted = await clockNow();
-            const most = number(args.maxS ?? (cmd === 'act' || cmd === 'stroke' ? LIMITS.actS : cmd === 'hold' ? number(args.ms, 'ms', 50, LIMITS.hardS * 1000) / 1000 + 1.5 : LIMITS.moveS), 'maxS', .1, LIMITS.hardS + 1.5);
+            const most = number(args.maxS ?? (cmd === 'hands' ? LIMITS.hardS : cmd === 'act' || cmd === 'stroke' ? LIMITS.actS : cmd === 'hold' ? number(args.ms, 'ms', 50, LIMITS.hardS * 1000) / 1000 + 1.5 : LIMITS.moveS), 'maxS', .1, cmd === 'hands' ? LIMITS.handsS : LIMITS.hardS + 1.5);
             deadline = now() + (most + 1) * 1000;   // the second is for bringing the card into sight and taking the hand
             for (const key of keep) lease(key, deadline, false);
-            const done = cmd === 'act' ? await run({events: args.events, maxS: most, keep}) : await moves[cmd]({...args, keep});
+            const done = cmd === 'act' ? await run({events: args.events, maxS: most, keep}) : await moves[cmd]({...args, keep}, row);
             check();
             result = {status: REACHED.test(done.ended) ? 'done' : 'stopped', ...done};
           }
@@ -1238,6 +1378,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       // Let go before anything else: before the picture is taken, encoded or stored.
       if (result.status !== 'done') keep = [];
       if (letting) await letting;
+      if (row.played) Object.assign(result, {played: row.played, receipts: row.receipts});
       await letGo(keep);
       const keepMs = Math.min(LIMITS.hardKeepMs, args.keepMs ?? LIMITS.keepMs);
       if (cmd !== 'observe') for (const key of keep) lease(key, now() + keepMs, true);
@@ -1251,7 +1392,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       const heard = await eyes('heard()').catch(() => null), tipsHeldBack = await eyes('why()').catch(() => null), drawnFrom = await eyes('drawnFrom()').catch(() => null);
       for (const e of heard ?? []) report.inputs.push({command: seq, ...e});
       note({...row, ...hidden, events, heard, tipsHeldBack, drawnFrom, appFinished: await clockNow(), ...looked.hidden});
-      put(file('out', name), {seq, cmd: cmd ?? null, ...result, observation: looked.shown});
+      await put(file('out', name), {seq, cmd: cmd ?? null, ...result, observation: looked.shown});
       finishedAt = Date.now();
       report.commands[cmd] = (report.commands[cmd] ?? 0) + 1;
     }
@@ -1266,9 +1407,9 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     report.costs = costs;
     report.endedAt = new Date().toISOString();
     const last = {ended: report.ended ?? 'an error in the session', at: report.endedAt};
-    tell(last); note(last); put(file('ended.json'), last);
+    tell(last); note(last); await put(file('ended.json'), last);
   }
   return report;
 }
 
-module.exports = {png, serve, compile, forbidden, changesTool, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, installEyes, EXPOSED, LIMITS, KEYS, Refused};
+module.exports = {png, serve, handRows, handReceipts, compile, forbidden, changesTool, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, installEyes, EXPOSED, LIMITS, KEYS, Refused};

@@ -211,6 +211,10 @@ const plain:Partial<Record<string,(part:SolidPart,instrument:string)=>Piece>>={
       ink:ray=>bands.some(band=>inBand(ray.z,band))?groove:bright});
   },
   'guard-foot':part=>carve(part,{ink:bright}),
+  // Sliding ram and opposing fixed foot are both full collision capsules.
+  'blunt-toe':(part,instrument)=>instrument==='bone_punch'
+    ?carve(part,{around:28,rows:even(12),ink:ray=>ray.u===1?bright:ray.u>.8?groove:satin})
+    :carve(part),
   // One cutting edge on the belly side, a full back, and a point cut back from it.
   'blade-heel':part=>blade(part,false),'blade-point':part=>blade(part,true),
   'scissor-edge':part=>{

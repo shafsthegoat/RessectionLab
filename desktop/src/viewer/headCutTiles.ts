@@ -4,6 +4,7 @@
  * sheet, runs round closed loops: it stays one build per cut, held by the crossing, face and walk caches, and is shared
  * out among the tiles afterwards. `NativeHeadCuts` builds the same surface whole (`native-head-whole`). */
 import {bandSurface, labelBoundaryRow, NativeCrossings, type BandBase, type BandLattice, type BandSurface, type MaterialBoundaryRow, type RimWalkCache} from './materialBoundarySurface.ts';
+import {cutEndsAtFace} from './retainedBone.ts';
 import {cutLayer, headAxis, HeadField, headKind, HeadRows, outer, strataOf, type HeadCut, type HeadSheet, type HeadSource, type Strata} from './nativeHeadBand.ts';
 import {cutRegions, gapCell} from './nativeCutRegions.ts';
 import {FacingWalls, type Facing} from './cutGap.ts';
@@ -367,13 +368,15 @@ export class TiledHeadCuts {
       const free = new Set(held.cuts);
       for (const {keys} of cutRegions(columns.keys(),columnOf,[REACH,REACH])) {
         const own = new Set(keys);
-        let lo = [...shape], hi = [-1,-1,-1], signed = false, edited = false;
+        let lo = [...shape], hi = [-1,-1,-1], signed = false, edited = false, interrupted = false;
         for (const c of keys) {
           const [a,b] = columnOf(c), x = (z+1)%3, y = (z+2)%3;
           for (const [cell,row] of columns.get(c)!) {
             if (row[4]) signed = true;
             if (!Array.isArray(row[2])) continue;
             edited = true;
+            if (kind==='bone' && this.gapRows && !interrupted)
+              interrupted=cutEndsAtFace(this.base,labels,cell,row[2],z,-(Math.sign(outward[z])||1),rows.fronts);
             const k = z===2 ? cell%sz : z===1 ? Math.floor(cell/sz)%sy : Math.floor(cell/(sy*sz));
             lo[z] = Math.min(lo[z],k); hi[z] = Math.max(hi[z],k);
             lo[x] = Math.min(lo[x],a); hi[x] = Math.max(hi[x],a); lo[y] = Math.min(lo[y],b); hi[y] = Math.max(hi[y],b);
@@ -381,7 +384,9 @@ export class TiledHeadCuts {
           }
         }
         if (!edited || !this.source.sheets[outer[kind]]) continue;
-        if (!signed) {
+        if (!signed || interrupted) {
+          // An interrupted lower table has one joined aperture. Rebuild
+          // the component with the same boundary as the whole builder.
           // Lost samples without distances (an earlier recording) take the whole build with its smoothing.
           const list = keys.flatMap(c => [...columns.get(c)!.values()]).sort((a,b) => a[0]-b[0]), key = `${kind}/whole-${list[0][0]}`;
           if (held.whole.has(key) && !keys.some(c => changed.has(c))) { whole.set(key,''); continue; }

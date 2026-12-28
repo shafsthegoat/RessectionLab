@@ -7,7 +7,8 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFile, spawn} = require('node:child_process');
 const zlib = require('node:zlib');
-const {png, serve, compile, forbidden, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, EXPOSED, Refused} = require('./sandbox-operator.cjs');
+const {play} = require('./sandbox-hand-stream.cjs');
+const {png, serve, handRows, handReceipts, compile, forbidden, trouble, interruption, contactOf, viewShift, changedSince, cells, unlike, expose, arrowLeg, along, EXPOSED, Refused} = require('./sandbox-operator.cjs');
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 test('a timeline runs in order, overlaps on request and leaves down only what it says', () => {
@@ -79,9 +80,15 @@ test('what goes wrong with either hand ends any command', () => {
   assert.equal(trouble(was, now(null, card('Bipolar', 'Inserted · inactive')), {tool: true}), null);
   for (const lost of [[], [line('holding', 'Suction on · nothing gripped')]]) assert.match(trouble(was, now(card('Brain retractor', 'Inserted · inactive', ...lost))), /no longer holds/);
   assert.equal(trouble(was, now(card('Brain retractor', 'Inserted · inactive')), {hold: true}), null);
+  // Held tissue that comes free is an ending under power and during a grasp as well; a free piece taken hold of, and a new force, are not.
+  const holding = text => ({hands: {...was.hands, left: card('Tumor forceps', 'Inserted · inactive', line('holding', text))}}), attached = holding('Attached tissue · 0.009 N'), piece = holding('Free piece · <0.001 N');
+  for (const ours of [{}, {power: ['left', 'right']}, {hold: true}]) assert.equal(trouble(attached, piece, ours), 'what the left hand holds has come free');
+  assert.ok(changedSince(attached, piece).includes('what the left hand holds has come free'));
+  for (const [then, next] of [[piece, piece], [attached, holding('Attached tissue · 0.004 N')], [holding('Nothing held'), piece]]) assert.equal(trouble(then, next), null);
   assert.match(trouble(was, now(null, card('Scalpel', 'Inserted · inactive', line('injury', 'Simulated tissue overload')))), /overload/);
   assert.match(trouble(was, now(null, card('Scalpel', 'Inserted · inactive', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'})))), /no power on/);
-  assert.equal(trouble(was, now(null, card('Scalpel', 'Inserted · active', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'}))), {power: true}), null);
+  assert.equal(trouble(was, now(null, card('Scalpel', 'Inserted · active', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'}))), {power: ['right']}), null);
+  assert.match(trouble(was, now(null, card('Scalpel', 'Inserted · inactive', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'}))), {power: ['left']}), /no power on \(right hand\)/, 'the power of the other hand is no excuse');
 });
 test('a tool that works by being moved changes tissue by design: in the hand that is moved, and nothing else is excused', () => {
   const idle = 'Inserted · inactive', took = line('effect', 'Removed tissue.', {tone: 'effect'}), was = {hands: {left: card('Scalpel', idle), right: card('Scalpel', idle)}};
@@ -132,6 +139,9 @@ test('a decision is stale when what was shown is no longer so', () => {
     [{hands: {...then.hands, right: card('CUSA', 'Inserted · inactive', line('effect', 'Refused: no', {refused: true}))}}, /Refused: no/], [{hands: {...then.hands, right: card('CUSA', 'Inserted · inactive', line('progress', 'Bringing it to the working point…'))}}, /Bringing/],
     [{hands: {...then.hands, left: card('Brain retractor', 'Inserted · inactive', line('holding', 'Suction on · nothing gripped'))}}, /no longer holds/]])
     assert.match(changedSince(then, now(more)).join(), words);
+  // An answer that came while a tool was still being exchanged (O3, session 10, seq 105): the card had only stopped saying so, and nothing was over.
+  const exchange = now({hands: {...then.hands, right: card('Scalpel', 'Withdrawn', line('progress', 'Changing the tool…'))}});
+  assert.deepEqual(changedSince(exchange, {...structuredClone(exchange), hands: {...then.hands, right: card('Scalpel', 'Withdrawn')}}), ['right hand: its card no longer says "Changing the tool…"']);
   const a = Buffer.alloc(200 * 200 * 4, 90), b = Buffer.from(a);
   for (let y = 0; y < 60; y++) b.fill(200, y * 800, y * 800 + 240);
   assert.equal(unlike(cells(a, 200, [0, 0, 200, 200]), cells(a, 200, [0, 0, 200, 200])), 0);
@@ -157,7 +167,7 @@ test('arrow legs and path points', () => {
 function fakeApp() {
   const began = performance.now(), down = new Set(), sent = [];
   const s = {display: 'unassisted', hands: {left: {tool: 'Brain retractor', x: 300, y: 300, depth: 6}, right: {tool: 'CUSA', x: 600, y: 300, depth: 6}}, selected: 'right', keyboard: {place: 'field', control: null}, refusal: null, holding: null, sent, down, buttons: 0, frames: 0,
-    grey: 90, hidden: false, works: {left: 'retract', right: 'remove'}, effects: {}, moves: {}, movedAt: {}, scrollable: true, onKey: null, slowCapture: 0, failCapture: null, loseUps: 0, setting: '4', focus: null, moveLabel: null, at: () => performance.now() - began};
+    grey: 90, hidden: false, works: {left: 'retract', right: 'remove'}, effects: {}, moves: {}, movedAt: {}, scrollable: true, onKey: null, slowCapture: 0, failCapture: null, loseUps: 0, setting: '4', focus: null, moveLabel: null, newAt: null, at: () => performance.now() - began};
   let last = began;
   const step = () => {
     const now = performance.now(), dt = (now - last) / 1000, h = s.hands[s.selected];
@@ -165,10 +175,10 @@ function fakeApp() {
     h.x += 40 * dt * (down.has('ArrowRight') - down.has('ArrowLeft')); h.y += 40 * dt * (down.has('ArrowDown') - down.has('ArrowUp'));
     h.depth -= 5 * dt * (down.has('KeyW') - down.has('KeyS'));
   };
-  const cardOf = slot => ({tool: s.hands[slot].tool, state: 'Inserted · ' + (slot === s.selected && down.has('Space') ? 'active' : 'inactive'),
-    lines: [...(slot === s.selected ? [line('depth', s.hands[slot].depth > .3 ? `Surface ${s.hands[slot].depth.toFixed(1)} mm ahead` : 'Touching · tissue 0.01 N')] : []), ...(slot === 'left' && s.holding ? [line('holding', s.holding)] : []), ...(s.effects[slot] ? [line('effect', s.effects[slot], {tone: 'effect'})] : []), ...(slot === 'right' && s.refusal ? [line('effect', s.refusal, {refused: true})] : [])]});
+  const cardOf = slot => ({tool: s.hands[slot].tool, state: s.hands[slot].out ? 'Withdrawn' : 'Inserted · ' + (slot === s.selected && down.has('Space') ? 'active' : 'inactive'),
+    lines: [...(slot === s.selected ? [line('depth', s.hands[slot].depth > .3 ? `Surface ${s.hands[slot].depth.toFixed(1)} mm ahead` : 'Touching · tissue 0.01 N')] : []), ...(slot === 'left' && s.holding ? [line('holding', s.holding)] : []), ...(slot === 'left' && s.progress ? [line('progress', s.progress)] : []), ...(s.effects?.[slot] ? [line('effect', s.effects[slot], {tone: 'effect'})] : []), ...(slot === 'right' && s.refusal ? [line('effect', s.refusal, {refused: true})] : [])]});
   const drawn = slot => s.hidden ? {tip: null, enters: [s.hands[slot].x + 9, s.hands[slot].y]} : {tip: [Math.round(s.hands[slot].x), Math.round(s.hands[slot].y)]}, tips = () => Object.fromEntries(['left', 'right'].map(slot => [slot, drawn(slot).tip]));
-  const controls = {'right hand': ['card', [150, 200]], 'left hand': ['card', [150, 240]], Reset: ['sandbox', [150, 20]], Scalpel: ['tray', [150, 300]], Far: ['tray', [150, 350]], Cases: ['other', [50, 50]], 'Jaw opening · mm': ['toolSettings', [150, 400]]};
+  const controls = {'right hand': ['card', [150, 200]], 'left hand': ['card', [150, 240]], 'Withdraw right hand': ['card', [150, 270]], Reset: ['sandbox', [150, 20]], Scalpel: ['tray', [150, 300]], Far: ['tray', [150, 350]], Cases: ['other', [50, 50]], 'Jaw opening · mm': ['toolSettings', [150, 400]]};
   const described = label => { const region = controls[label][0]; return {id: Object.keys(controls).indexOf(label) + 1, label, region, tag: region === 'toolSettings' ? 'input' : 'button', type: region === 'toolSettings' ? 'number' : '', off: false}; };
   const where = label => label === s.moveLabel?.label && s.at() > s.moveLabel.after ? [150, 500] : controls[label][1];
   const hands = () => ({left: cardOf('left'), right: cardOf('right')}), look = () => ({hands: hands(), tag: cardOf(s.selected).lines[0].text, mode: 'Operate', selected: s.selected, tips: tips(), view: 'v', works: s.works, moved: ['left', 'right'].filter(slot => Object.values(s.moves).includes(slot) || performance.now() - s.movedAt[slot] < 1750)});
@@ -177,13 +187,13 @@ function fakeApp() {
     heard: () => [], seconds: () => +(s.at() / 1000).toFixed(1), paused: () => false, held: () => ({keys: [...down], buttons: s.buttons}),
     pointer: () => s.pointer ?? null,
     why: () => ({}), drawnFrom: () => null, beat: () => { s.beats = (s.beats ?? 0) + 1; const n = s.lapsed ?? 0; s.lapsed = 0; return n; },
-    display: () => s.display, status: () => `Running · ${(s.at() / 1000).toFixed(1)} s simulated`, serial: () => ++s.frames, keyboard: () => s.focus ? {place: 'control', control: described(s.focus)} : s.keyboard,
+    display: () => s.display, status: () => `Running · ${(s.at() / 1000).toFixed(1)} s simulated`, serial: () => ++s.frames, sinceNew: () => s.newAt === null ? null : s.at() - s.newAt, keyboard: () => s.focus ? {place: 'control', control: described(s.focus)} : s.keyboard,
     at: (x, y) => { const label = Object.keys(controls).find(l => Math.hypot(where(l)[0] - x, where(l)[1] - y) < 15); return {place: label ? 'panel' : x > 200 && x < 800 ? 'field' : 'panel', control: label ? described(label) : null}; },
     named: label => controls[label] ? [{...described(label), at: where(label), seen: label !== 'Far', ...(label === 'Far' ? {turn: s.scrollable ? {at: [120, 120], by: 100} : null, scroll: {at: [120, 120], by: 100}} : {}), value: s.setting}] : [],
     screen: () => ({t: {app: '0:01'}, look: look(), frame: {before: s.frames}, controls: [], drawn: {left: drawn('left'), right: drawn('right')}, screen: {display: s.display, status: 'Running', selected: s.selected, hands: hands(), pane: [200, 0, 800, 600]}}),
   };
   const mouse = p => { step(); sent.push({method: 'mouse', at: s.at(), ...p}); setTimeout(() => { s.pointer = [p.x, p.y]; }, s.pointerLag ?? 0);
-    if (p.type === 'mouseDown') { s.buttons = p.button === 'left' ? 1 : 2; const hit = eyes.at(p.x, p.y).control; if (hit?.region === 'toolSettings') s.focus = hit.label; else if (hit?.region === 'card') { s.focus = null; s.selected = hit.label.split(' ')[0]; } }
+    if (p.type === 'mouseDown') { s.buttons = p.button === 'left' ? 1 : 2; const hit = eyes.at(p.x, p.y).control; if (hit?.region === 'toolSettings') s.focus = hit.label; else if (hit?.region === 'card') { s.focus = null; if (/^(left|right) hand$/.test(hit.label)) s.selected = hit.label.split(' ')[0]; else s.onClick?.(hit.label); } }
     if (p.type === 'mouseUp') s.buttons = 0; };
   const capture = async () => {
     if (s.slowCapture) await wait(s.slowCapture);
@@ -191,7 +201,11 @@ function fakeApp() {
     const bits = Buffer.alloc(2000 * 1200 * 4, s.grey);
     return {getSize: () => ({width: 2000, height: 1200}), toBitmap: () => bits};
   };
-  return {s, mouse, capture, js: async code => { step(); const call = /^window\.__operatorEyes\.(.*)$/s.exec(code); return call ? structuredClone(new Function('e', 'return e.' + call[1])(eyes)) : true; },
+  // The page of a hands file: the player itself, against a page that takes, steers and refuses as it is told to.
+  const page = s.page = Object.assign(new EventTarget(), {__sandboxSession: {recordHands: () => { s.recorded = true; }}}); s.rows = [];
+  page.addEventListener('sandbox-hand-sample', ({detail: r}) => { s.rows.push(r); const status = s.answer?.(r) ?? {take: 'anchored', sample: 'steered', end: 'ended'}[r.kind];
+    page.dispatchEvent(new CustomEvent('sandbox-hand-receipt', {detail: {source: r.source, slot: r.slot, seq: r.seq, inputAt: r.inputAt, status, target: 'SECRET', goal: 'SECRET', ...(status === 'anchored' ? {position: [1, 2, 3], quaternion: [0, 0, 0, 1]} : {})}})); });
+  return {s, mouse, capture, js: async code => { step(); if (/__sandboxHandPlayer/.test(code)) return new Function('window', 'return ' + code)(page); const call = /^window\.__operatorEyes\.(.*)$/s.exec(code); return call ? structuredClone(new Function('e', 'return e.' + call[1])(eyes)) : true; },
     send: async (method, p) => {
       step();
       if (method === 'dispatchMouseEvent' && p.type !== 'mouseWheel') return mouse({...p, type: {mouseMoved: 'mouseMove', mousePressed: 'mouseDown', mouseReleased: 'mouseUp'}[p.type]});
@@ -208,7 +222,7 @@ async function withBridge(options, work) {
   let n = 0, last = null;
   const ask = (cmd, args = {}, extra = {}) => { const seq = ++n, at = path.join(dir, 'in', seq + '.json'); fs.writeFileSync(at + '.part', JSON.stringify({cmd, args, on: last?.observation?.id ?? last?.seq ?? null, ...extra})); fs.renameSync(at + '.part', at); return seq; };
   const answer = async seq => { const file = path.join(dir, 'out', seq + '.json'); for (let i = 0; i < 1500; i++) { if (fs.existsSync(file)) return last = JSON.parse(fs.readFileSync(file, 'utf8')); await wait(10); } throw Error('no answer ' + seq); };
-  const served = serve({js: app.js, send: app.send, mouse: app.mouse, capture: app.capture, size: [1000, 600], over: () => false}, {dir, record: path.join(dir, 'record'), idleS: 60, ...options});
+  const served = serve({js: app.js, send: app.send, mouse: app.mouse, capture: app.capture, size: [1000, 600], over: () => false}, {dir, record: path.join(dir, 'record'), idleS: 60, play, ...options});
   try { await work({app: app.s, dir, ask, answer, tell: async (...a) => answer(ask(...a))}); if (!options?.idleS) await answer(ask('end')); return await served; }
   finally { await Promise.race([served.catch(() => {}), wait(options?.idleS ? 3000 : 10)]); fs.rmSync(dir, {recursive: true, force: true}); }
 }
@@ -252,6 +266,20 @@ test('the loop: look, move, feed, refuse, keep and time out', async () => {
 });
 
 // ---- the independent review of December 27 (RV2), part A: each of these failed on the bridge it read -------------------------------------
+test('an answer says when its picture is the one before and how long nothing newer has been drawn', async () => {
+  await withBridge({}, async ({app, tell}) => {
+    const told = async () => { const {samePicture, pictureAgeMs} = (await tell('observe')).observation; return [samePicture, pictureAgeMs]; };
+    assert.deepEqual(await told(), [false, undefined], 'the first picture is no repeat, and an age that is not known is not given');
+    app.newAt = app.at(); await wait(400);
+    const [same, age] = await told(); assert.equal(same, true); assert.ok(age >= 390 && age < 1000, String(age));
+    const [, older] = await told(); assert.ok(older > age);
+    app.grey = 120; app.newAt = app.at();
+    const [next, young] = await told(); assert.equal(next, false); assert.ok(young < 390, String(young));
+    // A newer moment is drawn while the picture is taken: whether it is on it is not known, so the age is the most it can be.
+    app.newAt = app.at() - 2000; app.slowCapture = 300; setTimeout(() => { app.newAt = app.at(); }, 150);
+    const [, most] = await told(); assert.ok(most >= 2290 && most < 3000, String(most));
+  });
+});
 test('T1: after a failed exchange nothing of the command follows, and nothing follows it unseen', async () => {
   await withBridge({}, async ({app, tell}) => {
     const first = await tell('observe');
@@ -311,6 +339,34 @@ test('a command cut short by the simulation falling behind says so, how far it g
     assert.match(o.ended, /^simulation behind: .* cut short after \d+ of 150 px\./); assert.equal(o.ofPx, 150);
     // Sent into one that is behind already, power is not taken on, and nothing was cut short.
     o = await tell('act', {events: [{key: 'space', ms: 300}]}); assert.equal(o.status, 'REFUSED'); assert.ok(!/cut short/.test(o.ended) && !('heldS' in o), JSON.stringify(o.ended));
+  });
+});
+test('T1: power excuses a change on the card of its own hand only, and only for as long as the app still reports the press', async () => {
+  const change = 'Removed about 0.4 mm³.', steady = Array.from({length: 150}, (_, i) => ['left', 'right'].map(slot => sample(slot, i + 2, {active: slot === 'right' && i < 40}))).flat();
+  // [which card, when (ms)], and whether it ends: the right hand has power until 800 ms.
+  for (const [slot, at, ends] of [['right', 400, false], ['right', 1500, false], ['left', 400, true], ['right', 2700, true]]) {
+    await withBridge({}, async ({app, tell}) => {
+      await tell('observe'); setTimeout(() => { app.effects = {[slot]: change}; }, at);
+      const o = await tell('hands', {rows: [take('left'), take('right'), ...steady]});
+      assert.equal(o.status, ends ? 'stopped' : 'done', `hands, ${slot} at ${at}: ${o.ended}`); if (ends) assert.match(o.ended, new RegExp(`no power on \\(${slot} hand`));
+    });
+    await withBridge({}, async ({app, tell}) => {
+      await tell('observe'); setTimeout(() => { app.effects = {[slot]: change}; }, at);
+      const o = await tell('act', {events: [{key: 'space', ms: 800}, {key: 'W', ms: 2700}], maxS: 5});
+      assert.equal(o.status, ends ? 'stopped' : 'done', `act, ${slot} at ${at}: ${o.ended}`); assert.equal(app.down.size, 0);
+    });
+  }
+});
+test('hands: a blade that its rows move cuts by design, one that they hold still does not, and a file cut short says how far it got', async () => {
+  const rows = [take('left'), take('right'), ...Array.from({length: 100}, (_, i) => [sample('left', i + 2, {position: [0, 0, 0]}), sample('right', i + 2)]).flat()];
+  for (const [slot, effect, ends] of [['right', 'incise', false], ['left', 'incise', true], ['right', 'remove', true]])
+    await withBridge({}, async ({app, tell}) => {
+      app.works = {left: effect, right: effect}; await tell('observe'); setTimeout(() => { app.effects = {[slot]: 'Removed tissue.'}; }, 900);
+      const o = await tell('hands', {rows}); assert.equal(o.status, ends ? 'stopped' : 'done', `${slot} ${effect}: ${o.ended}`); if (ends) assert.match(o.ended, new RegExp(`no power on \\(${slot} hand`));
+    });
+  await withBridge({}, async ({app, tell}) => {
+    await tell('observe'); setTimeout(() => { app.refusal = 'Simulation behind'; }, 700);
+    const o = await tell('hands', {rows}); assert.match(o.ended, /^simulation behind: .* cut short [\d.]+ s into 2 s\./); assert.ok(o.heldS < 1.9, String(o.heldS));
   });
 });
 test('A1: a cancel lets go of a G that is down, and a refusal of what a hold was to keep', async () => {
@@ -385,6 +441,17 @@ test('a change of tool is over when the tool has come to rest, and the same refu
   });
 });
 
+test('a Withdraw answers when the card says Withdrawn, also for the hand that is not selected, whose card says nothing on the way', async () => {
+  await withBridge({}, async ({app, tell}) => {
+    app.selected = 'left'; await tell('observe');
+    app.onClick = () => setTimeout(() => { app.hands.right.out = true; }, 3000);
+    let o = await tell('act', {events: [{click: 'Withdraw right hand'}], maxS: 2});
+    assert.equal(o.ended, 'done'); assert.equal(o.observation.screen.hands.right.state, 'Withdrawn');
+    app.hands.right.out = false; await tell('observe');
+    app.onClick = () => setTimeout(() => { app.refusal = 'The right instrument cannot be withdrawn'; }, 1000);
+    o = await tell('act', {events: [{click: 'Withdraw right hand'}]}); assert.equal(o.status, 'stopped'); assert.match(o.ended, /cannot be withdrawn/);
+  });
+});
 test('escape by itself is a stop: sent on an old picture and with none, while anything with it is not', async () => {
   await withBridge({}, async ({app, tell, ask, answer}) => {
     await tell('observe');
@@ -395,6 +462,81 @@ test('escape by itself is a stop: sent on an old picture and with none, while an
     assert.equal(app.sent.filter(e => e.type === 'keyDown' && e.code === 'Escape').length, 2);
     assert.ok(!app.sent.some(e => e.code === 'KeyW'));
   });
+});
+
+const take = (slot, seq = 1, more = {}) => ({v: 1, source: 'A', slot, seq, tMs: 0, kind: 'take', jawOpeningMm: null, active: false, ...more});
+const sample = (slot, seq, more = {}) => ({v: 1, source: 'A', slot, seq, tMs: 20 * seq, kind: 'sample', position: [0, 0, seq / 100], quaternion: [0, 0, 0, 1], jawOpeningMm: null, active: false, ...more});
+const stream = (n, more) => [take('left'), take('right'), ...Array.from({length: n}, (_, i) => ['left', 'right'].map(slot => sample(slot, i + 2, more?.(slot, i + 2)))).flat()];
+test('hands: only what the two-hands contract has gets to the page', () => {
+  assert.equal(handRows(stream(5)).length, 12);
+  assert.equal(handRows([take('left', 1, {position: [0, 0, 0], quaternion: [0, 0, 0, 1], mapping: 'return', speedMmPerSecond: 5}), {v: 1, source: 'A', slot: 'left', seq: 2, tMs: 9, kind: 'end'}]).length, 2);
+  for (const [rows, words] of [[[], /1 to 20000/], [[{...take('left'), instrument: 'scalpel'}], /no "instrument"/], [[take('left'), sample('left', 2, {place: true})], /no "place"/], [[take('left'), {...sample('left', 2), kind: 'exchange'}], /kind is/], [[sample('left', 1)], /begins with a take/],
+    [[take('left'), sample('left', 1)], /goes on from 1/], [[take('left'), sample('left', 3), sample('left', 4, {tMs: 10})], /never goes back/], [[take('left', 1, {active: true})], /neutral/], [[take('left'), sample('left', 2, {action: 'take', active: true})], /active false/],
+    [[take('left'), sample('left', 2, {quaternion: [0, 0, 0, 2]})], /unit/], [[take('middle')], /slot is/]]) assert.throws(() => handRows(rows), words);
+  assert.throws(() => handRows([take('left', 7)], new Map([['A left', 7]])), /goes on from 7/, 'a second file goes on where the page is');
+  assert.deepEqual(handReceipts([{source: 'A', slot: 'left', seq: 1, status: 'anchored', position: [1], quaternion: [2], goal: 9}, {source: 'A', slot: 'right', seq: 1, status: 'steered', target: 9}, {source: 'A', slot: 'left', seq: 2, status: 'steered'}, {source: 'A', slot: 'left', seq: 3, status: 'steered'}]),
+    [{source: 'A', slot: 'left', seq: [1, 1], count: 1, status: 'anchored', position: [1], quaternion: [2]}, {source: 'A', slot: 'right', seq: [1, 1], count: 1, status: 'steered'}, {source: 'A', slot: 'left', seq: [2, 3], count: 2, status: 'steered'}]);
+});
+
+test('hands: a file is played on the page clock, and its end, a refusal, a halt and a cancel all end both hands', async () => {
+  await withBridge({}, async ({app, dir, tell, ask, answer}) => {
+    const ends = () => app.rows.filter(r => r.kind === 'end').map(r => r.slot).sort();
+    await tell('observe');
+    let o = await tell('hands', {rows: stream(20)});
+    assert.deepEqual([o.status, o.ended, o.played.rows, o.played.sent, o.played.operatorLooked], ['done', 'done', 42, 42, false]);
+    assert.deepEqual(o.receipts.filter(r => r.slot === 'left').map(r => [r.status, ...r.seq]), [['anchored', 1, 1], ['steered', 2, 21], ['ended', 22, 22]]);
+    assert.ok(!JSON.stringify(o).includes('SECRET')); assert.ok(app.recorded);
+    assert.deepEqual(ends(), ['left', 'right'], 'a hand the file leaves open is ended');
+    const steps = app.rows.filter(r => r.slot === 'left' && r.kind !== 'end').map(r => r.inputAt); assert.ok(steps.slice(1).every((t, i) => Math.abs(t - steps[i] - 20) < 21));
+    assert.equal((await tell('hands', {rows: stream(3)})).status, 'REFUSED', 'the page has had these seq');
+    const next = (n, more) => { const top = Math.max(...app.rows.map(r => r.seq)); return stream(n, more).map(r => ({...r, seq: r.seq + top})); };
+    app.rows.length = 1; app.rows[0] = {seq: 30};
+    app.answer = r => r.kind === 'sample' && r.slot === 'right' && r.tMs >= 200 ? 'jump' : null;
+    o = await tell('hands', {rows: next(100)});
+    assert.equal(o.status, 'stopped'); assert.match(o.ended, /jump \(right hand, seq/); assert.ok(ends().includes('left')); assert.ok(app.rows.length < 60);
+    app.answer = null; const count = app.rows.length;
+    setTimeout(() => { app.refusal = 'Simulation behind'; }, 300);
+    o = await tell('hands', {rows: next(150)});
+    assert.equal(o.status, 'stopped'); assert.match(o.ended, /^simulation behind: /); assert.ok(o.played.seconds < 1.5); const after = app.rows.length; assert.ok(after - count < 120); await wait(150); assert.equal(app.rows.length, after, 'nothing is sent after it ended');
+    assert.equal((await tell('hands', {rows: next(3)})).status, 'REFUSED', 'not into a simulation that is behind');
+    app.refusal = null; await tell('observe');
+    const asked = ask('hands', {rows: next(150)}); await wait(500); const stop = ask('cancel');
+    o = await answer(asked); assert.equal(o.status, 'cancelled'); assert.ok(o.played.sent > 5 && o.played.sent < 150); assert.equal(app.rows.at(-1).kind, 'end'); await answer(stop);
+    await tell('observe');
+    assert.match((await tell('hands', {rows: next(900)})).ended, /lasts 18.0 s and maxS is 15/);
+    assert.equal((await tell('hands', {rows: next(2), maxS: 90})).status, 'REFUSED');
+    const log = fs.readFileSync(path.join(dir, 'record', 'operator-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)), full = log.filter(r => r.hands);
+    assert.ok(full.length >= 4 && full[0].record.dispatched.every(d => Number.isFinite(d.inputAt) && Number.isFinite(d.dispatchedAt)) && full[0].record.receipts[0].goal, 'the private record has every row');
+  });
+});
+
+test('a command that begins a grasp answers when the jaws have stopped, and held tissue that comes free ends one', async () => {
+  await withBridge({}, async ({app, tell}) => {
+    await tell('observe');
+    const close = later => { app.progress = 'Closing…'; setTimeout(() => { app.progress = null; app.holding = 'Attached tissue · 0.004 N'; }, later); };
+    app.answer = r => { if (r.action === 'take') close(900); return null; };
+    let from = performance.now(), o = await tell('hands', {rows: [take('left'), sample('left', 2), sample('left', 3, {action: 'take'})]});
+    const lines = o => o.observation.screen.hands.left.lines.map(l => l.text);
+    assert.equal(o.status, 'done'); assert.ok(performance.now() - from > 900); assert.ok(lines(o).includes('Attached tissue · 0.004 N') && !lines(o).includes('Closing…'));
+    // The next command is not STALE for a stroke that ended after the picture.
+    app.answer = r => { if (r.seq === 40) app.holding = 'Free piece · <0.001 N'; return null; };
+    o = await tell('hands', {rows: stream(150).filter(r => r.slot === 'left').map(r => ({...r, seq: r.seq + 10}))});
+    assert.deepEqual([o.status, o.ended], ['stopped', 'what the left hand holds has come free']); assert.ok(o.played.sent < 60); assert.equal(app.rows.at(-1).kind, 'end');
+    // The same with the key. A stroke that goes on for longer is answered with its word still on the card.
+    app.holding = null; app.answer = null; await tell('observe');
+    app.onKey = code => { if (code === 'KeyG') close(700); };
+    o = await tell('act', {events: [{key: 'G'}]}); assert.equal(o.status, 'done'); assert.ok(lines(o).includes('Attached tissue · 0.004 N'));
+    app.holding = null; await tell('observe'); app.onKey = code => { if (code === 'KeyG') close(6000); };
+    from = performance.now(); o = await tell('act', {events: [{key: 'G'}]});
+    assert.equal(o.status, 'done'); assert.ok(lines(o).includes('Closing…')); assert.ok(performance.now() - from < 5500);
+  });
+});
+
+test('hands: a page that loses its bridge ends both hands by itself', async () => {
+  const page = Object.assign(new EventTarget(), {__sandboxSession: {recordHands() {}}}), rows = [];
+  page.addEventListener('sandbox-hand-sample', ({detail: r}) => { rows.push(r); page.dispatchEvent(new CustomEvent('sandbox-hand-receipt', {detail: {...r, status: {take: 'anchored', sample: 'steered', end: 'ended'}[r.kind]}})); });
+  const record = await new Function('window', `return (${play})`)(page)(stream(200));
+  assert.equal(record.stopped.reason, 'lease'); assert.ok(rows.length < 180); assert.deepEqual(rows.slice(-2).map(r => r.kind), ['end', 'end']);
 });
 
 test('A1: a click does not hold up the release of a key', async () => {
@@ -573,7 +715,7 @@ function windowChecks() {
     .practice-hud{position:absolute;right:10px;bottom:10px;background:#111}</style>
     <div class="side"><h2 style="height:46px;margin:0">Sandbox</h2><section class="surgical-panel sandbox-panel"><section class="sandbox-controls" aria-label="Sandbox controls">
       <div class="sandbox-top"><p class="sandbox-status" role="status">Running <span style="display:none">SECRET</span></p><div class="sandbox-actions"><button>Pause</button><button>Reset</button></div></div>
-      <div class="sandbox-hands">${hand('left', 'Frazier suction', '<small class="sandbox-effect is-effect" title="SECRET">Hold taken.</small>')}${hand('right', 'A tool with a name far longer than the card is wide SECRET', '<small class="sandbox-depth">Surface 2.0 mm ahead</small><div style="height:400px"></div><small class="sandbox-injury">SECRET</small>')}</div>
+      <div class="sandbox-hands">${hand('left', 'Frazier suction', '<small class="sandbox-effect is-effect" title="SECRET">Hold taken.</small>')}${hand('right', 'A tool with a name far longer than the card is wide SECRET', '<small class="sandbox-depth">Surface 2.0 mm ahead</small><div class="tall"></div><div style="height:20px;overflow:auto"><div style="height:40px"></div><small class="sandbox-injury">SECRET</small></div>')}</div>
       <div aria-label="Input mode" class="practice-mode sandbox-mode"><button aria-pressed="true">Operate</button><button>Navigate</button></div>
       <div class="sandbox-tray"><p class="sandbox-tray-head"><strong>Right hand tools</strong></p><div class="sandbox-tray-scroll">${['Bone', 'Cut', 'Hold', 'Close'].map((g, i) => `<div class="sandbox-tray-group"><span class="sandbox-tray-label">${g}</span><span class="sandbox-tray-tools">${
         [0, 1, 2, 3, 4, 5].map(k => `<button class="sandbox-tool" aria-label="Long name ${i}${k} SECRET" title="SECRET"><span>Tool ${i}${k}</span><small>does ${k}</small></button>`).join('')}</span></div>`).join('')}</div></div>
@@ -596,7 +738,7 @@ function windowChecks() {
       pane.addEventListener('pointermove', e => { if (e.buttons) log.push([held && pane.hasPointerCapture(e.pointerId) ? 'moved' : 'lost', e.isTrusted, e.buttons, e.clientX, e.clientY]); });
       pane.addEventListener('pointerup', e => log.push(['up', e.isTrusted, e.buttons, e.clientX, e.clientY]));
       window.clicked = [];
-      for (const b of document.querySelectorAll('button')) b.addEventListener('click', e => { clicked.push((b.closest('[data-hand]')?.dataset.hand ?? '') + b.textContent); if (b.closest('.sandbox-controls')) q('.live-manipulation-pad').focus({preventScroll: true}); });
+      for (const b of document.querySelectorAll('button')) b.addEventListener('click', e => { clicked.push((b.closest('[data-hand]')?.dataset.hand ?? '') + b.textContent); if (b.textContent === 'Withdraw') setTimeout(() => { b.closest('[data-hand]').querySelector('.sandbox-hand-state').textContent = 'Withdrawn'; }, 900); if (b.closest('.sandbox-controls')) q('.live-manipulation-pad').focus({preventScroll: true}); });
       q('.live-manipulation-pad').focus({preventScroll: true});
     </script>`;
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -614,6 +756,9 @@ function windowChecks() {
     const answer = async name => { for (let i = 0; i < 2000; i++) { if (fs.existsSync(dir + '/out/' + name)) return last = JSON.parse(fs.readFileSync(dir + '/out/' + name, 'utf8')); await wait(10); } throw Error('no answer ' + name); }, tell = (...a) => answer(ask(...a));
     const said = o => { const {app, field, id, t, ...rest} = o.observation; return {...rest, clock: t.app}; };
     out.first = said(await tell('observe'));
+    // The viewer's own event for a drawn frame: another moment of the world, then the same one drawn again and again, as for a view that moves.
+    await js(`window.drawn = poseRevision => document.dispatchEvent(new CustomEvent('anatomy-frame', {detail: {engineFrame: {poseRevision}}})); drawn(1); window.again = setInterval(() => drawn(1), 50)`);
+    await wait(700); out.old = said(await tell('observe')); await js(`clearInterval(again); q('canvas').style.background = '#a33'; drawn(2)`); out.young = said(await tell('observe'));
     // The page's own markup of an inspection (SandboxControls.tsx) and of a removal, each put on the card while a command runs.
     out.lines = [];
     for (const [name, html] of [['inspection', '<small role="status" class="sandbox-effect">At inspection · Cut bone visible</small>'], ['too soft', '<small class="sandbox-effect is-none">Nothing happened: the tool did not press hard enough to cut this tissue.</small>'],
@@ -646,6 +791,18 @@ function windowChecks() {
     await js(`window.__episodeHarness.lastView = {catalog: [{id: 'scalpel', assembly: {parts: [[[0, 0, -22], [-.55, 0, -9.1], .48], [[-.55, 0, -9.1], [0, 0, 0], .42], [[0, 0, -43], [0, 0, -22], 1.2], [[0, 0, -143], [0, 0, -43], 4.2]]
       .map(([a0, b0, radius]) => ({a0, b0, a1: [0, 0, 0], b1: [0, 0, 0], radius}))}}]}`);
     for (const degrees of [11, 7, -7, 2]) { await js(`${slots}.right = tool(0, {instrument: 'scalpel', quaternion: [0, Math.sin(${degrees} * Math.PI / 360), 0, Math.cos(${degrees} * Math.PI / 360)]})`); out.tips['scalpel ' + degrees] = (await tell('observe')).observation.drawn.right; }
+    // Jaws 2 mm apart, one end before the other as the eye sees them: 1.35 mm in front of the tip between them.
+    await js(`window.__episodeHarness.lastView = {catalog: [{id: 'forceps', assembly: {parts: [-1, 1].map(side => ({a0: [side * .8, 0, -3], a1: [side * .25, 0, 0], b0: [0, 0, 0], b1: [side * .5, 0, 0], radius: .35}))}}]}; ${slots}.right = tool(20, {instrument: 'forceps', jawOpeningMm: 2})`);
+    for (const cover of [.3, 1.2, 1.5, 5]) { await js(`cover = ${cover}`); out.tips['held ' + cover] = (await tell('observe')).observation.drawn.right; }
+    await js(`cover = .3; ${slots}.left = tool(5, {position: [5, 0, -20]})`); out.tips['held, tool in front'] = (await tell('observe')).observation.drawn.right;
+    await js(`cover = null; ${slots}.left = tool(60)`);
+    // The jaws beside each other as the eye sees them, and a piece that bulges 1.5 mm between them and covers neither end (S4, session 36: 0.8 to 1.5 mm).
+    await js(`window.bulge = null; document.addEventListener('operative-surface-probe', e => { if (bulge) e.detail.reply(Math.abs(e.detail.x - bulge[0]) <= 2 ? [20 * (1 - 1.5 / 300), 0, -1.5] : null); })`);
+    for (const effect of ['grasp', 'coagulate']) {
+      await js(`window.__episodeHarness.lastView.catalog[0].effect = '${effect}'; ${slots}.right = tool(20, {instrument: 'forceps', jawOpeningMm: 2, quaternion: [Math.SQRT1_2, 0, 0, Math.SQRT1_2]}); bulge = null`);
+      const clear = (await tell('observe')).observation.drawn.right; await js(`bulge = [${clear.tip[0]}]`); out.tips['bulge ' + effect] = [clear, (await tell('observe')).observation.drawn.right];
+    }
+    await js('bulge = null');
     await js(`${slots}.right = tool(20)`);
     out.clear = (await tell('observe')).observation.drawn.right;
     await js('heardByPage.length = 0');
@@ -664,7 +821,9 @@ function windowChecks() {
     // The lease on held input: this process alive for 2.6 s of a held key, then hung for 2.6 s of another.
     await js(`window.pointed = null; window.addEventListener('pointermove', e => { pointed = [e.clientX, e.clientY]; }, true); window.fAt = []; window.addEventListener('keydown', e => { if (e.code === 'KeyF') fAt.push(pointed); }); window.blurs = []; window.addEventListener('blur', e => blurs.push(performance.now()))`);
     await tell('act', {events: [{move: [790, 680]}]});
+    await js(`q('.tall').style.height = '400px'; q('.side').scrollTop = 1e4`);   // a card taller than most of the panel, whose first lines the header can cover
     out.bring = {ended: (await tell('act', {events: [{move: [330, 100]}, {key: 'F'}]})).ended, at: await js('fAt')};
+    await js(`q('.tall').style.height = ''`);
     out.alive = {ended: (await tell('act', {events: [{key: 'space', ms: 2600}]})).ended, blurs: await js('blurs.length')};
     await js(`window.spaceAt = null; window.addEventListener('keydown', e => { spaceAt ??= performance.now(); })`);
     const held = ask('act', {events: [{key: 'space', ms: 4500}]});
@@ -688,6 +847,8 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   const out = JSON.parse(/^RESULT (.*)$/m.exec(printed)[1]);
   assert.ok(!JSON.stringify(out).includes('SECRET'), 'nothing hidden, collapsed, cut off, scrolled out, in a title or in an accessibility label');
   const {screen, clock, drawn} = out.first;
+  assert.ok(!out.first.samePicture && !('pictureAgeMs' in out.first)); assert.ok(out.old.samePicture && out.old.pictureAgeMs >= 690, 'drawn again, not newer');
+  assert.ok(!out.young.samePicture && out.young.pictureAgeMs < 690, JSON.stringify([out.young.samePicture, out.young.pictureAgeMs]));
   assert.equal(clock, '16:57'); assert.match(screen.hands.right.tool, /^A tool .*…$/); assert.deepEqual(screen.hands.left.lines, [{kind: 'effect', text: 'Hold taken.'}]);
   const [inspection, soft, cut] = out.lines;
   assert.deepEqual(inspection, ['inspection', 'done', 'done', [{kind: 'inspection', text: 'At inspection · Cut bone visible'}]]); assert.deepEqual(soft.slice(0, 3), ['too soft', 'done', 'done']);
@@ -703,6 +864,10 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   for (const name of ['tool in front', 'label over it', 'out of the pane']) assert.equal(out.tips[name], null, name);
   assert.deepEqual([11, 7, -7].map(degrees => out.tips['scalpel ' + degrees]), Array(3).fill({tip: [563, 390]}), 'a tip that is seen past its own handle, also along its blade');
   assert.equal(out.tips['scalpel 2'], null, 'a tip behind its own handle');
+  for (const cover of [.3, 1.2]) assert.deepEqual(out.tips['held ' + cover], drawn.right, `a piece between the jaws, ${cover} mm in front of the tip`);
+  assert.ok(out.tips['bulge grasp'][0]); assert.deepEqual(out.tips['bulge grasp'][1], out.tips['bulge grasp'][0], 'the piece the jaws hold does not hide them');
+  assert.ok(out.tips['bulge coagulate'][0]); assert.equal(out.tips['bulge coagulate'][1], null, 'jaws that hold nothing are in the tissue');
+  for (const name of ['held 1.5', 'held 5', 'held, tool in front']) assert.equal(out.tips[name], null, 'the jaws themselves are covered: ' + name);
   assert.deepEqual(out.clear, drawn.right);
   // The order a person's mouse gives, with the page's own capture: got at the first move, lost once, after the button is up.
   const kinds = out.drag.log.map(e => e[0]), moves = out.drag.log.filter(e => e[0] === 'moved');
@@ -721,6 +886,26 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   assert.deepEqual(out.alive, {ended: 'done', blurs: 0});
   assert.equal(out.hung.after.length, 1); assert.ok(out.hung.after[0] > 1400 && out.hung.after[0] < 2600, String(out.hung.after));
   assert.equal(out.hung.status, 'stopped'); assert.match(out.hung.ended, /let go of everything/); assert.deepEqual(out.hung.down, []);
+});
+
+test('files wait beside the app: a slow drive holds no key, and one that fails or falls behind ends the take and says so', async () => {
+  const {appendFile} = fs.promises;
+  try {
+    fs.promises.appendFile = async (...a) => { await wait(500); return appendFile(...a); };
+    await withBridge({}, async ({app, dir, tell}) => {
+      await tell('observe'); await tell('act', {events: [{key: 'left', ms: 200}]});
+      const [on, off] = ['keyDown', 'keyUp'].map(type => app.sent.find(e => e.type === type && e.code === 'ArrowLeft').at);
+      assert.ok(Math.abs(off - on - 200) < 80, String(off - on));
+      const rows = fs.readFileSync(path.join(dir, 'operator-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).seq);
+      assert.deepEqual(rows, [1, 2], 'the rows of a command are on the drive before its answer is');
+    });
+    fs.promises.appendFile = async () => { throw Error('ENOSPC'); };
+    const full = await withBridge({idleS: 5}, async ({ask}) => { ask('observe'); await wait(1500); });
+    assert.match(full.ended, /could not be written/); assert.equal(full.finished, false); assert.match(full.faults[0].error, /ENOSPC/);
+    fs.promises.appendFile = () => new Promise(() => {});
+    const from = Date.now(), stuck = await withBridge({idleS: 20, driveS: 1}, async ({ask}) => { ask('observe'); await wait(1500); });
+    assert.match(stuck.ended, /waiting for 1 s/); assert.equal(stuck.finished, false); assert.ok(Date.now() - from < 5000, 'and it does not hang with it');
+  } finally { fs.promises.appendFile = appendFile; }
 });
 
 test('a picture keeps its colours, cropped and at one pixel per window pixel', () => {

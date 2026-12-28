@@ -20,6 +20,7 @@
 // without contraction, so results are reproducible bit for bit on one machine.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -408,6 +409,7 @@ inline void relax(double* z, const StressField& stress, double gamma) {
 
 // mean J from the same quadrature. V kappa/2 (mean J - 1)^2 gives both a rank-one
 // term and p d(cof F). Return false on inversion or an unrepresentable trial state.
+template<bool Project = false>
 inline bool ogden(const Reference& ref, const double u[24], double mu, double alpha, double bulk,
                   const StressField& memory, StressField& stress, double force[24], Tangent* tangent) {
     M3 grad[8]{};
@@ -483,6 +485,28 @@ inline bool ogden(const Reference& ref, const double u[24], double mu, double al
                     : mu * (d[i]-d[j]) / (e[i]-e[j]);
                 T[i][j] = (B[i][j] * (1. + e[j]) - mu*d[j] - pj) / ij;
             }
+        if constexpr (Project) {
+            // Solver 6, elastic only. Project the 3 diagonal directions
+            // and the symmetric/skew pair for each off-diagonal block
+            // of the local Hessian. Keep the true stress, constraints
+            // and positive mean-volume outer product unchanged.
+            M3 diag{}, basis;
+            double eigen[3];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) diag[3*i+j] = A[i][j];
+            sym_eigen(diag, eigen, &basis);
+            for (int k = 0; k < 3; ++k) if (eigen[k] < 0.)
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j)
+                        A[i][j] -= eigen[k] * basis[3*i+k] * basis[3*j+k];
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) if (i != j) {
+                    const double sum = std::max(0., B[i][j] + T[i][j]);
+                    const double diff = std::max(0., B[i][j] - T[i][j]);
+                    B[i][j] = .5 * (sum + diff);
+                    T[i][j] = .5 * (sum - diff);
+                }
+        }
         double G[24], Z[24];
         rotate_t(V, g.data(), G);
         rotate(memory[q], g.data(), Z);

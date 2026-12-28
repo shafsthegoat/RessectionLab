@@ -286,11 +286,15 @@ export class NativeDisplacement {
       material.dispose();
     });
   }
+  // Bound every residual ever written to the registered sheet in this atlas.
+  sheetMargin=0;
   sheetRows(g:THREE.BufferGeometry,changed?:ArrayLike<number>){
     const p=g.getAttribute('position'),n=g.getAttribute('normal'),rest=g.getAttribute('nativeBase'),lookup=g.getAttribute('nativeLookup');
     for(let j=0;j<(changed?.length??p.count);j++){
       const i=changed?changed[j]:j,at=lookup.getZ(i)-1;
-      this.write(at,p.getX(i)-rest.getX(i),p.getY(i)-rest.getY(i),p.getZ(i)-rest.getZ(i),1);
+      const x=p.getX(i)-rest.getX(i),y=p.getY(i)-rest.getY(i),z=p.getZ(i)-rest.getZ(i);
+      this.sheetMargin=Math.max(this.sheetMargin,Math.abs(x),Math.abs(y),Math.abs(z));
+      this.write(at,x,y,z,1);
       this.write(at+1,n.getX(i),n.getY(i),n.getZ(i),1);
     }
   }

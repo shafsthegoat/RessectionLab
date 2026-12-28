@@ -3,7 +3,7 @@ import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts
 import type {OpeningPlan} from './sandbox-line.ts';
 import {inputBehind} from './sandbox.ts';
 import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -27,7 +27,7 @@ import {SurgicalTimelineStream} from './surgical-timeline-stream.ts';
 import {SurgicalViewDeltaStore,surgicalViewChange} from './surgical-view-delta.ts';
 import {checkedLiveEndpoint,liveLoopDisplayIntervalSeconds,liveLoopMaxSeconds,liveLoopQuantumSeconds,liveState,needsLiveEndpointInspection} from './surgical-live-loop.ts';
 import type {LiveEvent,LiveIntent,LiveLoopOptions,LiveLoopSummary} from './surgical-live-loop';
-import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose} from './surgical-state-stream.ts';
+import {FieldStreamDecoder,LIVE_STREAM_SCHEMA_CHECK,decodePose,acceptedEventSlots} from './surgical-state-stream.ts';
 import type {AcceptedPose,FieldArrays,StopBody,StreamFrame} from './surgical-state-stream';
 import {SurgicalComparisonContext} from './surgical-comparison-context.ts';
 import {EpisodeRun} from './surgical-episode-run.ts';
@@ -607,19 +607,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       committedEpochMs:pose?.committedEpochMs,operation:pose?.operation,reply:reply as unknown as SurgicalResponse}},receivedAt,arrays);
   }
   // The renderer's accepted-pose event (contracts/STATE-STREAM.md R1): the engine's committed pose of one quantum.
-  function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Record<string,{instrument:string;
-    position:number[];quaternion:number[];active:boolean;inserted:boolean;grip?:boolean;held?:boolean;placed?:boolean;contact:boolean;contactLimited?:boolean;
-    reactionN?:number;softReactionN?:number;stopForceN?:number;placedReactionN?:number;stiffForceN?:number|null;stopTip?:StopBody|null;stopShaft?:StopBody|null;instrumentTip?:StopBody|null;instrumentShaft?:StopBody|null;
-    jawOpeningMm?:number;driven?:boolean}>;persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
+  function acceptedPoseEvent(run:{id:string;caseHash:string},pose:Omit<AcceptedPose,'slots'>&{seq:number;receivedAt:number;slots:Parameters<typeof acceptedEventSlots>[0];persistentEpisode?:true;pollEpisodeFence?:boolean;slotGeometryPending?:readonly string[]}){
     if(typeof document==='undefined')return;
     const view=current.current.result?.view;
-    const slots=Object.fromEntries(Object.entries(pose.slots).map(([name,slot])=>[name,{instrument:slot.instrument,position:slot.position,
-      quaternion:slot.quaternion,active:slot.active,inserted:slot.inserted,grip:!!slot.grip,held:!!slot.held,placed:!!slot.placed,contact:slot.contact,contactLimited:slot.contactLimited,
-      // The forces POSE revision 3 carries, and what stops the tool (revision 4): the card says what pushes back from these.
-      stiffForceN:slot.stiffForceN,stopTip:slot.stopTip,stopShaft:slot.stopShaft,instrumentTip:slot.instrumentTip,instrumentShaft:slot.instrumentShaft,
-      reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN,
-      // What the drawing follows (revision 5): the jaws' opening and whether the engine drives the tool.
-      jawOpeningMm:slot.jawOpeningMm,driven:slot.driven}])) satisfies Record<string,Pick<AcceptedPose['slots'][string],'active'|'inserted'|'grip'|'held'|'contact'>>;
+    const slots=acceptedEventSlots(pose.slots);
     document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:run.id,quantum:pose.quantum,inputSeq:pose.inputSeq,
       seq:pose.seq,stateId:pose.stateId,caseHash:run.caseHash,sceneId:view?.scene?.sceneId??null,operation:pose.operation,status:pose.status,
       outcomeClass:pose.outcomeClass,committedEpochMs:pose.committedEpochMs,startEpochMs:pose.startEpochMs,simulatedS:pose.simulatedS,
@@ -743,15 +734,24 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       }
     };
     let clockAt=0;
+    let attributedOverloads=0;
     overloadsTold.current=Math.max(overloadsTold.current,overloadCells(r.view.injuryV1));
     owner.run=new EpisodeRun({api,base:r.view,measure,sandbox:c.sandbox!==false,
       onHandGoal:()=>{if(Object.keys(spaces.current).length){spaces.current={};setNotesVersion(n=>n+1);}},
+      onOverload:({slot,instrument,body,count})=>{
+        if(!ownsEpisode(owner)||current.current.sandbox===false)return;
+        attributedOverloads+=count;
+        const text=handOverload(slot,instrument,body);
+        if(handNotes.current.take('injury-'+slot,{text,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
+      },
       onView:(view,_pose,motionOnly)=>{
         showEpisodeView(owner,view,undefined,motionOnly);
         // The ledger covers the whole field, including simultaneous tool effects.
         if(!ownsEpisode(owner)||current.current.sandbox===false)return;
         if(!view.injuryV1)return;   // a view from before the stream's injury rows says nothing about them
-        const count=overloadCells(view.injuryV1),more=count>overloadsTold.current;
+        const count=overloadCells(view.injuryV1),added=Math.max(0,count-overloadsTold.current);
+        const more=added>attributedOverloads;
+        attributedOverloads=Math.max(0,attributedOverloads-added);
         overloadsTold.current=count;
         if(!more)return;
         if(handNotes.current.take('injury',{text:overloadNotice,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
@@ -1235,7 +1235,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const layers=owner.source.compartments;
       reply={...reply,surface:unassistedWords(layers)(reply.surface),yielding:reply.yielding&&unassistedNames(reply.yielding,layers)};
     }
-    const outcome=siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
+    const outcome=siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native',!unassisted());
     return outcome&&'refused' in outcome?{refused:cardWords(owner.source.compartments)(outcome.refused)}:outcome;
   }
   /** Ask the engine what the hand is touching, and with `space` (the user's request) the working space about its axis at its tip; what it names is kept under the pose asked in. */
@@ -1351,7 +1351,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const at=result.plan??planned.plan;
       const tip=handNow(owner,slot)?.position;
       const distance=Math.hypot(...(tip??at.standoff.position).map((v,i)=>v-at.point[i]));
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,distance,at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,distance,at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined,!unassisted(),at.bore),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{job.finish();}
   }

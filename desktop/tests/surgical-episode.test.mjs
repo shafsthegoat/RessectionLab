@@ -125,6 +125,22 @@ test('the tool is drawn at the engine pose; interpolation is labelled and never 
   assert.deepEqual(track.drawn('right',5000,true).position,[0,0,4]);  // clamped at the newest engine pose
 });
 
+test('a slow drive does not hold the process that writes a session record, and the pages stay in order',async t=>{
+  const fs=(await import('node:fs')).default,h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]},s={poses:[],fences:[],stale:[],reduced:[],held:[],drawn:[],poseHolds:[]};
+  const pages=new SessionTrace(tmpdir(),code=>runInNewContext(code,{performance,setTimeout,window:{__episodeHarness:h,__sandboxSession:s}}),[]);
+  t.after(()=>pages.close());
+  const write=fs.promises.writeFile;let writing=0;
+  t.mock.method(fs.promises,'writeFile',async(...a)=>{writing++;await new Promise(done=>setTimeout(done,writing===1?120:5));return write(...a);});
+  t.mock.method(fs,'writeFileSync',()=>{throw Error('a synchronous write');});
+  s.fences.push(1);const first=pages.write();s.fences.push(2);
+  let turns=0;const beat=setInterval(()=>turns++,5);t.after(()=>clearInterval(beat));
+  await new Promise(done=>setTimeout(done,20));s.fences.push(3);const second=pages.write();
+  await Promise.all([first,second]);clearInterval(beat);
+  assert.ok(turns>5,'other work went on while the first page was being written');
+  t.mock.restoreAll();
+  assert.deepEqual((await pages.read(EpisodeResponseMeter,()=>({}),false)).trace.fences,[1,2,3]);
+});
+
 test('a session record waits for the drawn answer of an input given just before it is read',async t=>{
   const h={longTasks:[],fieldStages:[],renderTasks:[],bandTasks:[]},log={sent:[],fields:[],rates:[],poses:[],refused:0};
   const s={poses:[],fences:[],stale:[],reduced:[],held:[],drawn:[],poseHolds:[]},run={id:'a',log,meter:new EpisodeResponseMeter(log,{},'a'),poses:{newest:{inputSeq:4,quantum:9}}};
@@ -933,6 +949,22 @@ test('R2: a bipolar apply that moved only passively answers the engine-response 
   quiet.effect({electricalJ:0,movedMm:.017,acceptedHand});
   quiet.draw(1,1,{position:[0,0,.017],active:true,inserted:true},{visible:true,inView:true});
   assert.deepEqual(quiet.meter.summary().engineResponse,[]);
+});
+
+test('jaws that open or close at a standing tip are timed to the first frame that draws them so',()=>{
+  const answer=({drawn=1.5,changed=true}={})=>{
+    const pose={position:[0,0,0],quaternion:[0,0,0,1]},{meter,effect,draw}=nativeMeter('move',{pose,parameters:{jawOpeningMm:1.5}});
+    const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true};
+    meter.startSlots.right={...hand,jawOpeningMm:2};
+    effect({movedMm:0,acceptedHand:{...hand,jawOpeningMm:1.5},...(changed?{toolStateChanged:true}:{noEffectReason:'NO_POSE_CHANGE'})});
+    draw(1,1,{inserted:true,jawOpeningMm:1.5},{visible:true,inView:true,jawOpeningMm:2});      // the pose is there, the drawn jaws are not yet
+    draw(2,1,{inserted:true,jawOpeningMm:1.5},{visible:true,inView:true,jawOpeningMm:drawn});
+    return meter.summary();
+  };
+  const seen=answer();
+  assert.deepEqual(seen.commandEvidence.map(e=>e.classificationEvidence.classification),['applied']);
+  assert.deepEqual(seen.firstVisible.map(m=>[m.seq,m.ms,m.frameSerial]),[[1,60,2]],'not the frame before, which has the pose and the old opening');
+  assert.equal(answer({drawn:2}).commandEvidence[0].classificationEvidence.classification,'unexplained','jaws never drawn at the new opening are a display miss');
 });
 
 test('a move of a tool already at its target answers with that reason, and one that did approach stays a display miss',()=>{

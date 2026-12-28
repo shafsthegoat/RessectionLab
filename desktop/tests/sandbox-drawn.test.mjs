@@ -9,7 +9,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer} from 'vite';
 
-let server,cache,Controls;
+let server,cache,Controls,acceptedEventSlots;
 /** Mounted controls; their timers are stopped after each test, passed or not. */
 const mounted=[];
 afterEach(()=>{for(const unmount of mounted.splice(0))unmount();});
@@ -19,6 +19,7 @@ const held=Object.fromEntries(Object.keys(globals).map(name=>[name,Object.getOwn
 before(async()=>{
   cache=await mkdtemp(path.join(tmpdir(),'sandbox-drawn-'));
   server=await createServer({root:fileURLToPath(new URL('../',import.meta.url)),cacheDir:cache,logLevel:'error',optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false},appType:'custom'});
+  ({acceptedEventSlots}=await server.ssrLoadModule('/src/surgical-state-stream.ts'));
   ({SandboxControls:Controls}=await server.ssrLoadModule('/src/SandboxControls.tsx'));
   for(const [name,value] of Object.entries(globals))Object.defineProperty(globalThis,name,{value,configurable:true,writable:true});
 });
@@ -71,7 +72,7 @@ function session({selected='right'}={}){
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
   const accept=async(quantum,slots)=>{
     const all={left:state.live.left,right:state.live.right,...slots};state.live=all;
-    document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:'native',quantum,inputSeq:quantum,slots:all}}));
+    document.dispatchEvent(new CustomEvent('surgical-accepted-pose',{detail:{loopId:'native',quantum,inputSeq:quantum,slots:acceptedEventSlots(all)}}));
     await settle();
   };
   /** The viewer submits a frame drawn with the poses of `poseRevision`. */
@@ -242,4 +243,20 @@ test('a tip behind the displayed surface has no positive clearance or projected 
   assert.doesNotMatch(s.right(),/ahead/);assert.equal(s.tag(),'');
   distance=7;await s.accept(2,{right:hand({contact:true})});await s.draw(2);
   assert.equal(s.right(),'Touching');assert.doesNotMatch(s.tag(),/mm/);
+});
+
+test('jaws report attached, free or mixed holds at the drawn revision even without surface contact',async()=>{
+  const s=session(), card=()=>s.line('Right hand holding'), draw=n=>s.draw(n,{right:{instrument:'tumor_forceps'}});
+  const jaws=fields=>hand({instrument:'tumor_forceps',grip:true,held:true,gripReactionN:.016,...fields});
+  await s.accept(1,{right:jaws({gripContents:'attached'})});await draw(1);
+  assert.match(card(),/Attached tissue · 0.02 N/);
+  await s.accept(2,{right:jaws({gripContents:'free'})});
+  assert.match(card(),/Attached tissue/);
+  await draw(2);assert.match(card(),/Free piece · 0.02 N/);
+  await s.accept(3,{right:jaws({gripContents:'mixed'})});await draw(3);
+  assert.match(card(),/Attached tissue and free piece/);
+  await s.accept(4,{right:jaws({gripContents:undefined})});await draw(4);
+  assert.equal(card(),'Jaws gripping');
+  await s.accept(5,{right:jaws({grip:false,held:false})});await draw(5);
+  assert.equal(card(),'');
 });

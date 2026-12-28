@@ -106,6 +106,7 @@ struct CutMaterial {
     double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0., pointMPa = 0.;
     double scrape = 0., scrapePress = 0.;   // N per mm of front to strip it off the bone, and the press (N) under which a blunt edge glides on it
     std::int32_t kind = -1;
+    bool requiresShear = false;  // a plate needs declared strength as well as cutting toughness
     bool edgeCuttable = false, punctures = false, vessel = false, overloads = false, sectionPressure = false;
     int necksTear = 0;   // 1: necks along the lattice part under pull, 2: at any slant (soft.hpp NECKS)
     bool tipOverloads = false;   // a dissecting tip that strains it injures it like any blunt tool: it parts by its interfaces, not by indentation
@@ -172,6 +173,14 @@ public:
     const Thermal& thermal() const { return thermal_; }
 
     // Ledgers.
+    // View only. Keep the most recent directly observed overload and a count so
+    // the publication lane can skip frames. Reset on restore, never an input.
+    struct Overload {
+        std::uint64_t count = 0;
+        std::uint16_t label = 0;
+        std::string instrument;
+    };
+    const Overload& overload(int slot) const { return overloads_.at(slot); }
     const std::map<std::int64_t, std::uint32_t>& lacerated() const { return lacerated_; }
     // An external cut between ticks (a scripted fixture): clears the retained samples of ``edits`` and books them as
     // injury by ``cause`` (cut vessel cells included), as the laws of this family do.
@@ -225,6 +234,7 @@ private:
     // The retained static sample at ``q`` on the grid's own lattice (rest frame): its cell and sub-sample, or false.
     bool lookup(const MaterialGrid& grid, Vec3 q, std::int64_t* cell, int* sub) const;
     static std::vector<CellBits> edits_of(std::vector<std::pair<std::int64_t, int>> taken);
+    void jaw_bite(World& world, int slot, const InstrumentEntry& entry);
     void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
     void blunt_edges(World& world, int slot);
@@ -243,6 +253,7 @@ private:
     std::shared_ptr<const Scene> scene_;
     std::vector<CutMaterial> materials_;   // index = label
     std::array<HandCut, 2> hands_;
+    std::array<Overload,2> overloads_{};
     std::map<std::int64_t, std::uint32_t> lacerated_;
     std::vector<std::int64_t> vesselCut_;
     std::map<std::uint16_t, std::uint64_t> byLabel_;

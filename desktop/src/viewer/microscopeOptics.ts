@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import {NativeDrawRanges} from './nativeDrawRanges.ts';
+import type {NativeDisplacement} from './nativeDisplacement.ts';
+import {useReference} from './referencePaths.ts';
 import {instrumentFinish} from './operativeInstrument.ts';
 import {renderTargetBytes} from './renderResourceEstimate.ts';
 import {renderAnatomyScene, type VesselSlabContext} from './vesselSlabContext.ts';
@@ -165,6 +168,7 @@ void main(){
 
 export class MicroscopeOpticsPass {
   private target: THREE.WebGLRenderTarget | null = null;
+  private readonly ranges=new NativeDrawRanges();
   private restRevision?:number;
   private readonly viewMatrix=new THREE.Matrix4();
   private readonly projection=new THREE.Matrix4();
@@ -194,7 +198,7 @@ export class MicroscopeOpticsPass {
     return this.target ? renderTargetBytes(this.target) : 0;
   }
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, width: number, height: number,
-    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number, walls?:()=>THREE.Object3D|undefined) {
+    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number, walls?:()=>THREE.Object3D|undefined, atlas?:NativeDisplacement) {
     const ratio = renderer.getPixelRatio(),
       w = Math.max(1, Math.round(width * ratio)),
       h = Math.max(1, Math.round(height * ratio));
@@ -214,7 +218,9 @@ export class MicroscopeOpticsPass {
       renderer.setScissorTest(false);
       renderer.setViewport(0, 0, w / ratio, h / ratio);
       renderer.clear();
-      renderAnatomyScene(renderer, scene, camera, context);
+      const draw=()=>renderAnatomyScene(renderer,scene,camera,context);
+      if(native&&!context&&!useReference('native-all-indices'))this.ranges.render(scene,camera,atlas,draw);
+      else draw();
       if(native&&!this.nativeTools){
         // Compile against this render target and the actual scene lights.
         // Three prepares both sides of a translucent two-sided surface.

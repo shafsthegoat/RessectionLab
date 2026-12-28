@@ -23,6 +23,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 
 GAP_BINS_MS = (20, 40, 75, 125, 250, 500, 1000)
+MAX_GAP_MS = 250  # The gate: a film with one longer gap between presentations fails.
 FRAME_HASH = "murmur3"
 NEAR_SIZE = (64, 36)
 NEAR_MEAN = 0.35
@@ -311,6 +312,29 @@ class TakeClock:
         return sync
 
 
+def session_gaps(clock, pts, first, gaps):
+    """Gaps split at the app session's bounds, or None when per-frame capture times do not place them.
+
+    For the reader only: the verdict is on the worst gap of the whole film. A gap that touches
+    the session at all counts as inside it.
+    """
+    session = clock.get("session") or {}
+    start, end = session.get("startFilmS"), session.get("endFilmS")
+    if (clock["originSource"] != "capture epoch" or clock["status"] != "checked at recorded samples"
+            or start is None or end is None or not start < end):
+        return None
+    split = {"startFilmS": start, "endFilmS": end, "worstGap": None,
+             "over250Ms": [], "beforeOver250Ms": [], "afterOver250Ms": []}
+    for i, ms in enumerate(gaps):
+        row = {"fromS": round(pts[i] - first, 6), "toS": round(pts[i + 1] - first, 6), "ms": ms}
+        where = "beforeOver250Ms" if row["toS"] <= start else "afterOver250Ms" if row["fromS"] >= end else "over250Ms"
+        if ms > 250:
+            split[where].append(row)
+        if where == "over250Ms" and (split["worstGap"] is None or ms > split["worstGap"]["ms"]):
+            split["worstGap"] = {"fromS": row["fromS"], "ms": ms}
+    return split
+
+
 def verify(args):
     stream, frames, pts, first, duration, probe_error = inspect_stream(args.film)
     changes, decode_error = decode_changes(args.film) if stream else ([], "no video stream")
@@ -331,12 +355,12 @@ def verify(args):
         failures.append("presentation timestamps do not increase strictly")
     bins = Counter(bisect_left(GAP_BINS_MS, gap) for gap in gaps)
     long = [{"fromS": round(pts[i] - first, 6), "toS": round(pts[i + 1] - first, 6), "ms": gap}
-            for i, gap in enumerate(gaps) if gap > 250]
+            for i, gap in enumerate(gaps) if gap > MAX_GAP_MS]
     worst_index = max(range(len(gaps)), key=gaps.__getitem__) if gaps else None
     worst = None if worst_index is None else {"fromS": round(pts[worst_index] - first, 6),
                                                "ms": gaps[worst_index]}
-    if worst and worst["ms"] > 1000:
-        failures.append("decoded presentation gap exceeds 1 s")
+    if long:
+        failures.append(f"decoded presentation gap exceeds {MAX_GAP_MS} ms ({len(long)} of {len(gaps)}, worst {worst['ms']:.1f} ms)")
 
     counts = Counter(changes)
     unique = len(changes) - counts["exact"]
@@ -362,9 +386,16 @@ def verify(args):
     }
     with args.film.open("rb") as stream_in:
         output["sha256"] = hashlib.file_digest(stream_in, "sha256").hexdigest()
-    output["clock"] = TakeClock(args.film, args.live, args.anchors).check(pts if usable_pts else [], duration, failures)
+    clock = TakeClock(args.film, args.live, args.anchors)
+    output["clock"] = clock.check(pts if usable_pts else [], duration, failures)
+    # A film made again at a steady rate shows a gap of its source as repeated pictures, and a field at rest looks the same.
+    # Only the recorder's own time of each frame tells them apart.
+    if not clock.capture_epochs and not args.file_only:
+        failures.append("no capture time of each frame from the recorder (live.json, captureTimes.epochMs): "
+                        "a film made again at a steady rate would hide its gaps")
+    output["sessionGaps"] = session_gaps(output["clock"], pts, first, gaps)
     output["failures"] = failures
-    output["status"] = "FAIL" if failures else "PASS"
+    output["status"] = "FAIL" if failures else "FILE ONLY, no acceptance check" if args.file_only else "PASS"
     receipt = json.dumps(output, indent=2, allow_nan=False) + "\n"
     if args.json_out:
         args.json_out.write_text(receipt)
@@ -381,7 +412,10 @@ def verification_table(output):
     def fmt(value):
         return "UNKNOWN" if value is None else f"{value:.3f}"
 
-    worst = output["worstGap"]
+    def gap(value):
+        return f'{value["ms"]:.1f} ms at {value["fromS"]:.3f} s' if value else "UNKNOWN"
+
+    worst, held = output["worstGap"], output["sessionGaps"]
     rows = [
         ("Result", output["status"]),
         ("Resolution", " × ".join(map(str, output["resolution"]))),
@@ -392,8 +426,13 @@ def verification_table(output):
                                             f'{fmt(output["containerAverageFps"])}'),
         ("Decoded / exact-unique / excluding near fps", " / ".join(
             fmt(output[key]) for key in ("decodedFps", "uniqueFps", "fpsExcludingExactAndNear"))),
-        ("Worst gap", f'{worst["ms"]:.1f} ms at {worst["fromS"]:.3f} s' if worst else "UNKNOWN"),
-        ("Gaps >250 ms / decode errors", f'{len(output["gapsOver250Ms"])} / {len(output["decodeErrors"])}'),
+        ("Worst gap, whole film (judged)", gap(worst)),
+        ("App session in the film", f'{held["startFilmS"]:.3f} to {held["endFilmS"]:.3f} s' if held else "UNKNOWN"),
+        ("Worst gap in the app session (not judged apart)", gap(held["worstGap"]) if held else "UNKNOWN"),
+        ("Gaps >250 ms, whole film / decode errors",
+         f'{len(output["gapsOver250Ms"])} / {len(output["decodeErrors"])}'),
+        ("Gaps >250 ms before / in / after session", " / ".join(
+            str(len(held[key])) for key in ("beforeOver250Ms", "over250Ms", "afterOver250Ms")) if held else "UNKNOWN"),
         ("1× clock", output["clock"]["status"]),
         ("SHA-256", output["sha256"]),
     ]
@@ -949,6 +988,8 @@ def main(argv=None):
     check.add_argument("film", type=Path)
     check.add_argument("--json", dest="json_out", type=Path, help="write JSON here instead of stdout")
     check.add_argument("--table", type=Path, help="also write the stderr summary as Markdown")
+    check.add_argument("--file-only", action="store_true",
+                       help="check an excerpt or a film without the recorder's receipt; the result is never PASS")
     check.set_defaults(run=verify)
     sheet = sub.add_parser("sheets", help="make full-window and operative-field contact sheets")
     sheet.add_argument("film", type=Path)

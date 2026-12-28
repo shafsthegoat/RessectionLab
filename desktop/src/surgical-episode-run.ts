@@ -29,6 +29,7 @@ export interface EpisodeGoalEvent {revision:number;slot:string;goal:string;statu
   /** The engine's own words for a refusal or a stop, when the goal event carries them. */
   reason?:string|null}
 /** The engine's confirmation of a mailbox pause or resume (`paused`: the hands it released; `resumed`: no catch-up owed). */
+export interface OverloadEvent {slot: EpisodeSlot; instrument: string; body: string; count: number; revision: number}
 export interface EpisodeControlEvent {kind:'paused'|'resumed';revision:number;inputSeq:number|null;simulatedS:number|null;deactivated:string[]}
 /** What the engine decided about a powered stroke (`kind:'stroke'`): the pose range it cuts along, or why it powered nothing. */
 export type EpisodeStrokeAnswer={status:'stroke';start:number[];end:EpisodePose['position'];quaternion:EpisodePose['quaternion'];axis:number[];firstMm:number;travelMm:number}|{status:'refused';reason:string};
@@ -95,6 +96,7 @@ export class EpisodeRun {
   private readonly onPose:(pose:AcceptedPose)=>void;
   private readonly onGoal:(event:EpisodeGoalEvent)=>void;
   private readonly onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;
+  private readonly onOverload?:(event:OverloadEvent)=>void;
   private readonly onControl?:(event:EpisodeControlEvent)=>void;
   private readonly onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;
   /** The newest engine effect rows by mailbox sequence (a refusal's reason lives here). Bounded. */
@@ -106,8 +108,8 @@ export class EpisodeRun {
   discarded=false;
   private readonly sandbox:boolean;
   constructor(options:{api:EpisodeApi;base:SurgicalView;sandbox?:boolean;onView:(view:SurgicalView,pose:AcceptedPose|null,motionOnly:boolean)=>void;onPose:(pose:AcceptedPose)=>void;
-    onGoal:(event:EpisodeGoalEvent)=>void;/** Either hand posted a goal: the field may change from here. */ onHandGoal?:()=>void;onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;onControl?:(event:EpisodeControlEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
-    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onStroke=options.onStroke;this.onControl=options.onControl;this.onEffects=options.onEffects;
+    onGoal:(event:EpisodeGoalEvent)=>void;/** Either hand posted a goal: the field may change from here. */ onHandGoal?:()=>void;onStroke?:(slot:EpisodeSlot,answer:EpisodeStrokeAnswer)=>void;onControl?:(event:EpisodeControlEvent)=>void;onOverload?:(event:OverloadEvent)=>void;onEffects?:(effects:readonly EpisodeInputEffect[],receivedAt:number)=>void;id?:string;measure?:boolean}){
+    this.api=options.api;this.base=options.base;this.onView=options.onView;this.onPose=options.onPose;this.onGoal=options.onGoal;this.onStroke=options.onStroke;this.onControl=options.onControl;this.onOverload=options.onOverload;this.onEffects=options.onEffects;
     this.id=options.id??'surgical-'+crypto.randomUUID();
     this.sandbox=options.sandbox===true;
     this.measure=options.measure??true;
@@ -418,6 +420,11 @@ export class EpisodeRun {
           tickEndEpochMs:live.tickEndEpochMs,owedTicks:typeof live.owedTicks==='number'?live.owedTicks:null});
     }
     else if(kind==='rate'){if(this.measure)this.log.rates.push({...live,at:performance.now()});}
+    else if(kind==='overload'){
+      if((live.slot==='left'||live.slot==='right')&&typeof live.instrument==='string'&&typeof live.body==='string'&&
+        typeof live.count==='number'&&Number.isSafeInteger(live.count)&&live.count>0&&typeof live.revision==='number')
+        this.onOverload?.({slot:live.slot,instrument:live.instrument,body:live.body,count:live.count,revision:live.revision});
+    }
     else if(kind==='paused'||kind==='resumed'){
       const event:EpisodeControlEvent={kind,revision:Number(live.revision),inputSeq:sequence(live.inputSeq),
         simulatedS:typeof live.simSeconds==='number'?live.simSeconds:null,

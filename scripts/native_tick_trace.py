@@ -42,6 +42,7 @@ from that snapshot; ``--repeat N`` replays N times and reports the per-statistic
 The trace includes the active rows after each round, changes in sample occupancy per tick, and PCG coefficients
 by component (alpha and incoming beta) for estimating extremal Ritz values. Use a separate run for timings.
 
+On zero-tick starts, ``--law-override ogden-elastic-1`` keeps the recorded soft stepping and failure policies.
 For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
 with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
 revision 2 (contact rounds decided by inexact solves) on the recorded baseline. ``contact-4`` (S10) integrates
@@ -62,6 +63,8 @@ the CUSA at its stand-off, cuts 2 mm into the registered site at 1 mm/s, deactiv
 from __future__ import annotations
 
 import argparse
+import itertools
+from functools import lru_cache
 import math
 import json
 import statistics
@@ -392,7 +395,7 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'ogden-elastic-1', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
         raise ValueError('unknown law override')
     if override in ('atomic-2', 'atomic-3', 'sheet-2'):
         params = {'failureRevision': 2 if override == 'atomic-2' else 3}
@@ -449,10 +452,19 @@ def override_start(original, inputs, meta, override):
         regions = inputs[5]['regions']
     if keep == 'soft':
         index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
-        regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
+        elastic = override == physics_world.OGDEN_ELASTIC
+        regions[index] = physics_world.ogden_brain(regions[index], inputs[2],
+                                                    brain_law=override if elastic else 'ogden-1')
+        params = original.soft.parameters
+        if params['failureRevision'] == 1:
+            # Historical policy 1 can only be selected at construction.
+            # A new world otherwise takes today's failure policy.
+            inputs[5]['failureRevision'] = 1
         scene = native.Scene(*inputs)
         world = native.World(scene, meta['hands'], float(meta['rateHz']))
-        world.soft.set_parameters({**original.soft.parameters, 'lawRevision': 4 if override == 'ogden-1-layers' else 2})
+        if not elastic:  # preserve the two historical Q4 overrides
+            params['lawRevision'] = 4 if override == 'ogden-1-layers' else 2
+        world.soft.set_parameters(params)
 
     # Parse only the tagged envelope (world.cpp). The binding validates
     # original before this operation and validates the new archive on restore.
@@ -489,8 +501,46 @@ def override_start(original, inputs, meta, override):
     return scene, world.snapshot()
 
 
+@lru_cache(maxsize=32)
+def _gauss_gradients(edges):
+    import numpy as np
+    corners = np.array(list(itertools.product((-1., 1.), repeat=3)))
+    xi = corners / np.sqrt(3.)
+    terms = 1. + xi[:, None, :] * corners[None, :, :]
+    gradients = corners[None, :, :] / 4. * terms.prod(axis=2)[:, :, None] / terms
+    return gradients @ np.linalg.inv(np.asarray(edges).reshape(3, 3))
+
+
+def gauss_audit(soft, region):
+    """Report measure and location in rest RAS. Each retained piece has its own eight points."""
+    import numpy as np
+    pieces = soft.pieces(region)
+    idx = pieces['nodes']
+    if not len(idx):
+        return dict(points=0, nonpositive=0, nonfinite=0, minJ=None)
+    nodes = soft.nodes(region)
+    ref = nodes['rest'][idx[0]]
+    # Hex8 c = 4i + 2j + k, one edge matrix for the region's regular lattice.
+    edges = (ref[[4, 2, 1]] - ref[0]).T
+    g = _gauss_gradients(tuple(edges.ravel()))
+    u = nodes['u'][idx]
+    f = u.transpose(0, 2, 1)[:, None] @ g
+    f[..., range(3), range(3)] += 1.
+    a, b, c = f[..., 0, :], f[..., 1, :], f[..., 2, :]
+    det = (a[..., 0] * (b[..., 1]*c[..., 2] - b[..., 2]*c[..., 1])
+           - a[..., 1] * (b[..., 0]*c[..., 2] - b[..., 2]*c[..., 0])
+           + a[..., 2] * (b[..., 0]*c[..., 1] - b[..., 1]*c[..., 0]))
+    finite = np.isfinite(det)
+    i, j = np.unravel_index(np.where(finite, det, -np.inf).argmin(), det.shape)
+    origin = nodes['rest'][idx[i, 0]]
+    xi = (2*np.array([j >> 2, (j >> 1) & 1, j & 1])-1.) / np.sqrt(3.)
+    return dict(points=det.size, nonpositive=int((det <= 0.).sum()), nonfinite=int((~finite).sum()),
+                minJ=float(det[i, j]) if finite[i, j] else None, gid=int(pieces['gid'][i]),
+                anchor=int(pieces['anchor'][i]), gauss=int(j), restRasMm=(origin + edges @ ((1. + xi)/2.)).tolist())
+
+
 def replay_once(recording, workers=4, permute=False, restore_at=None, detail=True, override=None, audit=False,
-                metadata=None, contact_history=None):
+                metadata=None, contact_history=None, audit_inversions=False):
     """One unpaced replay of a recorded native episode; returns (ticks, final digest, recorded digest, final archive)."""
     import pickle
     import time
@@ -583,6 +633,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
             cells, masks = world.grid.edited()
             row['removedBits'] = [[int(c), lost] for c, rest, m in zip(cells, world.grid.rest_mask(cells), masks)
                                   if (lost := int(previous_masks.get(c, rest)) & ~int(m))]
+        if audit_inversions and world.soft is not None:
+            row['gaussAudit'] = {name: gauss_audit(world.soft, name) for name in regions}
         if audit and world.soft is not None:
             row['softPenetrationMm'] = world.soft_penetration_mm()
             if world.cutting is not None:
@@ -603,6 +655,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'rejectedSettles': rep.get('rejectedSettles', 0),
                              'materialLaw': rep['materialLaw'], 'corrections': rep['rotationIterations'],
                              'invalidTrials': rep['invalidTrials'], 'backtracks': rep['backtracks'],
+                             'newtonImbalanceN': (rep['newtonResiduals'][-1] if rep['newtonResiduals']
+                                                  and math.isfinite(rep['newtonResiduals'][-1]) else None),
                              'layerRows': rep['layerRows'],
                              'residual': rep['residual'] if math.isfinite(rep['residual']) else None,
                              'trialRounds': rep['trialRounds'], 'trialIterations': rep['trialIterations'],
@@ -702,7 +756,7 @@ def summarize_replay(ticks):
 
 
 def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None, override=None, audit=False,
-               contact_history=None):
+               contact_history=None, audit_inversions=False):
     from resectionlab import physics_world
     build = (physics_world.receipt() or {}).get('binarySha256')
     runs = []
@@ -710,7 +764,8 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     metadata = {}
     for _ in range(max(1, repeat)):
         ticks, digest, recorded, final = replay_once(recording, workers, permute, restore_at, override=override,
-                                                     audit=audit, metadata=metadata, contact_history=contact_history)
+                                                     audit=audit, metadata=metadata, contact_history=contact_history,
+                                                     audit_inversions=audit_inversions)
         sections = archive_sections(final)
         ok, differing, extra = compare_sections(sections_expected, sections)
         runs.append({'ticks': ticks, 'digest': digest, 'summary': summarize_replay(ticks), 'sections': sections,
@@ -780,6 +835,9 @@ def run_replay(recording, workers, permute, restore_at, repeat, rebaseline=None,
     chosen = runs[order[len(order) // 2]]
     report['summary'] = chosen['summary']
     report['perTick'] = chosen['ticks']
+    if audit_inversions:
+        report['invertedTicks'] = [r['tick'] for r in chosen['ticks']
+                                   if any(x['nonpositive'] or x['nonfinite'] for x in r.get('gaussAudit', {}).values())]
     if override in ('solver-3', 'solver-4'):
         # The schedule is deterministic, helper duration and waits are not.
         report['factorByRun'] = []
@@ -822,9 +880,11 @@ def main(argv=None):
     parser.add_argument('--repeat', type=int, default=1, help='--replay: replays (medians reported)')
     parser.add_argument('--contact-history', type=int, nargs=2, metavar=('FIRST', 'LAST'),
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
+    parser.add_argument('--audit-inversions', action='store_true',
+                        help='--replay: count nonpositive Gauss determinants in each committed soft region after timing')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'ogden-elastic-1', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'),
                         help='replay the recorded start (zero ticks except for contact-4, solver-3 and solver-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
@@ -837,13 +897,15 @@ def main(argv=None):
             action.choices = (*action.choices, 'atomic-4', 'atomic-5', 'atomic-6', 'atomic-7', 'atomic-8', 'atomic-9', 'coupling-2',
                               'coupling-1-atomic-5', 'coupling-2-atomic-5', 'coupling-3-atomic-5')
     args = parser.parse_args(argv)
+    if args.audit_inversions and not args.replay:
+        parser.error('--audit-inversions requires --replay')
     if args.contact_history and (not args.replay or not 1 <= args.contact_history[0] <= args.contact_history[1]):
         parser.error('--contact-history requires --replay and 1 <= FIRST <= LAST')
     if args.release and (not args.native or args.replay):
         parser.error('--release requires --native without --replay')
     if args.replay:
         report = run_replay(args.package, args.workers, args.permute, args.restore_at, args.repeat, args.rebaseline, args.law_override,
-                            args.audit_penetration, args.contact_history)
+                            args.audit_penetration, args.contact_history, args.audit_inversions)
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, indent=1))
         print(json.dumps({k: report[k] for k in ('matches', 'lawOverride', 'determinism', 'exactDigest', 'differingSections', 'extraSections',

@@ -122,6 +122,33 @@ rest of the payload divided by 36; without one the record has the size of revisi
 when it is longer than its slots, and has none of these fields; an instrument is then drawn at the opening of its
 parameters.
 
+**POSE layout revision 6 for the jaw grip.** Under `POSE_INSTRUMENT`, flags bits 12–13 for the first slot in
+wire order and 14–15 for the second record what the jaws hold. Zero leaves the answer unknown, as in older
+streams. One means attached tissue, two a free piece and three both. Only a nonzero code on a gripping hand
+uses slot bytes 6–7, after the slot name terminator, for `gripReactionN` as a little-endian half float. This is
+the magnitude of the grip reaction, independent of contact and the closing force. A piece may be held in
+free space. The hand card follows the drawn revision, omitting material labels and body identifiers. The slot
+size and all previous fields stay unchanged.
+
+**POSE layout revision 7 for the working end.** Under `POSE_INSTRUMENT`, bits 16–17 and
+18–19 of the header flag word describe the first two hands in wire order. In each pair the
+low bit declares four little-endian half floats at slot offsets 40, 42, 44 and 46. They
+carry `softContactN`, `footLoadN`, `underEdgeMm` and `tableAngleDeg`. A negative value
+means absent. Zero degrees is a measurement. The high bit means the guard foot itself met
+stationary bone. An ID needing 24 or more UTF-8 bytes takes priority and neither bit is
+set. The terminator for shorter IDs precedes the readings. Slots remain 112 bytes. A
+record without the flag pair retains the old interpretation.
+
+A separate live `overload` event carries `slot`, `instrument`, `body`, `count` and `revision`
+for cause 256. The publication thread tracks how many new cells each hand directly loaded
+past the limit. When revisions are skipped, count is the increment and the named tool and
+body are those of the last attributed contact. The event stays on that hand through a tool
+exchange. A placed tool, an indirect strain or multiple hands on a strained cell leave the
+global warning unassigned. A pressure event names the source of the first row to exceed
+the limit there. The ledger records the cause once per cell. These observations reset on
+restore and add no state fields. See the [native and framing tests](../tests/test_margin_readings.py)
+and [desktop stream and hand tests](../desktop/tests/margin-readings.test.mjs).
+
 | Code | Name | | Code | Name |
 | --- | --- | --- | --- | --- |
 | 0 | nothing | | 7 | `otherInstrument` |
@@ -277,7 +304,7 @@ velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source
 `temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). See [released instruments](#goal-kinds-and-the-order-of-input) for id 16. Id 7 stays reserved.
 Under separation revision 4 `crumbsV1` (id 18, U32 × 2: source cell → loose sub-samples lying there, the label with
 most), `looseLedgerV1` (id 19, U32 × 2: label → sub-samples lying as crumbs, sub-samples aspirated) and, under support
-revision 4, `startIslandsV1` (id 20, U32 × 3: source cell → island number, mask low and high word; in a FULL only) join
+revision 4 or later, `startIslandsV1` (id 20, U32 × 3: source cell → island number, mask low and high word; in a FULL only) join
 them. A sample is thus in one of: attached, `startIslandsV1`, `bodyCellsV1`, `crumbsV1`, aspirated, removed.
 No Python view carries these names, so a Python episode never writes them; `deformation` (id 4) and `fluid` (id 5)
 keep their ids. `bodyCellsV1` is the material grid's own row: written on the tick
@@ -836,6 +863,20 @@ goes. `separationRevision` cannot change while crumbs, aspirated amounts, parted
 sample stays attached. An island held only by its tie to bone is free when the bone goes or the tie is released. Islands
 that nothing holds when the world is made are named once (`startIslandsV1`) and come free when they are first touched.
 
+`RESECTIONLAB_NATIVE_SUPPORT=5` excludes the original beds of moved exposure bodies when finding those islands.
+A retained cell with no other support now appears in the initial list even if it touches a folded flap's former
+bed. A cell tied to retained bone stays supported. Cells assigned to loose bodies during the take still count
+in the start inventory. The attach archive stores the support revision. The list is derived on demand and also
+affects detachment checks, so recordings through revision 4 retain their original rule.
+
+`RESECTIONLAB_NATIVE_SUPPORT=6` also reads `surfaceEstimateV1.vesselTies` when present. Its two sorted lists,
+`vesselLabels` and `tiedLabels`, are recorded with the support revision. This is an assumed attachment. One
+retained sample sharing an uncut face with a supported component of a listed non-vessel label can hold a vessel
+component. A nearby sample, a folded bed and a loose piece provide no support. A bed that detaches further away
+also wakes its overlying vessels. The vessel can still reach the far field directly. Merely retaining half its
+original material does not hold a declared vessel up. This rule grants no stiffness, strength or load transfer.
+Without the lists, support follows revision 5. Replaying earlier revisions uses the recorded rule and archive layout.
+
 `RESECTIONLAB_NATIVE_GRIP=3` presses everything between the jaws, attached and loose, as layers in series. Each layer
 is held by its own friction, and the opening is that of their summed thickness. `World.grasp.hand()["layers"]` lists them.
 Blades that close through the air are stopped by bone and by the other tool. One that meets either pushes its hand aside
@@ -1096,6 +1137,29 @@ An answer does not move the tool or reserve a way through tissue.
 must be lifted over tissue (`routeLiftMm`), the desktop lifts it from there:
 the pose it last drew can be seconds old and still in a cut the blade has left.
 
+For a pointed surface near an opening cut in bone, Bring estimates the opening direction
+from a connected component of missing bone samples. It fits a cylinder to that cut in RAS
+millimetres, then requires a cross section with retained bone around the empty core.
+This local estimate uses at most 32,768 cells, 65,536 removed samples and 512 hull vertices,
+with radius 0.5–4 mm and an allowance of 0.5 mm at a sampled rim. Missing support,
+an incomplete local cut or a failed fit leaves the earlier search available. The estimate
+does not identify a safe passage through the opening. A narrow exit can still block a feed.
+
+The opening direction gets the first full sweep, including after an exchange. A withdrawn
+shaft already parallel within one degree can keep its orientation. If the estimate is unavailable,
+a withdrawn shaft within 3 mm of the site still gets its previous direction checked when
+retained bone surrounds an empty section of its line. The same 4 mm stand-off, optional
+fully swept 4.5 mm retry for a rim graze, facing and stiff tolerances apply. The hand card
+reports the pointed site's distance from the fitted line and whether that direction was used.
+The pointed site never moves to the centre of the opening. A blocked direction leaves other
+approaches available. `RESECTIONLAB_REFERENCE_PATHS=bring-bore-centre` selects the
+previous-shaft check alone. `bring-normal-first` selects the original ordering.
+
+**Moved tissue on Bring.** The pointed place is read against deforming tissue where it stands, so a point on bone or pericranium that a
+reflected flap has uncovered is a surface. The undeformed reading still found the flap lying there and refused with `NO_SURFACE`. Tissue
+moved by 0.05 mm or more within 60 mm is posed by the soft solve's displacement; all else is the grid's own answer.
+`RESECTIONLAB_REFERENCE_PATHS=bring-tissue-at-rest` selects the undeformed reading.
+
 The sidecar captures that hand's input count **before** starting the worker.
 Another goal or cancel on that hand, a pause (including a quick pause and
 resume), or Stop invalidates the question. The other hand remains independent.
@@ -1104,6 +1168,19 @@ waiting for the view and between poses. It answers `BRING_CANCELLED` or
 `BRING_TIMEOUT` and discards even a late clear answer. An in-flight native
 read can still take time to finish. No tick is skipped or rescheduled.
 Touch and working-space queries keep their own rules.
+
+For a hand already in the field the direct return uses the actual jaw opening.
+A narrow capsule can pass entirely through a stiff fold without ever exceeding
+the usual 0.7 mm grid allowance. Where that allowance leaves less than a 0.22 mm
+probe radius, the planner checks the capsule against the contact tolerance
+instead. The sweep follows translation and turn at the Bring rates, including
+a turn in place. It bounds motion between samples and refines possible hits
+against stiff samples and displaced flaps. A capsule can back out of existing
+contact. A graze within a quarter of the contact tolerance may cause an
+unnecessary detour. A blocked direct return still needs a clear exterior
+approach. This check changes neither exterior sweeps nor contact.
+`RESECTIONLAB_REFERENCE_PATHS=bring-route-grid-allowance` selects the previous
+direct check. See `tests/test_physics_clearance.py -k thin`.
 
 Where the native binding supports it, every deformed sweep of a surface
 search reads the same restored snapshot under the view lock, with the GIL
@@ -1273,3 +1350,74 @@ The cursor continues across an accepted per-tick transition of the persistent ep
 The four reader function signatures and row layouts above apply throughout. The engine and the bridge carry the transition hooks (`begin_wall_transition`, `accept_wall_transition`). Twelve focused journal and publisher tests passed with those hooks in place.
 
 The rollback hooks (`save_wall_checkpoint`, `restore_wall_checkpoint` in the engine, the world clock and the rollback journal) register a copy when the trajectory takes it and check that exact state object, its saved field dict, and the pending transition when the copy becomes current. The redo journal registers the replacement before it replays accepted substeps so subsequent writes join the same journal. Its verification-only copy restores the original live field and has no effect on wall lineage. The two contact tests exercise repeated stops, then another cut, on both the redo and per-substep-copy paths.
+
+## Native navigation pointer
+
+At native scene construction, `RESECTIONLAB_NATIVE_POINTER=2` records `pointerGeometryRevision=2`
+and a dedicated assembly for the navigation pointer. The 1.25 mm ball radius comes from the
+[Medtronic Navigation 9732296 long pointer](https://accessgudid.nlm.nih.gov/devices/00885074416922)
+with a 2.5 mm ball diameter. The straight shaft of radius 0.5 mm, handle dimensions and tracked
+reference are assumptions. The ball centre is 1.25 mm behind the pose along local +Z. Its distal
+pole is the pose origin and the point used by navigation, including when the shaft is tilted.
+The tissue can touch any part of the sphere. No correction moves the navigation point to a
+lateral contact. The viewer uses the same assembly. The original two-electrode pointer alias
+remains the default. Neither option changes the cortical probe or the overload criteria.
+
+## Stationary jaw commands
+
+An unpowered native move may specify both `parameters.jawMotionRevision = 1` and
+`parameters.jawOpeningMm`. At an already reached pose the first tick still sends the aperture
+through ordinary contact and grasp processing. A held load can resist closure or be released by
+opening. A tool without jaws refuses with `TOOL_HAS_NO_JAWS`. No position or activation change
+is requested. A measured change in opening on this move reports `toolStateChanged` even at
+a stationary tip. With latency measurement on, `acceptedHand.jawOpeningMm` is the resulting aperture.
+An unchanged opening and tip keep their no-effect reason. Older commands keep the existing `TARGET_ALREADY_REACHED` behavior.
+See [stationary, loaded and restore controls](../tests/test_physics_jaw_move.py).
+
+## Hand samples in Operate
+
+The page accepts a window CustomEvent named `sandbox-hand-sample` in an armed native Sandbox.
+This adapter is before the same steering, per-hand episode sender and native admission as keyboard or pointer input.
+It sends no pose writes. A tracked device must calibrate millimetres and the clock before publishing.
+
+```json
+{"v":1,"kind":"take","slot":"left","source":"A","seq":1,"tMs":0,"active":false,"jawOpeningMm":null}
+```
+
+Send one such row as event detail with `inputAt` added, the sample's acquisition time in
+`performance.now()` milliseconds (file origin plus tMs). Use positive increasing integer seq per source and
+slot, normally 50 Hz per hand. Each hand independently takes control of an already placed visible tool.
+The page answers synchronously with `sandbox-hand-anchor` carrying source, slot, seq, inputAt, position and
+quaternion from the drawn instrument. If a pose was supplied on take it is that device's origin at the anchor.
+A subsequent kind `sample` carries absolute tip `position` in RAS+ mm and a unit tool-to-RAS
+`quaternion` in [x,y,z,w] order, local +Z toward insertion. Set `active` for held apply,
+`jawOpeningMm` for an explicit unpowered aperture edit (including while held), or null to preserve ordinary jaw ownership. Opening deliberately can release a held piece. A single inactive sample can request an
+`action` of take, release or extract through the same G/X controls. Check the resulting grip before moving.
+End with kind `end` and the same identifiers and timestamps. Use Bring, Withdraw and the tray outside a stream.
+
+A fresh neutral take transfers ownership. Escape, losing focus, manual steering of that hand, a 120 ms
+timeout or a step over 4 mm or 20 degrees interrupts steering. Cancellation preserves a mechanical hold. Release or an explicit increase in aperture under jawMotionRevision 1 can open it. Contact and load limits still apply.
+Reversals correct for travel that the tool did not make, reducing that correction along the return to the
+anchor. Motion remains leashed to the latest reported pose. Comparison takes can specify `mapping`
+(absolute, incremental, or the default return) and `speedMmPerSecond` (5 by default or 15 for trials).
+The `sandbox-hand-receipt` event reports page handling. Use the engine command record for admission,
+effects and supersession, then POSE and completed frames for motion. See
+[the page tests](../desktop/tests/sandbox-device.test.mjs).
+
+### Hidden hand trials
+
+With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
+hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
+A fresh origin is shared by both hands. File playback runs in the renderer. Alternatively use
+`--hand-trial free|contact|stress|loaded|aperture --seed N`. The aperture trial backs away with both tools, keeps the tips stationary, requests three forceps openings and separately cycles the right tool on and off. Use at least 110 seconds of headroom for
+preparation and the loaded run. The generator uses only the starting drawn poses. Read the hand
+cards and trace to confirm that contact or a hold actually occurred. A trial name does not prove it.
+The bridge calls `play(rows)` with a 1.5 s operator lease and stops both streams on the first
+refusing receipt. Synthetic trials use `play(rows,false)` to exercise isolated interruptions.
+
+Keep hand-input.jsonl and hand-stream.json with the private session trace. Run
+`node desktop/scripts/summarize-hand-stream.mjs OUT` for hand-samples.jsonl and hand-summary.json.
+Position and rotation error compare the request with the most recent POSE or completed visible
+frame at acquisition. Lag uses only linked session meter rows. Unavailable observations stay null.
+A command or a dispatch is insufficient evidence of movement or activation. The flags for
+unexpected power and removal inspect the first recorded hand effect only.

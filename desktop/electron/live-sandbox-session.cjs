@@ -47,7 +47,7 @@ async function sandboxSession(ctx) {
   const knownPlaces = known?.places?.filter(row => !(otherWay || cross || resting) || !['wall drawn aside', 'shelf'].includes(row.name)) ?? null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
-  const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
+  const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null, film = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
@@ -108,7 +108,7 @@ async function sandboxSession(ctx) {
   if (extraction && stepFilter?.join() !== 'x') throw Error('--extract-pixel X,Y requires --steps x');
   const pose = extraction || operation ? slot => js(`(()=>{const p=(window.__episodeHarness.lastDrawnFrame?.slots??(${extraction}?null:JSON.parse(document.querySelector('[data-accepted-tools]')?.dataset.acceptedTools??'null')))?.[${q(slot)}],
     said=document.querySelector('[aria-label="${cap(slot)} hand holding"]')?.textContent??'';
-    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,jaw:p.jawOpeningMm??null,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : openingRun ? slot => require('./sandbox-opening.cjs').drawnHand(js, slot) : enginePose;
+    return p?{instrument:p.instrument,inserted:p.inserted,position:p.position,quaternion:p.quaternion,jaw:p.jawOpeningMm??null,held:!!said&&!/nothing gripped/.test(said)}:null})()`) : openingRun || ctx.handStream ? slot => require('./sandbox-opening.cjs').drawnHand(js, slot) : enginePose;
   // The engine may be behind. A pose is current once it has consumed the newest input this run sent.
   const lastSeq = () => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r||r.finished)return null;let m=0;for(const x of r.log.sent)if(x.command==='setGoal'&&x.seq!==null&&x.seq>m)m=x.seq;return m})()`);
   const consumedSeq = () => js('globalThis.__resectionlabEpisode?.poses.newest?.inputSeq??null');
@@ -133,7 +133,7 @@ async function sandboxSession(ctx) {
     }
   };
   const freshPose = async (slot, maxMs = 8000) => {
-    if (operation || openingRun || extraction) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
+    if (operation || openingRun || extraction || ctx.handStream) {   // the tool as drawn, once it has stood still in the picture for 0.4 s
       const began = Date.now();
       let p = await pose(slot), since = began;
       while (p && (!openingRun || p.inserted) && Date.now() - since < 400 && Date.now() - began < maxMs) {
@@ -319,11 +319,11 @@ async function sandboxSession(ctx) {
         guard();
         const text = await card(cap(slot), 'depth');
         // --operation: the card's words. Its `inside` state is set before the card says anything, and its "Touching" is the engine's contact flag as shown.
-        const state = !operation ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /touching|stopped on|[\d.]+ N/i.test(text ?? '') ? 'touching' : null;
+        const state = !operation && !ctx.handStream ? await depthStateOf(slot) : /past the drawn surface/.test(text ?? '') ? 'inside' : /touching|stopped on|[\d.]+ N/i.test(text ?? '') ? 'touching' : null;
         if (!seen.length || seen.at(-1).text !== text) seen.push({t: Date.now() - began, text, state});
         if (state === 'touching' || state === 'inside') return {ok: true, state, trace: seen, ms: Date.now() - began};
         // A wide blade can touch tissue while the displayed depth still reads above the surface.
-        const flagged = operation ? null : await pose(slot);
+        const flagged = operation || ctx.handStream ? null : await pose(slot);
         if (Date.now() - began > 300 && flagged?.inserted && flagged.contact) return {ok: true, state: 'contact', trace: seen, ms: Date.now() - began};
         // The engine's own stop at a contact limit is touching too (the cue reads the displayed surface and can still say "above" for a wide blade).
         if (Date.now() - began > 1500 && /Contact limit reached|Stopped at contact/.test(await effectText(slot) ?? '')) return {ok: true, state: 'contact-limit', trace: seen, ms: Date.now() - began};
@@ -3130,7 +3130,9 @@ async function sandboxSession(ctx) {
       const {SessionTrace} = require('./sandbox-session-trace.cjs');
       pages = new SessionTrace(ctx.traceDirectory, js, ctx.relay);
       // A failed background page rejects the ordered chain. Harvest awaits it.
-      pageTimer = setInterval(() => pages.write().catch(() => {}), 2000);
+      // While a page still waits for the drive no other is asked for: the next one takes all there is.
+      let paging = false;
+      pageTimer = setInterval(() => { if (!paging) { paging = true; pages.write().catch(() => {}).finally(() => { paging = false; }); } }, 2000);
     }
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay_(1500);
@@ -3143,6 +3145,8 @@ async function sandboxSession(ctx) {
     await takeHand('right');
     cutterId.value = (await pose('right'))?.instrument;
     SESSION_TOOLS[cutterId.value] ??= await js(`document.querySelector('[aria-label="Right tools"] button[aria-pressed="true"]')?.getAttribute('aria-label')??null`);
+    // The film is of the session: it begins here, once the window's frames come steadily, and ends with it, before anything is taken down.
+    await film?.begin();
     start.wall = Date.now(); start.t = await now();
     out.startedAt = start.t;
     await sampleMemory();
@@ -3188,6 +3192,12 @@ async function sandboxSession(ctx) {
         if (stepFilter?.includes('p')) {
           await run('p', () => phase('operate', 'p', async () => { out.operator = await require('./sandbox-operator.cjs').serve({js, send, mouse: ctx.mouse, capture: ctx.capture, size, over: () => Date.now() >= until_()}, ctx.operator); }));
           if (out.operator) record('p', out.operator.finished);   // ended by the operator, not by silence or the clock
+          break;
+        }
+        if (ctx.handStream) {
+          await run('m', () => phase('move','m',async () => {
+            out.handStream = await require('./sandbox-hand-stream.cjs').runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,advanceToTouching,card},ctx.handStream);
+          }));
           break;
         }
         await resets();
@@ -3238,6 +3248,7 @@ async function sandboxSession(ctx) {
   try {
     await releaseAll();
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
+    await film?.end();
     await contactStill('end');
     if (operation) out.strokes = await js('window.__episodeHarness.strokes');
     if (ctx.mixed) out.nativeBleeding = await js('window.__sandboxSession.blood');
@@ -3272,7 +3283,7 @@ async function sandboxSession(ctx) {
     clearInterval(pageTimer);
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);
-    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,drawn:s.drawn,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks}})()`);
+    const trace = await js(`(()=>{const s=window.__sandboxSession;return {fences:s.fences,stale:s.stale,reduced:s.reduced,held:s.held,drawn:s.drawn,poseHolds:s.poseHolds,poses:s.poses,loops:s.loops,longTasks:window.__episodeHarness.longTasks,...(s.handPoses&&{handPoses:s.handPoses,handFrames:s.handFrames})}})()`);
     let archived;
     if (pages) {
       const {EpisodeResponseMeter} = await import('../src/surgical-episode.ts');

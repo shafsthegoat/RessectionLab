@@ -181,14 +181,16 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
     approach = -np.asarray(answer["axis"], float)
     site = np.asarray(answer["site"], float)
     # A way that meets soft tissue ends where the tool first touches it: its stand-off is that much farther back (``touchBackMm``), so the hand stops at the touch, never at its cap.
-    stand = SANDBOX_SITE_STANDOFF_MM + float(answer.get("touchBackMm") or 0.)
+    # A bone rim can instead require a slightly longer, independently swept stand-off along the bore.
+    stand = SANDBOX_SITE_STANDOFF_MM + float(answer.get("touchBackMm") or 0.) + float(answer.get("boreBackMm") or 0.)
     return {"status": "site", "siteRasMm": site.tolist(), "outwardRasUnit": (axis if axis is not None else np.asarray(answer["normal"], float)).tolist(),
             "approachRasUnit": approach.tolist(), "normalRasUnit": answer["normal"],
             "standoffRasMm": (site + approach * stand).tolist(), "standoffMm": stand, "touchBackMm": float(answer.get("touchBackMm") or 0.),
             "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
             "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
             "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
-                    "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from")}
+            "routeLiftMm": float(answer.get("liftMm") or 0.), "routeFrom": answer.get("from"),
+            **({"bore": answer["bore"]} if "bore" in answer else {})}
 
 
 def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:

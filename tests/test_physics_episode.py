@@ -1187,6 +1187,19 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
     slots = pose_bits([hand('left', 'placed', 'brain_retractor'), hand('right', 'jaw')])
     assert slots['left']['held'] and not slots['left']['grip'] and not slots['left']['placed']
     assert slots['right']['grip'] and slots['right']['held']
+    assert 'gripContents' not in slots['right']  # old publication, no evidence about what the jaws hold
+
+    def jaw(side, contents):
+        return dict(hand(side, 'jaw', 'tumor_forceps'), gripContents=contents, reactionN=[.003, .004, 0.],
+                    stopBodies=[0] * 4, stiffForceN=0., jawOpeningMm=1., softReactionN=0., stopForceN=0.)
+
+    slots = pose_bits([jaw('right', 2), jaw('left', 1)])
+    assert slots['left']['gripContents'] == 'attached' and slots['right']['gripContents'] == 'free'
+    assert slots['right']['gripReactionN'] == pytest.approx(.005, abs=1e-5)
+    assert slots['right']['softReactionN'] == 0.
+    slots = pose_bits([jaw('left', 3), dict(jaw('right', 2), holding=None)])
+    assert slots['left']['gripContents'] == 'mixed'
+    assert 'gripContents' not in slots['right'] and 'gripReactionN' not in slots['right']
     slots = pose_bits([hand('left', 'suction', 'frazier_suction'), hand('right')])
     assert slots['left']['held'] and not slots['right']['held']
     tool = {'id': 1, 'attached': False, 'owner': 'left', 'instrument': 'brain_retractor'}
@@ -1280,6 +1293,60 @@ def test_native_probe_contact_without_coagulation(name):
         sample = world.tick()['outcomes'][0]['tipSample']
         assert sample['contact'] and sample['contactClasses'] and sample['cells']
     assert world.fluid.ledger()['electricalJ'] == 0.
+
+
+def test_navigation_ball_replaces_only_the_pointer_and_rests_at_its_reported_pole(monkeypatch):
+    from resectionlab.surgical_tools import NAVIGATION_POINTER, OPERATIVE_TOOLS, navigation_pointer_parameters
+    from test_physics_cutting import hands, soft_block
+
+    params = navigation_pointer_parameters({'jawOpeningMm': 0.}, 3)
+    engine = SimpleNamespace(_operative=True, parameters=lambda slot: params)
+    name = 'navigation_pointer'
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_POINTER', raising=False)
+    old = physics_world._instrument_input(engine, name, NAVIGATION_POINTER)
+    probe = physics_world._instrument_input(engine, 'cortical_probe', OPERATIVE_TOOLS['cortical_probe'])
+    assert old['toolShape'] == probe['toolShape']
+    assert [s['radius'] for s in probe['toolShape']['parts'] if s['role'] == 'working'] == [.32, .32]
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_POINTER', '2')
+    assert physics_world._instrument_input(engine, 'cortical_probe', OPERATIVE_TOOLS['cortical_probe']) == probe
+    tool = physics_world._instrument_input(engine, name, NAVIGATION_POINTER)
+    shape = tool['toolShape']
+    assert shape['profileId'] == name and tool['pointerGeometryRevision'] == 2
+    tip, = (s for s in shape['parts'] if s['role'] == 'working')
+    assert tip['a0'] == tip['b0'] == (0., 0., -1.25) and tip['radius'] == 1.25
+    assert not any(tip['a1'] + tip['b1']) and tool['electrodePowerW'] == 0.
+    native = physics_world.module()
+    scene = soft_block(dict(bluntRevision=2., punctureStrengthMPa=.010), young=866., tools=[tool])
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_POINTER')
+    assert next(t for t in scene.instruments if t['id'] == name)['numbers']['pointerGeometryRevision'] == 2
+    assert scene.tool_shape(name)['profileId'] == name
+    assert physics_world._instrument_input(engine, name, NAVIGATION_POINTER) == old
+    world = native.World(scene, hands(right=(name, (8., 8., 10.2))), 40.)
+    world.soft.set_parameters(dict(workers=2))
+    world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[0., 0., -1.]))
+    for _ in range(200):
+        world.tick()
+        if np.linalg.norm(world.contact.hand('right')['softForceN']) >= .00495:
+            break
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[0., 0., 0.],
+                        parameters=dict(pressN=.005, pressDirZ=-1.)))
+    for _ in range(20):
+        world.tick()
+    assert np.linalg.norm(world.contact.hand('right')['softForceN']) == pytest.approx(.005, abs=.00025)
+    checkpoint = world.snapshot()
+    for trial in range(2):
+        if trial:
+            world.restore(checkpoint)
+        world.set_goal(dict(slot='right', kind='apply', seconds=.025))
+        sample = world.tick()['outcomes'][0]['tipSample']
+        assert sample['contact'] and sample['tipRasMm'] == pytest.approx(world.hands()[1]['position'])
+        if trial:
+            assert world.digest() == prior
+        prior = world.digest()
+    ledger = world.cutting.ledger()
+    # A blunt overload remains visible. A 5 mN rest is not a safety criterion.
+    assert set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
 
 
 def test_native_bipolar_outcome_reports_each_ticks_delivered_heat():
@@ -1820,3 +1887,40 @@ def test_credit_retry_timing_row_names_the_wall_it_sends():
     assert sent == [stream.UNIT]
     assert pub.timings[-1]['creditRetry'] and pub.timings[-1]['wallRevision'] == 41
     assert pub.timings[-1]['unitBytes'] > 0
+
+
+def test_stationary_jaw_effect_reports_actual_opening_including_under_load():
+    pub = _Publication.__new__(_Publication)
+    owner = pub.owner = NativeEpisodeRunner('jaw')
+    owner._measure_latency = True
+    owner._runner = SimpleNamespace(post=lambda _: 2)
+    owner._post_native(7, [dict(command='setGoal', goal=dict(kind='move', parameters=dict(
+        jawMotionRevision=1, jawOpeningMm=1.5)))], None)
+    pub.sampled, pub.goal_ends = set(), []
+    events = []
+    pub.emit = events.append
+    hand = dict(slot='right', instrument='tumor_forceps', position=[1., 2., 3.], quaternion=Q,
+                inserted=True, active=False, contact=True, jawOpeningMm=1.5)
+    outcome = dict(slot='right', operation='move', status='accepted', inputSeq=2, reasonCode=None, movedMm=0.)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+
+    def report(before):
+        pub._report(frame, {'hands': [before]})
+        return events[-1]['effects'][0]
+
+    changed = report(dict(hand, jawOpeningMm=2.))
+    assert changed['toolStateChanged'] and changed['acceptedHand']['jawOpeningMm'] == 1.5
+    assert 'noEffectReason' not in changed and not changed.get('rotated') and changed['movedMm'] == 0.
+    assert report(hand)['noEffectReason'] == 'CONTACT_NO_TRAVEL'
+    assert 'toolStateChanged' not in report(dict(hand, instrument='other'))
+    outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
+    limited = report(dict(hand, jawOpeningMm=2.))
+    assert limited['toolStateChanged'] and limited['contactStop'] == 'CONTACT_FORCE_LIMIT'
+
+    outcome.update(status='accepted', reasonCode=None)
+    frame['goalEvents'] = [dict(slot='right', kind='move', inputSeq=2, endSeq=2, status='done', reason='')]
+    pub._report(frame, frame)
+    assert not owner._jaw_moves
+    frame['goalEvents'] = []
+    # A remembered tray setting must not borrow an unrelated opening change.
+    assert report(dict(hand, jawOpeningMm=2.))['noEffectReason'] == 'CONTACT_NO_TRAVEL'

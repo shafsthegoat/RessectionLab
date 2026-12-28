@@ -55,15 +55,12 @@ bool translating_edge(const ToolPart& part, const InstrumentEntry* entry) {
 // A sub-sample that held the guard can leave the spinning flute with no
 // chip to take. Name the solid from Contact's own tip/shaft probe. Neither
 // contact nor an empty cutting sweep establishes a bridge or a minimum load.
-const char* rotary_contact_note(const Scene& scene, const ToolShape& shape, const HandContact& hand) {
+const char* rotary_contact_note(const ToolShape& shape, const HandContact& hand) {
     if (!hand.stiff || hand.tool || !hand.stop.held) return nullptr;
     const bool cylinder = shape.flatTube && !shape.flatTube->openBore;
     const char* note = nullptr;
     for (const auto& met : hand.stop.tissue) {
         if (met.solid < 0) continue;
-        const auto& labels = scene.label_table();
-        const auto label = std::find_if(labels.begin(), labels.end(), [&](const auto& l) { return l.label == met.label; });
-        if (label == labels.end() || label->material != "bone") return nullptr;
         // tool_solids skips working capsules in favour of an exact tube
         // at the end. Map that last index back to its rotary working part.
         int index = met.solid;
@@ -75,11 +72,11 @@ const char* rotary_contact_note(const Scene& scene, const ToolShape& shape, cons
         if (cylinder && index == 0)
             for (const auto& part : shape.parts)
                 if (part.role == Role::Working) { form = part.form; break; }
-        if (form == Form::FlutedBurr) note = "BURR_ON_BONE";
+        if (form == Form::FlutedBurr) note = "HEAD_ON_STIFF";
         if (!cylinder) continue;
-        if (form == Form::GuardFoot) note = "ROUTER_FOOT_ON_BONE";
-        else if (!note && form == Form::GuardPost) note = "ROUTER_POST_ON_BONE";
-        else if (!note && form == Form::SideCutter) note = "ROUTER_FLUTE_ON_BONE";
+        if (form == Form::GuardFoot) note = "FOOT_ON_STIFF";
+        else if (!note && form == Form::GuardPost) note = "POST_ON_STIFF";
+        else if (!note && form == Form::SideCutter) note = "FLUTE_ON_STIFF";
     }
     return note;
 }
@@ -251,6 +248,15 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         thermal_.mapRows = names.find(",cutting-map-rows,") != std::string::npos;
         thermal_.refitDeposits = names.find(",cutting-refit-deposits,") != std::string::npos;
     }
+    for (const auto& entry : scene_->instruments()) if (has(entry.numbers, "biteRevision")) {
+        if (number(entry.numbers, "biteRevision", 0.) != 1. ||
+            !(number(entry.numbers, "biteThicknessMm", 0.) > 0.) ||
+            !(number(entry.numbers, "biteForceN", 0.) > 0.) ||
+            !(number(entry.numbers, "biteShearRatio", 0.) > 0.) ||
+            entry.shape.defaultAperture != entry.shape.maxAperture || entry.shape.minAperture != 0.)
+            invalid("bite declaration");
+        punch_throat(entry.shape, Pose{}, entry.shape.maxAperture);
+    }
     materials_.assign(65536, CutMaterial());
     parting_.assign(65536, false);
     for (const auto& entry : scene_->label_table()) {
@@ -273,6 +279,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
         m.exponent = number(p, "chipExponent", 1.);
         m.bendingMPa = number(p, "bendingStrengthMPa", 0.);
+        m.requiresShear = has(p, "bendingStrengthMPa") || number(p, "platePurchase", 0.) > 0.;
         m.pointMPa = number(p, "indentationHardnessMPa", 0.);   // rotary revision 2: a drill point's indentation
         if (const double wetRate = number(p, "liquidCoolingPerS", 0.); wetRate != 0.) {   // thermal.hpp, LIQUID COOLING
             if (!(wetRate > 0.) || !std::isfinite(wetRate)) invalid("liquid cooling rate of label " + std::to_string(entry.label));
@@ -342,6 +349,15 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         }
     }
     for (const auto& entry : scene_->instruments()) {
+        const double bond = number(entry.numbers, "bondReleaseRevision", 1.);
+        const double group = number(entry.numbers, "bondReleaseClass", 0.);
+        if (bond != 1. && (bond != 2. || !(group > 0. && group <= 65535. && group == std::floor(group))))
+            invalid("bondReleaseRevision of " + entry.id);
+        const double puncture = number(entry.numbers, "rotaryPunctureRevision", 1.);
+        if (puncture != 1. && (puncture != 2. || number(entry.numbers, "rotaryRevision", 0.) != 3. ||
+            std::none_of(entry.shape.parts.begin(), entry.shape.parts.end(),
+                         [](const auto& p) { return tool_flag(p.form) == ToolFlag::RotaryCutter; })))
+            invalid("rotaryPunctureRevision of " + entry.id);
         const double face = number(entry.numbers, "burrFaceRevision", 1.);
         if (face != 1.) {
             const auto& tube = entry.shape.flatTube;
@@ -458,6 +474,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
 }
 
 void Cutting::restored(World&) {
+    overloads_ = {};
     bridgeRevision_ = ~std::uint64_t(0);
     published_ = false;
     changed_.clear();
@@ -931,6 +948,95 @@ std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vect
 // interface. Integrate its resistance over the projected lattice pitch, splitting
 // the stroke where a face starts or finishes. A completed bond opens one sample
 // on the compliant side through the same grid journal as a sharp kerf.
+namespace {
+// A bonded cell shares one release bit with the soft solver and support
+// flood. Use only pairs of surviving facing sub-squares, as in Soft::bonds.
+struct ReleasePlane {
+    const Scene& scene;
+    const MaterialGrid& grid;
+    Soft* soft;
+    std::vector<std::uint16_t> layers;
+    static constexpr int step[3] = {GRID_N * GRID_N, GRID_N, 1};
+
+    ReleasePlane(const Scene& s, const MaterialGrid& g, Soft* family, const InstrumentEntry& tool)
+        : scene(s), grid(g), soft(family) {
+        if (number(tool.numbers, "bondReleaseRevision", 1.) != 2.) return;
+        const double group = number(tool.numbers, "bondReleaseClass", 0.);
+        for (const auto& row : scene.label_table())
+            if (number(row.properties, "interfaceClass", 0.) == group) layers.push_back(row.label);
+    }
+
+    bool applies(std::int64_t cell) const {
+        return !layers.empty() && std::find(layers.begin(), layers.end(), grid.label(cell)) != layers.end();
+    }
+
+    int region(std::int64_t cell) const {
+        if (soft) for (int r = 0; r < int(soft->region_count()); ++r) {
+            const auto& in = soft->region_input(r);
+            if (in.peelRevision == 2 && std::binary_search(in.labels.begin(), in.labels.end(), grid.label(cell)))
+                return r;
+        }
+        return -1;
+    }
+
+    std::int64_t adjacent(std::int64_t cell, int a, int d) const {
+        auto q = grid.index(cell);
+        q[a] += d;
+        return q[a] < 0 || q[a] >= scene.shape()[a] ? -1 : grid.cell_of(q[0], q[1], q[2]);
+    }
+
+    bool exposed(int r, std::int64_t cell, int sub, int a, int side, Vec3 tangent, const Vec3* axes) const {
+        if (soft->tie_released(r, cell)) return false;
+        // A path starts beside an uncovered square or follows an already
+        // released square, never in the middle of an intact interface.
+        for (int b = 0; b < 3; ++b) {
+            if (a == b || std::abs(dot(tangent, axes[b])) < 1e-8) continue;
+            const int d = dot(tangent, axes[b]) > 0. ? -1 : 1;
+            const int j = sub / step[b] % GRID_N + d;
+            const bool wrap = j < 0 || j >= GRID_N;
+            const auto back = wrap ? adjacent(cell, b, d) : cell;
+            if (back < 0) continue;
+            const auto cover = adjacent(back, a, side);
+            if (cover < 0) continue;
+            const int at = sub + step[b] * (wrap ? -d * (GRID_N - 1) : d);
+            const int across = at - side * (GRID_N - 1) * step[a];
+            if (!(grid.mask(cover) >> across & 1u) ||
+                (region(back) == r && soft->tie_released(r, back))) return true;
+        }
+        return false;
+    }
+
+    double area(int r, std::int64_t cell, const double* pitch) const {
+        double sum = 0.;
+        const auto& tied = soft->region_input(r).tiedLabels;
+        const auto mask = grid.mask(cell);
+        for (int a = 0; a < 3; ++a) for (int side : {-1, 1}) {
+            const auto other = adjacent(cell, a, side);
+            if (other < 0 || grid.owner(other) ||
+                !std::binary_search(tied.begin(), tied.end(), grid.label(other))) continue;
+            const int b = (a + 1) % 3, c = (a + 2) % 3;
+            for (int u = 0; u < GRID_N; ++u) for (int v = 0; v < GRID_N; ++v) {
+                int sub = step[b] * u + step[c] * v;
+                if (side > 0) sub += step[a] * (GRID_N - 1);
+                const int across = sub - side * step[a] * (GRID_N - 1);
+                if ((mask >> sub & 1u) && (grid.mask(other) >> across & 1u)) sum += pitch[b] * pitch[c];
+            }
+        }
+        return sum;
+    }
+
+    void release(int r, std::int64_t cell) const {
+        const auto q = grid.index(cell);
+        OrientedBox box;
+        box.centre = scene.to_ras({double(q[0]), double(q[1]), double(q[2])});
+        const auto sp = scene.spacing();
+        const double eps = .1 * std::min({sp.x, sp.y, sp.z});
+        box.half = {eps, eps, eps};
+        soft->release_ties(r, box);
+    }
+};
+}
+
 void Cutting::blunt_edges(World& world, int slot) {
     const auto& hand = world.hands().hand[slot];
     auto* contact = world.find<Contact>();
@@ -974,7 +1080,9 @@ void Cutting::blunt_edges(World& world, int slot) {
     const Vec3 origin = scene_->to_ras({});
     const Vec3 axis[] = {unit(scene_->to_ras({1,0,0}) - origin), unit(scene_->to_ras({0,1,0}) - origin),
                          unit(scene_->to_ras({0,0,1}) - origin)};
-    struct Strip { std::int64_t key; double begin, end, width, cost, length; };
+    struct Strip { std::int64_t key; double begin, end, width, cost, length; int region = -1; };
+    const ReleasePlane plane(*scene_, grid, world.find<Soft>(), *entry);
+    std::map<std::int64_t, Strip> releases;
     std::vector<Strip> strips;
     std::vector<double> stops{0., travel};
     const int stride[] = {GRID_N * GRID_N, GRID_N, 1};
@@ -1026,11 +1134,32 @@ void Cutting::blunt_edges(World& world, int slot) {
                 begin = std::min(begin, std::max(0., at - .5 * length));
             }
             if (begin >= travel) continue;
+            if (plane.applies(p.cell)) {
+                const int region = plane.region(p.cell);
+                if (region < 0 || !plane.exposed(region, p.cell, p.sub, a, sign, tangent, axis)) continue;
+                // One irreversible unit in Soft is the source cell. The leading
+                // strip pays for every surviving bond before that unit is freed.
+                const auto id = p.cell * GRID_SAMPLES * 6;
+                auto it = releases.find(id);
+                if (it != releases.end() && it->second.begin <= begin) continue;
+                const double area = plane.area(region, p.cell, pitch);
+                if (!(area > 0.)) continue;
+                const auto priorWork = peeled_.find(id);
+                const double remaining = priorWork == peeled_.end() ? 1. : 1. - priorWork->second;
+                releases[id] = {id, begin, begin + remaining * length, area / length,
+                                plane.soft->region_input(region).peelEnergyNPerMm, length, region};
+                continue;
+            }
             const double end = begin + (1. - paid) * length;
             strips.push_back({key, begin, end, pitch[b] * pitch[d] / length, match->second, length});
             stops.push_back(begin);
             stops.push_back(std::min(end, travel));
         }
+    }
+    for (const auto& [key, strip] : releases) {
+        strips.push_back(strip);
+        stops.push_back(strip.begin);
+        stops.push_back(std::min(strip.end, travel));
     }
     if (strips.empty()) return;
     std::sort(stops.begin(), stops.end());
@@ -1052,13 +1181,17 @@ void Cutting::blunt_edges(World& world, int slot) {
         if (advance < stop - 1e-12) break;
     }
     std::vector<std::pair<std::int64_t, int>> taken;
+    bool released = false;
     for (const auto& f : strips) {
         const double swept = std::min(f.end, advance) - f.begin;
         if (swept <= 0.) continue;
         h.areaMm2 += f.width * swept;
         h.workNmm += f.cost * f.width * swept;
         if (advance >= f.end - 1e-12) {
-            taken.emplace_back(f.key / 6 / GRID_SAMPLES, f.key / 6 % GRID_SAMPLES);
+            if (f.region >= 0) {
+                plane.release(f.region, f.key / 6 / GRID_SAMPLES);
+                released = true;
+            } else taken.emplace_back(f.key / 6 / GRID_SAMPLES, f.key / 6 % GRID_SAMPLES);
             peeled_.erase(f.key);
         } else peeled_[f.key] += swept / f.length;
     }
@@ -1070,7 +1203,8 @@ void Cutting::blunt_edges(World& world, int slot) {
     h.frontValid = true;
     h.frontInstrument = hand.instrument;
     contact->set_target(slot, h.front);
-    if (taken.empty()) h.reason = "BELOW_SEPARATION_WORK";
+    if (released && taken.empty()) h.law = "bondRelease";
+    else if (taken.empty()) h.reason = "BELOW_SEPARATION_WORK";
     else {
         h.law = "bluntSeparation";
         book(world, slot, edits_of(std::move(taken)), CAUSE_SEPARATION, static_cast<int>(ToolFlag::Blunt));
@@ -1638,6 +1772,109 @@ bool Cutting::nick(World& world, int slot, const std::vector<Vec3>& points, Vec3
     return true;
 }
 
+// A single squeeze of an upbiting punch. The shoe and ram are blunt in
+// translation. Only a closing ram can shear, at the last admitted pose.
+// Its spring reopens on release. A rejected stroke leaves the jaws open.
+void Cutting::jaw_bite(World& world, int slot, const InstrumentEntry& entry) {
+    auto& h = hands_[slot];
+    auto& hand = world.hands().hand[slot];
+    const auto& shape = entry.shape;
+    const double open = shape.maxAperture;
+    const bool closing = std::any_of(world.pending().outcomes.begin(), world.pending().outcomes.end(),
+        [slot](const auto& o) { return o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused"; });
+    auto* grasp = world.find<Grasp>();
+    const auto set = [&](double opening) {
+        grasp->set_opening(world, slot, opening);
+        h.jawAperture = opening;
+        h.jawInstrument = hand.instrument;
+    };
+    if (!closing) return set(open);
+    h.reason = "PUNCH_OPEN";
+    if (h.jawInstrument != hand.instrument) return set(open);
+    if (h.jawAperture == 0.) {   // held closed, no continuous milling
+        h.reason = "PUNCH_CLOSED";
+        return set(0.);
+    }
+    const bool squeeze = hand.aperture(shape) <= 0.;
+    set(open);
+    if (!squeeze) return;
+    const auto pose = world.tool_pose(slot);
+    const auto bore = punch_throat(shape, pose, open);
+    const auto axis = unit(bore.b - bore.a);
+    const double r = bore.radius;
+    const Capsule sweep{bore.a - r * axis, bore.b - r * axis, r};
+    const auto* rigid = world.find<Rigid>();
+    h.reason = "PUNCH_BLOCKED";
+    // The swept ram cannot pass through another instrument or a free piece.
+    const int other = slot == LEFT ? RIGHT : LEFT;
+    if (world.hands().hand[other].inserted && tool_distance({sweep}, world.posed_tool(other)) < 0.) return;
+    for (const auto& p : grasp->placed())
+        if (!p.attached && tool_distance({sweep}, posed(scene_->instrument(p.instrument)->shape, p.pose, p.aperture)) < 0.) return;
+    if (rigid) for (const auto& [id, body] : rigid->bodies()) {
+        bool sticks;
+        if (body.pad_travel(sweep, 0., &sticks)) return;
+    }
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& sp = scene_->spacing();
+    const double pitch = std::max({sp.x, sp.y, sp.z}) / GRID_N;
+    const auto points = gather(world, {{sweep.a, bore.b + r * axis}}, r + pitch);
+    timing_.candidates += static_cast<std::int64_t>(points.size());
+    std::vector<std::pair<std::int64_t, int>> taken;
+    double first = open, last = 0., shear = 0., toughness = 0.;
+    const double tol = world.find<Contact>()->parameters().stiffToleranceMm;
+    for (const auto& p : points) {
+        const auto v = p.p - bore.a;
+        const double depth = dot(v, axis);
+        const double radial = norm(v - depth * axis);
+        if (radial > r) continue;
+        if (depth <= 0. || depth >= open) {
+            // Neither face may start buried. A membrane below the sole
+            // belongs to the contact solver and is never a bite candidate.
+            if (norm(p.p - sweep.a) < r - tol || norm(p.p - (bore.b + r * axis)) < r - tol) return;
+            continue;
+        }
+        const auto& m = materials_[grid.label(p.cell)];
+        h.reason = "PUNCH_UNKNOWN_RESISTANCE";
+        if (!(m.toughness > 0.)) return;
+        if (m.requiresShear) {
+            if (!(m.bendingMPa > 0.)) return;
+            shear = std::max(shear, m.bendingMPa * number(entry.numbers, "biteShearRatio", 0.));
+        }
+        h.reason = "PUNCH_BLOCKED";
+        toughness = std::max(toughness, m.toughness);
+        first = std::min(first, depth);
+        last = std::max(last, depth);
+        taken.emplace_back(p.cell, p.sub);
+    }
+    if (taken.empty()) {
+        h.reason = NO_TISSUE_IN_CUTTING_REGION;
+        return set(0.);
+    }
+    // Conservative full-width section, including gaps between layers.
+    // N = MPa * mm², or the fracture work per mm of closing travel.
+    const double thickness = last - first + pitch;
+    const double perimeter = 2. * M_PI * r;
+    const double load = std::max(2. * r * thickness * shear, perimeter * toughness);
+    if (thickness > number(entry.numbers, "biteThicknessMm", 0.) + 1e-9) {
+        h.reason = "PUNCH_TOO_THICK";
+        return;
+    }
+    if (load > number(entry.numbers, "biteForceN", 0.)) {
+        h.reason = "PUNCH_OVER_CAPACITY";
+        return;
+    }
+    h.reason.clear();
+    h.law = "jawBite";
+    h.edgeLengthMm = perimeter;
+    h.lineLoadNPerMm = load / perimeter;
+    h.areaMm2 = perimeter * thickness;
+    h.workNmm = load * thickness;
+    h.areaTotalMm2 += h.areaMm2;
+    h.workTotalNmm += h.workNmm;
+    book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+    set(0.);
+}
+
 // Closing jaws: each moving edge sweeps from the aperture the edges reached toward the hand's, while the grip pays.
 void Cutting::closing_jaws(World& world, int slot) {
     const auto& grid = *world.find<MaterialGrid>();
@@ -1937,6 +2174,27 @@ void Cutting::failure(World& world) {
         // Puncture uses the area represented by the row, one sub-sample face for the legacy law.
         const auto& sources = contact->row_sources(region);
         const auto& forces = report.contactForces;
+        // Pressure has a measured source. For tensile failure require unique
+        // positive contact on the very same cell. A placed tool, a remote
+        // strain or ambiguous contact gets the existing unassigned warning.
+        const auto overload = [&](std::int64_t cell, int slot = -1) {
+            const auto prior = lacerated_.find(cell);
+            if (prior != lacerated_.end() && prior->second & CAUSE_OVERLOAD) return;
+            book_injury(cell, CAUSE_OVERLOAD);
+            if (slot == -1 && sources.size() == forces.size()) {
+                for (std::size_t k=0; k<sources.size(); ++k) {
+                    const auto& row = sources[k];
+                    if (row.cell != cell || !(forces[k] > 0.)) continue;
+                    if (row.placedId || (slot >= 0 && row.slot != slot)) return;
+                    slot = row.slot;
+                }
+            }
+            if (slot < 0) return;
+            auto& out = overloads_[slot];
+            ++out.count;
+            out.label = grid.label(cell);
+            out.instrument = world.hands().hand[slot].instrument;
+        };
         std::array<std::vector<std::pair<std::int64_t, int>>, 2> punctured;
         if (forces.size() == sources.size()) {
             std::array<std::vector<ToolSolid>, 2> solids;
@@ -1983,7 +2241,7 @@ void Cutting::failure(World& world) {
                     // Blunt pressure injures, it does not clear.
                     const auto known = lacerated_.find(src.cell);
                     if (known != lacerated_.end() && known->second & CAUSE_OVERLOAD) continue;
-                    if (!m.sectionPressure || section_pressure(i) > m.punctureMPa) book_injury(src.cell, CAUSE_OVERLOAD);
+                    if (!m.sectionPressure || section_pressure(i) > m.punctureMPa) overload(src.cell, src.placedId ? -2 : src.slot);
                     continue;
                 }
                 // The samples of the row's cell along the tool's face: within one sub-sample of the tool solids.
@@ -2023,7 +2281,12 @@ void Cutting::failure(World& world) {
             auto& h = hands_[static_cast<std::size_t>(slot)];
             if (h.law.empty()) h.law = "puncture";
             h.reason.clear();
-            book(world, slot, edits_of(std::move(list)), CAUSE_PUNCTURE, static_cast<int>(ToolFlag::Blunt));
+            // Puncture is the cause. The tool flag identifies the surface that
+            // caused it. Above, driven samples must pass cuttingSurface individually.
+            const auto* tool = scene_->instrument(world.hands().hand[slot].instrument);
+            const auto flag = !drivenParts[slot].empty() && tool && number(tool->numbers, "rotaryPunctureRevision", 1.) == 2.
+                ? ToolFlag::RotaryCutter : ToolFlag::Blunt;
+            book(world, slot, edits_of(std::move(list)), CAUSE_PUNCTURE, static_cast<int>(flag));
         }
         const auto& in = soft->region_input(region);
         if (std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear; }))
@@ -2073,7 +2336,7 @@ void Cutting::failure(World& world) {
                 const bool spared = overloads(t.first, element(t.first)) &&
                     (!materials_[grid.label(t.first)].sectionPressure || pressed ||
                      (known != lacerated_.end() && known->second & CAUSE_OVERLOAD));
-                if (spared) book_injury(t.first, CAUSE_OVERLOAD);
+                if (spared) overload(t.first);
                 return spared || parts(t.first, element(t.first));
             }), torn.end());
             if (!torn.empty()) {
@@ -2166,7 +2429,7 @@ void Cutting::failure(World& world) {
                             continue;
                         const auto bits = grid.mask(cell);
                         if (overloads(cell, e.gid)) {
-                            if (bits) book_injury(cell, CAUSE_OVERLOAD);
+                            if (bits) overload(cell);
                             continue;
                         }
                         if (parts(cell, e.gid)) continue;
@@ -2229,7 +2492,8 @@ void Cutting::edges(World& world) {
         // Resolve the closing stroke at the last admitted pose, before
         // building contact solids. Unpaid closure cannot squeeze through
         // intact material or leave the shown jaws ahead of the cut.
-        if (guarded_scissors(entry)) closing_jaws(world, slot);
+        if (entry && number(entry->numbers, "biteRevision", 0.) == 1.) jaw_bite(world, slot, *entry);
+        else if (guarded_scissors(entry)) closing_jaws(world, slot);
         if (!scrape(world, slot) && revision_ >= 7) blunt_edges(world, slot);
         rotary(world, slot);
         hand.position = requested.position;
@@ -2302,7 +2566,7 @@ void Cutting::after_families(World& world, double dt) {
                     (number(entry->numbers, "routerShoeRevision", 1.) == 2. ||
                      number(entry->numbers, "burrFaceRevision", 1.) == 2. ||
                      (!entry->shape.flatTube && number(entry->numbers, "rotaryContactRevision", 1.) == 2.))) {
-                    if (const auto* note = rotary_contact_note(*scene_, world.tool_shape(slot), contact->hand(slot)))
+                    if (const auto* note = rotary_contact_note(world.tool_shape(slot), contact->hand(slot)))
                         it->effectReason = note;
                 }
                 double radius = number(entry->numbers, "readoutRadiusMm", 0.);

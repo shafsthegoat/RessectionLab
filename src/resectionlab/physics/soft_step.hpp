@@ -312,7 +312,13 @@
         const bool impact = std::any_of(R.contacts.begin(),R.contacts.end(),[](const auto& c){return bool(c.impact);});
         std::vector<double> bodyShift;
         int maxCorrections = ogden ? std::max(12, params.contactRounds) : 12;
+        // A slider can change the local RHS after an apparent convergence.
+        // Save it only for a predicted solve with sliding jaws. The retry
+        // must start with the entering spring targets and loads.
+        bool canRetry = false;
+        std::vector<double> enteringRhs;
         const auto slides = [&] {
+            if (canRetry && rep.converged && !jaws.empty() && enteringRhs.empty()) enteringRhs = rhs;
             if (!rep.converged || !slide(jaws, R, S, holds, x, rhs)) return false;
             maxCorrections += 12;
             return slid = true;
@@ -322,15 +328,16 @@
         double scale = 0.;
         // -dPi/du on free DOFs. Project the contact set directly from the
         // candidate configuration, including when a paired face is newly added.
-        const auto evaluate = [&](bool assemble = true) {
+        const auto evaluate = [&](bool assemble = true, bool restart = false, bool projectHessian = false) {
             const auto start = now_ms();
+            const auto kernel = projectHessian ? hex8::ogden<true> : hex8::ogden<false>;
             std::vector<std::uint8_t> bad(P);
             lane(R).run((P + PIECE_CHUNK - 1) / PIECE_CHUNK, [&](std::size_t t) {
                 for (auto p = t*PIECE_CHUNK; p < std::min(P, (t+1)*PIECE_CHUNK); ++p) {
                     double u[24];
                     gather(R, R.pieces[p], x, u);
-                    bad[p] = !hex8::ogden(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
-                                          memory[p], stress[p], &force[24*p], assemble ? &S.tangent[p] : nullptr);
+                    bad[p] = !kernel(R.ref, u, S.pmu[p], R.pieces[p].alpha, S.pkappa[p],
+                                     memory[p], stress[p], &force[24*p], assemble ? &S.tangent[p] : nullptr);
                 }
             });
             rep.setupMs += now_ms() - start;
@@ -369,7 +376,7 @@
                 if (S.fixed[i]) reactions2 += r*r;
                 else norm2 += r*r;
             }
-            if (rep.newtonResiduals.empty()) {
+            if (restart || rep.newtonResiduals.empty()) {
                 // Scale by the initial imbalance or the actual forces being
                 // balanced (including prescribed reactions on a loaded hold).
                 double normF = std::inner_product(force.begin(), force.end(), force.begin(), 0.);
@@ -381,7 +388,14 @@
         const auto accept = [&](double norm) {
             rep.newtonResiduals.push_back(norm);
             rep.residual = scale > 0. ? norm / scale : norm;
-            rep.converged = std::isfinite(norm) && rep.residual <= params.tolerance;
+            // Solvers 5 and 6. At full unloading the force used for normalization
+            // can itself be roundoff. Keep reporting the true relative residual.
+            // 1 fN on the entire free vector is 1e-12 of a millinewton.
+            rep.converged = std::isfinite(norm) && (rep.residual <= params.tolerance ||
+                                                    (params.solverRevision >= 5 && norm <= 1.e-15));
+        };
+        const auto last = [&] {
+            for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
         };
         if (ogden) {
             S.tangent.resize(P);
@@ -399,12 +413,12 @@
             // At contact use the last accepted field, since a row may have
             // switched sides or a cut changed its embedding.
             const bool predict = !statics && R.contacts.empty() && !R.dirichlet.empty();
-            const auto last = [&] {
-                for (std::size_t i = 0; i < x.size(); ++i) if (!S.fixed[i]) x[i] = R.u[i];
-            };
+            canRetry = params.solverRevision >= 5 && predict;
             if (!predict) last();
             double norm = evaluate();
             if (predict && !std::isfinite(norm)) {
+                if (canRetry) ++R.tickColdRestarts;
+                canRetry = false;
                 last();
                 norm = evaluate();
             }
@@ -412,6 +426,29 @@
             accept(norm);
         }
 
+        // Solver 5. Recoil can make a finite velocity predictor a poor
+        // start. Retry once before committing motion, memory or fallback.
+        // Keep the failed iterates and counts, but normalize against the
+        // new starting field and give it the original correction budget.
+        const auto retry = [&] {
+            if (!canRetry) return false;
+            canRetry = false;
+            ++R.tickColdRestarts;
+            if (slid) {
+                holds.clear();
+                for (const auto& [id, hold] : R.holds) holds.push_back(hold);
+                jaws = sliders(R, S, holds);
+                rhs.swap(enteringRhs);
+                slid = false;
+            }
+            maxCorrections = rep.rotationIterations + std::max(12, params.contactRounds);
+            safeguard = false;
+            last();
+            const double norm = evaluate(true, true);
+            valid = std::isfinite(norm);
+            accept(norm);
+            return true;
+        };
         for (;;) {
             if (block && block->finish) {
                 x=block->x;
@@ -419,7 +456,17 @@
                 break;
             }
             if (ogden && valid && slides()) accept(evaluate());
-            if (ogden && (!valid || rep.converged || rep.rotationIterations >= maxCorrections)) break;
+            if (ogden && (!valid || rep.converged || rep.rotationIterations >= maxCorrections)) {
+                if (!rep.converged && retry()) continue;
+                break;
+            }
+            // A stalled elastic solve needs a positive descent metric that
+            // retains the large-strain stiffness at a separating edge.
+            const bool projected = safeguard && params.solverRevision == 6 && !B;
+            if (projected && !std::isfinite(evaluate(true, false, true))) {
+                if (retry()) continue;
+                break;
+            }
             // The Ogden residual already includes the unilateral forces. Its active
             // set is refreshed at each accepted iterate, never in a nested solve.
             // The original linear path retains its pressure predictors.
@@ -517,7 +564,7 @@
                 if (!project && !useDual) assemblePressure();
                 const double tSetup = now_ms();
                 if (ogden) {
-                    if (!safeguard) values.tangent = &S.tangent;
+                    if (!safeguard || projected) values.tangent = &S.tangent;
                     else {
                         // The Hessian of a compressed trial can be indefinite.
                         // Use the undeformed tangent as a positive metric for
@@ -718,7 +765,7 @@
                 // end the step here. Never retry an intentional pressure
                 // predictor (update would change the set), or change a
                 // successful step. Keep the same operator and tolerance.
-                if (!result.converged && params.failureRevision >= 3 && params.solverRevision == 1 &&
+                if (!result.converged && params.failureRevision >= 3 && (params.solverRevision == 1 || params.solverRevision >= 5) &&
                     !ogden && !statics && (!trial || !R.seam.empty()) && !guarded && !sweep && !impact && !reactions && !update(false)) {
                     const auto failed = result;
                     ++R.tickColdRestarts;
@@ -854,12 +901,19 @@
             }
             if (ogden) {
                 ++rep.rotationIterations;
+                // A failed PCG block can leave a small descending increment in
+                // another component. Its positive slope says nothing about
+                // the stalled component. Request a safeguarded direction.
+                const bool failedDirection = params.solverRevision == 6 && !rep.converged && !safeguard;
                 const auto from = x;
                 const double slope = std::inner_product(delta.begin(), delta.end(), residual.begin(), 0.);
                 rep.converged = false;
                 rep.residual = scale > 0. ? rep.newtonResiduals.back() / scale : rep.newtonResiduals.back();
-                if (!(slope > 0.) || !std::isfinite(slope)) {
-                    if (safeguard) break;
+                if (failedDirection || !(slope > 0.) || !std::isfinite(slope)) {
+                    if (safeguard) {
+                        if (retry()) continue;
+                        break;
+                    }
                     safeguard = true;
                     continue;
                 }
@@ -885,7 +939,10 @@
                 if (!improved) {
                     x = from;
                     evaluate(false);
-                    if (safeguard) break;
+                    if (safeguard) {
+                        if (retry()) continue;
+                        break;
+                    }
                 }
                 safeguard = !improved;
                 continue;

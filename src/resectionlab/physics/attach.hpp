@@ -127,6 +127,8 @@ struct AttachParameters {
     // world, one pass over the scene) and runs only when an edit leaves two local components. 1: the rules above.
     // 3 (opt-in): a stopped rigid flood no longer blocks a later seed's path to support. 4 (opt-in): see above.
     std::uint32_t supportRevision = 2;
+    // Support 6: one-way contact with a supported bed, declared by surfaceEstimateV1.vesselTies.
+    std::vector<std::uint16_t> vesselLabels, tiedLabels;
     std::uint32_t separationRevision = 1;   // see SEPARATION above
 };
 

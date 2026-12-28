@@ -339,7 +339,20 @@ scene digest and runner cache key. Recordings without the declarations use their
   live, deforming samples with the section-pressure and puncture laws for the contact solve. The existing
   pressure and tear rules can still injure them. Stiff labels have no added compliance. The drill can meet
   an estimated vessel before motor thrust falls. A sudden gain in travel, falling resistance or new tissue
-  load is a reason to release power and inspect the hole. The hand card reports contact, not spindle thrust.
+  load is a reason to release power and inspect the hole. The contact line reports hand load.
+  On a powered press the **Last feed** line pairs the rotary solve's thrust in N with feed in
+  mm/s on the latest reported advance, even on a tick with no new chip. Its numbers stay
+  with that press's total. A release of resistance can come after an exit has formed.
+  A lighter push with slower feed can still be cutting solid material. Low thrust alone
+  does not establish breakthrough. The values are transient input effects, outside POSE
+  and the saved world. See `test_last_chip_feed_and_thrust_come_from_the_same_solve` and
+  [the tray regression](../../desktop/tests/sandbox-tray.test.mjs).
+- `RESECTIONLAB_NATIVE_ROTARY_PUNCTURE=2` on a revision 3 rotary instrument records
+  `rotaryPunctureRevision=2`. For a pressure puncture at a driven cutting surface
+  the saved tool count goes to `rotaryCutter`. The injury cause stays puncture.
+  This changes neither the failed samples nor the work or pressure threshold.
+  Without it the original aggregate flag for puncture remains `blunt`. See
+  `test_rotary_puncture_flag_preserves_cause_and_receipt` in the bone tests.
 - `RESECTIONLAB_NATIVE_BURR_FACE=2` records `burrFaceRevision=2` on the operative drill and
   selects rotary 3, unload 2 and contact 2. This is a development end-cutting cylinder. The diameter
   and length both equal the old ball diameter (4 mm). The planar face stays at the ball's distal
@@ -355,6 +368,99 @@ scene digest and runner cache key. Recordings without the declarations use their
   cylinder uses the native tube descriptor with no suction or ultrasonic drive. The viewer uses the same
   assembly at rest and under power. Enter with power off, roll with Q/E so the post trails and draw in short
   strokes. A shallow pass can leave a bridge. Back out along the slot if the foot stops.
+  After the guard meets resistance the card keeps the last specific stop through empty
+  feed ticks in the same press. A post stop calls for checking roll. A foot stop calls for
+  checking the opening. A new chip, clear sweep outside tissue or new press clears this
+  reminder. It does not establish what lies beyond the point of contact.
+
+**Projecting shoe and bonded margin.** Three independent declarations for development starts
+are exercised in the [bone tests](../../tests/test_physics_bone.py). Earlier recordings keep
+their parameters. These are simulator settings. A through-window at one edge is insufficient
+evidence of space along the rest of the cut.
+
+- With `RESECTIONLAB_NATIVE_ROUTER_SHOE=2`, set `RESECTIONLAB_NATIVE_SHOE_LEAD=2` to project
+  the nose 0.25 mm ahead of the cutter. The world saves `shoeLeadRevision=2`, the assumed
+  dimensions and the longer guard capsule. Its thickness remains 0.54 mm. The view draws
+  that capsule from the same assembly. The [rotatable guard patent](https://patents.google.com/patent/US4071030A/en)
+  describes forward projection. [Figure 2](https://pmc.ncbi.nlm.nih.gov/articles/PMC8184105/#fig2)
+  shows a guard. Neither provides a scale for this shape. The projection is the smallest
+  tested positive lead, one sample in the 1 mm fixture. Leaving the selector unset retains
+  the flush shoe. The punch declaration under this selector marks its catalogue dimensions
+  and the assumptions separately.
+- `RESECTIONLAB_NATIVE_PEEL=3` selects a dura failure opening of 0.125 mm RMS in tension and
+  shear, recorded as `peelOpeningRevision=3` in region provenance alongside the numeric
+  spring values. Scalp retains the settings of `PEEL=2`. The spring solver stays at
+  `peelRevision=2`. A still-backed square contributes until release. A cell loses its
+  remaining ties when the sum of their opening energies reaches 0.05 N/mm times attached
+  area. Compression contributes no fracture work. The **assumed** opening, half a sample
+  on the fixture, gives 6.4 N/mm³ by twice energy per area divided by opening squared.
+  [PMID 484154](https://pubmed.ncbi.nlm.nih.gov/484154/) reports separation force per
+  width with wide variation. Critical opening was unavailable. Both opening and energy
+  are assumptions, with no fitted adhesion or failure value for this head.
+- With `PEEL=2` or `3`, `RESECTIONLAB_NATIVE_EPIDURAL_PLANE=2` records
+  `bondReleaseRevision=2` and a material interface class on the blunt separating tools.
+  A tangential advance from an exposed or released edge works against the area still
+  attached. Partial progress survives save and restore. Paying the whole cell releases
+  its ties without losing samples. The membrane still needs to displace under load.
+  A foot can also separate the loaded interface by strain. There is no required order.
+  In the straight-edge tests the projecting shoe still causes pressure overload after a
+  short pass. Wider elevation by hand lowers load without overload. Separate 2 × 7 and
+  4 × 7 mm release-only controls set the initial bonds directly. No space was added.
+  Excess loading can injure the membrane. The existing blunt overload ledger records
+  pressure or spared tensile failure even when no material is removed. The deeper
+  elevator test also retains the separate tear case.
+
+**Reading the working end in Sandbox.** The [hand card](../episode-stream-contract.md#4-per-hand-outcomes-in-pose)
+follows the drawn pose of that instrument. A stopped drill can show its angle from the
+local perpendicular. Zero means square to the surrounding table. The estimate uses
+first hits on uncut bone within a 3.6 mm radius, sampled along the shaft at 49 places.
+It needs at least 12 hits, centroid within 1 mm, a well-conditioned fit and at most
+0.6 mm RMS residual. Without enough surrounding bone the angle disappears. An empty
+sweep and a missing reading each leave breakthrough unknown.
+
+A rigid stop on the guard reads *foot against bone*. *Foot under edge* gives the longest
+continuous overlap above the round nose beyond the cutter or post, along its centre
+line. The test samples the retained grid in steps of at most half the smallest material
+sample. With a step below 0.01 mm readings are unavailable. Overlap is omitted if
+the search would exceed 256 steps along the foot or 4,096 up the throat. Bone must lie within two steps of the roof, with room beneath and no other
+material detected up the throat. A competing tool stop suppresses the measurement.
+It establishes neither clearance across the whole width nor the state of the tissues
+below. A punch touching just the edge can still read *foot against bone*.
+
+*Soft contact on foot* gives the resultant of positive soft contact rows nearest the
+foot of this hand's tool. The card reports the stiff stop separately. In the straight
+edge fixture the unpowered shoe peaked at 4.40 N on the intact margin and 0.67 N
+after a wider elevator pass. These are simulated loads, with no safety threshold
+inferred from either. The intact pass injured two dura cells without removing them.
+The hand read *right craniotome · dura overloaded under the tool*. A warning without
+a named hand remains possible where the measured contact cannot identify one.
+[Tests](../../tests/test_margin_readings.py) cover contact, air, signed tilts, both hands
+and restore. All readings are observations. No action is conditioned on them.
+
+**Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
+the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,
+the assembly and the capacity parameters. Its fixed foot projects along local +X. Q/E roll
+the tool. Place the foot beyond the lip and the moving jaw above it. Space squeezes once at
+the last admitted pose. Release to reopen. Translation alone cannot bite. A bite only
+affects retained material inside the circular throat between the faces. A membrane under
+the foot is outside the throat. A membrane caught *between* the jaws can be injured.
+The hand card distinguishes empty, blocked, too thick, unknown resistance and overload.
+These messages cannot tell which tissue is safe to grasp.
+
+The [Aesculap FK948B catalogue, p. 14](https://docs.exhausmed.com/docs/BBRAUN/Catalogue/CAT_BROCHURE-BONE-PUNCHES_AESCULAP_2019.pdf#page=14)
+lists a 1 mm bite width and 8 mm jaw opening. All other dimensions, the circular section,
+one-tick closing stroke and capacity are **assumed**. The retained depth span plus one
+sub-sample pitch must fit within 1.5 mm. The greater of the following must fit within
+80 N. The first is 0.4 times the largest declared bending strength times full width
+and depth. A layer with plate purchase or declared bending strength needs a positive
+strength. Every layer in the throat needs positive cutting toughness. The second is circumference times the largest declared cutting toughness.
+A missing resistance or failed fit leaves the whole bite intact. The removed chip is
+counted as sample loss in the cutting ledger. It does not become a transported fragment.
+No clinical or instrument performance claim follows from these settings.
+[Native punch checks](../../tests/test_physics_bone_punch.py) cover the retained volume,
+force and thickness controls, the membrane, release and restore. [Tray tests](../../desktop/tests/sandbox-tray.test.mjs)
+cover the keys and refusals. [Drawing tests](../../desktop/src/viewer/instrumentForms.test.mjs)
+compare the moving collision and drawing surfaces.
 
 The viewer draws both the shoe and post to their rounded contact surfaces. The
 declared shoe spans 2.17 mm from nose to heel and is 0.54 mm thick. The form tests
@@ -369,9 +475,11 @@ shaft from the last stiff tissue probe. An absent index is −1. The two indices
 and clear on restore. The `winning_solid` regression checks a blunt shoe on the table and an
 absent left instrument.
 
-On an apply with no chip, the declared shoe or burr can report which solid met bone
-when its sweep was held. The [hand card](../../desktop/src/sandbox.ts) names the guard foot,
-guard post, flute or burr when the contact probe identifies one. This is a local contact.
+On an apply with no chip, the cutting family reports which part met stiff tissue
+when its sweep was held. The [episode](../../src/resectionlab/physics_episode.py) names bone
+only if the same tick's stop bodies identify bone alone. With mixed or missing names,
+the [hand card](../../desktop/src/sandbox.ts) reports the guard foot, guard post, flute
+or burr against stiff tissue. This is a local contact.
 A residual bridge elsewhere cannot be inferred from it. A stroke with no new chip can
 also be an empty sweep. See `router_reports` and the
 [Sandbox tray tests](../../desktop/tests/sandbox-tray.test.mjs).

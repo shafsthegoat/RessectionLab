@@ -16,10 +16,10 @@ from test_physics_grasp import CENTRE, G, close, coupon, goal, grasp, jaws, nozz
 
 native = physics_world.module()
 FULL = (1 << 64) - 1
-SOFT, BONE = 1, 2
+SOFT, BONE, VESSEL = 1, 2, 3
 
 
-def scene(labels, gravity=None, tied=False):
+def scene(labels, gravity=None, tied=False, vessel=False):
     affine = np.eye(4)
     affine[:3, 3] = -1.5
     material = dict(subSamplesPerAxis=4, bandMm=2., pialDistanceQuantumMm=0., law='none', declarationJson='{}',
@@ -29,6 +29,8 @@ def scene(labels, gravity=None, tied=False):
     soft = dict(regions=[dict(name='block', labels=[SOFT], youngPa=[1000.], poissonRatio=.45, prony=[], cellsPerElement=2,
                               slidingLabels=[], tensileTearStrain=0., **(dict(tiedLabels=[BONE], tiedPenaltyRatio=1.) if tied else {}))])
     table = [dict(id=SOFT, material='coupon', gripFriction=.5, densityKgPerM3=1040.), dict(id=BONE, material='bone', densityKgPerM3=1900.)]
+    if vessel:
+        table.append(dict(id=VESSEL, material='vessel', densityKgPerM3=1060.))
     return native.Scene(labels, affine, table, [jaws(), {**nozzle(), 'aspirationCapacityMm3PerSecond': 4.}], material, soft, gravity)
 
 
@@ -315,6 +317,158 @@ def test_islands_of_the_start_are_named_and_free_once_they_are_touched():
     assert d['entered'] and d['samples'] == 64 * 31
 
 
+@pytest.mark.parametrize('tied', [False, True])
+def test_start_islands_exclude_the_bed_of_a_folded_flap(tied):
+    labels = np.zeros((14, 14, 14), np.uint16)
+    # The only two same-layer neighbours of the corner belong to a flap that has
+    # been reflected. At rest their strips run to the far field.
+    labels[:8, 7, 7] = labels[7, :8, 7] = SOFT
+    if tied:
+        labels[7, 7, :7] = BONE  # an independent, retained tie supports the corner
+    corner = name(labels, 7, 7, 7)
+    folded = [name(labels, i, 7, 7) for i in range(7)] + [name(labels, 7, i, 7) for i in range(7)]
+    w = world(labels, tied=True)
+    for c in folded:
+        w.grid.set_owner(c, 3)
+    old = w.snapshot()
+    assert not w.attach.start_islands(w)  # support 4 counted the folded cells at rest
+    w.attach.set_parameters({'supportRevision': 5})
+    expected = [] if tied else [(corner, 1, FULL)]
+    assert w.attach.start_islands(w) == expected
+    assert rows(w, 1, True).get('startIslandsV1', {}) == ({} if tied else {corner: [1, 0xffffffff, 0xffffffff]})
+    # Reset and restore on this same world must not reuse a cached list from another declaration.
+    new = w.snapshot()
+    w.restore(old)
+    assert w.snapshot() == old and not w.attach.start_islands(w)
+    attached = world(labels, support=5, tied=True)
+    w.restore(attached.snapshot())
+    assert not w.attach.start_islands(w)
+    w.restore(new)
+    assert w.snapshot() == new and w.attach.start_islands(w) == expected
+    w.soft.declare('block', (5.5, 5.5, 5.5), (4., 4., 4.))
+    w.tick()
+    assert bool(w.grid.owner(corner)) == (not tied)
+    if not tied:
+        assert w.attach.detachments()[0]['entered']
+        # A later loose body has a different owner range. Its samples belong in
+        # the inventory of the start even on a fresh restore after detachment.
+        replay = world(labels, tied=True)
+        replay.restore(w.snapshot())
+        assert replay.attach.start_islands(replay) == expected
+
+
+TIES = {'vesselLabels': [VESSEL], 'tiedLabels': [SOFT]}
+
+
+def vessel_bed(anchored=True, declared=True):
+    labels = np.zeros((14, 14, 14), np.uint16)
+    labels[0 if anchored else 4:9, 7, 7] = SOFT
+    labels[7:9, 7, 8] = VESSEL
+    w = world(labels, support=5, vessel=True)
+    if declared:
+        w.attach.set_parameters(dict(supportRevision=6, **TIES))
+    return w, labels, [name(labels, i, 7, 7) for i in (7, 8)], [name(labels, i, 7, 8) for i in (7, 8)]
+
+
+def test_vessel_bed_opt_in_and_restore(monkeypatch):
+    from resectionlab.physics_episode import _edited_start
+    w, labels, bed, vessel = vessel_bed(declared=False)
+    old = w.snapshot()
+    assert {c for c, *_ in w.attach.start_islands(w)} == set(vessel)
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_SUPPORT', '6')
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_START_EDITS', raising=False)
+    for declaration in (None, TIES):
+        data, _ = _edited_start(native, scene(labels, vessel=True), hands(), 40., vessel_ties=declaration)
+        w.restore(data)
+        assert w.snapshot() == data
+        assert bool(w.attach.start_islands(w)) == (declaration is None)
+    assert w.attach.parameters['vesselLabels'] == [VESSEL]
+    w.restore(old)
+    assert w.snapshot() == old and {c for c, *_ in w.attach.start_islands(w)} == set(vessel)
+    with pytest.raises(ValueError, match='PHYSICS_ATTACH_INVALID'):
+        w.attach.set_parameters(dict(supportRevision=6, vesselLabels=[VESSEL], tiedLabels=[VESSEL]))
+
+
+@pytest.mark.parametrize('reference', [False, True])
+@pytest.mark.parametrize('loss', ['clear', 'part', 'remote'])
+def test_vessel_bed_last_contact(monkeypatch, reference, loss):
+    if reference:
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', 'attach-hash-flood,attach-sample-flood')
+    w, labels, bed, vessel = vessel_bed()
+    assert not w.attach.start_islands(w)
+    if loss == 'remote':
+        w.grid.clear(name(labels, 3, 7, 7), FULL)
+    elif loss == 'part':
+        w.grid.part([(bed[1], 2)])
+        w.tick()
+        assert not w.grid.owner(vessel[0])
+        w.grid.part([(bed[0], 2)])
+    else:
+        w.grid.clear(bed[1], FULL)
+        # One column of four samples still reaches the underlying held bed.
+        w.grid.clear(bed[0], FULL & ~0xf)
+        w.tick()
+        assert not w.grid.owner(vessel[0])
+        w.grid.clear(bed[0], 0x8)
+    w.tick()
+    assert w.grid.owner(vessel[0]) and w.grid.owner(vessel[0]) == w.grid.owner(vessel[1])
+    assert not w.attach.start_islands(w)
+    if loss == 'remote':
+        assert w.grid.owner(bed[0]) and w.grid.owner(bed[0]) != w.grid.owner(vessel[0])
+    assert not any(d['entered'] for d in w.attach.detachments())
+
+
+def test_vessel_bed_two_loose_pieces_cannot_support_each_other():
+    w, labels, bed, vessel = vessel_bed(anchored=False)
+    groups = {cell: group for cell, group, mask in w.attach.start_islands(w)}
+    assert groups[vessel[0]] == groups[vessel[1]] != groups[bed[0]]
+    w.grid.clear(vessel[0], 1)
+    w.tick()
+    assert w.grid.owner(vessel[0]) and w.grid.owner(bed[0]) != w.grid.owner(vessel[0])
+    assert all(d['entered'] for d in w.attach.detachments())
+
+
+def test_vessel_bed_sample_faces_must_match():
+    w, labels, bed, vessel = vessel_bed()
+    # The only retained column (i=0,j=0) is supported from cell 6. A vessel
+    # sample at (0,1,0) still touches its cell, but not this column.
+    w.grid.clear(bed[1], FULL)
+    w.grid.clear(bed[0], FULL & ~0xf)
+    w.grid.clear(vessel[0], 1)
+    w.tick()
+    assert not w.grid.owner(bed[0])
+    assert w.grid.owner(vessel[0]) and w.grid.owner(vessel[0]) == w.grid.owner(vessel[1])
+
+
+def test_vessel_bed_unlisted_contact_and_far_field():
+    w, labels, bed, vessel = vessel_bed()
+    w.attach.set_parameters({'tiedLabels': [BONE]})
+    assert {cell for cell, *_ in w.attach.start_islands(w)} == set(vessel)
+    labels[:7, 7, 8] = VESSEL
+    w = world(labels, support=6, vessel=True)
+    w.attach.set_parameters(TIES)
+    for c in range(9):
+        w.grid.clear(name(labels, c, 7, 7), FULL)
+    w.tick()
+    assert not w.grid.owner(vessel[0]) and not w.grid.owner(vessel[1])
+    assert not w.attach.detachments()
+
+
+def test_remote_bed_that_remains_deformable_after_detachment(monkeypatch):
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_FREE_SOFT', '2')
+    labels = np.zeros((16, 16, 16), np.uint16)
+    labels[0:12, 7:9, 7:9] = SOFT
+    labels[10:12, 7, 9] = VESSEL
+    w = world(labels, support=6, vessel=True)
+    w.attach.set_parameters(TIES)
+    assert not w.attach.start_islands(w)
+    for j, k in itertools.product((7, 8), repeat=2):
+        w.grid.clear(name(labels, 4, j, k), FULL)
+    w.attach.check(w)
+    # A mobile soft piece keeps its grid cells. Losing support still matters.
+    assert not w.grid.owner(name(labels, 10, 7, 8))
+    assert w.grid.owner(name(labels, 10, 7, 9))
+
 # --- crumbs -----------------------------------------------------------------------------------------------------------------
 
 
@@ -410,6 +564,22 @@ def between_jaws(*bodies):
     goal(w, 'activate', parameters={'jawOpeningMm': 6.})
     close(w)
     return w
+
+
+def test_hand_view_distinguishes_the_layers_in_a_jaw_grip():
+    def held(world):
+        return next(h for h in world.hands() if h['slot'] == 'right').get('gripContents')
+
+    attached = ridge(1., offset=0., opened=6.)
+    close(attached)
+    assert held(attached) == 1
+    goal(attached, 'release')
+    assert held(attached) is None
+    assert held(between_jaws((0, 4, 12.))) == 2
+    for width, loose in [(1, (3, 13.52)), (3, (1, 12.52))]:
+        mixed = beside(width, loose)
+        close(mixed)
+        assert held(mixed) == 3  # free piece larger or smaller than the attached layer
 
 
 def test_two_loose_pieces_are_held_together_and_as_thick_as_one():

@@ -331,7 +331,7 @@ export function adjacentTool(groups: readonly ToolGroup[], current: string, step
 }
 
 // --- what the keys do for a tool, from the catalogue's own `effect` -------------------------------------------------------
-const applyVerbs: Record<string, string> = {remove: 'removes tissue', coagulate: 'coagulates', suction: 'aspirates', irrigate: 'irrigates',
+const applyVerbs: Record<string, string> = {punch: 'bites between the jaws', remove: 'removes tissue', coagulate: 'coagulates', suction: 'aspirates', irrigate: 'irrigates',
   incise: 'cuts', transect: 'cuts', sheet_cut: 'cuts membrane', dissect: 'dissects', elevate: 'elevates', retract: 'retracts', grasp: 'grasps',
   probe: 'stimulates', navigate: 'reports position', kerf: 'cuts bone', burr: 'drills bone', apply_clip: 'applies a clip', place_dressing: 'places a dressing',
   approximate: 'approximates tissue', fixate: 'fixes bone', stay: 'hooks the tissue at the tip, or unhooks it'};
@@ -351,7 +351,7 @@ export interface HandKeys {
 export const takeStroke = {advanceMm: 4, speedMmPerSecond: 2};
 // Space closes these jaws. Not a coagulating tool's: shut, its tips meet with no tissue between them and pass no current;
 // at its aperture the tissue between the tips takes the heat (fluid.hpp, coagulation).
-const closedJaws = new Set(['grasp', 'transect', 'sheet_cut']);
+const closedJaws = new Set(['grasp', 'transect', 'sheet_cut', 'punch']);
 /** The pose `mm` ahead of `pose` along the shaft (the tool's +z). */
 export function advanceAlongShaft(pose: {position: readonly number[]; quaternion: readonly number[]}, mm: number) {
   const [x, y, z, w] = pose.quaternion, n = Math.hypot(x, y, z, w) || 1;
@@ -448,6 +448,7 @@ export function holdingText(_tool: string | undefined, keys: HandKeys, live: {gr
 
 // --- the engine's words, plain -------------------------------------------------------------------------------------------
 const reasonWords: Record<string, string> = {
+  TOOL_HAS_NO_JAWS: 'this tool has no jaws',
   GRIP_TEAR: 'the held tissue tore', GRIP_SLIP: 'the grip slipped', SEAL_BROKEN: 'the suction seal broke',
   GRIPPED_MATERIAL_LOST: 'the held material separated', CLAMP_FORCE_LIMIT: 'the load exceeded the clamp force',
   MOVE_HELD_TOOL: 'steer the tool while holding tissue', JAWS_OPENED: 'the jaws opened', SUCTION_OFF: 'suction stopped',
@@ -547,6 +548,8 @@ const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulat
   incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',
   probe: 'Stimulated', kerf: 'Cut bone', burr: 'Drilled bone', apply_clip: 'Applied a clip', place_dressing: 'Placed a dressing'};
 const rotaryContact: Record<string,string> = {
+  FOOT_ON_STIFF: 'guard foot against stiff tissue', POST_ON_STIFF: 'guard post against stiff tissue',
+  FLUTE_ON_STIFF: 'flute against stiff tissue', HEAD_ON_STIFF: 'burr against stiff tissue',
   ROUTER_FOOT_ON_BONE: 'guard foot against bone', ROUTER_POST_ON_BONE: 'guard post against bone',
   ROUTER_FLUTE_ON_BONE: 'flute against bone', BURR_ON_BONE: 'burr against bone',
 };
@@ -560,6 +563,18 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
     if (reason === 'SIMULATION_BEHIND') return behindRefusal;
     if (reason && quietReasons.has(reason)) return null;
     return {text: sentence('Refused: ' + plainReason(reason)), tone: 'refused'};
+  }
+  if (tool?.effect === 'punch' && effect.operation === 'apply') {
+    if (effect.removedSubSamples) return {text: 'Took a bite between the jaws.', tone: 'effect'};
+    // A held squeeze must leave the result of the closing tick on the card.
+    if (reason === 'PUNCH_CLOSED') return null;
+    const why = reason && ({
+      PUNCH_OPEN: 'jaws open',
+      PUNCH_BLOCKED: 'jaw path blocked', PUNCH_TOO_THICK: 'bite too thick',
+      PUNCH_UNKNOWN_RESISTANCE: 'material resistance unknown', PUNCH_OVER_CAPACITY: 'bite exceeds jaw force',
+      NO_TISSUE_IN_CUTTING_REGION: 'empty jaws',
+    } as Record<string,string>)[reason];
+    if (why) return {text: sentence('No bite · ' + why), tone: 'none', nothing: why, idle: true};
   }
   const parts: string[] = [];
   if (effect.electricalJ) parts.push(`Delivered ${effect.electricalJ.toPrecision(3)} J of heat`);
@@ -641,7 +656,7 @@ export class HandNotes {
   private readonly notes = new Map<string, HandNote>();
   /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
    * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
-  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; aspiratedMm3: number; irrigatedMm3: number}>();
+  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; lastFeed?: string; rotaryStop?: string; aspiratedMm3: number; irrigatedMm3: number}>();
   /** Whether the hand's tool is being applied now: an open press. The press is checked and powered tick by tick, so the engine's latched
    * `active` flag stays off through it. */
   applying(slot: string) { return this.presses.get(slot)?.closedAt === null; }
@@ -665,7 +680,10 @@ export class HandNotes {
     const press = this.presses.get(slot), applied = effect.operation === 'apply' || effect.operation === 'activate';
     const live = !!press && (press.closedAt === null || applied && now - press.closedAt < HandNotes.tailMs);
     if (!live) return this.take(slot, note, now);
+    if (effect.thrustN !== undefined && effect.feedMmPerSecond !== undefined && effect.feedMmPerSecond > 0)
+      press.lastFeed = `Last feed · ${effect.thrustN.toFixed(2)} N thrust · ${effect.feedMmPerSecond.toFixed(2)} mm/s.`;
     if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) {
+      press.rotaryStop = undefined;
       press.removed = true;
       press.subSamples += effect.removedSubSamples ?? 0;
       press.cutMm = (press.cutMm ?? 0) + (effect.movedMm ?? 0);
@@ -677,10 +695,25 @@ export class HandNotes {
     // A row that moved liquid says the press's total, not its own tick's.
     if (own && note) note = effectNote({...effect, aspiratedMm3: press.aspiratedMm3, irrigatedMm3: press.irrigatedMm3});
     if (!note) return false;
+    // A single guard contact can be followed by many empty sweeps. Describe
+    // the last specific stop since the last chip, never a bridge inferred from it.
+    if (effect.operation === 'apply' && note.tone !== 'refused') {
+      const code = effect.noRemovalReason ?? '', part = rotaryContact[code];
+      if (code === 'NO_TISSUE_IN_CUTTING_REGION') press.rotaryStop = undefined;
+      if (part && note.stop) {
+        const check = code.includes('POST') ? 'roll' : code.includes('FOOT') ? 'the opening' : 'alignment';
+        press.rotaryStop = `Stopped with the ${part}. Back off and check ${check}.`;
+      }
+      if (press.rotaryStop && (part || code === 'BELOW_CUTTING_LOAD' || code === 'NO_CUTTER_FEED'))
+        note = {text: press.rotaryStop, tone: 'effect', stop: true};
+    }
     const liquid = [press.aspiratedMm3 && `aspirated ${press.aspiratedMm3.toFixed(2)} mm³`, press.irrigatedMm3 && `irrigated ${press.irrigatedMm3.toFixed(2)} mm³`]
       .filter(Boolean).join(' · ');
-    if (!press.removed && !liquid)
+    if (!press.removed && !liquid) {
+      if (press.lastFeed && !note.admissionRefused && note.tone !== 'refused')
+        return this.take(slot, {...note, text: `${press.lastFeed} ${note.text}`}, now);
       return this.take(slot, press.closedAt === null && note.idle ? {...note, pending: true, text: sentence('Nothing removed yet: ' + note.nothing)} : note, now);
+    }
     if (!press.removed && (own || note.tone === 'effect' && !note.stop)) {
       const text = own ? note.text : sentence(liquid);
       return this.take(slot, {...note, text, cut: text}, now);
@@ -691,7 +724,7 @@ export class HandNotes {
     const regions = mm3 < .1 || !regionName ? '' : Object.entries(press.byLabel).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([label, n]) => `${volume(n * subSampleMm3!)} ${regionName(label)}`).join(', ');
     const removed = !press.removed ? '' : mm3 ? `Removed ${mm3 < .1 ? '' : 'about '}${volume(mm3)} mm³${regions ? `: ${regions}` : ' of tissue'}.` : 'Removed tissue.';
     const cut = blade && (press.cutMm ?? 0) >= .5 ? `Cut along ${Math.round(press.cutMm!) || 1} mm.` : removed;
-    const done = [cut, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
+    const done = [cut, press.lastFeed, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
     const rest = (note.nothing ?? note.also ?? note.text).replace(/\.$/, '');
     const then = note.pastIt ? 'The cutter is now past it.' : !rest ? ''
       : own && !effect.electricalJ ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
@@ -979,6 +1012,7 @@ export interface BringPlan {
   pointed?: boolean;
   /** Registered sites only: how far the site taken lies from the point the engine was asked about, mm. */
   offsetMm?: number;
+  bore?: {followed: boolean; offsetMm: number; reason?: string};
   approach: Approach['source'];
   point: Vec3;
   standoff: HandPose;
@@ -1194,8 +1228,14 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
  * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
  * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
-export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; routeLiftMm?: number; routeFrom?: {position: readonly number[]; quaternion: readonly number[]} | null; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
-  | {status: 'refused'; code: string; reason: string};
+export type SiteReply = {status: 'site'; bore?: BringPlan['bore']; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; routeLiftMm?: number; routeFrom?: {position: readonly number[]; quaternion: readonly number[]} | null; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
+  | ({status: 'refused'; reason: string} & Blocked);
+type Blocked = {code: string; straightStopMm?: number; instrumentInTheWay?: {name: string; everyWay: boolean}};
+/** The reason of a refusal in the unassisted display, by code: the engine's own sentence can name a structure that is not in view. Only another instrument is named. */
+const plainRefusal = ({code, straightStopMm: stop, instrumentInTheWay: tool}: Blocked): string => ({
+  NO_FACING_WAY: 'no way in faces that surface', NO_SURFACE: 'no surface was found at that place', OWN_INSTRUMENT: 'that place is on the tool itself',
+} as Record<string, string>)[code] ?? `${tool?.everyWay ? `the ${tool.name} is in the way` : `something is in the way${tool ? `, in some directions the ${tool.name}` : ''}`}${
+  stop === undefined ? '' : `; straight in, the tool would stop ${stop < .5 ? 'just' : `${Math.round(stop)} mm`} short of the stand-off`}`;
 /** The advice that follows a refusal's reason, by code (engine: desktop_bridge.sandbox_working_site, physics_clearance.Refusal). */
 export const refusalAdvice = (code: string, slot: string): string | null => ({
   NO_CLEAR_APPROACH: `Move the ${otherSlot(slot)} instrument away or point at another place, then press F.`,   // the registered sites: the other tool is in the way
@@ -1210,18 +1250,19 @@ const registeredOnly = new Set(['NO_REGISTERED_PIA', 'CORTEX_NOT_EXPOSED', 'NO_S
 export function siteFailure(slot: string, message: string): {refused: string} {
   return {refused: `The engine could not be asked where the ${handWord(slot)} tool can work: ${message}. Try again; the tool has not moved.`};
 }
-export function siteOutcome(slot: string, reply: SiteReply | null | undefined, roll: readonly number[] | null | undefined, native = false): {plan: BringPlan} | {refused: string} | null {
+export function siteOutcome(slot: string, reply: SiteReply | null | undefined, roll: readonly number[] | null | undefined, native = false, labels = true): {plan: BringPlan} | {refused: string} | null {
   if (reply?.status === 'refused') {
     const advice = refusalAdvice(reply.code, slot);
-    if (advice) return {refused: `There is no clear way to the working point: ${reply.reason}. ${advice}`};
+    if (advice) return {refused: `There is no clear way to the working point: ${labels ? reply.reason : plainRefusal(reply)}. ${advice}`};
     if (!native && registeredOnly.has(reply.code)) return null;
-    if (native && registeredOnly.has(reply.code)) return {refused: `The physics world is not ready to say where the ${handWord(slot)} tool can work (${reply.reason}). Try again in a moment; the tool has not moved.`};
-    return {refused: `The engine refused the working point (${reply.code}): ${reply.reason}. The ${handWord(slot)} tool has not moved.`};
+    if (native && registeredOnly.has(reply.code)) return {refused: `The physics world is not ready to say where the ${handWord(slot)} tool can work${labels ? ` (${reply.reason})` : ''}. Try again in a moment; the tool has not moved.`};
+    return {refused: `The engine refused the working point${labels ? ` (${reply.code}): ${reply.reason}` : ''}. The ${handWord(slot)} tool has not moved.`};
   }
   if (native && !reply) return {refused: `The engine gave no answer to where the ${handWord(slot)} tool can work. Try again; the tool has not moved.`};
   // A surface answer (the pointed place on whatever the world holds there) is the pointed surface, not a registered cortex site.
   const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll, reply.surface ? 'pointer' : 'registered-site') : null;
   if (plan && reply?.status === 'site' && reply.surface) plan.surface = reply.surface;
+  if (plan && reply?.status === 'site' && reply.bore) plan.bore = reply.bore;
   if (plan && reply?.status === 'site' && reply.yielding?.length) { plan.yielding = reply.yielding; plan.touchBackMm = reply.touchBackMm ?? 0; }
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
@@ -1230,15 +1271,21 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   if (plan && reply?.status === 'site' && !reply.surface) plan.offsetMm = reply.distanceFromPointMm;
   return plan ? {plan} : null;
 }
-/** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel on the way to it. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number): string {
+/** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel on the way to it.
+ * Without `labels` (the unassisted display) it says only what the user did and the distance: no tissue, no authored site, nothing that is not in view. */
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number, labels = true, bore?: BringPlan['bore']): string {
+  const vessel = labels && vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : '';
   // `offsetMm`: how far the registered site taken lies from the place the user pointed at. Past about one grid cell the tool is not at that place.
-  if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to the nearest registered site, ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
+  if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to ${labels ? 'the nearest registered site,' : 'a surface'} ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vessel}`;
   // Said as what the last Bring did: the note outlives the arrival, and the tool may have moved on.
-  const where = `Last Bring: at the working point · ${workingSourceText[source]}${surface ? ` (${surface})` : ''}`;
+  const direction = bore?.followed ? 'parallel to the opening' : bore?.reason === 'not-facing' ? 'opening direction does not face the surface' : 'opening direction blocked';
+  const note = bore ? ` · ${direction} · point ${bore.offsetMm.toFixed(1)} mm off centre` : '';
+  const from = labels ? workingSourceText[source] : source === 'registered-site' ? offsetMm === undefined ? 'surface nearby' : 'surface near the pointer'
+    : source === 'pointer' || source === 'last-tip' || source === 'other-tip' ? workingSourceText[source] : '';
+  const where = `Last Bring: at the working point${from && ` · ${from}`}${surface ? ` (${surface})` : ''}${note}`;
   // A way that meets soft tissue ends at the first touch (the way in is narrower than the tool): it says what it touched and how far short of the point it stopped.
-  if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
-  return `${where} · ${Math.round(clearMm)} mm clear${vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : ''}`;
+  if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vessel}`;
+  return `${where} · ${Math.round(clearMm)} mm clear${vessel}`;
 }
 /** What a hand's memory keeps of where it worked, and what a failed Bring leaves of it: nothing a later action (a tool change, F) could reuse. */
 export function forgetWorking(memory: {last: Record<string, unknown>; anchor: Record<string, unknown>}, slot: string): void {
@@ -1423,7 +1470,15 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   }
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
     return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm from the working point`}.`, reachedMm: gap};
-  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm short of the working point`}.${moved.reason === 'CONTACT_FORCE_LIMIT' ? await onWhat().then(met => met ? ` It was on ${met} then.` : '') : ''}`, reachedMm: gap, contactStop: moved.reason === 'CONTACT_FORCE_LIMIT'};
+  if (!moved.ok) {
+    const contactStop = moved.reason === 'CONTACT_FORCE_LIMIT';
+    const met = contactStop ? await onWhat() : null;
+    const location = `${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm short of the working point`}`;
+    const message = met
+      ? `The ${name} instrument stopped ${location}. It was touching ${met}. Steer it clear or point elsewhere.`
+      : `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${location}.`;
+    return {ok: false, cause: 'refused', message, reachedMm: gap, contactStop};
+  }
   if (gap !== undefined && gap > bringLimits.reachedMm) {
     // The way was offered and the tool still stopped on it: with what it is on known, the card says so (pressing F again would meet the same thing).
     const met = await onWhat();
@@ -1551,6 +1606,10 @@ export function overloadCells(rows: {rows: ArrayLike<number>; width: number} | n
   for (let i = 0; rows && i < rows.rows.length; i += rows.width) if (rows.rows[i] & 256) count++;
   return count;
 }
+export function handOverload(slot: string, instrument: string, body: string): string {
+  const tissue = ['bone', 'scalp', 'dura', 'vein', 'artery', 'vessel'].includes(body) ? body : 'tissue';
+  return `${slot} ${instrument.replaceAll('_', ' ')} · ${tissue} overloaded under the tool`;
+}
 /** The injury ledger is global. It records neither the responsible tool nor whether a different
  * mechanism removed material during the same action. */
 export const overloadNotice = 'New simulated overload · pressure or strain exceeded the model limit. Tool and site unknown.';
@@ -1589,6 +1648,7 @@ export interface HandCardInput {slot: string; tool: string; inserted: boolean; a
   depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`), and whether it can be asked for now. */
   space?: string | null; spaceAsk?: boolean;
   /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
+  /** Positive contact on this hand. Show it above the pose lines even on the other card. */ directInjury?: string | null;
   /** What the tool of a hand that is not selected touches and what pushes back on it, from the engine's tick. */ touching?: string | null;
   /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: Note | null; selected: boolean}
 export interface HandCardModel {
@@ -1604,6 +1664,7 @@ export interface HandCardModel {
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
   const lines: HandCardModel['lines'] = [];
+  if (input.directInjury) lines.push({kind: 'injury', text: input.directInjury});
   if (input.effect?.admissionRefused) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   if (input.holding) lines.push({kind: 'holding', text: input.holding});
   if (!input.selected && input.touching) lines.push({kind: 'touching', text: input.touching});
@@ -1668,10 +1729,12 @@ export function depthTag(cue: DepthCue, text: string | null, h: {softReactionN?:
  * never that it is stopped on it. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing.
  * `said`: the sentence of what is touched from the engine's own tick (POSE revision 4, sandbox-touch.ts), null when it names
  * nothing; it stands for the stop words above. */
-export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null,
+export function handForceText(h: {reactionN?: number; softReactionN?: number; softContactN?: number; footLoadN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null,
   said?: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
-  const soft = h.softReactionN, tissue = soft > 0 ? `tissue ${forceWords(soft)}` : null;
+  // A foot can carry only part of the total. Preserve both when they differ.
+  const soft = h.softReactionN, reported = h.footLoadN || h.softContactN;
+  const tissue = soft > 0 && !(said && soft === reported) ? `tissue ${forceWords(soft)}` : null;
   const what = said !== undefined ? said : namesStop(h) ? stopText(h.stopForceN!, stoppedOn) : h.contactLimited && stoppedOn ? `in contact with ${stoppedOn}` : null;
   return [what, tissue].filter(Boolean).join(' · ') || null;
 }

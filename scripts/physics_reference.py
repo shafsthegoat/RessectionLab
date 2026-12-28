@@ -148,6 +148,10 @@ def refinement(key_output, runs, note=None):
 def brain_law():
     from resectionlab import surgical_tissue_mechanics_v4 as v4
     law = {**v4._LAW}
+    if BRAIN_LAW == physics_world.OGDEN_ELASTIC:
+        law.update(poissonRatio=physics_world.ELASTIC_NU, prony=[])
+        return law, dict(v4.PROVENANCE, poissonRatio='assumed grid, selected on A1a only',
+                         prony='none, Budday 2017 third-cycle elastic mean')
     return law, v4.PROVENANCE
 
 
@@ -155,7 +159,7 @@ REGION_CLASS = {'CR': 'white', 'CC': 'white', 'BG': 'grey', 'C': 'grey'}   # the
 
 
 def ogden_values(site='C', nu=.495):
-    mu, alpha = physics_world.OGDEN_1[site]
+    mu, alpha = physics_world.ogden_parameters(site, BRAIN_LAW if BRAIN_LAW == physics_world.OGDEN_ELASTIC else 'ogden-1')
     return 2000. * (1. + nu) * mu, alpha
 
 
@@ -234,6 +238,10 @@ def cube_world(n, h, young, nu, prony, rate, alpha=None):
                          'prony': [list(p) for p in prony], 'cellsPerElement': 1, 'slidingLabels': []}]}
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
+        if BRAIN_LAW == physics_world.OGDEN_ELASTIC:
+            soft['regions'][0]['provenanceJson'] = json.dumps({'brainLaw': BRAIN_LAW})
+    if SOLVER_REVISION in (5, 6):
+        soft['solverRevision'] = SOLVER_REVISION
     scene = nat.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], EMPTY_GRID, soft)
     world = nat.World(scene, None, rate)
     if SOLVER_REVISION == 4:
@@ -295,13 +303,17 @@ def a1_curve(mode, young, *, h=1., rate=40., scale=1., cycles=3, ideal=False, al
                 bad += not r['converged']
                 worst = max(worst, r['residual'])
                 corrections += r['rotationIterations']
-                if nodes is not None:
+                if ideal and not r['converged']:
+                    # Rollback can discard the reactions. Do not supply a
+                    # synthetic zero or score a partial diagnostic curve.
+                    force = None
+                elif nodes is not None:
                     react = r['dirichlet']
                     force = sum(react[100000 + int(k)][0] for k, p in zip(nodes, rest) if p[2] > L - 1e-9)
                 else:
                     force = r['dirichlet'][2][0 if mode == 'shear' else 2]
                 xs.append(x)
-                ys.append(force / (L * L) * 1e3)     # N / mm^2 = MPa -> kPa (nominal: reference area)
+                ys.append(None if force is None else force / (L * L) * 1e3)     # N / mm^2 = MPa -> kPa (nominal: reference area)
             last = (xs[-1], ys[-1])
             if cycle == cycles - 1:
                 legs.append((np.asarray(xs), np.asarray(ys)))
@@ -331,9 +343,11 @@ def a1_case(key, fast=False):
     cls = REGION_CLASS[region]
     young = law['youngsModulusPa'][cls] * law['modulusScale']
     alpha = None
-    if BRAIN_LAW == 'ogden-1':
+    if BRAIN_LAW in ('ogden-1', physics_world.OGDEN_ELASTIC):
         young, alpha = ogden_values(region, law['poissonRatio'])
         provenance = {**provenance, f'youngsModulusPa.{cls}': 'derived: simultaneous Table 7, E = 2 mu (1 + nu)'}
+        if BRAIN_LAW == physics_world.OGDEN_ELASTIC and region == 'CR':
+            provenance[f'youngsModulusPa.{cls}'] += f', CR mu scaled ×{physics_world.ELASTIC_CR_SCALE} on A1a only'
     checks = []
     xs, ref = (np.array(v) for v in zip(*case['reference']['points']))
     limit = case['tolerance']['nrmse_percent_max']
@@ -356,7 +370,8 @@ def a1_case(key, fast=False):
         runs['dt/2'] = float(evaluate(rate=80.)[1][np.argmax(np.abs(ref))])
         runs['h/2'] = float(evaluate(h=.5)[1][np.argmax(np.abs(ref))])
         runs['both'] = float(evaluate(h=.5, rate=80.)[1][np.argmax(np.abs(ref))])
-    ideal = a1_elastic_at(a1_curve(mode, young, ideal=True, alpha=alpha), xs)[0]
+    diagnostic = a1_curve(mode, young, ideal=True, alpha=alpha)
+    ideal = None if diagnostic['unconvergedTicks'] else a1_elastic_at(diagnostic, xs)[0]
     # The linear small-strain response of the homogeneous field at the law's equilibrium modulus (no Prony): the
     # tangent the reference curve is compared against at small strain.
     mu = young / (2 * (1 + law['poissonRatio'])) * 1e-3     # kPa
@@ -368,9 +383,9 @@ def a1_case(key, fast=False):
                  reason=(f'{case["split"]["role"]}: {mode} of the {region} fit (law class {cls}, E {young:g} Pa); '
                          f'peak {peak_sim:.4f} kPa against {peak_ref:.4f} kPa ({pct(peak_sim, peak_ref):+.1f} %)'),
                  response={'strain': xs.tolist(), 'elasticKPa': elastic.round(6).tolist(),
-                           'loadingKPa': load.round(6).tolist(), 'idealHomogeneousElasticKPa': ideal.round(6).tolist(),
+                           'loadingKPa': load.round(6).tolist(), 'idealHomogeneousElasticKPa': None if ideal is None else ideal.round(6).tolist(),
                            'peakErrorPercent': round(pct(peak_sim, peak_ref), 2),
-                           'idealNrmsePercent': round(nrmse(ideal, ref), 2),
+                           'idealNrmsePercent': None if ideal is None else round(nrmse(ideal, ref), 2),
                            'tangentAtSmallStrainKPa': {'reference': round(tangent_ref, 4),
                                                        'lawEquilibriumYoungKPa': round(3 * mu * (1 + law['poissonRatio']) / 1.5, 4),
                                                        'simulated': round(float(np.polyfit(xs[np.abs(xs) <= .021], elastic[np.abs(xs) <= .021], 1)[0]), 4)}},
@@ -389,6 +404,9 @@ def a1_case(key, fast=False):
                  dispersion=dispersion, seconds=round(time.time() - t0, 1),
                  converged=base['unconvergedTicks'] == 0)
     out.update(materialLaw=BRAIN_LAW, solverChecks=checks)
+    if ideal is None:
+        out['idealDiagnostic'] = dict(status=FAIL, unconvergedTicks=diagnostic['unconvergedTicks'],
+                                      maxResidual=diagnostic['maxResidual'])
     if alpha is not None:
         out['parameters'].append({'name': 'ogdenAlpha', 'value': alpha, 'evidence': 'Budday 2017 Table 7 simultaneous'})
         out['converged'] = all(c['unconvergedTicks'] == 0 for c in checks)
@@ -1760,11 +1778,11 @@ def main(argv=None):
     parser.add_argument('--coupling-revision', type=int, choices=(1, 2, 3),
                         default=int(os.environ.get('RESECTIONLAB_NATIVE_COUPLING') or 1),
                         help='brain and dura interface, 1 unilateral, 2 staggered, 3 joint with tensile release')
-    parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4), default=1,
-                        help='linear contact reference cases with the recorded solver (1) or factor solvers (3 and 4)')
+    parser.add_argument('--solver-revision', type=int, choices=(1, 3, 4, 5, 6), default=1,
+                        help='recorded solver (1), linear factor solvers (3 and 4) or Ogden A1 solvers (5 and 6)')
     parser.add_argument('--contact-revision', type=int, choices=(3, 4), default=3,
                         help='Q2 probe surface (3) or mesh pressure on each original fixture surface (4)')
-    parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', 'both'), default='linear-corotational')
+    parser.add_argument('--brain-law', choices=('linear-corotational', 'ogden-1', physics_world.OGDEN_ELASTIC, 'both'), default='linear-corotational')
     args = parser.parse_args(argv)
     global PROGRESS, BRAIN_LAW, PROBE_CONTACT_REVISION, MESH_CONTACT, SOLVER_REVISION
     SOLVER_REVISION = args.solver_revision
@@ -1776,6 +1794,10 @@ def main(argv=None):
         if SOLVER_REVISION != 1 or args.brain_law != 'linear-corotational':
             parser.error(f'coupling {args.coupling_revision} uses the linear constitutive family with solver 1')
         args.out = str(Path(args.out) / f'coupling-{args.coupling_revision}')
+    if SOLVER_REVISION in (5, 6):
+        if args.brain_law != physics_world.OGDEN_ELASTIC:
+            parser.error(f'solver {SOLVER_REVISION} probes require --brain-law ogden-elastic-1')
+        args.out = str(Path(args.out) / f'solver-{SOLVER_REVISION}')
     if SOLVER_REVISION == 3:
         if args.brain_law != 'linear-corotational' or (not args.merge and
                 (not args.cases or set(args.cases.split(',')) - {'A1d', 'A2b', 'A5', 'B1', 'B2', 'IND'})):
@@ -1796,16 +1818,18 @@ def main(argv=None):
     BRAIN_LAW = args.brain_law
     if MESH_CONTACT:
         args.out = str(Path(args.out) / 'contact-4')
-    if BRAIN_LAW == 'ogden-1':
-        args.out = str(Path(args.out) / 'ogden-1')
+    if BRAIN_LAW in ('ogden-1', physics_world.OGDEN_ELASTIC):
+        args.out = str(Path(args.out) / BRAIN_LAW)
         if not args.merge and not args.cases:
-            parser.error('select brain cases explicitly for ogden-1')
+            parser.error(f'select brain cases explicitly for {BRAIN_LAW}')
     print('Brain law', BRAIN_LAW)
     PROGRESS = args.progress
     if args.merge:
         return merge(Path(args.out))
     native()
     keys = set(args.cases.split(',')) if args.cases else None
+    if keys and BRAIN_LAW == physics_world.OGDEN_ELASTIC and keys - {'A1a', 'A1b', 'A1c'}:
+        parser.error('ogden-elastic-1 supports A1a, A1b and A1c')
     if keys and BRAIN_LAW == 'ogden-1' and keys - {'A1a', 'A1b', 'A1c', 'A1d', 'A2b', 'A5', 'IND', 'STABILITY', 'TRANSFER', 'HOLD', 'VESSEL'}:
         parser.error('unsupported Ogden case')
     if keys and BRAIN_LAW != 'ogden-1' and keys & {'STABILITY', 'TRANSFER', 'HOLD'}:

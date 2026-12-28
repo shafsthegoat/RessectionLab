@@ -1020,6 +1020,21 @@ def test_contact_keeps_the_winning_solid_for_this_tick_only(monkeypatch):
     assert w.contact.tissue_solids('right') == (2, -1)
 
 
+@pytest.mark.parametrize('part,named', [('FOOT', 'ROUTER_FOOT'), ('POST', 'ROUTER_POST'),
+                                       ('FLUTE', 'ROUTER_FLUTE'), ('HEAD', 'BURR')])
+def test_contact_reason_uses_the_stopped_hands_own_layer(part, named):
+    from resectionlab.physics_episode import _contact_reason
+    from resectionlab.surgical_state_stream import STOP_BODIES
+
+    reason = f'{part}_ON_STIFF'
+    bone, vein = (STOP_BODIES.index(name) for name in ('bone', 'vein'))
+    for bodies in ((bone, 0, 0, 0), (0, bone, 0, 0), (bone, bone, 0, 0)):
+        assert _contact_reason(reason, {'stopBodies': bodies}) == f'{named}_ON_BONE'
+    for bodies in ((), (0, 0, 0, 0), (vein, 0, 0, 0), (bone, vein, 0, 0)):
+        assert _contact_reason(reason, {'stopBodies': bodies}) == reason
+    assert _contact_reason('NO_CUTTER_FEED', {'stopBodies': (bone, 0, 0, 0)}) == 'NO_CUTTER_FEED'
+
+
 @pytest.mark.parametrize('x,shoe', [(15., 2), (6., 2), (15., 1)])
 def test_router_reports_a_bone_contact_only_where_the_shoe_meets_it(monkeypatch, x, shoe):
     from test_physics_grasp import goal
@@ -1028,9 +1043,10 @@ def test_router_reports_a_bone_contact_only_where_the_shoe_meets_it(monkeypatch,
     result, = goal(w, 'apply')['outcomes']
     assert result['removedSubSamples'] == 0
     if x == 15. and shoe == 2:
-        assert result['effectReason'] == 'ROUTER_FOOT_ON_BONE'
+        assert result['effectReason'] == 'FOOT_ON_STIFF'
     else:
         assert not result['effectReason'].startswith('ROUTER_')
+        assert not result['effectReason'].endswith('_ON_STIFF')
         if x == 6.:
             assert result['effectReason'] == 'NO_CUTTER_FEED'
 
@@ -1044,6 +1060,50 @@ def _face_bit(flat):
         part.update(a0=[0., 0., -2.], b0=[0., 0., 2.])
         shape['flatTube'] = dict(start=part['a0'], end=part['b0'], outerRadius=2., innerRadius=.1, openBore=False)
     return bit
+
+
+def test_rotary_readout_sends_the_thrust_of_an_advance_without_a_chip():
+    import threading
+    from types import SimpleNamespace
+    from resectionlab.physics_episode import _Publication
+
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(),
+                                _pending_cancels={}, _seqmap={})
+    pub.sampled = set()
+    events = []
+    pub.emit = events.append
+    hand = dict(slot='right', inserted=True, instrument='cutter', position=[1., 2., 3.], quaternion=cut.DOWN,
+                thrustN=.12, feedMmPerSecond=6.)
+    outcome = dict(slot='right', operation='apply', status='accepted', inputSeq=2, reasonCode=None,
+                   effectReason='BELOW_CUTTING_LOAD', movedMm=.15, removedSubSamples=0)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+    pub._report(frame)
+    row, = events[-1]['effects']
+    assert (row['thrustN'], row['feedMmPerSecond']) == (.12, 6.)
+    assert not row['removedSubSamples']
+    hand['feedMmPerSecond'] = 0.
+    pub._report(frame)
+    row, = events[-1]['effects']
+    assert 'thrustN' not in row and 'feedMmPerSecond' not in row
+
+
+@pytest.mark.parametrize('on', [False, True])
+def test_last_chip_feed_and_thrust_come_from_the_same_solve(on):
+    w = start(specimen(_face_bit(True), [(6., SYNTH)]), [0, 0, 2.], on=on)
+    cut.steer(w, 'right', (0., 0., -4.))
+    chips = 0
+    for _ in range(20):
+        w.tick()
+        hand, row = w.hands()[1], w.cutting.hand('right')
+        assert hand['thrustN'] == row['thrustN']
+        assert hand['feedMmPerSecond'] == row['feedMmPerSecond']
+        if row['removedSubSamples']:
+            chips += 1
+            assert hand['thrustN'] > 0. and hand['feedMmPerSecond'] > 0.
+        elif not on:
+            assert hand['thrustN'] == hand['feedMmPerSecond'] == 0.
+    assert (chips > 0) == on
 
 
 @pytest.mark.parametrize('flat,on', [(False, True), (True, False), (True, True)])
@@ -1695,3 +1755,249 @@ def test_flat_burr_front_measures_depth_from_the_paid_plane():
     depth = 2. + (np.arange(8).reshape(2, 1, 4) + .5) / 8
     expected = np.clip(depth - (2. - rows[-1]['z']), -127*q, 127*q)
     assert np.abs(front - expected).max() <= q
+
+
+def test_rotary_puncture_flag_preserves_cause_and_receipt(monkeypatch):
+    """The tool flag names the nearest active surface. Puncture remains the injury mechanism."""
+    from test_physics_grasp import goal
+
+    states = []
+    for revision in (1, 2):
+        if revision == 1:
+            monkeypatch.delenv('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE', raising=False)
+        else:
+            monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE', '2')
+        w, labels, bit = _backed_table(monkeypatch, 'cranial_drill', strength=1.e-6)
+        goal(w, 'place', pose=cut.pose([16.5, 10.5, 16.], cut.DOWN))
+        goal(w, 'activate')
+        advance(w, (0., 0., -4.), 74)
+        before = w.snapshot()
+        for _ in range(4):
+            w.tick()
+        ledger = w.cutting.ledger()
+        cut_bone, punctured = (ledger['removedByLabel'][i] for i in (1, 2))
+        assert cut_bone > 0 and punctured > 0
+        assert any(v & 4 for c, v in ledger['lacerated'].items() if labels.flat[c] == 2)
+        blunt = punctured if revision == 1 else 0
+        assert ledger['removedByFlag']['blunt'] == blunt
+        assert ledger['removedByFlag']['rotaryCutter'] == cut_bone + punctured - blunt
+        assert bit.get('rotaryPunctureRevision', 1) == revision
+        assert 'rotaryPunctureRevision' not in bit or revision == 2
+        saved = w.digest()
+        states.append((ledger['removedByLabel'], ledger['lacerated'], w.grid.removed_by_label()))
+        w.restore(before)
+        for _ in range(4):
+            w.tick()
+        assert w.digest() == saved and w.cutting.ledger() == ledger
+    assert states[0] == states[1]
+
+
+@pytest.mark.parametrize('revision', [0, 3])
+def test_invalid_rotary_puncture_revision_is_rejected(revision):
+    bit = tool(1., rotaryRevision=3, rotaryPunctureRevision=revision)
+    with pytest.raises((ValueError, RuntimeError), match='rotaryPunctureRevision'):
+        start(specimen(bit, [(6., SYNTH)]), [0., 0., 2.])
+
+
+def _epidural_edge(monkeypatch, revision, *, instrument='periosteal_elevator', slot='right', cap=3., inward=0., backing=False, covered=False, tools=(),
+                   peel=2, air=False):
+    """A straight exposed edge in a four mm plate, its 1 mm compliant layer bonded underneath."""
+    from test_physics_grasp import device
+    from test_physics_gravity import MATERIAL
+    from types import SimpleNamespace
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PEEL', str(peel))
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', str(revision))
+    bit = device(instrument, couplingForceCapN=cap, couplingStiffnessNPerMm=2.)
+    labels = np.zeros((30, 22, 24), np.uint16)
+    labels[10:, :, 10:14] = 1
+    if covered:
+        labels[:, :, 10:14] = 1
+    labels[:, :, 9] = 2
+    if backing:
+        labels[10:, :, 8] = 3
+    regions = [dict(id=1, material='bone', densityKgPerM3=1920., **cut.params('bone', interfaceClass=2.)),
+               dict(id=2, material='dura', densityKgPerM3=1050.,
+                    **cut.params('dura', interfaceClass=3., peelNPerMm2=.05))]
+    if backing:
+        regions.append(dict(id=3, material='support'))
+    soft = dict(regions=pw.layer_regions(SimpleNamespace(scene=SimpleNamespace(regions=regions))))
+    # Local Z points along +X, across the lip. The paddle width runs along Y.
+    q = Rotation.from_matrix([[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]]).as_quat()
+    hands = cut.hands(**{slot: (instrument, [7., 10., 11. if air else 9.5 - inward], q)})
+    scene = native.Scene(labels, np.eye(4), regions, [bit, *tools], MATERIAL, soft, [0., 0., 0.])
+    w = native.World(scene, hands)
+    w.tick()
+    cut.steer(w, slot, [4., 0., 0.])
+    return w, labels, slot, bit
+
+
+def _edge_rows(w, labels, slot, steps):
+    rows = []
+    for _ in range(steps):
+        w.tick()
+        h = w.cutting.hand(slot)
+        c = w.contact.hand(slot)
+        released = sum(w.soft.tie_released('dura', int(np.ravel_multi_index((i,j,9), labels.shape)))
+                       for i in range(10, 20) for j in range(6, 15))
+        rows.append((c['position'][0], np.linalg.norm(c['forceN']), np.linalg.norm(c['softForceN']),
+                     h['workTotalNmm'], h['areaTotalMm2'], released, h['removedSubSamples']))
+    return np.array(rows)
+
+
+@pytest.mark.parametrize('slot', ['left', 'right'])
+def test_bonded_margin_opens_by_work_without_soft_sample_loss(monkeypatch, slot):
+    w, labels, slot, device = _epidural_edge(monkeypatch, 2, slot=slot)
+    a = _edge_rows(w, labels, slot, 25)
+    saved = w.snapshot()
+    b = _edge_rows(w, labels, slot, 30)
+    rows = np.concatenate([a,b])
+    assert not w.grid.removed_by_label() and not w.cutting.ledger()['removedByLabel']
+    assert device['bondReleaseRevision'] == 2
+    assert rows[:, 2].max() > 0. and rows[-1, 5] > 0
+    assert rows[-1, 3] == pytest.approx(.05 * rows[-1, 4])
+    assert rows[-1, 4] + 1.e-8 >= rows[-1, 5]
+    end = w.digest()
+    w.restore(saved)
+    np.testing.assert_array_equal(_edge_rows(w, labels, slot, 30), b)
+    assert w.digest() == end
+
+
+@pytest.mark.parametrize('params', [dict(covered=True), dict(cap=.01)])
+def test_bond_release_needs_an_open_edge_and_enough_force(monkeypatch, params):
+    w, labels, slot, _ = _epidural_edge(monkeypatch, 2, **params)
+    rows = _edge_rows(w, labels, slot, 55)
+    # A paddle inserted in the layer under an intact plate can still tear
+    # tissue and break ties by strain. It earns no edge work for doing so.
+    assert rows[-1, 3] == rows[-1, 4] == 0.
+    if 'cap' in params:
+        assert not rows[:, 5].any() and not w.grid.removed_by_label()
+
+
+def test_bond_release_does_not_protect_the_membrane_from_excessive_load(monkeypatch):
+    w, labels, slot, _ = _epidural_edge(monkeypatch, 2, inward=.35)
+    rows = _edge_rows(w, labels, slot, 55)
+    assert rows[:, 2].max() > 0.
+    assert w.grid.removed_by_label().get(2, 0) > 0
+    assert any(v & 8 for c, v in w.cutting.ledger()['lacerated'].items() if labels.flat[c] == 2)
+
+
+def test_original_blunt_edge_keeps_the_sample_opening(monkeypatch):
+    w, labels, slot, tool = _epidural_edge(monkeypatch, 1)
+    assert 'bondReleaseRevision' not in tool
+    _edge_rows(w, labels, slot, 55)
+    assert w.grid.removed_by_label().get(2, 0) > 0
+
+
+def _margin_pass(monkeypatch, tool, preparation, observe=None):
+    """Native pose commands in a straight, initially gapless edge fixture. X increases under the plate."""
+    import json
+    from test_physics_grasp import goal
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY', '3')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_CONTACT', '2')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROUTER_SHOE', '2')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_SHOE_LEAD', '2')
+    if tool == 'craniotome':
+        guard = _long_router()
+        assert guard['shoeLeadRevision'] == 2
+    else:
+        guard = pw.bone_punch_input()
+        assert guard['fk948bCatalogueWidthMm'] == 1. and guard['fk948bCatalogueOpeningMm'] == 8.
+    w, labels, slot, _ = _epidural_edge(monkeypatch, 2, tools=[guard], peel=3, air=True,
+                                        cap=10. if preparation == 'wide' else 3.)
+    region = w.soft.region_input('dura')
+    assert region['peelStiffnessNPerMm3'] == pytest.approx(6.4)
+    assert region['peelEnergyNPerMm'] == pytest.approx(.05)
+    assert json.loads(region['provenanceJson'])['peelOpeningRevision'] == 3
+    if preparation in ('control-2', 'control-4'):
+        # Explicit release-only controls. No removed material and no initial gap.
+        width = int(preparation[-1])
+        w.soft.release_ties('dura', (9.5 + width / 2, 10., 9.), (width / 2, 3.25, .125))
+    elif preparation in ('short', 'wide'):
+        wide = preparation == 'wide'
+        q = Rotation.from_matrix([[0., 0., 1.], [1., 0., 0.], [0., 1., 0.]]).as_quat()
+        cut.move(w, slot, [7., 10., 9.5 if wide else 9.75], speed=2.5, q=q)
+        for _ in range(37):
+            w.tick()
+        cut.steer(w, slot, [4., 0., -1.5 if wide else 0.])
+        rows = _edge_rows(w, labels, slot, 50 if wide else 70)
+        assert rows[-1, 5] >= (25 if wide else 3)
+        if not wide:
+            assert rows[-1, 3] == pytest.approx(.15) and rows[-1, 4] == pytest.approx(3.)
+        cut.steer(w, slot, [-8., 0., 0.])
+        for _ in range(55 if wide else 40):
+            w.tick()
+    else:
+        assert preparation == 'intact'
+    assert not w.grid.removed_by_label() and not w.cutting.ledger()['lacerated']
+
+    goal(w, 'withdraw', distanceMm=1.)
+    for _ in range(12):
+        if not w.hands()[1]['inserted']:
+            break
+        w.tick()
+    assert not w.hands()[1]['inserted']
+    goal(w, 'exchange', instrument=tool)
+    q = Rotation.from_matrix(np.diag([-1., 1., -1.])).as_quat() if tool == 'craniotome' else cut.DOWN
+    goal(w, 'place', pose=cut.pose([6., 10., 12.], q))
+    assert w.hands()[1]['instrument'] == tool and w.hands()[1]['inserted']
+    cut.move(w, slot, [6., 10., 9.5], speed=3., q=q)
+    for _ in range(50):
+        w.tick()
+    assert not w.cutting.ledger()['lacerated']
+    cut.steer(w, slot, [3., 0., 0.])
+    rows = _edge_rows(w, labels, slot, 66)
+    # Measure the admitted pose, including any change in angle. Only the
+    # part of the round nose below the physical inner face can project.
+    hand = w.contact.hand(slot)
+    # This same assembly is sent as assembliesV1 and drives the viewer's guard-foot.
+    parts = w.tool_shape(slot)['parts']
+    foot = next(p for p in parts if p['form'] == 'guard-foot')
+    if tool == 'craniotome':
+        flute = next(p for p in parts if p['form'] == 'side-cutter')
+        assert foot['radius'] - foot['b0'][0] - flute['radius'] == pytest.approx(.25)
+    toe = hand['position'] + Rotation.from_quat(hand['quaternion']).apply(foot['b0'])
+    radius = foot['radius']
+    offset = max(0., toe[2] - 9.5)
+    under = 0. if offset >= radius else max(0., toe[0] - 9.5 + np.sqrt(radius**2 - offset**2))
+    assert not w.grid.removed_by_label()
+    injuries = w.cutting.ledger()['lacerated']
+    assert all(labels.flat[cell] == 2 and cause == 256 for cell, cause in injuries.items())
+    if observe:
+        observe(w)
+    return rows[:, 2].max(), under, len(injuries), rows[-1, 5] - rows[0, 5]
+
+
+@pytest.mark.parametrize('preparation,peak,overloads', [
+    ('intact', 4.396, 2), ('short', 3.183, 2), ('control-2', 1.617, 1), ('control-4', 1.085, 0),
+    ('wide', .666, 0),
+])
+def test_projecting_shoe_load_on_a_bonded_margin(monkeypatch, preparation, peak, overloads):
+    load, under, injured, released = _margin_pass(monkeypatch, 'craniotome', preparation)
+    assert load == pytest.approx(peak, abs=.02)
+    assert under > .25 and injured == overloads
+    if preparation == 'intact':
+        assert released > 0  # a loaded foot can itself break a tie
+
+
+@pytest.mark.parametrize('preparation,overlap', [
+    ('intact', .144), ('short', .356), ('control-2', 1.197), ('control-4', 1.197), ('wide', 1.198),
+])
+def test_punch_on_a_bonded_margin(monkeypatch, preparation, overlap):
+    _, under, injured, _ = _margin_pass(monkeypatch, 'bone_punch', preparation)
+    assert under == pytest.approx(overlap, abs=.02)
+    assert injured == 0
+
+
+def test_peel_opening_revision_leaves_the_other_layer_unchanged(monkeypatch):
+    from types import SimpleNamespace
+
+    engine = SimpleNamespace(scene=SimpleNamespace(regions=[
+        dict(id=1, material='bone'), dict(id=2, material='dura'), dict(id=3, material='soft_tissue')]))
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PEEL', '2')
+    before = {r['name']: r for r in pw.layer_regions(engine)}
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PEEL', '3')
+    after = {r['name']: r for r in pw.layer_regions(engine)}
+    assert before['scalp'] == after['scalp']
+    assert before['dura']['peelStiffnessNPerMm3'] * 64 == after['dura']['peelStiffnessNPerMm3']
