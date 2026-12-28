@@ -2,6 +2,8 @@
 // Part of soft.cpp, not a standalone header: soft.cpp includes it once, inside struct Soft::Impl, so the family still compiles as one
 // unit with the same code and inlining.
 
+    bool rebuildNecks = false;
+
     // Snapshot only the region. Existing pieces already have their material measures. New pieces
     // need the bits of the entering elements, never the world's mutable grid or publication arrays.
     void prepare(Region& R, const MaterialGrid& grid) {
@@ -250,6 +252,14 @@
             transfer(T, R);
             // Caches of the scan's labels and of the live grid: made anew, they cost an install 8 to 10 ms.
             if (!fullRebuild) {
+                // Oblique neck geometry uses only the grid and this region's
+                // immutable lattice. A new cover can use the same entries.
+                // Never carry the list of edited elements or the tensile load.
+                if (!rebuildNecks && !R.slantNecks.empty()) {
+                    T.slantNecks = std::move(R.slantNecks);
+                    T.cutRevision = R.cutRevision;
+                    T.reindexCuts = true;
+                }
                 T.labelBits = std::move(R.labelBits);
                 if (!directAnatomy) T.elsewhere = std::move(R.elsewhere);
                 T.emptyCache = std::move(R.emptyCache);

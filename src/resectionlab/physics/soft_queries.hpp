@@ -376,22 +376,29 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
         }
         return bits;
     };
-    if (R.cutRevision != grid.revision()) {
+    if (R.reindexCuts || R.cutRevision != grid.revision()) {
         const auto since = R.cutRevision == ~std::uint64_t(0) ? JournalSince{} : grid.changes_since(R.cutRevision);
         const auto reach = [&](std::int64_t cell) {
             if (R.slot[scene_->labels()[static_cast<std::size_t>(cell)]] < 0) return;
             const auto q = grid.index(cell);
             const auto gid = Impl::gid_of(R, q[0] / R.s, q[1] / R.s, q[2] / R.s);
             if (!R.cutElements.count(gid)) R.cutElements.emplace(gid, rest_bits(gid));
+        };
+        const bool lost = R.cutRevision == ~std::uint64_t(0) || since.overflow;
+        if (lost) R.slantNecks.clear();
+        else for (auto cell : since.cells) {
+            if (R.slantNecks.empty()) break;
+            if (R.slot[scene_->labels()[static_cast<std::size_t>(cell)]] < 0) continue;
+            const auto q = grid.index(cell);
             for (int n = 0; n < 27 && !R.slantNecks.empty(); ++n) {   // the elements whose surroundings the cell is among
                 const std::int64_t e[3] = {q[0] / R.s + n / 9 - 1, q[1] / R.s + n / 3 % 3 - 1, q[2] / R.s + n % 3 - 1};
                 if (e[0] >= 0 && e[1] >= 0 && e[2] >= 0 && e[0] < R.E[0] && e[1] < R.E[1] && e[2] < R.E[2])
                     R.slantNecks.erase(Impl::gid_of(R, e[0], e[1], e[2]));
             }
-        };
-        if (R.cutRevision == ~std::uint64_t(0) || since.overflow) {
+        }
+        if (lost || R.reindexCuts) {
+            R.reindexCuts = false;
             R.cutElements.clear();
-            R.slantNecks.clear();
             for (const auto& row : grid.edited()) if (row.bits != grid.rest_mask(row.cell)) reach(row.cell);
         } else for (auto cell : since.cells) reach(cell);
         R.cutRevision = grid.revision();

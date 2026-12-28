@@ -727,6 +727,51 @@ def soft_block(numbers, young=1000., *, size=(16, 16, 10), tools=(), tear=.34):
     return coupon_scene(numbers, size=size, tools=list(tools), soft=soft)
 
 
+def test_oblique_cut_cache_survives_cover_changes_grid_edits_and_restore(monkeypatch):
+    """Move a probe across a previously cut strip, then change masks beside the cut and double back."""
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        shape = dict(profileId='sphere', distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.,
+                     parts=[dict(a0=[0., 0., -60.], a1=[0., 0., 0.], b0=[0., 0., -1.], b1=[0., 0., 0.],
+                                 radius=1., role='working', form='probe-tip')])
+        soft = {'regions': [{'name': 'scalp', 'labels': [1], 'youngPa': [4.4e6], 'poissonRatio': .45,
+                             'prony': [], 'cellsPerElement': 2, 'slidingLabels': [], 'tensileTearStrain': .26}]}
+        scene = coupon_scene(dict(cuttingToughnessNPerMm=2.79, wedgeResistanceMPa=0., necksTear=2.),
+                             size=(36, 8, 4), margin=4, soft=soft, tools=[dict(id='probe', toolShape=shape)])
+        w = native.World(scene, hands(('probe', (8., 4., 7.))))
+        w.soft.set_parameters(dict(workers=workers, permuteTasks=workers > 1))
+        w.contact.set_parameters(dict(regionHalfMm=(7., 7., 7.), recentreMm=1.5))
+        cell = lambda i, j, k: int(np.ravel_multi_index((i+4, j+4, k+6), scene.labels.shape))
+        row = [cell(12+j//2, j, k) for j in range(8) for k in range(4) if j != 4 or k != 2]
+        w.external_cut(row, np.full(len(row), np.iinfo(np.uint64).max, np.uint64))
+        w.soft.set_dirichlet('scalp', 1, (14., 4., 2.), (1., 6., 3.), (.025, 0., 0.))
+        move(w, 'right', (25., 4., 7.))
+        out, changes = [], 0
+        for tick in range(76):
+            if tick == 16:
+                saved = w.snapshot()
+            if tick == 22:
+                w.external_cut([cell(14, 4, 2)], np.array([0x0FF00FF00FF00FF0], np.uint64))
+            if tick == 30:
+                w.grid.set_owner(cell(15, 4, 2), 17)
+            if tick == 34:
+                w.grid.set_journal_limit(1)
+                w.grid.set_owner(cell(15, 4, 2), 0)
+                w.external_cut([cell(11, 2, 3), cell(11, 3, 3)], np.array([1, 2], np.uint64))
+            if tick == 40:
+                w.restore(saved)
+                move(w, 'right', (6., 4., 7.))
+            w.tick()
+            report = w.soft.report('scalp')
+            changes += report['topologyChanged']
+            assert report['converged']
+            out.append((w.digest(), w.grid.removed_sub_samples, report['elements']))
+        assert changes >= 3
+        return out
+
+    assert run('', 4) == run('soft-rebuild-necks', 1)
+
+
 def pulled_bar(law, slant, thread, at=(8., 2., 2.)):
     """A 16 x 4 x 4 mm bar cut across at ``slant`` degrees but for a square thread ``thread`` mm wide in its middle, one end held and the
     other drawn off along the bar. The stretch (mm) at which nothing joins the ends any more, or None by 1.6 mm (a tenth)."""

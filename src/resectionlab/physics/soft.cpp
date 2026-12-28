@@ -222,6 +222,7 @@ struct Soft::Impl {
         // (derived) The elements that edits have reached, and the sample bits they had before any: what ``necks`` looks at.
         std::map<std::int64_t, std::vector<std::uint64_t>> cutElements;
         std::uint64_t cutRevision = ~std::uint64_t(0);
+        bool reindexCuts = false;  // a new cover needs the edited elements, even with unchanged masks
         // (derived) What slanting cuts have left joined at each of them; an element without an entry is looked at when needed.
         struct SlantNeck {
             int faces = 0;                                        // sample faces that still join the two sides
@@ -481,6 +482,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
+        impl_->rebuildNecks = names.find(",soft-rebuild-necks,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
         impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;

@@ -73,6 +73,9 @@ machines with at least six performance cores. Unpaced worlds and explicit replay
 ``soft-direct-neighbours`` checks every static neighbour for each contact sample
 and repeats the generic embedding search. The default reuses cell eligibility
 only within the current region task and checks each sample against its piece.
+``soft-rebuild-necks`` drops the geometry of oblique cuts at every cover install.
+The default retains that geometry until a nearby edit or journal overflow.
+Both paths rebuild the set of cut elements at installation and use current strains.
 Earlier controls include ``soft-scalar-kernels``,
 ``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
 ``cutting-per-row-puncture``, ``cutting-scan-heat`` and ``fluid-damage-lookup`` for the previous paths.
