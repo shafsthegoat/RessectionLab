@@ -66,6 +66,8 @@ export interface SteerInput {
   /** Image-plane drag since the last update, pixels (x right, y down). */
   dragPx?: [number, number];
   tilt?: boolean;
+  /** The drag draws a blade (`acrossShaft`), whose roll the engine's stroke law leads. */
+  stroke?: boolean;
   /** Wheel notches (positive advances). */
   wheel?: number;
   /** Held keys as unit directions: planar [x, y], axial (+1 advance), roll (+1 clockwise seen from behind). */
@@ -105,10 +107,17 @@ export function planarEndpointIsCurrent(press: PlanarEndpointBinding,
     current.stateId === press.stateId && current.context === press.context && current.projection === press.projection;
 }
 
+/** An image motion as a hand draws a blade: slid along the line of sight into the plane across the shaft, so that it looks the
+ * same in the image and neither presses nor lifts. A shaft seen almost from the side keeps the image motion. */
+export function acrossShaft(motion: Vector3, pose: SurgicalPose, basis: MicroscopeBasis): Vector3 {
+  const shaft = axisOf(new Quaternion(...pose.quaternion).normalize()), sight = basis.right.clone().cross(basis.up).normalize(), facing = sight.dot(shaft);
+  return Math.abs(facing) < .35 ? motion : motion.clone().addScaledVector(sight, -motion.dot(shaft) / facing);
+}
+
 /** A native held translation has one velocity in RAS until the direction changes. */
-export function heldVelocity(pose: SurgicalPose, basis: MicroscopeBasis, dirs: ReturnType<typeof heldDirections>): [number, number, number] {
-  return axisOf(new Quaternion(...pose.quaternion)).multiplyScalar(dirs.axial)
-    .addScaledVector(basis.right, dirs.planar[0]).addScaledVector(basis.up, dirs.planar[1])
+export function heldVelocity(pose: SurgicalPose, basis: MicroscopeBasis, dirs: ReturnType<typeof heldDirections>, stroke = false): [number, number, number] {
+  const planar = new Vector3().addScaledVector(basis.right, dirs.planar[0]).addScaledVector(basis.up, dirs.planar[1]);
+  return axisOf(new Quaternion(...pose.quaternion)).multiplyScalar(dirs.axial).add(stroke ? acrossShaft(planar, pose, basis) : planar)
     .normalize().multiplyScalar(steerLimits.speedMmPerSecond).toArray();
 }
 
@@ -125,7 +134,9 @@ export function steerTarget(request: SurgicalPose, accepted: SurgicalPose, input
     const rad = Math.PI / 180 * steerLimits.tiltDegPerPixel;
     q = new Quaternion().setFromAxisAngle(basis.up, dx * rad).multiply(new Quaternion().setFromAxisAngle(basis.right, dy * rad)).multiply(q).normalize();
   } else {
-    tip.addScaledVector(basis.right, dx * mmPerPx).addScaledVector(basis.up, -dy * mmPerPx);
+    const drawn = new Vector3().addScaledVector(basis.right, dx * mmPerPx).addScaledVector(basis.up, -dy * mmPerPx);
+    tip.add(input.stroke ? acrossShaft(drawn, accepted, basis) : drawn);
+    if (input.stroke) q = new Quaternion(...accepted.quaternion).normalize();
   }
   const [px, py] = input.planar ?? [0, 0];
   if ((px || py) && seconds) {

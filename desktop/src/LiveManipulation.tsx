@@ -22,7 +22,7 @@ const newHand = (slot: string) => ({slot, instrument: undefined as string | unde
   drag: null as Drag | null, dragPx: [0, 0] as [number, number], wheel: 0, wheelAt: 0, wheelDirection: 0,
   owner: null as InputOwner | null, completedDrag: null as CompletedDrag | null, planarEndpoint: null as PlanarEndpoint | null,
   stroke: null as 'touch' | 'feed' | 'dwell' | null, episode: undefined as string | undefined,
-  velocity: null as [number, number, number] | null, gesture: 0, inputAt: undefined as number|undefined,
+  velocity: null as [number, number, number] | null, drawn: false, gesture: 0, inputAt: undefined as number|undefined,
   // A command carries the time of the first input it answers (`causeAt`): `batchAt` is the first drag sample or notch still in `dragPx` or
   // `wheel`, `askedAt` the first one already in `request`, `freshKeys` the presses no command has carried. Each goes with what it dates.
   batchAt: undefined as number|undefined, askedAt: undefined as number|undefined, freshKeys: new Map<string, number>(), rebase: false, lineDepth: null as number | null, sent: '', sentAt: 0, ghostAt: 0});
@@ -121,10 +121,16 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     return pose ? poseOf(pose) : null;
   }
 
+  function nativeScalpel(s: Hand) {
+    const {c} = latest.current;
+    return c.sandbox.native && c.view?.slots[s.slot]?.instrument === 'scalpel';
+  }
+
   function clearRequest(s: Hand) {
     s.request = null;
     s.askedAt = undefined;
     s.velocity = null;
+    s.drawn = false;
     s.lineDepth = null;
     if (!s.ghost) return;
     s.ghost = null;
@@ -237,7 +243,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
     const here = accepted(s), onLine = !c.sandbox.native && !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
-    const intent = steerIntent(s.slot, s.request, s.pivot, apply, parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
+    // A native scalpel moved over the image is drawn: the hand keeps its lean, the blade its own plane (episode-stream-contract `stroke`).
+    const intent = steerIntent(s.slot, s.request, s.pivot, apply, s.drawn && kind === 'steer' ? {...parameters, stroke: 2} : parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
     if (s.velocity) {
       intent.velocityMmPerSecond = s.velocity;
       delete intent.target;
@@ -351,22 +358,26 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         say(s, 'The operative image is unavailable.');
         return;
       }
+      const scalpel = nativeScalpel(s);
       if (moving || movedByPointer || s.wheel) {
         // The native world integrates held translations on its clock. Advancing a pose target on every
         // display frame resends the same key, even when contact prevents the hand reaching it.
         if (c.sandbox.native && moving && !s.drag && !s.wheelAt && !s.pivot && !dirs.roll &&
             !hasShift(s.keys)) {
-          if (s.rebase || !s.velocity) s.velocity = heldVelocity(pose, m.basis, dirs);
+          s.drawn = scalpel;
+          if (s.rebase || !s.velocity) s.velocity = heldVelocity(pose, m.basis, dirs, scalpel);
           s.request = pose;
           s.rebase = false;
           publish(s, now, force);
           return;
         }
         s.velocity = null;
+        const tilt = !!s.drag?.tilt || hasShift(s.keys);
+        s.drawn = scalpel && movedByPointer && !tilt && !s.wheel && !s.pivot && !dirs.axial && !dirs.roll;
         if (s.rebase) s.askedAt = undefined;
         if (movedByPointer || s.wheel) { s.askedAt ??= s.batchAt; s.batchAt = undefined; }
         s.request = steerTarget(s.rebase ? pose : s.request ?? pose, pose, {dragPx: s.dragPx,
-          tilt: !!s.drag?.tilt || hasShift(s.keys), wheel: s.wheel,
+          tilt, stroke: s.drawn, wheel: s.wheel,
           planar: dirs.planar, axial: dirs.axial, roll: dirs.roll, seconds}, m.basis, m.mmPerPx, s.pivot);
         // In the native world the mark is visual only. The hand chooses the route and roll.
         const line = c.sandbox.native ? null : c.sandbox.incisionLine;
@@ -427,7 +438,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (!pose || !image) return;
     // The previous loop and its display admission have ended. Rebase this
     // independent gesture from the accepted pose without inheriting energy or pivot.
-    s.request = steerTarget(pose, pose, {dragPx: completed.delta, tilt: completed.tilt}, image.basis, image.mmPerPx, null);
+    s.drawn = !completed.tilt && nativeScalpel(s);
+    s.request = steerTarget(pose, pose, {dragPx: completed.delta, tilt: completed.tilt, stroke: s.drawn}, image.basis, image.mmPerPx, null);
     publish(s, now, true, true, completed.at);
     clearRequest(s);
   }
@@ -702,7 +714,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         const pose = accepted(s), image = pose && microscope(endpoint.projection, pose.position);
         if (pose && image && (dx || dy)) {
           s.gesture++;
-          s.request = steerTarget(pose, pose, {dragPx: [dx, dy]}, image.basis, image.mmPerPx, null);
+          s.drawn = nativeScalpel(s);
+          s.request = steerTarget(pose, pose, {dragPx: [dx, dy], stroke: s.drawn}, image.basis, image.mmPerPx, null);
           publish(s, now, true, true, endpoint.sampleAt);
           clearRequest(s);
         }

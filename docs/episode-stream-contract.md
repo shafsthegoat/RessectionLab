@@ -950,6 +950,15 @@ requires a confirmed release after Resume and a subsequent tick.
   with a press may have zero velocity. A goal without `pressN` is unchanged, so every recording made before it replays
   to its digest (`physics/contact.cpp` PRESS, `tests/test_physics_cutting.py` press tests). The desktop sends it while
   **R** is held.
+- `stroke: 1 | 2` on a `steer` or `move` goal (native, O3) draws a tool over or through tissue the way a hand does. While the
+  tool touches, the hand keeps leaning on it along the shaft by what it last pressed with (4 to 8 N; 4 N if it never pressed;
+  lifting forgets it) and moves only across the shaft, so the tool rides up and down with what it rests on. A steer mostly
+  along the shaft is an ordinary press or lift; one that presses while it moves draws firmly (8 N). `2` is for a blade: it moves only in its own
+  plane and turns about its shaft toward the asked direction as it travels (1.5 mm of travel, at most 60 degrees/s, never on
+  the spot). The engine sets the roll, so a `move` goal's own quaternion follows it. The numbers are assumed, not measured on
+  a surgeon's hand. The desktop sends `2` for a native scalpel moved by arrows or an image drag, with the motion slid along
+  the line of sight into the plane across the shaft (`live-manipulation.ts acrossShaft`). A goal without it is unchanged
+  (`physics/contact.cpp` STROKE).
 - `releasePush: 1` on a `steer`, `move` or `withdraw` goal (native) lets a tool leave what it leans on at once. The hand's
   command may stand up to the coupling cap (5 mm at 10 N) beyond a stopped tool. In the goal's first tick the part of
   that offset opposed to the goal's motion is dropped; without it the command first walks back to the tool (350 ms for a

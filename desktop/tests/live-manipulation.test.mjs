@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {Quaternion, Vector3} from 'three';
-import {bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, heldVelocity, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
+import {acrossShaft, bindSteeringInterrupts, completedDragIsCurrent, defaultPivot, heldDirections, heldVelocity, leash, microscopeBasis, millimetresPerPixel, planarEndpointIsCurrent, steerGap, steerIntent, steerLimits, steerTarget, throughPivot} from '../src/live-manipulation.ts';
 import {checkedLiveEndpoint, liveState, LIVE_LOOP_SCHEMA, needsLiveEndpointInspection} from '../src/surgical-live-loop.ts';
 
 // A microscope looking down -S at a focus 160 mm below it, image up = +A, image right = +R.
@@ -197,4 +197,21 @@ test('held native translation is independent of tip drift and respects the speed
   assert.deepEqual(first, velocity([0, 0, -3], 'KeyW'));
   const diagonal = velocity([0, 0, -3], 'KeyW', 'ArrowRight');
   assert(diagonal[0] > 0 && diagonal[2] < 0 && Math.abs(Math.hypot(...diagonal) - 5) < 1e-9);
+});
+
+test('a drawn blade moves across its shaft and looks the same in the image', () => {
+  const basis = microscopeBasis(camera);
+  const pose = {position: [0, 0, 0], quaternion: new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI - .5).toArray()};
+  const shaft = new Vector3(0, 0, 1).applyQuaternion(new Quaternion(...pose.quaternion));
+  const moved = acrossShaft(basis.up.clone(), pose, basis);
+  assert.ok(Math.abs(moved.dot(shaft)) < 1e-9);
+  assert.ok(Math.abs(moved.dot(basis.up) - 1) < 1e-9 && Math.abs(moved.dot(basis.right)) < 1e-9);
+  const held = heldVelocity(pose, basis, {planar: [0, 1], axial: 0, roll: 0, act: false}, true);
+  assert.ok(Math.abs(new Vector3(...held).length() - steerLimits.speedMmPerSecond) < 1e-9 && Math.abs(new Vector3(...held).dot(shaft)) < 1e-9);
+  // A shaft seen from the side has no such motion of the same look: it keeps the image motion.
+  const side = {...pose, quaternion: new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), Math.PI / 2).toArray()};
+  assert.ok(acrossShaft(basis.up.clone(), side, basis).distanceTo(basis.up) < 1e-9);
+  const drag = steerTarget({...pose, quaternion: [0, 0, 0, 1]}, pose, {dragPx: [0, -10], stroke: true}, basis, .1, null);
+  assert.ok(Math.abs(new Vector3(...drag.position).dot(shaft)) < 1e-9);
+  assert.ok(new Quaternion(...drag.quaternion).angleTo(new Quaternion(...pose.quaternion)) < 1e-6);
 });

@@ -1844,13 +1844,16 @@ void Contact::after_hands(World& world, double dt) {
             if (at != h.parameters.end() && at->first == key) at->second = value;
             else h.parameters.emplace(at, key, value);
         };
-        if (kind == GoalKind::Steer && std::fabs(dot(asked, shaft)) > STROKE_AXIAL * norm(asked)) {
+        const Vec3 across = asked - shaft * dot(asked, shaft);
+        // Pressing while drawing: the stroke goes on, drawn firmly.
+        const bool firm = kind == GoalKind::Steer && dot(asked, shaft) > STROKE_AXIAL * norm(asked) && norm(across) > STROKE_AXIAL * norm(asked);
+        if (firm && k.stiffness > 0.) keep("strokeLeanMm", STROKE_FIRM_N / k.stiffness);
+        else if (kind == GoalKind::Steer && std::fabs(dot(asked, shaft)) > STROKE_AXIAL * norm(asked)) {
             // The hand presses or lifts: an ordinary steer. What it leans on now is what the next stroke is drawn with.
             const double newtons = std::clamp(k.stiffness * dot(c.offset, shaft), STROKE_LIGHT_N, STROKE_FIRM_N);
             keep("strokeLeanMm", dot(asked, shaft) > 0. && k.stiffness > 0. ? newtons / k.stiffness : 0.);
             continue;
         }
-        const Vec3 across = asked - shaft * dot(asked, shaft);
         const double left = norm(across), speed = kind == GoalKind::Move ? h.goal->spec.speed : left / dt;
         Vec3 step = left > 0. ? across * (std::min(speed * dt, left) / left) : Vec3{};
         if (law >= 2. && left > 0. && (kind == GoalKind::Steer || left >= STROKE_HEADING_MM)) {
@@ -1862,6 +1865,7 @@ void Contact::after_hands(World& world, double dt) {
             const double turn = std::clamp(off, -STEER_MAX_ANGULAR_DEG_PER_S * M_PI / 180. * dt, STEER_MAX_ANGULAR_DEG_PER_S * M_PI / 180. * dt);
             h.quaternion = unit(qmul({shaft.x * std::sin(.5 * turn), shaft.y * std::sin(.5 * turn), shaft.z * std::sin(.5 * turn), std::cos(.5 * turn)},
                                      unit(h.quaternion)));
+            if (kind == GoalKind::Move) h.goal->spec.pose.quaternion = h.quaternion;   // the stroke turns the blade, not the goal
         }
         if (law >= 2.) {
             const Vec3 flat = rotate(unit(c.actual.quaternion), {0., 1., 0.});
