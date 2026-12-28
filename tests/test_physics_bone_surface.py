@@ -2,8 +2,8 @@
 other opt-in numbers of a scalp incision: the thin blade and the exact balance of an edge's load (``edgeBalanceRevision`` 2).
 
 A label grid shows a sloping skull as steps one voxel high. A blade drawn along it with a firm hand stops dead at the first
-step up; on the smooth surface it goes on and leaves the scalp parted down to the bone. Controls: on a level plate nothing
-changes, and a real ledge three voxels high still stops the blade.
+step up; on the smooth surface it goes on and leaves the scalp parted down to the bone. Controls: on a level plate the
+blade stands as deep, and a real ledge three voxels high still stops the blade.
 """
 from __future__ import annotations
 
@@ -20,18 +20,22 @@ from test_physics_cutting import DOWN, drive, hands, native, params, scalpel_ent
 SHAPE = (40, 14, 22)
 
 
-def slab(height, *, scalp=4, cover=0, thick=99, tools=(), **numbers):
-    """Bone up to ``height(i)`` cells (its uppermost ``thick`` of them), ``cover`` cells of pericranium and ``scalp`` cells of scalp on it; 1 mm cells, x along i."""
+def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., **numbers):
+    """Bone up to ``height(i)`` cells (its uppermost ``thick`` of them), ``cover`` cells of pericranium and ``scalp`` cells of scalp on it; 1 mm cells, x along i.
+    Under thinner bone lies tissue. ``outsideBone`` tells the scalp from it."""
     labels = np.zeros(SHAPE, np.uint16)
     for i in range(2, SHAPE[0] - 2):
         top = int(height(i))
+        labels[i, 2:-2, 1:top] = 4
         labels[i, 2:-2, max(1, top - thick):top] = 2
         labels[i, 2:-2, top:top + cover] = 3
         labels[i, 2:-2, top + cover:top + cover + scalp] = 1
     affine = np.eye(4)
-    regions = [{'id': 1, 'material': 'soft_tissue', **params('scalp', **numbers)}, {'id': 2, 'material': 'bone', **params('bone')}]
+    regions = [{'id': 1, 'material': 'soft_tissue', **params('scalp', **numbers), **({'outsideBone': outsideBone} if outsideBone else {})}, {'id': 2, 'material': 'bone', **params('bone')}]
     if cover:
         regions.append({'id': 3, 'material': 'soft_tissue', 'boneCover': 1., **params('scalp')})
+    if thick < 99:
+        regions.append({'id': 4, 'material': 'soft_tissue', **params('scalp')})
     material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none',
                 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
@@ -47,18 +51,26 @@ def knife(**numbers):
     return entry
 
 
-def stroke(height, *, cover=0, scalp=3, thick=99, seconds=7., reach=26., down=1.5, q=None, **numbers):
-    """The blade pressed to the bone and drawn along +x at 5 mm/s, its command never more than ``down`` mm under it."""
-    scene, labels = slab(height, scalp=scalp, cover=cover, thick=thick, tools=[knife(**numbers)])
-    top = float(height(6)) + cover + scalp
-    world = native.World(scene, hands(right=('scalpel', (6., 7., top + .4), q or scalpel_pose(45))))
-    for n in range(int((1. + seconds) * world.rate_hz)):
-        p = world.contact.hand('right')['position']
-        x = 6. + max(0., n / world.rate_hz - 1.) * 5.
-        drive(world, 'right', (min(x, 6. + reach, p[0] + 4.), 7., p[2] - down))
+UPRIGHT = [1., 0., 0., 0.]      # the shaft straight down, the blade along x
+
+
+def steer(world, velocity, seconds, **parameters):
+    """An arrow or W held: the goal the desktop sends."""
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=velocity, angularDegPerSecond=30., parameters=parameters))
+    for _ in range(int(round(seconds * world.rate_hz))):
         world.tick()
+
+
+def stroke(height, *, cover=0, scalp=3, thick=99, seconds=5.2, outsideBone=0., **numbers):
+    """The blade pressed to the bone and drawn along +x at 5 mm/s, with the stroke law's own lean."""
+    scene, labels = slab(height, scalp=scalp, cover=cover, thick=thick, outsideBone=outsideBone, tools=[knife(**numbers)])
+    top = float(height(6)) + cover + scalp
+    world = native.World(scene, hands(right=('scalpel', (6., 7., top + .4), UPRIGHT)))
+    steer(world, [0., 0., -5.], (scalp + cover + 1.4) / 5. + .6)
+    start = world.contact.hand('right')['position'][0]
+    steer(world, [5., 0., 0.], seconds, stroke=2.)
     p = np.asarray(world.contact.hand('right')['position'])
-    return world, labels, float(p[0] - 6.)
+    return world, labels, float(p[0] - start)
 
 
 def reached(world, labels, i):
@@ -94,12 +106,13 @@ def test_a_blade_on_sloping_bone_goes_on_over_the_voxel_steps(cover):
     assert np.mean(through) >= .9
 
 
-def test_level_bone_is_the_same_with_and_without_the_smooth_surface():
-    a, _, raw = stroke(lambda i: 5)
-    b, _, smooth = stroke(lambda i: 5, boneSurfaceRevision=2)
-    assert abs(raw - smooth) < .1
-    ra, rb = (w.cutting.ledger()['removedByLabel'].get(1, 0) for w in (a, b))
-    assert abs(ra - rb) <= .05 * ra
+def test_on_level_bone_the_smooth_surface_lies_on_top_of_the_cubes():
+    """The blade reaches the same depth on both, and the smooth one takes no bone."""
+    a, _, _ = stroke(lambda i: 5)
+    b, labels, smooth = stroke(lambda i: 5, boneSurfaceRevision=2)
+    za, zb = (float(w.contact.hand('right')['position'][2]) for w in (a, b))
+    assert abs(za - zb) < .15 and smooth > 20.
+    assert all(reached(b, labels, i) for i in range(9, 25)) and b.cutting.ledger()['removedByLabel'].get(2, 0) == 0
 
 
 def test_a_real_ledge_still_stops_the_blade():
@@ -107,13 +120,16 @@ def test_a_real_ledge_still_stops_the_blade():
     assert travel < 14.
 
 
+@pytest.mark.parametrize('thick', [1, 2])
 @pytest.mark.parametrize('height', [slope, lambda i: 7 + round(1.4 * np.sin(i / 3.))], ids=['slope', 'waves'])
-def test_the_inner_face_of_thin_bone_does_not_stop_a_blade_on_its_outer_face(height):
-    """The post behind a face of the smooth surface ends inside the bone, however thin that is."""
-    _, _, thick = stroke(height, boneSurfaceRevision=2)
-    world, _, thin = stroke(height, thick=2, boneSurfaceRevision=2)
-    print(f'thick {thick:.1f} mm, thin {thin:.1f} mm')
-    assert thick > 20. and thin > 20. and world.cutting.ledger()['removedByLabel'].get(2, 0) == 0
+def test_a_blade_slides_on_a_vault_as_thin_as_a_voxel(height, thick):
+    """A surface smoothed from thin bone alone fades out and its inner face comes through: what lies inside counts as solid."""
+    _, _, bare = stroke(height, thick=thick, boneSurfaceRevision=2)
+    world, labels, travel = stroke(height, thick=thick, boneSurfaceRevision=2, outsideBone=1.)
+    print(f'bone alone {bare:.1f} mm, with the inside {travel:.1f} mm')
+    assert bare < 5. and travel > 20. and world.cutting.ledger()['removedByLabel'].get(2, 0) == 0
+    assert np.mean([reached(world, labels, i) for i in range(9, 25)]) >= .9
+    assert not world.cutting.ledger()['removedByLabel'].get(4, 0)
 
 
 def test_a_blade_pays_for_what_its_body_meets_and_nothing_beside_it_is_lost():
@@ -149,8 +165,15 @@ def test_the_edge_search_measures_no_more_than_it_must_with_the_same_result(heig
 def test_the_exact_balance_of_an_edge_takes_what_the_sweeps_take():
     """Same stroke, same tissue, clear of the bone: the converged balance (revision 2) opens the same cut for the same work.
     On bone, whose rows are a hundred times stiffer, the sweeps do not converge and the two part ways."""
-    a, _, first = stroke(lambda i: 5, scalp=10, down=.5, seconds=3.)
-    b, _, second = stroke(lambda i: 5, scalp=10, down=.5, seconds=3., edgeBalanceRevision=2)
+    def leant(**numbers):               # at 45 degrees, its command never more than half a millimetre under it
+        world = native.World(slab(lambda i: 5, scalp=10, tools=[knife(**numbers)])[0], hands(right=('scalpel', (6., 7., 15.4), scalpel_pose(45))))
+        for n in range(int(4. * world.rate_hz)):
+            p = world.contact.hand('right')['position']
+            drive(world, 'right', (min(6. + max(0., n / world.rate_hz - 1.) * 5., 32., p[0] + 4.), 7., p[2] - .5))
+            world.tick()
+        return world, world.contact.hand('right')['position'][0] - 6.
+    a, first = leant()
+    b, second = leant(edgeBalanceRevision=2)
     assert a.cutting.hand('right')['areaTotalMm2'] > 5.
     assert abs(first - second) < .5
     wa, wb = a.cutting.hand('right'), b.cutting.hand('right')

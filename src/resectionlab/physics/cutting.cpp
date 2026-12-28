@@ -1264,7 +1264,11 @@ void Cutting::sharp_edges(World& world, int slot) {
         f0 = drive(T);
         std::vector<G3> a(rows.size()), g(rows.size());
         for (std::size_t j = 0; j < rows.size(); ++j) {
-            g[j] = generalized(P, T.position, rows[j].x, rows[j].n);
+            // An edge on the smooth skull is opposed by the skull's own slope, not by the direction it looks in: along the bone
+            // it goes free, and only what goes into the bone costs bone.
+            Vec3 into = rows[j].n, outward;
+            if (smooth && smooth->hard(rows[j].label) && smooth->height(grid, rows[j].x + .5 * hs * rows[j].n, &outward)) into = -1. * outward;
+            g[j] = generalized(P, T.position, rows[j].x, into);
             for (int q = 0; q < 3; ++q) a[j][q] = rows[j].cost * rows[j].length * g[j][q];
             if (!rows[j].wall) {
                 engaged += rows[j].length;

@@ -303,7 +303,7 @@ STAY_DEVICES = {
         'stayStiffnessN': (63.8, 'unverified-secondary: pull of a scalp retraction hook on 200 mm of elastic tubing, 63.8 N per '
                                  'unit strain (Quintana et al. 2025, J Neurol Surg B 86 S01, doi:10.1055/s-0045-1803346, as '
                                  'quoted by a search summary; the unit of strain is our reading)'),
-        'stayPullN': (8., ASSUMED + ': inside the 6 to 13 N that the same line gives at 10 to 20 % stretch'),
+        'stayPullN': (12., ASSUMED + ': inside the 6 to 13 N that the same line gives at 10 to 20 % stretch'),
         'stayStrengthN': (40., ASSUMED + ': elastic tubing does not break in use'),
         'stayBiteRadiusMm': (3., ASSUMED + ': the tissue a scalp hook gathers'),
         'stayMassKg': (.002, ASSUMED + ': a small steel hook'),
