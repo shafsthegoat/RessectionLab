@@ -748,6 +748,65 @@ def test_publication_of_deformation_and_pial_rows():
     assert list(fields['sourcePialBoundaryV1']['deleted']) == [3, 10] and len(fields['sourcePialBoundaryV1']['keys']) == 0
 
 
+def _drawn(fields, region, points):
+    """The displacement (mm) that a reader of ``softPiecesV1`` and ``softNodesV1`` finds at rest points inside a retained sample (voxels)."""
+    pieces = dict(zip(fields['softPiecesV1']['keys'].tolist(), np.asarray(fields['softPiecesV1']['rows'], np.uint32).reshape(-1, 25)))
+    nodes = dict(zip(fields['softNodesV1']['keys'].tolist(), np.asarray(fields['softNodesV1']['rows'], np.uint32).reshape(-1, 3).view(np.float32)))
+    out = []
+    for p in points:
+        sample = np.floor((np.asarray(p) + .5) * 4).astype(int)
+        e, at = sample // 8, sample % 8
+        bit = int((at[0] * 8 + at[1]) * 8 + at[2])
+        mine = [row for key, row in pieces.items() if key >> 24 == region and int(row[0]) == e[0] | e[1] << 10 | e[2] << 20
+                and int(row[9 + bit // 32]) >> bit % 32 & 1]
+        assert len(mine) == 1, 'a retained sample belongs to one piece'
+        t = (np.asarray(p) + .5) / 2 - e
+        weight = [np.prod([t[a] if c >> 2 - a & 1 else 1 - t[a] for a in range(3)]) for c in range(8)]
+        out.append(sum(w * nodes.get(int(n), np.zeros(3)) for w, n in zip(weight, mine[0][1:9])))
+    return np.array(out)
+
+
+def test_a_region_that_declares_it_publishes_its_pieces_and_nodes_and_both_lips_of_a_cut_are_read_apart():
+    shape, affine = (16, 16, 16), np.eye(4)
+    affine[:3, 3] = -3.5
+    labels = np.zeros(shape, np.uint16)
+    labels[4:12, 4:12, 4:12] = 1
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none'}
+    region = {'name': 'brain', 'labels': [1], 'youngPa': [E_GREY], 'poissonRatio': .495, 'cellsPerElement': 2}
+    digests = []
+    for declared in (False, True):
+        world = native.World(native.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], material,
+                                          {'regions': [{**region, **({'drawnElements': True} if declared else {})}]}))
+        soft, pub, held = world.soft, native.Publication(), {}
+        declare_all(soft, (8, 8, 8))
+        soft.set_dirichlet('brain', 1, *face_box((8, 8, 8), 2, 0), (0., 0., 0.))
+        # an incision one sample wide, half way through one row of elements, down to 2 mm above the floor
+        world.grid.clear_solid({'kind': 'box', 'centre': [4.875, 4., 6.], 'half': [.13, 9., 4.], 'axes': EYE}, None)
+        soft.set_hold('brain', 2, (6.5, 4., 7.), (7.5, 4., 7.), .05)
+        for step in range(4):
+            tick(world)
+            world.publish(pub, step, step == 0)
+            for d in pub.take():
+                if d['name'] not in ('softNodesV1', 'softPiecesV1'):
+                    continue
+                rows = {} if d['full'] else dict(zip(held[d['name']]['keys'].tolist(), held[d['name']]['rows']))
+                rows.update(zip(d['keys'].tolist(), np.asarray(d['rows'], np.uint32).reshape(-1, d['width'])))
+                for key in d['deleted'].tolist():
+                    rows.pop(key)
+                keys = np.array(sorted(rows), int)
+                held[d['name']] = {'keys': keys, 'rows': np.array([rows[k] for k in keys], np.uint32)}
+        digests.append(world.digest())
+        if not declared:
+            assert not held, 'a region that does not ask for it publishes no such field'
+            continue
+        # voxels; the kerf is the sample from 8.25 to 8.5
+        points = np.array([[8.1, y, z] for y in (4.2, 7.6, 11.1) for z in (8.1, 11.4)] + [[8.6, y, z] for y in (4.2, 7.6, 11.1) for z in (8.1, 11.4)])
+        drawn, engine = _drawn(held, 0, points), soft.displacement_at('brain', points - 3.5)
+        assert np.allclose(drawn, engine, rtol=0, atol=1e-6)
+        assert (drawn[6:, 0] - drawn[:6, 0]).min() > .02, 'the lips stand apart as far as the world has them'
+    assert digests[0] == digests[1], 'what is published for the drawing is not state'
+
+
 def test_soft_publication_reference_on_shared_pia_and_skipped_samples(monkeypatch):
     labels = np.zeros((16, 16, 16), np.uint16)
     labels[4:8, 4:12, 4:12] = 1

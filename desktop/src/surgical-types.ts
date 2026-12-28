@@ -111,7 +111,8 @@ export interface SurgicalView {nativeWorldV1?:{schema:string;bodySoftRevision?:n
   leftInstruments?:import('./surgical-state-stream').LeftInstrument[];
   fluidSpeciesV1?:import('./surgical-episode').NativeRows;woundsV1?:import('./surgical-episode').NativeRows;
   coagulationV1?:import('./surgical-episode').NativeRows;rigidBodies?:import('./surgical-episode').NativeRows;
-  releasedInstrumentsV1?:import('./surgical-episode').NativeRows;staysV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;
+  releasedInstrumentsV1?:import('./surgical-episode').NativeRows;staysV1?:import('./surgical-episode').NativeRows;
+  softNodesV1?:import('./surgical-episode').NativeRows;softPiecesV1?:import('./surgical-episode').NativeRows;injuryV1?:import('./surgical-episode').NativeRows;
   detachedCells?:import('./surgical-episode').NativeRows;bodyCellsV1?:import('./surgical-episode').NativeRows;
   crumbsV1?:import('./surgical-episode').NativeRows;looseLedgerV1?:import('./surgical-episode').NativeRows;startIslandsV1?:import('./surgical-episode').NativeRows;
   temperatureV1?:import('./surgical-episode').NativeRows;

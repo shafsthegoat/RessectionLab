@@ -882,7 +882,7 @@ def layer_regions(engine, brain=()):
                     'cellsPerElement': int(table['cellsPerElement'][0]),
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
-                    **({'heldViscositySeconds': table['heldViscositySeconds'][0]} if 'heldViscositySeconds' in table else {}),
+                    **({'heldViscositySeconds': table['heldViscositySeconds'][0], 'drawnElements': True} if 'heldViscositySeconds' in table else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
         if peel not in ('1', '2'):

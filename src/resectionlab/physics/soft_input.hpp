@@ -40,6 +40,7 @@ struct SoftRegionInput {
     double contusionDoseStrainSeconds = .05;
     double heldViscositySeconds = 0.;   // shear viscosity over shear modulus while something holds the layer off its place; 0: none
     double tensileTearStrain = .34;
+    bool drawnElements = false;         // publish the region's pieces and node displacements for the drawing; not state, not in the digest
     // Buoyancy (phase 3): the density of the fluid the region is immersed in at the start (kg/m^3; 0: in air). While
     // the region is submerged its body force is (rho - rho_fluid) V g; its inertia is always rho V.
     double immersionDensityKgPerM3 = 0.;

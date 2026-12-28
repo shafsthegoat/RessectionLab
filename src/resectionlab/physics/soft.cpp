@@ -257,6 +257,9 @@ struct Soft::Impl {
         std::vector<std::array<std::uint32_t, 4>> pubPialRows;
         std::vector<std::int64_t> pubDefKeys;
         std::vector<std::array<double, 3>> pubDefRows;
+        std::vector<std::int64_t> pubNodeKeys, pubPieceKeys;
+        std::vector<std::array<std::uint32_t, 3>> pubNodeRows;
+        std::vector<std::array<std::uint32_t, 25>> pubPieceRows;
         RegionReport report;
         ContactTrace trace;
         std::int64_t added = 0, removed = 0, dropped = 0;

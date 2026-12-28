@@ -550,7 +550,7 @@ def _native_world_display(engine, scene):
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
                                                     stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS,
                                                     stream.BODY_CELLS, stream.CRUMBS, stream.LOOSE_LEDGER,
-                                                    stream.START_ISLANDS, stream.STAYS)]}
+                                                    stream.START_ISLANDS, stream.STAYS, stream.SOFT_NODES, stream.SOFT_PIECES)]}
 
 
 def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest, admission):

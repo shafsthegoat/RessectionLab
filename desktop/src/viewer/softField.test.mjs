@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as THREE from 'three';
+import {NativeDeformation, nativePose, poseNativeGeometry} from './nativeWorld.ts';
+import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
+
+const REGION = SOFT_REGION.scalp, KEY = REGION << 24, IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+const make = array => new THREE.BufferAttribute(array, 3);
+/** One element at the lattice's origin (cells 0 and 1 of each axis): `has(i, j, k)` keeps a quarter-millimetre sample. */
+const piece = (slot, nodes, has, place = 0) => {
+  const row = new Uint32Array(25);
+  row[0] = place;
+  nodes.forEach((n, c) => { row[1 + c] = KEY | n; });
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) for (let k = 0; k < 8; k++) if (has(i, j, k)) {
+    const at = (i * 8 + j) * 8 + k;
+    row[9 + (at >> 5)] |= 1 << (at & 31);
+  }
+  return [KEY | slot, row];
+};
+const pieces = list => ({keys: Int32Array.from(list, p => p[0]), rows: Uint32Array.from(list.flatMap(p => [...p[1]])), width: 25});
+const nodes = moves => { const all = Object.entries(moves).sort((a, b) => a[0] - b[0]);
+  return {keys: Int32Array.from(all, m => KEY | m[0]), rows: new Uint32Array(Float32Array.from(all.flatMap(m => m[1])).buffer), width: 3}; };
+const LEFT = [0, 1, 2, 3, 4, 5, 6, 7], RIGHT = LEFT.map(n => n + 8);
+const every = (list, move) => Object.fromEntries(list.map(n => [n, move]));
+const sheet = points => {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(points.flat()), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(Float32Array.from(points.flatMap(() => [0, 0, 1])), 3));
+  return g;
+};
+const near = (a, b, tolerance = 1e-5) => a.forEach((v, i) => assert.ok(Math.abs(v - b[i]) < tolerance, `${a} is not ${b}`));
+const vertex = (g, i, name = 'position') => [...g.getAttribute(name).array.slice(3 * i, 3 * i + 3)];
+
+// A slit one sample wide through the middle of an element; the surface stands a little above the tissue.
+const slit = [piece(0, LEFT, i => i < 4), piece(1, RIGHT, i => i > 4)];
+const lips = [[.4, .5, 1.6], [.8, .5, 1.6]];     // 0.1 mm to the left of the slit and 0.05 mm to its right
+
+test('each lip of a cut follows its own piece, where one displacement a cell joins them', () => {
+  const field = new SoftField(), g = sheet(lips);
+  field.update(pieces(slit), nodes(every(LEFT, [-1, 0, .5])), IDENTITY);
+  assert.equal(poseSoftGeometry(g, field, REGION, make), 1);
+  near(vertex(g, 0), [-.6, .5, 2.1]);
+  near(vertex(g, 1), lips[1]);
+  // the same motion a cell at a time: the cell at 0 went with the left piece and the cell at 1 stayed
+  const cells = Object.fromEntries([0, 1].flatMap(j => [0, 1].map(k => [9 * 0 + 3 * j + k, [-1, 0, .5]]))), old = sheet(lips);
+  poseNativeGeometry(old, nativePose([3, 3, 3], [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]], new NativeDeformation(cells, [3, 3, 3])), make, cell => cell % 3 < 2);
+  assert.ok(vertex(old, 1)[0] < lips[1][0] - .1 && vertex(old, 0)[0] > -.4, 'the lips were drawn into the slit');
+});
+
+test('a point goes back to its place with its tissue, and to another piece when the tissue under it is parted', () => {
+  const field = new SoftField(), g = sheet(lips), whole = [piece(0, LEFT, () => true)];
+  field.update(pieces(whole), nodes(every(LEFT, [0, 0, 1])), IDENTITY);
+  assert.equal(poseSoftGeometry(g, field, REGION, make), 2);
+  near(vertex(g, 1), [.8, .5, 2.6]);
+  field.update(pieces(slit), nodes(every(LEFT, [0, 0, 1])), IDENTITY);
+  assert.equal(poseSoftGeometry(g, field, REGION, make), 1);
+  near(vertex(g, 0), [.4, .5, 2.6]);
+  near(vertex(g, 1), lips[1]);
+  field.update(pieces(slit), nodes({}), IDENTITY);
+  assert.equal(poseSoftGeometry(g, field, REGION, make), 0);
+  near(vertex(g, 0), lips[0]);
+  // tissue that is gone leaves the point where it was drawn at first
+  field.update(pieces([]), undefined, IDENTITY);
+  assert.equal(poseSoftGeometry(g, field, REGION, make), 0);
+});
+
+test('the light on a turned flap turns with it, evenly over the elements', () => {
+  // two elements in a row along x; the nodes of both turn by 60 degrees about y
+  const angle = Math.PI / 3, second = [4, 5, 6, 7, 8, 9, 10, 11];
+  const at = n => [2 * (n >> 2) - .5, 2 * ((n >> 1) & 1) - .5, 2 * (n & 1) - .5];
+  const turn = ([x, , z]) => [x * Math.cos(angle) + z * Math.sin(angle) - x, 0, -x * Math.sin(angle) + z * Math.cos(angle) - z];
+  const field = new SoftField(), g = sheet([[.2, .5, 1.5], [1.49, .5, 1.5], [1.51, .5, 1.5], [3, .5, 1.5]]);
+  field.update(pieces([piece(0, LEFT, () => true), piece(1, second, () => true, 1)]),
+    nodes(Object.fromEntries([...Array(12).keys()].map(n => [n, turn(at(n))]))), IDENTITY);
+  assert.equal(poseSoftGeometry(g, field, REGION, make), 4);
+  for (let i = 0; i < 4; i++) near(vertex(g, i, 'normal'), [Math.sin(angle), 0, Math.cos(angle)]);
+});
+
+test('a point that stands off the tissue takes the nearest retained sample, and none beyond two millimetres', () => {
+  const field = new SoftField();
+  field.update(pieces([piece(3, LEFT, (i, j, k) => k < 2)]), undefined, IDENTITY);
+  assert.equal(field.bind(REGION, .5, .5, 1), 3);
+  assert.equal(field.bind(REGION, .5, .5, 2.4), -1);
+  assert.equal(field.bind(SOFT_REGION.dura, .5, .5, 0), -1);
+});

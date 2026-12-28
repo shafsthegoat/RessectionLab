@@ -483,7 +483,7 @@ export class NativeDeformation {
  * it clips, so a patch built from a posed sheet inherits its rest coordinates by the same face and barycentric weights. */
 export const REST_POSITION='nativeRestVoxel',REST_NORMAL='nativeRestNormal';
 type M3=number[];   // row-major 3x3
-function inv3(m:M3):M3{return inv3Into(m,new Array(9));}
+export function inv3(m:M3):M3{return inv3Into(m,new Array(9));}
 function inv3Into(m:M3,out:M3):M3{
   const a=m[0],b=m[1],c=m[2],d=m[3],e=m[4],f=m[5],g=m[6],h=m[7],i=m[8],A=e*i-f*h,B=-(d*i-f*g),C=d*h-e*g,det=a*A+b*B+c*C;
   out[0]=A/det;out[1]=-(b*i-c*h)/det;out[2]=(b*f-c*e)/det;out[3]=B/det;out[4]=(a*i-c*g)/det;out[5]=-(a*f-c*d)/det;
@@ -644,21 +644,26 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
     for(const key of next)prior.add(key);
     for(const key of prior)visitKey(key);
   }
-  if(hi>lo){
-    // Include pending writes on an invisible sheet until Three uploads it.
-    for(const attr of [position,normal]){
-      if(!attr)continue;
-      if('addUpdateRange' in attr){
-        for(const r of attr.updateRanges){lo=Math.min(lo,r.start);hi=Math.max(hi,r.start+r.count);}
-        attr.clearUpdateRanges();
-        attr.addUpdateRange(lo,hi-lo);
-      }
-      attr.needsUpdate=true;
-    }
-    geometry.computeBoundingSphere();
-  }
+  if(hi>lo)markWritten(geometry,[position,normal],lo,hi);
   return moved;
 }
+/** Upload the written range of a posed geometry's attributes. */
+export function markWritten(geometry:import('three').BufferGeometry,
+  attributes:readonly (import('three').BufferAttribute|import('three').InterleavedBufferAttribute|undefined)[],lo:number,hi:number){
+  // Include pending writes on an invisible sheet until Three uploads it.
+  for(const attr of attributes){
+    if(!attr)continue;
+    if('addUpdateRange' in attr){
+      for(const r of attr.updateRanges){lo=Math.min(lo,r.start);hi=Math.max(hi,r.start+r.count);}
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(lo,hi-lo);
+    }
+    (attr as import('three').BufferAttribute).needsUpdate=true;
+  }
+  geometry.computeBoundingSphere();
+}
+/** Another law poses this geometry from now on (`softField.ts`). */
+export function forgetNativePose(geometry:import('three').BufferGeometry){sheetIndices.delete(geometry);}
 
 /** Display only. The native temperature row holds °C, accumulated degree-seconds above 37 °C and time at
  * or above 47 °C. Do not turn long, mild warming into char. Ω is independently published by the fluid family. */

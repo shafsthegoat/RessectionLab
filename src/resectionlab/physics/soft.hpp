@@ -192,7 +192,11 @@
 // PUBLICATION. ``sourcePialBoundaryV1`` keyed by vertex (U32 rows of 4: vertex id, then the f32 bits of the current
 // voxel position) for registered pial vertices embedded in active pieces whose position changed; ``deformation``
 // keyed by source cell (F64 rows of 3: the RAS displacement of the cell centre) for cells whose displacement changed.
-// A key whose value returns to rest is erased.
+// A key whose value returns to rest is erased. A region that declares ``drawnElements`` (two cells per element) also
+// publishes its own field, so that what is drawn beside a cut follows the tissue it belongs to: ``softPiecesV1`` (U32
+// rows of 25: the element's lattice place, ten bits an axis; its eight node slots; its 512 retained samples) and
+// ``softNodesV1`` (U32 rows of 3: the f32 bits of the RAS displacement of a node that is off its place). Their keys are
+// the stable slots with the region's index above bit 24.
 #pragma once
 
 #include <array>
@@ -214,6 +218,8 @@ namespace resectionlab::physics {
 
 constexpr const char* FIELD_PIAL = "sourcePialBoundaryV1";
 constexpr const char* FIELD_DEFORMATION = "deformation";
+constexpr const char* FIELD_SOFT_NODES = "softNodesV1";
+constexpr const char* FIELD_SOFT_PIECES = "softPiecesV1";
 
 struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact

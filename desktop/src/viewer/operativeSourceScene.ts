@@ -42,10 +42,11 @@ import {OPENING_PIA_DEPTH, SDF_CLAMP} from './removalFieldWall.ts';
 import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWallGeometry.ts';
 import {type CoreResult, type FieldCoreInit} from './fieldWallCore.ts';
 import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
+import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
-import {absentCells, movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, NativeDeformation, DeformationIndex, nativePose, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose} from './nativeWorld.ts';
+import {absentCells, movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, NativeDeformation, DeformationIndex, inv3, nativePose, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose} from './nativeWorld.ts';
 import {FreeBodies, type FreeBody} from './freeBodies.ts';
 import type {BodyKind, BodySource} from './freeBodySurface.ts';
 import {maskedCells} from '../surgical-episode.ts';
@@ -996,6 +997,7 @@ export class OperativeSourceScene {
    * in each geometry's `nativeRestVoxel` attribute, which the band worker reads. No authored hinge or seam is read. */
   private nativePoseView?: SurgicalView;
   private nativePoseKey: unknown[] = [];
+  private softField?: SoftField;
   nativePoseStats = {posedVertices: 0, deformedCells: 0, poseMs: 0};
   private poseNativeHead(view?: SurgicalView) {
     view ??= this.nativePoseView;
@@ -1003,20 +1005,24 @@ export class OperativeSourceScene {
     this.nativePoseView = view;
     const sheets = (['skin', 'skullOuter', 'skullInner', 'dura'] as const).map(name => this.headPiece(name)?.mesh).filter((m): m is THREE.Mesh => !!m);
     const meshes = [...sheets, ...this.headPatches.map(p => p.patch), ...[...this.headWalls.values()].map(w => w.piece.mesh)];
-    const absent = absentCells(view), key = [view.deformation, absent, this.owner, view.scene.regions, ...meshes.map(m => m.geometry)];
+    const absent = absentCells(view), key = [view.deformation, view.softNodesV1, view.softPiecesV1, absent, this.owner, view.scene.regions, ...meshes.map(m => m.geometry)];
     if (key.length === this.nativePoseKey.length && key.every((k, i) => k === this.nativePoseKey[i])) return;
     this.nativePoseKey = key;
     const started = performance.now();
     const kinds = new Map<number, string | undefined>(view.scene.regions.map(r => [r.id, headKind(r)]));
     const removed = this.admitted?.removed === absent ? this.removedSourceCells : new Set(absent);
     const owner = this.owner;
+    // The scalp follows the pieces the world solved, when it sends them (`softField.ts`).
+    const soft = view.softPiecesV1 && !useReference('native-cell-pose') ? this.softField ??= new SoftField() : undefined;
+    const [ax, ay, az] = this.affine;
+    if (soft) soft.update(view.softPiecesV1!, view.softNodesV1, inv3([ax[0], ax[1], ax[2], ay[0], ay[1], ay[2], az[0], az[1], az[2]]));
     // Cortex displacements cannot contribute to the scalp or dura stencil. Cells at rest still count
     // in its denominator through the tissue predicate below.
     // R1: a persistent row index and tissue rules memoised per topology (`native-head-pose-maps`: the maps of A12).
     const dense = !useReference('native-head-pose-maps');
     const deformation = new NativeDeformation(view.deformation, this.shape, cell => {
       const kind = owner && kinds.get(owner[cell]);
-      return !!kind && kind !== 'bone' && !removed.has(cell);
+      return !!kind && kind !== 'bone' && !(soft && kind === 'scalp') && !removed.has(cell);
     }, dense ? this.headDeformationIndex ??= new DeformationIndex() : undefined);
     const trace = {episodeId:view.episodeDisplay?.episodeId,revision:view.episodeDisplay?.revision};
     measureEpisodeField('native-deformation', started, {...trace,rows:deformation.cells.size});
@@ -1037,7 +1043,9 @@ export class OperativeSourceScene {
     for (const mesh of meshes) {
       const kind = meshKind.get(mesh);
       if (!rules.has(kind)) rules.set(kind, tissue(kind));
-      const n = poseNativeGeometry(mesh.geometry, pose, array => new THREE.BufferAttribute(array, 3), rules.get(kind));
+      const make = (array: Float32Array) => new THREE.BufferAttribute(array, 3);
+      const n = soft && kind === 'scalp' ? poseSoftGeometry(mesh.geometry, soft, SOFT_REGION.scalp, make)
+        : poseNativeGeometry(mesh.geometry, pose, make, rules.get(kind));
       moved += n;
       if (n) mesh.frustumCulled = false;
       const facing = mesh.geometry.userData.facing as Int32Array | undefined, gap = mesh.geometry.getAttribute('cutGap');
