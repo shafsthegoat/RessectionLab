@@ -113,6 +113,9 @@ false creases of a displacement averaged over whole cells are gone. In a cut wal
 underside a triangle whose corners have come apart is left out. [`scalpBed.ts`](../scalpBed.ts) adds, once the
 scalp is cut, what a raised flap shows: its underside, and the pericranium that stays on the bone until its cells are gone.
 Both are the drawn skull carried out to the border between the labels, so they need a skull registered to the world's bone.
+Their shape is worked out once, for the whole head, before the first cut; the tissue that comes under the solver and the membrane that is lost change
+only which triangles are drawn. A piece is known by its place and its samples, not by the world's number for it, so vertices are bound anew only where
+pieces changed. `native-soft-bind` restores the search that asked every piece for every sample.
 `native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
 
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement

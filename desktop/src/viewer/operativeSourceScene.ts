@@ -1011,19 +1011,22 @@ export class OperativeSourceScene {
   /** The underside of the scalp and the membrane it leaves on the bone (`scalpBed.ts`), once the scalp is cut. */
   private updateScalpBed(view: SurgicalView, soft: SoftField | undefined, owner: Uint16Array | undefined, absent: Iterable<number>) {
     const skull = this.headPiece('skullOuter')?.mesh, layer = this.bodies.get('scalp')?.intact[0]?.layer;
-    const cut = !!soft && !!owner && !!skull && !!layer && [...this.headWalls.values()].some(w => w.kind === 'scalp');
-    if (!cut) { this.scalpBed?.clear(); return; }
+    if (!soft || !owner || !skull || !layer) { this.scalpBed?.clear(); return; }
     const {labels} = this.pericranium;
     if (!this.scalpBed) {
       this.scalpBed = new ScalpBed();
       for (const mesh of [this.scalpBed.under, this.scalpBed.bed]) { placeInSourceFrame(mesh, this.affine); this.group.add(mesh); }
     }
     const gone = new Set<number>();
-    for (const cell of absent) if (labels.has(owner![cell])) gone.add(cell);
+    for (const cell of absent) if (labels.has(owner[cell])) gone.add(cell);
     const kinds = new Map(view.scene.regions.map(r => [r.id, headKind(r)]));
-    this.scalpBed.update({skull: skull!.geometry, shape: this.shape, mm: this.voxelMm(), key: gone.size,
-      bed: cell => labels.has(owner![cell]), absent: cell => gone.has(cell),
-      scalp: cell => kinds.get(owner![cell]) === 'scalp' && !labels.has(owner![cell])}, soft!, SOFT_REGION.scalp);
+    const source = {skull: skull.geometry, shape: this.shape, mm: this.voxelMm(), key: gone.size, rules: owner,
+      bed: (cell: number) => labels.has(owner[cell]), absent: (cell: number) => gone.has(cell),
+      scalp: (cell: number) => kinds.get(owner[cell]) === 'scalp' && !labels.has(owner[cell])};
+    // The sheets are worked out while nothing is cut yet, so that the first cut does not wait for them.
+    this.scalpBed.prepare(source, soft, SOFT_REGION.scalp);
+    if (![...this.headWalls.values()].some(w => w.kind === 'scalp')) { this.scalpBed.clear(); return; }
+    this.scalpBed.update(source, soft, SOFT_REGION.scalp);
     for (const mesh of [this.scalpBed.under, this.scalpBed.bed]) mesh.visible = !!this.visibility(layer!);
   }
   /** How far each cut stands open along its walls, wherever a wall or one it faces has moved or changed. */

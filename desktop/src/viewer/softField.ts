@@ -6,6 +6,7 @@
  * contact families find it. One displacement per millimetre cell (`deformation`), averaged between cells, joined the lips. */
 import type {NativeRows} from '../surgical-episode.ts';
 import type {BufferAttribute, BufferGeometry} from 'three';
+import {useReference} from './referencePaths.ts';
 import {REST_NORMAL, REST_POSITION, forgetNativePose, markWritten} from './nativeWorld.ts';
 
 /** Index of each drawn tissue's region in the world (bits above 24 of every key). */
@@ -26,6 +27,17 @@ const offsets = (() => {
   return Float64Array.from(all.flat());
 })();
 
+/** Where the steps of a squared length or more begin. */
+const firstAt = (() => {
+  const out = new Int32Array(REACH * REACH + 1);
+  for (let q = 0, o = 0; q <= REACH * REACH; q++) {
+    while (o < offsets.length && Math.round(offsets[o] ** 2) < q) o += 4;
+    out[q] = o;
+  }
+  return out;
+})();
+interface Holders {slots: Int32Array; box: number[]}
+
 export class SoftField {
   /** Counts changes of the pieces, for the bindings of a geometry. */
   version = 0;
@@ -40,7 +52,9 @@ export class SoftField {
   private pieces?: NativeRows;
   private nodes?: NativeRows;
   private elements = new Map<number, number[]>();
-  private readonly pieceBase = [0, 0, 0, 0, 0];
+  /** Per piece row, the number it keeps for as long as it has the same samples; `rowOf` goes back. */
+  private ids = new Int32Array(0);
+  private nextId = 0;
   private readonly nodeBase = [0, 0, 0, 0, 0];
   private rowOf = new Int32Array(0);
   /** Per piece row, its nodes in the arrays below. */
@@ -60,45 +74,48 @@ export class SoftField {
     return true;
   }
   private topology(next: NativeRows) {
-    const last = this.pieces, changed = new Set<number>(), count = next.keys.length;
+    const last = this.pieces, lastElements = this.elements, lastIds = this.ids, changed = new Set<number>(), count = next.keys.length;
     const name = (rows: NativeRows, i: number) => (rows.keys[i] >>> 24) * PLACES + (rows.rows[WORDS * i] as number);
-    let i = 0, j = 0;
-    const held = last?.keys.length ?? 0;
-    while (last && (i < held || j < count)) {
-      const a = i < held ? last.keys[i] : Infinity, b = j < count ? next.keys[j] : Infinity;
-      if (a === b) {
-        for (let k = 0; k < WORDS; k++) if (last.rows[WORDS * i + k] !== next.rows[WORDS * j + k]) {
-          changed.add(name(last, i)).add(name(next, j));
-          break;
-        }
-        i++; j++;
-      } else if (a < b) changed.add(name(last, i++));
-      else changed.add(name(next, j++));
-    }
     this.pieces = next;
+    this.elements = new Map();
+    this.ids = new Int32Array(count);
+    for (let r = 0; r < count; r++) {
+      const place = name(next, r), list = this.elements.get(place);
+      if (list) list.push(r); else this.elements.set(place, [r]);
+    }
+    // A piece is known by its place and its samples: the world may number it anew whenever tissue beside it is taken in.
+    const alike = (p: number, q: number) => {
+      for (let k = 9; k < WORDS; k++) if (last!.rows[WORDS * p + k] !== next.rows[WORDS * q + k]) return false;
+      return true;
+    };
+    for (const [place, list] of this.elements) {
+      const before = lastElements.get(place) ?? [], same = before.length === list.length && list.every((q, i) => alike(before[i], q)), free = new Set(before);
+      list.forEach((q, i) => {
+        const p = same ? before[i] : before.find(p => free.has(p) && alike(p, q));
+        if (p !== undefined) free.delete(p);
+        this.ids[q] = p === undefined ? this.nextId++ : lastIds[p];
+      });
+      if (!same) changed.add(place);
+    }
+    for (const place of lastElements.keys()) if (!this.elements.has(place)) changed.add(place);
     this.version++;
     this.changes.set(this.version, last ? changed : null);
     this.changes.delete(this.version - 64);
-    this.elements = new Map();
-    const slots = [0, 0, 0, 0], ends = [0, 0, 0, 0];
+    if (last) for (const place of changed) this.holders.delete(place); else this.holders.clear();
+    const ends = [0, 0, 0, 0];
     for (let r = 0; r < count; r++) {
-      const region = next.keys[r] >>> 24, place = name(next, r), list = this.elements.get(place);
-      if (list) list.push(r); else this.elements.set(place, [r]);
-      slots[region] = Math.max(slots[region], (next.keys[r] & SLOT) + 1);
+      const region = next.keys[r] >>> 24;
       for (let c = 1; c <= 8; c++) ends[region] = Math.max(ends[region], (next.rows[WORDS * r + c] & SLOT) + 1);
     }
-    for (let r = 0; r < 4; r++) {
-      this.pieceBase[r + 1] = this.pieceBase[r] + slots[r];
-      this.nodeBase[r + 1] = this.nodeBase[r] + ends[r];
-    }
-    this.rowOf = new Int32Array(this.pieceBase[4]).fill(-1);
+    for (let r = 0; r < 4; r++) this.nodeBase[r + 1] = this.nodeBase[r] + ends[r];
+    this.rowOf = new Int32Array(this.nextId).fill(-1);
     this.corner = new Int32Array(8 * count);
     this.moving = new Uint8Array(count);
     const n = this.nodeBase[4];
     this.u = new Float64Array(3 * n); this.grad = new Float64Array(9 * n); this.share = new Float64Array(n);
     for (let r = 0; r < count; r++) {
       const region = next.keys[r] >>> 24;
-      this.rowOf[this.pieceBase[region] + (next.keys[r] & SLOT)] = r;
+      this.rowOf[this.ids[r]] = r;
       for (let c = 0; c < 8; c++) {
         const node = this.nodeBase[region] + (next.rows[WORDS * r + 1 + c] & SLOT);
         this.corner[8 * r + c] = node;
@@ -141,6 +158,7 @@ export class SoftField {
   }
   /** Every element that holds a piece, as `region * 2^30 + place`. */
   places() { return this.elements.keys(); }
+  holds(place: number) { return this.elements.has(place); }
   /** The elements changed since `version`, or null when all must be looked at. */
   changedSince(version: number) {
     const all = new Set<number>();
@@ -151,8 +169,71 @@ export class SoftField {
     }
     return all;
   }
-  /** The stable slot of the piece whose retained sample is nearest to the rest point (cells), or -1. */
+  private readonly bySample = useReference('native-soft-bind');
+  /** The piece (its number + 1, or 0) that holds each sample of an element, and the box of the samples held, for the elements asked about since they last changed. */
+  private readonly holders = new Map<number, Holders | null>();
+  /** The holders of an element and those beside it: the points of one element are looked up together. */
+  private readonly beside: (Holders | null)[] = new Array(27).fill(null);
+  private besideOf = '';
+  private besideAny = false;
+  private holdersOf(place: number) {
+    const was = this.holders.get(place);
+    if (was !== undefined) return was;
+    const list = this.elements.get(place), {rows} = this.pieces!, slots = new Int32Array(SAMPLES ** 3), box = [SAMPLES, SAMPLES, SAMPLES, -1, -1, -1];
+    for (const row of list ?? []) for (let at = 0; at < slots.length; at++) if (!slots[at] && ((rows[WORDS * row + 9 + (at >> 5)] >>> (at & 31)) & 1)) {
+      slots[at] = this.ids[row] + 1;
+      [at >> 6, at >> 3 & 7, at & 7].forEach((p, r) => { box[r] = Math.min(box[r], p); box[r + 3] = Math.max(box[r + 3], p); });
+    }
+    const held = box[3] < 0 ? null : {slots, box};
+    this.holders.set(place, held);
+    return held;
+  }
+  private gather(region: number, x: number, y: number, z: number) {
+    const name = `${this.version},${region},${x},${y},${z}`;
+    if (name === this.besideOf) return;
+    this.besideOf = name; this.besideAny = false;
+    for (let q = 0; q < 27; q++) {
+      const i = x - 1 + (q / 9 | 0), j = y - 1 + (q / 3 | 0) % 3, k = z - 1 + q % 3;
+      const held = this.beside[q] = i < 0 || j < 0 || k < 0 ? null : this.holdersOf(region * PLACES + i + 1024 * j + 1048576 * k);
+      if (held) this.besideAny = true;
+    }
+  }
+  /** How many steps the nearest held sample is away at least. */
+  private apart(x: number, y: number, z: number) {
+    let least = Infinity;
+    for (let q = 0; q < 27; q++) {
+      const box = this.beside[q]?.box;
+      if (!box) continue;
+      const i = 8 * ((q / 9 | 0) - 1), j = 8 * ((q / 3 | 0) % 3 - 1), k = 8 * (q % 3 - 1);
+      const u = Math.max(0, i + box[0] - x, x - i - box[3]), v = Math.max(0, j + box[1] - y, y - j - box[4]), w = Math.max(0, k + box[2] - z, z - k - box[5]);
+      least = Math.min(least, u * u + v * v + w * w);
+    }
+    return least;
+  }
+  /** The number (`ids`) of the piece whose retained sample is nearest to the rest point (cells), or -1. */
   bind(region: number, x: number, y: number, z: number) {
+    if (this.bySample) return this.bindBySample(region, x, y, z);
+    const sx = (x + .5) * 4, sy = (y + .5) * 4, sz = (z + .5) * 4, bx = Math.floor(sx), by = Math.floor(sy), bz = Math.floor(sz);
+    const ex = bx >> 3, ey = by >> 3, ez = bz >> 3, {beside} = this;
+    this.gather(region, ex, ey, ez);
+    if (!this.besideAny) return -1;
+    const least = this.apart(bx & 7, by & 7, bz & 7);
+    if (least > REACH * REACH) return -1;
+    let best = Infinity, found = 0;
+    for (let o = firstAt[least]; o < offsets.length; o += 4) {
+      if (offsets[o] - .87 > best) break;
+      const i = bx + offsets[o + 1], j = by + offsets[o + 2], k = bz + offsets[o + 3];
+      const held = beside[9 * ((i >> 3) - ex + 1) + 3 * ((j >> 3) - ey + 1) + (k >> 3) - ez + 1];
+      if (!held) continue;
+      const holder = held.slots[((i & 7) * SAMPLES + (j & 7)) * SAMPLES + (k & 7)];
+      if (!holder) continue;
+      const d = Math.hypot(i + .5 - sx, j + .5 - sy, k + .5 - sz);
+      if (d < best) { best = d; found = holder; }
+    }
+    return found - 1;
+  }
+  /** The same, asking every piece of an element for every sample (`native-soft-bind`). */
+  private bindBySample(region: number, x: number, y: number, z: number) {
     const sx = (x + .5) * 4, sy = (y + .5) * 4, sz = (z + .5) * 4, bx = Math.floor(sx), by = Math.floor(sy), bz = Math.floor(sz);
     const rows = this.pieces!.rows;
     let best = Infinity, found = -1, heldPlace = -1, held: number[] | undefined;
@@ -168,11 +249,11 @@ export class SoftField {
       const at = ((i & 7) * SAMPLES + (j & 7)) * SAMPLES + (k & 7);
       for (const row of held) if ((rows[WORDS * row + 9 + (at >> 5)] >>> (at & 31)) & 1) { best = d; found = row; break; }
     }
-    return found < 0 ? -1 : this.pieces!.keys[found] & SLOT;
+    return found < 0 ? -1 : this.ids[found];
   }
   /** Move a rest point and its normal (cells) with the piece; false when the piece is in its place. */
-  pose(region: number, slot: number, x: ArrayLike<number>, n: ArrayLike<number>, i: number, out: number[], outN: number[]) {
-    const p = this.rowOf[this.pieceBase[region] + slot];
+  pose(slot: number, x: ArrayLike<number>, n: ArrayLike<number>, i: number, out: number[], outN: number[]) {
+    const p = this.rowOf[slot];
     if (p === undefined || p < 0 || !this.moving[p]) return false;
     const place = this.pieces!.rows[WORDS * p] as number, {u, grad, corner} = this;
     const tx = (x[i] + .5) / SPAN - (place & 1023), ty = (x[i + 1] + .5) / SPAN - ((place >>> 10) & 1023), tz = (x[i + 2] + .5) / SPAN - (place >>> 20);
@@ -279,7 +360,7 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
   const live = new Set<number>();
   for (const [place, list] of home) if (field.moves(place) || held.live.has(place)) for (const i of list) {
     const v = i / 3;
-    const m = slot[v] >= 0 && field.pose(region, slot[v], R, RN, i, out, outN);
+    const m = slot[v] >= 0 && field.pose(slot[v], R, RN, i, out, outN);
     if (!m && !moved[v]) continue;
     moved[v] = m ? 1 : 0;
     if (m) { count++; live.add(place); }
@@ -297,6 +378,19 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     if (held.whole) partTriangles(geometry, held, P);
   }
   return count;
+}
+/** Give a posed geometry other triangles of the vertices it has. */
+export function replaceSoftTriangles(geometry: BufferGeometry, index: BufferAttribute) {
+  const held = bindings.get(geometry), triangles = index.array as Uint32Array;
+  geometry.setIndex(index);
+  if (!held?.whole) return;
+  held.whole = triangles.slice();
+  held.between = [];
+  for (let t = 0; t < triangles.length; t += 3) {
+    const a = held.slot[triangles[t]];
+    if (a !== held.slot[triangles[t + 1]] || a !== held.slot[triangles[t + 2]]) held.between.push(t);
+  }
+  if (held.count) partTriangles(geometry, held, geometry.getAttribute('position').array as Float32Array);
 }
 function restoreTriangles(geometry: BufferGeometry, {whole, between}: Bindings) {
   const index = geometry.index!.array as Uint32Array;

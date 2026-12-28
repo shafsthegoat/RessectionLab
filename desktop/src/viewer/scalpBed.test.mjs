@@ -68,7 +68,7 @@ test('the membrane is not drawn where it has been taken off the bone, and nothin
   const t = sheets.bed.geometry.index.array, p = sheets.bed.geometry.getAttribute('position');
   assert.ok(t.length > 0 && [...t].every(v => p.getX(v) > 8.5));
   sheets.clear();
-  assert.ok(!sheets.bed.visible && !sheets.bed.geometry.index);
+  assert.ok(!sheets.bed.visible && !sheets.bed.geometry.index.count);
   field.update({keys: new Int32Array(), rows: new Uint32Array(), width: 25}, undefined, IDENTITY);
   sheets.update(source(new Set(), sheet), field, REGION);
   assert.equal(sheets.under.geometry.index?.count ?? 0, 0);

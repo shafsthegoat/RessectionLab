@@ -79,7 +79,39 @@ test('the light on a turned flap turns with it, evenly over the elements', () =>
 test('a point that stands off the tissue takes the nearest retained sample, and none beyond two millimetres', () => {
   const field = new SoftField();
   field.update(pieces([piece(3, LEFT, (i, j, k) => k < 2)]), undefined, IDENTITY);
-  assert.equal(field.bind(REGION, .5, .5, 1), 3);
+  const at = field.bind(REGION, .5, .5, 1);
+  assert.ok(at >= 0);
   assert.equal(field.bind(REGION, .5, .5, 2.4), -1);
   assert.equal(field.bind(SOFT_REGION.dura, .5, .5, 0), -1);
+  // The world numbers it anew when it takes in tissue beside it: it is the same piece.
+  field.update(pieces([piece(8, LEFT, () => true, 4), piece(9, LEFT, (i, j, k) => k < 2)]), undefined, IDENTITY);
+  assert.equal(field.bind(REGION, .5, .5, 1), at);
+  assert.deepEqual([...field.changedSince(1)].length, 1);
+  field.update(pieces([piece(9, LEFT, (i, j, k) => k < 3)]), undefined, IDENTITY);
+  assert.notEqual(field.bind(REGION, .5, .5, 1), at);
+});
+
+test('the search by element finds the piece that asking for every sample finds', () => {
+  const was = process.env.RESECTIONLAB_REFERENCE_PATHS;
+  process.env.RESECTIONLAB_REFERENCE_PATHS = 'native-soft-bind';
+  const slow = new SoftField();
+  if (was === undefined) delete process.env.RESECTIONLAB_REFERENCE_PATHS; else process.env.RESECTIONLAB_REFERENCE_PATHS = was;
+  const fast = new SoftField();
+  let seed = 7, found = 0;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  for (let world = 0; world < 6; world++) {
+    const rows = [];
+    for (let e = 0; e < 5; e++) {
+      const cut = random() * 8, thin = random() < .5;
+      rows.push(piece(rows.length, LEFT, (i, j, k) => i < cut && (!thin || k === 3 || random() < .02), e));
+      rows.push(piece(rows.length, LEFT, (i, j, k) => i > cut + 1 && (!thin || k === 3), e));
+    }
+    for (const field of [slow, fast]) field.update(pieces(rows), undefined, IDENTITY);
+    for (let n = 0; n < 1500; n++) {
+      const x = random() * 13 - 1.5, y = random() * 6 - 2, z = random() * 6 - 2, a = slow.bind(REGION, x, y, z);
+      assert.equal(fast.bind(REGION, x, y, z), a, `${x} ${y} ${z}`);
+      if (a >= 0) found++;
+    }
+  }
+  assert.ok(found > 3000 && found < 8900, String(found));
 });
