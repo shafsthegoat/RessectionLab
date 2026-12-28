@@ -47,7 +47,8 @@ test('a take refuses what discards, pauses, saves or shows what tissue hides, an
   assert.equal(at('microscope', 'Field / magnification', 'input', 'range'), null);
   assert.equal(at('toolSettings', 'Jaw opening · mm', 'input', 'number'), null);
   assert.ok(at('toolSettings', 'x', 'label'));
-  for (const label of ['Cases', 'Open ⌘O', 'Layers', 'Export 3D PNG', 'Next Axial slice', 'something new']) assert.ok(at('other', label), label);
+  for (const label of ['Cases', 'Open ⌘O', 'Layers', 'Export 3D PNG', 'Expand Axial T1', 'something new']) assert.ok(at('other', label), label);
+  assert.equal(at('scan', 'Next Axial slice'), null); assert.match(at('scan', 'Axial slice position', 'input', 'range'), /arrows/);
   assert.equal(forbidden(null), null);
   for (const region of ['other', 'sandbox', 'toolSettings', 'microscope']) assert.match(at(region, 'Assisted', 'input', 'radio'), /not changed in a take/);
 });
@@ -133,6 +134,7 @@ test('a decision is stale when what was shown is no longer so', () => {
   const then = {hands: {left: card('Brain retractor', 'Inserted · inactive', line('holding', 'Holding tissue · 0.80 N')), right: card('CUSA', 'Inserted · inactive', line('depth', 'Surface 2 mm ahead'))}, tag: 'Surface 2 mm ahead', selected: 'right', mode: 'Operate', view: camera(0), tips: {right: [500, 400]}};
   const now = more => ({...structuredClone(then), ...more});
   assert.deepEqual(changedSince(then, now()), []);
+  assert.deepEqual(changedSince({...then, scan: '1 / 2 / 3,101/219'}, {...now(), scan: '1 / 2 / 4,102/219'}), ['the scan panes show another place']);
   assert.deepEqual(changedSince(then, now({tag: 'Surface 1.9 mm ahead', tips: {right: [502, 401]}})), []);
   for (const [more, words] of [[{tag: 'Touching · no load'}, /beside the tip/], [{selected: 'left'}, /left hand is selected/], [{mode: 'Navigate'}, /Navigate/], [{view: camera(5)}, /view/], [{tips: {right: [520, 400]}}, /tool has moved/],
     [{hands: {...then.hands, right: card('Scalpel', 'Inserted · inactive')}}, /Scalpel/], [{hands: {...then.hands, right: card('CUSA', 'Withdrawn')}}, /Withdrawn/], [{hands: {...then.hands, right: card('CUSA', 'Inserted · active')}}, /active/],
@@ -731,7 +733,11 @@ function windowChecks() {
       <details class="surgical-note" aria-label="SECRET"><summary>Some views show the starting field</summary><p>SECRET</p></details></section>
       <details class="sandbox-tool-settings" open><summary>Tool settings</summary><label>Jaw opening · mm <input type="number" value="4"></label></details><div style="height:900px"></div><p class="surgical-note">SECRET</p></section></div>
     <div class="rl-viewer" data-field-display="unassisted"><div class="pane" data-accepted-tools="{}"><canvas width="479" height="598"></canvas></div><div class="over" style="display:none">12</div>
-      <details class="practice-hud"><summary>16:57</summary><div>SECRET</div></details></div>
+      <details class="practice-hud"><summary>16:57</summary><div>SECRET</div></details>
+      <div class="rl-viewer-axial" style="position:absolute;left:497px;top:0;width:220px;height:240px"><output class="rl-viewer-slice-position" aria-label="SECRET" title="SECRET"><b>101</b><span>/219</span></output><button aria-label="Expand Axial T1">+</button>
+        <div class="rl-viewer-slice-image" tabindex="0" aria-label="SECRET region" style="height:200px;background:#333"><svg style="position:absolute;pointer-events:none"><title>SECRET</title></svg></div>
+        <div class="rl-slice-scrubber"><button aria-label="Next Axial slice">^</button><input type="range" aria-label="Axial slice position" title="SECRET"></div></div></div>
+    <span class="status-frame" title="SECRET" style="position:fixed;right:4px;bottom:2px">Local research RAS  12.3  /  -7.1  /  81.5 mm</span>
     <script>
       const pane = document.querySelector('.pane'), log = window.heardByPage = [], q = s => document.querySelector(s);
       pane.dataset.steerProjection = JSON.stringify({position: [0, 0, -300], target: [0, 0, 0], up: [0, -1, 0], verticalFovDeg: 30});
@@ -745,7 +751,10 @@ function windowChecks() {
       for (const t of ['gotpointercapture', 'lostpointercapture', 'pointercancel']) pane.addEventListener(t, () => { log.push([t]); if (t !== 'gotpointercapture') held = false; });
       pane.addEventListener('pointermove', e => { if (e.buttons) log.push([held && pane.hasPointerCapture(e.pointerId) ? 'moved' : 'lost', e.isTrusted, e.buttons, e.clientX, e.clientY]); });
       pane.addEventListener('pointerup', e => log.push(['up', e.isTrusted, e.buttons, e.clientX, e.clientY]));
-      window.clicked = [];
+      window.clicked = []; q('.rl-viewer-axial').addEventListener('mousedown', e => e.preventDefault());
+      const step = n => { const b = q('.rl-viewer-slice-position b'); b.textContent = +b.textContent + n; };
+      q('.rl-viewer-slice-image').addEventListener('pointerdown', e => { q('.status-frame').textContent = 'RAS  1.0  /  2.0  /  ' + e.offsetX.toFixed(1) + ' mm'; }); q('.rl-viewer-slice-image').addEventListener('wheel', e => step(-Math.sign(e.deltaY)));
+      q('.rl-slice-scrubber button').addEventListener('click', () => step(1));
       for (const b of document.querySelectorAll('button')) b.addEventListener('click', e => { clicked.push((b.closest('[data-hand]')?.dataset.hand ?? '') + b.textContent); if (b.textContent === 'Withdraw') setTimeout(() => { b.closest('[data-hand]').querySelector('.sandbox-hand-state').textContent = 'Withdrawn'; }, 900); if (b.closest('.sandbox-controls')) q('.live-manipulation-pad').focus({preventScroll: true}); });
       q('.live-manipulation-pad').focus({preventScroll: true});
     </script>`;
@@ -825,6 +834,13 @@ function windowChecks() {
     out.card = {ended: (await tell('act', {events: [{click: 'Withdraw left hand'}], maxS: 10})).ended, clicked: await js('clicked'), twice: (await tell('act', {events: [{click: 'Withdraw'}]})).ended};
     await js(`q('.side').scrollTop = 0`); await tell('observe');
     out.inputs = fs.readFileSync(dir + '/record/operator-log.jsonl', 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => r.cmd === 'act' && r.result.status === 'done').map(r => [r.events.filter(e => e.down || e.up || ['pressed', 'released', 'wheel'].includes(e.mouse)).length, r.heard.filter(e => e.type !== 'pointermove').length]);
+    // The scan panes: stepped, wheeled and pointed into while a key is held; changed by themselves since the picture; a drag in one.
+    const [ix, iy] = await js(`(r => [r.left + 60, r.top + 80])(q('.rl-viewer-slice-image').getBoundingClientRect())`), pad = () => js(`document.activeElement === q('.live-manipulation-pad')`), card = html => js(`q('.sandbox-depth').outerHTML = ${JSON.stringify(html)}`);
+    await card('<small class="sandbox-depth">Surface 2.0 mm ahead</small><small class="sandbox-navigation" title="SECRET">Navigation · RAS 1.0 / 2.0 / 3.0 mm</small>');
+    out.scan = {first: (await tell('observe')).observation.screen.scan, line: last.observation.screen.hands.right.lines};
+    out.scan.step = [(await tell('act', {events: [{down: 'e'}, {click: 'Next Axial slice'}, {wheel: 2, at: [ix, iy]}, {click: [ix, iy]}, {up: 'e'}]})).ended, last.observation?.screen.scan, await pad()];
+    await js('step(1)'); out.scan.stale = [(await tell('act', {events: [{key: 'e'}]})).status, last.ended];
+    out.scan.no = []; for (const e of [{drag: [[ix, iy], [ix + 20, iy]]}, {click: 'Axial slice position'}, {click: 'Expand Axial T1'}]) { await tell('observe'); out.scan.no.push((await tell('act', {events: [e]})).status); }
     out.set = {...await tell('act', {events: [{set: 'Jaw opening · mm', value: 12.5}], maxS: 10}), observation: null, value: await js(`q('input').value`)};
     // The lease on held input: this process alive for 2.6 s of a held key, then hung for 2.6 s of another.
     await js(`window.pointed = null; window.addEventListener('pointermove', e => { pointed = [e.clientX, e.clientY]; }, true); window.fAt = []; window.addEventListener('keydown', e => { if (e.code === 'KeyF') fAt.push(pointed); }); window.blurs = []; window.addEventListener('blur', e => blurs.push(performance.now()))`);
@@ -888,6 +904,9 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   assert.equal(out.tray.ended, 'done'); assert.deepEqual(out.tray.clicked, ['Tool 34does 4']); assert.ok(out.tray.screen.tools.some(t => t.label === 'Tool 34'));
   assert.equal(out.card.ended, 'done'); assert.deepEqual(out.card.clicked, ['Tool 34does 4', 'leftWithdraw']); assert.match(out.card.twice, /on both hand cards/);
   assert.ok(out.inputs.length >= 3 && out.inputs.every(([sent, had]) => sent === had && sent > 0), 'the record has the page\'s own moment of every input: ' + JSON.stringify(out.inputs));
+  assert.deepEqual(out.scan.first, {ras: '12.3 / -7.1 / 81.5', panes: {axial: {slice: '101/219', at: out.scan.first.panes.axial.at}}}); assert.ok(out.scan.line.some(l => l.kind === 'navigation' && l.text === 'Navigation · RAS 1.0 / 2.0 / 3.0 mm'));
+  assert.deepEqual([out.scan.step[0], out.scan.step[1].ras, out.scan.step[1].panes.axial.slice, out.scan.step[2]], ['done', '1.0 / 2.0 / 60.0', '104/219', true], 'and the keyboard stays with the hands');
+  assert.equal(out.scan.stale[0], 'STALE'); assert.match(out.scan.stale[1], /scan panes show another place/); assert.deepEqual(out.scan.no, ['REFUSED', 'REFUSED', 'REFUSED']);
   assert.equal(out.set.status, 'done'); assert.equal(out.set.value, '12.5');
   assert.deepEqual(out.bring, {ended: 'done', at: [[330, 100]]}, 'F finds the pointer where the command put it');
   // A bridge that hangs with a key down: the window loses its focus within its lease, which ends held input in the app; a live one never does that.
