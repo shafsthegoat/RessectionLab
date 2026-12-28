@@ -653,6 +653,7 @@ def test_dense_contact_rank_assembly_preserves_each_tick(monkeypatch):
         return result
 
     expected = run('soft-serial-ranks', 4, False)
+    assert run('soft-repeat-rank-bases', 4, True) == expected
     for workers, permute in ((1, False), (2, False), (4, True)):
         assert run('', workers, permute) == expected
 
