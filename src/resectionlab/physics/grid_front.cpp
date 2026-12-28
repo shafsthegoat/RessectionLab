@@ -215,9 +215,21 @@ MaterialGrid::Front MaterialGrid::tool_front(World& world, int slot, std::uint32
         solids = tool_solids(shape, pose, hand.aperture(shape));
     }
     rows([&](std::size_t i, const Vec3* row) {
+        // A distance is kept up to ``reach`` and changes no faster than the point moves, so a solid farther than that from the
+        // ball round the row's points says nothing about them (the reference path cutting-serial-front asks them all).
+        std::vector<ToolSolid> close;
+        if (!serial) {
+            Vec3 middle;
+            for (int s = 0; s < GRID_SAMPLES; ++s) middle = middle + row[s];
+            middle = middle * (1. / GRID_SAMPLES);
+            double ball = 0.;
+            for (int s = 0; s < GRID_SAMPLES; ++s) ball = std::max(ball, norm(row[s] - middle));
+            for (const auto& solid : solids)
+                if (!(clearance(solid, middle, nullptr) - (cause == CAUSE_PUNCTURE ? h : 0.) - ball > reach + 1e-9)) close.push_back(solid);
+        }
         for (int s = 0; s < GRID_SAMPLES; ++s) {
             double distance = reach;
-            for (const auto& solid : solids)
+            for (const auto& solid : serial ? solids : close)
                 distance = std::min(distance, clearance(solid, row[s], nullptr) - (cause == CAUSE_PUNCTURE ? h : 0.));
             out[i].mm[s] = distance;
         }

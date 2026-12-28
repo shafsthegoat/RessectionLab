@@ -154,6 +154,23 @@ bool BoneSurface::exposed(const MaterialGrid& grid, std::int64_t cell, int sub) 
 }
 
 Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face) const {
+    const std::lock_guard<std::mutex> hold(placedLock_);
+    if (grid.revision() != placedRevision_) {
+        const auto since = grid.changes_since(placedRevision_);
+        placedRevision_ = grid.revision();
+        if (since.overflow || std::any_of(since.cells.begin(), since.cells.end(), [&](auto c) { return placed(grid.label(c)); }))
+            placed_.clear();
+    }
+    auto& kept = placed_[cell];
+    if (!kept) {
+        kept = std::make_unique<Placed>();
+        for (int s = 0; s < GRID_SAMPLES; ++s) kept->move[s] = place(grid, cell, s, &kept->face[s]);
+    }
+    if (face) *face = kept->face[sub];
+    return kept->move[sub];
+}
+
+Vec3 BoneSurface::place(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face) const {
     const auto label = grid.label(cell);
     const Vec3 at = grid.sample_centre(cell, sub);
     const double half = half_;
