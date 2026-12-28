@@ -71,7 +71,7 @@
         std::vector<double> softer, spring;   // failure 7: the elements that left the cover
         if (!R.leaving.empty()) lead_back(R, softer, spring);
         // Failure 7: tissue with creep also resists the rate of its shear, so that it slides back over several ticks.
-        const double viscous = ogden || statics ? 0. : B && keeps_state(R, params) ? VISCOUS_S / dt : held_layer(R) ? R.in->heldViscositySeconds / dt : 0.;
+        const double viscous = !ogden && !statics && B && keeps_state(R, params) ? VISCOUS_S / dt : 0.;
         // Rotations and element forces in parallel (each piece writes its own outputs), scattered in piece order.
         std::vector<double> force(24 * P);
         const auto linearize = [&](const std::vector<double>& at) {

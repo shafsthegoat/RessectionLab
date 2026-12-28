@@ -393,8 +393,6 @@ SCALP_LAW_2 = {
                        'is softer still, NOT MEASURED for human scalp there; ASSUMED for this patient'),
     'tensileTearStrain': (.26, 'verified-from-source: stretch at failure of human scalp 1.22 to 1.37, median 1.26 (the same '
                                'paper, Table 2)'),
-    'heldViscositySeconds': (.1, ASSUMED + ': a flap that is let go comes back in a few tenths of a second, it does not spring; '
-                                           'shear viscosity over shear modulus, NOT MEASURED for scalp'),
     'tiedLabels': ('bone', ASSUMED + ': tied to the pericranium where the start names it and to bone elsewhere'),
 }
 SCALP_LAW_2_TOUGHNESS = {
@@ -809,6 +807,8 @@ def soft_input(engine):
         raise ValueError(f'{SOFT_SOLVER_ENV} must be 1, 2, 3 or 4')
     if solver != '1':   # absent for revision 1, so earlier scenes keep their digest
         out['solverRevision'] = int(solver)
+    if revision_of('SCALP_LAW') == 2:
+        out['failureRevision'] = 8   # each wall of a corner of the bone bears its own load, so a flap held over it comes to rest
     try:
         surface = pial._surface(scene)
     except (AttributeError, KeyError, ValueError):
@@ -866,8 +866,8 @@ def layer_regions(engine, brain=()):
     out = []
     for name, classes in (('scalp', ('scalp',)), ('dura', ('dura',))):
         labels = sorted(label for cls in classes for label in by_class.get(cls, []))
-        table, tied = LAYER_PARAMETERS[name], bone
-        if name == 'scalp' and revision_of('SCALP_LAW') == 2:
+        table, tied, law2 = LAYER_PARAMETERS[name], bone, name == 'scalp' and revision_of('SCALP_LAW') == 2
+        if law2:
             table = {**table, **SCALP_LAW_2}
             held = {int(region['id']) for region in scene.regions if scalp_layer(region) == 'pericranium'}
             labels, tied = [label for label in labels if label not in held], sorted({*bone, *held})
@@ -882,7 +882,7 @@ def layer_regions(engine, brain=()):
                     'cellsPerElement': int(table['cellsPerElement'][0]),
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
-                    **({'heldViscositySeconds': table['heldViscositySeconds'][0], 'drawnElements': True} if 'heldViscositySeconds' in table else {}),
+                    **({'drawnElements': True} if law2 else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
         if peel not in ('1', '2'):

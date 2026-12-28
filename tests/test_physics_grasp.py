@@ -1644,7 +1644,7 @@ def line_tool(**numbers):
         stayStiffnessN=50., stayPullN=1., stayStrengthN=5.9, stayBiteRadiusMm=1.), **numbers})
 
 
-def tongues(strips=1, young=70e6, purchase=20., gravity=G, bed=None, smooth=None, viscosity=0., **numbers):
+def tongues(strips=1, young=70e6, purchase=20., gravity=G, bed=None, smooth=None, failure=None, **numbers):
     """``strips`` tongues of 14 x 4 x 1 mm on a 0.5 mm grid (two elements through), cut free on three sides and still
     joined to a layer that is tied to hard material (label 2). Nothing lies under or beside a tongue, unless ``bed`` names
     the peel law (Gc in N/mm) of the hard material under it. From x = ``smooth`` on, the sheet is a label that holds no bite."""
@@ -1667,8 +1667,8 @@ def tongues(strips=1, young=70e6, purchase=20., gravity=G, bed=None, smooth=None
     regions = [dict(id=1, material='sheet', densityKgPerM3=1040., stayPurchaseN=purchase),
                dict(id=2, material='support', densityKgPerM3=1920.), dict(id=3, material='smooth', densityKgPerM3=1040.)]
     soft = dict(regions=[dict(name='sheet', labels=[1, 3], youngPa=[young, young], poissonRatio=.45, cellsPerElement=1,
-                              heldViscositySeconds=viscosity, tiedLabels=[2], **(dict(peelRevision=2, peelEnergyNPerMm=bed, peelStiffnessNPerMm3=2. * bed)
-                                                 if bed else {}))])
+                              tiedLabels=[2], **(dict(peelRevision=2, peelEnergyNPerMm=bed, peelStiffnessNPerMm3=2. * bed)
+                                                 if bed else {}))], **(dict(failureRevision=failure) if failure else {}))
     scene = native.Scene(labels, affine, regions, [line_tool(**numbers), paddle(1.) | {'id': 'other'}, dict(
         id='edge', toolShape=dict(profileId='edge', distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0., parts=[
             dict(a0=[0, 0, -20], a1=[0, 0, 0], b0=[0, 0, 0], b1=[0, 0, 0], radius=.3, role='working', form='blade-point')]))],
@@ -1946,7 +1946,7 @@ def test_a_held_flap_is_still_held_when_a_reopened_world_begins_with_another_ins
 @pytest.mark.parametrize('bed', [None, .02])
 def test_a_flap_peeled_off_a_bed_and_left_on_its_line_comes_to_rest(bed):
     """The tissue in the crease of a peeled flap keeps changing the corner of the bed it bears on; the flap rests all the same."""
-    w = tongues(bed=bed, viscosity=.1, stayPullN=2.5, stayStrengthN=20.)
+    w = tongues(bed=bed, failure=8, stayPullN=2.5, stayStrengthN=20.)
     reflect(w)
     awake = 0
     for _ in range(400):
