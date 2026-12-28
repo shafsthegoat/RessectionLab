@@ -794,6 +794,36 @@ def test_a_way_into_a_slot_too_narrow_for_the_shaft_ends_at_the_first_touch_not_
     assert _end_pose_depth(scene, geometry, world, capped) > TOUCH_DEPTH_MM
 
 
+def _way_depth(scene, geometry, world, chosen):
+    """The deepest that the tool reaches into soft material anywhere on the last 20 mm of an offered way (mm)."""
+    return max(_end_pose_depth(scene, geometry, world, {**chosen, 'touchBackMm': back}) for back in np.arange(0., 20.5, 1.))
+
+
+def test_a_blade_is_stood_above_a_cut_too_narrow_for_it_clear_of_the_skin_and_a_blunt_tool_still_presses_in(monkeypatch):
+    # an incision in the scalp, and a tool that does not fit it
+    def world_of(form):
+        scene, geometry, world = _slot_world(1)
+        scene.tool_shape = lambda name: {'defaultAperture': 0., 'parts': [{'form': form}]}
+        return scene, geometry, world
+    for form in pc.BLADE_FORMS:
+        scene, geometry, world = world_of(form)
+        chosen, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
+        assert why is None and chosen['rule'] == 'above the cut' and not chosen.get('yields')
+        assert np.allclose(chosen['site'][:2], [0., 0.], atol=1.) and float(np.dot(chosen['axis'], -UP)) > .95
+        assert _way_depth(scene, geometry, world, chosen) <= .1, 'the blade is brought without touching the skin'
+    # the same blade over uncut scalp is brought to the skin as before
+    chosen, _, why = _choose(scene, geometry, world, [15., 12., .2])
+    assert why is None and chosen['rule'] == 'surface normal'
+    # a blunt tool is pressed aside into the cut, as before; so was the blade until it had a rule of its own
+    scene, geometry, world = world_of('capsule')
+    blunt, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and blunt['yields'] == ['Scalp skin']
+    monkeypatch.setattr(pc, 'BLADE_FORMS', ())
+    scene, geometry, world = world_of('blade-point')
+    before, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
+    assert why is None and before['yields'] == ['Scalp skin']
+
+
 def test_the_end_of_a_way_to_soft_tissue_is_the_first_touch_wherever_the_walls_are():
     # a slot whose mouth is narrower than the shaft and widens below: the first touch is at the mouth, however deep the floor
     geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., 7, 0))

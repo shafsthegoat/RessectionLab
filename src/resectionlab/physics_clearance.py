@@ -1441,6 +1441,55 @@ def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, po
     return best
 
 
+BLADE_FORMS = ('blade-heel', 'blade-point')
+ABOVE_CUT_MM = 20.      # the farthest up from a place in a cut that a blade is brought to: more than the scalp is thick
+ABOVE_STEP_MM = 1.
+OUTSIDE_RADIUS_MM = 8.  # the ball of material whose middle says which way is out: wider than a cut, narrower than a head
+
+
+def _grazes_soft(scene, world, instrument, pose, axis):
+    """Whether a tool that comes down ``axis`` to ``pose`` reaches more than ``SOFT_TOUCH_MM`` into soft tissue on the way."""
+    return any(_meets_soft(world, tool_rows(scene, instrument, {**pose, 'position': (np.asarray(pose['position'], float) - np.asarray(axis, float) * back).tolist()}))
+               for back in np.arange(0., ABOVE_CUT_MM + 1e-9, 1.))
+
+
+def _above_cut(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll, surface, tried):
+    """A place in a cut that is too narrow for the blade: the blade is brought to the nearest place straight above it that is clear of the skin, and the
+    operator lets it into the cut. Pressed in from the side, as a blunt tool is, it would cut its own way there."""
+    grid = world.grid
+    ball = {'kind': 'capsule', 'a': tuple(point.tolist()), 'b': tuple(point.tolist()), 'radius': OUTSIDE_RADIUS_MM}
+    cells, masks = grid.samples_inside(ball, list(grid.material_classes))
+    out = np.zeros(3)
+    if len(cells):
+        where = np.array(np.unravel_index(np.asarray(cells, np.int64), geometry.labels.shape)).T
+        middles = where @ np.asarray(geometry.affine)[:3, :3].T + np.asarray(geometry.affine)[:3, 3]
+        count = np.array([bin(int(m)).count('1') for m in np.asarray(masks, np.uint64)], float)
+        out = point - (count[:, None] * middles).sum(0) / count.sum()
+    if np.linalg.norm(out) < .25:
+        if outward is None:
+            return None
+        out = np.asarray(outward, float)
+    out = _unit(out)
+    ways = approaches(out)
+    for leaning in (ways[:1], ways[1:]):
+        for up, (axis, tilt) in ((up, way) for up in np.arange(ABOVE_STEP_MM, ABOVE_CUT_MM + 1e-9, ABOVE_STEP_MM) for way in leaning):
+            site = point + up * out
+            pose = {'position': (site - axis * STANDOFF_MM).tolist(), 'quaternion': quaternion_about(axis, roll).tolist()}
+            if _grazes_soft(scene, world, instrument, pose, axis):
+                continue
+            result = surface_clearance(scene, geometry, world, instrument, pose, axis, others)
+            tried.append({'site': site.tolist(), 'tiltDeg': tilt, 'rule': 'above the cut', 'pass': 'above', **result})
+            if not result['clear']:
+                continue
+            via_exterior, lift, gap = False, 0., result['minGapMm']
+            if inserted:
+                _, lift, via_exterior = way_over(scene, world, instrument, hand, pose, others)
+            return {'site': site.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': 'above the cut', 'minGapMm': gap, 'viaExterior': via_exterior,
+                    'liftMm': lift, 'costMm': TILT_COST_MM_PER_DEG * tilt, 'normal': normal.tolist(), 'surface': surface['label'],
+                    'surfaceKind': surface['kind'], 'snappedMm': surface.get('snappedMm', 0.) + float(up), 'wasInside': surface.get('wasInside', False)}
+    return None
+
+
 def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None, *, press=True, native_way=None):
     """The pointed place as the hand's working point, and the way to it.
 
@@ -1465,6 +1514,16 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     tol = world.contact.parameters()['stiffToleranceMm'] if getattr(world, 'contact', None) else .05
     prefer_clear = not reference_paths.use_reference('bring-lean-first')
     previous = shaft_axis(roll_quaternion) if roll_quaternion is not None else None
+    # What presses a blunt tool aside is cut by a blade.
+    blade = press and not reference_paths.use_reference('bring-through-soft') and \
+        any(part['form'] in BLADE_FORMS for part in scene.tool_shape(instrument).get('parts', ()))
+    if blade:
+        straight = -_unit(normal)
+        pose = {'position': (point - straight * STANDOFF_MM).tolist(), 'quaternion': quaternion_about(straight, roll_quaternion).tolist()}
+        if _grazes_soft(scene, world, instrument, pose, straight):
+            best = _above_cut(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll_quaternion, surface, tried)
+            if best is not None:
+                return best, tried, None
     for axis, tilt, rule in surface_axes(normal, outward, previous):
         if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
             break
@@ -1479,6 +1538,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         # on rungs grazing the same barrier before a clear way is tested.
         limit = tol if fallback is not None and TILT_COST_MM_PER_DEG * tilt >= fallback['costMm'] else ROUTE_PENETRATION_MM
         result = surface_clearance(scene, geometry, world, instrument, pose, axis, others, native=native_way, stiff_limit=limit)
+        if blade and result['clear'] and _grazes_soft(scene, world, instrument, pose, axis):
+            result.update(clear=False, blocker=surface['label'], blockerClass='soft', at=0.)
         tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, **result})
         if not result['clear']:
             blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1
