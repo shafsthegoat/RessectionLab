@@ -64,6 +64,16 @@ test('a point goes back to its place with its tissue, and to another piece when 
   assert.equal(poseSoftGeometry(g, field, REGION, make), 0);
 });
 
+test('a cut wall goes with the tissue behind it, though the other lip is nearer', () => {
+  // the drawn wall of the right lip, smoothed 0.15 mm into the slit: the left lip's samples are the nearer ones
+  const field = new SoftField(), wall = sheet([[.52, .5, .5], [.52, .5, .5]]);
+  wall.getAttribute('normal').array.set([-1, 0, 0, 1, 0, 0]);
+  field.update(pieces(slit), nodes(every(LEFT, [-1, 0, .5])), IDENTITY);
+  assert.equal(poseSoftGeometry(wall, field, REGION, make), 1);
+  near(vertex(wall, 0), [.52, .5, .5]);
+  near(vertex(wall, 1), [-.48, .5, 1]);
+});
+
 test('skin whose sides have parted is left out until they meet again, and what a cut hides stays hidden', () => {
   // two triangles across the slit and one on its left; the second is hidden by a cut
   const points = [...lips, [.4, 1.2, 1.6], [.8, 1.2, 1.6], [0, .5, 1.6]], index = Uint32Array.from([0, 1, 2, 1, 3, 2, 4, 0, 2]);

@@ -14,6 +14,7 @@ export const SOFT_REGION: Readonly<Record<string, number>> = {scalp: 1, dura: 2}
 const WORDS = 25, SPAN = 2, SAMPLES = 8;      // u32 words a piece; cells and quarter-millimetre samples along its edge
 const REACH = 8;                              // samples: a drawn surface is a smoothed one and can stand off the tissue
 const PLACES = 2 ** 30;
+const INSIDE = .5;                            // cells behind a drawn surface, where its own tissue is looked for
 const SLOT = (1 << 24) - 1;
 
 /** Sample steps, nearest first. */
@@ -170,6 +171,8 @@ export class SoftField {
     return all;
   }
   private readonly bySample = useReference('native-soft-bind');
+  /** How far behind a drawn point its tissue is looked for (cells). */
+  readonly inside = useReference('native-soft-nearest') ? 0 : INSIDE;
   /** The piece (its number + 1, or 0) that holds each sample of an element, and the box of the samples held, for the elements asked about since they last changed. */
   private readonly holders = new Map<number, Holders | null>();
   /** The holders of an element and those beside it: the points of one element are looked up together. */
@@ -315,6 +318,14 @@ function around(place: number, visit: (place: number) => void) {
     for (let k = Math.max(0, z - 1); k <= z + 1; k++) visit(region * PLACES + i + 1024 * j + 1048576 * k);
 }
 
+/** The rest point a drawn point is bound by: its own tissue lies behind its normal, where across a slit narrower than a millimetre the
+ * samples nearest to the point itself can be the other lip's. */
+function behind(x: ArrayLike<number>, n: ArrayLike<number>, i: number, depth: number, out: number[]) {
+  const l = depth / (Math.hypot(n[i], n[i + 1], n[i + 2]) || Infinity);
+  for (let k = 0; k < 3; k++) out[k] = x[i + k] - l * n[i + k];
+  return out;
+}
+
 /** Pose a sheet, a clipped edge or a cut wall in place from its rest attributes, each vertex with its own piece. */
 export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, region: number, make: (array: Float32Array) => BufferAttribute,
   {held: stays, parts = false, sheet}: SoftPoseOptions = {}) {
@@ -327,11 +338,12 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
   }
   const R = rest.array as Float32Array, RN = restN.array as Float32Array, P = position.array as Float32Array, N = normal.array as Float32Array;
   let held = bindings.get(geometry);
-  const fresh = !held || held.field !== field || held.rest !== R;
+  const fresh = !held || held.field !== field || held.rest !== R, own = [0, 0, 0];
   if (!held || fresh) {
     const home = new Map<number, number[]>();
     for (let i = 0; i < R.length; i += 3) {
-      const x = Math.floor((R[i] + .5) / SPAN), y = Math.floor((R[i + 1] + .5) / SPAN), z = Math.floor((R[i + 2] + .5) / SPAN);
+      behind(R, RN, i, field.inside, own);
+      const x = Math.floor((own[0] + .5) / SPAN), y = Math.floor((own[1] + .5) / SPAN), z = Math.floor((own[2] + .5) / SPAN);
       if (x < 0 || y < 0 || z < 0) continue;
       const place = region * PLACES + x + 1024 * y + 1048576 * z, list = home.get(place);
       if (list) list.push(i); else home.set(place, [i]);
@@ -352,7 +364,10 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     const changed = held.version < 0 ? null : field.changedSince(held.version), places = new Set<number>();
     for (const place of changed ?? field.places()) if (Math.floor(place / PLACES) === region) around(place, p => { if (home.has(p)) places.add(p); });
     if (!changed) slot.fill(-1);
-    for (const place of places) for (const i of home.get(place)!) slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : field.bind(region, R[i], R[i + 1], R[i + 2]);
+    for (const place of places) for (const i of home.get(place)!) {
+      behind(R, RN, i, field.inside, own);
+      slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : field.bind(region, own[0], own[1], own[2]);
+    }
     held.version = field.version;
     if (held.whole && (places.size || !changed)) sortTriangles(geometry, held, changed ? [...places].flatMap(place => home.get(place)!) : undefined, sheet);
   }

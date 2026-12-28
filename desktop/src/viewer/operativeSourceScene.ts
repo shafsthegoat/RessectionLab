@@ -1002,11 +1002,12 @@ export class OperativeSourceScene {
   private nativePoseKey: unknown[] = [];
   private softField?: SoftField;
   private scalpBed?: ScalpBed;
-  /** The cells of the membrane that stays on the bone when the scalp is peeled off it. */
-  private pericranium = {owner: undefined as Uint16Array | undefined, regions: undefined as unknown, labels: new Set<number>(),
+  /** The cells of the membrane that stays on the bone when the scalp is peeled off it; `still`: with those of the bone, where a cut through
+   * the scalp ends (its lowest edge is drawn on the skull's own sheet). */
+  private pericranium = {owner: undefined as Uint16Array | undefined, regions: undefined as unknown, labels: new Set<number>(), still: new Set<number>(),
     near: (x: number, y: number, z: number): boolean => {
       const [, ny, nz] = this.shape;
-      return this.pericranium.labels.has(this.pericranium.owner?.[(Math.round(x) * ny + Math.round(y)) * nz + Math.round(z)] ?? 0);
+      return this.pericranium.still.has(this.pericranium.owner?.[(Math.round(x) * ny + Math.round(y)) * nz + Math.round(z)] ?? 0);
     }};
   /** The underside of the scalp and the membrane it leaves on the bone (`scalpBed.ts`), once the scalp is cut. */
   private updateScalpBed(view: SurgicalView, soft: SoftField | undefined, owner: Uint16Array | undefined, absent: Iterable<number>) {
@@ -1073,8 +1074,11 @@ export class OperativeSourceScene {
     const soft = view.softPiecesV1 && !useReference('native-cell-pose') ? this.softField ??= new SoftField() : undefined;
     const [ax, ay, az] = this.affine;
     if (soft) soft.update(view.softPiecesV1!, view.softNodesV1, inv3([ax[0], ax[1], ax[2], ay[0], ay[1], ay[2], az[0], az[1], az[2]]));
-    if (this.pericranium.owner !== owner || this.pericranium.regions !== view.scene.regions) Object.assign(this.pericranium, {owner, regions: view.scene.regions,
-      labels: new Set(view.scene.regions.filter(r => /pericran|periost/i.test(r.name)).map(r => r.id))});
+    if (this.pericranium.owner !== owner || this.pericranium.regions !== view.scene.regions) {
+      const labels = view.scene.regions.filter(r => /pericran|periost/i.test(r.name)).map(r => r.id);
+      Object.assign(this.pericranium, {owner, regions: view.scene.regions, labels: new Set(labels),
+        still: new Set(labels.length ? [...labels, ...view.scene.regions.filter(r => headKind(r) === 'bone').map(r => r.id)] : [])});
+    }
     // Cortex displacements cannot contribute to the scalp or dura stencil. Cells at rest still count
     // in its denominator through the tissue predicate below.
     // R1: a persistent row index and tissue rules memoised per topology (`native-head-pose-maps`: the maps of A12).
