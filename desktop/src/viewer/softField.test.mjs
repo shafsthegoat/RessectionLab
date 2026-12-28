@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {NativeDeformation, nativePose, poseNativeGeometry} from './nativeWorld.ts';
+import {nativeProbeHits, probeState, markProbeTriangles} from './sourcePickingBvh.ts';
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
 
 const REGION = SOFT_REGION.scalp, KEY = REGION << 24, IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -62,6 +63,44 @@ test('a point goes back to its place with its tissue, and to another piece when 
   // tissue that is gone leaves the point where it was drawn at first
   field.update(pieces([]), undefined, IDENTITY);
   assert.equal(poseSoftGeometry(g, field, REGION, make), 0);
+});
+
+test('the depth ray on a large sheet meets what it meets when the whole sheet is gone through, after every kind of change', () => {
+  const side = 200, points = [], faces = [], id = (i, j) => i * side + j;
+  for (let i = 0; i < side; i++) for (let j = 0; j < side; j++) points.push([-.4 + 1.8 * i / (side - 1), -.4 + 1.8 * j / (side - 1), 1.6]);
+  for (let i = 0; i + 1 < side; i++) for (let j = 0; j + 1 < side; j++) faces.push(id(i, j), id(i + 1, j), id(i, j + 1), id(i + 1, j), id(i + 1, j + 1), id(i, j + 1));
+  const whole = Uint32Array.from(faces), g = sheet(points), field = new SoftField(), mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({side: THREE.DoubleSide}));
+  g.setIndex(new THREE.BufferAttribute(whole.slice(), 1));
+  const cut = {whole, hidden: new Set(), cut: 1};
+  let met = 0;
+  const check = () => {
+    for (let x = -3.35; x < 1.5; x += .31) for (const y of [-.2, .53, 1.1]) {
+      const ray = new THREE.Raycaster(new THREE.Vector3(x, y, 9), new THREE.Vector3(0, 0, -1)), rows = hits => hits.map(h => [h.faceIndex, h.distance]);
+      const fresh = new THREE.Mesh(new THREE.BufferGeometry(), mesh.material);
+      fresh.geometry.setAttribute('position', new THREE.BufferAttribute(g.getAttribute('position').array.slice(), 3));
+      fresh.geometry.setIndex(new THREE.BufferAttribute(g.index.array.slice(), 1));
+      const expected = rows(ray.intersectObject(fresh));
+      met += expected.length;
+      assert.deepEqual(rows(nativeProbeHits(ray, [mesh])), expected);
+    }
+    const {center, radius} = g.boundingSphere, P = g.getAttribute('position').array;
+    for (let i = 0; i < P.length; i += 3) assert.ok(Math.hypot(P[i] - center.x, P[i + 1] - center.y, P[i + 2] - center.z) <= radius);
+  };
+  const pose = (list, move) => { field.update(pieces(list), nodes(every(LEFT, move)), IDENTITY); poseSoftGeometry(g, field, REGION, make, {parts: true, sheet: cut}); };
+  pose(slit, [0, 0, 0]); check();
+  pose(slit, [-.5, 0, .5]); check();
+  pose(slit, [-2, 0, 1]); check();
+  // two poses between two rays, the second one back towards the head
+  pose(slit, [-2.5, 0, 2]); pose(slit, [-1, 0, 0]); check();
+  // the cut's owner hides triangles and tells the ray so, then others without a word
+  const index = g.index, hide = list => { for (const t of list) { cut.hidden.add(t); index.array.fill(whole[3 * t], 3 * t, 3 * t + 3); } index.needsUpdate = true; cut.cut++; };
+  const was = probeState(g), first = Array.from({length: 4000}, (_, k) => 9000 + k);
+  hide(first); markProbeTriangles(g, was, mark => { for (const t of first) mark(3 * t); }); check();
+  hide(Array.from({length: 4000}, (_, k) => 60000 + k)); check();
+  pose(slit, [-1.5, 0, 0]); check();
+  cut.hidden = new Set(); cut.cut++; pose([piece(0, LEFT, () => true)], [-1.5, 0, 0]); check();
+  pose(slit, [0, 0, 0]); check();
+  assert.ok(met > 100, `${met} hits`);
 });
 
 test('a cut wall goes with the tissue behind it, though the other lip is nearer', () => {

@@ -649,7 +649,7 @@ export function poseNativeGeometry(geometry:import('three').BufferGeometry,pose:
 }
 /** Upload the written range of a posed geometry's attributes. */
 export function markWritten(geometry:import('three').BufferGeometry,
-  attributes:readonly (import('three').BufferAttribute|import('three').InterleavedBufferAttribute|undefined)[],lo:number,hi:number){
+  attributes:readonly (import('three').BufferAttribute|import('three').InterleavedBufferAttribute|undefined)[],lo:number,hi:number,sphere=true){
   // Include pending writes on an invisible sheet until Three uploads it.
   for(const attr of attributes){
     if(!attr)continue;
@@ -660,7 +660,7 @@ export function markWritten(geometry:import('three').BufferGeometry,
     }
     (attr as import('three').BufferAttribute).needsUpdate=true;
   }
-  geometry.computeBoundingSphere();
+  if(sphere)geometry.computeBoundingSphere();
 }
 /** Another law poses this geometry from now on (`softField.ts`). */
 export function forgetNativePose(geometry:import('three').BufferGeometry){sheetIndices.delete(geometry);}

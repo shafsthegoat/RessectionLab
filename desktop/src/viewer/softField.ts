@@ -5,8 +5,9 @@
  * Two lips of a cut are different pieces, so each moves as its own tissue does and the cut stands open exactly as wide as the
  * contact families find it. One displacement per millimetre cell (`deformation`), averaged between cells, joined the lips. */
 import type {NativeRows} from '../surgical-episode.ts';
-import type {BufferAttribute, BufferGeometry} from 'three';
+import {Sphere, Vector3, type BufferAttribute, type BufferGeometry} from 'three';
 import {useReference} from './referencePaths.ts';
+import {markProbeTriangles, probeState} from './sourcePickingBvh.ts';
 import {REST_NORMAL, REST_POSITION, forgetNativePose, markWritten} from './nativeWorld.ts';
 
 /** Index of each drawn tissue's region in the world (bits above 24 of every key). */
@@ -171,6 +172,8 @@ export class SoftField {
     return all;
   }
   private readonly bySample = useReference('native-soft-bind');
+  /** Go through every point of a sheet for its bounds after each pose (`native-soft-bounds`). */
+  readonly wholeBounds = useReference('native-soft-bounds');
   /** How far behind a drawn point its tissue is looked for (cells). */
   readonly inside = useReference('native-soft-nearest') ? 0 : INSIDE;
   /** The piece (its number + 1, or 0) that holds each sample of an element, and the box of the samples held, for the elements asked about since they last changed. */
@@ -298,6 +301,10 @@ interface Bindings {
   between: Set<number>;
   beside?: {from: Uint32Array; triangles: Uint32Array};
   cut?: number;
+  /** Of a large sheet: a sphere around all its rest points. */
+  around?: Sphere;
+  /** Triangles whose drawing changed since the last pose. */
+  redrawn?: number[];
 }
 export interface SoftPoseOptions {
   /** A rest point (cells) that belongs to what the layer lies on: it stays. */
@@ -318,6 +325,15 @@ function around(place: number, visit: (place: number) => void) {
     for (let k = Math.max(0, z - 1); k <= z + 1; k++) visit(region * PLACES + i + 1024 * j + 1048576 * k);
 }
 
+function restSphere(R: Float32Array) {
+  let lx = Infinity, ly = Infinity, lz = Infinity, hx = -Infinity, hy = -Infinity, hz = -Infinity, far = 0;
+  for (let i = 0; i < R.length; i += 3) {
+    lx = Math.min(lx, R[i]); hx = Math.max(hx, R[i]); ly = Math.min(ly, R[i + 1]); hy = Math.max(hy, R[i + 1]); lz = Math.min(lz, R[i + 2]); hz = Math.max(hz, R[i + 2]);
+  }
+  const x = (lx + hx) / 2, y = (ly + hy) / 2, z = (lz + hz) / 2;
+  for (let i = 0; i < R.length; i += 3) far = Math.max(far, (R[i] - x) ** 2 + (R[i + 1] - y) ** 2 + (R[i + 2] - z) ** 2);
+  return new Sphere(new Vector3(x, y, z), Math.sqrt(far));
+}
 /** The rest point a drawn point is bound by: its own tissue lies behind its normal, where across a slit narrower than a millimetre the
  * samples nearest to the point itself can be the other lip's. */
 function behind(x: ArrayLike<number>, n: ArrayLike<number>, i: number, depth: number, out: number[]) {
@@ -360,6 +376,10 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     return held.count;
   }
   const {home, slot, moved} = held;
+  // A large sheet is gone through only where it moves: its sphere holds every rest point and the moved ones, and the depth ray boxes only the
+  // triangles that were written.
+  const local = !!sheet && !field.wholeBounds && P.length / 3 > LARGE / 2, was = local ? probeState(geometry) : undefined, written: number[] = [];
+  held.redrawn = local ? [] : undefined;
   if (held.version !== field.version) {
     const changed = held.version < 0 ? null : field.changedSince(held.version), places = new Set<number>();
     for (const place of changed ?? field.places()) if (Math.floor(place / PLACES) === region) around(place, p => { if (home.has(p)) places.add(p); });
@@ -371,6 +391,9 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     held.version = field.version;
     if (held.whole && (places.size || !changed)) sortTriangles(geometry, held, changed ? [...places].flatMap(place => home.get(place)!) : undefined, sheet);
   }
+  if (local && !held.around) held.around = restSphere(R);
+  const c = held.around?.center;
+  let far = held.around ? held.around.radius ** 2 : 0;
   const out = [0, 0, 0], outN = [0, 0, 0];
   let count = 0, lo = P.length, hi = 0;
   const live = new Set<number>();
@@ -387,12 +410,24 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
       if (i < lo) lo = i;
       if (i + 3 > hi) hi = i + 3;
     }
+    if (local) {
+      written.push(v);
+      far = Math.max(far, (P[i] - c!.x) ** 2 + (P[i + 1] - c!.y) ** 2 + (P[i + 2] - c!.z) ** 2);
+    }
   }
   held.live = live; held.stamp = field.stamp; held.count = count;
   if (hi > lo) {
-    markWritten(geometry, [position, normal], lo, hi);
+    markWritten(geometry, [position, normal], lo, hi, !local);
+    if (local) (geometry.boundingSphere ??= new Sphere()).set(c!, Math.sqrt(far) + 1e-3);
   }
   if (held.whole && (hi > lo || sheet && held.cut !== sheet.cut)) partTriangles(geometry, held, P, sheet);
+  if (local && hi > lo) {
+    const {from, triangles} = held.beside ??= besides(held.whole!, slot.length);
+    markProbeTriangles(geometry, was!, mark => {
+      for (const v of written) for (let k = from[v]; k < from[v + 1]; k++) mark(triangles[k]);
+      for (const t of held!.redrawn!) mark(t);
+    });
+  }
   return count;
 }
 /** Give a posed geometry other triangles of the vertices it has. */
@@ -446,7 +481,7 @@ function sortTriangles(geometry: BufferGeometry, held: Bindings, offsets?: numbe
     const {from, triangles} = held.beside ??= besides(whole, slot.length), seen = new Set<number>();
     for (const i of offsets) for (let k = from[i / 3]; k < from[i / 3 + 1]; k++) if (!seen.has(triangles[k])) { seen.add(triangles[k]); look(triangles[k]); }
   } else for (let t = 0; t < whole.length; t += 3) look(t);
-  if (touched.length) upload(geometry.index!, touched);
+  if (touched.length) { upload(geometry.index!, touched); if (held.redrawn) for (const t of touched) held.redrawn.push(t); }
 }
 function besides(whole: ArrayLike<number>, vertices: number) {
   const from = new Uint32Array(vertices + 1), triangles = new Uint32Array(whole.length);
@@ -462,10 +497,12 @@ function partTriangles(geometry: BufferGeometry, held: Bindings, P: Float32Array
   const edge = (X: Float32Array, a: number, b: number) => Math.hypot(X[3 * a] - X[3 * b], X[3 * a + 1] - X[3 * b + 1], X[3 * a + 2] - X[3 * b + 2]);
   for (const t of between) {
     const a = whole[t], b = whole[t + 1], c = whole[t + 2];
-    const open = parted(edge(P, a, b), edge(rest, a, b)) || parted(edge(P, b, c), edge(rest, b, c)) || parted(edge(P, c, a), edge(rest, c, a));
+    // Tissue that is all at its place has not parted.
+    const still = !held.moved[a] && !held.moved[b] && !held.moved[c];
+    const open = !still && (parted(edge(P, a, b), edge(rest, a, b)) || parted(edge(P, b, c), edge(rest, b, c)) || parted(edge(P, c, a), edge(rest, c, a)));
     const shown = !open && !sheet?.hidden.has(t / 3);
     if (shown || geometry.index!.array !== whole) drawTriangle(geometry.index!, whole, t, shown, touched);
     else drawTriangle(working(geometry, whole), whole, t, shown, touched);
   }
-  if (touched.length) upload(geometry.index!, touched);
+  if (touched.length) { upload(geometry.index!, touched); if (held.redrawn) for (const t of touched) held.redrawn.push(t); }
 }

@@ -11,7 +11,7 @@ import * as THREE from 'three';
 import type {OperativeSourceAsset, SourceBodyName, SourceSurface} from '../operative-source-surfaces';
 import {episodePialMoves, largeEpisodePialEdit, updateEpisodePialRanges, type EpisodePialPacket,
   type EpisodePialRequest, type EpisodePialResult} from './episodePialRows.ts';
-import {bindProbeBounds,markSheetProbeEdits} from './sourcePickingBvh.ts';
+import {bindProbeBounds,markProbeTriangles,markSheetProbeEdits,probeState} from './sourcePickingBvh.ts';
 import {applyMovedVertices, containMovedVertices, updatePialTarget, vertexFaceAdjacency, type VertexAdjacency} from './incrementalVertexUpdate.ts';
 import {updateIndexedVertexNormals} from './surfaceNormals.ts';
 import type {OperativeExposureBody} from '../operative-exposure-types';
@@ -177,6 +177,13 @@ function shareOf(mask: Uint8Array, near: Uint8Array): number {
   let all = 0, inside = 0;
   for (let i = 0; i < mask.length; i++) if (mask[i]) { all++; inside += near[i]; }
   return all ? inside / all : 0;
+}
+
+/** `hidePialTriangles` on a registered sheet: the depth ray boxes only those triangles again. */
+function hideSheetTriangles(geometry: THREE.BufferGeometry, pristine: Uint32Array, previous: Uint32Array, next: Uint32Array) {
+  const was = probeState(geometry);
+  hidePialTriangles(geometry.index!, pristine, previous, next);
+  markProbeTriangles(geometry, was, mark => { for (const list of [previous, next]) for (const t of list) mark(3 * t); });
 }
 
 export class OperativeSourceScene {
@@ -2473,7 +2480,7 @@ export class OperativeSourceScene {
         patch.customDepthMaterial = mesh.customDepthMaterial;
         const at = retiring.findIndex(r=>r.key===key&&r.mesh===mesh&&r.original===original&&mesh.geometry.index!==original);
         if (at >= 0) {
-          hidePialTriangles(mesh.geometry.index!,triangles,retiring[at].hidden,hidden);
+          hideSheetTriangles(mesh.geometry,triangles,retiring[at].hidden,hidden);
           retiring.splice(at,1);
         } else {
           const working = held || retiring.some(r=>r.mesh===mesh&&r.original===original)&&mesh.geometry.index!==original;
@@ -2505,7 +2512,7 @@ export class OperativeSourceScene {
       else {
         const retained=new Set<number>();
         for(const patch of now)for(const triangle of patch.hidden)retained.add(triangle);
-        hidePialTriangles(geometry.index!,original.array as Uint32Array,hidden.filter(t=>!retained.has(t)),new Uint32Array());
+        hideSheetTriangles(geometry,original.array as Uint32Array,hidden.filter(t=>!retained.has(t)),new Uint32Array());
       }
     }
     for(const [g,index] of this.headInk)g.setIndex(index);

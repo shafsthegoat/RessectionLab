@@ -216,6 +216,20 @@ export function markSheetProbeEdits(geometry:Geometry,adjacency:VertexAdjacency,
   prior.version++;
 }
 
+/** What the run boxes of a drawn surface were made from. */
+export const probeState=(geometry:Geometry)=>({position:geometry.getAttribute('position'),index:geometry.index,indexVersion:geometry.index?.version,
+  version:(geometry.getAttribute('position') as THREE.BufferAttribute).version+(geometry.userData.nativePoseVersion??0)});
+/** The owner of a surface has moved or hidden only the triangles that `visit` names (first places in the index) since `was`: the next ray
+ * boxes their runs again and keeps the others. Boxes that were not of `was` are made anew, as after any other edit. */
+export function markProbeTriangles(geometry:Geometry,was:ReturnType<typeof probeState>,visit:(mark:(first:number)=>void)=>void){
+  const prior=probeBoxes.get(geometry);
+  if(!prior||restBounds.has(geometry)||prior.position!==was.position||prior.index!==was.index||prior.version!==was.version||prior.indexVersion!==was.indexVersion||
+    geometry.index!==was.index||geometry.getAttribute('position')!==was.position||prior.positions!==prior.position.array||prior.indices!==prior.index?.array)return;
+  const flags=prior.dirty??=new Uint8Array(prior.boxes.length/6);
+  visit(first=>{flags[Math.floor(first/probeRun)]=1;});
+  ({version:prior.version,indexVersion:prior.indexVersion}=probeState(geometry));
+}
+
 function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribute,count:number){
   const index=geometry.index,prior=probeBoxes.get(geometry);
   const current=prior?.position===position&&prior.version===position.version+(geometry.userData.nativePoseVersion??0)&&prior.positions===position.array&&
