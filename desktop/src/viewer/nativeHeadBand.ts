@@ -10,7 +10,13 @@ import type {CutFaceKind} from './sourceCutFace.ts';
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
 type Sheet = NonNullable<BandBase['pial']>;
 export type HeadSource = {exactBoneFaces?:boolean; sheets: Partial<Record<HeadSheet, Sheet>>; duraThicknessMm: number; baseline: readonly number[]};
+/** Packed in the same x,y,z order as the material grid. No backing label travels with it. */
+export interface BoneSamples {
+  values: Uint8Array; size: readonly [number,number,number]; origin: readonly number[];
+  n: number; spacingMm: number; outward: readonly number[];
+}
 export interface HeadCut {
+  boneSamples?: BoneSamples;
   kind: CutFaceKind;
   wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
   depth: Float32Array; total: Float32Array;
@@ -214,6 +220,10 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     triangles: Uint32Array.from(both ? top.triangles.concat(both.triangles.map(v=>v+top.points.length/3)) : top.triangles)};
   const nx = lattice.size[x], ny = lattice.size[y], nz = lattice.size[z], count = nx*ny*nz;
   const half = fronts.size ? 127*quantumMm : .5*spacingMm/n, uncut = new Float32Array(count).fill(half), pia = new Float32Array(count).fill(-1);
+  // Keep the physical samples separate from the smoothed drawing distance.
+  // 0 outside, 1 removed bone, 2 retained bone, 3 a non-bone backing cell.
+  const boneSamples:BoneSamples|undefined=both && gapRows ?
+    {values:new Uint8Array(count),size:lattice.size,origin:lattice.g0,n,spacingMm,outward} : undefined;
   const known = new Uint8Array(count).fill(1), nodeOwner = new Int32Array(count).fill(-1);
   const stride = [lattice.size[1]*lattice.size[2], lattice.size[2], 1];
   const cellStride = [sy*sz,sz,1], bitStride = [n*n,n,1];
@@ -232,6 +242,8 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
       const c = low[z]+k/n, cell = offset+c*cellStride[z];
       if (c<0 || c>=shape[z]) continue;
       const physical=labels.has(base.labels[cell]);
+      if (!physical && boneSamples && base.labels[cell])
+        for (let l=0;l<n;l++) boneSamples.values[start+(k+l)*stride[z]]=3;
       if (!physical && !gaps.has(cell)) continue;
       const mask = masks.get(cell), front = fronts.get(cell);
       for (let l=0;l<n;l++) {
@@ -239,6 +251,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
         if(front)sampled[q]=1;
         if(physical)nodeOwner[q] = cell;
         const lost = mask && !(mask[s>>>5] & (1 << (s&31)));
+        if (boneSamples && physical) boneSamples.values[q]=lost ? 1 : 2;
         if (lost) carvedSamples++;
         else if (physical) retained = true;
         uncut[q] = front ? front[s]*quantumMm : lost ? -half : half;
@@ -334,7 +347,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     const {crown,...part}=cut;
     const depths=wallDepths(part.wall);
     for(const v of crown)depths.depth[v]=0;
-    return {kind,opening,...part,...depths};
+    return {kind,opening,...part,...depths,boneSamples};
   }
   const shade = cache && fronts.size ? uncut : uncut.slice();
   // Legacy masks use the fraction estimate. Continuous cuts use their
@@ -378,7 +391,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   }
   add(outer[kind],top.faces,0);
   if (both) add('skullInner',both.faces,top.faces.length);
-  return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
+  return {kind, opening, ...(boneSamples ? {boneSamples} : {}), wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
     rimVertices:result.stats.rimVertices??0,rimFallbacks:result.stats.rimFallbacks??0};
 }
 

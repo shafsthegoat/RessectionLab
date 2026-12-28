@@ -441,6 +441,26 @@ count and pick:
   depth, lamp settings and other receivers keep the original values.
   [Shader test](../boneBedFinish.test.mjs) and [caster test](../nativeHeadBand.test.mjs).
 
+- **Thin bone under the microscope.** In an operative view the [cut-floor
+  material](../thinBone.ts) measures the retained length along the view ray
+  from the physical samples of the local bone cut. Where a thin floor has a
+  backing surface, a fraction of the bed's already drawn colour shows through.
+  At 0.5 mm and above the surface is opaque. Below that, the contribution grows
+  linearly, limited to 65% so closed bone retains its own surface. Both numbers
+  are unsourced display assumptions. The grid is discretized and fine islands
+  can be smaller than a pixel. No colour guarantees clearance. The cut keeps its
+  camera depth and shadow. Labels and transparent inspection omit this effect.
+  A ray crossing several intervals adds them together. Side walls, an uncut
+  surface, empty rays, rays without a backing cell and rays exceeding the
+  192-cell traversal limit retain their usual finish.
+  [Retained mask](../headCutExposure.test.mjs) and [material](../boneBedFinish.test.mjs)
+  tests run with the viewer suite. From desktop run
+  `pnpm exec electron electron/verify-thin-bone.cjs` for the
+  [hidden GPU check](../../../electron/verify-thin-bone.cjs). It renders a
+  stepped wedge over two different beds and checks the expected change in
+  each strip, occlusion of a late surface and no colour change in the control
+  row, which includes two separated ledges adding up to 0.5 mm.
+
 - Accepted bone removal is drawn by cutting the skull meshes (`boneCutMesh.ts`), not by discarding
   fragments. At each bone state change the outer and inner tables (the intact sheets before the flap
   moves; afterwards the whole fixed table, with the flap's columns open) are clipped exactly along the

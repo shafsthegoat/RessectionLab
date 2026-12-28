@@ -22,6 +22,7 @@ import {bodyIsDisplaced, sourceCenter, sourceVoxel} from './exposureAnatomy.ts';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas, type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
+import {installBoneTransmission} from './thinBone.ts';
 import {NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
 import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor,type WetFloorBuffer} from './surgicalFieldOptics.ts';
 import {WallLining} from './wallLining.ts';
@@ -2346,6 +2347,9 @@ export class OperativeSourceScene {
       const geometry=geometryOf(new Float32Array(9),new Float32Array(9),new Uint32Array([0,1,2]));
       for(const name of ['cutDepth','cutTotal'])geometry.setAttribute(name,new THREE.BufferAttribute(new Float32Array(3),1));
       const piece=this.headWall(geometry,layer,kind,new Int32Array(3));
+      if(kind==='bone')installBoneTransmission(piece.mesh,{
+        size:[1,1,1],values:new Uint8Array(1),origin:[0,0,0],n:1,spacingMm:1,outward:[0,0,1]
+      });
       this.removePiece(piece,false);
       samples.add(piece.mesh);
       heated(piece.mesh,kind==='bone','heatRest');
@@ -2407,6 +2411,7 @@ export class OperativeSourceScene {
       geometry.setAttribute('cutDepth',new THREE.BufferAttribute(depth,1));
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
       const piece = this.headWall(geometry,layer,kind,wall.owners);
+      if(cut.boneSamples)installBoneTransmission(piece.mesh,cut.boneSamples);
       piece.mesh.userData.rims = {rims,welded,rimVertices:cut.rimVertices,rimFallbacks:cut.rimFallbacks};
       piece.mesh.visible = this.visibility(layer);
       this.headWalls.set(key,{piece,kind,opening});
