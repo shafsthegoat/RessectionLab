@@ -1071,6 +1071,11 @@ direction leaves the ordinary search available. An exposed flat face,
 a different place or an inserted tool keeps the ordinary search.
 `RESECTIONLAB_REFERENCE_PATHS=bring-normal-first` selects the prior order.
 
+**Moved tissue on Bring.** The pointed place is read against deforming tissue where it stands, so a point on bone or pericranium that a
+reflected flap has uncovered is a surface. The undeformed reading still found the flap lying there and refused with `NO_SURFACE`. Tissue
+moved by 0.05 mm or more within 60 mm is posed by the soft solve's displacement; all else is the grid's own answer.
+`RESECTIONLAB_REFERENCE_PATHS=bring-tissue-at-rest` selects the undeformed reading.
+
 The sidecar captures that hand's input count **before** starting the worker.
 Another goal or cancel on that hand, a pause (including a quick pause and
 resume), or Stop invalidates the question. The other hand remains independent.
