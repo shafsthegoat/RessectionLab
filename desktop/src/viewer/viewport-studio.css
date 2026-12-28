@@ -141,6 +141,26 @@
 }
 .rl-viewer .rl-viewer-slice-position + .rl-slice-fit-badge + .rl-viewer-expand { margin-left: auto; }
 .rl-viewer .rl-viewer-heading { gap: 7px; }
+.rl-viewer .rl-pane-ruler + .rl-viewer-expand { margin-left: 0; }
+.rl-viewer .rl-pane-ruler[aria-pressed=true] { background: #19382f; color: #8ce5c8; }
+.rl-viewer .rl-pane-ruler:disabled { opacity: .3; cursor: default; }
+/* A measurement in a scan pane: its line, and what it prints above the pane's footer. */
+.rl-pane-line { position: absolute; inset: 0; z-index: 4; pointer-events: none; }
+.rl-pane-line :is(line, path) { fill: none; stroke: #ffd27a; stroke-width: 1.25; }
+.rl-pane-measure {
+  position: absolute;
+  inset-inline: 6px;
+  bottom: 28px;
+  z-index: 5;
+  padding: 3px 5px;
+  border-radius: 3px;
+  background: #0d0f0ecc;
+  color: #f3e3bd;
+  font-size: 10px;
+  line-height: 1.3;
+  pointer-events: none;
+}
+.rl-pane-measure.is-help { inset-inline: 2px; bottom: 24px; padding: 2px 4px; font-size: 9px; line-height: 1.25; }
 .rl-viewer .rl-viewer-details { color: #6d7d72; }
 .rl-viewer .rl-orientation { color: #b3c0b7; font-size: 9px; }
 .rl-viewer .rl-viewer-scale { color: #83978b; font-size: 8px; }

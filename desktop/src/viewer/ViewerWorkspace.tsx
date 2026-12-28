@@ -33,6 +33,8 @@ import {sampleDiagnosticLayer} from "./diagnosticLayer";
 import type {CheckedDiagnosticLayer} from "./diagnosticLayer";
 import {checkedPublicGoal,PUBLIC_GOAL_COLOR} from './publicGoal';
 import {mprView,mprPoint,mprPixel,sliceFraming,sourceSignalBounds} from './mprFraming';
+import {measureHelp} from './paneMeasure';
+import {PaneMeasureLayer,PaneRuler,usePaneMeasure} from './PaneRuler';
 import { useEffect, useLayoutEffect, useId, useImperativeHandle, useMemo, useRef, useState } from "react";
 import {
   Columns2,
@@ -459,6 +461,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           (v, i) => (v + geometry.bounds[1][i]) / 2,
         ) as Point3)
       : [0, 0, 0]);
+  const ruler=usePaneMeasure(framing,currentCursor,geometrySource),rulerHelp=measureHelp(signalName.split(' (')[0],isCtModality(signalName));
   const depthSlabBox=useMemo(()=>depthSlabActive&&cutawayBounds
     ?sourceDepthSlabAtCursor(currentCursor,cutawayBounds,activePlane,depthSlabThickness):undefined,
   [depthSlabActive,cutawayBounds,activePlane,depthSlabThickness,currentCursor[0],currentCursor[1],currentCursor[2]]);
@@ -614,10 +617,11 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   },[caseData,ready,graphicsGeneration]);
 
   useEffect(()=>{
-    const presentation=corridorCrop?{...settings,clipBox:corridorCrop}:depthSlabBox
+    const cropped=corridorCrop?{...settings,clipBox:corridorCrop}:depthSlabBox
       ?{...settings,clipping:undefined,obliqueClip:undefined,clipBox:depthSlabBox}:settings;
+    const presentation=ruler.plane?{...cropped,sliceFraming:ruler.framing}:cropped;
     engine.current?.setWorkspaceSettings(presentation,inspectLesionOverlap);
-  },[ready,graphicsGeneration,caseData,settings,corridorCrop,depthSlabBox,inspectLesionOverlap]);
+  },[ready,graphicsGeneration,caseData,settings,corridorCrop,depthSlabBox,inspectLesionOverlap,ruler.plane?ruler.framing:null]);
   useEffect(()=>{
     const axis=PLANE_AXES[activePlane][2];
     engine.current?.setVesselSlabContext(slabContextActive&&depthSlabBox
@@ -969,7 +973,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   ): void {
     if (!geometry || (event.button !== 0 && event.buttons !== 1)) return;
     const rect = event.currentTarget.getBoundingClientRect(),
-      view = mprView(geometry.bounds,geometry.support,plane,rect.width,rect.height,framing);
+      view = mprView(geometry.bounds,geometry.support,plane,rect.width,rect.height,ruler.framing);
     const point = mprPoint(
       view,
       plane,
@@ -979,7 +983,9 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       geometry.inverse,
       geometrySource!.shape,
     );
-    if (point) {
+    if (ruler.plane===plane) {
+      if (point && phase==='start') ruler.press(plane,point);
+    } else if (point) {
       event.preventDefault();
       onCursorChange(point);
       props.onSliceStroke?.(point, phase);
@@ -1568,7 +1574,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         const planeDescription = `${navigation?.resampled?'Resampled patient-frame plane':'Patient-frame slice'} ${navigation?.index??'—'} of ${navigation?.count??'—'} · ${'XYZ'[axis]} ${currentCursor[axis].toFixed(1)} mm`;
         const [width, height] = paneSizes[plane];
         const view = geometry
-          ? mprView(geometry.bounds,geometry.support,plane,width,height,framing)
+          ? mprView(geometry.bounds,geometry.support,plane,width,height,ruler.framing)
           : null;
         const image=view?.rect??null;
         const mmWidth = view
@@ -1577,6 +1583,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           : 1;
         const pxPerMm = image ? image.width / mmWidth : 1;
         const scaleMm = pxPerMm * 20 < 78 ? 20 : 10;
+        const measuring=ruler.plane===plane;
         const goalPixel = publicGoal && view && Math.abs(publicGoal.rasMm[axis]-currentCursor[axis])<=1e-6 ? mprPixel(view,plane,publicGoal.rasMm) : null;
         const slab=(surgicalView?Math.max(...surgicalView.scene.resolutionMm):1)*.6;
         const marks=view?clipSurgicalMarkersToSlab(surgicalMarkers,axis as 0|1|2,currentCursor[axis],slab).map(m=>({color:m.color,radius:surgicalMarkerRadiusPx(m,pxPerMm),points:m.points.map(p=>mprPixel(view,plane,p))})):[];
@@ -1608,6 +1615,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 {navigation?.index??'—'}<span>/{navigation?.count??'—'}</span>
               </output>
               <span className="rl-slice-fit-badge" title="Display framing only; choose Fit full image in Layout to see the complete source extent.">{framing.fit==='image'?'Full image':'Content fit'}{framing.zoom!==1?` · ${Math.round(framing.zoom*100)}%`:''}</span>
+              <PaneRuler title={TITLES[plane]} on={measuring} help={rulerHelp} disabled={!geometry||props.segmentationOnly} onClick={()=>ruler.toggle(plane)}/>
               <button
                 className="rl-viewer-expand"
                 aria-label={
@@ -1631,7 +1639,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               ref={refs[plane]}
               className="rl-viewer-slice-image"
               tabIndex={0}
-              aria-label={`${TITLES[plane]} source ${signalName}, ${planeDescription}, ${framing.fit==='image'?'full image':'scan content fit'}, zoom ${Math.round(framing.zoom*100)} percent, neurological convention, slice position ${currentCursor[axis].toFixed(1)} millimeters. ${inspected ? "Inspection tool, unexecuted initial preview. No tissue removed. " : ""}${proposalReviewLabel ? `Estimated envelope contour, view only: ${proposalReviewLabel}. ` : ""}${displayedPrior ? "Population prior, alignment review required. Patient function unknown. Hatching marks unavailable atlas support. " : ""}Click to set cursor; scroll or arrow keys change slice.`}
+              aria-label={`${TITLES[plane]} source ${signalName}, ${planeDescription}, ${framing.fit==='image'?'full image':'scan content fit'}, zoom ${Math.round(framing.zoom*100)} percent, neurological convention, slice position ${currentCursor[axis].toFixed(1)} millimeters. ${inspected ? "Inspection tool, unexecuted initial preview. No tissue removed. " : ""}${proposalReviewLabel ? `Estimated envelope contour, view only: ${proposalReviewLabel}. ` : ""}${displayedPrior ? "Population prior, alignment review required. Patient function unknown. Hatching marks unavailable atlas support. " : ""}${measuring ? 'Click to set the ends of the measurement' : 'Click to set cursor'}; scroll or arrow keys change slice.`}
               onPointerDown={(event) => {
                 if (event.button === 0) {
                   engine.current?.beginInteraction();
@@ -1658,6 +1666,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 {planningMemberships.map(mark=><circle key={mark.id} cx={mark.pixel[0]} cy={mark.pixel[1]} r={mark.radiusPx} stroke={mark.color} strokeWidth={2} fill="none"><title>{mark.label}</title></circle>)}
                 {planningLimits.map((limit,i)=><g key={i}><title>{limit.name}: {limit.reason}</title><path d={`M${limit.pixel[0]-5},${limit.pixel[1]-5}l10,10m-10,0l10,-10`} stroke="#ffb65c" strokeWidth="2"/></g>)}
               </svg>}
+              {measuring&&view&&geometry&&<PaneMeasureLayer title={TITLES[plane]} view={view} plane={plane} points={ruler.points} affine={geometry.affine} help={rulerHelp}/>}
               {goalPixel && <span aria-label="Declared public goal" style={{position:'absolute',left:goalPixel[0],top:goalPixel[1],transform:'translate(-50%,-50%)',color:PUBLIC_GOAL_COLOR,fontSize:20,lineHeight:1,pointerEvents:'none',zIndex:4}}>◇</span>}
               <span className="rl-orientation rl-orientation-left">{left}</span>
               <span className="rl-orientation rl-orientation-right">

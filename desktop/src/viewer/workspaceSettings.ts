@@ -1,3 +1,4 @@
+import type {SliceFraming} from './mprFraming.ts';
 import type { Bounds3, Point3 } from './coordinates';
 
 export interface ViewerCameraState { position: Point3; target: Point3; up: Point3 }
@@ -37,7 +38,7 @@ export interface ViewerWorkspaceSettings {
   showPlane?: boolean;
   contrast?: number;
   sliceOverlay?: 'contour'|'fill';
-  sliceFraming?: {fit:'image'|'anatomy';zoom:number};
+  sliceFraming?: SliceFraming;
   contextStyle?: 'shell'|'uniform';
   presentation?: 'scan'|'segmentation'|'vascular';
   /** Use the nearest source-bound cortical surface as context in Vessels. */
