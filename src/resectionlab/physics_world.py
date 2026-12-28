@@ -173,9 +173,12 @@ for _form in ROTARY_DRIVES:
 
 
 def revision_of(name):
-    """1 (nothing declared) or 2: the environment's choice of an opt-in law ``RESECTIONLAB_NATIVE_<name>``."""
+    """Read the opt-in law (default 1) for ``RESECTIONLAB_NATIVE_<name>``."""
     value = os.environ.get('RESECTIONLAB_NATIVE_' + name, '1')
-    if value not in ('1', '2'):
+    if name == 'BLADE':
+        if value not in ('1', '2', '3'):
+            raise ValueError('RESECTIONLAB_NATIVE_BLADE must be 1, 2 or 3')
+    elif value not in ('1', '2'):
         raise ValueError(f'RESECTIONLAB_NATIVE_{name} must be 1 or 2')
     return int(value)
 
@@ -259,8 +262,9 @@ def _instrument_input(engine, name, tool):
                         part.update(a0=(x, 0., r), b0=(r - flute['radius'], 0., r), radius=r)
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
-            if revision_of('BLADE') == 2 and any(part['form'] in BLADE_FORMS for part in shape['parts']):
-                entry['bladeRevision'] = 2
+            blade = revision_of('BLADE')
+            if blade >= 2 and any(part['form'] in BLADE_FORMS for part in shape['parts']):
+                entry['bladeRevision'] = blade
                 for part in shape['parts']:
                     if part['form'] in BLADE_FORMS:
                         part['radius'] = BLADE_2['radiusMm'][0]

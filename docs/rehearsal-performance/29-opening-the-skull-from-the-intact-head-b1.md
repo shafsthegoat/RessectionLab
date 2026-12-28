@@ -198,6 +198,28 @@ pull the new lip above its remaining hinge. The test checks the
 opposite lip, the retained root and the released bed after unloading.
 The springs have no forceps slip limit.
 
+**Supported cuts with blade revision 3.** Set `RESECTIONLAB_NATIVE_BLADE=3`
+when creating a scene to record `bladeRevision=3` on instruments with a
+blade heel or point. This uses revision 2’s 0.19 mm radius, 4 N/mm hand
+spring and 20 N cap. Absent and revision 2 declarations retain their
+previous laws. The [edge solver](../../src/resectionlab/physics/cutting.cpp)
+limits the drive, checks tissue at the edge when the forward probe sees
+air or support, and keeps the tool on its advancing cut while it spends
+fracture work. It charges the fraction of the blade width covered by
+each outer sample column. Pressing a sharp edge alone no longer splits
+a whole element by indentation. Independent tensile failure still acts.
+The fracture cost has no explicit dependence on prestress. The opening
+remains quantised by the sample pitch.
+
+Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
+with the native extension built. The original strip and a thin blade
+on the revised support each use nine positions per tissue. The checks
+also cover the withdrawal and peel, insufficient depth or force, blunt
+contact, high fracture cost, and a stationary loaded edge. In this ideal
+fixture a 4 mm engaged edge at 0.1 N/mm needs 0.4 N. The scene’s scalp
+and dura costs differ. These tests establish neither clinical force
+thresholds nor performance with ordinary controls.
+
 **Elastic stays, research option.** Neither the scalp flap nor the dural flap of the planned routes stays open by its
 own weight (0.16 N and 0.001 N against the newtons it takes to bend them). `RESECTIONLAB_NATIVE_STAY=1` at scene creation
 puts two retaining instruments in the tray, *Scalp hook on an elastic* and *Stay suture*. They share one

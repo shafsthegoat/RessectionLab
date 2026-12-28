@@ -351,7 +351,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         const double balanced = number(entry.numbers, "edgeBalanceRevision", 1.);
         if (balanced != 1. && balanced != 2.) invalid("edgeBalanceRevision of " + entry.id);
         const double knife = number(entry.numbers, "bladeRevision", 1.);
-        if (knife != 1. && knife != 2.) invalid("bladeRevision of " + entry.id);
+        if (knife != 1. && knife != 2. && knife != 3.) invalid("bladeRevision of " + entry.id);
         if (!(edge_radius(&entry) > 0.)) invalid("edgeRadiusMm of " + entry.id);
         const double angle = number(entry.numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG);
         if (!(angle > 0. && angle < 180.)) invalid("edgeIncludedAngleDeg of " + entry.id);
@@ -830,7 +830,7 @@ namespace {
 template <class Material, class Flank, class Params>
 std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vector<std::size_t>& sharp, const Plane& P,
                                double hs, double tol, double rho, double halfTan, Material material, Flank flank,
-                               Params params) {
+                               Params params, bool section = false) {
     auto materials_cuttable = [&](std::uint16_t label) {
         double Gc, H;
         return params(label, &Gc, &H);
@@ -847,6 +847,12 @@ std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vect
             for (const auto o : sharp)
                 if (o != i && capsule_clearance(caps[o].a, caps[o].b, caps[o].radius, probe, nullptr) < .5 * hs) return;
             std::uint16_t label = material(probe);
+            // The forward probe can already be across an interface while the
+            // edge itself is still in a loaded sample. Finish that sample first.
+            if (section && (!label || !materials_cuttable(label))) {
+                const auto tip = material(axis + nn * cap.radius);
+                if (tip && materials_cuttable(tip)) label = tip;
+            }
             if (!label) return;
             // A wall stops the edge where the contact family stops the tool: at the outline plus its tolerance.
             if (!materials_cuttable(label)) {
@@ -1233,11 +1239,14 @@ void Cutting::sharp_edges(World& world, int slot) {
     // ``bladeRevision`` 2: the rows look along the blade's own plane, so a sample standing beside that plane can lie in the
     // way of its body with no row to pay for it, and would hold the whole hand. It is cut for its own share of the edge (its
     // width of edge at the label's cost) out of what the hand has left over the rows, and booked like any other cut.
-    const bool beside = entry && number(entry->numbers, "bladeRevision", 1.) == 2.;
+    const double blade = entry ? number(entry->numbers, "bladeRevision", 1.) : 1.;
+    const bool beside = blade >= 2., section = blade == 3.;
     auto drive = [&](const Pose& at) {
         const Vec3 D = command.position - at.position;
         const Vec3 W = rotation_vector(at.quaternion, command.quaternion);
-        return G3{k.stiffness * dot(D, P.e1), k.stiffness * dot(D, P.e2), k.rotStiffness * dot(W, P.nb)};
+        const double kt = section && k.stiffness * norm(D) > k.forceCap ? k.forceCap / norm(D) : k.stiffness;
+        const double kr = section && k.rotStiffness * norm(W) > k.torqueCap ? k.torqueCap / norm(W) : k.rotStiffness;
+        return G3{kt * dot(D, P.e1), kt * dot(D, P.e2), kr * dot(W, P.nb)};
     };
     G3 f0 = drive(T);
     // v10: the hand drives the blade mostly across its own plane (the flat leads): what stops it is the orientation, not
@@ -1287,12 +1296,21 @@ void Cutting::sharp_edges(World& world, int slot) {
         *H = m.wedgeMPa;
         return true;
     };
+    // Blade 3. Edge rows price a band of width 2r swept by the outline in the blade plane.
+    // Rasterise that same band. A round contact cover inset by the collision tolerance
+    // can miss a whole layer next to a backing surface, especially between sample lines.
+    const auto kerf = [&](const Capsule& cap, Vec3 p) {
+        if (!section) return capsule_clearance(cap.a, cap.b, cap.radius, p, nullptr);
+        const double side = dot(p - cap.a, P.nb);
+        return std::max(std::fabs(side), point_segment(p - side * P.nb, cap.a, cap.b)) - cap.radius;
+    };
+    const double inset = section ? 0. : tol;
     // Points by their clearance from the sharp capsules at the start: a step only reaches those within the travel.
     std::vector<std::pair<double, std::size_t>> order;
     for (std::size_t n = 0; n < points.size(); ++n) {
         if (!materials_[grid.label(points[n].cell)].edgeCuttable) continue;
         double best = INF;
-        for (const auto i : sharp) best = std::min(best, capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr));
+        for (const auto i : sharp) best = std::min(best, kerf(caps[i], points[n].p));
         order.emplace_back(best, n);
     }
     // The edge travels MAX_ADVANCE_MM at most, so the samples beyond that are put in order only if a turn reaches them.
@@ -1315,7 +1333,7 @@ void Cutting::sharp_edges(World& world, int slot) {
     bool any = false;
     std::vector<double> lambda;
     for (int step = 0; step < MAX_TRIAL_STEPS; ++step) {
-        const auto rows = edge_rows(caps, sharp, P, hs, tol, rho, halfTan, material, flank, params);
+        const auto rows = edge_rows(caps, sharp, P, hs, tol, rho, halfTan, material, flank, params, section);
         force = {0., 0., 0.};
         engaged = 0.;
         if (rows.empty()) break;   // no material at the edge: the contact family moves the tool
@@ -1344,6 +1362,7 @@ void Cutting::sharp_edges(World& world, int slot) {
         if (!(mu > 1e-6)) break;
         const double sigma = std::min({1., .5 * hs / mu, (MAX_ADVANCE_MM - travelled) / mu});
         if (!(sigma > 0.)) break;
+        const double beforeArea = area;
         for (std::size_t j = 0; j < rows.size(); ++j) {
             if (rows[j].wall) continue;
             const double gd = sigma * dot3(g[j], d);
@@ -1365,7 +1384,8 @@ void Cutting::sharp_edges(World& world, int slot) {
         moved += most + 1e-12;
         // The kerf: retained cuttable samples the sharp capsules at the trial pose hold deeper than the contact
         // tolerance (the samples that would stop the tool short of it; a shallower one the tool may rest on).
-        double spare = beside ? std::hypot(R[0], R[1]) : 0.;
+        // Motion back out of contact has residual drive but has paid no new edge.
+        double spare = beside && (!section || area > beforeArea) ? std::hypot(R[0], R[1]) : 0.;
         const double bound = travelled + turned * radiusMax;
         if (sorted < order.size() && bound > MAX_ADVANCE_MM) {
             std::sort(order.begin() + static_cast<std::ptrdiff_t>(sorted), order.end());
@@ -1377,14 +1397,21 @@ void Cutting::sharp_edges(World& world, int slot) {
             if (done[n] || (!kerfRescan_ && moved < due[o])) continue;
             double clearance = INF;
             for (const auto i : sharp) {
-                clearance = std::min(clearance, capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr));
-                if (clearance < -tol) break;
+                clearance = std::min(clearance, kerf(caps[i], points[n].p));
+                if (clearance < -inset) break;
             }
-            if (!(clearance < -tol)) {
-                if (!kerfRescan_) due[o] = moved + clearance + tol - 1e-9;
+            if (!(clearance < -inset)) {
+                if (!kerfRescan_) due[o] = moved + clearance + inset - 1e-9;
                 continue;
             }
             auto& volume = paid[grid.label(points[n].cell)];
+            // The two outermost sample columns can both lie inside the band. Charge
+            // their fractions of its thickness, rather than two full pitches.
+            double charge = sample;
+            if (section) {
+                const double side = std::fabs(dot(points[n].p - T.position, P.nb));
+                charge *= std::clamp((radiusMax - side) / hs + .5, .5, 1.);
+            }
             const auto passed = [&] {
                 for (const auto i : sharp) {
                     const Vec3 along = caps[i].b - caps[i].a, from = points[n].p - caps[i].a;
@@ -1393,14 +1420,15 @@ void Cutting::sharp_edges(World& world, int slot) {
                 }
                 return true;
             };
-            if (volume < sample - (beside && !(smooth && smooth->hard(grid.label(points[n].cell))) && passed() ? KERF_DEBT * sample : 0.)) {
+            const bool borrow = blade == 2. && !(smooth && smooth->hard(grid.label(points[n].cell))) && passed();
+            if (volume < charge - (borrow ? KERF_DEBT * sample : 0.)) {
                 const auto& m = materials_[grid.label(points[n].cell)];
                 const double width = 2. * radiusMax, cost = m.toughness + m.wedgeMPa * width;
                 if (!beside || !(cost * hs <= spare)) continue;
                 spare -= cost * hs;
-                area += sample / width;
-                work += cost * sample / width;
-            } else volume -= sample;
+                area += charge / width;
+                work += cost * charge / width;
+            } else volume -= charge;
             done[n] = 1;
             cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
                            static_cast<std::uint64_t>(points[n].sub));
@@ -1413,9 +1441,11 @@ void Cutting::sharp_edges(World& world, int slot) {
     h.frontInstrument = hand.instrument;
     h.front = T;
     h.kerfMm3.swap(paid);
-    // On static material the tool goes where the law cut to (in the blade plane); out of the plane it follows the
-    // command as before. On soft-active tissue (or held by soft rows) the contact family's admittance moves the tool.
-    if (!c.soft && !onSoft) {
+    // Keep the tool on the paid front while cutting, including on an active
+    // layer under blade 3. Otherwise the command outruns the edge and pushes
+    // the last layer under its support before the edge reaches it. Existing
+    // soft reactions and indentation without fracture keep their admittance.
+    if (!c.soft && (!onSoft || (section && work > 0.))) {
         Pose target = T;
         target.position = T.position + P.nb * dot(command.position - T.position, P.nb);
         Vec3 W = rotation_vector(T.quaternion, command.quaternion);
@@ -1450,7 +1480,7 @@ bool Cutting::nick(World& world, int slot, const std::vector<Vec3>& points, Vec3
     auto& h = hands_[static_cast<std::size_t>(slot)];
     const auto& hand = world.hands().hand[static_cast<std::size_t>(slot)];
     const auto* entry = scene_->instrument(hand.instrument);
-    if (!entry || number(entry->numbers, "bladeRevision", 1.) != 2.) return false;
+    if (!entry || number(entry->numbers, "bladeRevision", 1.) < 2.) return false;
     const auto& grid = *world.find<MaterialGrid>();
     const auto& sp = scene_->spacing();
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
@@ -1730,7 +1760,7 @@ void Cutting::failure(World& world) {
     // (revision 2) a turning burr.
     // ``bladeRevision`` 2: a blade parts tissue with its edge alone (sharp_edges). Pressure on its flanks and tension beside it
     // clear nothing; they took a band of samples on either side of a thin cut.
-    std::array<bool, 2> sharp{}, dissects{}, turning{}, edgeOnly{};
+    std::array<bool, 2> sharp{}, dissects{}, turning{}, edgeOnly{}, section{};
     std::array<std::vector<Capsule>, 2> drivenParts;
     std::array<bool, 2> flatFlute{};
     for (int slot : {LEFT, RIGHT}) {
@@ -1744,7 +1774,9 @@ void Cutting::failure(World& world) {
             driven |= o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused";
         turning[slot] = turning[slot] && driven;
         dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
-        edgeOnly[slot] = entry && number(entry->numbers, "bladeRevision", 1.) == 2.;
+        const double blade = entry ? number(entry->numbers, "bladeRevision", 1.) : 1.;
+        edgeOnly[slot] = blade >= 2.;
+        section[slot] = blade == 3. && sharp[slot];
         if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
             const auto& tool = world.tool_shape(slot);
             drivenParts[slot] = posed(tool, world.tool_pose(slot), world.hands().hand[slot].aperture(tool));
@@ -1928,6 +1960,10 @@ void Cutting::failure(World& world) {
         // the v8 element split coupled to the swept edge and its kerf ledger.
         std::unordered_set<std::int64_t> indent;
         for (const auto& src : sources) {
+            // Blade 3 pays fracture at the edge. Do not also indent-split a
+            // whole element under it. Neck and bulk tensile failure above
+            // remain independent, as do other tools on the same element.
+            if (!src.placedId && section[src.slot]) continue;
             under.push_back(element(src.cell));
             if (revision_ >= 9 && !src.placedId && !sharp[src.slot]) indent.insert(under.back());
         }
