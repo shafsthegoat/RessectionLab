@@ -130,7 +130,9 @@ export class MaterialBandCore {
       if(!this.headOnly)this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows,options.reference,this.direct||this.persistent,this.persistent);
       if(this.init.head)this.head=this.headCuts(base,this.init.head,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows);
       this.stage({set:request.rows,drop:[],quantumMm:request.quantumMm,digest:request.digest});
-      return this.finishNative(request.digest);
+      const whole=this.finishNative(request.digest);
+      whole.nativeUpdate!.headWhole=true;
+      return whole;
     }
     if (this.init.head) {
       const started = performance.now(), base = this.base();

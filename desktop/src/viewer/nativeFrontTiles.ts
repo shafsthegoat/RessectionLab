@@ -25,6 +25,8 @@ export type NativeUpdate = {
   head?:Map<string,HeadCut|null>;
   /** What the wall of a piece faces, for pieces that did not change themselves. */
   headFacing?:Map<string,Facing>;
+  /** `head` holds every opening there is, not the changes since the last result. */
+  headWhole?:boolean;
 };
 const SHIFT=1, SIDE=1<<SHIFT, N=4;
 const TILE_SIDE=(SIDE+2)*N, TILE_POINTS=TILE_SIDE**3;

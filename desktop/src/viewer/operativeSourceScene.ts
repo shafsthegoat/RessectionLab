@@ -45,6 +45,7 @@ import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
 import {ScalpBed} from './scalpBed.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
+import {LateHeadCuts, mergeHeadDelta} from './lateHeadCuts.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
 import {absentCells, movedDestinations, displacementKeys, invertAffine, nativeHeatBox, NO_TISSUE, NativeDeformation, DeformationIndex, inv3, nativePose, nativeWounds, poseNativeGeometry, REST_NORMAL, REST_POSITION, type NativePose} from './nativeWorld.ts';
@@ -986,6 +987,7 @@ export class OperativeSourceScene {
     if(!view.nativeWorldV1||!view.episodeDisplay||!exposureSame||this.addedPieces)this.refreshVisibility();
     this.syncLumenBatches();
     stage('source-visibility', at);
+    this.installLateHead();
     this.poseNativeHead(view);
     this.updateFreeBodies(view);
     this.updateNativeHeat(view);
@@ -2605,7 +2607,11 @@ export class OperativeSourceScene {
         outward: [...this.outwardVoxel] as [number, number, number], pial: pia && triangles ? {positions: pia.positions, normals: pia.normals, triangles} : null};
       if (head) init.head = {...this.headSource(material.nativeBaselineRemoved!), bandMm:material.bandMm, whole:useReference('native-head-whole')};
       const backend = materialBandBackend(init,direct,
-        (seq, result, build, merge) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build, merge); },
+        (seq, result, build, merge) => {
+          const band = this.materialBand;
+          if (band?.backend !== backend) return;
+          if (band.lateHead?.has(seq)) this.receiveLateHead(band, seq, result); else this.applyMaterialBand(seq, result, build, merge);
+        },
         (seq, cause) => { if (this.materialBand?.backend === backend) this.failMaterialBand(seq, cause); });
       this.materialBand = {head, direct, backend, owner, seq: 0, inFlight: 0, appliedSeq: 0, ahead: [], target: null, sentDigest: null, record: materialBandRecorder(init)};
     }
@@ -2789,7 +2795,7 @@ export class OperativeSourceScene {
     const engine = mb.direct || reference ? undefined : engineWalls.get(material);
     if (mb.engineWall && engine?.base !== null) return;
     if (engine && !engine.refused) try {
-      if (engine.base === null) { mb.engineRims = new RimReader(); mb.headCells = undefined; }
+      if (engine.base === null) { mb.engineRims = new RimReader(); mb.headCells = undefined; mb.lateHead?.clear(); }
       else if (!mb.engineRims || engine.base !== mb.sentDigest) throw Error('the wall before it is not the one here');
       const wall = readNativeWall(engine.record, bandDigest);
       mb.engineRims.install(wall);
@@ -2798,7 +2804,7 @@ export class OperativeSourceScene {
       engine.refused = cause instanceof Error ? cause.message : String(cause);
       this.logAsync({kind: 'band', outcome: 'engine-refused', cause: engine.refused, stateId: view?.stateId, doneAt: performance.now()});
     }
-    if (!built) mb.engineRims = mb.headCells = undefined;
+    if (!built) { mb.engineRims = mb.headCells = undefined; mb.lateHead?.clear(); }
     if (!built && mb.inFlight && (reference || !mb.sentRows)) return;
     const nativeFront=!!material.nativeCutFront&&material.subSamplesPerAxis===4;
     // A Reset returns to the wall its episode started from. Draw that result again: building it takes the worker
@@ -2820,6 +2826,8 @@ export class OperativeSourceScene {
     const delta=nativeBandEdits.get(material);
     let edit: MaterialBandEdit | undefined;
     let openings = false;
+    // Tissue that has just come loose is drawn as a body of its own: the surfaces it leaves are drawn with it.
+    const bodies = !!mb.headSent && mb.headBodies !== view?.bodyCellsV1;
     if (built) {
       mb.sentRows = null;
       if (mb.head) {
@@ -2831,6 +2839,7 @@ export class OperativeSourceScene {
           else if (cells.delete(cell)) openings = true;
         }
         mb.headCells = change || openings ? cells : undefined;
+        if (bodies && mb.lateHead?.waiting) openings = true;
         request.headOnly = true;
         if (change) edit = {set: change.set, drop: change.drop, quantumMm: pialDistanceQuantumMm, law: materialBoundary, digest: bandDigest, nativeCortex: true};
       }
@@ -2858,9 +2867,14 @@ export class OperativeSourceScene {
     this.bandSentAt.set(mb.seq, {at: performance.now(), stateId: view?.stateId ?? '', edited: edit ? edit.set.length + edit.drop.length : null,
       reference,engine:!!built,wallRevision:view?.episodeDisplay?.fieldRevisions.materialBoundaryV1??0,
       cortical:view?.episodeDisplay?.corticalRevision!==undefined||!!(nativeFront&&view?.episodeDisplay)});
-    mb.engineWall = built && openings ? {seq: mb.seq, result: built} : undefined;
+    const late = !!built && openings && !!edit && !bodies && !!view?.nativeWorldV1 && !useReference('native-head-in-step');
+    if (built && mb.head) { mb.headSent = {view: view!, material, seq: mb.seq}; mb.headBodies = view!.bodyCellsV1; }
+    mb.engineWall = built && openings && !late ? {seq: mb.seq, result: built} : undefined;
     if (built && !openings) { this.applyMaterialBand(mb.seq, built); return; }
+    if (late) (mb.lateHead ??= new LateHeadCuts()).send(mb.seq, {after: mb.seq, at: performance.now(), stateId: view!.stateId,
+      wallRevision: view!.episodeDisplay?.fieldRevisions.materialBoundaryV1 ?? 0});
     mb.backend.build({seq: mb.seq, request, edit, reference});
+    if (late) this.applyMaterialBand(mb.seq, built!);
     if (built) return;
     mb.record?.requests.push({rows:material.rows, nativeFront, nativeGapRows:!!material.nativeGapRows, quantumMm: pialDistanceQuantumMm, uncutQuantumMm: material.uncutDistanceQuantumMm, digest: bandDigest, law: materialBoundary, stateId: view?.stateId ?? '', at: performance.now()});
   }
@@ -2893,8 +2907,45 @@ export class OperativeSourceScene {
     this.sendMaterialBand();
     return true;
   }
+  /** The reply of a job the picture did not wait for. */
+  private receiveLateHead(mb: MaterialBandState, seq: number, {nativeUpdate, stats}: MaterialBandResult) {
+    if (!nativeUpdate?.head) { this.rebuildLateHead(mb, seq, Error('no openings in the reply')); return; }
+    mb.lateHead!.reply(seq, {head: nativeUpdate.head, facing: nativeUpdate.headFacing}, stats.ms.total, nativeUpdate.headWhole);
+    if (this.installLateHead()) { this.poseNativeHead(); this.onAsyncChange?.(); }
+  }
+  /** Draw the openings whose unit is drawn. */
+  private installLateHead() {
+    const mb = this.materialBand, drawn = mb?.drawn && mb.drawn.result === mb.result ? mb.resultSeq : undefined;
+    const late = drawn === undefined ? undefined : mb!.lateHead?.take(drawn);
+    if (!late) return false;
+    const started = performance.now();
+    if (late.whole) this.clearHeadCuts();
+    this.updateHeadCuts(late.head, late.facing);
+    this.bindNativeHeat();
+    this.logAsync({kind: 'head-cut', outcome: 'applied', stateId: late.stateId, sentAt: late.at, doneAt: performance.now(), mainMs: performance.now() - started,
+      workerMs: late.workerMs, wallRevision: late.wallRevision, edited: late.edits, cells: late.head.size, rebuilt: 'mesh'});
+    return true;
+  }
+  /** The openings of a job the picture did not wait for could not be built: build them once more, whole. */
+  private rebuildLateHead(mb: MaterialBandState, seq: number, cause: unknown) {
+    const job = mb.lateHead!.answered(seq), sent = mb.headSent;
+    if (!job) return;
+    const {view, material} = sent!;
+    this.logAsync({kind: 'head-cut', outcome: 'failed', seq, stateId: job.stateId, sentAt: job.at, doneAt: performance.now(), cause: cause instanceof Error ? cause.message : String(cause)});
+    if (job.retried) {
+      this.dropMaterialBand();
+      this.onMaterialBandError?.(`Material boundary unavailable: ${cause instanceof Error ? cause.message : String(cause)}`);
+      this.onAsyncChange?.();
+      return;
+    }
+    mb.lateHead!.clear();
+    mb.lateHead!.send(++mb.seq, {...job, retried: true, after: sent!.seq, stateId: view.stateId, wallRevision: view.episodeDisplay?.fieldRevisions.materialBoundaryV1 ?? 0});
+    mb.backend.build({seq: mb.seq, reference: false, edit: undefined, request: {headOnly: true, nativeFront: true, nativeGapRows: !!material.nativeGapRows, rows: material.rows,
+      quantumMm: material.pialDistanceQuantumMm, uncutQuantumMm: material.uncutDistanceQuantumMm, digest: material.bandDigest, law: material.materialBoundary}});
+  }
   private failMaterialBand(seq: number, cause: unknown) {
     const mb = this.materialBand;
+    if (mb?.lateHead?.has(seq)) { this.rebuildLateHead(mb, seq, cause); return; }
     if (!mb?.target || seq <= mb.appliedSeq || seq > mb.seq || mb.sentDigest === null) return;
     const sent = this.bandSentAt.get(seq);
     this.bandSentAt.delete(seq);
@@ -2924,9 +2975,11 @@ export class OperativeSourceScene {
     const joined = mb.engineWall;
     if (joined) {
       if (joined.seq !== seq) return;   // of a wall before the engine's new one
+      mb.lateHead?.answered(seq);
       mb.engineWall = undefined;
       joined.result.nativeUpdate!.head = result.nativeUpdate!.head;
       joined.result.nativeUpdate!.headFacing = result.nativeUpdate!.headFacing;
+      joined.result.nativeUpdate!.headWhole = result.nativeUpdate!.headWhole;
       joined.result.stats.ms = result.stats.ms;
       result = joined.result;
     }
@@ -2937,12 +2990,10 @@ export class OperativeSourceScene {
       const previous=prior.nativeUpdate;
       for(const [k,v] of previous.tiles)if(!update.tiles.has(k))update.tiles.set(k,v);
       for(const [k,v] of previous.clip)if(!update.clip.has(k))update.clip.set(k,v);
-      if(previous.head&&update.head)for(const [k,v] of previous.head)if(!update.head.has(k))update.head.set(k,v);
-      if(previous.headFacing&&update.head)for(const [k,v] of previous.headFacing)if(!update.headFacing?.has(k)){
-        // The piece itself may be among those held over: it is drawn with what it faces now.
-        const cut=update.head.get(k);
-        if(cut)cut.facing??=v;else if(cut===undefined)(update.headFacing??=new Map()).set(k,v);
-      }
+      if(previous.head&&update.head&&!update.headWhole)
+        ({head:update.head,facing:update.headFacing}=mergeHeadDelta({head:previous.head,facing:previous.headFacing},{head:update.head,facing:update.headFacing}));
+      else if(previous.head&&!update.head){update.head=previous.head;update.headFacing=previous.headFacing;}
+      update.headWhole||=previous.headWhole;
       update.reset=previous.reset;
       if(previous.rim&&!update.rim){update.rim=true;result={...prior,nativeUpdate:update,digest:result.digest,stats:result.stats};}
     }
@@ -3004,6 +3055,7 @@ export class OperativeSourceScene {
     mb.resultSeq=seq;
     mb.resultBaseSeq=timing?.baseSeq;
     this.poseMaterialBand();
+    this.installLateHead();
     if(mb.direct&&result.nativeUpdate){
       const schedule=(key:number,part?:MaterialBandResult|null,g?:THREE.BufferGeometry)=>{
         if(part?.probes){
@@ -3339,7 +3391,7 @@ export class OperativeSourceScene {
   }
   private installNativeTiles(mb:MaterialBandState,update:NonNullable<MaterialBandResult['nativeUpdate']>,spacing:number,layer:string,grid:BrainShiftGrid|null|undefined,transport?:CutBoundaryTransport,field?:NativeCorticalMotion){
     const held=mb.tiles??=new Map();
-    if(update.reset)this.clearHeadCuts();
+    if(update.reset||update.headWhole)this.clearHeadCuts();
     if(update.head)this.updateHeadCuts(update.head,update.headFacing);
     this.bindNativeHeat();
     if(update.reset){

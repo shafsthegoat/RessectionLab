@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {NativeHeadCuts} from './nativeHeadBand.ts';
 import {TiledHeadCuts} from './headCutTiles.ts';
 import {gapsOf} from './cutGap.ts';
+import {MaterialBandCore} from './materialBoundaryCore.ts';
+import {LateHeadCuts,mergeHeadDelta} from './lateHeadCuts.ts';
+import {nativeBandEdits} from './materialBoundarySurface.ts';
+import {engineWalls} from './nativeWallRecord.ts';
 
 /** A curved slab of scalp, skull and dura under its registered sheets, and what strokes of a 0.3 mm blade leave of it. */
 const X=64, Y=60, Z=22, shape=[X,Y,Z], id=(x,y,z)=>(x*Y+y)*Z+z, quantum=.5/127;
@@ -176,9 +181,10 @@ test('an edit sends only the pieces near it',()=>{
   assert.equal(screen.take(tiles).size,0);
 });
 
-test('the scene that takes pieces hides the same source triangles and opens the same gaps as one that takes the whole cut',async()=>{
+const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+async function sceneMaker(){
   const {OperativeSourceScene}=await import('./operativeSourceScene.ts'),THREE=await import('three');
-  const affine=[[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]],make=()=>{
+  return ()=>{
     const surfaces=new Map();
     for(const [name,mesh] of Object.entries(source.sheets)){
       const body=name==='skin'?'scalp':name==='dura'?'dura':'bone',cells=Int32Array.from({length:mesh.positions.length/3},(_,v)=>
@@ -189,6 +195,10 @@ test('the scene that takes pieces hides the same source triangles and opens the 
     scene.setOwner(labels,regions);
     return scene;
   };
+}
+
+test('the scene that takes pieces hides the same source triangles and opens the same gaps as one that takes the whole cut',async()=>{
+  const make=await sceneMaker();
   const live=make(),fresh=make(),tiles=new TiledHeadCuts(base,source,regions,quantum,true);
   const cuts=[[12,12,12,40,3,.15],[12,40,40,40,3,.15],[40,40,40,14,8,.15],[14,30,20,30,14,.3]],states=[1,2,3,4,3,2].map(n=>rowsOf(cuts.slice(0,n)));
   const index=(scene,name)=>Array.from(scene.group.getObjectByName('source-surface:'+name)?.geometry.index?.array??[]);
@@ -250,4 +260,131 @@ test('the scene that takes pieces hides the same source triangles and opens the 
     assert.equal(live.headWalls.size,0);
     for(const name of ['skin','skullOuter','skullInner','dura'])assert.deepEqual(index(live,name),Array.from(source.sheets[name].triangles),name);
   }finally{live.dispose();fresh.dispose();}
+});
+
+/** An engine wall without a cavity. */
+const emptyWall=reset=>{const words=new Int32Array(26+36);words.set([1,reset?1:0,0]);words[25]=36;return words.buffer;};
+
+test('head cuts that follow the picture late end as the ones it waits for, are never drawn before their unit, and come back after a failure',async()=>{
+  const make=await sceneMaker(),was=process.env.RESECTIONLAB_REFERENCE_PATHS;
+  const strokes=[[12,12,12,40,8,.15],[12,40,40,40,8,.15],[40,40,40,14,8,.15],[14,30,20,30,14,.3],[22,20,30,22,3,.3]];
+  const states=[0,1,2,3,4,5].map(n=>n?rowsOf(strokes.slice(0,n)):new Map([[id(2,2,2),[id(2,2,2),99,[4294967294,4294967295],null]]]));
+  const baseline=[],bodies={keys:Int32Array.of(id(30,30,9)),rows:Uint32Array.of(2**20,2**32-1,2**32-1),width:3};
+  const view=(i,k,extra)=>{
+    const band={wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,uncutDistanceQuantumMm:quantum,nativeCutFront:1,nativeGapRows:1,bandMm:2,
+      schema:'resectionlab.material-boundary-view.v1',materialBoundary:'pia-clipped-v1',bandDigest:'wall'+i,rows:[...states[k].values()],nativeBaselineRemoved:baseline};
+    if(i)nativeBandEdits.set(band,{base:'wall'+(i-1),rows:states[k].size,...edit(states[k-1]??new Map(),states[k])});
+    engineWalls.set(band,{base:i?'wall'+(i-1):null,record:emptyWall(!i)});
+    return {stateId:'s'+i,nativeWorldV1:{},scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[],...extra,
+      episodeDisplay:{episodeId:'test',revision:i+1,fieldRevisions:{materialBoundaryV1:i+1}},materialBoundaryV1:band};
+  };
+  const sum=a=>a&&createHash('sha1').update(new Uint8Array(a.buffer,a.byteOffset,a.byteLength)).digest('hex').slice(0,8)+':'+a.length;
+  const loosed={bodyCellsV1:bodies,rigidBodies:{keys:Int32Array.of(2**20),rows:Float64Array.of(30,30,30,0,0,0,1,0,0,0,0,0,0),width:13}};
+  const drawn=scene=>{
+    const pieces=new Map();
+    for(const [key,{piece}] of [...scene.headWalls].sort(([a],[b])=>a<b?-1:1)){
+      const g=piece.mesh.geometry;
+      pieces.set(key,[g.index.array,...['position','normal','cutDepth','cutTotal','cutGap'].map(n=>g.getAttribute(n)?.array)].map(sum).join());
+    }
+    const sheets=['skin','skullOuter','skullInner','dura'].map(n=>sum(scene.group.getObjectByName('source-surface:'+n).geometry.index.array));
+    return {pieces,sheets,patches:scene.headPatches.map(p=>p.key+':'+p.mesh.name).sort()};
+  };
+  /** The scene with the worker's builder, which answers only when asked. */
+  const slow=(scene,first)=>{
+    scene.update(first);
+    const {sheets,duraThicknessMm}=source,jobs=[],{backend}=scene.materialBand;
+    const core=new MaterialBandCore({...base,pialRegions:[],regions,pial:null,head:{sheets,duraThicknessMm,baseline,bandMm:2}},true,false,false,true);
+    backend.attachHead=()=>true;
+    core.build({nativeFront:true,headOnly:true,rows:first.materialBoundaryV1.rows,quantumMm:quantum,digest:'start'});
+    backend.build=job=>jobs.push(job);
+    return {jobs,answer(){
+      const {seq,edit,request}=jobs.shift(),result=structuredClone(edit?core.apply(edit):core.build(request));
+      if(scene.materialBand.lateHead?.has(seq))scene.receiveLateHead(scene.materialBand,seq,result);else scene.applyMaterialBand(seq,result);
+    }};
+  };
+  const run=(paths,go)=>{
+    process.env.RESECTIONLAB_REFERENCE_PATHS=paths;
+    try{return go();}finally{if(was===undefined)delete process.env.RESECTIONLAB_REFERENCE_PATHS;else process.env.RESECTIONLAB_REFERENCE_PATHS=was;}
+  };
+  const wanted=run('native-display-cpu,native-head-in-step',()=>{
+    const scene=make(),out=[];
+    try{
+      const {jobs,answer}=slow(scene,view(0,0));
+      for(let i=0;i<states.length;i++){scene.update(view(i,i));while(jobs.length)answer();scene.update(view(i,i));out.push(drawn(scene));}
+    }finally{scene.dispose();}
+    return out;
+  });
+  assert.ok(wanted.at(-1).pieces.size>6,String(wanted.at(-1).pieces.size));
+  run('native-display-cpu',()=>{
+    const scene=make();
+    try{
+      const {jobs,answer}=slow(scene,view(0,0));
+      // The first opening takes the head in: nothing is drawn yet that could stay behind.
+      scene.update(view(1,1));
+      assert.equal(jobs.length,1);
+      answer();scene.update(view(1,1));
+      assert.deepEqual(drawn(scene),wanted[1]);
+      let asked=0;scene.onAsyncChange=()=>{asked++;};
+      // The units install at once with the old cuts; each reply brings its own.
+      for(const i of [2,3]){
+        scene.update(view(i,i));
+        assert.equal(scene.materialBand.drawn.result.digest,'wall'+i,'the unit is drawn');
+        assert.deepEqual(drawn(scene),wanted[1],'the cuts are not yet');
+      }
+      assert.equal(scene.materialBand.lateHead.waiting,2);
+      asked=0;
+      answer();assert.deepEqual(drawn(scene),wanted[2]);
+      answer();assert.deepEqual(drawn(scene),wanted[3]);
+      assert.equal(asked,2);
+      const [log]=scene.asyncLog.filter(e=>e.kind==='head-cut').slice(-1);
+      assert.deepEqual([log.outcome,log.wallRevision],['applied',4]);
+      // Prepared but not drawn: the reply waits for its unit.
+      const next=view(4,4);
+      scene.prepareCorticalBand(next);
+      assert.equal(jobs.length,1);
+      answer();
+      assert.deepEqual(drawn(scene),wanted[3],'no cut before its unit');
+      scene.update(next);
+      assert.deepEqual(drawn(scene),wanted[4]);
+      // A build that fails is done once more, whole.
+      const last=view(5,5);
+      scene.update(last);
+      scene.failMaterialBand(jobs.shift().seq,Error('test'));
+      assert.deepEqual([jobs.length,jobs[0].edit,jobs[0].request.headOnly],[1,undefined,true]);
+      answer();
+      assert.deepEqual(drawn(scene),wanted[5],'after a failure');
+      assert.equal(scene.materialBand.lateHead.waiting,0);
+    }finally{scene.dispose();}
+    // Tissue that comes loose is drawn with the surfaces it leaves.
+    const loose=make();
+    try{
+      const {jobs,answer}=slow(loose,view(0,0));
+      loose.update(view(1,1));answer();loose.update(view(1,1));
+      loose.update(view(2,2));
+      loose.prepareCorticalBand(view(3,3,loosed));
+      assert.equal(loose.materialBand.drawn.result.digest,'wall2');
+      answer();answer();
+      const now=view(3,3,loosed);
+      loose.update(now);
+      assert.equal(loose.materialBand.drawn.result.digest,'wall3');
+      assert.equal(jobs.length,0);
+      assert.deepEqual(drawn(loose),wanted[3]);
+    }finally{loose.dispose();}
+  });
+});
+
+test('late head cuts keep the newest of every piece and what it faces',()=>{
+  const cut=(n,facing)=>({n,...(facing?{facing}:{})}),faces=n=>({vertex:Int32Array.of(n)});
+  const merged=mergeHeadDelta({head:new Map([['a',cut(1,faces(1))],['b',cut(1,faces(1))],['c',null]]),facing:new Map([['d',faces(1)],['b2',faces(1)]])},
+    {head:new Map([['b',cut(2)],['b2',cut(2)]]),facing:new Map([['a',faces(2)]])});
+  assert.deepEqual([...merged.head].sort(),[['a',cut(1,faces(2))],['b',cut(2)],['b2',cut(2,faces(1))],['c',null]]);
+  assert.deepEqual([...merged.facing],[['d',faces(1)]]);
+  const late=new LateHeadCuts();
+  late.send(3,{after:3,wallRevision:30,at:100});late.send(4,{after:4,wallRevision:40,at:120});late.send(5,{after:5,wallRevision:50,at:130});
+  late.reply(4,{head:new Map([['a',cut(1)]])},7);
+  assert.deepEqual([late.waiting,late.has(3),late.has(5)],[2,false,true]);
+  assert.equal(late.take(3),undefined,'its unit is not drawn');
+  late.reply(5,{head:new Map([['b',null]])},8);
+  const {head,...job}=late.take(5);
+  assert.deepEqual([[...head.keys()].sort(),job.at,job.wallRevision,job.edits,late.waiting],[['a','b'],100,50,3,0]);
 });

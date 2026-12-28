@@ -273,8 +273,7 @@ A native band gains its head part (`MaterialBandInit.head`) only with the first 
 bone or dura edit beyond the baseline. That edit joins the band that is drawn: `attachHead`
 gives the worker the three layers against the rows it already holds, and the worker, the walls
 and their shader programs stay. With the engine's wall (default, `episode-page-wall` for the comparison) the worker builds the three
-layers alone (`headOnly`), and a unit that cut them is drawn when they have been joined
-to its wall. With a build still in flight, another baseline or
+layers alone (`headOnly`), and the picture does not wait for them: see late cuts below. With a build still in flight, another baseline or
 `RESECTIONLAB_REFERENCE_PATHS=native-head-rebuild`, a whole new band is made. The band it replaces
 stays drawn, with its walls, tiles and pial hiding, until the new band's first result
 draws; `dropRetiringBand` then removes it in the same task. A Reset still keeps or drops the band as before.
@@ -288,6 +287,16 @@ and measures the gap of, only the pieces that moved or were exchanged. A shallow
 for its layers. `RESECTIONLAB_REFERENCE_PATHS=native-head-whole` builds each cut whole after every edit, as before.
 [Tests](../headCutTiles.test.mjs) hold random sequences of cuts, deepening and removal byte for byte against a fresh build of the
 end state, and against the whole build.
+
+**Late cuts.** A unit is drawn with the engine's wall, its tissue motion and its tool poses as soon as those are there; the scalp,
+skull and dura surfaces that its edit changed are exchanged when their build ends ([`lateHeadCuts.ts`](../lateHeadCuts.ts)).
+A build takes every edit that was sent before it began, so the drawn cut is behind by at most the build in progress and
+the next, and is exactly the surface of all edits once they stop. It can only lag: a reply is held until the unit it belongs to is drawn,
+so nothing is shown cut that the drawn state still holds. The first opening of a band, and a unit in which tissue comes loose as a
+body, are still drawn together with their surfaces. A build that fails is done once more, whole. Each exchange is logged as `head-cut` with
+the newest `wallRevision` it shows, from which the lateness of the cut is measured apart from that of the tools.
+`RESECTIONLAB_REFERENCE_PATHS=native-head-in-step` makes every unit wait for its cuts, as before.
+[Test](../headCutTiles.test.mjs): every state it reaches is the one drawn in step, and no reply is drawn before its unit.
 
 Native wall films (`updateNativeBleeding`) are cached per piece. A piece is
 refilmed when its geometry, position array or version, film attributes,
