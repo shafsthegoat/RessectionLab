@@ -68,6 +68,9 @@ machines with at least six performance cores. Unpaced worlds and explicit replay
 ``native-tick-on-schedule`` starts no native tick before it is due, also for a fresh input to an idle engine.
 ``native-input-immediate`` admits all pending goals before the next native tick even when overdue and rebases on resume.
 ``bring-capsules-only`` sweeps a Bring's way without the flat tube, the handle and, to a registered site, the anatomy (``physics_clearance``, ``way_query.cpp``).
+``soft-direct-neighbours`` checks every static neighbour for each contact sample
+and repeats the generic embedding search. The default reuses cell eligibility
+only within the current region task and checks each sample against its piece.
 Earlier controls include ``soft-scalar-kernels``,
 ``soft-search-single-piece``, ``pool-per-task-completion``, ``pool-yield``, ``contact-copy-samples``,
 ``cutting-per-row-puncture``, ``cutting-scan-heat`` and ``fluid-damage-lookup`` for the previous paths.

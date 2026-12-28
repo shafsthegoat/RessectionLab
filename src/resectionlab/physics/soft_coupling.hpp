@@ -482,7 +482,8 @@
         };
         // Every piece reads the entering state only. The tasks' rows are joined in piece order.
         using Found = std::pair<std::vector<ContactRow>, std::vector<std::pair<std::int64_t, Region::Face>>>;
-        const auto rows_of = [&](const Piece& piece, Found& out) {
+        const bool fast = !directAnatomy && !fullAnatomySearch && !anatomyRings && !moving.partner;
+        const auto rows_of = [&](const Piece& piece, Found& out, Neighbours* cache) {
             if (R.free_piece(piece)) return;
             const auto e = eijk(R, piece.gid);
             for (int ci = 0; ci < R.s; ++ci)
@@ -492,7 +493,10 @@
                         if (c[0] >= sh[0] || c[1] >= sh[1] || c[2] >= sh[2]) continue;
                         const auto cell = cell_of(c[0], c[1], c[2]);
                         bool near = false;
-                        around(c, 1, [&](std::int64_t n) { near = near || other(n); });
+                        if (cache && c[0] > 0 && c[0]+1 < sh[0] && c[1] > 0 && c[1]+1 < sh[1] &&
+                            c[2] > 0 && c[2]+1 < sh[2])
+                            near = cache->eligible(R,grid,*scene,cell) != 0;
+                        else around(c, 1, [&](std::int64_t n) { near = near || other(n); });
                         bool coupledCell = false;
                         if (!R.paired && !R.coupleLabel.empty())
                             for (int axis = 0; axis < 3 && !coupledCell; ++axis)
@@ -510,7 +514,18 @@
                             const int sub = (a * 4 + b) * 4 + cc;
                             AnatomySample sample;
                             sample.X = grid.sample_centre(cell, sub);
-                            sample.emb = embed(R, sample.X);
+                            // We just checked this sub-sample belongs to this piece.
+                            // Recompute the original voxel fractions, including any
+                            // affine round-trip error. Fall back if the transformed
+                            // point no longer lies inside the same sub-sample.
+                            if (cache && !searchSinglePiece) {
+                                const auto v = scene->to_voxel(sample.X);
+                                const double t[] = {(v.x+.5)/R.s-e[0], (v.y+.5)/R.s-e[1], (v.z+.5)/R.s-e[2]};
+                                if (std::floor(t[0]*R.m) == x && std::floor(t[1]*R.m) == y && std::floor(t[2]*R.m) == z) {
+                                    sample.emb.piece = static_cast<int>(&piece - R.pieces.data());
+                                    hex8::corner_weights(t, sample.emb.w);
+                                } else sample.emb = embed_voxel(R, v);
+                            } else sample.emb = embed(R, sample.X);
                             if (sample.emb.piece < 0) continue;
                             const Vec3 u = displacement(R, sample.emb);
                             if (!near && !moving.partner && norm(u) < s) continue;
@@ -520,7 +535,7 @@
                             ContactRow row;
                             const auto source = GRID_SAMPLES*cell+sub;
                             Region::Face face{};
-                            if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell, yielding)) {
+                            if (anatomy_row(R, grid, sample, u, cache, travel, k, row, source, face, moving, coupledCell, yielding)) {
                                 out.first.push_back(row);
                                 if (R.sheet) out.second.emplace_back(source,face);
                             }
@@ -531,7 +546,9 @@
         const std::size_t P = R.pieces.size(), chunk = moving.partner || serialAnatomy ? std::max<std::size_t>(1, P) : ANATOMY_CHUNK;
         std::vector<Found> found((P + chunk - 1) / chunk);
         lane(R).run(found.size(), [&](std::size_t t) {
-            for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i) rows_of(R.pieces[i], found[t]);
+            Neighbours cache;
+            for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i)
+                rows_of(R.pieces[i], found[t], fast ? &cache : nullptr);
         });
         std::vector<ContactRow> rows;
         R.trialPairs.clear();

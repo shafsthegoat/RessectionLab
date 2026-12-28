@@ -117,8 +117,46 @@
         return names.find(",soft-anatomy-boxes,") != std::string::npos;
     }();
 
+    const bool directAnatomy = [] {
+        const auto* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS");
+        std::string names = "," + std::string(paths ? paths : "") + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        return names.find(",soft-direct-neighbours,") != std::string::npos;
+    }();
+
+    // A task sees one grid and one region. Nearby corner samples often search
+    // the same 3x3x3 cube. Cache only cell eligibility for this one task.
+    // Distances, face selection, edits and the previous pair still use each
+    // sample's own data. A collision just replaces the entry.
+    struct Neighbours {
+        struct Entry { std::int64_t cell = -1; std::uint32_t bits = 0; };
+        std::array<Entry, 128> slots;
+        static constexpr std::uint32_t centre = 1u << 13;
+        std::uint32_t eligible(const Region& R, const MaterialGrid& grid, const Scene& scene,
+                               std::int64_t cell) {
+            const auto h = (static_cast<std::uint64_t>(cell) * 11400714819323198485ull) >> 57;
+            auto& entry = slots[h];
+            if (entry.cell == cell) return entry.bits;
+            const auto& sh = scene.shape();
+            const auto& labels = scene.labels();
+            std::uint32_t bits = 0;
+            // Call only for an interior cell. Lowest bit first is (di,dj,dk) order.
+            unsigned index = 0;
+            for (int i = -1; i <= 1; ++i) for (int j = -1; j <= 1; ++j) {
+                const auto at = cell + (i * sh[1] + j) * sh[2];
+                for (int k = -1; k <= 1; ++k, ++index) {
+                    const auto label = labels[static_cast<std::size_t>(at+k)];
+                    if (label && R.slot[label] < 0 && R.sliding[label] != 2 &&
+                        !grid.owner(at+k) && grid.mask(at+k) != 0) bits |= 1u << index;
+                }
+            }
+            entry = {cell, bits};
+            return bits;
+        }
+    };
+
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
-    bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
+    bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, const Vec3& motion, Neighbours* nearby, double travel, double k,
                      ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner = false, bool yielding = false) const {
         const auto& sh = scene->shape();
         const auto& labels = scene->labels();
@@ -137,7 +175,7 @@
             }
             return label && R.slot[label] < 0 && R.sliding[label] != 2 && !grid.owner(cell) && grid.mask(cell) != 0;
         };
-        const Vec3 u = displacement(R, a.emb);
+        const Vec3 u = nearby ? motion : displacement(R, a.emb);
         const Vec3 p = a.X + u;
         const Vec3 vox = scene->to_voxel(p);
         const std::array<std::int64_t, 3> at{static_cast<std::int64_t>(std::floor(vox.x + .5)),
@@ -148,6 +186,10 @@
         // strictly nearer wins), visited ring by ring and stopped once no farther ring can hold a nearer sample or a
         // row: a sample in Chebyshev ring r is at least (r - 7/8) voxels from p along one axis.
         const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
+        const bool localCube = nearby && reach == 1 && at[0] > 0 && at[0]+1 < sh[0] &&
+                               at[1] > 0 && at[1]+1 < sh[1] && at[2] > 0 && at[2]+1 < sh[2];
+        const auto bits = localCube ? nearby->eligible(R, grid, *scene, cell_of(at[0],at[1],at[2])) : 0u;
+        if (localCube && !bits) return false;
         double best = std::numeric_limits<double>::infinity();
         std::array<std::int64_t, 4> bestKey{};
         const auto it = R.sheet ? R.pairs.find(source) : R.pairs.end();
@@ -155,7 +197,7 @@
         Vec3 q;
         const auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t kk) {
             const auto n = cell_of(i, j, kk);
-            if (!other(n)) return;
+            if (localCube ? (skipPartner && R.coupleLabel[labels[static_cast<std::size_t>(n)]]) : !other(n)) return;
             const auto mask = grid.mask(n);
             const auto consider = [&](int t) {
                 const Vec3 y2 = grid.sample_centre(n, t);
@@ -191,7 +233,16 @@
             for (int t = 0; t < GRID_SAMPLES; ++t)
                 if ((mask >> t) & 1u) consider(t);
         };
-        if (reach > 2 && !anatomyRings) {
+        if (localCube) {
+            if (bits & Neighbours::centre) visit(at[0],at[1],at[2]);
+            const double bound = .125 * sigmaMin * (1. - 1.e-12);
+            if (!(best < bound || bound - s >= ANATOMY_MARGIN_MM + travel)) {
+                for (auto mask = bits & ~Neighbours::centre; mask; mask &= mask-1) {
+                    const int b = __builtin_ctz(mask);
+                    visit(at[0]+b/9-1, at[1]+b/3%3-1, at[2]+b%3-1);
+                }
+            }
+        } else if (reach > 2 && !anatomyRings) {
             // A fast-moving or newly unsupported fragment can ask for
             // hundreds of rings, even outside the grid. Search the same
             // cube clipped to the image. The distance to any centre in a
