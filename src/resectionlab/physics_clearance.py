@@ -974,12 +974,129 @@ def displaced_bodies(engine):
     return found
 
 
+# Tissue that has moved from rest by more than this is read where it stands. Between it and what is read at rest no gap opens that a
+# probe could take for a surface: the step is a fifth of a sample of a 1 mm grid, and a probe among moved samples allows for their stretch.
+STANDING_MOVED_MM = .05
+STANDING_PROBE_MM = .3
+# How far from the pointed place moved tissue is looked for (a flap turned back lies beside the place it uncovered), and within what
+# distance of it every sample is posed by its own displacement; farther off a cell is carried whole by its centre's.
+STANDING_REACH_MM = 60.
+STANDING_FINE_MM = 9.
+
+
+class StandingGrid:
+    """The material grid with deforming tissue where it stands now, about one place: the native grid keeps every cell where it lay at rest, so a
+    reflected flap still filled the place it had uncovered. Everything but the samples of moved tissue is the grid's own answer."""
+
+    def __init__(self, grid, geometry, moved, posed, fine):
+        from scipy.spatial import cKDTree
+        self._grid, self.moved, self.fine = grid, moved, fine
+        affine = np.asarray(geometry.affine, float)
+        sub = np.arange(64)
+        self.offsets = (affine[:3, :3] @ ((np.stack([sub // 16, (sub // 4) % 4, sub % 4], axis=1) + .5) / SUB_SAMPLES - .5).T).T
+        self.posed, self.tree = posed, cKDTree(posed)
+        self.samples = {}
+
+    def __getattr__(self, name):
+        return getattr(self._grid, name)
+
+    @classmethod
+    def about(cls, world, geometry, point):
+        """The standing grid about ``point``, or None where no deforming tissue near it has moved."""
+        grid, soft = world.grid, getattr(world, 'soft', None)
+        if soft is None or not hasattr(soft, 'displacement_at'):
+            return None
+        labels, affine = np.asarray(geometry.labels), np.asarray(geometry.affine, float)
+        centre = np.linalg.inv(affine) @ np.append(np.asarray(point, float), 1.)
+        half = STANDING_REACH_MM / np.linalg.norm(affine[:3, :3], axis=0)
+        lo = np.clip(np.floor(centre[:3] - half).astype(int), 0, labels.shape)
+        hi = np.clip(np.ceil(centre[:3] + half).astype(int) + 1, 0, labels.shape)
+        box = labels[tuple(slice(a, b) for a, b in zip(lo, hi))]
+        cells, posed, fine = [], [], {}
+        for region in soft.regions:
+            ijk = np.argwhere(np.isin(box, soft.region_input(region)['labels'])) + lo
+            if not len(ijk):
+                continue
+            check_bring()
+            rest = ijk @ affine[:3, :3].T + affine[:3, 3]
+            step = np.asarray(soft.displacement_at(region, rest), float).reshape(-1, 3)
+            keep = np.linalg.norm(step, axis=1) > STANDING_MOVED_MM
+            ids = np.ravel_multi_index(ijk[keep].T, labels.shape)
+            now = rest[keep] + step[keep]
+            fine.update({int(c): region for c in ids[np.linalg.norm(now - point, axis=1) < STANDING_FINE_MM]})
+            cells.append(ids)
+            posed.append(now)
+        if not cells or not sum(map(len, cells)):
+            return None
+        cells, posed = np.concatenate(cells).astype(np.int64), np.concatenate(posed)
+        order = np.argsort(cells)
+        view = cls(grid, geometry, cells[order], posed[order], {})
+        for region in soft.regions:
+            own = np.array(sorted(c for c, name in fine.items() if name == region), np.int64)
+            if len(own):
+                rest = (np.stack(np.unravel_index(own, labels.shape), axis=1) @ affine[:3, :3].T + affine[:3, 3])[:, None] + view.offsets
+                at = np.asarray(soft.deformed(region, rest.reshape(-1, 3)), float).reshape(-1, 64, 3)
+                view.fine.update({int(c): p for c, p in zip(own, at)})
+        return view
+
+    def samples_inside(self, solid, classes=None):
+        """The samples that have not moved."""
+        cells, masks = self._grid.samples_inside(solid, classes)
+        cells, masks = np.asarray(cells, np.int64), np.asarray(masks, np.uint64)
+        still = self.moved[np.minimum(np.searchsorted(self.moved, cells), len(self.moved) - 1)] != cells   # both in their thousands, asked a thousand times
+        return cells[still], masks[still]
+
+    def moved_inside(self, solid, classes=None):
+        """RAS centres of the moved samples inside ``solid`` where they stand, and the cell of each."""
+        a, b, radius = np.asarray(solid['a'], float), np.asarray(solid['b'], float), float(solid['radius'])
+        along = np.linspace(a, b, max(2, int(math.ceil(float(np.linalg.norm(b - a)))) + 1))
+        near = np.array(sorted({i for hits in self.tree.query_ball_point(along, radius + 1.5) for i in hits}), np.int64)
+        if len(near) and classes is not None:
+            wanted = [i for i, name in enumerate(self._grid.material_classes) if name in classes]
+            near = np.array([i for i in near if self._grid.material_class(int(self.moved[i])) in wanted], np.int64)
+        if not len(near):
+            return np.zeros((0, 3)), np.zeros(0, np.int64)
+        cells = self.moved[near]
+        points = np.stack([self.fine.get(int(c), self.posed[i] + self.offsets) for i, c in zip(near, cells)])
+        live = ((np.asarray(self._grid.mask(cells), np.uint64)[:, None] >> np.arange(64, dtype=np.uint64)) & np.uint64(1)).astype(bool)
+        if hasattr(self._grid, 'owner'):
+            live &= ~np.fromiter((bool(self._grid.owner(int(c))) for c in cells), bool, len(cells))[:, None]
+        points, source = points[live], np.repeat(cells, 64).reshape(-1, 64)[live]
+        ab = b - a
+        span = float(ab @ ab)
+        t = np.zeros(len(points)) if span < 1e-12 else np.clip((points - a) @ ab / span, 0., 1.)
+        inside = np.linalg.norm(points - (a + ab[None, :] * t[:, None]), axis=1) <= radius
+        return points[inside], source[inside]
+
+
+class StandingWorld:
+    """A world read for a Bring whose ``grid`` is the ``StandingGrid``."""
+
+    def __init__(self, world, grid):
+        self._world, self.grid = world, grid
+
+    def __getattr__(self, name):
+        return getattr(self._world, name)
+
+
+def standing_world(world, geometry, point):
+    """``world``, or where deforming tissue near ``point`` has moved, the same world read as the tissue stands.
+    ``RESECTIONLAB_REFERENCE_PATHS=bring-tissue-at-rest`` keeps the undeformed reading."""
+    if getattr(world, 'grid', None) is None or reference_paths.use_reference('bring-tissue-at-rest'):
+        return world
+    grid = StandingGrid.about(world, geometry, np.asarray(point, float))
+    return world if grid is None else StandingWorld(world, grid)
+
+
 def _occupied_centres(grid, geometry, solid, posed_flaps=True, classes=None):
     """RAS centres of the occupied samples of the material grid inside ``solid``, and the cell of each. The resting samples of a displaced body are left out of the
     grid's (as in ``anatomy_penetration``) and its posed cells, when the scene carries them (``geometry._displaced_bodies``), are added. ``classes`` names the grid's
     materials to read (all when None)."""
     flaps = getattr(geometry, '_displaced_bodies', None) if posed_flaps else None
     extra = flaps.samples_inside(geometry, solid) if flaps is not None else None
+    if isinstance(grid, StandingGrid):
+        now = grid.moved_inside(solid, classes)
+        extra = now if extra is None else (np.concatenate([extra[0], now[0]]), np.concatenate([extra[1], now[1]]))
     cells, masks = grid.samples_inside(solid, classes)
     if len(cells) == 0:
         return extra if extra is not None else (np.zeros((0, 3)), np.zeros(0, dtype=np.int64))
@@ -1050,7 +1167,7 @@ SNAP_FACING_MIN = .3
 
 
 def _occupied_at(grid, geometry, point):
-    solid = {'kind': 'capsule', 'a': tuple(float(v) for v in point), 'b': tuple(float(v) for v in point), 'radius': SNAP_PROBE_MM}
+    solid = {'kind': 'capsule', 'a': tuple(float(v) for v in point), 'b': tuple(float(v) for v in point), 'radius': STANDING_PROBE_MM if isinstance(grid, StandingGrid) else SNAP_PROBE_MM}
     return bool(len(_occupied_centres(grid, geometry, solid)[0]))
 
 
@@ -1220,8 +1337,8 @@ def _penetration_split(world, geometry, rows, tip, handle=False):
         if classify is None or not names:
             stiff_mask = np.ones(len(cells), bool)
         else:
-            by_cell = {int(c): names[int(classify(int(c)))] in STIFF_CLASSES or (flaps and bool(grid.owner(int(c)))) for c in np.unique(cells)}
-            stiff_mask = np.fromiter((by_cell[int(c)] for c in cells), bool, len(cells))
+            asked, which = np.unique(cells, return_inverse=True)
+            stiff_mask = np.array([names[int(classify(int(c)))] in STIFF_CLASSES or (flaps and bool(grid.owner(int(c)))) for c in asked], bool)[which]
         for mask, current in ((stiff_mask, 'stiff'), (~stiff_mask, 'soft')):
             if not mask.any() or (handle and current == 'soft'):
                 continue
@@ -1501,6 +1618,7 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     hand = next(h for h in world.hands() if h['slot'] == slot)
     instrument, inserted = hand['instrument'], bool(hand['inserted'])
     others = other_tools(scene, world, slot, _bring_solid)
+    world = standing_world(world, geometry, point)
     surface = surface_at(geometry, world, slot, point, others, outward)
     if 'refused' in surface:
         return None, [], Refusal(surface['refused'], surface['code'])
