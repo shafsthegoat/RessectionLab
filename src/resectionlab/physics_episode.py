@@ -631,6 +631,13 @@ def _relieves_load(goal, frame, rate):
         # can change this first step or turn in place, so use the actual steering law.
         spec = physics_world.module().validate_goal(goal)
         command = dict(position=hand['commandPosition'], quaternion=hand['commandQuaternion'])
+        parameters = goal.get('parameters') or {}
+        if parameters.get('poseSampleRevision') == 2:
+            axes = parameters.get('poseSampleAxes', 3)
+            if axes not in (1, 3):
+                return False  # a stationary pose or a turn alone does not unload translation
+            if axes == 1:
+                spec['pose']['quaternion'] = command['quaternion']
         intent = dict(target=spec['pose'], speedMmPerSecond=spec['speedMmPerSecond'],
                       angularDegPerSecond=spec['angularDegPerSecond'], pivot=spec['pivot'])
         step, moved, blocked = physics_world.module().steer_pose(command, intent, 1. / rate)

@@ -96,6 +96,8 @@ struct GoalSpec {
     bool stroke() const { return stroke_kind(kind) && hasPose; }
     bool steering() const;    // carries speed and angular caps
     bool finger_target() const;
+    // Tracked pose, revision 2. Bit 0 translates and bit 1 rotates.
+    std::optional<int> sample_axes() const;
     void save(Writer& w) const;
     void load(Reader& r);
 };

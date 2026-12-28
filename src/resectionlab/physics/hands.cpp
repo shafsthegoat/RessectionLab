@@ -106,6 +106,18 @@ bool GoalSpec::steering() const {
     return kind == GoalKind::Move || kind == GoalKind::Steer || kind == GoalKind::Withdraw || stroke();
 }
 
+std::optional<int> GoalSpec::sample_axes() const {
+    if (kind != GoalKind::Move && kind != GoalKind::Apply) return std::nullopt;
+    bool sampled = false;
+    int axes = 3;
+    for (const auto& [key, value] : parameters) {
+        if (key == "poseSampleRevision") sampled = value == 2.;
+        if (key == "poseSampleAxes") axes = value == 3. ? 3 : value == 2. ? 2 : value == 1. ? 1 : 0;
+    }
+    if (!sampled) return std::nullopt;
+    return axes;
+}
+
 // --- validation (surgical_episode_loop.validate_goal) ------------------------------------------------------------
 GoalSpec validate_goal(const GoalInput& in) {
     GoalSpec g;
@@ -280,6 +292,20 @@ std::optional<Control> Goal::control(const Hand& hand, double rate, const ToolSh
     Control control;
     control.operation = kind_name(kind);
     control.parameters = spec.parameters;
+    // A tracked sample requests a single native increment. The target may
+    // lead the hand by several increments. Silence grants no further ones.
+    // Keep the sample identity in the recorded goal, off the instrument.
+    const auto sample = spec.sample_axes();
+    if (sample) {
+        if (ticks) {
+            finish(GoalStatus::Done, "SAMPLE_COMPLETE");
+            return std::nullopt;
+        }
+        auto& p = control.parameters;
+        p.erase(std::remove_if(p.begin(), p.end(), [](const auto& x) {
+            return x.first == "poseSampleRevision" || x.first == "poseSampleAxes" || x.first == "poseSampleSeq";
+        }), p.end());
+    }
     // ASSUMED: 20 mm/s centre-to-centre (as for ordinary grip closure),
     // i.e. 10 mm/s per symmetric tip even at a stationary pose.
     // The target lives in the recorded goal. Only this tick's request
@@ -352,6 +378,8 @@ std::optional<Control> Goal::control(const Hand& hand, double rate, const ToolSh
     // move, or a hold or grasp stroke
     SteerIntent intent;
     intent.target = spec.pose;
+    if (sample && !(*sample & 1)) intent.target.position = hand.position;
+    if (sample && !(*sample & 2)) intent.target.quaternion = hand.quaternion;
     intent.speed = spec.speed;
     intent.angular = spec.angular;
     intent.hasPivot = spec.hasPivot;
@@ -373,7 +401,7 @@ std::optional<Control> Goal::control(const Hand& hand, double rate, const ToolSh
         return control;
     }
     if (!steered.moved) {
-        if (fingers) {
+        if (fingers || (sample && spec.apply)) {
             if (spec.apply) control.operation = "apply";
             return control;
         }

@@ -491,6 +491,14 @@ test('hands: only a take can select jaw motion and malformed files fail before p
   assert.throws(() => handRows([take('right'), sample('right', 2, {jawMotionRevision: 1})]), /Row 2.*no "jawMotionRevision"/);
 });
 
+test('hands accepts a bounded pose stream only on the neutral take', () => {
+  for (const poseSampleRevision of [1, 2])
+    assert.equal(handRows([take('left', 1, {poseSampleRevision})])[0].poseSampleRevision, poseSampleRevision);
+  for (const poseSampleRevision of [null, true, '2', 0, 1.5, 3])
+    assert.throws(() => handRows([take('right'), take('left', 1, {poseSampleRevision})]), /Row 2.*poseSampleRevision/);
+  assert.throws(() => handRows([take('right'), sample('right', 2, {poseSampleRevision: 2})]), /Row 2.*no "poseSampleRevision"/);
+});
+
 test('hands: a file is played on the page clock, and its end, a refusal, a halt and a cancel all end both hands', async () => {
   await withBridge({}, async ({app, dir, tell, ask, answer}) => {
     const ends = () => app.rows.filter(r => r.kind === 'end').map(r => r.slot).sort();

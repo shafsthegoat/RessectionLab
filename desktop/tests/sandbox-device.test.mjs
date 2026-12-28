@@ -121,6 +121,39 @@ test(`3 mm and 20 degrees over ${ms} ms, ${speed} mm/s, ${stop?'contact':'free'}
   } finally {b.close();}
 });
 
+test('one sample cannot renew old travel through a held pose, roll, jaw opening or pedal',async()=>{
+  const {b,send}=await open();
+  try {
+    assert.equal(send('right',undefined,{poseSampleRevision:3}).status,'invalid');
+    send('right',undefined,{poseSampleRevision:2,jawMotionRevision:2});
+    assert.equal(send('right',0,{poseSampleRevision:1}).status,'invalid');
+    send('right',2);
+    send('right',3); // both requests reach the same 1.5 mm leash
+    await b.settle();
+    const moves=()=>b.goals('right','move');
+    assert.deepEqual(moves().map(g=>g.parameters.poseSampleAxes),[1,1]);
+    assert.notEqual(moves()[0].parameters.poseSampleSeq,moves()[1].parameters.poseSampleSeq);
+    b.pose({right:{position:[.125,0,0]}});
+    assert.equal(send('right',3).status,'unchanged');
+    assert.equal(send('right',3,{quaternion:[0,0,0,-1]}).status,'unchanged');
+    await b.settle();
+    assert.equal(moves().length,2);
+    const quaternion=[0,0,Math.sin(.03),Math.cos(.03)];
+    send('right',3,{quaternion});
+    send('right',3,{quaternion,jawOpeningMm:.5});
+    send('right',3,{quaternion,active:true});
+    await b.settle();
+    assert.deepEqual(moves().slice(2).map(g=>g.parameters.poseSampleAxes),[2,0,0]);
+    assert.equal(moves().at(-2).parameters.jawOpeningMm,.5);
+    assert.equal(moves().at(-1).apply,true);
+    send('right',3,{quaternion});
+    send('right',2.8,{quaternion});
+    await b.settle();
+    assert.equal(moves().at(-1).parameters.poseSampleAxes,1);
+    assert.equal(moves().at(-1).apply,false);
+  } finally {b.close();}
+});
+
 test('stationary aperture is explicit and a later null never reopens held tissue from the old tray',async()=>{
   const {b,send}=await open();
   try {

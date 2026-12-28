@@ -1837,6 +1837,7 @@ void Contact::after_hands(World& world, double dt) {
             return probe(solids, stiff_samples(world, solids, 0.), nullptr);
         };
         if (c.offsetAngle > 1e-8 && h.goal->spec.hasPose && !h.goal->spec.hasPivot &&
+            (h.goal->spec.sample_axes().value_or(3) & 2) &&
             (params_.projectionRevision >= 4 ? c.stiff : movedRevision_ >= 3 && !moved_.empty() && touched().moved)) {
             // Against stiff anatomy or a flap the lean of the turn keeps only its part along the turn now asked for. A turn does not slide, so the
             // shaft would not leave it any other way, nor roll on it.

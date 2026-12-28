@@ -1409,12 +1409,33 @@ The `sandbox-hand-receipt` event reports page handling. Use the engine command r
 effects and supersession, then POSE and completed frames for motion. See
 [the page tests](../desktop/tests/sandbox-device.test.mjs).
 
+### Halting a tracked pose
+
+The original stream keeps its last target until arrival, replacement, end or the 120 ms watchdog.
+A repeated pose can renew that target while the actual hand is still catching up. A neutral take
+can opt in to `poseSampleRevision=2`. Omission or 1 keeps the original stream.
+
+In revision 2 the page compares consecutive calibrated device poses. It grants translation only
+when position changes and rotation only when orientation changes. A repeated neutral pose requests
+neither. A still hand can continue to apply power or move a finger by sampling those controls.
+No separate cancel is required to stop tracking. End and timeout still release ownership.
+
+Each accepted move or apply sample grants one native tick at most, including any swept jaw motion.
+The recorded goal carries `poseSampleRevision=2`, the source's `poseSampleSeq` and
+`poseSampleAxes` (bit 0 for translation, bit 1 for rotation). They do not become instrument
+settings. `SAMPLE_COMPLETE` ends an unrenewed increment even if the target is farther away.
+The last requested position is not an arrival guarantee. Input gaps can reduce travel, with no
+catch-up. Already admitted increments retain their scheduled ticks. The hand stops at its last
+commanded increment and contact, grip, spring relaxation and time continue. A held keyboard
+direction remains continuous until release, as do ordinary goals without a sample declaration.
+See [native sample tests](../tests/test_physics_pose_sample.py).
+
 ### Hidden hand trials
 
 With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
 hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
 The operator's `hands` command checks the entire file before starting playback. Only a take may
-select `jawMotionRevision`. Omit it or give the number 1 or 2. A wrong value or field location
+select `jawMotionRevision` or `poseSampleRevision`. Omit either or give the number 1 or 2. A wrong value or field location
 refuses the file and names the row.
 A fresh origin is shared by both hands. File playback runs in the renderer. Alternatively use
 `--hand-trial free|contact|stress|loaded|aperture --seed N`. The aperture trial backs away with both tools, keeps the tips stationary, requests three forceps openings and separately cycles the right tool on and off. Use at least 110 seconds of headroom for

@@ -81,6 +81,7 @@ it through. Dated run and audit records describe the revision and inputs they ex
 - Sandbox evidence: [post-take material ledger and residual maps](desktop-workflow.md#score-material-after-a-native-take)
 - Sandbox scores: [simulator measures of a recorded take](desktop-workflow.md#score-a-take-with-simulator-measures), `scripts/sandbox_take_scores.py`
 - [Tracking under load](episode-stream-contract.md#hand-tracking-under-load) and [interface checks](../tests/test_physics_hand_hold.py)
+- [Halting a tracked pose](episode-stream-contract.md#halting-a-tracked-pose) and [native checks](../tests/test_physics_pose_sample.py)
 - [Two independent hand streams in Operate](episode-stream-contract.md#hand-samples-in-operate) and [page tests](../desktop/tests/sandbox-device.test.mjs)
 - [Working-end readings and overload attribution](episode-stream-contract.md#4-per-hand-outcomes-in-pose), [native tests](../tests/test_margin_readings.py) and [card tests](../desktop/tests/margin-readings.test.mjs), [hidden drill angle](../desktop/tests/burr-contact-session.test.mjs)
 - [Timed two-hand trials and per-sample measurements](episode-stream-contract.md#hidden-hand-trials)

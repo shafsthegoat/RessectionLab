@@ -8,6 +8,7 @@ export type HandSample = SurgicalPose & {
   action?: 'take'|'release'|'extract';
   // Only a take can set trial conditions. They never change a native bound.
   mapping?: 'absolute'|'incremental'|'return'; speedMmPerSecond?: 5|15; jawMotionRevision?: 1|2;
+  poseSampleRevision?: 1|2;
 };
 export const gapMs = 120;
 
@@ -15,6 +16,7 @@ export function validSample(row: HandSample) {
   if (!row || row.v !== 1 || !['left','right'].includes(row.slot) || typeof row.source !== 'string' || !row.source ||
       !Number.isSafeInteger(row.seq) || row.seq < 1 || !Number.isFinite(row.inputAt) || !Number.isFinite(row.tMs) || row.tMs < 0) return false;
   if (row.jawMotionRevision !== undefined && (row.kind !== 'take' || ![1,2].includes(row.jawMotionRevision))) return false;
+  if (row.poseSampleRevision !== undefined && (row.kind !== 'take' || ![1,2].includes(row.poseSampleRevision))) return false;
   if (row.kind === 'end') return true;
   if (row.kind === 'take') {
     if (row.active !== false || row.jawOpeningMm !== null || row.action !== undefined ||
@@ -70,6 +72,7 @@ export class HandStream {
   private requested: SurgicalPose;
   active = false;
   jaw: number|null = null;
+  sampleParameters?: {poseSampleRevision: 2; poseSampleAxes: number; poseSampleSeq: number};
   constructor(readonly take: HandSample, readonly anchor: SurgicalPose, public at = take.inputAt) {
     this.last = this.zero = take.position ? take : anchor;
     this.requested = anchor;
@@ -78,6 +81,12 @@ export class HandStream {
     const gap = steerGap(sample,this.last);
     if (gap.mm > 4 || gap.deg > 20+1e-6) return null;
     const dp = vec(sample).sub(vec(this.last)), dq = turn(rot(sample),rot(this.last));
+    if (this.take.poseSampleRevision === 2) {
+      // Compare consecutive device poses. A residual to the displayed tool
+      // is not another reach. A turn alone cannot renew translation.
+      const axes = (dp.lengthSq() > 1e-16 ? 1 : 0) | (dq.lengthSq() > 1e-16 ? 2 : 0);
+      this.sampleParameters = {poseSampleRevision:2,poseSampleAxes:axes,poseSampleSeq:sample.seq};
+    }
     const p = vec(sample).sub(vec(this.zero)).add(vec(this.anchor));
     const q = rot(sample).multiply(rot(this.zero).invert()).multiply(rot(this.anchor));
     if (this.take.mapping === 'incremental') {
