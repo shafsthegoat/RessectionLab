@@ -335,6 +335,66 @@ export class NativeDeformation {
     }
   }
   get empty(){return this.cells.size===0;}
+  private lastTissue?: (cell: number) => boolean;
+  private readonly blocks = new Map<number, number>();
+  private rowBlocks = new Int32Array(0);
+  private blockStart = 0;
+  /** One membership and row lookup per lattice corner of each distinct half-cell stencil.
+   * Row ids refer to this publication only. -2 is missing tissue, -1 is tissue at rest. */
+  gatherStencil(x:readonly number[], tissue?:(cell:number)=>boolean) {
+    if(!this.index || originalStencil)return false;
+    const base=this.nearBase,[nx,ny,nz]=this.shape;
+    for(let c=0;c<3;c++){
+      base[c]=Math.floor(x[c]-.5);
+      if(Math.floor(x[c]+.5)+1-base[c]>2)return false;
+    }
+    if(this.lastTissue!==tissue){this.lastTissue=tissue;this.blocks.clear();}
+    // inBox admits coordinates up to 1.5 voxels outside the grid. Include those
+    // bases in the stride so opposite faces never alias, even on a one-cell axis.
+    const key=((base[0]+2)*(ny+4)+base[1]+2)*(nz+4)+base[2]+2;
+    let first=this.blocks.get(key);
+    if(first===undefined){
+      first=27*this.blocks.size;
+      if(first+27>this.rowBlocks.length){
+        const grown=new Int32Array(Math.max(27*128,this.rowBlocks.length*2));
+        grown.set(this.rowBlocks);
+        this.rowBlocks=grown;
+      }
+      for(let i=0;i<27;i++){
+        const a=base[0]+Math.floor(i/9),b=base[1]+Math.floor(i/3)%3,c=base[2]+i%3;
+        const cell=(a*ny+b)*nz+c;
+        this.rowBlocks[first+i]=a<0||b<0||c<0||a>=nx||b>=ny||c>=nz||(tissue&&!tissue(cell))?-2:this.index.row(cell);
+      }
+      this.blocks.set(key,first);
+    }
+    this.blockStart=first;
+    return true;
+  }
+  /** Read the centre or one of the six ±0.5 differences after gatherStencil. Same
+   * corner order and per-component arithmetic as at(), including tissue at rest. */
+  atStencil(p:readonly number[],out:Vec3,member:boolean){
+    const rows=this.rowBlocks,v=this.index!.values,base=this.nearBase;
+    const i0=Math.floor(p[0]),j0=Math.floor(p[1]),k0=Math.floor(p[2]);
+    const x=p[0]-i0,y=p[1]-j0,z=p[2]-k0,start=this.blockStart+(i0-base[0])*9+(j0-base[1])*3+k0-base[2];
+    let dx=0,dy=0,dz=0,total=0;
+    // Four pairs of neighbours in the contiguous z direction. The other
+    // two strides in the 3×3×3 block are 3 and 9.
+    for(let i=0;i<4;i++){
+      const at=start+cornerPairs[i],xy=(i&2?x:1-x)*(i&1?y:1-y);
+      const a=rows[at],b=rows[at+1];
+      if(a!==-2){
+        const w=xy*(1-z);total+=w;
+        if(a>=0){dx+=w*v[3*a];dy+=w*v[3*a+1];dz+=w*v[3*a+2];}
+      }
+      if(b!==-2){
+        const w=xy*z;total+=w;
+        if(b>=0){dx+=w*v[3*b];dy+=w*v[3*b+1];dz+=w*v[3*b+2];}
+      }
+    }
+    if(member&&total>0&&total<1){dx/=total;dy/=total;dz/=total;}
+    out[0]=dx;out[1]=dy;out[2]=dz;
+    return out;
+  }
   /** The displacement at continuous voxel index p (cell centres at integers): trilinear over the eight centres. With
    * `tissue`, only the centres of cells of the vertex's own tissue count (a cell of that tissue without a row is at
    * rest), renormalised by their weights: air, kerf and other layers beside a sheet carry no displacement of its tissue
@@ -461,6 +521,8 @@ export function hypot3(a:number,b:number,c:number){
   n=z/max;s=n*n-comp;p=sum+s;comp=(p-sum)-s;sum=p;
   return Math.sqrt(sum)*max;
 }
+const originalStencil=useReference('native-sheet-stencil');
+const cornerPairs=new Int32Array([0,3,9,12]);
 const scratch={d:[0,0,0] as Vec3,a:[0,0,0] as Vec3,b:[0,0,0] as Vec3,p:[0,0,0],J:[1,0,0,0,1,0,0,0,1] as M3,Ji:[0,0,0,0,0,0,0,0,0] as M3};
 /** A tissue that never deforms (bone; a freed piece of it is a body of its own, `freeBodies.ts`). */
 export const NO_TISSUE=(_cell:number)=>false;
@@ -469,17 +531,18 @@ export function poseVertex(pose:NativePose,x:readonly number[],n:readonly number
   out[0]=x[0];out[1]=x[1];out[2]=x[2];outN[0]=n[0];outN[1]=n[1];outN[2]=n[2];
   if(!inBox(pose.deformBox,x[0],x[1],x[2])||tissue===NO_TISSUE)return false;
   // Scratch arrays instead of a dozen small arrays per vertex (A12); every value is computed as before.
-  const d=pose.deformation.at(x,scratch.d,tissue),Li=pose.Linv;
+  const field=pose.deformation,member=!!tissue,fast=pose.shareBins&&field.gatherStencil(x,tissue);
+  const d=fast?field.atStencil(x,scratch.d,member):field.at(x,scratch.d,tissue),Li=pose.Linv;
   const dv0=Li[0]*d[0]+Li[1]*d[1]+Li[2]*d[2],dv1=Li[3]*d[0]+Li[4]*d[1]+Li[5]*d[2],dv2=Li[6]*d[0]+Li[7]*d[1]+Li[8]*d[2];
   if(!(Math.abs(dv0)+Math.abs(dv1)+Math.abs(dv2)>0))return false;
   out[0]+=dv0;out[1]+=dv1;out[2]+=dv2;
   // Normals follow the deformation: n' = J^-T n with J = I + grad u (central differences over half a cell).
   const h=.5,J=scratch.J,p=scratch.p;
   J[0]=1;J[1]=0;J[2]=0;J[3]=0;J[4]=1;J[5]=0;J[6]=0;J[7]=0;J[8]=1;p[0]=x[0];p[1]=x[1];p[2]=x[2];
-  const field=pose.deformation,near=field.gatherNear(x,h,tissue),member=!!tissue;
+  const near=!fast&&field.gatherNear(x,h,tissue);
   for(let c=0;c<3;c++){
-    p[c]=x[c]+h;const a=(near&&field.atNear(p,scratch.a,member))||field.at(p,scratch.a,tissue);
-    p[c]=x[c]-h;const b=(near&&field.atNear(p,scratch.b,member))||field.at(p,scratch.b,tissue);p[c]=x[c];
+    p[c]=x[c]+h;const a=fast?field.atStencil(p,scratch.a,member):(near&&field.atNear(p,scratch.a,member))||field.at(p,scratch.a,tissue);
+    p[c]=x[c]-h;const b=fast?field.atStencil(p,scratch.b,member):(near&&field.atNear(p,scratch.b,member))||field.at(p,scratch.b,tissue);p[c]=x[c];
     for(let r=0;r<3;r++)J[3*r+c]+=(Li[3*r]*(a[0]-b[0])+Li[3*r+1]*(a[1]-b[1])+Li[3*r+2]*(a[2]-b[2]))/(2*h);
   }
   const Ji=inv3Into(J,scratch.Ji);

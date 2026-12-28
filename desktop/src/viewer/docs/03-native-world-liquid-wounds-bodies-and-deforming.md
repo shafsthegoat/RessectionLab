@@ -112,9 +112,13 @@ memoised per cell until the labels, the removal ledger or the regions change. Sh
 support bins, and the prior and current supports are visited without mutating either. The arithmetic, its order and
 the Float32 writes are unchanged. `native-head-pose-maps` selects the map lookups and per-sheet bins; the
 [R1 test](../nativeWorld.test.mjs) compares both bit for bit through changing rows, support and a cloned patch.
-A moved vertex's six gradient samples (x ± ½ cell) read only the 3 × 3 × 3 cells from floor(x − ½). They are
-gathered once (`gatherNear`) and each sample runs the same corner loop on that block (`atNear`), falling back to
-`at` if rounding takes a corner outside it. The unit normal's length uses `hypot3`, V8's own `Math.hypot`
+A moved vertex's six gradient samples (x ± ½ cell) read only the 3 × 3 × 3 cells from floor(x − ½). The centre
+and six samples share those 27 row lookups across vertices in the same half-cell stencil. The cache belongs to
+one deformation publication and clears when the tissue predicate changes. A missing row of the same tissue counts
+toward the weight at rest. A corner of another tissue contributes nothing. The four contiguous pairs keep the
+original corner order. `native-sheet-stencil` restores `gatherNear` and `atNear` per vertex, also used when rounding
+would take a corner outside the block. The [stencil test](../nativeWorld.test.mjs) checks full precision positions
+and normals against the scalar path across tissue and publication changes. The unit normal's length uses `hypot3`, V8's own `Math.hypot`
 algorithm written out, so the loop no longer boxes three doubles into the builtin for each vertex. It matched
 `Math.hypot` exactly on 20 million random and edge triples under Node 22's and Electron 44's V8, and a test keeps
 comparing them. `native-math-hypot` calls the builtin. On a 19,881-vertex sheet with every vertex moving, the

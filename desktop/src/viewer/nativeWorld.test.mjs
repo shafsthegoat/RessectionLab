@@ -447,3 +447,35 @@ test('R1: hypot3 returns exactly Math.hypot of three numbers, edge cases include
   for (const t of [[0, 0, 0], [-0, 0, -0], [NaN, 1, 2], [Infinity, NaN, 1], [-Infinity, 0, 0], [1e-320, 1e-320, 0], [1e308, 1e308, 1e308], [-3, 4, 0], [5e-324, 0, 0]])
     assert.ok(Object.is(hypot3(...t), Math.hypot(...t)), String(t));
 });
+
+test('native sheet stencils share row lookups only within one publication and tissue rule', () => {
+  const oblique = [[.85,.13,-.22,0],[-.4,1.25,.12,1],[.22,-.47,.8,-1],[0,0,0,1]];
+  const index = new DeformationIndex(), normal = [.6,-.8,0];
+  const points = [[-.51,0,0],[0,0,0],[0,.49999999999999994,0],[15.5,15,15],[15,15,15]];
+  for (let i=0;i<800;i++) points.push([i%16, Math.floor(i/16)%16, Math.floor(i/256)].map((v,j)=>v+.5*Math.sin(i+2*j)));
+  const eligible = c=>c%7!==5;
+  for (const pass of [0,1,2]) {
+    const rows = {};
+    for (let i=0;i<N**3;i++) if ((i+pass)%3!==2) rows[i]=[Math.sin(i),Math.cos(i+pass),pass/3];
+    const field = new NativeDeformation(rows,shape,undefined,index);
+    const pose = nativePose(shape,oblique,field);
+    pose.shareBins = true;
+    const reference = nativePose(shape,oblique,new NativeDeformation(rows,shape));
+    let reads=0;
+    const counted = c=>{reads++;return eligible(c);};
+    const check = (x,rule) => {
+      const a=[],b=[],na=[],nb=[];
+      assert.equal(poseVertex(pose,x,normal,a,na,rule),poseVertex(reference,x,normal,b,nb,rule===counted?eligible:rule));
+      assert.deepEqual(a,b);
+      assert.deepEqual(na,nb);
+    };
+    const centre=[4.4,4.4,4.4];
+    check(centre,counted);
+    const first=reads;
+    check([4.25,4.15,4.01],counted);
+    if (!process.env.RESECTIONLAB_REFERENCE_PATHS?.split(',').map(s=>s.trim()).includes('native-sheet-stencil'))
+      assert.equal(reads,first,'same stencil has already resolved every membership');
+    for (const rule of [counted, c=>!eligible(c), undefined, counted])
+      for (const p of points) check(p,rule);
+  }
+});
