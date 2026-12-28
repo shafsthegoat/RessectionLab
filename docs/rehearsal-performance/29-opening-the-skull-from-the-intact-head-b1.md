@@ -236,6 +236,11 @@ straight, meets no tool except a sharp edge, and is refused on the arm when bone
 scene the soft solve also covers whatever a grip or a stay has drawn off its place, wherever the tools are. Tissue that a
 stay holds still is meant to cost no solve until a tool touches it.
 
+`RESECTIONLAB_NATIVE_STAY=2` changes how a bite gathers its tissue (`stayBiteRevision` 2). Under 1 it is whatever lies inside a
+ball around the tip. The skin of a scan is rough by about a millimetre, and the same hook held 8 to 20 N at places 4 mm
+apart. Under 2 the bite takes the same amount of tissue from what lies nearest the tip, up to 1.5 times the radius away, and
+held 20 N at every place tried. Where that much tissue is not there, it still holds less.
+
 *State of 2026-12-28: development.* A U flap of 24 mm cut natively in the patient's intact scalp and hooked at 12 N comes to rest
 under failure revision 8, which scalp law 2 declares (each wall of a corner of the bone bears its own load). The app, the lift's
 cost (over 25 ms a tick), two hooks and a dural flap are NOT QUALIFIED.
@@ -254,18 +259,21 @@ Check: `tests/test_physics_cutting.py -k dissecting`.
 
 - *Stiffness by layer.* Under 2 the whole thickness bends as one plate of skin. The skin keeps 4.4 MPa, which was measured on
   whole human scalp. The layer under it gets 0.56 MPa: half a millimetre of galea in four, the rest fat. Fat is a few kPa
-  ([Alkhouli 2013](https://doi.org/10.1152/ajpendo.00111.2013), human) and adds nothing; the galea is ASSUMED as stiff as skin,
+  ([Alkhouli 2013](https://doi.org/10.1152/ajpendo.00111.2013), human, read as an abstract only) and adds nothing; the galea is ASSUMED as stiff as skin,
   range 0.28 to 1.1 MPa. The loose areolar layer gets 0.25 MPa, ASSUMED, range 0.23 to 0.5: loose tissue is far softer
-  ([Iatridis 2003](https://doi.org/10.1080/03008200390244069), rat), but a softer layer would pass the tear strain before the bond under it has
+  ([Iatridis 2003](https://doi.org/10.1080/03008200390244069), rat, read as an abstract only), but a softer layer would pass the tear strain before the bond under it has
   borne its declared peel energy. Layers are recognised by the names the start gives them.
 - *Necks at any slant* (`necksTear` 2). The threads a cut leaves part when pulled, also where the cut runs at a slant to the
   lattice, which revision 2 left joined for ever. A neck of more than a quarter of the section is no thread.
 - *Viscosity* (`viscositySeconds`, 0.1 s, ASSUMED, range 0.03 to 0.3): a flap that is let go comes back in a few tenths of a
   second. Before, all its spring went into one tick, which tore tissue and took up to 2.7 s to compute.
 
-Natively, on a U cut of 48 mm, one hook 7 mm inside the free edge turns the flap back at 14 N, with the threads of a single pass
-of the blade or with none, and it stays with both hands free. At 12 N it stops at 4 to 7 mm of lift. The 2 mm elements bend
-1.2 to 1.7 times too stiffly there, which may be the difference. Lifting costs well over 25 ms a tick, so it is NOT real time yet.
+Natively, on a U cut of 48 mm, one hook at 12 N and about 5 mm inside the free edge turns the flap back 26 to 29 mm from any of
+four places 9 mm or more to either side of the middle, and it stays with both hands free. In the middle it stops at 4 mm of lift
+and needs 14 N: there the front of the peel has bonded tissue on every side, and nearer a limb it soon runs into the cut. What
+that place needs hangs on the peel energy of the areolar layer (0.03 N/mm, ASSUMED, range 0.01 to 0.1): at 0.02 it turns back
+at 12 N too. The mesh is not the reason. Its 2 mm elements bend 1.2 to 1.7 times too stiffly, but 1 mm elements stop there as well
+(4.7 mm of lift). Lifting costs well over 25 ms a tick, so it is NOT real time yet.
 Checks: `tests/test_physics_cutting.py -k "thread or quarter"`, `tests/test_physics_soft.py -k viscosity_comes`,
 `tests/test_physics_gravity.py -k scalp_law`.
 

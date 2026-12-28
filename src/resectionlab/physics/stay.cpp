@@ -12,6 +12,7 @@ namespace resectionlab::physics {
 namespace {
 
 constexpr int POINTS = 512;             // of a bite: the id range of its springs
+constexpr double REACH = 1.5;           // of a bite's radius: how far bite revision 2 looks for its tissue
 constexpr double STEP_MM = 2.;          // the farthest an unbalanced hand pull carries tissue in a tick
 constexpr double ROUNDING = 1e-6;       // of a strength
 constexpr double WAKE_MM = 1e-3;        // tissue at rest is left at rest until the pull asks its springs to aim this much elsewhere
@@ -108,9 +109,11 @@ bool Stay::declared(const Scene& scene) {
 std::string Stay::take_bite(World& world, int slot, StayLine& line) const {
     const auto& grid = *world.find<MaterialGrid>();
     const auto& scene = world.scene();
-    const double radius = number(scene.instrument(world.hands().hand[slot].instrument)->numbers, "stayBiteRadiusMm", 1.);
+    const auto& numbers = scene.instrument(world.hands().hand[slot].instrument)->numbers;
+    const double radius = number(numbers, "stayBiteRadiusMm", 1.);
+    const bool fills = number(numbers, "stayBiteRevision") == 2.;
     const Vec3 tip = world.tool_pose(slot).position;
-    const auto near = near_samples(world, tip, radius);
+    const auto near = near_samples(world, tip, fills ? REACH * radius : radius);
     if (near.empty()) return "NO_TISSUE_AT_TIP";
     const auto first = std::min_element(near.begin(), near.end(), [&](const auto& a, const auto& b) {
         return norm(a.position - tip) < norm(b.position - tip);
@@ -146,7 +149,17 @@ std::string Stay::take_bite(World& world, int slot, StayLine& line) const {
     }
     const auto spacing = scene.spacing();
     const double sample = spacing.x * spacing.y * spacing.z / GRID_SAMPLES;
-    const double whole = std::max(gathered, 2. / 3. * 3.141592653589793 * radius * radius * radius / sample);
+    const double half = 2. / 3. * 3.141592653589793 * radius * radius * radius / sample;
+    if (fills && gathered > half) {
+        std::vector<std::pair<double, const NearSample*>> all;
+        for (const auto& [cell, samples] : cells) for (const auto* s : samples) all.push_back({norm(s->position - tip), s});
+        std::stable_sort(all.begin(), all.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        all.resize(static_cast<std::size_t>(half));
+        cells.clear();
+        for (const auto& [distance, s] : all) cells[s->cell].push_back(s);
+        gathered = static_cast<double>(all.size());
+    }
+    const double whole = std::max(gathered, half);
     line.points.clear();
     line.holds.clear();
     for (auto& [cell, samples] : cells) {

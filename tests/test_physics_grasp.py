@@ -1867,6 +1867,26 @@ def test_every_tissue_in_a_bite_gives_its_own_strength():
     assert bite(tongues(smooth=ROOT + 11.))['reasonCode'] == 'NO_PURCHASE'
 
 
+def test_a_bite_on_rough_tissue_holds_what_it_holds_on_smooth():
+    """The tip rests a fraction of a millimetre higher on a bump of the scan. Under bite revision 1 it then gathers less and
+    holds less; under 2 it takes the same amount of the nearest tissue. Tissue that is not there is not made up."""
+    def holds(height, x=ROOT + 9., **numbers):
+        w = tongues(**numbers)
+        reach(w, [x, 3., TOP + 4.])
+        reach(w, [x, 3., TOP + height])
+        assert goal(w, 'apply')['outcomes'][0]['effect'] == 'stay'
+        return w.stays()[0]['holdsN']
+
+    heights = (.35, .5, .65)
+    before = [holds(z) for z in heights]
+    after = [holds(z, stayBiteRevision=2.) for z in heights]
+    print('revision 1', before, 'revision 2', after)
+    assert max(before) > 1.4 * min(before)
+    assert after == pytest.approx([20.] * 3, rel=.02)
+    end = holds(.35, x=ROOT + 13.8, stayBiteRevision=2., stayBiteRadiusMm=2.)     # half of that ball lies past the free end
+    assert end < 14.
+
+
 def test_the_arm_gives_way_to_a_pull_above_its_own_limit():
     w = tongues(holdingForceN=.6)
     reflect(w)

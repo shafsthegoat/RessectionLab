@@ -17,7 +17,9 @@
 //
 // BITE. The retained sub-samples nearest each cell's middle within ``stayBiteRadiusMm`` of the tip, in one connected piece of
 // one layer. Each point holds its label's ``stayPurchaseN`` (N that a bite wholly in that label holds; absent: nothing) times
-// its share of what the bite gathered, or of half a ball of that radius where the bite gathered less.
+// its share of what the bite gathered, or of half a ball of that radius where the bite gathered less. ``stayBiteRevision`` 2
+// takes the tissue nearest the tip, as much as that half ball, from up to 1.5 times the radius. The skin of a scan is rough by a
+// millimetre, and under 1 the same bite held 9 to 20 N at places 4 mm apart, for no reason that the operator could see.
 //
 // ENDS. A line begins no tick with more pull than it and its bite hold. One that asks for more ends with that tick, unless the
 // tissue came after it and took away half of the pull or more. One whose bite bore more ends as well: the tissue was moved away
