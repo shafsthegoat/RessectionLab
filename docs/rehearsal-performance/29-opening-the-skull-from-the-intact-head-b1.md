@@ -240,6 +240,10 @@ scene digest and runner cache key. Recordings without the declarations use their
   cylinder uses the native tube descriptor with no suction or ultrasonic drive. The viewer uses the same
   assembly at rest and under power. Enter with power off, roll with Q/E so the post trails and draw in short
   strokes. A shallow pass can leave a bridge. Back out along the slot if the foot stops.
+  After the guard meets resistance the card keeps the last specific stop through empty
+  feed ticks in the same press. A post stop calls for checking roll. A foot stop calls for
+  checking the opening. A new chip, clear sweep outside tissue or new press clears this
+  reminder. It does not establish what lies beyond the point of contact.
 
 **Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
 the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,

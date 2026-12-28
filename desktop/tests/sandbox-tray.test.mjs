@@ -525,3 +525,40 @@ test('moving through the bed updates feed even on a tick with no new chip',()=>{
   notes.press('right',false,230);
   assert.match(notes.get('right',240).text,/0.12 N thrust/);
 });
+
+test('a specific guard stop survives empty ticks of that press only until the cutter removes material again',()=>{
+  for(const [slot,part,reason,change] of [
+    ['left','guard post against bone','ROUTER_POST_ON_BONE','roll'],
+    ['right','guard foot against stiff tissue','FOOT_ON_STIFF','opening'],
+  ]){
+    const notes=new HandNotes(), tool={id:'craniotome',effect:'kerf'};
+    const say=(t,fields)=>{
+      const e={slot,status:'accepted',operation:'apply',...fields};
+      notes.takeEffect(slot,e,effectNote(e,tool),t,1/64,null);
+      return notes.get(slot,t).text;
+    };
+    const chip={removedSubSamples:64,thrustN:1.2,feedMmPerSecond:3};
+    const idle={noRemovalReason:'BELOW_CUTTING_LOAD'};
+    notes.press(slot,true,0);
+    say(20,chip);
+    assert.match(say(2375,{noRemovalReason:reason}),new RegExp(part+'.*'+change));
+    for(const at of [2400,4875]){
+      const text=say(at,idle);
+      assert.match(text,new RegExp('Removed .*Last feed .*'+part+'.*'+change));
+      assert.doesNotMatch(text,/harder|more load|through|closed cut/);
+    }
+    assert.match(say(4900,{noRemovalReason:'ROUTER_FLUTE_ON_BONE'}),/flute against bone/);
+    assert.doesNotMatch(say(4925,idle),/guard/);
+    assert.doesNotMatch(say(4950,chip),/guard|flute/);
+    assert.doesNotMatch(say(4975,idle),/guard|flute/);
+    notes.press(slot,false,5000);notes.press(slot,true,5100);
+    say(5125,{noRemovalReason:reason});
+    assert.match(say(5150,idle),new RegExp(part+'.*'+change));
+    assert.match(say(5175,{status:'refused',noEffectReason:'SIMULATION_BEHIND'}),/Simulation behind/);
+    say(5200,{noRemovalReason:'NO_TISSUE_IN_CUTTING_REGION'});
+    assert.doesNotMatch(say(5225,idle),/guard|flute/);
+    say(5250,{noRemovalReason:reason});
+    notes.press(slot,false,5275);notes.press(slot,true,5300);
+    assert.doesNotMatch(say(5325,idle),/guard|flute/);
+  }
+});

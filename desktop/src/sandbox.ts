@@ -646,7 +646,7 @@ export class HandNotes {
   private readonly notes = new Map<string, HandNote>();
   /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
    * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
-  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; lastFeed?: string; aspiratedMm3: number; irrigatedMm3: number}>();
+  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; lastFeed?: string; rotaryStop?: string; aspiratedMm3: number; irrigatedMm3: number}>();
   /** Whether the hand's tool is being applied now: an open press. The press is checked and powered tick by tick, so the engine's latched
    * `active` flag stays off through it. */
   applying(slot: string) { return this.presses.get(slot)?.closedAt === null; }
@@ -673,6 +673,7 @@ export class HandNotes {
     if (effect.thrustN !== undefined && effect.feedMmPerSecond !== undefined && effect.feedMmPerSecond > 0)
       press.lastFeed = `Last feed · ${effect.thrustN.toFixed(2)} N thrust · ${effect.feedMmPerSecond.toFixed(2)} mm/s.`;
     if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) {
+      press.rotaryStop = undefined;
       press.removed = true;
       press.subSamples += effect.removedSubSamples ?? 0;
       press.cutMm = (press.cutMm ?? 0) + (effect.movedMm ?? 0);
@@ -684,6 +685,18 @@ export class HandNotes {
     // A row that moved liquid says the press's total, not its own tick's.
     if (own && note) note = effectNote({...effect, aspiratedMm3: press.aspiratedMm3, irrigatedMm3: press.irrigatedMm3});
     if (!note) return false;
+    // A single guard contact can be followed by many empty sweeps. Describe
+    // the last specific stop since the last chip, never a bridge inferred from it.
+    if (effect.operation === 'apply' && note.tone !== 'refused') {
+      const code = effect.noRemovalReason ?? '', part = rotaryContact[code];
+      if (code === 'NO_TISSUE_IN_CUTTING_REGION') press.rotaryStop = undefined;
+      if (part && note.stop) {
+        const check = code.includes('POST') ? 'roll' : code.includes('FOOT') ? 'the opening' : 'alignment';
+        press.rotaryStop = `Stopped with the ${part}. Back off and check ${check}.`;
+      }
+      if (press.rotaryStop && (part || code === 'BELOW_CUTTING_LOAD' || code === 'NO_CUTTER_FEED'))
+        note = {text: press.rotaryStop, tone: 'effect', stop: true};
+    }
     const liquid = [press.aspiratedMm3 && `aspirated ${press.aspiratedMm3.toFixed(2)} mm³`, press.irrigatedMm3 && `irrigated ${press.irrigatedMm3.toFixed(2)} mm³`]
       .filter(Boolean).join(' · ');
     if (!press.removed && !liquid) {
