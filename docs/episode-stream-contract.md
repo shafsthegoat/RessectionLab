@@ -1058,6 +1058,19 @@ authored grip is never substituted for the pointer. A registered site can
 be offset, and the material surface can differ from the displayed mesh.
 An answer does not move the tool or reserve a way through tissue.
 
+When a withdrawn hand returns to a pointed bone surface, the previous shaft
+direction gets the first clearance check if the site lies within 3 mm of
+its line and a nearby cross section of that line has an open centre
+surrounded by retained bone. The search uses the last native pose in RAS,
+independent of view magnification. It keeps the same site,
+obstacle sweeps and stiff-contact tolerance. If a rim grazes the tip
+within the broad grid allowance at 4 mm, one full sweep at 4.5 mm can
+preserve the direction. The reply reports the stand-off actually checked. The answer reports
+`previous bore axis` and the actual tilt from the surface normal. A blocked
+direction leaves the ordinary search available. An exposed flat face,
+a different place or an inserted tool keeps the ordinary search.
+`RESECTIONLAB_REFERENCE_PATHS=bring-normal-first` selects the prior order.
+
 The sidecar captures that hand's input count **before** starting the worker.
 Another goal or cancel on that hand, a pause (including a quick pause and
 resume), or Stop invalidates the question. The other hand remains independent.

@@ -139,3 +139,52 @@ def test_bring_never_restores_a_waiting_view_after_interrupt_or_pause_resume():
 
     assert pc.bounded_bring(waiting, interrupted)['code'] == 'BRING_CANCELLED'
     assert pc.bounded_bring(lambda: answer(True), owner.bring_interrupted('left'))['clear']
+
+
+def test_bring_back_to_bore_tries_its_previous_axis_at_the_same_site_only_if_clear(monkeypatch):
+    from test_physics_surface_bring import Lattice
+
+    geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., 4, 0))
+    axis = pc._unit([-.45, .05, -1.])
+    roll = pc.quaternion_about(axis).tolist()
+    floor = axis * 2.
+    point = floor + [1., 0., 0.]
+
+    def bore(p):
+        return (np.linalg.norm(np.cross(p, axis), axis=1) < 2.) & (p[:, 2] > floor[2])
+
+    def ask(empty=bore, position=floor, blocked=False, graze=False):
+        scene, world = _world(geometry, empty=empty)
+        hands = world.hands()
+        hands[0].update(position=list(position), quaternion=roll)
+        world.hands = lambda: hands
+
+        def sweep(start, direction, *args):
+            nonlocal graze
+            if graze and np.allclose(direction, axis):
+                graze = False
+                return dict(answer(), maxStiffMm=.22)
+            return answer(False, 'stiff') if blocked and np.allclose(direction, axis) else answer()
+
+        return pc.choose_surface(scene, geometry, world, 'right', point, UP, roll, native_way=pc.NativeWay(sweep))
+
+    chosen, tried, why = ask()
+    assert why is None and chosen['rule'] == 'previous bore axis'
+    assert np.allclose(chosen['axis'], axis) and len(tried) == 1
+    assert chosen['tiltDeg'] > 1.
+    farther, probes, why = ask(graze=True)
+    assert why is None and len(probes) == 2 and np.allclose(farther['axis'], axis)
+    assert farther['boreBackMm'] == .5 and np.allclose(chosen['site'], farther['site'])
+    from resectionlab import desktop_bridge
+    reply = desktop_bridge._surface_working_site(lambda *args, **kwargs: dict(farther, status='site', clearance={}),
+                                                 np.asarray(point), UP, {'slot': 'right'}, {})
+    assert reply['standoffMm'] == 4.5 and np.allclose(reply['standoffRasMm'], np.array(chosen['site']) - 4.5 * axis)
+    blocked, attempts, why = ask(blocked=True)
+    assert attempts[0]['rule'] == chosen['rule'] and not attempts[0]['clear']
+    assert why is None and not np.allclose(blocked['axis'], axis)
+    assert np.allclose(blocked['site'], chosen['site'])
+    assert ask(position=floor + [10., 0., 0.])[0]['rule'] != chosen['rule']
+    assert ask(empty=None)[0]['rule'] != chosen['rule']
+    monkeypatch.setattr(pc.reference_paths, 'use_reference', lambda name: name == 'bring-normal-first')
+    old = ask()[0]
+    assert old['rule'] != chosen['rule'] and np.allclose(old['site'], chosen['site'])

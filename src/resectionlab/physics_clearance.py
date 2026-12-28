@@ -1407,11 +1407,56 @@ def _yielding_way(scene, geometry, world, instrument, inserted, hand, others, po
     return best
 
 
+# Assumed local scale in RAS mm. A section spans two of the 0.25 mm samples on a 1 mm grid.
+BORE_SECTION_MM = .5
+BORE_RADIUS_MM = 4.
+
+
+def _bore_axis(geometry, world, hand, point, normal, label):
+    """The withdrawn shaft's direction only where retained bone surrounds an open section of that line near the site."""
+    if hand['inserted'] or 'quaternion' not in hand or 'position' not in hand:
+        return None
+    grid = getattr(world, 'grid', None)
+    if 'bone' not in getattr(grid, 'material_classes', ()):
+        return None
+    axis = shaft_axis(hand['quaternion'])
+    tip = np.asarray(hand['position'], float)
+    delta = point - tip
+    centre = tip + (delta @ axis) * axis
+    if np.linalg.norm(point - centre) > TIP_MM or abs(delta @ axis) > SWEEP_BACK_MM:
+        return None
+    if axis @ normal > -max(FACING_MIN, math.cos(math.radians(OPEN_MAX_DEG))):
+        return None
+    check_bring()
+    solid = {'kind': 'capsule', 'a': tuple(centre), 'b': tuple(centre), 'radius': math.hypot(BORE_RADIUS_MM, TIP_MM)}
+    samples, cells = _occupied_centres(grid, geometry, solid, posed_flaps=False, classes=['bone'])
+    if not len(samples):
+        return None
+    distance = np.linalg.norm(samples - point, axis=1)
+    nearest = int(np.argmin(distance))
+    if distance[nearest] > BORE_SECTION_MM or region_name(geometry, cells[nearest]) != label:
+        return None
+    # Cross sections perpendicular to the old shaft, in RAS mm. A flat face or one wall cannot
+    # surround an empty core. Require bone all around it (no empty third of a turn).
+    side = _unit(np.cross(axis, [0., 0., 1.] if abs(axis[2]) < .95 else [1., 0., 0.]))
+    offsets = samples - centre
+    x, y, z = offsets @ side, offsets @ np.cross(axis, side), offsets @ axis
+    radius = np.hypot(x, y)
+    for height in np.arange(-TIP_MM, TIP_MM, BORE_SECTION_MM):
+        ring = (z >= height) & (z < height + BORE_SECTION_MM) & (radius <= BORE_RADIUS_MM)
+        if not ring.any() or radius[ring].min() < BORE_SECTION_MM:
+            continue
+        angles = np.sort(np.arctan2(y[ring], x[ring]))
+        if np.diff(angles, append=angles[0] + 2 * math.pi).max() < 2 * math.pi / 3:
+            return axis
+    return None
+
+
 def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quaternion=None, *, press=True, native_way=None):
     """The pointed place as the hand's working point, and the way to it.
 
     Returns ``(chosen, tried, why)``: ``chosen`` has ``site`` (the point), ``axis`` (toward the tissue), ``normal``, ``tiltDeg`` (from the surface
-    normal), ``rule`` (``surface normal`` or ``corridor axis``: the axis the cone is about), ``surface`` (the region or instrument it is on),
+    normal), ``rule`` (``surface normal`` or ``corridor axis``: the cone axis, or the previous bore axis on a return), ``surface`` (the region or instrument it is on),
     ``minGapMm``, ``costMm`` and ``viaExterior``; ``tried`` lists what was checked; ``why`` is a sentence, which names the obstacle, when nothing is clear.
     """
     point = np.asarray(point, float)
@@ -1431,7 +1476,13 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     tol = world.contact.parameters()['stiffToleranceMm'] if getattr(world, 'contact', None) else .05
     prefer_clear = not reference_paths.use_reference('bring-lean-first')
     previous = shaft_axis(roll_quaternion) if roll_quaternion is not None else None
-    for axis, tilt, rule in surface_axes(normal, outward, previous):
+    axes = surface_axes(normal, outward, previous)
+    if surface['kind'] == 'tissue' and not reference_paths.use_reference('bring-normal-first'):
+        bore = _bore_axis(geometry, world, hand, point, normal, surface['label'])
+        if bore is not None:
+            tilt = math.degrees(math.acos(float(np.clip(-bore @ normal, -1., 1.))))
+            axes = [(bore, tilt, 'previous bore axis')] + [a for a in axes if a[0] @ bore < 1. - 1e-12]
+    for axis, tilt, rule in axes:
         if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
             break
         # A rest-grid estimate after budget exhaustion cannot improve a
@@ -1449,6 +1500,15 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         if not result['clear']:
             blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1
             continue
+        back = 0.
+        if rule == 'previous bore axis' and result['maxStiffMm'] > tol:
+            # A pointed rim can graze the tip at the usual stand-off. Check the entire
+            # approach one section farther back before changing the shaft direction.
+            farther = {**pose, 'position': (standoff - axis * BORE_SECTION_MM).tolist()}
+            retry = surface_clearance(scene, geometry, world, instrument, farther, axis, others, native=native_way, stiff_limit=tol)
+            tried.append({'site': point.tolist(), 'tiltDeg': tilt, 'rule': rule, 'boreBackMm': BORE_SECTION_MM, **retry})
+            if retry['clear'] and retry['maxStiffMm'] <= tol:
+                pose, result, back = farther, retry, BORE_SECTION_MM
         via_exterior, gap = False, result['minGapMm']
         if inserted:
             direct = route_clearance(scene, world, instrument, {'position': hand['position'], 'quaternion': hand['quaternion']}, pose, others)
@@ -1461,6 +1521,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         candidate = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
                      'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
                      'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
+        if rule == 'previous bore axis' and result['maxStiffMm'] <= tol:
+            return {**candidate, 'boreBackMm': back}, tried, None
         if prefer_clear and result['maxStiffMm'] > tol:
             if fallback is None or cost < fallback['costMm']:
                 fallback = candidate

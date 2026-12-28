@@ -2080,6 +2080,7 @@ class _Publication:
             return {'status': 'refused', 'code': getattr(why, 'code', 'NO_CLEAR_APPROACH'), 'reason': str(why), 'clearance': spent}
         return {'status': 'site', 'site': chosen['site'], 'axis': chosen['axis'], 'normal': chosen['normal'], 'surface': chosen['surface'],
                 'rule': chosen['rule'], 'viaExterior': chosen['viaExterior'], 'snappedMm': chosen['snappedMm'], 'wasInside': chosen['wasInside'], 'yields': chosen.get('yields', []), 'touchBackMm': chosen.get('touchBackMm', 0.),
+                'boreBackMm': chosen.get('boreBackMm', 0.),
                 'clearance': {'minGapMm': chosen['minGapMm'], 'tiltDeg': chosen['tiltDeg'], **spent}}
 
     def _native_view_locked(self):
