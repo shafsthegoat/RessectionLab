@@ -698,7 +698,7 @@ function windowChecks() {
     .practice-hud{position:absolute;right:10px;bottom:10px;background:#111}</style>
     <div class="side"><h2 style="height:46px;margin:0">Sandbox</h2><section class="surgical-panel sandbox-panel"><section class="sandbox-controls" aria-label="Sandbox controls">
       <div class="sandbox-top"><p class="sandbox-status" role="status">Running <span style="display:none">SECRET</span></p><div class="sandbox-actions"><button>Pause</button><button>Reset</button></div></div>
-      <div class="sandbox-hands">${hand('left', 'Frazier suction', '<small class="sandbox-effect is-effect" title="SECRET">Hold taken.</small>')}${hand('right', 'A tool with a name far longer than the card is wide SECRET', '<small class="sandbox-depth">Surface 2.0 mm ahead</small><div style="height:400px"></div><small class="sandbox-injury">SECRET</small>')}</div>
+      <div class="sandbox-hands">${hand('left', 'Frazier suction', '<small class="sandbox-effect is-effect" title="SECRET">Hold taken.</small>')}${hand('right', 'A tool with a name far longer than the card is wide SECRET', '<small class="sandbox-depth">Surface 2.0 mm ahead</small><div class="tall"></div><div style="height:20px;overflow:auto"><div style="height:40px"></div><small class="sandbox-injury">SECRET</small></div>')}</div>
       <div aria-label="Input mode" class="practice-mode sandbox-mode"><button aria-pressed="true">Operate</button><button>Navigate</button></div>
       <div class="sandbox-tray"><p class="sandbox-tray-head"><strong>Right hand tools</strong></p><div class="sandbox-tray-scroll">${['Bone', 'Cut', 'Hold', 'Close'].map((g, i) => `<div class="sandbox-tray-group"><span class="sandbox-tray-label">${g}</span><span class="sandbox-tray-tools">${
         [0, 1, 2, 3, 4, 5].map(k => `<button class="sandbox-tool" aria-label="Long name ${i}${k} SECRET" title="SECRET"><span>Tool ${i}${k}</span><small>does ${k}</small></button>`).join('')}</span></div>`).join('')}</div></div>
@@ -801,7 +801,9 @@ function windowChecks() {
     // The lease on held input: this process alive for 2.6 s of a held key, then hung for 2.6 s of another.
     await js(`window.pointed = null; window.addEventListener('pointermove', e => { pointed = [e.clientX, e.clientY]; }, true); window.fAt = []; window.addEventListener('keydown', e => { if (e.code === 'KeyF') fAt.push(pointed); }); window.blurs = []; window.addEventListener('blur', e => blurs.push(performance.now()))`);
     await tell('act', {events: [{move: [790, 680]}]});
+    await js(`q('.tall').style.height = '400px'; q('.side').scrollTop = 1e4`);   // a card taller than most of the panel, whose first lines the header can cover
     out.bring = {ended: (await tell('act', {events: [{move: [330, 100]}, {key: 'F'}]})).ended, at: await js('fAt')};
+    await js(`q('.tall').style.height = ''`);
     out.alive = {ended: (await tell('act', {events: [{key: 'space', ms: 2600}]})).ended, blurs: await js('blurs.length')};
     await js(`window.spaceAt = null; window.addEventListener('keydown', e => { spaceAt ??= performance.now(); })`);
     const held = ask('act', {events: [{key: 'space', ms: 4500}]});

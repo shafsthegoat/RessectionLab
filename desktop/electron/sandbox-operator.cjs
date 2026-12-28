@@ -620,7 +620,7 @@ function installEyes() {
     /** The controls that print a label, where they are, and the next turn of the wheel that brings one that is out of sight into it. */
     named: label => find(label).map(place),
     /** The same for the card of a hand: its heading and its lines. */
-    cardOf: slot => { const node = cards().find(c => c.dataset.hand === slot); if (!node) return null; const seen = inSight(node.querySelector('.sandbox-hand-pick')) && inSight(node.querySelector('.sandbox-hand-state')); return {seen, turn: seen ? null : turn(node)}; },
+    cardOf: slot => { const node = cards().find(c => c.dataset.hand === slot); if (!node) return null; const line = node.querySelector('.sandbox-hand-state'), seen = inSight(node.querySelector('.sandbox-hand-pick')) && inSight(line); return {seen, turn: seen ? null : turn(line)}; },   // its first lines, not its middle: a tall card in the middle of the panel has them under the header
     /** Where the lists of the panel stand: the wheel's last turn is over when this no longer changes. */
     scrolled: () => [...document.querySelectorAll('.surgical-panel, .surgical-panel *')].concat(lists(root() ?? document.body)).filter(n => n.scrollTop).map(n => n.scrollTop.toFixed(1)).join(),
   };
