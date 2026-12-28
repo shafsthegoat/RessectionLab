@@ -234,6 +234,31 @@ scene digest and runner cache key. Recordings without the declarations use their
   assembly at rest and under power. Enter with power off, roll with Q/E so the post trails and draw in short
   strokes. A shallow pass can leave a bridge. Back out along the slot if the foot stops.
 
+**Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
+the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,
+the assembly and the capacity parameters. Its fixed foot projects along local +X. Q/E roll
+the tool. Place the foot beyond the lip and the moving jaw above it. Space squeezes once at
+the last admitted pose. Release to reopen. Translation alone cannot bite. A bite only
+affects retained material inside the circular throat between the faces. A membrane under
+the foot is outside the throat. A membrane caught *between* the jaws can be injured.
+The hand card distinguishes empty, blocked, too thick, unknown resistance and overload.
+These messages cannot tell which tissue is safe to grasp.
+
+The [Aesculap FK948B catalogue, p. 14](https://docs.exhausmed.com/docs/BBRAUN/Catalogue/CAT_BROCHURE-BONE-PUNCHES_AESCULAP_2019.pdf#page=14)
+lists a 1 mm bite width and 8 mm jaw opening. All other dimensions, the circular section,
+one-tick closing stroke and capacity are **assumed**. The retained depth span plus one
+sub-sample pitch must fit within 1.5 mm. The greater of the following must fit within
+80 N. The first is 0.4 times the largest declared bending strength times full width
+and depth. A layer with plate purchase or declared bending strength needs a positive
+strength. Every layer in the throat needs positive cutting toughness. The second is circumference times the largest declared cutting toughness.
+A missing resistance or failed fit leaves the whole bite intact. The removed chip is
+counted as sample loss in the cutting ledger. It does not become a transported fragment.
+No clinical or instrument performance claim follows from these settings.
+[Native punch checks](../../tests/test_physics_bone_punch.py) cover the retained volume,
+force and thickness controls, the membrane, release and restore. [Tray tests](../../desktop/tests/sandbox-tray.test.mjs)
+cover the keys and refusals. [Drawing tests](../../desktop/src/viewer/instrumentForms.test.mjs)
+compare the moving collision and drawing surfaces.
+
 The viewer draws both the shoe and post to their rounded contact surfaces. The
 declared shoe spans 2.17 mm from nose to heel and is 0.54 mm thick. The form tests
 check both parts separately to within 0.01 mm at the sampled points.

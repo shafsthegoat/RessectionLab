@@ -260,3 +260,27 @@ def assembly_geometry_hash(index):
     endpoints=[assembly_segments(index,jaw,2) for jaw in (0.,12.)]
     contract=['operative-full-device-segments-mm-v2',PROFILE_IDS[index-1],[0.,12.],endpoints]
     return 'sha256:'+sha256(json.dumps(contract,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+
+
+def bone_punch_assembly():
+    """Opt-in native profile, outside the numbered operative geometry revisions.
+
+    FK948B catalogue width and opening. All other dimensions are assumptions.
+    The rod slides axially above a fixed shoe. Its end advances by changing
+    aperture and its rear stays inside the fixed head. Local +X is the bite.
+    """
+    parts = []
+
+    def member(a, b, radius, form, *, working=False, slides=False):
+        parts.append(dict(a0=a, b0=b, a1=(0., 0., 0.), b1=(0., 0., -1. if slides else 0.),
+                          radius=radius, role='working' if working else 'shaft', form=form))
+
+    member((0., 0., -40.), (0., 0., -11.), .85, 'shaft')
+    member((0., 0., -11.), (0., 0., .5), .35, 'guard-post')
+    member((0., 0., .5), (.85, 0., .5), .5, 'guard-foot', working=True)
+    member((.85, 0., -11.), (.85, 0., -.5), .5, 'blunt-toe', working=True, slides=True)
+    member((0., 0., -40.), (0., 0., -140.), .85, 'proximal-shank')
+    member((0., 0., -140.), (-10., 0., -188.), 3., 'lever-arm')
+    member((0., 0., -140.), (11., 0., -183.), 3., 'lever-arm')
+    return dict(profileId='bone_punch', parts=parts, distalCount=4, minAperture=0.,
+                maxAperture=8., defaultAperture=8.)

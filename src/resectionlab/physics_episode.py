@@ -529,6 +529,16 @@ def _scripted_setup(world, scene, edit):
         raise ValueError(f'MATERIAL_EDIT_INVALID: unknown start edit {kind!r}')
 
 
+def _native_instruments(engine, scene):
+    entries = _episode_instruments(engine)
+    if any(t['numbers'].get('biteRevision') == 1 for t in scene.instruments):
+        from .surgical_tools import BONE_PUNCH
+        shape = scene.tool_shape(BONE_PUNCH['id'])
+        entries[BONE_PUNCH['id']] = dict(BONE_PUNCH, defaultParameters={'jawOpeningMm': shape['defaultAperture']},
+                                         parameterLimits={'jawOpeningMm': [shape['minAperture'], shape['maxAperture']]})
+    return entries
+
+
 def _native_world_display(engine, scene):
     """What the renderer needs to draw the native families' rows that the stream does not carry: the world's one
     gravity direction (RAS unit, None without a posture: the liquid then has no level), as the scene was built with."""
@@ -1071,6 +1081,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_CONTACT', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH', '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'),
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
@@ -1227,7 +1238,7 @@ class NativeEpisodeRunner:
                 'stateId': state_id, 'position': start_actions, 'fieldRecords': stream.FIELD_RECORDS,
                 'fieldIntervalsSeconds': intervals, 'pialRows': 'band', 'inputEffects': True,
                 'pollEpisodeFence': True, 'prioritizeCutWall': False, 'movedPublished': False,
-                'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _episode_instruments(engine),
+                'checkpointPeriodSeconds': CHECKPOINT_PERIOD_S, 'instruments': _native_instruments(engine, scene),
                 'slots': {name: {'instrument': slot['instrument'], 'parameters': dict(slot['parameters'])}
                           for name, slot in engine.state['slots'].items()},
                 'engine': ENGINE, 'nativeWorld': _native_world_display(engine, scene), 'nativeBuild': {'schema': receipt.get('schema'),

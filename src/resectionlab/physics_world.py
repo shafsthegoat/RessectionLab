@@ -247,6 +247,15 @@ def _instrument_input(engine, name, tool):
     return entry
 
 
+def bone_punch_input():
+    # Assumed capacity. The catalogue opening is the unloaded travel,
+    # not a strength rating or a measured maximum bone thickness.
+    from .surgical_tools import BONE_PUNCH
+    from .surgical_tool_profiles import bone_punch_assembly
+    return dict(BONE_PUNCH, toolShape=bone_punch_assembly(), biteRevision=1,
+                biteThicknessMm=1.5, biteForceN=80., biteShearRatio=.4)
+
+
 def scene_from_engine(engine, *, material=True, cache=None, soft=True):
     """The native ``Scene`` of a Python engine: its labels, affine, label table and instrument catalogue (copies).
 
@@ -267,6 +276,8 @@ def scene_inputs(engine, *, material=True, cache=None, soft=True):
                 **cutting.get(int(region['id']), {}), **density.get(int(region['id']), {})}
                for region in scene.regions]
     instruments = [_instrument_input(engine, name, tool) for name, tool in engine.tools.items()]
+    if getattr(engine, '_operative', False) and os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH') == '1':
+        instruments.append(bone_punch_input())
     grid = material_input(engine, cache=cache) if material else None
     tissue = soft_input(engine) if soft and grid is not None else None
     from .surgical_position import describe_position

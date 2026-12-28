@@ -168,3 +168,20 @@ print(json.dumps(_instrument_input(engine,'cranial_drill',OPERATIVE_TOOLS['crani
     assert(Math.max(...Object.values(inside(geometry.clone(),solids,false)))<=INSIDE_MM);
   }
 });
+
+test('the native punch ram follows its jaw opening against the fixed shoe',()=>{
+  const shape=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',`
+import json
+from resectionlab.surgical_tool_profiles import bone_punch_assembly
+print(json.dumps(bone_punch_assembly()))
+`],{cwd,encoding:'utf8',env:{...process.env,PYTHONPATH:cwd+'src'}}));
+  const pieces=instrumentPieces(shape.parts,shape.profileId);
+  assert.equal(pieces.jaws.length,1);
+  const drawn=[...pieces.body,...pieces.handle,...pieces.jaws],geometry=pieceGeometry(drawn,0);
+  for(const x of [0,1.5,8]){
+    placePieces(geometry,drawn,x);
+    const solids=solidOf(shape,x);
+    assert(outside(geometry,solids)<=OUTSIDE_MM);
+    assert(Math.max(...Object.values(inside(geometry.clone(),solids,x>0)))<=INSIDE_MM);
+  }
+});

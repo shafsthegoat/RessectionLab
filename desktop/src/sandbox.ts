@@ -331,7 +331,7 @@ export function adjacentTool(groups: readonly ToolGroup[], current: string, step
 }
 
 // --- what the keys do for a tool, from the catalogue's own `effect` -------------------------------------------------------
-const applyVerbs: Record<string, string> = {remove: 'removes tissue', coagulate: 'coagulates', suction: 'aspirates', irrigate: 'irrigates',
+const applyVerbs: Record<string, string> = {punch: 'bites between the jaws', remove: 'removes tissue', coagulate: 'coagulates', suction: 'aspirates', irrigate: 'irrigates',
   incise: 'cuts', transect: 'cuts', sheet_cut: 'cuts membrane', dissect: 'dissects', elevate: 'elevates', retract: 'retracts', grasp: 'grasps',
   probe: 'stimulates', navigate: 'reports position', kerf: 'cuts bone', burr: 'drills bone', apply_clip: 'applies a clip', place_dressing: 'places a dressing',
   approximate: 'approximates tissue', fixate: 'fixes bone'};
@@ -351,7 +351,7 @@ export interface HandKeys {
 export const takeStroke = {advanceMm: 4, speedMmPerSecond: 2};
 // Space closes these jaws. Not a coagulating tool's: shut, its tips meet with no tissue between them and pass no current;
 // at its aperture the tissue between the tips takes the heat (fluid.hpp, coagulation).
-const closedJaws = new Set(['grasp', 'transect', 'sheet_cut']);
+const closedJaws = new Set(['grasp', 'transect', 'sheet_cut', 'punch']);
 /** The pose `mm` ahead of `pose` along the shaft (the tool's +z). */
 export function advanceAlongShaft(pose: {position: readonly number[]; quaternion: readonly number[]}, mm: number) {
   const [x, y, z, w] = pose.quaternion, n = Math.hypot(x, y, z, w) || 1;
@@ -553,6 +553,18 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
     if (reason === 'SIMULATION_BEHIND') return behindRefusal;
     if (reason && quietReasons.has(reason)) return null;
     return {text: sentence('Refused: ' + plainReason(reason)), tone: 'refused'};
+  }
+  if (tool?.effect === 'punch' && effect.operation === 'apply') {
+    if (effect.removedSubSamples) return {text: 'Took a bite between the jaws.', tone: 'effect'};
+    // A held squeeze must leave the result of the closing tick on the card.
+    if (reason === 'PUNCH_CLOSED') return null;
+    const why = reason && ({
+      PUNCH_OPEN: 'jaws open',
+      PUNCH_BLOCKED: 'jaw path blocked', PUNCH_TOO_THICK: 'bite too thick',
+      PUNCH_UNKNOWN_RESISTANCE: 'material resistance unknown', PUNCH_OVER_CAPACITY: 'bite exceeds jaw force',
+      NO_TISSUE_IN_CUTTING_REGION: 'empty jaws',
+    } as Record<string,string>)[reason];
+    if (why) return {text: sentence('No bite · ' + why), tone: 'none', nothing: why, idle: true};
   }
   const parts: string[] = [];
   if (effect.electricalJ) parts.push(`Delivered ${effect.electricalJ.toPrecision(3)} J of heat`);

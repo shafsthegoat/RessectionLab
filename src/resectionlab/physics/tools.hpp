@@ -59,6 +59,9 @@ struct ToolShape {
 
 std::vector<Capsule> posed(const ToolShape& shape, const Pose& pose, double aperture);
 Tube posed(const Tube& tube, const Pose& pose);
+// A circular throat between the ram and its fixed shoe. The endpoints
+// give the two opposed faces of a finite cylinder, in admitted world mm.
+Capsule punch_throat(const ToolShape& shape, const Pose& pose, double opening);
 std::vector<Capsule> swept(const ToolShape& shape, const Pose& start, const Pose& end, double prior, double aperture);
 // Minimum signed capsule clearance in mm, +infinity for an empty set. Exact tube tests are separate.
 double tool_distance(const std::vector<Capsule>& left, const std::vector<Capsule>& right);

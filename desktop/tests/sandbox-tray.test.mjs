@@ -470,3 +470,16 @@ test('a stalled rotary tool reports the part that met bone and never recommends 
   assert.match(effectNote(row,{effect:'incise'}).text,/press hard enough/);
   assert.match(effectNote({...row,status:'refused',noEffectReason:'SIMULATION_BEHIND'},{effect:'kerf'}).text,/Simulation behind/);
 });
+
+test('the punch uses Apply alone and reports overload separately from a bite',()=>{
+  const tool={id:'bone_punch',name:'Kerrison punch',effect:'punch',category:'Bone'};
+  const keys=handKeys(tool,false);
+  assert.deepEqual(keys.closing,{jawOpeningMm:0});
+  assert.equal(keys.take,null);
+  assert.equal(toolGroups([tool])[0].tools[0].action,'bites between the jaws');
+  const outcome={operation:'apply',status:'accepted'};
+  assert.equal(effectNote({...outcome,noRemovalReason:'PUNCH_CLOSED'},tool),null);
+  assert.equal(effectNote({...outcome,noRemovalReason:'PUNCH_TOO_THICK'},tool).nothing,'bite too thick');
+  assert.equal(effectNote({...outcome,noRemovalReason:'PUNCH_OVER_CAPACITY'},tool).nothing,'bite exceeds jaw force');
+  assert.match(effectNote({...outcome,removedSubSamples:1},tool).text,/Took a bite/);
+});

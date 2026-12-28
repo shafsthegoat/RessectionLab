@@ -242,6 +242,15 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         thermal_.mapRows = names.find(",cutting-map-rows,") != std::string::npos;
         thermal_.refitDeposits = names.find(",cutting-refit-deposits,") != std::string::npos;
     }
+    for (const auto& entry : scene_->instruments()) if (has(entry.numbers, "biteRevision")) {
+        if (number(entry.numbers, "biteRevision", 0.) != 1. ||
+            !(number(entry.numbers, "biteThicknessMm", 0.) > 0.) ||
+            !(number(entry.numbers, "biteForceN", 0.) > 0.) ||
+            !(number(entry.numbers, "biteShearRatio", 0.) > 0.) ||
+            entry.shape.defaultAperture != entry.shape.maxAperture || entry.shape.minAperture != 0.)
+            invalid("bite declaration");
+        punch_throat(entry.shape, Pose{}, entry.shape.maxAperture);
+    }
     materials_.assign(65536, CutMaterial());
     for (const auto& entry : scene_->label_table()) {
         auto& m = materials_[entry.label];
@@ -258,6 +267,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
         m.exponent = number(p, "chipExponent", 1.);
         m.bendingMPa = number(p, "bendingStrengthMPa", 0.);
+        m.requiresShear = has(p, "bendingStrengthMPa") || number(p, "platePurchase", 0.) > 0.;
         m.pointMPa = number(p, "indentationHardnessMPa", 0.);   // rotary revision 2: a drill point's indentation
         if (const double wetRate = number(p, "liquidCoolingPerS", 0.); wetRate != 0.) {   // thermal.hpp, LIQUID COOLING
             if (!(wetRate > 0.) || !std::isfinite(wetRate)) invalid("liquid cooling rate of label " + std::to_string(entry.label));
@@ -1222,6 +1232,109 @@ void Cutting::sharp_edges(World& world, int slot) {
     book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
 }
 
+// A single squeeze of an upbiting punch. The shoe and ram are blunt in
+// translation. Only a closing ram can shear, at the last admitted pose.
+// Its spring reopens on release. A rejected stroke leaves the jaws open.
+void Cutting::jaw_bite(World& world, int slot, const InstrumentEntry& entry) {
+    auto& h = hands_[slot];
+    auto& hand = world.hands().hand[slot];
+    const auto& shape = entry.shape;
+    const double open = shape.maxAperture;
+    const bool closing = std::any_of(world.pending().outcomes.begin(), world.pending().outcomes.end(),
+        [slot](const auto& o) { return o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused"; });
+    auto* grasp = world.find<Grasp>();
+    const auto set = [&](double opening) {
+        grasp->set_opening(world, slot, opening);
+        h.jawAperture = opening;
+        h.jawInstrument = hand.instrument;
+    };
+    if (!closing) return set(open);
+    h.reason = "PUNCH_OPEN";
+    if (h.jawInstrument != hand.instrument) return set(open);
+    if (h.jawAperture == 0.) {   // held closed, no continuous milling
+        h.reason = "PUNCH_CLOSED";
+        return set(0.);
+    }
+    const bool squeeze = hand.aperture(shape) <= 0.;
+    set(open);
+    if (!squeeze) return;
+    const auto pose = world.tool_pose(slot);
+    const auto bore = punch_throat(shape, pose, open);
+    const auto axis = unit(bore.b - bore.a);
+    const double r = bore.radius;
+    const Capsule sweep{bore.a - r * axis, bore.b - r * axis, r};
+    const auto* rigid = world.find<Rigid>();
+    h.reason = "PUNCH_BLOCKED";
+    // The swept ram cannot pass through another instrument or a free piece.
+    const int other = slot == LEFT ? RIGHT : LEFT;
+    if (world.hands().hand[other].inserted && tool_distance({sweep}, world.posed_tool(other)) < 0.) return;
+    for (const auto& p : grasp->placed())
+        if (!p.attached && tool_distance({sweep}, posed(scene_->instrument(p.instrument)->shape, p.pose, p.aperture)) < 0.) return;
+    if (rigid) for (const auto& [id, body] : rigid->bodies()) {
+        bool sticks;
+        if (body.pad_travel(sweep, 0., &sticks)) return;
+    }
+    const auto& grid = *world.find<MaterialGrid>();
+    const auto& sp = scene_->spacing();
+    const double pitch = std::max({sp.x, sp.y, sp.z}) / GRID_N;
+    const auto points = gather(world, {{sweep.a, bore.b + r * axis}}, r + pitch);
+    timing_.candidates += static_cast<std::int64_t>(points.size());
+    std::vector<std::pair<std::int64_t, int>> taken;
+    double first = open, last = 0., shear = 0., toughness = 0.;
+    const double tol = world.find<Contact>()->parameters().stiffToleranceMm;
+    for (const auto& p : points) {
+        const auto v = p.p - bore.a;
+        const double depth = dot(v, axis);
+        const double radial = norm(v - depth * axis);
+        if (radial > r) continue;
+        if (depth <= 0. || depth >= open) {
+            // Neither face may start buried. A membrane below the sole
+            // belongs to the contact solver and is never a bite candidate.
+            if (norm(p.p - sweep.a) < r - tol || norm(p.p - (bore.b + r * axis)) < r - tol) return;
+            continue;
+        }
+        const auto& m = materials_[grid.label(p.cell)];
+        h.reason = "PUNCH_UNKNOWN_RESISTANCE";
+        if (!(m.toughness > 0.)) return;
+        if (m.requiresShear) {
+            if (!(m.bendingMPa > 0.)) return;
+            shear = std::max(shear, m.bendingMPa * number(entry.numbers, "biteShearRatio", 0.));
+        }
+        h.reason = "PUNCH_BLOCKED";
+        toughness = std::max(toughness, m.toughness);
+        first = std::min(first, depth);
+        last = std::max(last, depth);
+        taken.emplace_back(p.cell, p.sub);
+    }
+    if (taken.empty()) {
+        h.reason = NO_TISSUE_IN_CUTTING_REGION;
+        return set(0.);
+    }
+    // Conservative full-width section, including gaps between layers.
+    // N = MPa * mm², or the fracture work per mm of closing travel.
+    const double thickness = last - first + pitch;
+    const double perimeter = 2. * M_PI * r;
+    const double load = std::max(2. * r * thickness * shear, perimeter * toughness);
+    if (thickness > number(entry.numbers, "biteThicknessMm", 0.) + 1e-9) {
+        h.reason = "PUNCH_TOO_THICK";
+        return;
+    }
+    if (load > number(entry.numbers, "biteForceN", 0.)) {
+        h.reason = "PUNCH_OVER_CAPACITY";
+        return;
+    }
+    h.reason.clear();
+    h.law = "jawBite";
+    h.edgeLengthMm = perimeter;
+    h.lineLoadNPerMm = load / perimeter;
+    h.areaMm2 = perimeter * thickness;
+    h.workNmm = load * thickness;
+    h.areaTotalMm2 += h.areaMm2;
+    h.workTotalNmm += h.workNmm;
+    book(world, slot, edits_of(std::move(taken)), CAUSE_EDGE, static_cast<int>(ToolFlag::SharpEdge));
+    set(0.);
+}
+
 // Closing jaws: each moving edge sweeps from the aperture the edges reached toward the hand's, while the grip pays.
 void Cutting::closing_jaws(World& world, int slot) {
     const auto& grid = *world.find<MaterialGrid>();
@@ -1795,7 +1908,8 @@ void Cutting::edges(World& world) {
         // Resolve the closing stroke at the last admitted pose, before
         // building contact solids. Unpaid closure cannot squeeze through
         // intact material or leave the shown jaws ahead of the cut.
-        if (guarded_scissors(entry)) closing_jaws(world, slot);
+        if (entry && number(entry->numbers, "biteRevision", 0.) == 1.) jaw_bite(world, slot, *entry);
+        else if (guarded_scissors(entry)) closing_jaws(world, slot);
         if (revision_ >= 7) blunt_edges(world, slot);
         rotary(world, slot);
         hand.position = requested.position;

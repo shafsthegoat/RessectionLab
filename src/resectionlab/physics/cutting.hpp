@@ -104,6 +104,7 @@ struct CutMaterial {
     double toughness = 0., wedgeMPa = 0., punctureMPa = 0., fragmentation = 0.;
     double energy = 0., feedMPa = 0., exponent = 1., bendingMPa = 0., density = 0., pointMPa = 0.;
     std::int32_t kind = -1;
+    bool requiresShear = false;  // a plate needs declared strength as well as cutting toughness
     bool edgeCuttable = false, punctures = false, vessel = false, overloads = false, sectionPressure = false;
 };
 
@@ -214,6 +215,7 @@ private:
     // The retained static sample at ``q`` on the grid's own lattice (rest frame): its cell and sub-sample, or false.
     bool lookup(const MaterialGrid& grid, Vec3 q, std::int64_t* cell, int* sub) const;
     static std::vector<CellBits> edits_of(std::vector<std::pair<std::int64_t, int>> taken);
+    void jaw_bite(World& world, int slot, const InstrumentEntry& entry);
     void rotary(World& world, int slot);
     void sharp_edges(World& world, int slot);
     void blunt_edges(World& world, int slot);
