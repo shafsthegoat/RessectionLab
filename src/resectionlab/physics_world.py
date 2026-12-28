@@ -139,6 +139,12 @@ BLADE_2 = {
     'couplingForceCapN': (20., ASSUMED_BLADE + ' (range 10-40 N): the most a hand puts on a scalpel before it gives way; the '
                                'general instrument has 10 N. No measured force of a scalp incision was found (2026-12-27)'),
 }
+# How firmly the hand holds a blade of revision 2 or 3 (opt-in, ``RESECTIONLAB_NATIVE_BLADE_HOLD=2``). With 4 N/mm the hand leads the blade by 2 to
+# 3 mm before scalp gives way, and the stretched grip draws the blade on, cutting, for a second after the hand has stopped.
+FIRM_BLADE_HOLD = {
+    'couplingStiffnessNPerMm': (56., ASSUMED_BLADE + ': the 8 to 15 N of the recorded scalp strokes over less than .35 mm. Stiffer than a '
+                                'relaxed grip: it stands for a surgeon who watches the blade and corrects the hand. NOT MEASURED'),
+}
 # F6c: the closing force of a scissor's jaws (cutting.hpp, closing jaws: a step is taken while its cost is at most the
 # grip times the edges' travel). Declared on every instrument with scissor edges; without it the law takes 1 N.
 SHARP_CAPACITY = {
@@ -278,6 +284,8 @@ def _instrument_input(engine, name, tool):
                 entry.update({key: value for key, (value, _) in BLADE_2.items() if key != 'radiusMm'})
             if revision_of('EDGE_BALANCE') == 2:
                 entry['edgeBalanceRevision'] = 2
+            if 'bladeRevision' in entry and revision_of('BLADE_HOLD') == 2:
+                entry.update({key: value for key, (value, _) in FIRM_BLADE_HOLD.items()})
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):
             entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
             closing = os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')

@@ -20,7 +20,7 @@ from test_physics_cutting import DOWN, drive, hands, native, params, scalpel_ent
 SHAPE = (40, 14, 22)
 
 
-def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., layer=None, **numbers):
+def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., layer=None, soft=None, **numbers):
     """Bone up to ``height(i)`` cells (its uppermost ``thick`` of them), ``cover`` cells of pericranium and ``scalp`` cells of scalp on it; 1 mm cells, x along i.
     Under thinner bone lies tissue. ``outsideBone`` tells the scalp from it, ``layer`` adds numbers to the pericranium."""
     labels = np.zeros(SHAPE, np.uint16)
@@ -40,11 +40,11 @@ def slab(height, *, scalp=4, cover=0, thick=99, tools=(), outsideBone=0., layer=
                 'declarationJson': '{}', 'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8),
                 'startEmptied': np.zeros(0, np.int64), 'startCells': np.zeros(0, np.int64),
                 'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
-    return native.Scene(labels, affine, regions, list(tools), material, None), labels
+    return native.Scene(labels, affine, regions, list(tools), material, soft), labels
 
 
-def knife(**numbers):
-    entry = scalpel_entry(stiffness=4., cap=20., **{'bladeRevision': 2, **numbers})
+def knife(stiffness=4., **numbers):
+    entry = scalpel_entry(stiffness=stiffness, cap=20., **{'bladeRevision': 2, **numbers})
     for part in entry['toolShape']['parts']:
         if part['form'] in physics_world.BLADE_FORMS:
             part['radius'] = physics_world.BLADE_2['radiusMm'][0]
@@ -212,6 +212,86 @@ def elevator(**numbers):
     from resectionlab.surgical_tool_profiles import PROFILE_INDEX
     return dict(id='elevator', couplingStiffnessNPerMm=2., couplingForceCapN=10., bluntSeparation=1., boneSurfaceRevision=2.,
                 toolShape=physics_world.tool_shape_input(PROFILE_INDEX['periosteal_elevator']), **numbers)
+
+
+def halted(how, *, seconds=1.6, after=80, **numbers):
+    """The blade drawn through 2 mm of skin and 3 mm of fat on level bone, then the hand stops: the key is let go, or it has come to the pose it was given.
+    Returns the blade's place and the hand's lead along the stroke, tick by tick, and the tick the hand stopped at."""
+    scalp = dict(necksTear=2., tipOverloads=1.)
+    young = [physics_world.SCALP_LAW_2['youngPa'][0], .56e6]
+    sheet = dict(name='scalp', labels=[1, 3], tiedLabels=[2], poissonRatio=.45, cellsPerElement=2, viscositySeconds=.1, youngPa=young,
+                 tensileTearStrain=physics_world.SCALP_LAW_2['tensileTearStrain'][0])
+    tool = knife(**{'bladeRevision': 3, 'boneSurfaceRevision': 2, 'edgeBalanceRevision': 2, **numbers})
+    scene, _ = slab(lambda i: 5, scalp=2, cover=3, outsideBone=1., tools=[tool], soft=dict(regions=[sheet], failureRevision=8), **scalp,
+                    layer=dict(cuttingToughnessNPerMm=.94, outsideBone=1., boneCover=0., **scalp))
+    world = native.World(scene, hands(right=('scalpel', (6., 7., 10.4), UPRIGHT)))
+    world.contact.set_parameters({'autoRegion': False, 'projectionRevision': 4})
+    world.soft.declare('scalp', (20., 7., 7.5), (18., 6., 3.))
+    steer(world, [0., 0., -5.], 1.6)
+    x, lead = [], []
+
+    def note():
+        hand = world.hands()[1]
+        x.append(hand['position'][0]); lead.append(hand['commandPosition'][0] - hand['position'][0])
+    ticks = int(seconds * world.rate_hz)
+    z = world.hands()[1]['commandPosition'][2]
+    x0 = world.hands()[1]['commandPosition'][0]
+    if how == 'key':
+        world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=[5., 0., 0.], angularDegPerSecond=30., parameters=dict(stroke=2.)))
+    else:
+        world.set_goal(dict(slot='right', kind='move', pose=dict(position=[x0 + 5. * seconds, 7., z], quaternion=UPRIGHT), speedMmPerSecond=5.))
+    for step in range(ticks + after):
+        if how == 'key' and step == ticks:
+            world.cancel_goal('right', 99)
+        world.tick(); note()
+    return np.array(x), np.array(lead), ticks, world
+
+
+FIRM = physics_world.FIRM_BLADE_HOLD['couplingStiffnessNPerMm'][0]
+
+
+@pytest.mark.parametrize('how', ['key', 'pose'])
+def test_a_firmly_held_blade_starts_and_stops_with_the_hand(how):
+    """The tissue takes newtons before it parts. A soft hold lets the hand lead the blade by 2 mm and draws it on, cutting, after the hand has stopped."""
+    x, lead, stop, _ = halted(how)
+    assert lead[:stop].max() > 2. and x[-1] - x[stop - 1] > 1.             # the hold of blade revision 2, 4 N/mm
+    soft = x
+    x, lead, stop, world = halted(how, stiffness=FIRM)
+    assert lead[:stop].max() < .5 and x[-1] - x[stop - 1] < .25
+    assert x[stop - 1:].max() - x[-1] < .05                              # nor is it thrown back
+    assert np.diff(x[:stop]).min() > 0. and np.diff(x).max() < .2        # no shaking: the hand moves .125 mm a tick
+    assert x[stop - 1] - x[0] > soft[stop - 1] - soft[0] + 1.
+    assert world.contact.hand('right')['forceN'][2] < -1.                # it still leans on the bone
+
+
+def test_a_firmly_held_blade_rests_on_bone_without_chatter():
+    scene, _ = slab(slope, tools=[knife(stiffness=FIRM, boneSurfaceRevision=2, edgeBalanceRevision=2)])
+    world = native.World(scene, hands(right=('scalpel', (6., 7., float(slope(6)) + 4.4), UPRIGHT)))
+    steer(world, [0., 0., -5.], 2.)
+    z = []
+    for _ in range(80):
+        world.tick(); z.append(world.contact.hand('right')['position'][2])
+    assert np.ptp(z) < .01
+    world, _, travelled = stroke(slope, stiffness=FIRM, boneSurfaceRevision=2, edgeBalanceRevision=2)
+    assert travelled > 20. and world.cutting.ledger()['removedByLabel'].get(2, 0) == 0
+
+
+def test_the_firm_hold_is_a_recorded_opt_in_of_the_blade(monkeypatch):
+    from types import SimpleNamespace
+
+    from resectionlab import surgical_tool_profiles as profiles
+    engine = SimpleNamespace(_operative=True, parameters=lambda query: dict(
+        operativeToolProfileV1=profiles.PROFILE_INDEX[query['instrument']], jawOpeningMm=0., radiusMm=1.))
+    entry = lambda name, effect: physics_world._instrument_input(engine, name, {'effect': effect})
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE', '3')
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE_HOLD', raising=False)
+    plain, probe = entry('scalpel', 'incise'), entry('cortical_probe', 'probe')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_HOLD', '2')
+    assert entry('scalpel', 'incise') == {**plain, 'couplingStiffnessNPerMm': FIRM}
+    assert entry('cortical_probe', 'probe') == probe
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_HOLD', '3')
+    with pytest.raises(ValueError, match='RESECTIONLAB_NATIVE_BLADE_HOLD'):
+        entry('scalpel', 'incise')
 
 
 ACROSS = [2 ** -.5, 2 ** -.5, 0., 0.]     # the shaft straight down, the paddle's width along y

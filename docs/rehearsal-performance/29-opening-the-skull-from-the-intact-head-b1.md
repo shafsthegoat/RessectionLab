@@ -217,6 +217,14 @@ about 14 ms. The strokes of one recorded session, computed natively with each: 2
 32 with 2 (indicative). Both sever the whole of a straight 24 mm line in one pass. Check:
 `tests/test_physics_bone_surface.py -k balance`.
 
+`RESECTIONLAB_NATIVE_BLADE_HOLD=2` holds a blade of revision 2 or 3 with 56 N/mm instead of 4 N/mm (`FIRM_BLADE_HOLD` in
+[`physics_world.py`](../../src/resectionlab/physics_world.py), ASSUMED, not a measured grip). It changes that one number; the 20 N cap stays. With
+4 N/mm the hand led the blade by 2 to 3.3 mm at 9 to 14 N in the strokes of one recorded session, so a stroke began 0.1 to 0.25 s late and
+the stretched grip drew the blade on 0.6 to 1.4 mm in the second after the key was let go, cutting. The first 100 s of the
+same keys with 56 N/mm: at most .35 mm of lead, .02 to .16 mm of run-on, no more time a tick (indicative). Dropping the
+hand's lead when it stops was tried instead: the stretched tissue then threw the blade back by up to 0.9 mm. Check:
+`tests/test_physics_bone_surface.py -k firm`.
+
 Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
 with the native extension built. The original strip and a thin blade
 on the revised support each use nine positions per tissue. The checks
