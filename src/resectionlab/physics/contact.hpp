@@ -245,7 +245,8 @@ private:
         Vec3 face;                    // of a sample that makes the smooth bone surface: its outward normal, else zero
         double post = 0.;             // and how far behind its face it is solid
     };
-    static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal);
+    // ``enough``: a clearance no less than this need not be exact; a lower bound that reaches it is returned, without a normal.
+    static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough = INFINITY);
     static double rise(const ToolSolid& solid, const Sample& s, double allowed);
     struct Probe {
         double depth = 0.;            // deepest stiff penetration (mm, >= 0)

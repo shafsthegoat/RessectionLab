@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <string>
 #include <stdexcept>
@@ -50,6 +51,7 @@ BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid&
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         clearPlacements_ = names.find(",bone-clear-placements,") != std::string::npos;
+        allCoverPlacements_ = names.find(",bone-cover-placements,") != std::string::npos;
     }
     bool covered = false;
     for (const auto& entry : scene_->label_table()) {
@@ -217,6 +219,7 @@ Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
         const auto since = grid.changes_since(placedRevision_);
         placedRevision_ = grid.revision();
         bool clear = since.overflow, cutCover = false;
+        std::array<std::int64_t, 3> lo{INT64_MAX, INT64_MAX, INT64_MAX}, hi{-1, -1, -1};   // the cells of cover cut since
         for (const auto c : since.cells) {
             const auto label = grid.label(c);
             if (!placed(label)) continue;
@@ -225,6 +228,8 @@ Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
                 break;
             }
             cutCover = true;
+            const auto q = grid.index(c);
+            for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], q[a]), hi[a] = std::max(hi[a], q[a]);
         }
         if (clear) placed_.clear();
         else if (cutCover) {
@@ -232,8 +237,14 @@ Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
             // unknown ones. No previously missing height can become valid:
             // a point either loses a corner or keeps its exact interpolation.
             // Hard samples depend on bone alone. A restore overflows the journal.
+            // A placement asks the nodes about its own cell and, for its post, those as far as it may move and be deep.
+            const auto& sp = scene_->spacing();
+            const std::int64_t far = cover_->reach_ + 1 + static_cast<std::int64_t>(std::ceil((LIMIT_MM + POST_MM) / std::min({sp.x, sp.y, sp.z})));
             for (auto it = placed_.begin(); it != placed_.end();) {
-                if (it->second->usedCover) it = placed_.erase(it);
+                const auto q = grid.index(it->first);
+                const bool near = allCoverPlacements_ || (q[0] >= lo[0] - far && q[0] <= hi[0] + far && q[1] >= lo[1] - far && q[1] <= hi[1] + far &&
+                                                          q[2] >= lo[2] - far && q[2] <= hi[2] + far);
+                if (it->second->usedCover && near) it = placed_.erase(it);
                 else ++it;
             }
         }

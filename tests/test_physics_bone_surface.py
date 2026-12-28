@@ -205,3 +205,39 @@ def test_cover_cut_only_invalidates_dependent_placements(monkeypatch, cover):
         if step == 39:
             assert first.cutting.ledger()['removedByLabel'].get(1, 0) > 0
             saved = first.snapshot()
+
+
+def elevator(**numbers):
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+    return dict(id='elevator', couplingStiffnessNPerMm=2., couplingForceCapN=10., bluntSeparation=1., boneSurfaceRevision=2.,
+                toolShape=physics_world.tool_shape_input(PROFILE_INDEX['periosteal_elevator']), **numbers)
+
+
+ACROSS = [2 ** -.5, 2 ** -.5, 0., 0.]     # the shaft straight down, the paddle's width along y
+
+
+def press(world, lead, x, *, y=7.):
+    """One tick of a hand that bears ``lead`` mm under where the elevator stands and draws it toward ``x``, at most 5 mm/s ahead."""
+    p = world.contact.hand('right')['position']
+    at = world.hands()[1]['commandPosition'][0]
+    drive(world, 'right', (min(x, at + .125, p[0] + 2.), y, p[2] - lead))
+    return world.tick()
+
+
+@pytest.mark.parametrize('cover', [0, 1])
+def test_a_blunt_tool_pressed_on_bone_is_probed_only_where_it_reaches(monkeypatch, cover):
+    """The bounds of the sweep, the placements kept away from a cut and the cells a blunt edge asks change no digest."""
+    scene, _ = slab(slope, cover=cover, scalp=0, tools=[elevator()])
+    worlds = []
+    for paths in ('contact-full-admissible,bone-cover-placements,cutting-whole-gather', ''):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        worlds.append(native.World(scene, hands(right=('elevator', (8., 7., float(slope(8)) + cover + .8), ACROSS))))
+    start = worlds[0].contact.hand('right')['position'][0]
+    for step in range(160):
+        for world in worlds:
+            if step in (40, 90) and cover:       # a cut in the cover beside the tool, and one far from it
+                world.grid.clear(int(np.ravel_multi_index((12 if step == 40 else 34, 7, int(slope(12 if step == 40 else 34))), SHAPE)), 0xff)
+            press(world, 3., 30. if step < 110 else 10.)
+        assert worlds[0].digest() == worlds[1].digest(), step
+    assert abs(worlds[0].contact.hand('right')['position'][0] - start) > 2.
+    assert worlds[0].contact.hand('right')['forceN'][2] < -3.

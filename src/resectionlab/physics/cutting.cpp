@@ -239,6 +239,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         allStrains_ = names.find(",cutting-all-strains,") != std::string::npos;
         fineBuckets_ = names.find(",cutting-fine-buckets,") != std::string::npos;
         kerfRescan_ = names.find(",cutting-kerf-rescan,") != std::string::npos;
+        wholeGather_ = names.find(",cutting-whole-gather,") != std::string::npos;
         serialFront_ = names.find(",cutting-serial-front,") != std::string::npos;
         perRowPuncture_ = names.find(",cutting-per-row-puncture,") != std::string::npos;
         fullBridgeFlood_ = names.find(",bridge-full-flood,") != std::string::npos;
@@ -250,6 +251,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         thermal_.refitDeposits = names.find(",cutting-refit-deposits,") != std::string::npos;
     }
     materials_.assign(65536, CutMaterial());
+    parting_.assign(65536, false);
     for (const auto& entry : scene_->label_table()) {
         auto& m = materials_[entry.label];
         const auto& p = entry.properties;
@@ -259,7 +261,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             if (!(group > 0. && group <= 65535.) || adjacent.label == entry.label) continue;
             const double cost = number(p, ("peelNPerMm" + std::to_string(int(group))).c_str(), 0.);
             if (cost < 0.) invalid("negative interface toughness");
-            if (cost > 0.) interfaces_[{entry.label, adjacent.label}] = cost;
+            if (cost > 0.) interfaces_[{entry.label, adjacent.label}] = cost, parting_[entry.label] = true;
         }
         m.energy = number(p, "specificCuttingEnergyJPerMm3", 0.);
         m.feedMPa = number(p, "feedCoefficientMPa", 0.);
@@ -481,7 +483,7 @@ void Cutting::publish(World&, Publication& out, std::uint64_t revision, bool ful
 
 // --- helpers --------------------------------------------------------------------------------------------------------
 std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std::pair<Vec3, Vec3>>& segments,
-                                            double reach) const {
+                                            double reach, const std::function<bool(std::int64_t)>& only) const {
     const auto& grid = *world.find<MaterialGrid>();
     const auto* contact = world.find<Contact>();
     const auto* smooth = contact ? contact->bone(grid) : nullptr;
@@ -509,7 +511,7 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
             for (std::size_t r = 0; r < soft->region_count(); ++r)
                 if (!gids[r].empty()) soft->cells_near(static_cast<int>(r), segments, reach + cellReach, near);
             for (auto cell : near)
-                if (grid.label(cell) && grid.mask(cell) && grid.owner(cell) == 0) cells.push_back(cell);
+                if (grid.label(cell) && grid.mask(cell) && grid.owner(cell) == 0 && (!only || only(cell))) cells.push_back(cell);
         }
     }
     for (const auto& [a, b] : segments) {
@@ -528,7 +530,7 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
             for (auto j = lo[1]; j <= hi[1]; ++j)
                 for (auto k = lo[2]; k <= hi[2]; ++k) {
                     const auto cell = grid.cell_of(i, j, k);
-                    if (!grid.label(cell) || !grid.mask(cell) || grid.owner(cell) != 0) continue;
+                    if (!grid.label(cell) || !grid.mask(cell) || grid.owner(cell) != 0 || (only && !only(cell))) continue;
                     const Vec3 centre = scene_->to_ras({static_cast<double>(i), static_cast<double>(j), static_cast<double>(k)});
                     if (point_segment(centre, a, b) > reach + moved + cellReach) continue;
                     cells.push_back(cell);
@@ -961,7 +963,19 @@ void Cutting::blunt_edges(World& world, int slot) {
     std::vector<Strip> strips;
     std::vector<double> stops{0., travel};
     const int stride[] = {GRID_N * GRID_N, GRID_N, 1};
-    for (const auto& p : gather(world, paths, radius + norm(Vec3{pitch[0], pitch[1], pitch[2]}))) {
+    // Only the cells beside a layer that theirs comes away from: the flap over the edge has tens of thousands of other samples.
+    const auto atFace = [&](std::int64_t cell) {
+        const auto label = grid.label(cell);
+        if (!parting_[label]) return false;
+        const auto at = grid.index(cell);
+        for (int a = 0; a < 3; ++a) for (int d : {-1, 1}) {
+            auto n = at;
+            n[a] += d;
+            if (n[a] >= 0 && n[a] < scene_->shape()[a] && interfaces_.count({label, grid.label(grid.cell_of(n[0], n[1], n[2]))})) return true;
+        }
+        return false;
+    };
+    for (const auto& p : gather(world, paths, radius + norm(Vec3{pitch[0], pitch[1], pitch[2]}), wholeGather_ ? std::function<bool(std::int64_t)>() : atFace)) {
         for (int a = 0; a < 3; ++a) {
             const int s = p.sub / stride[a] % GRID_N;
             if (s && s != GRID_N - 1) continue;

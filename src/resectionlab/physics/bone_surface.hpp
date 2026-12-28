@@ -70,7 +70,7 @@ private:
     mutable std::mutex lock_;
     mutable std::unordered_map<std::int64_t, Node> nodes_;
     // Whole cells of ``shift``, dropped at any edit of bone or cover.
-    bool clearPlacements_ = false;
+    bool clearPlacements_ = false, allCoverPlacements_ = false;
     struct Placed {
         std::array<Vec3, 64> move, face;
         std::array<double, 64> post{};

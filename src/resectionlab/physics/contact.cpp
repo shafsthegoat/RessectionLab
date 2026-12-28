@@ -739,7 +739,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
 // The clearance of a sample from the solid. One that makes the smooth bone surface is an upright post under a flat face
 // FACE_MM in radius, wide enough that neighbouring posts leave no gap, and ``post`` tall (bone_surface.hpp): the samples
 // behind it are solid by themselves. The distance function is 1-Lipschitz like the others.
-double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal) {
+double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal, double enough) {
     if (solid.tube || !(dot(s.face, s.face) > 0.)) return clearance(solid, s.p, normal);
     const Vec3 a = solid.a - s.p, d = solid.b - solid.a;
     const double az = dot(a, s.face), dz = dot(d, s.face);
@@ -752,6 +752,8 @@ double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal) {
     // of the sample, or where they cross.
     const double level = dz != 0. ? std::clamp((-.5 * s.post - az) / dz, 0., 1.) : 1.;
     const double abreast = A > 1e-12 ? std::clamp(-B / A, 0., 1.) : level;
+    // The least height and the least offset along the axis: no point of it has a smaller maximum of the two.
+    if (const double least = std::max(high(level), side(abreast)); least >= enough) return least;
     double t = level;
     if (side(level) > high(level)) {
         t = abreast;
@@ -804,7 +806,8 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
             if (i < 32 && !(s.solids >> i & 1u)) continue;
             const auto& solid = solids[i];
             Vec3 n;
-            const double c = gap(solid, s, &n);
+            // Beyond the tolerance only that it is beyond counts.
+            const double c = gap(solid, s, &n, fullAdmissible_ ? INF : std::min(best, params_.stiffToleranceMm));
             if (c < best) {
                 best = c;
                 normal = n;
@@ -850,7 +853,7 @@ bool Contact::admissible(const std::vector<ToolSolid>& solids, const std::vector
     for (const auto& s : stiff)
         for (std::size_t i = 0; i < solids.size(); ++i) {
             if (i < 32 && !(s.solids >> i & 1u)) continue;
-            if (gap(solids[i], s, nullptr) < -allowed) return false;
+            if (gap(solids[i], s, nullptr, fullAdmissible_ ? INF : -allowed) < -allowed) return false;
         }
     if (other)
         for (const auto& a : solids)
@@ -934,10 +937,6 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
     const double reach = reach_of(start_solids, from.position);
     const double travel = norm(target.position - from.position) + reach * angle_between(from.quaternion, target.quaternion);
     const int n = std::max(1, static_cast<int>(std::ceil(travel / step)));
-    auto ok = [&](const Pose& pose, Probe* out) {
-        *out = probe(tool_solids(shape, pose, aperture), stiff, other, &pose);
-        return out->depth <= allowed && out->toolGap >= allowedTool - 1e-12;
-    };
     // S7: the same answer as admissible() on every stiff sample, from fewer clearance evaluations. A clearance (the
     // capsule's distance minus its radius, the closed tube's distance function) is 1-Lipschitz in the point, and a pose
     // P is the rigid image G of a reference pose R, so clearance(S_P, p) = clearance(S_R, G^-1 p) >= clearance(S_R, p)
@@ -963,7 +962,7 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
             double best = INF;
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 if (i < 32 && !(s.solids >> i & 1u)) continue;
-                best = std::min(best, gap(solids[i], s, nullptr));
+                best = std::min(best, gap(solids[i], s, nullptr, -INF));   // a lower bound is as good
             }
             cull.slack[n] = best + allowed;
             cull.dist[n] = norm(s.p - pose.position);
@@ -987,7 +986,7 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
             const auto& s = stiff[n];
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 if (i < 32 && !(s.solids >> i & 1u)) continue;
-                if (gap(solids[i], s, nullptr) < -allowed) return false;
+                if (gap(solids[i], s, nullptr, -allowed) < -allowed) return false;
             }
         }
         if (other)
@@ -995,6 +994,23 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
                 for (const auto& b : *other)
                     if (segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius < allowedTool - 1e-12) return false;
         return true;
+    };
+    // The samples that the bound above lets come within ``margin`` of the tool at ``pose``: what a probe of a place it does not
+    // fit needs. Pressed on bone a tool is probed there tens of times a tick, among thousands of samples it cannot reach.
+    std::vector<Sample> close;
+    const auto within = [&](const Pose& pose, double margin) -> const std::vector<Sample>& {
+        if (fullAdmissible_ || stiff.size() < 64 || !cull.valid) return stiff;
+        const Quat q = unit(pose.quaternion), rel = qmul(q, Quat{-cull.q.x, -cull.q.y, -cull.q.z, cull.q.w});
+        const double theta = 2. * std::atan2(norm(Vec3{rel.x, rel.y, rel.z}), std::fabs(rel.w));
+        const double dx = norm(pose.position - cull.position);
+        close.clear();
+        for (std::size_t n = 0; n < stiff.size(); ++n)
+            if (!(cull.slack[n] - allowed - (dx + theta * (cull.dist[n] + dx)) > margin + CULL_EPS_MM)) close.push_back(stiff[n]);
+        return close;
+    };
+    auto ok = [&](const Pose& pose, Probe* out) {
+        *out = probe(tool_solids(shape, pose, aperture), within(pose, params_.stiffToleranceMm), other, &pose);
+        return out->depth <= allowed && out->toolGap >= allowedTool - 1e-12;
     };
     auto between = [&](const Pose& a, double f) {
         Pose p;
@@ -1068,11 +1084,11 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
             bool slid = false;
             for (int round = 0; round < 6 && !slid; ++round) {
                 const auto placed = tool_solids(shape, along, aperture);
-                for (const auto& s : stiff)
+                for (const auto& s : within(along, 0.))
                     for (std::size_t i = 0; i < placed.size(); ++i) {
                         if (i < 32 && !(s.solids >> i & 1u)) continue;
                         Vec3 n;
-                        const double g = gap(placed[i], s, &n);
+                        const double g = gap(placed[i], s, &n, fullAdmissible_ ? INF : -allowed);
                         if (!(g < -allowed)) continue;
                         const double need = any_nonzero(s.face) && dot(n, s.face) < -.999 ? std::max(-allowed - g, rise(placed[i], s, allowed)) : -allowed - g;
                         faces.emplace_back(-1. * n, need + 1e-4 - dot(along.position - cand.position, n));

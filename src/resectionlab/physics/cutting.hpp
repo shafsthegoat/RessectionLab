@@ -80,6 +80,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -197,11 +198,13 @@ private:
     // One directed bond per retained sample and outward face. Fraction of its fracture work already supplied.
     std::map<std::int64_t, double> peeled_;
     std::map<std::pair<std::uint16_t, std::uint16_t>, double> interfaces_;
+    std::vector<bool> parting_;   // by label: it comes off some other one
     bool globalPad_ = false;          // RESECTIONLAB_REFERENCE_PATHS=cutting-global-pad: the gather's former global pad
     bool allStrains_ = false;   // reference (S8): the failure test computes every piece's strain
     bool serialFront_ = false;
     bool fineBuckets_ = false;    // cutting-fine-buckets: original 5 x 5 x 5 moving-sample search
     bool kerfRescan_ = false;     // cutting-kerf-rescan: every step measures every reachable sample; hashed sample search
+    bool wholeGather_ = false;    // cutting-whole-gather: a blunt edge asks every sample around it, not only those at a parting layer
     bool perRowPuncture_ = false;
     bool fullBridgeFlood_ = false;
     struct EdgeProbe;  // inverse map shared by translating blades and closing jaws
@@ -212,7 +215,8 @@ private:
         bool soft = false;            // in an active soft region
     };
     // Retained samples of the cells within ``reach`` of the segments (current positions; soft-active cells deformed).
-    std::vector<Point> gather(World& world, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach) const;
+    // ``only``: the cells asked for; none: all.
+    std::vector<Point> gather(World& world, const std::vector<std::pair<Vec3, Vec3>>& segments, double reach, const std::function<bool(std::int64_t)>& only = {}) const;
     void book(World& world, int slot, const std::vector<CellBits>& edits, std::uint32_t cause, int flag);
     // The retained static sample at ``q`` on the grid's own lattice (rest frame): its cell and sub-sample, or false.
     bool lookup(const MaterialGrid& grid, Vec3 q, std::int64_t* cell, int* sub) const;
