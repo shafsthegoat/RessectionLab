@@ -465,6 +465,27 @@ test('a pointed Bring answered by a registered site, or stopped by the other ins
   assert.deepEqual(e.calls.map(c=>c.kind),['move','withdraw']);
 });
 
+test('a stopped Bring reports the contact the pose names without guessing the other hand was in the way',async()=>{
+  const stop=async contactName=>{
+    const e=engine({start:{inserted:true,position:[3,-2,5]},mate:{inserted:true,holding:true},
+      results:{move:()=>({ok:false,status:'partial',reason:'CONTACT_FORCE_LIMIT'})}});
+    e.port.contactName=contactName;
+    const result=await bringWithApproaches(e.port,'left',[plan0],()=>{},e.port.other);
+    assert.equal(result.ok,false);
+    assert.deepEqual(e.calls.map(c=>c.kind),['move'],'the pointed hand stays at contact');
+    assert.match(result.message,/13 mm short of the working point/);
+    return result.message;
+  };
+  for(const met of ['assumed folded dura at the tip and against the shaft','right instrument at the tip','a loose piece']){
+    const message=await stop(async()=>met);
+    assert.ok(message.includes(met),message);
+    assert.doesNotMatch(message,/may be what it met|move the right instrument away/);
+  }
+  for(const ask of [undefined,async()=>null,async()=>{throw new Error('lost pose');}]){
+    assert.match(await stop(ask),/stopped against something in its way/);
+  }
+});
+
 test('a Bring move ends at the first contact the engine reports: short of the stand-off the tissue has moved, at it the way is done',async()=>{
   const stand=plan0.standoff.position;
   const stoppedAt=(e,mm)=>()=>{e.state.position=[stand[0],stand[1],stand[2]+mm];return {ok:false,status:'cancelled',reason:'FIRST_CONTACT'};};

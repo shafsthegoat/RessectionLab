@@ -1443,7 +1443,15 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   }
   if (moved.status === 'cancelled' || moved.status === 'replaced' || moved.status === 'superseded')
     return {ok: false, cause: 'stopped', message: `Stopped on the way. The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm from the working point`}.`, reachedMm: gap};
-  if (!moved.ok) return {ok: false, cause: 'refused', message: `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm short of the working point`}.${moved.reason === 'CONTACT_FORCE_LIMIT' ? await onWhat().then(met => met ? ` It was on ${met} then.` : '') : ''}`, reachedMm: gap, contactStop: moved.reason === 'CONTACT_FORCE_LIMIT'};
+  if (!moved.ok) {
+    const contactStop = moved.reason === 'CONTACT_FORCE_LIMIT';
+    const met = contactStop ? await onWhat() : null;
+    const location = `${end?.inserted ? 'in the field' : 'outside the head'}${short === undefined ? '' : `, ${short} mm short of the working point`}`;
+    const message = met
+      ? `The ${name} instrument stopped ${location}. It was touching ${met}. Steer it clear or point elsewhere.`
+      : `${refusalSentence(slot, 'move', moved.reason, other())} The ${name} instrument is ${location}.`;
+    return {ok: false, cause: 'refused', message, reachedMm: gap, contactStop};
+  }
   if (gap !== undefined && gap > bringLimits.reachedMm) {
     // The way was offered and the tool still stopped on it: with what it is on known, the card says so (pressing F again would meet the same thing).
     const met = await onWhat();
