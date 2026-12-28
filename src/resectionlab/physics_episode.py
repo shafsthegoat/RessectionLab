@@ -1772,6 +1772,13 @@ class _Publication:
                 row['toolStateChanged'] = True
             if 'tipSample' in outcome:
                 row['readout'] = _tip_readout(self.engine, outcome['tipSample'])
+            elif (hand.get('instrument') == 'navigation_pointer' and hand['inserted'] and hand.get('contact')
+                  and status in ('accepted', 'partial')):
+                # A tracked pointer needs no key: while its tip touches, each input that moves it is read as Space reads it.
+                # Clear of tissue it is read on Space alone, because the world says contact and not a distance.
+                row['readout'] = _tip_readout(self.engine, {
+                    'instrument': 'navigation_pointer', 'tipRasMm': [float(v) for v in hand['position']], 'contact': True,
+                    'contactClasses': None, 'cells': None})
             if why and not removed:
                 row['noRemovalReason'] = why       # a tool with a native law that removed nothing says why
             if outcome['operation'] == 'apply' and not code and not removed and not holding:

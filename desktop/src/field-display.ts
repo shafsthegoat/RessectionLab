@@ -11,6 +11,7 @@ import type {ReactNode} from 'react';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
 import {rasAffine, transformPoint, type Point3} from './viewer/coordinates.ts';
 import type {ViewerWorkspaceSettings} from './viewer/workspaceSettings.ts';
+import {pointerText} from './pointer-reading.ts';
 import type {ScenarioLine} from './operative-scenarios.ts';
 
 export type FieldDisplay = 'unassisted' | 'assisted';
@@ -95,8 +96,7 @@ const shown = /^(suction-grip-|local-field$|vessel-)/;
 /** The readings beside the field: the pointer gives its position and the declared registration error, never a label or a distance to one. */
 export function unassistedReadings(lines: readonly ScenarioLine[], pointer?: {reportedImageRasMm: readonly number[]; registration?: {declaredTargetErrorRmsMm: number} | null} | null): ScenarioLine[] {
   return lines.flatMap(line => shown.test(line.key) ? [line]
-    : line.key === 'nav' && pointer ? [{...line, text: `Navigation · RAS ${pointer.reportedImageRasMm.map(v => v.toFixed(1)).join(' / ')} mm`
-      + (pointer.registration ? ` · declared registration RMS ${pointer.registration.declaredTargetErrorRmsMm.toFixed(1)} mm` : '') + ' · uncompensated for shift'}]
+    : line.key === 'nav' && pointer ? [{...line, text: pointerText({reportedImageRasMm: pointer.reportedImageRasMm, registrationRmsMm: pointer.registration?.declaredTargetErrorRmsMm})}]
     : line.key === 'map' ? [{...line, tone: 'unknown' as const, text: 'Patient functional response UNKNOWN'}] : []);
 }
 

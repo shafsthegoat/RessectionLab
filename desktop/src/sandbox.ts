@@ -567,6 +567,7 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
     } as Record<string,string>)[reason];
     if (why) return {text: sentence('No bite · ' + why), tone: 'none', nothing: why, idle: true};
   }
+  if (effect.pointer) return null;   // the card says the reading itself (`navigation`)
   const parts: string[] = [];
   if (effect.electricalJ) parts.push(`Delivered ${effect.electricalJ.toPrecision(3)} J of heat`);
   if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) parts.push('Removed tissue');
@@ -647,16 +648,19 @@ export class HandNotes {
   private readonly notes = new Map<string, HandNote>();
   /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
    * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
-  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; lastFeed?: string; rotaryStop?: string; aspiratedMm3: number; irrigatedMm3: number}>();
+  private pressed = 0;
+  private readonly presses = new Map<string, {id: number; closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; lastFeed?: string; rotaryStop?: string; aspiratedMm3: number; irrigatedMm3: number}>();
   /** Whether the hand's tool is being applied now: an open press. The press is checked and powered tick by tick, so the engine's latched
    * `active` flag stays off through it. */
   applying(slot: string) { return this.presses.get(slot)?.closedAt === null; }
+  /** The latest press of the hand, by number. */
+  pressOf(slot: string) { return this.presses.get(slot)?.id ?? null; }
   /** `applying`: the hand's tool is being applied. A press opens when it starts and closes when it ends. True when the card has to be said again. */
   press(slot: string, applying: boolean, now: number) {
     const press = this.presses.get(slot);
     if (applying) {
       if (press && press.closedAt === null) return false;
-      this.presses.set(slot, {closedAt: null, removed: false, subSamples: 0, byLabel: {}, aspiratedMm3: 0, irrigatedMm3: 0});
+      this.presses.set(slot, {id: ++this.pressed, closedAt: null, removed: false, subSamples: 0, byLabel: {}, aspiratedMm3: 0, irrigatedMm3: 0});
       return true;
     }
     if (!press || press.closedAt !== null) return false;
@@ -1620,7 +1624,7 @@ export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds
 }
 
 // --- the compact hand card (G2) ------------------------------------------------------------------------------------------------------
-export interface HandCardInput {slot: string; tool: string; inserted: boolean; active: boolean; holding: string | null; progress: string | null; stopped: string | null;
+export interface HandCardInput {/** What the navigation system last said of this hand's pointer. */ navigation?: string | null; slot: string; tool: string; inserted: boolean; active: boolean; holding: string | null; progress: string | null; stopped: string | null;
   depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`), and whether it can be asked for now. */
   space?: string | null; spaceAsk?: boolean;
   /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
@@ -1637,7 +1641,7 @@ export interface HandCardModel {
   state: string;
   /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the last effect, the depth cue, the working space there. */
   /** `again`: the working space said can be asked for anew. */
-  lines: Array<{kind: 'holding' | 'touching' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
+  lines: Array<{kind: 'holding' | 'touching' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'navigation' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
@@ -1651,6 +1655,7 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   else if (input.stopped) lines.push({kind: 'stopped', text: input.stopped});
   // What the last action did comes before what is said of the pose: it is the line that must not be lost below the card's edge.
   if (!input.progress && !input.stopped && input.effect && !input.effect.admissionRefused) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
+  if (input.navigation) lines.push({kind: 'navigation', text: input.navigation});
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
   if (input.selected && !input.progress) {

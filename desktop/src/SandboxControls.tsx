@@ -8,6 +8,7 @@ import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
 import {feltBy,jawHoldText,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
 import {pressCapture,pressStamp} from './press-stamp';
+import {pointerText} from './pointer-reading';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose} from './surgical-state-stream';
 import type {EpisodeSlot} from './surgical-episode';
@@ -321,7 +322,8 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
         rotaryInjury:sandbox.handNote('rotary-'+slot)?.text,
         directInjury:sandbox.handNote('injury-'+slot)?.text,
-        injury:c.slot===slot?sandbox.handNote('injury')?.text??null:null,effect:note,selected:c.slot===slot});
+        injury:c.slot===slot?sandbox.handNote('injury')?.text??null:null,effect:note,selected:c.slot===slot,
+        navigation:sandbox.pointerReading?.slot===slot&&view.catalog.find(t=>t.id===(card?.instrument??hand.instrument))?.effect==='navigate'?pointerText(sandbox.pointerReading):null});
       const old=stillDrawn(onScreen.tools[slot],card?.instrument),oldName=old&&(view.catalog.find(t=>t.id===old)?.name??old);
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
         data-drawn-revision={forces?onScreen.revision:undefined} data-revision={card?accepted?.quantum??initial?.engine.revision:undefined} data-sequence={card?accepted?.inputSeq??initial?.engine.inputSeq:undefined} className={'sandbox-hand'+(c.slot===slot?' is-selected':'')} aria-label={handName(slot)}>
@@ -360,6 +362,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           :line.kind==='space'?<small key="space" className="sandbox-space"><span role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</span>
             {line.again&&<> <button type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`} title="Measure it again"
               onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>Again</button></>}</small>
+          :line.kind==='navigation'?<small key="navigation" className="sandbox-navigation" role="status" aria-label={`${handName(slot)} navigation`}>{line.text}</small>
           :line.kind==='injury'?<small key={line.text} className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={/mm³: /.test(line.text)?`${line.text} Region names are the model's labels of the tissue.`:line.text}>{line.text}</small>)}
       </div>;

@@ -215,6 +215,9 @@ A controlled tick reports `status`, `operation`, `outcomeClass`,
 `contactStop` when applicable. The accepted control and its own dwell supply the
 effects for that hand. CUSA apply also reports `materialChanged` and
 `liquidChanged` from accepted effects and the retained-field comparison.
+The row of a navigation pointer or a stimulator carries `readout`, resolved for that outcome's tip. The pointer's is a
+`navigation` reading of the reported position: on every apply, and on any accepted or partial input that ends with its tip
+in contact. The desktop keeps the reported position, the declared error and the contact, and drops the rest.
 A native episode's row that removed material adds `removedByLabel`: `removedSubSamples` split by the name of the scene
 region each sub-sample was labelled with, `{"Tumor": 41, "Cortex": 3}`, summing to that count. It says whose label was
 taken, not whether the label is right: the region's own provenance does that.

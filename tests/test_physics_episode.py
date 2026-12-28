@@ -1741,6 +1741,32 @@ def test_zero_travel_move_requires_unchanged_native_orientation_and_position():
     assert report(frame)['noEffectReason'] == 'CONTACT_FORCE_LIMIT'
 
 
+def test_a_navigation_pointer_that_touches_is_read_without_a_key():
+    from resectionlab import surgical_navigation as navigation
+    from test_surgical_navigation import small_scene
+    engine = SimpleNamespace(scene=small_scene(navigationV1=navigation.default_property()))
+    engine._navigation = navigation.declaration(engine.scene)
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(), _pending_cancels={}, _seqmap={},
+                                _jaw_moves=set())
+    pub.engine, pub.sampled, pub.emit = engine, set(), (events := []).append
+    hand = dict(slot='right', instrument='navigation_pointer', position=[3., 4., 5.], quaternion=Q, inserted=True, contact=True)
+    outcome = dict(slot='right', operation='steer', status='accepted', inputSeq=2, reasonCode=None, movedMm=.4)
+
+    def readout(status='accepted', **state):
+        pub._report(dict(hands=[{**hand, **state}], outcomes=[{**outcome, 'status': status}], control=False, revision=5, goalEvents=[],
+                         lastAppliedInputSeq=2))
+        return events[-1]['effects'][0].get('readout')
+
+    # What the system reports is the tip through the declared registration, not the tip: the scene says the two differ.
+    for tip in ([3., 4., 5.], [6., 2., 7.]):
+        reported = readout(position=tip)['reportedImageRasMm']
+        assert reported == pytest.approx(navigation.registration(engine).to_image(tip)) and reported != pytest.approx(tip)
+    assert readout('partial')['contact'] is True
+    # Clear of tissue, out of the field, refused, or another tool: no reading of its own.
+    assert not any((readout(contact=False), readout(inserted=False), readout('refused'), readout(instrument='cusa')))
+
+
 DWELL, STEER = {'kind': 'apply', 'slot': 'right'}, {'kind': 'steer', 'slot': 'right', 'velocityMmPerSecond': [0., 0., 4.], 'apply': True}
 
 
