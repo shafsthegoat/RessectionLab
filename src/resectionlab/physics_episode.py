@@ -393,19 +393,20 @@ def _body_soft_revision():
 
 
 def _grip_revision():
-    """2: the grip holds along the whole jaw and passes to a piece that comes free (``physics/grasp.hpp``)."""
+    """2: the grip holds along the whole jaw and passes to a piece that comes free (``physics/grasp.hpp``); 3: and presses all that
+    lies between the jaws, attached and free."""
     value = os.environ.get(GRIP_ENV, '1')
-    if value not in ('1', '2'):
-        raise ValueError(f'{GRIP_ENV} must be 1 or 2')
+    if value not in ('1', '2', '3'):
+        raise ValueError(f'{GRIP_ENV} must be 1, 2 or 3')
     return int(value)
 
 
 def _separation_revision():
     """2: tissue pulled past its tear strain parts along cell faces and loses nothing (``physics/attach.hpp``); 3: and a free
-    piece gives way where it touches (``physics/rigid_yield.hpp``)."""
+    piece gives way where it touches (``physics/rigid_yield.hpp``); 4: but bone is a wall to it (``physics/rigid_core.hpp``)."""
     value = os.environ.get(SEPARATION_ENV, '1')
-    if value not in ('1', '2', '3'):
-        raise ValueError(f'{SEPARATION_ENV} must be 1, 2 or 3')
+    if value not in ('1', '2', '3', '4'):
+        raise ValueError(f'{SEPARATION_ENV} must be 1, 2, 3 or 4')
     return int(value)
 
 
@@ -547,7 +548,8 @@ def _native_world_display(engine, scene):
             'fields': [stream.TYPED[f][0] for f in (stream.FLUID_SPECIES, stream.WOUNDS, stream.COAGULATION,
                                                     stream.RIGID_BODIES, stream.DETACHED_CELLS, stream.TEMPERATURE,
                                                     stream.FLUID_LEDGER, stream.INJURY, stream.RELEASED_INSTRUMENTS,
-                                                    stream.BODY_CELLS)]}
+                                                    stream.BODY_CELLS, stream.CRUMBS, stream.LOOSE_LEDGER,
+                                                    stream.START_ISLANDS)]}
 
 
 def _record(directory, episode_id, runner, inputs, hands, rate, scene_digest, admission):
