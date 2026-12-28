@@ -45,6 +45,7 @@ test('Escape stops a grasp whose closing stroke is still under way, and the jaws
     b.down('Escape');b.up('Escape');await b.settle();
     assert.deepEqual(b.said('right'),['grasp','cancel']);
     b.end('right','grasp','cancelled','accepted');b.pose();await b.settle();
+    assert.match(b.c().sandbox.handNote('right')?.text??'',/cancelled/i);
     const from=b.posted.length;await nudge(b);
     assert.deepEqual([...new Set(b.jaws('right',from))],['kept']);
   }finally{b.close();}
@@ -59,12 +60,12 @@ test('control: Escape after the grasp has ended sends no cancel of it',async()=>
   }finally{b.close();}
 });
 
-test('G again before the engine has answered the first lets go; it does not start a second stroke further on',async()=>{
+test('G again during closure cancels motion without releasing a possible purchase',async()=>{
   const b=await bench();
   try{
     await b.settle();b.down('KeyG');b.up('KeyG');await b.settle();b.pose({right:{position:[0,0,1.5]}});await b.settle();
     b.down('KeyG');b.up('KeyG');await b.settle();
-    assert.deepEqual(b.said('right'),['grasp','release']);
+    assert.deepEqual(b.said('right'),['grasp','cancel']);
   }finally{b.close();}
 });
 
@@ -176,5 +177,65 @@ test('a refused push still allows the other hand to steer and the loaded hand to
     assert.equal(b.said('right',from).at(-1),'withdraw');
     assert.ok(!b.said('left',from).includes('cancel'));
     b.up('ArrowUp');
+  }finally{b.close();}
+});
+
+const siteAt=point=>({status:'site',siteRasMm:point,outwardRasUnit:[0,0,-1],surface:'Scalp skin'});
+test('Escape cancels a pending Bring without steering to a late site or cancelling the opposite hand',async()=>{
+  let answer;
+  const b=await bench({sandboxWorkingSite:()=>new Promise(resolve=>{answer=resolve;})});
+  try{
+    b.select('left');b.down('ArrowUp');b.tick();b.pose();await b.settle();
+    b.select('right');const from=b.posted.length;
+    const request=b.c().sandbox.bring('right',[0,0,4],performance.now());
+    await b.settle();b.down('Escape');b.up('Escape');await b.settle();
+    assert.equal(b.c().sandbox.toolChanges.right?.stage,null);
+    assert.match(b.c().sandbox.toolChanges.right.message,/cancelled by input/);
+    assert.equal(await request,false);answer(siteAt([0,0,4]));await b.settle();
+    assert.deepEqual(b.said('right',from),['cancel']);
+    assert.ok(!b.said('left',from).includes('cancel'));
+    b.up('ArrowUp');
+  }finally{b.close();}
+});
+
+test('native F asks for the pointer even near a legacy flap grip, S interrupts the move immediately',async()=>{
+  const asked=[],point=[2,1,4];
+  const b=await bench({operativeExposureV1:{exteriorNormalRas:[0,0,-1],bodies:Object.fromEntries(["scalp","dura","bone"].map(name=>[name,{gripMm:[11,1,4],cells:[],centersMm:[]}]))},
+    sandboxWorkingSite:async q=>{asked.push(q);return siteAt(q.pointRasMm);}});
+  try{
+    const from=b.posted.length;
+    const request=b.c().sandbox.bring('right',point,performance.now());await b.settle();
+    assert.deepEqual(asked[0]?.pointRasMm,point);
+    assert.deepEqual(b.goals('right','move').at(-1)?.pose.position,[2,1,0]);
+    b.down('KeyS');b.tick();b.pose();await b.settle();
+    assert.equal(await request,false);
+    assert.deepEqual(b.said('right',from),['move','cancel','steer+moving']);
+    b.up('KeyS');
+  }finally{b.close();}
+});
+
+test('a pointed Bring that meets yielding tissue ends without a continuous press',async()=>{
+  const b=await bench({nativeWorld:{steerPress:true},sandboxWorkingSite:async q=>({...siteAt(q.pointRasMm),
+    standoffMm:14,touchBackMm:10,yielding:['Scalp skin']})});
+  try{
+    const from=b.posted.length;
+    const result=b.c().sandbox.bring('right',[0,0,14],performance.now());await b.settle();
+    b.select('left');await nudge(b);assert.ok(b.said('left',from).includes('steer+moving'));
+    b.end('right','move');b.pose();await b.settle();
+    assert.deepEqual(b.said('right',from),['move']);
+    assert.equal(await result,true);
+    assert.equal(b.c().sandbox.toolChanges.right?.stage??null,null);
+  }finally{b.close();}
+});
+
+test('a site that never answers times out with the tool unmoved and frees its own hand',async()=>{
+  const b=await bench({sandboxWorkingSite:()=>new Promise(()=>{})});
+  try{
+    const from=b.posted.length;
+    assert.equal(await b.c().sandbox.bring('right',[0,0,4],performance.now()),false);
+    await b.settle();
+    assert.match(b.c().sandbox.toolChanges.right.message,/timed out/);
+    assert.equal(b.c().sandbox.handBusy('right'),false);
+    assert.deepEqual(b.said('right',from),[]);
   }finally{b.close();}
 });

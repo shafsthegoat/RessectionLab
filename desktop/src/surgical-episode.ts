@@ -263,7 +263,7 @@ export class EpisodeGoalSender {
   /** `reason`: why the engine's wall could not be drawn. The engine then starts its wall anew. */
   ack(revision:number,reason?:string){return this.push({command:'episodeAck',revision,...(reason?{reason}:{})});}
   /** Other mailbox commands share the same sequence space. */
-  send(command:EpisodeCommand){return this.push(command,'slot' in command?{slot:command.slot}:{});}
+  send(command:EpisodeCommand,inputAt?:number){return this.push(command,'slot' in command?{slot:command.slot}:{},inputAt);}
   numbered(entry:SentCommand,seq:number){entry.seq=seq;}
   matching(slot:EpisodeSlot,goal:EpisodeGoal){
     const held=this.held.get(slot);

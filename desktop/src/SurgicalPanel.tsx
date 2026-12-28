@@ -400,7 +400,13 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
     // The Sandbox: the same hook, episode, steering and viewer; a short panel (docs/desktop-workflow.md, "Sandbox").
     const view=v;
     return <section className="surgical-panel sandbox-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position}
-      data-practice-active={practice} data-sandbox="" data-field-display={fieldDisplay}>
+      data-practice-active={practice} data-sandbox="" data-field-display={fieldDisplay}
+      onClick={event=>{
+        // Picking a camera preset scrolls its controls into view. Return to the hands and tray when the choice is made.
+        if(!(event.target as Element).closest('.surgeon-view-modes button, .sandbox-hand-pick'))return;
+        const panel=event.currentTarget.closest('.case-panel');
+        if(panel)panel.scrollTop=0;
+      }}>
       <SandboxField/>
       {!view||!practice?<>
         <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>

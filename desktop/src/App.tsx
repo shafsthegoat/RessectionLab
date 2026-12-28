@@ -6,7 +6,7 @@ import {useSurgical} from "./use-surgical";
 import {isSandboxStart,retryAfterEngineExit,sandboxEntryWorld,sandboxStartInfo,sandboxWorld,sandboxWorldOptions} from "./sandbox";
 import type {SandboxWorldId} from "./sandbox";
 import {scalpOverviewSettings} from "./SurgeonViewControls";
-import {chosenFieldDisplay,scanCentre} from "./field-display";
+import {chosenFieldDisplay,scanCentre,useFieldDisplay} from "./field-display";
 import {caseImageEvidence,caseLayerEvidence,conditionalRehearsalNotice} from './data-case-evidence';
 import {SurgicalPanel} from "./SurgicalPanel";
 import {EnvironmentPreparationPanel} from './EnvironmentPreparationPanel';
@@ -820,8 +820,10 @@ export default function App() {
       ...(api.onStream?{onStream:api.onStream}:{}),
       ...(api.surgicalEpisode&&api.episodeInput&&api.episodeFieldConsumed&&api.onStream?{surgicalEpisode:api.surgicalEpisode,episodeInput:api.episodeInput,episodeFieldConsumed:api.episodeFieldConsumed}:{})}:{}),
   }:null,[api,surgicalBinding?.collectionId,surgicalBinding?.document.snapshot_id,surgicalBinding?native.series:null]);
-  const startInfo = payload ? sandboxStartInfo(payload.metadata) : null;
-  const openingPlan = startInfo?.kind === 'intact' ? (payload!.metadata.integrated_rehearsal as {openingPlan?: import('./sandbox-line').OpeningPlan}).openingPlan ?? null : null;
+  const fieldDisplay = useFieldDisplay();
+  const showOpeningPlan = fieldDisplay === 'assisted' || (!sandbox && !sandboxLaunch.current && workbenchTab === 'rehearsal');
+  const startInfo = payload ? sandboxStartInfo(payload.metadata, showOpeningPlan) : null;
+  const openingPlan = showOpeningPlan && startInfo?.kind === 'intact' ? (payload!.metadata.integrated_rehearsal as {openingPlan?: import('./sandbox-line').OpeningPlan}).openingPlan ?? null : null;
   const surgical = useSurgical(sandboxSource ?? displayedCase, surgicalApi,
     !!sandboxSource || (workbenchTab === "rehearsal" && rehearsalModel==='standard' && !native.binding && (!payload?.artifacts?.nativeStudyReplay||!imaging.selected)),
     !payload?.artifacts?.nativeStudyReplay && !!(payload?.artifacts?.surgical_toolbox as {archivePreviewAvailable?:boolean}|undefined)?.archivePreviewAvailable,!!payload?.artifacts?.nativeStudyReplay,

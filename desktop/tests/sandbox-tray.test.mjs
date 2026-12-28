@@ -83,9 +83,9 @@ test('G, X and Space follow what the catalogue says each tool is',()=>{
   assert.ok(Math.abs(ahead[0]-2)<1e-12&&Math.abs(ahead[1])<1e-12&&Math.abs(ahead[2])<1e-12,'the shaft is the tool +z');
   assert.deepEqual(takeGoal(retractor,'left',true,{},identity),{kind:'release',slot:'left'},'G again releases');
   // a retractor whose card already reads tissue load is held where it stands; with less than the card's threshold it still advances
-  assert.deepEqual(takeGoal(retractor,'left',false,{},identity,null,PLACED_LOAD_THRESHOLD_N),{kind:'hold',slot:'left'});
-  assert.ok(takeGoal(retractor,'left',false,{},identity,null,PLACED_LOAD_THRESHOLD_N*.9).pose);
-  assert.ok(takeGoal(forceps,'right',false,{},identity,null,.05).pose,'a grasp keeps its closing stroke');
+  assert.deepEqual(takeGoal(retractor,'left',false,{},identity,PLACED_LOAD_THRESHOLD_N),{kind:'hold',slot:'left'});
+  assert.ok(takeGoal(retractor,'left',false,{},identity,PLACED_LOAD_THRESHOLD_N*.9).pose);
+  assert.ok(takeGoal(forceps,'right',false,{},identity,.05).pose,'a grasp keeps its closing stroke');
   // grasp closes the jaws (the engine grasps at <= 0.5 mm) whatever opening the tool rests at; X extracts only while held
   assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5}),{kind:'grasp',slot:'right',parameters:{jawOpeningMm:0}});
   assert.deepEqual(takeGoal(forceps,'right',false,{jawOpeningMm:2.5},identity).pose.position,[1,2,3+takeStroke.advanceMm]);

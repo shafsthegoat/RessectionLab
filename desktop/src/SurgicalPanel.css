@@ -177,13 +177,14 @@
 .walkthrough-cue small { text-transform: capitalize; color: #a0bbb7; }
 
 /* Sandbox: Rehearse's panel with the one-shot procedure controls out of the way. */
-.sandbox-controls{display:grid;gap:7px;min-width:0}
-.sandbox-top{position:sticky;top:46px;z-index:2;display:grid;gap:6px;padding:4px 0 6px;background:var(--panel,#0e1517)}
-/* Four lines are kept: the clock and "slower than real time" rewrap it, and the tray below must not move. */
-.sandbox-status{min-height:4lh;font-size:11px;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.sandbox-actions{display:flex;gap:5px}
-.sandbox-actions button{flex:1;display:flex;align-items:center;justify-content:center;gap:6px;text-align:center;min-width:0}
-.sandbox-actions kbd{font:inherit;font-size:10px;color:#9ab0bc;border:1px solid #35505b;border-radius:3px;padding:0 4px}
+.poc-workbench .surgical-panel.sandbox-panel{padding:5px 10px;gap:4px;overflow-anchor:none}
+.sandbox-controls{display:contents}
+.sandbox-top{position:sticky;top:46px;z-index:2;display:grid;gap:4px;padding:2px 0 4px;background:var(--panel,#0e1517)}
+.sandbox-status{min-height:4lh;font-size:10.5px;line-height:1.25;color:#c6e4df;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sandbox-status .sandbox-model{line-height:inherit}
+.sandbox-actions{display:flex;gap:4px}
+.sandbox-actions button{flex:auto;display:flex;align-items:center;justify-content:center;gap:3px;text-align:center;min-width:0;white-space:nowrap;padding:4px 3px;font-size:10.5px}
+.sandbox-actions kbd{font:inherit;font-size:10px;color:#9ab0bc}
 .sandbox-confirm{display:flex;flex-wrap:wrap;align-items:center;gap:5px;padding:6px 8px;border-left:3px solid #dcb77f;background:#352e23;color:#f1dcb5}
 .sandbox-confirm span{flex:1 1 100%}
 .sandbox-confirm button{flex:1;text-align:center}
@@ -191,14 +192,23 @@
 .sandbox-fault p{margin:0;overflow-wrap:anywhere}
 .sandbox-mode button{display:flex;align-items:center;justify-content:center;gap:5px}
 /* A fixed height: card lines come and go, and the tool tray's buttons below must stay under the pointer. */
-.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:346px;overflow-y:auto;scrollbar-width:thin}
+.sandbox-hands{display:flex;flex-direction:column;gap:4px;height:clamp(174px,calc(100vh - 546px),324px)}
 .sandbox-hands>*{flex:none}
+.sandbox-hands>.sandbox-hand{flex:1 1 0;min-height:0;overflow-y:auto;scrollbar-width:thin;align-content:start}
+@media(max-width:1130px){
+  .sandbox-hands>.sandbox-hand.is-selected{flex-grow:1.35}
+  .sandbox-hand .sandbox-hand-actions{gap:2px}
+  .sandbox-hand .sandbox-hand-actions>button{padding:2px 3px;gap:2px;font-size:10px}
+  .sandbox-hand .sandbox-hand-actions kbd{display:none}
+  .sandbox-hand .sandbox-hand-state{font-size:9.5px}
+}
+.sandbox-hand>.sandbox-hand-pick{position:sticky;top:-4px;z-index:1}
 /* Ruled off from the line of what is touched above it: the overload is not said to be of that structure. */
 .sandbox-injury{color:#f2b3a0;font-size:10px;line-height:1.35;margin-top:6px;padding-top:4px;border-top:1px solid rgba(242,179,160,.4)}
 .sandbox-hand{min-width:0;display:grid;gap:2px;padding:4px 6px 5px;border:1px solid #27414a;border-radius:6px}
 .sandbox-hand.is-selected{border-color:#76d4bd}
 /* The sidebar's stacked buttons cost the fixed region of the two cards a line each: the card's own are one row. */
-.sandbox-hand>.sandbox-hand-pick{display:flex;flex-direction:row;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:none;white-space:nowrap;font-size:11.5px}
+.sandbox-hand>.sandbox-hand-pick{display:flex;flex-direction:row;align-items:baseline;gap:6px;min-width:0;padding:0;border:0;background:var(--panel,#0e1517);white-space:nowrap;font-size:11.5px}
 .sandbox-hand>.sandbox-hand-pick strong{text-transform:capitalize;flex:none}
 .sandbox-hand>.sandbox-hand-pick span{min-width:0;overflow:hidden;text-overflow:ellipsis;color:#9ab0bc;font-size:10.5px}
 .sandbox-hand-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:2px 4px;min-width:0}
@@ -221,11 +231,12 @@
 .sandbox-tray{display:grid;gap:3px;min-width:0}
 .sandbox-tray-head{font-size:11px;color:#9ab0bc}
 .sandbox-tray-head strong{color:#d9ebee;font-weight:600}
-.sandbox-tray-scroll{display:grid;gap:3px;max-height:132px;overflow:auto;border:1px solid #27414a;border-radius:6px;padding:4px 5px;scrollbar-width:thin}
-.sandbox-tray-group{display:grid;grid-template-columns:76px minmax(0,1fr);align-items:start;gap:4px}
-.sandbox-tray-label{font-size:8.5px;letter-spacing:.02em;text-transform:uppercase;color:#7f98a4;padding-top:5px}
-.sandbox-tray-tools{display:flex;flex-wrap:wrap;gap:3px;min-width:0}
-.surgical-panel .sandbox-tool{padding:3px 6px;font-size:10.5px;line-height:1.3;border-radius:4px;max-width:112px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sandbox-tray-scroll{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px 2px}
+.sandbox-tray-group{display:contents}
+.surgical-panel .sandbox-tool{display:grid;gap:0;min-width:0;padding:1px 4px;font-size:10.5px;line-height:1.1;border-radius:4px}
+.sandbox-tool small{color:#9ab0bc;font-size:9.5px}
+.sandbox-tool.is-current small{color:inherit}
+.sandbox-tool.is-current{box-shadow:inset 2px 0 #76d4bd}
 .sandbox-change{color:#9ad9c9;font-size:10px}
 .live-keys{font-size:10px;line-height:1.4}
 

@@ -1,123 +1,106 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal,flushSync} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
-import {depthChipBox,depthChipPosition,depthCue,drawnTip,latchContact,shaftAxis} from './sandbox';
+import {bladeMotion,depthChipBox,depthChipPosition,depthCue,drawnTip,latchContact,shaftAxis} from './sandbox';
 import type {ContactLatch,DepthCue} from './sandbox';
-import {depthRayBackMm,surfaceAlong} from './sandbox-probe';
+import {depthRayBackMm,surfaceAlong,surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import {wordedKey} from './sandbox-touch';
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
 
-/** The selected hand's depth cue, about seven times a second: the engine's per-hand contact flags (POSE) and the distance of the
- * accepted tip to the displayed operative surface along the shaft (viewer ray, read-only). Also where the tip is drawn in the pane.
- * A reading is of one episode, hand and `instrument`: none is returned until one of those has been taken. */
-export function useDepthCue(c:SurgicalController,slot:string,running:boolean,instrument?:string){
-  type Reading={cue:DepthCue;tip:[number,number]|null;material:string|null;engine?:{id:string;revision:number;inputSeq:number};
-    of?:string;seen?:{aboveMm:number|null;trustInside:boolean}};
-  const nativeId=c.view?.nativeWorldV1?c.view.episodeDisplay?.episodeId:undefined;
-  const noReading:Reading={cue:depthCue({inserted:false,contact:false,aboveMm:null}),tip:null,material:null};
+type Reading={cue:DepthCue;tip:[number,number]|null;engine?:{id:string;revision:number;inputSeq:number};of?:string};
+const noReading:Reading={cue:depthCue({inserted:false,contact:false,aboveMm:null}),tip:null};
+
+/** Probe only the displayed field. A surface in front of the tip in the camera view makes a positive
+ * shaft distance ambiguous. Neither the number nor a marker pointing through tissue is shown then. */
+function readDepth(slot:string,hand:Pick<AcceptedSlotPose,'position'|'quaternion'|'contact'|'contactLimited'|'stiffForceN'>,native:boolean):Reading{
+  const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
+  const hit=surfaceAlong(origin,axis);
+  let aboveMm=hit?hit.distance-depthRayBackMm:null;
+  let tip:Reading['tip']=null;
+  const field=fieldElement();
+  if(field?.dataset.steerProjection){
+    const projection=JSON.parse(field.dataset.steerProjection),basis=microscopeBasis(projection),rect=field.getBoundingClientRect();
+    const drawn=native&&field.dataset.toolTips?JSON.parse(field.dataset.toolTips)[slot]:undefined;
+    const at=drawnTip(drawn,basis&&projectToPane(basis,hand.position,projection.verticalFovDeg,rect.width,rect.height),rect.width,rect.height);
+    if(at){
+      tip=[rect.left+at[0],rect.top+at[1]];
+      const front=native&&surfaceUnder(...tip);
+      const away=(p:readonly number[])=>Math.hypot(...p.map((v,i)=>v-projection.position[i]));
+      if(front&&away(front)<away(hand.position)-1){
+        tip=null;
+        aboveMm=null;
+      }
+    }
+  }
+  return {tip,cue:depthCue({inserted:true,contact:hand.contact,contactLimited:hand.contactLimited,aboveMm,
+    trustInside:!!hit?.material,exact:hand.stiffForceN!==undefined})};
+}
+
+/** Legacy non-native episodes have no frame join. Retain their sampled contact latch. */
+export function useDepthCue(c:SurgicalController,slot:string,running:boolean,instrument?:string):Reading{
   const [state,setState]=useState<Reading>(noReading);
-  const last=useRef('');
-  const contactLatch=useRef<ContactLatch|null>(null),latchOf=useRef('');
-  // What a reading is of: another hand, tool or episode never takes it.
-  const of=`${nativeId??''}:${slot}:${instrument??''}`;
+  const of=slot+':'+instrument;
   const latest=useRef(c.sandbox);
   latest.current=c.sandbox;
-  const ordinary=nativeId?undefined:c.sandbox;
   useEffect(()=>{
-    if(!running){setState(noReading);last.current='';return;}
+    if(!running){setState(noReading);return;}
+    let latch:ContactLatch|null=null;
     const refresh=()=>{
-      const hand=(ordinary??latest.current).handState(slot);
-      let next:Reading=noReading;
-      if(!hand?.inserted||latchOf.current!==of)contactLatch.current=null;
-      latchOf.current=of;
-      if(hand?.inserted){
-        const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
-        const hit=surfaceAlong(origin,axis);
-        // "Inside" needs a measured surface that belongs to a tissue region of the scene; otherwise only above and touching are said.
-        const aboveMm=hit?hit.distance-depthRayBackMm:null;
-        const flags=latchContact(contactLatch.current,{pos:hand.position,axis,contact:hand.contact,limited:!!hand.contactLimited},performance.now());
-        contactLatch.current=flags.latch;
-        next={cue:depthCue({inserted:true,contact:flags.contact,contactLimited:flags.limited,aboveMm,trustInside:!!hit?.material}),tip:null,material:hit?.material??null,
-          of,seen:{aboveMm,trustInside:!!hit?.material}};
-        if(nativeId&&hand.engine.id===nativeId)next.engine=hand.engine;
-        const field=fieldElement();
-        if(field?.dataset.steerProjection){
-          const projection=JSON.parse(field.dataset.steerProjection),basis=microscopeBasis(projection),rect=field.getBoundingClientRect();
-          const drawn=nativeId&&field.dataset.toolTips?JSON.parse(field.dataset.toolTips)[slot]:undefined;
-          const at=drawnTip(drawn,basis&&projectToPane(basis,hand.position,projection.verticalFovDeg,rect.width,rect.height),rect.width,rect.height);
-          if(at)next.tip=[rect.left+at[0],rect.top+at[1]];
-        }
-      }
-      const key=JSON.stringify([next.of,next.cue.text,next.cue.state,next.seen&&[next.seen.aboveMm?.toFixed(1),next.seen.trustInside],next.tip?.map(Math.round)]);
-      if(key!==last.current){last.current=key;setState(next);}
-    };
-    // An off-screen approach has only the depth cue. Sample its first
-    // accepted motion promptly. Keep the periodic ray for changing tissue.
-    let lastSeq=-1,outside=false;
-    const frame=(event:Event)=>{
-      const hand=(event as CustomEvent).detail.engineFrame?.slots?.[slot];
-      outside=hand?.hidden==='tip off screen'&&hand.inView===false||hand?.hidden==='hidden mesh'&&!hand.inserted;
-    };
-    const accepted=(event:Event)=>{
-      const {loopId,inputSeq}=(event as CustomEvent).detail;
-      if(!outside||loopId!==nativeId||inputSeq===lastSeq)return;
-      lastSeq=inputSeq;
-      refresh();
+      const hand=latest.current.handState(slot);
+      if(!hand?.inserted){latch=null;setState(noReading);return;}
+      const flags=latchContact(latch,{pos:hand.position,axis:shaftAxis(hand),contact:hand.contact,limited:!!hand.contactLimited},performance.now());
+      latch=flags.latch;
+      const next=readDepth(slot,{...hand,contact:flags.contact,contactLimited:flags.limited},false);
+      setState(old=>old.of===of&&old.cue.text===next.cue.text&&String(old.tip)===String(next.tip)?old:{...next,of});
     };
     refresh();
     const timer=setInterval(refresh,140);
-    if(nativeId){
-      document.addEventListener('anatomy-frame',frame);
-      document.addEventListener('surgical-accepted-pose',accepted);
-    }
-    return ()=>{
-      clearInterval(timer);
-      document.removeEventListener('anatomy-frame',frame);
-      document.removeEventListener('surgical-accepted-pose',accepted);
-    };
-  },[ordinary,slot,running,nativeId,instrument]);
-  return state.of&&state.of!==of?noReading:state;
+    return ()=>clearInterval(timer);
+  },[of,slot,running]);
+  return state.of===of?state:noReading;
 }
 
 type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean};
-export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>}
-const nothingDrawn:DrawnHands={slots:{},tools:{}};
-/** A held pose waits for its tissue geometry, so the frame record can name one this far back. */
+export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number}
+const nothingDrawn:DrawnHands={slots:{},tools:{},depth:noReading};
 const posesKept=512;
-/** What the card and the tag say a hand's tool meets and bears is the pose the viewer has drawn it at (the frame record's
- * `poseRevision`), not the newest accepted one, and changes in the same turn as the frame is submitted. Until the viewer
- * has drawn a pose of this episode the accepted pose is all there is. `redraw` is called only when the words change. */
-export function useDrawnHands(nativeId:string|undefined,redraw:()=>void):DrawnHands{
+/** Resolve all current physical readings against the same submitted frame. An unmatched revision clears the
+ * readings, including any grip. Accepted poses alone can update control availability but cannot move a marker. */
+export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>void):DrawnHands{
   const held=useRef<{episode?:string;shown:DrawnHands;key:string}>({shown:nothingDrawn,key:''});
+  const selected=useRef(slot);
+  selected.current=slot;
   useEffect(()=>{
-    // A new episode has named nothing yet.
     held.current={episode:nativeId,shown:nothingDrawn,key:''};
     if(!nativeId)return;
-    const poses=new Map<number,Record<string,AcceptedSlotPose>>();
-    let framed=false;
-    const show=(slots:DrawnHands['slots'],tools:DrawnHands['tools'])=>{
-      const key=wordedKey(slots)+JSON.stringify(tools);
-      if(key===held.current.key)return;
-      held.current={episode:nativeId,shown:{slots,tools},key};
-      // Outside the viewer's own call stack, and still before the browser paints the frame.
-      queueMicrotask(()=>flushSync(redraw));
-    };
+    const poses=new Map<number,AcceptedPose>();
     const accepted=(event:Event)=>{
       const pose=(event as CustomEvent<AcceptedPose>).detail;
       if(pose.loopId!==nativeId)return;
-      poses.set(pose.quantum,pose.slots);
+      poses.set(pose.quantum,pose);
       if(poses.size>posesKept)poses.delete(poses.keys().next().value!);
-      if(!framed)show(pose.slots,held.current.shown.tools);
     };
     const frame=(event:Event)=>{
       const drawn=(event as CustomEvent).detail.engineFrame;
-      if(!drawn?.slots||!drawn.poseStateId?.startsWith('episode:'+nativeId+':'))return;
-      const slots=poses.get(drawn.poseRevision);
-      framed||=!!slots;
-      show(slots??held.current.shown.slots,Object.fromEntries(Object.entries(drawn.slots as Record<string,DrawnTool>)
-        .map(([slot,s])=>[slot,{instrument:s.instrument,visible:s.visible,inView:s.inView}])));
+      if(!drawn?.poseStateId?.startsWith('episode:'+nativeId+':'))return;
+      const pose=poses.get(drawn.poseRevision),slots:DrawnHands['slots']={},tools:DrawnHands['tools']={};
+      for(const [name,tool] of Object.entries((drawn.slots??{}) as Record<string,DrawnTool>)){
+        tools[name]={instrument:tool.instrument,visible:tool.visible,inView:tool.inView};
+        const hand=pose?.slots[name];
+        if(hand&&hand.instrument===tool.instrument)slots[name]=hand;
+      }
+      const name=selected.current,hand=slots[name],previous=held.current.shown;
+      const depth:Reading=pose&&hand?.inserted?{...readDepth(name,hand,true),of:name,
+        engine:{id:nativeId,revision:pose.quantum,inputSeq:pose.inputSeq}}:noReading;
+      if(tools[name]?.visible===false&&depth!==noReading)depth.tip=null;
+      const blade=pose&&hand?.inserted&&hand.instrument==='scalpel'?
+        previous.revision===pose.quantum&&previous.depth.of===name?previous.blade:bladeMotion(previous.slots[name],hand):null;
+      const key=wordedKey(slots)+JSON.stringify([tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
+      const changed=key!==held.current.key;
+      held.current={episode:nativeId,shown:{slots,tools,depth,blade,revision:pose?.quantum},key};
+      if(changed)queueMicrotask(()=>flushSync(redraw));
     };
     document.addEventListener('surgical-accepted-pose',accepted);
     document.addEventListener('anatomy-frame',frame);
@@ -126,7 +109,8 @@ export function useDrawnHands(nativeId:string|undefined,redraw:()=>void):DrawnHa
       document.removeEventListener('anatomy-frame',frame);
     };
   },[nativeId]);
-  return held.current.episode===nativeId?held.current.shown:nothingDrawn;
+  const shown=held.current.episode===nativeId?held.current.shown:nothingDrawn;
+  return shown.depth.of===slot?shown:{...shown,depth:noReading,blade:null};
 }
 
 /** The top of a tag placed at `y`: its end stays inside the field, and it goes above the field's own readout (time and residual) where it would cover it. */

@@ -24,8 +24,8 @@ function AuditMetrics({view,total,other}:{view:SurgicalView;total?:number|null;o
 }
 
 /** Publish observations from the state actually installed in the visible scene. */
-export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,unassisted=false,auditControl}:{
-  view:SurgicalView;interaction:SurgicalInteraction;membrane?:string|null;scenarios?:readonly ScenarioLine[];
+export function PracticeHud({view,liveClock,interaction,membrane,scenarios=[],audit=false,unassisted=false,auditControl}:{
+  view:SurgicalView;liveClock?:SurgicalView['episodeDisplay'];interaction:SurgicalInteraction;membrane?:string|null;scenarios?:readonly ScenarioLine[];
   audit?:boolean;/** No word on the target or what is left of it. */unassisted?:boolean;auditControl?:React.ReactNode;
 }) {
   const hud=interaction.practiceHud;
@@ -37,7 +37,8 @@ export function PracticeHud({view,interaction,membrane,scenarios=[],audit=false,
   const status=view.episodeDisplay?'Live episode':interaction.recordedFrame?'Recorded frame':outcome?`${outcome.status} action`:'Verified checkpoint';
   const liveOutcome=!interaction.recordedFrame&&!interaction.readOnly?outcome:null;
   const line=practiceStatus(view,hud.originalTargetVolumeMm3,audit,liveOutcome,hand),blood=nativeBlood(view);
-  const seconds=view.episodeDisplay?.elapsedSeconds;
+  // A quiet field can retain a committed anatomy view for minutes. Only the live clock follows the newer pose.
+  const seconds=liveClock&&liveClock.episodeId===view.episodeDisplay?.episodeId?liveClock.elapsedSeconds:view.episodeDisplay?.elapsedSeconds;
   const elapsed=finite(seconds)?`${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`:line.elapsed;
   const handActive=view.episodeDisplay?view.slots[hand]?.active:active;
   const urgent=line.urgent&&<b data-tone={line.urgent.tone}>{line.urgent.text}</b>;
