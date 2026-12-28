@@ -275,6 +275,9 @@ private:
     // The smooth skull the tools slide on, null unless the scene declares it (bone_surface.hpp).
     mutable std::once_flag boneOnce_;
     mutable std::unique_ptr<BoneSurface> bone_;
+    bool boneShield_ = false;
+    std::vector<std::uint8_t> boneLabel_;   // by label, with ``boneShield_``
+    std::vector<std::uint8_t> shielded(World& world, const std::vector<Capsule>& tools) const;
     std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel,
                                       SweepCover* cover = nullptr) const;
     Probe probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
