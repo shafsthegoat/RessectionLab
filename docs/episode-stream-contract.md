@@ -1338,6 +1338,18 @@ a stationary tip. With latency measurement on, `acceptedHand.jawOpeningMm` is th
 An unchanged opening and tip keep their no-effect reason. Older commands keep the existing `TARGET_ALREADY_REACHED` behavior.
 See [stationary, loaded and restore controls](../tests/test_physics_jaw_move.py).
 
+Revision 2 makes the aperture a target. The **assumed** ceiling is 20 mm/s between jaw centres,
+the existing default for grasp closure. A symmetric jaw tip moves at most 10 mm/s relative to
+the instrument. At 40 Hz this permits 0.5 mm of aperture change per tick even with a stationary
+hand. A positive `jawSpeedMmPerSecond` may lower that ceiling. Each step starts at the last
+physical aperture, so replacing the goal can reverse the stroke immediately. The contact sweep
+checks the other tool and stiff obstacles, and carries the contact plane of each retained soft
+sample from the entry side of the moving jaw into the tissue solve. The grasp law can arrest
+closure. The command carries its revision into replay. Set `RESECTIONLAB_NATIVE_JAW_MOTION=2`
+for live G and Space closure. This does not promote an unpowered tray setting to a finger command.
+Effects include `jawTargetMm`, the achieved `jawOpeningMm` and `jawTargetReached` on measured
+ticks. Contact can leave a residual even when the requested rate is below the ceiling.
+
 ## Hand samples in Operate
 
 The page accepts a window CustomEvent named `sandbox-hand-sample` in an armed native Sandbox.
@@ -1360,7 +1372,10 @@ A subsequent kind `sample` carries absolute tip `position` in RAS+ mm and a unit
 End with kind `end` and the same identifiers and timestamps. Use Bring, Withdraw and the tray outside a stream.
 
 A fresh neutral take transfers ownership. Escape, losing focus, manual steering of that hand, a 120 ms
-timeout or a step over 4 mm or 20 degrees interrupts steering. Cancellation preserves a mechanical hold. Release or an explicit increase in aperture under jawMotionRevision 1 can open it. Contact and load limits still apply.
+timeout or a pose step over 4 mm or 20 degrees interrupts steering. Cancellation preserves a mechanical hold.
+Set `jawMotionRevision` on take only (1 by default or 2 for swept targets). A jump in aperture alone
+does not interrupt tracking. Revision 2 admits it at the native rate, even for a step over 4 mm.
+Release or an explicit increase in aperture can open a hold. Contact and load limits still apply.
 Reversals correct for travel that the tool did not make, reducing that correction along the return to the
 anchor. Motion remains leashed to the latest reported pose. Comparison takes can specify `mapping`
 (absolute, incremental, or the default return) and `speedMmPerSecond` (5 by default or 15 for trials).

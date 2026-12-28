@@ -138,6 +138,21 @@ test('stationary aperture is explicit and a later null never reopens held tissue
   } finally {b.close();}
 });
 
+test('a 40 Hz aperture jump is an explicit revision 2 target, not a hand teleport',async()=>{
+  const {b,send}=await open();
+  try {
+    assert.equal(send('right',undefined,{jawMotionRevision:3}).status,'invalid');
+    send('right',undefined,{tMs:0,jawMotionRevision:2});
+    assert.equal(send('right',0,{jawMotionRevision:1}).status,'invalid');
+    send('right',0,{tMs:25,jawOpeningMm:0});
+    send('right',0,{tMs:50,jawOpeningMm:6});
+    send('right',0,{tMs:75,jawOpeningMm:1});
+    await b.settle();
+    assert.deepEqual(b.goals('right','move').map(g=>[g.parameters.jawMotionRevision,g.parameters.jawOpeningMm]),
+      [[2,0],[2,6],[2,1]]);
+  } finally {b.close();}
+});
+
 test('a small sideways tremor cannot mask a return from a stop along the reach',async()=>{
   const {b,send}=await open();
   try {

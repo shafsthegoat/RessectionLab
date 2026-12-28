@@ -99,6 +99,12 @@ def _native_goal(goal):
     if not isinstance(parameters, dict):
         return goal
     added = {}
+    # G and held Space request a closed pair. Never promote the tray's
+    # remembered aperture on an ordinary unpowered keyboard move.
+    closing = goal.get('kind') in ('grasp', 'apply') or (goal.get('kind') in ('move', 'steer') and goal.get('apply'))
+    if (closing and parameters.get('jawOpeningMm') == 0.
+            and 'jawMotionRevision' not in parameters and os.environ.get('RESECTIONLAB_NATIVE_JAW_MOTION') == '2'):
+        added['jawMotionRevision'] = 2.
     if goal.get('kind') in ('steer', 'move', 'withdraw') and not parameters.keys() & {'pressN', 'releasePush'}:
         added['releasePush'] = 1.
     if goal.get('kind') in ('release', 'letGo') and 'handBack' not in parameters:
@@ -667,7 +673,7 @@ class NativeEpisodeRunner:
         self._stop_seq = None
         self._paused = False                # the mailbox view: a pauseEpisode was posted and no resumeEpisode after it
         self._apply_only = set()            # stationary apply goals, distinct from powered movement
-        self._jaw_moves = set()             # explicit device moves, never the tray's remembered aperture
+        self._jaw_moves = {}                # input -> revision 2 target, None for a revision 1 move
         self._seqmap = {}                   # native sequence -> the stream's inputSeq
         self._entry_native, self._entry_python = [0], [0]   # ordered: input sequence applied once native seq applied
         self._pymail = collections.deque()  # commands the publisher thread serves: (seq, command, payload, arrived)
@@ -909,10 +915,13 @@ class NativeEpisodeRunner:
             self._track(native, seq, arrived if command['command'] == 'setGoal' else None)
             if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
                 self._apply_only.add(native)
-            if command['command'] == 'setGoal' and command['goal']['kind'] == 'move':
+            if command['command'] == 'setGoal':
                 parameters = command['goal'].get('parameters') or {}
-                if parameters.get('jawMotionRevision') == 1 and 'jawOpeningMm' in parameters:
-                    self._jaw_moves.add(native)
+                if 'jawOpeningMm' in parameters:
+                    if parameters.get('jawMotionRevision') == 2:
+                        self._jaw_moves[native] = parameters['jawOpeningMm']
+                    elif parameters.get('jawMotionRevision') == 1 and command['goal']['kind'] == 'move':
+                        self._jaw_moves[native] = None
             if command['command'] == 'cancelGoal' and not command.get('internal'):
                 self._pending_cancels[native] = (seq, command['slot'])
             if command['command'] in ('pause', 'resume'):
@@ -1727,6 +1736,13 @@ class _Publication:
                 row['irrigatedMm3'] = float(outcome.get('irrigatedMm3') or 0.)
                 row['liquidChanged'] = True
             hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
+            # Direct native outcomes have no mailbox metadata. A tray value
+            # on such a frame is not evidence of a commanded finger move.
+            jaw_move = native in owner._seqmap and native in owner._jaw_moves
+            target = owner._jaw_moves[native] if jaw_move else None
+            if target is not None and revision is not None and hand.get('jawOpeningMm') is not None:
+                opening = hand['jawOpeningMm']
+                row.update(jawTargetMm=target, jawOpeningMm=opening, jawTargetReached=abs(opening - target) < 1.e-9)
             if (revision is not None and status in ('accepted', 'partial') and
                     hand.get('feedMmPerSecond', 0.) > 0. and outcome.get('effect') in (None, 'rotaryCutter')):
                 # The rotary solve can advance without crossing a sample centre on this tick.
@@ -1776,11 +1792,11 @@ class _Publication:
                 row['noEffectReason'] = code
             # A stationary tip still changes the tool if a commanded aperture actually moves.
             short = row['movedMm'] < self.DRAWN_TRAVEL_MM
-            if outcome['operation'] == 'move' and previous and revision is not None and (short or native in owner._jaw_moves):
+            if outcome['operation'] == 'move' and previous and revision is not None and (short or jaw_move):
                 before = next((h for h in previous['hands'] if h['slot'] == hand['slot']), None)
                 if before and before['instrument'] == hand['instrument']:
                     changed = (status in ('accepted', 'partial') and before.get('jawOpeningMm') is not None
-                               and hand.get('jawOpeningMm') is not None and native in owner._jaw_moves
+                               and hand.get('jawOpeningMm') is not None and jaw_move
                                and before['jawOpeningMm'] != hand['jawOpeningMm'])
                     if changed:
                         row['toolStateChanged'] = True
@@ -1851,7 +1867,7 @@ class _Publication:
                     if native in owner._seqmap:
                         del owner._seqmap[native]
                         owner._apply_only.discard(native)
-                        owner._jaw_moves.discard(native)
+                        owner._jaw_moves.pop(native, None)
                         owner._arrivals.pop(native, None)
 
     # -- fields -----------------------------------------------------------------------------------------------------

@@ -247,7 +247,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       vacuum===undefined ? apply && keys ? {...tray,...keys.closing} : tray : {...tray,aspiration:vacuum},liveLoopQuantumSeconds,s.slot).parameters ?? {};
     // An explicit aperture is a new finger command, unlike the tray's remembered value.
     if (!apply && s.stream?.jaw != null) {
-      parameters = {...parameters, jawOpeningMm:s.stream.jaw, jawMotionRevision:1};
+      parameters = {...parameters, jawOpeningMm:s.stream.jaw, jawMotionRevision:s.stream.take.jawMotionRevision ?? 1};
     }
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
     const here = accepted(s), onLine = !c.sandbox.native && !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&

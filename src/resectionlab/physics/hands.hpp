@@ -95,6 +95,7 @@ struct GoalSpec {
 
     bool stroke() const { return stroke_kind(kind) && hasPose; }
     bool steering() const;    // carries speed and angular caps
+    bool finger_target() const;
     void save(Writer& w) const;
     void load(Reader& r);
 };
@@ -126,7 +127,7 @@ struct Goal {
     Goal(GoalSpec s, double rate, std::int64_t seq);
     void finish(GoalStatus s, const std::string& why = std::string()) { status = s; reason = why; }
     bool yields() const;
-    std::optional<Control> control(const Hand& hand, double rate);
+    std::optional<Control> control(const Hand& hand, double rate, const ToolShape& shape);
     void save(Writer& w) const;
     void load(Reader& r);
 };

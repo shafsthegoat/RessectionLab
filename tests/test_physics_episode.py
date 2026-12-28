@@ -1852,13 +1852,41 @@ def test_credit_retry_timing_row_names_the_wall_it_sends():
     assert pub.timings[-1]['unitBytes'] > 0
 
 
-def test_stationary_jaw_effect_reports_actual_opening_including_under_load():
+def test_opt_in_keyboard_jaws_use_the_same_revision_as_an_explicit_finger(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_JAW_MOTION', '2')
+    for fields in [dict(kind='move', apply=True), dict(kind='steer', apply=True), dict(kind='grasp'), dict(kind='apply')]:
+        goal = {**fields, 'parameters': {'jawOpeningMm': 0.}}
+        assert _native_goal(goal)['parameters']['jawMotionRevision'] == 2
+        assert 'jawMotionRevision' not in goal['parameters']
+        goal['parameters']['jawMotionRevision'] = 1
+        assert _native_goal(goal)['parameters']['jawMotionRevision'] == 1
+    assert 'jawMotionRevision' not in _native_goal(dict(kind='move'))['parameters']
+    assert 'jawMotionRevision' not in _native_goal(dict(kind='move', parameters={'jawOpeningMm': 0.}))['parameters']
+
+
+def test_untracked_native_outcome_does_not_read_or_report_a_mailbox_jaw_target():
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='direct', _measure_latency=False, _lock=threading.Lock(),
+                                _pending_cancels={}, _seqmap={})
+    pub.sampled, pub.goal_ends, pub.emit = set(), [], (events := []).append
+    hand = dict(slot='right', instrument='tumor_forceps', position=[1., 2., 3.], quaternion=Q, jawOpeningMm=1.)
+    outcome = dict(slot='right', operation='move', status='accepted', inputSeq=2, reasonCode=None, movedMm=0.)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+    pub._report(frame, {'hands': [dict(hand, jawOpeningMm=2.)]})
+    effect = events[-1]['effects'][0]
+    assert effect['inputSeq'] == 2 and effect['noEffectReason'] == 'NO_POSE_CHANGE'
+    assert 'jawTargetMm' not in effect and 'toolStateChanged' not in effect
+
+
+@pytest.mark.parametrize('jaw_revision', [1, 2])
+def test_stationary_jaw_effect_reports_actual_opening_including_under_load(jaw_revision):
     pub = _Publication.__new__(_Publication)
     owner = pub.owner = NativeEpisodeRunner('jaw')
     owner._measure_latency = True
     owner._runner = SimpleNamespace(post=lambda _: 2)
     owner._post_native(7, [dict(command='setGoal', goal=dict(kind='move', parameters=dict(
-        jawMotionRevision=1, jawOpeningMm=1.5)))], None)
+        jawMotionRevision=jaw_revision, jawOpeningMm=6. if jaw_revision == 2 else 1.5)))], None)
     pub.sampled, pub.goal_ends = set(), []
     events = []
     pub.emit = events.append
@@ -1873,6 +1901,11 @@ def test_stationary_jaw_effect_reports_actual_opening_including_under_load():
 
     changed = report(dict(hand, jawOpeningMm=2.))
     assert changed['toolStateChanged'] and changed['acceptedHand']['jawOpeningMm'] == 1.5
+    if jaw_revision == 2:
+        assert changed['jawTargetMm'] == 6. and changed['jawOpeningMm'] == 1.5
+        assert changed['jawTargetReached'] is False
+    else:
+        assert 'jawTargetMm' not in changed
     assert 'noEffectReason' not in changed and not changed.get('rotated') and changed['movedMm'] == 0.
     assert report(hand)['noEffectReason'] == 'CONTACT_NO_TRAVEL'
     assert 'toolStateChanged' not in report(dict(hand, instrument='other'))
