@@ -5,7 +5,8 @@ import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
 import {latestNavigation,latestOperatorReading,observedSeconds,observedSlots,scenarioReadout} from '../operative-scenarios';
-import {CUT_TISSUE_APPEARANCE_NOTE} from './cavityWallFinish';
+import {CUT_TISSUE_APPEARANCE_NOTE,UNASSISTED_TISSUE_NOTE} from './cavityWallFinish';
+import {keepAssistedChoices,unassistedReadings,unassistedSettings,useUnassisted} from '../field-display.ts';
 import {sourceTipProximity,tipProximity,type ProximityLayer} from './tipProximity';
 import {analyticShift,sampleRatios,TaperInterpolator,shiftAt} from './brainShiftField';
 import {membraneTransport} from './membraneTransport';
@@ -138,12 +139,16 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const generatedSignalName = props.generatedSignalLabel ?? "generated image signal";
   const signalName = props.segmentationOnly ? 'segmentation only' : props.generatedSignal ? generatedSignalName : (props.sourceLabel ?? "MRI");
   const [localSettings,setLocalSettings] = useState<ViewerWorkspaceSettings>({});
-  const settings=props.workspaceSettings ?? localSettings;
+  // The Sandbox's unassisted display (field-display.ts): nothing drawn or printed here may come from a tissue label.
+  const unassisted=useUnassisted();
+  const storedSettings=props.workspaceSettings ?? localSettings,latestStored=useRef(storedSettings);latestStored.current=storedSettings;
+  const settings=useMemo(()=>unassisted?unassistedSettings(storedSettings,caseData?.compartments??[]):storedSettings,[unassisted,storedSettings,caseData?.compartments]);
+  const selectedStructure=unassisted?null:props.selectedStructure;
   const [overlapInspection,setOverlapInspection]=useState(false);
   const overlapLesion=mixedVesselLesion(caseData,settings);
   const overlapAvailable=overlapLesion&&visibleLayers[overlapLesion.name]&&
     (settings.layerOpacity?.[overlapLesion.name]??1)>0&&(settings.layerOpacity?.[overlapLesion.name]??1)<1;
-  const inspectLesionOverlap=!!overlapAvailable&&overlapInspection;
+  const inspectLesionOverlap=!!overlapAvailable&&overlapInspection&&!unassisted;
   useEffect(()=>setOverlapInspection(false),[caseData?.displayIdentity,overlapAvailable]);
   const ctaCutaway=Boolean(caseData?.displayIdentity&&isCtAngiography(signalName)&&
     settings.presentation!=='scan'&&!settings.operativeView&&settings.clipping?.enabled&&
@@ -153,6 +158,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const latestSettings=useRef(settings);latestSettings.current=settings;
   const changeSettings=(next:ViewerWorkspaceSettings)=>{
     latestSettings.current=next;
+    if(unassisted)next=keepAssistedChoices(next,latestStored.current);
     if(latestProps.current.onWorkspaceSettingsChange)latestProps.current.onWorkspaceSettingsChange(next);
     else setLocalSettings(next);
   };
@@ -234,7 +240,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const [fieldExpanded,setFieldExpanded]=useState(false);
   const [auditScene,setAuditScene]=useState<string|null>(null);
   const auditContext=surgicalView?JSON.stringify([caseData?.caseHash,surgicalView.scene.sceneId,displayedSurgical?.practiceHud?.episodeId]):null;
-  const auditRequested=auditScene!==null&&auditContext===auditScene;
+  const auditRequested=!unassisted&&auditScene!==null&&auditContext===auditScene;
   const hostOrPractice=!!(surgicalView?.operativeExposureV1||displayedSurgical?.practiceHud);
   const showEngineSection=!!(props.engineInspection&&surgicalView&&!displayedSurgical?.preview&&committedSurgical&&
     (!hostOrPractice||auditRequested&&!fieldExpanded));
@@ -603,7 +609,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       ?{axis,min:depthSlabBox.min[axis],max:depthSlabBox.max[axis],prior:priorSlabCut}:undefined);
   },[ready,graphicsGeneration,caseData,depthSlabBox,activePlane,slabContextActive,priorSlabCut]);
   useEffect(()=>{engine.current?.restoreCamera(settings.camera);},[ready,graphicsGeneration,caseData,settings.camera]);
-  useEffect(()=>{engine.current?.setSelectedStructure(props.selectedStructure??null);},[ready,graphicsGeneration,caseData,props.selectedStructure]);
+  useEffect(()=>{engine.current?.setSelectedStructure(selectedStructure??null);},[ready,graphicsGeneration,caseData,selectedStructure]);
   useEffect(()=>{engine.current?.setVesselTrace(props.vesselTrace??null);},[ready,graphicsGeneration,caseData,props.vesselTrace]);
   useEffect(()=>{
     const request=props.structureFocusRequest??0;
@@ -639,7 +645,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     const renderer=engine.current,requested=props.surgicalInteraction??null;if(!renderer||!caseData)return;
     const matching=sourceSurfaces?.caseHash===sourceCaseHash?sourceSurfaces:null;
     const sourceOnly=!!sourceCaseHash&&!!requested?.practiceHud&&!requested.preview&&!requested.readOnly&&
-      !requested.view?.planarBladeManeuver&&!props.engineInspection&&!props.selectedStructure&&!slabContextActive&&!inspectLesionOverlap;
+      !requested.view?.planarBladeManeuver&&!props.engineInspection&&!selectedStructure&&!slabContextActive&&!inspectLesionOverlap;
     const refusal=renderer.setSourceSurfaces(matching?.status==='available'?matching.asset:null);
     setSourceRefusal(refusal);
     if(!requested?.view){setCommittedSurgical({identity:rendererIdentity,volume:caseData,interaction:null});setModelDisplayPending(false);setModelDisplayError(null);}
@@ -668,14 +674,14 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     };
     install(requested);
     return requested?.bindMotion?.(requested,install);
-  },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,props.selectedStructure,
+  },[ready,graphicsGeneration,caseData,props.surgicalInteraction,props.engineInspection,selectedStructure,
     settings.operativeView,sourceSurfaces,sourceCaseHash,slabContextActive,inspectLesionOverlap]);
   const sourceLoading=!!sourceCaseHash&&(sourceSurfaces?.caseHash!==sourceCaseHash||sourceSurfaces.status==='loading');
   const sourceMissing=!!sourceCaseHash&&!sourceLoading&&(sourceSurfaces?.status==='unavailable'||!!sourceRefusal);
   const sourceNote=!sourceMissing&&sourceSurfaces?.status==='available'?
     `Source surfaces${sourceSurfaces.asset.vessels?' · UNKNOWN-kind vessels violet':''}${sourceSurfaces.asset.surfaces.has('arachnoid')?' · assumed arachnoid over sulci':''}`:null;
   const cutAppearanceNote=sourceSurfaces?.status==='available'&&!sourceRefusal&&settings.operativeView==='surgeon'&&
-    !!surgicalView?.removed.length?CUT_TISSUE_APPEARANCE_NOTE:undefined;
+    !!surgicalView?.removed.length?unassisted?UNASSISTED_TISSUE_NOTE:CUT_TISSUE_APPEARANCE_NOTE:undefined;
   useEffect(()=>{engine.current?.setNavigationMode(navigationMode);},[ready,graphicsGeneration,caseData,navigationMode]);
   useEffect(()=>{engine.current?.setSurfaceSmoothing(smoothSurfaces);},[ready,graphicsGeneration,caseData,smoothSurfaces]);
   useEffect(()=>{engine.current?.setVolumeRendering(settings.volumeRendering,signalName);},[ready,graphicsGeneration,caseData,settings.volumeRendering,signalName]);
@@ -1010,7 +1016,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     displayedInspection?.caseHash === caseData.caseHash ? displayedInspection : null;
   const membrane=surgicalView&&!displayedSurgical?.preview?membraneTransport(surgicalView):null;
   const fieldAmounts=useMemo(()=>teachingAudit&&surgicalView?surgicalFieldAmounts(surgicalView):null,[surgicalView,teachingAudit]);
-  const auditControl=!fieldPresentation&&surgicalView?<label>
+  const auditControl=!unassisted&&!fieldPresentation&&surgicalView?<label>
     <input type="checkbox" checked={teachingAudit} onChange={e=>setAuditScene(e.target.checked?auditContext:null)}/>
     Teaching audit · show simulated truth
   </label>:null;
@@ -1034,9 +1040,9 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     geometrySource.shape,geometrySource.affine,{removed:new Set(surgicalView.removed),toSource:shiftField??undefined}):null,
     [surgicalView,proximityLayers,geometrySource,displayedSurgical?.selectedSlot,shiftField,sourceAsset,teachingAudit]);
   const scenarioLines=useMemo(()=>{
-    const lines=scenarioReadout(surgicalView,proximity,teachingAudit);
+    const all=scenarioReadout(surgicalView,proximity,teachingAudit),lines=unassisted?unassistedReadings(all,latestNavigation(surgicalView)?.reading):all;
     return displayedSurgical?.preview?lines.filter(line=>line.tone!=='suction'):lines;
-  },[surgicalView,proximity,teachingAudit,displayedSurgical?.preview]);
+  },[surgicalView,proximity,teachingAudit,displayedSurgical?.preview,unassisted]);
   const latestReading=fieldPresentation?latestOperatorReading(surgicalView):null;
   const filmReadingKey=latestReading?.kind==='navigation'?'nav':latestReading?.kind==='surface-fluid-inspection'?'local-field':latestReading?.category==='mapping'?'map':null;
   const filmReading=scenarioLines.find(line=>line.key===filmReadingKey);
@@ -1054,7 +1060,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   },[navigationKey]);
   const operativeMeasurements=surgicalView&&<>
             {auditControl}
-            {!teachingAudit&&<span>Residual volume and patient functional response UNKNOWN</span>}
+            {!teachingAudit&&!unassisted&&<span>Residual volume and patient functional response UNKNOWN</span>}
             {teachingAudit&&fieldAmounts&&<>
             {!showEngineSection&&membrane&&<span>{membrane}</span>}
             <span>Owned target removed {Number(surgicalView.metrics.targetRemovedMm3).toFixed(1)} mm³ · Whole target remaining {surgicalView.originalTargetResidualMm3==null?'unknown':`${surgicalView.originalTargetResidualMm3.toFixed(1)} mm³`}</span>
@@ -1087,8 +1093,9 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       data-teaching-audit={surgicalView?teachingAudit:undefined}
       data-source-display-identity={caseData?.displayIdentity}
       data-source-modality={props.sourceLabel}
-      data-selected-structure={props.selectedStructure??''}
-      data-visible-layer-ids={JSON.stringify(Object.keys(visibleLayers).filter(id=>visibleLayers[id]))}
+      data-field-display={unassisted?'unassisted':'assisted'}
+      data-selected-structure={selectedStructure??''}
+      data-visible-layer-ids={unassisted?undefined:JSON.stringify(Object.keys(visibleLayers).filter(id=>visibleLayers[id]))}
       data-approach-view-mode={approachViewMode??''}
       data-approach-routes={JSON.stringify(routes)}
       data-source-preview={props.sourcePreview||undefined}
@@ -1119,7 +1126,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               {settings.operativeView==='surgeon' ? 'Operative field' : signalName}
             </span>
           </div>
-          {(['layout', 'appearance', 'clip'] as const).map(id => {
+          {(['layout', 'appearance', 'clip'] as const).filter(id=>!unassisted||id==='layout').map(id => {
             const Icon = {layout: Columns2, appearance: SlidersHorizontal, clip: ScanLine}[id];
             const label = id[0].toUpperCase() + id.slice(1);
             return (
@@ -1140,9 +1147,9 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             disabled={!exportBusy&&(props.sourcePreview||!ready||!!error||remaining>0||modelDisplayPending)}>
             <Download size={16}/><span className="rl-viewer-tool-label">PNG</span>
           </button>}
-          <span className="viewer-tool-divider"/>
+          {!unassisted&&<><span className="viewer-tool-divider"/>
           <button aria-label="Show structures only" title="Structures" aria-pressed={!scanVolume.enabled} onClick={()=>changeSettings({...settings,volumeRendering:{...settings.volumeRendering,enabled:false}})}><Layers3 size={16}/><span className="rl-viewer-tool-label">Structures</span></button>
-          <button aria-label="Show scan volume with structures" title="Volume" aria-pressed={scanVolume.enabled} disabled={props.segmentationOnly||passiveRequested} onClick={()=>changeSettings({...settings,volumeRendering:{...settings.volumeRendering,enabled:true}})}><Box size={16}/><span className="rl-viewer-tool-label">Volume</span></button>
+          <button aria-label="Show scan volume with structures" title="Volume" aria-pressed={scanVolume.enabled} disabled={props.segmentationOnly||passiveRequested} onClick={()=>changeSettings({...settings,volumeRendering:{...settings.volumeRendering,enabled:true}})}><Box size={16}/><span className="rl-viewer-tool-label">Volume</span></button></>}
           <button aria-label="View information and navigation" title="View information and navigation" aria-expanded={controlPanel==='info'} aria-controls={controlsId} onClick={event=>toggleControls('info',event.currentTarget)}><Ellipsis size={17}/></button>
         </div>
         <div ref={controlPanelElement} id={controlsId} className="rl-control-popover" role="region" aria-label={`${controlPanel??'view'} controls`} hidden={!controlPanel}>
@@ -1167,7 +1174,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               {approachViewMode&&<button onClick={restoreApproachView}>Restore view</button>}
             </div>}
           </div>
-          {controlPanel==='appearance'&&<>
+          {!unassisted&&controlPanel==='appearance'&&<>
             <label><input type="checkbox" aria-label="Scan volume" checked={scanVolume.enabled} disabled={props.segmentationOnly||passiveRequested} onChange={e=>changeSettings({...settings,volumeRendering:{...settings.volumeRendering,enabled:e.target.checked}})}/>Scan volume</label>
             {caseData?.displayIdentity&&settings.presentation==='scan'&&!settings.operativeView&&volumeDisplayed&&isCtModality(signalName)&&
               caseData.compartments.some(layer=>layer.kind==='bone'||layer.kind==='skull')&&
@@ -1230,7 +1237,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             <details aria-label="Anatomy display quality"><summary>Anatomy quality</summary><p>Source slices and masks remain the basis for review. Anatomical accuracy is unmeasured.</p>{caseData.compartments.map(layer=>{const d=surfaceReports[layer.name]?.diagnostics??layer.surfaceDiagnostics;return <div key={layer.name}><strong>{layer.name}</strong>{layer.qa?.issues.map(issue=><p key={issue}>{issue}</p>)}{d?.policy==='engine-shared-implicit-v1'&&<p>Shared material interfaces · maximum display displacement {d.maxDisplacementMm.toFixed(3)} mm{d.displacementLimitMm!=null&&<> of {d.displacementLimitMm.toFixed(3)} mm allowed</>}.</p>}{d&&<p>{d.fallbackReason?d.fallbackReason:d.restoredComponents?`${d.restoredComponents} components use their original surface after geometry checks.`:'Surface geometry checks passed.'}{d.backedOffVertices?` Smoothing reduced locally at ${d.backedOffVertices.toLocaleString()} vertices.`:''}{d.volumeRestoredComponents?` Lesion volume checks restored ${d.volumeRestoredComponents} source components.`:''}</p>}{surfaceReports[layer.name]?.empty&&<p>Empty segmentation: anatomy is unavailable.</p>}</div>})}</details>
             <TransferEditor value={settings.volumeRendering??{}} onChange={volumeRendering=>changeSettings({...settings,volumeRendering})}/>
           </>}
-          {controlPanel==='clip'&&<>
+          {!unassisted&&controlPanel==='clip'&&<>
             <button className="rl-section-action" aria-label={sourceSectionActive?'Exit section':'Section at cursor'} aria-pressed={sourceSectionActive} disabled={!sourceSectionAllowed} onClick={toggleSourceSection}><ScanLine size={16}/>{sourceSectionActive?'Exit section':'Section at cursor'}</button>
             <p className="rl-section-help">{props.segmentationOnly?'Segmentation only · no acquired image to section.':!sourceSectionAllowed?'Exit the operative view to inspect a source image section.':sourceSectionActive?`${props.generatedSignal?generatedSignalName.charAt(0).toUpperCase()+generatedSignalName.slice(1):`Source ${signalName}`} · ${TITLES[activePlane]} section follows the linked cursor. Exit restores the previous cut.`:'Show the source image across the cut, at the linked cursor. Choose its plane below.'}</p>
             {depthSlabActive?<>
@@ -1262,7 +1269,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           </section>
         </div>
         {props.registeredFusion&&!fusionError&&<div className="rl-fusion-readout" role="status">Fused source images · {signalName} + {props.registeredFusion.label}<span>{props.registeredFusion.registration.status==='source-provided'?'Source-provided registration':'Reviewed alignment'} · {Math.round((settings.fusion?.opacity??.5)*100)}% blend</span></div>}
-        {diagnosticLayer && <div className="rl-viewer-prior-readout" role="status" aria-live="polite">
+        {!unassisted && diagnosticLayer && <div className="rl-viewer-prior-readout" role="status" aria-live="polite">
           <span><strong>Model diagnostic · unreviewed</strong> · prepared T1c grid</span>
           <span className="rl-viewer-prior-value">{!diagnosticVisible ? "Overlay hidden" :
             diagnosticSample === "candidate_positive" ? "Cursor: model-positive candidate" :
@@ -1270,7 +1277,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             "Cursor: unknown — no output coverage"}</span>
           <span className="rl-viewer-prior-note">Inferior support is omitted; training overlap is unknown. Hatching marks unknown coverage. Display only; not planning or clinical evidence.</span>
         </div>}
-        {displayedPrior && priorSample && (
+        {!unassisted && displayedPrior && priorSample && (
           <div
             className="rl-viewer-prior-readout"
             role="status"
@@ -1324,7 +1331,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           aria-label={props.surgicalInteraction?.mode==='draw'?'3-D source anatomy. Drag on anatomy to draw a proposed instrument stroke.':`3-D source anatomy. Drag to ${navigationMode==='pan'?'pan':'rotate'}, scroll to zoom.${operatorField?settings.microscope?.inspectionCutaway?' Double-click the section to inspect a material.':' The registered pointer places the linked MRI cursor.':' Double-click to set linked cursor.'}`}
         >
           {fieldPresentation&&surgicalView&&<div className="field-presentation-readout" role="status">
-            <b>{surgicalView.operativeExposureV1?operativeAnatomyTitle(geometrySource?.compartments??[]):'Operative field'}</b>
+            <b>{!unassisted&&surgicalView.operativeExposureV1?operativeAnatomyTitle(geometrySource?.compartments??[]):'Operative field'}</b>
             <span>{displayedSurgical?.preview?'Preview':preparingNotice?'Preparing accepted state':settings.microscope?.inspectionTransparency||settings.microscope?.inspectionCutaway?'Inspection only · anatomy exposed by view':settings.operativeView==='surgeon'?'Opaque microscope':Object.values(settings.layerOpacity??{}).some(o=>o<1)?'Inspection only · transparent anatomy':'External scalp overview'}</span>
             <span>{Object.values(observedSlots(surgicalView)).filter(s=>s.inserted).map(s=>s.instrument.replaceAll('_',' ')).join(' · ')}</span>
             {filmReading&&<span className="field-observation">{filmReading.text}</span>}
@@ -1335,7 +1342,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
             {acquiredBrainSection?<span>Gray end faces mark the source volume boundary</span>:
               sourceVolumeBoundary&&<span>Gray vessel ends mark the source volume boundary</span>}
           </div>}
-          {surgicalView&&!fieldPresentation&&<OperativeLegend scene={surgicalView.scene} layers={caseData.compartments} settings={settings} cursor={currentCursor} collapsible={settings.operativeView==='surgeon'}
+          {!unassisted&&surgicalView&&!fieldPresentation&&<OperativeLegend scene={surgicalView.scene} layers={caseData.compartments} settings={settings} cursor={currentCursor} collapsible={settings.operativeView==='surgeon'}
             visible={visibleLayers} picked={pickedLayer?.sceneId===surgicalView.scene.sceneId?pickedLayer.name:null}
             onPick={inspectRegion} onSmooth={setSmoothSurfaces} sourceVolumeBoundary={sourceVolumeBoundary||acquiredBrainSection||undefined}
             unknownVesselColor={sourceSurfaces?.status==='available'&&sourceSurfaces.asset.vessels&&!sourceRefusal?SOURCE_VESSEL_COLORS.unknown:undefined}/>}
@@ -1346,7 +1353,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
           {!fieldPresentation&&settings.operativeView==='surgeon'&&settings.microscope?.inspectionCutaway&&geometrySource&&geometry&&
             surgicalView?.operativeExposureV1&&!displayedSurgical?.preview&&
             <OperativeDepthSection source={geometrySource} inverse={geometry.inverse} microscope={settings.microscope} stateId={surgicalView.stateId}/>}
-          {displayedSurgical?.practiceHud&&surgicalView&&<PracticeHud interaction={displayedSurgical} view={surgicalView} membrane={membrane} scenarios={scenarioLines} audit={teachingAudit} auditControl={auditControl}/>}
+          {displayedSurgical?.practiceHud&&surgicalView&&<PracticeHud interaction={displayedSurgical} view={surgicalView} membrane={membrane} scenarios={scenarioLines} audit={teachingAudit} unassisted={unassisted} auditControl={auditControl}/>}
           {!fieldPresentation&&!displayedSurgical?.practiceHud&&settings.operativeView==='surgeon'&&surgicalView&&(showEngineSection?
             <details className="engine-frame-metrics" data-operative-readout-state={surgicalView.stateId}>
               <summary>{teachingAudit&&membrane?membrane:'Operative field'} · {displayedClock}</summary>
@@ -1367,7 +1374,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               </span>}
             {exportStatus&&<span className="rl-viewer-preparing" role="status" aria-label="3D PNG export status">{exportStatus}</span>}
             {settings.operativeView==='surgeon'&&<span title={cutAppearanceNote}>{settings.microscope?.tissueStyle==='labels'?'Operative field · source labels':
-              surgicalView?.nativeWorldV1&&geometrySource?.mri?.length&&!geometrySource.syntheticLesionSignal?'Illustrative material · MRI shading where registered':'Operative field · illustrative material'}</span>}
+              surgicalView?.nativeWorldV1&&geometrySource?.mri?.length&&!geometrySource.syntheticLesionSignal?unassisted?'Illustrative material · coloured from the scan':'Illustrative material · MRI shading where registered':'Operative field · illustrative material'}</span>}
             {(rehearsalMode||passiveMode||modeled)&&<span className="rl-viewer-dot" />}
             {rehearsalMode
               ? `Research rehearsal · frame ${rehearsalState.frameIndex}/${rehearsalState.stepCount}`
@@ -1421,7 +1428,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 );
               })}
             {selectedApproach&&<span className="rl-viewer-route-key">Corridor + virtual axis · geometric planning only · no tissue removed</span>}
-            {tractDisplays.length>0&&<span className="rl-viewer-route-key">Supplied tract bundles · streamline display preview</span>}
+            {!unassisted&&tractDisplays.length>0&&<span className="rl-viewer-route-key">Supplied tract bundles · streamline display preview</span>}
             {!modeled && !passiveRequested && !rehearsalRequested && !inspected &&
               routes.some((route) => route.geometry?.failures?.length) && (
                 <span
@@ -1546,7 +1553,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         const goalPixel = publicGoal && view && Math.abs(publicGoal.rasMm[axis]-currentCursor[axis])<=1e-6 ? mprPixel(view,plane,publicGoal.rasMm) : null;
         const slab=(surgicalView?Math.max(...surgicalView.scene.resolutionMm):1)*.6;
         const marks=view?clipSurgicalMarkersToSlab(surgicalMarkers,axis as 0|1|2,currentCursor[axis],slab).map(m=>({color:m.color,radius:surgicalMarkerRadiusPx(m,pxPerMm),points:m.points.map(p=>mprPixel(view,plane,p))})):[];
-        const planning=displayedSurgical?.planningOverlay;
+        const planning=unassisted?undefined:displayedSurgical?.planningOverlay;
         const planningSegments=planning&&view?planningSliceSegments(planning,axis as 0|1|2,currentCursor[axis],slab).map(segment=>({...segment,pixels:segment.points.map(p=>mprPixel(view,plane,p))})):[];
         const planningRegions=planning&&!planning.recorded&&view?([['Target region',planning.constraints.target,'#ff91ae'],['Entry region',planning.constraints.entry,'#70e0ff']] as const).flatMap(([name,region,color])=>{
           const radius=planningSphereSliceRadius(region.centerMm,region.radiusMm,axis as 0|1|2,currentCursor[axis]);
@@ -1554,11 +1561,11 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         }):[];
         const planningMemberships=planning&&view?planningSliceMemberships(planning,axis as 0|1|2,currentCursor[axis],slab).map(mark=>({...mark,pixel:mprPixel(view,plane,mark.positionMm)})):[];
         const planningLimits=planning&&view?planning.limitingStructures.filter(s=>Math.abs(s.positionMm[axis]-currentCursor[axis])<=slab).map(s=>({...s,pixel:mprPixel(view,plane,s.positionMm)})):[];
-        const tractPaths=showSliceTracts&&view?tractDisplays.filter(({tract})=>visibleLayers[tract.id]!==false).map(({tract,color,index})=>{
-          const selected=props.selectedStructure===tract.id;
+        const tractPaths=showSliceTracts&&view&&!unassisted?tractDisplays.filter(({tract})=>visibleLayers[tract.id]!==false).map(({tract,color,index})=>{
+          const selected=selectedStructure===tract.id;
           const opacity=settings.layerOpacity?.[tract.id]??.66;
           const segments=index.segments(axis as 0|1|2,currentCursor[axis],.65,1600);
-          const dimmed=Boolean(props.selectedStructure&&tractDisplays.some(t=>t.tract.id===props.selectedStructure));
+          const dimmed=Boolean(selectedStructure&&tractDisplays.some(t=>t.tract.id===selectedStructure));
           return {id:tract.id,label:tract.label,color:settings.layerColor?.[tract.id]??color,selected,opacity:Math.min(1,opacity)*(dimmed&&!selected ? .4 : 1),path:segments.map(points=>points.map((point,i)=>`${i?'L':'M'}${mprPixel(view,plane,point).map(n=>n.toFixed(1)).join(',')}`).join('')).join('')};
         }):[];
         return (
@@ -1642,7 +1649,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 </span>
                 <span className="rl-viewer-slice-note">
                   {props.segmentationOnly ? 'SEGMENTATION ONLY · NO ACQUIRED IMAGE' : props.generatedSignal ? generatedSignalName.toUpperCase() : `SOURCE ${signalName.toUpperCase()}`}
-                  {surgicalView ? (displayedSurgical?.preview?" · MODELED PREVIEW":" · MODELED EFFECT OVERLAY") : rehearsalMode ? " · RESEARCH EFFECT OVERLAY" : inspected
+                  {surgicalView ? (displayedSurgical?.preview?" · MODELED PREVIEW":unassisted?"":" · MODELED EFFECT OVERLAY") : rehearsalMode ? " · RESEARCH EFFECT OVERLAY" : inspected
                     ? " · UNEXECUTED TOOL PREVIEW"
                     : proposalReviewLabel
                     ? " · ESTIMATE"

@@ -247,3 +247,4 @@
 .sandbox-world-switch button{flex:1 1 0;font-size:12px;line-height:1.2;padding:5px 6px}
 .sandbox-world-name{align-self:center;color:#9aa6ad;font-size:12px}
 .sandbox-start{margin:0}
+.surgical-panel .field-display-choice{border:0;padding:0;margin:0 0 8px;display:flex;flex-wrap:wrap;gap:4px 14px}.surgical-panel .field-display-choice legend{float:left;width:100%;padding:0}.surgical-panel .field-display-choice label{display:inline-flex;align-items:center;gap:6px}.surgical-panel .field-display-choice .surgical-note{flex-basis:100%;margin:0}

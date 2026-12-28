@@ -1,0 +1,161 @@
+// Both hands' keys, pointer and goals through the production hook and steering over a fake episode bridge: what a refused
+// motion may still do, what Escape and a second G do to a stroke under way, and that one hand's keys and tool change leave
+// the other's alone. Read from the commands the engine's mailbox received.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {bench,nudge} from './hand-bench.mjs';
+
+const energised=said=>said.length>0&&/\+apply|^activate/.test(said.at(-1));
+const twoCusas=()=>bench({left:'cusa',right:'cusa',traySeed:{}});
+
+for(const power of ['Space','Enter'])test(`a motion refused for "Simulation behind" is not asked again, powered, by ${power} pressed with its key still down`,async()=>{
+  const b=await twoCusas();
+  try{
+    await b.settle();b.down('KeyW');b.tick();b.pose();await b.settle();
+    assert.deepEqual(b.said('right'),['steer+moving']);
+    await b.refuse('right');
+    assert.deepEqual(b.said('right'),['steer+moving','cancel'],'the refused hand is put down');
+    assert.match(b.c().sandbox.handNote('right')?.text??'',/Simulation behind\. Motion not started\. Release and retry\./);
+    const from=b.posted.length;
+    b.down(power);b.tick();b.pose();await b.settle();
+    assert.ok(b.goals('right').slice(-1)[0].stroke!=='feed','the refused feed is not started');
+    b.up('KeyW');b.tick();b.up(power);await b.settle();
+    assert.equal(energised(b.said('right',from)),false,b.said('right',from).join(' '));
+  }finally{b.close();}
+});
+
+test('control: a refusal that answers an older command than the hand\'s newest leaves the held keys alone',async()=>{
+  const b=await twoCusas();
+  try{
+    await b.settle();b.down('KeyW');b.tick();b.pose();await b.settle();
+    const older=b.posted.length;
+    b.down('ArrowUp');b.tick();b.pose();await b.settle();
+    const sent=b.said('right').length;assert.ok(sent>=2,'a newer goal went out');
+    await b.refuse('right','SIMULATION_BEHIND',older);
+    assert.equal(b.said('right').length,sent,'nothing is cancelled');
+    b.up('ArrowUp');b.up('KeyW');await b.settle();
+    assert.equal(b.said('right').at(-1),'cancel');
+  }finally{b.close();}
+});
+
+test('Escape stops a grasp whose closing stroke is still under way, and the jaws are told nothing by the next move',async()=>{
+  const b=await bench();
+  try{
+    await b.settle();b.down('KeyG');b.up('KeyG');await b.settle();
+    b.down('Escape');b.up('Escape');await b.settle();
+    assert.deepEqual(b.said('right'),['grasp','cancel']);
+    b.end('right','grasp','cancelled','accepted');b.pose();await b.settle();
+    const from=b.posted.length;await nudge(b);
+    assert.deepEqual([...new Set(b.jaws('right',from))],['kept']);
+  }finally{b.close();}
+});
+
+test('control: Escape after the grasp has ended sends no cancel of it',async()=>{
+  const b=await bench();
+  try{
+    await b.settle();b.down('KeyG');b.up('KeyG');await b.settle();b.pose({right:{grip:true,held:true}});b.end('right','grasp');b.pose();await b.settle();
+    b.down('Escape');b.up('Escape');await b.settle();
+    assert.deepEqual(b.said('right'),['grasp']);
+  }finally{b.close();}
+});
+
+test('G again before the engine has answered the first lets go; it does not start a second stroke further on',async()=>{
+  const b=await bench();
+  try{
+    await b.settle();b.down('KeyG');b.up('KeyG');await b.settle();b.pose({right:{position:[0,0,1.5]}});await b.settle();
+    b.down('KeyG');b.up('KeyG');await b.settle();
+    assert.deepEqual(b.said('right'),['grasp','release']);
+  }finally{b.close();}
+});
+
+test('control: G after a stroke that took nothing has ended takes again',async()=>{
+  const b=await bench();
+  try{
+    await b.settle();b.down('KeyG');b.up('KeyG');await b.settle();b.end('right','grasp');b.pose();await b.settle();
+    b.down('KeyG');b.up('KeyG');await b.settle();
+    assert.deepEqual(b.said('right'),['grasp','grasp']);
+  }finally{b.close();}
+});
+
+test('Space or Enter let go before the engine has answered leaves nothing energised',async()=>{
+  for(const power of ['Space','Enter']){
+    const b=await twoCusas();
+    try{
+      await b.settle();b.down(power);b.up(power);await b.settle();b.tick();await b.settle();
+      assert.equal(b.said('right').at(-1),'cancel',b.said('right').join(' '));
+      assert.equal(energised(b.said('right')),false);
+    }finally{b.close();}
+  }
+});
+
+test('both hands overlapping: translation, tilt, roll, G and both apply keys each stay with the hand that took them and end with their key',async()=>{
+  const b=await bench({left:'tumor_forceps',right:'cusa',traySeed:{}});
+  try{
+    b.select('right');await b.settle();
+    b.down('Space');b.down('KeyW');b.tick();b.pose();await b.settle();
+    b.select('left');b.down('ArrowUp');b.tick();b.pose();await b.settle();
+    b.down('ShiftLeft');b.down('ArrowLeft');b.tick();b.pose();b.up('ArrowLeft');b.up('ShiftLeft');b.down('KeyQ');b.tick();b.pose();await b.settle();
+    const right=b.said('right').length;
+    b.down('KeyG');b.up('KeyG');await b.settle();
+    assert.deepEqual(b.said('left').slice(-1),['grasp']);
+    assert.equal(b.said('right').length,right,'the other hand is not asked anything by these');
+    assert.ok(energised(b.said('right')),'and stays on while its keys are down');
+    const left=b.said('left').length;
+    b.up('KeyW');b.up('Space');await b.settle();
+    assert.equal(b.said('right').at(-1),'cancel');
+    assert.equal(b.said('left').length,left,'keys of the first hand end only its own input');
+    b.down('Enter');b.tick();b.pose();await b.settle();
+    b.up('ArrowUp');b.up('KeyQ');b.up('Enter');b.tick();await b.settle();
+    for(const hand of ['left','right'])assert.equal(energised(b.said(hand)),false,hand+': '+b.said(hand).join(' '));
+    const after=b.posted.length;b.tick();b.tick();await b.settle();
+    assert.equal(b.posted.length,after,'no key is left down');
+  }finally{b.close();}
+});
+
+test('a tool change of one hand leaves the other\'s Space and W running until their keys are let go',async()=>{
+  const b=await bench({left:'tumor_forceps',right:'cusa',traySeed:{}});
+  try{
+    b.select('right');await b.settle();b.down('Space');b.down('KeyW');b.tick();b.pose();await b.settle();
+    const right=b.said('right').join();
+    void b.c().sandbox.chooseTool('left','brain_retractor',7);await b.settle();b.tick();b.pose();await b.settle();
+    assert.equal(b.said('right').join(),right);
+    assert.ok(energised(b.said('right')));
+    b.up('KeyW');b.up('Space');await b.settle();
+    assert.equal(b.said('right').at(-1),'cancel');
+    // The exchange is ended here (its withdrawal refused), so that nothing of it waits on after the test.
+    b.end('left','withdraw','refused','refused-tool');b.pose();await b.settle();
+  }finally{b.close();}
+});
+
+test('the other hand taken while a drag is down: the drag stays with its hand, the keys go to the other, and both end',async()=>{
+  const b=await bench({left:'tumor_forceps',right:'cusa',traySeed:{}});
+  try{
+    b.select('right');await b.settle();
+    b.pointer('pointerdown',400,300);b.pointer('pointermove',420,300);b.tick();await b.settle();
+    assert.deepEqual(b.said('right'),['move']);
+    const from=b.posted.length;
+    b.select('left');b.down('ArrowUp');b.tick();b.pose({right:{position:[1,0,0]}});await b.settle();
+    assert.deepEqual(b.said('left',from),['steer+moving']);
+    b.pointer('pointermove',440,300);b.tick();await b.settle();
+    assert.ok(b.said('right').every(s=>s==='move'),'the drag still steers the first hand');
+    assert.deepEqual(b.said('left',from),['steer+moving']);
+    b.pointer('pointerup',440,300);b.up('ArrowUp');await b.settle();
+    b.end('right','move');b.pose();await b.settle();
+    for(const hand of ['left','right'])assert.equal(energised(b.said(hand)),false);
+    assert.equal(b.said('left').at(-1),'cancel');
+    const after=b.posted.length;b.tick();b.pointer('pointermove',460,300,{buttons:0});b.tick();await b.settle();
+    assert.equal(b.posted.length,after,'nothing follows the released pointer');
+  }finally{b.close();}
+});
+
+test('the 3D view\'s time is the status line\'s running clock, not the time of the last installed view',async()=>{
+  const b=await bench({episodeDisplay:{elapsedSeconds:0,hands:{}}});
+  try{
+    for(let i=0;i<120;i++)b.pose();
+    await new Promise(resolve=>setTimeout(resolve,270));b.pose();b.sync();
+    const running=b.c().sandbox.clockS;
+    assert.ok(running>2.9,'the clock runs: '+running);
+    assert.equal(b.c().interaction.view.episodeDisplay.elapsedSeconds,running);
+    assert.match(b.c().sandbox.status.clock,new RegExp('^'+running.toFixed(1)));
+  }finally{b.close();}
+});

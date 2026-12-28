@@ -41,12 +41,8 @@ unless a row says otherwise. Recordings, films, scores and reviews are on the ow
 Open defects found on December 27 that any film must disclose: on the prepared exposure `_dural_sheet`
 (`surgical_source_surfaces.py`) draws one continuous dural sheet whether or not the engine holds dura cells there, so
 a drawn flap can lie over tumour and stop nothing; a free piece beside other loose pieces is frozen by the collision
-pass's round budget; the first key press after a still is not answered; the clock in the 3D view shows the time of
-the last installed state, not the running time; the grasp key reaches 4 mm from the tip position of the panel's last
-update, not from where the tip stands (`LiveManipulation.tsx`); a soft piece released on bone sinks up to 0.8 mm into it
-(separation revision 3, unreviewed); after a release the first move can close the jaws again, because a hand the panel
-still believes is carrying is sent opening 0 with every move (`SandboxControls.tsx`). Independent review of the forceps, free-piece drawing, operator and
-film-tool work is pending.
+pass's round budget; a soft piece released on bone sinks up to 0.8 mm into it (separation revision 3, unreviewed).
+Independent review of the forceps, free-piece drawing, operator and film-tool work is pending.
 
 ## Foundation gates (goal of December 22, 2026)
 

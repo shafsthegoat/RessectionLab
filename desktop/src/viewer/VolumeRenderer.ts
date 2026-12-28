@@ -42,6 +42,8 @@ import type {EnginePartitionRequest,EngineSurfaceReference} from './engineImplic
 import {HOST_BRAIN_KINDS,HOST_HEAD_KINDS} from './hostSurfaceFairing';
 import {installCropSection,presentParkedTool} from './hostSceneDisplay';
 import {fillsView} from '../sandbox.ts';
+import {unassisted} from '../field-display.ts';
+import {LABEL_ONLY_KINDS} from './scanTissue.ts';
 import {SectionCap} from './sectionCap';
 import {modeledAnatomy,modeledCandidates} from './modeledAnatomy';
 import {maskCell} from './nativeMaskRows';
@@ -739,6 +741,7 @@ export class VolumeRenderer {
           uWindow: { value: new THREE.Vector2(...this.defaultWindow) },
           uOverlay: { value: this.opacity },
           uSliceContours: { value: 0 },
+          uSourceOnly: { value: unassisted()?1:0 },
           uLayerOpacities: { value: new Float32Array(MAX_ANATOMY_LAYERS).fill(.66) },
           uSelectedLayer: {value:-1},
           uClipEnabled: { value: 0 },
@@ -1060,7 +1063,7 @@ export class VolumeRenderer {
     const source=layer.appearanceSource;
     // Keep the case signal available on retained and cut voxel walls.
     const scanShading=!source&&layer.generatedFinish&&SCAN_SHADED_KINDS.has(displayKind)?this.operativeScanSignal():undefined;
-    if(scanShading)mesh.userData.corticalSignalEnabled=installCorticalSignal(mesh.material,scanShading,this.showCorticalSignal(mesh));
+    if(scanShading)mesh.userData.corticalSignalEnabled=installCorticalSignal(mesh.material,scanShading,this.showCorticalSignal(mesh),false,LABEL_ONLY_KINDS.has(displayKind));
     mesh.userData.vesselCortexSource=!!source&&isStructuralMrModality(source.modality);
     mesh.userData.cranialBoundary=this.cranialBoundary(layer,this.workspaceSettings,mesh.userData.vesselCortexSource);
     const nativeCortex=['gray-matter','cerebral-cortex','cerebellar-cortex'].includes(displayKind);
@@ -1795,7 +1798,7 @@ export class VolumeRenderer {
     // materials. Compare values so cloned or in-place edited settings work too.
     const signature = JSON.stringify([settings.layerOpacity, settings.layerColor,
       settings.clipping, settings.clipBox, settings.obliqueClip,
-      settings.fusion?.opacity, settings.volumeRendering,settings.skullMode,settings.sliceOverlay,settings.contextStyle,settings.presentation,settings.sourcedVesselContext,settings.operativeView,settings.microscope?.inspectionTransparency,settings.microscope?.inspectionCutaway,settings.microscope?.tissueStyle,settings.vesselShading,this.overlapLesion]);
+      settings.fusion?.opacity, settings.volumeRendering,settings.skullMode,settings.sliceOverlay,settings.contextStyle,settings.presentation,settings.sourcedVesselContext,settings.operativeView,settings.microscope?.inspectionTransparency,settings.microscope?.inspectionCutaway,settings.microscope?.tissueStyle,settings.vesselShading,this.overlapLesion,unassisted()]);
     if (signature === this.appearanceSignature) return;
     if(this.appearanceSignature!=null){this.beginInteraction();this.endInteraction();}
     this.appearanceSignature = signature;
@@ -1852,6 +1855,7 @@ export class VolumeRenderer {
     this.clipSurgicalFieldEffects();
     this.materials().forEach(shader=>{
       shader.uniforms.uSliceContours.value=settings.sliceOverlay==='contour'?1:0;
+      if(shader.uniforms.uSourceOnly)shader.uniforms.uSourceOnly.value=unassisted()?1:0;
       shader.uniforms.uClipEnabled.value=clipping.enabled ? 1 : 0;
       shader.uniforms.uClipPlane.value.set(normal.x,normal.y,normal.z,clipping.flipped ? clipping.value : -clipping.value);
       if(shader.uniforms.uExtraClipCount){
@@ -2000,7 +2004,7 @@ export class VolumeRenderer {
   }
 
   private microscopeTissueView(){
-    return this.workspaceSettings?.operativeView==='surgeon'&&this.workspaceSettings.microscope?.tissueStyle!=='labels';
+    return unassisted()||this.workspaceSettings?.operativeView==='surgeon'&&this.workspaceSettings.microscope?.tissueStyle!=='labels';
   }
 
   private microscopeScanContrast(){
@@ -2012,7 +2016,7 @@ export class VolumeRenderer {
   }
 
   private showCorticalSignal(mesh:THREE.Mesh){
-    return this.workspaceSettings?.operativeView==='surgeon'?this.microscopeScanContrast():
+    return unassisted()||this.workspaceSettings?.operativeView==='surgeon'?this.microscopeScanContrast():
       mesh.userData.nativeCortex&&(this.workspaceSettings?.presentation==='segmentation'||
         this.workspaceSettings?.presentation==='vascular'&&this.workspaceSettings?.sourcedVesselContext===true&&mesh.userData.vesselCortexSource);
   }
@@ -2109,7 +2113,7 @@ export class VolumeRenderer {
   }
 
   private surfaceVisible(name:string):boolean {
-    let visible=this.workspaceSettings?.operativeView==='surgeon'&&!this.workspaceSettings.microscope?.inspectionTransparency||this.visible?.[name]!==false;
+    let visible=unassisted()||this.workspaceSettings?.operativeView==='surgeon'&&!this.workspaceSettings.microscope?.inspectionTransparency||this.visible?.[name]!==false;
     if(visible&&this.acquiredCtBoneMode()){
       const kind=this.volume.compartments.find(layer=>layer.name===name)?.kind;
       visible=kind!=='bone'&&kind!=='skull';
@@ -2403,13 +2407,13 @@ export class VolumeRenderer {
     // Source surfaces and the cavity use the same scan contrast policy as voxel walls.
     if(SCAN_SHADED_KINDS.has(kind)||role==='cavity'){
       const signal=this.operativeScanSignal(volume);
-      if(signal)material.userData.corticalSignalEnabled=installCorticalSignal(material,signal,this.microscopeScanContrast(),role==='registered-pia');
+      if(signal)material.userData.corticalSignalEnabled=installCorticalSignal(material,signal,this.microscopeScanContrast(),role==='registered-pia',role!=='cavity'&&LABEL_ONLY_KINDS.has(kind));
     }
     this.surgicalWetting?.install(material);
     return material;
   }
   private sourceLayerVisible(name:string){
-    return this.workspaceSettings?.operativeView==='surgeon'&&!this.workspaceSettings.microscope?.inspectionTransparency||this.visible?.[name]!==false;
+    return unassisted()||this.workspaceSettings?.operativeView==='surgeon'&&!this.workspaceSettings.microscope?.inspectionTransparency||this.visible?.[name]!==false;
   }
   /** Apply the current engine view and appearance to the source surfaces. */
   private refreshSourceScene(preparedVessels?:PreparedSceneVessels){
@@ -2435,7 +2439,7 @@ export class VolumeRenderer {
   }
   private ordinaryOpaqueMicroscope(){
     const settings=this.workspaceSettings;
-    return settings?.operativeView==='surgeon'&&!settings.microscope?.inspectionTransparency&&
+    return (unassisted()||settings?.operativeView==='surgeon')&&!settings.microscope?.inspectionTransparency&&
       !settings.microscope?.inspectionCutaway&&!this.extraClipPlanes?.length&&!this.clipPlane;
   }
   private sourceStyle?:{scene:OperativeSourceScene;episode:string;volume:ViewerVolume;style:string|ViewerWorkspaceSettings;visibility:string|null;
@@ -4065,7 +4069,7 @@ export class VolumeRenderer {
       neutralLesionAppearance(layer?.displayKind, this.workspaceSettings) || neutralLesionAppearance(material,this.workspaceSettings));
     if(picked&&!neutral)this.canvas?.dispatchEvent(new CustomEvent('anatomy-pick-cell',{bubbles:true,
       detail:{cell:picked.cell,layer:picked.layer,point:picked.point,surface:hit?.object.name}}));
-    onLayer?.(typeof name === 'string' && !neutral ? name : null);
+    onLayer?.(typeof name === 'string' && !neutral && !unassisted() ? name : null);
     return picked?[...picked.point]:hit
       ? [hit.point.x, hit.point.y, hit.point.z]
       : null;

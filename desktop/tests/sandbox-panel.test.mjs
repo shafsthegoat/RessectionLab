@@ -308,20 +308,48 @@ test('a card says its tool is active while Space applies it, though the engine l
   assert.deepEqual(state(controls(controller({handState:()=>null,applying:slot=>slot==='right'},out))),['Withdrawn','Inserted · active']);
 });
 
-test('a retained native grip keeps the jaws closed while steering until release',()=>{
+test('a move asks at send time what it may tell the jaws; the panel hands its tray on unchanged, however late the card is',()=>{
   const c=controller({native:true,handState:()=>null},{right:{instrument:'tumor_forceps',inserted:true}});
-  const hands={right:{grip:true,held:true}};
-  c.view.episodeDisplay={episodeId:'episode',hands};
+  c.view.episodeDisplay={episodeId:'episode',hands:{right:{grip:true,held:true}}};
   const params={jawOpeningMm:2,gripForceN:.5};
-  const render=(pose=null)=>withHooks([false,0,pose],()=>Controls({c,blocked:false,params}));
-  const steering=pose=>named(render(pose),'LiveManipulation').props.params;
-  assert.deepEqual(steering(),{jawOpeningMm:0,gripForceN:.5});
-  assert.equal(text(find(render(),'small','Right hand holding')),'Jaws gripping');
-  const released={loopId:'episode',slots:{right:{instrument:'tumor_forceps',inserted:true,grip:false}}};
-  assert.equal(steering(released).jawOpeningMm,2);
-  hands.right.grip=false;
-  assert.equal(steering().jawOpeningMm,2);
-  assert.equal(params.jawOpeningMm,2);
+  const tree=withHooks([false,0,null],()=>Controls({c,blocked:false,params}));
+  assert.equal(named(tree,'LiveManipulation').props.params,params);
+  assert.equal(text(find(tree,'small','Right hand holding')),'Jaws gripping');
+  const hands=twoHands(),asked=[];
+  try{
+    hands.c.sandbox.jawParameters=(slot,tray,apply)=>{asked.push([slot,apply]);return {kept:1};};
+    hands.down('ArrowUp');
+    assert.deepEqual(asked.at(-1),['right',false]);
+    assert.deepEqual(hands.loops.at(-1).intent.parameters,{kept:1});
+  }finally{hands.done();}
+});
+
+test('G reads the flap grip from the engine\'s newest hand, not from the panel\'s',()=>{
+  const flap=twoHands(),taken=[];
+  try{
+    flap.c.view.slots.right={...flap.c.view.slots.right,instrument:'tumor_forceps',position:[0,0,40]};
+    flap.c.view.operativeExposureV1={exteriorNormalRas:[0,0,1],bodies:{dura:{gripMm:[0,0,0]}}};
+    flap.c.episodeHand=()=>({position:[0,0,2],quaternion:[0,0,0,1],instrument:'tumor_forceps',active:false});
+    flap.c.sandbox.graspAtGrip=(slot,grip)=>taken.push([slot,grip.name]);
+    flap.c.runEpisodeControl=goal=>taken.push([goal.kind]);
+    flap.down('KeyG');
+    assert.deepEqual(taken,[['right','dura']],'the tool is 2 mm from the grip; the panel still has it 40 mm away');
+  }finally{flap.done();}
+});
+
+test('a hand card clicked gives the keyboard back to the pad at once: a key in the same frame does not go to the box typed in before',()=>{
+  const c=controller(),focused=[],frames=[];
+  c.selectSlot=()=>{};
+  const before=[globalThis.document,globalThis.requestAnimationFrame];
+  globalThis.document={querySelector:q=>q==='[aria-label="Manipulation pad"]'?{focus:()=>focused.push(q)}:null};
+  globalThis.requestAnimationFrame=fn=>{frames.push(fn);return frames.length;};
+  try{
+    const card=nodes(controls(c)).find(n=>n.props['data-hand']==='right');
+    nodes(card).find(n=>n.props.className==='sandbox-hand-pick').props.onClick({timeStamp:1});
+    assert.equal(focused.length,1,'before any frame');
+    frames.splice(0).forEach(fn=>fn());
+    assert.equal(focused.length,2,'and again after the next frame, for a panel that is renewed by the click');
+  }finally{[globalThis.document,globalThis.requestAnimationFrame]=before;for(const k of ['document','requestAnimationFrame'])if(globalThis[k]===undefined)delete globalThis[k];}
 });
 
 test('only the current native episode can replace the displayed mounted tool and stamp its card',()=>{

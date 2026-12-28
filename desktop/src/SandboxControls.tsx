@@ -15,7 +15,13 @@ import {episodeStaleFields} from './surgical-episode';
 import {suctionGripAvailable} from './cusa-research';
 
 const handName=(slot:string)=>slot==='left'?'Left hand':slot==='right'?'Right hand':slot;
-const focusPad=()=>{if(typeof document!=='undefined')requestAnimationFrame(()=>document.querySelector<HTMLElement>('[aria-label="Manipulation pad"]')?.focus({preventScroll:true}));};
+/** The keyboard goes back to the pad in the click itself, so a key in the same frame is not left with what had it before (a
+ * number box of Tool settings), and again after the next frame, for a panel the click renews. */
+const focusPad=()=>{
+  if(typeof document==='undefined')return;
+  const focus=()=>document.querySelector<HTMLElement>('[aria-label="Manipulation pad"]')?.focus({preventScroll:true});
+  focus();requestAnimationFrame(focus);
+};
 
 /** The tool tray of the selected hand: the episode's own catalogue grouped by its categories. One click is the whole change:
  * switch off and withdraw if needed, then exchange; the card says each step and every stop. */
@@ -83,7 +89,7 @@ export function SandboxFault({c,onLeave,onRestartEngine}:{c:SurgicalController;o
 
 /** The Sandbox's own controls: status, Pause/Resume and Reset, Operate/Navigate, the two hands with their tool tray and the
  * steering pad. Everything else the panel shows (exposure label, tool settings, view controls) is the Rehearse panel's own. */
-export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEngine,world=null}:{world?:SandboxWorldControl|null;c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
+export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=null}:{world?:SandboxWorldControl|null;c:SurgicalController;blocked:boolean;params:Record<string,number>;onLeave?:()=>void;onRestartEngine?:()=>void}) {
   const sandbox=c.sandbox,view=c.view,status=sandbox.status;
   const [confirming,setConfirming]=useState(false);
   const [,setTick]=useState(0);
@@ -223,11 +229,6 @@ export function SandboxControls({c,blocked,params:trayParams,onLeave,onRestartEn
   const unavailable=!c.episodeAvailable
     ?'Live manipulation needs the binary state stream, which this build does not provide.'
     :view.steppingModelV1?.revision!==3?'This prepared start does not declare the persistent episode, so the Sandbox cannot run it.':null;
-  // G closes a retained grasp. A move must not reapply the tray's
-  // unloaded jaw width on its first tick and release the purchase.
-  const grip=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.grip:undefined)??view.episodeDisplay?.hands[c.slot]?.grip;
-  const carrying=sandbox.native&&grip&&view.catalog.some(t=>t.id===mounted&&t.effect==='grasp');
-  const params=carrying?{...trayParams,jawOpeningMm:0}:trayParams;
   const freeContact=view.nativeWorldV1?.bodySoftRevision;
   const releaseNote=freeContact===1?'Released tools do not load tissue.':freeContact===2||freeContact===3?'Experimental tissue loading.':null;
   // The selected hand's depth words, corrected by the engine's forces; the tag beside the tip names a stop as the card does.

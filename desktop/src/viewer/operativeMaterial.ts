@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type {ViewerWorkspaceSettings} from './workspaceSettings';
+import {UNASSISTED_VEIN,unassisted} from '../field-display.ts';
 import {ILLUSTRATIVE_PIAL_ROUGHNESS,setLesionFinish} from './generatedTissueFinish.ts';
 // Tissue colour is illustrative. Linked slice overlays retain the original label palette.
 export const operativeColors={brain:'#c68788',grayMatter:'#b38b8b',whiteMatter:'#dbc1b1',bone:'#d5bd91',
@@ -13,11 +14,13 @@ export function neutralLesionAppearance(kind: string | undefined, settings?: Vie
     !settings.microscope?.inspectionCutaway && !settings.microscope?.inspectionTransparency;
 }
 
+/** Labels the unassisted display does not tell apart, in colour, gloss or finish. */
+const parenchyma=new Set(['whiteMatter','white-matter','tract','tumor','tumorCore','tumorRim']);
 export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorkspaceSettings){
   if(settings.operativeView!=='surgeon'||settings.microscope?.tissueStyle==='labels')return null;
   // Use the surrounding parenchymal finish for exposed lesion geometry in ordinary optics.
   // Its depth, ownership, scan signal and any accepted resection faces stay physical.
-  if(neutralLesionAppearance(kind,settings))kind='grayMatter';
+  if(neutralLesionAppearance(kind,settings)||unassisted()&&parenchyma.has(kind??''))kind='grayMatter';
   switch(kind){
     case 'scalp':return {color:'#bf8d7e',roughness:.64};
     case 'galea':return {color:'#dcc7b9',roughness:.6};
@@ -35,7 +38,7 @@ export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorks
     case 'tumorCore':return {color:operativeColors.tumorCore,roughness:.5};
     case 'tumorRim':return {color:operativeColors.tumorRim,roughness:.54};
     case 'vessel':case 'vessels':return {color:'#ac6579',roughness:.67};
-    case 'artery':case 'vein':case 'sinus':return {color:operativeColors[kind],roughness:.46};
+    case 'artery':case 'vein':case 'sinus':return {color:kind==='artery'||!unassisted()?operativeColors[kind]:UNASSISTED_VEIN,roughness:.46};
     case 'bone':case 'skull':return {color:operativeColors.bone,roughness:.86};
     case 'membrane':case 'dura':return {color:operativeColors.dura,roughness:.4};
     case 'csf':case 'ventricles':return {color:operativeColors[kind],roughness:.44};
@@ -58,7 +61,8 @@ export class SourcePalette {
 }
 
 export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:string|undefined,settings:ViewerWorkspaceSettings,acceptedRegisteredPia=false,palette?:SourcePalette){
-  if(kind==='tumor')setLesionFinish(material,neutralLesionAppearance(kind,settings));
+  if(kind==='tumor')setLesionFinish(material,unassisted()||neutralLesionAppearance(kind,settings));
+  if(unassisted()&&parenchyma.has(kind??''))kind='grayMatter';
   const active=material.userData.tissueFinish;
   if(active)active.value=settings.microscope?.tissueStyle!=='labels'&&(settings.operativeView==='surgeon'||settings.layerOpacity&&Object.values(settings.layerOpacity).every(o=>o===1));
   const pia=material.userData.illustrativePialFinish as {value:boolean}|undefined;

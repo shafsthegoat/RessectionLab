@@ -362,6 +362,16 @@ test('a press says what it took by region, largest first, and marks the tumour l
   notes.press('right', false, 30);
   notes.press('right', true, 5000);
   assert.equal(say(row({'Cerebral cortex': 3}), 5010), 'Removed under 0.1 mm³ of tissue.', 'too little to divide, and the last press is not carried over');
+  // The unassisted display names no region: a press says its volume alone.
+  const plain = new HandNotes(), taken = row({'Tumour rim': 179, 'Cerebral cortex': 13});
+  plain.press('right', true, 0);
+  plain.takeEffect('right', taken, effectNote(taken, {effect: 'remove'}, true), 10, 1 / 64, null);
+  assert.equal(plain.get('right', 10).text, 'Removed about 3.0 mm³ of tissue.');
+  // A blade says how far it has cut: no planned length to compare it with.
+  const blade = new HandNotes(), stroke = {...row({'Scalp': 64}), movedMm: 4.2};
+  blade.press('right', true, 0);
+  for (const now of [10, 20, 30]) blade.takeEffect('right', stroke, effectNote(stroke, {effect: 'incise'}, true), now, 1 / 64, null, true);
+  assert.equal(blade.get('right', 30).text, 'Cut along 13 mm.');
 });
 
 test('the card says what a whole press did: a stroke whose earlier ticks cut never ends as "Nothing happened"', () => {

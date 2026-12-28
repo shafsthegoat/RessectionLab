@@ -209,22 +209,23 @@ export function exposureMicroscope(view:SurgicalView):MicroscopeSettings|undefin
 }
 
 /** External view from the opening side. Prepared exposures fit the bound
- * scalp and both grids to the external field. */
+ * scalp and both grids to the external field. `neutral` (an intact head in the unassisted display): the whole head from above
+ * and in front, in the scan's own axes, so that the first view does not tell where an opening was planned. */
 export function exposureOverviewCamera(view:SurgicalView,fovDeg=34,aspect=1,
-  source?:Pick<ViewerVolume,'shape'|'affine'|'frame'>|null,scalpBounds?:Bounds3):ViewerCameraState|undefined{
-  const normal=view.operativeExposureV1?.exteriorNormalRas;
+  source?:Pick<ViewerVolume,'shape'|'affine'|'frame'>|null,scalpBounds?:Bounds3,neutral=false):ViewerCameraState|undefined{
+  const prepared=view.operativeExposureV1?.preparedExposure,whole=!!prepared||neutral;
+  const normal=neutral&&!prepared?[0,0,1] as const:view.operativeExposureV1?.exteriorNormalRas;
   if(!normal)return;
   const outward=new THREE.Vector3(...normal).normalize();
   if(!(outward.length()>.5))return;
-  const prepared=view.operativeExposureV1?.preparedExposure;
   const grids:Pick<SurgicalView['scene'],'shape'|'affine'>[]=[view.scene];
-  if(prepared&&source)grids.push({shape:source.shape,affine:rasAffine(source.affine,source.frame)});
+  if(whole&&source)grids.push({shape:source.shape,affine:rasAffine(source.affine,source.frame)});
   const corners:THREE.Vector3[]=[];
   for(const {shape:[nx,ny,nz],affine} of grids){
     for(const i of [0,nx-1])for(const j of [0,ny-1])for(const k of [0,nz-1])
       corners.push(new THREE.Vector3(...transformPoint(affine,[i,j,k])));
   }
-  if(prepared&&scalpBounds){
+  if(whole&&scalpBounds){
     const [lo,hi]=scalpBounds;
     for(const x of [lo[0],hi[0]])for(const y of [lo[1],hi[1]])for(const z of [lo[2],hi[2]])
       corners.push(new THREE.Vector3(x,y,z));
@@ -257,7 +258,7 @@ export function exposureOverviewCamera(view:SurgicalView,fovDeg=34,aspect=1,
   const up=reference.clone().addScaledVector(direction,-reference.dot(direction)).normalize();
   const halfFov=THREE.MathUtils.degToRad(fovDeg/2);
   let distance=.86*radius/Math.sin(halfFov);
-  if(prepared){
+  if(whole){
     const screenRight=new THREE.Vector3().crossVectors(up,direction).normalize();
     const vertical=Math.tan(halfFov),horizontal=vertical*Math.max(.2,aspect);
     distance=1.06*Math.max(40,...corners.map(p=>{
@@ -270,20 +271,24 @@ export function exposureOverviewCamera(view:SurgicalView,fovDeg=34,aspect=1,
 
 /** Establish the microscope once per scene. An explicit saved view takes
  * precedence, including an external camera or a pinned inspection section. */
-export function defaultSurgeonView(view:SurgicalView,settings:ViewerWorkspaceSettings,annotationCenter:Point3|null=null):ViewerWorkspaceSettings {
+export function defaultSurgeonView(view:SurgicalView,settings:ViewerWorkspaceSettings,annotationCenter:Point3|null=null,neutral=false):ViewerWorkspaceSettings {
   if(settings.operativeView)return settings;
+  // An intact head in the unassisted display: neither the planned opening nor the annotation says where to look.
+  const unplanned=neutral&&!!view.operativeExposureV1&&!view.operativeExposureV1.preparedExposure;
   const slots=Object.values(view.slots);
   const slot=slots.find(item=>item.inserted&&item.active)??slots.find(item=>item.inserted)??slots[0];
   if(!slot)return settings;
   const blade=view.planarBladeManeuver?.opticalFrame;
   // Tool +Z points into the working field. A small off-axis angle keeps the
   // tip visible beside the shaft without moving it or exposing hidden tissue.
-  const outward=new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(...slot.quaternion).normalize());
-  const center=blade?.targetMm??(slot.inserted?slot.position:annotationCenter)
+  const eye=unplanned&&!slot.inserted?settings.camera:null;
+  const outward=eye?new THREE.Vector3(...eye.position).sub(new THREE.Vector3(...eye.target)).normalize()
+    :unplanned&&!slot.inserted?new THREE.Vector3(0,0,1):new THREE.Vector3(0,0,-1).applyQuaternion(new THREE.Quaternion(...slot.quaternion).normalize());
+  const center=blade?.targetMm??(slot.inserted?slot.position:unplanned?eye?.target:annotationCenter)
     ??transformPoint(view.scene.affine,view.scene.shape.map(n=>(n-1)/2) as Point3);
   const microscope:MicroscopeSettings={target:[...center],outward:blade?[...blade.outward]:outward.toArray(),
     angleDeg:blade?30:12,azimuthDeg:0,workingDistanceMm:160,fieldMm:blade?12:42,focusOffsetMm:0,light:2.5,
-    ...exposureMicroscope(view),...settings.microscope,inspectionTransparency:false,inspectionCutaway:false};
+    ...(unplanned?slot.inserted?{}:{fieldMm:120}:exposureMicroscope(view)),...settings.microscope,inspectionTransparency:false,inspectionCutaway:false};
   return {...settings,operativeView:'surgeon',microscope,externalCamera:settings.camera,camera:microscopeCamera(microscope),
     layout:'3d-focus',showPlane:false,contextStyle:'uniform',clipping:undefined,clipBox:undefined,obliqueClip:undefined,
     volumeRendering:{...settings.volumeRendering,enabled:false}};

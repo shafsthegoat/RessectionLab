@@ -13,6 +13,7 @@ import {craniotomyOutline} from './hostSceneDisplay.ts';
 import {placeInSourceFrame} from './sceneGeometry.ts';
 import {generatedTissueFinish} from './generatedTissueFinish.ts';
 import {applyOperativeSurface, operativeSurfaceStyle} from './operativeMaterial.ts';
+import {unassisted} from '../field-display.ts';
 import {layerAppearance, type ViewerWorkspaceSettings} from './workspaceSettings.ts';
 
 type BodyMesh = ReturnType<typeof buildExposureSurface> & {
@@ -371,7 +372,7 @@ export class OperativeExposureScene {
     if (this.outline) {
       // The marking belongs to the intact skin; it goes once the scalp is incised or reflected.
       const scalp = state.bodies.scalp;
-      this.outline.intact = !view.nativeWorldV1 && !scalp.cutCells.length && !bodyIsDisplaced(scalp, view.scene.shape, view.scene.affine);
+      this.outline.intact = !view.nativeWorldV1 && !unassisted() && !scalp.cutCells.length && !bodyIsDisplaced(scalp, view.scene.shape, view.scene.affine);
       this.outline.mesh.visible = this.outline.intact && this.outline.shown && !this.sourceActive;
     }
     if (this.view === view && this.volume === volume) return;

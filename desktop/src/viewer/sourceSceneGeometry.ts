@@ -340,8 +340,10 @@ export function runs(flags: Uint8Array) {
 }
 
 /** The assumed dura sheet is the inner table where the engine's dura lies within 3 mm,
- * so it has small gaps that read as holes once the bone is off: close loops under 40 mm. */
+ * so it has small gaps that read as holes once the bone is off: close loops under 40 mm.
+ * A sheet held to the engine's dura cells keeps its holes (a sinus, the tumour): drawing them closed would show a membrane no tool meets. */
 export function closeDuraGaps(surface: SourceSurface): SourceSurface {
+  if (surface.heldByCells) return surface;
   const filled = fillSmallHoles(surface.positions, surface.normals, surface.triangles, 40);
   if (!filled.loops.length) return surface;
   const extend = <T extends Int32Array | Uint8Array | Float32Array>(values: T | undefined, pick: (loop: number[]) => number): T | undefined => {

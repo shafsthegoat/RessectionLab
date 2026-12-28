@@ -9,6 +9,7 @@ import {corticalJsonFields,decodeEpisodeField,decodeEpisodeInputEffects,type Epi
 import type {AcceptedPose,StreamFrame} from './surgical-state-stream';
 import {decodeEpisodeUnit,FIELD_DEFORMATION,FIELD_FLUID,FIELD_FLUID_SPECIES,FIELD_MATERIAL_WALL,FIELD_MOVED,FIELD_PIAL_POSITIONS,FIELD_REMOVED,FIELD_RIGID_BODIES,FIELD_WOUNDS} from './surgical-state-stream.ts';
 import type {SurgicalView} from './surgical-types';
+import {fieldDisplayHistory,type FieldDisplayChange} from './field-display.ts';
 import {measureEpisodeField} from './viewer/episodeFieldTiming.ts';
 import {engineWalls,startsAnew} from './viewer/nativeWallRecord.ts';
 import {materialBoundaryOf} from './viewer/materialBoundarySurface.ts';
@@ -42,7 +43,8 @@ const geometryParameters=['radiusMm','jawOpeningMm','depthMm','planarBladeContac
 export interface EpisodeLog {episodeId:string;startedAt:number;sent:EpisodeGoalSender['sent'];refused:number;
   poses:Array<{revision:number;inputSeq:number;at:number;simulatedS:number;behind:boolean}>;
   fields:Array<{revision:number;base:number;at:number;applyMs:number;changed:number[];skipped:number}>;
-  goals:EpisodeGoalEvent[];rates:Array<Record<string,unknown>>;started?:Record<string,unknown>;summary?:EpisodeSummary|null;failure?:string}
+  goals:EpisodeGoalEvent[];rates:Array<Record<string,unknown>>;started?:Record<string,unknown>;summary?:EpisodeSummary|null;failure?:string;
+  /** Which tissue-label display was up, and from when (field-display.ts). */ readonly fieldDisplay:readonly FieldDisplayChange[]}
 
 export class EpisodeRun {
   readonly id:string;
@@ -111,7 +113,7 @@ export class EpisodeRun {
     this.measure=options.measure??true;
     this.sender=new EpisodeGoalSender((command,entry)=>{const posted=this.post(command,entry);if(posted&&command.command==='setGoal')options.onHandGoal?.();return posted;});
     this.meter=new EpisodeResponseMeter(this.sender,this.base.slots,this.id,this.base.removed.length);
-    this.log={episodeId:this.id,startedAt:performance.now(),sent:this.sender.sent,refused:0,poses:[],fields:[],goals:[],rates:[]};
+    this.log={episodeId:this.id,startedAt:performance.now(),sent:this.sender.sent,refused:0,poses:[],fields:[],goals:[],rates:[],get fieldDisplay(){return fieldDisplayHistory();}};
   }
   /** Run until stopped; resolves with the bridge's summary (null on a transport failure). */
   async run(caseHash:string,expectedStateId:string,expectedEpisodeId:string,realTime=true):Promise<EpisodeSummary|null>{

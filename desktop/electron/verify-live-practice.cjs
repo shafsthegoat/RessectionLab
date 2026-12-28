@@ -137,6 +137,12 @@ const bringCheck = option('--bring-check');
 // --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (live-sandbox-access.cjs sandboxAccess).
 const accessCheck = option('--access-check');
 const sessionRecord = argv.includes('--record');
+// --steps p --operator DIR [--operator-idle-s N]: a live operator drives the session through the spool directory DIR (sandbox-operator.cjs).
+const operatorDir = option('--operator');
+// --field-display unassisted|assisted: whether the Sandbox shows the reconstruction's tissue labels (desktop/src/field-display.ts). A live operator
+// works unassisted unless told otherwise; the scripted drivers look for label colours and the Layers control, so they keep the assisted display.
+const fieldDisplay = option('--field-display') ?? (operatorDir ? 'unassisted' : 'assisted');
+if (!['unassisted', 'assisted'].includes(fieldDisplay)) throw Error('--field-display unassisted|assisted');
 const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
 const cutRevisit = argv.includes('--cut-revisit');
 const untimedRevisit = argv.includes('--untimed-cut-revisit');
@@ -169,11 +175,12 @@ assert(!episodeMode || (stepping === 'r3-40' && !scenario && !plan && !gripPlan 
 assert(!episodeMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 20 && scenarioSeconds <= 1800), 'Use --duration between 20 and 1800 seconds');
 assert(!saveReopen || episodeMode, '--save-reopen requires --episode');
 assert(!sessionMode || sandboxMode, '--session is a --sandbox option');
-const longestSession = Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
+const longestSession = operatorDir ? 21600 : Number(option('--reset-cycles') ?? 0) > 0 ? 2700 : 1800;
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= longestSession), `Use --duration between 30 and ${longestSession} seconds`);
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
-assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmo'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid) or o (the skull opening on the intact head, --opening SPEC.json)');
+assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmop'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid), o (the skull opening on the intact head, --opening SPEC.json) or p (a live operator, --operator DIR)');
+assert(!!operatorDir === (sessionSteps?.join() === 'p') && !(operatorDir && fs.existsSync(path.join(operatorDir, 'in'))), '--operator DIR (a fresh directory) goes with --steps p alone');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
 assert(!removalField || stepping !== 'legacy', 'The removal field needs stepping revision 2');
 assert(!fluidLaw || stepping !== 'legacy', 'Fluid law 2 needs stepping revision 2');
@@ -537,6 +544,14 @@ app.on('browser-window-created', (_, win) => {
       }
     };
     const until = (expr, limit) => wait(() => js(expr), expr, limit);
+    // The choice is made on the panel's own control. `history` is the page's own record of what was up, and from when: written again at the end of the run.
+    const readFieldDisplay = async () => { report.fieldDisplay = {asked: fieldDisplay, ...await js('window.__rlFieldDisplay ?? null')}; };
+    const chooseFieldDisplay = async () => {
+      await until(`!!document.querySelector('input[name="field-display"]')`);
+      await js(`(()=>{const r=document.querySelector('input[name="field-display"][value="${fieldDisplay}"]');if(!r.checked)r.click();})()`);
+      await until(`document.querySelector('.rl-viewer')?.dataset.fieldDisplay==='${fieldDisplay}'`);
+      await readFieldDisplay();
+    };
     const byName = name => `[...document.querySelectorAll('button,summary,input,select')].find(e=>
       e.getAttribute('aria-label')===${q(name)}||(e.matches('button,summary')&&(e.textContent.trim()===${q(name)}
       ||e.querySelector('strong')?.textContent.trim()===${q(name)})))`;
@@ -1980,9 +1995,11 @@ app.on('browser-window-created', (_, win) => {
               heapSettings)).then(async () => { report.heapSampling = {startedRenderer: await js('performance.now()')}; })
               .catch(error => { report.heapSampling = {error: String(error)}; });
           }, heapFrom * 1000);
+          await chooseFieldDisplay();
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, number, until, wait, send, byName, hand, shot, aim,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
+            capture: () => wc.capturePage(undefined, {stayHidden: true, stayAwake: true}), operator: {dir: operatorDir && path.resolve(operatorDir), idleS: Number(option('--operator-idle-s') ?? 900), display: fieldDisplay},
             opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
             // The bleeding step's vessel candidates from the scene (read only, before the session clock starts).
             sceneVessels: mixedSession ? (() => { try { return JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
@@ -1991,6 +2008,7 @@ app.on('browser-window-created', (_, win) => {
             resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
             heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
             launch: {toRunningS: report.launchToRunningS}, persist: partial => { report.sandboxSession = slim(partial); persist(); }});
+          await readFieldDisplay();
           if (video) {
             video.stop = true; await video.done;
             const f = video.frames;
@@ -2078,14 +2096,18 @@ app.on('browser-window-created', (_, win) => {
           }
           report.sandboxStillsEpisode = await js(`(()=>{const r=globalThis.__resectionlabEpisode;return r?{engine:r.log.started?.engine,meter:r.meter?.summary?.()??null}:null})()`);
         } else if (accessCheck) {
+          await chooseFieldDisplay();
           report.sandboxAccess = await require('./live-episode-session.cjs').sandboxAccess({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], stage: accessCheck,
             options: option('--access-options') ? JSON.parse(option('--access-options').startsWith('@') ? fs.readFileSync(option('--access-options').slice(1), 'utf8') : option('--access-options')) : {}});
         } else if (bringCheck) {
+          await chooseFieldDisplay();
           report.sandboxBring = await require('./live-episode-session.cjs').sandboxBring({js, q, press, wait, send, shot, log: (...a) => console.log(...a), size: [width, height], world: bringCheck});
         } else if (usabilityMode) {
+          await chooseFieldDisplay();
           report.sandboxUsability = await require('./live-episode-session.cjs').sandboxUsability({js, q, press, until, wait, send, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), size: [width, height]});
         } else {
+          await chooseFieldDisplay();
           report.sandbox = await require('./live-episode-session.cjs').sandbox({js, q, press, until, wait, send, byName, choose, hand, shot,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a)});
         }

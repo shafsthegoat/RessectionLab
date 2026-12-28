@@ -406,6 +406,38 @@ export function handKeysText(keys: HandKeys, held: boolean, active = false, what
  * grip is lost it still shows the hold. A held flap or object is named only by the view (`what`, heldWhat). */
 export const handHolds = (newest: {grip: boolean; held: boolean} | null | undefined, drawn: {grip: boolean; held: boolean} | undefined, what: string | null) =>
   newest ? newest.held || newest.grip || (!!what && what !== 'tissue') : !!(drawn?.held || drawn?.grip || what);
+/** What the moves of a grasping tool tell its jaws. The tray's jaw opening is what the surgeon last set, not a standing order: a move sends it
+ * until the hand closes on something (G, or a grip the engine reports). From then on a move says nothing about the jaws, so they stay as the grasp
+ * or the release left them, whether the grip is kept, released (G, X) or lost (slip, tear). The tray's value goes with the moves again after the
+ * surgeon sets another one, after a Space stroke, after a take that gripped nothing and with a new instrument. */
+export class HandJaws {
+  /** A hand listed here sends no jaw opening. `edit`: the surgeon's settings of it so far; `take`: a closing goal not yet known to hold anything,
+   * with its mailbox entry and the revision it ended at. */
+  private readonly kept=new Map<string,{edit:number;take?:{entry:{seq:number|null};ended:number|null}}>();
+  /** G: a closing goal was sent. */
+  take(slot:string,edit:number,entry:{seq:number|null}){this.kept.set(slot,{edit,take:{entry,ended:null}});}
+  /** The engine ended the closing goal of this sequence at `revision`. */
+  takeEnded(slot:string,seq:number|null,revision:number){const take=this.kept.get(slot)?.take;if(take&&take.entry.seq===seq)take.ended=revision;}
+  /** This closing goal never reached the engine. */
+  missed(slot:string,entry:{seq:number|null}){if(this.kept.get(slot)?.take?.entry===entry)this.kept.delete(slot);}
+  /** G again, X, or a flap taken at its grip (no POSE flag tells of that one): the jaws stay as the goal leaves them. */
+  keep(slot:string,edit:number){this.kept.set(slot,{edit});}
+  reset(slot?:string){if(slot)this.kept.delete(slot);else this.kept.clear();}
+  /** Every POSE of the hand: a grip, however it was made, is kept from moves; a take that ended without one is over. */
+  pose(slot:string,grip:boolean,quantum:number,edit:number){
+    if(grip){this.kept.set(slot,{edit});return;}
+    const ended=this.kept.get(slot)?.take?.ended;
+    if(ended!=null&&quantum>=ended)this.kept.delete(slot);
+  }
+  /** The parameters of a command made now, from the hand's newest grip. `apply`: a Space stroke, which closes the jaws itself. */
+  parameters(slot:string,tray:Record<string,number>,now:{grip:boolean;apply:boolean;edit:number}):Record<string,number>{
+    if(now.grip)this.kept.set(slot,{edit:now.edit});
+    else{const held=this.kept.get(slot);if(held&&(now.apply||held.edit!==now.edit))this.kept.delete(slot);}
+    if(!this.kept.has(slot))return tray;
+    const {jawOpeningMm:_,...rest}=tray;
+    return rest;
+  }
+}
 /** What a hand holds, in words: "Holding tissue", "Holding the dural flap"; a suction grip that holds nothing says so ("Suction on ·
  * nothing gripped"). Null when the hand takes nothing or no grip is asked. `what` is the named thing held (heldWhat). */
 export function holdingText(_tool: string | undefined, keys: HandKeys, live: {grip: boolean; held: boolean} | undefined, what?: string | null, active = false) {
@@ -590,7 +622,7 @@ export class HandNotes {
   private readonly notes = new Map<string, HandNote>();
   /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
    * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
-  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; aspiratedMm3: number; irrigatedMm3: number}>();
+  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; aspiratedMm3: number; irrigatedMm3: number}>();
   /** Whether the hand's tool is being applied now: an open press. The press is checked and powered tick by tick, so the engine's latched
    * `active` flag stays off through it. */
   applying(slot: string) { return this.presses.get(slot)?.closedAt === null; }
@@ -608,14 +640,16 @@ export class HandNotes {
     if (note?.pending) this.notes.set(slot, {...note, pending: false, text: sentence('Nothing happened: ' + note.nothing)});
     return true;
   }
-  /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known; `regionName`: how the card names a region of `removedByLabel`. */
-  takeEffect(slot: string, effect: EpisodeInputEffect, note: Note | null, now: number, subSampleMm3?: number, regionName: (label: string) => string = label => label) {
+  /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known; `regionName`: how the card names a region of `removedByLabel`; null (the unassisted display) says the volume alone.
+   * `blade`: a press of the scalpel is said by how far its edge travelled while the engine reported it cutting, measured from the accepted moves and compared with no planned length. */
+  takeEffect(slot: string, effect: EpisodeInputEffect, note: Note | null, now: number, subSampleMm3?: number, regionName: ((label: string) => string) | null = label => label, blade = false) {
     const press = this.presses.get(slot), applied = effect.operation === 'apply' || effect.operation === 'activate';
     const live = !!press && (press.closedAt === null || applied && now - press.closedAt < HandNotes.tailMs);
     if (!live) return this.take(slot, note, now);
     if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) {
       press.removed = true;
       press.subSamples += effect.removedSubSamples ?? 0;
+      press.cutMm = (press.cutMm ?? 0) + (effect.movedMm ?? 0);
       for (const [label, n] of Object.entries(effect.removedByLabel ?? {})) press.byLabel[label] = (press.byLabel[label] ?? 0) + n;
     }
     const own = !!(effect.aspiratedMm3 || effect.irrigatedMm3);
@@ -635,9 +669,10 @@ export class HandNotes {
     const mm3 = subSampleMm3 ? press.subSamples * subSampleMm3 : 0;
     const volume = (v: number) => v < .1 ? 'under 0.1' : v < 10 ? v.toFixed(1) : String(Math.round(v));
     // What the press took by region, largest first; nothing is listed on a stream that does not say (no `removedByLabel`) or for a total under 0.1 mm³.
-    const regions = mm3 < .1 ? '' : Object.entries(press.byLabel).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([label, n]) => `${volume(n * subSampleMm3!)} ${regionName(label)}`).join(', ');
+    const regions = mm3 < .1 || !regionName ? '' : Object.entries(press.byLabel).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([label, n]) => `${volume(n * subSampleMm3!)} ${regionName(label)}`).join(', ');
     const removed = !press.removed ? '' : mm3 ? `Removed ${mm3 < .1 ? '' : 'about '}${volume(mm3)} mm³${regions ? `: ${regions}` : ' of tissue'}.` : 'Removed tissue.';
-    const done = [removed, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
+    const cut = blade && (press.cutMm ?? 0) >= .5 ? `Cut along ${Math.round(press.cutMm!) || 1} mm.` : removed;
+    const done = [cut, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
     const rest = (note.nothing ?? note.also ?? note.text).replace(/\.$/, '');
     const then = note.pastIt ? 'The cutter is now past it.' : !rest ? ''
       : own && !effect.electricalJ ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;
