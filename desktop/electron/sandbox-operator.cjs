@@ -51,7 +51,7 @@ const EXPOSED = [
   ['screen.settings.[].value', 'the number printed in it'],
   ['screen.settings.[].at.[]', 'where it is'],
   ['screen.pane.[]', 'the edges of the operative field on the screen (left, top, right, bottom)'],
-  ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null'],
+  ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null. The tip of a tool with jaws is the point between their ends: while the end of a jaw is in sight it is given though what they hold covers it'],
 ];
 
 /** Nothing was sent. */
@@ -71,6 +71,9 @@ const HOLDS = new Set(['left', 'right', 'up', 'down', 'w', 's', 'q', 'e', 'shift
 /** What the tools that change tissue without power do to it (`effect` in src/resectionlab/surgical_tools.py): a blade cuts by being drawn, an elevator or a
  * dissector separates by being pushed, a forceps tears what it holds by being pulled. */
 const BY_HAND = new Set(['incise', 'transect', 'sheet_cut', 'dissect', 'elevate', 'grasp']);
+/** The card credits a press with what its last ticks did for 1.5 s after it ends (HandNotes.tailMs in desktop/src/sandbox.ts); the rest is for drawing and reading it.
+ * Until then a change said on the card of that hand cannot be told from the press's own. */
+const POWER_TAIL_MS = 1750, MOVED_TAIL_MS = 1750;   // the second as in the page (installEyes, MOVED_MS)
 const POWER = ['space', 'enter'], STEERS = new Set([...HOLDS, 'x', 'p', 'escape']);
 /** The keys that change which tool is where: the operator looks before anything follows them. */
 const CHANGES = new Set(['f', 'l', '[', ']']);
@@ -79,6 +82,7 @@ const keyName = name => {
   if (!Object.hasOwn(KEYS, n)) throw new Refused(`There is no such key. Keys: ${Object.keys(KEYS).join(' ')}`);
   return n;
 };
+const SETTLE_MS = 4000;
 const LIMITS = {actS: 5, hardS: 15, handsS: 60, moveS: 4, maxPx: 250, hardPx: 600, feedMm: 15, hardMm: 40, keepMs: 3000, hardKeepMs: 10000, staleS: 30, hardStaleS: 120, pointerPxPerS: 1500, strokePxPerS: 25,
   steerMmPerS: 5,   // the app's own steering speed (docs/desktop-workflow.md)
   sinceLook: .03};   // the part of the field that may look different from the picture a command was decided on: a tool that has moved, a view, blood
@@ -205,6 +209,8 @@ const linesOf = (hand, ...kinds) => (hand?.lines ?? []).filter(l => kinds.includ
 const refusals = hand => (hand?.lines ?? []).filter(l => l.refused || l.kind === 'reason').map(l => l.text);
 const behind = words => Object.values(words?.hands ?? {}).some(hand => refusals(hand).some(text => /^simulation behind/i.test(text)));
 const holds = hand => linesOf(hand, 'holding').some(text => !/nothing|requested|^jaws gripping/i.test(text));
+/** What a hand holds has come away from the rest of the tissue. */
+const cameFree = (old, hand) => linesOf(old, 'holding').some(text => /^attached tissue/i.test(text)) && linesOf(hand, 'holding').some(text => /^free piece/i.test(text));
 /** What a hand's "last effect" line says it did to tissue, or null. The row and its tone come first (`installEyes`): an inspection is another element, and why
  * nothing was cut has the tone of nothing done, whatever words are in it. In the row of an effect a stop or a hold stands as well as a removal, so its head is
  * read, the only place where the card says one (HandNotes.takeEffect, appliedWords in desktop/src/sandbox.ts); what follows it is not what was done. */
@@ -216,9 +222,9 @@ const among = (lines, text) => lines.some(old => { const [a, b] = [old, text].ma
 /** The line that says a hand has just taken tissue, or undefined. */
 const newlyTook = (old, hand) => took(hand).find(line => !took(old).some(then => tookOf(then) === tookOf(line)) && !among(linesOf(old, 'effect'), line.text));
 /** What has gone wrong between two readings of the cards, for any command: a refusal, the simulation behind, a hold lost, a tool that is no longer the one
- * in the hand, an injury, tissue changed by a hand that was not to change any. `ours`: what this command itself does (`tool`, `hold`, `power`, `stop`). A hand
- * that is being moved or just was (`moved`) with a tool that works by being moved (`works`, BY_HAND) changes tissue by design. The other hand, one that is not
- * moved, one the app carries (a Bring) and any other tool do not. Null while nothing has. */
+ * in the hand, held tissue that came free, an injury, tissue changed by a hand that was not to change any. `ours`: what this command itself does (`tool`, `hold`,
+ * `stop`), and `power`, the hands that have or just had it. A hand that is being moved or just was (`moved`) with a tool that works by being moved (`works`,
+ * BY_HAND) changes tissue by design. The other hand, one that is not moved, one the app carries (a Bring) and any other tool do not. Null while nothing has. */
 function trouble(before, now, ours = {}) {
   for (const [slot, hand] of Object.entries(now?.hands ?? {})) {
     const old = before?.hands?.[slot];
@@ -227,9 +233,10 @@ function trouble(before, now, ours = {}) {
     if (fresh) return /^simulation behind/i.test(fresh) ? 'simulation behind' : `refused (${slot} hand): ${fresh}`;
     if (!ours.tool && old.tool && hand.tool && old.tool !== hand.tool) return `the ${slot} hand now has ${hand.tool}`;
     if (!ours.hold && holds(old) && hand.state && !holds(hand)) return `the ${slot} hand no longer holds`;
+    if (cameFree(old, hand)) return `what the ${slot} hand holds has come free`;
     const hurt = linesOf(hand, 'injury').find(text => !among(linesOf(old, 'injury'), text));
     if (hurt) return `${slot} hand: ${hurt}`;
-    const change = !ours.power && !(now.moved?.includes(slot) && BY_HAND.has(now.works?.[slot])) && newlyTook(old, hand);
+    const change = !ours.power?.includes(slot) && !(now.moved?.includes(slot) && BY_HAND.has(now.works?.[slot])) && newlyTook(old, hand);
     if (change) return `tissue was changed with no power on (${slot} hand): ${change.text}`;
   }
   return null;
@@ -270,6 +277,7 @@ function changedSince(then, now) {
     for (const text of [...refusals(hand), ...linesOf(hand, 'injury', 'progress')]) if (![...refusals(old), ...linesOf(old, 'injury', 'progress')].includes(text)) changes.push(`${slot} hand: ${text}`);
     if (linesOf(old, 'progress').length && hand.state && !linesOf(hand, 'progress').length) changes.push(`${slot} hand: the change it was in is over`);
     if (holds(old) && hand.state && !holds(hand)) changes.push(`${slot} hand no longer holds`);
+    if (cameFree(old, hand)) changes.push(`what the ${slot} hand holds has come free`);
   }
   if (then.selected && now.selected && then.selected !== now.selected) changes.push(`the ${now.selected} hand is selected`);
   if (then.mode && now.mode && then.mode !== now.mode) changes.push(`${now.mode} is on`);
@@ -449,14 +457,15 @@ function installEyes() {
     if (!assembly?.parts?.length) return [[[0, 0, -5], [0, 0, -40], 1.5], [[0, 0, -40], [0, 0, -80], 2.5], [[0, 0, -80], [0, 0, -190], 9], ...(/retractor|spatula/i.test(slot.instrument ?? '') ? [[[0, 0, 0], [0, 0, -40], 9]] : [])];
     return [...assembly.parts.map(p => [p.a0.map((v, i) => v + x * p.a1[i]), p.b0.map((v, i) => v + x * p.b1[i]), p.radius]), ...(tube ? [[tube.start, tube.end, tube.outerRadius]] : [])];
   };
+  /** A point of a tool's own frame where the tool is drawn. */
+  const placed = ({position, quaternion: [x, y, z, w]}, [a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]].map((v, i) => v + position[i]); };
   /** Whether a drawn instrument stands before a point as the eye sees it. A tool's own slender end (the parts that begin less than 40 mm from the tip)
    * does not hide its tip: from behind, the end of the rod that is seen is the tip. Its shank and handle further back do. */
   const bodyBefore = (point, from, slot, own) => {
-    const [x, y, z, w] = slot.quaternion, turn = ([a, b, c]) => { const t = [2 * (y * c - z * b), 2 * (z * a - x * c), 2 * (x * b - y * a)]; return [a + w * t[0] + y * t[2] - z * t[1], b + w * t[1] + z * t[0] - x * t[2], c + w * t[2] + x * t[1] - y * t[0]].map((v, i) => v + slot.position[i]); };
     const ray = sub(from, point), length = Math.hypot(...ray), to = unit(ray);
     return bodyOf(slot).some(([a, b, radius]) => {
       if (own && Math.max(a[2], b[2]) > -39.9) return false;
-      a = turn(a); b = turn(b);
+      a = placed(slot, a); b = placed(slot, b);
       const line = sub(b, a), long = dot(line, line), mid = a.map((v, i) => (v + b[i]) / 2), near = dot(sub(mid, point), to), reach = Math.sqrt(long) / 2 + radius;
       if (Math.hypot(...sub(sub(mid, point), to.map(v => v * near))) > reach) return false;   // the sight line passes it by
       for (let s = Math.max(0, near - reach); s <= Math.min(length, near + reach); s += .1) {
@@ -470,6 +479,18 @@ function installEyes() {
    * picture, not of the engine: the viewer's own pick at that pixel (the first drawn surface), the bodies of the drawn tools, and what is printed over the
    * field. No distance is allowed for: a tip at or under the surface drawn there is not in sight, and nothing else is said of it. */
   const why = {};   // for the record only: what kept a tip back
+  const ahead = (x, y, from, away) => { let hit = null; document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'under', x, y, reply: point => { hit = point; }}})); return hit ? away - Math.hypot(...sub(hit, from)) : -Infinity; };
+  /** The tip of a tool with jaws is the point between their ends, so what the jaws hold covers it while they are in plain sight. It is in sight with the
+   * end of a jaw: the side of it towards the eye is drawn, uncovered, and no nearer to the eye than it is what covers the tip (`cover`, mm). */
+  const jawInSight = (slot, slots, view, away, cover) => {
+    const p = slots[slot], parts = (window.__episodeHarness?.lastView?.catalog ?? []).find(t => t.id === p.instrument)?.assembly?.parts ?? [], open = p.jawOpeningMm ?? p.parameters?.jawOpeningMm ?? 2;
+    const ends = parts.flatMap(q => [[q.a0, q.a1], [q.b0, q.b1]].filter(([at, by]) => by.some(Boolean) && Math.abs(at[2]) < .5).map(([at, by]) => [at.map((v, i) => v + open * by[i]), q.radius]));
+    return ends.some(([end, radius]) => {
+      const at = placed(p, end), near = at.map((v, i) => v + unit(sub(view.from, at))[i] * radius), seen = view.of(near);
+      return seen?.inside && away - seen.away >= cover && ahead(seen.x, seen.y, view.from, seen.away) <= EPS_MM && !papered(seen.x, seen.y)
+        && !Object.entries(slots).some(([name, other]) => other?.position && other.hidden !== 'hidden mesh' && (other.inserted || other.visible) && bodyBefore(near, view.from, other, name === slot));
+    });
+  };
   const tip = (slot, view, slots) => {
     const not = reason => { why[slot] = reason; return null; };
     delete why[slot];
@@ -477,9 +498,8 @@ function installEyes() {
     if (!p || p.hidden || mesh?.drawn === false || !p.inserted && !p.visible) return not('not drawn');
     const at = view.of(p.position);
     if (!at?.inside) return not('out of the pane');
-    let hit = null;
-    document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'under', x: at.x, y: at.y, reply: point => { hit = point; }}}));
-    if (hit && Math.hypot(...sub(hit, view.from)) < at.away - EPS_MM) return not(`surface ${(at.away - Math.hypot(...sub(hit, view.from))).toFixed(2)} mm in front`);
+    const cover = ahead(at.x, at.y, view.from, at.away);
+    if (cover > EPS_MM && !jawInSight(slot, slots, view, at.away, cover)) return not(`surface ${cover.toFixed(2)} mm in front`);
     for (const [name, other] of Object.entries(slots))
       if (other?.position && other.hidden !== 'hidden mesh' && (other.inserted || other.visible) && bodyBefore(p.position, view.from, other, name === slot)) return not(`${name} tool in front`);
     return pane().contains(document.elementFromPoint(at.x, at.y)) && !papered(at.x, at.y) ? [Math.round(at.x), Math.round(at.y)] : not('something printed over it');
@@ -716,7 +736,9 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
 
   // --- keys: each carries the moment it is let go, from the moment it goes down ---
   const down = new Map();   // name -> {timer, up}
-  let pointer = {x: Math.round(width / 2), y: height - 5}, button = null, events = [], began = 0, lastPower = -Infinity, notice = null;
+  let pointer = {x: Math.round(width / 2), y: height - 5}, button = null, events = [], began = 0, notice = null;
+  const powered = {left: -Infinity, right: -Infinity};   // when each hand last had power, from a key or a row of a hands file
+  const carried = {left: -Infinity, right: -Infinity};   // when a row of a hands file last moved or closed each hand; what keys and the pointer move, the page knows
   const modifiers = less => (down.has('alt') && less !== 'alt' ? 1 : 0) + (down.has('shift') && less !== 'shift' ? 8 : 0);
   const dispatch = async (method, payload, row) => { const entry = {ms: Math.round(now() - began), ...row}; events.push(entry); await answered(send(method, payload), 1000, row.up ?? row.down ?? method); entry.ackMs = Math.round(now() - began); };
   const keyEvent = (name, isDown) => {
@@ -731,7 +753,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     clearTimeout(entry.timer);
     return entry.up ??= (async () => {
       for (let i = 0; i < 4; i++) {
-        try { await keyEvent(name, false); if (POWER.includes(name)) lastPower = now(); down.delete(name); return; }
+        try { await keyEvent(name, false); if (POWER.includes(name)) for (const slot of entry.hands) powered[slot] = now(); down.delete(name); return; }
         catch (error) { fault('window', error); await delay(40); }
       }
       down.delete(name); report.ended ??= 'the window did not answer';
@@ -761,10 +783,11 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   }, 250);
   const keyDown = async (name, until) => {
     check();
-    const from = now();
-    down.set(name, {timer: null, up: null});
+    // Power and a suction's hold belong to the hand that is selected as the key goes down. Not known: either.
+    const hand = POWER.includes(name) || name === 'g' ? await eyes('hand()').catch(() => null) : null;
+    check();
+    down.set(name, {timer: null, up: null, hands: hand ? [hand] : ['left', 'right']});
     lease(name, until ?? deadline, false);
-    if (POWER.includes(name)) lastPower = from;
     await keyEvent(name, true);
     if (halted !== null) { await keyUp(name); check(); }
   };
@@ -899,12 +922,21 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
   let words = null, ours = {}, went = null, far;   // `went`: how far the command in hand has got; `far`: what it said as it was cut short
   const tenths = ms => Math.round(ms / 100) / 10;
   const look = async () => {
-    const seen = await eyes('look()'), why = trouble(words, seen, {...ours, power: ours.power || now() - lastPower < 3000 || POWER.some(name => down.has(name))});
+    const seen = await eyes('look()'), on = [...POWER, 'g'].flatMap(name => down.get(name)?.hands ?? []);
+    const moved = [...seen.moved ?? [], ...['left', 'right'].filter(slot => now() - carried[slot] < MOVED_TAIL_MS)];
+    const why = trouble(words, {...seen, moved}, {...ours, power: ['left', 'right'].filter(slot => on.includes(slot) || now() - powered[slot] < POWER_TAIL_MS)});
     // A line that is out of sight for a moment is not a new one when it is back.
     words = {...seen, hands: {...words?.hands, ...seen.hands}};
     if (why) halt(why);
     check();
     return seen;
+  };
+  /** A grasp or an extraction goes on after the key or the last row that began it. The picture is of its outcome, unless that takes longer than SETTLE_MS: then
+   * the card still names the stroke. Nothing is sent meanwhile, and whatever ends a command ends this. */
+  const grasped = async () => {
+    const from = now(), until = from + SETTLE_MS;
+    if (!down.size) deadline = Math.max(deadline, until + 500);
+    for (let quiet = 0; (quiet < 3 || now() - from < 400) && now() < Math.min(until, deadline - 200);) { await delay(60); quiet = Object.values((await look()).hands).some(hand => linesOf(hand, 'progress').length) ? 0 : quiet + 1; }
   };
   /** Not into a simulation that is behind: power, a grasp or a change of tool sent then lands on a tool that is not where it is drawn. */
   const ready = () => { if (behind(words)) throw new Refused('Simulation behind: let it catch up (observe), or draw back with S'); };
@@ -953,9 +985,8 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
         else if (op.op === 'key') {
           await judgeKey(op.key);
           if ([...POWER, ...CHANGES, 'g', 'x'].includes(op.key)) ready();
-          if (POWER.includes(op.key)) ours.power = true;
           if (op.key === 'escape') ours.stop = true;
-          if (['g', 'x', 'l'].includes(op.key)) ours.hold = ours.power = true;
+          if (['g', 'x', 'l'].includes(op.key)) ours.hold = true;
           if (CHANGES.has(op.key)) { ours.tool = ours.hold = true; settle = true; if (op.key === 'f') bring = await eyes('hand()'); }
           if (op.ms > 100) reached.key = {name: op.key, ms: op.ms, from: now()};
           await keyDown(op.key, op.ms === undefined ? undefined : now() + op.ms + op.slack);
@@ -994,6 +1025,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
         const again = bring && words.hands[bring]?.lines.find(l => l.refused && l.kind === 'effect');
         if (again) { halt(`refused (${bring} hand): ${again.text}`); check(); }
       }
+      if (!settle && plan.ops.some(op => op.op === 'key' && op.down && ['g', 'x'].includes(op.key))) await grasped();
       return {ended: 'done'};
     } catch (error) { halt(error instanceof Refused || error instanceof Stopped ? error.message : FAULTS.window); throw failed ?? error; }
     finally { if (halted !== null) await letting; await lane; watching.on = false; await watcher; }
@@ -1058,13 +1090,17 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       for (const slot of new Set(rows.map(r => r.slot))) if (!/^inserted/i.test(words.hands[slot]?.state ?? '')) throw new Refused(`The ${slot} hand is not in the field: Bring it first`);
       const player = (play ?? (() => { try { return require('./sandbox-hand-stream.cjs').play; } catch { throw new Refused('This build plays no hands files'); } })()).toString();
       ready();
-      const from = now(), acted = rows.filter(r => r.action), powered = rows.filter(r => r.active), near = list => { const t = now() - from; return list.some(r => r.tMs < t + 200 && t - r.tMs < 3000); };
+      const from = now(), acted = rows.filter(r => r.action), near = list => { const t = now() - from; return list.some(r => r.tMs < t + 200 && t - r.tMs < 3000); };
+      const pose = r => q([r.position, r.quaternion, r.jawOpeningMm]), before = {}, moving = rows.filter(r => { const last = before[r.slot], is = r.position && pose(r); if (is) before[r.slot] = is; return is && last && is !== last; });
+      const mark = (list, when) => { const t = now() - from; for (const r of list) if (r.tMs < t + 200) when[r.slot] = Math.max(when[r.slot], Math.min(now(), from + r.tMs)); };
+      const active = rows.filter(r => r.active);
+      went = () => ({heldS: tenths(now() - from), ofS: tenths(rows.at(-1).tMs)});
       let record = null, lost = null;
       events.push({ms: Math.round(from - began), stream: rows.length}); streaming = true;
       const played = js(`(${player})(${q(rows)})`).then(value => { record = value; }, error => { lost = error; });
       const beat = setInterval(() => { js('window.__sandboxHandPlayer?.beat()').catch(() => {}); }, 250);
       try {
-        while (!record && !lost) { ours.hold = near(acted); ours.power = near(powered); await look(); await Promise.race([played, delay(45)]); }
+        while (!record && !lost) { ours.hold = near(acted); mark(active, powered); mark(moving, carried); await look(); await Promise.race([played, delay(45)]); }
       } finally {
         // However it ends, both hands have ended before anything else is done, and what was played is on record.
         if (!record && !lost) { await letting; await answered(played, 3000, 'the end of a hands file').catch(error => fault('window', error)); }
@@ -1078,6 +1114,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       }
       if (lost) throw lost;
       const {stopped} = record, r = stopped?.receipt;
+      if (!stopped && acted.length) await grasped();
       return {ended: stopped ? `the page ended it: ${stopped.reason}${r ? ` (${r.slot} hand, seq ${r.seq})` : ''}` : 'done'};
     },
     async tipTo({hand, x, y, tolPx = 4, maxS = LIMITS.moveS, maxPx = LIMITS.maxPx}) {

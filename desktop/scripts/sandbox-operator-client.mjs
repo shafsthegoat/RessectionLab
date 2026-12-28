@@ -42,6 +42,7 @@ hold   '{"hand":"left","keys":["space"],"ms":1500}'                  hold keys, 
 hands  FILE.jsonl  or  '{"file":"FILE.jsonl","maxS":40}'
                         play both hands from a file of two-hands rows (v1: take, sample, end; docs/episode-stream-contract.md), up to 15 s, or "maxS" up to 60. Both hands are in the field first.
                         You see nothing while it plays. It ends at the first row the app refuses and at what ends any command; both hands then stop where they are and a hold stays.
+                        A file or a timeline that takes a hold answers when the jaws have stopped, 4 s at most.
                         "receipts" tells what became of the rows, equal ones together: "seq":[first,last]; a take that was "anchored" gives the pose it began at.
 cancel                  let go of everything held by hand now, also while a command runs; what waits behind it is not sent. A hold taken with G stays, and a tool
                         on its way (Bring) goes on: stop that with act '{"events":[{"key":"escape"}]}'. Escape by itself is sent whatever the picture, also without --on.
