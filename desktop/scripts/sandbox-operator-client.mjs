@@ -10,6 +10,7 @@ const HELP = `node desktop/scripts/sandbox-operator-client.mjs --dir DIR COMMAND
 The world runs at 1x all the time, also while you think. Every command waits for its result and then prints compact JSON: "status", why it ended ("ended"),
 and a new observation: its "id", "app" (PNG of the window) and "field" (PNG of the operative pane, sharper), "screen" (the words in sight and the places of
 buttons and tools; "…" stands for words that are cut off or covered) and "drawn" (the pixel of each tool's tip; null when the tip is not in sight).
+The tip of a tool with jaws is the point midway between their ends. A grasping tool shows it with one jaw in sight: if the other is buried, that point can lie under tissue.
 Points are [x, y] in window pixels = pixels of the app PNG. From a pixel (a, b) of the field PNG: x = pane[0] + a / fieldScale, y = pane[1] + b / fieldScale.
 
 Look at the picture, then decide. A command that acts names the observation you decided on: --on ID. It is sent only if that is the newest one, not older than "staleS"

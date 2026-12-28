@@ -172,10 +172,10 @@ function fakeApp() {
     h.x += 40 * dt * (down.has('ArrowRight') - down.has('ArrowLeft')); h.y += 40 * dt * (down.has('ArrowDown') - down.has('ArrowUp'));
     h.depth -= 5 * dt * (down.has('KeyW') - down.has('KeyS'));
   };
-  const cardOf = slot => ({tool: s.hands[slot].tool, state: 'Inserted · ' + (slot === s.selected && down.has('Space') ? 'active' : 'inactive'),
+  const cardOf = slot => ({tool: s.hands[slot].tool, state: s.hands[slot].out ? 'Withdrawn' : 'Inserted · ' + (slot === s.selected && down.has('Space') ? 'active' : 'inactive'),
     lines: [...(slot === s.selected ? [line('depth', s.hands[slot].depth > .3 ? `Surface ${s.hands[slot].depth.toFixed(1)} mm ahead` : 'Touching · tissue 0.01 N')] : []), ...(slot === 'left' && s.holding ? [line('holding', s.holding)] : []), ...(slot === 'left' && s.progress ? [line('progress', s.progress)] : []), ...(s.effects?.[slot] ? [line('effect', s.effects[slot], {tone: 'effect'})] : []), ...(slot === 'right' && s.refusal ? [line('effect', s.refusal, {refused: true})] : [])]});
   const drawn = slot => s.hidden ? {tip: null, enters: [s.hands[slot].x + 9, s.hands[slot].y]} : {tip: [Math.round(s.hands[slot].x), Math.round(s.hands[slot].y)]}, tips = () => Object.fromEntries(['left', 'right'].map(slot => [slot, drawn(slot).tip]));
-  const controls = {'right hand': ['card', [150, 200]], 'left hand': ['card', [150, 240]], Reset: ['sandbox', [150, 20]], Scalpel: ['tray', [150, 300]], Far: ['tray', [150, 350]], Cases: ['other', [50, 50]], 'Jaw opening · mm': ['toolSettings', [150, 400]]};
+  const controls = {'right hand': ['card', [150, 200]], 'left hand': ['card', [150, 240]], 'Withdraw right hand': ['card', [150, 270]], Reset: ['sandbox', [150, 20]], Scalpel: ['tray', [150, 300]], Far: ['tray', [150, 350]], Cases: ['other', [50, 50]], 'Jaw opening · mm': ['toolSettings', [150, 400]]};
   const described = label => { const region = controls[label][0]; return {id: Object.keys(controls).indexOf(label) + 1, label, region, tag: region === 'toolSettings' ? 'input' : 'button', type: region === 'toolSettings' ? 'number' : '', off: false}; };
   const where = label => label === s.moveLabel?.label && s.at() > s.moveLabel.after ? [150, 500] : controls[label][1];
   const hands = () => ({left: cardOf('left'), right: cardOf('right')}), look = () => ({hands: hands(), tag: cardOf(s.selected).lines[0].text, mode: 'Operate', selected: s.selected, tips: tips(), view: 'v', works: s.works, moved: ['left', 'right'].filter(slot => Object.values(s.moves).includes(slot) || performance.now() - s.movedAt[slot] < 1750)});
@@ -190,7 +190,7 @@ function fakeApp() {
     screen: () => ({t: {app: '0:01'}, look: look(), frame: {before: s.frames}, controls: [], drawn: {left: drawn('left'), right: drawn('right')}, screen: {display: s.display, status: 'Running', selected: s.selected, hands: hands(), pane: [200, 0, 800, 600]}}),
   };
   const mouse = p => { step(); sent.push({method: 'mouse', at: s.at(), ...p}); setTimeout(() => { s.pointer = [p.x, p.y]; }, s.pointerLag ?? 0);
-    if (p.type === 'mouseDown') { s.buttons = p.button === 'left' ? 1 : 2; const hit = eyes.at(p.x, p.y).control; if (hit?.region === 'toolSettings') s.focus = hit.label; else if (hit?.region === 'card') { s.focus = null; s.selected = hit.label.split(' ')[0]; } }
+    if (p.type === 'mouseDown') { s.buttons = p.button === 'left' ? 1 : 2; const hit = eyes.at(p.x, p.y).control; if (hit?.region === 'toolSettings') s.focus = hit.label; else if (hit?.region === 'card') { s.focus = null; if (/^(left|right) hand$/.test(hit.label)) s.selected = hit.label.split(' ')[0]; else s.onClick?.(hit.label); } }
     if (p.type === 'mouseUp') s.buttons = 0; };
   const capture = async () => {
     if (s.slowCapture) await wait(s.slowCapture);
@@ -424,6 +424,17 @@ test('a change of tool is over when the tool has come to rest, and the same refu
   });
 });
 
+test('a Withdraw answers when the card says Withdrawn, also for the hand that is not selected, whose card says nothing on the way', async () => {
+  await withBridge({}, async ({app, tell}) => {
+    app.selected = 'left'; await tell('observe');
+    app.onClick = () => setTimeout(() => { app.hands.right.out = true; }, 3000);
+    let o = await tell('act', {events: [{click: 'Withdraw right hand'}], maxS: 2});
+    assert.equal(o.ended, 'done'); assert.equal(o.observation.screen.hands.right.state, 'Withdrawn');
+    app.hands.right.out = false; await tell('observe');
+    app.onClick = () => setTimeout(() => { app.refusal = 'The right instrument cannot be withdrawn'; }, 1000);
+    o = await tell('act', {events: [{click: 'Withdraw right hand'}]}); assert.equal(o.status, 'stopped'); assert.match(o.ended, /cannot be withdrawn/);
+  });
+});
 test('escape by itself is a stop: sent on an old picture and with none, while anything with it is not', async () => {
   await withBridge({}, async ({app, tell, ask, answer}) => {
     await tell('observe');
@@ -710,7 +721,7 @@ function windowChecks() {
       pane.addEventListener('pointermove', e => { if (e.buttons) log.push([held && pane.hasPointerCapture(e.pointerId) ? 'moved' : 'lost', e.isTrusted, e.buttons, e.clientX, e.clientY]); });
       pane.addEventListener('pointerup', e => log.push(['up', e.isTrusted, e.buttons, e.clientX, e.clientY]));
       window.clicked = [];
-      for (const b of document.querySelectorAll('button')) b.addEventListener('click', e => { clicked.push((b.closest('[data-hand]')?.dataset.hand ?? '') + b.textContent); if (b.closest('.sandbox-controls')) q('.live-manipulation-pad').focus({preventScroll: true}); });
+      for (const b of document.querySelectorAll('button')) b.addEventListener('click', e => { clicked.push((b.closest('[data-hand]')?.dataset.hand ?? '') + b.textContent); if (b.textContent === 'Withdraw') setTimeout(() => { b.closest('[data-hand]').querySelector('.sandbox-hand-state').textContent = 'Withdrawn'; }, 900); if (b.closest('.sandbox-controls')) q('.live-manipulation-pad').focus({preventScroll: true}); });
       q('.live-manipulation-pad').focus({preventScroll: true});
     </script>`;
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -765,6 +776,13 @@ function windowChecks() {
     for (const cover of [.3, 1.2, 1.5, 5]) { await js(`cover = ${cover}`); out.tips['held ' + cover] = (await tell('observe')).observation.drawn.right; }
     await js(`cover = .3; ${slots}.left = tool(5, {position: [5, 0, -20]})`); out.tips['held, tool in front'] = (await tell('observe')).observation.drawn.right;
     await js(`cover = null; ${slots}.left = tool(60)`);
+    // The jaws beside each other as the eye sees them, and a piece that bulges 1.5 mm between them and covers neither end (S4, session 36: 0.8 to 1.5 mm).
+    await js(`window.bulge = null; document.addEventListener('operative-surface-probe', e => { if (bulge) e.detail.reply(Math.abs(e.detail.x - bulge[0]) <= 2 ? [20 * (1 - 1.5 / 300), 0, -1.5] : null); })`);
+    for (const effect of ['grasp', 'coagulate']) {
+      await js(`window.__episodeHarness.lastView.catalog[0].effect = '${effect}'; ${slots}.right = tool(20, {instrument: 'forceps', jawOpeningMm: 2, quaternion: [Math.SQRT1_2, 0, 0, Math.SQRT1_2]}); bulge = null`);
+      const clear = (await tell('observe')).observation.drawn.right; await js(`bulge = [${clear.tip[0]}]`); out.tips['bulge ' + effect] = [clear, (await tell('observe')).observation.drawn.right];
+    }
+    await js('bulge = null');
     await js(`${slots}.right = tool(20)`);
     out.clear = (await tell('observe')).observation.drawn.right;
     await js('heardByPage.length = 0');
@@ -823,6 +841,8 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   assert.deepEqual([11, 7, -7].map(degrees => out.tips['scalpel ' + degrees]), Array(3).fill({tip: [563, 390]}), 'a tip that is seen past its own handle, also along its blade');
   assert.equal(out.tips['scalpel 2'], null, 'a tip behind its own handle');
   for (const cover of [.3, 1.2]) assert.deepEqual(out.tips['held ' + cover], drawn.right, `a piece between the jaws, ${cover} mm in front of the tip`);
+  assert.ok(out.tips['bulge grasp'][0]); assert.deepEqual(out.tips['bulge grasp'][1], out.tips['bulge grasp'][0], 'the piece the jaws hold does not hide them');
+  assert.ok(out.tips['bulge coagulate'][0]); assert.equal(out.tips['bulge coagulate'][1], null, 'jaws that hold nothing are in the tissue');
   for (const name of ['held 1.5', 'held 5', 'held, tool in front']) assert.equal(out.tips[name], null, 'the jaws themselves are covered: ' + name);
   assert.deepEqual(out.clear, drawn.right);
   // The order a person's mouse gives, with the page's own capture: got at the first move, lost once, after the button is up.

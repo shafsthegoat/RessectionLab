@@ -51,7 +51,7 @@ const EXPOSED = [
   ['screen.settings.[].value', 'the number printed in it'],
   ['screen.settings.[].at.[]', 'where it is'],
   ['screen.pane.[]', 'the edges of the operative field on the screen (left, top, right, bottom)'],
-  ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null. The tip of a tool with jaws is the point between their ends: while the end of a jaw is in sight it is given though what they hold covers it'],
+  ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null. The tip of a tool with jaws is the point between their ends: while one end of a grasping tool is in sight it is given though what they hold covers it, and with the other end buried it can lie under tissue'],
 ];
 
 /** Nothing was sent. */
@@ -83,6 +83,8 @@ const keyName = name => {
   return n;
 };
 const SETTLE_MS = 4000;
+/** A Withdraw carries the tool out at its own pace, some 4 s on S4's session 36: the command that asks for one lasts at least this long. */
+const WITHDRAW_MS = 10000;
 const LIMITS = {actS: 5, hardS: 15, handsS: 60, moveS: 4, maxPx: 250, hardPx: 600, feedMm: 15, hardMm: 40, keepMs: 3000, hardKeepMs: 10000, staleS: 30, hardStaleS: 120, pointerPxPerS: 1500, strokePxPerS: 25,
   steerMmPerS: 5,   // the app's own steering speed (docs/desktop-workflow.md)
   sinceLook: .03};   // the part of the field that may look different from the picture a command was decided on: a tool that has moved, a view, blood
@@ -481,13 +483,14 @@ function installEyes() {
   const why = {};   // for the record only: what kept a tip back
   const ahead = (x, y, from, away) => { let hit = null; document.dispatchEvent(new CustomEvent('operative-surface-probe', {detail: {kind: 'under', x, y, reply: point => { hit = point; }}})); return hit ? away - Math.hypot(...sub(hit, from)) : -Infinity; };
   /** The tip of a tool with jaws is the point between their ends, so what the jaws hold covers it while they are in plain sight. It is in sight with the
-   * end of a jaw: the side of it towards the eye is drawn, uncovered, and no nearer to the eye than it is what covers the tip (`cover`, mm). */
+   * end of a jaw: the side of it towards the eye is drawn and uncovered. A grasped piece bulges between the jaws as far as it likes; jaws that hold nothing (a
+   * bipolar's, scissors') are in tissue when what covers the tip (`cover`, mm) is nearer to the eye than that end, and then the tip is not in sight. */
   const jawInSight = (slot, slots, view, away, cover) => {
-    const p = slots[slot], parts = (window.__episodeHarness?.lastView?.catalog ?? []).find(t => t.id === p.instrument)?.assembly?.parts ?? [], open = p.jawOpeningMm ?? p.parameters?.jawOpeningMm ?? 2;
+    const p = slots[slot], {assembly, effect} = (window.__episodeHarness?.lastView?.catalog ?? []).find(t => t.id === p.instrument) ?? {}, parts = assembly?.parts ?? [], open = p.jawOpeningMm ?? p.parameters?.jawOpeningMm ?? 2;
     const ends = parts.flatMap(q => [[q.a0, q.a1], [q.b0, q.b1]].filter(([at, by]) => by.some(Boolean) && Math.abs(at[2]) < .5).map(([at, by]) => [at.map((v, i) => v + open * by[i]), q.radius]));
     return ends.some(([end, radius]) => {
       const at = placed(p, end), near = at.map((v, i) => v + unit(sub(view.from, at))[i] * radius), seen = view.of(near);
-      return seen?.inside && away - seen.away >= cover && ahead(seen.x, seen.y, view.from, seen.away) <= EPS_MM && !papered(seen.x, seen.y)
+      return seen?.inside && (effect === 'grasp' || away - seen.away >= cover) && ahead(seen.x, seen.y, view.from, seen.away) <= EPS_MM && !papered(seen.x, seen.y)
         && !Object.entries(slots).some(([name, other]) => other?.position && other.hidden !== 'hidden mesh' && (other.inserted || other.visible) && bodyBefore(near, view.from, other, name === slot));
     });
   };
@@ -583,7 +586,7 @@ function installEyes() {
   window.__operatorEyes = {
     /** What a running command goes by: the cards in sight, the label beside the tip, and the tips in sight. */
     look: () => ({hands: hands(), tag: tag(), mode: printed(litIn(root()?.querySelectorAll('[aria-label="Input mode"] button'))) || null,
-      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved()}),
+      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
     display, tips, serial: () => window.__episodeHarness?.lastDrawnFrame?.serial ?? null,
     /** For the record only: the clock of the status line, in sight or not. */
     seconds: () => { const m = /([\d.,]+) s simulated/.exec(status()); return m ? Number(m[1].replaceAll(',', '')) : null; },
@@ -965,14 +968,14 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       const {event, key} = reached, at = now();
       return {heldS: tenths(at - from), ofS: tenths(plan.lengthMs), event: event + 1, events: list.length, ...(key ? {key: {name: key.name, heldS: tenths(Math.min(key.ms, at - key.from)), ofS: tenths(key.ms)}} : {})};
     };
-    let late = 0, lane = Promise.resolve(), clicked = null, settle = false, bring = null;   // `late`: a click that had to scroll moves what follows it by as much
+    let late = 0, lane = Promise.resolve(), clicked = null, settle = false, bring = null, withdraw = null;   // `late`: a click that had to scroll moves what follows it by as much
     const watching = {on: true}, watcher = (async () => { while (watching.on && halted === null) { await look().catch(error => { if (!(error instanceof Stopped)) { fault('window', error); halt(FAULTS.window); } }); await delay(45); } })();
     // The pointer hand works beside the keys: its events follow one another, and a key goes down or up on time meanwhile.
     let failed = null;
     const pointing = step => { lane = lane.then(async () => { check(); await step(); }).catch(error => { failed ??= error; halt(error instanceof Refused ? error.message : error instanceof Stopped ? halted : FAULTS.window); }); };
     const consequence = control => {   // a click on a control, once it is known which
       const what = changesTool(control);
-      if (what) { ready(); ours.tool = ours.hold = true; settle = true; bring = /^bring (left|right)/i.exec(control.label)?.[1].toLowerCase() ?? null; }
+      if (what) { ready(); ours.tool = ours.hold = true; settle = true; [bring, withdraw] = ['bring', 'withdraw'].map(word => new RegExp(`^${word} (left|right)`, 'i').exec(control.label)?.[1].toLowerCase() ?? null); }
     };
     try {
       for (const op of plan.ops) {
@@ -1014,9 +1017,11 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       for (const name of [...down.keys()]) if (!plan.down.includes(name)) while (down.has(name)) await pause(now() + 5);
       // A change of tool is over when its card says so and the tool has come to rest: a Withdraw carries it for seconds with no word of progress.
       if (settle) {
-        for (let quiet = 0, since = now(), then = null; quiet < 3 || now() - since < 500;) {
+        // The card of a hand that is not selected has no depth words, so the tools as they are drawn are watched as well, and a Withdraw is waited for by its state.
+        if (withdraw && !down.size) deadline = Math.max(deadline, now() + WITHDRAW_MS);
+        for (let quiet = 0, since = now(), then = null; quiet < 3 || now() - since < 500 || withdraw && !/^withdrawn/i.test(words.hands[withdraw]?.state ?? 'withdrawn');) {
           await pause(now() + 80);
-          const {hands} = await look(), rest = Object.values(hands).map(hand => [hand.state, ...linesOf(hand, 'depth').map(text => parseFloat(/[\d.]+(?= mm)/.exec(text)?.[0]))]);
+          const {hands, where = {}} = await look(), rest = Object.entries(hands).map(([slot, hand]) => [hand.state, ...where[slot] ?? [], ...linesOf(hand, 'depth').map(text => parseFloat(/[\d.]+(?= mm)/.exec(text)?.[0]))]);
           const moved = !then || rest.some((row, i) => row.length !== then[i]?.length || row.some((v, k) => typeof v === 'number' ? Math.abs(v - then[i][k]) > .25 : v !== then[i][k]));
           then = rest;
           quiet = moved || Object.values(hands).some(hand => linesOf(hand, 'progress').length) ? 0 : quiet + 1;
