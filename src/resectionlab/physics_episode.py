@@ -1054,7 +1054,6 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_EDGE_BALANCE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BONE_SURFACE', '1'),
-                     os.environ.get('RESECTIONLAB_NATIVE_BONE_SHIELD', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BLADE', '1'), os.environ.get('RESECTIONLAB_NATIVE_SCALP_LAW', '1'),
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
                      _separation_revision(),

@@ -227,8 +227,6 @@ def _instrument_input(engine, name, tool):
             entry.update(ultrasonic_numbers(engine))
         if revision_of('BONE_SURFACE') == 2:
             entry['boneSurfaceRevision'] = 2
-        if revision_of('BONE_SHIELD') == 2:
-            entry['boneShieldRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
             if revision_of('BLADE') == 2 and any(part['form'] in BLADE_FORMS for part in shape['parts']):

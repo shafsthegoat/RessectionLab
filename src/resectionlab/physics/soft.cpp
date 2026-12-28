@@ -767,15 +767,11 @@ void Soft::before_hands(World& world, double dt) {
 }
 
 bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::vector<Capsule>& tools, bool moving,
-                  const std::vector<Capsule>& ahead, bool placed, bool swept,
-                  const std::vector<std::uint8_t>& shielded) {
+                  const std::vector<Capsule>& ahead, bool placed, bool swept) {
     impl_->maxElements = params_.maxElements;
     bool changed = false;
     for (auto& R : impl_->regions) {
         if (!moving && R.declared && !R.automatic) continue;
-        // Closed off by whole bone from every tool and never woken: it stays at rest (contact.cpp, ``shielded``).
-        const auto at = static_cast<std::size_t>(&R - impl_->regions.data());
-        if (at < shielded.size() && shielded[at] && !R.declared && R.candidates.empty()) continue;
         const double start = now_ms();
         // Placement or exchange can jump arbitrarily far and has no previous moving cover.
         if (placed || swept) R.pending = {};

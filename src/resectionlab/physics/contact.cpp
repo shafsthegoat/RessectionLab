@@ -290,15 +290,6 @@ Contact::Contact(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
             !(number(entry.numbers,"gripStiffnessNPerMm",0.) > 0.)) invalid("aperture declaration");
         apertureLaw_ = true;
     }
-    for (const auto& entry : scene_->instruments()) {
-        const auto law = number(entry.numbers, "boneShieldRevision", 1.);
-        if (law != 1. && law != 2.) invalid("boneShieldRevision of " + entry.id);
-        boneShield_ = boneShield_ || law == 2.;
-    }
-    if (boneShield_) {
-        boneLabel_.assign(65536, 0);
-        for (const auto& entry : scene_->label_table()) boneLabel_[entry.label] = entry.material == "bone";
-    }
     params_.projectionRevision = 4;   // a new world; an archive keeps its own
     if (const char* projection = std::getenv("RESECTIONLAB_NATIVE_PROJECTION")) {
         for (std::uint32_t r : {1u, 2u, 3u}) if (std::string(projection) == std::to_string(r)) params_.projectionRevision = r;
@@ -1110,68 +1101,6 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
     return cur;
 }
 
-// Per soft region 1 where whole bone closes it off, within the support box, from every tool (instrument number
-// ``boneShieldRevision`` 2; empty otherwise). A flood from the cells beside the tools through everything but uncut bone in
-// place; a cell with any bone gone lets it through, so a region wakes before the last of the bone over it is out.
-std::vector<std::uint8_t> Contact::shielded(World& world, const std::vector<Capsule>& tools) const {
-    if (!boneShield_) return {};
-    const auto& grid = *world.find<MaterialGrid>();
-    const auto& soft = *world.find<Soft>();
-    const auto& n = scene_->shape();
-    std::vector<std::uint8_t> out(soft.region_count(), 1);
-    std::array<std::int64_t, 3> lo, size;
-    const Vec3 v = scene_->to_voxel(boxCentre_);
-    const auto& sp = scene_->spacing();
-    const double c[3] = {v.x, v.y, v.z}, half[3] = {params_.regionHalfMm.x / sp.x, params_.regionHalfMm.y / sp.y, params_.regionHalfMm.z / sp.z};
-    for (int a = 0; a < 3; ++a) {
-        const double r = std::ceil(std::max({half[0], half[1], half[2]})) + 2.;
-        lo[a] = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::floor(c[a] - r)), 0, n[a] - 1);
-        size[a] = std::clamp<std::int64_t>(static_cast<std::int64_t>(std::ceil(c[a] + r)), 0, n[a] - 1) - lo[a] + 1;
-    }
-    std::vector<std::uint8_t> seen(static_cast<std::size_t>(size[0] * size[1] * size[2]), 0);
-    std::vector<std::array<std::int64_t, 3>> queue;
-    const auto visit = [&](std::int64_t i, std::int64_t j, std::int64_t k) {
-        if (i < 0 || j < 0 || k < 0 || i >= size[0] || j >= size[1] || k >= size[2]) return;
-        auto& mark = seen[static_cast<std::size_t>((i * size[1] + j) * size[2] + k)];
-        if (mark) return;
-        mark = 1;
-        const auto cell = grid.cell_of(lo[0] + i, lo[1] + j, lo[2] + k);
-        const auto label = grid.label(cell);
-        if (label && boneLabel_[label] && !grid.owner(cell) && grid.mask(cell) == grid.rest_mask(cell)) return;
-        if (label)
-            for (std::size_t r = 0; r < out.size(); ++r) {
-                const auto& labels = soft.region_input(static_cast<int>(r)).labels;
-                if (out[r] && std::binary_search(labels.begin(), labels.end(), label)) out[r] = 0;
-            }
-        queue.push_back({i, j, k});
-    };
-    for (const auto& tool : tools) {
-        const double length = norm(tool.b - tool.a), step = .5 * std::min({sp.x, sp.y, sp.z});
-        const auto count = std::max<std::int64_t>(1, static_cast<std::int64_t>(std::ceil(length / step)));
-        const auto around = static_cast<std::int64_t>(std::ceil(tool.radius / std::min({sp.x, sp.y, sp.z}))) + 1;
-        for (std::int64_t s = 0; s <= count; ++s) {
-            const Vec3 at = scene_->to_voxel(tool.a + (tool.b - tool.a) * (double(s) / double(count)));
-            const std::array<std::int64_t, 3> q{static_cast<std::int64_t>(std::floor(at.x + .5)) - lo[0],
-                static_cast<std::int64_t>(std::floor(at.y + .5)) - lo[1], static_cast<std::int64_t>(std::floor(at.z + .5)) - lo[2]};
-            bool near = true;
-            for (int a = 0; a < 3; ++a) near = near && q[a] >= -around && q[a] < size[a] + around;
-            if (!near) continue;
-            for (auto i = -around; i <= around; ++i) for (auto j = -around; j <= around; ++j) for (auto k = -around; k <= around; ++k)
-                visit(q[0] + i, q[1] + j, q[2] + k);
-        }
-    }
-    while (!queue.empty()) {
-        const auto q = queue.back();
-        queue.pop_back();
-        for (int a = 0; a < 3; ++a) for (int s : {-1, 1}) {
-            auto o = q;
-            o[a] += s;
-            visit(o[0], o[1], o[2]);
-        }
-    }
-    return out;
-}
-
 void Contact::follow(World& world) {
     auto* soft = world.find<Soft>();
     if (!params_.autoRegion || !soft || !soft->region_count()) return;
@@ -1229,7 +1158,7 @@ void Contact::follow(World& world) {
     }
     const bool swept = movingBody && world.find<Rigid>()->guarded();
     if (soft->follow(*world.find<MaterialGrid>(), boxCentre_, params_.regionHalfMm, tools, farthest > 0., ahead,
-                     placed || (movingBody && !swept), swept, shielded(world, tools)))
+                     placed || (movingBody && !swept), swept))
         ++timing_.regionDeclares;
 }
 
