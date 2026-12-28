@@ -94,8 +94,7 @@ def _native_goal(goal):
     The irrigator's flow is renamed (``flowMm3PerSecond`` becomes ``irrigationMlPerMin`` unless the goal names it); a tool
     without an irrigation part ignores the parameter. A live steer, move or withdrawal declares ``releasePush``: a tool
     leaning on what stops it leaves at once when pulled back (physics/contact.cpp RELEASE). A live release or letGo declares
-    ``handBack``: a mounted instrument never vanishes from loaded tissue (physics/grasp.cpp). A drawn blade (``stroke`` 2)
-    takes the stroke law this session declares (``physics_world.blade_stroke``). Recorded goals replay as recorded."""
+    ``handBack``: a mounted instrument never vanishes from loaded tissue (physics/grasp.cpp). Recorded goals replay as recorded."""
     parameters = goal.get('parameters') or {}
     if not isinstance(parameters, dict):
         return goal
@@ -104,8 +103,6 @@ def _native_goal(goal):
         added['releasePush'] = 1.
     if goal.get('kind') in ('release', 'letGo') and 'handBack' not in parameters:
         added['handBack'] = 1.
-    if parameters.get('stroke') == 2 and (law := physics_world.blade_stroke()) != 2:
-        added['stroke'] = float(law)
     flow = parameters.get('flowMm3PerSecond')
     if 'irrigationMlPerMin' not in parameters and not isinstance(flow, bool) and isinstance(flow, (int, float)) and flow >= 0.:
         added['irrigationMlPerMin'] = float(flow) * MM3_PER_S_TO_ML_PER_MIN
@@ -555,8 +552,11 @@ def _native_world_display(engine, scene):
     instruments = scene.instruments
     aperture = {t['id']: {key: t['numbers'][key] for key in ('apertureRevision', 'gripForceCapN', 'gripStiffnessNPerMm')}
                 for t in instruments if t['numbers'].get('apertureRevision') == 2}
+    # What the hands' own revisions are, where the scene declares them: the page asks for that stroke law and for no other.
+    declared = {key: int(t['numbers'][key]) for t in instruments for key in ('strokeRevision', 'bringPathRevision') if key in t['numbers']}
     return {'schema': 'resectionlab.native-world-display.v1',
             **({'apertureParameters': aperture} if aperture else {}),
+            **declared,
             **({'scalpModulusMpa': physics_world.SCALP_LAW_2['youngPa'][0] / 1e6} if physics_world.revision_of('SCALP_LAW') >= 2 else {}),
             'assembliesV1': [scene.tool_shape(t['id']) for t in instruments],
             'labelDensitiesV1': [[row['label'], row['properties']['densityKgPerM3']] for row in scene.label_table
@@ -1106,6 +1106,8 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_EDGE_BALANCE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BONE_SURFACE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BLADE', '1'), os.environ.get('RESECTIONLAB_NATIVE_SCALP_LAW', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BLADE_HOLD', '1'), os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE'),
+                     os.environ.get('RESECTIONLAB_NATIVE_BRING_PATH', '1'),
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
                      _separation_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),

@@ -409,15 +409,21 @@ def _meets_soft(world, rows):
     return False
 
 
+def goes_over(scene):
+    """Whether the scene declares Bring path revision 2 (opt-in, ``RESECTIONLAB_NATIVE_BRING_PATH=2``): a hand is taken over soft tissue, not through it,
+    and a blade is let down only where it touches no skin on its way."""
+    return any(tool.get('numbers', {}).get('bringPathRevision') == 2 for tool in getattr(scene, 'instruments', ()))
+
+
 def way_over(scene, world, instrument, hand, pose, others):
     """``(direct, lift mm, via exterior)``: how a hand in the field gets to ``pose``. Straight, when nothing is in the way; from outside the head when another
     tool or stiff anatomy is. Soft tissue does not stop a tool, but a blade cuts the skin it touches on its way: the hand is then drawn back along its shaft,
     taken over at that height and let down along the new approach (which the caller has swept), by the least of ``LIFTS_MM`` that is clear.
-    ``RESECTIONLAB_REFERENCE_PATHS=bring-through-soft`` keeps the straight way through soft tissue."""
+    That is Bring path revision 2, which the scene declares; without it the way is the straight one, through soft tissue."""
     jaw = {'jawOpeningMm': hand['jawOpeningMm']} if hand.get('jawOpeningMm') is not None else {}
     start = {'position': list(hand['position']), 'quaternion': list(hand['quaternion']), **jaw}
     direct = route_clearance(scene, world, instrument, start, pose, others)
-    if not direct['clear'] or reference_paths.use_reference('bring-through-soft'):
+    if not direct['clear'] or not goes_over(scene):
         return direct, 0., not direct['clear']
     if route_clearance(scene, world, instrument, start, pose, others, soft=True)['clear']:
         return direct, 0., False
@@ -1888,7 +1894,7 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     prefer_clear = not reference_paths.use_reference('bring-lean-first')
     previous = shaft_axis(roll_quaternion) if roll_quaternion is not None else None
     # What presses a blunt tool aside is cut by a blade.
-    blade = press and not reference_paths.use_reference('bring-through-soft') and \
+    blade = press and goes_over(scene) and \
         any(part['form'] in BLADE_FORMS for part in scene.tool_shape(instrument).get('parts', ()))
     if blade:
         straight = -_unit(normal)

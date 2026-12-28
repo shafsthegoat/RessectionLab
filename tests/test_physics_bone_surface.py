@@ -455,7 +455,8 @@ def test_the_firm_hold_is_a_recorded_opt_in_of_the_blade(monkeypatch):
         operativeToolProfileV1=profiles.PROFILE_INDEX[query['instrument']], jawOpeningMm=0., radiusMm=1.))
     entry = lambda name, effect: physics_world._instrument_input(engine, name, {'effect': effect})
     monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE', '3')
-    monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE_HOLD', raising=False)
+    for other in ('BLADE_HOLD', 'BLADE_STROKE', 'BRING_PATH'):
+        monkeypatch.delenv('RESECTIONLAB_NATIVE_' + other, raising=False)
     plain, probe = entry('scalpel', 'incise'), entry('cortical_probe', 'probe')
     monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_HOLD', '2')
     assert entry('scalpel', 'incise') == {**plain, 'couplingStiffnessNPerMm': FIRM}
@@ -463,6 +464,12 @@ def test_the_firm_hold_is_a_recorded_opt_in_of_the_blade(monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_HOLD', '3')
     with pytest.raises(ValueError, match='RESECTIONLAB_NATIVE_BLADE_HOLD'):
         entry('scalpel', 'incise')
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE_HOLD')
+    # So are the law of its strokes, which only a blade has, and the way a Bring takes, which every tool has.
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '4')
+    assert entry('scalpel', 'incise') == {**plain, 'strokeRevision': 4} and entry('cortical_probe', 'probe') == probe
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BRING_PATH', '2')
+    assert entry('cortical_probe', 'probe') == {**probe, 'bringPathRevision': 2}
 
 
 ACROSS = [2 ** -.5, 2 ** -.5, 0., 0.]     # the shaft straight down, the paddle's width along y

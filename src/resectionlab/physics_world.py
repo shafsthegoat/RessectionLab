@@ -148,11 +148,14 @@ FIRM_BLADE_HOLD = {
                                 'relaxed grip: it stands for a surgeon who watches the tool and corrects the hand. NOT MEASURED'),
 }
 def blade_stroke():
-    """The law a drawn scalpel follows (opt-in, ``RESECTIONLAB_NATIVE_BLADE_STROKE=3`` or ``4``; default 2, physics/hands.hpp STROKE). Under 3 a blade
-    more than 20 degrees across the line asked for is first rolled to it at 240 degrees a second. Both numbers are ASSUMED, not measured on a
+    """The law a drawn scalpel follows (opt-in, ``RESECTIONLAB_NATIVE_BLADE_STROKE=2``, ``3`` or ``4``, physics/hands.hpp STROKE); 0 where none is
+    declared: the page then steers the scalpel like any other tool. Under 2 a blade turns to the line asked for as it travels. Under 3 a blade more than 20 degrees across the line asked for is first rolled to it at 240 degrees a second. Both numbers are ASSUMED, not measured on a
     surgeon's fingers. Under 4 it is also drawn at the depth the hand gives it; 2 and 3 lean on it with 4 N or more, so it goes down until bone
-    stops it. The bridge writes the law into each goal as it is given, so a recording keeps the one it was made with."""
-    value = os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE', '2')
+    stops it. The scene keeps it with the blade (``strokeRevision``), the episode's start tells the page, and the page writes it into each goal, so a
+    recording keeps the law it was made with."""
+    value = os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE')
+    if value is None:
+        return 0
     if value not in ('2', '3', '4'):
         raise ValueError('RESECTIONLAB_NATIVE_BLADE_STROKE must be 2, 3 or 4')
     return int(value)
@@ -207,6 +210,8 @@ def revision_of(name):
 
 def _instrument_input(engine, name, tool):
     entry = {'id': str(name), **tool}
+    if revision_of('BRING_PATH') == 2:
+        entry['bringPathRevision'] = 2      # over soft tissue instead of through it (physics_clearance.way_over)
     if getattr(engine, '_operative', False):
         from . import surgical_cusa_flat_tip as flat
 
@@ -323,7 +328,8 @@ def _instrument_input(engine, name, tool):
                 entry.update({key: value for key, (value, _) in BLADE_2.items() if key != 'radiusMm'})
             if revision_of('EDGE_BALANCE') == 2:
                 entry['edgeBalanceRevision'] = 2
-            blade_stroke()    # a wrong declaration is refused here, not at the first stroke
+            if blade_stroke() and any(part['form'] in BLADE_FORMS for part in shape['parts']):
+                entry['strokeRevision'] = blade_stroke()
             if 'bladeRevision' in entry and revision_of('BLADE_HOLD') == 2:
                 entry.update({key: value for key, (value, _) in FIRM_BLADE_HOLD.items()})
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):

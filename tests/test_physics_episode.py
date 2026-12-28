@@ -1246,18 +1246,18 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
                                               [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])['left']
 
 
-def test_a_drawn_blade_takes_the_stroke_law_the_session_declares(monkeypatch):
+def test_the_scene_keeps_the_stroke_law_and_the_bring_path_a_session_declares_and_says_neither_otherwise(monkeypatch):
     from resectionlab.physics_episode import _native_goal
-    law = lambda stroke: _native_goal({'kind': 'steer', 'slot': 'right', 'parameters': {'stroke': stroke}})['parameters']['stroke']
+    goal = {'kind': 'steer', 'slot': 'right', 'parameters': {'stroke': 4., 'releasePush': 1.}}
+    assert _native_goal(goal) is goal           # the goal goes to the world with the law it was given
     monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE_STROKE', raising=False)
-    assert law(2) == 2
-    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '3')
-    assert law(2) == 3 and law(1) == 1          # a blunt tool's stroke is left alone
-    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '4')
-    assert law(2) == 4
+    assert physics_world.blade_stroke() == 0
+    for value in ('2', '3', '4'):
+        monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', value)
+        assert physics_world.blade_stroke() == int(value)
     monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '5')
     with pytest.raises(ValueError, match='BLADE_STROKE'):
-        law(2)
+        physics_world.blade_stroke()
 
 
 def test_a_live_goal_names_the_irrigators_flow_and_the_release_of_a_lean():

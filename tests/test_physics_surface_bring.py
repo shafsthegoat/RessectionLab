@@ -281,12 +281,14 @@ def test_a_retractor_beside_the_point_re_aims_the_approach_and_one_across_it_ref
     assert why.startswith('no clear approach for the cusa to Skull cortical bone')
 
 
-def test_a_hand_is_lifted_over_soft_tissue_its_straight_way_would_touch(monkeypatch):
-    """A blade that touches skin on its way to the next place cuts it (the scratches of 2026-12-27): over a ridge the hand is lifted, on a plain it goes straight."""
-    from resectionlab import reference_paths
+DECLARED = [{'id': 'cusa', 'numbers': {'bringPathRevision': 2}}]
 
-    def placed(geometry):
+
+def test_a_hand_is_lifted_over_soft_tissue_its_straight_way_would_touch_where_the_scene_declares_it():
+    """A blade that touches skin on its way to the next place cuts it (the scratches of 2026-12-27): over a ridge the hand is lifted, on a plain it goes straight."""
+    def placed(geometry, declared=True):
         scene, world = _world(geometry, right_inserted=True)
+        scene.instruments = DECLARED if declared else [{'id': 'cusa', 'numbers': {}}]
         world.hands = lambda: [{'slot': 'right', 'instrument': 'cusa', 'inserted': True, 'position': [-14., 0., 4.], 'quaternion': DOWN},
                                {'slot': 'left', 'instrument': 'brain_retractor', 'inserted': True}]
         return scene, world
@@ -295,10 +297,9 @@ def test_a_hand_is_lifted_over_soft_tissue_its_straight_way_would_touch(monkeypa
     chosen, tried, why = _choose(scene, ridge, world, [14., 0., .2])
     assert why is None and (chosen['liftMm'], chosen['viaExterior']) == (8., False)
     assert tried[0]['direct']['clear'], 'soft tissue does not stop the tool: only the lift keeps it off'
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset({'bring-through-soft'}))
+    scene, world = placed(ridge, declared=False)
     chosen, _, _ = _choose(scene, ridge, world, [14., 0., .2])
-    assert (chosen['liftMm'], chosen['viaExterior']) == (0., False)
-    monkeypatch.setattr(reference_paths, 'REFERENCE_PATHS', frozenset())
+    assert (chosen['liftMm'], chosen['viaExterior']) == (0., False), 'nothing declared: straight, as before'
     flat = _flat()
     scene, world = placed(flat)
     assert _choose(scene, flat, world, [14., 0., .2])[0]['liftMm'] == 0.
@@ -850,10 +851,11 @@ def _way_depth(scene, geometry, world, chosen):
     return max(_end_pose_depth(scene, geometry, world, {**chosen, 'touchBackMm': back}) for back in np.arange(0., 20.5, 1.))
 
 
-def test_a_blade_is_stood_above_a_cut_too_narrow_for_it_clear_of_the_skin_and_a_blunt_tool_still_presses_in(monkeypatch):
+def test_a_blade_is_stood_above_a_cut_too_narrow_for_it_clear_of_the_skin_and_a_blunt_tool_still_presses_in():
     # an incision in the scalp, and a tool that does not fit it
-    def world_of(form):
+    def world_of(form, declared=True):
         scene, geometry, world = _slot_world(1)
+        scene.instruments = DECLARED if declared else []
         scene.tool_shape = lambda name: {'defaultAperture': 0., 'parts': [{'form': form}]}
         return scene, geometry, world
     for form in pc.BLADE_FORMS:
@@ -865,12 +867,11 @@ def test_a_blade_is_stood_above_a_cut_too_narrow_for_it_clear_of_the_skin_and_a_
     # the same blade over uncut scalp is brought to the skin as before
     chosen, _, why = _choose(scene, geometry, world, [15., 12., .2])
     assert why is None and chosen['rule'] == 'surface normal'
-    # a blunt tool is pressed aside into the cut, as before; so was the blade until it had a rule of its own
+    # a blunt tool is pressed aside into the cut; so is a blade in a scene that declares nothing
     scene, geometry, world = world_of('capsule')
     blunt, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
     assert why is None and blunt['yields'] == ['Scalp skin']
-    monkeypatch.setattr(pc, 'BLADE_FORMS', ())
-    scene, geometry, world = world_of('blade-point')
+    scene, geometry, world = world_of('blade-point', declared=False)
     before, _, why = _choose(scene, geometry, world, [0., 0., -9.8])
     assert why is None and before['yields'] == ['Scalp skin']
 

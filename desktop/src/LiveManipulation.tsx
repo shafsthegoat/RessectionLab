@@ -125,9 +125,10 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     return pose ? poseOf(pose) : null;
   }
 
-  function nativeScalpel(s: Hand) {
+  /** A scalpel is drawn only where the session declares a law for it; otherwise it is steered like any other tool. */
+  function drawnBlade(s: Hand) {
     const {c} = latest.current;
-    return c.sandbox.native && c.view?.slots[s.slot]?.instrument === 'scalpel';
+    return c.sandbox.native && !!c.sandbox.strokeLaw && c.view?.slots[s.slot]?.instrument === 'scalpel';
   }
 
   function clearRequest(s: Hand) {
@@ -258,8 +259,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     // On the planned line the blade turns slowly (it turns to the line's tangent while shallow): sandbox-line.ts lineLimits.rollDegPerSecond.
     const here = accepted(s), onLine = !c.sandbox.native && !!c.sandbox.incisionLine && c.view?.slots[s.slot]?.instrument === 'scalpel' && !!here &&
       !!lineCaptured(c.sandbox.incisionLine, here.position, lineSteering.free);
-    // A native scalpel moved over the image is drawn: the hand keeps its lean, the blade its own plane (episode-stream-contract `stroke`).
-    const intent = steerIntent(s.slot, s.request, s.pivot, apply, s.drawn && kind === 'steer' ? {...parameters, stroke: 2} : parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
+    // A scalpel drawn over the image: the hand keeps its lean, the blade its own plane (episode-stream-contract `stroke`).
+    const intent = steerIntent(s.slot, s.request, s.pivot, apply, s.drawn && kind === 'steer' ? {...parameters, stroke: c.sandbox.strokeLaw!} : parameters, s.gesture, kind, onLine ? lineLimits.rollDegPerSecond : undefined);
     if (s.stream) intent.speedMmPerSecond = s.stream.take.speedMmPerSecond ?? steerLimits.speedMmPerSecond;
     if (s.velocity) {
       intent.velocityMmPerSecond = s.velocity;
@@ -374,7 +375,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         say(s, 'The operative image is unavailable.');
         return;
       }
-      const scalpel = nativeScalpel(s);
+      const scalpel = drawnBlade(s);
       if (moving || movedByPointer || s.wheel) {
         // The native world integrates held translations on its clock. Advancing a pose target on every
         // display frame resends the same key, even when contact prevents the hand reaching it.
@@ -455,7 +456,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
     if (!pose || !image) return;
     // The previous loop and its display admission have ended. Rebase this
     // independent gesture from the accepted pose without inheriting energy or pivot.
-    s.drawn = !completed.tilt && nativeScalpel(s);
+    s.drawn = !completed.tilt && drawnBlade(s);
     s.request = steerTarget(pose, pose, {dragPx: completed.delta, tilt: completed.tilt, stroke: s.drawn}, image.basis, image.mmPerPx, null);
     publish(s, now, true, true, completed.at);
     clearRequest(s);
@@ -754,7 +755,7 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
         const pose = accepted(s), image = pose && microscope(endpoint.projection, pose.position);
         if (pose && image && (dx || dy)) {
           s.gesture++;
-          s.drawn = nativeScalpel(s);
+          s.drawn = drawnBlade(s);
           s.request = steerTarget(pose, pose, {dragPx: [dx, dy], stroke: s.drawn}, image.basis, image.mmPerPx, null);
           publish(s, now, true, true, endpoint.sampleAt);
           clearRequest(s);
