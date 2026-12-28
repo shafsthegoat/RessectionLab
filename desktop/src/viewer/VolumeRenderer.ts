@@ -24,6 +24,7 @@ import {applyTubeVesselColor,applyWetVesselFinish,SurgicalFieldResources,Surgica
 import {InstrumentsInField,leftRows,releasedRows} from "./releasedInstruments";
 import {prepareInstruments} from "./operativeInstrument";
 import {surgicalToolMesh,surgicalEffectGroup,surgicalToolGeometryKey,updateSurgicalToolMesh,updateSurgicalToolAnimation} from "./surgicalGeometry";
+import {instrumentHit} from "./operativeInstrument";
 import {surgicalFlowGroup,updateSurgicalFlowAnimation} from './surgicalFlowGeometry';
 import {OperativeScenarioScene} from './operativeScenarioScene';
 import type {SurgicalInteraction} from "../surgical-types";
@@ -3928,6 +3929,12 @@ export class VolumeRenderer {
     const hit=this.firstSurfaceHit();
     scene.pialAppearance.mark(view.episodeDisplay.episodeId,hit);
     this.requestRender(false);
+  }
+  instrumentUnder(clientX:number, clientY:number) {
+    const r=this.panes.anatomy.getBoundingClientRect();
+    if(!(r.width>0 && r.height>0))return null;
+    this.pickRay.setFromCamera(new THREE.Vector2(2*(clientX-r.left)/r.width-1,1-2*(clientY-r.top)/r.height),this.camera);
+    return instrumentHit(this.pickRay,this.surgicalSlots,[...(this.extraClipPlanes??[]),...(this.clipPlane?[this.clipPlane]:[])]);
   }
   /** Sandbox, read-only: the first displayed operative surface under a screen point, in RAS mm (no cursor event, no selection). */
   surfaceUnder(clientX: number, clientY: number): Point3 | null {

@@ -297,7 +297,15 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       else if(detail.kind==='along')detail.reply(renderer.surfaceAlong(detail.origin,detail.direction));
     };
     document.addEventListener('operative-surface-probe',probe);
-    return ()=>document.removeEventListener('operative-surface-probe',probe);
+    const instrument=(event:Event)=>{
+      const {x,y,reply}=(event as CustomEvent).detail;
+      reply(engine.current?.instrumentUnder(x,y)??null);
+    };
+    document.addEventListener('operative-instrument-probe',instrument);
+    return ()=>{
+      document.removeEventListener('operative-surface-probe',probe);
+      document.removeEventListener('operative-instrument-probe',instrument);
+    };
   },[]);
   // Sandbox "Inspect cut" (key I or the button): the camera flies to the near-axis view of the latest cut that
   // sees its floor through the drawn opening; the same request again returns to the view it left. The view it leaves is kept here only.

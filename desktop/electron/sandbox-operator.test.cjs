@@ -831,6 +831,36 @@ function windowChecks() {
       const clear = (await tell('observe')).observation.drawn.right; await js(`bulge = [${clear.tip[0]}]`); out.tips['bulge ' + effect] = [clear, (await tell('observe')).observation.drawn.right];
     }
     await js('bulge = null');
+    // A terminal surface at the tracked pixel. Cover is measured along the
+    // camera ray from the first triangle, including at an oblique angle.
+    await js(`window.__episodeHarness.lastView.catalog = [{id: 'ball', assembly: {parts: [
+      {role: 'working', a0: [0,0,0], a1: [0,0,0], b0: [0,0,0], b1: [0,0,0], radius: 1.25}
+    ]}}]; ${slots}.right = tool(20, {instrument: 'ball'});
+    window.first = 'right';
+    window.triangle = e => {
+      const length = Math.hypot(20,300);
+      e.detail.reply({slot: first, distance: length - 1.25, point: [20 - 25/length, 0, -375/length]});
+    };
+    document.addEventListener('operative-instrument-probe', triangle)`);
+    for (const depth of [-.63, .5, 2]) {
+      await js(`cover = (1.25 + ${depth}) * 300 / Math.hypot(20, 300)`);
+      out.tips['ball ' + depth] = [(await tell('observe')).observation.drawn.right, await js('window.__operatorEyes.why().right')];
+    }
+    await js("cover = null; first = 'left'");
+    out.tips.obstructed = [(await tell('observe')).observation.drawn.right, await js('window.__operatorEyes.why().right')];
+    await js("document.removeEventListener('operative-instrument-probe', triangle)");
+    // Two visible jaws with tissue between. Only the triangle beneath the
+    // returned pixel matters, even on a tool without a grasp effect.
+    await js(`window.__episodeHarness.lastView.catalog = [{id: 'pair', effect: 'coagulate', assembly: {parts: [-1,1].map(side => ({
+      role: 'working', a0: [0,0,-2], a1: [side,0,0], b0: [0,0,0], b1: [side,0,0], radius: .35
+    }))}}]; ${slots}.right = tool(20, {instrument: 'pair', jawOpeningMm: 2, quaternion: [Math.SQRT1_2, 0, 0, Math.SQRT1_2]});
+    window.bulge = [${out.tips['ball -0.63'][0].tip[0]}];
+    window.split = e => e.detail.reply(Math.abs(e.detail.x - bulge[0]) <= 2 ? null : {
+      slot: 'right', distance: Math.hypot(18,300) - .3, point: [18, 0, -.3]
+    });
+    document.addEventListener('operative-instrument-probe', split)`);
+    out.tips.split = (await tell('observe')).observation.drawn.right;
+    await js("document.removeEventListener('operative-instrument-probe', split); bulge = null");
     await js(`${slots}.right = tool(20)`);
     out.clear = (await tell('observe')).observation.drawn.right;
     await js('heardByPage.length = 0');
@@ -902,6 +932,11 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   for (const cover of [.3, 1.2]) assert.deepEqual(out.tips['held ' + cover], drawn.right, `a piece between the jaws, ${cover} mm in front of the tip`);
   assert.ok(out.tips['bulge grasp'][0]); assert.deepEqual(out.tips['bulge grasp'][1], out.tips['bulge grasp'][0], 'the piece the jaws hold does not hide them');
   assert.ok(out.tips['bulge coagulate'][0]); assert.equal(out.tips['bulge coagulate'][1], null, 'jaws that hold nothing are in the tissue');
+  assert.deepEqual(out.tips['ball -0.63'][0], drawn.right, 'a visible end gives the original projected pixel');
+  for (const depth of [.5, 2])
+    assert.deepEqual(out.tips['ball ' + depth], [null, 'surface ' + depth.toFixed(2) + ' mm in front']);
+  assert.deepEqual(out.tips.obstructed, [null, 'left tool in front']);
+  assert.ok(Math.abs(out.tips.split.tip[0] - drawn.right.tip[0]) > 2, 'reported a visible jaw pixel outside the covered gap');
   for (const name of ['held 1.5', 'held 5', 'held, tool in front']) assert.equal(out.tips[name], null, 'the jaws themselves are covered: ' + name);
   assert.deepEqual(out.clear, drawn.right);
   // The order a person's mouse gives, with the page's own capture: got at the first move, lost once, after the button is up.
