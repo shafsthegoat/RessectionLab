@@ -46,7 +46,7 @@ private:
     struct Node { double mm = 0.; bool known = false; };
     Node node(const MaterialGrid& grid, std::array<std::int64_t, 3> at) const;
     void refresh(const MaterialGrid& grid) const;
-    Vec3 place(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face) const;   // ``shift`` worked out
+    Vec3 place(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face, bool& usedCover) const;   // ``shift`` worked out
     bool exposed(const MaterialGrid& grid, std::int64_t cell, int sub) const;   // a face with nothing hard beside it
 
     std::shared_ptr<const Scene> scene_;
@@ -58,7 +58,11 @@ private:
     mutable std::mutex lock_;
     mutable std::unordered_map<std::int64_t, Node> nodes_;
     // Whole cells of ``shift``, dropped at any edit of bone or cover.
-    struct Placed { std::array<Vec3, 64> move, face; };
+    bool clearPlacements_ = false;
+    struct Placed {
+        std::array<Vec3, 64> move, face;
+        bool usedCover = false;
+    };
     mutable std::mutex placedLock_;
     mutable std::unordered_map<std::int64_t, std::unique_ptr<Placed>> placed_;
     mutable std::uint64_t placedRevision_ = 0;

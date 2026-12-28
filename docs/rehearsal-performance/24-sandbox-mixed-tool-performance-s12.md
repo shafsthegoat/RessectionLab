@@ -50,6 +50,12 @@ Free directional ranks share one projection across the three axes.
 The serial path also restores the original per-axis projection.
 Run `pytest tests/test_physics_soft.py -k dense_contact_rank` for
 snapshot, displacement and solver comparisons across a slit.
+For smooth bone, `bone-clear-placements` drops all cached sample
+placements after any edit of bone or its cover. A cut confined to
+the cover otherwise drops only cells that used a valid cover height.
+Bone edits, restores and journal overflow still invalidate every cell.
+Run `pytest tests/test_physics_bone_surface.py -k cover_cut_only` to
+compare each snapshot through cutting and restore, with and without cover.
 The Python controls are `episode-copy-fields,episode-retain-mail`.
 Use `scripts/native_tick_trace.py RECORDING --replay --workers 4 --out REPORT.json`
 on each of the six S11 inputs, and `--native` on the prepared package

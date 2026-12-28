@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <string>
 #include <stdexcept>
 
 namespace resectionlab::physics {
@@ -42,6 +44,11 @@ bool BoneSurface::declared(const Scene& scene) {
 
 BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid& grid, bool withCover)
     : scene_(std::move(scene)), hard_(65536, 0) {
+    if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
+        std::string names = "," + std::string(paths) + ",";
+        names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        clearPlacements_ = names.find(",bone-clear-placements,") != std::string::npos;
+    }
     bool covered = false;
     for (const auto& entry : scene_->label_table()) {
         const bool cover = number(entry.properties, "boneCover", 0.) > 0.;
@@ -158,19 +165,38 @@ Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
     if (grid.revision() != placedRevision_) {
         const auto since = grid.changes_since(placedRevision_);
         placedRevision_ = grid.revision();
-        if (since.overflow || std::any_of(since.cells.begin(), since.cells.end(), [&](auto c) { return placed(grid.label(c)); }))
-            placed_.clear();
+        bool clear = since.overflow, cutCover = false;
+        for (const auto c : since.cells) {
+            const auto label = grid.label(c);
+            if (!placed(label)) continue;
+            if (clearPlacements_ || hard(label) || (grid.mask(c) == grid.rest_mask(c) && !grid.owner(c))) {
+                clear = true;
+                break;
+            }
+            cutCover = true;
+        }
+        if (clear) placed_.clear();
+        else if (cutCover) {
+            // A new cut in the cover can only turn known cover nodes into
+            // unknown ones. No previously missing height can become valid:
+            // a point either loses a corner or keeps its exact interpolation.
+            // Hard samples depend on bone alone. A restore overflows the journal.
+            for (auto it = placed_.begin(); it != placed_.end();) {
+                if (it->second->usedCover) it = placed_.erase(it);
+                else ++it;
+            }
+        }
     }
     auto& kept = placed_[cell];
     if (!kept) {
         kept = std::make_unique<Placed>();
-        for (int s = 0; s < GRID_SAMPLES; ++s) kept->move[s] = place(grid, cell, s, &kept->face[s]);
+        for (int s = 0; s < GRID_SAMPLES; ++s) kept->move[s] = place(grid, cell, s, &kept->face[s], kept->usedCover);
     }
     if (face) *face = kept->face[sub];
     return kept->move[sub];
 }
 
-Vec3 BoneSurface::place(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face) const {
+Vec3 BoneSurface::place(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face, bool& usedCover) const {
     const auto label = grid.label(cell);
     const Vec3 at = grid.sample_centre(cell, sub);
     const double half = half_;
@@ -187,6 +213,7 @@ Vec3 BoneSurface::place(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
     Vec3 m;
     const auto c = cover_->height(grid, at, &m);
     if (!c) return up;
+    usedCover = true;
     if (!cover_->hard_[label]) return *c < half ? m * (half - *c) : up;
     if (any(up) || !(*c > -half || cover_->exposed(grid, cell, sub))) return up;
     const Vec3 move = m * (-half - *c);

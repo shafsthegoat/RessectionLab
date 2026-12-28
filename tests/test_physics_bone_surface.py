@@ -146,3 +146,30 @@ def test_the_exact_balance_of_an_edge_takes_what_the_sweeps_take():
     assert abs(first - second) < .5
     wa, wb = a.cutting.hand('right'), b.cutting.hand('right')
     assert abs(wa['areaTotalMm2'] - wb['areaTotalMm2']) <= .05 * wa['areaTotalMm2']
+
+
+@pytest.mark.parametrize('cover', [0, 1])
+def test_cover_cut_only_invalidates_dependent_placements(monkeypatch, cover):
+    """Share a placement through a cut, invalidate it at a bone edit, then restore."""
+    scene, _ = slab(slope, cover=cover, scalp=2, tools=[knife(boneSurfaceRevision=2)])
+    worlds = []
+    for path in ('bone-clear-placements', ''):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
+        worlds.append(native.World(scene, hands(right=('scalpel', (6., 7., 6.4 + cover), scalpel_pose(45)))))
+    for step in range(70):
+        for world in worlds:
+            if step == 20 and cover:
+                world.grid.clear(int(np.ravel_multi_index((7, 7, 4), SHAPE)), 0xff)
+            if step == 40:
+                world.grid.clear(int(np.ravel_multi_index((6, 7, 3), SHAPE)), 0xffff)
+            if step == 55:
+                world.restore(saved)
+            p = world.contact.hand('right')['position']
+            drive(world, 'right', (6. + step * .06, 7., p[2] - 1.5))
+            world.tick()
+        first, second = worlds
+        assert first.digest() == second.digest(), step
+        assert first.snapshot() == second.snapshot(), step
+        if step == 39:
+            assert first.cutting.ledger()['removedByLabel'].get(1, 0) > 0
+            saved = first.snapshot()
