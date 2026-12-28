@@ -218,6 +218,15 @@ scene digest and runner cache key. Recordings without the declarations use their
   pressure and tear rules can still injure them. Stiff labels have no added compliance. The drill can meet
   an estimated vessel before motor thrust falls. A sudden gain in travel, falling resistance or new tissue
   load is a reason to release power and inspect the hole. The hand card reports contact, not spindle thrust.
+- `RESECTIONLAB_NATIVE_BURR_FACE=2` records `burrFaceRevision=2` on the operative drill and
+  selects rotary 3, unload 2 and contact 2. This is a development end-cutting cylinder. The diameter
+  and length both equal the old ball diameter (4 mm). The planar face stays at the ball's distal
+  point. Its front and cylindrical sides cut, its back is blunt and the motor has no automatic
+  clutch. End cutting integrates the projected area and normal force over radial strips. At a
+  full axial plunge their total edge length per flute is the radius. The same closed surface
+  governs material removal, pressure, contact and drawing. A tilt or step can leave a shelf as one
+  corner contacts the bed. The `flat_burr` tests compare the final plane, force, work and power-off
+  control against a round tip. This assumption is separate from both frozen D tool profiles.
 - `RESECTIONLAB_NATIVE_ROUTER_SHOE=2` records `routerShoeRevision=2` on the craniotome. The side flute
   ends at a solid, flat face. Its blunt shoe is tangent to that face with its leading edge flush, radius
   0.27 mm and trailing post offset 1.15 mm along local +X. These are simulator assumptions. The closed

@@ -210,6 +210,16 @@ def _instrument_input(engine, name, tool):
                     entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2)
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
+        if os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE') == '2':
+            burr = next((p for p in shape['parts'] if p['form'] == 'fluted-burr'), None)
+            if burr:
+                # The same diameter and axial extent as the ball. Use the existing
+                # closed cylinder for the working envelope, with no lumen or clutch.
+                r = burr['radius']
+                burr.update(a0=(0., 0., -r), b0=(0., 0., r))
+                shape['flatTube'] = dict(start=burr['a0'], end=burr['b0'], outerRadius=r,
+                                         innerRadius=.1, openBore=False)
+                entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2, burrFaceRevision=2)
         if os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
             flute = next((p for p in shape['parts'] if p['form'] == 'side-cutter'), None)
             if flute:

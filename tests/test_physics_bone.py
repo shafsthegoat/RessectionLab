@@ -1035,6 +1035,38 @@ def test_router_reports_a_bone_contact_only_where_the_shoe_meets_it(monkeypatch,
             assert result['effectReason'] == 'NO_CUTTER_FEED'
 
 
+def _face_bit(flat):
+    bit = tool(2., rotaryRevision=3)
+    if flat:
+        bit.update(burrFaceRevision=2, rotaryContactRevision=2, rotaryUnloadRevision=2)
+        shape = bit['toolShape']
+        part, = shape['parts']
+        part.update(a0=[0., 0., -2.], b0=[0., 0., 2.])
+        shape['flatTube'] = dict(start=part['a0'], end=part['b0'], outerRadius=2., innerRadius=.1, openBore=False)
+    return bit
+
+
+@pytest.mark.parametrize('flat,on', [(False, True), (True, False), (True, True)])
+def test_flat_burr_cuts_the_cylinder_and_pays_for_the_face(flat, on):
+    bit = _face_bit(flat)
+    w = start(specimen(bit, [(6., SYNTH)]), [0, 0, 2.], on=on)
+    rows = advance(w, (0., 0., -4.), 25)
+    occ = cut.occupancy(w, (20, 20, 12), [6, 6, 0], [14, 14, 12])
+    if not on:
+        assert occ.all()
+        return
+    # The last paid plane is 2.5 mm down. A ball nose still leaves a rim at this depth.
+    axis = (np.arange(32) - 15.5) / 8
+    disk = np.hypot(axis[:, None], axis[None, :]) < 2.
+    assert occ[:, :, 20:].all()
+    if flat:
+        np.testing.assert_array_equal(~occ[:, :, 19], disk)
+        assert rows[-1]['thrustN'] == pytest.approx(500. * 2. * 4. / 1000., rel=.03)
+        assert sum(r['handJ'] + r['spindleJ'] for r in rows) == pytest.approx(.25 * (~occ).sum() / 8**3)
+    else:
+        assert 0 < (~occ[:, :, 19]).sum() < disk.sum() / 4
+
+
 @pytest.mark.parametrize('contact,strength', [(1, 7.), (2, 7.), (2, 1.e-6)])
 def test_rotary_contact_loads_a_compliant_floor_before_puncture(monkeypatch, contact, strength):
     from test_physics_grasp import goal
@@ -1602,3 +1634,50 @@ def test_an_archive_without_an_attach_section_replays_support_revision_1_with_it
     old_body, new_body = old.snapshot()[a[3]:a[4]], new.snapshot()[b[3]:b[4]]
     # v4 = the v2 body, then the support revision (u32) and the bond section (u32 next id, u64 count 0).
     assert new_body[:len(old_body)] == old_body and len(new_body) == len(old_body) + 4 + 12
+
+
+def test_flat_burr_requires_a_matching_closed_cylinder():
+    bit = tool(2., rotaryRevision=3, rotaryContactRevision=2, burrFaceRevision=2)
+    with pytest.raises((ValueError, RuntimeError), match='burrFaceRevision'):
+        start(specimen(bit, [(6., SYNTH)]), [0., 0., 2.])
+
+
+@pytest.mark.parametrize('face', [1, 2])
+def test_flat_burr_records_the_shape_without_driving_ultrasound(monkeypatch, face):
+    from test_physics_grasp import device
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BURR_FACE', str(face))
+    drill = device('cranial_drill')
+    assert drill.get('burrFaceRevision', 1) == face
+    assert ('flatTube' in drill['toolShape']) == (face == 2)
+    assert 'ultrasonicBaseRateMm3PerSecond' not in drill
+    assert 'burrFaceRevision' not in device('craniotome')
+
+
+@pytest.mark.parametrize('face,tilt', [(1, 0), (2, 0), (2, 20)])
+def test_flat_burr_exposes_the_floor_but_can_leave_a_shelf_at_an_angle(monkeypatch, face, tilt):
+    from test_physics_grasp import goal
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BURR_FACE', str(face))
+    w, labels, _ = _backed_table(monkeypatch, 'cranial_drill')
+    q = Rotation.from_euler('y', tilt, degrees=True) * Rotation.from_quat(cut.DOWN)
+    axis = q.apply([0., 0., 1.])
+    p = np.array([17.5, 10.5, 9.5]) - axis * (2 + 6.8 / abs(axis[2]))
+    goal(w, 'place', pose=cut.pose(p, q.as_quat()))
+    goal(w, 'activate')
+    cut.steer(w, 'right', axis * 4.)
+    for _ in range(160):
+        w.tick()
+        if np.linalg.norm(w.contact.hand('right')['softForceN']) > .001:
+            break
+    else:
+        pytest.fail('no reaction at the membrane')
+    assert 2 not in w.grid.removed_by_label()
+    bone = cut.occupancy(w, labels.shape, [12, 5, 10], [23, 16, 14])
+    through = (~bone.any(axis=2)).sum() / 16.
+    if face == 2 and tilt == 0:
+        assert through >= 12.
+    else:
+        assert 0. < through < 6.
+    # No clutch. Continued feed can damage the same membrane.
+    for _ in range(10):
+        w.tick()
+    assert w.grid.removed_by_label()[2] > 0

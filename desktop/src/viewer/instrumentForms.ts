@@ -249,7 +249,7 @@ function blade(part:SolidPart,point:boolean){
 export function instrumentPieces(parts:readonly SolidPart[],instrument:string,tube?:Tube):Record<PieceGroup,Piece[]>{
   const out:Record<PieceGroup,Piece[]>={body:[],handle:[],jaws:[],head:[],'driven-head':[]};
   const forms=new Set(parts.map(p=>p.form)),strips=parts.filter(p=>p.form==='paddle-strip'),flat=forms.has('flat-annular-tip');
-  const flatEnds=!!tube&&forms.has('side-cutter');
+  const flatEnds=!!tube&&(forms.has('side-cutter')||forms.has('fluted-burr'));
   if(strips.length)out.body.push(paddle(strips));
   const look={seam:forms.has('forceps-arm')||forms.has('scissor-edge'),ink:flat?sleeve:forms.has('insulated-arm')?blue:steel};
   const powered=/drill|craniotome|cusa|suction|irrigation|bipolar|probe/.test(instrument);
@@ -267,13 +267,13 @@ export function instrumentPieces(parts:readonly SolidPart[],instrument:string,tu
     }else if(form==='shaft'||form==='proximal-shank'){
       out[group].push(shaft(part,{...look,powered:powered&&form==='shaft'}));
       if(form==='shaft'&&forms.has('forceps-arm'))out.body.push(screw(part,.36,.33));
-    }else if(form==='fluted-burr'){
+    }else if(form==='fluted-burr'&&!flatEnds){
       out.head.push(fluted(part,8,14,96,1,14));out['driven-head'].push(carve(part,{around:48,cap:14,ink:swept}));
-    }else if(form==='side-cutter'){
+    }else if(form==='side-cutter'||form==='fluted-burr'){
       const rows=Math.max(8,Math.round(spanOf(part)/.35));
       // A closed cylindrical cutter has one cap station per end, at the axis
       // on the face. Keep the guard and solid shaft as their own parts.
-      out.head.push(fluted(part,4,6.5,48,rows,5,flatEnds));
+      out.head.push(form==='fluted-burr'?fluted(part,8,14,96,rows,5,true):fluted(part,4,6.5,48,rows,5,flatEnds));
       out['driven-head'].push(carve(part,{around:32,rows:even(rows),ink:swept,
         ...(flatEnds?{cap:1,shape:(ray:Ray)=>ray.t?0:part.radius}:{})}));
     }else out[group].push(plain[form]?.(part,instrument)??(group==='handle'?handle(part,instrument):carve(part)));
