@@ -707,13 +707,13 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       await delay(12);
     }
   };
-  /** Over only when the page itself has had the pointer there: what comes next (F, a press) goes by where the page has it. */
+  /** Over only when the page itself has the pointer on that very pixel, not on the one before it: what comes next (F, a press) goes by where the page has it. */
   const glide = async (to, ms = 150) => {
     await followPath([[pointer.x, pointer.y], to], Math.max(ms, Math.hypot(to[0] - pointer.x, to[1] - pointer.y) / LIMITS.pointerPxPerS * 1000));
     for (let from = now(), asked = from; ;) {
       const seen = await eyes('pointer()');
       check();
-      if (seen && Math.abs(seen[0] - to[0]) <= 1 && Math.abs(seen[1] - to[1]) <= 1) return;
+      if (seen && Math.abs(seen[0] - to[0]) < 1 && Math.abs(seen[1] - to[1]) < 1) return;
       if (now() - from > 1000) throw new Refused('The pointer did not arrive: the window has not seen it there');
       if (now() - asked > 100 || !seen && asked === from) { asked = now(); point('mouseMove', to[0], to[1]); }
       await delay(8);
