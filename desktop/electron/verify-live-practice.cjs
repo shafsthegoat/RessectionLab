@@ -256,7 +256,20 @@ const report = {schema: 'resectionlab.live-practice-measurement.v1', plan, conti
   rendererAssets: Object.fromEntries(fs.readdirSync(path.join(root, 'desktop/dist/assets')).filter(n => n.endsWith('.js'))
     .map(n => [n, hashFile(path.join(root, 'desktop/dist/assets', n)).slice(0, 12)])),
   actions: [], holds: [], rendering: null, ipc: [], loops: [], liveInputs: [], manipulation: [], stills: [], errors: []};
-const persist = () => fs.writeFileSync(paper, JSON.stringify(report, null, 1) + '\n');
+let persisted = 0, partWriting = false, partAgain = false;
+const persist = () => { persisted++; fs.writeFileSync(paper, JSON.stringify(report, null, 1) + '\n'); };
+/** The report so far, while a session runs: written beside this process, which also carries every pose and command of the app. The newest wins, and never over a `persist`. */
+const persistSoon = async () => {
+  if (partWriting) { partAgain = true; return; }
+  partWriting = true;
+  const mark = persisted;
+  try {
+    await fs.promises.writeFile(paper + '.part', JSON.stringify(report, null, 1) + '\n');
+    if (mark === persisted) fs.renameSync(paper + '.part', paper); else await fs.promises.unlink(paper + '.part');
+  } catch (error) { report.errors.push('The report of a running session was not written: ' + error.message); }
+  partWriting = false;
+  if (partAgain) { partAgain = false; persistSoon(); }
+};
 const shutdownTrace = argv.includes('--shutdown-trace');
 const traceShutdown = stage => {
   if (shutdownTrace) fs.appendFileSync(path.join(output, 'shutdown.jsonl'), JSON.stringify({stage, at: wall()}) + '\n');
@@ -518,7 +531,7 @@ if (saveReopen) {
 }
 
 const relay = [];
-app.on('browser-window-created', (_, win) => {
+app.once('browser-window-created', (_, win) => {   // the app's own; the recorder opens another one
   if (sessionMode && process.env.RESSECTIONLAB_EPISODE_LATENCY === '1') {
     const wc = win.webContents, send = wc.send.bind(wc);
     wc.send = (channel, frame, ...args) => {
@@ -1895,9 +1908,8 @@ app.on('browser-window-created', (_, win) => {
         if (sessionMode) {
           // One normal-speed MP4 of the whole window (never frame dumps). A recorded session is not a timed run.
           let video = null;
-          if (sessionRecord && recordSource === 'compositor') {
-            video = await startCompositorFilm(wc.debugger, path.join(output, 'session.mp4'), width * recordScale, height * recordScale);
-          } else if (sessionRecord) {
+          const film = sessionRecord && recordSource === 'compositor' ? {begin: async () => { video = await startCompositorFilm(wc, path.join(output, 'session.mp4'), width * recordScale, height * recordScale); }, end: () => video?.finish()} : null;
+          if (sessionRecord && !film) {
             const intervalMs = Number(option('--record-ms') ?? 100);
             const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '1000',
               '-vcodec', 'mjpeg', '-i', 'pipe:0', '-fps_mode', 'vfr', '-threads', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
@@ -2019,7 +2031,7 @@ app.on('browser-window-created', (_, win) => {
             heapUsage: () => wc.debugger.sendCommand('Runtime.getHeapUsage').catch(() => null),
             resetCycles: Number(option('--reset-cycles') ?? 0), processes: () => ({app: app.getAppMetrics().map(m => ({pid: m.pid, type: m.type})), sidecar: sidecar.pids()}),
             heapSnapshot: argv.includes('--heap-snapshots') ? cycle => wc.takeHeapSnapshot(path.join(output, 'reset-' + cycle + '.heapsnapshot')) : undefined,
-            launch: {toRunningS: report.launchToRunningS}, persist: partial => { report.sandboxSession = slim(partial); persist(); }});
+            launch: {toRunningS: report.launchToRunningS}, film, persist: partial => { report.sandboxSession = slim(partial); persistSoon(); }});
           await readFieldDisplay();
           if (video) {
             if (video.finish) await video.finish();
@@ -2027,12 +2039,12 @@ app.on('browser-window-created', (_, win) => {
             const f = video.frames;
             const rendererOrigin = await js('performance.timeOrigin');
             report.sandboxSession.captureTimes = video.finish
-              ? {epochMs: f, rendererOrigin, deliveryLagMs: video.deliveriesMs, source: video.timestampBasis}
+              ? {epochMs: f, rendererOrigin, pageOffsetMs: video.pageOffsetMs, clockErrorMs: video.clockErrorMs, deliveryLagMs: video.deliveriesMs, source: video.timestampBasis}
               : {requests: f, rendererOrigin};
             report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
               intervalMs: video.intervalMs, source: video.source ?? 'capturePage', missed: video.missed, failures: video.failures,
-              ...(video.finish ? {messages: video.messages, repeated: video.repeated, size: video.size, highWaterBytes: video.highWaterBytes, error: video.error,
-                stopRequestedAtMs: video.stopRequestedAtMs, visibility: video.visibleEvents} : {}),
+              ...(video.finish ? {messages: video.messages, repeated: video.repeated, size: video.size, highWaterBytes: video.highWaterBytes, error: video.error, track: video.track, before: video.before, pacing: video.pacing ?? 'off',
+                stopRequestedAtMs: video.stopRequestedAtMs} : {}),
               note: 'a recorded run: its timings are not qualifying'};
           }
           if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});

@@ -47,7 +47,7 @@ async function sandboxSession(ctx) {
   const knownPlaces = known?.places?.filter(row => !(otherWay || cross || resting) || !['wall drawn aside', 'shelf'].includes(row.name)) ?? null;
   if (placesFrom && !knownPlaces?.length) throw Error('no places in ' + placesFrom + ': it is not a verification run');
   const runKind = !placesFrom ? 'verification' : process.argv.includes('--record') || process.env.RESECTIONLAB_NATIVE_RECORD_DIR ? 'film' : 'timed';
-  const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null} = ctx;
+  const {js, q, press, wait, send, ipcRows, log, appMetrics, durationS, seed, size, steps: stepFilter = null, shot = null, persist = () => {}, launch = null, film = null} = ctx;
   // With --contact-steps the session also keeps its pictures: the first wet field, loaded cut and bleeding, and the end. --operation
   // keeps the field before the load, under it, after the release and on the return.
   // Each records the view mode and the liquid the world holds (bodies, wounds); a still taken in a cut inspection is repeated in the working view.
@@ -3143,6 +3143,8 @@ async function sandboxSession(ctx) {
     await takeHand('right');
     cutterId.value = (await pose('right'))?.instrument;
     SESSION_TOOLS[cutterId.value] ??= await js(`document.querySelector('[aria-label="Right tools"] button[aria-pressed="true"]')?.getAttribute('aria-label')??null`);
+    // The film is of the session: it begins here, once the window's frames come steadily, and ends with it, before anything is taken down.
+    await film?.begin();
     start.wall = Date.now(); start.t = await now();
     out.startedAt = start.t;
     await sampleMemory();
@@ -3244,6 +3246,7 @@ async function sandboxSession(ctx) {
   try {
     await releaseAll();
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
+    await film?.end();
     await contactStill('end');
     if (operation) out.strokes = await js('window.__episodeHarness.strokes');
     if (ctx.mixed) out.nativeBleeding = await js('window.__sandboxSession.blood');

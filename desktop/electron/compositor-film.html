@@ -1,0 +1,55 @@
+<!doctype html><meta charset="utf-8"><title>Film</title>
+<script>
+// The hidden window that films another one: that window's compositor frames, straight into the hardware encoder (compositor-film.cjs).
+const {ipcRenderer} = require('electron');
+let track = null, ended = null;
+// A window that is still preparing its scene presents one frame in seconds, and the capture itself starts with a hitch. The film begins with the frame that
+// ends this many intervals none of which was longer than `ms`; after `waitMs` it begins whatever comes, and says so.
+const STEADY = {frames: 20, ms: 60, waitMs: 15000};
+/** The one request that needs the grant (compositor-film.cjs). */
+async function open(id, width, height) {
+  const size = {minWidth: width, maxWidth: width, minHeight: height, maxHeight: height};
+  const stream = await navigator.mediaDevices.getUserMedia({audio: false, video: {mandatory: {chromeMediaSource: 'tab', chromeMediaSourceId: id, ...size, maxFrameRate: 120}}});
+  track = stream.getVideoTracks()[0];
+}
+async function start(width, height, bitrate) {
+  const count = {messages: 0, missed: 0, sent: 0}, times = new Map(), fail = error => ipcRenderer.send('film', {error: String(error)});
+  const encoder = new VideoEncoder({error: fail, output: (chunk, metadata) => {
+    const data = new Uint8Array(chunk.byteLength); chunk.copyTo(data);
+    count.sent++;
+    ipcRenderer.send('film', {data, key: chunk.type === 'key', at: chunk.timestamp / 1000, got: times.get(chunk.timestamp), config: metadata?.decoderConfig?.description && new Uint8Array(metadata.decoderConfig.description)});
+    times.delete(chunk.timestamp);
+  }});
+  const config = {codec: 'avc1.640033', width, height, bitrate, bitrateMode: 'variable', framerate: 60, latencyMode: 'realtime', hardwareAcceleration: 'prefer-hardware', avc: {format: 'avc'}};
+  if (!(await VideoEncoder.isConfigSupported(config)).supported) throw Error(`No H.264 encoder for ${width}x${height}`);
+  encoder.configure(config);
+  const reader = new MediaStreamTrackProcessor({track, maxBufferSize: 8}).readable.getReader();
+  let begun; const began = new Promise(resolve => { begun = resolve; }), before = {frames: 0, longestMs: 0, steady: true}, from = performance.now();
+  let run = 0, then = null;
+  const steady = at => {
+    if (then !== null) { const ms = (at - then) / 1000; before.longestMs = Math.max(before.longestMs, Math.round(ms)); run = ms <= STEADY.ms ? run + 1 : 0; }
+    then = at;
+    if (run < STEADY.frames && performance.now() - from < STEADY.waitMs) { before.frames++; return false; }
+    before.steady = run >= STEADY.frames; before.waitedMs = Math.round(performance.now() - from);
+    begun(before);
+    return true;
+  };
+  ended = (async () => {
+    for (let last = -Infinity, on = false;;) {
+      const {value: frame, done} = await reader.read();
+      if (done) break;
+      if (!(on ||= steady(frame.timestamp))) { frame.close(); continue; }
+      count.messages++;
+      if (frame.codedWidth !== width || frame.codedHeight !== height) fail(`Expected ${width}x${height}, got ${frame.codedWidth}x${frame.codedHeight}`);
+      else if (encoder.encodeQueueSize > 8) count.missed++;
+      else { times.set(frame.timestamp, performance.timeOrigin + performance.now()); const keyFrame = frame.timestamp - last > 4e6; if (keyFrame) last = frame.timestamp; encoder.encode(frame, {keyFrame}); }
+      frame.close();
+    }
+    await encoder.flush(); encoder.close();
+    return {...count, track: track.stats?.toJSON?.() ?? null};
+  })();
+  ended.catch(fail);
+  return Promise.race([began, ended.then(() => before)]);
+}
+const stop = () => { track.stop(); return ended; };
+</script>
