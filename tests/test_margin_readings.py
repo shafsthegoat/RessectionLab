@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 from resectionlab import surgical_state_stream as stream
-from resectionlab.physics_episode import _Publication
+from resectionlab.physics_episode import EPISODE_STREAM, _Publication
 
 
 def test_foot_and_angle_fields_preserve_grip_and_ids():
@@ -31,11 +31,11 @@ def test_overload_event_survives_a_skipped_pose_and_is_not_repeated():
     lane = SimpleNamespace(emit=sent.append, reported_overloads={}, owner=SimpleNamespace(episode_id='test'))
     hand = dict(slot='left', instrument='suction', overloadCount=3, overloadTool='brain_retractor', overloadBody=2)
     for revision in (14, 16):
-        _Publication._overloads(lane, {'hands': [hand, {'slot': 'right'}]}, revision)
+        _Publication._injuries(lane, {'hands': [hand, {'slot': 'right'}]}, revision)
     assert len(sent) == 1 and sent[0]['count'] == 3 and sent[0]['revision'] == 14
     assert (sent[0]['slot'], sent[0]['instrument'], sent[0]['body']) == ('left', 'brain_retractor', 'dura')
     hand['overloadCount'] += 1
-    _Publication._overloads(lane, {'hands': [hand]}, 17)
+    _Publication._injuries(lane, {'hands': [hand]}, 17)
     assert len(sent) == 2 and sent[-1]['count'] == 1
 
 
@@ -146,3 +146,45 @@ def test_unpowered_angle_sees_past_cleared_cover_but_never_uses_a_cut_floor(monk
             assert 'tableAngleDeg' not in hand
         else:
             assert hand['tableAngleDeg'] == pytest.approx(tilt, abs=1.)
+
+
+def test_rotary_injury_preserves_every_source_tick_when_publications_are_skipped(monkeypatch):
+    import test_physics_bone as bone
+
+    scene, _ = _drill_scene(monkeypatch)
+    for slot in ('left', 'right'):
+        w = bone.native.World(scene)
+        runner = bone.native.Runner(scene, real_time=False, prime=False)
+        expected = []
+        for q, (kind, params, n) in enumerate([
+                ('exchange', dict(instrument='cranial_drill'), 1),
+                ('place', dict(pose=bone.cut.pose([16.5, 10.5, 16.], bone.cut.DOWN)), 1),
+                ('activate', {}, 1),
+                ('steer', dict(velocityMmPerSecond=[0., 0., -4.]), 86)], 1):
+            goal = dict(slot=slot, kind=kind, **params)
+            runner.post(dict(command='setGoal', goal=goal))
+            w.set_goal(goal, q)
+            for _ in range(n):
+                before = w.grid.removed_by_label().get(2, 0)
+                w.tick()
+                hurt = w.grid.removed_by_label().get(2, 0) > before
+                hand, other = sorted(w.hands(), key=lambda h: h['slot'] != slot)
+                assert 'rotaryLoss' not in other
+                assert hand.get('rotaryLoss') == ('burr' if hurt else None)
+                if hurt:
+                    expected.append(dict(slot=slot, revision=w.ticks, instrument='cranial_drill', surface='burr'))
+            assert runner.step(n) == n
+        assert w.grid.removed_by_label()[1] > 0 and len(expected) > 1
+        assert runner.frame()['rotaryInjuries'] == expected
+        # The end of the gesture cannot resubmit an earlier removal event.
+        assert runner.step(1) == 1
+        assert all(r['revision'] > w.ticks for r in runner.frame().get('rotaryInjuries', []))
+
+
+def test_rotary_injury_publication_retains_source_when_the_next_frame_is_a_control():
+    sent = []
+    lane = SimpleNamespace(emit=sent.append, reported_overloads={}, owner=SimpleNamespace(episode_id='test'))
+    events = [dict(revision=i, slot='left', instrument='cranial_drill', surface='burr') for i in (12, 15)]
+    _Publication._injuries(lane, {'hands': [{'slot': 'left', 'instrument': 'suction'}],
+                                  'rotaryInjuries': events, 'control': True}, 17)
+    assert sent == [dict(schema=EPISODE_STREAM, episodeId='test', kind='rotaryInjury', **e) for e in events]

@@ -139,6 +139,13 @@ stationary bone. An ID needing 24 or more UTF-8 bytes takes priority and neither
 set. The terminator for shorter IDs precedes the readings. Slots remain 112 bytes. A
 record without the flag pair retains the old interpretation.
 
+A `rotaryInjury` event reports soft tissue removed by that hand's rotary tool, even
+one sample. It carries `slot`, `instrument`, `surface` (burr or flute) and the tick's
+`revision`. The native runner keeps each incident through skipped publications
+and exchanges. The injury line leads the card independently of the press summary
+or a later empty cut. The message carries no tissue label or target position.
+An unpowered stop or a high force alone does not establish removal.
+
 A separate live `overload` event carries `slot`, `instrument`, `body`, `count` and `revision`
 for cause 256. The publication thread tracks how many new cells each hand directly loaded
 past the limit. When revisions are skipped, count is the increment and the named tool and

@@ -1495,7 +1495,7 @@ class _Publication:
                                  'tickQueue': int(self.runner.revision > revision)})
         if not frame['control']:
             owner.contact_stop(frame['hands'])
-        self._overloads(frame, revision)
+        self._injuries(frame, revision)
         fields_changed = self._take_fields(revision) if rows is None else self.ingest(rows, revision)
         if owner._measure_latency:
             self.timings[-1]['fieldChanged'] = fields_changed
@@ -1568,7 +1568,9 @@ class _Publication:
         if self.owner._measure_latency:
             self.timings[-1].update(fieldPublishedEpochMs=published, unitBytes=len(data))
 
-    def _overloads(self, frame, revision):
+    def _injuries(self, frame, revision):
+        for injury in frame.get('rotaryInjuries', ()):
+            self.emit({'schema': EPISODE_STREAM, 'episodeId': self.owner.episode_id, 'kind': 'rotaryInjury', **injury})
         # A cumulative count and latest source survive skipped view samples.
         # The ledger remains authoritative when there is no attributable hand.
         for hand in frame['hands']:

@@ -1579,6 +1579,9 @@ export function overloadCells(rows: {rows: ArrayLike<number>; width: number} | n
   for (let i = 0; rows && i < rows.rows.length; i += rows.width) if (rows.rows[i] & 256) count++;
   return count;
 }
+export function handRotaryInjury(slot: string, instrument: string, surface: 'burr' | 'flute'): string {
+  return `${slot} ${instrument.replaceAll('_', ' ')} · soft tissue removed under the ${surface}`;
+}
 export function handOverload(slot: string, instrument: string, body: string): string {
   const tissue = ['bone', 'scalp', 'dura', 'vein', 'artery', 'vessel'].includes(body) ? body : 'tissue';
   return `${slot} ${instrument.replaceAll('_', ' ')} · ${tissue} overloaded under the tool`;
@@ -1622,6 +1625,8 @@ export interface HandCardInput {slot: string; tool: string; inserted: boolean; a
   space?: string | null; spaceAsk?: boolean;
   /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
   /** Positive contact on this hand. Show it above the pose lines even on the other card. */ directInjury?: string | null;
+  /** Keep removal distinct from overload even when both occur together. */
+  rotaryInjury?: string | null;
   /** What the tool of a hand that is not selected touches and what pushes back on it, from the engine's tick. */ touching?: string | null;
   /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: Note | null; selected: boolean}
 export interface HandCardModel {
@@ -1637,6 +1642,7 @@ export interface HandCardModel {
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
   const lines: HandCardModel['lines'] = [];
+  if (input.rotaryInjury) lines.push({kind: 'injury', text: input.rotaryInjury});
   if (input.directInjury) lines.push({kind: 'injury', text: input.directInjury});
   if (input.effect?.admissionRefused) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   if (input.holding) lines.push({kind: 'holding', text: input.holding});

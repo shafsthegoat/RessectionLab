@@ -319,6 +319,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         space:space?.text??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
         spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
+        rotaryInjury:sandbox.handNote('rotary-'+slot)?.text,
         directInjury:sandbox.handNote('injury-'+slot)?.text,
         injury:c.slot===slot?sandbox.handNote('injury')?.text??null:null,effect:note,selected:c.slot===slot});
       const old=stillDrawn(onScreen.tools[slot],card?.instrument),oldName=old&&(view.catalog.find(t=>t.id===old)?.name??old);

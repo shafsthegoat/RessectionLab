@@ -318,6 +318,11 @@ a named hand remains possible where the measured contact cannot identify one.
 [Tests](../../tests/test_margin_readings.py) cover contact, air, signed tilts, both hands
 and restore. All readings are observations. No action is conditioned on them.
 
+The injury line *soft tissue removed under the burr* is retrospective. It
+does not identify which tissue. The last thrust and feed describe the last
+advancing tick of a press. A subsequent no-chip message cannot rule out
+injury earlier in that press. The cranial drill has no automatic clutch.
+
 For the [hidden hand-card check](../../desktop/tests/burr-contact-session.test.mjs)
 use an unassisted hidden operator take with an unpowered right or left drill.
 Use W to meet an intact table, back off, tilt with Shift and an arrow, and

@@ -308,6 +308,17 @@ HandView view_of(const World& world, int slot) {
     if (const auto* cutting = world.find<Cutting>()) {
         const auto& c = cutting->hand(slot);
         v.removedSubSamples = c.removedSubSamples;
+        // Cutting::book has already intersected this hand's edits (including
+        // driven contact punctures) with retained material. A stop, a force
+        // or the global tear ledger alone cannot establish removal by a hand.
+        for (const auto& [label, count] : c.removedByLabel) {
+            if (!count || stop_body(world.scene(), {label, Met::Still}) == StopBody::Bone) continue;
+            for (const auto& part : shape.parts) {
+                if (part.form == Form::FlutedBurr) v.rotaryLoss = HandView::RotaryLoss::Burr;
+                if (part.form == Form::SideCutter) v.rotaryLoss = HandView::RotaryLoss::Flute;
+            }
+            break;
+        }
         const auto& event = cutting->overload(slot);
         if (event.count) {
             v.overloadCount = event.count;
@@ -679,6 +690,10 @@ void Runner::run_tick() {
     frame->worldTicks = result.ticks;
     frame->simSeconds = result.simSeconds;
     tools_of(*world_, *frame);
+    // A control frame can carry the last hand view. Only a new tick emits an injury.
+    for (const auto& h : frame->hands)
+        if (h.rotaryLoss != HandView::RotaryLoss::None)
+            frame->rotaryInjuries.push_back({revision, h.slot, h.instrument, h.rotaryLoss});
     frame->outcomes = std::move(result.outcomes);
     frame->events = std::move(result.events);
     frame->holdEnds = std::move(result.holdEnds);
@@ -788,6 +803,7 @@ void Runner::publish(std::shared_ptr<Frame> frame) {
         // goal's end, an input's effect) are facts a reader must not lose: they join the new frame, in order, so the
         // stream a slow reader gets still holds every event once (a frame itself is only ever the newest state).
         if (frame_ && frame_->serial > delivered_) {
+            frame->rotaryInjuries.insert(frame->rotaryInjuries.begin(), frame_->rotaryInjuries.begin(), frame_->rotaryInjuries.end());
             frame->outcomes.insert(frame->outcomes.begin(), frame_->outcomes.begin(), frame_->outcomes.end());
             frame->holdEnds.insert(frame->holdEnds.begin(), frame_->holdEnds.begin(), frame_->holdEnds.end());
             frame->events.insert(frame->events.begin(), frame_->events.begin(), frame_->events.end());
