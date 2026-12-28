@@ -1929,7 +1929,8 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
               '-vcodec', 'mjpeg', '-i', 'pipe:0', '-fps_mode', 'vfr', '-threads', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
               '-movflags', '+faststart', path.join(output, 'session.mp4')], {stdio: ['pipe', 'ignore', 'inherit']});
             const encoded = new Promise(resolve => { ffmpeg.once('close', resolve); ffmpeg.once('error', () => resolve(1)); });
-            video = {stop: false, frames: [], failures: 0, missed: 0, intervalMs};
+            video = {stop: false, frames: [], failures: 0, missed: 0, intervalMs,
+              abandon: reason => require('./compositor-film.cjs').endPartialFilm(ffmpeg, encoded, path.join(output, 'session.mp4'), reason, {frames: video.frames.length})};
             ffmpeg.stdin.on('error', () => { video.failures++; video.stop = true; });
             video.done = (async () => {
               try {
@@ -2049,14 +2050,17 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
           await readFieldDisplay();
           if (video) {
             if (video.finish) await video.finish();
-            else { video.stop = true; await video.done; }
+            else {
+              video.stop = true;
+              await require('./compositor-film.cjs').within(video.done, 60000, 'The film was not closed').catch(async error => { video.failures++; video.unfinished = await video.abandon(error.message); });
+            }
             const f = video.frames;
             const rendererOrigin = await js('performance.timeOrigin');
             report.sandboxSession.captureTimes = video.finish
               ? {epochMs: f, rendererOrigin, pageOffsetMs: video.pageOffsetMs, clockErrorMs: video.clockErrorMs, deliveryLagMs: video.deliveriesMs, source: video.timestampBasis}
               : {requests: f, rendererOrigin};
-            report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
-              intervalMs: video.intervalMs, source: video.source ?? 'capturePage', missed: video.missed, failures: video.failures,
+            report.sandboxSession.recording = {file: video.unfinished ? video.unfinished.file : 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
+              intervalMs: video.intervalMs, source: video.source ?? 'capturePage', missed: video.missed, failures: video.failures, unfinished: video.unfinished ?? null,
               ...(video.finish ? {messages: video.messages, repeated: video.repeated, size: video.size, highWaterBytes: video.highWaterBytes, error: video.error, track: video.track, before: video.before, pacing: video.pacing ?? 'off',
                 stopRequestedAtMs: video.stopRequestedAtMs} : {}),
               note: 'a recorded run: its timings are not qualifying'};

@@ -3258,7 +3258,7 @@ async function sandboxSession(ctx) {
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
       } catch (error) { out.stop.error = String(error.message ?? error).split('\n')[0]; }
     }
-    await filmed;
+    await filmed;   // bounded by the film itself (compositor-film.cjs); an unfinished one says so in `recording.unfinished`
     await Promise.race([measured, delay_(5000)]);
     out.footprintsSkipped = footprints.skipped;
     out.environmentEnd = environment();

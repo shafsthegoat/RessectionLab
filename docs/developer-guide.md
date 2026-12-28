@@ -183,6 +183,10 @@ local 1× timing. Supply `--anchors` with an `anchors` array of measured `filmS`
 pairs, or match a film HUD reading `appS` against the session trace. The first
 capture request is a timing proxy in older takes. The simulated clock can stall
 or reset, so the trace is used to label app time and wall time is used to check speed.
+The end of a session waits for its film only so long: 10 s for the filming window, then 30 s, and a second more for every
+20 MiB, for ffmpeg to close the file. Then ffmpeg is ended (TERM, KILL after 2 s), so that nothing writes to the drive after the session.
+`recording.unfinished` in `live.json` is null, or says why the film lacks its end, how many frames and bytes it was given and how many
+bytes are on the drive; the file is then `session.partial.mp4`.
 
 Watch the original at 1×. Use the window and field sheets to inspect adjacent
 frames at event times. The sheet index names the actual sampled seconds and lists
