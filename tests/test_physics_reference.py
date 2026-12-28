@@ -317,3 +317,37 @@ def test_ogden_solver_five_retries_recoil_after_parting():
     residuals = recovery['solver']['newtonResiduals']
     assert max(residuals) > 1.e6 and residuals[-1] < 1.e-12
     assert recovery['maxUMm'] < after['maxUMm'] < .01
+
+
+def test_replay_gauss_audit_reads_oblique_elements_and_detects_a_local_fold():
+    import itertools
+    import native_tick_trace as trace
+    import numpy as np
+
+    edges = np.array([[1., -.3, .4], [.2, 2., 0.], [0., .1, 1.7]])
+    rest = np.array(list(itertools.product((0., 1.), repeat=3))) @ edges.T + [1., 2., 3.]
+    u = np.ones_like(rest)
+
+    class Field:
+        def pieces(self, region):
+            return dict(nodes=np.arange(8).reshape(1, 8), gid=[17], anchor=[22])
+
+        def nodes(self, region):
+            return dict(rest=rest, u=u)
+
+    assert trace.gauss_audit(Field(), 'brain')['minJ'] == pytest.approx(1.)
+    u[-1] -= 2. * edges[:, 2]
+    r = trace.gauss_audit(Field(), 'brain')
+    assert r['points'] == 8 and r['nonpositive'] == 2 and r['nonfinite'] == 0
+    assert r['minJ'] == pytest.approx(1. - 2. * ((1. + 1./3.**.5)/2.)**2)
+    assert r['gid'] == 17 and r['anchor'] == 22
+
+
+def test_replay_gauss_audit_is_read_only():
+    import native_tick_trace as trace
+    world, _ = Q.cube_world(2, 2.5, 866., .495, [], 40.)
+    world.soft.sync(world)
+    before = world.snapshot()
+    r = trace.gauss_audit(world.soft, 'brain')
+    assert r['points'] == 64 and r['nonpositive'] == 0 and r['minJ'] == 1.
+    assert world.snapshot() == before

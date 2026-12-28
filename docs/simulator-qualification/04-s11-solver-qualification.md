@@ -573,6 +573,16 @@ and includes the cost of both. An infeasible boundary still fails and policy
 floor alone leaves a failed 3.46e7 N trial. The retry reaches 8.93e−14 N in
 four more corrections. This can exceed 25 ms even on the small coupon.
 
+For inversion checks add `--audit-inversions` to `scripts/native_tick_trace.py
+RECORDING --replay --out RESULT.json`. This optional read takes place after
+the timed tick. Use `invertedTicks` for the affected ticks and each
+`perTick[].gaussAudit` for counts by region. The minimum includes all eight
+Gauss points per retained piece, even for a partially filled cell. Its location
+is in rest RAS mm. A negative determinant indicates a folded element mapping.
+It does not establish material occupancy at that point. Check occupancy
+separately. An empty region has no minimum. Audit and replay equality answer
+separate questions, so the audit does not change the digest check's exit code.
+
 #### Earlier diagnoses and options (Q1 and Q3)
 
 The A and B diagnoses below describe Q1, including its 44.9% and 18.3% indentation changes.
