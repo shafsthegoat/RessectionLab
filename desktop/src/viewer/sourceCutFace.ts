@@ -101,13 +101,16 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
         {
           float depthRatio = clamp(vCutDepth/max(vCutTotal,.01),0.,1.);
           float wallLight = .5+.5*dot(normal,normalize(vec3(-.55,.76,.36)));
-          float fill = mix(.36,.075,depthRatio)*(.42+.58*wallLight);
-          outgoingLight = outgoingLight*mix(1.,.68,depthRatio)+diffuseColor.rgb*fill;
+          // Illustrative falloff inside the wall. Keep the lip light and
+          // let the face looking away from the lamp darken more quickly.
+          float opticalDepth = depthRatio*(1.60-1.05*wallLight);
+          float fill = mix(.37,.055,depthRatio)*(.40+.60*wallLight);
+          outgoingLight = outgoingLight*exp(-opticalDepth)+diffuseColor.rgb*fill;
         }
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/wall-light' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/wall-light-v2' : '');
   material.needsUpdate = true;
 }
 

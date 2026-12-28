@@ -2307,7 +2307,9 @@ export class OperativeSourceScene {
     const piece = this.piece(geometry, layer, kind==='scalp'?'extracranial':kind==='bone'?'diploe':'dura','wall',owners,'head');
     cutFaceFinish(piece.mesh.material as THREE.MeshStandardMaterial,kind);
     piece.mesh.name = 'source-native-wall:'+kind;
-    piece.mesh.castShadow = false;
+    // Only the local cut wall needs a shadow pass to screen the bed.
+    // The static vault stays out of the lamp's map.
+    piece.mesh.castShadow = kind === 'bone';
     return piece;
   }
   private headSamples?:THREE.Group;

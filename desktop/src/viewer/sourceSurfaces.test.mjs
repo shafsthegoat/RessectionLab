@@ -1107,3 +1107,17 @@ test('a drilled wall keeps its depth-dependent light and the local dose cannot p
   assert.ok(s.indexOf('wallLight')<s.indexOf('if (uHeatOn)'));
   heat.set(null);material.dispose();
 });
+
+test('only the bony wall attenuates oblique light down the depth of a cut', async()=>{
+  const {cutFaceFinish}=await import('./sourceCutFace.ts');
+  for (const kind of ['bone','dura','scalp']) {
+    const material=new THREE.MeshStandardMaterial();
+    cutFaceFinish(material,kind);
+    const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    material.onBeforeCompile(shader,null);
+    const s=shader.fragmentShader;
+    assert.equal(s.includes('exp(-opticalDepth)'),kind==='bone');
+    if(kind==='bone')assert.match(s,/opticalDepth = .*depthRatio.*wallLight/);
+    material.dispose();
+  }
+});

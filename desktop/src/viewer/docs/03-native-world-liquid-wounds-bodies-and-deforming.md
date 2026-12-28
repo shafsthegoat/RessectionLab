@@ -215,7 +215,10 @@ The model is unvalidated for injury. Colours have no clinical interpretation and
 A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres.
 Bone uses the local interpolated strength squared for a brown tint on the lit material. This preserves the
 visible grain and layer transitions without extending the dose along both triangle normals.
-A small diffuse component on the cut face falls with measured depth and follows its view-space normal.
+The native bone wall casts the lamp's shadow on the bed. The intact skull
+stays out of the shadow pass. Oblique light falls off with the fraction of
+the measured wall depth, more steeply on the face turned away from the
+light. The depth shading and diffuse fill are illustrative.
 The thermal ledger retains the full dose. No bone dust is rendered.
 Soft tissue darkens and loses saturation over its existing finish,
 including the coagulated bed. Cells lose the tint when their published rows disappear.

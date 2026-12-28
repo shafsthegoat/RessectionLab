@@ -190,6 +190,9 @@ test('only native views replace the sheet and wall together and reset restores t
     assert.notEqual(skin.geometry.index,pristine);
     for(const kind of ['scalp','bone','dura'])
       assert.equal(get('source-native-wall:'+kind)?.material.userData.cutFace,kind);
+    assert.equal(get('source-native-wall:bone').castShadow,true,'cut rim screens the bed from the lamp');
+    for(const kind of ['scalp','dura']) assert.equal(get('source-native-wall:'+kind).castShadow,false);
+    assert.equal(get('source-surface:skullOuter').castShadow,false);
     for(const name of surfaces.keys()) assert.ok(get('source-native-patch:'+name));
     assert.equal(scene.cavity.field,null);
     scene.update({...view,stateId:'c',materialBoundaryV1:{...view.materialBoundaryV1,bandDigest:'c',rows:[],nativeBaselineRemoved:[]}});
