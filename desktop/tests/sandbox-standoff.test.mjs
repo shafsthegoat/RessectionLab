@@ -184,6 +184,11 @@ test('every refusal leaves the hand in a definite state and says so, with what t
   assert.match((await bringToStandoff(cancelled.port,'left',plan0,()=>{})).message,/^Stopped on the way\. The left instrument is/);
   const held=engine({start:{inserted:true,held:true}});
   const h=await bringToStandoff(held.port,'left',plan0,()=>{});assert.deepEqual(held.calls,[]);assert.match(h.message,/still holds tissue\. Release it \(press G\)/);
+  // On its arm the hook counts as the card has it: loaded it stays and Bring refuses, let go it comes along with the hand.
+  const loaded=engine({start:{inserted:true,held:true,placed:true,placedReactionN:4.8}});
+  assert.equal((await bringToStandoff(loaded.port,'left',plan0,()=>{})).cause,'held');assert.deepEqual(loaded.calls,[]);
+  const free=engine({start:{inserted:true,held:true,placed:true,placedReactionN:0}});
+  assert.equal((await bringToStandoff(free.port,'left',plan0,()=>{})).ok,true);assert.deepEqual(free.calls.map(c=>c.kind),['move']);
   assert.equal((await bringToStandoff({hand:()=>null,send:async()=>({ok:true})},'left',plan0,()=>{})).ok,false);
 });
 

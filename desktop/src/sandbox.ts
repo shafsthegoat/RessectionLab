@@ -735,7 +735,8 @@ export function noteForBodyHold(note: Note | null, heldBody: string | null): Not
 }
 
 // --- changing a hand's tool: withdraw, then exchange ----------------------------------------------------------------------
-export interface HandNow {instrument: string; inserted: boolean; active: boolean; grip: boolean; held: boolean; /** native: an instrument of this hand is left in the field */ placed?: boolean}
+export interface HandNow {instrument: string; inserted: boolean; active: boolean; grip: boolean; held: boolean; /** native: an instrument of this hand is left in the field */ placed?: boolean;
+  /** the tissue's push on the instrument placed by this hand (POSE revision 3) */ placedReactionN?: number}
 export interface GoalResult {ok: boolean; /** the engine's status for the goal; `cancelled` when something stopped it first. */ status: string; reason: string | null}
 export interface ToolChangePort {
   hand(slot: EpisodeSlot): (HandNow & {position?: readonly number[]; quaternion?: readonly number[]}) | null;
@@ -1334,6 +1335,10 @@ export function workingSpaceText(hard: WorkingSpace | undefined, free: WorkingSp
   const limit = most ? `limited most by ${most}` : `${free.defined ? 'nothing' : 'nothing stiff'} limits a lean of up to ${Math.round(Math.max(...hard.directions.map(d => d.leanDeg)))}°`;
   return `Working space at the tip ${Math.round(hard.volumeMm3)} mm³, ${soft} · ${limit}`;
 }
+/** Whether a hand holds tissue, as its card says it (`placedHoldText`): an instrument on its arm that nothing loads holds none, and a motion of
+ * the hand takes it back. Without the load (an older stream) a placed instrument counts as holding. */
+export const holdsTissue = (hand: Pick<HandNow, 'grip' | 'held' | 'placedReactionN'>): boolean =>
+  hand.grip || (hand.held && !(hand.placedReactionN !== undefined && hand.placedReactionN < PLACED_LOAD_THRESHOLD_N));
 export type BringStage = 'switching-off' | 'placing' | 'moving';
 export const bringText: Record<BringStage, string> = {'switching-off': 'Switching the tool off…', placing: 'Moving out of the way…', moving: 'Bringing it to the working point…'};
 /** What a stroke answer puts on the hand's card: null clears it, a sentence says why nothing was powered, and undefined leaves the card alone,
@@ -1359,7 +1364,7 @@ export async function bringToStandoff(port: BringPort, slot: EpisodeSlot, plan: 
   other: () => {inserted: boolean; holding?: boolean} | undefined = () => undefined): Promise<{ok: boolean; message: string | null; reachedMm?: number; cause?: 'no-hand' | 'held' | 'stopped' | 'refused' | 'short'; contactStop?: boolean}> {
   const name = handWord(slot), now = port.hand(slot);
   if (!now) return {ok: false, message: 'The hand state is not available yet.', cause: 'no-hand'};
-  if (now.grip || now.held) return {ok: false, message: `The ${name} hand still holds tissue. Release it (press G) first, then press F.`, cause: 'held'};
+  if (holdsTissue(now)) return {ok: false, message: `The ${name} hand still holds tissue. Release it (press G) first, then press F.`, cause: 'held'};
   if (now.active) {
     progress('switching-off');
     const off = await port.send({kind: 'deactivate', slot});
