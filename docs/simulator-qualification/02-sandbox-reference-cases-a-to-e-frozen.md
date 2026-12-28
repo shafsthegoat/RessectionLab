@@ -462,6 +462,14 @@ traverse the entire retained material. New worlds still default to 2 and restore
 Run `python -m pytest tests/test_physics_bone.py -k stopped_flood`. Two bridges join unequal parts of a plate.
 The smaller part must remain attached after the first cut and come free with all 288 cells after the second.
 
+**Loose tissue (opt-in, X4).** `RESECTIONLAB_NATIVE_SEPARATION=4`, `RESECTIONLAB_NATIVE_SUPPORT=4` and
+`RESECTIONLAB_NATIVE_GRIP=3` answer the defects a review of the earlier revisions found. The
+[checks](../../tests/test_physics_loose_material.py) read published poses and masks and do their own geometry:
+a piece pulled or thrown at bone plates 1 to 7 mm thick stops with bone no deeper in it than a sixth of its
+thickness, a gap that it fits lets it pass, it rests on flat and curved bone, support agrees with an independent
+flood for stems of one and two samples, and attached and loose layers between jaws open them by their summed thickness.
+The allowance of one sixth is ASSUMED. The [stream contract](../episode-stream-contract.md) describes each declaration.
+
 The bending check in [bridge.cpp](../../src/resectionlab/physics/bridge.cpp) can reject a candidate neck
 as soon as it finds another path between its sides. Only a separated island needs the full load calculation.
 `RESECTIONLAB_REFERENCE_PATHS=bridge-full-flood` keeps the complete search. The `bridge_search` test in

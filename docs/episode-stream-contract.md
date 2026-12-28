@@ -275,6 +275,10 @@ their native names and row layouts: `fluidSpeciesV1` (id 8, F64 × 3), `woundsV1
 velocity mm/s, angular velocity rad/s), `detachedCells` (id 12, U32 × 1: source cell → rigid body id), `bodyCellsV1`
 (id 17, U32 × 3: source cell → body id and the retained sub-sample mask, low and high word) and
 `temperatureV1` (id 13, F64 × 3: °C, degree-seconds above ambient, seconds at or above 47 °C). See [released instruments](#goal-kinds-and-the-order-of-input) for id 16. Id 7 stays reserved.
+Under separation revision 4 `crumbsV1` (id 18, U32 × 2: source cell → loose sub-samples lying there, the label with
+most), `looseLedgerV1` (id 19, U32 × 2: label → sub-samples lying as crumbs, sub-samples aspirated) and, under support
+revision 4, `startIslandsV1` (id 20, U32 × 3: source cell → island number, mask low and high word; in a FULL only) join
+them. A sample is thus in one of: attached, `startIslandsV1`, `bodyCellsV1`, `crumbsV1`, aspirated, removed.
 No Python view carries these names, so a Python episode never writes them; `deformation` (id 4) and `fluid` (id 5)
 keep their ids. `bodyCellsV1` is the material grid's own row: written on the tick
 a free body (id from 2^20) takes a cell and deleted when it gives the cell back, so a piece's shape is sent once and its
@@ -812,6 +816,23 @@ weight presses it, and slides down what is steeper than its friction (0.5)
 holds. Its row keeps one rigid pose, the overlap stands for
 what is flattened, and the fixed tissue is neither moved nor loaded by it.
 Tools and stiff bodies stop it as before.
+
+`RESECTIONLAB_NATIVE_SEPARATION=4` replaces revision 3 where that failed (`rigid_core.hpp` states the law and its
+assumptions; revision 3 stays selectable). Bone, and tissue at least ten times as stiff as the piece, are walls: the
+piece without a layer of one sixth of its own thickness on every side never enters them, at any speed or pull, and the
+layer gives way with the piece's modulus. Bodies come to rest as heaps, each borne by something that does not move. A
+piece that leaves the grid is held where it is. A crumb lies on what is below it, tissue or a body, and falls on when that
+goes. `separationRevision` cannot change while crumbs, aspirated amounts, parted faces or beds exist.
+
+`RESECTIONLAB_NATIVE_SUPPORT=4` checks support of soft groups through whole faces of samples, so tissue on a stem of one
+sample stays attached. An island held only by its tie to bone is free when the bone goes or the tie is released. Islands
+that nothing holds when the world is made are named once (`startIslandsV1`) and come free when they are first touched.
+
+`RESECTIONLAB_NATIVE_GRIP=3` presses everything between the jaws, attached and loose, as layers in series. Each layer
+is held by its own friction, and the opening is that of their summed thickness. `World.grasp.hand()["layers"]` lists them.
+Blades that close through the air are stopped by bone and by the other tool. One that meets either pushes its hand aside
+by up to the clamp force, and a reach ahead goes on past what it only leans on that much.
+With separation 4 a driven suction mouth also holds a loose piece that covers it, and takes up one that fits its bore.
 
 `nativeWorld.contactParameters.projectionRevision` is 4 for a new world (Contact 15), 1 for the
 original soft-reaction response and every recording that carries it. `RESECTIONLAB_NATIVE_PROJECTION=1|2|3` selects

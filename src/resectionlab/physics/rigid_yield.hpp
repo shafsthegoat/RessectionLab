@@ -156,6 +156,19 @@ struct Rigid::Lump {
     Vec3 centre;                               // the centre of mass at rest
     double volume = 0.;
     std::unique_ptr<Depth> depth;
+    std::vector<Solid> core;                   // revision 4 (rigid_core.hpp): what never enters a wall, in the body's frame
+    double mean = 0.;                          // the mean of ``give``
+};
+
+struct Rigid::Hit { Vec3 arm, n; double force, stiffness, normal = 0., across = 0.; };   // the last two: impulse per velocity
+
+// Revision 4: the samples that can touch while the two have moved less than a margin from here (rigid_core.hpp).
+struct Rigid::Reach {
+    bool valid = false;
+    std::uint64_t revision = 0;
+    Vec3 origin;
+    Quat turn;
+    std::vector<std::pair<Vec3,double>> at;    // the samples, and what each gives or how stiff it is
 };
 
 struct Rigid::Yielding {
@@ -163,6 +176,7 @@ struct Rigid::Yielding {
     std::map<std::uint32_t,Depth> fixed;       // the fixed material; for a piece in its bed (grid.hpp) without the bed
     std::uint64_t revision = 0;
     std::vector<double> give;                  // by label, mm²/mN; -1: no soft tissue
+    std::map<std::pair<std::uint32_t,std::uint32_t>,Reach> reaches;   // revision 4 (rigid_core.hpp)
 };
 
 Rigid::~Rigid() = default;
@@ -171,7 +185,11 @@ const Rigid::Lump* Rigid::lump(const RigidBody& b) {
     const auto* attach = world_.find<Attach>();
     const auto* soft = world_.scene().soft();
     if (b.cells.empty() || coupled() || !soft || !attach || attach->parameters().separationRevision < 3) return nullptr;
-    if (!yielding_) yielding_ = std::make_unique<Yielding>();
+    if (!yielding_ || law_ != attach->parameters().separationRevision) {
+        yielding_ = std::make_unique<Yielding>();
+        anatomy_.clear();                      // derived, and under revision 4 of walls alone
+        law_ = attach->parameters().separationRevision;
+    }
     auto& y = *yielding_;
     if (y.give.empty()) {
         y.give.assign(65536,-1.);
@@ -205,8 +223,10 @@ const Rigid::Lump* Rigid::lump(const RigidBody& b) {
     for (auto& p : l.at) p = p-l.centre;
     for (auto& [first,p] : l.cells) p = p-l.centre;
     l.volume = 8.*volume;
+    if (walls()) carve(l);
     return &l;
 }
+
 
 // The contact of ``a`` with the fixed material, or with ``other``, over one substep.
 void Rigid::press_flat(RigidBody& a, RigidBody* other, double h) {
@@ -242,7 +262,6 @@ void Rigid::press_flat(RigidBody& a, RigidBody* other, double h) {
     const Vec3 origin = lattice({}), ex = lattice(turn({1,0,0}))-origin, ey = lattice(turn({0,1,0}))-origin,
                ez = lattice(turn({0,0,1}))-origin;
     const double layer = .59*std::cbrt(of.volume), pitch = 2.*depth->half(), dV = of.volume/of.at.size();
-    struct Hit { Vec3 arm, n; double force, stiffness, normal = 0., across = 0.; };   // the last two: impulse per velocity
     std::vector<Hit> hits;
     double total = 0.;
     const double corner = .5*norm(scene.spacing());
@@ -263,7 +282,13 @@ void Rigid::press_flat(RigidBody& a, RigidBody* other, double h) {
             total += k;
         }
     }
+    bear(*s,t,hits,total,h);
+}
+
+// What ``hits`` give ``a`` (and take from ``other``) over one substep.
+void Rigid::bear(RigidBody& a, RigidBody* t, std::vector<Hit>& hits, double total, double h) {
     if (hits.empty()) return;
+    auto* s = &a;
     pressed_.insert(s->id);
     if (t) pressed_.insert(t->id);
     // u: the velocity and spin of s relative to t at the centre of s. J = h f - h (h K + D) u' and u' = u + (response) J.
@@ -306,13 +331,22 @@ void Rigid::press_flat(RigidBody& a, RigidBody* other, double h) {
     constexpr double STICK = .01;              // mm/s
     constexpr int ROUNDS = 12;
     V6 borne{};
+    // Revision 4 begins with the slip of the substep before (without this one's weight) where there was one: the rounds find a
+    // slower or a faster one only a factor at a time, and begun as stuck a piece on a slope steeper than friction holds stood still.
+    const Vec3 fell = t ? Vec3{} : h*world_.gravity()*1000.;
     for (auto& c : hits) {
         c.normal = h*(h+damping)*c.stiffness;
-        c.across = h*mu*c.force/STICK;
+        double slip = STICK;
+        if (walls()) {
+            const auto v = pace-fell+cross(spin,c.arm);
+            slip = std::max(slip,norm(v-dot(v,c.n)*c.n));
+        }
+        c.across = h*mu*c.force/slip;
     }
     for (int round = 0; ; ++round) {
         M6 hold{};
-        for (const auto& c : hits) for (int j = 0; j < 6; ++j) {
+        if (walls()) gathered(hits,hold);
+        else for (const auto& c : hits) for (int j = 0; j < 6; ++j) {
             const Vec3 e{double(j%3 == 0),double(j%3 == 1),double(j%3 == 2)}, moved = j < 3 ? e : cross(e,c.arm);
             const auto f = c.across*moved+((c.normal-c.across)*dot(moved,c.n))*c.n;
             column(hold,j,f,cross(c.arm,f));
@@ -378,8 +412,11 @@ void Rigid::press_pieces(double h) {
             auto& b = *soft[j];
             const auto d = a.pose.position-b.pose.position;
             if ((a.asleep && b.asleep) || norm(d) >= a.radius+b.radius) continue;
-            press_flat(a,&b,h);
+            if (walls()) touch(a,&b,h);
+            else press_flat(a,&b,h);
         }
-        if (!a.asleep && !frozen_.count(a.id)) press_flat(a,nullptr,h);
+        if (a.asleep || frozen_.count(a.id)) continue;
+        if (walls()) { touch(a,nullptr,h); lean(a,h); }
+        else press_flat(a,nullptr,h);
     }
 }

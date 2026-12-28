@@ -72,11 +72,27 @@
 // REVISION 3 is 2, and a free piece of soft tissue gives way where it touches (rigid_yield.hpp). Under 2 it stands on edges of
 // tissue like a stone.
 //
+// REVISION 4 is 3, and what a piece may not enter is a wall to it: bone, and tissue ten times as stiff (rigid_core.hpp). Crumbs
+// fall again when what they lay on has gone, and a free piece stops them as fixed material does. They stay amounts in a cell and
+// no bodies: up to 1 mm3, less than the source grid resolves, and surface tension (0.07 N/m round a 1 mm edge, 0.28 mN) is
+// thirty times the weight of one, so it lies where it touches. What they lie on is the fixed tissue at rest, as for a piece.
+//
+// SUPPORT REVISION 4 (opt-in). Each flood goes its own way: one that stops because it has found support does not bar the way of
+// the next one, and what it saw supports what hangs on it (tissue on a thin stem was declared free). A layer whose tie has gone,
+// with the bone beside it or by a load, is asked about as well. And the ISLANDS OF THE START, parts of the start's material that
+// nothing holds by these same rules (flecks of a segmentation, pieces of a prepared start), are found when the world is first
+// published and named (``startIslandsV1``). They stay where they are, attached to nothing and in no body, until an edit touches
+// them. Then they are free like anything else (``entered``). Revisions 1 to 3 count them as attached and never free them so.
+//   A body for each of them at the start was the other way. Most are flecks inside other tissue, which holds them in life: the
+// source says nothing about their hold, so they are declared UNKNOWN and not let fall.
+//
 // STATE: the next body id, the deferred (held) cells and the ledger of detachments (archived). The last checked grid
 // revision is derived: a restored world takes its archived state as checked.
 //
 // PUBLICATION: ``detachedCells`` keyed by source cell (U32 rows of 1: the body id) for the cells of every body this
-// family made; the bodies' poses are the rigid family's ``rigidBodies`` rows.
+// family made; the bodies' poses are the rigid family's ``rigidBodies`` rows. Under separation revision 4 ``crumbsV1`` (cell ->
+// sub-samples lying there, the label with most of them) and ``looseLedgerV1`` (label -> sub-samples lying as crumbs, and taken by
+// suction as loose material). Under support revision 4 ``startIslandsV1`` (cell -> island, its samples as two words), once.
 #pragma once
 
 #include <cstdint>
@@ -95,6 +111,9 @@
 namespace resectionlab::physics {
 
 constexpr const char* FIELD_DETACHED = "detachedCells";
+constexpr const char* FIELD_CRUMBS = "crumbsV1";
+constexpr const char* FIELD_LOOSE = "looseLedgerV1";
+constexpr const char* FIELD_ISLANDS = "startIslandsV1";
 
 struct AttachParameters {
     std::int64_t farSamples = 1 << 20;   // a flood larger than this reaches the far field (16,384 full cells)
@@ -106,7 +125,7 @@ struct AttachParameters {
     // ``farMm``, no fixed ``farSamples``: a flap cut all the way round is free however wide it is). Cost: a global flood
     // of a bone component visits at most half its start component's samples (the start components are found once per
     // world, one pass over the scene) and runs only when an edit leaves two local components. 1: the rules above.
-    // 3 (opt-in): a stopped rigid flood no longer blocks a later seed's path to support.
+    // 3 (opt-in): a stopped rigid flood no longer blocks a later seed's path to support. 4 (opt-in): see above.
     std::uint32_t supportRevision = 2;
     std::uint32_t separationRevision = 1;   // see SEPARATION above
 };
@@ -150,7 +169,7 @@ struct Bond {
 
 class Attach final : public Family {
 public:
-    explicit Attach(std::shared_ptr<const Scene> scene);
+    explicit Attach(World& world);
     std::string name() const override { return "attach"; }
     std::uint32_t version() const override { return separates() ? 5 : revision_; }
     bool separates() const { return params_.separationRevision >= 2; }
@@ -174,6 +193,10 @@ public:
     // Loose crumbs: sub-samples by label and source cell where they lie; and those suction has taken, by label.
     const auto& crumbs() const { return crumbs_; }
     const auto& crumbs_aspirated() const { return aspirated_; }
+    void aspirate(const LabelCounts& taken) { for (const auto& [label, n] : taken) aspirated_[label] += static_cast<std::int64_t>(n); }
+    // START ISLANDS, by source cell: their id (from 1) and samples. Found once per world, one pass over the scene.
+    struct Island { std::uint32_t id = 0; std::uint64_t bits = 0; };
+    const std::map<std::int64_t, Island>& islands(const MaterialGrid& grid) const;
     // Run the check now (between ticks; the tick runs it at the end of every tick).
     void check(World& world);
     // A free piece still in a hold waits as tissue and is asked about again every tick (SUPPORT).
@@ -192,26 +215,33 @@ private:
     mutable bool startComponentsBuilt_ = false;
     mutable std::unordered_map<std::int64_t, std::int32_t> startComponent_;
     mutable std::vector<std::int64_t> startComponentSamples_;
+    mutable bool islandsBuilt_ = false;
+    mutable std::map<std::int64_t, Island> islands_;
     std::int64_t support_limit(const MaterialGrid& grid, std::int64_t cell) const;
     std::vector<Bond> bonds_;
     void tension(World&, Bond&);
     void separate(World&);
     bool asks_held(World&) const;
+    bool repeats() const { return separates() || params_.supportRevision >= 4; }   // check once more after a piece came free
     bool sweep(World&);
     void crumble(World&, const std::vector<CellBits>& bits, std::int32_t group);
+    std::int64_t lowest(World&, std::int64_t cell, Vec3 at) const;
+    void settle_crumbs(World&);
     void draw_crumbs(World&, double dt);
     struct Component {
         std::int32_t group = 0;
         std::map<std::int64_t, std::uint64_t> bits;   // ascending cells
         std::int64_t samples = 0;
         bool far = false, tied = false, holds = false;
+        bool entered = false;                         // an island of the start (Detachment::entered)
     };
     // Flood the bonded component of (cell0, sub0) with the SUPPORT rules; ``local`` restricts it to those cells (no
     // far-field test); ``atStart`` floods the start's material instead of the current one.
     Component flood(World& world, const MaterialGrid& grid, std::int64_t cell0, int sub0,
                     const std::unordered_set<std::int64_t>* local, bool atStart,
                     const std::set<std::pair<std::int64_t, int>>& held,
-                    std::unordered_map<std::int64_t, std::uint64_t>& seen) const;
+                    std::unordered_map<std::int64_t, std::uint64_t>& seen,
+                    const std::unordered_map<std::int64_t, std::uint64_t>* supported = nullptr) const;
     std::set<std::pair<std::int64_t, int>> held_samples(World& world) const;
     // A rigid voxel body of ``cells`` (whole cells), its density-weighted centroid moved by the soft displacement there.
     void make_body(World& world, MaterialGrid& grid, Detachment& d, const std::vector<std::int64_t>& cells,
@@ -223,6 +253,7 @@ private:
                      const std::vector<Vec3>& gripped = {}) const;
     std::int32_t group(std::int64_t cell, const MaterialGrid& grid) const;
     std::shared_ptr<const Scene> scene_;
+    const MaterialGrid* grid_;
     AttachParameters params_;
     std::vector<std::int16_t> region_of_label_;   // label -> soft region index, -1
     std::vector<double> density_of_label_;        // label -> kg/m^3 (0: none)
@@ -240,8 +271,11 @@ private:
     bool sampleFlood_ = false;   // RESECTIONLAB_REFERENCE_PATHS=attach-sample-flood: the local flood sample by sample (before S5)
     bool materializeSupported_ = false;  // RESECTIONLAB_REFERENCE_PATHS=attach-materialize-supported
     std::uint64_t checked_ = 0;
+    std::vector<std::set<std::int64_t>> released_;   // by region: the released ties that the check has seen
     AttachReport report_;
-    std::map<std::int64_t, std::uint32_t> published_;
+    std::map<std::int64_t, std::array<std::uint32_t, 1>> published_;
+    std::map<std::int64_t, std::array<std::uint32_t, 2>> publishedCrumbs_, publishedLedger_;
+    std::map<std::int64_t, std::array<std::uint32_t, 3>> publishedIslands_;
 };
 
 }  // namespace resectionlab::physics

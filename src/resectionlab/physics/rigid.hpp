@@ -54,6 +54,7 @@
 
 #include "grid.hpp"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -190,7 +191,8 @@ public:
     std::int64_t stalls() const { return stalls_; }
     // Work of the last tick (derived, not archived): collision iterations (re-scans), drifts (conservative advances),
     // shape-pair tests and the most iterations of one collision pass.
-    struct Work { std::int64_t iterations = 0, drifts = 0, pairTests = 0, passMax = 0, impulses = 0, corrections = 0, culled = 0; };
+    struct Work { std::int64_t iterations = 0, drifts = 0, pairTests = 0, passMax = 0, impulses = 0, corrections = 0, culled = 0,
+                                lookups = 0, searches = 0; };   // samples of loose tissue looked at (rigid_core.hpp)
     const Work& work() const { return work_; }
     void remove(std::uint32_t id);
     const RigidBody& body(std::uint32_t id) const { return bodies_.at(id); }
@@ -212,6 +214,11 @@ public:
     bool touches_tool(int slot, std::uint32_t id) const;
     // The static cells (ascending) within ``margin`` of a body where it stands, overlapped ones included.
     std::vector<std::int64_t> cells_touched(std::uint32_t id, double margin, const std::vector<std::int64_t>* among = nullptr) const;
+    // Separation revision 4: is the whole of it outside the grid? Then it is held where it is, out of the field.
+    bool beyond(const RigidBody&) const;
+    // Does a body of the scene's own material cover this point?
+    bool piece_at(Vec3 point) const;
+    bool yields(std::uint32_t id) { return lump(bodies_.at(id)) != nullptr; }
     // Grip revision 1: the grip owns a free body's kinematic target until release. Preserve its release velocity.
     void set_gripped(std::uint32_t id, bool held) {
         auto& b = bodies_.at(id);
@@ -295,11 +302,30 @@ private:
     // A piece of soft tissue gives way where it touches (rigid_yield.hpp).
     struct Yielding;
     struct Lump;
+    struct Hit;
+    struct Reach;
     std::unique_ptr<Yielding> yielding_;   // derived
     std::set<std::uint32_t> lumps_, pressed_;   // this tick's pieces that do; those of them that touched something in this substep
     const Lump* lump(const RigidBody&);
     void press_flat(RigidBody&, RigidBody* other, double h);
     void press_pieces(double h);
+    void bear(RigidBody&, RigidBody* other, std::vector<Hit>&, double total, double h);
+    // Separation revision 4: bone is a wall to such a piece (rigid_core.hpp).
+    bool walls() const { return law_ >= 4; }
+    std::uint32_t law_ = 0;                // the separation revision that ``yielding_`` was made for
+    bool wall(const Lump&, std::uint16_t label) const;
+    void carve(Lump&) const;
+    static void gathered(const std::vector<Hit>&, std::array<double,36>& hold);
+    const Reach& reach(std::pair<std::uint32_t,std::uint32_t> key, std::uint64_t revision, const Pose& relative, double radius,
+                       const std::function<void(std::vector<std::pair<Vec3,double>>&)>& seek);
+    struct Meeting;
+    Meeting meet(RigidBody&, RigidBody* other);
+    void touch(RigidBody&, RigidBody* other, double h);
+    bool touching(RigidBody&, RigidBody&, double band);
+    void stir();
+    bool rests(const RigidBody&) const;
+    void come_to_rest(const std::map<std::uint32_t,Pose>& start, double dt);
+    void lean(RigidBody&, double h);
     std::set<std::uint32_t> frozen_;   // bodies the work budget stopped for the rest of this tick (derived)
     std::vector<RigidImpulse> impulses_;
     World& world_;

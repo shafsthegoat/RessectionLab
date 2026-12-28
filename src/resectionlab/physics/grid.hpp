@@ -173,7 +173,8 @@ public:
         const auto it = parted_.find(cell);
         return it == parted_.end() ? 0u : it->second;
     }
-    std::size_t parted_cells() const { return parted_.size(); }
+    std::size_t parted_cells() const { return parted_.size() + parting_.size(); }
+    std::size_t beds() const { return beds_.size(); }
     // The cells (ascending) that do not stop a body yet; none once it has left them. Null without a bed.
     void lay(std::uint32_t body, std::vector<std::int64_t> cells);
     const std::vector<std::int64_t>* bed(std::uint32_t body) const {

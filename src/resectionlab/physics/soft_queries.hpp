@@ -34,6 +34,8 @@ bool Soft::tie_released(int region, std::int64_t cell) const {
     return region_at(impl_->regions, region).releasedTies.count(cell) != 0;
 }
 
+const std::set<std::int64_t>& Soft::released_ties(int region) const { return region_at(impl_->regions, region).releasedTies; }
+
 void Soft::set_submerged(int region, bool submerged) {
     auto& R = region_at(impl_->regions, region);
     if (submerged && !(R.in->immersionDensityKgPerM3 > 0.)) invalid("region " + R.in->name + " declares no immersion fluid");

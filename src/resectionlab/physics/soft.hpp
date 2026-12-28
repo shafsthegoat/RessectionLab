@@ -199,6 +199,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -464,6 +465,7 @@ public:
     // Elevation: release the tied faces of the region's cells whose centres lie in ``box`` (archived).
     void release_ties(int region, const OrientedBox& box);
     bool tie_released(int region, std::int64_t cell) const;
+    const std::set<std::int64_t>& released_ties(int region) const;
     bool submerged(int region) const;
     void settle(World& world, int region);
 
