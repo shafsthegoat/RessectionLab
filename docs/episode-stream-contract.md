@@ -1283,3 +1283,33 @@ through ordinary contact and grasp processing. A held load can resist closure or
 opening. A tool without jaws refuses with `TOOL_HAS_NO_JAWS`. No position or activation change
 is requested. Older commands keep the existing `TARGET_ALREADY_REACHED` behavior.
 See [stationary, loaded and restore controls](../tests/test_physics_jaw_move.py).
+
+## Hand samples in Operate
+
+The page accepts a window CustomEvent named `sandbox-hand-sample` in an armed native Sandbox.
+This adapter is before the same steering, per-hand episode sender and native admission as keyboard or pointer input.
+It sends no pose writes. A tracked device must calibrate millimetres and the clock before publishing.
+
+```json
+{"v":1,"kind":"take","slot":"left","source":"A","seq":1,"tMs":0,"active":false,"jawOpeningMm":null}
+```
+
+Send one such row as event detail with `inputAt` added, the sample's acquisition time in
+`performance.now()` milliseconds (file origin plus tMs). Use positive increasing integer seq per source and
+slot, normally 50 Hz per hand. Each hand independently takes control of an already placed visible tool.
+The page answers synchronously with `sandbox-hand-anchor` carrying source, slot, seq, inputAt, position and
+quaternion from the drawn instrument. If a pose was supplied on take it is that device's origin at the anchor.
+A subsequent kind `sample` carries absolute tip `position` in RAS+ mm and a unit tool-to-RAS
+`quaternion` in [x,y,z,w] order, local +Z toward insertion. Set `active` for held apply,
+`jawOpeningMm` for an explicit unpowered aperture edit (including while held), or null to preserve ordinary jaw ownership. Opening deliberately can release a held piece. A single inactive sample can request an
+`action` of take, release or extract through the same G/X controls. Check the resulting grip before moving.
+End with kind `end` and the same identifiers and timestamps. Use Bring, Withdraw and the tray outside a stream.
+
+A fresh neutral take transfers ownership. Escape, losing focus, manual steering of that hand, a 120 ms
+timeout or a step over 4 mm or 20 degrees interrupts steering. A mechanical hold requires explicit release.
+Reversals correct for travel that the tool did not make, reducing that correction along the return to the
+anchor. Motion remains leashed to the latest reported pose. Comparison takes can specify `mapping`
+(absolute, incremental, or the default return) and `speedMmPerSecond` (5 by default or 15 for trials).
+The `sandbox-hand-receipt` event reports page handling. Use the engine command record for admission,
+effects and supersession, then POSE and completed frames for motion. See
+[the page tests](../desktop/tests/sandbox-device.test.mjs).
