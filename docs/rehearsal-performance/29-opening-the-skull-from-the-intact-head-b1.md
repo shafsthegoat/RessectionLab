@@ -225,6 +225,9 @@ scene digest and runner cache key. Recordings without the declarations use their
   assembly at rest and under power. Enter with power off, roll with Q/E so the post trails and draw in short
   strokes. A shallow pass can leave a bridge. Back out along the slot if the foot stops.
 
+The viewer draws both the shoe and post to their rounded contact surfaces. The
+declared shoe spans 2.17 mm from nose to heel and is 0.54 mm thick. The form tests
+check both parts separately to within 0.01 mm at the sampled points.
 The thin post alongside the craniotome has millimetre bands measured from the
 flute's distal plane. Wider marks indicate 5 and 10 mm. These marks travel with
 the instrument. They give a scale for insertion when the working end is out of sight.

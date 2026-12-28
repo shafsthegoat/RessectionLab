@@ -198,7 +198,7 @@ function handle(part:SolidPart,instrument:string){
 export type PieceGroup='body'|'handle'|'jaws'|'head'|'driven-head';
 const plain:Partial<Record<string,(part:SolidPart,instrument:string)=>Piece>>={
   chuck:part=>carve(part,{around:36,shape:ray=>part.radius-(jawOfChuck(ray)?CUT:0),ink:ray=>jawOfChuck(ray)?groove:dull}),
-  // The guard: a flat post and a foot whose sole is flat.
+  // The full round guard stops against the rim. Only the graduations change its finish.
   'guard-post':part=>{
     // Millimetre graduations from the flute's distal plane (local z=0).
     // The post continues past that plane to support the shoe.
@@ -207,10 +207,10 @@ const plain:Partial<Record<string,(part:SolidPart,instrument:string)=>Piece>>={
       const z=-mm-part.b0[2],half=mm%5?.075:.145;
       if(z-half>-length&&z+half<0)bands.push([z-half,z+half]);
     }
-    return carve(part,{shape:flats(part.radius-.12),rows:banded(length,bands),
+    return carve(part,{rows:banded(length,bands),
       ink:ray=>bands.some(band=>inBand(ray.z,band))?groove:bright});
   },
-  'guard-foot':part=>carve(part,{shape:both(clip(1,0,0,part.radius-.16),clip(-1,0,0,part.radius-.16)),ink:bright}),
+  'guard-foot':part=>carve(part,{ink:bright}),
   // One cutting edge on the belly side, a full back, and a point cut back from it.
   'blade-heel':part=>blade(part,false),'blade-point':part=>blade(part,true),
   'scissor-edge':part=>{

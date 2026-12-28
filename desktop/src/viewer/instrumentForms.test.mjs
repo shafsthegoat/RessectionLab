@@ -116,6 +116,13 @@ print(json.dumps(_instrument_input(engine,'craniotome',OPERATIVE_TOOLS['cranioto
   assert.equal(shape.flatTube.openBore,false);
   const pieces=instrumentPieces(shape.parts,shape.profileId,shape.flatTube),solids=solidOf(shape,0);
   const post=pieces.body.find(p=>p.part.form==='guard-post');
+  // The shoe and its supporting post stop on the entire capsule. Test the
+  // exposed surface of each alone so the flute cannot hide missing metal.
+  for(const form of ['guard-foot','guard-post']){
+    const part=pieces.body.find(p=>p.part.form===form),solid=solids.find(s=>s.form===form);
+    const gap=inside(pieceGeometry([part],0),[solid],false)[form];
+    assert(gap<.01,form+' is drawn '+gap+' mm inside its contact surface');
+  }
   const marks=new Set();
   const z=pieceGeometry([post],0).getAttribute('position');
   for(let i=0;i<z.count;i+=3)if(post.ink[i*8]<80){
