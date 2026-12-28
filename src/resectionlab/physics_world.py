@@ -235,6 +235,8 @@ def _instrument_input(engine, name, tool):
                         part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
                     elif part['form'] == 'guard-foot':
                         part.update(a0=(x, 0., r), b0=(r - flute['radius'], 0., r), radius=r)
+        if entry.get('rotaryRevision') == 3 and os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE') == '2':
+            entry['rotaryPunctureRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):

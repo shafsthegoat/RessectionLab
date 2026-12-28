@@ -1090,6 +1090,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY', '2'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROTARY_CONTACT', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH', '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE', '1'),

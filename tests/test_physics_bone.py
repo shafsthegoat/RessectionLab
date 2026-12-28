@@ -1755,3 +1755,45 @@ def test_flat_burr_front_measures_depth_from_the_paid_plane():
     depth = 2. + (np.arange(8).reshape(2, 1, 4) + .5) / 8
     expected = np.clip(depth - (2. - rows[-1]['z']), -127*q, 127*q)
     assert np.abs(front - expected).max() <= q
+
+
+def test_rotary_puncture_flag_preserves_cause_and_receipt(monkeypatch):
+    """The tool flag names the nearest active surface. Puncture remains the injury mechanism."""
+    from test_physics_grasp import goal
+
+    states = []
+    for revision in (1, 2):
+        if revision == 1:
+            monkeypatch.delenv('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE', raising=False)
+        else:
+            monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE', '2')
+        w, labels, bit = _backed_table(monkeypatch, 'cranial_drill', strength=1.e-6)
+        goal(w, 'place', pose=cut.pose([16.5, 10.5, 16.], cut.DOWN))
+        goal(w, 'activate')
+        advance(w, (0., 0., -4.), 74)
+        before = w.snapshot()
+        for _ in range(4):
+            w.tick()
+        ledger = w.cutting.ledger()
+        cut_bone, punctured = (ledger['removedByLabel'][i] for i in (1, 2))
+        assert cut_bone > 0 and punctured > 0
+        assert any(v & 4 for c, v in ledger['lacerated'].items() if labels.flat[c] == 2)
+        blunt = punctured if revision == 1 else 0
+        assert ledger['removedByFlag']['blunt'] == blunt
+        assert ledger['removedByFlag']['rotaryCutter'] == cut_bone + punctured - blunt
+        assert bit.get('rotaryPunctureRevision', 1) == revision
+        assert 'rotaryPunctureRevision' not in bit or revision == 2
+        saved = w.digest()
+        states.append((ledger['removedByLabel'], ledger['lacerated'], w.grid.removed_by_label()))
+        w.restore(before)
+        for _ in range(4):
+            w.tick()
+        assert w.digest() == saved and w.cutting.ledger() == ledger
+    assert states[0] == states[1]
+
+
+@pytest.mark.parametrize('revision', [0, 3])
+def test_invalid_rotary_puncture_revision_is_rejected(revision):
+    bit = tool(1., rotaryRevision=3, rotaryPunctureRevision=revision)
+    with pytest.raises((ValueError, RuntimeError), match='rotaryPunctureRevision'):
+        start(specimen(bit, [(6., SYNTH)]), [0., 0., 2.])

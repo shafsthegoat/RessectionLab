@@ -225,6 +225,12 @@ scene digest and runner cache key. Recordings without the declarations use their
   does not establish breakthrough. The values are transient input effects, outside POSE
   and the saved world. See `test_last_chip_feed_and_thrust_come_from_the_same_solve` and
   [the tray regression](../../desktop/tests/sandbox-tray.test.mjs).
+- `RESECTIONLAB_NATIVE_ROTARY_PUNCTURE=2` on a revision 3 rotary instrument records
+  `rotaryPunctureRevision=2`. For a pressure puncture at a driven cutting surface
+  the saved tool count goes to `rotaryCutter`. The injury cause stays puncture.
+  This changes neither the failed samples nor the work or pressure threshold.
+  Without it the original aggregate flag for puncture remains `blunt`. See
+  `test_rotary_puncture_flag_preserves_cause_and_receipt` in the bone tests.
 - `RESECTIONLAB_NATIVE_BURR_FACE=2` records `burrFaceRevision=2` on the operative drill and
   selects rotary 3, unload 2 and contact 2. This is a development end-cutting cylinder. The diameter
   and length both equal the old ball diameter (4 mm). The planar face stays at the ball's distal

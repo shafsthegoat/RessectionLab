@@ -335,6 +335,11 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         }
     }
     for (const auto& entry : scene_->instruments()) {
+        const double puncture = number(entry.numbers, "rotaryPunctureRevision", 1.);
+        if (puncture != 1. && (puncture != 2. || number(entry.numbers, "rotaryRevision", 0.) != 3. ||
+            std::none_of(entry.shape.parts.begin(), entry.shape.parts.end(),
+                         [](const auto& p) { return tool_flag(p.form) == ToolFlag::RotaryCutter; })))
+            invalid("rotaryPunctureRevision of " + entry.id);
         const double face = number(entry.numbers, "burrFaceRevision", 1.);
         if (face != 1.) {
             const auto& tube = entry.shape.flatTube;
@@ -1728,7 +1733,12 @@ void Cutting::failure(World& world) {
             auto& h = hands_[static_cast<std::size_t>(slot)];
             if (h.law.empty()) h.law = "puncture";
             h.reason.clear();
-            book(world, slot, edits_of(std::move(list)), CAUSE_PUNCTURE, static_cast<int>(ToolFlag::Blunt));
+            // Puncture is the cause. The tool flag identifies the surface that
+            // caused it. Above, driven samples must pass cuttingSurface individually.
+            const auto* tool = scene_->instrument(world.hands().hand[slot].instrument);
+            const auto flag = !drivenParts[slot].empty() && tool && number(tool->numbers, "rotaryPunctureRevision", 1.) == 2.
+                ? ToolFlag::RotaryCutter : ToolFlag::Blunt;
+            book(world, slot, edits_of(std::move(list)), CAUSE_PUNCTURE, static_cast<int>(flag));
         }
         // Tear: elements past the region's tensile tear strain split along their plane of maximum tension.
         const auto& in = soft->region_input(region);
