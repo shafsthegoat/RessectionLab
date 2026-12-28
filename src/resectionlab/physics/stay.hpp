@@ -15,6 +15,11 @@
 //   hold     the self-retaining arm takes the instrument, as any other, and the line with it: the hand is free.
 //   release  off the arm: back into the hand, the line still drawn. In the hand: it lets go.
 //
+// TRANSFER. Off its arm the line pulled ``stayPullN`` at once, whatever it had pulled there, and the tissue moved though no hand
+// did. ``stayTransferRevision`` 2: it keeps its length in the hand, so the hand first bears what the arm bore and the pull changes
+// as the hand moves, up to ``stayPullN`` (or what the arm bore, if that was more), from where it is paid out. On the arm again it
+// keeps that length. An instrument that carries a line is taken where it stands (place), not released from afar (``ON_ITS_ARM``).
+//
 // BITE. The retained sub-samples nearest each cell's middle within ``stayBiteRadiusMm`` of the tip, in one connected piece of
 // one layer. Each point holds its label's ``stayPurchaseN`` (N that a bite wholly in that label holds; absent: nothing) times
 // its share of what the bite gathered, or of half a ball of that radius where the bite gathered less. ``stayBiteRevision`` 2
@@ -56,7 +61,7 @@ struct StayLine {
     std::vector<double> holds;    // N, by point
     Vec3 at, end;                 // the middle of the bite; the instrument's tip
     double stiffness = 0., pull = 0., strength = 0., mass = 0.;
-    double slack = 0.;            // L0, mm; 0 while the hand has the line
+    double slack = 0.;            // L0, mm; 0: the hand pays the line out as it goes
     double give() const { return std::max(slack, SHORTEST_MM) / stiffness; }   // of a parked line, mm per N
     double tension = 0.;
     double asked = 0.;            // derived: the tension that this tick's solve began with

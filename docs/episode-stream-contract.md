@@ -916,7 +916,7 @@ offset from the centre. Reset removes the row and the mesh.
 Native FIELD 21 `staysV1` is keyed by the stay's id. Each float64 row holds its bite and its instrument's tip (RAS mm, six
 values), the force in N that the tissue bore in the last solved tick, 1 while a hand has the line and 0 while the
 self-retaining arm has it, and the instrument's index in `nativeWorld.assembliesV1`.
-It is present only in a scene that declares a stay (`RESECTIONLAB_NATIVE_STAY=1` or `2`) and once one has been placed. A line
+It is present only in a scene that declares a stay (`RESECTIONLAB_NATIVE_STAY=1`, `2` or `3`) and once one has been placed. A line
 that ends is reported in `holdEnds` with hold `stay`.
 
 Native FIELD 23 `softPiecesV1` and FIELD 22 `softNodesV1` are the soft solver's own field, of the regions that declare

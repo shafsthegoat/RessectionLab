@@ -1930,6 +1930,60 @@ def test_what_a_line_peels_off_stays_off_while_the_cover_moves():
     assert w.grid.removed_sub_samples == 0
 
 
+@pytest.mark.parametrize('revision', [1, 2])
+def test_a_line_goes_from_its_arm_to_the_hand_and_back_with_its_pull(revision):
+    numbers = dict(stayPullN=2.5, stayStrengthN=20., **(dict(stayTransferRevision=2.) if revision == 2 else {}))
+    w = tongues(bed=.1, failure=8, **numbers)
+    reflect(w, anchor=ROOT - 4.)
+    for _ in range(400):
+        w.tick()
+    (angle, tip), line = tongue(w), w.stays()[0]
+    if revision == 1:                      # the flap has come after the line, which pulls less than the hand did
+        assert line['tensionN'] < 1.5
+    goal(w, 'exchange', instrument='line')
+    if revision == 2:                      # not from afar: the line would swing over to wherever the hand is
+        assert goal(w, 'release')['outcomes'][0]['reasonCode'] == 'ON_ITS_ARM'
+        assert w.stays()[0]['tensionN'] == pytest.approx(line['tensionN'], rel=1e-6)
+    goal(w, 'place', pose=pose(np.asarray(line['end'])))
+    goal(w, 'release', parameters=dict(handBack=1.))
+    first = w.stays()[0]
+    assert first['hand'] == 'right'
+    speed = 0.
+    for _ in range(120):                   # the hand stands still
+        w.tick()
+        speed = max(speed, np.linalg.norm(w.soft.velocity_at('sheet', np.array([[ROOT + 13.4, 3., TOP - .5]]))))
+    moved = np.linalg.norm(tongue(w)[1] - tip)
+    print('revision', revision, 'tension', line['tensionN'], first['tensionN'], w.stays()[0]['tensionN'], 'moved mm', moved, 'mm/s', speed)
+    if revision == 1:
+        assert first['tensionN'] > 1.05 * line['tensionN'] and moved > .1 and speed > 1.
+        return
+    assert first['tensionN'] == pytest.approx(line['tensionN'], rel=1e-3) and moved < .01 and speed < .5
+    # The pull follows the hand, up to what a hand draws with, and does not start again on the arm.
+    end, pulls = np.asarray(line['end']), []
+    along = (end - line['bite']) / np.linalg.norm(end - line['bite'])
+    for step in range(1, 7):
+        reach(w, end + .1 * step * along)
+        pulls.append(w.stays()[0]['tensionN'])
+    assert all(b >= a - 1e-9 for a, b in zip(pulls, pulls[1:])) and pulls[0] > first['tensionN'] and max(pulls) <= 2.5 + 1e-9, pulls
+    print('drawn', pulls)
+    reach(w, end)
+    for _ in range(800):
+        w.tick()
+    (_, tip), before = tongue(w), w.stays()[0]['tensionN']
+    for _ in range(120):
+        w.tick()
+    print('in the hand', before, w.stays()[0]['tensionN'], np.linalg.norm(tongue(w)[1] - tip))
+    (_, tip), before = tongue(w), w.stays()[0]['tensionN']
+    copy = tongues(bed=.1, failure=8, **numbers)
+    copy.restore(w.snapshot())             # a line in the hand keeps its length in the archive
+    assert copy.digest() == w.digest()
+    park(w)
+    for _ in range(120):
+        w.tick()
+    print('parked again', before, w.stays()[0]['tensionN'], np.linalg.norm(tongue(w)[1] - tip))
+    assert w.stays()[0]['tensionN'] == pytest.approx(before, rel=.01) and np.linalg.norm(tongue(w)[1] - tip) < .01
+
+
 def test_refusals_of_a_stay():
     w = tongues()
     assert goal(w, 'apply')['outcomes'][0]['reasonCode'] == 'NO_TISSUE_AT_TIP'

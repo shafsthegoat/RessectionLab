@@ -1383,11 +1383,14 @@ void Grasp::prepare_contact(World& world, double dt) {
             // once. One left on its arm, with another instrument in the hand, stays while it carries load. A goal without
             // the parameter (every earlier recording) is unchanged.
             const bool handBack = h.goal && number(h.goal->spec.parameters, "handBack", 0.) > 0.;
-            if (handBack && !it->attached && norm(it->reaction) > 1e-3) {
+            const auto* line = stay && !it->attached ? stay->carried(it->id) : nullptr;
+            const bool stands = line && number(scene_.instrument(it->instrument)->numbers, "stayTransferRevision", 0.) == 2.;
+            if (stands || (handBack && !it->attached && norm(it->reaction) > 1e-3)) {
                 finish(h, *o, "ON_ITS_ARM");
                 continue;
             }
-            if (it->attached && handBack) {
+            if (it->attached && (handBack || (stay && stay->carried(it->id) &&
+                                              number(scene_.instrument(it->instrument)->numbers, "stayTransferRevision", 0.) == 2.))) {
                 h.position = it->pose.position;
                 h.quaternion = it->pose.quaternion;
             } else if (it->attached) h.inserted = h.active = false;

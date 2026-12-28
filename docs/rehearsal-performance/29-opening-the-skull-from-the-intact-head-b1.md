@@ -247,6 +247,14 @@ ball around the tip. The skin of a scan is rough by about a millimetre, and the 
 apart. Under 2 the bite takes the same amount of tissue from what lies nearest the tip, up to 1.5 times the radius away, and
 held 20 N at every place tried. Where that much tissue is not there, it still holds less.
 
+`RESECTIONLAB_NATIVE_STAY=3` keeps 2 and adds a continuous transfer (`stayTransferRevision` 2). Before, a hand that took a hook off its
+arm paid the line out to its own 12 N, and a hand that released it from afar took the line's end along: on a flap of the intact head
+held at 4.09 N the line then went to a hand 43 mm away and the scalp moved at a mean of 55 mm/s with no steering. With it the hand
+first bears what the arm bore; the pull changes only as the hand moves, up to 12 N, from where the line is paid out; a hook that
+carries a line is refused from afar (`ON_ITS_ARM`) and is taken where it stands. On that flap, arm to hand (4 s still) to arm again
+moved no node and left 4.09 N; taken at the post without it the pull went to 4.04 N and nodes moved up to 1.7 mm.
+`test_a_line_goes_from_its_arm_to_the_hand_and_back_with_its_pull` holds both.
+
 *State of 2026-12-28: development.* A U flap of 24 mm cut natively in the patient's intact scalp and hooked at 12 N comes to rest
 under failure revision 8, which scalp law 2 declares (each wall of a corner of the bone bears its own load). The app, the lift's
 cost (over 25 ms a tick), two hooks and a dural flap are NOT QUALIFIED.

@@ -67,6 +67,12 @@ double apart(Vec3 a, Vec3 b, Vec3 c, Vec3 d) {
 
 double stretched(const StayLine& line, double length) { return std::max(0., length - line.slack) / line.give(); }
 
+// ``stayTransferRevision`` 2: a line that comes off its arm keeps its length in the hand.
+bool carries_over(const Scene& scene, const std::string& instrument) {
+    const auto* tool = scene.instrument(instrument);
+    return tool && number(tool->numbers, "stayTransferRevision") == 2.;
+}
+
 double purchase(const StayLine& line) { return std::accumulate(line.holds.begin(), line.holds.end(), 0.); }
 
 // Why a line and its bite do not bear ``load`` (N), or nullptr.
@@ -193,13 +199,16 @@ bool Stay::follow(World& world, StayLine& line) const {
     line.at = middle(world, line);
     const auto& grasp = *world.find<Grasp>();
     const auto inHand = [&] { return line.pull * std::min(1., norm(line.end - line.at) / SHORTEST_MM); };
+    // A line with a length of its own is paid out once it would pull harder than the hand does.
+    const auto fit = [&](double length, double pull) {
+        line.slack = std::max(length - pull * SHORTEST_MM / line.stiffness, 0.);
+        if (line.slack > SHORTEST_MM) line.slack = length / (1. + pull / line.stiffness);
+    };
     if (const auto* p = line.arm ? nullptr : grasp.attached(line.hand); p && p->instrument == line.instrument) {
         line.arm = p->id;
         line.end = p->pose.position;
         // T = EA (length - L0) / max(L0, 3 mm) at the pull the hand had
-        const double length = norm(line.end - line.at), pull = inHand();
-        line.slack = std::max(length - pull * SHORTEST_MM / line.stiffness, 0.);
-        if (line.slack > SHORTEST_MM) line.slack = length / (1. + pull / line.stiffness);
+        if (!(line.slack > 0.)) fit(norm(line.end - line.at), inHand());
     }
     if (line.arm) for (const auto& p : grasp.placed()) if (p.id == line.arm) {
         line.hand = p.owner;
@@ -207,12 +216,18 @@ bool Stay::follow(World& world, StayLine& line) const {
         line.tension = stretched(line, norm(line.end - line.at));
         return true;
     }
+    const bool transferred = line.arm != 0;
     line.arm = 0;
-    line.slack = 0.;
+    if (!carries_over(world.scene(), line.instrument)) line.slack = 0.;
     const auto& hand = world.hands().hand[line.hand];
     if (!hand.inserted || hand.instrument != line.instrument) return false;
     line.end = world.tool_pose(line.hand).position;
-    line.tension = inHand();
+    if (line.slack > 0.) {
+        const double length = norm(line.end - line.at), carried = stretched(line, length);
+        if (transferred) line.pull = std::min(std::max(line.pull, carried), line.strength);
+        if (carried > line.pull) fit(length, line.pull);
+        line.tension = std::min(carried, line.pull);
+    } else line.tension = inHand();
     return true;
 }
 
@@ -225,7 +240,7 @@ void Stay::load_tissue(World& world, const StayLine& line) const {
     const auto& grid = *world.find<MaterialGrid>();
     const Vec3 along = line.end - line.at;
     const double length = norm(along);
-    double k = line.arm ? 1. / line.give() : std::min(line.stiffness / std::max(length, SHORTEST_MM), line.pull / STEP_MM);
+    double k = line.arm || line.slack > 0. ? 1. / line.give() : std::min(line.stiffness / std::max(length, SHORTEST_MM), line.pull / STEP_MM);
     const double ahead = k > 0. ? line.tension / k : 0., bears = std::min(line.strength, purchase(line));   // mm, N
     if (line.tension > bears) k *= bears / line.tension;
     const int region = line.points.front().region;
@@ -300,7 +315,8 @@ bool Stay::command(World& world, int slot, Outcome* o) {
     }
     if (o->operation == "release") {
         if (held == lines_.end()) return true;
-        if (held->arm && hand.inserted) held->arm = 0;
+        if (held->arm && hand.inserted && carries_over(world.scene(), held->instrument)) follow(world, *held);
+        else if (held->arm && hand.inserted) held->arm = 0;
         else end(world, static_cast<std::size_t>(held - lines_.begin()), slot, nullptr);
         finish(hand, *o, {});
         return true;
@@ -439,7 +455,7 @@ void Stay::load(Reader& r, std::uint32_t version) {
         }
         if (!l.id || l.id >= next_ || !scene_.instrument(l.instrument) || l.hand < LEFT || l.hand > RIGHT ||
             !(l.stiffness > 0.) || !(l.pull > 0.) || !(l.strength >= l.pull) || !(l.mass >= 0.) || !(l.tension >= 0.) ||
-            !(l.arm ? l.slack >= 0. : l.slack == 0.) || l.points.empty() || l.points.size() > POINTS ||
+            !(l.slack >= 0.) || l.points.empty() || l.points.size() > POINTS ||
             std::any_of(l.holds.begin(), l.holds.end(), [](double v) { return !(v > 0.); }) ||
             std::any_of(l.points.begin(), l.points.end(), [&](const auto& p) { return p.region < 0 || p.region != l.points[0].region; }))
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: stay");

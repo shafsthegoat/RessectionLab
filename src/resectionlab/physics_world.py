@@ -195,8 +195,10 @@ def _instrument_input(engine, name, tool):
         params = engine.parameters({'instrument': name, 'parameters': {}})
         entry.update(CLOSURE_DEVICES.get(tool['effect'], {}))
         entry.update({key: value for key, (value, _) in STAY_DEVICES.get(name, {}).items()})
-        if name in STAY_DEVICES and _stay_declared() == 2:
+        if name in STAY_DEVICES and _stay_declared() >= 2:
             entry['stayBiteRevision'] = 2.
+        if name in STAY_DEVICES and _stay_declared() == 3:
+            entry['stayTransferRevision'] = 2.
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
         if tool['effect'] in ('probe', 'navigate'):
@@ -335,6 +337,7 @@ CLOSURE_DEVICES = {
 }
 # The lines that hold a flap open (physics/stay.hpp), opt-in: ``RESECTIONLAB_NATIVE_STAY=1`` adds their instruments to the scene.
 # 2 also lets a bite fill itself with the tissue nearest the tip (``stayBiteRevision``), so what it holds does not hang on the roughness of the scan.
+# 3 also gives a hand that takes an instrument off its arm the pull it had there (``stayTransferRevision``).
 # (value, provenance); forces in N, lengths in mm.
 STAY_ENV = 'RESECTIONLAB_NATIVE_STAY'
 STAY_DEVICES = {
@@ -368,8 +371,8 @@ STAY_PURCHASE = {
 
 def _stay_declared():
     value = os.environ.get(STAY_ENV, '0')
-    if value not in ('0', '1', '2'):
-        raise ValueError(f'{STAY_ENV} must be 0, 1 or 2')
+    if value not in ('0', '1', '2', '3'):
+        raise ValueError(f'{STAY_ENV} must be 0, 1, 2 or 3')
     return int(value)
 
 
