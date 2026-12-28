@@ -203,6 +203,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         globalPad_ = names.find(",cutting-global-pad,") != std::string::npos;
         allStrains_ = names.find(",cutting-all-strains,") != std::string::npos;
         fineBuckets_ = names.find(",cutting-fine-buckets,") != std::string::npos;
+        kerfRescan_ = names.find(",cutting-kerf-rescan,") != std::string::npos;
         serialFront_ = names.find(",cutting-serial-front,") != std::string::npos;
         perRowPuncture_ = names.find(",cutting-per-row-puncture,") != std::string::npos;
         fullBridgeFlood_ = names.find(",bridge-full-flood,") != std::string::npos;
@@ -296,6 +297,8 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
     for (const auto& entry : scene_->instruments()) {
         const double closing = number(entry.numbers, "closingEdgeRevision", 1.);
         if (closing != 1. && closing != 2. && closing != 3.) invalid("closingEdgeRevision of " + entry.id);
+        const double balanced = number(entry.numbers, "edgeBalanceRevision", 1.);
+        if (balanced != 1. && balanced != 2.) invalid("edgeBalanceRevision of " + entry.id);
         if (!(edge_radius(&entry) > 0.)) invalid("edgeRadiusMm of " + entry.id);
         const double angle = number(entry.numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG);
         if (!(angle > 0. && angle < 180.)) invalid("edgeIncludedAngleDeg of " + entry.id);
@@ -613,28 +616,117 @@ Vec3 rotation_vector(Quat q0, Quat q1) {
 }
 
 // The point of {sum lambda_j a_j : 0 <= lambda_j <= 1} nearest ``f0`` in the metric diag(1 / M) (cyclic coordinate
-// descent; the problem is convex). Returns the residual f0 - f; ``lambda`` holds the multipliers.
-G3 project(const G3& f0, const std::vector<G3>& a, const G3& M, std::vector<double>& lambda) {
+// descent; the problem is convex). Returns the residual f0 - f; ``lambda`` holds the multipliers. A row resting at a
+// bound with its gradient ``g`` pushing it there stays until the residual has moved |g| / sqrt(H) in that metric, so
+// ``screened`` skips it until then: the same updates in the same order, bit for bit.
+G3 project(const G3& f0, const std::vector<G3>& a, const G3& M, std::vector<double>& lambda, bool screened) {
     G3 R = f0;
     lambda.assign(a.size(), 0.);
     std::vector<double> H(a.size());
     for (std::size_t j = 0; j < a.size(); ++j) H[j] = a[j][0] * a[j][0] / M[0] + a[j][1] * a[j][1] / M[1] + a[j][2] * a[j][2] / M[2];
     const double scale = std::sqrt(f0[0] * f0[0] / M[0] + f0[1] * f0[1] / M[1] + f0[2] * f0[2] / M[2]);
+    std::vector<double> root(a.size()), still(a.size(), -INF);
+    for (std::size_t j = 0; j < a.size(); ++j) root[j] = std::sqrt(H[j]);
+    double drift = 0.;
     for (int sweep = 0; sweep < 400; ++sweep) {
         double change = 0.;
         for (std::size_t j = 0; j < a.size(); ++j) {
-            if (!(H[j] > 0.)) continue;
+            if (!(H[j] > 0.) || drift < still[j]) continue;
             const double g = a[j][0] * R[0] / M[0] + a[j][1] * R[1] / M[1] + a[j][2] * R[2] / M[2];
             const double next = std::clamp(lambda[j] + g / H[j], 0., 1.);
             const double dl = next - lambda[j];
-            if (dl == 0.) continue;
+            if (dl == 0.) {
+                if (screened) still[j] = drift + std::fabs(g) / root[j] - 1e-9 * scale;
+                continue;
+            }
             lambda[j] = next;
             for (int c = 0; c < 3; ++c) R[c] -= a[j][c] * dl;
-            change = std::max(change, std::fabs(dl) * std::sqrt(H[j]));
+            change = std::max(change, std::fabs(dl) * root[j]);
+            drift += std::fabs(dl) * root[j];
         }
         if (change <= 1e-12 * (1. + scale)) break;
     }
     return R;
+}
+
+// The same point by Wolfe's method (instrument number ``edgeBalanceRevision`` 2): the reachable forces are a zonotope, its
+// farthest point along the residual is known at once (every row that opposes it, whole), and the nearest point is a mean
+// of at most four of those. The descent above gains slowly when many rows push nearly the same way; its 400 sweeps then
+// leave a residual, and a blade that the tissue holds creeps on it for the rest of the tick's steps.
+G3 balance(const G3& f0, const std::vector<G3>& a, const G3& M) {
+    const G3 root{std::sqrt(M[0]), std::sqrt(M[1]), std::sqrt(M[2])};
+    const G3 F{f0[0] / root[0], f0[1] / root[1], f0[2] / root[2]};
+    std::vector<G3> A(a.size());
+    for (std::size_t j = 0; j < a.size(); ++j)
+        for (int c = 0; c < 3; ++c) A[j][c] = a[j][c] / root[c];
+    const auto farthest = [&](const G3& y) {   // f0 less every row the residual pushes against
+        G3 p = F;
+        for (const auto& r : A)
+            if (dot3(r, y) > 0.) for (int c = 0; c < 3; ++c) p[c] -= r[c];
+        return p;
+    };
+    std::array<G3, 4> P{F};
+    std::array<double, 4> w{1.};
+    int n = 1;
+    G3 y = F;
+    double scale = dot3(F, F);
+    for (int round = 0; round < 200; ++round) {
+        const G3 q = farthest(y);
+        scale = std::max(scale, dot3(q, q));
+        if (dot3(y, y) - dot3(y, q) <= 1e-13 * scale || dot3(y, y) <= 1e-26 * scale) break;
+        if (n == 4) break;   // the origin is inside the tetrahedron to rounding
+        P[n] = q;
+        w[n++] = 0.;
+        while (true) {
+            // The point of the plane through the corral nearest the origin: sum v = 1, every P . y equal.
+            double m[5][6]{};
+            for (int i = 0; i < n; ++i) {
+                for (int j = 0; j < n; ++j) m[i][j] = dot3(P[i], P[j]) / scale;
+                m[i][n] = m[n][i] = 1.;
+            }
+            m[n][n + 1] = 1.;
+            for (int c = 0; c <= n; ++c) {
+                int best = c;
+                for (int i = c + 1; i <= n; ++i) if (std::fabs(m[i][c]) > std::fabs(m[best][c])) best = i;
+                std::swap(m[c], m[best]);
+                if (std::fabs(m[c][c]) < 1e-14) continue;
+                for (int i = 0; i <= n; ++i) {
+                    if (i == c) continue;
+                    const double f = m[i][c] / m[c][c];
+                    for (int j = c; j <= n + 1; ++j) m[i][j] -= f * m[c][j];
+                }
+            }
+            std::array<double, 4> v{};
+            double least = 1.;
+            for (int i = 0; i < n; ++i) {
+                v[i] = std::fabs(m[i][i]) < 1e-14 ? 0. : m[i][n + 1] / m[i][i];
+                if (v[i] <= 0.) least = std::min(least, w[i] / std::max(w[i] - v[i], 1e-300));
+            }
+            int kept = 0;
+            bool dropped = false;
+            for (int i = 0; i < n; ++i) {
+                const double next = w[i] + std::min(1., least) * (v[i] - w[i]);
+                if (v[i] <= 0. && next <= 1e-14) { dropped = true; continue; }
+                P[kept] = P[i];
+                w[kept++] = next;
+            }
+            n = kept;
+            if (!dropped) break;
+        }
+        double total = 0.;
+        for (int i = 0; i < n; ++i) total += w[i];
+        G3 next{0., 0., 0.};
+        for (int i = 0; i < n; ++i) {
+            w[i] /= total;
+            for (int c = 0; c < 3; ++c) next[c] += w[i] * P[i][c];
+        }
+        const bool gained = dot3(next, next) < dot3(y, y);
+        if (!gained) break;
+        y = next;
+    }
+    // Rounding of the mean, not a push: the rows hold the whole load.
+    if (dot3(y, y) <= 1e-24 * scale) return {0., 0., 0.};
+    return {y[0] * root[0], y[1] * root[1], y[2] * root[2]};
 }
 
 struct EdgeRow {
@@ -904,6 +996,8 @@ void Cutting::blunt_edges(World& world, int slot) {
 // The older translating edge indexes only displaced centres and falls back to the rest grid.
 // Closing revision 2 also indexes stationary active centres. A query with no nearby active
 // sample sees an empty site where a sheet has moved away. Static barriers keep priority.
+// The moving samples are listed by bin in one flat table over their bounding box; the nearest sample (lowest index on a
+// tie) does not depend on the order of a list. RESECTIONLAB_REFERENCE_PATHS=cutting-kerf-rescan keeps the hashed bins.
 struct Cutting::EdgeProbe {
     enum class Frame { Static, Displaced, Current };
     const Cutting& cutting;
@@ -915,6 +1009,11 @@ struct Cutting::EdgeProbe {
     std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> buckets;
     std::unordered_set<std::int64_t> softCells;
     std::vector<Vec3> displacement;
+    std::vector<std::uint32_t> first, listed;   // bin n holds listed[first[n] .. first[n + 1])
+    std::array<std::int64_t, 3> base{}, dims{};
+    bool flat = false;
+
+    std::int64_t bin_of(double x) const { return static_cast<std::int64_t>(std::floor(x / bin)); }
     Vec3 lo{INF, INF, INF}, hi{-INF, -INF, -INF};
 
     std::uint64_t key(Vec3 q) const {
@@ -929,44 +1028,85 @@ struct Cutting::EdgeProbe {
           radius2(4. * hs * hs), span(c.fineBuckets_ ? 2 : 1) {
         if (frame == Frame::Static) return;
         displacement.resize(points.size());
+        std::vector<std::uint32_t> moving;
+        std::int64_t last = -1;
         for (std::size_t n = 0; n < points.size(); ++n) {
             const auto& pt = points[n];
             if (!pt.soft) continue;
-            softCells.insert(pt.cell);
+            if (pt.cell != last) softCells.insert(last = pt.cell);
             displacement[n] = pt.p - grid.sample_centre(pt.cell, pt.sub);
             if (frame == Frame::Displaced && !(norm(displacement[n]) > 1e-9)) continue;
-            buckets[key(pt.p)].push_back(static_cast<std::uint32_t>(n));
+            moving.push_back(static_cast<std::uint32_t>(n));
             lo = {std::min(lo.x,pt.p.x), std::min(lo.y,pt.p.y), std::min(lo.z,pt.p.z)};
             hi = {std::max(hi.x,pt.p.x), std::max(hi.y,pt.p.y), std::max(hi.z,pt.p.z)};
         }
+        if (moving.empty()) return;
+        base = {bin_of(lo.x), bin_of(lo.y), bin_of(lo.z)};
+        dims = {bin_of(hi.x) - base[0] + 1, bin_of(hi.y) - base[1] + 1, bin_of(hi.z) - base[2] + 1};
+        flat = !cutting.kerfRescan_ && dims[0] < 512 && dims[1] < 512 && dims[2] < 512 &&
+               dims[0] * dims[1] * dims[2] <= (std::int64_t{1} << 20);
+        if (!flat) {
+            for (const auto n : moving) buckets[key(points[n].p)].push_back(n);
+            return;
+        }
+        std::vector<std::uint32_t> at(moving.size());
+        first.assign(static_cast<std::size_t>(dims[0] * dims[1] * dims[2]) + 1, 0);
+        for (std::size_t m = 0; m < moving.size(); ++m) {
+            const auto& q = points[moving[m]].p;
+            at[m] = static_cast<std::uint32_t>(((bin_of(q.x) - base[0]) * dims[1] + bin_of(q.y) - base[1]) * dims[2] +
+                                               bin_of(q.z) - base[2]);
+            ++first[at[m] + 1];
+        }
+        for (std::size_t b = 1; b < first.size(); ++b) first[b] += first[b - 1];
+        auto next = first;
+        listed.resize(moving.size());
+        for (std::size_t m = 0; m < moving.size(); ++m) listed[next[at[m]]++] = moving[m];
+    }
+
+    // The moving sample nearest q within two sub-samples, -1 when there is none.
+    std::int64_t nearest(Vec3 q) const {
+        double best = radius2;
+        std::int64_t found = -1;
+        auto see = [&](std::uint32_t n) {
+            const Vec3 d = points[n].p - q;
+            const double dd = dot(d, d);
+            if (dd < best || (dd == best && static_cast<std::int64_t>(n) < found)) {
+                best = dd;
+                found = n;
+            }
+        };
+        if (flat) {
+            const std::int64_t x = bin_of(q.x) - base[0], y = bin_of(q.y) - base[1], z = bin_of(q.z) - base[2];
+            const auto z0 = std::max<std::int64_t>(0, z - span), z1 = std::min(dims[2] - 1, z + span);
+            if (z0 > z1) return -1;
+            for (auto i = std::max<std::int64_t>(0, x - span); i <= std::min(dims[0] - 1, x + span); ++i)
+                for (auto j = std::max<std::int64_t>(0, y - span); j <= std::min(dims[1] - 1, y + span); ++j) {
+                    const auto row = (i * dims[1] + j) * dims[2];
+                    for (auto l = first[static_cast<std::size_t>(row + z0)]; l < first[static_cast<std::size_t>(row + z1 + 1)]; ++l)
+                        see(listed[l]);
+                }
+            return found;
+        }
+        const auto here = key(q);
+        for (int dx = -span; dx <= span; ++dx)
+            for (int dy = -span; dy <= span; ++dy)
+                for (int dz = -span; dz <= span; ++dz) {
+                    const auto it = buckets.find(here + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
+                                                 (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
+                                                 static_cast<std::uint64_t>(static_cast<std::int64_t>(dz)));
+                    if (it == buckets.end()) continue;
+                    for (const auto n : it->second) see(n);
+                }
+        return found;
     }
 
     bool locate(Vec3 q, std::int64_t& cell, int& sub) const {
         const bool hit = cutting.lookup(grid, q, &cell, &sub);
         if (frame == Frame::Static || (hit && !softCells.count(cell))) return hit;
-        if (buckets.empty() || (!cutting.fineBuckets_ &&
+        if ((buckets.empty() && !flat) || (!cutting.fineBuckets_ &&
             (q.x < lo.x-bin || q.x > hi.x+bin || q.y < lo.y-bin || q.y > hi.y+bin ||
              q.z < lo.z-bin || q.z > hi.z+bin))) return frame == Frame::Displaced && hit;
-        double best = radius2;
-        std::int64_t found = -1;
-        const auto base = key(q);
-        for (int dx = -span; dx <= span; ++dx)
-            for (int dy = -span; dy <= span; ++dy)
-                for (int dz = -span; dz <= span; ++dz) {
-                    const auto kk = base + (static_cast<std::uint64_t>(static_cast<std::int64_t>(dx)) << 42) +
-                                    (static_cast<std::uint64_t>(static_cast<std::int64_t>(dy)) << 21) +
-                                    static_cast<std::uint64_t>(static_cast<std::int64_t>(dz));
-                    const auto it = buckets.find(kk);
-                    if (it == buckets.end()) continue;
-                    for (const auto n : it->second) {
-                        const Vec3 d = points[n].p - q;
-                        const double dd = dot(d, d);
-                        if (dd < best || (dd == best && static_cast<std::int64_t>(n) < found)) {
-                            best = dd;
-                            found = n;
-                        }
-                    }
-                }
+        const auto found = nearest(q);
         if (found < 0) return frame == Frame::Displaced && hit;
         if (!cutting.lookup(grid, q - displacement[static_cast<std::size_t>(found)], &cell, &sub)) return false;
         return frame == Frame::Displaced || softCells.count(cell);
@@ -1018,6 +1158,7 @@ void Cutting::sharp_edges(World& world, int slot) {
     }
     h.frontValid = false;
     const G3 M{k.stiffness, k.stiffness, k.rotStiffness};
+    const bool exact = entry && number(entry->numbers, "edgeBalanceRevision", 1.) == 2.;
     auto drive = [&](const Pose& at) {
         const Vec3 D = command.position - at.position;
         const Vec3 W = rotation_vector(at.quaternion, command.quaternion);
@@ -1075,7 +1216,16 @@ void Cutting::sharp_edges(World& world, int slot) {
         for (const auto i : sharp) best = std::min(best, capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr));
         order.emplace_back(best, n);
     }
-    std::sort(order.begin(), order.end());
+    // The edge travels MAX_ADVANCE_MM at most, so the samples beyond that are put in order only if a turn reaches them.
+    auto near = order.end();
+    if (!kerfRescan_)
+        near = std::partition(order.begin(), order.end(), [](const auto& o) { return o.first <= MAX_ADVANCE_MM; });
+    std::sort(order.begin(), near);
+    std::size_t sorted = static_cast<std::size_t>(near - order.begin());
+    // A capsule's surface moves by at most the larger motion of its two ends, so a sample measured clear of the kerf
+    // needs no second look before the ends have moved that far (``due``, on the ends' accumulated motion ``moved``).
+    std::vector<double> due(kerfRescan_ ? 0 : order.size(), -INF);
+    double moved = 0.;
     double radiusMax = 0.;
     for (const auto i : sharp) radiusMax = std::max(radiusMax, caps[i].radius);
     double turned = 0.;
@@ -1102,7 +1252,7 @@ void Cutting::sharp_edges(World& world, int slot) {
                 wedge = std::max(wedge, rows[j].wedge);
             }
         }
-        const G3 R = project(f0, a, M, lambda);
+        const G3 R = exact ? balance(f0, a, M) : project(f0, a, M, lambda, !kerfRescan_);
         for (int q = 0; q < 3; ++q) force[q] = f0[q] - R[q];
         const G3 d{R[0] / M[0], R[1] / M[1], R[2] / M[2]};
         double mu = 0.;
@@ -1124,24 +1274,39 @@ void Cutting::sharp_edges(World& world, int slot) {
         T.quaternion = unit(qmul(about(P.nb, sigma * d[2]), T.quaternion));
         travelled += sigma * mu;
         turned += std::fabs(sigma * d[2]);
+        const auto before = caps;
         caps = posed(shape, T, aperture);
+        double most = 0.;
+        for (const auto i : sharp)
+            most = std::max({most, norm(caps[i].a - before[i].a), norm(caps[i].b - before[i].b)});
+        moved += most + 1e-12;
         // The kerf: retained cuttable samples the sharp capsules at the trial pose hold deeper than the contact
         // tolerance (the samples that would stop the tool short of it; a shallower one the tool may rest on).
         const double bound = travelled + turned * radiusMax;
-        for (const auto& [start, n] : order) {
+        if (sorted < order.size() && bound > MAX_ADVANCE_MM) {
+            std::sort(order.begin() + static_cast<std::ptrdiff_t>(sorted), order.end());
+            sorted = order.size();
+        }
+        for (std::size_t o = 0; o < sorted; ++o) {
+            const auto [start, n] = order[o];
             if (start > bound) break;
-            if (done[n]) continue;
-            for (const auto i : sharp)
-                if (capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr) < -tol) {
-                    auto& volume = paid[grid.label(points[n].cell)];
-                    if (volume < sample) break;
-                    volume -= sample;
-                    done[n] = 1;
-                    cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
-                                   static_cast<std::uint64_t>(points[n].sub));
-                    taken.emplace_back(points[n].cell, points[n].sub);
-                    break;
-                }
+            if (done[n] || (!kerfRescan_ && moved < due[o])) continue;
+            double clearance = INF;
+            for (const auto i : sharp) {
+                clearance = std::min(clearance, capsule_clearance(caps[i].a, caps[i].b, caps[i].radius, points[n].p, nullptr));
+                if (clearance < -tol) break;
+            }
+            if (!(clearance < -tol)) {
+                if (!kerfRescan_) due[o] = moved + clearance + tol - 1e-9;
+                continue;
+            }
+            auto& volume = paid[grid.label(points[n].cell)];
+            if (volume < sample) continue;
+            volume -= sample;
+            done[n] = 1;
+            cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
+                           static_cast<std::uint64_t>(points[n].sub));
+            taken.emplace_back(points[n].cell, points[n].sub);
         }
         if (travelled >= MAX_ADVANCE_MM - 1e-12) break;
     }

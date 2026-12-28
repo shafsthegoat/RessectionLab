@@ -199,6 +199,7 @@ private:
     bool allStrains_ = false;   // reference (S8): the failure test computes every piece's strain
     bool serialFront_ = false;
     bool fineBuckets_ = false;    // cutting-fine-buckets: original 5 x 5 x 5 moving-sample search
+    bool kerfRescan_ = false;     // cutting-kerf-rescan: every step measures every reachable sample; hashed sample search
     bool perRowPuncture_ = false;
     bool fullBridgeFlood_ = false;
     struct EdgeProbe;  // inverse map shared by translating blades and closing jaws

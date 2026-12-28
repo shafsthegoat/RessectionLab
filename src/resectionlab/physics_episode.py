@@ -1004,6 +1004,7 @@ class NativeEpisodeRunner:
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
                      os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_EDGE_BALANCE', '1'),
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
                      _separation_revision(),
                      os.environ.get('RESECTIONLAB_NATIVE_SHEET', '1'), os.environ.get('RESECTIONLAB_NATIVE_FREE_SOFT', '1'),

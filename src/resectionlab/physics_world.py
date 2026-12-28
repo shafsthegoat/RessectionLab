@@ -208,6 +208,11 @@ def _instrument_input(engine, name, tool):
             entry.update(ultrasonic_numbers(engine))
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
+            balance = os.environ.get('RESECTIONLAB_NATIVE_EDGE_BALANCE', '1')
+            if balance not in ('1', '2'):
+                raise ValueError('RESECTIONLAB_NATIVE_EDGE_BALANCE must be 1 or 2')
+            if balance != '1':
+                entry['edgeBalanceRevision'] = int(balance)
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):
             entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
             closing = os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')
