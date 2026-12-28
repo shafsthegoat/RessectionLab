@@ -22,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "grid.hpp"
@@ -53,6 +54,8 @@ private:
     struct Node { double mm = 0.; bool known = false; };
     Node node(const MaterialGrid& grid, std::array<std::int64_t, 3> at) const;
     void refresh(const MaterialGrid& grid) const;
+    // Whether what became of an edited cell can change a height: only its first cut does, or its being whole again. ``cut``: those already cut.
+    bool tells(const MaterialGrid& grid, std::int64_t cell, std::unordered_set<std::int64_t>& cut) const;
     Vec3 place(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face, bool& usedCover) const;   // ``shift`` worked out
     double behind(const MaterialGrid& grid, Vec3 at, Vec3 normal) const;   // the ``post`` of a face
     bool exposed(const MaterialGrid& grid, std::int64_t cell, int sub) const;   // a face with nothing hard beside it
@@ -70,7 +73,8 @@ private:
     mutable std::mutex lock_;
     mutable std::unordered_map<std::int64_t, Node> nodes_;
     // Whole cells of ``shift``, dropped at any edit of bone or cover.
-    bool clearPlacements_ = false, allCoverPlacements_ = false;
+    bool clearPlacements_ = false, allCoverPlacements_ = false, everyCut_ = false;
+    mutable std::unordered_set<std::int64_t> cut_, placedCut_;
     struct Placed {
         std::array<Vec3, 64> move, face;
         std::array<double, 64> post{};

@@ -240,6 +240,7 @@ private:
     bool advanced_ = false, allPairs_ = false, movingPairs_ = false;
     bool freshCavity_ = false;
     bool scanHand_ = false;
+    bool everyBox_ = false;
     struct Pad {
         std::uint32_t body = 0;
         Vec3 point, axis, local;

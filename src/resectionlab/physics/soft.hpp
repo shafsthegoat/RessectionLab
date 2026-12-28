@@ -508,6 +508,8 @@ public:
     // element is inside the box of its displaced corners, so none is missed).
     std::vector<std::int64_t> elements_near(int region, Vec3 point, double radius) const;
     void deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t count) const;
+    // ``points`` of one element, moved with each piece that the element is cut into.
+    void spread(int region, std::vector<Vec3>& points) const;
     // The rest point whose deformed position is ``world`` (fixed-point iteration, at most ``iterations``); returns
     // false in ``ok`` where it does not converge to ``tolerance`` mm or leaves the active pieces.
     std::vector<Vec3> rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok,

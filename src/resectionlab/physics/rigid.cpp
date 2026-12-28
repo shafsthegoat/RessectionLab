@@ -260,6 +260,62 @@ double standing_gap(const OrientedBox& a, const OrientedBox& b) {
     return best;
 }
 
+// Neighbouring boxes of one body in one larger box with the same axes. A face gap to the larger box is no longer than that to
+// any box inside it, so what the bound says of it holds for all of them. Shapes that are not such boxes stand alone, unbounded.
+struct Runs {
+    static constexpr std::size_t LENGTH = 16;
+    static constexpr double ROUNDOFF = 1e-6;   // mm, far above that of the bounds
+    struct Run { Solid whole; std::size_t from = 0, to = 0; bool bounded = false; };
+    std::vector<Run> fine, coarse;             // of parts, and of runs in ``fine``
+    Runs() = default;
+    explicit Runs(const std::vector<Solid>& parts) {
+        gather(fine,parts.size(),[&](std::size_t i) { return Run{parts[i],i,i+1,square(parts[i])}; });
+        gather(coarse,fine.size(),[&](std::size_t i) { return Run{fine[i].whole,i,i+1,fine[i].bounded}; });
+    }
+    static bool square(const Solid& s) {
+        if (s.kind != SolidKind::Box) return false;
+        const auto& x = s.box.axes;
+        for (int i = 0; i < 3; ++i) for (int j = 0; j <= i; ++j) if (std::abs(dot(x[i],x[j])-(i == j)) > 1e-12) return false;
+        return true;
+    }
+    template <class Item> static void gather(std::vector<Run>& out, std::size_t count, Item item) {
+        double lo[3], hi[3];
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto next = item(i);
+            const bool joins = next.bounded && !out.empty() && out.back().bounded && n < LENGTH &&
+                same(out.back().whole.box.axes,next.whole.box.axes);
+            if (!joins) { out.push_back(next); n = 0; }
+            ++n;
+            if (!next.bounded) continue;
+            auto& run = out.back();
+            const auto& b = next.whole.box;
+            const auto h = halves(b);
+            for (int k = 0; k < 3; ++k) {
+                const double c = dot(b.centre,b.axes[k]);
+                lo[k] = joins ? std::min(lo[k],c-h[k]) : c-h[k];
+                hi[k] = joins ? std::max(hi[k],c+h[k]) : c+h[k];
+            }
+            run.to = next.to;
+            auto& w = run.whole.box;
+            w.centre = {};
+            for (int k = 0; k < 3; ++k) w.centre = w.centre+.5*(lo[k]+hi[k])*w.axes[k];
+            w.half = {.5*(hi[0]-lo[0]),.5*(hi[1]-lo[1]),.5*(hi[2]-lo[2])};
+        }
+    }
+    static bool same(const std::array<Vec3,3>& a, const std::array<Vec3,3>& b) {
+        for (int k = 0; k < 3; ++k) if (a[k].x != b[k].x || a[k].y != b[k].y || a[k].z != b[k].z) return false;
+        return true;
+    }
+    // Visits, in order, every run of parts that ``far`` (of a larger box) does not rule out.
+    template <class Far, class Visit> void near(Far far, Visit visit) const {
+        for (const auto& c : coarse) {
+            if (c.bounded && far(c.whole)) continue;
+            for (std::size_t i = c.from; i < c.to; ++i) if (!fine[i].bounded || !far(fine[i].whole)) visit(i);
+        }
+    }
+};
+
 Gap round_gap(const Solid& a, const Solid& b) {
     if (a.kind == SolidKind::Box) {
         if (b.kind == SolidKind::Box) return boxes(a.box,b.box);
@@ -676,6 +732,7 @@ Rigid::Rigid(World& world) : world_(world) {
         movingPairs_ = names.find(",rigid-moving-pairs,") != std::string::npos;
         freshCavity_ = allPairs_ || names.find(",rigid-fresh-cavity,") != std::string::npos;
         scanHand_ = allPairs_ || names.find(",rigid-hand-parts,") != std::string::npos;
+        everyBox_ = allPairs_ || names.find(",rigid-every-box,") != std::string::npos;
     }
     steps_ = static_cast<std::uint32_t>(std::clamp(std::ceil(1000./world.clock().rateHz), 1., 1000000.));
 }
@@ -1366,6 +1423,11 @@ void Rigid::align(double h) {
 }
 
 void Rigid::collide(double remaining) {
+    std::map<const RigidBody*,Runs> runs;    // of the bodies here, whose shapes stay as they are for this pass
+    const auto runs_of = [&](const RigidBody& b) -> const Runs& {
+        const auto it = runs.find(&b);
+        return it != runs.end() ? it->second : runs.emplace(&b,Runs(b.parts)).first->second;
+    };
     const auto* grid = world_.find<MaterialGrid>();
     constexpr int TOOL_CORRECTIONS = 8;
     constexpr double TOOL_BAND = 1e-6;       // mm
@@ -1553,6 +1615,16 @@ void Rigid::collide(double remaining) {
                 // A shape pair whose gap provably exceeds the contact band, the stall test and the advance this pass
                 // can still make changes nothing: skip it (the bound is checked with a margin far above roundoff).
                 const double fastest = norm(dv)+angular;
+                // Two pieces of many boxes: which runs of the other's come near this run of parts, sought again when either moved.
+                const bool many = !everyBox_ && revision_ >= 5 && !core && other && !b.plane && parts.size()*b.parts.size() > 256;
+                const Runs* mineRuns = many ? &runs_of(a) : nullptr;
+                const Runs* theirs = many ? &runs_of(b) : nullptr;
+                std::size_t run = 0;
+                std::vector<char> close;
+                Vec3 atA, atB;
+                const auto away = [](Vec3 x, Vec3 y) { return x.x != y.x || x.y != y.y || x.z != y.z; };
+                Runs fixedRuns;              // of an obstacle searched part by part
+                std::size_t searches = 0;
                 for (const auto& part : parts) {
                     const auto x = posed_part(part,a.pose);
                     const std::size_t mine = &part-parts.data();
@@ -1623,10 +1695,17 @@ void Rigid::collide(double remaining) {
                             // a box face by the margin cannot enter before the next rebuild.
                             auto local = x;
                             local.box = box;
-                            for (std::size_t k = 0; k < b.parts.size(); ++k)
-                                if (b.parts[k].kind == SolidKind::Box ? standing_gap(box,b.parts[k].box) <= margin :
-                                    face_gap_bound(b.parts[k],local) <= margin)
-                                    near.cells.push_back(k);
+                            const auto search = [&](std::size_t from, std::size_t to) {
+                                for (std::size_t k = from; k < to; ++k)
+                                    if (b.parts[k].kind == SolidKind::Box ? standing_gap(box,b.parts[k].box) <= margin :
+                                        face_gap_bound(b.parts[k],local) <= margin)
+                                        near.cells.push_back(k);
+                            };
+                            // Worth sorting them into runs from the third search on.
+                            if (++searches == 3 && !everyBox_ && b.parts.size() > 4*Runs::LENGTH) fixedRuns = Runs(b.parts);
+                            if (fixedRuns.fine.empty()) search(0,b.parts.size());
+                            else fixedRuns.near([&](const Solid& whole) { return standing_gap(box,whole.box) > margin+Runs::ROUNDOFF; },
+                                                [&](std::size_t i) { search(fixedRuns.fine[i].from,fixedRuns.fine[i].to); });
                             near.valid = true;
                         }
                         work_.culled += b.parts.size()-near.cells.size();
@@ -1636,7 +1715,36 @@ void Rigid::collide(double remaining) {
                             if (face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
                             visit(separation(x,posed),mine,k);
                         }
-                    } else for (const auto& y : b.parts) {
+                    } else for (std::size_t r = 0, from = 0; from < b.parts.size(); ++r) {
+                        std::size_t to = b.parts.size();
+                        if (many) {
+                            if (!r) {
+                                const auto last = run;
+                                while (mine >= mineRuns->fine[run].to) ++run;
+                                const bool next = run != last;
+                                if (close.empty() || next || away(atA,a.pose.position) || away(atB,b.pose.position)) {
+                                    atA = a.pose.position;
+                                    atB = b.pose.position;
+                                    close.assign(theirs->fine.size(),0);
+                                    const auto& of = mineRuns->fine[run];
+                                    const auto here = posed_part(of.whole,a.pose);
+                                    theirs->near([&](const Solid& whole) {
+                                        return of.bounded && face_gap_bound(here,posed_part(whole,b.pose)) > cull+Runs::ROUNDOFF;
+                                    },[&](std::size_t i) { close[i] = 1; });
+                                }
+                            }
+                            const auto& of = theirs->fine[r];
+                            to = of.to;
+                            // Moved by a pair of this very part: none is ruled out by where it stood.
+                            if ((!close[r] && !away(atB,b.pose.position)) ||
+                                (of.bounded && face_gap_bound(x,posed_part(of.whole,b.pose)) > cull+Runs::ROUNDOFF)) {
+                                work_.culled += to-from;
+                                from = to;
+                                continue;
+                            }
+                        }
+                        for (; from < to; ++from) {
+                        const auto& y = b.parts[from];
                         const auto posed = posed_part(y,b.pose);
                         // A capsule beyond a face of the box, by the same bound with the box second.
                         if (!allPairs_ && x.kind == SolidKind::Box && y.kind != SolidKind::Box && face_gap_bound(posed,x) > cull) {
@@ -1644,7 +1752,8 @@ void Rigid::collide(double remaining) {
                             continue;
                         }
                         if ((revision_ >= 5 || x.kind == SolidKind::Box) && face_gap_bound(x,posed) > cull) { ++work_.culled; continue; }
-                        visit(separation(x,posed),mine,static_cast<std::size_t>(&y-b.parts.data()));
+                        visit(separation(x,posed),mine,from);
+                        }
                     }
                 }
             };

@@ -240,6 +240,22 @@ void Soft::deform_into(int region, const Vec3* rest, Vec3* moved, std::size_t co
         moved[i] = rest[i] + impl_->displacement(R, impl_->embed(R, rest[i]));
 }
 
+void Soft::spread(int region, std::vector<Vec3>& points) const {
+    const auto& R = region_at(impl_->regions, region);
+    if (points.empty()) return;
+    const auto rest = points;
+    points.clear();
+    std::vector<Embedding> at;
+    for (const auto& p : rest) at.push_back(impl_->embed(R, p));
+    if (at.front().piece < 0) { points = rest; return; }
+    const auto pieces = Impl::by_gid(R.pieces, R.pieces[static_cast<std::size_t>(at.front().piece)].gid);
+    for (auto it = pieces.first; it != pieces.second; ++it)
+        for (std::size_t i = 0; i < rest.size(); ++i) {
+            at[i].piece = static_cast<std::int32_t>(it - R.pieces.begin());
+            points.push_back(rest[i] + impl_->displacement(R, at[i]));
+        }
+}
+
 std::vector<Vec3> Soft::rest_of(int region, const std::vector<Vec3>& world, std::vector<std::uint8_t>* ok, int iterations,
                                 double tolerance) const {
     const auto& R = region_at(impl_->regions, region);

@@ -61,7 +61,7 @@ installs every POSE on receipt over whatever geometry it holds.
 Native Sandbox kernel controls are read when the world is built. Use ``soft-cycle-passes``
 for separate smoother and reduction passes and the old sparse row partitions,
 ``pool-locked-dispatch`` for the worker mutex and unconditional wake, and
-``cutting-serial-front`` for the original cut sampling. Use ``fluid-scalar-pressure`` for the original
+``cutting-serial-front`` for the original cut sampling, which also works out the rows beyond reach of the tool. Use ``fluid-scalar-pressure`` for the original
 ordered sparse pressure sweeps and ``fluid-source-bfs`` for a fresh search per deposit.
 ``contact-fixed-scan`` restores the original pose-specific contact scan and cached material masks.
 ``runner-four-workers`` keeps paced Sandbox episodes at four solve workers on Apple Silicon
@@ -192,6 +192,10 @@ and checks support against every part. The accelerated path reuses the same smal
 queries as a moving shaft, with compact packing and a conservative face bound for the support test.
 ``rigid-hand-parts`` scans the entire held instrument against each box of a loose piece
 on every collision pass. The local-frame search reuses a conservative list for the same tick.
+``rigid-every-box`` compares every box of one loose piece with every box of another, and searches a cavity's boxes one by
+one. The accelerated path first asks larger boxes around sixteen neighbouring ones, whose face gap is never the longer.
+Smooth bone (physics/bone_surface.cpp): ``bone-every-cut`` works the heights near a cell out again at each edit of it;
+only its first cut changes them, since a height beside any cut is not given.
 Native stiff contact (physics/contact.cpp): ``contact-repeated-cover-cells`` scans all voxels in every
 station box before sorting the labelled cells, including those already read by the previous box.
 ``contact-all-cell-samples`` expands every stiff cell in the cover before testing its samples against

@@ -181,11 +181,12 @@ def test_the_exact_balance_of_an_edge_takes_what_the_sweeps_take():
 
 
 @pytest.mark.parametrize('cover', [0, 1])
-def test_cover_cut_only_invalidates_dependent_placements(monkeypatch, cover):
+@pytest.mark.parametrize('reference', ['bone-clear-placements', 'bone-every-cut'])
+def test_cover_cut_only_invalidates_dependent_placements(monkeypatch, reference, cover):
     """Share a placement through a cut, invalidate it at a bone edit, then restore."""
     scene, _ = slab(slope, cover=cover, scalp=2, tools=[knife(boneSurfaceRevision=2)])
     worlds = []
-    for path in ('bone-clear-placements', ''):
+    for path in (reference, ''):
         monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', path)
         worlds.append(native.World(scene, hands(right=('scalpel', (6., 7., 6.4 + cover), scalpel_pose(45)))))
     for step in range(70):

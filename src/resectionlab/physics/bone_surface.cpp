@@ -52,6 +52,7 @@ BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid&
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         clearPlacements_ = names.find(",bone-clear-placements,") != std::string::npos;
         allCoverPlacements_ = names.find(",bone-cover-placements,") != std::string::npos;
+        everyCut_ = names.find(",bone-every-cut,") != std::string::npos;
     }
     bool covered = false;
     for (const auto& entry : scene_->label_table()) {
@@ -112,13 +113,20 @@ void BoneSurface::find_inner() {
     inner_ = std::make_shared<const std::vector<std::uint8_t>>(std::move(side));
 }
 
+bool BoneSurface::tells(const MaterialGrid& grid, std::int64_t cell, std::unordered_set<std::int64_t>& cut) const {
+    if (everyCut_) return true;
+    if (grid.mask(cell) != grid.rest_mask(cell) || grid.owner(cell)) return cut.insert(cell).second;
+    cut.erase(cell);
+    return true;
+}
+
 void BoneSurface::refresh(const MaterialGrid& grid) const {
     if (grid.revision() == revision_) return;
     const auto since = grid.changes_since(revision_);
     revision_ = grid.revision();
-    if (since.overflow) { nodes_.clear(); return; }
+    if (since.overflow) { nodes_.clear(); cut_.clear(); return; }
     for (const auto cell : since.cells) {
-        if (!hard_[grid.label(cell)]) continue;
+        if (!hard_[grid.label(cell)] || !tells(grid, cell, cut_)) continue;
         const auto q = grid.index(cell);
         const auto& n = scene_->shape();
         for (const auto& [d, _] : kernel_) {
@@ -219,10 +227,11 @@ Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
         const auto since = grid.changes_since(placedRevision_);
         placedRevision_ = grid.revision();
         bool clear = since.overflow, cutCover = false;
+        if (clear) placedCut_.clear();
         std::array<std::int64_t, 3> lo{INT64_MAX, INT64_MAX, INT64_MAX}, hi{-1, -1, -1};   // the cells of cover cut since
         for (const auto c : since.cells) {
             const auto label = grid.label(c);
-            if (!placed(label)) continue;
+            if (!placed(label) || !tells(grid, c, placedCut_)) continue;
             if (clearPlacements_ || hard(label) || (grid.mask(c) == grid.rest_mask(c) && !grid.owner(c))) {
                 clear = true;
                 break;

@@ -1054,6 +1054,44 @@ def test_a_piece_pushed_about_a_ragged_cavity_moves_as_under_the_full_pair_scan(
     assert np.linalg.norm(np.subtract(full.rigid.state(7)['position'], start)) > .5
 
 
+def test_two_large_pieces_pushed_together_move_as_with_every_box_compared(monkeypatch):
+    """Two loose ragged bars of 120 to 160 boxes: one is driven into the other in a ragged bed, the same archive on every tick."""
+    from test_physics_contact import DOWN, hands, move
+    rng = np.random.default_rng(5)
+    shape = (30, 20, 12)
+    labels = np.where(rng.random(shape) < .5, 2, 0).astype(np.uint16)
+    labels[:, :, :2] = 2
+    labels[3:27, 4:16, 3:] = 0
+    bars = [[(i, j, k) for i in range(8, 22) for j in range(at, at + 4) for k in (3, 4, 5) if rng.random() < .85] for at in (5, 10)]
+    for bar in bars:
+        for cell in bar:
+            labels[cell] = 4
+    worlds = []
+    for paths in ('rigid-every-box', ''):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w = native.World(native.Scene(labels, np.eye(4), _BONE, [_probe()], _MATERIAL, None, [0., 0., -G]),
+                         hands(right=('probe', (12., 4., 8.), DOWN)))
+        for id, bar in zip((7, 8), bars):
+            w.rigid.make_body_from_cells(id, [int(np.ravel_multi_index(c, shape)) for c in bar], {4: 1920.}, None, [0., 0., 0.], 0., .5)
+        worlds.append(w)
+    every, runs = worlds
+    start = [every.rigid.state(id)['position'] for id in (7, 8)]
+    goals = {0: (12., 4., 4.3), 20: (13., 8., 4.3), 60: (18., 9., 4.3)}
+    met = False
+    for tick in range(100):
+        for w in worlds:
+            if tick in goals:
+                move(w, 'right', goals[tick])
+            w.tick()
+        assert every.snapshot() == runs.snapshot(), tick
+        a, b = every.rigid.work(), runs.rigid.work()
+        assert (a['pairTests'], a['culled']) == (b['pairTests'], b['culled']), tick
+        met |= any({c['a'], c['b']} == {7, 8} for c in every.rigid.contacts()['impulses'])
+        if tick in (30, 70):
+            runs.restore(runs.snapshot())
+    assert met and min(np.linalg.norm(np.subtract(every.rigid.state(id)['position'], x)) for id, x in zip((7, 8), start)) > .3
+
+
 def test_backed_body_blocks_the_blade_before_any_irreversible_cut():
     """The same stroke that cuts the coupon must leave it whole behind a stop 0.875 mm above it."""
     from test_physics_cutting import blade, coupon_scene, hands, move
