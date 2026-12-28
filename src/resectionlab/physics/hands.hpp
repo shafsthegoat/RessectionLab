@@ -52,9 +52,12 @@ constexpr const char* NOT_YET_NATIVE = "NOT_YET_NATIVE";
 // STROKE_SET_DEG across the line asked for is first set to it, rolled about its shaft between the fingers at STROKE_ROLL_DEG_PER_S
 // whatever its travel. Under 2 a stroke square to the last one stood still for .4 s and began with a bend of 2 to 3 mm. A tool whose own cut left it nothing to rest on is still
 // drawn, and sinks up to STROKE_SINK_MM to find it; a lift ends that. The numbers are ASSUMED. A goal without the
-// parameter is unchanged.
+// parameter is unchanged. 4: 3, but how deep the tool goes is the hand's. Laws 1 to 3 lean on the tool with at least STROKE_LIGHT_N, again every
+// tick, so through tissue that asks less the blade goes down until bone stops it. Under 4 a draw goes as deep as the goal's own part along the shaft
+// takes it, pushing with STROKE_FIRM_N at most. Only a tool pressed onto bone (more than STROKE_TOUCH_N) is drawn with a lean, the one it was pressed with,
+// and where the bone falls away the hand follows for STROKE_SINK_MM under its last rest. A lift, or a goal of another kind, ends that.
 constexpr double STROKE_WHEELBASE_MM = 1.5, STROKE_HEADING_MM = .5, STROKE_ARRIVED_MM = .02, STROKE_AXIAL = .3,
-                 STROKE_LIGHT_N = 4., STROKE_FIRM_N = 8., STROKE_SINK_MM = 1.,
+                 STROKE_LIGHT_N = 4., STROKE_FIRM_N = 8., STROKE_TOUCH_N = .5, STROKE_SINK_MM = 1.,
                  STROKE_SET_DEG = 20., STROKE_ROLL_DEG_PER_S = 240.;
 
 constexpr int LEFT = 0, RIGHT = 1;

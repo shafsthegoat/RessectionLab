@@ -289,16 +289,127 @@ def square(law, degrees=81.):
     return np.asarray(path) - path[0], taken() - before
 
 
-def test_a_blade_standing_across_the_line_asked_for_is_set_to_it_first():
+@pytest.mark.parametrize('law', [3., 4.])
+def test_a_blade_standing_across_the_line_asked_for_is_set_to_it_first(law):
     """Under stroke law 2 a limb begun square to the edge stood still for .4 s and began with a bend. Law 3 rolls the blade to the line at once."""
     old, _ = square(2.)
-    new, cut = square(3.)
+    new, cut = square(law)
     assert np.argmax(old[:, 0] > .25) > 14 and np.ptp(old[:, 1]) > 1.5
     assert np.argmax(new[:, 0] > .25) < 11 and np.ptp(new[:, 1]) < 1.
     assert new[-1, 0] > old[-1, 0] + 1.5 and np.abs(np.diff(new, axis=0)).max() < .2    # no jump: the hand moves .125 mm a tick
     assert cut > 0
     near = [square(law, 15.)[0] for law in (2., 3.)]                                    # a small correction is steered as before
     np.testing.assert_array_equal(*near)
+
+
+def layered(top=1, bed=4, *, bone=lambda i: 5, ask=None, **numbers):
+    """``top`` mm of one tissue over ``bed`` mm of another on bone, each layer paid for with ``ask`` (N/mm) or as skin over fat, and the firmly held blade of
+    a scalp session. The world and the height of the upper face where the blade stands."""
+    extra = dict(cuttingToughnessNPerMm=ask) if ask else {}
+    scene, labels = slab(bone, scalp=top, cover=bed, tools=[knife(stiffness=FIRM, **{'bladeRevision': 3, 'boneSurfaceRevision': 2, 'edgeBalanceRevision': 2, **numbers})],
+                         layer=dict(cuttingToughnessNPerMm=ask or .94, boneCover=0.), **extra)
+    face = float(bone(6)) + bed + top
+    return native.World(scene, hands(right=('scalpel', (6., 7., face + .4), UPRIGHT))), face, labels
+
+
+def drawn(world, face, depth, law, seconds, *, velocity=(3., 0., 0.), press=5.):
+    """W held until the tip is ``depth`` mm under the face and let go, then an arrow held. The depth at the start and after each tick of the draw, and what
+    the draw took of each label."""
+    under = lambda: face - world.contact.hand('right')['position'][2]
+    for _ in range(200):
+        steer(world, [0., 0., -press], 1. / world.rate_hz, stroke=law)
+        if under() >= depth:
+            break
+    world.cancel_goal('right', 99)
+    for _ in range(4):
+        world.tick()
+    before, depths = dict(world.cutting.ledger()['removedByLabel']), [under()]
+    world.set_goal(dict(slot='right', kind='steer', velocityMmPerSecond=list(velocity), angularDegPerSecond=30., parameters=dict(stroke=law)))
+    for _ in range(int(round(seconds * world.rate_hz))):
+        world.tick(); depths.append(under())
+    after = world.cutting.ledger()['removedByLabel']
+    return np.array(depths), {label: after.get(label, 0) - before.get(label, 0) for label in after}
+
+
+def test_a_blade_drawn_sideways_through_a_membrane_stays_at_the_depth_it_was_given():
+    """1 mm of membrane that asks .23 N/mm, like dura, on a bed that asks as little. Stroke law 3 leaned on the blade with 4 N, again every tick, and it went
+    down .07 mm a tick until bone stopped it. Under law 4 the depth is the hand's."""
+    old, taken = drawn(*layered(ask=.23)[:2], .5, 3., .75)
+    assert old[-1] - old[0] > 1.5 and taken[3] > 0
+    new, taken = drawn(*layered(ask=.23)[:2], .5, 4., .75)
+    assert len(new) == 31 and np.abs(new - new[0]).max() < .1
+    assert taken[1] > 0 and not taken.get(3, 0)
+
+
+def test_a_shallow_draw_stays_in_the_skin():
+    old, taken = drawn(*layered(top=2, bed=3)[:2], 1., 3., 2.)
+    assert old[-1] > 3. and taken[3] > 0
+    new, taken = drawn(*layered(top=2, bed=3)[:2], 1., 4., 4.)
+    assert np.abs(new - new[0]).max() < .1 and taken[1] > 0 and not taken.get(3, 0)
+
+
+def test_a_hand_that_pushes_while_it_draws_goes_deeper_and_as_fast_as_it_pushes():
+    world, face, labels = layered(top=2, bed=3)
+    depths, taken = drawn(world, face, 1., 4., .5, velocity=(3., 0., -2.))
+    assert depths[-1] - depths[0] == pytest.approx(1., abs=.15) and taken[1] > 0
+    world, face, labels = layered(top=1, bed=2)                         # and on, down to the bone and along it
+    steer(world, [3., 0., -2.], 2.5, stroke=4.)
+    steer(world, [3., 0., 0.], 2., stroke=4.)
+    last = world.contact.hand('right')
+    assert last['position'][0] > 16. and last['forceN'][2] < -1. and world.cutting.ledger()['removedByLabel'].get(2, 0) == 0
+    assert all(reached(world, labels, i) for i in range(13, int(last['position'][0]) - 1))
+
+
+@pytest.mark.parametrize('height', [slope, lambda i: 9 - (i - 6) // 4 if i >= 6 else 9, lambda i: 7 + round(1.4 * np.sin(i / 3.)), lambda i: 5],
+                         ids=['rising', 'falling', 'waves', 'level'])
+def test_a_blade_pressed_onto_the_bone_follows_it_as_far_as_under_law_3(height):
+    """The hand leans on the bone with what it was pressed on with, and goes on doing so where the bone falls away."""
+    out = {}
+    for law in (3., 4.):
+        world, face, labels = layered(top=1, bed=2, bone=height)
+        steer(world, [0., 0., -5.], 1.6, stroke=law)
+        steer(world, [5., 0., 0.], 4., stroke=law)
+        end = world.contact.hand('right')['position'][0]
+        out[law] = end, [i for i in range(7, int(end) - 1) if reached(world, labels, i)]
+    assert out[4.][0] > out[3.][0] - .5 and len(out[4.][1]) >= len(out[3.][1]) and len(out[4.][1]) > 14
+
+
+def test_a_blade_that_slides_off_an_edge_of_bone_does_not_plunge():
+    """Where the bone it leaned on ends, six millimetres above the next, the hand goes on after it for STROKE_SINK_MM and no further."""
+    last = {}
+    for law in (3., 4.):
+        world, _, _ = layered(top=1, bed=2, bone=lambda i: 9 if i < 14 else 3)
+        steer(world, [0., 0., -5.], 1.6, stroke=law)
+        on, z = world.contact.hand('right')['position'][2], []
+        for _ in range(12):
+            steer(world, [5., 0., 0.], .25, stroke=law)
+            z.append(world.contact.hand('right')['position'][2])
+        assert world.contact.hand('right')['position'][0] > 16.
+        last[law] = on - z[-1], np.ptp(z[-5:])
+    assert last[3.][0] > 4.
+    assert .5 < last[4.][0] < 1.6 and last[4.][1] < .01                 # the smooth skull rounds the edge off before it ends
+
+
+def test_a_stroke_goes_on_the_same_after_a_restore_and_forgets_the_bone_once_the_hand_is_brought_elsewhere():
+    world, face, _ = layered(top=2, bed=3)
+    steer(world, [0., 0., -5.], 1.8, stroke=4.)
+    steer(world, [5., 0., 0.], .5, stroke=4.)
+    saved = world.snapshot()
+    steer(world, [5., 0., 0.], .5, stroke=4.)
+    end = world.snapshot()
+    world.restore(saved)
+    steer(world, [5., 0., 0.], .5, stroke=4.)
+    assert world.snapshot() == end
+    world.set_goal(dict(slot='right', kind='withdraw', distanceMm=12., speedMmPerSecond=15.))
+    for _ in range(60):
+        world.tick()
+    world.set_goal(dict(slot='right', kind='move', pose=dict(position=[24., 7., face - .5], quaternion=UPRIGHT), speedMmPerSecond=5.))
+    for _ in range(300):
+        if world.tick()['goalEvents']:
+            break
+    z = world.contact.hand('right')['position'][2]
+    steer(world, [3., 0., 0.], 1.5, stroke=4.)
+    assert world.contact.hand('right')['position'][2] == pytest.approx(z, abs=.1)
 
 
 def test_a_firmly_held_blade_rests_on_bone_without_chatter():

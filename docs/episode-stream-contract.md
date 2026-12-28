@@ -1014,18 +1014,23 @@ requires a confirmed release after Resume and a subsequent tick.
   with a press may have zero velocity. A goal without `pressN` is unchanged, so every recording made before it replays
   to its digest (`physics/contact.cpp` PRESS, `tests/test_physics_cutting.py` press tests). The desktop sends it while
   **R** is held.
-- `stroke: 1 | 2 | 3` on a `steer` or `move` goal (native, O3) draws a tool over or through tissue the way a hand does. While the
+- `stroke: 1 | 2 | 3 | 4` on a `steer` or `move` goal (native, O3) draws a tool over or through tissue the way a hand does. While the
   tool touches, the hand keeps leaning on it along the shaft by what it last pressed with (4 to 8 N; 4 N if it never pressed;
   lifting forgets it) and moves only across the shaft, so the tool rides up and down with what it rests on. A steer mostly
   along the shaft is an ordinary press or lift; one that presses while it moves draws firmly (8 N). `2` is for a blade: it moves only in its own
   plane and turns about its shaft toward the asked direction as it travels (1.5 mm of travel, at most 60 degrees/s, never on
   the spot). `3` is `2`, except that a blade more than 20 degrees across the asked line is first rolled to it, at 240 degrees/s whatever its
   travel: under `2` a limb begun square to an edge stood still for 0.4 s and began with a bend. A session asks for it with
-  `RESECTIONLAB_NATIVE_BLADE_STROKE=3`; the bridge then writes `3` for each `2`, and a recording keeps what its goals carried. The engine sets the roll, so a `move` goal's own quaternion follows it. Where its own cut left the tool nothing to
+  `RESECTIONLAB_NATIVE_BLADE_STROKE=3`; the bridge then writes `3` for each `2` (`4` likewise), and a recording keeps what its goals carried. The engine sets the roll, so a `move` goal's own quaternion follows it. Where its own cut left the tool nothing to
   rest on it is still drawn and sinks up to 1 mm to find it. The numbers are assumed, not measured on
   a surgeon's hand. The desktop sends `2` for a native scalpel moved by arrows or an image drag, with the motion slid along
   the line of sight into the plane across the shaft (`live-manipulation.ts acrossShaft`). A goal without it is unchanged
   (`physics/contact.cpp` STROKE).
+  `4` is `3` with the depth left to the hand. `1` to `3` lean on the tool again every tick, so a blade drawn sideways through tissue that asks
+  less than 4 N goes down until bone stops it. Under `4` a draw goes as deep as the goal's own part along the shaft takes it, with
+  8 N at most. Only a tool that was pressed onto bone is drawn with a lean, the one it was pressed with (up to 8 N), and where the
+  bone falls away it follows for 1 mm under its last rest. A lift, or a goal without `stroke`, ends that. To cut to bone, press until bone is
+  felt and then draw, or press while drawing.
 - `releasePush: 1` on a `steer`, `move` or `withdraw` goal (native) lets a tool leave what it leans on at once. The hand's
   command may stand up to the coupling cap (5 mm at 10 N) beyond a stopped tool. In the goal's first tick the part of
   that offset opposed to the goal's motion is dropped; without it the command first walks back to the tool (350 ms for a

@@ -230,6 +230,14 @@ A stroke asked for square to the last one began late under either hold: the blad
 in its own plane and turned at 60 degrees/s. Stroke law 3 (`RESECTIONLAB_NATIVE_BLADE_STROKE=3`,
 [stream contract](../episode-stream-contract.md)) rolls it to the line first when it is more than 20 degrees off, at 240 degrees/s, both ASSUMED. The same recorded stroke covers 0.25 mm after 8 ticks instead of 17, and 1.9 mm in its 0.6 s instead of 0.5. Check: `-k across`.
 
+Stroke laws 1 to 3 take the depth of a cut out of the hand. They lean on the blade with 4 N or more, again every tick. Pressed 1.1 mm into the
+patient's intact scalp and then drawn sideways only, at 3 mm/s, the blade was on bone at 5.4 mm after 1.5 s; at 1 mm/s it got there within 1.3 mm of
+line. Stroke law 4 (`RESECTIONLAB_NATIVE_BLADE_STROKE=4`, opt-in) leaves the depth to the hand: the same draw stays at 1.12 mm for 18 mm, in skin
+alone. A draw is straight, so on a curved head it runs shallower as the skin falls away. To reach bone the hand presses until it feels it, or presses while
+it draws. Session 13's own commands under law 4, with each first press held until bone, cut the same line with the same kerf (0.50 mm in skin and
+0.44 mm below, median) and reach bone at 90 % of the places law 3 reached; the rest is the end of the long line, where the skull falls away. With the recorded presses,
+let go halfway down, most of the line stays shallow. Check: `-k "membrane or shallow or pushes or pressed_onto or slides_off"`.
+
 Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
 with the native extension built. The original strip and a thin blade
 on the revised support each use nine positions per tissue. The checks

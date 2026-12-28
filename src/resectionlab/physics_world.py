@@ -148,12 +148,13 @@ FIRM_BLADE_HOLD = {
                                 'relaxed grip: it stands for a surgeon who watches the tool and corrects the hand. NOT MEASURED'),
 }
 def blade_stroke():
-    """The law a drawn scalpel follows (opt-in, ``RESECTIONLAB_NATIVE_BLADE_STROKE=3``; default 2, physics/hands.hpp STROKE). Under 3 a blade
+    """The law a drawn scalpel follows (opt-in, ``RESECTIONLAB_NATIVE_BLADE_STROKE=3`` or ``4``; default 2, physics/hands.hpp STROKE). Under 3 a blade
     more than 20 degrees across the line asked for is first rolled to it at 240 degrees a second. Both numbers are ASSUMED, not measured on a
-    surgeon's fingers. The bridge writes the law into each goal as it is given, so a recording keeps the one it was made with."""
+    surgeon's fingers. Under 4 it is also drawn at the depth the hand gives it; 2 and 3 lean on it with 4 N or more, so it goes down until bone
+    stops it. The bridge writes the law into each goal as it is given, so a recording keeps the one it was made with."""
     value = os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE', '2')
-    if value not in ('2', '3'):
-        raise ValueError('RESECTIONLAB_NATIVE_BLADE_STROKE must be 2 or 3')
+    if value not in ('2', '3', '4'):
+        raise ValueError('RESECTIONLAB_NATIVE_BLADE_STROKE must be 2, 3 or 4')
     return int(value)
 
 

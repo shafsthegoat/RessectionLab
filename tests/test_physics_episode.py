@@ -1254,6 +1254,8 @@ def test_a_drawn_blade_takes_the_stroke_law_the_session_declares(monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '3')
     assert law(2) == 3 and law(1) == 1          # a blunt tool's stroke is left alone
     monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '4')
+    assert law(2) == 4
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '5')
     with pytest.raises(ValueError, match='BLADE_STROKE'):
         law(2)
 
