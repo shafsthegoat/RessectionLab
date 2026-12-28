@@ -12,15 +12,20 @@ export type HandSample = SurgicalPose & {
 };
 export const gapMs = 120;
 
-export function validSample(row: HandSample) {
+export function validSample(row: HandSample, generatedComparison = false) {
   if (!row || row.v !== 1 || !['left','right'].includes(row.slot) || typeof row.source !== 'string' || !row.source ||
       !Number.isSafeInteger(row.seq) || row.seq < 1 || !Number.isFinite(row.inputAt) || !Number.isFinite(row.tMs) || row.tMs < 0) return false;
   if (row.jawMotionRevision !== undefined && (row.kind !== 'take' || ![1,2].includes(row.jawMotionRevision))) return false;
   if (row.poseSampleRevision !== undefined && (row.kind !== 'take' || ![1,2].includes(row.poseSampleRevision))) return false;
+  if (row.mapping !== undefined) {
+    if (row.kind !== 'take') return false;
+    const trial = generatedComparison && (row.mapping === 'absolute' || row.mapping === 'incremental');
+    if (row.mapping !== 'return' && !trial) return false;
+  }
   if (row.kind === 'end') return true;
   if (row.kind === 'take') {
     if (row.active !== false || row.jawOpeningMm !== null || row.action !== undefined ||
-        !['absolute','incremental','return'].includes(row.mapping ?? 'return') || ![5,15].includes(row.speedMmPerSecond ?? 5)) return false;
+        ![5,15].includes(row.speedMmPerSecond ?? 5)) return false;
     if (row.position === undefined && row.quaternion === undefined) return true;
   } else if (row.kind !== 'sample' || typeof row.active !== 'boolean' ||
       !(row.jawOpeningMm === null || (Number.isFinite(row.jawOpeningMm) && row.jawOpeningMm >= 0)) ||

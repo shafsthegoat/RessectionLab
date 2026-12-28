@@ -1403,8 +1403,12 @@ Set `jawMotionRevision` on take only (1 by default or 2 for swept targets). A ju
 does not interrupt tracking. Revision 2 admits it at the native rate, even for a step over 4 mm.
 Release or an explicit increase in aperture can open a hold. Contact and load limits still apply.
 Reversals correct for travel that the tool did not make, reducing that correction along the return to the
-anchor. Motion remains leashed to the latest reported pose. Comparison takes can specify `mapping`
-(absolute, incremental, or the default return) and `speedMmPerSecond` (5 by default or 15 for trials).
+anchor. Motion remains leashed to the latest reported pose. Omit `mapping` or give `return` on take.
+Only the generated hidden free and contact trials can compare absolute and incremental mappings.
+Device, operator and hand-file inputs reject those choices. Absolute steering can maintain full
+load while the controller is retreating. Incremental steering can travel past the calibrated origin
+after contact. Replay of native recordings uses the recorded goals. A take can still specify
+`speedMmPerSecond` (5 by default or 15 for trials).
 The `sandbox-hand-receipt` event reports page handling. Use the engine command record for admission,
 effects and supersession, then POSE and completed frames for motion. See
 [the page tests](../desktop/tests/sandbox-device.test.mjs).

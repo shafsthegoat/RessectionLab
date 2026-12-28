@@ -993,3 +993,10 @@ test('a picture keeps its colours, cropped and at one pixel per window pixel', (
   assert.deepEqual(read(png(bits, 4, [0, 0, 4, 4], 2)), {width: 2, height: 2, out: colours.flat()});
   assert.deepEqual(read(png(bits, 4, [1, 1, 3, 3])), {width: 2, height: 2, out: colours.flat()});
 });
+
+test('hands: only Return can be requested in an operator file', () => {
+  for (const mapping of ['absolute','incremental','other',null])
+    assert.throws(() => handRows([take('left', 1, {mapping})]), /Row 1.*mapping.*return/);
+  for (const mapping of [undefined,'return'])
+    assert.equal(handRows([take('left', 1, {mapping})]).length,1);
+});

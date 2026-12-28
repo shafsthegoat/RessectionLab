@@ -205,3 +205,31 @@ test('a small sideways tremor cannot mask a return from a stop along the reach',
     assert.deepEqual(end('right'),[.82,.03,0]);
   } finally {b.close();}
 });
+
+test('a device cannot select either laboratory comparison or change mapping in flight',async()=>{
+  const {b,send}=await open();
+  try {
+    for(const mapping of ['absolute','incremental','other',null])
+      assert.equal(send('right',null,{mapping}).status,'invalid');
+    assert.equal(send('right',null,{mapping:'return'}).status,'anchored');
+    assert.equal(send('right',.2,{mapping:'absolute'}).status,'invalid');
+  } finally { b.close(); }
+});
+
+test('the generated free and contact comparison takes reach the real page adapter',async()=>{
+  const {play}=await import('../electron/sandbox-hand-stream.cjs');
+  const {trial}=await import('../electron/hand-trials.cjs');
+  for(const kind of ['free','contact']){
+    const {b,receipts}=await open();
+    try {
+      window.__sandboxSession={recordHands(){}};
+      const rows=trial(kind,41,b.c().view.slots);
+      const takes=rows.filter(r=>r.kind==='take' && r.slot==='left');
+      for(const mapping of ['absolute','incremental']){
+        const take=takes.find(t=>t.mapping===mapping);
+        await play([{...take,tMs:0}],false,true);
+        assert.deepEqual(receipts.slice(-2).map(r=>r.status),['anchored','ended']);
+      }
+    } finally { b.close(); }
+  }
+});

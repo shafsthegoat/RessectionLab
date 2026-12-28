@@ -785,7 +785,8 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       const {c,armed,blocked} = latest.current;
       if (armed === undefined || !row || row.source == null || row.slot == null || row.seq == null) return;
       if (!armed || !c.sandbox.native) return sampleReceipt(row,'not-armed');
-      if (!validSample(row)) return sampleReceipt(row,'invalid');
+      const player = (window as Window & {__sandboxHandPlayer?: {comparisonTakes?: WeakSet<HandSample>}}).__sandboxHandPlayer;
+      if (!validSample(row,player?.comparisonTakes?.has(row))) return sampleReceipt(row,'invalid');
       reconcile();
       const {slot,source,seq,inputAt} = row, now = performance.now(), s = hand(slot);
       const receipt = (status: string, extra = {}) => sampleReceipt(row,status,extra);

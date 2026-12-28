@@ -748,6 +748,7 @@ function handRows(rows, used = new Map()) {
     if (!last.has(key) && r.kind !== 'take') wrong(i, `${key} begins with a take`);
     last.set(key, r.seq);
     if (r.kind === 'end') return;
+    if (r.mapping !== undefined && r.mapping !== 'return') wrong(i, 'mapping must be return or omitted');
     if (r.jawMotionRevision !== undefined && ![1, 2].includes(r.jawMotionRevision)) wrong(i, 'jawMotionRevision is 1 or 2');
     if (r.poseSampleRevision !== undefined && ![1, 2].includes(r.poseSampleRevision)) wrong(i, 'poseSampleRevision is 1 or 2');
     if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
