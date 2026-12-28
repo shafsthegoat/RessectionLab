@@ -50,6 +50,11 @@ Free directional ranks share one projection across the three axes.
 The serial path also restores the original per-axis projection.
 Run `pytest tests/test_physics_soft.py -k dense_contact_rank` for
 snapshot, displacement and solver comparisons across a slit.
+A blunt tool pressed on bone is probed at tens of places a tick: only
+the samples that can reach it are asked (`contact-full-admissible` asks
+all), and a blunt edge asks only the cells beside a layer that parts
+(`cutting-whole-gather` asks all). Run `pytest
+tests/test_physics_cutting.py -k probed_only` to compare them.
 The Python controls are `episode-copy-fields,episode-retain-mail`.
 Use `scripts/native_tick_trace.py RECORDING --replay --workers 4 --out REPORT.json`
 on each of the six S11 inputs, and `--native` on the prepared package

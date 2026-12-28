@@ -1685,3 +1685,38 @@ def test_the_blade_driven_across_its_own_plane_is_told_so():
         reasons.append(world.cutting.hand('right')['reason'])
     assert sum(world.cutting.ledger()['removedByLabel'].values()) == before
     assert reasons[-1] == 'BLADE_FLAT_ACROSS_CUT'
+
+
+@pytest.mark.parametrize('bonded', [False, True])
+def test_a_blunt_tool_pressed_on_steps_of_bone_is_probed_only_where_it_reaches(monkeypatch, bonded):
+    """An elevator pressed on stepped bone and drawn over it, lifted now and then, bare or under a bonded layer: probing only the samples that the
+    sweep's own bound lets come near, and asking only cells at a parting layer, change no digest."""
+    from resectionlab.surgical_tool_profiles import PROFILE_INDEX
+    shape = (40, 14, 22)
+    labels = np.zeros(shape, np.uint16)
+    for i in range(2, 38):
+        top = 4 + i // 7
+        labels[i, 2:-2, 1:top] = 2
+        if bonded and i > 14:
+            labels[i, 2:-2, top:top + 2] = 1
+    material = {'subSamplesPerAxis': 4, 'bandMm': 2., 'pialDistanceQuantumMm': 0., 'law': 'none', 'declarationJson': '{}',
+                'piaCells': np.zeros(0, np.int64), 'piaValues': np.zeros((0, 64), np.int8), 'startEmptied': np.zeros(0, np.int64),
+                'startCells': np.zeros(0, np.int64), 'startMasks': np.zeros(0, np.uint64), 'startRemovedByLabel': {}}
+    regions = [{'id': 1, 'material': 'soft_tissue', **params('scalp', peelNPerMm2=.1)}, {'id': 2, 'material': 'bone', **params('bone', interfaceClass=2.)}]
+    tool = dict(id='elevator', couplingStiffnessNPerMm=2., couplingForceCapN=10., bluntSeparation=1.,
+                toolShape=physics_world.tool_shape_input(PROFILE_INDEX['periosteal_elevator']))
+    scene = native.Scene(labels, np.eye(4), regions, [tool], material, None)
+    worlds = []
+    for paths in ('contact-full-admissible,cutting-whole-gather', ''):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        worlds.append(native.World(scene, hands(right=('elevator', (6., 7., 5.), [2 ** -.5, 2 ** -.5, 0., 0.]))))
+    for step in range(220):
+        for world in worlds:
+            p = world.contact.hand('right')['position']
+            at = world.hands()[1]['commandPosition'][0]
+            drive(world, 'right', (min(at + .125, p[0] + 4.), 7., p[2] - (-.3 if step % 40 > 31 else 1.)))    # lifted over the steps
+            world.tick()
+        assert worlds[0].digest() == worlds[1].digest(), step
+    hand = worlds[0].contact.hand('right')
+    assert hand['position'][0] > 9. and hand['contact']
+    assert bool(worlds[0].grid.removed_sub_samples) == bonded

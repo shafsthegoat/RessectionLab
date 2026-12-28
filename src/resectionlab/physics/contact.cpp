@@ -863,10 +863,6 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
     const double reach = reach_of(start_solids, from.position);
     const double travel = norm(target.position - from.position) + reach * angle_between(from.quaternion, target.quaternion);
     const int n = std::max(1, static_cast<int>(std::ceil(travel / step)));
-    auto ok = [&](const Pose& pose, Probe* out) {
-        *out = probe(tool_solids(shape, pose, aperture), stiff, other, &pose);
-        return out->depth <= allowed && out->toolGap >= allowedTool - 1e-12;
-    };
     // S7: the same answer as admissible() on every stiff sample, from fewer clearance evaluations. A clearance (the
     // capsule's distance minus its radius, the closed tube's distance function) is 1-Lipschitz in the point, and a pose
     // P is the rigid image G of a reference pose R, so clearance(S_P, p) = clearance(S_R, G^-1 p) >= clearance(S_R, p)
@@ -924,6 +920,23 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
                 for (const auto& b : *other)
                     if (segment_distance(a.a, a.b, b.a, b.b) - a.radius - b.radius < allowedTool - 1e-12) return false;
         return true;
+    };
+    // The samples that the bound above lets come within ``margin`` of the tool at ``pose``: what a probe of a place it does not
+    // fit needs. Pressed on bone a tool is probed there tens of times a tick, among thousands of samples it cannot reach.
+    std::vector<Sample> close;
+    const auto within = [&](const Pose& pose, double margin) -> const std::vector<Sample>& {
+        if (fullAdmissible_ || stiff.size() < 64 || !cull.valid) return stiff;
+        const Quat q = unit(pose.quaternion), rel = qmul(q, Quat{-cull.q.x, -cull.q.y, -cull.q.z, cull.q.w});
+        const double theta = 2. * std::atan2(norm(Vec3{rel.x, rel.y, rel.z}), std::fabs(rel.w));
+        const double dx = norm(pose.position - cull.position);
+        close.clear();
+        for (std::size_t n = 0; n < stiff.size(); ++n)
+            if (!(cull.slack[n] - allowed - (dx + theta * (cull.dist[n] + dx)) > margin + CULL_EPS_MM)) close.push_back(stiff[n]);
+        return close;
+    };
+    auto ok = [&](const Pose& pose, Probe* out) {
+        *out = probe(tool_solids(shape, pose, aperture), within(pose, params_.stiffToleranceMm), other, &pose);
+        return out->depth <= allowed && out->toolGap >= allowedTool - 1e-12;
     };
     auto between = [&](const Pose& a, double f) {
         Pose p;
