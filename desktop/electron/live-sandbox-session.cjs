@@ -8,6 +8,7 @@ const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.
 const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
 const {cardStop, stopsAt} = require('./live-card-stop.cjs');
+const {footprintRow, footprintRounds} = require('./session-footprint.cjs');
 
 async function sandboxSession(ctx) {
   // R2: the contact steps of the mixed programme (held steers, loaded cutting), only with the harness's --contact-steps.
@@ -1065,7 +1066,7 @@ async function sandboxSession(ctx) {
   };
   const environment = () => {
     let swap = null;
-    try { const s = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8'}).trim(); const m = /used = ([\d.]+)M/.exec(s); swap = {text: s, usedMiB: m ? Number(m[1]) : null}; } catch { /* unavailable */ }
+    try { const s = execFileSync('/usr/sbin/sysctl', ['-n', 'vm.swapusage'], {encoding: 'utf8', timeout: 2000}).trim(); const m = /used = ([\d.]+)M/.exec(s); swap = {text: s, usedMiB: m ? Number(m[1]) : null}; } catch { /* unavailable */ }
     return {at: new Date().toISOString(), loadAverage: loadavg(), swap};
   };
 
@@ -3019,34 +3020,10 @@ async function sandboxSession(ctx) {
   }));
   // The gate: at most 100 MiB over ten warmed Resets. The counted ones show whether the footprint still rises; the warm-up's flag is printed beside it.
   const resetVerdict = ({perTen, error, worstTen}) => perTen + 2 * error <= 100 && worstTen <= 100 ? 'PASS' : perTen - 2 * error > 100 ? 'FAIL' : 'NOT DECIDED';
-  // Sampling every process synchronously stopped the Electron relay
-  // (including install credits) for the full duration of each sample.
-  const footprint = require('node:util').promisify(require('node:child_process').execFile);
-  const footprintMiB = async pid => {
-    try {
-      const {stdout: text} = await footprint('/usr/bin/footprint', ['-p', String(pid)], {encoding: 'utf8', timeout: 30000});
-      const m = /Footprint:\s*([\d.]+)\s*(KB|MB|GB)/.exec(text);
-      return m ? Number(m[1]) * ({KB: 1 / 1024, MB: 1, GB: 1024}[m[2]]) : null;
-    } catch { return null; }
-  };
-  const processFootprints = async () => {
-    const p = ctx.processes?.() ?? {app: [], sidecar: []}, byType = {};
-    const add = async (type, pid) => { const v = await footprintMiB(pid); if (v !== null) byType[type] = (byType[type] ?? 0) + v; };
-    for (const proc of p.app) await add(proc.type === 'Tab' ? 'renderer' : proc.type === 'GPU' ? 'gpu' : proc.type === 'Browser' ? 'main' : proc.type.toLowerCase(), proc.pid);
-    for (const pid of p.sidecar) await add('sidecar', pid);
-    const rounded = Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, Math.round(v * 10) / 10]));
-    return {...rounded, sumMiB: Math.round(Object.values(byType).reduce((a, v) => a + v, 0) * 10) / 10};
-  };
-  // Physical footprint (macOS `footprint`, the owner's gate: app plus engine) of every process, at the start, every 10 s and at the end.
-  out.footprints = [];
-  let sampling = Promise.resolve();
-  const sampleFootprint = () => {
-    const at = Date.now();
-    sampling = sampling.then(async () => {
-      try { out.footprints.push({at, ...await processFootprints()}); } catch { /* the measure is optional */ }
-    });
-    return sampling;
-  };
+  // Every process at the start, every 10 s and at the end, beside this process: a synchronous sample stopped the Electron relay (including install credits).
+  const processFootprints = () => footprintRow(ctx.processes?.() ?? {});
+  const footprints = footprintRounds(processFootprints), sampleFootprint = footprints.sample;
+  out.footprints = footprints.rows;
   const resetCycles = async count => {
     const spec = programme[0];
     out.resetCycles = [];
@@ -3070,13 +3047,14 @@ async function sandboxSession(ctx) {
           baselineDigest: view?.native?.baselineDigest ?? null, digest: view?.native?.digest ?? null};
       } catch (error) { if (error instanceof SessionOver) throw error; row.error = String(error.message ?? error).split('\n')[0]; await recoverState(); }
       await delay_(2500);
-      await sampling;
+      await footprints.running;
       row.footprint = await processFootprints();
       // Each process at its lowest over 30 s at rest, so a heap that collects on its own is not read at the top of its climb.
       for (let k = 0; k < 6; k++) {
         await delay_(5000);
         const rest = await processFootprints();
-        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => key !== 'sumMiB').map(([key, v]) => [key, Math.min(v ?? Infinity, row.lowest?.[key] ?? Infinity)]));
+        // A kind that was missed once has no lowest: the verdict is then NOT DECIDED.
+        row.lowest = Object.fromEntries(Object.entries(rest).filter(([key]) => !['sumMiB', 'processes'].includes(key)).map(([key, v]) => [key, Math.min(v ?? NaN, row.lowest?.[key] ?? Infinity)]));
       }
       row.lowest.all = Object.values(row.lowest).reduce((a, v) => a + v, 0);
       row.load = loadavg()[0];
@@ -3248,13 +3226,13 @@ async function sandboxSession(ctx) {
   try {
     await releaseAll();
     out.end = {at: await now(), wallS: (Date.now() - start.wall) / 1000};
-    await film?.end();
-    await contactStill('end');
+    // The operator's end comes first: the episode is stopped, and its recording written, before anything optional is waited for. What belongs to this moment is
+    // asked for now (the last picture of the film, memory) and collected after the stop. Only the page is read before it, which has to answer for the stop as well.
+    const filmed = film?.end(), measured = Promise.all([sampleMemory().catch(() => {}), sampleFootprint()]);
+    filmed?.catch(() => {});
+    await Promise.race([contactStill('end').catch(error => { out.endStillError = String(error.message ?? error); }), delay_(5000)]);
     if (operation) out.strokes = await js('window.__episodeHarness.strokes');
     if (ctx.mixed) out.nativeBleeding = await js('window.__sandboxSession.blood');
-    await sampleMemory().catch(() => {});
-    out.environmentEnd = environment();
-    await sampleFootprint();
     // Key-up can post a final goal and cancellation. Keep the native meter alive until their
     // outcomes drain. Frame collection still stops when this run finishes.
     const drain = await js(`(()=>{const run=globalThis.__resectionlabEpisode;
@@ -3280,6 +3258,10 @@ async function sandboxSession(ctx) {
         out.stop.clean = await js(`(()=>{const e=window.__episodeHarness.ends.find(e=>e.episodeId===${q(lastRun.id)});return !!e&&!e.failure&&e.summary?.status==='stopped'})()`);
       } catch (error) { out.stop.error = String(error.message ?? error).split('\n')[0]; }
     }
+    await filmed;
+    await Promise.race([measured, delay_(5000)]);
+    out.footprintsSkipped = footprints.skipped;
+    out.environmentEnd = environment();
     clearInterval(pageTimer);
     if (drain) await harvest('end');
     out.ends = await js('window.__episodeHarness.ends').catch(() => []);

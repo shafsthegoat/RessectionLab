@@ -330,6 +330,11 @@ the endpoint rate exceeds it, or the retained points span under 120 s. For
 visible within 2 s each and at most 100 MiB growth between the warm and
 last resting totals. No forced collection.
 
+The session reads that count from the kernel for all processes at once (`desktop/electron/session-footprint.cjs`, 2 s at most) and never calls
+`/usr/bin/footprint`, whose task inspection can hang on the whole machine. A process that is gone or unreadable is `null`, and so is the sum;
+a round that falls due while the last is out is left out and counted (`footprintsSkipped`). At the end of a session the episode is stopped and
+its recording written before memory, the film's file and the environment are waited for.
+
 Review load and swap at both ends. Compare recording separately with the
 same programme and build. Compare the capture count, missed frames, active
 seconds and observation counts. Different requested steps, unequal case
