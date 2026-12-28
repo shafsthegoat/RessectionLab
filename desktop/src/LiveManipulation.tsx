@@ -500,6 +500,9 @@ export function LiveManipulation({c, blocked, params, armed}: {c: SurgicalContro
       c.sandbox?.stopStrokes?.(event.timeStamp);
       return;
     }
+    // The press that stops a Bring only stops it: the tool stands wherever the way had reached, perhaps already on tissue,
+    // and its next motion takes a press of its own. Backing out is the one motion that cannot press or cut.
+    if (interrupted && event.code !== 'KeyS') return;
     // A key already down is with the hand that took it until it is released.
     if (holder(event.code) || closed(s.slot)) return;
     if ((event.code === gripKey && retained) || event.code === extractKey) {

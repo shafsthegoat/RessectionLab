@@ -281,3 +281,21 @@ for(const returning of [false,true])test(`switching tools during ${returning?'a 
     assert.equal(b.c().sandbox.toolChanges.right?.message??null,null);
   }finally{b.close();}
 });
+
+test('a key that stops a Bring does not also drive the tool; the next press of it does',async()=>{
+  for(const key of ['KeyW','ArrowUp','Space','KeyQ']){
+    const b=await bench({sandboxWorkingSite:async q=>siteAt(q.pointRasMm)});
+    try{
+      const from=b.posted.length;
+      const request=b.c().sandbox.bring('right',[2,1,4],performance.now());await b.settle();
+      b.down(key);b.tick();b.pose();await b.settle();
+      assert.equal(await request,false,key);
+      assert.deepEqual(b.said('right',from),['move','cancel'],key);
+      b.up(key);await b.settle();
+      const next=b.posted.length;
+      b.down(key);b.tick();b.pose();await b.settle();
+      assert.ok(b.said('right',next).some(said=>/^(steer|apply|move)/.test(said)),key+' '+b.said('right',next));
+      b.up(key);
+    }finally{b.close();}
+  }
+});
