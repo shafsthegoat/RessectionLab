@@ -31,6 +31,49 @@ static display model for the operative field, without fragment or flap
 dynamics. [The synthetic check](../nativeHeadBand.test.mjs) requires the shared
 rim to agree within 0.00001 mm on tilted source sheets.
 
+A positive distance in the next tissue cannot supply missing scalp or bone.
+At the inner boundary the [column rule](../headCutTermination.ts) continues
+a negative cut distance across the gap to the registered sheet only where
+the last physical sample is gone. This leaves the roof and the next tissue's
+own field intact.
+
+A signed cut that stops immediately beyond a lost bone face has no usable
+crossing for the lower table. For that opening the [retained bone
+surface](../retainedBone.ts) uses faces of the actual remaining samples.
+It clips both registered tables over edited columns, carries source triangle
+coordinates through the clip and joins the perimeter to the retained faces.
+The inner table continues over the first undisturbed sample beside the cut
+to keep a registration offset out of the aperture. Clip the outer sheet in place. Split the cut wall at the
+intersections with its source triangles. At each boundary pillar fit
+the upper vertex to the clipped sheet and reduce that displacement
+linearly to zero 2 mm down the physical wall, along the projection axis.
+This transition inherits the error of the registered sheet. Measure it
+separately from the retained bed below. The shoulder shares the original
+surface finish. A missing distance alone keeps the signed band with its
+extension through unmeasured gaps.
+
+Inside the bore, lift the concave corner of a fully supported floor step
+by 0.32 of a sample toward the next tread. Keep unsupported edges, lips
+and overhangs in place. Average incident normals over connected triangles
+for the lighting. A thin lip may still show steps against the membrane.
+For diagnosis, set `HeadSource.exactBoneFaces` to `true` to omit this fit
+and the upper wall transition. Neither mode changes contact or material state.
+
+The [oblique exposure test](../headCutExposure.test.mjs) compares first
+hits, including the patches, with an independent walk through retained
+quarter-millimetre boxes. The bone fixture allows zero label errors,
+including edge rays, in both fitted and exact modes. For rays that first
+enter a cut face, it also requires at most 0.125 mm error along the ray.
+It reports offsets on intact source sheets separately. That depth test
+covers the fixture view. It gives no guarantee at arbitrary incidence.
+Separate views cover a thin lip, a grazing exit
+and a complete scalp clearance. Seeing the membrane through part of the
+opening does not establish tool clearance. The [material
+tests](../boneBedFinish.test.mjs) cover a cooler, glossier membrane with
+diffuse scatter, warm bone and a darkening at the inner edge based on the
+remaining wall depth. Reflectance and the 0.20 mm rim are illustrative.
+There is no identity overlay or new information about the anatomy.
+
 A head delta that re-cuts an opening on the same sheet updates that sheet's
 working index in place. Only triangles whose hiding changed are written and
 uploaded, by ranges. The first cell sets the opening key. If it changes, the
@@ -383,6 +426,14 @@ count and pick:
   `data-source-vacancy="off"` on the document is a hidden A/B switch for
   verification, read on the next state. Only vacated cells count (tissue at
   rest, empty now): a cell the grid holds as CSF or air never opens a surface.
+- The cut bone still casts and receives shadows, including a tool's shadow
+  on the floor. Only this material queries the operative lamp 0.09 mm closer
+  along the light axis. The depth row of the directional shadow matrix converts
+  that assumed display tolerance to the current fitted range. This reduces
+  self-shadow speckle on the exchanged table faces. Geometry, colour, camera
+  depth, lamp settings and other receivers keep the original values.
+  [Shader test](../boneBedFinish.test.mjs) and [caster test](../nativeHeadBand.test.mjs).
+
 - Accepted bone removal is drawn by cutting the skull meshes (`boneCutMesh.ts`), not by discarding
   fragments. At each bone state change the outer and inner tables (the intact sheets before the flap
   moves; afterwards the whole fixed table, with the flap's columns open) are clipped exactly along the

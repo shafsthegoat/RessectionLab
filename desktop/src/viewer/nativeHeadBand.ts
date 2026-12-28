@@ -3,11 +3,13 @@
  * Reuse the cortical band's tetrahedra, gradient normals, triangle subdivision and weld. */
 import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NativeCrossings, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
+import {retainedBone, cutEndsAtFace} from './retainedBone.ts';
+import {terminateThroughColumn} from './headCutTermination.ts';
 import type {CutFaceKind} from './sourceCutFace.ts';
 
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
 type Sheet = NonNullable<BandBase['pial']>;
-export type HeadSource = {sheets: Partial<Record<HeadSheet, Sheet>>; duraThicknessMm: number; baseline: readonly number[]};
+export type HeadSource = {exactBoneFaces?:boolean; sheets: Partial<Record<HeadSheet, Sheet>>; duraThicknessMm: number; baseline: readonly number[]};
 export interface HeadCut {
   kind: CutFaceKind;
   wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
@@ -307,8 +309,32 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
       }
       pia[q] = Math.min(roof-height[k], height[k]-floor)*spacingMm;
     }
+    if (gapRows && bottom && first>=0) {
+      const inner = sign>0 ? first : last, s = bit+(inner%n)*bitStride[z];
+      const mask = masks.get(nodeOwner[start+inner*stride[z]]);
+      if (mask && !(mask[s>>>5] & (1<<(s&31))))
+        terminateThroughColumn(uncut, height, start, stride[z], inner, sign, floor, n, spacingMm, half);
+    }
     const atRoof = Math.round((sign*roof+.5)*n-.5-lattice.g0[z]);
     if (atRoof>=0 && atRoof<nz && uncut[start+atRoof*stride[z]]<0) removed[ij] = 1;
+  }
+  const opening = {axis:z, from:[low[x],low[y]], size:[nx,ny], n, removed};
+  function wallDepths({positions,owners}:HeadCut['wall']) {
+    const depth = new Float32Array(owners.length), total = new Float32Array(owners.length);
+    for (let v=0;v<owners.length;v++) {
+      const i = Math.round((positions[3*v+x]+.5)*n-.5-lattice.g0[x]), j = Math.round((positions[3*v+y]+.5)*n-.5-lattice.g0[y]);
+      const ij = i*ny+j, roof = top.height[ij], floor = bottom?.height[ij];
+      total[v] = floor!==undefined && floor<roof ? (roof-floor)*spacingMm : source.duraThicknessMm;
+      depth[v] = Number.isFinite(roof) ? Math.max(0, Math.min(total[v], (roof-sign*positions[3*v+z])*spacingMm)) : 0;
+    }
+    return {depth,total};
+  }
+  if (both && gapRows && fronts.size && [...masks].some(([cell,mask])=>cutEndsAtFace(base,labels,cell,mask,z,-sign,fronts))) {
+    const cut=retainedBone(base,masks,labels,z,sign,low[z],hi[z]+margin[z]+1,top,both,source.exactBoneFaces,{i:low[x]*n,j:low[y]*n,ny});
+    const {crown,...part}=cut;
+    const depths=wallDepths(part.wall);
+    for(const v of crown)depths.depth[v]=0;
+    return {kind,opening,...part,...depths};
   }
   const shade = cache && fronts.size ? uncut : uncut.slice();
   // Legacy masks use the fraction estimate. Continuous cuts use their
@@ -325,13 +351,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   const result = bandSurface({...base, rows, quantumMm, law:fronts.size ? "pia-clipped-v2" : undefined, pial, sourceShell:true, nativeFront:!!fronts.size}, {lattice, cubes, nativeCrossings, uncut, known, sampled, pia, nodeOwner, shade, half,
     carvedSamples, material: new Uint8Array(0), carved: new Float32Array(0), rowOf: new Map(), shellCells:0, depthQueries:0}, now, now);
   const {positions, normals, wall, owners, patch, hidden} = result;
-  const depth = new Float32Array(owners.length), total = new Float32Array(owners.length);
-  for (let v=0;v<owners.length;v++) {
-    const i = Math.round((positions[3*v+x]+.5)*n-.5-lattice.g0[x]), j = Math.round((positions[3*v+y]+.5)*n-.5-lattice.g0[y]);
-    const ij = i*ny+j, roof = top.height[ij], floor = bottom?.height[ij];
-    total[v] = floor!==undefined && floor<roof ? (roof-floor)*spacingMm : source.duraThicknessMm;
-    depth[v] = Number.isFinite(roof) ? Math.max(0, Math.min(total[v], (roof-sign*positions[3*v+z])*spacingMm)) : 0;
-  }
+  const {depth,total} = wallDepths(result);
   // Each side uses its original material and its own source face numbers.
   const patches: HeadCut['patches'] = [];
   function add(sheet: HeadSheet, faces: number[], offset: number) {
@@ -358,7 +378,6 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   }
   add(outer[kind],top.faces,0);
   if (both) add('skullInner',both.faces,top.faces.length);
-  const opening = {axis:z, from:[low[x],low[y]], size:[nx,ny], n, removed};
   return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
     rimVertices:result.stats.rimVertices??0,rimFallbacks:result.stats.rimFallbacks??0};
 }
