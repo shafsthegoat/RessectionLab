@@ -90,7 +90,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
       // Its edge keeps the skin's own colour. Light reaches a point of the wall through the mouth of the cut: a closed cut is a dark
       // line below its lips, and the layers show as the lips are drawn apart (cutGap.ts).
       float open=${gape ? 'vCutGap/(vCutGap+d+.01)' : light === 'open' ? '1.' : '0.'};
-      c=mix(c,vec3(.16,.035,.035),(1.-smoothstep(.12,.6,open))*${gape ? '.85' : '.6'}*smoothstep(.25,1.1,d));
+      c=mix(c,vec3(.16,.035,.035),(1.-smoothstep(.04,.3,open))*${gape ? '.85' : '.6'}*smoothstep(.25,1.1,d));
       diffuseColor.rgb=${preserveSurface ? 'mix(diffuseColor.rgb,c,smoothstep(0.,.15,d))' : 'c'};`;
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;
@@ -114,7 +114,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 4 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/wall-light-v2' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 5 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/wall-light-v2' : '');
   material.needsUpdate = true;
 }
 

@@ -193,7 +193,18 @@ interface Bindings {
   home: Map<number, number[]>;
   slot: Int32Array;
   moved: Uint8Array;
+  /** With `parts`: the whole index, and the triangles whose corners are on different pieces. */
+  whole?: Uint32Array | Uint16Array;
+  between: number[];
 }
+export interface SoftPoseOptions {
+  /** A rest point (cells) that belongs to what the layer lies on: it stays. */
+  held?: (x: number, y: number, z: number) => boolean;
+  /** Leave out a triangle whose corners have come apart: tissue parts there, it does not stretch into a curtain. */
+  parts?: boolean;
+}
+/** An edge (cells) that has grown by more than this is between two pieces that have parted (scalp tears at 0.26 strain). */
+const parted = (now: number, rest: number) => now > 1.6 * rest + .4;
 const bindings = new WeakMap<BufferGeometry, Bindings>();
 function around(place: number, visit: (place: number) => void) {
   const region = Math.floor(place / PLACES), at = place % PLACES, x = at & 1023, y = (at >>> 10) & 1023, z = at >>> 20;
@@ -202,7 +213,8 @@ function around(place: number, visit: (place: number) => void) {
 }
 
 /** Pose a sheet, a clipped edge or a cut wall in place from its rest attributes, each vertex with its own piece. */
-export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, region: number, make: (array: Float32Array) => BufferAttribute) {
+export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, region: number, make: (array: Float32Array) => BufferAttribute,
+  {held: stays, parts = false}: SoftPoseOptions = {}) {
   const position = geometry.getAttribute('position') as BufferAttribute, normal = geometry.getAttribute('normal') as BufferAttribute;
   if (!position || !normal) return 0;
   let rest = geometry.getAttribute(REST_POSITION), restN = geometry.getAttribute(REST_NORMAL);
@@ -222,7 +234,8 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
       if (list) list.push(i); else home.set(place, [i]);
     }
     // A new patch inherits posed coordinates with its rest attributes: every vertex is looked at once.
-    held = {field, rest: R, version: -1, home, slot: new Int32Array(R.length / 3).fill(-1), moved: new Uint8Array(R.length / 3).fill(1)};
+    held = {field, rest: R, version: -1, home, slot: new Int32Array(R.length / 3).fill(-1), moved: new Uint8Array(R.length / 3).fill(1),
+      whole: parts && geometry.index ? geometry.index.array.slice() as Uint32Array : undefined, between: []};
     bindings.set(geometry, held);
     forgetNativePose(geometry);
   }
@@ -231,8 +244,18 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     const changed = held.version < 0 ? null : field.changedSince(held.version), places = new Set<number>();
     for (const place of changed ?? field.places()) if (Math.floor(place / PLACES) === region) around(place, p => { if (home.has(p)) places.add(p); });
     if (!changed) slot.fill(-1);
-    for (const place of places) for (const i of home.get(place)!) slot[i / 3] = field.bind(region, R[i], R[i + 1], R[i + 2]);
+    for (const place of places) for (const i of home.get(place)!) slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : field.bind(region, R[i], R[i + 1], R[i + 2]);
     held.version = field.version;
+    const whole = held.whole;
+    if (whole) {
+      const between: number[] = [];
+      for (let t = 0; t < whole.length; t += 3) {
+        const a = slot[whole[t]];
+        if (a !== slot[whole[t + 1]] || a !== slot[whole[t + 2]]) between.push(t);
+      }
+      restoreTriangles(geometry, held);
+      held.between = between;
+    }
   }
   const out = [0, 0, 0], outN = [0, 0, 0];
   let count = 0, lo = P.length, hi = 0;
@@ -249,6 +272,27 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
       hi = i + 3;
     }
   }
-  if (hi > lo) markWritten(geometry, [position, normal], lo, hi);
+  if (hi > lo) {
+    markWritten(geometry, [position, normal], lo, hi);
+    if (held.whole) partTriangles(geometry, held, P);
+  }
   return count;
+}
+function restoreTriangles(geometry: BufferGeometry, {whole, between}: Bindings) {
+  const index = geometry.index!.array as Uint32Array;
+  for (const t of between) for (let k = 0; k < 3; k++) index[t + k] = whole![t + k];
+}
+function partTriangles(geometry: BufferGeometry, {whole, between, rest}: Bindings, P: Float32Array) {
+  const index = geometry.index!.array as Uint32Array;
+  const edge = (X: Float32Array, a: number, b: number) => Math.hypot(X[3 * a] - X[3 * b], X[3 * a + 1] - X[3 * b + 1], X[3 * a + 2] - X[3 * b + 2]);
+  let changed = false;
+  for (const t of between) {
+    const a = whole![t], b = whole![t + 1], c = whole![t + 2];
+    const open = parted(edge(P, a, b), edge(rest, a, b)) || parted(edge(P, b, c), edge(rest, b, c)) || parted(edge(P, c, a), edge(rest, c, a));
+    const second = open ? a : b, third = open ? a : c;
+    if (index[t] === a && index[t + 1] === second && index[t + 2] === third) continue;
+    index[t] = a; index[t + 1] = second; index[t + 2] = third;
+    changed = true;
+  }
+  if (changed) geometry.index!.needsUpdate = true;
 }

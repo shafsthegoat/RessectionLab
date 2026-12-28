@@ -43,6 +43,7 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {type CoreResult, type FieldCoreInit} from './fieldWallCore.ts';
 import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
+import {ScalpBed} from './scalpBed.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
 import {changedCells,NativeCorticalMotion} from './nativeCorticalMotion.ts';
@@ -998,6 +999,31 @@ export class OperativeSourceScene {
   private nativePoseView?: SurgicalView;
   private nativePoseKey: unknown[] = [];
   private softField?: SoftField;
+  private scalpBed?: ScalpBed;
+  /** The cells of the membrane that stays on the bone when the scalp is peeled off it. */
+  private pericranium = {owner: undefined as Uint16Array | undefined, regions: undefined as unknown, labels: new Set<number>(),
+    near: (x: number, y: number, z: number): boolean => {
+      const [, ny, nz] = this.shape;
+      return this.pericranium.labels.has(this.pericranium.owner?.[(Math.round(x) * ny + Math.round(y)) * nz + Math.round(z)] ?? 0);
+    }};
+  /** The underside of the scalp and the membrane it leaves on the bone (`scalpBed.ts`), once the scalp is cut. */
+  private updateScalpBed(view: SurgicalView, soft: SoftField | undefined, owner: Uint16Array | undefined, absent: Iterable<number>) {
+    const skull = this.headPiece('skullOuter')?.mesh, layer = this.bodies.get('scalp')?.intact[0]?.layer;
+    const cut = !!soft && !!owner && !!skull && !!layer && [...this.headWalls.values()].some(w => w.kind === 'scalp');
+    if (!cut) { this.scalpBed?.clear(); return; }
+    const {labels} = this.pericranium;
+    if (!this.scalpBed) {
+      this.scalpBed = new ScalpBed();
+      for (const mesh of [this.scalpBed.under, this.scalpBed.bed]) { placeInSourceFrame(mesh, this.affine); this.group.add(mesh); }
+    }
+    const gone = new Set<number>();
+    for (const cell of absent) if (labels.has(owner![cell])) gone.add(cell);
+    const kinds = new Map(view.scene.regions.map(r => [r.id, headKind(r)]));
+    this.scalpBed.update({skull: skull!.geometry, shape: this.shape, mm: this.voxelMm(), key: gone.size,
+      bed: cell => labels.has(owner![cell]), absent: cell => gone.has(cell),
+      scalp: cell => kinds.get(owner![cell]) === 'scalp' && !labels.has(owner![cell])}, soft!, SOFT_REGION.scalp);
+    for (const mesh of [this.scalpBed.under, this.scalpBed.bed]) mesh.visible = !!this.visibility(layer!);
+  }
   nativePoseStats = {posedVertices: 0, deformedCells: 0, poseMs: 0};
   private poseNativeHead(view?: SurgicalView) {
     view ??= this.nativePoseView;
@@ -1016,6 +1042,8 @@ export class OperativeSourceScene {
     const soft = view.softPiecesV1 && !useReference('native-cell-pose') ? this.softField ??= new SoftField() : undefined;
     const [ax, ay, az] = this.affine;
     if (soft) soft.update(view.softPiecesV1!, view.softNodesV1, inv3([ax[0], ax[1], ax[2], ay[0], ay[1], ay[2], az[0], az[1], az[2]]));
+    if (this.pericranium.owner !== owner || this.pericranium.regions !== view.scene.regions) Object.assign(this.pericranium, {owner, regions: view.scene.regions,
+      labels: new Set(view.scene.regions.filter(r => /pericran|periost/i.test(r.name)).map(r => r.id))});
     // Cortex displacements cannot contribute to the scalp or dura stencil. Cells at rest still count
     // in its denominator through the tissue predicate below.
     // R1: a persistent row index and tissue rules memoised per topology (`native-head-pose-maps`: the maps of A12).
@@ -1044,7 +1072,8 @@ export class OperativeSourceScene {
       const kind = meshKind.get(mesh);
       if (!rules.has(kind)) rules.set(kind, tissue(kind));
       const make = (array: Float32Array) => new THREE.BufferAttribute(array, 3);
-      const n = soft && kind === 'scalp' ? poseSoftGeometry(mesh.geometry, soft, SOFT_REGION.scalp, make)
+      const n = soft && kind === 'scalp' ? poseSoftGeometry(mesh.geometry, soft, SOFT_REGION.scalp, make,
+        sheets.includes(mesh) ? undefined : {parts: true, held: this.pericranium.near})
         : poseNativeGeometry(mesh.geometry, pose, make, rules.get(kind));
       moved += n;
       if (n) mesh.frustumCulled = false;
@@ -1054,6 +1083,7 @@ export class OperativeSourceScene {
         gap.needsUpdate = true;
       }
     }
+    this.updateScalpBed(view, soft, owner, absent);
     measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
     this.nativePoseStats = {posedVertices: moved, deformedCells: deformation.rowCount, poseMs: performance.now() - started};
   }
@@ -4380,6 +4410,7 @@ export class OperativeSourceScene {
   }
 
   dispose() {
+    this.scalpBed?.dispose();
     this.heat.set(null);
     this.vacancy.dispose();
     // Detach the wall before the general traversal. Its worker and

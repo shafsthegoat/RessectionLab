@@ -105,6 +105,16 @@ Reset. `data-source-surfaces` lists each one's kind, sub-samples, drawn volume a
 beside the engine's row it is drawn from (`pose`), unrounded, so that a check compares one state with itself. The [tests](../freeBodies.test.mjs) check volume, tissue, layer, mixed densities, closed surface, cut and table
 positions, the pose under an oblique affine, one build per body, the held admission, and the clean-up.
 
+**The scalp follows the solver's own pieces** when the world publishes them (`softPiecesV1`, `softNodesV1`;
+[contract](../../../../docs/episode-stream-contract.md)). [`softField.ts`](../softField.ts) binds each vertex once to the
+piece that holds the nearest retained sample and moves it by that piece's eight nodes; its normal turns by the cofactor of the
+gradient averaged at the nodes. Two lips of a cut are different pieces, so they part on the screen as in the world, and the
+false creases of a displacement averaged over whole cells are gone. In a cut wall, in a clipped edge and in the
+underside a triangle whose corners have come apart is left out. [`scalpBed.ts`](../scalpBed.ts) adds, once the
+scalp is cut, what a raised flap shows: its underside, and the pericranium that stays on the bone until its cells are gone.
+Both are the drawn skull carried out to the border between the labels, so they need a skull registered to the world's bone.
+`native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
+
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement
 changed (R1). The sheet stencil reads present rows through a persistent [cell-to-row page index](../nativeWorld.ts)
 (`DeformationIndex`, validated against each row's key, so no clearing between units). Scalp and dura membership is
