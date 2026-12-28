@@ -20,6 +20,8 @@ export interface HeadCut {
   kind: CutFaceKind;
   wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
   depth: Float32Array; total: Float32Array;
+  /** On bone, per wall vertex: 1 where the retained cell behind it is cancellous in the model, 0 on cortical bone. */
+  marrow?: Float32Array;
   patches: {sheet: HeadSheet; patch: BandSurface['patch']; hidden: Uint32Array}[];
   rims: number; welded: number; rimVertices:number; rimFallbacks:number;
   /** Outer-surface footprint for trimming the existing planning ink. */
@@ -31,6 +33,9 @@ export function headKind(region: {material: string; name: string}): CutFaceKind 
   if (/dura/i.test(region.name)) return 'dura';
   if (/scalp|galea|subcutaneous|head tissue|skin|muscle|fat|fascia/i.test(region.name)) return 'scalp';
 }
+
+/** Cancellous bone by the engine's own rule (`cutting_properties`): what the drill meets is what the cut face shows. */
+export const isMarrow = (region: {material: string; name: string}) => region.material === 'bone' && /diplo|cancellous/i.test(region.name);
 
 const outer = {scalp: 'skin', bone: 'skullOuter', dura: 'dura'} as const;
 const inner = {scalp: 'skullOuter', bone: 'skullInner', dura: undefined} as const;
@@ -180,7 +185,7 @@ function indexInterior(interior:Set<number>, rows:MaterialBoundaryRow[], fronts:
 
 /** A scalp cut ends at bone without cutting it. Only the bone band clips both tables. */
 function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: MaterialBoundaryRow[],
-  labels: Set<number>, quantumMm: number, gapRows=false, cache?:HeadCrossings, interior?:Set<number>): HeadCut | undefined {
+  labels: Set<number>, marrow: ReadonlySet<number>, quantumMm: number, gapRows=false, cache?:HeadCrossings, interior?:Set<number>): HeadCut | undefined {
   const topSheet = source.sheets[outer[kind]], lower = inner[kind], bottomSheet = lower && source.sheets[lower];
   if (!topSheet) return;
   const {shape, n, spacingMm, outward} = base, [, sy, sz] = shape;
@@ -342,12 +347,21 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     }
     return {depth,total};
   }
+  // The label just inside the drawn face, half a sample behind it. A face moved off the labels keeps its own cell's.
+  function wallMarrow({positions:p,normals:d,owners}:HeadCut['wall']) {
+    if (kind!=='bone') return;
+    return Float32Array.from(owners,(cell,v)=>{
+      const q = [0,1,2].map(a=>Math.round(p[3*v+a]-.5/n*d[3*v+a]));
+      const label = q.every((c,a)=>c>=0 && c<shape[a]) ? base.labels[(q[0]*sy+q[1])*sz+q[2]] : 0;
+      return +marrow.has(labels.has(label) ? label : base.labels[cell]);
+    });
+  }
   if (both && gapRows && fronts.size && [...masks].some(([cell,mask])=>cutEndsAtFace(base,labels,cell,mask,z,-sign,fronts))) {
     const cut=retainedBone(base,masks,labels,z,sign,low[z],hi[z]+margin[z]+1,top,both,source.exactBoneFaces,{i:low[x]*n,j:low[y]*n,ny});
     const {crown,...part}=cut;
     const depths=wallDepths(part.wall);
     for(const v of crown)depths.depth[v]=0;
-    return {kind,opening,...part,...depths,boneSamples};
+    return {kind,opening,...part,...depths,marrow:wallMarrow(part.wall),boneSamples};
   }
   const shade = cache && fronts.size ? uncut : uncut.slice();
   // Legacy masks use the fraction estimate. Continuous cuts use their
@@ -391,19 +405,19 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
   }
   add(outer[kind],top.faces,0);
   if (both) add('skullInner',both.faces,top.faces.length);
-  return {kind, opening, ...(boneSamples ? {boneSamples} : {}), wall:{positions,normals,wall,owners}, depth,total,patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
+  return {kind, opening, ...(boneSamples ? {boneSamples} : {}), wall:{positions,normals,wall,owners}, depth,total, ...(kind==='bone' ? {marrow:wallMarrow(result)} : {}), patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
     rimVertices:result.stats.rimVertices??0,rimFallbacks:result.stats.rimFallbacks??0};
 }
 
 export function buildHeadCuts(base: BandBase, source: HeadSource, regions: {id:number; material:string; name:string}[],
   rows: MaterialBoundaryRow[], quantumMm:number) {
-  const baseline = new Set(source.baseline), cuts: HeadCut[] = [];
+  const baseline = new Set(source.baseline), marrow = new Set(regions.filter(isMarrow).map(r=>r.id)), cuts: HeadCut[] = [];
   for (const kind of ['scalp','bone','dura'] as const) {
     const labels = new Set(regions.filter(r=>headKind(r)===kind).map(r=>r.id));
     const edited = rows.filter(row => labels.has(row[1]) && !baseline.has(row[0]) && !labelBoundaryRow(row) &&
       (Array.isArray(row[2]) || row[4]));
     if (!edited.some(row => Array.isArray(row[2]))) continue;
-    const cut = cutLayer(base,source,kind,edited,labels,quantumMm);
+    const cut = cutLayer(base,source,kind,edited,labels,marrow,quantumMm);
     if (cut) cuts.push(cut);
   }
   return cuts;
@@ -447,6 +461,7 @@ export function corticalRows(base: BandBase, rows: MaterialBoundaryRow[], bandMm
  * Source faces and normals are immutable over the lifetime of the worker. */
 export class NativeHeadCuts {
   private readonly layers = new Map<CutFaceKind,Set<number>>();
+  private readonly marrow: Set<number>;
   private readonly rows = new Map<number,MaterialBoundaryRow>();
   private readonly baseline: Set<number>;
   private readonly changed = new Set<number>();
@@ -464,6 +479,7 @@ export class NativeHeadCuts {
     this.gapRows=gapRows;
     this.base=base;this.source=source;this.quantum=quantum;
     this.baseline=new Set(source.baseline);
+    this.marrow=new Set(regions.filter(isMarrow).map(r=>r.id));
     this.axis=[0,1,2].reduce((a,b)=>Math.abs(base.outward[a])>Math.abs(base.outward[b])?a:b);
     for(const kind of ['scalp','bone','dura'] as const)
       this.layers.set(kind,new Set(regions.filter(r=>headKind(r)===kind).map(r=>r.id)));
@@ -511,7 +527,7 @@ export class NativeHeadCuts {
         retired.delete(id);
         if(prior&&prior.length===keys.length&&keys.every((c,i)=>prior[i]===c&&!this.changed.has(c)))continue;
         const rows=keys.map(c=>this.rows.get(c)!);
-        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows,this.cache,this.interior):undefined;
+        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.marrow,this.quantum,this.gapRows,this.cache,this.interior):undefined;
         if(result||prior)delta.set(id,result??null);
         this.held.set(id,keys);
       }

@@ -237,3 +237,23 @@ test('bodies are built once, posed by one matrix, rebuilt when their cells chang
   assert.deepEqual(dropped, made);
   assert.equal(bodies.drawn.size, 0);
 });
+
+test('the edge of a freed bone shows diploe where the model has it and nowhere else', () => {
+  const solid = bodySurface(core(5, 2), source);
+  assert.equal(solid.marrow.length, solid.depth.length);
+  assert.ok(solid.marrow.every(v => v === 0));
+  const layered = owner.slice();
+  for (let x = 0; x < nx; x++) for (let y = 0; y < ny; y++) for (let z = 0; z < nz; z++) {
+    const r = Math.hypot(x - 20, y - 20, z + 30);
+    if (r >= 62 && r < 64 && x >= 20) layered[cellOf(x, y, z)] = 5;
+  }
+  const both = {...source, owner: layered, kindOf: l => l === 5 ? 'bone' : source.kindOf(l), marrowOf: l => l === 5}, s = bodySurface(core(5, 2), both);
+  let marrow = 0, bone = 0;
+  for (const v of new Set(s.wall)) {
+    const [x, y, z] = vertex(s, v), r = Math.hypot(x - 20, y - 20, z + 30);
+    if (x > 20.6 && r > 62.9 && r < 63.1) { assert.equal(s.marrow[v], 1); marrow++; }
+    if (x < 19.4 || r > 65 || r < 61) { assert.equal(s.marrow[v], 0); bone++; }
+  }
+  assert.ok(marrow > 5 && bone > 5, `${marrow} ${bone}`);
+  assert.equal(bodySurface(core(3, 3), source).marrow, undefined);
+});

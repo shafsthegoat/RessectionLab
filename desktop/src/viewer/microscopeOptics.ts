@@ -175,6 +175,9 @@ export class MicroscopeOpticsPass {
   // Disposing the last tool can evict its program before the next
   // exchange. Keep one owner of each native tool variant on this pass.
   private nativeTools?: THREE.MeshStandardMaterial[];
+  // Samples whose programs are linked and that were not drawn yet. The graphics driver builds a pipeline only at a
+  // program's first draw, so linking alone still stalled the first cut.
+  private firstDraws: THREE.Object3D[] = [];
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly geometry = new THREE.PlaneGeometry(2, 2);
@@ -198,14 +201,17 @@ export class MicroscopeOpticsPass {
     return this.target ? renderTargetBytes(this.target) : 0;
   }
   render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, width: number, height: number,
-    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number, walls?:()=>THREE.Object3D|undefined, atlas?:NativeDisplacement) {
+    optics: MicroscopeOpticsParameters, restore: () => void, context?: VesselSlabContext, native=false, restRevision?:number, walls?:()=>THREE.Object3D|undefined, atlas?:NativeDisplacement, redraw?:()=>void) {
     const ratio = renderer.getPixelRatio(),
       w = Math.max(1, Math.round(width * ratio)),
       h = Math.max(1, Math.round(height * ratio));
     // Only an unchanged, settled episode may reuse the resolved MSAA
     // colour/depth pair. Always composite to the current framebuffer.
     if(restRevision!==undefined)camera.updateWorldMatrix(true,false);
-    const reuse=native&&restRevision!==undefined&&restRevision===this.restRevision&&!context&&
+    const first=native&&!context?this.firstDraws.shift():undefined,samples=first?.parent;
+    // The owner of a disposed sample hangs in the scene it was disposed with.
+    const warm=first&&samples&&!samples.parent;
+    const reuse=native&&!first&&restRevision!==undefined&&restRevision===this.restRevision&&!context&&
       this.target?.width===w&&this.target.height===h&&this.viewMatrix.equals(camera.matrixWorld)&&
       this.projection.equals(camera.projectionMatrix);
     if (!this.target) {
@@ -219,8 +225,13 @@ export class MicroscopeOpticsPass {
       renderer.setViewport(0, 0, w / ratio, h / ratio);
       renderer.clear();
       const draw=()=>renderAnatomyScene(renderer,scene,camera,context);
-      if(native&&!context&&!useReference('native-all-indices'))this.ranges.render(scene,camera,atlas,draw);
-      else draw();
+      // One sample a frame, without area, in the real scene: the lights, the lamp's shadow pass and this target are the ones
+      // the first cut will use.
+      if(warm){first.frustumCulled=false;scene.add(first);}
+      try{
+        if(native&&!context&&!useReference('native-all-indices'))this.ranges.render(scene,camera,atlas,draw);
+        else draw();
+      }finally{if(warm)samples.add(first);}
       if(native&&!this.nativeTools){
         // Compile against this render target and the actual scene lights.
         // Three prepares both sides of a translucent two-sided surface.
@@ -238,7 +249,8 @@ export class MicroscopeOpticsPass {
         void renderer.compileAsync(variants,camera,scene).catch(()=>{});
       }
       const programs=native&&walls?.();
-      if(programs)void renderer.compileAsync(programs,camera,scene).catch(()=>{});
+      if(programs)void renderer.compileAsync(programs,camera,scene).then(()=>{this.firstDraws=[...programs.children];redraw?.();}).catch(()=>{});
+      if(first&&this.firstDraws.length)redraw?.();
       if(native&&restRevision!==undefined&&!context){
         this.viewMatrix.copy(camera.matrixWorld);
         this.projection.copy(camera.projectionMatrix);
@@ -272,6 +284,7 @@ export class MicroscopeOpticsPass {
   }
   dispose() {
     this.restRevision=undefined;
+    this.firstDraws=[];
     for(const material of this.nativeTools??[])material.dispose();
     this.nativeTools=undefined;
     this.target?.dispose();

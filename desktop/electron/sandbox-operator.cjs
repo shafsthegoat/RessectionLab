@@ -34,7 +34,7 @@ const EXPOSED = [
   ['screen.selected', 'which hand card is lit, when it is in sight'],
   ['screen.hands.*.tool', 'the tool printed on the hand card'],
   ['screen.hands.*.state', 'the state printed on the hand card'],
-  ['screen.hands.*.lines.[].text', 'the other lines of the hand card in sight: holding, touching, progress, refusals, last effect, inspection, depth'],
+  ['screen.hands.*.lines.[].text', 'the other lines of the hand card in sight: holding, touching, progress, refusals, last effect, inspection, depth, bore depth'],
   ['screen.hands.*.lines.[].kind', 'which of those lines it is (its place and colour on the card)'],
   ['screen.hands.*.lines.[].refused', 'the line is printed in the colour of a refusal'],
   ['screen.tag', 'the label printed beside the tip of the selected tool'],
@@ -420,7 +420,7 @@ function installEyes() {
   };
   const cards = () => [...root()?.querySelectorAll('.sandbox-hand') ?? []], lit = list => list.find(b => b.getAttribute('aria-pressed') === 'true');
   const kinds = {'sandbox-holding': 'holding', 'sandbox-touching': 'touching', 'sandbox-progress': 'progress', 'sandbox-injury': 'injury', 'sandbox-reason': 'reason', 'sandbox-line': 'line',
-    'sandbox-depth': 'depth', 'sandbox-navigation': 'navigation', 'sandbox-space': 'space', 'sandbox-effect': 'effect'};
+    'sandbox-depth': 'depth', 'sandbox-bore': 'bore', 'sandbox-navigation': 'navigation', 'sandbox-space': 'space', 'sandbox-effect': 'effect'};
   const card = node => {
     const lines = [...node.querySelectorAll('small')].flatMap(line => {
       const text = printed(line), tone = ['effect', 'none', 'refused'].find(name => line.classList.contains('is-' + name));

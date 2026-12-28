@@ -11,10 +11,10 @@ app.on('quit', () => rmSync(profile, {force: true, recursive: true}));
 const source = `
 import * as T from 'three';
 import {cutFaceFinish} from './src/viewer/sourceCutFace.ts';
-import {installBoneTransmission} from './src/viewer/thinBone.ts';
+import {boneTransmission,installBoneTransmission} from './src/viewer/thinBone.ts';
 
 export function wedge() {
-  // Six one-voxel strips, each with one more 0.125 mm sample under its floor.
+  // Six one-voxel strips, each with one more 0.5 mm sample under its floor.
   const size=[24,4,16], values=new Uint8Array(24*4*16);
   const renderer=new T.WebGLRenderer({antialias:false,preserveDrawingBuffer:true});
   renderer.outputColorSpace=T.LinearSRGBColorSpace;
@@ -28,7 +28,7 @@ export function wedge() {
     for(let x=4*i;x<4*i+4;x++)for(let y=0;y<4;y++)for(let k=0;k<16;k++){
       let kind=k<4?3:k<5+i?2:1;
       // Lower control row. No backing, empty tract, untouched surface,
-      // two separated ledges totalling .5 mm and two thick strips.
+      // two separated ledges totalling 2 mm and two thick strips.
       if(y===0){
         if(i===0&&kind===3)kind=0;
         if(i===1&&kind===2)kind=1;
@@ -47,7 +47,7 @@ export function wedge() {
   const bed=new T.Mesh(new T.PlaneGeometry(6,1),new T.MeshBasicMaterial());
   const floor=new T.Mesh(geo,new T.MeshStandardMaterial());
   cutFaceFinish(floor.material,'bone');
-  installBoneTransmission(floor,{size,values,n:4,spacingMm:.5,origin:[0,0,-4],outward:[0,0,1]});
+  installBoneTransmission(floor,{size,values,n:4,spacingMm:2,origin:[0,0,-4],outward:[0,0,1]});
   bed.position.set(2.5,0,-1);
   scene.add(floor,bed,new T.AmbientLight(0xffffff,1));
   function pixels(color,row=16){
@@ -86,7 +86,7 @@ export function wedge() {
   late.position.z=-.75;late.renderOrder=3;scene.add(late);
   const lateBlue=pixels(0x0000ff);
   renderer.dispose();
-  return {red,blue,late:lateBlue,control,changed,peak};
+  return {red,blue,late:lateBlue,control,changed,peak,share:[.5,1,1.5,2,2.5,3].map(boneTransmission)};
 }
 `;
 
@@ -102,13 +102,13 @@ app.whenReady().then(async () => {
   await window.loadURL('data:text/html,<title>Bone material test</title>');
   const output=await window.webContents.executeJavaScript(bundle+';(()=>{try{return Check.wedge()}catch(e){return {error:e.stack}}})()');
   if(output.error)throw Error(output.error);
-  const {red,blue,late,control,changed,peak}=output;
+  const {red,blue,late,control,changed,peak,share}=output;
   // M2 Pro blending can round an opaque channel by one code value.
   assert.ok(peak<=1 && changed<=4,JSON.stringify({changed,peak}));
   assert.deepEqual(control[0],control[1]);
   assert.deepEqual(late,blue);
   for(let i=0;i<6;i++){
-    const change=red[i][0]-blue[i][0], expected=255*.65*Math.max(0,1-(i+1)/4);
+    const change=red[i][0]-blue[i][0], expected=255*share[i];
     assert.ok(Math.abs(change-expected)<2,JSON.stringify({i,change,expected,red,blue}));
     if(i>=3)assert.deepEqual(red[i],blue[i]);
   }

@@ -3,21 +3,25 @@ import {createPortal,flushSync} from 'react-dom';
 import {microscopeBasis,projectToPane} from './live-manipulation';
 import {bladeMotion,depthChipBox,depthChipPosition,depthCue,drawnTip,latchContact,shaftAxis} from './sandbox';
 import type {ContactLatch,DepthCue} from './sandbox';
-import {depthRayBackMm,surfaceAlong,surfaceUnder} from './sandbox-probe';
+import {depthRayBackMm,surfaceAlong,surfaceUnder,uncutBoneAlong} from './sandbox-probe';
+import {BoreDepths,boreReading} from './bore-depth';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
 import {wordedKey} from './sandbox-touch';
+/** How far behind a burr the ray to the uncut bone starts (mm): outside the head from the bottom of any bore. */
+const boreRayBackMm=40;
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
 
 type Reading={cue:DepthCue;tip:[number,number]|null;engine?:{id:string;revision:number;inputSeq:number};of?:string};
 const noReading:Reading={cue:depthCue({inserted:false,contact:false,aboveMm:null}),tip:null};
 
 /** Probe only the displayed field. A surface in front of the tip in the camera view makes a positive
- * shaft distance ambiguous. Neither the number nor a marker pointing through tissue is shown then. */
-function readDepth(slot:string,hand:Pick<AcceptedSlotPose,'position'|'quaternion'|'contact'|'contactLimited'|'stiffForceN'>,native:boolean):Reading{
+ * shaft distance ambiguous. Neither the number nor a marker pointing through tissue is shown then.
+ * `faceMm`: how far a burr's cutting face stands ahead of its pose. The distance is the face's. */
+function readDepth(slot:string,hand:Pick<AcceptedSlotPose,'position'|'quaternion'|'contact'|'contactLimited'|'stiffForceN'>,native:boolean,faceMm=0):Reading{
   const axis=shaftAxis(hand),origin=hand.position.map((v,i)=>v-axis[i]*depthRayBackMm);
   const hit=surfaceAlong(origin,axis);
-  let aboveMm=hit?hit.distance-depthRayBackMm:null;
+  let aboveMm=hit?hit.distance-depthRayBackMm-faceMm:null;
   let tip:Reading['tip']=null;
   const field=fieldElement();
   if(field?.dataset.steerProjection){
@@ -63,19 +67,21 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean,ins
 }
 
 type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean};
-export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number}
+export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;/** Per hand with a burr: how deep it is, or was last, in the bone. */bores?:Record<string,string>;revision?:number}
 const nothingDrawn:DrawnHands={slots:{},tools:{},depth:noReading};
 const posesKept=512;
 /** Resolve all current physical readings against the same submitted frame. An unmatched revision clears the
  * readings, including any grip. Accepted poses alone can update control availability but cannot move a marker. */
-export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>void):DrawnHands{
+export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>void,burrFaceMm:(instrument:string)=>number=()=>0):DrawnHands{
   const held=useRef<{episode?:string;shown:DrawnHands;key:string}>({shown:nothingDrawn,key:''});
   const selected=useRef(slot);
   selected.current=slot;
+  const face=useRef(burrFaceMm);
+  face.current=burrFaceMm;
   useEffect(()=>{
     held.current={episode:nativeId,shown:nothingDrawn,key:''};
     if(!nativeId)return;
-    const poses=new Map<number,AcceptedPose>();
+    const poses=new Map<number,AcceptedPose>(),depths=new BoreDepths();
     const accepted=(event:Event)=>{
       const pose=(event as CustomEvent<AcceptedPose>).detail;
       if(pose.loopId!==nativeId)return;
@@ -92,14 +98,23 @@ export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>v
         if(hand&&hand.instrument===tool.instrument)slots[name]=hand;
       }
       const name=selected.current,hand=slots[name],previous=held.current.shown;
-      const depth:Reading=pose&&hand?.inserted?{...readDepth(name,hand,true),of:name,
+      const depth:Reading=pose&&hand?.inserted?{...readDepth(name,hand,true,face.current(hand.instrument)),of:name,
         engine:{id:nativeId,revision:pose.quantum,inputSeq:pose.inputSeq}}:noReading;
       if(tools[name]?.visible===false&&depth!==noReading)depth.tip=null;
       const blade=pose&&hand?.inserted&&hand.instrument==='scalpel'?
         previous.revision===pose.quantum&&previous.depth.of===name?previous.blade:bladeMotion(previous.slots[name],hand):null;
-      const key=wordedKey(slots)+JSON.stringify([tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
+      const bores:Record<string,string>={};
+      // A step back in the world's own count is another start: what was bored before it is gone.
+      if(pose&&pose.quantum<(previous.revision??0))depths.clear();
+      for(const [side,{instrument,inserted,position,quaternion}] of Object.entries(pose?.slots??{})){
+        const faceMm=face.current(instrument),axis=shaftAxis({quaternion});
+        const crossing=faceMm&&inserted&&slots[side]?uncutBoneAlong(position.map((v,i)=>v-axis[i]*boreRayBackMm),axis):null;
+        const said=depths.take(side,instrument,boreReading(position,axis,faceMm,boreRayBackMm,crossing));
+        if(said)bores[side]=said;
+      }
+      const key=wordedKey(slots)+JSON.stringify([bores,tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
       const changed=key!==held.current.key;
-      held.current={episode:nativeId,shown:{slots,tools,depth,blade,revision:pose?.quantum},key};
+      held.current={episode:nativeId,shown:{slots,tools,depth,blade,bores,revision:pose?.quantum},key};
       if(changed)queueMicrotask(()=>flushSync(redraw));
     };
     document.addEventListener('surgical-accepted-pose',accepted);

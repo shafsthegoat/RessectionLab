@@ -380,7 +380,10 @@ count and pick:
   bands (outer table about a third, inner about a fifth of the measured
   thickness) round a red-brown cancellous diploe; on scalp epidermis, dermis,
   lobulated fat, a white galea and pericranium. These are illustrative
-  proportions, not segmented layers. The dura's cut edge is a 0.6 mm wall
+  proportions, not segmented layers. The bone walls of a native cut and the edge of a freed
+  bone are the exception: they carry `cutMarrow`, the label of the cell behind each vertex,
+  and show diploe only where the model is cancellous (`isMarrow`, the engine's own name rule).
+  A vault without such cells is drawn as solid bone, as the drill meets it. The dura's cut edge is a 0.6 mm wall
   (the asset's assumed thickness) down its normal. Bone surfaces carry a
   subtle mottling and foramina in rest coordinates (the parked flap keeps
   them); the dura is pale with a fine grain and its back face (the inner
@@ -445,9 +448,13 @@ count and pick:
   material](../thinBone.ts) measures the retained length along the view ray
   from the physical samples of the local bone cut. Where a thin floor has a
   backing surface, a fraction of the bed's already drawn colour shows through.
-  At 0.5 mm and above the surface is opaque. Below that, the contribution grows
-  linearly, limited to 65% so closed bone retains its own surface. Both numbers
-  are unsourced display assumptions. The grid is discretized and fine islands
+  At 2 mm and above the surface is opaque. Below that the contribution grows
+  as `exp(-1.5 mm⁻¹ · thickness)`, limited to 65% so closed bone retains its own
+  surface: about 12% at 1 mm, 29% at 0.5 mm, 44% at 0.25 mm. The rate is the square
+  of a slab's diffuse transmission with the optical properties of pig skull at
+  650 nm (Firbank 1993). Its use for this skull, for all colours, and the 65% are
+  display assumptions. Bone is held in 0.25 mm samples and a pressed burr breaks
+  the last of them, so an onset at 0.5 mm showed nothing before breakthrough. The grid is discretized and fine islands
   can be smaller than a pixel. No colour guarantees clearance. The cut keeps its
   camera depth and shadow. Labels and transparent inspection omit this effect.
   A ray crossing several intervals adds them together. Side walls, an uncut
@@ -459,7 +466,7 @@ count and pick:
   [hidden GPU check](../../../electron/verify-thin-bone.cjs). It renders a
   stepped wedge over two different beds and checks the expected change in
   each strip, occlusion of a late surface and no colour change in the control
-  row, which includes two separated ledges adding up to 0.5 mm.
+  row, which includes two separated ledges adding up to 2 mm.
 
 - Accepted bone removal is drawn by cutting the skull meshes (`boneCutMesh.ts`), not by discarding
   fragments. At each bone state change the outer and inner tables (the intact sheets before the flap

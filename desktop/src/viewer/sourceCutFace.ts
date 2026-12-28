@@ -6,7 +6,9 @@
  * two numbers: outer table, diploe and inner table on bone; skin, fat, galea
  * and pericranium on scalp; a single pale band on the dura. The layer
  * thicknesses are illustrative proportions of the measured face, not
- * segmented layers. */
+ * segmented layers. A bone wall that carries `cutMarrow` (every cut of the
+ * engine's own cells) shows diploe only where the model has cancellous cells:
+ * bone without them is drawn as solid bone. */
 import * as THREE from 'three';
 import {operativeColors} from './operativeMaterial.ts';
 
@@ -56,8 +58,9 @@ function outerBone(rest: string) {
         diffuseColor.rgb*=tint*(1.+.10*mid)*mix(1.,.72,smoothstep(.86,.95,pits));`;
 }
 
-/** Install the layered cut-face finish in a kerf-wall material (idempotent). */
-export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false) {
+/** Install the layered cut-face finish in a kerf-wall material (idempotent). `marrow`: the wall's `cutMarrow` attribute, the
+ * label of the cell behind each vertex, says where bone is cancellous, instead of the depth. */
+export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFaceKind, preserveSurface = false, marrow = false) {
   if (material.userData.cutFace === kind) return;
   material.userData.cutFace = kind;
   const colours = PALETTE[kind].map((hex) => new THREE.Color(hex));
@@ -68,20 +71,22 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
     shader.vertexShader = 'attribute float cutDepth;attribute float cutTotal;varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCutDepth=cutDepth;vCutTotal=cutTotal;vCutRest=position;');
     if (kind==='bone') shader.uniforms.uOuterBone = {value:new THREE.Color(operativeColors.bone)};
-    const uniforms = (kind==='bone' ? 'uniform vec3 uOuterBone;' : '') + colours.map((_, i) => `uniform vec3 uCut${i};`).join('');
+    if (marrow) shader.vertexShader = 'attribute float cutMarrow;varying float vCutMarrow;\n' +
+      shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvCutMarrow=cutMarrow;');
+    const uniforms = (marrow ? 'varying float vCutMarrow;' : '') + (kind==='bone' ? 'uniform vec3 uOuterBone;' : '') + colours.map((_, i) => `uniform vec3 uCut${i};`).join('');
     let body: string;
     if (kind === 'bone') body = `
       float d=vCutDepth,t=max(vCutTotal,.01);
       // The cut wall is the isosurface of the cut's field: only its part within the vault is bone.
       if(d<0.||d>t)discard;
-      float outer=clamp(.32*t,.8,2.2),inner=clamp(.2*t,.6,1.5);
+      ${marrow ? 'float diploe=smoothstep(.35,.65,vCutMarrow);' : `float outer=clamp(.32*t,.8,2.2),inner=clamp(.2*t,.6,1.5);
       float s=min(1.,.85*t/(outer+inner));outer*=s;inner*=s;
       float w=.12;
-      float diploe=smoothstep(outer-w,outer+w,d)*(1.-smoothstep(t-inner-w,t-inner+w,d));
+      float diploe=smoothstep(outer-w,outer+w,d)*(1.-smoothstep(t-inner-w,t-inner+w,d));`}
       // Cancellous bone: marrow spaces and bleeding points; cortical bone: dense, faintly lamellar.
       float pores=cutNoise(vCutRest*3.1),fine=cutNoise(vCutRest*7.3+5.);
       vec3 spongy=uCut1*(.72+.42*pores)*mix(1.,.55,step(.74,fine));
-      vec3 cortical=mix(uCut0,uCut2,step(t*.5,d))*(.94+.08*cutNoise(vCutRest*1.7));
+      vec3 cortical=mix(uCut0,uCut2,${marrow ? 'smoothstep(.2*t,.8*t,d)' : 'step(t*.5,d)'})*(.94+.08*cutNoise(vCutRest*1.7));
       diffuseColor.rgb=uOuterBone;
       ${outerBone('vCutRest')}
       diffuseColor.rgb=mix(diffuseColor.rgb,mix(cortical,spongy,diploe),smoothstep(0.,.25,d));`;
@@ -142,7 +147,7 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/lamp-depth' : '') + (kind === 'bone' ? '/wall-light-v4' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '') + (marrow ? '/marrow' : '') + (kind === 'bone' ? '/lamp-depth' : '') + (kind === 'bone' ? '/wall-light-v4' : '');
   material.needsUpdate = true;
 }
 

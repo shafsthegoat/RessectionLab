@@ -3,9 +3,15 @@
 import * as THREE from 'three';
 import type {BoneSamples} from './nativeHeadBand.ts';
 
-// ASSUMED display parameters. No measured optical coefficients for the case.
-export const THIN_BONE_MM = .5;
-const MAX_TRANSMISSION = .65;
+// ASSUMED display law. How much of the bed's colour comes through bone `mm` thick: light passes the bone twice, so the
+// share falls as the square of the diffuse transmission of a slab. With the scattering and absorption measured on pig skull at
+// 650 nm (Firbank 1993, 10.1088/0031-9155/38/4/002: 35 and 0.04 per mm, g 0.925) that square falls by about e per 2/3 mm.
+// Carrying it to a human skull and to the whole visible range is an assumption, and so is the largest share. No thickness at
+// which a surgeon first sees the dura through bone was found in the literature. The onset is where the share is one twentieth.
+export const THIN_BONE_MM = 2;
+const MAX_TRANSMISSION = .65, FALL_PER_MM = 1.5, AT_ONSET = Math.exp(-FALL_PER_MM * THIN_BONE_MM);
+export const boneTransmission = (mm: number) =>
+  mm >= THIN_BONE_MM ? 0 : MAX_TRANSMISSION * (Math.exp(-FALL_PER_MM * mm) - AT_ONSET) / (1 - AT_ONSET);
 
 const trace = `
 varying vec3 vBoneRay;
@@ -41,7 +47,7 @@ float boneTransmission(){
   // Bound cost at grazing angles. If the ray is incomplete, stay opaque.
   for(int k=0;k<192;++k){
     if(any(lessThan(cell,ivec3(0)))||any(greaterThanEqual(cell,size)))
-      return path>0. && backed ? ${MAX_TRANSMISSION}*(1.-path/span) : 0.;
+      return path>0. && backed ? ${MAX_TRANSMISSION}*(exp(-${FALL_PER_MM}*path*uBonePitch)-${AT_ONSET})/${1 - AT_ONSET} : 0.;
     float end=min(next.x,min(next.y,next.z));
     uint sampleKind=texelFetch(uBoneSamples,cell.zyx,0).r;
     if(end>t){
@@ -105,6 +111,6 @@ export function installBoneTransmission(mesh:THREE.Mesh, samples:BoneSamples) {
     s.fragmentShader=s.fragmentShader.replace('void main() {',trace+'\nvoid main() {')
       .replace('#include <dithering_fragment>', '#include <dithering_fragment>\ngl_FragColor.a*=1.-boneTransmission();');
   };
-  m.customProgramCacheKey=()=>key+'/bone-transmission-1';
+  m.customProgramCacheKey=()=>key+'/bone-transmission-2';
   m.needsUpdate=true;
 }

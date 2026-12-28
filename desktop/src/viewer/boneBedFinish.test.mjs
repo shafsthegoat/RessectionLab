@@ -71,7 +71,7 @@ test('a short depth bias on the bone wall receives tool shadows without changing
 });
 
 test('a bone floor modulates colour only in operative view and owns its local texture',async()=>{
-  const {installBoneTransmission}=await import('./thinBone.ts');
+  const {installBoneTransmission,THIN_BONE_MM,boneTransmission}=await import('./thinBone.ts');
   const m=new THREE.MeshStandardMaterial(),mesh=new THREE.Mesh(new THREE.BufferGeometry(),m);
   const samples={size:[3,4,5],values:new Uint8Array(60),origin:[3,2,1],n:4,spacingMm:1,outward:[0,0,1]};
   mesh.renderOrder=7;
@@ -81,7 +81,12 @@ test('a bone floor modulates colour only in operative view and owns its local te
   const s={...THREE.ShaderLib.standard,uniforms:{}};
   m.onBeforeCompile(s,{});
   const {uBoneSamples,uBoneTransmission,uBoneScale}=s.uniforms;
-  assert.equal(uBoneScale.value,.5);
+  assert.equal(uBoneScale.value,THIN_BONE_MM);
+  // The bed shows before the floor is one quarter-mm sample thin, a little more with every sample taken.
+  const shares=[2,1.75,1.5,1.25,1,.75,.5,.25].map(boneTransmission);
+  assert.equal(shares[0],0);
+  for(let i=1;i<shares.length;i++)assert.ok(shares[i]>shares[i-1]);
+  assert.ok(shares[4]>.1&&shares.at(-1)<.65);
   assert.equal(uBoneSamples.value.image.width,5);
   assert.equal(uBoneSamples.value.image.depth,3);
   assert.equal(uBoneSamples.value.image.data,samples.values);
@@ -103,4 +108,39 @@ test('a bone floor modulates colour only in operative view and owns its local te
   uBoneSamples.value.addEventListener('dispose',()=>disposed++);
   m.dispose();
   assert.equal(disposed,1);
+});
+
+test('at one wheel notch a look, the bone floor changes colour visibly at least twice before it breaks',async()=>{
+  const {boneTransmission}=await import('./thinBone.ts');
+  // CIE 1976 difference of two linear-light colours (D65). About 2.3 is a just noticeable difference.
+  const lab=c=>{
+    const xyz=[[.4124,.3576,.1805,.9505],[.2126,.7152,.0722,1],[.0193,.1192,.9505,1.089]].map(([r,g,b,w])=>{
+      const t=(r*c.r+g*c.g+b*c.b)/w;return t>216/24389?Math.cbrt(t):(24389/27*t+16)/116;});
+    return [116*xyz[1]-16,500*(xyz[0]-xyz[1]),200*(xyz[1]-xyz[2])];
+  };
+  const settings={operativeView:'surgeon',microscope:{tissueStyle:'operative'}},was=unassistedUniform.value;
+  try{
+    unassistedUniform.value=true;
+    const [bone,dura]=['skull','dura'].map(kind=>{const m=new THREE.MeshStandardMaterial();applyOperativeSurface(m,kind,settings);return m.color;});
+    // A notch is a quarter of a millimetre, one sample of the grid. The last sample is the one that breaks.
+    const seen=[1.5,1.25,1,.75,.5,.25].filter(left=>
+      Math.hypot(...lab(bone.clone().lerp(dura,boneTransmission(left))).map((v,i)=>v-lab(bone)[i]))>=2.3);
+    assert.ok(seen.length>=2,`visible at ${seen} mm`);
+  }finally{unassistedUniform.value=was;}
+});
+
+test('the wall of a native bone cut takes its diploe from the label and not from the depth',()=>{
+  const programs=[false,true].map(marrow=>{
+    const m=new THREE.MeshStandardMaterial(),s={...THREE.ShaderLib.standard,uniforms:{}};
+    cutFaceFinish(m,'bone',false,marrow);
+    m.onBeforeCompile(s,{});
+    return {key:m.customProgramCacheKey(),s};
+  });
+  const [band,label]=programs;
+  assert.notEqual(band.key,label.key);
+  assert.match(label.s.vertexShader,/attribute float cutMarrow/);
+  assert.match(label.s.fragmentShader,/float diploe=smoothstep\([^;]*vCutMarrow\);/);
+  assert.doesNotMatch(label.s.fragmentShader,/inner=clamp/);
+  assert.match(band.s.fragmentShader,/inner=clamp/);
+  assert.doesNotMatch(band.s.fragmentShader,/cutMarrow|vCutMarrow/);
 });
