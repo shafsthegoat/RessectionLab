@@ -718,6 +718,14 @@ Revision 7 gives brain tissue an ASSUMED viscosity, 0.1 s times its shear
 modulus. It removes the jumps of released tissue (up to 1.45 mm in a tick)
 and leaves the hold at rest as it was (56.0 mN before and 41.1 mN after the
 cuts on `op12`).
+Revision 8 is opt-in with `RESECTIONLAB_NATIVE_FAILURE=8`. Under holds
+or external contact, a supported elastic layer can bear against several
+rigid faces at a concave corner. The nearest face and each perpendicular
+face neighbour have separate unilateral rows. Extra rows are rebuilt from
+current occupancy. Each solved step still has to pass the existing rest
+test. The independent held-viscosity setting is unchanged. Earlier
+recordings retain their declared policy. See the held corner tests in
+`tests/test_physics_gravity.py`.
 Revision 3 retries a failed ordinary solver-1 linear step with a stable
 contact set once from zero free displacement at the original tolerance.
 Revision 2 retains the atomic stop without this retry.

@@ -119,7 +119,7 @@
 
     // The row of sample ``a`` (at its current deformed position) for an assumed travel: false when none.
     bool anatomy_row(const Region& R, const MaterialGrid& grid, const AnatomySample& a, double travel, double k,
-                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner = false, bool yielding = false) const {
+                     ContactRow& row, std::int64_t source, Region::Face& face, MovingTargets& moving, bool skipPartner, bool yielding, std::vector<ContactRow>* corners) const {
         const auto& sh = scene->shape();
         const auto& labels = scene->labels();
         const auto sp = scene->spacing();
@@ -150,7 +150,7 @@
         const auto reach = static_cast<std::int64_t>(std::ceil((ANATOMY_MARGIN_MM + travel) / cellMin));
         double best = std::numeric_limits<double>::infinity();
         std::array<std::int64_t, 4> bestKey{};
-        const bool facing = faces(R);
+        const bool facing = faces(R) || corners;
         const auto it = facing ? R.pairs.find(source) : R.pairs.end();
         bool incumbent = false;
         Vec3 q;
@@ -339,6 +339,33 @@
             }
             row.rest = a.X;
             row.stiffness = pair_stiffness();
+            // At a reentrant corner there can be a supporting face on more than one axis.
+            // A single nearest target swaps between the faces rather than balancing both reactions.
+            // Only add direct face neighbours of an empty sample, never an edge or diagonal.
+            if (corners && !inside) {
+                std::array<std::int64_t, 3> centre{};
+                int j = 0;
+                for (double v : {vox.x, vox.y, vox.z}) centre[j++] = std::int64_t(std::floor((v + .5) * GRID_N));
+                for (unsigned axis = 0; axis < 3; ++axis) if (axis != face.side / 2) {
+                    for (int direction : {-1, 1}) {
+                        auto c = centre;
+                        c[axis] += direction;
+                        if (c[0] < 0 || c[1] < 0 || c[2] < 0 || c[0] >= GRID_N * sh[0] ||
+                            c[1] >= GRID_N * sh[1] || c[2] >= GRID_N * sh[2]) continue;
+                        const auto cell = cell_of(c[0] / GRID_N, c[1] / GRID_N, c[2] / GRID_N);
+                        if (!other(cell)) continue;
+                        const int sub = (c[0] % GRID_N * GRID_N + c[1] % GRID_N) * GRID_N + c[2] % GRID_N;
+                        if (!((grid.mask(cell) >> sub) & 1u) || cell * GRID_SAMPLES + sub == target) continue;
+                        const auto label = labels[cell];
+                        if (std::any_of(regions.begin(), regions.end(), [&](const auto& r) { return r.slot[label] >= 0; })) continue;
+                        const auto y = grid.sample_centre(cell, sub);
+                        const auto normal = physics::dot(p - y, R.normal[axis]) < 0. ? -1. * R.normal[axis] : R.normal[axis];
+                        const auto pitch = R.height[axis] / R.m;
+                        const auto gap = (std::round(physics::dot(a.X - y, normal) / pitch) - 1.) * pitch;
+                        corners->push_back({a.X, normal, gap, k, gap + physics::dot(normal, u) < 0.});
+                    }
+                }
+            }
             row.active = same && it->second.side == face.side ? it->second.active : row.gap + physics::dot(row.normal,u) < 0.;
             return true;
         }

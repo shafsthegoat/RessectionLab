@@ -2132,3 +2132,64 @@ def test_the_recorded_bleeding_step_does_not_fall_back_tick_after_tick_under_fai
           f'{fallbacks} fallbacks, {cold} cold restarts')
     assert solves > 30
     assert fallbacks <= 3
+
+
+def _held_corner(revision, corner=True):
+    """Equal pull toward two perpendicular rigid walls. The sheet's base is bonded to the third."""
+    labels = np.zeros((8, 8, 8), np.uint16)
+    labels[2:5, 2:5, 2:5] = 1
+    labels[1, 2:5, 2:5] = 2
+    if corner:
+        labels[2:5, 1, 2:5] = 2
+    labels[2:5, 2:5, 1] = 3
+    regions = [dict(id=1, material='sheet', densityKgPerM3=RHO), dict(id=2, material='bone'), dict(id=3, material='root')]
+    soft = dict(regions=[dict(name='layer', labels=[1], youngPa=[1e6], poissonRatio=.35, cellsPerElement=1, tiedLabels=[3])])
+    scene = native.Scene(labels, np.eye(4), regions, [dict(id='line', stayStiffnessN=50.)], MATERIAL, soft, [0., 0., -G])
+    w = native.World(scene)
+    w.soft.set_parameters({'failureRevision': revision})
+    w.soft.declare('layer', [3.] * 3, [4.] * 3)
+    tip = np.array([1.625, 1.625, 4.375])
+    w.tick()
+    w.soft.set_hold('layer', 81, tip, tip - [.2, .2, 0.], 1.)
+    return w, tip
+
+
+def test_held_corner_has_two_reactions_sleeps_reopens_and_wakes():
+    def displacement():
+        return w.soft.displacement_at('layer', tip[None])[0]
+
+    for revision in (7, 8):
+        w, tip = _held_corner(revision)
+        for _ in range(16):
+            w.tick()
+            assert w.soft.report('layer')['converged']
+        x, y, _ = displacement()
+        if revision == 7:
+            assert abs(x - y) > .1
+            w.tick()
+            assert abs(displacement()[0] - x) > .1
+            continue
+        assert x == pytest.approx(y, abs=1e-6) and -.05 < x < 0.
+        assert w.soft.report('layer')['rounds'] == 0
+        saved = w.snapshot()
+        w.tick()
+        end = w.digest()
+        w.restore(saved)
+        w.tick()
+        assert w.digest() == end and w.soft.parameters['failureRevision'] == 8
+        assert w.soft.report('layer')['rounds'] == 0
+        w.soft.set_contacts('layer', tip[None], np.array([[0., 0., -1.]]), [-.1], [1.])
+        w.tick()
+        assert w.soft.report('layer')['rounds'] and displacement()[2] < -.01
+        w.restore(saved)
+        w.soft.remove('layer', 81)
+        w.tick()
+        assert w.soft.report('layer')['rounds'] and abs(displacement()[0]) < abs(x) / 2
+
+
+def test_held_corner_does_not_invent_a_missing_wall():
+    w, tip = _held_corner(8, corner=False)
+    for _ in range(12):
+        w.tick()
+    x, y, _ = w.soft.displacement_at('layer', tip[None])[0]
+    assert -.05 < x < 0. and y < -.1

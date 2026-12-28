@@ -483,7 +483,9 @@
         };
         // Every piece reads the entering state only. The tasks' rows are joined in piece order.
         using Found = std::pair<std::vector<ContactRow>, std::vector<std::pair<std::int64_t, Region::Face>>>;
-        const auto rows_of = [&](const Piece& piece, Found& out) {
+        const bool supportCorners = params.failureRevision >= 8 && !moving.partner && R.mobile.empty() &&
+                                    R.ratios.empty() && !R.in->ogden() && (held_layer(R) || !R.contacts.empty());
+        const auto rows_of = [&](const Piece& piece, Found& out, std::vector<ContactRow>* extra) {
             if (R.free_piece(piece)) return;
             const auto e = eijk(R, piece.gid);
             for (int ci = 0; ci < R.s; ++ci)
@@ -521,7 +523,7 @@
                             ContactRow row;
                             const auto source = GRID_SAMPLES*cell+sub;
                             Region::Face face{};
-                            if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell, yielding)) {
+                            if (anatomy_row(R, grid, sample, travel, k, row, source, face, moving, coupledCell, yielding, extra)) {
                                 out.first.push_back(row);
                                 if (facing) out.second.emplace_back(source,face);
                             }
@@ -531,8 +533,9 @@
         // A paired region counts its searches in ``moving``: one task.
         const std::size_t P = R.pieces.size(), chunk = moving.partner || serialAnatomy ? std::max<std::size_t>(1, P) : ANATOMY_CHUNK;
         std::vector<Found> found((P + chunk - 1) / chunk);
+        std::vector<std::vector<ContactRow>> extra(supportCorners ? found.size() : 0);
         lane(R).run(found.size(), [&](std::size_t t) {
-            for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i) rows_of(R.pieces[i], found[t]);
+            for (auto i = t * chunk; i < std::min(P, (t + 1) * chunk); ++i) rows_of(R.pieces[i], found[t], supportCorners ? &extra[t] : nullptr);
         });
         std::vector<ContactRow> rows;
         R.trialPairs.clear();
@@ -540,6 +543,8 @@
             rows.insert(rows.end(), std::make_move_iterator(some.begin()), std::make_move_iterator(some.end()));
             R.trialPairs.insert(R.trialPairs.end(), pairs.begin(), pairs.end());
         }
+        // Extra faces are rebuilt from current geometry. Only the primary rows have archived pair keys.
+        for (auto& add : extra) rows.insert(rows.end(), std::make_move_iterator(add.begin()), std::make_move_iterator(add.end()));
         R.anatomyRows = static_cast<std::int32_t>(rows.size());
         R.firstAnatomyRow = R.contacts.size();
         R.contacts.insert(R.contacts.end(), rows.begin(), rows.end());

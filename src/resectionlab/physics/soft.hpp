@@ -76,7 +76,7 @@
 // Failure 3 cleared the same held reaction. No rejected trial force is used.
 // A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
-// A new world takes the scene's soft ``failureRevision`` (1 to 7; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
+// A new world takes the scene's soft ``failureRevision`` (1 to 8; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)
@@ -225,7 +225,7 @@ struct SoftParameters {
     std::uint32_t lawRevision = 1;  // 1: S5, 2: consistent rotations, 3: material tears, 4: layer contact
     std::uint32_t contactRevision = 1;
     std::uint32_t solverRevision = 1;  // S8 (linear law only): 1: S5's contact rounds, 2: inexact deciding rounds, 3: lagged Cholesky, 4: synchronous Cholesky
-    std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover
+    std::uint32_t failureRevision = 7; // new worlds; 1: historical, 2: atomic, 3: cold restart before arrest, 4: 3 with a converged flicker settle as rest and the held field's reaction after a stop, 5: 3 with the held field's reaction after a stop, 6: 5 with sheets that rest below 0.1 micrometre, 7: 6 with recovering tissue kept in the cover, 8: 7 with independent rigid corner faces on loaded elastic layers
     std::uint32_t sheetRevision = 1;   // 2: condensed elastic bricks and persistent anatomy faces for dura and scalp
     // S16 (Soft model archive 19): 2 couples the regions named brain and dura through the pia-arachnoid complex on
     // intact interface cells, a persistent compliant bilateral spring per area replacing the dura's unilateral rows

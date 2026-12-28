@@ -163,7 +163,7 @@ void Soft::load(Reader& r, std::uint32_t version) {
     if (version == 18) {
         params.failureRevision = r.u32();
         version = r.u32();
-        if (params.failureRevision < 2 || params.failureRevision > 7 || version < 9 || (version > 17 && version != 19 && version != 20))
+        if (params.failureRevision < 2 || params.failureRevision > 8 || version < 9 || (version > 17 && version != 19 && version != 20))
             throw std::invalid_argument("PHYSICS_ARCHIVE_INVALID: soft step revision");
     }
     if (version < 5) (void)r.vec3();   // the former separate gravity parameter: gravity is the world's (scene posture)
