@@ -817,7 +817,11 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
             const std::size_t end = dot(at->position - (met->a + t * d), axis) > STOP_TIP_MM;
             const std::pair<bool, double> rank{fluid && std::any_of(fluid->vesselLabels.begin(), fluid->vesselLabels.end(),
                                                                     [&](const auto& v) { return v.first == s.met.label; }), -best};
-            if (p.tissue[end].kind == Met::None || rank > p.tissueRank[end]) { p.tissueRank[end] = rank; p.tissue[end] = s.met; }
+            if (p.tissue[end].kind == Met::None || rank > p.tissueRank[end]) {
+                p.tissueRank[end] = rank;
+                p.tissue[end] = s.met;
+                p.tissue[end].solid = static_cast<int>(met - solids.data());
+            }
         }
         if (best < 0.) {
             if (-best > p.depth) p.moved = s.moved;

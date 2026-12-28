@@ -7,6 +7,7 @@ export interface CutSite {
   mouth: Point3; floor: Point3[]; axis: Point3; depthMm: number; radiusMm: number;
   /** Whether a drawn surface (wall, patch, pia) lies along the ray from `from` (world mm) in the unit direction `dir`,
    * within `within` mm (default: without limit). */
+  boundedSearch?: boolean;
   blocked(from: Point3, dir: Point3, within?: number): boolean;
 }
 export interface DrawnSurface {positions: ArrayLike<number>; index: ArrayLike<number> | null; normals?: ArrayLike<number> | null}
@@ -15,7 +16,7 @@ const FLOOR_NORMAL = .6, NEAR_MM = 9, SAMPLES = 12;
 
 /** `wall`: the drawn cut wall, positions and normals posed in world mm; `others`: the drawn pial patch and pial mesh;
  * `near`: where the working end was last (the nearest wall point picks the site; null: the wall's centroid); */
-export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: Point3, near: Point3 | null): CutSite | null {
+export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: Point3, near: Point3 | null, boundedSearch = false): CutSite | null {
   const P = wall.positions, N = wall.normals, count = P.length / 3;
   if (!count || !wall.index || !N) return null;
   const up = new THREE.Vector3(...outward).normalize();
@@ -63,10 +64,25 @@ export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: P
     }
   };
   addSurface(wall); for (const s of others) addSurface(s);
-  const blocked = (origin: Point3, dir: Point3, within = Infinity) => hits(tris, origin, dir, within);
-  const hits = (tris: number[], origin: Point3, dir: Point3, within: number) => {
+  // A head wall can contain tens of thousands of local triangles. Reject
+  // whole runs outside the ray before doing the same triangle tests.
+  const blockWidth=32*9, boxes:THREE.Box3[]=[];
+  if(boundedSearch)for(let i=0;i<tris.length;i+=blockWidth){
+    const box=new THREE.Box3();
+    for(let j=i;j<Math.min(i+blockWidth,tris.length);j+=3)box.expandByPoint(point.fromArray(tris,j));
+    boxes.push(box.expandByScalar(1e-6));
+  }
+  const ray=new THREE.Ray();
+  const blocked = (origin: Point3, dir: Point3, within = Infinity) => {
+    if(!boxes.length)return hits(0,tris.length,origin,dir,within);
+    ray.origin.fromArray(origin);ray.direction.fromArray(dir);
+    for(let b=0;b<boxes.length;b++)if(ray.intersectsBox(boxes[b])&&
+      hits(b*blockWidth,Math.min((b+1)*blockWidth,tris.length),origin,dir,within))return true;
+    return false;
+  };
+  const hits = (start: number, end: number, origin: Point3, dir: Point3, within: number) => {
     const [ox, oy, oz] = origin, [dx, dy, dz] = dir;
-    for (let i = 0; i < tris.length; i += 9) {
+    for (let i = start; i < end; i += 9) {
       const e1x = tris[i + 3] - tris[i], e1y = tris[i + 4] - tris[i + 1], e1z = tris[i + 5] - tris[i + 2], e2x = tris[i + 6] - tris[i], e2y = tris[i + 7] - tris[i + 1], e2z = tris[i + 8] - tris[i + 2];
       const px = dy * e2z - dz * e2y, py = dz * e2x - dx * e2z, pz = dx * e2y - dy * e2x, det = e1x * px + e1y * py + e1z * pz;
       if (Math.abs(det) < 1e-12) continue;
@@ -79,7 +95,7 @@ export function cutSiteOf(wall: DrawnSurface, others: DrawnSurface[], outward: P
     }
     return false;
   };
-  return {mouth: mouth.toArray() as Point3, floor, axis: up.toArray() as Point3, depthMm: Math.max(0, hi - lo), radiusMm: radius, blocked};
+  return {mouth: mouth.toArray() as Point3, floor, axis: up.toArray() as Point3, depthMm: Math.max(0, hi - lo), radiusMm: radius, blocked, boundedSearch};
 }
 
 type Attribute = Pick<THREE.BufferAttribute, 'array' | 'itemSize' | 'normalized'>;
@@ -87,7 +103,7 @@ export interface InspectionSurface {
   matrix: number[]; index: ArrayLike<number> | null; position: Attribute;
   normal?: Attribute; motion?: Attribute; posedNormal?: Attribute;
 }
-export interface InspectionGeometry {walls: InspectionSurface[]; others: InspectionSurface[]; outward: Point3}
+export interface InspectionGeometry {bone?: boolean; boundedSearch?: boolean; walls: InspectionSurface[]; others: InspectionSurface[]; outward: Point3}
 
 /** Reconstruct the displayed vertices, preserving tile order and the posed normal selection.
  * Native inspection does this and the camera search on a single immutable worker snapshot. */
@@ -123,5 +139,25 @@ export function inspectionSite(geometry: InspectionGeometry, near: Point3 | null
     }
     surface={positions,normals,index};
   }
-  return cutSiteOf(surface, geometry.others.map(world), geometry.outward, near);
+  return cutSiteOf(surface, geometry.others.map(world), geometry.outward, near, geometry.boundedSearch);
+}
+
+/** Inspect the first drawn surface on the centre ray and a small ring in
+ * the same view. A glimpse alongside a sloping wall can show the bed even
+ * when the centre still meets bone. Never name tissue behind a cover. */
+export function visibleBoneBed(camera:{position:Point3;target:Point3;up:Point3},
+  first:(origin:Point3,direction:Point3)=>{distance:number;object:string}|null) {
+  const forward=new THREE.Vector3(...camera.target).sub(new THREE.Vector3(...camera.position));
+  const distance=forward.length();
+  const right=forward.clone().cross(new THREE.Vector3(...camera.up)).normalize();
+  const up=right.clone().cross(forward).normalize();
+  let bone=false;
+  for (const [x,y] of [[0,0],[-.9,0],[.9,0],[0,-.9],[0,.9],[-.65,-.65],[.65,-.65],[-.65,.65],[.65,.65]]) {
+    const direction=forward.clone().addScaledVector(right,x).addScaledVector(up,y).normalize();
+    const hit=first(camera.position,direction.toArray() as Point3);
+    if (!hit || Math.abs(hit.distance-distance)>5) continue;
+    if (/^source-(?:surface|fixed|native-patch):dura$/.test(hit.object)) return 'Assumed dura visible';
+    if (hit.object==='source-native-wall:bone') bone=true;
+  }
+  return bone?'Cut bone visible':'Floor unclear';
 }

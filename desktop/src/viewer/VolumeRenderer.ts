@@ -2774,7 +2774,7 @@ export class VolumeRenderer {
       for(const [name,mesh] of this.surfaces??[])this.exposure.bindNativeSkinDomain(mesh,name,this.volume.compartments.find(l=>l.name===name)?.displayKind);
       this.exposure.appearance(this.volume,this.workspaceSettings,name=>this.surfaceVisible(name));
       if(this.panes?.anatomy)this.panes.anatomy.dataset.exposureGeometry=JSON.stringify({
-        ...(incomingView.operativeExposureV1!.boneRest?{boneRest:incomingView.operativeExposureV1!.boneRest}:{}),
+        ...(!incomingView.nativeWorldV1&&incomingView.operativeExposureV1!.boneRest?{boneRest:incomingView.operativeExposureV1!.boneRest}:{}),
         ...(this.exposure.exteriorEvidence?{exteriorSkin:this.exposure.exteriorEvidence}:{}),
         surfaces:this.exposure.picks.map(m=>({name:m.name,vertices:m.geometry.attributes.position.count})),
         objects:incomingView.operativeExposureV1!.objects.filter(o=>o.status!=='retrieved').map(o=>o.id),
@@ -3962,7 +3962,7 @@ export class VolumeRenderer {
   }
   private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
   /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
-  inspectionGeometry() { return this.sourceScene?.inspectionGeometry() ?? null; }
+  inspectionGeometry(preferBone = false) { return this.sourceScene?.inspectionGeometry(preferBone) ?? null; }
   /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
    * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
   setInstrumentsHidden(hidden: boolean): void {

@@ -51,6 +51,38 @@ bool translating_edge(const ToolPart& part, const InstrumentEntry* entry) {
            !(part.form == Form::ScissorEdge && guarded_scissors(entry));
 }
 
+// A sub-sample that held the guard can leave the spinning flute with no
+// chip to take. Name the solid from Contact's own tip/shaft probe. Neither
+// contact nor an empty cutting sweep establishes a bridge or a minimum load.
+const char* rotary_contact_note(const Scene& scene, const ToolShape& shape, const HandContact& hand) {
+    if (!hand.stiff || hand.tool || !hand.stop.held) return nullptr;
+    const bool cylinder = shape.flatTube && !shape.flatTube->openBore;
+    const char* note = nullptr;
+    for (const auto& met : hand.stop.tissue) {
+        if (met.solid < 0) continue;
+        const auto& labels = scene.label_table();
+        const auto label = std::find_if(labels.begin(), labels.end(), [&](const auto& l) { return l.label == met.label; });
+        if (label == labels.end() || label->material != "bone") return nullptr;
+        // tool_solids skips working capsules in favour of an exact tube
+        // at the end. Map that last index back to its rotary working part.
+        int index = met.solid;
+        Form form = Form::Count;
+        for (const auto& part : shape.parts) {
+            if (shape.flatTube && part.role == Role::Working) continue;
+            if (index-- == 0) { form = part.form; break; }
+        }
+        if (cylinder && index == 0)
+            for (const auto& part : shape.parts)
+                if (part.role == Role::Working) { form = part.form; break; }
+        if (form == Form::FlutedBurr) note = "BURR_ON_BONE";
+        if (!cylinder) continue;
+        if (form == Form::GuardFoot) note = "ROUTER_FOOT_ON_BONE";
+        else if (!note && form == Form::GuardPost) note = "ROUTER_POST_ON_BONE";
+        else if (!note && form == Form::SideCutter) note = "ROUTER_FLUTE_ON_BONE";
+    }
+    return note;
+}
+
 bool has(const NumericMap& map, const char* key) {
     for (const auto& [k, v] : map)
         if (k == key) return true;
@@ -299,6 +331,19 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         }
     }
     for (const auto& entry : scene_->instruments()) {
+        const double face = number(entry.numbers, "burrFaceRevision", 1.);
+        if (face != 1.) {
+            const auto& tube = entry.shape.flatTube;
+            const auto& parts = entry.shape.parts;
+            const auto burr = std::find_if(parts.begin(), parts.end(), [](const auto& part) {
+                return part.form == Form::FlutedBurr;
+            });
+            if (face != 2. || !tube || tube->openBore || burr == parts.end() || burr->role != Role::Working ||
+                norm(burr->a0 - tube->start) || norm(burr->b0 - tube->end) || norm(burr->a1) || norm(burr->b1) ||
+                tube->outerRadius != burr->radius || number(entry.numbers, "rotaryRevision", 0.) != 3. ||
+                number(entry.numbers, "rotaryContactRevision", 0.) != 2.)
+                invalid("burrFaceRevision of " + entry.id);
+        }
         const double closing = number(entry.numbers, "closingEdgeRevision", 1.);
         if (closing != 1. && closing != 2. && closing != 3.) invalid("closingEdgeRevision of " + entry.id);
         const double balanced = number(entry.numbers, "edgeBalanceRevision", 1.);
@@ -1673,6 +1718,7 @@ void Cutting::failure(World& world) {
     // clear nothing; they took a band of samples on either side of a thin cut.
     std::array<bool, 2> sharp{}, dissects{}, turning{}, edgeOnly{};
     std::array<std::vector<Capsule>, 2> drivenParts;
+    std::array<bool, 2> flatFlute{};
     for (int slot : {LEFT, RIGHT}) {
         const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
         for (const auto& part : world.tool_shape(slot).parts) {
@@ -1688,6 +1734,8 @@ void Cutting::failure(World& world) {
         if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
             const auto& tool = world.tool_shape(slot);
             drivenParts[slot] = posed(tool, world.tool_pose(slot), world.hands().hand[slot].aperture(tool));
+            flatFlute[slot] = tool.flatTube && (number(entry->numbers, "routerShoeRevision", 1.) == 2. ||
+                                                number(entry->numbers, "burrFaceRevision", 1.) == 2.);
         }
     }
     // A guard or chuck is still blunt when the spindle turns. Use the same nearest
@@ -1699,11 +1747,13 @@ void Cutting::failure(World& world) {
         bool active = false;
         for (std::size_t i = 0; i < caps.size(); ++i) {
             const auto& c = caps[i];
-            const double gap = clearance({false, c.a, c.b, c.radius}, p, nullptr);
+            const auto form = world.tool_shape(slot).parts[i].form;
+            const bool flat = flatFlute[slot] && tool_flag(form) == ToolFlag::RotaryCutter;
+            const double gap = clearance({flat, c.a, c.b, c.radius}, p, nullptr);
             if (gap >= best) continue;
             best = gap;
-            const auto form = world.tool_shape(slot).parts[i].form;
             active = tool_flag(form) == ToolFlag::RotaryCutter &&
+                (!flat || form != Form::FlutedBurr || dot(p-c.a,c.b-c.a) >= 0.) &&
                 (form != Form::SideCutter || (dot(p-c.a,c.b-c.a) >= 0. && dot(p-c.b,c.b-c.a) <= 0.));
         }
         return active;
@@ -2066,6 +2116,13 @@ void Cutting::after_families(World& world, double dt) {
                         it->effectReason = !it->movedMm && !h.rotary.feed ? "NO_CUTTER_FEED" : NO_TISSUE_IN_CUTTING_REGION;
                     else if (entry->effect == "retract")
                         it->effectReason = touching ? "NO_RETRACTION_MOVEMENT" : "NO_TISSUE_WITHIN_REACH";
+                }
+                if (!h.removedSubSamples && it->effect.empty() &&
+                    (number(entry->numbers, "routerShoeRevision", 1.) == 2. ||
+                     number(entry->numbers, "burrFaceRevision", 1.) == 2. ||
+                     (!entry->shape.flatTube && number(entry->numbers, "rotaryContactRevision", 1.) == 2.))) {
+                    if (const auto* note = rotary_contact_note(*scene_, world.tool_shape(slot), contact->hand(slot)))
+                        it->effectReason = note;
                 }
                 double radius = number(entry->numbers, "readoutRadiusMm", 0.);
                 if (radius <= 0.) break;

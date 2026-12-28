@@ -135,12 +135,13 @@ def choose_working_site(candidates: list, point: np.ndarray, avoid: np.ndarray |
 
 
 def _scalar_working_sites(scene, point, outward, e1, e2, vessel_xyz, lifts, native):
-    from . import surgical_patch_centre as centre
+    from . import physics_clearance, surgical_patch_centre as centre
 
     found, seen = [], set()
     for lift in lifts:
         for radius in SANDBOX_SITE_RADII_MM:
             for degrees in ((0,) if radius == 0. else range(0, 360, 30)):
+                physics_clearance.check_bring()
                 direction = np.cos(np.radians(degrees)) * e1 + np.sin(np.radians(degrees)) * e2
                 anchor = point + lift * outward + radius * direction
                 hit = next(centre.registered_sites(scene, {"corticalContactRasMm": anchor.tolist()}), None)
@@ -2455,12 +2456,23 @@ class BridgeRuntime:
                         answer(sequence)
                     return
                 if operation == "sandboxWorkingSite":
-                    # A read of the scene, answered on its own thread: no engine writer, no mailbox, no episode stop.
+                    # Capture the hand generation here, before Escape or a later key can overtake the worker.
+                    slot = copied_args.get("slot")
+                    watch = getattr(self._episode, "bring_interrupted", None)
+                    interrupted = watch(slot) if watch and slot in ("left", "right") and not copied_args.get("touching") else None
                     def answer(session=self.session, args=copied_args, request_id=request_id, episode=self._episode):
                         try:
                             # A native episode answers from its own world (physics_episode.NativeEpisodeRunner.working_site).
                             clearance = getattr(episode, "working_site", None) if getattr(episode, "engine", None) == "native" else None
-                            self.emit({"id": request_id, "event": "result", "result": sandbox_working_site(session, args, clearance)})
+                            def search():
+                                return sandbox_working_site(session, args, clearance)
+
+                            if interrupted is not None:
+                                from .physics_clearance import bounded_bring
+                                result = bounded_bring(search, interrupted)
+                            else:
+                                result = search()
+                            self.emit({"id": request_id, "event": "result", "result": result})
                         except BridgeError as exc:
                             self.emit({"id": request_id, "event": "error", "error": {"code": exc.code, "message": str(exc)}})
                         except Exception as exc:  # a failed query is a refusal, never a stopped sidecar

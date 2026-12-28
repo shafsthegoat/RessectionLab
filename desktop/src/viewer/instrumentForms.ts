@@ -160,9 +160,9 @@ function jaw(part:SolidPart,teeth:number,depth:number,{crest=satin,valley=groove
   ink:ray=>close*ray.x>.55&&!ray.t?inValley(ray.u)?valley:crest:steel});
 }
 /** Cutting edges wind around the head and stay at its radius; the flutes between them are cut back. */
-function fluted(part:SolidPart,flutes:number,turnMm:number,around:number,rows:number,cap:number){
+function fluted(part:SolidPart,flutes:number,turnMm:number,around:number,rows:number,cap:number,flatEnds=false){
   const wave=({x,y,z}:Ray)=>.5+.5*Math.cos(flutes*(Math.atan2(y,x)-TAU*z/turnMm));
-  return carve(part,{around,rows:even(rows),cap,turnMm,shape:ray=>part.radius-CUT*wave(ray),
+  return carve(part,{around,rows:even(rows),cap:flatEnds?1:cap,turnMm,shape:ray=>flatEnds&&ray.t?0:part.radius-CUT*wave(ray),
     ink:ray=>wave(ray)>.6?flute:wave(ray)>.25?dull:bright});
 }
 /** An open tube: outer wall, rim and bore. `marks` are places on the wall (mm behind the end) where its finish changes. */
@@ -198,9 +198,19 @@ function handle(part:SolidPart,instrument:string){
 export type PieceGroup='body'|'handle'|'jaws'|'head'|'driven-head';
 const plain:Partial<Record<string,(part:SolidPart,instrument:string)=>Piece>>={
   chuck:part=>carve(part,{around:36,shape:ray=>part.radius-(jawOfChuck(ray)?CUT:0),ink:ray=>jawOfChuck(ray)?groove:dull}),
-  // The guard: a flat post and a foot whose sole is flat.
-  'guard-post':part=>carve(part,{shape:flats(part.radius-.12),ink:bright}),
-  'guard-foot':part=>carve(part,{shape:both(clip(1,0,0,part.radius-.16),clip(-1,0,0,part.radius-.16)),ink:bright}),
+  // The full round guard stops against the rim. Only the graduations change its finish.
+  'guard-post':part=>{
+    // Millimetre graduations from the flute's distal plane (local z=0).
+    // The post continues past that plane to support the shoe.
+    const length=spanOf(part),bands:Band[]=[];
+    for(let mm=1;mm < -part.a0[2];mm++){
+      const z=-mm-part.b0[2],half=mm%5?.075:.145;
+      if(z-half>-length&&z+half<0)bands.push([z-half,z+half]);
+    }
+    return carve(part,{rows:banded(length,bands),
+      ink:ray=>bands.some(band=>inBand(ray.z,band))?groove:bright});
+  },
+  'guard-foot':part=>carve(part,{ink:bright}),
   // One cutting edge on the belly side, a full back, and a point cut back from it.
   'blade-heel':part=>blade(part,false),'blade-point':part=>blade(part,true),
   'scissor-edge':part=>{
@@ -239,6 +249,7 @@ function blade(part:SolidPart,point:boolean){
 export function instrumentPieces(parts:readonly SolidPart[],instrument:string,tube?:Tube):Record<PieceGroup,Piece[]>{
   const out:Record<PieceGroup,Piece[]>={body:[],handle:[],jaws:[],head:[],'driven-head':[]};
   const forms=new Set(parts.map(p=>p.form)),strips=parts.filter(p=>p.form==='paddle-strip'),flat=forms.has('flat-annular-tip');
+  const flatEnds=!!tube&&(forms.has('side-cutter')||forms.has('fluted-burr'));
   if(strips.length)out.body.push(paddle(strips));
   const look={seam:forms.has('forceps-arm')||forms.has('scissor-edge'),ink:flat?sleeve:forms.has('insulated-arm')?blue:steel};
   const powered=/drill|craniotome|cusa|suction|irrigation|bipolar|probe/.test(instrument);
@@ -248,7 +259,7 @@ export function instrumentPieces(parts:readonly SolidPart[],instrument:string,tu
     if(tube&&flat&&part.role==='working'){
       // A dark witness line and a satin end keep the wall and its edge apart from behind the face.
       out.body.push(openTube(part,tube,[titanium,groove,satin],[-1.05,-.85]));
-    }else if(tube&&!flat&&(form==='shaft'||form==='proximal-shank'||form.endsWith('lumen'))){
+    }else if(tube&&!flat&&!flatEnds&&(form==='shaft'||form==='proximal-shank'||form.endsWith('lumen'))){
       // One open cannula from the mouth back to the handle.
       const [from,to]=[part.a0[2],part.b0[2]].sort((a,b)=>a-b);
       if(from<to)out[group].push(openTube(part,form.endsWith('lumen')?tube:{...tube,start:[0,0,from],end:[0,0,to]},[steel,lamp,steel],
@@ -256,11 +267,15 @@ export function instrumentPieces(parts:readonly SolidPart[],instrument:string,tu
     }else if(form==='shaft'||form==='proximal-shank'){
       out[group].push(shaft(part,{...look,powered:powered&&form==='shaft'}));
       if(form==='shaft'&&forms.has('forceps-arm'))out.body.push(screw(part,.36,.33));
-    }else if(form==='fluted-burr'){
+    }else if(form==='fluted-burr'&&!flatEnds){
       out.head.push(fluted(part,8,14,96,1,14));out['driven-head'].push(carve(part,{around:48,cap:14,ink:swept}));
-    }else if(form==='side-cutter'){
+    }else if(form==='side-cutter'||form==='fluted-burr'){
       const rows=Math.max(8,Math.round(spanOf(part)/.35));
-      out.head.push(fluted(part,4,6.5,48,rows,5));out['driven-head'].push(carve(part,{around:32,rows:even(rows),ink:swept}));
+      // A closed cylindrical cutter has one cap station per end, at the axis
+      // on the face. Keep the guard and solid shaft as their own parts.
+      out.head.push(form==='fluted-burr'?fluted(part,8,14,96,rows,5,true):fluted(part,4,6.5,48,rows,5,flatEnds));
+      out['driven-head'].push(carve(part,{around:32,rows:even(rows),ink:swept,
+        ...(flatEnds?{cap:1,shape:(ray:Ray)=>ray.t?0:part.radius}:{})}));
     }else out[group].push(plain[form]?.(part,instrument)??(group==='handle'?handle(part,instrument):carve(part)));
   }
   return out;

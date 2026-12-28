@@ -1,7 +1,7 @@
 /** Static native cuts. The mask is a volume, including partial cuts and undercuts. The
  * source meshes supply only its two anatomical limits and the original faces at the rim.
  * Reuse the cortical band's tetrahedra, gradient normals, triangle subdivision and weld. */
-import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
+import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NativeCrossings, NORMAL_SIGMA, type BandBase, type BandSurface, type MaterialBoundaryRow} from './materialBoundarySurface.ts';
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import type {CutFaceKind} from './sourceCutFace.ts';
 import {facingVertices} from './cutGap.ts';
@@ -100,9 +100,82 @@ function sheetSection(sheet: Sheet, lattice: Lattice, z: number, sign: number, c
   return {height, points, directions, triangles, faces};
 }
 
+/** Head columns have a value at every node. March only cubes with both signs
+ * and at least one corner inside the sheet, in lattice order. Carry the four
+ * corners of the shared face across adjacent cubes. */
+export function headCubes([nx,ny,nz]:readonly number[],uncut:Float32Array,pia:Float32Array) {
+  const plane=ny*nz, cubes:number[]=[];
+  for(let x=0;x+1<nx;x++)for(let y=0;y+1<ny;y++){
+    const row=(x*ny+y)*nz;
+    let previous=0;
+    for(let i=row;i<row+nz;i++){
+      const j=i+plane;
+      // Four positive bits and one inside bit. Zero is on the negative side.
+      const face=(uncut[i]>0?1:0)|(uncut[i+nz]>0?2:0)|(uncut[j]>0?4:0)|(uncut[j+nz]>0?8:0)
+        |(pia[i]>0||pia[i+nz]>0||pia[j]>0||pia[j+nz]>0?16:0);
+      if(i!==row && ((face|previous)&16) && ((face|previous)&15)!==0 && ((face&previous)&15)!==15)cubes.push(i-1);
+      previous=face;
+    }
+  }
+  return Int32Array.from(cubes);
+}
+
+/** One worker-local, bounded cache. A retained edge is valid only on the
+ * identical lattice. NativeCrossings checks both scalar fields and the
+ * two-node gradient halo. Separate blurred mask samples cannot use it. */
+class HeadCrossings {
+  private grid?:Lattice;
+  private edges?:NativeCrossings;
+  begin(grid:Lattice,points:number,cubes:number) {
+    if(points>524288||cubes>24576)return;
+    const old=this.grid;
+    if(!old||old.n!==grid.n||old.g0.some((x,i)=>x!==grid.g0[i]||old.size[i]!==grid.size[i])){
+      this.grid=grid;
+      this.edges=new NativeCrossings();
+    }
+    return this.edges;
+  }
+}
+
+/** A later cut may deepen the negative distances in an already empty layer.
+ * With explicit gap rows that cannot affect a different sample. Only keep
+ * cells outside both the wall's two-node normal stencil and every source
+ * triangle's interpolation box. The next real edit still sees the new rows. */
+function indexInterior(interior:Set<number>, rows:MaterialBoundaryRow[], fronts:Map<number,Int8Array>,
+  cubes:Int32Array, grid:Lattice, sheet:Sheet, shape:readonly number[]){
+  // A crossing in one tissue must not invalidate a different layer.
+  const empty=new Set<number>();
+  for(const [cell,,mask] of rows)if(cell>=0){
+    interior.delete(cell);
+    if(Array.isArray(mask)&&mask.every(w=>!w)&&fronts.get(cell)?.every(d=>d<0))empty.add(cell);
+  }
+  if(!empty.size)return;
+  const [,ny,nz]=shape,n=grid.n;
+  const exclude=(x0:number,y0:number,z0:number,x1:number,y1:number,z1:number)=>{
+    for(let x=Math.floor(x0/n);x<=Math.floor(x1/n);x++)
+      for(let y=Math.floor(y0/n);y<=Math.floor(y1/n);y++)
+        for(let z=Math.floor(z0/n);z<=Math.floor(z1/n);z++)empty.delete((x*ny+y)*nz+z);
+  };
+  const [,sy,sz]=grid.size,[i,j,k]=grid.g0;
+  for(const c of cubes){
+    const x=i+Math.floor(c/(sy*sz)),y=j+Math.floor(c/sz)%sy,z=k+c%sz;
+    exclude(x-2,y-2,z-2,x+3,y+3,z+3);
+  }
+  const {positions:p,triangles:t}=sheet;
+  for(let f=0;f<t.length;f+=3){
+    const a=3*t[f],b=3*t[f+1],c=3*t[f+2];
+    // The missing-sample fallback for rim shading can also read up to
+    // three nodes ahead of the lower corner of the interpolation cube.
+    const lo=(d:number)=>(Math.min(p[a+d],p[b+d],p[c+d])+.5)*n-2.5;
+    const hi=(d:number)=>(Math.max(p[a+d],p[b+d],p[c+d])+.5)*n+2.5;
+    exclude(lo(0),lo(1),lo(2),hi(0),hi(1),hi(2));
+  }
+  for(const cell of empty)interior.add(cell);
+}
+
 /** A scalp cut ends at bone without cutting it. Only the bone band clips both tables. */
 function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: MaterialBoundaryRow[],
-  labels: Set<number>, quantumMm: number, gapRows=false): HeadCut | undefined {
+  labels: Set<number>, quantumMm: number, gapRows=false, cache?:HeadCrossings, interior?:Set<number>): HeadCut | undefined {
   const topSheet = source.sheets[outer[kind]], lower = inner[kind], bottomSheet = lower && source.sheets[lower];
   if (!topSheet) return;
   const {shape, n, spacingMm, outward} = base, [, sy, sz] = shape;
@@ -240,7 +313,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     const atRoof = Math.round((sign*roof+.5)*n-.5-lattice.g0[z]);
     if (atRoof>=0 && atRoof<nz && uncut[start+atRoof*stride[z]]<0) removed[ij] = 1;
   }
-  const shade = uncut.slice();
+  const shade = cache && fronts.size ? uncut : uncut.slice();
   // Legacy masks use the fraction estimate. Continuous cuts use their
   // signed distances for both the sheet clip and the wall, including full
   // cells just outside the bore. Never smooth away a narrow slot.
@@ -248,8 +321,11 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     blur(shade, lattice.size, NORMAL_SIGMA);
     for (let i=0;i<count;i++) uncut[i] = uncut[i]<0 ? Math.min(-.08*half,shade[i]) : Math.max(.08*half,shade[i]);
   }
+  const cubes = cache ? headCubes(lattice.size,uncut,pia) : undefined;
+  if(interior&&gapRows&&cubes)indexInterior(interior,rows,fronts,cubes,lattice,pial,shape);
+  const nativeCrossings = fronts.size && cubes ? cache?.begin(lattice,count,cubes.length) : undefined;
   const now = performance.now();
-  const result = bandSurface({...base, rows, quantumMm, law:fronts.size ? "pia-clipped-v2" : undefined, pial, sourceShell:true, nativeFront:!!fronts.size}, {lattice, uncut, known, sampled, pia, nodeOwner, shade, half,
+  const result = bandSurface({...base, rows, quantumMm, law:fronts.size ? "pia-clipped-v2" : undefined, pial, sourceShell:true, nativeFront:!!fronts.size}, {lattice, cubes, nativeCrossings, uncut, known, sampled, pia, nodeOwner, shade, half,
     carvedSamples, material: new Uint8Array(0), carved: new Float32Array(0), rowOf: new Map(), shellCells:0, depthQueries:0}, now, now);
   const {positions, normals, wall, owners, patch, hidden} = result;
   const depth = new Float32Array(owners.length), total = new Float32Array(owners.length);
@@ -346,13 +422,17 @@ export class NativeHeadCuts {
   private readonly rows = new Map<number,MaterialBoundaryRow>();
   private readonly baseline: Set<number>;
   private readonly changed = new Set<number>();
+  private readonly interior=new Set<number>();
+  private readonly dirty=new Set<CutFaceKind>();
   private readonly axis:number;
   private readonly base:BandBase;
   private readonly source:HeadSource;
   private readonly quantum:number;
   private readonly gapRows:boolean;
+  private readonly cache?:HeadCrossings;
   private readonly held=new Map<string,number[]>();
-  constructor(base:BandBase, source:HeadSource, regions:{id:number;material:string;name:string}[], quantum:number, gapRows=false) {
+  constructor(base:BandBase, source:HeadSource, regions:{id:number;material:string;name:string}[], quantum:number, gapRows=false, sparse=false) {
+    if(sparse)this.cache=new HeadCrossings();
     this.gapRows=gapRows;
     this.base=base;this.source=source;this.quantum=quantum;
     this.baseline=new Set(source.baseline);
@@ -361,13 +441,27 @@ export class NativeHeadCuts {
       this.layers.set(kind,new Set(regions.filter(r=>headKind(r)===kind).map(r=>r.id)));
   }
   stage({set,drop}:{set:readonly MaterialBoundaryRow[];drop:readonly number[]}){
-    for(const c of drop)if(this.rows.delete(c))this.changed.add(c);
+    const mark=(cell:number,label:number)=>{
+      this.changed.add(cell);
+      this.interior.delete(cell);
+      for(const [kind,labels] of this.layers)if(labels.has(label))this.dirty.add(kind);
+    };
+    const remove=(c:number)=>{
+      const old=this.rows.get(c);
+      if(old){mark(c,old[1]);this.rows.delete(c);}
+    };
+    for(const c of drop)remove(c);
     for(const row of set){
       const [c,label,mask]=row;
       if(this.baseline.has(c)||labelBoundaryRow(row))continue;
       if((Array.isArray(mask)||row[4])&&Array.from(this.layers.values()).some(labels=>labels.has(label))){
-        this.rows.set(c,row);this.changed.add(c);
-      }else if(this.rows.delete(c))this.changed.add(c);
+        const old=this.rows.get(c);
+        this.rows.set(c,row);
+        if(old?.[1]===label&&this.interior.has(c)&&Array.isArray(mask)&&mask.every(w=>!w)&&
+           row[4]&&decodeBase64(row[4]).every(d=>d<0))continue;
+        if(old&&old[1]!==label)mark(c,old[1]);
+        mark(c,label);
+      }else remove(c);
     }
   }
   build(){
@@ -378,8 +472,10 @@ export class NativeHeadCuts {
       const c=gapCell(key,this.base.shape);
       return [Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz].filter((_,a)=>a!==axis);
     };
-    const retired=new Set(this.held.keys());
+    const retired=new Set<string>();
     for(const [kind,labels] of this.layers){
+      if(this.cache&&!this.dirty.has(kind))continue;
+      for(const key of this.held.keys())if(key.startsWith(kind+'/'))retired.add(key);
       const cells=[];
       for(const [c,row] of this.rows)if(labels.has(row[1]))cells.push(c);
       for(const {keys} of cutRegions(cells,column,[4,4])){
@@ -387,13 +483,13 @@ export class NativeHeadCuts {
         retired.delete(id);
         if(prior&&prior.length===keys.length&&keys.every((c,i)=>prior[i]===c&&!this.changed.has(c)))continue;
         const rows=keys.map(c=>this.rows.get(c)!);
-        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows):undefined;
+        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows,this.cache,this.interior):undefined;
         if(result||prior)delta.set(id,result??null);
         this.held.set(id,keys);
       }
     }
     for(const key of retired){this.held.delete(key);delta.set(key,null);}
-    this.changed.clear();
+    this.changed.clear();this.dirty.clear();
     return delta;
   }
 }

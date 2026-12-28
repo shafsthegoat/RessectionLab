@@ -190,6 +190,9 @@ test('only native views replace the sheet and wall together and reset restores t
     assert.notEqual(skin.geometry.index,pristine);
     for(const kind of ['scalp','bone','dura'])
       assert.equal(get('source-native-wall:'+kind)?.material.userData.cutFace,kind);
+    assert.equal(get('source-native-wall:bone').castShadow,true,'cut rim screens the bed from the lamp');
+    for(const kind of ['scalp','dura']) assert.equal(get('source-native-wall:'+kind).castShadow,false);
+    assert.equal(get('source-surface:skullOuter').castShadow,false);
     for(const name of surfaces.keys()) assert.ok(get('source-native-patch:'+name));
     assert.equal(scene.cavity.field,null);
     scene.update({...view,stateId:'c',materialBoundaryV1:{...view.materialBoundaryV1,bandDigest:'c',rows:[],nativeBaselineRemoved:[]}});
@@ -531,4 +534,122 @@ test('the wall worker takes the head layers between two edits, and before its fi
     assert.equal(alone.result.nativeUpdate.tiles.size,0);
     assert.deepEqual(alone.result.nativeUpdate.head,fresh.nativeUpdate.head);
   }finally{for(const c of channels)c.port1.close();globalThis.MessageChannel=Channel;if(previous===undefined)delete globalThis.self;else globalThis.self=previous;}
+});
+
+test('head cube scan visits precisely the mixed cubes inside the shell in lattice order', async()=>{
+  const {headCubes}=await import('./nativeHeadBand.ts');
+  const size=[4,5,6], [nx,ny,nz]=size;
+  const offsets=[0,1,nz,nz+1,ny*nz,ny*nz+1,(ny+1)*nz,(ny+1)*nz+1];
+  for(let k=0;k<256;k++){
+    const volume=nx*ny*nz;
+    const values=Float32Array.from({length:volume},(_,i)=>((k>>((i+i%3)%8))&1)?1:(i%2?-1:0));
+    const pia=Float32Array.from({length:volume},(_,i)=>k%7===0?0:(k+i)%5-3);
+    const expected=[];
+    for(let x=0;x+1<nx;x++)for(let y=0;y+1<ny;y++)for(let z=0;z+1<nz;z++){
+      const b=(x*ny+y)*nz+z;
+      if(offsets.some(d=>values[b+d]<=0)&&offsets.some(d=>values[b+d]>0)&&offsets.some(d=>pia[b+d]>0))expected.push(b);
+    }
+    assert.deepEqual([...headCubes(size,values,pia)],expected);
+  }
+});
+
+test('sparse and full head rebuilds agree on every buffer through edits and removal', ()=>{
+  const builders=[true,false].map(sparse=>new NativeHeadCuts(base,source,regions,.5/127,true,sparse));
+  const front=rows.map(([cell,label,words])=>{
+    const x=Math.floor(cell/(12*14)),y=Math.floor(cell/14)%12;
+    const bytes=Int8Array.from({length:64},(_,i)=>{
+      const d=Math.hypot(x-6+(i>>4)/4-.375,y-6+(i>>2&3)/4-.375)-(label===5?1:1.6);
+      return Math.max(-127,Math.min(127,Math.round(d*254)));
+    });
+    return [cell,label,words,null,Buffer.from(bytes).toString('base64')];
+  });
+  // Rebuild just the scalp, then change signed samples on and beside an
+  // edge without moving the lattice. Move the lattice once, then undo it.
+  const scalp=front.filter(([,label])=>label<=2);
+  const changed=scalp.find(([cell])=>cell===id(7,7,11));
+  const bytes=Buffer.from(changed[4],'base64');
+  const edits=[{set:rows,drop:[]},{set:front,drop:[]},{set:scalp,drop:[]},{set:scalp,drop:[]}];
+  for(const [i,value] of [[0,0],[1,90],[11,170],[7,2]]){
+    bytes[i]=value;
+    edits.push({set:[[...changed.slice(0,4),bytes.toString('base64')]],drop:[]});
+  }
+  const far=id(9,7,11);
+  edits.push({set:[[far,1,null,null,Buffer.alloc(64,127).toString('base64')]],drop:[]},
+    {set:[],drop:[far]},{set:[],drop:rows.map(r=>r[0])});
+  for(const edit of edits){
+    const [a,b]=builders.map(builder=>{builder.stage(edit);return builder.build();});
+    assert.ok(a.size);
+    assert.deepEqual(a,b);
+  }
+});
+
+test('Inspect cut picks a native burr hole without a cortical wound and respects retained scalp', async()=>{
+  const {inspectionSite}=await import('./cutInspection.ts');
+  const {inspectCutMicroscope}=await import('./microscope.ts');
+  const {affine,make}=await headSceneFixture(), scene=make();
+  const view={nativeWorldV1:{},scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[]};
+  const update=(revision,rows)=>scene.update({...view,stateId:String(revision),
+    episodeDisplay:{episodeId:'test',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,
+      schema:'resectionlab.material-boundary-view.v1',materialBoundary:'pia-clipped-v1',
+      bandMm:2,bandDigest:String(revision),nativeBaselineRemoved:[],rows}});
+  const inspect=()=>{
+    const geometry=scene.inspectionGeometry(true);
+    assert.ok(geometry?.walls.length,'an installed bone wall is inspectable');
+    const site=inspectionSite(structuredClone(geometry),[6,6,10]);
+    assert.ok(site && site.depthMm>3 && Math.abs(site.mouth[0]-6)<1 && Math.abs(site.mouth[1]-6)<1);
+    return inspectCutMicroscope(site,{},[0,0,1]).floorVisible;
+  };
+  try {
+    update(1,rows.filter(r=>r[1]<=2));
+    assert.equal(scene.inspectionGeometry(true),null,'a scalp window alone is not a bone cut');
+    update(2,rows.filter(r=>r[1]===3||r[1]===4));
+    assert.equal(inspect(),0,'the uncut skin blocks the view');
+    update(3,rows.filter(r=>r[1]!==5));
+    assert.ok(inspect()>0,'the bore is visible through the exposed window');
+    assert.ok(scene.inspectionGeometry()?.walls.length,'the hole remains inspectable after withdrawal');
+    update(4,[]);
+    assert.equal(scene.inspectionGeometry(true),null);
+  } finally {scene.dispose();}
+});
+
+test('a deeper pass inside a cleared layer preserves its mesh but retains new distances for the next rim',()=>{
+  const signed=(x,y,z,d)=>[id(x,y,z),labels[id(x,y,z)],[0,0],null,Buffer.alloc(64,d).toString('base64')];
+  const edits=rows.filter(r=>r[1]<=2).map(([c,label])=>[c,label,[0,0],null,Buffer.alloc(64,-50).toString('base64')]);
+  const target=signed(6,6,9,-120),near=signed(4,6,9,-100);
+  const head=new NativeHeadCuts(base,source,regions,quantum,true,true);
+  head.stage({set:edits,drop:[]});
+  const first=head.build();
+  assert.equal(first.size,1);
+  head.stage({set:[target],drop:[]});
+  assert.equal(head.build().size,0);
+  // An equally deep update at a rim changes interpolation and the gradient.
+  head.stage({set:[near],drop:[]});
+  assert.equal(head.build().size,1);
+  // Removing an adjacent row brings the rim up to the earlier deep edit.
+  const drop=[id(6,5,9)],updated=new Map(edits.map(row=>[row[0],row]));
+  for(const r of [target,near])updated.set(r[0],r);
+  updated.delete(drop[0]);
+  head.stage({set:[],drop});
+  const fresh=new NativeHeadCuts(base,source,regions,quantum,true,false);
+  fresh.stage({set:[...updated.values()],drop:[]});
+  assert.deepEqual(head.build(),fresh.build());
+});
+
+test('a crossing on one table cannot invalidate cleared scalp above it',()=>{
+  const signed=(x,y,z,d)=>[id(x,y,z),labels[id(x,y,z)],[0,0],null,Buffer.alloc(64,d).toString('base64')];
+  const cleared=rows.filter(r=>r[1]<=2).map(([c,label])=>[c,label,[0,0],null,Buffer.alloc(64,-50).toString('base64')]);
+  const edit=[signed(6,6,9,-95),signed(6,6,7,-90)];
+  const builds=[false,true].map(sparse=>{
+    const head=new NativeHeadCuts(base,source,regions,quantum,true,sparse);
+    head.stage({set:[...cleared,signed(6,6,7,-40)],drop:[]});
+    const held=head.build();
+    head.stage({set:edit,drop:[]});
+    const delta=head.build();
+    for(const [id,value] of delta)held.set(id,value);
+    return {held,delta};
+  });
+  assert.equal(builds[0].delta.size,2);
+  assert.equal(builds[1].delta.size,1);
+  assert.deepEqual(builds[0].held,builds[1].held);
 });

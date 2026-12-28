@@ -44,6 +44,7 @@ const {execFile, execFileSync, spawn} = require('node:child_process');
 const {app, BrowserWindow, dialog, ipcMain, Menu} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
 const liveRender = require('./live-render-metrics.cjs');
+const {startCompositorFilm} = require('./compositor-film.cjs');
 
 const wall = () => performance.timeOrigin + performance.now();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -137,6 +138,8 @@ const bringCheck = option('--bring-check');
 // --sandbox --access-check STAGE: "see it, cannot reach it, change the exposure, reach it" through the production controls (live-sandbox-access.cjs sandboxAccess).
 const accessCheck = option('--access-check');
 const sessionRecord = argv.includes('--record');
+// The film's frames: every one the window's compositor presents (compositor-film.cjs), or a poll of capturePage each --record-ms.
+const recordSource = option('--record-source') ?? (option('--record-ms') ? 'capture-page' : 'compositor'), recordScale = Number(option('--record-scale') ?? 2);
 // --steps p --operator DIR [--operator-idle-s N]: a live operator drives the session through the spool directory DIR (sandbox-operator.cjs).
 const operatorDir = option('--operator');
 // --field-display unassisted|assisted: whether the Sandbox shows the reconstruction's tissue labels (desktop/src/field-display.ts). A live operator
@@ -179,6 +182,7 @@ const longestSession = operatorDir ? 21600 : Number(option('--reset-cycles') ?? 
 assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 30 && scenarioSeconds <= longestSession), `Use --duration between 30 and ${longestSession} seconds`);
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
+assert(['compositor', 'capture-page'].includes(recordSource) && [1, 2].includes(recordScale), 'Choose --record-source compositor or capture-page and --record-scale 1 or 2');
 assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmop'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid), o (the skull opening on the intact head, --opening SPEC.json) or p (a live operator, --operator DIR)');
 assert(!!operatorDir === (sessionSteps?.join() === 'p') && !(operatorDir && fs.existsSync(path.join(operatorDir, 'in'))), '--operator DIR (a fresh directory) goes with --steps p alone');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
@@ -1887,7 +1891,9 @@ app.on('browser-window-created', (_, win) => {
         if (sessionMode) {
           // One normal-speed MP4 of the whole window (never frame dumps). A recorded session is not a timed run.
           let video = null;
-          if (sessionRecord) {
+          if (sessionRecord && recordSource === 'compositor') {
+            video = await startCompositorFilm(wc.debugger, path.join(output, 'session.mp4'), width * recordScale, height * recordScale);
+          } else if (sessionRecord) {
             const intervalMs = Number(option('--record-ms') ?? 100);
             const ffmpeg = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-framerate', '1000',
               '-vcodec', 'mjpeg', '-i', 'pipe:0', '-fps_mode', 'vfr', '-threads', '2', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', 'yuv420p',
@@ -1999,7 +2005,8 @@ app.on('browser-window-created', (_, win) => {
           report.sandboxSession = await require('./live-episode-session.cjs').sandboxSession({js, q, press, number, until, wait, send, byName, hand, shot, aim,
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
-            capture: () => wc.capturePage(undefined, {stayHidden: true, stayAwake: true}), operator: {dir: operatorDir && path.resolve(operatorDir), idleS: Number(option('--operator-idle-s') ?? 900), display: fieldDisplay},
+            capture: () => wc.capturePage(undefined, {stayHidden: true, stayAwake: true}), mouse: event => wc.sendInputEvent(event),
+            operator: {dir: operatorDir && path.resolve(operatorDir), record: path.join(output, 'operator-record'), idleS: Number(option('--operator-idle-s') ?? 900), display: fieldDisplay},
             opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
             // The bleeding step's vessel candidates from the scene (read only, before the session clock starts).
             sceneVessels: mixedSession ? (() => { try { return JSON.parse(execFileSync(path.join(process.cwd(), '.venv/bin/python'),
@@ -2010,11 +2017,18 @@ app.on('browser-window-created', (_, win) => {
             launch: {toRunningS: report.launchToRunningS}, persist: partial => { report.sandboxSession = slim(partial); persist(); }});
           await readFieldDisplay();
           if (video) {
-            video.stop = true; await video.done;
+            if (video.finish) await video.finish();
+            else { video.stop = true; await video.done; }
             const f = video.frames;
-            if (argv.includes('--extract-pixel')) report.sandboxSession.captureTimes = {requests: f, rendererOrigin: await js('performance.timeOrigin')};
-            report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0, intervalMs: video.intervalMs,
-              missed: video.missed, failures: video.failures, note: 'a recorded run: its timings are not qualifying'};
+            const rendererOrigin = await js('performance.timeOrigin');
+            report.sandboxSession.captureTimes = video.finish
+              ? {epochMs: f, rendererOrigin, deliveryLagMs: video.deliveriesMs, source: video.timestampBasis}
+              : {requests: f, rendererOrigin};
+            report.sandboxSession.recording = {file: 'session.mp4', frames: f.length, seconds: f.length > 1 ? (f.at(-1) - f[0]) / 1000 : 0,
+              intervalMs: video.intervalMs, source: video.source ?? 'capturePage', missed: video.missed, failures: video.failures,
+              ...(video.finish ? {messages: video.messages, repeated: video.repeated, size: video.size, highWaterBytes: video.highWaterBytes, error: video.error,
+                stopRequestedAtMs: video.stopRequestedAtMs, visibility: video.visibleEvents} : {}),
+              note: 'a recorded run: its timings are not qualifying'};
           }
           if (cpuProfile) Object.assign(report.profile, {stoppedRenderer: await js('performance.now()'), file: await saveCpuProfile('session')});
           if (censusAt.length) { censusTimers.forEach(clearTimeout); fs.writeFileSync(path.join(output, 'draw-census.json'), JSON.stringify(census)); }

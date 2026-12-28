@@ -41,7 +41,7 @@ struct Engagement {
 // length integrates to R. For a side flute engaged over half its circumference it is L/pi.
 // kappa: half angle of a conical point (radians, 0: the round envelope's own normal is the profile).
 template<class Probe>
-void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, double kappa, bool flankOnly, Probe probe) {
+void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, double kappa, bool flankOnly, bool flatBurr, Probe probe) {
     const double R = cap.radius, L = norm(cap.b - cap.a);
     const Vec3 e = unit(cross(axis, std::fabs(axis.z) < .9 ? Vec3{0,0,1} : Vec3{1,0,0}));
     const Vec3 f = cross(axis, e);
@@ -58,6 +58,17 @@ void integrate(const Capsule& cap, Vec3 axis, Vec3 dir, double h, double kappa, 
         for (int i = 0; i < slices; ++i)
             sample(cap.a + (cap.b - cap.a) * ((i + .5) / slices) + radial * R, radial, radial, L / slices, R);
         if (flankOnly) continue;
+        if (flatBurr) {
+            // End-cutting cylinder. Discretise the circular face in equal radial
+            // strips. Each edge length dr carries a projected area 2 pi r dr.
+            // The rear shoulder is blunt, so no second cutting face on retraction.
+            const double dr = R / rows;
+            for (int i = 0; i < rows; ++i) {
+                const double r = (i + .5) * dr;
+                sample(cap.b + radial * r, axis, axis, dr, r);
+            }
+            continue;
+        }
         // Round envelope of the working part, including the end caps of legacy side edges.
         for (int i = 0; i < rows; ++i) {
             const double step = .5 * M_PI / rows, theta = (i + .5) * step;
@@ -103,7 +114,24 @@ void Cutting::rotary(World& world, int slot) {
     const double omega = 2. * M_PI * hz;
     const double power = std::min(value(entry->numbers, "motorPowerW"),
                                   .001 * omega * value(entry->numbers, "stallTorqueNmm"));
-    const Vec3 drive = hand.position - from.position;
+    const bool yielding = revision == 3. && value(entry->numbers, "rotaryContactRevision") == 2.;
+    const bool flatBurr = yielding && value(entry->numbers, "burrFaceRevision") == 2.;
+    const Vec3 command = hand.position - from.position;
+    Vec3 drive = command;
+    // A paid front replaces the ordinary contact target. Include the previous
+    // solve's reaction in that balance too. Along the reaction normal solve
+    // k (command - d) = push + K d, with K the contact secant. Tangential
+    // motion still pays cutting work. Bound recoil by the same recovery speed.
+    const auto& last = contact->hand(slot);
+    if (yielding && any_nonzero(last.softForce)) {
+        const double push = norm(last.softForce);
+        const Vec3 into = last.softForce * (-1. / push);
+        const double normal = dot(command, into);
+        const double step = norm(command - last.offset) + contact->parameters().recoveryMmPerS * dt;
+        const double balance = (std::min(k.forceCap, k.stiffness * normal) - push) /
+                               (k.stiffness + last.stiffnessEstimate);
+        drive = command + into * (std::max(-step, balance) - normal);
+    }
     const double gap = norm(drive);
     if (gap < 1e-10) return;
     const Vec3 dir = drive * (1. / gap);
@@ -117,18 +145,18 @@ void Cutting::rotary(World& world, int slot) {
     // command and the declared passive recovery can advance that front, even at breakthrough.
     const auto offset = contact->hand(slot).offset;
     if (revision == 3. && dot(drive, offset) > 0.)
-        travel = std::min(travel, norm(drive - offset) + contact->parameters().recoveryMmPerS * dt);
+        travel = std::min(travel, norm(command - offset) + contact->parameters().recoveryMmPerS * dt);
     for (std::size_t i = 0; i < caps.size(); ++i) {
         if (tool_flag(shape.parts[i].form) != ToolFlag::RotaryCutter) continue;
         const auto& cap = caps[i];
         const bool side = shape.parts[i].form == Form::SideCutter;
-        const Vec3 axis = side ? unit(cap.b - cap.a) : rotate(from.quaternion, {0,0,1});
+        const Vec3 axis = side || flatBurr ? unit(cap.b - cap.a) : rotate(from.quaternion, {0,0,1});
         const auto feed = side ? dir - axis * dot(axis, dir) : dir;
-        if (norm(feed) < 1e-9) continue;
+        if (norm(feed) < 1e-9 || (flatBurr && dot(dir, axis) < -1. + 1e-12)) continue;
         edges.push_back(i);
         radius = std::max(radius, cap.radius);
         segments.emplace_back(cap.a, cap.b);
-        integrate(cap, axis, feed, h, kappa, side && revision == 3., [&](Vec3 p, Vec3 n, double length, double area, double along) {
+        integrate(cap, axis, feed, h, kappa, side && revision == 3., flatBurr, [&](Vec3 p, Vec3 n, double length, double area, double along) {
             std::int64_t cell;
             int sub;
             // Look past a half sample for the uncut side, including a first encounter in this tick.
@@ -214,10 +242,18 @@ void Cutting::rotary(World& world, int slot) {
             for (auto i : edges) {
                 const auto& cap = caps[i];
                 const bool flankOnly = revision == 3. && shape.parts[i].form == Form::SideCutter;
-                const ToolSolid solid{flankOnly, cap.a, cap.b, cap.radius};
+                const ToolSolid solid{flankOnly || flatBurr, cap.a, cap.b, cap.radius};
+                // On withdrawal a retained centre behind the rear plane
+                // meets the shoulder in contact. It is outside the cutting span.
+                if (flatBurr && dot(pt.p - cap.a, cap.b - cap.a) < 0.) continue;
                 if (clearance(solid, pt.p - shift, nullptr) > 0.) continue;
                 const auto& m = materials_[grid.label(pt.cell)];
                 if (!(m.energy > 0.)) { wall = true; break; }
+                // Give a live compliant surface its contact solve before deciding
+                // whether it failed. Pre-clearing its predicted sweep would erase
+                // every row that could carry pressure. Cutting::failure still
+                // applies powered puncture and tear at the admitted pose.
+                if (yielding && pt.soft && m.sectionPressure && m.punctures) continue;
                 work += m.energy * volume;
                 taken.emplace_back(pt.cell, pt.sub);
                 cleared[n] = true;
@@ -254,7 +290,7 @@ void Cutting::rotary(World& world, int slot) {
         const double load = force * dot(axis, dir);
         if (load <= 0.) continue;
         const auto& cap = caps[i];
-        const Vec3 apex = cap.b + dir * reached + cap.radius * axis;
+        const Vec3 apex = cap.b + dir * reached + (flatBurr ? 0. : cap.radius) * axis;
         std::int64_t cell;
         int sub;
         if (!lookup(grid, apex + .5 * h * axis, &cell, &sub)) continue;
@@ -273,7 +309,14 @@ void Cutting::rotary(World& world, int slot) {
             const double depth = dot(delta, axis);
             const double r = norm(delta - axis * depth);
             if (r >= cap.radius || depth < 0. || depth > thickness) continue;
-            if (thickness + cap.radius - std::sqrt(cap.radius * cap.radius - r * r) <= critical)
+            if (flatBurr) {
+                // A thin centre cannot break out a thicker shelf beside it.
+                double local = h;
+                const Vec3 face = pt.p - axis * depth;
+                while (local <= critical && lookup(grid, face + (local + .5 * h) * axis, &cell, &sub)
+                       && grid.label(cell) == label) local += h;
+                if (local <= critical) broken.emplace_back(pt.cell, pt.sub);
+            } else if (thickness + cap.radius - std::sqrt(cap.radius * cap.radius - r * r) <= critical)
                 broken.emplace_back(pt.cell, pt.sub);
         }
         if (!broken.empty()) {

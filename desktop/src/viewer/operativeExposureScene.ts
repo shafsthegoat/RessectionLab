@@ -391,7 +391,8 @@ export class OperativeExposureScene {
         return prior.name===layer.name && prior.displayKind===layer.displayKind && prior.kind===layer.kind &&
           prior.generatedFinish===layer.generatedFinish && prior.provenance===layer.provenance;
       });
-    if (inputs && (inputs.volume === volume || sameHost) && inputs.owner === owner && inputs.state === state) {
+    if (inputs && (inputs.volume === volume || sameHost) && inputs.owner === owner && inputs.state === state &&
+        !!this.view?.nativeWorldV1 === !!view.nativeWorldV1) {
       const sameGeometry = inputs.removed === view.removed && inputs.moved === view.moved &&
         (!!view.episodeDisplay || unchangedFields(view, ['operativeExposureV1', 'removed', 'moved']));
       // Host heads use their native scalp surface. Only removed members of an exposure body affect
@@ -415,18 +416,21 @@ export class OperativeExposureScene {
     this.source = owner;
     this.view = view;
     this.volume = volume;
-    const restKey = state.boneRest ? JSON.stringify(state.boneRest.pads) : undefined;
+    // Only the authored exposure collides with these fixed supports. Native
+    // pieces rest on contacts in their own world, even on the same source head.
+    const rest = view.nativeWorldV1 ? undefined : state.boneRest;
+    const restKey = rest ? JSON.stringify(rest.pads) : undefined;
     if (restKey !== this.restKey) {
       if (this.rest) discard(this.rest);
       this.rest = undefined;
       this.restKey = restKey;
-      if (state.boneRest) {
+      if (rest) {
         this.rest = new THREE.Group();
         this.rest.name = 'exposure:bone-rest';
         this.group.add(this.rest);
         const steel = new THREE.Color('#929da0'),
           seat = new THREE.Color('#537775');
-        for (const [index, pad] of state.boneRest.pads.entries()) {
+        for (const [index, pad] of rest.pads.entries()) {
           const a = new THREE.Vector3(...pad.aMm),
             b = new THREE.Vector3(...pad.bMm),
             axis = b.clone().sub(a);
@@ -451,7 +455,7 @@ export class OperativeExposureScene {
         }
       }
     }
-    if (this.rest) this.rest.userData.engaged = state.boneRest?.engaged;
+    if (this.rest) this.rest.userData.engaged = rest?.engaged;
     if (this.exterior && !this.hostHead) {
       const {contour, mesh, domain} = this.exterior,
         scalp = state.bodies.scalp;

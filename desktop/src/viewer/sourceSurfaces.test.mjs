@@ -1091,3 +1091,33 @@ test('source vessel tubes stand in for a vessel region only where they draw near
   const scene = new OperativeSourceScene(asset, layers, [0, 0, 1], () => new THREE.MeshStandardMaterial());
   assert.deepEqual([...scene.replaced], ['Vessel (angiography)']);
 });
+
+test('a drilled wall keeps its depth-dependent light and the local dose cannot paint adjacent cold bone', async()=>{
+  const {cutFaceFinish, NativeHeatFinish}=await import('./sourceCutFace.ts');
+  const material=new THREE.MeshStandardMaterial(), heat=new NativeHeatFinish();
+  cutFaceFinish(material,'bone');
+  heat.set({origin:[0,0,0], size:[1,1,1], data:Uint8Array.of(0,255)});
+  heat.install(material,true,'heatRest');
+  const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+  material.onBeforeCompile(shader,null);
+  const s=shader.fragmentShader;
+  assert.equal((s.match(/texture\(uHeat,/g)??[]).length,1,'only the interpolated dose at this surface');
+  assert.match(s,/vCutDepth\/max\(vCutTotal/);
+  assert.ok(s.indexOf('wallLight')>s.indexOf('#include <lights_fragment_end>'));
+  assert.ok(s.indexOf('wallLight')<s.indexOf('if (uHeatOn)'));
+  heat.set(null);material.dispose();
+});
+
+test('only the bony wall attenuates oblique light down the depth of a cut', async()=>{
+  const {cutFaceFinish}=await import('./sourceCutFace.ts');
+  for (const kind of ['bone','dura','scalp']) {
+    const material=new THREE.MeshStandardMaterial();
+    cutFaceFinish(material,kind);
+    const shader={uniforms:{},vertexShader:THREE.ShaderLib.standard.vertexShader,fragmentShader:THREE.ShaderLib.standard.fragmentShader};
+    material.onBeforeCompile(shader,null);
+    const s=shader.fragmentShader;
+    assert.equal(s.includes('exp(-opticalDepth)'),kind==='bone');
+    if(kind==='bone')assert.match(s,/opticalDepth = .*depthRatio.*wallLight/);
+    material.dispose();
+  }
+});

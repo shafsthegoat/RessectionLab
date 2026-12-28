@@ -227,6 +227,21 @@ test('three declared fixed supports draw only the actual collision capsules and 
   display.clear();
 });
 
+test('a native world has no collision pads from the authored exposure, even across a display handoff', () => {
+  const {owner, view, volume} = model(), display = new OperativeExposureScene();
+  view.operativeExposureV1.boneRest = {pads: [{aMm:[0,0,0], bMm:[0,0,2], radiusMm:1}], engaged: false};
+  const native = {...view, nativeWorldV1:{}, episodeDisplay:{episodeId:'world'}};
+  const hasPads = () => !!display.group.getObjectByName('exposure:bone-rest');
+  try {
+    display.update(native, volume, owner);
+    assert.equal(hasPads(), false);
+    display.update(view, volume, owner);
+    assert.equal(hasPads(), true);
+    display.update(native, volume, owner);
+    assert.equal(hasPads(), false);
+  } finally {display.clear();}
+});
+
 test('the two faces of a one-cell dural sheet remain separated during a 100 degree material bend', () => {
   const {owner, view} = model(),
     sheet = view.operativeExposureV1.bodies.dura;

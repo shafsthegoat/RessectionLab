@@ -395,3 +395,20 @@ test('one rejected send fails the input gate even beside a delivered sibling and
     [['e',2,'Error: channel closed'],['e',5,'no mailbox sequence']]);
   assert.deepEqual(classifyInputs([key('keydown','Enter',0),key('keyup','Enter',1)]).map(c=>c.kind),['activation','release']);
 });
+
+test('the page preserves both input clocks, refusals and missing event times', () => {
+  const {summarizeEpisode} = require('./live-session-page.cjs');
+  const drawnTool = [{seq: 1, frameSerial: 4}], firstVisible = [{seq: 1, frameSerial: 6}];
+  const commandEvidence = [
+    {seq: 1, eventTimed: true, transport: 'delivered', responseEvidence: {classification: 'applied'}},
+    {seq: 2, eventTimed: false, transport: 'mailbox-refused', responseEvidence: {classification: 'refused'}},
+  ];
+  const run = {log: {sent: [], rates: [], poses: []}, meter: {
+    summary: () => ({commandEvidence, drawnTool, firstVisible}), latencyTrace: () => ({}), native: true,
+  }};
+  assert.equal(summarizeEpisode(run, false).latency, undefined);
+  const read = JSON.parse(JSON.stringify(summarizeEpisode(run, true))).latency;
+  assert.deepEqual(read.drawnTool, drawnTool);
+  assert.deepEqual(read.firstVisible, firstVisible);
+  assert.deepEqual(read.commands, commandEvidence);
+});

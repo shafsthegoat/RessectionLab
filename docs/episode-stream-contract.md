@@ -1065,6 +1065,31 @@ bears load the ordinary overload block still applies. No activation or powered s
 Revision 3 counts all accepted commands from four ticks onward, including the exemptions at 40 or
 more. They still fail the timed input gate. See `tests/test_physics_episode.py -k loaded_hand_admission`.
 
+### A native Bring is a question followed by ordinary hand commands
+
+A `sandboxWorkingSite` request with a native hand asks where that tool can
+approach. A pointer supplies the actual displayed point. The answer reports
+the working site, approach, offset from that point and the stand-off. An
+authored grip is never substituted for the pointer. A registered site can
+be offset, and the material surface can differ from the displayed mesh.
+An answer does not move the tool or reserve a way through tissue.
+
+The sidecar captures that hand's input count **before** starting the worker.
+Another goal or cancel on that hand, a pause (including a quick pause and
+resume), or Stop invalidates the question. The other hand remains independent.
+The worker checks a three-second wall budget across both searches, while
+waiting for the view and between poses. It answers `BRING_CANCELLED` or
+`BRING_TIMEOUT` and discards even a late clear answer. An in-flight native
+read can still take time to finish. No tick is skipped or rescheduled.
+Touch and working-space queries keep their own rules.
+
+Where the native binding supports it, every deformed sweep of a surface
+search reads the same restored snapshot under the view lock, with the GIL
+released. `RESECTIONLAB_REFERENCE_PATHS=bring-live-sweeps` selects the earlier
+per-sweep runner mailbox reads. Older builds use those reads too. Actual
+motion still runs the current world's contact solver on every tick. See
+`tests/test_physics_way_ladder.py` and `tests/test_physics_way_query.py`.
+
 ## Pause, resume and reset
 
 The mailbox takes two more commands, and the bridge one more request. All three work on the one existing writer and the

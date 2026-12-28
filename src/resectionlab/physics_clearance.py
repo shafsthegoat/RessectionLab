@@ -21,6 +21,7 @@ Nothing here changes a physical law or writes to a world.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import math
 import time
 import weakref
@@ -28,6 +29,56 @@ import weakref
 import numpy as np
 
 from . import reference_paths
+
+# One deadline across both the registered-site and pointed-surface searches. The bridge runs
+# each request in a separate thread. Queries outside an interactive Bring keep their full search.
+BRING_BUDGET_S = 3.
+_bring = contextvars.ContextVar('bring', default=None)
+
+
+class BringStopped(Exception):
+    def __init__(self, code, reason):
+        super().__init__(reason)
+        self.code = code
+
+
+def check_bring():
+    budget = _bring.get()
+    if budget is None:
+        return
+    deadline, interrupted = budget
+    if interrupted():
+        raise BringStopped('BRING_CANCELLED', 'the hand received another command')
+    if time.monotonic() >= deadline:
+        raise BringStopped('BRING_TIMEOUT', 'the clearance search timed out before confirming a way')
+
+
+@contextlib.contextmanager
+def bring_view(lock):
+    """Cancel a waiting hand without letting stale work acquire and restore the view later."""
+    check_bring()
+    while not lock.acquire(timeout=.025):
+        check_bring()
+    try:
+        check_bring()
+        yield
+    finally:
+        lock.release()
+
+
+def bounded_bring(search, interrupted):
+    """Check between poses and after even the last native read. A late result cannot authorise a move."""
+    token = _bring.set((time.monotonic() + BRING_BUDGET_S, interrupted))
+    try:
+        check_bring()
+        answer = search()
+        check_bring()
+        return answer
+    except BringStopped as stop:
+        return {'status': 'refused', 'code': stop.code, 'reason': str(stop)}
+    finally:
+        _bring.reset(token)
+
 
 # The stand-off the controls keep between the tip and the working point (desktop sandbox.ts ``bringLimits.standoffMm``).
 STANDOFF_MM = 4.
@@ -230,6 +281,7 @@ def approach_clearance(scene, world, slot, instrument, standoff_pose, axis, othe
     distances = np.arange(0., back_mm + 1e-9, step_mm)
     min_gap, blocker, at = math.inf, None, None
     for back in distances:
+        check_bring()
         pose = {'position': list(position - np.asarray(axis, float) * back), 'quaternion': quaternion}
         rows = tool_rows(scene, instrument, pose)
         for name, other in others:
@@ -260,6 +312,7 @@ def route_clearance(scene, world, instrument, start_pose, goal_pose, others, *, 
     distal = DISTAL_MM if reference_paths.use_reference('bring-capsules-only') else math.inf
     allowed = max(ROUTE_PENETRATION_MM, anatomy_penetration(world, tool_rows(scene, instrument, start_pose), a, distal_mm=distal) + .25)
     for i in range(count + 1):
+        check_bring()
         t = i / count
         pose = {'position': (a + (b - a) * t).tolist(), 'quaternion': _unit(qa + (qb - qa) * t).tolist()}
         rows = tool_rows(scene, instrument, pose)
@@ -366,6 +419,7 @@ def choose_site(scene, world, slot, candidates, point, outward, roll_quaternion=
     ordered = sorted(candidates, key=lambda c: _nearness(np.asarray(c['site'], float) - point, outward))[:max_sites]
     tried, blockers, best = [], [], None
     for candidate in ordered:
+        check_bring()
         site = np.asarray(candidate['site'], float)
         across = _nearness(site - point, outward)[0] * .5
         if best is not None and across >= best['costMm']:
@@ -1035,6 +1089,7 @@ def snap_to_surface(grid, geometry, point, normal, *, limit_mm=None, facing=Fals
     inside = _occupied_at(grid, geometry, point)
     best, best_direction = None, None
     for index, direction in enumerate(_directions(normal)):
+        check_bring()
         # With ``facing`` (a point in a layer thinner than the probe, whose normal is the corridor's) only directions within about 72 degrees of the normal: the
         # point is put on the face the normal looks from, not on the back of the layer. Otherwise any direction: a buried point's own gradient normal is
         # unreliable, and the nearest boundary decides. A point inside material marches out, a free point marches in.
@@ -1214,10 +1269,9 @@ def label_name(geometry, label):
 
 
 class NativeWay:
-    """The Bring's way checked against the tissue as it is now (W3, ``way_query.cpp``): one read-only sweep per rung on the tick thread at a tick boundary (a mailbox
-    request, like the stroke query; each sweep is its own request, so a Bring never holds a tick: the ticks between them run). At most ``MAX_SWEEPS`` sweeps a question;
-    past that the undeformed grid's answer stands. ``query(start, axis, quaternion, length, soft_yields)`` returns the native answer dict. The Python-only query stays
-    selectable (``RESECTIONLAB_REFERENCE_PATHS=bring-clearance-python``)."""
+    """Read-only sweeps against deformed tissue (W3, way_query.cpp). The bridge can use one restored
+    snapshot or ask the live runner at each tick boundary (bring-live-sweeps). The Python alternative
+    (bring-clearance-python) checks the undeformed grid, as do rungs beyond MAX_SWEEPS."""
     MAX_SWEEPS = 24
 
     def __init__(self, query, budget=None):
@@ -1227,6 +1281,7 @@ class NativeWay:
     def sweep(self, standoff_pose, axis, back_mm):
         if self.budget <= 0:
             return None
+        check_bring()
         self.budget -= 1
         axis = np.asarray(axis, float)
         position = np.asarray(standoff_pose['position'], float)
@@ -1260,6 +1315,7 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
     min_gap, blocker, at, kind = math.inf, None, None, None
     yields, soft_mm, max_stiff = [], 0., 0.
     for back in np.arange(0., back_mm + 1e-9, step_mm):
+        check_bring()
         pose = {'position': list(position - np.asarray(axis, float) * back), 'quaternion': list(standoff_pose['quaternion'])}
         rows = tool_rows(scene, instrument, pose)
         for name, other in others:
@@ -1303,6 +1359,7 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
     # The handle, on a way the rest leaves clear, as the native sweep (which answered it above) tests it.
     if answer is None and result['clear'] and not reference_paths.use_reference('bring-capsules-only'):
         for back in np.arange(0., back_mm + 1e-9, step_mm):
+            check_bring()
             tip = position - np.asarray(axis, float) * back
             hard, cell = _penetration_split(world, geometry, tool_rows(scene, instrument, {'position': list(tip), 'quaternion': list(standoff_pose['quaternion'])}), tip, handle=True)[0]
             result['maxStiffMm'] = max(result['maxStiffMm'], hard)
@@ -1449,10 +1506,10 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         best = _yielding_way(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll_quaternion, surface, tried)
     if best is not None:
         return best, tried, None
-    reach = max(t['tiltDeg'] for t in tried)
     named = ', '.join(f'{name} ({count} of {len(tried)} ways)' for name, count in sorted(blockers.items(), key=lambda kv: -kv[1]) if name)
     if not tried:
         return None, tried, Refusal(f'no way toward {surface["label"]} faces it: every axis lies along its surface or through it', 'NO_FACING_WAY')
+    reach = max(t['tiltDeg'] for t in tried)
     # The way that got nearest (blocked farthest from the stand-off) is the one the surgeon would change: say what stops it and where, then what stops every way.
     nearest = max((t for t in tried if t.get('blocker')), key=lambda t: (t['at'] if t['at'] is not None else -1., -t['tiltDeg']), default=None)
     closest = f'the way that gets nearest ({nearest["tiltDeg"]:.0f} degrees) is stopped by {nearest["blocker"]} {nearest["at"]:.0f} mm behind the stand-off; ' if nearest else ''

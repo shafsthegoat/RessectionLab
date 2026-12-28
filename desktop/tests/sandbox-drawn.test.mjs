@@ -165,6 +165,18 @@ test('the newly picked hand takes no depth, limit or tag from the other one',asy
   assert.doesNotMatch(s.line('Right hand depth')+s.tag(),/mm ahead|Touching|contact limit/);
 });
 
+test('the contact limit stays with the grazing hand across a change of selection',async()=>{
+  const s=session();
+  await s.accept(1,{right:vein(null),left:hand({instrument:'frazier_suction',contact:true,contactLimited:true,stopShaft:'bone'})});
+  await s.draw(1);
+  assert.match(s.left(),/bone against the shaft · no load · held at the contact limit/);
+  assert.match(s.right(),/force unknown · estimated vein may be loaded/);
+  assert.doesNotMatch(s.right()+s.tag(),/contact limit/);
+  s.c.slot='left';s.redraw();await s.draw(1);
+  assert.match(s.line('Left hand depth'),/bone against the shaft · no load · held at the contact limit/);
+  assert.doesNotMatch(s.line('Right hand touching'),/contact limit/);
+});
+
 test('contact and the contact limit are said for the tick whose flags say them, and a surface close ahead is a distance, not a contact',async t=>{
   surface(t,.3);
   const s=session();

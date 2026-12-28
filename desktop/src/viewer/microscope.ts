@@ -139,6 +139,9 @@ export function inspectCutMicroscope(site:CutSite,base:MicroscopeSettings,from:P
   const angles=[0,3,6,9,12,16,20,25,30], turns=Array.from({length:16},(_,k)=>k*22.5);
   let best=-Infinity,side=right.clone(),angleDeg=0,bestClear=0;
   for(const angle of angles){
+    // Even a completely clear view with zero turn penalty cannot improve
+    // the current score. The reference would keep the first equal score.
+    if(site.boundedSearch && 4-.03*angle<=best)break;
     const slope=Math.tan(THREE.MathUtils.degToRad(angle));
     for(const turn of angle?turns:[0]){
       const offset=right.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn));

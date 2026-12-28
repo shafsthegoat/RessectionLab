@@ -239,3 +239,45 @@ test('a site that never answers times out with the tool unmoved and frees its ow
     assert.deepEqual(b.said('right',from),[]);
   }finally{b.close();}
 });
+
+test('a tray choice supersedes an active Bring without resuming its trip or stopping the other hand',async()=>{
+  const b=await bench({sandboxWorkingSite:async q=>siteAt(q.pointRasMm)});
+  try{
+    b.select('left');b.down('ArrowUp');b.tick();b.pose();await b.settle();
+    b.select('right');const from=b.posted.length;
+    const approach=b.c().sandbox.bring('right',[4,0,4],performance.now());await b.settle();
+    const change=b.c().sandbox.chooseTool('right','brain_retractor',performance.now());await b.settle();
+    assert.deepEqual(b.said('right',from),['move','cancel','withdraw']);
+    assert.equal(await approach,false);
+    assert.equal(b.c().sandbox.toolChanges.right.stage,'withdrawing');
+    b.pose({right:{inserted:false}});b.end('right','withdraw');await b.settle();
+    b.pose({right:{instrument:'brain_retractor'}});b.end('right','exchange','accepted');await b.settle();
+    assert.equal(await change,true);
+    assert.deepEqual(b.said('right',from),['move','cancel','withdraw','exchange']);
+    assert.equal(b.c().sandbox.handBusy('right'),false);
+    assert.ok(!b.said('left',from).includes('cancel'));b.up('ArrowUp');
+  }finally{b.close();}
+});
+
+for(const returning of [false,true])test(`switching tools during ${returning?'a tray return':'a first Bring'} ignores late clearance`,async()=>{
+  let answer;
+  const b=await bench({inserted:returning,sandboxWorkingSite:()=>new Promise(resolve=>{answer=resolve;})});
+  try{
+    const approach=returning?b.c().sandbox.chooseTool('right','brain_retractor',performance.now()):b.c().sandbox.bring('right',[0,0,4],performance.now());
+    await b.settle();
+    if(returning){
+      b.pose({right:{inserted:false}});b.end('right','withdraw');await b.settle();
+      b.pose({right:{instrument:'brain_retractor'}});b.end('right','exchange','accepted');await b.settle();
+      assert.equal(b.c().sandbox.toolChanges.right.stage,'moving');
+    }
+    const from=b.posted.length;
+    const change=b.c().sandbox.chooseTool('right','cusa',performance.now());await b.settle();
+    assert.deepEqual(b.said('right',from),['cancel','exchange']);
+    answer(siteAt([0,0,4]));await b.settle();
+    assert.equal(b.c().sandbox.toolChanges.right.stage,'exchanging');
+    b.pose({right:{instrument:'cusa'}});b.end('right','exchange','accepted');await b.settle();
+    assert.equal(await change,true);assert.equal(await approach,false);
+    assert.deepEqual(b.said('right',from),['cancel','exchange']);
+    assert.equal(b.c().sandbox.toolChanges.right?.message??null,null);
+  }finally{b.close();}
+});

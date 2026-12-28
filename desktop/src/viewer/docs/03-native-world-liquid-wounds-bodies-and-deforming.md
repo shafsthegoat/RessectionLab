@@ -212,9 +212,15 @@ The model is unvalidated for injury. Colours have no clinical interpretation and
 - Its dose from 20 to 180 degree-seconds above 37 °C gives 0 to 1 only if the cell has spent time at or above 47 °C.
 - `coagulationV1` gives 0 below Ω = 1 and 0.5 to 1 from Ω = 1 to 3.
 
-A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres, with additional
-bone samples 0.65 cell along either face normal to reach the retained material. Bone browns up to
-half strength and blackens above it. Soft tissue darkens and loses saturation over its existing finish,
+A cropped two-channel texture interpolates bone and soft tissue separately at rest cell centres.
+Bone uses the local interpolated strength squared for a brown tint on the lit material. This preserves the
+visible grain and layer transitions without extending the dose along both triangle normals.
+The native bone wall casts the lamp's shadow on the bed. The intact skull
+stays out of the shadow pass. Oblique light falls off with the fraction of
+the measured wall depth, more steeply on the face turned away from the
+light. The depth shading and diffuse fill are illustrative.
+The thermal ledger retains the full dose. No bone dust is rendered.
+Soft tissue darkens and loses saturation over its existing finish,
 including the coagulated bed. Cells lose the tint when their published rows disappear.
 No field means no finish. Python episodes keep the teaching markers only.
 [Tests](../nativeWorld.test.mjs) check the ramps, placement, separate channels and removal on Reset.

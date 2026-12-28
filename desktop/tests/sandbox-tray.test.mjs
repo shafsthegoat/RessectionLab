@@ -447,3 +447,24 @@ test('releasing and letting go of a loaded retractor are said truthfully',()=>{
     'Refused: the retractor holding the tissue stays on its arm; choose it again in this hand, bring it there, then release.');
   assert.equal(goalNote({goal:'letGo',status:'refused',outcomeClass:'refused-other',reason:'HOLDS_TISSUE_ASIDE'}).text,'Refused: this tool is holding tissue aside; draw it back first.');
 });
+
+test('a stalled rotary tool reports the part that met bone and never recommends more load',()=>{
+  const row={operation:'apply',status:'accepted',noRemovalReason:'BELOW_CUTTING_LOAD'};
+  for(const [code,part] of [['ROUTER_FOOT_ON_BONE','guard foot'],['ROUTER_POST_ON_BONE','guard post'],
+    ['ROUTER_FLUTE_ON_BONE','flute'],['BURR_ON_BONE','burr']]){
+    const effect={...row,noRemovalReason:code,contactStop:'CONTACT_FORCE_LIMIT'};
+    const note=effectNote(effect,{effect:'kerf'});
+    assert.match(note.text,new RegExp(part+'.*bone'));
+    assert.equal(note.stop,true);
+    const notes=new HandNotes();
+    notes.press('right',true,0);
+    const cut={operation:'apply',status:'accepted',removedSubSamples:64};
+    notes.takeEffect('right',cut,effectNote(cut),20,1/64);
+    notes.takeEffect('right',effect,note,50,1/64);
+    assert.match(notes.get('right',50).text,new RegExp('Removed .*'+part+'.*bone'));
+  }
+  for(const tool of [{effect:'kerf'},{effect:'burr'},{effect:'remove',id:'cranial_drill'}])
+    assert.equal(effectNote(row,tool).nothing,'no new chip at the cutting edge');
+  assert.match(effectNote(row,{effect:'incise'}).text,/press hard enough/);
+  assert.match(effectNote({...row,status:'refused',noEffectReason:'SIMULATION_BEHIND'},{effect:'kerf'}).text,/Simulation behind/);
+});

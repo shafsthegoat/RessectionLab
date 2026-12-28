@@ -55,13 +55,6 @@ async function opening(h, spec) {
     card, note, phase, sleep, out, shaft} = h;
   const report = out.opening = {spec, steps: [], stills: []};
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
-  const evidence = (from, to) => js(`(()=>{const r=globalThis.__resectionlabEpisode;if(!r)return null;const rows=(r.meter?.summary?.().commandEvidence??[]).filter(c=>c.inputAt>=${from}&&c.inputAt<=${to});
-    const fx=rows.flatMap(c=>(c.engineEffects??[]).map(e=>({...e,slot:c.slot})));const sum=f=>fx.reduce((a,e)=>a+(e[f]??0),0);
-    const laws={};for(const e of fx)if(e.removalLaw)laws[e.removalLaw]=(laws[e.removalLaw]??0)+(e.removedSubSamples??0);
-    const reasons={};for(const e of fx){const k=e.noRemovalReason??e.noEffectReason??e.contactStop;if(k)reasons[k]=(reasons[k]??0)+1;}
-    const removedByLabel={};for(const e of fx)for(const [label,n] of Object.entries(e.removedByLabel??{}))removedByLabel[label]=(removedByLabel[label]??0)+n;
-    return {scope:'published effects only',inputs:rows.length,effects:fx.length,
-      ...(fx.length?{removedByLabel,removedSubSamples:sum('removedSubSamples'),removedCells:sum('removedCells'),laws,reasons}:{})}})()`);
   const native = () => js(`(()=>{const v=window.__episodeHarness.lastView;if(!v)return null;const b=v.rigidBodies,d=v.detachedCells;
     return {episode:v.episodeDisplay?.episodeId??null,owned:v.bodyCellsV1?.keys.length??0,bodies:b?Array.from(b.keys).map((id,i)=>({id,at:Array.from(b.rows.slice(13*i,13*i+3)),turn:Array.from(b.rows.slice(13*i+3,13*i+7))})):[],detachedCells:d?d.keys.length:0,
       drawn:JSON.parse(document.querySelector('[data-source-surfaces]')?.dataset.sourceSurfaces??'null')?.freeBodies??[],
@@ -69,6 +62,7 @@ async function opening(h, spec) {
   const cardsOf = async slot => { const s = slot[0].toUpperCase() + slot.slice(1); return {effect: await card(s, 'last effect'), stopped: await card(s, 'tool change stopped'),
     holding: await card(s, 'holding'), progress: await card(s, 'progress'), depth: await card(s, 'depth')}; };
   const still = async name => { if (!h.shot) return null; const row = await h.shot(name); report.stills.push(row); return row; };
+  // The removal of a step (`evidence`) is added after the session from the archived command effects (archivedRemoval).
   const step = async (name, fn) => {
     if (spec.only ? !spec.only.includes(name) : name === 'reset') return null;
     const t0 = await now(), row = {name, start: t0, ok: false};
@@ -82,14 +76,13 @@ async function opening(h, spec) {
     } finally {
       await releaseAll();
       row.end = await now(); row.seconds = (row.end - t0) / 1000;
-      row.evidence = await evidence(t0, row.end).catch(() => null);
       row.cards = {right: await cardsOf('right').catch(() => null), left: await cardsOf('left').catch(() => null)};
       row.pose = {right: await pose('right'), left: await pose('left')};
       if (spec.look?.[name]) await h.aim(spec.look[name]).catch(error => { row.look = String(error); });
       await delay(600);
       row.native = await native().catch(() => null);
       row.still = (await still('o-' + name).catch(() => null))?.field ?? null;
-      note('opening', name, row.ok ? 'ok' : 'FAILED', row.error ?? '', JSON.stringify(row.evidence ?? {}).slice(0, 300));
+      note('opening', name, row.ok ? 'ok' : 'FAILED', row.error ?? '');
     }
     return row;
   };

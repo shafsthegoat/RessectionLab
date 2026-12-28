@@ -102,3 +102,69 @@ test('the drawn form of every instrument agrees with the solid the engine collid
     }
   }
 });
+
+test('a side cutter with a closed flat end stays inside its cylinder at rest and under power',()=>{
+  const shape=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',`
+import json
+from types import SimpleNamespace
+from resectionlab.physics_world import _instrument_input
+from resectionlab.surgical_tools import OPERATIVE_TOOLS, operative_tool_parameters
+params = operative_tool_parameters('craniotome', {'jawOpeningMm':2.}, 3)
+engine = SimpleNamespace(_operative=True, parameters=lambda slot:params)
+print(json.dumps(_instrument_input(engine,'craniotome',OPERATIVE_TOOLS['craniotome'])['toolShape'],default=float))
+`],{cwd,encoding:'utf8',env:{...process.env,PYTHONPATH:cwd+'src',RESECTIONLAB_NATIVE_ROUTER_SHOE:'2'}}));
+  assert.equal(shape.flatTube.openBore,false);
+  const pieces=instrumentPieces(shape.parts,shape.profileId,shape.flatTube),solids=solidOf(shape,0);
+  const post=pieces.body.find(p=>p.part.form==='guard-post');
+  // The shoe and its supporting post stop on the entire capsule. Test the
+  // exposed surface of each alone so the flute cannot hide missing metal.
+  for(const form of ['guard-foot','guard-post']){
+    const part=pieces.body.find(p=>p.part.form===form),solid=solids.find(s=>s.form===form);
+    const gap=inside(pieceGeometry([part],0),[solid],false)[form];
+    assert(gap<.01,form+' is drawn '+gap+' mm inside its contact surface');
+  }
+  const marks=new Set();
+  const z=pieceGeometry([post],0).getAttribute('position');
+  for(let i=0;i<z.count;i+=3)if(post.ink[i*8]<80){
+    const mm=Math.round(-z.getZ(i));
+    assert(Math.abs(z.getZ(i)+mm)<.16);
+    marks.add(mm);
+  }
+  assert.deepEqual([...marks].sort((a,b)=>a-b),Array.from({length:13},(_,i)=>i+1));
+  for(const head of ['head','driven-head']){
+    const drawn=[...pieces.body,...pieces.handle,...pieces[head]],geometry=pieceGeometry(drawn,0);
+    const points=pieceGeometry(pieces[head],0).getAttribute('position');
+    assert(points.count>0);
+    for(let i=0;i<points.count;i++)assert(points.getZ(i)<=0&&points.getZ(i)>=shape.flatTube.start[2]);
+    assert(outside(geometry,solids)<=OUTSIDE_MM);
+    assert(Math.max(...Object.values(inside(geometry.clone(),solids,false)))<=INSIDE_MM);
+  }
+});
+
+test('the flat burr keeps the declared planar face at the ball nose under both motor states',()=>{
+  const shape=JSON.parse(execFileSync(cwd+'.venv/bin/python',['-c',`
+import json
+from types import SimpleNamespace
+from resectionlab.physics_world import _instrument_input
+from resectionlab.surgical_tools import OPERATIVE_TOOLS, operative_tool_parameters
+params = operative_tool_parameters('cranial_drill', {'jawOpeningMm':2.}, 3)
+engine = SimpleNamespace(_operative=True, parameters=lambda slot:params)
+print(json.dumps(_instrument_input(engine,'cranial_drill',OPERATIVE_TOOLS['cranial_drill'])['toolShape'],default=float))
+`],{cwd,encoding:'utf8',env:{...process.env,PYTHONPATH:cwd+'src',RESECTIONLAB_NATIVE_BURR_FACE:'2'}}));
+  const tube=shape.flatTube;
+  assert.equal(tube.openBore,false);
+  assert.equal(tube.end[2],2);
+  const pieces=instrumentPieces(shape.parts,shape.profileId,tube),solids=solidOf(shape,0);
+  for(const head of ['head','driven-head']){
+    const points=pieceGeometry(pieces[head],0).getAttribute('position');
+    let faceRadius=0;
+    for(let i=0;i<points.count;i++){
+      assert(points.getZ(i)<=tube.end[2]&&points.getZ(i)>=tube.start[2]);
+      if(points.getZ(i)===tube.end[2])faceRadius=Math.max(faceRadius,Math.hypot(points.getX(i),points.getY(i)));
+    }
+    assert(faceRadius>=tube.outerRadius-.01);
+    const geometry=pieceGeometry([...pieces.body,...pieces.handle,...pieces[head]],0);
+    assert(outside(geometry,solids)<=OUTSIDE_MM);
+    assert(Math.max(...Object.values(inside(geometry.clone(),solids,false)))<=INSIDE_MM);
+  }
+});

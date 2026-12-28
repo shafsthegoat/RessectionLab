@@ -958,6 +958,187 @@ def test_guard_enters_a_drilled_hole_from_air_on_the_intact_start(x, y, floor):
     assert end[0] > 1. and w.cutting.ledger()['removedByLabel'][4] > drilled
 
 
+def _long_router():
+    from types import SimpleNamespace
+    from resectionlab.surgical_tools import OPERATIVE_TOOLS, operative_tool_parameters
+
+    params = operative_tool_parameters('craniotome', dict(jawOpeningMm=2.), 3)
+    engine = SimpleNamespace(_operative=True, parameters=lambda slot: params)
+    return pw._instrument_input(engine, 'craniotome', OPERATIVE_TOOLS['craniotome'])
+
+
+def _backed_table(monkeypatch, tool_id, *, compliant=True, strength=7., contact=2, shoe=2):
+    """4 mm plate with no empty cells above its 1 mm bed. The edge at x=9.5 is open to air."""
+    from types import SimpleNamespace
+    from test_physics_grasp import device, goal
+    from test_physics_gravity import MATERIAL
+
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY', '3')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_UNLOAD', '2')
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROTARY_CONTACT', str(contact))
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_ROUTER_SHOE', str(shoe))
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_PEEL', '2')
+    bit = _long_router() if tool_id == 'craniotome' else device(tool_id)
+    assert bit.get('rotaryContactRevision', 1) == contact
+    labels = np.zeros((30, 22, 24), np.uint16)
+    labels[10:, :, 10:14] = 1
+    labels[:, :, 9] = 2
+    regions = [dict(id=1, material='bone', densityKgPerM3=1920., **cut.params('bone')),
+               dict(id=2, material='dura', densityKgPerM3=1050., **cut.params('dura', punctureStrengthMPa=strength))]
+    if compliant:
+        soft = dict(regions=pw.layer_regions(SimpleNamespace(scene=SimpleNamespace(regions=regions))))
+    else:
+        regions[1] = dict(id=2, material='support')
+        soft = None
+    w = native.World(native.Scene(labels, np.eye(4), regions, [bit], MATERIAL, soft, [0., 0., 0.]))
+    goal(w, 'exchange', instrument=tool_id)
+    return w, labels, bit
+
+
+def _shoe_above_table(monkeypatch, x=15., shoe=2):
+    from test_physics_grasp import goal
+    w, _, _ = _backed_table(monkeypatch, 'craniotome', shoe=shoe)
+    q = Rotation.from_matrix(np.diag([-1., 1., -1.])).as_quat()
+    goal(w, 'place', pose=cut.pose([x, 10.5, 16.], q))
+    cut.move(w, 'right', [x, 10.5, 12.], speed=5., q=q)
+    for _ in range(44):
+        w.tick()
+    return w
+
+
+def test_contact_keeps_the_winning_solid_for_this_tick_only(monkeypatch):
+    # The exact flute replaces the working capsule. The contact solids
+    # begin with shaft, guard post and foot, in that order.
+    w = _shoe_above_table(monkeypatch)
+    assert w.contact.tissue_solids('right') == (2, -1)
+    assert w.contact.tissue_solids('left') == (-1, -1)
+    snapshot, digest = w.snapshot(), w.digest()
+    w.restore(snapshot)
+    assert w.contact.tissue_solids('right') == (-1, -1)
+    assert w.digest() == digest
+    w.tick()
+    assert w.contact.tissue_solids('right') == (2, -1)
+
+
+@pytest.mark.parametrize('x,shoe', [(15., 2), (6., 2), (15., 1)])
+def test_router_reports_a_bone_contact_only_where_the_shoe_meets_it(monkeypatch, x, shoe):
+    from test_physics_grasp import goal
+
+    w = _shoe_above_table(monkeypatch, x, shoe)
+    result, = goal(w, 'apply')['outcomes']
+    assert result['removedSubSamples'] == 0
+    if x == 15. and shoe == 2:
+        assert result['effectReason'] == 'ROUTER_FOOT_ON_BONE'
+    else:
+        assert not result['effectReason'].startswith('ROUTER_')
+        if x == 6.:
+            assert result['effectReason'] == 'NO_CUTTER_FEED'
+
+
+def _face_bit(flat):
+    bit = tool(2., rotaryRevision=3)
+    if flat:
+        bit.update(burrFaceRevision=2, rotaryContactRevision=2, rotaryUnloadRevision=2)
+        shape = bit['toolShape']
+        part, = shape['parts']
+        part.update(a0=[0., 0., -2.], b0=[0., 0., 2.])
+        shape['flatTube'] = dict(start=part['a0'], end=part['b0'], outerRadius=2., innerRadius=.1, openBore=False)
+    return bit
+
+
+@pytest.mark.parametrize('flat,on', [(False, True), (True, False), (True, True)])
+def test_flat_burr_cuts_the_cylinder_and_pays_for_the_face(flat, on):
+    bit = _face_bit(flat)
+    w = start(specimen(bit, [(6., SYNTH)]), [0, 0, 2.], on=on)
+    rows = advance(w, (0., 0., -4.), 25)
+    occ = cut.occupancy(w, (20, 20, 12), [6, 6, 0], [14, 14, 12])
+    if not on:
+        assert occ.all()
+        return
+    # The last paid plane is 2.5 mm down. A ball nose still leaves a rim at this depth.
+    axis = (np.arange(32) - 15.5) / 8
+    disk = np.hypot(axis[:, None], axis[None, :]) < 2.
+    assert occ[:, :, 20:].all()
+    if flat:
+        np.testing.assert_array_equal(~occ[:, :, 19], disk)
+        assert rows[-1]['thrustN'] == pytest.approx(500. * 2. * 4. / 1000., rel=.03)
+        assert sum(r['handJ'] + r['spindleJ'] for r in rows) == pytest.approx(.25 * (~occ).sum() / 8**3)
+    else:
+        assert 0 < (~occ[:, :, 19]).sum() < disk.sum() / 4
+
+
+@pytest.mark.parametrize('contact,strength', [(1, 7.), (2, 7.), (2, 1.e-6)])
+def test_rotary_contact_loads_a_compliant_floor_before_puncture(monkeypatch, contact, strength):
+    from test_physics_grasp import goal
+
+    w, labels, _ = _backed_table(monkeypatch, 'cranial_drill', contact=contact, strength=strength)
+    goal(w, 'place', pose=cut.pose([16.5, 10.5, 16.], cut.DOWN))
+    goal(w, 'activate')
+    advance(w, (0., 0., -4.), 74)
+    assert w.cutting.ledger()['removedByLabel'][1] > 0
+    assert 2 not in w.cutting.ledger()['removedByLabel']
+    snapshot = w.snapshot()
+
+    def touch():
+        peak = 0.
+        for _ in range(4):
+            w.tick()
+            peak = max(peak, np.linalg.norm(w.contact.hand('right')['softForceN']))
+        return peak, w.digest()
+
+    load, digest = touch()
+    ledger = w.cutting.ledger()
+    causes = [v for cell, v in ledger['lacerated'].items() if labels.flat[cell] == 2]
+    if contact == 1:
+        assert any(v & 16 for v in causes)  # legacy swept-volume cut
+    else:
+        assert load > 0.
+        assert not any(v & 16 for v in causes)
+        if strength < 1.:
+            assert any(v & 4 for v in causes)  # exceeded the declared pressure
+        else:
+            assert 2 not in ledger['removedByLabel']
+    w.restore(snapshot)
+    assert touch() == (load, digest)
+
+
+@pytest.mark.parametrize('compliant,shoe,depth', [(True, 1, 1.), (True, 2, 0.), (True, 2, 1.), (False, 2, 1.)])
+def test_router_shoe_passes_above_a_yielding_floor_and_stops_at_rigid_backing(monkeypatch, compliant, shoe, depth):
+    from test_physics_grasp import goal
+
+    w, labels, bit = _backed_table(monkeypatch, 'craniotome', compliant=compliant, shoe=shoe)
+    assert bit.get('routerShoeRevision', 1) == shoe
+    # Approach from outside the edge, power off. The post trails the flute.
+    # The command may lean on the spring. The full depth is never prescribed
+    # to the actual tool. Check what reached the far side on the grid.
+    q = Rotation.from_matrix(np.diag([-1., 1., -1.])).as_quat()
+    goal(w, 'place', pose=cut.pose([6., 10.5, 16.], q))
+    z = 9.5 - depth
+    cut.move(w, 'right', [6., 10.5, z], speed=5., q=q)
+    for _ in range(78):
+        w.tick()
+    assert not w.cutting.ledger()['removedByLabel']
+    goal(w, 'activate')
+    load = 0.
+    for _ in range(270):
+        x = w.contact.hand('right')['position'][0]
+        cut.move(w, 'right', [min(x + 1.25, 20.), 10.5, z], speed=5., q=q)
+        w.tick()
+        load = max(load, np.linalg.norm(w.contact.hand('right')['softForceN']))
+    hand = w.contact.hand('right')
+    assert 2 not in w.cutting.ledger()['removedByLabel']
+    # Both central quarter-mm columns must be clear through all four layers.
+    left = cut.occupancy(w, labels.shape, [10, 10, 10], [17, 12, 14])[:, 3:5, :]
+    if compliant and shoe == 2 and depth:
+        assert load > 0. and hand['position'][0] > 18.
+        assert not left.any()
+    else:
+        # A rigid bed blocks the shoe. On a yielding bed the old guard or
+        # insufficient spring load leaves a bridge at the inner table.
+        assert hand['stiff'] and hand['position'][0] < (11. if compliant else 9.5)
+        assert left.any()
+
+
 @pytest.mark.parametrize('revision', [2, 3])
 def test_a_powered_guard_can_overload_without_puncturing(revision):
     # Keep the flute well above the block. Only the blunt foot loads the soft surface.
@@ -1006,7 +1187,7 @@ def test_router_foot_pushes_a_free_fleck_but_stops_at_a_backed_one(volume):
             assert piece['position'][0] < 7.
 
 
-def _open_tray_plate(monkeypatch, rotary, cups):
+def _open_tray_plate(monkeypatch, rotary, cups, *, guarded=False):
     """RAS mm, no start edits. A 4 mm table over a rigid bed with 2 mm of free space for the guard.
     Two shallow drill seats leave a ridge the cups can straddle. Four separate through holes take the router."""
     from test_physics_grasp import device
@@ -1018,7 +1199,11 @@ def _open_tray_plate(monkeypatch, rotary, cups):
     tools = [device(name) for name in ('cranial_drill', 'craniotome', 'bone_flap_holder')]
     assert [t['rotaryRevision'] for t in tools[:2]] == [rotary, rotary]
     assert tools[2]['cupSeatRevision'] == cups
-    tools[1]['toolShape'] = pw.tool_shape_input(PROFILE_INDEX['craniotome_router'])
+    if guarded:
+        tools[1] = _long_router()
+        assert tools[1]['routerShoeRevision'] == tools[0]['rotaryContactRevision'] == tools[2]['cupReleaseRevision'] == 2
+    else:
+        tools[1]['toolShape'] = pw.tool_shape_input(PROFILE_INDEX['craniotome_router'])
     labels = np.zeros((104, 64, 22), np.uint16)
     labels[:, :, 7:11] = 1
     labels[:, :, 3:5] = 2
@@ -1142,9 +1327,13 @@ def test_tray_opens_and_moves_a_plate(monkeypatch, rotary, cups):
     np.testing.assert_allclose(parked['position'], [75., 30., 12.5], atol=.2)
 
 
-def test_reopen_and_retry_at_the_crest_without_restoring_the_plate(monkeypatch):
+@pytest.mark.parametrize('guarded', [False, True])
+def test_reopen_and_retry_at_the_crest_without_restoring_the_plate(monkeypatch, guarded):
     """A continuous retry. No body pose, offset or stored state is used to aim the instrument."""
-    w, flap, _, tick, goal, select, move = _open_tray_plate(monkeypatch, 3, 3)
+    if guarded:
+        for name in ('CUP_RELEASE', 'ROTARY_CONTACT', 'ROUTER_SHOE'):
+            monkeypatch.setenv('RESECTIONLAB_NATIVE_' + name, '2')
+    w, flap, _, tick, goal, select, move = _open_tray_plate(monkeypatch, 3, 3, guarded=guarded)
     # Fixed aim between the visible seats, rounded to a half millimetre on this fixture.
     xy = (30.5, 30.)
     select('bone_flap_holder', xy, jawOpeningMm=6.)
@@ -1175,9 +1364,20 @@ def test_reopen_and_retry_at_the_crest_without_restoring_the_plate(monkeypatch):
     move('lift', xy, 20.)
     assert w.grasp.hand('right')['body'] == flap['body']
     assert w.rigid.state(flap['body'])['position'][2] > before + 11.
+    if guarded:
+        move('carry', (75., 30.), 20.)
+        move('lower', (75., 30.), 14.)
+        goal('release')
+        move('withdraw', (75., 30.), 20.)
+        for _ in range(8):
+            tick('settle')
+        parked = w.rigid.state(flap['body'])
+        assert not w.grasp.hand('right')['holding'] and parked['asleep']
+        assert parked['position'][0] > 70. and abs(parked['position'][2] - 12.5) < .2
 
 
-def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch):
+@pytest.mark.parametrize('release', [1, 2])
+def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch, release):
     """Two parallel faces 2 mm apart. The reported aperture is tip centre distance (two 0.54 mm radii)."""
     from test_physics_grasp import device
     from test_physics_gravity import MATERIAL
@@ -1185,10 +1385,12 @@ def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch)
     labels = np.zeros((20, 20, 16), np.uint16)
     labels[9:11, 7:12, 8:10] = 1
     regions = [dict(id=1, material='bone', densityKgPerM3=1920., **cut.params('bone'))]
-    for revision, offset in [(1, 0.), (2, .5), (2, 0.)]:
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_RELEASE', str(release))
+    for revision, offset in [(1, 0.), (2, .5), (2, 0.), (3, 0.)]:
         monkeypatch.setenv('RESECTIONLAB_NATIVE_CUP_SEAT', str(revision))
         holder = device('bone_flap_holder')
         assert holder.get('cupSeatRevision', 1) == revision
+        assert holder.get('cupReleaseRevision', 1) == release
         scene = native.Scene(labels, np.eye(4), regions, [holder], MATERIAL, None, [0., 0., 0.])
         hands = cut.hands(right=(holder['id'], [9.5+offset, 9., 8.5]), parameters={'jawOpeningMm': 6.})
         w = native.World(scene, hands)
@@ -1213,6 +1415,17 @@ def test_opposed_cups_seat_on_the_piece_and_do_not_close_through_it(monkeypatch)
         assert w.digest() == digest
         assert w.grasp.hand('right')['body'] == 7
         assert w.hands()[1]['jawOpeningMm'] == pytest.approx(3.08)
+        w.set_goal(dict(kind='release', slot='right'))
+        w.tick()
+        assert not w.grasp.hand('right')['holding']
+        assert w.hands()[1]['jawOpeningMm'] == pytest.approx(3.08 if release == 2 else 2.)
+        w.tick()
+        if release == 2:
+            assert w.rigid.contacts()['deepestMm'] < 1e-6
+        w.restore(saved)
+        w.set_goal(dict(kind='release', slot='right', parameters={'jawOpeningMm': 4.}))
+        w.tick()
+        assert w.hands()[1]['jawOpeningMm'] == 4.
 
 
 def _plate_with_free_edge(monkeypatch, revision):
@@ -1277,6 +1490,28 @@ def test_lower_cup_can_raise_an_exposed_edge_into_the_other_cup(monkeypatch, rev
     _to_edge(w, 'right', [14.1, 19.5, z+8.], q)
     assert w.grasp.hand('right')['body'] == 7
     assert w.rigid.state(7)['position'][2] > 18.5
+
+
+@pytest.mark.parametrize('tilt', [-10., 0., 10.])
+def test_cups_straddle_an_exposed_edge_at_an_inclined_approach(monkeypatch, tilt):
+    """Centred on the visible mid-plane of a 4 mm lip. A tilted grip must still bear on both faces."""
+    from test_physics_grasp import goal
+
+    w = _plate_with_free_edge(monkeypatch, 3)
+    turn = Rotation.from_euler('y', tilt, degrees=True)
+    q = (turn * Rotation.from_matrix([[0, 0, 1], [0, -1, 0], [1, 0, 0]])).as_quat()
+    p = np.array([14.1, 19.5, 11.5])
+    goal(w, 'exchange', instrument='bone_flap_holder')
+    goal(w, 'place', pose=cut.pose(p - [6., 0., 0.], q), parameters={'jawOpeningMm': 12.})
+    _to_edge(w, 'right', p, q)
+    goal(w, 'grasp', pose=cut.pose(p + turn.apply([4., 0., 0.]), q),
+         speedMmPerSecond=2., parameters={'jawOpeningMm': 0.})
+    assert w.grasp.hand('right')['body'] == 7
+    # Centre distance between the cups along the tilted closing direction.
+    assert w.hands()[1]['jawOpeningMm'] == pytest.approx((4. + 2*.54) / math.cos(math.radians(tilt)), abs=.04)
+    _to_edge(w, 'right', p + [0., 0., 10.], q)
+    assert w.grasp.hand('right')['body'] == 7
+    assert w.rigid.state(7)['position'][2] > 19.5
 
 
 def test_dissector_levers_plate_up_from_below_without_a_grasp(monkeypatch):
@@ -1399,3 +1634,64 @@ def test_an_archive_without_an_attach_section_replays_support_revision_1_with_it
     old_body, new_body = old.snapshot()[a[3]:a[4]], new.snapshot()[b[3]:b[4]]
     # v4 = the v2 body, then the support revision (u32) and the bond section (u32 next id, u64 count 0).
     assert new_body[:len(old_body)] == old_body and len(new_body) == len(old_body) + 4 + 12
+
+
+def test_flat_burr_requires_a_matching_closed_cylinder():
+    bit = tool(2., rotaryRevision=3, rotaryContactRevision=2, burrFaceRevision=2)
+    with pytest.raises((ValueError, RuntimeError), match='burrFaceRevision'):
+        start(specimen(bit, [(6., SYNTH)]), [0., 0., 2.])
+
+
+@pytest.mark.parametrize('face', [1, 2])
+def test_flat_burr_records_the_shape_without_driving_ultrasound(monkeypatch, face):
+    from test_physics_grasp import device
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BURR_FACE', str(face))
+    drill = device('cranial_drill')
+    assert drill.get('burrFaceRevision', 1) == face
+    assert ('flatTube' in drill['toolShape']) == (face == 2)
+    assert 'ultrasonicBaseRateMm3PerSecond' not in drill
+    assert 'burrFaceRevision' not in device('craniotome')
+
+
+@pytest.mark.parametrize('face,tilt', [(1, 0), (2, 0), (2, 20)])
+def test_flat_burr_exposes_the_floor_but_can_leave_a_shelf_at_an_angle(monkeypatch, face, tilt):
+    from test_physics_grasp import goal
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BURR_FACE', str(face))
+    w, labels, _ = _backed_table(monkeypatch, 'cranial_drill')
+    q = Rotation.from_euler('y', tilt, degrees=True) * Rotation.from_quat(cut.DOWN)
+    axis = q.apply([0., 0., 1.])
+    p = np.array([17.5, 10.5, 9.5]) - axis * (2 + 6.8 / abs(axis[2]))
+    goal(w, 'place', pose=cut.pose(p, q.as_quat()))
+    goal(w, 'activate')
+    cut.steer(w, 'right', axis * 4.)
+    for _ in range(160):
+        w.tick()
+        if np.linalg.norm(w.contact.hand('right')['softForceN']) > .001:
+            break
+    else:
+        pytest.fail('no reaction at the membrane')
+    assert 2 not in w.grid.removed_by_label()
+    bone = cut.occupancy(w, labels.shape, [12, 5, 10], [23, 16, 14])
+    through = (~bone.any(axis=2)).sum() / 16.
+    if face == 2 and tilt == 0:
+        assert through >= 12.
+    else:
+        assert 0. < through < 6.
+    # No clutch. Continued feed can damage the same membrane.
+    for _ in range(10):
+        w.tick()
+    assert w.grid.removed_by_label()[2] > 0
+
+
+def test_flat_burr_front_measures_depth_from_the_paid_plane():
+    bit = _face_bit(True)
+    w = start(specimen(bit, [(6., SYNTH)]), [0., 0., 2.])
+    rows = advance(w, (0., 0., -4.), 25)
+    # The two cell centres nearest the axis straddle the paid plane at 2.5 mm.
+    cells = np.ravel_multi_index(([10, 10], [10, 10], [4, 5]), (20, 20, 12))
+    _, raw = w.grid.wall_rows(cells)
+    q = w.grid.uncut_quantum
+    front = raw[:, 19:].copy().view(np.int8).reshape(2, 16, 4) * q
+    depth = 2. + (np.arange(8).reshape(2, 1, 4) + .5) / 8
+    expected = np.clip(depth - (2. - rows[-1]['z']), -127*q, 127*q)
+    assert np.abs(front - expected).max() <= q

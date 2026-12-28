@@ -204,9 +204,11 @@ def _instrument_input(engine, name, tool):
                                      openBore=flat.open_bore(engine))
         entry['toolShape'] = shape
         cups = os.environ.get('RESECTIONLAB_NATIVE_CUP_SEAT')
-        if (cups in ('2', '3') and
-                sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2):
-            entry['cupSeatRevision'] = int(cups)
+        if sum(p['form'] == 'gripping-cup' for p in shape['parts']) == 2:
+            if cups in ('2', '3'):
+                entry['cupSeatRevision'] = int(cups)
+            if os.environ.get('RESECTIONLAB_NATIVE_CUP_RELEASE') == '2':
+                entry['cupReleaseRevision'] = 2
         # ASSUMED existing grasp defaults for the whole patch. No measured
         # jaw stiffness or clinical force limit is implied by this choice.
         if os.environ.get('RESECTIONLAB_NATIVE_APERTURE') == '2' and shape['maxAperture'] > 0:
@@ -224,10 +226,37 @@ def _instrument_input(engine, name, tool):
                     entry['rotaryRevision'] = 3
                 if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_UNLOAD') == '2':
                     entry['rotaryUnloadRevision'] = 2
+                if os.environ.get('RESECTIONLAB_NATIVE_ROTARY_CONTACT') == '2':
+                    entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2)
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
         if revision_of('BONE_SURFACE') == 2:
             entry['boneSurfaceRevision'] = 2
+        if os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE') == '2':
+            burr = next((p for p in shape['parts'] if p['form'] == 'fluted-burr'), None)
+            if burr:
+                # The same diameter and axial extent as the ball. Use the existing
+                # closed cylinder for the working envelope, with no lumen or clutch.
+                r = burr['radius']
+                burr.update(a0=(0., 0., -r), b0=(0., 0., r))
+                shape['flatTube'] = dict(start=burr['a0'], end=burr['b0'], outerRadius=r,
+                                         innerRadius=.1, openBore=False)
+                entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2, burrFaceRevision=2)
+        if os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
+            flute = next((p for p in shape['parts'] if p['form'] == 'side-cutter'), None)
+            if flute:
+                # Assumed dimensions in mm. The closed cylinder replaces only the working
+                # capsule for contact. The blunt shoe is tangent to its distal face and
+                # its nose is flush with the leading edge. The post trails along +X.
+                entry.update(rotaryRevision=3, rotaryUnloadRevision=2, routerShoeRevision=2)
+                shape['flatTube'] = dict(start=flute['a0'], end=flute['b0'], outerRadius=flute['radius'],
+                                         innerRadius=.1, openBore=False)
+                r, x = .27, 1.15
+                for part in shape['parts']:
+                    if part['form'] == 'guard-post':
+                        part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
+                    elif part['form'] == 'guard-foot':
+                        part.update(a0=(x, 0., r), b0=(r - flute['radius'], 0., r), radius=r)
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
             if revision_of('BLADE') == 2 and any(part['form'] in BLADE_FORMS for part in shape['parts']):
