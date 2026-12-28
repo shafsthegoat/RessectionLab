@@ -506,6 +506,13 @@ and no purchase by vertical pressure on a flat top. The drive speed bound uses t
 steering speed as an assumption. The tip model, clamp load and contact tolerance need independent
 validation. A blocked purchase can still move the piece without capturing it.
 
+**Cup release (opt-in).** With `RESECTIONLAB_NATIVE_CUP_RELEASE=2`, tools with two gripping cups
+record `cupReleaseRevision=2`. Releasing a rigid grip with G removes the clamp and leaves at least
+the seated aperture. Previously the implicit release could close a wide grip to the tool's 2 mm
+default, starting the next collision sweep inside the piece. Explicit opening commands still set
+their own target. Scenes without this declaration retain the previous release. The `opposed_cups`
+test checks both defaults and an explicit opening after restoring the loaded grip.
+
 The `lower_cup` and `dissector_levers` tests in [test_physics_bone.py](../../tests/test_physics_bone.py)
 use an exposed edge on a 4 mm plate. The dissector raises one side through contact below the lip.
 For pickup, approach horizontally with one cup under the plate and one above it. The lower cup can
