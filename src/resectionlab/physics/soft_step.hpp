@@ -537,6 +537,7 @@
                 if (auditResidual) values.stats=&rep.factor;
                 values.serialCoarseProducts = serialCoarseProducts;
                 values.scalarKernels = scalarKernels;
+                values.serialRanks = serialRanks;
                 values.separatePasses = separatePasses;
                 values.powerBounds = powerBounds;
                 values.singleGramSchmidt = singleGramSchmidt;

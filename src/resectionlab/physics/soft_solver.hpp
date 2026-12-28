@@ -98,6 +98,7 @@ struct Values {
     bool serialCoarseProducts = false;  // S5 sparse product scheduling
     bool separatePasses = false;  // separate smoother and reduction passes, original warm start
     bool scalarKernels = false;   // differential path for sparse products, component reductions and coarse solves
+    bool serialRanks = false;     // ordered serial fine and coarse constraint assembly
     bool singleGramSchmidt = false;   // reference: the warm start's former single Gram-Schmidt pass
     FactorSchedule* schedule = nullptr;
     FactorStats* stats = nullptr;

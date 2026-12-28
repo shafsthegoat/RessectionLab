@@ -43,6 +43,13 @@ and GPU fence contracts intact.
 Compare to the original kernels by setting
 `RESECTIONLAB_REFERENCE_PATHS` to
 `soft-scalar-kernels,soft-search-single-piece,pool-per-task-completion,pool-yield,contact-copy-samples,cutting-per-row-puncture,cutting-scan-heat,fluid-damage-lookup`.
+To isolate dense constraint assembly, use `soft-serial-ranks` alone.
+At 96 or more ranks with multiple workers, each fine block row and
+each coarse matrix has a single writer, with terms in original order.
+Free directional ranks share one projection across the three axes.
+The serial path also restores the original per-axis projection.
+Run `pytest tests/test_physics_soft.py -k dense_contact_rank` for
+snapshot, displacement and solver comparisons across a slit.
 The Python controls are `episode-copy-fields,episode-retain-mail`.
 Use `scripts/native_tick_trace.py RECORDING --replay --workers 4 --out REPORT.json`
 on each of the six S11 inputs, and `--native` on the prepared package

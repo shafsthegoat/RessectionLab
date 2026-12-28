@@ -623,6 +623,39 @@ def _threaded_run(workers, permute):
     return world.digest(), soft.nodes('brain')['u'], reports
 
 
+def test_dense_contact_rank_assembly_preserves_each_tick(monkeypatch):
+    """Overlapping rows on shared fine nodes and coarse pieces, before and after a slit."""
+    def run(reference, workers, permute):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', reference)
+        size = (8, 8, 8)
+        world, soft = coupon(size, nu=.495, cells_per_element=1)
+        soft.set_parameters({'workers': workers, 'permuteTasks': permute})
+        declare_all(soft, size)
+        centre, half = face_box(size, 2, 0)
+        soft.set_dirichlet('brain', 1, centre, half, (0., 0., 0.))
+        points = np.array([(x / 2, y / 2, 8.) for x in range(1, 16) for y in range(1, 16)])
+        normals = np.array([(.6, 0., -.8), (0., -.6, -.8), (0., 0., -1.)] * 75)
+        soft.set_contacts('brain', points, normals, np.full(len(points), -.05), np.full(len(points), .001))
+        result = []
+        for step in range(5):
+            soft.set_hold('brain', 2, (5., 5., 8.), (5., 5. + .02 * step, 8.), .01)
+            if step == 2:
+                _slab(world, 2.5, half_y=2., centre_y=4.)
+            world.tick()
+            report = soft.report('brain')
+            if step == 0:
+                assert report['activeContacts'] >= 96 and report['levels'] >= 2
+            if step == 2:
+                assert report['splitElements'] > 0
+            result.append((world.digest(), world.snapshot(), soft.nodes('brain')['u'].tobytes(),
+                           report['roundIterations'], report['residual'], report['activeContacts']))
+        return result
+
+    expected = run('soft-serial-ranks', 4, False)
+    for workers, permute in ((1, False), (2, False), (4, True)):
+        assert run('', workers, permute) == expected
+
+
 def test_worker_count_and_task_order_do_not_change_the_bytes(monkeypatch):
     monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', '')
     digest, u, reports = _threaded_run(4, False)
