@@ -22,3 +22,26 @@ test('a wall that faces nothing is wide open, and lengths follow the grid spacin
   const facing = facingVertices(positions, normals, .5);
   assert.ok(Math.abs(gapsOf(positions, facing, new Float32Array(8), .5)[0] - .2) < 1e-6);
 });
+
+test('each point of a winding cut faces the nearest point across it that lies within the cone of its normal', () => {
+  const p = [], n = [];
+  for (const side of [-1, 1]) for (let i = 0; i < 60; i++) for (let k = 0; k < 8; k++) {
+    // The cut opens from .1 mm to 5 mm, so its last part faces nothing within reach.
+    const x = i / 5, y = Math.sin(x) + side * (.05 + .0004 * i * i * i / 35), slope = Math.cos(x), l = Math.hypot(slope, 1);
+    p.push(x, y, k / 4 + .01 * ((i * 7 + k * 3) % 5)); n.push(side * slope / l, -side / l, 0);
+  }
+  const facing = facingVertices(Float32Array.from(p), Float32Array.from(n)), at = v => [0, 1, 2].map(a => Math.fround(p[3 * v + a]));
+  let faced = 0, wide = 0;
+  for (let v = 0; v < p.length / 3; v++) {
+    let best = 3;
+    for (let w = 0; w < p.length / 3; w++) {
+      const d = at(w).map((x, a) => x - at(v)[a]), length = Math.hypot(...d);
+      const along = d.reduce((s, x, a) => s + x * n[3 * v + a], 0), across = [0, 1, 2].reduce((s, a) => s + n[3 * w + a] * n[3 * v + a], 0);
+      if (length > 0 && along >= .7 * length && across <= -.3) best = Math.min(best, length);
+    }
+    // The search goes out along the normal a cell at a time, so it covers the whole cone up to 1.4 mm.
+    if (best < 1.4) { faced++; assert.ok(facing[v] >= 0 && Math.abs(Math.hypot(...at(facing[v]).map((x, a) => x - at(v)[a])) - best) < 1e-6, `${v}`); }
+    else if (best === 3) { wide++; assert.equal(facing[v], -1); }
+  }
+  assert.ok(faced > 300 && wide > 50, `${faced} ${wide}`);
+});
