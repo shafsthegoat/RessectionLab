@@ -2772,7 +2772,7 @@ export class VolumeRenderer {
       for(const [name,mesh] of this.surfaces??[])this.exposure.bindNativeSkinDomain(mesh,name,this.volume.compartments.find(l=>l.name===name)?.displayKind);
       this.exposure.appearance(this.volume,this.workspaceSettings,name=>this.surfaceVisible(name));
       if(this.panes?.anatomy)this.panes.anatomy.dataset.exposureGeometry=JSON.stringify({
-        ...(incomingView.operativeExposureV1!.boneRest?{boneRest:incomingView.operativeExposureV1!.boneRest}:{}),
+        ...(!incomingView.nativeWorldV1&&incomingView.operativeExposureV1!.boneRest?{boneRest:incomingView.operativeExposureV1!.boneRest}:{}),
         ...(this.exposure.exteriorEvidence?{exteriorSkin:this.exposure.exteriorEvidence}:{}),
         surfaces:this.exposure.picks.map(m=>({name:m.name,vertices:m.geometry.attributes.position.count})),
         objects:incomingView.operativeExposureV1!.objects.filter(o=>o.status!=='retrieved').map(o=>o.id),
