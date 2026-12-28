@@ -62,7 +62,7 @@ def sphere(R):
 
 
 def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, shape_labels=None, alpha=None, contact_revision=1,
-             regions=None, fluid=None):
+             regions=None, fluid=None, drawn=False):
     """Label 1 (soft, region 'brain') fills a block of ``size`` cells; RAS = (voxel + .5 - margin) * spacing, so the
     block spans [0, size * spacing] mm. ``shape_labels(labels, margin)`` may rewrite the labels (label 2 is bone)."""
     shape = tuple(int(n) + 2 * margin for n in size)
@@ -85,6 +85,8 @@ def scene_of(size, *, spacing=1., cpe=2, young=E, prony=(), tools=(), margin=2, 
         soft['contactRevision'] = contact_revision
     if alpha is not None:
         soft['regions'][0].update(materialLaw='ogden-1', ogdenAlpha=[alpha])
+    if drawn:
+        soft['regions'][0]['drawnElements'] = True
     return native.Scene(labels, affine, regions, list(tools), material, soft, fluid=fluid)
 
 
@@ -1187,6 +1189,39 @@ def test_region_deadline_is_state_even_with_a_cut_and_a_delayed_worker(monkeypat
         for k in range(int(z / 2) + 1, 15):
             assert all((i * 14 + j) * 16 + k in active for i in (6, 7) for j in (6, 7))
     assert 0 < decision < due < tick
+
+
+def test_who_reads_every_change_has_what_a_new_reader_gets_when_solved_tissue_comes_and_goes():
+    # A tool sinks in and goes on sideways: tissue ahead is taken in, tissue behind is let go.
+    scene = scene_of((48, 24, 20), tools=[dict(id='probe', toolShape=sphere(1.))], drawn=True)
+    w = native.World(scene, hands(right=('probe', (12., 12., 20.25))))
+    w.contact.set_parameters({'regionHalfMm': (6.,) * 3, 'recentreMm': 1.5})
+    names, held, installs, left = ('softNodesV1', 'softPiecesV1', 'deformation'), {}, 0, 0
+
+    def take(full):
+        nonlocal left
+        publication = native.Publication()
+        w.publish(publication, w.ticks, full)
+        out = {name: {} for name in names} if full else {name: dict(held.get(name, {})) for name in names}
+        for d in publication.take():
+            if d['name'] not in names:
+                continue
+            if d['full']:
+                out[d['name']] = {}
+            for key in d['deleted'].tolist():
+                del out[d['name']][key]
+                left += 1
+            out[d['name']].update(zip(d['keys'].tolist(), (row.tobytes() for row in np.asarray(d['rows']).reshape(len(d['keys']), d['width']))))
+        return out
+
+    for step in range(240):
+        if step in (0, 24, 110):
+            move(w, 'right', {0: (12., 12., 18.75), 24: (34., 12., 18.75), 110: (34., 12., 40.)}[step], speed=15.)
+        w.tick()
+        installs += w.soft.report('brain')['installed']
+        held = take(step == 0)
+        assert held == take(True), step
+    assert installs > 2 and left > 100
 
 
 @pytest.mark.parametrize('contact_revision', [1, 4])

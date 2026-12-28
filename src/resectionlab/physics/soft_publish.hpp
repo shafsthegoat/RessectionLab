@@ -126,8 +126,11 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
         if (!R.in->drawnElements) continue;
         const auto above = static_cast<std::int64_t>(r) << 24;
         std::vector<std::pair<std::int64_t, std::size_t>> order;
-        for (std::size_t n = 0; n < R.nodeSlot.size(); ++n)
-            if (R.u[3 * n] != 0. || R.u[3 * n + 1] != 0. || R.u[3 * n + 2] != 0.) order.emplace_back(above | R.nodeSlot[n], n);
+        // A restored world has no slots before its next tick, which numbers its nodes in order; one that was reset may still hold older ones.
+        const bool numbered = R.nodeSlot.size() == R.nodeLattice.size();
+        const auto slot = [&](std::size_t n) { return above | (numbered ? static_cast<std::int64_t>(R.nodeSlot[n]) : static_cast<std::int64_t>(n)); };
+        for (std::size_t n = 0; n < R.nodeLattice.size(); ++n)
+            if (R.u[3 * n] != 0. || R.u[3 * n + 1] != 0. || R.u[3 * n + 2] != 0.) order.emplace_back(slot(n), n);
         std::sort(order.begin(), order.end());
         for (const auto& [key, n] : order) {
             std::array<std::uint32_t, 3> row{};
@@ -145,7 +148,7 @@ void Soft::publish(World&, Publication& out, std::uint64_t revision, bool full) 
             const auto& piece = R.pieces[p];
             const auto e = Impl::eijk(R, piece.gid);
             std::array<std::uint32_t, 25> row{static_cast<std::uint32_t>(e[0] | e[1] << 10 | e[2] << 20)};
-            for (std::size_t c = 0; c < 8; ++c) row[1 + c] = static_cast<std::uint32_t>(above | R.nodeSlot[static_cast<std::size_t>(piece.nodes[c])]);
+            for (std::size_t c = 0; c < 8; ++c) row[1 + c] = static_cast<std::uint32_t>(slot(static_cast<std::size_t>(piece.nodes[c])));
             std::memcpy(&row[9], piece.bits.data(), 64);
             pieces.add(key, row);
         }

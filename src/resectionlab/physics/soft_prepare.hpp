@@ -187,6 +187,10 @@
         T.pubPialRows = std::move(R.pubPialRows);
         T.pubDefKeys = std::move(R.pubDefKeys);
         T.pubDefRows = std::move(R.pubDefRows);
+        T.pubNodeKeys = std::move(R.pubNodeKeys);
+        T.pubNodeRows = std::move(R.pubNodeRows);
+        T.pubPieceKeys = std::move(R.pubPieceKeys);
+        T.pubPieceRows = std::move(R.pubPieceRows);
         T.report = std::move(R.report);
     }
 

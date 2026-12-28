@@ -806,6 +806,15 @@ def test_a_region_that_declares_it_publishes_its_pieces_and_nodes_and_both_lips_
         drawn, engine = _drawn(held, 0, points), soft.displacement_at('brain', points - 3.5)
         assert np.allclose(drawn, engine, rtol=0, atol=1e-6)
         assert (drawn[6:, 0] - drawn[:6, 0]).min() > .02, 'the lips stand apart as far as the world has them'
+        # A saved world is drawn before its first tick, by a new world and by one that holds nodes already.
+        saved, fresh = world.snapshot(), native.World(native.Scene(labels, affine, [{'id': 1, 'material': 'soft_tissue'}], [], material,
+                                                                   {'regions': [{**region, 'drawnElements': True}]}))
+        for reader in (fresh, world):
+            reader.restore(saved)
+            pub = native.Publication()
+            reader.publish(pub, 9, True)
+            assert np.allclose(_drawn({d['name']: d for d in pub.take()}, 0, points), engine, rtol=0, atol=1e-6)
+            assert reader.digest() == digests[1]
     assert digests[0] == digests[1], 'what is published for the drawing is not state'
 
 
