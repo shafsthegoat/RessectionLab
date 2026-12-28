@@ -386,10 +386,16 @@ def verify(args):
     }
     with args.film.open("rb") as stream_in:
         output["sha256"] = hashlib.file_digest(stream_in, "sha256").hexdigest()
-    output["clock"] = TakeClock(args.film, args.live, args.anchors).check(pts if usable_pts else [], duration, failures)
+    clock = TakeClock(args.film, args.live, args.anchors)
+    output["clock"] = clock.check(pts if usable_pts else [], duration, failures)
+    # A film made again at a steady rate shows a gap of its source as repeated pictures, and a field at rest looks the same.
+    # Only the recorder's own time of each frame tells them apart.
+    if not clock.capture_epochs and not args.file_only:
+        failures.append("no capture time of each frame from the recorder (live.json, captureTimes.epochMs): "
+                        "a film made again at a steady rate would hide its gaps")
     output["sessionGaps"] = session_gaps(output["clock"], pts, first, gaps)
     output["failures"] = failures
-    output["status"] = "FAIL" if failures else "PASS"
+    output["status"] = "FAIL" if failures else "FILE ONLY, no acceptance check" if args.file_only else "PASS"
     receipt = json.dumps(output, indent=2, allow_nan=False) + "\n"
     if args.json_out:
         args.json_out.write_text(receipt)
@@ -982,6 +988,8 @@ def main(argv=None):
     check.add_argument("film", type=Path)
     check.add_argument("--json", dest="json_out", type=Path, help="write JSON here instead of stdout")
     check.add_argument("--table", type=Path, help="also write the stderr summary as Markdown")
+    check.add_argument("--file-only", action="store_true",
+                       help="check an excerpt or a film without the recorder's receipt; the result is never PASS")
     check.set_defaults(run=verify)
     sheet = sub.add_parser("sheets", help="make full-window and operative-field contact sheets")
     sheet.add_argument("film", type=Path)

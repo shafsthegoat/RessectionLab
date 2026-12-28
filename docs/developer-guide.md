@@ -168,7 +168,10 @@ hashes and a separate near-duplicate threshold. The nominal container frame rate
 is advisory. Any gap over 250 ms, decode errors and disagreement with recorded
 wall time beyond the stated tolerance fail verification, wherever
 in the film they are. When per-frame capture times place the app session in the film,
-the report also states its interval and lists the gaps before, in and after it. When
+the report also states its interval and lists the gaps before, in and after it. An acceptance film needs the recorder's own time of each frame (`captureTimes.epochMs` in
+`live.json`): without it `verify` fails, because a film made again at a steady rate shows
+the gaps of its source only as repeated pictures, as a field at rest does. `--file-only`
+checks an excerpt or an older film without it and never says PASS. When
 per-frame capture epochs are unavailable, a wall duration comparison cannot establish
 local 1× timing. Supply `--anchors` with an `anchors` array of measured `filmS` and `epochS`
 pairs, or match a film HUD reading `appS` against the session trace. The first
