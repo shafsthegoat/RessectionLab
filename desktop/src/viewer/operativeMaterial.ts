@@ -40,7 +40,9 @@ export function operativeSurfaceStyle(kind:string|undefined,settings:ViewerWorks
     case 'vessel':case 'vessels':return {color:'#ac6579',roughness:.67};
     case 'artery':case 'vein':case 'sinus':return {color:kind==='artery'||!unassisted()?operativeColors[kind]:UNASSISTED_VEIN,roughness:.46};
     case 'bone':case 'skull':return {color:operativeColors.bone,roughness:.86};
-    case 'membrane':case 'dura':return {color:operativeColors.dura,roughness:.4};
+    case 'membrane':return {color:operativeColors.dura,roughness:.4};
+    // Illustrative, uncalibrated wet collagen under the same lamp as the dry cut edge.
+    case 'dura':return {color:'#c7d1d5',roughness:.30};
     case 'csf':case 'ventricles':return {color:operativeColors[kind],roughness:.44};
     default:return null;
   }

@@ -93,12 +93,14 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
           // let the face looking away from the lamp darken more quickly.
           float opticalDepth = depthRatio*(1.60-1.05*wallLight);
           float fill = mix(.37,.055,depthRatio)*(.40+.60*wallLight);
-          outgoingLight = outgoingLight*exp(-opticalDepth)+diffuseColor.rgb*fill;
+          // Contact shadow at the registered inner rim. Its width is illustrative.
+          float rim = smoothstep(0.,.20,vCutTotal-vCutDepth);
+          outgoingLight = (outgoingLight*exp(-opticalDepth)+diffuseColor.rgb*fill)*mix(.52,1.,rim);
         }
         #include <opaque_fragment>`);
     }
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 5 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/wall-light-v2' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 5 : 2) + '-' + kind + (light === 'closed' ? '' : '/' + light) + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/wall-light-v3' : '');
   material.needsUpdate = true;
 }
 
@@ -120,11 +122,11 @@ export function duraSheetFinish(material: THREE.MeshStandardMaterial) {
       {
         // Collagen bundles run in sheets: a fine directional grain, and faint meningeal tone.
         float grain=cutNoise(vDuraRest*vec3(5.5,1.4,5.5))-.5,broad=cutNoise(vDuraRest*.45)-.5;
-        diffuseColor.rgb*=1.+.07*grain+.09*broad;
+        diffuseColor.rgb*=1.+.13*grain+.08*broad;
         if(!gl_FrontFacing)diffuseColor.rgb=mix(diffuseColor.rgb,uDuraInner,.55);
       }`);
   };
-  material.customProgramCacheKey = () => key + '/dura-sheet';
+  material.customProgramCacheKey = () => key + '/dura-sheet-v2';
   material.needsUpdate = true;
 }
 

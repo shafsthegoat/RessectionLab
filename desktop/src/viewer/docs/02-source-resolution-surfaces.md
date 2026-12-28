@@ -31,6 +31,26 @@ static display model for the operative field, without fragment or flap
 dynamics. [The synthetic check](../nativeHeadBand.test.mjs) requires the shared
 rim to agree within 0.00001 mm on tilted source sheets.
 
+At the lower edge of the scalp or bone, the [column rule](../headCutTermination.ts)
+checks the retained mask at the innermost physical sample. If that sample is
+gone and its distance is negative, a positive distance in the next material
+cannot supply a cap across the gap to the registered inner sheet. The rule
+stops at that sheet and its interpolation stencil. It preserves the upper
+entry, measured negative distances, retained lips and each other tissue's
+own cut field. This also allows an undercut to reach the inner table while
+bone above it still blocks an external view.
+
+The [oblique exposure test](../headCutExposure.test.mjs) compares the first
+triangle, including clipped patches, with an independent walk through the
+retained quarter-millimetre boxes. It excludes one pixel on either side of
+a material boundary. Registration and continuous interpolation can still
+put the visible edge away from the stair-stepped physical mask on individual
+heads. A glimpse of the membrane does not establish tool clearance.
+[Material tests](../boneBedFinish.test.mjs) cover a cooler, glossier dural
+surface, warm cut bone and a darkening at the inner edge based on remaining
+wall depth. Reflectance and the 0.20 mm shading width are illustrative.
+There is no identity overlay or new information about the anatomy.
+
 A head delta that re-cuts an opening on the same sheet updates that sheet's
 working index in place. Only triangles whose hiding changed are written and
 uploaded, by ranges. The first cell sets the opening key. If it changes, the

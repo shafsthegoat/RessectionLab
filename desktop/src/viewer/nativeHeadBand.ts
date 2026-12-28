@@ -5,6 +5,7 @@ import {bandSurface, blur, decodeBase64, labelBoundaryRow, Lattice, NativeCrossi
 import {cutRegions,gapCell,unionFront} from './nativeCutRegions.ts';
 import {cutFaceBands, type CutFaceKind} from './cutFaceBands.ts';
 import {facingVertices, type Facing} from './cutGap.ts';
+import {terminateThroughColumn} from './headCutTermination.ts';
 
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
 export type Sheet = NonNullable<BandBase['pial']>;
@@ -358,6 +359,12 @@ export class HeadField {
         uncut[q] = distance; nodeOwner[q] = nodeOwner[from];
       }
       pia[q] = Math.min(roof-height[k], height[k]-floor)*spacingMm;
+    }
+    if (gapRows && bottom && first>=0) {
+      const inner = sign>0 ? first : last, s = bit+(inner%n)*bitStride[z];
+      const mask = masks.get(nodeOwner[start+inner*stride[z]]);
+      if (mask && !(mask[s>>>5] & (1<<(s&31))))
+        terminateThroughColumn(uncut, height, start, stride[z], inner, sign, floor, n, spacingMm, half);
     }
     const atRoof = Math.round((sign*roof+.5)*n-.5-this.lattice.g0[z]);
     if (atRoof>=0 && atRoof<nz && uncut[start+atRoof*stride[z]]<0) this.removed[ij] = 1;
