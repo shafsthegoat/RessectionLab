@@ -765,3 +765,11 @@ test('choosing a view or a hand returns to the whole tray, settings keep their s
   click('.surgeon-view-modes button');assert.equal(inspector.scrollTop,0);
   inspector.scrollTop=180;click('.sandbox-hand-pick');assert.equal(inspector.scrollTop,0);
 });
+
+test('the tray stays available to replace a Bring, but not during withdrawal or exchange',()=>{
+  for(const stage of ['moving','placing','switching-off','withdrawing','exchanging','deactivating']){
+    const c=controller({toolChanges:{right:{stage,to:'',message:null}}});
+    const blocked=['withdrawing','exchanging','deactivating'].includes(stage);
+    assert.equal(find(trayOf(c),'button','Bipolar forceps').props.disabled,blocked,stage);
+  }
+});

@@ -139,8 +139,9 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
     focusPad();
   };
   const mounted=(cardPose?.loopId===nativeId?cardPose?.slots[c.slot]?.instrument:undefined)??view?.slots[c.slot]?.instrument;
-  const changing=!!sandbox.toolChanges[c.slot]?.stage;
-  const trayBlock=paused||sandbox.pausing?'Resume to change tools.':!running?'Not running.':changing?'A tool change is in progress.':null;
+  const stage=sandbox.toolChanges[c.slot]?.stage,changing=!!stage;
+  const exchanging=stage==='deactivating'||stage==='withdrawing'||stage==='exchanging';
+  const trayBlock=paused||sandbox.pausing?'Resume to change tools.':!running?'Not running.':exchanging?'A tool change is in progress.':null;
   const hotkey=useRef<(event:KeyboardEvent)=>void>(()=>{});
   useEffect(()=>{
     const listener=(event:KeyboardEvent)=>{

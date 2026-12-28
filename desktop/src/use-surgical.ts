@@ -1361,6 +1361,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const owner=episode.current,names=current.current.result?.view.catalog??[];
     if(!owner||owner.run.finished||owner.discarded){setToolChange(slot,{stage:null,to:instrument,message:'The session is not running.'});return false;}
     if(owner.run.paused){setToolChange(slot,{stage:null,to:instrument,message:'Resume the session to change tools.'});return false;}
+    // A fresh tray choice can stop an approach, including a previous exchange's return trip.
+    // Withdraw and exchange normally. The cancelled destination does not belong to the new tool.
+    const interrupted=cancelBring(slot,inputAt,'cancelled by tool change');
     if(refuseBusy(slot))return false;
     if(!sandboxLifecycle().exchange(slot,inputAt)){setToolChange(slot,{stage:null,to:instrument,message:'The session is changing state (pause, reset or end). Try again in a moment.'});return false;}
     const stale=staleSince();
@@ -1377,9 +1380,10 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       other:name=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;},
       working:name=>{const hand=handNow(owner,name);return hand?.inserted?{position:hand.position,quaternion:hand.quaternion}:null;},
       // With both hands outside and no remembered work, a first Unassisted exchange has no return trip.
-      bring:unassisted()&&!worn?.inserted&&!lastWorked(slot)&&!handNow(owner,mateOf(slot))?.inserted?undefined:async(name,working,progress,options)=>{
+      bring:interrupted||(unassisted()&&!worn?.inserted&&!lastWorked(slot)&&!handNow(owner,mateOf(slot))?.inserted)?undefined:async(name,working,progress,options)=>{
         if(stale())return {ok:false,message:null};
         const task=job=startBring(owner,name,working?.position);
+        progress('moving');
         const mate=handNow(owner,mateOf(name)),view=current.current.result?.view;
         // Where the old tool was working; else the rules of F (the hand's last tip, the other hand's tip, the prepared site).
         // A tool change never enters tissue: the new tool goes to the same PLACE by the engine's clearance query for ITS shaft, with ways clear of soft tissue too (noPress); with no
