@@ -597,6 +597,7 @@
         }
         // Reference path, initial declaration, changed box or density, restore or journal overflow.
         const double scan = traceContacts ? now_ms() : 0.;
+        const auto restoredAt = std::exchange(R.restoredAt, std::nullopt);
         R.syncedRevision = grid.revision();
         R.fullCheck = false;
         std::vector<Piece> next;
@@ -615,6 +616,16 @@
                    next[p].parted == R.pieces[p].parted;
         if (same) {
             derive(R, grid);
+            // Removing bone can release support without removing a single
+            // soft piece. Preserve edit()'s bedEdited test on the first scan.
+            if (restoredAt && *restoredAt != grid.revision() && !fullRebuild) {
+                const auto since = grid.changes_since(*restoredAt);
+                if (!since.overflow && edit(R, grid, since.cells)) {
+                    R.schedule.invalidate(R.discarded);
+                    R.restKept = false;
+                    return true;
+                }
+            }
             return false;
         }
         std::int64_t elements = 0;
@@ -630,6 +641,7 @@
 
     std::int64_t maxElements = 8000;
     bool anatomyRings = false, serialAnatomy = false, serialRegions = false;
+    bool restoreScanOnly = false;
     bool fullRebuild = false, fullRounds = false, powerBounds = false, singleGramSchmidt = false, wakeRows = false, unrelaxedSettle = false;
     bool auditResidual = false;
     bool searchSinglePiece = false;

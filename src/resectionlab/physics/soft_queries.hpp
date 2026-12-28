@@ -74,6 +74,10 @@ void Soft::restored(World&) {
         R.coverKey = {};
         R.emptyCache.clear();
         R.fullCheck = true;
+        // The grid has restored and advanced its journal before this hook.
+        R.restoredAt.reset();
+        if (grid_ && R.in->peelRevision == 2 && !R.pieces.empty() && !impl_->restoreScanOnly)
+            R.restoredAt = grid_->revision();
         R.embValid = false;
         R.pubPialKeys.clear();
         R.pubPialRows.clear();

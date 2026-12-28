@@ -421,6 +421,25 @@ def test_peel_survives_a_moving_probe_install(monkeypatch, name):
     assert due and previous and w.grid.removed_sub_samples == 0
 
 
+@pytest.mark.parametrize('name,edge', [('dura', 1), ('scalp', 2)])
+@pytest.mark.parametrize('cut', [False, True])
+def test_first_bone_edit_after_restore_wakes_the_tied_layer(name, edge, cut):
+    args = dict(edge=edge, adhesive=_adhesive(name), gravity=(0., 0., -G))
+    original, cells = _peel_coupon(name, **args)
+    resumed, _ = _peel_coupon(name, **args)
+    resumed.restore(original.snapshot())
+    assert resumed.snapshot() == original.snapshot()
+    for world in (original, resumed):
+        if cut:
+            world.grid.clear(int(cells[18, 4]) - 1, 0x8888888888888888)
+        world.tick()
+        assert world.soft.report(name)['topologyChanged'] == cut
+    assert resumed.snapshot() == original.snapshot()
+    for world in (original, resumed):
+        world.tick()
+    assert resumed.snapshot() == original.snapshot()
+
+
 @pytest.mark.parametrize('edge', [1, 2])
 def test_peel_follows_the_contacting_face_inside_or_between_elements(edge):
     w, cells = _peel_coupon('scalp', edge=edge, adhesive=_adhesive('scalp'))

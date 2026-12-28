@@ -226,6 +226,7 @@ struct Soft::Impl {
         bool topoValid = false, fullCheck = true;
         std::int64_t elements = 0;
         std::uint64_t syncedRevision = 0;
+        std::optional<std::uint64_t> restoredAt;  // first scan must also see edits since restore
         std::vector<std::int32_t> pieceIndex;   // stable slot -> canonical index (-1 if freed)
         std::vector<std::int32_t> nodeSlot;     // canonical index -> stable slot
         // Incident (piece slot, corner) pairs in canonical order for exact local support sums.
@@ -461,6 +462,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         impl_->anatomyRings = names.find(",soft-anatomy-rings,") != std::string::npos;
         impl_->serialAnatomy = names.find(",soft-serial-anatomy,") != std::string::npos;
         impl_->serialRegions = names.find(",soft-serial-regions,") != std::string::npos;
+        impl_->restoreScanOnly = names.find(",soft-restore-scan-only,") != std::string::npos;
         impl_->fullRebuild = names.find(",soft-full-rebuild,") != std::string::npos;
         impl_->serialCoarseProducts = names.find(",soft-serial-coarse-products,") != std::string::npos;
         impl_->separatePasses = names.find(",soft-cycle-passes,") != std::string::npos;
