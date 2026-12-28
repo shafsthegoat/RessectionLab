@@ -456,6 +456,40 @@ def test_first_bone_edit_after_restore_wakes_the_tied_layer(name, edge, cut):
     assert resumed.snapshot() == original.snapshot()
 
 
+@pytest.mark.parametrize('name,edge', [('dura', 1), ('scalp', 2)])
+@pytest.mark.parametrize('interrupt', ['none', 'substrate', 'cover', 'restore', 'law'])
+def test_peel_refresh_matches_full_scan(monkeypatch, name, edge, interrupt):
+    """Peel only part of the tongue, also with another edit before the next sync."""
+    def run(paths, workers):
+        monkeypatch.setenv('RESECTIONLAB_REFERENCE_PATHS', paths)
+        w, cells = _peel_coupon(name, edge=edge, adhesive=_adhesive(name), workers=workers)
+        initial = w.snapshot()
+        w.soft.trace_contacts(True)
+        w.soft.set_dirichlet(name, 10, (16., 5., 3.), (4., 4., 2.), (0., 1.05, .35))
+        w.tick()
+        assert w.soft.tie_released(name, int(cells[18, 4]))
+        assert not w.soft.tie_released(name, int(cells[3, 4]))
+        w.soft.remove(name, 10)
+        if interrupt == 'substrate':
+            w.grid.clear(int(cells[5, 4]) - 1, 0x8888888888888888)
+        elif interrupt == 'cover':
+            w.soft.declare(name, (13., 5., 3.), (7., 5., 1.))
+        elif interrupt == 'law':
+            w.soft.set_parameters({'lawRevision': 4})
+        elif interrupt == 'restore':
+            w.restore(initial)
+        result = []
+        for _ in range(4):
+            w.tick()
+            if not result:
+                expected = int(bool(paths) or interrupt != 'none')
+                assert w.soft.contact_trace(name)['fullScans'] == expected
+            result.append(w.snapshot())
+        return result
+
+    assert run('', 2) == run('soft-rescan-peel', 1)
+
+
 @pytest.mark.parametrize('edge', [1, 2])
 def test_peel_follows_the_contacting_face_inside_or_between_elements(edge):
     w, cells = _peel_coupon('scalp', edge=edge, adhesive=_adhesive('scalp'))

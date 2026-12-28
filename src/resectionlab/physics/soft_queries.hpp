@@ -72,6 +72,7 @@ double Soft::submerged_fraction(int region) const {
 void Soft::restored(World&) {
     for (auto& R : impl_->regions) {
         R.coverKey = {};
+        R.peelCover.clear();
         R.emptyCache.clear();
         R.fullCheck = true;
         // The grid has restored and advanced its journal before this hook.

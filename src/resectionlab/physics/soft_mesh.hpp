@@ -785,6 +785,18 @@
                 }
             }
         }
+        // Releasing supports leaves the canonical piece sequence intact when neither the
+        // grid nor the cover changed. Rebuild the same node terms and solver invalidations.
+        if (!R.peelCover.empty()) {
+            const bool same = R.syncedRevision == grid.revision() && R.peelCover == R.candidates &&
+                              R.coupleLabel.empty() && !R.restoredAt;
+            R.peelCover.clear();
+            if (same) {
+                R.fullCheck = false;
+                derive(R, grid, true);
+                return false;
+            }
+        }
         // Reference path, initial declaration, changed box or density, restore or journal overflow.
         const double scan = traceContacts ? now_ms() : 0.;
         const auto restoredAt = std::exchange(R.restoredAt, std::nullopt);

@@ -73,6 +73,9 @@ machines with at least six performance cores. Unpaced worlds and explicit replay
 ``soft-direct-neighbours`` checks every static neighbour for each contact sample
 and repeats the generic embedding search. The default reuses cell eligibility
 only within the current region task and checks each sample against its piece.
+``soft-rescan-peel`` scans material and support faces again after each bond release.
+The default filters the remaining bonds in place only for a previously valid,
+uncoupled region with unchanged cover and grid revision. Both refresh node terms.
 ``soft-rebuild-necks`` drops the geometry of oblique cuts at every cover install.
 The default retains that geometry until a nearby edit or journal overflow.
 Both paths rebuild the set of cut elements at installation and use current strains.

@@ -94,6 +94,7 @@ struct Soft::Impl {
     };
     std::uint64_t tick = 0;
     double margin = 3.;
+    bool rescanPeel = false;
     bool immediate = false;
     int delayMs = 0;
 
@@ -239,6 +240,8 @@ struct Soft::Impl {
         // labels. An element without one is empty for ever (edits only clear), so the cover never needs to test it.
         std::vector<std::uint64_t> labelBits;
         bool topoValid = false, fullCheck = true;
+        // Derived, one sync only. A peel releases bonds without changing any material masks.
+        std::vector<std::int64_t> peelCover;
         std::int64_t elements = 0;
         std::uint64_t syncedRevision = 0;
         std::optional<std::uint64_t> restoredAt;  // first scan must also see edits since restore
@@ -478,6 +481,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
+        impl_->rescanPeel = names.find(",soft-rescan-peel,") != std::string::npos;
         impl_->immediate = names.find(",soft-immediate-region,") != std::string::npos;
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;
@@ -660,6 +664,9 @@ void Soft::set_parameters(const SoftParameters& p) {
     if (!(p.couplingNormalNPerMm3 > 0.) || !(p.couplingTangentialNPerMm3 > 0.) || !std::isfinite(p.couplingNormalNPerMm3) ||
         !std::isfinite(p.couplingTangentialNPerMm3))
         invalid("coupling stiffness");
+    // A change of layer or coupling labels invalidates the cached face tests.
+    if (p.lawRevision != params_.lawRevision || p.couplingRevision != params_.couplingRevision)
+        for (auto& R : impl_->regions) R.peelCover.clear();
     if (params_.sheetRevision != p.sheetRevision)
         for (auto& R : impl_->regions) Impl::sheet_reference(R,p.sheetRevision);
     if (p.couplingRevision != params_.couplingRevision ||
