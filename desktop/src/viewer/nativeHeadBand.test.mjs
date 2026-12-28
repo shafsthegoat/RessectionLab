@@ -532,3 +532,50 @@ test('the wall worker takes the head layers between two edits, and before its fi
     assert.deepEqual(alone.result.nativeUpdate.head,fresh.nativeUpdate.head);
   }finally{for(const c of channels)c.port1.close();globalThis.MessageChannel=Channel;if(previous===undefined)delete globalThis.self;else globalThis.self=previous;}
 });
+
+test('head cube scan visits precisely the mixed cubes inside the shell in lattice order', async()=>{
+  const {headCubes}=await import('./nativeHeadBand.ts');
+  const size=[4,5,6], [nx,ny,nz]=size;
+  const offsets=[0,1,nz,nz+1,ny*nz,ny*nz+1,(ny+1)*nz,(ny+1)*nz+1];
+  for(let k=0;k<256;k++){
+    const volume=nx*ny*nz;
+    const values=Float32Array.from({length:volume},(_,i)=>((k>>((i+i%3)%8))&1)?1:(i%2?-1:0));
+    const pia=Float32Array.from({length:volume},(_,i)=>k%7===0?0:(k+i)%5-3);
+    const expected=[];
+    for(let x=0;x+1<nx;x++)for(let y=0;y+1<ny;y++)for(let z=0;z+1<nz;z++){
+      const b=(x*ny+y)*nz+z;
+      if(offsets.some(d=>values[b+d]<=0)&&offsets.some(d=>values[b+d]>0)&&offsets.some(d=>pia[b+d]>0))expected.push(b);
+    }
+    assert.deepEqual([...headCubes(size,values,pia)],expected);
+  }
+});
+
+test('sparse and full head rebuilds agree on every buffer through edits and removal', ()=>{
+  const builders=[true,false].map(sparse=>new NativeHeadCuts(base,source,regions,.5/127,true,sparse));
+  const front=rows.map(([cell,label,words])=>{
+    const x=Math.floor(cell/(12*14)),y=Math.floor(cell/14)%12;
+    const bytes=Int8Array.from({length:64},(_,i)=>{
+      const d=Math.hypot(x-6+(i>>4)/4-.375,y-6+(i>>2&3)/4-.375)-(label===5?1:1.6);
+      return Math.max(-127,Math.min(127,Math.round(d*254)));
+    });
+    return [cell,label,words,null,Buffer.from(bytes).toString('base64')];
+  });
+  // Rebuild just the scalp, then change signed samples on and beside an
+  // edge without moving the lattice. Move the lattice once, then undo it.
+  const scalp=front.filter(([,label])=>label<=2);
+  const changed=scalp.find(([cell])=>cell===id(7,7,11));
+  const bytes=Buffer.from(changed[4],'base64');
+  const edits=[{set:rows,drop:[]},{set:front,drop:[]},{set:scalp,drop:[]},{set:scalp,drop:[]}];
+  for(const [i,value] of [[0,0],[1,90],[11,170],[7,2]]){
+    bytes[i]=value;
+    edits.push({set:[[...changed.slice(0,4),bytes.toString('base64')]],drop:[]});
+  }
+  const far=id(9,7,11);
+  edits.push({set:[[far,1,null,null,Buffer.alloc(64,127).toString('base64')]],drop:[]},
+    {set:[],drop:[far]},{set:[],drop:rows.map(r=>r[0])});
+  for(const edit of edits){
+    const [a,b]=builders.map(builder=>{builder.stage(edit);return builder.build();});
+    assert.ok(a.size);
+    assert.deepEqual(a,b);
+  }
+});

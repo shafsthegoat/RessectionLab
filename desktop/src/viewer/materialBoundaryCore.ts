@@ -56,7 +56,7 @@ export class MaterialBandCore {
     if(this.head||this.stagedNative)return false;
     this.init.head=source;
     if(!this.native)return true;   // the first build makes them
-    this.head=new NativeHeadCuts(this.base(),source,this.init.regions,quantum,gaps);
+    this.head=new NativeHeadCuts(this.base(),source,this.init.regions,quantum,gaps,this.persistent);
     this.head.stage({set:rows,drop:[]});
     return true;
   }
@@ -121,7 +121,7 @@ export class MaterialBandCore {
       if(this.persistent)this.builder=undefined;
       const base=this.base();
       if(!this.headOnly)this.native=new NativeFrontTiles(base,request.quantumMm,this.depthIndex,request.nativeGapRows,options.reference,this.direct||this.persistent,this.persistent);
-      if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows);
+      if(this.init.head)this.head=new NativeHeadCuts(base,this.init.head,this.init.regions,request.uncutQuantumMm??request.quantumMm,request.nativeGapRows,this.persistent);
       this.stage({set:request.rows,drop:[],quantumMm:request.quantumMm,digest:request.digest});
       return this.finishNative(request.digest);
     }
