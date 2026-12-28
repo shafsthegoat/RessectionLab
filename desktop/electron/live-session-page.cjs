@@ -133,12 +133,13 @@ function summarizeEpisode(run, latency, mixed = false) {
   const began = performance.now(), summary = run.meter.summary();
   const effect = e => ({status: e.status, movedMm: e.movedMm, removedSubSamples: e.removedSubSamples, removedCells: e.removedCells,
     aspiratedMm3: e.aspiratedMm3, irrigatedMm3: e.irrigatedMm3, noEffectReason: e.noEffectReason, contactStop: e.contactStop, outcomeClass: e.outcomeClass,
-    ...(mixed ? {revision: e.revision, operation: e.operation, removalLaw: e.removalLaw, noRemovalReason: e.noRemovalReason, instrument: e.acceptedHand?.instrument,
+    removedByLabel: e.removedByLabel, removalLaw: e.removalLaw, noRemovalReason: e.noRemovalReason,
+    ...(mixed ? {revision: e.revision, operation: e.operation, instrument: e.acceptedHand?.instrument,
       ...(e.contactStop && e.acceptedHand?.instrument === 'cranial_drill' ? {acceptedHand: e.acceptedHand} : {})} : {})});
   return {episodeId: run.id, startedAt: l.startedAt, finished: run.finished, paused: run.paused, readMs: 0, sent: l.sent.length, refused: l.refused,
-    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
-      commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, classificationEvidence, engineEffects, outcome, next}) =>
-        ({seq, slot, inputAt, sentAt, kind, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
+    ...(latency ? {latency: {...run.meter.latencyTrace(), matches: summary.matches, drawnTool: summary.drawnTool, firstVisible: summary.firstVisible, fieldOrCard: summary.fieldOrCard, ...(run.meter.native ? {engineResponse: summary.engineResponse} : {}), cutDisplay: summary.cutDisplay, fields: l.fields,
+      commands: summary.commandEvidence.map(({seq, slot, inputAt, sentAt, kind, eventTimed, transport, responseEvidence, classificationEvidence, engineEffects, outcome, next}) =>
+        ({seq, slot, inputAt, sentAt, kind, eventTimed, transport, responseEvidence, classificationEvidence, first: engineEffects?.[0], last: engineEffects?.at(-1), outcome, next})),
       native: l.rates.flatMap(row => row.nativeLatency ?? [])}} : {}),
     poses: l.poses.length, behindPoses: l.poses.filter(p => p.behind).length,
     rates: l.rates.map(r => ({at: r.at, ticksPerSecond: r.ticksPerSecond, simulatedOverWall: r.simulatedOverWall, behindTicks: r.behindTicks,

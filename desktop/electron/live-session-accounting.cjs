@@ -278,4 +278,78 @@ function mixedSessionCoverage(attempt, episodes, fluidTrials = [], bleedTrials =
   return {...rows, passed: Object.values(rows).every(row => row.status === 'PASS')};
 }
 
-module.exports = {episodeCoverage, cutRevisitCoverage, reversePressMs, classes, classifyEpisodeInputs, sessionInputRows, LOST_REASONS, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage};
+/** What the engine took out for the commands given from `from` to `to` (page time, both ends in), from the effect rows archived with the
+ * episodes: the page's own meter is emptied every few seconds of a session and says nothing of a gesture that has ended. `slot` keeps one
+ * hand. No archived command in the range is null (not known), not zero. Labels are the engine's scene regions and are absent from an effect
+ * that has none; `unlabelledSubSamples` is what the labels do not account for. */
+function archivedRemoval(episodes, {from = -Infinity, to = Infinity, slot = null} = {}) {
+  const commands = episodes.flatMap(e => e.meter?.commandEvidence ?? []).filter(c => (!slot || c.slot === slot) && c.inputAt >= from && c.inputAt <= to);
+  if (!commands.length) return null;
+  const out = {scope: 'archived command effects', commands: commands.length, effects: 0, commandsThatRemoved: 0, removedSubSamples: 0, removedCells: 0,
+    removedByLabel: {}, unlabelledSubSamples: 0, laws: {}, reasons: {}};
+  for (const command of commands) {
+    let removed = 0;
+    for (const e of command.effects ?? []) {
+      const samples = e.removedSubSamples ?? 0, labels = Object.entries(e.removedByLabel ?? {});
+      out.effects++; out.removedSubSamples += samples; out.removedCells += e.removedCells ?? 0; removed += samples + (e.removedCells ?? 0);
+      for (const [label, n] of labels) out.removedByLabel[label] = (out.removedByLabel[label] ?? 0) + n;
+      out.unlabelledSubSamples += samples - labels.reduce((a, [, n]) => a + n, 0);
+      if (e.removalLaw && samples) out.laws[e.removalLaw] = (out.laws[e.removalLaw] ?? 0) + samples;
+      const reason = e.noRemovalReason ?? e.noEffectReason ?? e.contactStop;
+      if (reason) out.reasons[reason] = (out.reasons[reason] ?? 0) + 1;
+    }
+    if (removed) out.commandsThatRemoved++;
+  }
+  return out;
+}
+
+/** The runs of a session's steps with the removal each made, and the steps they add up to. The steps in `cutting` are there to cut with the
+ * right hand and fail when it took nothing out; every other step reports what either hand took. */
+function stepRemovals(stepRuns, episodes, cutting) {
+  const steps = {};
+  for (const run of stepRuns) {
+    const window = {from: run.start, to: run.end}, cuts = cutting.has(run.id), all = run.start === null ? null : archivedRemoval(episodes, window);
+    run.removal = all;
+    run.removed = all && all.removedSubSamples + all.removedCells;
+    const right = cuts && run.start !== null ? archivedRemoval(episodes, {...window, slot: 'right'}) : null;
+    const none = cuts && run.start !== null && !(right?.commandsThatRemoved);
+    const ok = run.ok && !none, reason = run.ok && none ? 'the engine reported no removal for its strokes' : run.reason;
+    const row = steps[run.id] ??= {attempted: true, count: 0, okCount: 0, failCount: 0, ok: null, reasons: [], removed: null};
+    row.count++;
+    if (run.removed !== null) row.removed = (row.removed ?? 0) + run.removed;
+    if (ok) row.okCount++; else { row.failCount++; if (reason && !row.reasons.includes(reason)) row.reasons.push(reason); }
+    row.ok = row.failCount === 0;   // one step that did nothing or was blocked is a failed step, whatever another cycle did
+  }
+  return steps;
+}
+
+/** Every trusted key and pointer event the page heard from a live operator (`heard`: its own time, type and the operator command it came
+ * from), timed to the first completed frame that drew the tool answering it and to the first that drew a physical effect of it. An event
+ * is joined to the engine commands on the page's event time alone. One that started no engine command (a Shift, a menu, a camera key) says
+ * so; one whose command drew nothing says why, from the episode's own classification. Nothing is timed by guess. */
+function operatorInputClocks(heard, episodes) {
+  const byInput = new Map(), at = e => e.inputAt;
+  const entry = key => { if (!byInput.has(key)) byInput.set(key, {seqs: [], tool: null, physical: null, reasons: [], untimed: false}); return byInput.get(key); };
+  for (const {latency} of episodes) {
+    for (const c of latency?.commands ?? []) {
+      const e = entry(at(c)); e.seqs.push(c.seq); e.untimed ||= c.eventTimed !== true;
+      const why = c.responseEvidence?.reason ?? c.classificationEvidence?.reason; if (why && !e.reasons.includes(why)) e.reasons.push(why);
+    }
+    for (const [key, rows] of [['tool', latency?.drawnTool], ['physical', latency?.firstVisible]])
+      for (const m of rows ?? []) { const e = entry(at(m)); if (!e[key] || m.ms < e[key].ms) e[key] = {ms: m.ms, frame: m.frameSerial, effect: m.effect, seq: m.seq}; }
+  }
+  const rows = heard.map(event => {
+    const e = byInput.get(event.at);
+    return {...event, engineCommands: e?.seqs.length ?? 0, tool: e?.tool ?? null, physical: e?.physical ?? null,
+      ...(e?.tool && e?.physical ? {} : {reason: !e ? 'no engine command came of it' : e.untimed ? 'its command has no event time' : e.reasons.join('; ') || 'no reason recorded'})};
+  });
+  const own = rows.filter(r => r.engineCommands), known = new Set(heard.map(e => e.at));
+  const spread = key => { const v = own.map(r => r[key]?.ms).filter(Number.isFinite).sort((a, b) => a - b), q = f => v.length ? +v[Math.min(v.length - 1, Math.ceil(f * v.length) - 1)].toFixed(1) : null;
+    return {timed: v.length, p50: q(.5), p95: q(.95), max: q(1)}; };
+  const reasons = {};
+  for (const r of own) if (r.reason) reasons[r.reason] = (reasons[r.reason] ?? 0) + 1;
+  return {rows, summary: {inputs: rows.length, withEngineCommand: own.length, drawnToolMs: spread('tool'), physicalEffectMs: spread('physical'), notTimed: reasons,
+    commandsOfNoHeardInput: [...byInput].filter(([key]) => !known.has(key)).reduce((a, [, e]) => a + e.seqs.length, 0)}};
+}
+
+module.exports = {operatorInputClocks, archivedRemoval, stepRemovals, episodeCoverage, cutRevisitCoverage, reversePressMs, classes, classifyEpisodeInputs, sessionInputRows, LOST_REASONS, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage};

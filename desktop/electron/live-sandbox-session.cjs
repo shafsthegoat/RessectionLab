@@ -3,7 +3,7 @@
 
 const {loadavg} = require('node:os');
 const {shaft} = require('./live-scenario.cjs');
-const {sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
+const {operatorInputClocks, archivedRemoval, stepRemovals, sessionInputRows, sessionAccounting, isBoneSurface, boneStop, wetTarget, nearbyVesselSamples, observeBleeding, mixedSessionCoverage} = require('./live-session-accounting.cjs');
 const {summarizeEpisode, installSessionRecorder} = require('./live-session-page.cjs');
 const {delay: delay_, keyCodes, SESSION_TOOLS, arrowFor, sub3, dot3, norm3, lateralOf, SessionOver, arrowSolve, solve3} = require('./live-session-tools.cjs');
 const {alignRendererClock} = require('./practice-performance-evidence.cjs');
@@ -168,7 +168,7 @@ async function sandboxSession(ctx) {
     try { return await fn(); }
     finally { const b = await now(); out.phases.push({phase: name, step: stepId, start: a, end: b}); if (excluded) out.excluded.push([a, b]); }
   };
-  // A step is recorded when it ends; the steps that cut are judged again at the end of the session on the engine's own effect rows
+  // A step is recorded when it ends; its removal is read at the end of the session from the engine's archived effect rows (stepRemovals)
   // (the removal the drawn frame shows can be seconds behind an engine that is behind).
   const stepRuns = [], REMOVAL_STEPS = new Set(['b', 'd', 'f', 'g', 'k']);
   const record = (id, ok, reason) => {
@@ -176,24 +176,6 @@ async function sandboxSession(ctx) {
     stepRuns.push({id, ok: !!ok, reason: reason ?? null, cycle: out.cycles.at(-1)?.index ?? null, start: mine?.start ?? null, end: mine?.end ?? null});
     note('step', id, ok ? 'ok' : 'FAILED', reason ?? '');
   };
-  const finalizeSteps = episodesList => {
-    const effects = episodesList.flatMap(e => (e.meter?.commandEvidence ?? []).filter(c => c.slot === 'right').map(c => ({inputAt: c.inputAt,
-      removed: (c.effects ?? []).reduce((a, x) => a + (x.removedSubSamples ?? 0) + (x.removedCells ?? 0), 0)})));
-    const steps = {};
-    for (const run of stepRuns) {
-      const removed = REMOVAL_STEPS.has(run.id) && run.start !== null ? effects.filter(x => x.inputAt >= run.start && x.inputAt <= run.end).reduce((a, x) => a + x.removed, 0) : null;
-      run.removed = removed;
-      const ok = run.ok && (removed === null || removed > 0);
-      const reason = run.ok && removed === 0 ? 'the engine reported no removal for its strokes' : run.reason;
-      const row = steps[run.id] ??= {attempted: true, count: 0, okCount: 0, failCount: 0, ok: null, reasons: [], removed: 0};
-      row.count++; row.removed += removed ?? 0;
-      if (ok) row.okCount++; else { row.failCount++; if (reason && !row.reasons.includes(reason)) row.reasons.push(reason); }
-      row.ok = row.failCount === 0;   // one step that did nothing or was blocked is a failed step, whatever another cycle did
-    }
-    out.stepRuns = stepRuns;
-    return steps;
-  };
-
   // ---- primitives (trusted input only) ----
   const takeHand = async slot => {
     if ((await selectedHand()) === slot + ' hand') return;
@@ -3204,8 +3186,8 @@ async function sandboxSession(ctx) {
         };
         // --steps p: a live operator, a separate agent, chooses every input from what the window shows (sandbox-operator.cjs).
         if (stepFilter?.includes('p')) {
-          await run('p', () => phase('operate', 'p', async () => { out.operator = await require('./sandbox-operator.cjs').serve({js, send, capture: ctx.capture, size, over: () => Date.now() >= until_()}, ctx.operator); }));
-          if (out.operator) record('p', true);
+          await run('p', () => phase('operate', 'p', async () => { out.operator = await require('./sandbox-operator.cjs').serve({js, send, mouse: ctx.mouse, capture: ctx.capture, size, over: () => Date.now() >= until_()}, ctx.operator); }));
+          if (out.operator) record('p', out.operator.finished);   // ended by the operator, not by silence or the clock
           break;
         }
         await resets();
@@ -3369,10 +3351,18 @@ async function sandboxSession(ctx) {
     const resetRows = scenarioLib.evaluatePersistence({baseline: resetBaseline && toDigest(resetBaseline), resets: out.resets.map(r => ({name: r.name, replyStateId: r.replyStateId, baselineStateId: r.baselineStateId, clockS: r.clockS,
         view: toDigest(resetViews.find(x => x.name === r.name)?.view) ?? {removed: [], holds: {}}}))}).filter(r => r.id === 'persistence-reset');
     out.persistence = scenarioLib.combinePersistence(rowsPerCycle, resetRows);
-    out.steps = finalizeSteps(sessionEpisodes);
+    out.steps = stepRemovals(stepRuns, sessionEpisodes, REMOVAL_STEPS);
+    out.stepRuns = stepRuns;
+    out.removal = {total: archivedRemoval(sessionEpisodes), left: archivedRemoval(sessionEpisodes, {slot: 'left'}), right: archivedRemoval(sessionEpisodes, {slot: 'right'})};
+    if (out.operator?.inputs) {
+      const {rows, summary} = operatorInputClocks(out.operator.inputs, sessionEpisodes);
+      require('node:fs').writeFileSync(require('node:path').join(ctx.operator.record, 'input-clocks.json'), JSON.stringify(rows));
+      out.operator = {...out.operator, inputs: undefined, clocks: summary};
+    }
+    for (const row of out.opening?.steps ?? []) row.evidence = archivedRemoval(sessionEpisodes, {from: row.start, to: row.end});
     out.programme = {steps: out.steps, holdKind: out.holdKind ?? null, resets: out.resets.length, resetsRequired: wanted('j') ? scenarioLib.resetPlan(durationS).length : 0,
       leftAndReturned: !!out.leftAndReturned, revisit: !!out.steps.g?.okCount, requestedSteps: stepFilter, ...(operation ? {sequence: target ? OPERATION_STEPS.filter(step => cross || resting ? 'abcr'.includes(step.id) : step.id !== 'k') : OPERATION_STEPS} : {})};
-    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.compared || !!out.operator?.ended || out.end.wallS >= durationS - 2);
+    out.completed = !out.error && (ctx.resetCycles > 0 ? out.resetCycles?.length > ctx.resetCycles : out.operator ? out.operator.finished : out.compared || out.end.wallS >= durationS - 2);
     out.gates = scenarioLib.evaluateSessionGates({requestedS: durationS, runKind: out.runKind, completed: out.completed, error: out.error, programme: out.programme, total: out.total, windows: out.windows,
       backlog: out.backlog, memory: out.memory, accounting: out.accounting, firstVisibleAccounting: out.firstVisibleAccounting, fieldOrCardAccounting: out.fieldOrCardAccounting, responseAccounting: out.responseAccounting, persistence: out.persistence});
     const totalNoProbe = metricsLib.sessionRangeMetrics(data, [[t0, t1]], excluded.concat(probeRanges));
