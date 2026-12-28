@@ -403,6 +403,7 @@ def _strip_pass(name, x=18., *, revision=1, thin=False, end=-1., cap=None, blunt
     law = dict(name=name, labels=[1], youngPa=[physics_world.LAYER_PARAMETERS[name]['youngPa'][0]],
                poissonRatio=.45, cellsPerElement=1, tiedLabels=[2], **_adhesive(name))
     numbers = dict(cuttingToughnessNPerMm=toughness, wedgeResistanceMPa=0.)
+    failure = {}
     tool = blade(edge=5.)
     if revision != 1:
         tool['bladeRevision'] = revision
@@ -415,8 +416,8 @@ def _strip_pass(name, x=18., *, revision=1, thin=False, end=-1., cap=None, blunt
         tool['toolShape']['parts'][0]['radius'] = profile['radiusMm'][0]
         if name == 'scalp':
             layer = physics_world.SCALP_LAW_2
-            law.update(youngPa=[layer['youngPa'][0]], tensileTearStrain=layer['tensileTearStrain'][0],
-                       heldViscositySeconds=layer['heldViscositySeconds'][0])
+            law.update(youngPa=[layer['youngPa'][0]], tensileTearStrain=layer['tensileTearStrain'][0])
+            failure = dict(failureRevision=8)
             numbers.update(necksTear=1., outsideBone=1.)
     if cap is not None:
         tool['couplingForceCapN'] = cap
@@ -424,7 +425,7 @@ def _strip_pass(name, x=18., *, revision=1, thin=False, end=-1., cap=None, blunt
         tool['toolShape']['parts'][0]['form'] = 'probe-tip'
         tool.pop('bladeRevision', None)
         numbers['bluntRevision'] = 2.
-    scene = coupon_scene(numbers, size=(22, 4, 1), tools=[tool], soft=dict(regions=[law]))
+    scene = coupon_scene(numbers, size=(22, 4, 1), tools=[tool], soft=dict(regions=[law], **failure))
     w = native.World(scene, hands(right=('blade', (x, 2., 3.), ACROSS)))
     w.contact.set_parameters({'autoRegion': False})
     w.soft.declare(name, (12., 2., .5), (9., 2., 1.))
@@ -1000,10 +1001,10 @@ def probe(radius=1.):
         distalCount=1, minAperture=0., maxAperture=0., defaultAperture=0.))
 
 
-def press(numbers, tear, ticks=60):
+def press(numbers, tear, ticks=60, **tool):
     """Press the blunt probe down into the soft block; the reaction at the first rupture of each kind (N) and the
     cells lacerated by puncture and by tear."""
-    world = native.World(soft_block(numbers, tools=[probe()], tear=tear), hands(right=('probe', (8., 8., 10.6))))
+    world = native.World(soft_block(numbers, tools=[{**probe(), **tool}], tear=tear), hands(right=('probe', (8., 8., 10.6))))
     world.contact.set_parameters({'regionHalfMm': (10., 10., 10.)})
     steer(world, 'right', (0., 0., -3.))
     peak, first = 0., None
@@ -1072,6 +1073,17 @@ def test_blunt_pressure_overloads_soft_tissue_without_clearing_it(threshold):
         assert first and set(ledger['lacerated'].values()) == {256} and not ledger['removedByLabel']
     with pytest.raises(ValueError, match='bluntRevision'):
         native.World(soft_block({'bluntRevision': 3.}, tools=[probe()]), hands(right=('probe', (8., 8., 10.6))))
+
+
+def test_a_dissecting_tip_pressed_on_declared_tissue_bruises_it_and_opens_none():
+    """An elevator parts tissue at its interfaces (``peelNPerMm``). Pressed on whole tissue it used to tear it, as it still does
+    where the label does not declare ``tipOverloads``; the scalp of law 2 declares it. The tear strain is the same in both."""
+    numbers = {'bluntRevision': 2.}
+    old, _, _, torn = press(numbers, .15, bluntSeparation=1.)
+    new, first, _, kept = press({**numbers, 'tipOverloads': 1.}, .15, bluntSeparation=1.)
+    assert torn and old.cutting.ledger()['removedByLabel']
+    assert first and not kept and not new.cutting.ledger()['removedByLabel']
+    assert set(new.cutting.ledger()['lacerated'].values()) == {256}
 
 
 def test_blunt_pressure_is_the_force_over_the_tool_section():

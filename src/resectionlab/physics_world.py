@@ -655,6 +655,8 @@ def cutting_properties(engine):
         elif cls == 'scalp' and revision_of('SCALP_LAW') == 2:
             numbers[f'peelNPerMm{1 + len(INTERFACE_CLASSES)}'] = AREOLAR_PEEL_N_PER_MM[0]
             numbers['necksTear'] = 1.   # the threads a cut leaves part when pulled (soft.hpp NECKS)
+        if cls == 'scalp' and revision_of('SCALP_LAW') == 2:
+            numbers['tipOverloads'] = 1.   # an elevator parts the layers at their interfaces; pressed on skin it bruises
         if profile is not None:
             kind = cusa._region_kind(profile, region)
             if kind is not None:

@@ -291,6 +291,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         if (blunt != 0. && blunt != 1. && blunt != 2.) invalid("bluntRevision of label " + std::to_string(entry.label));
         m.overloads = blunt != 0.;
         m.necksTear = number(p, "necksTear", 0.) > 0.;
+        m.tipOverloads = number(p, "tipOverloads", 0.) > 0.;
         m.sectionPressure = blunt == 2.;
         m.fragmentation = number(p, "fragmentationRelativeRate", 0.);
         m.kind = static_cast<std::int32_t>(number(p, "fragmentationKind", -1.));
@@ -2037,24 +2038,29 @@ void Cutting::failure(World& world) {
         };
         // Elements a sharp or dissecting tool of a hand (revision 2: or a turning burr) rests on. Elsewhere a label with a
         // ``bluntRevision`` is cleared by tension only in a grip: a blunt or placed tool overloads it.
-        std::unordered_set<std::int64_t> cleared, burred;
+        std::unordered_set<std::int64_t> cleared, dissected, burred;
         bool pressed = false;   // a blunt or placed tool is on this region
         for (const auto& src : sources) {
             const bool spinning = !src.placedId && cuttingSurface(src.slot, src.world);
-            pressed |= src.placedId || !(sharp[src.slot] || dissects[src.slot] || spinning);
+            pressed |= src.placedId || !(sharp[src.slot] || spinning ||
+                                         (dissects[src.slot] && !materials_[grid.label(src.cell)].tipOverloads));
             if (src.placedId) continue;
-            if ((sharp[src.slot] && !edgeOnly[src.slot]) || dissects[src.slot]) cleared.insert(element(src.cell));
+            if (sharp[src.slot] && !edgeOnly[src.slot]) cleared.insert(element(src.cell));
+            if (dissects[src.slot]) dissected.insert(element(src.cell));
             if (spinning) burred.insert(element(src.cell));
         }
         const auto* holds = world.find<Grasp>();
         const auto* attach = world.find<Attach>();
         // Separation revision 2 (attach.hpp): tension clears nothing but under an edge, a dissecting tip or a burr.
-        const auto parts = [&](std::int64_t gid) {
-            return attach && attach->separates() && !cleared.count(gid) && !burred.count(gid);
+        const auto open = [&](std::int64_t cell, std::int64_t gid) {
+            return cleared.count(gid) || (dissected.count(gid) && !materials_[grid.label(cell)].tipOverloads);
+        };
+        const auto parts = [&](std::int64_t cell, std::int64_t gid) {
+            return attach && attach->separates() && !open(cell, gid) && !burred.count(gid);
         };
         const auto overloads = [&](std::int64_t cell, std::int64_t gid) {
             const auto& m = materials_[grid.label(cell)];
-            return m.overloads && !cleared.count(gid) && !(m.sectionPressure && burred.count(gid)) &&
+            return m.overloads && !open(cell, gid) && !(m.sectionPressure && burred.count(gid)) &&
                    !(holds && holds->loaded(region, gid));
         };
         if (soft->parameters().lawRevision >= 3) {
@@ -2066,7 +2072,7 @@ void Cutting::failure(World& world) {
                     (!materials_[grid.label(t.first)].sectionPressure || pressed ||
                      (known != lacerated_.end() && known->second & CAUSE_OVERLOAD));
                 if (spared) book_injury(t.first, CAUSE_OVERLOAD);
-                return spared || parts(element(t.first));
+                return spared || parts(t.first, element(t.first));
             }), torn.end());
             if (!torn.empty()) {
                 for (const auto& src : sources) {
@@ -2161,7 +2167,7 @@ void Cutting::failure(World& world) {
                             if (bits) book_injury(cell, CAUSE_OVERLOAD);
                             continue;
                         }
-                        if (parts(e.gid)) continue;
+                        if (parts(cell, e.gid)) continue;
                         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
                             if (!(bits >> sub & 1u) ||
                                 std::fabs(dot(grid.sample_centre(cell, sub) - centre, n)) > .5 * hs + 1e-9) continue;

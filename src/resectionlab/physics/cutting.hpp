@@ -107,6 +107,7 @@ struct CutMaterial {
     double scrape = 0., scrapePress = 0.;   // N per mm of front to strip it off the bone, and the press (N) under which a blunt edge glides on it
     std::int32_t kind = -1;
     bool edgeCuttable = false, punctures = false, vessel = false, overloads = false, necksTear = false, sectionPressure = false;
+    bool tipOverloads = false;   // a dissecting tip that strains it injures it like any blunt tool: it parts by its interfaces, not by indentation
 };
 
 struct Rotary {

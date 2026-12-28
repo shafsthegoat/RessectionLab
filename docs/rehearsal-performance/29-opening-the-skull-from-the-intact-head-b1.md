@@ -245,6 +245,11 @@ cost (over 25 ms a tick), two hooks and a dural flap are NOT QUALIFIED.
 22.5 MPa, the steep end of the same tension curve. A flap is bent, not stretched, so it works at the soft start of that
 curve. Scenes without either option keep their bytes.
 
+The same law declares `tipOverloads` on every layer of the scalp: an elevator or dissector pressed on whole skin bruises it
+(recorded as an overload) and opens none; it parts layers only at their interfaces. Before, 7 to 10 N of the periosteal elevator
+on skin beside a wound tore 722 samples of skin (11 mm³) in 3 s; now 47, threads at the lip that a cut had left.
+Check: `tests/test_physics_cutting.py -k dissecting`.
+
 `RESECTIONLAB_NATIVE_SCRAPE=2` lets a blunt elevator bare the bone. Where the start names the pericranium, an edge pressed on it
 with 2 N or more and moved along the bone strips it, over the edge's width and down to the bone, once the pull reaches 0.3 N per mm of
 front. Both numbers are ASSUMED: no peel test of human calvarial periosteum was found. A lighter press glides, a still one
