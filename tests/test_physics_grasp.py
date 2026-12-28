@@ -2060,7 +2060,8 @@ def test_a_soft_flap_let_go_on_a_rough_bed_comes_to_rest_and_still_answers():
     """Let go, a soft flap lies down again on what the cut left of its bed. A few samples go on changing what they bear on,
     by hundredths of a millimetre, and up to failure revision 9 kept the whole flap in the solve for ever. Under revision 10
     it rests where revision 9 leaves it, and it moves again when it is pulled."""
-    places = np.array([[ROOT + x, y, TOP - z] for x in np.linspace(0., 13.4, 28) for y in (1.5, 3., 4.5) for z in (.1, .5, .9)])
+    # In the whole upper row: the elements of the rough row below also hold chips, which go their own way.
+    places = np.array([[ROOT + x, y, TOP - z] for x in np.linspace(.2, 13.2, 27) for y in (2., 3., 4.) for z in (.1, .3)])
     left = {}
     for revision in (9, 10):
         w = tongues(bed=.1, failure=revision, young=.2e6, stayPullN=2.5, stayStrengthN=20.)
@@ -2088,10 +2089,46 @@ def test_a_soft_flap_let_go_on_a_rough_bed_comes_to_rest_and_still_answers():
         assert awake == (60 if revision == 9 else 0), (revision, awake)
         left[revision] = np.asarray(w.soft.deformed('sheet', places))
     assert np.abs(left[10] - left[9]).max() < .05
-    goal(w, 'exchange', instrument='line')
-    assert bite(w)['effect'] == 'stay'
-    reach(w, [ROOT + 13.4, 3., TOP + 4.])
-    assert off_place(w) > 1.
+    still, tip, middle = w.snapshot(), np.array([ROOT + 13.4, 3., TOP]), np.array([ROOT + 9., 3., TOP])
+
+    def lifted():
+        goal(w, 'exchange', instrument='line')
+        assert bite(w)['effect'] == 'stay'
+        reach(w, tip + [0., 0., 4.])
+        return 1.
+
+    def pulled():
+        goal(w, 'exchange', instrument='line')
+        assert bite(w)['effect'] == 'stay'
+        reach(w, tip + [-6., 0., 1.])
+        return .2
+
+    def pushed():
+        reach(w, middle + [0., 0., 4.])
+        move(w, 'right', middle - [0., 0., .4])
+        return .05
+
+    def pushed_aside():
+        reach(w, tip + [4., 0., 4.])
+        reach(w, tip + [4., 0., -.2])
+        move(w, 'right', tip + [-1., 0., -.2])
+        return .05
+
+    def cut():
+        w.grid.clear_solid({'kind': 'capsule', 'a': (middle - [0., 4., 0.]).tolist(), 'b': (middle + [0., 4., 0.]).tolist(), 'radius': .6}, None)
+        return None                 # the points themselves may be gone
+
+    for touch in (lifted, pulled, pushed, pushed_aside, cut):
+        w.restore(still)
+        w.tick()
+        assert w.soft.report('sheet')['rounds'] == 0
+        least, awake, moved = touch(), 0, 0.
+        for _ in range(20):
+            awake += w.soft.report('sheet')['rounds'] > 0
+            moved = max(moved, np.linalg.norm(np.asarray(w.soft.deformed('sheet', places)) - left[10], axis=1).max())
+            w.tick()
+        print(touch.__name__, 'awake', awake, 'of 20, moved', round(moved, 3))
+        assert awake and (least is None or moved > least), touch.__name__
 
 
 @pytest.mark.parametrize('height', [0., 6.])
