@@ -1058,18 +1058,23 @@ authored grip is never substituted for the pointer. A registered site can
 be offset, and the material surface can differ from the displayed mesh.
 An answer does not move the tool or reserve a way through tissue.
 
-When a withdrawn hand returns to a pointed bone surface, the previous shaft
-direction gets the first clearance check if the site lies within 3 mm of
-its line and a nearby cross section of that line has an open centre
-surrounded by retained bone. The search uses the last native pose in RAS,
-independent of view magnification. It keeps the same site,
-obstacle sweeps and stiff-contact tolerance. If a rim grazes the tip
-within the broad grid allowance at 4 mm, one full sweep at 4.5 mm can
-preserve the direction. The reply reports the stand-off actually checked. The answer reports
-`previous bore axis` and the actual tilt from the surface normal. A blocked
-direction leaves the ordinary search available. An exposed flat face,
-a different place or an inserted tool keeps the ordinary search.
-`RESECTIONLAB_REFERENCE_PATHS=bring-normal-first` selects the prior order.
+For a pointed surface near an opening cut in bone, Bring estimates the opening direction
+from a connected component of missing bone samples. It fits a cylinder to that cut in RAS
+millimetres, then requires a cross section with retained bone around the empty core.
+This local estimate uses at most 32,768 cells, 65,536 removed samples and 512 hull vertices,
+with radius 0.5–4 mm and an allowance of 0.5 mm at a sampled rim. Missing support,
+an incomplete local cut or a failed fit leaves the earlier search available. The estimate
+does not identify a safe passage through the opening. A narrow exit can still block a feed.
+
+The opening direction gets the first full sweep, including after an exchange. A withdrawn
+shaft already parallel within one degree can keep its orientation. If the estimate is unavailable,
+a withdrawn shaft within 3 mm of the site still gets its previous direction checked when
+retained bone surrounds an empty section of its line. The same 4 mm stand-off, optional
+fully swept 4.5 mm retry for a rim graze, facing and stiff tolerances apply. The hand card
+reports the pointed site's distance from the fitted line and whether that direction was used.
+The pointed site never moves to the centre of the opening. A blocked direction leaves other
+approaches available. `RESECTIONLAB_REFERENCE_PATHS=bring-bore-centre` selects the
+previous-shaft check alone. `bring-normal-first` selects the original ordering.
 
 **Moved tissue on Bring.** The pointed place is read against deforming tissue where it stands, so a point on bone or pericranium that a
 reflected flap has uncovered is a surface. The undeformed reading still found the flap lying there and refused with `NO_SURFACE`. Tissue

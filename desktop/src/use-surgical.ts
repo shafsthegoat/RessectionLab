@@ -1351,7 +1351,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const at=result.plan??planned.plan;
       const tip=handNow(owner,slot)?.position;
       const distance=Math.hypot(...(tip??at.standoff.position).map((v,i)=>v-at.point[i]));
-      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,distance,at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined,!unassisted()),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
+      if(result.ok&&handNotes.current.take(slot,result.note?{text:result.note,tone:'none'}:{text:arrivalText(at.source,distance,at.vesselVoxels,at.surface,at.yielding,at.touchBackMm,at.pointed?at.offsetMm:undefined,!unassisted(),at.bore),tone:'effect'},performance.now()))setNotesVersion(n=>n+1);
       return result.ok;
     }finally{job.finish();}
   }

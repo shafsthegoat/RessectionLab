@@ -625,3 +625,15 @@ test('unassisted, no Bring sentence names a parenchymal label or a vessel that i
   assert.match(blocked({instrumentInTheWay:{name,everyWay:true}}),/: the left instrument \(brain retractor\) is in the way$/);
   assert.match(blocked({instrumentInTheWay:{name,everyWay:false}}),/: something is in the way, in some directions the left instrument \(brain retractor\)$/);
 });
+
+test('a Bring reports a blocked opening direction even if it reached the same point another way',()=>{
+  for (const followed of [true,false]) {
+    const bore={followed,offsetMm:1.87};
+    const site={status:'site',surface:'Bone',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],bore};
+    const {plan}=siteOutcome('left',site,null,true);
+    assert.deepEqual(plan.point,[1,2,3]);
+    const message=arrivalText(plan.source,4,undefined,plan.surface,undefined,undefined,undefined,true,plan.bore);
+    assert.match(message,followed?/parallel to the opening/:/opening direction blocked/);
+    assert.match(message,/point 1.9 mm off centre/);
+  }
+});

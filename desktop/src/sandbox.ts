@@ -988,6 +988,7 @@ export interface BringPlan {
   pointed?: boolean;
   /** Registered sites only: how far the site taken lies from the point the engine was asked about, mm. */
   offsetMm?: number;
+  bore?: {followed: boolean; offsetMm: number; reason?: string};
   approach: Approach['source'];
   point: Vec3;
   standoff: HandPose;
@@ -1198,7 +1199,7 @@ export function siteQuestion(native: boolean, slot: string, point: readonly numb
 /** What the engine's answer means for a bring: a plan, or the sentence for a hand that cannot be brought (the control says it on the card and moves nothing),
  * or null where the Python engine's start answers a legacy refusal and the rules of `planBring` apply. Every refusal reaches the card with the engine's own reason;
  * the advice after it is chosen by the refusal's CODE, never by reading the sentence. */
-export type SiteReply = {status: 'site'; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
+export type SiteReply = {status: 'site'; bore?: BringPlan['bore']; siteRasMm: readonly number[]; outwardRasUnit: readonly number[]; approachRasUnit?: readonly number[]; veinEstimateVoxels?: number; routeViaExterior?: boolean; distanceFromPointMm?: number; surface?: string; yielding?: string[]; standoffMm?: number; touchBackMm?: number}
   | ({status: 'refused'; reason: string} & Blocked);
 type Blocked = {code: string; straightStopMm?: number; instrumentInTheWay?: {name: string; everyWay: boolean}};
 /** The reason of a refusal in the unassisted display, by code: the engine's own sentence can name a structure that is not in view. Only another instrument is named. */
@@ -1232,6 +1233,7 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
   // A surface answer (the pointed place on whatever the world holds there) is the pointed surface, not a registered cortex site.
   const plan = reply?.status === 'site' ? siteBringPlan(slot, reply, roll, reply.surface ? 'pointer' : 'registered-site') : null;
   if (plan && reply?.status === 'site' && reply.surface) plan.surface = reply.surface;
+  if (plan && reply?.status === 'site' && reply.bore) plan.bore = reply.bore;
   if (plan && reply?.status === 'site' && reply.yielding?.length) { plan.yielding = reply.yielding; plan.touchBackMm = reply.touchBackMm ?? 0; }
   if (plan && native && reply?.status === 'site' && (reply.veinEstimateVoxels ?? 0) > 0) plan.vesselVoxels = reply.veinEstimateVoxels;
   if (plan && native && reply?.status === 'site' && reply.routeViaExterior) plan.viaExterior = true;
@@ -1241,14 +1243,16 @@ export function siteOutcome(slot: string, reply: SiteReply | null | undefined, r
 }
 /** What the card says on arriving at the working point: where it is and how far clear, and (native world) that the engine estimates a vessel on the way to it.
  * Without `labels` (the unassisted display) it says only what the user did and the distance: no tissue, no authored site, nothing that is not in view. */
-export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number, labels = true): string {
+export function arrivalText(source: WorkingSource, clearMm: number, vesselVoxels?: number, surface?: string, yielding?: readonly string[], touchBackMm?: number, offsetMm?: number, labels = true, bore?: BringPlan['bore']): string {
   const vessel = labels && vesselVoxels ? ` · vessel estimated on the way to it (${vesselVoxels} voxels)` : '';
   // `offsetMm`: how far the registered site taken lies from the place the user pointed at. Past about one grid cell the tool is not at that place.
   if ((offsetMm ?? 0) > bringLimits.saidOffsetMm) return `Brought to ${labels ? 'the nearest registered site,' : 'a surface'} ${offsetMm!.toFixed(1)} mm from the place pointed at · steer to it by hand${vessel}`;
   // Said as what the last Bring did: the note outlives the arrival, and the tool may have moved on.
+  const direction = bore?.followed ? 'parallel to the opening' : bore?.reason === 'not-facing' ? 'opening direction does not face the surface' : 'opening direction blocked';
+  const note = bore ? ` · ${direction} · point ${bore.offsetMm.toFixed(1)} mm off centre` : '';
   const from = labels ? workingSourceText[source] : source === 'registered-site' ? offsetMm === undefined ? 'surface nearby' : 'surface near the pointer'
     : source === 'pointer' || source === 'last-tip' || source === 'other-tip' ? workingSourceText[source] : '';
-  const where = `Last Bring: at the working point${from && ` · ${from}`}${surface ? ` (${surface})` : ''}`;
+  const where = `Last Bring: at the working point${from && ` · ${from}`}${surface ? ` (${surface})` : ''}${note}`;
   // A way that meets soft tissue ends at the first touch (the way in is narrower than the tool): it says what it touched and how far short of the point it stopped.
   if (yielding?.length) return `${where} · stopped at first contact with ${yielding.join(', ')}, ${Math.round(clearMm)} mm short of the point: the way in is narrower than the tool${vessel}`;
   return `${where} · ${Math.round(clearMm)} mm clear${vessel}`;

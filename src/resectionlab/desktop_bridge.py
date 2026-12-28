@@ -188,7 +188,8 @@ def _surface_working_site(native_clearance: Any, point: np.ndarray, outward: Any
             "standoffRasMm": (site + approach * stand).tolist(), "standoffMm": stand, "touchBackMm": float(answer.get("touchBackMm") or 0.),
             "distanceFromPointMm": float(np.linalg.norm(site - point)), "veinEstimateVoxels": 0,
             "source": SANDBOX_SURFACE_SOURCE, "surface": answer["surface"], "rule": answer["rule"], "snappedMm": answer.get("snappedMm", 0.), "wasInside": bool(answer.get("wasInside")), "yielding": list(answer.get("yields") or []),
-            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior"))}
+            "clearance": answer["clearance"], "routeViaExterior": bool(answer.get("viaExterior")),
+            **({"bore": answer["bore"]} if "bore" in answer else {})}
 
 
 def sandbox_working_site(session: Any, args: dict, native_clearance: Any = None) -> dict:

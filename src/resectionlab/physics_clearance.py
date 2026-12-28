@@ -1610,6 +1610,133 @@ BORE_SECTION_MM = .5
 BORE_RADIUS_MM = 4.
 
 
+def _bore_cylinder(points):
+    """Estimate a minimum-radius cylinder enclosing a local cut. Work on hull vertices in RAS mm."""
+    from scipy.optimize import minimize
+    from scipy.spatial import ConvexHull, QhullError
+
+    centre = points.mean(axis=0)
+    local = points - centre
+    try:
+        hull = ConvexHull(local)
+    except QhullError:
+        return None
+    v = local[hull.vertices]
+    if len(v) > 512:
+        return None
+
+    def fit(axis):
+        # Two tilt and two lateral coordinates. Each hull vertex constrains
+        # the squared radius. The axis passes through the centroid plane.
+        u = _unit(np.cross(axis, np.eye(3)[np.argmin(abs(axis))]))
+        basis = np.column_stack((u, np.cross(axis, u)))
+
+        def project(x):
+            a = axis + basis @ x[:2]
+            norm = np.linalg.norm(a)
+            a /= norm
+            offsets = v - basis @ x[2:4]
+            z = offsets @ a
+            return a, offsets - z[:, None] * a, z / norm
+
+        def margins(x):
+            radial = project(x)[1]
+            return x[4] - np.sum(radial * radial, axis=1)
+
+        def jacobian(x):
+            _, radial, z = project(x)
+            lateral = 2 * radial @ basis
+            return np.column_stack((lateral * z[:, None], lateral, np.ones(len(v))))
+
+        x = np.zeros(5)
+        x[4] = -margins(x).min()
+        optimum = minimize(lambda x: x[4], x, jac=lambda x: np.array([0., 0., 0., 0., 1.]),
+                       method='SLSQP', constraints=[dict(type='ineq', fun=margins, jac=jacobian)],
+                       callback=lambda _: check_bring(), options=dict(maxiter=24, ftol=1.e-8))
+        if optimum.success and BORE_SECTION_MM**2 <= optimum.fun <= BORE_RADIUS_MM**2:
+            return math.sqrt(optimum.fun), centre + basis @ optimum.x[2:4], project(optimum.x)[0]
+
+    # A shallow opening and a deep one need different starting directions.
+    axes = np.linalg.eigh(local.T @ local)[1].T
+    fits = [fit(axis) for axis in axes]
+    return min(filter(None, fits), key=lambda f: f[0], default=None)
+
+
+def _cut_bore(geometry, world, point, normal, outward):
+    """Fit a single connected cut in the local bone. No history of tool choices or pointer pixels."""
+    grid = getattr(world, 'grid', None)
+    if not hasattr(grid, 'rest_mask') or 'bone' not in getattr(grid, 'material_classes', ()):
+        return None
+    check_bring()
+    affine = np.asarray(geometry.affine, float)
+    inv = np.linalg.inv(affine[:3, :3])
+    ijk = inv @ (point - affine[:3, 3])
+    reach = (2 * BORE_RADIUS_MM + BORE_SECTION_MM) * np.linalg.norm(inv, axis=1)
+    lo = np.maximum(0, np.floor(ijk - reach).astype(int))
+    hi = np.minimum(geometry.shape, np.ceil(ijk + reach).astype(int) + 1)
+    shape = hi - lo
+    if min(shape) < 1 or math.prod(shape) > 32768:
+        return None
+    labels = np.asarray(geometry.labels)[tuple(slice(a, b) for a, b in zip(lo, hi))]
+    bone = [r['id'] for r in geometry.regions if r.get('material') == 'bone']
+    where = np.argwhere(np.isin(labels, bone))
+    if not len(where):
+        return None
+    cells = np.ravel_multi_index((where + lo).T, geometry.shape)
+    removed = np.asarray(grid.rest_mask(cells), np.uint64) & ~np.asarray(grid.mask(cells), np.uint64)
+    edited = np.flatnonzero(removed)
+    if not len(edited):
+        return None
+    from scipy.ndimage import label
+    check_bring()
+    masks = np.zeros(shape, dtype=np.uint64)
+    if hasattr(grid, 'owner'):
+        edited = [i for i in edited if not grid.owner(int(cells[i]))]
+    masks[tuple(where[edited].T)] = removed[edited]
+    sub = ((masks[..., None] >> np.arange(64, dtype=np.uint64)) & 1).astype(bool)
+    volume = sub.reshape(*shape, 4, 4, 4).transpose(0, 3, 1, 4, 2, 5).reshape(*(4 * shape))
+    components, _ = label(volume)
+    indices = np.argwhere(volume)
+    if len(indices) < 32:
+        return None
+    points = ((indices + .5) / 4 + lo - .5) @ affine[:3, :3].T + affine[:3, 3]
+    ids = components[tuple(indices.T)]
+    selected = ids == ids[np.argmin(np.linalg.norm(points - point, axis=1))]
+    part = indices[selected]
+    if not 32 <= len(part) <= 65536 or np.any(part == 0) or np.any(part == 4 * shape - 1):
+        return None
+    fit = _bore_cylinder(points[selected])
+    if fit is None:
+        return None
+    radius, centre, axis = fit
+    if axis @ (outward if outward is not None else normal) > 0:
+        axis = -axis
+    off = np.linalg.norm(np.cross(point - centre, axis))
+    if off > radius + BORE_SECTION_MM:
+        return None
+    z = (points[selected] - point) @ axis
+    if z.min() > BORE_SECTION_MM or z.max() < -BORE_SECTION_MM or np.ptp(z) < 2 * BORE_SECTION_MM:
+        return None
+    # A slot, open notch or pair of merged holes need not have a bore.
+    # Require a ring of retained bone around a substantially empty core.
+    start = centre + ((point - centre) @ axis) * axis
+    solid = dict(kind='capsule', a=tuple(start + z.min() * axis), b=tuple(start + z.max() * axis),
+                 radius=radius + BORE_SECTION_MM)
+    samples, _ = _occupied_centres(grid, geometry, solid, posed_flaps=False, classes=['bone'])
+    side = _unit(np.cross(axis, np.eye(3)[np.argmin(abs(axis))]))
+    v = samples - start
+    x, y, h = v @ side, v @ np.cross(axis, side), v @ axis
+    r = np.hypot(x, y)
+    for a in np.arange(z.min(), z.max() - BORE_SECTION_MM, BORE_SECTION_MM):
+        section = (h >= a) & (h < a + BORE_SECTION_MM)
+        if not section.any() or r[section].min() < radius - BORE_SECTION_MM:
+            continue
+        angles = np.sort(np.arctan2(y[section], x[section]))
+        if np.diff(angles, append=angles[0] + 2 * math.pi).max() < 2 * math.pi / 3:
+            return axis, float(off)
+    return None
+
+
 def _bore_axis(geometry, world, hand, point, normal, label):
     """The withdrawn shaft's direction only where retained bone surrounds an open section of that line near the site."""
     if hand['inserted'] or 'quaternion' not in hand or 'position' not in hand:
@@ -1654,7 +1781,7 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     """The pointed place as the hand's working point, and the way to it.
 
     Returns ``(chosen, tried, why)``: ``chosen`` has ``site`` (the point), ``axis`` (toward the tissue), ``normal``, ``tiltDeg`` (from the surface
-    normal), ``rule`` (``surface normal`` or ``corridor axis``: the cone axis, or the previous bore axis on a return), ``surface`` (the region or instrument it is on),
+    normal), ``rule`` (``surface normal`` or ``corridor axis``: the cone axis, or an estimated opening or previous bore axis on a return), ``surface`` (the region or instrument it is on),
     ``minGapMm``, ``costMm`` and ``viaExterior``; ``tried`` lists what was checked; ``why`` is a sentence, which names the obstacle, when nothing is clear.
     """
     point = np.asarray(point, float)
@@ -1676,11 +1803,23 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     prefer_clear = not reference_paths.use_reference('bring-lean-first')
     previous = shaft_axis(roll_quaternion) if roll_quaternion is not None else None
     axes = surface_axes(normal, outward, previous)
+    bore_info = None
     if surface['kind'] == 'tissue' and not reference_paths.use_reference('bring-normal-first'):
+        fitted = None if reference_paths.use_reference('bring-bore-centre') else _cut_bore(geometry, world, point, normal, outward)
         bore = _bore_axis(geometry, world, hand, point, normal, surface['label'])
+        rule = 'previous bore axis'
+        if fitted is not None:
+            measured, offset = fitted
+            bore_info = dict(offsetMm=offset, followed=False)
+            # Avoid turning a shaft already parallel within the fit's angular resolution.
+            if bore is None or bore @ measured < math.cos(math.radians(1.)):
+                bore, rule = measured, 'opening axis'
+            if bore @ normal > -max(FACING_MIN, math.cos(math.radians(OPEN_MAX_DEG))):
+                bore = None
+                bore_info['reason'] = 'not-facing'
         if bore is not None:
             tilt = math.degrees(math.acos(float(np.clip(-bore @ normal, -1., 1.))))
-            axes = [(bore, tilt, 'previous bore axis')] + [a for a in axes if a[0] @ bore < 1. - 1e-12]
+            axes = [(bore, tilt, rule)] + [a for a in axes if a[0] @ bore < 1. - 1e-12]
     for axis, tilt, rule in axes:
         if best is not None and TILT_COST_MM_PER_DEG * tilt >= best['costMm']:
             break
@@ -1700,7 +1839,7 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
             blockers[result['blocker']] = blockers.get(result['blocker'], 0) + 1
             continue
         back = 0.
-        if rule == 'previous bore axis' and result['maxStiffMm'] > tol:
+        if rule in ('previous bore axis', 'opening axis') and result['maxStiffMm'] > tol:
             # A pointed rim can graze the tip at the usual stand-off. Check the entire
             # approach one section farther back before changing the shaft direction.
             farther = {**pose, 'position': (standoff - axis * BORE_SECTION_MM).tolist()}
@@ -1720,7 +1859,9 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
         candidate = {'site': point.tolist(), 'axis': axis.tolist(), 'tiltDeg': tilt, 'rule': rule, 'minGapMm': gap, 'viaExterior': via_exterior,
                      'costMm': cost, 'normal': normal.tolist(), 'surface': surface['label'], 'surfaceKind': surface['kind'],
                      'snappedMm': surface.get('snappedMm', 0.), 'wasInside': surface.get('wasInside', False)}
-        if rule == 'previous bore axis' and result['maxStiffMm'] <= tol:
+        if rule in ('previous bore axis', 'opening axis') and result['maxStiffMm'] <= tol:
+            if bore_info:
+                candidate['bore'] = dict(bore_info, followed=True)
             return {**candidate, 'boreBackMm': back}, tried, None
         if prefer_clear and result['maxStiffMm'] > tol:
             if fallback is None or cost < fallback['costMm']:
@@ -1734,6 +1875,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     if best is None and press and any(t.get('blockerClass') == 'soft' for t in tried) and not reference_paths.use_reference('bring-soft-yield'):
         best = _yielding_way(scene, geometry, world, instrument, inserted, hand, others, point, normal, outward, roll_quaternion, surface, tried)
     if best is not None:
+        if bore_info:
+            best['bore'] = bore_info
         return best, tried, None
     named = ', '.join(f'{name} ({count} of {len(tried)} ways)' for name, count in sorted(blockers.items(), key=lambda kv: -kv[1]) if name)
     if not tried:
@@ -1743,7 +1886,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     told, stopped_by = blocked_ways(geometry, tried, point, axes[0][0], roll_quaternion, native_way)
     short = told.get('straightStopMm', 0.)
     straight = f'straight in, {stopped_by} would stop it {"just" if short < .5 else f"{short:.0f} mm"} short of the stand-off; ' if stopped_by else ''
-    return None, tried, Refusal(f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
+    note = 'the opening axis is unavailable. ' if bore_info else ''
+    return None, tried, Refusal(f'{note}no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
                                 f'{straight}in the way: {named or "something"}', 'SURFACE_BLOCKED', told)
 
 

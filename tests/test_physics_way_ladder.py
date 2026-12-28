@@ -204,3 +204,54 @@ def test_bring_back_to_bore_tries_its_previous_axis_at_the_same_site_only_if_cle
     monkeypatch.setattr(pc.reference_paths, 'use_reference', lambda name: name == 'bring-normal-first')
     old = ask()[0]
     assert old['rule'] != chosen['rule'] and np.allclose(old['site'], chosen['site'])
+
+
+def test_opening_axis_comes_from_grid_after_exchange_not_the_new_shaft(monkeypatch):
+    from test_physics_surface_bring import Lattice
+    geometry = Lattice(lambda p: np.where(p[:, 2] <= 0., 4, 0))
+    geometry.regions = [dict(id=4, name='Skull cortical bone', material='bone')]
+    axis = pc._unit([.17, -.09, -1.])
+    lateral = pc._unit(np.cross(axis, [0., 1., 0.]))
+    floor = 2.75 * axis
+
+    def bore(p):
+        return (np.linalg.norm(np.cross(p, axis), axis=1) < 2.) & ((p - floor) @ axis < 0.)
+
+    scene, world = _world(geometry, empty=bore)
+    grid = world.grid
+    grid.rest_mask = lambda cells: np.full(len(cells), 2**64 - 1, np.uint64)
+
+    def masks(cells):
+        samples, row = pc._sample_points(geometry, cells, grid.rest_mask(cells))
+        bits = ~grid.empty(samples).reshape(-1, 64)
+        return np.sum(bits.astype(np.uint64) << np.arange(64, dtype=np.uint64), axis=1, dtype=np.uint64)
+
+    grid.mask = masks
+    hands = world.hands()
+    hands[0].update(position=[20., 20., 30.], quaternion=Q0)
+    world.hands = lambda: hands
+    point = floor + 1.65 * lateral
+    def ask(blocked=False):
+        def sweep(start, direction, *args):
+            return answer(False, 'stiff', label=4) if blocked and direction @ axis > .9999 else answer()
+        return pc.choose_surface(scene, geometry, world, 'right', point, UP, Q0, native_way=pc.NativeWay(sweep))
+    chosen, tried, why = ask()
+    assert why is None and tried[0]['rule'] == 'opening axis'
+    assert chosen['bore']['followed'] and chosen['axis'] @ axis > .9999
+    assert 1.3 < chosen['bore']['offsetMm'] < 1.9
+    blocked, attempts, why = ask(True)
+    assert not attempts[0]['clear'] and not blocked['bore']['followed']
+    assert np.allclose(blocked['site'], chosen['site'])
+    for sign in [-1, 1]:
+        fit = pc._cut_bore(geometry, world, floor + sign * lateral * 1.65, UP, UP)
+        assert fit is not None and fit[0] @ axis > .9999
+    # An uncut ridge between two separate openings and a shallow plane are not returns.
+    assert pc._cut_bore(geometry, world, floor + 3.2 * lateral, UP, UP) is None
+    grid.empty = lambda p: bore(p) & (np.abs(p @ lateral) > .35)
+    assert pc._cut_bore(geometry, world, floor, UP, UP) is None
+    grid.empty = lambda p: np.zeros(len(p), bool)
+    assert pc._cut_bore(geometry, world, floor, UP, UP) is None
+    grid.empty = bore
+    monkeypatch.setattr(pc.reference_paths, 'use_reference', lambda name: name == 'bring-bore-centre')
+    old = ask()[0]
+    assert 'bore' not in old and np.allclose(old['site'], chosen['site'])
