@@ -29,6 +29,12 @@ const offsets = (() => {
 export class SoftField {
   /** Counts changes of the pieces, for the bindings of a geometry. */
   version = 0;
+  /** Counts every change, of the pieces or of where they are. */
+  stamp = 0;
+  /** The elements a moving piece can carry a drawn point of: its own and those beside it. */
+  private readonly live = new Set<number>();
+  /** Whether a drawn point whose rest place is in this element can have moved. */
+  moves(place: number) { return this.live.has(place); }
   /** Elements whose pieces changed at each version (null: every one). */
   private readonly changes = new Map<number, Set<number> | null>();
   private pieces?: NativeRows;
@@ -50,6 +56,7 @@ export class SoftField {
     if (pieces !== this.pieces) this.topology(pieces);
     this.nodes = nodes;
     this.motion(nodes, inverse);
+    this.stamp++;
     return true;
   }
   private topology(next: NativeRows) {
@@ -102,6 +109,8 @@ export class SoftField {
   private motion(nodes: NativeRows | undefined, li: readonly number[]) {
     const {u, grad, corner, moving, share} = this;
     u.fill(0); grad.fill(0);
+    this.live.clear();
+    const moved = new Set<number>();
     if (nodes) {
       const d = new Float32Array(nodes.rows.buffer as ArrayBuffer, nodes.rows.byteOffset, nodes.rows.length);
       for (let i = 0; i < nodes.keys.length; i++) {
@@ -119,6 +128,7 @@ export class SoftField {
       }
       moving[p] = any ? 1 : 0;
       if (!any) continue;
+      moved.add((this.pieces!.keys[p] >>> 24) * PLACES + (this.pieces!.rows[WORDS * p] as number));
       for (let c = 0; c < 8; c++) {
         const n = corner[8 * p + c], w = 1 / (SPAN * share[n]);
         for (let a = 0; a < 3; a++) {
@@ -127,6 +137,7 @@ export class SoftField {
         }
       }
     }
+    for (const place of moved) around(place, p => { this.live.add(p); });
   }
   /** Every element that holds a piece, as `region * 2^30 + place`. */
   places() { return this.elements.keys(); }
@@ -189,6 +200,10 @@ interface Bindings {
   field: SoftField;
   rest: Float32Array;
   version: number;
+  stamp: number;
+  count: number;
+  /** The elements of `home` that held a moved vertex. */
+  live: Set<number>;
   /** Vertices (as offsets into the position array) by the element their rest place is in. */
   home: Map<number, number[]>;
   slot: Int32Array;
@@ -234,11 +249,13 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
       if (list) list.push(i); else home.set(place, [i]);
     }
     // A new patch inherits posed coordinates with its rest attributes: every vertex is looked at once.
-    held = {field, rest: R, version: -1, home, slot: new Int32Array(R.length / 3).fill(-1), moved: new Uint8Array(R.length / 3).fill(1),
+    held = {field, rest: R, version: -1, stamp: -1, count: 0, live: new Set(home.keys()), home, slot: new Int32Array(R.length / 3).fill(-1), moved: new Uint8Array(R.length / 3).fill(1),
       whole: parts && geometry.index ? geometry.index.array.slice() as Uint32Array : undefined, between: []};
     bindings.set(geometry, held);
     forgetNativePose(geometry);
   }
+  // Nothing has moved or parted since this piece was posed: it stands as it is.
+  if (held.version === field.version && held.stamp === field.stamp) return held.count;
   const {home, slot, moved} = held;
   if (held.version !== field.version) {
     const changed = held.version < 0 ? null : field.changedSince(held.version), places = new Set<number>();
@@ -247,7 +264,7 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     for (const place of places) for (const i of home.get(place)!) slot[i / 3] = stays?.(R[i], R[i + 1], R[i + 2]) ? -1 : field.bind(region, R[i], R[i + 1], R[i + 2]);
     held.version = field.version;
     const whole = held.whole;
-    if (whole) {
+    if (whole && (places.size || !changed)) {
       const between: number[] = [];
       for (let t = 0; t < whole.length; t += 3) {
         const a = slot[whole[t]];
@@ -259,19 +276,22 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
   }
   const out = [0, 0, 0], outN = [0, 0, 0];
   let count = 0, lo = P.length, hi = 0;
-  for (let v = 0, i = 0; v < slot.length; v++, i += 3) {
+  const live = new Set<number>();
+  for (const [place, list] of home) if (field.moves(place) || held.live.has(place)) for (const i of list) {
+    const v = i / 3;
     const m = slot[v] >= 0 && field.pose(region, slot[v], R, RN, i, out, outN);
     if (!m && !moved[v]) continue;
     moved[v] = m ? 1 : 0;
-    if (m) count++;
+    if (m) { count++; live.add(place); }
     for (let j = 0; j < 3; j++) {
       const p = Math.fround(m ? out[j] : R[i + j]), q = Math.fround(m ? outN[j] : RN[i + j]);
       if (P[i + j] === p && N[i + j] === q) continue;
       P[i + j] = p; N[i + j] = q;
       if (i < lo) lo = i;
-      hi = i + 3;
+      if (i + 3 > hi) hi = i + 3;
     }
   }
+  held.live = live; held.stamp = field.stamp; held.count = count;
   if (hi > lo) {
     markWritten(geometry, [position, normal], lo, hi);
     if (held.whole) partTriangles(geometry, held, P);

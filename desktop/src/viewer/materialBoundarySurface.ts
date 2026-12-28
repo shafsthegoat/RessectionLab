@@ -402,6 +402,8 @@ export interface BandLattice {
   /** Phase (b) entries the incremental builder keeps between builds (see `WallCache`). */
   wallCache?: WallCache;
   nativeCrossings?: NativeCrossings;
+  /** The boxes of nodes (first and last, each axis) rewritten in place since the last build with `nativeCrossings`; absent: found by comparing the fields. */
+  nativeEdits?: readonly Int32Array[];
   carriers?:Int32Array;
   carrierBits?:Uint8Array;
 }
@@ -451,8 +453,25 @@ export class NativeCrossings {
   private values=new Float64Array(0);
   private writing=new Float64Array(0);
   private count=0;
+  private marked:readonly Int32Array[]=[];
+  private mark(boxes:readonly Int32Array[],[nx,ny,nz]:readonly number[],value:number){
+    for(const [x0,y0,z0,x1,y1,z1] of boxes)for(let x=Math.max(0,x0-2);x<=Math.min(nx-1,x1+2);x++)for(let y=Math.max(0,y0-2);y<=Math.min(ny-1,y1+2);y++){
+      const row=(x*ny+y)*nz;
+      this.invalid.fill(value,row+Math.max(0,z0-2),row+Math.min(nz,z1+3));
+    }
+  }
+  /** Nothing of the last build is of use to the next. */
+  forget(){this.prior.clear();}
   begin(L:BandLattice){
     const {uncut,pia,lattice:{size:[nx,ny,nz]}}=L;
+    if(L.nativeEdits){
+      if(this.invalid.length!==uncut.length){this.invalid=new Uint8Array(uncut.length);this.prior.clear();}
+      else this.mark(this.marked,L.lattice.size,0);
+      this.mark(L.nativeEdits,L.lattice.size,1);
+      this.marked=L.nativeEdits;
+      this.next.clear();this.count=0;
+      return;
+    }
     const old=this.old;
     if(!old)this.invalid=new Uint8Array(uncut.length);
     else{

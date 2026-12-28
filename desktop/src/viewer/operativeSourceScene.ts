@@ -23,7 +23,7 @@ import {placeInSourceFrame} from './sceneGeometry.ts';
 import {tractColor} from './tractDisplay.ts';
 import {bindToBody, clipSheet, compactPart, directionToVoxel, foldVertices, hingeFoldProfile, kerfWall, normalsToVoxel, PlanarLoop, partAttribute, rasToVoxel, sheetEdgeWall, splitSheet, transportVertices, voxelToRas, type BodyBinding, type HingeFold, type MeshPart} from './sourceSurfaceGeometry.ts';
 import {NativeHeatFinish, boneSurfaceFinish, cutFaceFinish, duraSheetFinish, type CutFaceKind} from './sourceCutFace.ts';
-import {gapsOf} from './cutGap.ts';
+import {gapsOf, type Facing} from './cutGap.ts';
 import {POOL_SURFACE_MIN_CELLS,WET_COAT_REACH,type LazyFluidFloor,type WetFloorBuffer} from './surgicalFieldOptics.ts';
 import {WallLining} from './wallLining.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
@@ -1024,6 +1024,20 @@ export class OperativeSourceScene {
       scalp: cell => kinds.get(owner![cell]) === 'scalp' && !labels.has(owner![cell])}, soft!, SOFT_REGION.scalp);
     for (const mesh of [this.scalpBed.under, this.scalpBed.bed]) mesh.visible = !!this.visibility(layer!);
   }
+  /** How far each cut stands open along its walls, wherever a wall or one it faces has moved or changed. */
+  private measureHeadGaps() {
+    const positions = (key: string) => this.headWalls.get(key)?.piece.mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    for (const [key, {piece}] of this.headWalls) {
+      const g = piece.mesh.geometry, facing = g.userData.facing as Facing | undefined, gap = g.getAttribute('cutGap');
+      if (!facing || !gap) continue;
+      const own = positions(key)!, across = facing.keys?.map(positions), was = g.userData.gapOf as unknown[] | undefined;
+      const now = [facing, own.version, ...(across ?? []).flatMap(a => [a, a?.version])];
+      if (was?.length === now.length && now.every((x, i) => x === was[i])) continue;
+      g.userData.gapOf = now;
+      gapsOf(own.array, facing, gap.array as Float32Array, this.voxelMm(), across?.map(a => a?.array));
+      gap.needsUpdate = true;
+    }
+  }
   nativePoseStats = {posedVertices: 0, deformedCells: 0, poseMs: 0};
   private poseNativeHead(view?: SurgicalView) {
     view ??= this.nativePoseView;
@@ -1077,12 +1091,8 @@ export class OperativeSourceScene {
         : poseNativeGeometry(mesh.geometry, pose, make, rules.get(kind));
       moved += n;
       if (n) mesh.frustumCulled = false;
-      const facing = mesh.geometry.userData.facing as Int32Array | undefined, gap = mesh.geometry.getAttribute('cutGap');
-      if (facing && gap) {
-        gapsOf(mesh.geometry.getAttribute('position').array, facing, gap.array as Float32Array, this.voxelMm());
-        gap.needsUpdate = true;
-      }
     }
+    this.measureHeadGaps();
     this.updateScalpBed(view, soft, owner, absent);
     measureEpisodeField('native-sheets', sheetStart, {...trace,rows:moved});
     this.nativePoseStats = {posedVertices: moved, deformedCells: deformation.rowCount, poseMs: performance.now() - started};
@@ -2401,7 +2411,11 @@ export class OperativeSourceScene {
     this.addedPieces=added;
     return samples;
   }
-  private updateHeadCuts(delta:Map<string,HeadCut|null>) {
+  private updateHeadCuts(delta:Map<string,HeadCut|null>,facings?:Map<string,Facing>) {
+    for(const [key,facing] of facings??[]){
+      const held=this.headWalls.get(key);
+      if(held)held.piece.mesh.geometry.userData.facing=facing;
+    }
     if(!delta.size)return;
     // Several independent openings can share a source index. Restore only
     // the changed patches. Keep the original for picks and the last reset.
@@ -2454,7 +2468,7 @@ export class OperativeSourceScene {
       geometry.setAttribute('cutTotal',new THREE.BufferAttribute(total,1));
       if(facing){
         geometry.userData.facing=facing;
-        geometry.setAttribute('cutGap',new THREE.BufferAttribute(gapsOf(wall.positions,facing,new Float32Array(depth.length),this.voxelMm()),1));
+        geometry.setAttribute('cutGap',new THREE.BufferAttribute(new Float32Array(depth.length),1));
       }
       const piece = this.headWall(geometry,layer,kind,wall.owners);
       piece.mesh.userData.rims = {rims,welded,rimVertices:cut.rimVertices,rimFallbacks:cut.rimFallbacks};
@@ -2476,6 +2490,7 @@ export class OperativeSourceScene {
     for(const [g,index] of this.headInk)g.setIndex(index);
     this.headInk.clear();
     for(const {kind,opening} of this.headWalls.values())this.trimInk(kind,opening);
+    this.measureHeadGaps();
   }
   /** The band a native head band replaces, still drawn until the new band's first result. */
   private retiringBand?: MaterialBandState;
@@ -2588,7 +2603,7 @@ export class OperativeSourceScene {
       const init: MaterialBandInit = {shape: this.shape, n: material.subSamplesPerAxis, spacingMm: Math.hypot(this.affine[0][0], this.affine[1][0], this.affine[2][0]) || 1,
         labels: owner, pialRegions: [...this.brainRegions], regions: view.scene.regions.map(r => ({id: r.id, name: r.name, material: r.material})),
         outward: [...this.outwardVoxel] as [number, number, number], pial: pia && triangles ? {positions: pia.positions, normals: pia.normals, triangles} : null};
-      if (head) init.head = {...this.headSource(material.nativeBaselineRemoved!), bandMm:material.bandMm};
+      if (head) init.head = {...this.headSource(material.nativeBaselineRemoved!), bandMm:material.bandMm, whole:useReference('native-head-whole')};
       const backend = materialBandBackend(init,direct,
         (seq, result, build, merge) => { if (this.materialBand?.backend === backend) this.applyMaterialBand(seq, result, build, merge); },
         (seq, cause) => { if (this.materialBand?.backend === backend) this.failMaterialBand(seq, cause); });
@@ -2911,6 +2926,7 @@ export class OperativeSourceScene {
       if (joined.seq !== seq) return;   // of a wall before the engine's new one
       mb.engineWall = undefined;
       joined.result.nativeUpdate!.head = result.nativeUpdate!.head;
+      joined.result.nativeUpdate!.headFacing = result.nativeUpdate!.headFacing;
       joined.result.stats.ms = result.stats.ms;
       result = joined.result;
     }
@@ -2922,6 +2938,11 @@ export class OperativeSourceScene {
       for(const [k,v] of previous.tiles)if(!update.tiles.has(k))update.tiles.set(k,v);
       for(const [k,v] of previous.clip)if(!update.clip.has(k))update.clip.set(k,v);
       if(previous.head&&update.head)for(const [k,v] of previous.head)if(!update.head.has(k))update.head.set(k,v);
+      if(previous.headFacing&&update.head)for(const [k,v] of previous.headFacing)if(!update.headFacing?.has(k)){
+        // The piece itself may be among those held over: it is drawn with what it faces now.
+        const cut=update.head.get(k);
+        if(cut)cut.facing??=v;else if(cut===undefined)(update.headFacing??=new Map()).set(k,v);
+      }
       update.reset=previous.reset;
       if(previous.rim&&!update.rim){update.rim=true;result={...prior,nativeUpdate:update,digest:result.digest,stats:result.stats};}
     }
@@ -3319,7 +3340,7 @@ export class OperativeSourceScene {
   private installNativeTiles(mb:MaterialBandState,update:NonNullable<MaterialBandResult['nativeUpdate']>,spacing:number,layer:string,grid:BrainShiftGrid|null|undefined,transport?:CutBoundaryTransport,field?:NativeCorticalMotion){
     const held=mb.tiles??=new Map();
     if(update.reset)this.clearHeadCuts();
-    if(update.head)this.updateHeadCuts(update.head);
+    if(update.head)this.updateHeadCuts(update.head,update.headFacing);
     this.bindNativeHeat();
     if(update.reset){
       for(const {piece} of held.values())this.removePiece(piece,true);

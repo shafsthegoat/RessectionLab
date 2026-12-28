@@ -513,7 +513,7 @@ test('a native band that gains head cuts keeps its drawn band until the new band
 test('first head edit with the same baseline reuses the direct cortex and matches every fresh head column',async()=>{
   const {MaterialBandCore}=await import('./materialBoundaryCore.ts');
   const init={...base,pialRegions:[],regions,pial:null},head={...source,bandMm:2};
-  const core=new MaterialBandCore(init,false,true);
+  const core=new MaterialBandCore(init,false,true,false,true);
   const start=rows.filter(r=>!r[2]);
   const request={nativeFront:true,quantumMm:quantum,rows:start,digest:'start'};
   core.build(request);
@@ -522,7 +522,7 @@ test('first head edit with the same baseline reuses the direct cortex and matche
   assert.equal(init.head,undefined);
   const result=core.apply({set:rows.filter(r=>r[2]),drop:[],quantumMm:quantum,digest:'cut'});
   assert.equal(core.native,before);
-  const fresh=new MaterialBandCore({...init,head}).build({...request,rows,digest:'cut'});
+  const fresh=new MaterialBandCore({...init,head},false,true,false,true).build({...request,rows,digest:'cut'});
   assert.ok(result.nativeUpdate.head.size>=3);
   assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
 });
@@ -551,7 +551,7 @@ test('the wall worker takes the head layers between two edits, and before its fi
     const {seq,result}=await reply();
     assert.equal(seq,2);
     assert.equal(result.nativeUpdate.reset,false);
-    const fresh=new MaterialBandCore({...init,head}).build({...request,rows,digest:'cut'});
+    const fresh=new MaterialBandCore({...init,head},false,true,false,true).build({...request,rows,digest:'cut'});
     assert.deepEqual(result.nativeUpdate.head,fresh.nativeUpdate.head);
     // Beside the engine's wall: the openings alone, whole and then by an edit.
     send({type:'build',seq:3,request:{...request,headOnly:true}});
