@@ -181,3 +181,76 @@ def test_ogden_relaxation_and_static_vessel_neighbour(monkeypatch):
     assert hold['converged'] and hold['rows'][0]['maxDiscreteErrorPercent'] < 1e-8
     vessel = Q.vessel_hold()
     assert vessel['status'] == PASS and not vessel['invalidTrials']
+
+
+def test_elastic_ogden_declaration_preserves_original_and_uses_one_fit_per_region():
+    import json
+    import numpy as np
+
+    labels = [{'id': i, 'material': 'tumor' if i == 4 else 'brain', 'name': name}
+              for i, name in enumerate(('Cortex', 'White matter', 'Basal ganglia', 'Corpus callosum', 'Tumour'))]
+    base = dict(labels=list(range(5)), poissonRatio=.495, prony=[[1., .3]], tensileTearStrain=.34)
+    original = physics_world.ogden_brain(base, labels)
+    elastic = physics_world.ogden_brain(base, labels, brain_law='ogden-elastic-1')
+    assert original == physics_world.ogden_brain(base, labels, brain_law='ogden-1')
+    assert 'brainLaw' not in json.loads(original['provenanceJson'])
+    assert original['prony'] == base['prony'] == [[1., .3]]
+    assert elastic['prony'] == [] and elastic['poissonRatio'] == .49
+    assert elastic['materialLaw'] == 'ogden-1' and elastic['tensileTearStrain'] == .34
+    assert json.loads(elastic['provenanceJson'])['brainLaw'] == 'ogden-elastic-1'
+    assert elastic['ogdenAlpha'] == original['ogdenAlpha']
+    assert np.asarray(elastic['youngPa']) / 2980 == pytest.approx(
+        [1.43, .66 * .7192866084977152, .7, .35, 1.43 * 1038 / 866])
+
+
+@pytest.mark.parametrize('key,peak,expected', [('A1a', -.763213, 'PARTIAL'), ('A1b', .149120, 'PARTIAL'),
+                                               ('A1c', .300400, FAIL)])
+def test_elastic_ogden_bonded_peak_and_gate(monkeypatch, key, peak, expected):
+    # Short quasi-static regression. The full 40/80 Hz curves stay in the runner.
+    monkeypatch.setattr(Q, 'BRAIN_LAW', 'ogden-elastic-1')
+    original = Q.a1_curve
+
+    def short(*args, **kwargs):
+        curve = original(*args, cycles=1, rate=1., **kwargs)
+        if key == 'A1c' and kwargs.get('ideal'):
+            # A failed off-gate diagnostic may have lost all its reactions.
+            curve['unconvergedTicks'] = 1
+            del curve['loading'], curve['unloading']
+        return curve
+
+    monkeypatch.setattr(Q, 'a1_curve', short)
+    result = Q.a1_case(key, fast=True)
+    assert result['materialLaw'] == 'ogden-elastic-1' and result['converged']
+    assert result['status'] == expected
+    assert max(result['response']['elasticKPa'], key=abs) == pytest.approx(peak, abs=2e-6)
+    if key == 'A1c':
+        assert result['response']['idealHomogeneousElasticKPa'] is None
+        assert result['idealDiagnostic']['status'] == FAIL
+
+
+def test_elastic_ogden_override_preserves_historical_failure_policy():
+    import native_tick_trace as trace
+    import numpy as np
+
+    labels = [{'id': 1, 'name': 'Cortex', 'material': 'soft_tissue'}]
+    region = dict(name='brain', labels=[1], youngPa=[866.], poissonRatio=.495, prony=[], cellsPerElement=1)
+    inputs = [np.ones((2, 2, 2), np.uint16), np.eye(4), labels, [], Q.EMPTY_GRID,
+              dict(regions=[region], failureRevision=1)]
+    old = Q.native().World(Q.native().Scene(*inputs), None, 40.)
+    snapshot = old.snapshot()
+    scene, start = trace.override_start(old, inputs, dict(hands=None, rateHz=40.), 'ogden-elastic-1')
+    changed = Q.native().World(scene, None, 40.)
+    changed.restore(start)
+    assert old.snapshot() == snapshot and changed.snapshot() == start != snapshot
+    assert changed.soft.parameters == old.soft.parameters
+    assert changed.soft.parameters['failureRevision'] == 1
+    with pytest.raises(ValueError):
+        old.restore(start)
+
+
+def test_elastic_ogden_no_motion_control():
+    import physics_brain_manipulation as probes
+    trial = probes.probe('retract', 'ogden-elastic-1', travel=0.)
+    assert not trial['detachments']
+    assert all(row['converged'] and not row['parted'] and row['openingMm'] == pytest.approx(0.)
+               for row in trial['rows'])

@@ -605,14 +605,30 @@ SLIDING_MATERIALS = ('bone', 'dura')
 # fit to cycle-three elastic averages. W = 2 mu/alpha² (sum lambda_bar^alpha - 3).
 # Units here are kPa. No SD of the simultaneous parameters was reported.
 OGDEN_1 = {'C': (1.43, -19.), 'CR': (.66, -24.3), 'BG': (.70, -18.7), 'CC': (.35, -25.3)}
+# Elastic cycle-average variant. Only CR is calibrated (bonded A1a, 1 mm).
+# The existing native Ogden kernel already supports an empty memory vector.
+OGDEN_ELASTIC = 'ogden-elastic-1'
+ELASTIC_NU = .49
+ELASTIC_CR_SCALE = .7192866084977152
 BRAIN_LAW_ENV = 'RESECTIONLAB_NATIVE_BRAIN_LAW'
 CONTACT_ENV = 'RESECTIONLAB_NATIVE_CONTACT'
 SOFT_SOLVER_ENV = 'RESECTIONLAB_NATIVE_SOFT_SOLVER'   # S8: '2' declares the soft family's solver revision 2
 
 
-def ogden_brain(region, labels):
+def ogden_parameters(site, brain_law):
+    mu, alpha = OGDEN_1[site]
+    if brain_law == OGDEN_ELASTIC:
+        return (mu * ELASTIC_CR_SCALE if site == 'CR' else mu), alpha
+    if brain_law != 'ogden-1':
+        raise ValueError('unknown Ogden brain law')
+    return mu, alpha
+
+
+def ogden_brain(region, labels, *, brain_law='ogden-1'):
     """Return an opt-in scene input. Only exact anatomical names override the existing grey/white classification."""
     from .surgical_tissue_mechanics_v4 import tissue_class
+    if brain_law == OGDEN_ELASTIC:
+        region = dict(region, poissonRatio=ELASTIC_NU, prony=[])
     by_id = {row['id']: row for row in labels}
     young, alpha, evidence = [], [], []
     for label in region['labels']:
@@ -622,7 +638,7 @@ def ogden_brain(region, labels):
         sites = {'cerebral cortex': 'C', 'cortex': 'C', 'corona radiata': 'CR',
                  'basal ganglia': 'BG', 'corpus callosum': 'CC'}
         site = sites.get(name, 'CR' if cls == 'white' else 'C') if cls != 'tumour' else 'C'
-        mu, exponent = OGDEN_1[site]
+        mu, exponent = ogden_parameters(site, brain_law)
         if cls == 'tumour':
             mu *= 1038. / 866.  # assumed transfer of the v4 indentation modulus ratio
         young.append(2000. * (1. + region['poissonRatio']) * mu)
@@ -634,6 +650,12 @@ def ogden_brain(region, labels):
     provenance = {'materialLaw': 'ogden-1', 'parameters': evidence,
                   'source': 'Budday Acta Biomater 2017 Table 7 simultaneous fit, verified-from-source',
                   'prony': 'assumed-research, retained from scene', 'baseProvenance': region.get('provenanceJson')}
+    if brain_law == OGDEN_ELASTIC:
+        # The scene digest binds this declaration as well as the actual native
+        # constants. Keep ogden-1 provenance byte-for-byte on its own path.
+        provenance.update(brainLaw=brain_law, crScale=ELASTIC_CR_SCALE,
+                          source='Budday 2017 Table 7 simultaneous, CR scale and common nu calibrated on A1a only',
+                          poissonRatio=ELASTIC_NU, prony='none, third-cycle elastic mean only')
     return dict(region, materialLaw='ogden-1', youngPa=young, ogdenAlpha=alpha,
                 provenanceJson=json.dumps(provenance, sort_keys=True))
 
@@ -678,10 +700,10 @@ def soft_input(engine):
                 'immersionDensityKgPerM3': CSF_DENSITY[0],
                 'provenanceJson': json.dumps(provenance, sort_keys=True)}] if soft else []
     material_law = os.environ.get(BRAIN_LAW_ENV, 'linear-corotational')
-    if material_law not in ('linear-corotational', 'ogden-1'):
-        raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational or ogden-1')
-    if regions and material_law == 'ogden-1':
-        regions[0] = ogden_brain(regions[0], scene.regions)
+    if material_law not in ('linear-corotational', 'ogden-1', OGDEN_ELASTIC):
+        raise ValueError(f'{BRAIN_LAW_ENV} must be linear-corotational, ogden-1 or {OGDEN_ELASTIC}')
+    if regions and material_law != 'linear-corotational':
+        regions[0] = ogden_brain(regions[0], scene.regions, brain_law=material_law)
     out = {'regions': regions + layer_regions(engine, set(soft))}
     contact = os.environ.get(CONTACT_ENV, '1')
     if contact not in ('1', '4'):

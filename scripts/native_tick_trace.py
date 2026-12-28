@@ -42,6 +42,7 @@ from that snapshot; ``--repeat N`` replays N times and reports the per-statistic
 The trace includes the active rows after each round, changes in sample occupancy per tick, and PCG coefficients
 by component (alpha and incoming beta) for estimating extremal Ritz values. Use a separate run for timings.
 
+On zero-tick starts, ``--law-override ogden-elastic-1`` keeps the recorded soft stepping and failure policies.
 For Q4 zero-tick baselines, ``--law-override rotation|ogden-1|ogden-1-layers`` selects soft revision 2, revision 2
 with Ogden brain, or revision 4 with Ogden brain, respectively; ``solver-2`` (S8) declares the soft family's solver
 revision 2 (contact rounds decided by inexact solves) on the recorded baseline. ``contact-4`` (S10) integrates
@@ -393,7 +394,7 @@ def override_start(original, inputs, meta, override):
     import struct
     from resectionlab import physics_world
     native = physics_world.module()
-    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
+    if override not in ('rotation', 'ogden-1', 'ogden-1-layers', 'ogden-elastic-1', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'):
         raise ValueError('unknown law override')
     if override in ('atomic-2', 'atomic-3', 'sheet-2'):
         params = {'failureRevision': 2 if override == 'atomic-2' else 3}
@@ -450,10 +451,19 @@ def override_start(original, inputs, meta, override):
         regions = inputs[5]['regions']
     if keep == 'soft':
         index = next(i for i, r in enumerate(regions) if r['name'] == 'brain')
-        regions[index] = physics_world.ogden_brain(regions[index], inputs[2])
+        elastic = override == physics_world.OGDEN_ELASTIC
+        regions[index] = physics_world.ogden_brain(regions[index], inputs[2],
+                                                    brain_law=override if elastic else 'ogden-1')
+        params = original.soft.parameters
+        if params['failureRevision'] == 1:
+            # Historical policy 1 can only be selected at construction.
+            # A new world otherwise takes today's failure policy.
+            inputs[5]['failureRevision'] = 1
         scene = native.Scene(*inputs)
         world = native.World(scene, meta['hands'], float(meta['rateHz']))
-        world.soft.set_parameters({**original.soft.parameters, 'lawRevision': 4 if override == 'ogden-1-layers' else 2})
+        if not elastic:  # preserve the two historical Q4 overrides
+            params['lawRevision'] = 4 if override == 'ogden-1-layers' else 2
+        world.soft.set_parameters(params)
 
     # Parse only the tagged envelope (world.cpp). The binding validates
     # original before this operation and validates the new archive on restore.
@@ -604,6 +614,8 @@ def replay_once(recording, workers=4, permute=False, restore_at=None, detail=Tru
                              'rejectedSettles': rep.get('rejectedSettles', 0),
                              'materialLaw': rep['materialLaw'], 'corrections': rep['rotationIterations'],
                              'invalidTrials': rep['invalidTrials'], 'backtracks': rep['backtracks'],
+                             'newtonImbalanceN': (rep['newtonResiduals'][-1] if rep['newtonResiduals']
+                                                  and math.isfinite(rep['newtonResiduals'][-1]) else None),
                              'layerRows': rep['layerRows'],
                              'residual': rep['residual'] if math.isfinite(rep['residual']) else None,
                              'trialRounds': rep['trialRounds'], 'trialIterations': rep['trialIterations'],
@@ -825,7 +837,7 @@ def main(argv=None):
                         help='--replay: record active-set, impact and CG histories over inclusive tick numbers')
     parser.add_argument('--audit-penetration', action='store_true',
                         help='--replay: measure retained soft sample overlap after every tick, outside timing')
-    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'),
+    parser.add_argument('--law-override', choices=('rotation', 'ogden-1', 'ogden-1-layers', 'ogden-elastic-1', 'solver-2', 'solver-3', 'solver-4', 'atomic-2', 'atomic-3', 'sheet-2', 'contact-4', 'projection-2', 'projection-3', 'aperture-2', 'contact-10-11'),
                         help='replay the recorded start (zero ticks except for contact-4, solver-3 and solver-4), check reordered workers and restore, '
                              'use a separate expected-LAW.json with --rebaseline')
     parser.add_argument('--rebaseline', metavar='REASON', default=None,
