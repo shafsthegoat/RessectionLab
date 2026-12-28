@@ -3959,7 +3959,7 @@ export class VolumeRenderer {
   }
   private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
   /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
-  inspectionGeometry() { return this.sourceScene?.inspectionGeometry() ?? null; }
+  inspectionGeometry(preferBone = false) { return this.sourceScene?.inspectionGeometry(preferBone) ?? null; }
   /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
    * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
   setInstrumentsHidden(hidden: boolean): void {

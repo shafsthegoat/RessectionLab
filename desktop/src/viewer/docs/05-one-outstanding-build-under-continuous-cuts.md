@@ -95,6 +95,12 @@ the detached scene at episode end or viewer disposal.
 
 For an active native episode the viewer posts a snapshot of the displayed
 wall tiles, patch and pia to [the inspection worker](../cutInspection.worker.ts).
+For a drill or craniotome, or while the cortex has no cut wall, the
+viewer can inspect the bone walls directly. The search tests sight lines
+against both clipped skull tables, the scalp, their patches and any loose
+pieces in view. The deepest visible wall samples can be the lower lip
+of a through-hole. The inspection is a camera view and cannot certify a
+complete kerf. See the [native head tests](../nativeHeadBand.test.mjs).
 Never transfer a live geometry buffer. The worker reconstructs world
 positions and normals and runs the same floor-visibility search as the
 synchronous viewer. A new gesture, episode or viewer cancels a pending

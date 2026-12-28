@@ -2201,10 +2201,9 @@ export class OperativeSourceScene {
     const g=mb.patch.geometry,result=mb.drawn.result;
     this.displacement.readPatch(g,mb.wall.mesh.geometry,(current,field)=>posePialPatch(result,pial,g,current,field));
   }
-  inspectionGeometry() {
+  inspectionGeometry(preferBone = false) {
     this.readNativePatch();
     const mb = this.materialBand, wall = mb?.wall?.mesh;
-    if (!mb || !wall?.geometry.index) return null;
     const surface = (mesh: THREE.Mesh, posed: boolean): InspectionSurface => {
       mesh.updateWorldMatrix(true, false);
       const g = mesh.geometry;
@@ -2217,6 +2216,25 @@ export class OperativeSourceScene {
         normal: posed ? attribute('normal') : undefined, motion: posed ? attribute(CUT_WALL_MOTION) : undefined,
         posedNormal: posed ? attribute(CUT_WALL_NORMAL) : undefined};
     };
+    // The cortical band can have an empty wall throughout drilling. Use
+    // the installed cut meshes and the current, clipped indices of their
+    // covers. Include the loose plate if it is still over the opening.
+    const cortical = !!wall?.geometry.index?.count ||
+      Array.from(mb?.tiles?.values() ?? []).some(t => !!t.piece.mesh.geometry.index?.count);
+    if (preferBone || !cortical) {
+      const head = Array.from(this.headWalls.values()).filter(w => w.piece.mesh.visible && w.piece.mesh.geometry.index?.count);
+      const bone = head.filter(w => w.kind === 'bone');
+      if (bone.length) {
+        const sheets = (['skin','skullOuter','skullInner'] as const).map(name => this.headPiece(name)?.mesh);
+        const covers = [...sheets,...this.headPatches.filter(p => p.mesh.visible && sheets.includes(p.mesh)).map(p => p.patch),
+          ...head.filter(w => w.kind === 'scalp').map(w => w.piece.mesh),
+          ...Array.from(this.freeBodies.drawn.values()).flatMap(body => body.meshes)];
+        const others = covers.filter((m): m is THREE.Mesh => !!m?.visible);
+        return {outward: this.outwardRas.toArray() as Point3, others: others.map(m => surface(m, false)),
+          walls: bone.map(w => surface(w.piece.mesh, true))};
+      }
+    }
+    if (!cortical || !mb || !wall?.geometry.index) return null;
     const others = [mb.patch, this.pialMesh].filter((m): m is THREE.Mesh => !!m?.geometry && m.visible !== false);
     return {outward: this.outwardRas.toArray() as Point3, others: others.map(m => surface(m, false)),
       walls: [surface(wall, true), ...Array.from(mb.tiles?.values() ?? [], t => surface(t.piece.mesh, true))]};

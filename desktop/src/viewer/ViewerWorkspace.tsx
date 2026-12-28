@@ -342,7 +342,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         const started=performance.now(),inserted=Object.values(view.slots??{}).filter(slot=>slot.inserted);
         const tool=inserted.find(slot=>slot.active)??inserted[0];
         const near=tool?[...tool.position] as Point3:null;
-        const geometry=renderer.inspectionGeometry();
+        const geometry=renderer.inspectionGeometry(tool?.instrument==='cranial_drill'||tool?.instrument==='craniotome');
         if(!geometry){report('none');return;}
         const here=renderer.getCameraState(),from=here.position.map((v,i)=>v-here.target[i]) as Point3;
         const fly=(found:ReturnType<typeof inspectCutMicroscope>|null)=>{

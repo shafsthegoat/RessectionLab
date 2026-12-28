@@ -579,3 +579,33 @@ test('sparse and full head rebuilds agree on every buffer through edits and remo
     assert.deepEqual(a,b);
   }
 });
+
+test('Inspect cut picks a native burr hole without a cortical wound and respects retained scalp', async()=>{
+  const {inspectionSite}=await import('./cutInspection.ts');
+  const {inspectCutMicroscope}=await import('./microscope.ts');
+  const {affine,make}=await headSceneFixture(), scene=make();
+  const view={nativeWorldV1:{},scene:{shape,affine,regions,sceneId:'test'},removed:[],moved:[]};
+  const update=(revision,rows)=>scene.update({...view,stateId:String(revision),
+    episodeDisplay:{episodeId:'test',revision,fieldRevisions:{materialBoundaryV1:revision}},
+    materialBoundaryV1:{wordBits:32,shape,affine,subSamplesPerAxis:4,pialDistanceQuantumMm:quantum,
+      schema:'resectionlab.material-boundary-view.v1',materialBoundary:'pia-clipped-v1',
+      bandMm:2,bandDigest:String(revision),nativeBaselineRemoved:[],rows}});
+  const inspect=()=>{
+    const geometry=scene.inspectionGeometry(true);
+    assert.ok(geometry?.walls.length,'an installed bone wall is inspectable');
+    const site=inspectionSite(structuredClone(geometry),[6,6,10]);
+    assert.ok(site && site.depthMm>3 && Math.abs(site.mouth[0]-6)<1 && Math.abs(site.mouth[1]-6)<1);
+    return inspectCutMicroscope(site,{},[0,0,1]).floorVisible;
+  };
+  try {
+    update(1,rows.filter(r=>r[1]<=2));
+    assert.equal(scene.inspectionGeometry(true),null,'a scalp window alone is not a bone cut');
+    update(2,rows.filter(r=>r[1]===3||r[1]===4));
+    assert.equal(inspect(),0,'the uncut skin blocks the view');
+    update(3,rows.filter(r=>r[1]!==5));
+    assert.ok(inspect()>0,'the bore is visible through the exposed window');
+    assert.ok(scene.inspectionGeometry()?.walls.length,'the hole remains inspectable after withdrawal');
+    update(4,[]);
+    assert.equal(scene.inspectionGeometry(true),null);
+  } finally {scene.dispose();}
+});
