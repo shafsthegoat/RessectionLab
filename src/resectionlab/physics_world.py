@@ -336,6 +336,8 @@ STAY_DEVICES = {
         'stayStrengthN': (40., ASSUMED + ': elastic tubing does not break in use'),
         'stayBiteRadiusMm': (3., ASSUMED + ': the tissue a scalp hook gathers'),
         'stayMassKg': (.002, ASSUMED + ': a small steel hook'),
+        'holdingForceN': (45., ASSUMED + ': the line is clipped to a bar on the head frame, which does not slip before the line '
+                                         'breaks; the 5 N of a hand instrument on its arm let every flap spring back'),
     },
     'stay_suture': {
         'stayStiffnessN': (50., ASSUMED + ': 4-0 thread, 0.15 to 0.2 mm across, about 2 GPa'),
@@ -343,6 +345,7 @@ STAY_DEVICES = {
         'stayStrengthN': (5.9, 'verified-from-source: least average knot-pull strength of 4-0 class I nonabsorbable suture, '
                                '0.60 kgf (USP 35)'),
         'stayBiteRadiusMm': (1., ASSUMED + ': a bite about 1 mm from the edge'),
+        'holdingForceN': (8., ASSUMED + ': the thread is clamped to the drape, which holds more than the thread'),
     },
 }
 # The pull a whole bite (half a ball of ``stayBiteRadiusMm``, stay.hpp) holds in each layer before it tears out (N). Neither is measured.
