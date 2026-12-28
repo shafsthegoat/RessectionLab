@@ -421,7 +421,7 @@ def _moved_bodies(engine):
     return physics_clearance.displaced_bodies(engine) if current else None
 
 
-def _edited_start(native, scene, hands, rate, owned=None, moved=None):
+def _edited_start(native, scene, hands, rate, owned=None, moved=None, vessel_ties=None):
     """The baseline the Runner restores before retaining its own Reset snapshot (None: the built world as it is).
 
     ``owned`` ({body: cells}, ``physics_world.moved_body_cells``): the cells of exposure bodies moved off their rest
@@ -447,7 +447,10 @@ def _edited_start(native, scene, hands, rate, owned=None, moved=None):
     if separation != 1:
         world.attach.set_parameters({'separationRevision': separation})
     if support != 2:
-        world.attach.set_parameters({'supportRevision': support})
+        parameters = {'supportRevision': support}
+        if support == 6 and vessel_ties is not None:
+            parameters.update({key: vessel_ties[key] for key in ('vesselLabels', 'tiedLabels')})
+        world.attach.set_parameters(parameters)
     for body, cells in (owned or {}).items():
         for cell in cells:
             world.grid.set_owner(int(cell), int(body))
@@ -1072,6 +1075,8 @@ class NativeEpisodeRunner:
         record = os.environ.get(RECORD)
         rate = float(engine.state['worldClockV2']['rateHz'])
         # S5: the scene and the settled baseline of this committed start, kept by the session (see the module notes).
+        support = os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2')
+        vessel_ties = (engine.scene.properties.get('surfaceEstimateV1') or {}).get('vesselTies') if support == '6' else None
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
                      os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1'),
@@ -1088,7 +1093,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH', '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE', '1'),
-                     os.environ.get('RESECTIONLAB_NATIVE_SUPPORT', '2'),
+                     support, json.dumps(vessel_ties, sort_keys=True) if vessel_ties else None,
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
                      os.environ.get(MOVED_BODIES_ENV, '3'))
         kept = None if _rebuild_reset() else starts.get(identity)
@@ -1136,7 +1141,7 @@ class NativeEpisodeRunner:
             baseline, start_edits = kept['baseline'], kept['startEdits']
         elif snapshot is None:
             owned = physics_world.moved_body_cells(engine)
-            baseline, start_edits = _edited_start(native, scene, hands, rate, owned, _moved_bodies(engine))
+            baseline, start_edits = _edited_start(native, scene, hands, rate, owned, _moved_bodies(engine), vessel_ties)
         else:
             baseline, start_edits = snapshot, 0
         timings['startMs'] = (self.clock() - mark) * 1e3
@@ -1155,7 +1160,7 @@ class NativeEpisodeRunner:
                 starts.pop(identity, None)
                 kept = None
                 baseline, start_edits = _edited_start(native, scene, hands, rate, physics_world.moved_body_cells(engine),
-                                                        _moved_bodies(engine))
+                                                        _moved_bodies(engine), vessel_ties)
                 runner = native.Runner(scene, hands, rate, self.real_time, baseline, self._measure_latency)
             started_event['nativeWorld']['bodySoftRevision'] = runner.body_soft_revision
             # A steer goal may carry a light press (pressN, contact.cpp PRESS): a Bring that ends on soft tissue rests the tool on it at a declared touch force (sandbox.ts pressOffer).

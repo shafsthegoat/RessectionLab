@@ -842,6 +842,14 @@ bed. A cell tied to retained bone stays supported. Cells assigned to loose bodie
 in the start inventory. The attach archive stores the support revision. The list is derived on demand and also
 affects detachment checks, so recordings through revision 4 retain their original rule.
 
+`RESECTIONLAB_NATIVE_SUPPORT=6` also reads `surfaceEstimateV1.vesselTies` when present. Its two sorted lists,
+`vesselLabels` and `tiedLabels`, are recorded with the support revision. This is an assumed attachment. One
+retained sample sharing an uncut face with a supported component of a listed non-vessel label can hold a vessel
+component. A nearby sample, a folded bed and a loose piece provide no support. A bed that detaches further away
+also wakes its overlying vessels. The vessel can still reach the far field directly. Merely retaining half its
+original material does not hold a declared vessel up. This rule grants no stiffness, strength or load transfer.
+Without the lists, support follows revision 5. Replaying earlier revisions uses the recorded rule and archive layout.
+
 `RESECTIONLAB_NATIVE_GRIP=3` presses everything between the jaws, attached and loose, as layers in series. Each layer
 is held by its own friction, and the opening is that of their summed thickness. `World.grasp.hand()["layers"]` lists them.
 Blades that close through the air are stopped by bone and by the other tool. One that meets either pushes its hand aside
