@@ -346,7 +346,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
               title={['Let go of the instrument. Press L while moving to throw it.',releaseNote].filter(Boolean).join(' ')}
               onClick={e=>{c.runEpisodeControl({kind:'letGo',slot:slot as EpisodeSlot},pressStamp(e));focusPad();}}>Let go<kbd>L</kbd></button>}
             <button type="button" aria-label={`Withdraw ${handName(slot).toLowerCase()}`} disabled={!shown.inserted||!running||working||sandbox.pausing||!!change?.stage}
-              title={hand.inserted?'Retract along the shaft and withdraw':'Already withdrawn'}
+              title={!hand.inserted?'Already withdrawn':live?.held&&!live.grip?'Take the instrument off what it holds and withdraw it. Choose another tool to leave it in place.':'Retract along the shaft and withdraw'}
               onClick={e=>{c.runEpisodeControl({kind:'withdraw',slot:slot as 'left'|'right'},pressStamp(e));focusPad();}}>Withdraw</button>
             <button type="button" aria-label={`Bring ${handName(slot).toLowerCase()} to the working point`} disabled={!shown.instrument||!running||working||sandbox.pausing||!!change?.stage||card?.grip||card?.held||live?.grip||live?.held}
               title="Bring the tool to a stand-off just clear of the tissue at the working point (F; point at the field first to choose it)"

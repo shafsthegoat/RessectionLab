@@ -362,8 +362,8 @@ test('a placed instrument says what the engine has: its load, or no load and wha
   assert.equal(placedHoldText('Brain retractor',0,true),'Brain retractor left in the field · no load on tissue');
   assert.equal(placedHoldText('Brain retractor',.0004,false),'Brain retractor placed · <0.001 N on tissue','a load that is there is never none');
   // Loaded: holding, with the load as the tissue relaxes.
-  assert.equal(placedHoldText('Brain retractor',.8,false),'Holding tissue · 0.80 N · moving this hand takes it back');
-  assert.equal(placedHoldText('Brain retractor',PLACED_LOAD_THRESHOLD_N,false),'Holding tissue · 0.005 N · moving this hand takes it back','from 5 mN the user is told before moving it');
+  assert.equal(placedHoldText('Brain retractor',.8,false),'Holding tissue · 0.80 N · moving or withdrawing this hand takes it back, another tool leaves it');
+  assert.equal(placedHoldText('Brain retractor',PLACED_LOAD_THRESHOLD_N,false),'Holding tissue · 0.005 N · moving or withdrawing this hand takes it back, another tool leaves it','from 5 mN the user is told before moving it');
   assert.equal(placedHoldText('Brain retractor',.35,true),'Brain retractor stays in the field holding tissue · 0.35 N');
   // An older stream (no field): the earlier words.
   assert.equal(placedHoldText('Brain retractor',undefined,true),'Brain retractor stays in the field holding tissue');

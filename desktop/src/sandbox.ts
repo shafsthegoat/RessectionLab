@@ -1713,7 +1713,7 @@ export function placedHoldText(tool: string, reactionN: number | undefined, left
   if (reactionN === undefined) return left ? `${tool} stays in the field holding tissue` : 'Holding tissue';
   // The placed load is the tissue's push on it: what stiff anatomy bears is in the touching line.
   if (reactionN < PLACED_LOAD_THRESHOLD_N) return `${tool} ${left ? 'left in the field' : 'placed'}${touching ? `, resting on ${touching}` : ''} · ${reactionN === 0 ? 'no load on tissue' : `${forceWords(reactionN)} on tissue`}`;
-  return left ? `${tool} stays in the field holding tissue · ${newtons(reactionN)}` : `Holding tissue · ${newtons(reactionN)} · moving this hand takes it back`;
+  return left ? `${tool} stays in the field holding tissue · ${newtons(reactionN)}` : `Holding tissue · ${newtons(reactionN)} · moving or withdrawing this hand takes it back, another tool leaves it`;
 }
 /** The card's one sentence of where the tip is and what pushes back: the depth words, then the forces. A named stop says the contact limit itself. */
 export function cardDepthText(said: {words: string | null; atLimit: boolean}, forces: string | null, stopNamed: boolean): string | null {
