@@ -1796,3 +1796,40 @@ def test_credit_retry_timing_row_names_the_wall_it_sends():
     assert sent == [stream.UNIT]
     assert pub.timings[-1]['creditRetry'] and pub.timings[-1]['wallRevision'] == 41
     assert pub.timings[-1]['unitBytes'] > 0
+
+
+def test_stationary_jaw_effect_reports_actual_opening_including_under_load():
+    pub = _Publication.__new__(_Publication)
+    owner = pub.owner = NativeEpisodeRunner('jaw')
+    owner._measure_latency = True
+    owner._runner = SimpleNamespace(post=lambda _: 2)
+    owner._post_native(7, [dict(command='setGoal', goal=dict(kind='move', parameters=dict(
+        jawMotionRevision=1, jawOpeningMm=1.5)))], None)
+    pub.sampled, pub.goal_ends = set(), []
+    events = []
+    pub.emit = events.append
+    hand = dict(slot='right', instrument='tumor_forceps', position=[1., 2., 3.], quaternion=Q,
+                inserted=True, active=False, contact=True, jawOpeningMm=1.5)
+    outcome = dict(slot='right', operation='move', status='accepted', inputSeq=2, reasonCode=None, movedMm=0.)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+
+    def report(before):
+        pub._report(frame, {'hands': [before]})
+        return events[-1]['effects'][0]
+
+    changed = report(dict(hand, jawOpeningMm=2.))
+    assert changed['toolStateChanged'] and changed['acceptedHand']['jawOpeningMm'] == 1.5
+    assert 'noEffectReason' not in changed and not changed.get('rotated') and changed['movedMm'] == 0.
+    assert report(hand)['noEffectReason'] == 'CONTACT_NO_TRAVEL'
+    assert 'toolStateChanged' not in report(dict(hand, instrument='other'))
+    outcome.update(status='partial', reasonCode='CONTACT_FORCE_LIMIT')
+    limited = report(dict(hand, jawOpeningMm=2.))
+    assert limited['toolStateChanged'] and limited['contactStop'] == 'CONTACT_FORCE_LIMIT'
+
+    outcome.update(status='accepted', reasonCode=None)
+    frame['goalEvents'] = [dict(slot='right', kind='move', inputSeq=2, endSeq=2, status='done', reason='')]
+    pub._report(frame, frame)
+    assert not owner._jaw_moves
+    frame['goalEvents'] = []
+    # A remembered tray setting must not borrow an unrelated opening change.
+    assert report(dict(hand, jawOpeningMm=2.))['noEffectReason'] == 'CONTACT_NO_TRAVEL'

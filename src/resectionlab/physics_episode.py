@@ -664,6 +664,7 @@ class NativeEpisodeRunner:
         self._stop_seq = None
         self._paused = False                # the mailbox view: a pauseEpisode was posted and no resumeEpisode after it
         self._apply_only = set()            # stationary apply goals, distinct from powered movement
+        self._jaw_moves = set()             # explicit device moves, never the tray's remembered aperture
         self._seqmap = {}                   # native sequence -> the stream's inputSeq
         self._entry_native, self._entry_python = [0], [0]   # ordered: input sequence applied once native seq applied
         self._pymail = collections.deque()  # commands the publisher thread serves: (seq, command, payload, arrived)
@@ -905,6 +906,10 @@ class NativeEpisodeRunner:
             self._track(native, seq, arrived if command['command'] == 'setGoal' else None)
             if command['command'] == 'setGoal' and command['goal']['kind'] == 'apply':
                 self._apply_only.add(native)
+            if command['command'] == 'setGoal' and command['goal']['kind'] == 'move':
+                parameters = command['goal'].get('parameters') or {}
+                if parameters.get('jawMotionRevision') == 1 and 'jawOpeningMm' in parameters:
+                    self._jaw_moves.add(native)
             if command['command'] == 'cancelGoal' and not command.get('internal'):
                 self._pending_cancels[native] = (seq, command['slot'])
             if command['command'] in ('pause', 'resume'):
@@ -1701,6 +1706,8 @@ class _Publication:
                 # Independent of a later command's pose. The meter can verify that this exact
                 # hand survived a skipped POSE or a cancel arriving before the first fence.
                 row['acceptedHand'] = {k: hand[k] for k in ('instrument', 'position', 'quaternion', 'active', 'inserted')}
+                if hand.get('jawOpeningMm') is not None:
+                    row['acceptedHand']['jawOpeningMm'] = hand['jawOpeningMm']
             holding = hand.get('holding')
             if holding or outcome['operation'] in ('hold', 'grasp', 'release', 'extract') or hand.get('gripReason'):
                 row.update(holding=holding, reactionN=hand['reactionN'], heldMaterial=hand['heldMaterial'],
@@ -1737,13 +1744,20 @@ class _Publication:
                 row['contactStop'] = code          # the hand's force cap held the tool: it moved less than asked
             elif code:
                 row['noEffectReason'] = code
-            # Travel under DRAWN_TRAVEL_MM cannot be drawn: it keeps the no-travel reason of an unmoved hand (A11).
-            if outcome['operation'] == 'move' and row['movedMm'] < self.DRAWN_TRAVEL_MM and previous and revision is not None:
+            # A stationary tip still changes the tool if a commanded aperture actually moves.
+            short = row['movedMm'] < self.DRAWN_TRAVEL_MM
+            if outcome['operation'] == 'move' and previous and revision is not None and (short or native in owner._jaw_moves):
                 before = next((h for h in previous['hands'] if h['slot'] == hand['slot']), None)
                 if before and before['instrument'] == hand['instrument']:
-                    if before['quaternion'] != hand['quaternion']:
+                    changed = (status in ('accepted', 'partial') and before.get('jawOpeningMm') is not None
+                               and hand.get('jawOpeningMm') is not None and native in owner._jaw_moves
+                               and before['jawOpeningMm'] != hand['jawOpeningMm'])
+                    if changed:
+                        row['toolStateChanged'] = True
+                    if short and before['quaternion'] != hand['quaternion']:
                         row['rotated'] = True
-                    elif sum((a - b) ** 2 for a, b in zip(before['position'], hand['position'])) < self.DRAWN_TRAVEL_MM ** 2 and status in ('accepted', 'partial'):
+                    elif (short and not changed and status in ('accepted', 'partial') and
+                          sum((a - b) ** 2 for a, b in zip(before['position'], hand['position'])) < self.DRAWN_TRAVEL_MM ** 2):
                         row['noEffectReason'] = code or ('CONTACT_NO_TRAVEL' if hand.get('contact') else 'NO_POSE_CHANGE')
             effects.append(row)
         for event in frame['goalEvents']:
@@ -1807,6 +1821,7 @@ class _Publication:
                     if native in owner._seqmap:
                         del owner._seqmap[native]
                         owner._apply_only.discard(native)
+                        owner._jaw_moves.discard(native)
                         owner._arrivals.pop(native, None)
 
     # -- fields -----------------------------------------------------------------------------------------------------

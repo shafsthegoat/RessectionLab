@@ -1281,7 +1281,9 @@ An unpowered native move may specify both `parameters.jawMotionRevision = 1` and
 `parameters.jawOpeningMm`. At an already reached pose the first tick still sends the aperture
 through ordinary contact and grasp processing. A held load can resist closure or be released by
 opening. A tool without jaws refuses with `TOOL_HAS_NO_JAWS`. No position or activation change
-is requested. Older commands keep the existing `TARGET_ALREADY_REACHED` behavior.
+is requested. A measured change in opening on this move reports `toolStateChanged` even at
+a stationary tip. With latency measurement on, `acceptedHand.jawOpeningMm` is the resulting aperture.
+An unchanged opening and tip keep their no-effect reason. Older commands keep the existing `TARGET_ALREADY_REACHED` behavior.
 See [stationary, loaded and restore controls](../tests/test_physics_jaw_move.py).
 
 ## Hand samples in Operate
