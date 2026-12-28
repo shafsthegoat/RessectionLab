@@ -348,7 +348,7 @@ void check_soft_input(const SoftSceneInput& soft, const std::vector<std::uint16_
             if (!std::isfinite(ratio) || ratio < 0. || !std::isfinite(tau) || tau <= 0.) invalid("region " + g.name + ": prony");
         if (g.cellsPerElement != 1 && g.cellsPerElement != 2 && g.cellsPerElement != 4)
             invalid("region " + g.name + ": cellsPerElement must be 1, 2 or 4");
-        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.tiedPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain,
+        for (double v : {g.robinCoefficient, g.slidingPenaltyRatio, g.tiedPenaltyRatio, g.contusionStrain, g.contusionDoseStrainSeconds, g.tensileTearStrain, g.heldViscositySeconds,
                          g.immersionDensityKgPerM3})
             if (!std::isfinite(v) || v < 0.) invalid("region " + g.name + ": law constants");
     }
@@ -415,6 +415,10 @@ void write_soft_input(Writer& w, const SoftSceneInput& soft) {
             std::memcpy(&bits, &soft.pial.ijk[3 * i + static_cast<std::size_t>(a)], 4);
             w.u32(bits);
         }
+    }
+    for (const auto& g : soft.regions) if (g.heldViscositySeconds > 0.) {
+        w.str("heldViscositySeconds " + g.name);
+        w.f64(g.heldViscositySeconds);
     }
     if (soft.contactRevision != 1) {
         w.str("contactRevision");
@@ -781,7 +785,10 @@ bool Soft::follow(const MaterialGrid& grid, Vec3 centre, Vec3 half, const std::v
         // Placement or exchange can jump arbitrarily far and has no previous moving cover.
         if (placed || swept) R.pending = {};
         const bool initial = !R.automatic || placed;
-        if (!initial && R.elements <= params_.maxElements && impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
+        // A reopened world has its displacements but no pieces yet, and the cover asks them which tissue is held aside: a tool
+        // exchanged in the first tick let a held flap go.
+        const bool reopened = R.automatic && impl_->followHeld && !R.topoValid && !R.candidates.empty();
+        if ((!initial || reopened) && R.elements <= params_.maxElements && impl_->sync_region(R, grid)) R.pendingTopologyChange = true;
         if (!R.pending.due) {
             const auto oldCentre = R.centre, oldHalf = R.half;
             R.declared = R.automatic = true;
@@ -1188,7 +1195,7 @@ void Soft::after_hands(World& world, double dt) {
                 // Failure revision 6: a sheet has no creep to follow, so what is left below FLICKER_MM is contact flicker.
                 const bool flicker = params_.failureRevision >= 6 && R.ratios.empty() && R.mobile.empty() &&
                                      travel <= Impl::FLICKER_MM;
-                if (travel <= Impl::REST_MM || cycle || flicker) {
+                if (travel <= Impl::REST_MM || cycle || flicker || (held && impl_->held_still(R))) {
                     for (auto& v : R.v) v = 0.;
                     R.atRest = true;
                     R.restHeld = impl_->rowsAct &&

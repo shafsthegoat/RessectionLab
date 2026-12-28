@@ -38,6 +38,7 @@ struct SoftRegionInput {
     std::int32_t cellsPerElement = 2;         // 1, 2 or 4 source cells per element edge
     double contusionStrain = .21;             // exposure ledger threshold (max of compressive and shear strain)
     double contusionDoseStrainSeconds = .05;
+    double heldViscositySeconds = 0.;   // shear viscosity over shear modulus while something holds the layer off its place; 0: none
     double tensileTearStrain = .34;
     // Buoyancy (phase 3): the density of the fluid the region is immersed in at the start (kg/m^3; 0: in air). While
     // the region is submerged its body force is (rho - rho_fluid) V g; its inertia is always rho V.

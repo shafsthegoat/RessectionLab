@@ -393,6 +393,8 @@ SCALP_LAW_2 = {
                        'is softer still, NOT MEASURED for human scalp there; ASSUMED for this patient'),
     'tensileTearStrain': (.26, 'verified-from-source: stretch at failure of human scalp 1.22 to 1.37, median 1.26 (the same '
                                'paper, Table 2)'),
+    'heldViscositySeconds': (.1, ASSUMED + ': a flap that is let go comes back in a few tenths of a second, it does not spring; '
+                                           'shear viscosity over shear modulus, NOT MEASURED for scalp'),
     'tiedLabels': ('bone', ASSUMED + ': tied to the pericranium where the start names it and to bone elsewhere'),
 }
 SCALP_LAW_2_TOUGHNESS = {
@@ -880,6 +882,7 @@ def layer_regions(engine, brain=()):
                     'cellsPerElement': int(table['cellsPerElement'][0]),
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
+                    **({'heldViscositySeconds': table['heldViscositySeconds'][0]} if 'heldViscositySeconds' in table else {}),
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
         if peel not in ('1', '2'):

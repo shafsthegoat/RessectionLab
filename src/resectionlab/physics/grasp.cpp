@@ -1333,13 +1333,14 @@ void Grasp::prepare_contact(World& world, double dt) {
         const auto* stay = world.find<Stay>();
         const auto* line = stay ? stay->carried(p.id) : nullptr;
         // Under a line, an arm that slips goes on to a little below the load it starts at, and stands still from there.
-        const double limit = (line && p.yielded ? ARM_SLIDES_AT : 1.)*p.limit;
+        const double limit = (line && p.yielded ? ARM_STANDS_AT : 1.)*p.limit;
         p.yielded = load > limit;
         if (p.yielded) {
             const double speed = (load-p.limit*(line ? ARM_SLIDES_AT : 1.))*number(params, "armMobilityMmPerNs", 100.);
             double travel = dt*std::min(speed, STEER_MAX_SPEED_MM_PER_S);
-            // A line is slack within a fraction of a millimetre: no farther than where it bears that much less.
-            if (line) travel = std::min(travel, (load-ARM_SLIDES_AT*p.limit)*line->give());
+            // A line is slack within a fraction of a millimetre: no farther than where it would bear that much less twice over if
+            // the tissue behind it were rigid (tissue gives far more than the line), and never to where it hangs loose.
+            if (line) travel = std::min(travel, std::min(2.*(load-ARM_SLIDES_AT*p.limit), .75*load)*line->give());
             p.pose.position = p.pose.position + (travel/load)*p.reaction;
         }
     }
