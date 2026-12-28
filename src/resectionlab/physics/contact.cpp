@@ -841,7 +841,11 @@ double Contact::admit_aperture(World& world, int slot, double start, double targ
     const auto& shape = world.tool_shape(slot);
     const auto& params = scene_->instrument(c.instrument)->numbers;
     const double ceiling = number(params,"gripForceCapN",0.);
-    const double cap = std::clamp(number(world.hands().hand[slot].parameters,"gripForceN",ceiling),0.,ceiling);
+    auto* grasp = world.find<Grasp>();
+    // Grip revision 3: a blade that meets something solid pushes its own hand away, against the hand's spring, by as much force
+    // as the jaws close with, and the stroke goes on. The other hand stands still. What they press is Grasp's.
+    const bool yields = grasp->sweeps(slot);
+    const double cap = yields ? grasp->clamp(world,slot) : std::clamp(number(world.hands().hand[slot].parameters,"gripForceN",ceiling),0.,ceiling);
     const double command = target;
     target = std::clamp(target,shape.minAperture,shape.maxAperture);
     const auto sp = scene_->spacing();
@@ -850,20 +854,35 @@ double Contact::admit_aperture(World& world, int slot, double start, double targ
     double motion = 0.;
     for (const auto& p : shape.parts) motion = std::max({motion,norm(p.a1),norm(p.b1)});
     const double travel = motion*std::abs(target-start);
-    stiff = stiff_samples(world,solids,travel);
+    const auto hand = world.hands().hand[slot].position;
+    const double firm = coupling_of(scene_->instrument(c.instrument)).stiffness;
+    stiff = stiff_samples(world,solids,travel+(yields ? cap/firm+norm(hand-c.actual.position) : 0.));
     timing_.stiffSamples += static_cast<std::int64_t>(stiff.size());
     const auto prior = probe(solids,stiff,other);
-    auto* grasp = world.find<Grasp>();
+    const auto deep = [&](const Probe& p) { return p.depth > std::max(params_.stiffToleranceMm,prior.depth); };
+    const auto crossed = [&](const Probe& p) { return p.toolGap < std::min(0.,prior.toolGap)-1e-12; };
     const double opened = std::max(c.unloadedAperture,start);
-    const auto load = target < start ? grasp->closing_load(world,slot,opened) : std::function<double(double)>{};
+    const auto load = target < start && !yields ? grasp->closing_load(world,slot,opened) : std::function<double(double)>{};
     const int steps = std::max(1,int(std::ceil(travel/step)));
     double admitted = start;
     for (int i=1; i<=steps; ++i) {
         const double x = i==steps ? target : start+(target-start)*double(i)/steps;
         ++timing_.substeps;
-        const auto trial = probe(tool_solids(shape,c.actual,x),stiff,other,&c.actual);
-        if (trial.depth > std::max(params_.stiffToleranceMm,prior.depth)) { c.stiff = true; c.stop.tissue = trial.tissue; break; }
-        if (trial.toolGap < std::min(0.,prior.toolGap)-1e-12) { c.tool = true; c.stop.tool = trial.tool; break; }
+        auto trial = probe(tool_solids(shape,c.actual,x),stiff,other,&c.actual);
+        auto aside = c.actual;
+        for (int turn = 0; yields && turn < 4 && (deep(trial) || crossed(trial)); ++turn) {
+            const auto now = tool_solids(shape,aside,x);
+            aside.position = aside.position+(crossed(trial) ? (std::min(0.,prior.toolGap)-trial.toolGap+1e-6)*tool_normal(now,*other)
+                                                            : (trial.depth-std::max(params_.stiffToleranceMm,prior.depth)+1e-6)*trial.normal);
+            if (firm*norm(aside.position-hand) > cap) break;
+            const auto moved = probe(tool_solids(shape,aside,x),stiff,other,&aside);
+            if (!deep(moved) && !crossed(moved)) c.actual = aside;
+            c.stiff |= deep(trial);
+            c.tool |= crossed(trial);
+            trial = moved;
+        }
+        if (deep(trial)) { c.stiff = true; c.stop.tissue = trial.tissue; break; }
+        if (crossed(trial)) { c.tool = true; c.stop.tool = trial.tool; break; }
         if (load && load(x) > cap) { c.limited = true; break; }
         admitted = x;
     }
@@ -1849,7 +1868,8 @@ void Contact::after_hands(World& world, double dt) {
         if (!c.tracking) continue;
         const auto& shape = world.tool_shape(slot);
         entering[slot] = h.aperture(shape);
-        if (apertureLaw_ && grasp && number(scene_->instrument(h.instrument)->numbers,"apertureRevision",1.) == 2.) {
+        if (grasp && (grasp->layered() ? grasp->sweeps(slot) :
+                      apertureLaw_ && number(scene_->instrument(h.instrument)->numbers,"apertureRevision",1.) == 2.)) {
             const auto start = grasp->prior_opening(slot,shape,entering[slot]);
             entering[slot] = std::clamp(start,shape.minAperture,shape.maxAperture);
         }

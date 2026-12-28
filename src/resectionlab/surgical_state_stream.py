@@ -313,11 +313,14 @@ TYPED[WALL] = ('materialBoundaryV1', 'keyed', U32, None)   # the declaration giv
 # carries these names, so a Python episode never writes them.
 FLUID_SPECIES, WOUNDS, COAGULATION, RIGID_BODIES, DETACHED_CELLS, TEMPERATURE = 8, 9, 10, 11, 12, 13
 FLUID_LEDGER, INJURY, RELEASED_INSTRUMENTS, BODY_CELLS = 14, 15, 16, 17
+CRUMBS, LOOSE_LEDGER, START_ISLANDS = 18, 19, 20
 TYPED.update({FLUID_SPECIES: ('fluidSpeciesV1', 'keyed', F64, 3), WOUNDS: ('woundsV1', 'keyed', F64, 12),
               COAGULATION: ('coagulationV1', 'keyed', F64, 1), RIGID_BODIES: ('rigidBodies', 'keyed', F64, 13),
               DETACHED_CELLS: ('detachedCells', 'keyed', U32, 1), TEMPERATURE: ('temperatureV1', 'keyed', F64, 3),
               FLUID_LEDGER: ('fluidLedgerV1', 'keyed', F64, 12), INJURY: ('injuryV1', 'keyed', U32, 2),
-              RELEASED_INSTRUMENTS: ('releasedInstrumentsV1', 'keyed', F64, 5), BODY_CELLS: ('bodyCellsV1', 'keyed', U32, 3)})
+              RELEASED_INSTRUMENTS: ('releasedInstrumentsV1', 'keyed', F64, 5), BODY_CELLS: ('bodyCellsV1', 'keyed', U32, 3),
+              CRUMBS: ('crumbsV1', 'keyed', U32, 2), LOOSE_LEDGER: ('looseLedgerV1', 'keyed', U32, 2),
+              START_ISLANDS: ('startIslandsV1', 'keyed', U32, 3)})
 BY_NAME = {spec[0]: field for field, spec in TYPED.items() if field != WALL}
 
 
