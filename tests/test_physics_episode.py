@@ -590,6 +590,29 @@ def _deliver(consumer, frames):
     return revision
 
 
+def test_the_hands_of_a_recording_drive_a_live_episode_at_their_own_ticks(tmp_path):
+    goal = dict(command='setGoal', slot='right', goal=dict(kind='steer', slot='right', velocityMmPerSecond=[0., 5., 0.]))
+    stop = dict(command='cancelGoal', slot='right')
+    (tmp_path / 'recording.json').write_text(json.dumps(dict(log=[[3, 1, goal], [3, 2, dict(command='pause')], [6, 3, stop]])))
+    owner, runner, posts = NativeEpisodeRunner('replayed', real_time=True), SimpleNamespace(revision=0), []
+    owner._post_native = lambda seq, commands, arrived, epoch=None: posts.append((runner.revision, seq, commands))
+    thread = threading.Thread(target=owner._replay_inputs, args=(runner, str(tmp_path)), daemon=True)
+    thread.start()
+    for _ in range(8):
+        time.sleep(.02)
+        runner.revision += 1
+    thread.join(5)
+    assert not thread.is_alive()
+    # The hands only, in order, none before its tick, under the episode's own numbers.
+    assert [(c['command'], c['internal']) for _, _, [c] in posts] == [('setGoal', True), ('cancelGoal', True)]
+    assert posts[0][0] >= 3 and posts[1][0] >= 6 and posts[0][1] < posts[1][1]
+    # An episode that ends takes no more.
+    runner.revision, owner._stop = 0, 'stopped'
+    posts.clear()
+    owner._replay_inputs(runner, str(tmp_path))
+    assert not posts
+
+
 def test_native_mailbox_keeps_the_gesture_clock_without_the_latency_meter():
     owner = NativeEpisodeRunner('time', real_time=True)
     owner._measure_latency = False

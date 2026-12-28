@@ -945,6 +945,22 @@ class NativeEpisodeRunner:
             self._pymail.append((seq, 'stroke', {'slot': slot, 'answer': {'status': 'stroke', **chosen, 'clearance': report} if chosen else
                                                  {'status': 'refused', 'code': 'NO_CLEAR_STROKE', 'reason': why, 'clearance': report}}, None))
 
+    def _replay_inputs(self, runner, recording):
+        """Development: give a live episode the hand commands of a native recording (``RESECTIONLAB_NATIVE_REPLAY_INPUTS`` names its folder), each at
+        the tick it had there or a tick or two later, so that the page can be measured on the same work twice. The world is an ordinary live
+        one and is not expected to end in the recorded digest."""
+        with open(os.path.join(recording, 'recording.json'), encoding='utf-8') as file:
+            log = json.load(file)['log']
+        for revision, _, command in log:
+            while runner.revision < revision and self._stop is None:
+                time.sleep(.002)
+            with self._lock:
+                if self._stop is not None:
+                    return
+                if command['command'] in ('setGoal', 'cancelGoal'):
+                    self._seq += 1
+                    self._post_native(self._seq, [{**command, 'internal': True}], None)
+
     def _track(self, native, seq, arrived=None):
         """Under the lock: native sequence ``native`` is mailbox sequence ``seq``."""
         self._seqmap[native] = seq
@@ -1167,6 +1183,9 @@ class NativeEpisodeRunner:
             started_event['nativeWorld'].update(self._admission())
             self.publisher = threading.current_thread()
             self._epoch_start = time.time() - runner.stats()['wallSeconds']
+            replayed = os.environ.get('RESECTIONLAB_NATIVE_REPLAY_INPUTS')
+            if replayed and self.real_time and snapshot is None:
+                threading.Thread(target=self._replay_inputs, args=(runner, replayed), daemon=True).start()
             for seq, commands, arrived, input_epoch in self._early:
                 self._post_native(seq, commands, arrived, input_epoch)
             self._early.clear()
