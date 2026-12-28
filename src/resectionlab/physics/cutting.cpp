@@ -250,6 +250,7 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         const double blunt = number(p, "bluntRevision", 0.);
         if (blunt != 0. && blunt != 1. && blunt != 2.) invalid("bluntRevision of label " + std::to_string(entry.label));
         m.overloads = blunt != 0.;
+        m.necksTear = number(p, "necksTear", 0.) > 0.;
         m.sectionPressure = blunt == 2.;
         m.fragmentation = number(p, "fragmentationRelativeRate", 0.);
         m.kind = static_cast<std::int32_t>(number(p, "fragmentationKind", -1.));
@@ -1798,8 +1799,11 @@ void Cutting::failure(World& world) {
             h.reason.clear();
             book(world, slot, edits_of(std::move(list)), CAUSE_PUNCTURE, static_cast<int>(ToolFlag::Blunt));
         }
-        // Tear: elements past the region's tensile tear strain split along their plane of maximum tension.
         const auto& in = soft->region_input(region);
+        if (std::any_of(in.labels.begin(), in.labels.end(), [&](auto label) { return materials_[label].necksTear; }))
+            if (auto thin = soft->necks(region, grid); !thin.empty())
+                book(world, -1, edits_of(std::move(thin)), CAUSE_TEAR, static_cast<int>(ToolFlag::Blunt));
+        // Tear: elements past the region's tensile tear strain split along their plane of maximum tension.
         if (!(in.tensileTearStrain > 0.) || !(report.maxDisplacementMm > 0.)) continue;
         std::vector<std::pair<std::int64_t, int>> torn;
         const std::int64_t s = in.cellsPerElement;

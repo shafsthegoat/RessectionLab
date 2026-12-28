@@ -242,6 +242,7 @@ private:
         bool moved = false;           // of an exposure body moved off rest
         Met met;
         Vec3 face;                    // of a sample that makes the smooth bone surface: its outward normal, else zero
+        double post = 0.;             // and how far behind its face it is solid
     };
     static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal);
     static double rise(const ToolSolid& solid, const Sample& s, double allowed);

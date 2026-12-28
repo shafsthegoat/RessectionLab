@@ -676,7 +676,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
                     const auto& s = solids[i];
                     if (point_segment(candidate.p, s.a, s.b - s.a) <= s.radius + margin) mask |= 1u << i;
                 }
-                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met, candidate.face});   // ``moved`` stays unset here, as recorded worlds have it
+                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met, candidate.face, candidate.post});   // ``moved`` stays unset here, as recorded worlds have it
             }
             return out;
         }
@@ -702,15 +702,16 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
             if (!(bits >> sub & 1u)) continue;
             Vec3 p = posed ? grid.posed_sample(cell, sub, *posed) : grid.sample_centre(cell, sub), face;
+            double post = 0.;
             if (smooth && !posed && smooth->placed(label)) {
-                p = p + smooth->shift(grid, cell, sub, &face);
+                p = p + smooth->shift(grid, cell, sub, &face, &post);
                 p = p + smooth->half() * face;   // the face itself, not the middle of its sample
             }
             std::uint32_t mask = 0;
             for (std::size_t i = 0; i < solids.size(); ++i)
                 if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
                     mask |= i >= 32 ? ~0u : 1u << i;
-            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}, face});
+            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}, face, post});
         }
     };
     // The station boxes can contain far more material than the sweep. A rest sample is at
@@ -736,22 +737,26 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
 }
 
 // The clearance of a sample from the solid. One that makes the smooth bone surface is an upright post under a flat face
-// FACE_MM in radius, wide enough that neighbouring posts leave no gap; its distance function is 1-Lipschitz like the others.
+// FACE_MM in radius, wide enough that neighbouring posts leave no gap, and ``post`` tall (bone_surface.hpp): the samples
+// behind it are solid by themselves. The distance function is 1-Lipschitz like the others.
 double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal) {
     if (solid.tube || !(dot(s.face, s.face) > 0.)) return clearance(solid, s.p, normal);
     const Vec3 a = solid.a - s.p, d = solid.b - solid.a;
     const double az = dot(a, s.face), dz = dot(d, s.face);
     const Vec3 al = a - az * s.face, dl = d - dz * s.face;
     const double A = dot(dl, dl), B = dot(al, dl), C = dot(al, al);
-    const auto high = [&](double t) { return az + t * dz - solid.radius; };
+    const auto above = [&](double t) { return az + t * dz; };
+    const auto high = [&](double t) { return std::fabs(above(t) + .5 * s.post) - .5 * s.post - solid.radius; };
     const auto side = [&](double t) { return std::sqrt(std::max(0., C + t * (2. * B + t * A))) - FACE_MM; };
-    // Both are convex along the axis: the least of their maximum is at the axis's low end, abreast of the sample, or where they cross.
-    const double low = dz > 0. ? 0. : 1., abreast = A > 1e-12 ? std::clamp(-B / A, 0., 1.) : low;
-    double t = low;
-    if (side(low) > high(low)) {
+    // Both are convex along the axis: the least of their maximum is where the axis is nearest the post's middle height, abreast
+    // of the sample, or where they cross.
+    const double level = dz != 0. ? std::clamp((-.5 * s.post - az) / dz, 0., 1.) : 1.;
+    const double abreast = A > 1e-12 ? std::clamp(-B / A, 0., 1.) : level;
+    double t = level;
+    if (side(level) > high(level)) {
         t = abreast;
         if (side(abreast) < high(abreast)) {
-            double in = abreast, out = low;
+            double in = abreast, out = level;
             for (int k = 0; k < 40 && std::fabs(in - out) > 1e-9; ++k) {
                 const double mid = .5 * (in + out);
                 (side(mid) < high(mid) ? in : out) = mid;
@@ -763,7 +768,7 @@ double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal) {
         // A tool on the face is freed along the face, also by its rim: the neighbours go on from there. One far below it came from the side.
         const Vec3 l = al + t * dl;
         const double r = norm(l);
-        *normal = high(t) > -FACE_MM ? -1. * s.face : -1. * (r > 1e-12 ? l * (1. / r) : perpendicular(s.face));
+        *normal = above(t) - solid.radius > -FACE_MM ? -1. * s.face : -1. * (r > 1e-12 ? l * (1. / r) : perpendicular(s.face));
     }
     return std::max(high(t), side(t));
 }
@@ -771,17 +776,18 @@ double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal) {
 // How far the solid must rise along a bone face to clear it by ``-allowed``. A tool that comes to a face from beside it is
 // inside by little (the way back across the rim) and yet may stand well below its height.
 double Contact::rise(const ToolSolid& solid, const Sample& s, double allowed) {
-    const Vec3 a = solid.a - s.p, d = solid.b - solid.a;
-    const double az = dot(a, s.face), dz = dot(d, s.face);
-    const Vec3 al = a - az * s.face, dl = d - dz * s.face;
-    const double A = dot(dl, dl), B = dot(al, dl), C = dot(al, al) - (FACE_MM - allowed) * (FACE_MM - allowed), D = B * B - A * C;
-    double t0 = 0., t1 = 1.;   // the part of the axis over the face
-    if (A > 1e-12) {
-        if (!(D > 0.)) return 0.;
-        t0 = std::max(t0, (-B - std::sqrt(D)) / A);
-        t1 = std::min(t1, (-B + std::sqrt(D)) / A);
-    } else if (C > 0.) return 0.;
-    return t0 > t1 ? 0. : solid.radius - allowed - (az + dz * (dz > 0. ? t0 : t1));
+    const auto clear = [&](double up) {
+        ToolSolid raised = solid;
+        raised.a = raised.a + up * s.face;
+        raised.b = raised.b + up * s.face;
+        return gap(raised, s, nullptr) >= -allowed;
+    };
+    constexpr double STEP = .02;
+    double high = STEP;
+    while (!clear(high) && high < 1.) high += STEP;
+    double low = high - STEP;
+    for (int k = 0; k < 8; ++k) (clear(.5 * (low + high)) ? high : low) = .5 * (low + high);
+    return high;
 }
 
 Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
@@ -1050,8 +1056,8 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
         if (bone_ && pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed) {
             // Two faces at once, the bone under a blade and the lip beside it: the averaged normal above lies along neither,
             // and sliding by it stops where the corner itself is open. The nearest motion every touching face allows
-            // (Hildreth's method, a few rounds as new faces are met), never against the step asked for. The faces of one plane lie a
-            // few hundredths of a millimetre apart, so the step may rise by the tolerance as it passes from one to the next.
+            // (Hildreth's method, a few rounds as new faces are met), as long as it goes on beside the way out of them. The faces of one plane lie a
+            // few hundredths of a millimetre apart, and those of two slopes up to half a sample, so the step may rise by that much as it passes from one to the next.
             const Vec3 delta = cand.position - cur.position;
             std::vector<std::pair<Vec3, double>> faces;   // freeing direction, how far the step must go that way
             Pose along{cand.position, cand.quaternion};
@@ -1078,7 +1084,10 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
                     }
                 along.position = cand.position + x;
                 const Vec3 step_ = delta + x;
-                if (!(dot(step_, delta) > 0.) || norm(step_) > norm(delta) * (1. + 1e-9) + params_.stiffToleranceMm) break;
+                // What is left of the step beside the way out: a push straight at the faces has nothing left and stops there.
+                const double out = dot(x, x);
+                const Vec3 beside = out > 0. ? delta - (dot(delta, x) / out) * x : delta;
+                if (!(dot(step_, beside) > 1e-3 * norm(step_) * norm(delta)) || norm(step_) > norm(delta) * (1. + 1e-9) + std::max(params_.stiffToleranceMm, bone_->half())) break;
                 slid = fits(along);
             }
             if (slid) { cur = along; continue; }

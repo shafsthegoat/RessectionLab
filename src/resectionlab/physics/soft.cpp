@@ -219,6 +219,9 @@ struct Soft::Impl {
         } coverKey;
         // S5 (derived): the cover's emptiness of elements (retained, unowned region material), valid for the grid at
         // ``emptyRevision``; edits invalidate the elements of their cells through the grid's journal.
+        // (derived) The elements that edits have reached, and the sample bits they had before any: what ``necks`` looks at.
+        std::map<std::int64_t, std::vector<std::uint64_t>> cutElements;
+        std::uint64_t cutRevision = ~std::uint64_t(0);
         std::unordered_map<std::int64_t, bool> emptyCache;
         std::uint64_t emptyRevision = 0;
         // S5 (derived, from the immutable labels): one bit per element of the lattice that holds a cell of the region's

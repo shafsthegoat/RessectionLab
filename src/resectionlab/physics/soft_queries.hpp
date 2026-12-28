@@ -354,6 +354,120 @@ std::vector<std::pair<std::int64_t, int>> Soft::tear_front(int region, const Mat
     return out;
 }
 
+std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const MaterialGrid& grid) const {
+    auto& R = impl_->regions[static_cast<std::size_t>(region)];
+    std::vector<std::pair<std::int64_t, int>> out;
+    const double limit = R.in->tensileTearStrain;
+    if (!(limit > 0.) || !R.topoValid || !R.report.solved || !R.report.converged || R.syncedRevision != grid.revision()) return out;
+    const auto& sh = scene_->shape();
+    const auto rest_bits = [&](std::int64_t gid) {
+        std::vector<std::uint64_t> bits(static_cast<std::size_t>(R.words), 0);
+        const auto e = impl_->eijk(R, gid);
+        for (int x = 0; x < R.m; ++x) for (int y = 0; y < R.m; ++y) for (int z = 0; z < R.m; ++z) {
+            const std::int64_t i = e[0] * R.s + x / 4, j = e[1] * R.s + y / 4, k = e[2] * R.s + z / 4;
+            if (i >= sh[0] || j >= sh[1] || k >= sh[2]) continue;
+            const auto cell = impl_->cell_of(i, j, k);
+            if (R.slot[scene_->labels()[static_cast<std::size_t>(cell)]] >= 0 &&
+                (grid.rest_mask(cell) >> (16 * (x % 4) + 4 * (y % 4) + z % 4) & 1u)) impl_->set_bit(bits, impl_->local(R, x, y, z));
+        }
+        return bits;
+    };
+    if (R.cutRevision != grid.revision()) {
+        const auto since = R.cutRevision == ~std::uint64_t(0) ? JournalSince{} : grid.changes_since(R.cutRevision);
+        const auto reach = [&](std::int64_t cell) {
+            if (R.slot[scene_->labels()[static_cast<std::size_t>(cell)]] < 0) return;
+            const auto q = grid.index(cell);
+            const auto gid = Impl::gid_of(R, q[0] / R.s, q[1] / R.s, q[2] / R.s);
+            if (!R.cutElements.count(gid)) R.cutElements.emplace(gid, rest_bits(gid));
+        };
+        if (R.cutRevision == ~std::uint64_t(0) || since.overflow) {
+            R.cutElements.clear();
+            for (const auto& row : grid.edited()) if (row.bits != grid.rest_mask(row.cell)) reach(row.cell);
+        } else for (auto cell : since.cells) reach(cell);
+        R.cutRevision = grid.revision();
+    }
+    if (R.cutElements.empty()) return out;
+    // The pull across the planes normal to each axis (as a strain of whole tissue), from the tensile part of the piece's strain.
+    const auto pull = [&](const Piece& p) {
+        double u[24], lam[3];
+        impl_->gather(R, p, R.u, u);
+        hex8::M3 axes;
+        hex8::sym_eigen(hex8::strain(R.ref, hex8::rotation(R.ref, u), u), lam, &axes);
+        std::array<double, 3> t{};
+        if (!(lam[2] * R.m * R.m > limit)) return t;
+        for (int a = 0; a < 3; ++a) {
+            Vec3 sum;
+            for (int i = 0; i < 3; ++i) if (lam[i] > 0.) {
+                const Vec3 v{axes[i], axes[3 + i], axes[6 + i]};
+                sum = sum + lam[i] * dot(v, R.normal[a]) * v;
+            }
+            t[static_cast<std::size_t>(a)] = norm(sum) * p.stiffness;
+        }
+        return t;
+    };
+    const auto take = [&](const Piece& p, int x, int y, int z) {
+        out.emplace_back(impl_->sample_cell(R, impl_->eijk(R, p.gid), x, y, z), 16 * (x % 4) + 4 * (y % 4) + z % 4);
+    };
+    const double whole = double(R.m) * R.m;
+    const auto at = [&](int axis, int k, int i, int j) {
+        std::array<int, 3> x{};
+        x[static_cast<std::size_t>(axis)] = k;
+        x[axis == 0 ? 1 : 0] = i;
+        x[axis == 2 ? 1 : 2] = j;
+        return x;
+    };
+    for (const auto& [gid, before] : R.cutElements) {
+        const auto range = Impl::by_gid(R.pieces, gid);
+        for (auto it = range.first; it != range.second; ++it) {
+            const Piece& p = *it;
+            const auto t = pull(p);
+            for (int axis = 0; axis < 3; ++axis) {
+                const double here = t[static_cast<std::size_t>(axis)];
+                if (here * whole > limit) for (int k = 0; k < R.m; ++k) {
+                    int left = 0, had = 0;
+                    for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
+                        const auto x = at(axis, k, i, j);
+                        const int n = impl_->local(R, x[0], x[1], x[2]);
+                        left += impl_->bit(p.bits, n);
+                        had += impl_->bit(before, n);
+                    }
+                    if (!left || 4 * left > had || !(here * whole / left > limit)) continue;
+                    for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
+                        const auto x = at(axis, k, i, j);
+                        if (impl_->bit(p.bits, impl_->local(R, x[0], x[1], x[2]))) take(p, x[0], x[1], x[2]);
+                    }
+                }
+                // The faces it meets the next element at, on both sides.
+                for (int side = 0; side < 2; ++side) {
+                    auto e = impl_->eijk(R, gid);
+                    e[static_cast<std::size_t>(axis)] += side ? 1 : -1;
+                    if (e[axis] < 0 || e[axis] >= R.E[axis]) continue;
+                    const auto other = Impl::gid_of(R, e[0], e[1], e[2]);
+                    const auto beside = Impl::by_gid(R.pieces, other);
+                    for (auto q = beside.first; q != beside.second; ++q) {
+                        int left = 0, had = 0;
+                        std::vector<std::array<int, 3>> joined;
+                        const int k = side ? R.m - 1 : 0, l = side ? 0 : R.m - 1;
+                        const auto cut = R.cutElements.find(other);
+                        for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
+                            const auto x = at(axis, k, i, j), y = at(axis, l, i, j);
+                            const int n = impl_->local(R, x[0], x[1], x[2]), o = impl_->local(R, y[0], y[1], y[2]);
+                            had += impl_->bit(before, n) && (cut == R.cutElements.end() ? impl_->bit(q->bits, o) : impl_->bit(cut->second, o));
+                            if (impl_->bit(p.bits, n) && impl_->bit(q->bits, o)) { ++left; joined.push_back(x); }
+                        }
+                        if (!left || 4 * left > had) continue;
+                        const double both = .5 * (here + pull(*q)[static_cast<std::size_t>(axis)]);
+                        if (both * whole / left > limit) for (const auto& x : joined) take(p, x[0], x[1], x[2]);
+                    }
+                }
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+    return out;
+}
+
 std::vector<CellFace> Soft::part_front(int region, const MaterialGrid& grid, const std::vector<std::int64_t>& clamped,
                                        const std::vector<std::int64_t>& others) const {
     const auto& R = region_at(impl_->regions, region);

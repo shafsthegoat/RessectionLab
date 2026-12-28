@@ -20,12 +20,12 @@ from test_physics_cutting import DOWN, drive, hands, native, params, scalpel_ent
 SHAPE = (40, 14, 22)
 
 
-def slab(height, *, scalp=4, cover=0, tools=(), **numbers):
-    """Bone up to ``height(i)`` cells, ``cover`` cells of pericranium and ``scalp`` cells of scalp on it; 1 mm cells, x along i."""
+def slab(height, *, scalp=4, cover=0, thick=99, tools=(), **numbers):
+    """Bone up to ``height(i)`` cells (its uppermost ``thick`` of them), ``cover`` cells of pericranium and ``scalp`` cells of scalp on it; 1 mm cells, x along i."""
     labels = np.zeros(SHAPE, np.uint16)
     for i in range(2, SHAPE[0] - 2):
         top = int(height(i))
-        labels[i, 2:-2, 1:top] = 2
+        labels[i, 2:-2, max(1, top - thick):top] = 2
         labels[i, 2:-2, top:top + cover] = 3
         labels[i, 2:-2, top + cover:top + cover + scalp] = 1
     affine = np.eye(4)
@@ -47,9 +47,9 @@ def knife(**numbers):
     return entry
 
 
-def stroke(height, *, cover=0, scalp=3, seconds=7., reach=26., down=1.5, q=None, **numbers):
+def stroke(height, *, cover=0, scalp=3, thick=99, seconds=7., reach=26., down=1.5, q=None, **numbers):
     """The blade pressed to the bone and drawn along +x at 5 mm/s, its command never more than ``down`` mm under it."""
-    scene, labels = slab(height, scalp=scalp, cover=cover, tools=[knife(**numbers)])
+    scene, labels = slab(height, scalp=scalp, cover=cover, thick=thick, tools=[knife(**numbers)])
     top = float(height(6)) + cover + scalp
     world = native.World(scene, hands(right=('scalpel', (6., 7., top + .4), q or scalpel_pose(45))))
     for n in range(int((1. + seconds) * world.rate_hz)):
@@ -105,6 +105,15 @@ def test_level_bone_is_the_same_with_and_without_the_smooth_surface():
 def test_a_real_ledge_still_stops_the_blade():
     _, _, travel = stroke(lambda i: 5 if i < 18 else 9, scalp=6, boneSurfaceRevision=2)
     assert travel < 14.
+
+
+@pytest.mark.parametrize('height', [slope, lambda i: 7 + round(1.4 * np.sin(i / 3.))], ids=['slope', 'waves'])
+def test_the_inner_face_of_thin_bone_does_not_stop_a_blade_on_its_outer_face(height):
+    """The post behind a face of the smooth surface ends inside the bone, however thin that is."""
+    _, _, thick = stroke(height, boneSurfaceRevision=2)
+    world, _, thin = stroke(height, thick=2, boneSurfaceRevision=2)
+    print(f'thick {thick:.1f} mm, thin {thin:.1f} mm')
+    assert thick > 20. and thin > 20. and world.cutting.ledger()['removedByLabel'].get(2, 0) == 0
 
 
 def test_a_blade_pays_for_what_its_body_meets_and_nothing_beside_it_is_lost():

@@ -42,7 +42,9 @@ bool BoneSurface::declared(const Scene& scene) {
     return on;
 }
 
-BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid& grid, bool withCover)
+BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid& grid) : BoneSurface(std::move(scene), grid, nullptr) {}
+
+BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid& grid, const BoneSurface* bare)
     : scene_(std::move(scene)), hard_(65536, 0) {
     if (const char* paths = std::getenv("RESECTIONLAB_REFERENCE_PATHS")) {
         std::string names = "," + std::string(paths) + ",";
@@ -53,9 +55,11 @@ BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid&
     for (const auto& entry : scene_->label_table()) {
         const bool cover = number(entry.properties, "boneCover", 0.) > 0.;
         covered = covered || cover;
-        hard_[entry.label] = entry.material == "bone" || (withCover && cover);
+        hard_[entry.label] = entry.material == "bone" || (bare && cover);
     }
-    if (covered && !withCover) cover_ = std::make_unique<BoneSurface>(scene_, grid, true);
+    if (bare) inner_ = bare->inner_;
+    else find_inner();
+    if (covered && !bare) cover_.reset(new BoneSurface(scene_, grid, this));
     const auto& sp = scene_->spacing();
     const double h = std::min({sp.x, sp.y, sp.z});
     half_ = .5 * h / GRID_N;
@@ -71,6 +75,39 @@ BoneSurface::BoneSurface(std::shared_ptr<const Scene> scene, const MaterialGrid&
             }
     for (auto& [_, w] : kernel_) w /= total;
     revision_ = grid.revision();
+}
+
+void BoneSurface::find_inner() {
+    std::vector<std::uint8_t> outside(65536, 0);
+    bool any = false;
+    for (const auto& entry : scene_->label_table()) any |= outside[entry.label] = number(entry.properties, "outsideBone", 0.) > 0.;
+    if (!any) return;
+    const auto& labels = scene_->labels();
+    const auto& n = scene_->shape();
+    constexpr std::uint8_t OPEN = 0, IN = 1, OUT = 2;
+    std::vector<std::uint8_t> side(labels.size(), OPEN);
+    std::vector<std::int64_t> front, next;
+    for (std::size_t c = 0; c < labels.size(); ++c)
+        if (labels[c] && !hard_[labels[c]]) {
+            side[c] = outside[labels[c]] ? OUT : IN;
+            front.push_back(static_cast<std::int64_t>(c));
+        }
+    const std::int64_t stride[3] = {n[1] * n[2], n[2], 1};
+    for (; !front.empty(); front.swap(next)) {   // breadth first through the empty cells, from both at once
+        next.clear();
+        for (const auto c : front) {
+            const std::int64_t q[3] = {c / stride[0], c / n[2] % n[1], c % n[2]};
+            for (int a = 0; a < 3; ++a) for (int sign : {-1, 1}) {
+                if (q[a] + sign < 0 || q[a] + sign >= n[a]) continue;
+                const auto o = static_cast<std::size_t>(c + sign * stride[a]);
+                if (labels[o] || side[o] != OPEN) continue;
+                side[o] = side[static_cast<std::size_t>(c)];
+                next.push_back(static_cast<std::int64_t>(o));
+            }
+        }
+    }
+    for (std::size_t c = 0; c < side.size(); ++c) side[c] = side[c] != OUT && !hard_[labels[c]];
+    inner_ = std::make_shared<const std::vector<std::uint8_t>>(std::move(side));
 }
 
 void BoneSurface::refresh(const MaterialGrid& grid) const {
@@ -96,19 +133,20 @@ BoneSurface::Node BoneSurface::node(const MaterialGrid& grid, std::array<std::in
     const auto cell = grid.cell_of(at[0], at[1], at[2]);
     if (const auto it = nodes_.find(cell); it != nodes_.end()) return it->second;
     Node out;
-    double solid = 0.;
+    double filled = 0.;
     bool cut = false;
     for (const auto& [d, w] : kernel_) {
         const std::array<std::int64_t, 3> q{std::clamp<std::int64_t>(at[0] + d[0], 0, n[0] - 1),
                                             std::clamp<std::int64_t>(at[1] + d[1], 0, n[1] - 1),
                                             std::clamp<std::int64_t>(at[2] + d[2], 0, n[2] - 1)};
         const auto c = grid.cell_of(q[0], q[1], q[2]);
-        if (!hard_[grid.label(c)]) continue;
-        solid += w;
-        if (grid.mask(c) != grid.rest_mask(c) || grid.owner(c)) { cut = true; break; }
+        const auto label = grid.label(c);
+        if (!solid(c, label)) continue;
+        filled += w;
+        if (hard_[label] && (grid.mask(c) != grid.rest_mask(c) || grid.owner(c))) { cut = true; break; }
     }
-    if (!cut && solid > 0. && solid < 1.) {
-        out.mm = -SIGMA_MM * quantile(std::clamp(solid, 1e-6, 1. - 1e-6));
+    if (!cut && filled > 0. && filled < 1.) {
+        out.mm = -SIGMA_MM * quantile(std::clamp(filled, 1e-6, 1. - 1e-6));
         out.known = std::fabs(out.mm) < LIMIT_MM + 1.5;
     }
     nodes_.emplace(cell, out);
@@ -154,13 +192,26 @@ bool BoneSurface::exposed(const MaterialGrid& grid, std::int64_t cell, int sub) 
             auto o = q;
             o[a] += sign;
             if (o[a] < 0 || o[a] >= scene_->shape()[a]) continue;
-            if (!hard_[grid.label(grid.cell_of(o[0], o[1], o[2]))]) return true;
+            const auto beside = grid.cell_of(o[0], o[1], o[2]);
+            if (!solid(beside, grid.label(beside))) return true;
         }
     }
     return false;
 }
 
-Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face) const {
+double BoneSurface::behind(const MaterialGrid& grid, Vec3 at, Vec3 normal) const {
+    constexpr double STEP = .1;
+    double last = 0., depth = 0.;
+    while (depth < POST_MM - 1e-9) {
+        const auto h = height(grid, at - (depth + STEP) * normal);
+        if (!h || *h > last - .5 * STEP) break;
+        last = *h;
+        depth += STEP;
+    }
+    return std::max(depth, STEP);
+}
+
+Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Vec3* face, double* post) const {
     const std::lock_guard<std::mutex> hold(placedLock_);
     if (grid.revision() != placedRevision_) {
         const auto since = grid.changes_since(placedRevision_);
@@ -190,9 +241,16 @@ Vec3 BoneSurface::shift(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
     auto& kept = placed_[cell];
     if (!kept) {
         kept = std::make_unique<Placed>();
-        for (int s = 0; s < GRID_SAMPLES; ++s) kept->move[s] = place(grid, cell, s, &kept->face[s], kept->usedCover);
+        for (int s = 0; s < GRID_SAMPLES; ++s) {
+            kept->move[s] = place(grid, cell, s, &kept->face[s], kept->usedCover);
+            if (any(kept->face[s])) {
+                const auto& surface = hard_[grid.label(cell)] ? *this : *cover_;
+                kept->post[s] = surface.behind(grid, grid.sample_centre(cell, s) + kept->move[s] + half_ * kept->face[s], kept->face[s]);
+            }
+        }
     }
     if (face) *face = kept->face[sub];
+    if (post) *post = kept->post[sub];
     return kept->move[sub];
 }
 
@@ -215,6 +273,7 @@ Vec3 BoneSurface::place(const MaterialGrid& grid, std::int64_t cell, int sub, Ve
         if (face) *face = n;
         return move;
     }
+    if (inner_ && (*inner_)[static_cast<std::size_t>(cell)]) return {};   // what lies within the vault stays there
     const Vec3 up = h && *h < half ? n * (half - *h) : Vec3{};
     if (!cover_) return up;
     // The cover's own samples end at its surface, everything else begins there; neither goes into the bone.

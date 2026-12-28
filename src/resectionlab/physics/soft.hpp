@@ -511,6 +511,11 @@ public:
     bool contains_sample(int region, std::size_t piece, int x, int y, int z) const;
     // One simultaneous advance of every connected over-threshold zone, on the solved material.
     std::vector<std::pair<std::int64_t, int>> tear_front(int region, const MaterialGrid& grid) const;
+    // NECKS that this tick's strain parts, as samples (cell, sub). A cut leaves odd samples joining its two sides, and one of them
+    // welds the elements it joins as whole tissue would. A plane of samples in an element, or the faces two elements meet at, of
+    // which cuts have left a quarter or less, bears the element's whole pull: it parts where the pull on what is left passes the
+    // region's ``tensileTearStrain``. Thicker sections and tissue that no cut has touched are left to the other laws.
+    std::vector<std::pair<std::int64_t, int>> necks(int region, const MaterialGrid& grid) const;
     // SEPARATION (attach.hpp): the cell faces where each connected over-threshold zone parts this tick. ``clamped``
     // (ascending cells) stand between closed jaws: a face between two of them does not open, and a zone whose peak lies
     // nearer to a cell of ``others`` (what other tools press on) is not theirs to part.

@@ -602,6 +602,8 @@ def cutting_properties(engine):
             if value is None and key == 'wedgeResistanceMPa':
                 value = float(law['youngsModulusPa'][v4.tissue_class(region)] * law['modulusScale']) * 1e-6
             numbers[key] = float(value)
+        if cls == 'scalp' and revision_of('BONE_SURFACE') == 2:
+            numbers['outsideBone'] = 1.   # which face of the skull is its outer one (bone_surface.hpp)
         layer = scalp_layer(region) if cls == 'scalp' else None
         if layer:
             numbers['cuttingToughnessNPerMm'] = SCALP_LAW_2_TOUGHNESS[layer][0]
@@ -611,6 +613,7 @@ def cutting_properties(engine):
             numbers.pop('clipPurchase', None)
         elif cls == 'scalp' and revision_of('SCALP_LAW') == 2:
             numbers[f'peelNPerMm{1 + len(INTERFACE_CLASSES)}'] = AREOLAR_PEEL_N_PER_MM[0]
+            numbers['necksTear'] = 1.   # the threads a cut leaves part when pulled (soft.hpp NECKS)
         if profile is not None:
             kind = cusa._region_kind(profile, region)
             if kind is not None:
