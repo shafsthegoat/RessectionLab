@@ -134,9 +134,45 @@ class HeadCrossings {
   }
 }
 
+/** A later cut may deepen the negative distances in an already empty layer.
+ * With explicit gap rows that cannot affect a different sample. Only keep
+ * cells outside both the wall's two-node normal stencil and every source
+ * triangle's interpolation box. The next real edit still sees the new rows. */
+function indexInterior(interior:Set<number>, rows:MaterialBoundaryRow[], fronts:Map<number,Int8Array>,
+  cubes:Int32Array, grid:Lattice, sheet:Sheet, shape:readonly number[]){
+  // A crossing in one tissue must not invalidate a different layer.
+  const empty=new Set<number>();
+  for(const [cell,,mask] of rows)if(cell>=0){
+    interior.delete(cell);
+    if(Array.isArray(mask)&&mask.every(w=>!w)&&fronts.get(cell)?.every(d=>d<0))empty.add(cell);
+  }
+  if(!empty.size)return;
+  const [,ny,nz]=shape,n=grid.n;
+  const exclude=(x0:number,y0:number,z0:number,x1:number,y1:number,z1:number)=>{
+    for(let x=Math.floor(x0/n);x<=Math.floor(x1/n);x++)
+      for(let y=Math.floor(y0/n);y<=Math.floor(y1/n);y++)
+        for(let z=Math.floor(z0/n);z<=Math.floor(z1/n);z++)empty.delete((x*ny+y)*nz+z);
+  };
+  const [,sy,sz]=grid.size,[i,j,k]=grid.g0;
+  for(const c of cubes){
+    const x=i+Math.floor(c/(sy*sz)),y=j+Math.floor(c/sz)%sy,z=k+c%sz;
+    exclude(x-2,y-2,z-2,x+3,y+3,z+3);
+  }
+  const {positions:p,triangles:t}=sheet;
+  for(let f=0;f<t.length;f+=3){
+    const a=3*t[f],b=3*t[f+1],c=3*t[f+2];
+    // The missing-sample fallback for rim shading can also read up to
+    // three nodes ahead of the lower corner of the interpolation cube.
+    const lo=(d:number)=>(Math.min(p[a+d],p[b+d],p[c+d])+.5)*n-2.5;
+    const hi=(d:number)=>(Math.max(p[a+d],p[b+d],p[c+d])+.5)*n+2.5;
+    exclude(lo(0),lo(1),lo(2),hi(0),hi(1),hi(2));
+  }
+  for(const cell of empty)interior.add(cell);
+}
+
 /** A scalp cut ends at bone without cutting it. Only the bone band clips both tables. */
 function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: MaterialBoundaryRow[],
-  labels: Set<number>, quantumMm: number, gapRows=false, cache?:HeadCrossings): HeadCut | undefined {
+  labels: Set<number>, quantumMm: number, gapRows=false, cache?:HeadCrossings, interior?:Set<number>): HeadCut | undefined {
   const topSheet = source.sheets[outer[kind]], lower = inner[kind], bottomSheet = lower && source.sheets[lower];
   if (!topSheet) return;
   const {shape, n, spacingMm, outward} = base, [, sy, sz] = shape;
@@ -283,6 +319,7 @@ function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, rows: M
     for (let i=0;i<count;i++) uncut[i] = uncut[i]<0 ? Math.min(-.08*half,shade[i]) : Math.max(.08*half,shade[i]);
   }
   const cubes = cache ? headCubes(lattice.size,uncut,pia) : undefined;
+  if(interior&&gapRows&&cubes)indexInterior(interior,rows,fronts,cubes,lattice,pial,shape);
   const nativeCrossings = fronts.size && cubes ? cache?.begin(lattice,count,cubes.length) : undefined;
   const now = performance.now();
   const result = bandSurface({...base, rows, quantumMm, law:fronts.size ? "pia-clipped-v2" : undefined, pial, sourceShell:true, nativeFront:!!fronts.size}, {lattice, cubes, nativeCrossings, uncut, known, sampled, pia, nodeOwner, shade, half,
@@ -381,6 +418,8 @@ export class NativeHeadCuts {
   private readonly rows = new Map<number,MaterialBoundaryRow>();
   private readonly baseline: Set<number>;
   private readonly changed = new Set<number>();
+  private readonly interior=new Set<number>();
+  private readonly dirty=new Set<CutFaceKind>();
   private readonly axis:number;
   private readonly base:BandBase;
   private readonly source:HeadSource;
@@ -398,13 +437,27 @@ export class NativeHeadCuts {
       this.layers.set(kind,new Set(regions.filter(r=>headKind(r)===kind).map(r=>r.id)));
   }
   stage({set,drop}:{set:readonly MaterialBoundaryRow[];drop:readonly number[]}){
-    for(const c of drop)if(this.rows.delete(c))this.changed.add(c);
+    const mark=(cell:number,label:number)=>{
+      this.changed.add(cell);
+      this.interior.delete(cell);
+      for(const [kind,labels] of this.layers)if(labels.has(label))this.dirty.add(kind);
+    };
+    const remove=(c:number)=>{
+      const old=this.rows.get(c);
+      if(old){mark(c,old[1]);this.rows.delete(c);}
+    };
+    for(const c of drop)remove(c);
     for(const row of set){
       const [c,label,mask]=row;
       if(this.baseline.has(c)||labelBoundaryRow(row))continue;
       if((Array.isArray(mask)||row[4])&&Array.from(this.layers.values()).some(labels=>labels.has(label))){
-        this.rows.set(c,row);this.changed.add(c);
-      }else if(this.rows.delete(c))this.changed.add(c);
+        const old=this.rows.get(c);
+        this.rows.set(c,row);
+        if(old?.[1]===label&&this.interior.has(c)&&Array.isArray(mask)&&mask.every(w=>!w)&&
+           row[4]&&decodeBase64(row[4]).every(d=>d<0))continue;
+        if(old&&old[1]!==label)mark(c,old[1]);
+        mark(c,label);
+      }else remove(c);
     }
   }
   build(){
@@ -415,8 +468,10 @@ export class NativeHeadCuts {
       const c=gapCell(key,this.base.shape);
       return [Math.floor(c/(ny*nz)),Math.floor(c/nz)%ny,c%nz].filter((_,a)=>a!==axis);
     };
-    const retired=new Set(this.held.keys());
+    const retired=new Set<string>();
     for(const [kind,labels] of this.layers){
+      if(this.cache&&!this.dirty.has(kind))continue;
+      for(const key of this.held.keys())if(key.startsWith(kind+'/'))retired.add(key);
       const cells=[];
       for(const [c,row] of this.rows)if(labels.has(row[1]))cells.push(c);
       for(const {keys} of cutRegions(cells,column,[4,4])){
@@ -424,13 +479,13 @@ export class NativeHeadCuts {
         retired.delete(id);
         if(prior&&prior.length===keys.length&&keys.every((c,i)=>prior[i]===c&&!this.changed.has(c)))continue;
         const rows=keys.map(c=>this.rows.get(c)!);
-        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows,this.cache):undefined;
+        const result=rows.some(row=>Array.isArray(row[2]))?cutLayer(this.base,this.source,kind,rows,labels,this.quantum,this.gapRows,this.cache,this.interior):undefined;
         if(result||prior)delta.set(id,result??null);
         this.held.set(id,keys);
       }
     }
     for(const key of retired){this.held.delete(key);delta.set(key,null);}
-    this.changed.clear();
+    this.changed.clear();this.dirty.clear();
     return delta;
   }
 }

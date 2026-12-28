@@ -153,7 +153,12 @@ mixed-sign cubes with at least one corner inside the shell to the existing tetra
 edge needs identical restriction values at both endpoints and unchanged distances in the two-node normal
 halo. Above 524,288 nodes or 24,576 candidate cubes the worker runs without retaining crossings. Signed cuts
 read the original distance array for shading. Mask-only cuts keep their separate blurred copy.
-`native-temporary-buffers` restores the full lattice walk, fresh crossings and separate copy for both paths.
+With explicit gap rows the worker groups changes only in affected layers. For a completely removed cell
+whose signed samples all stay strictly negative, it stores the new row without rebuilding if the cell is
+outside every mixed cube's gradient stencil and every registered triangle's interpolation and rim-normal
+neighbourhood. A later rim edit reads the updated distances. A crossing in another layer has no bearing
+on this test. `native-temporary-buffers` restores grouping all layers, rebuilding edited interiors, the
+full lattice walk, fresh crossings and separate copy for both paths.
 [Head band tests](../nativeHeadBand.test.mjs) compare the candidate cube order and every output buffer
 through repeated edits and removal.
 

@@ -612,3 +612,44 @@ test('Inspect cut picks a native burr hole without a cortical wound and respects
     assert.equal(scene.inspectionGeometry(true),null);
   } finally {scene.dispose();}
 });
+
+test('a deeper pass inside a cleared layer preserves its mesh but retains new distances for the next rim',()=>{
+  const signed=(x,y,z,d)=>[id(x,y,z),labels[id(x,y,z)],[0,0],null,Buffer.alloc(64,d).toString('base64')];
+  const edits=rows.filter(r=>r[1]<=2).map(([c,label])=>[c,label,[0,0],null,Buffer.alloc(64,-50).toString('base64')]);
+  const target=signed(6,6,9,-120),near=signed(4,6,9,-100);
+  const head=new NativeHeadCuts(base,source,regions,quantum,true,true);
+  head.stage({set:edits,drop:[]});
+  const first=head.build();
+  assert.equal(first.size,1);
+  head.stage({set:[target],drop:[]});
+  assert.equal(head.build().size,0);
+  // An equally deep update at a rim changes interpolation and the gradient.
+  head.stage({set:[near],drop:[]});
+  assert.equal(head.build().size,1);
+  // Removing an adjacent row brings the rim up to the earlier deep edit.
+  const drop=[id(6,5,9)],updated=new Map(edits.map(row=>[row[0],row]));
+  for(const r of [target,near])updated.set(r[0],r);
+  updated.delete(drop[0]);
+  head.stage({set:[],drop});
+  const fresh=new NativeHeadCuts(base,source,regions,quantum,true,false);
+  fresh.stage({set:[...updated.values()],drop:[]});
+  assert.deepEqual(head.build(),fresh.build());
+});
+
+test('a crossing on one table cannot invalidate cleared scalp above it',()=>{
+  const signed=(x,y,z,d)=>[id(x,y,z),labels[id(x,y,z)],[0,0],null,Buffer.alloc(64,d).toString('base64')];
+  const cleared=rows.filter(r=>r[1]<=2).map(([c,label])=>[c,label,[0,0],null,Buffer.alloc(64,-50).toString('base64')]);
+  const edit=[signed(6,6,9,-95),signed(6,6,7,-90)];
+  const builds=[false,true].map(sparse=>{
+    const head=new NativeHeadCuts(base,source,regions,quantum,true,sparse);
+    head.stage({set:[...cleared,signed(6,6,7,-40)],drop:[]});
+    const held=head.build();
+    head.stage({set:edit,drop:[]});
+    const delta=head.build();
+    for(const [id,value] of delta)held.set(id,value);
+    return {held,delta};
+  });
+  assert.equal(builds[0].delta.size,2);
+  assert.equal(builds[1].delta.size,1);
+  assert.deepEqual(builds[0].held,builds[1].held);
+});
