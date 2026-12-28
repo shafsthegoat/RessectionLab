@@ -73,6 +73,9 @@ machines with at least six performance cores. Unpaced worlds and explicit replay
 ``soft-direct-neighbours`` checks every static neighbour for each contact sample
 and repeats the generic embedding search. The default reuses cell eligibility
 only within the current region task and checks each sample against its piece.
+``soft-scalar-neck-faces`` enumerates each retained sample on a cut plane or shared face.
+On two-cell elements the default counts the same samples in packed plane
+masks. One- and four-cell elements always use the scalar loops.
 ``soft-rescan-peel`` scans material and support faces again after each bond release.
 The default filters the remaining bonds in place only for a previously valid,
 uncoupled region with unchanged cover and grid revision. Both refresh node terms.

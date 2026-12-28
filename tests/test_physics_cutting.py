@@ -769,7 +769,9 @@ def test_oblique_cut_cache_survives_cover_changes_grid_edits_and_restore(monkeyp
         assert changes >= 3
         return out
 
-    assert run('', 4) == run('soft-rebuild-necks', 1)
+    expected = run('soft-rebuild-necks', 1)
+    assert run('soft-scalar-neck-faces', 2) == expected
+    assert run('', 4) == expected
 
 
 def pulled_bar(law, slant, thread, at=(8., 2., 2.)):

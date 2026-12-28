@@ -95,6 +95,7 @@ struct Soft::Impl {
     std::uint64_t tick = 0;
     double margin = 3.;
     bool rescanPeel = false;
+    bool scalarNecks = false;
     bool immediate = false;
     int delayMs = 0;
 
@@ -482,6 +483,7 @@ Soft::Soft(std::shared_ptr<const Scene> scene, const MaterialGrid* grid)
         std::string names = "," + std::string(paths) + ",";
         names.erase(std::remove(names.begin(), names.end(), ' '), names.end());
         impl_->rescanPeel = names.find(",soft-rescan-peel,") != std::string::npos;
+        impl_->scalarNecks = names.find(",soft-scalar-neck-faces,") != std::string::npos;
         impl_->immediate = names.find(",soft-immediate-region,") != std::string::npos;
         impl_->powerBounds = names.find(",soft-power-bounds,") != std::string::npos;
         impl_->fullRounds = names.find(",soft-contact-rounds,") != std::string::npos;

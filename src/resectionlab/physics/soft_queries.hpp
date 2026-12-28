@@ -450,6 +450,28 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
         x[axis == 2 ? 1 : 2] = j;
         return x;
     };
+    // At two cells per element each plane is exactly one 64-bit mask in
+    // at(axis, k, i, j) order. Extract a word, one byte per word, or one bit
+    // per byte. Multiplication packs a column of eight low bits into a byte.
+    const bool packed = R.m == 8 && !impl_->scalarNecks;
+    const auto plane = [](const std::vector<std::uint64_t>& bits, int axis, int k) {
+        if (axis == 0) return bits[k];
+        std::uint64_t mask = 0;
+        for (int i = 0; i < 8; ++i) {
+            auto row = bits[i];
+            if (axis == 1) row = (row >> (8*k)) & 255u;
+            else row = (((row >> k) & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56;
+            mask |= row << (8*i);
+        }
+        return mask;
+    };
+    const auto take_mask = [&](const Piece& p, int axis, int k, std::uint64_t mask) {
+        for (; mask; mask &= mask - 1) {
+            const int n = __builtin_ctzll(mask);
+            const auto x = at(axis, k, n/8, n%8);
+            take(p, x[0], x[1], x[2]);
+        }
+    };
     // A cut runs at any slant to the lattice, and then every plane of samples still counts most of its own (Impl::slant_necks).
     // Each element that a slanting neck touches bears its own pull on its whole section at that slant, and the neck bears it all.
     const auto slant = [&](std::int64_t gid) {
@@ -486,6 +508,13 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
             for (int axis = 0; axis < 3; ++axis) {
                 const double here = t[static_cast<std::size_t>(axis)];
                 if (here * whole > limit) for (int k = 0; k < R.m; ++k) {
+                    if (packed) {
+                        const auto mask = plane(p.bits, axis, k);
+                        const int left = __builtin_popcountll(mask);
+                        if (left && 4*left <= __builtin_popcountll(plane(before, axis, k)) &&
+                            here * whole / left > limit) take_mask(p, axis, k, mask);
+                        continue;
+                    }
                     int left = 0, had = 0;
                     for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
                         const auto x = at(axis, k, i, j);
@@ -511,6 +540,17 @@ std::vector<std::pair<std::int64_t, int>> Soft::necks(int region, const Material
                         std::vector<std::array<int, 3>> joined;
                         const int k = side ? R.m - 1 : 0, l = side ? 0 : R.m - 1;
                         const auto cut = R.cutElements.find(other);
+                        if (packed) {
+                            const auto mask = plane(p.bits, axis, k) & plane(q->bits, axis, l);
+                            left = __builtin_popcountll(mask);
+                            if (!left || 4*left > 64) continue;
+                            const auto& across = cut == R.cutElements.end() ? q->bits : cut->second;
+                            had = __builtin_popcountll(plane(before, axis, k) & plane(across, axis, l));
+                            if (4 * left > had) continue;
+                            const double both = .5 * (here + pull(*q)[static_cast<std::size_t>(axis)]);
+                            if (both * whole / left > limit) take_mask(p, axis, k, mask);
+                            continue;
+                        }
                         for (int i = 0; i < R.m; ++i) for (int j = 0; j < R.m; ++j) {
                             const auto x = at(axis, k, i, j), y = at(axis, l, i, j);
                             const int n = impl_->local(R, x[0], x[1], x[2]), o = impl_->local(R, y[0], y[1], y[2]);
