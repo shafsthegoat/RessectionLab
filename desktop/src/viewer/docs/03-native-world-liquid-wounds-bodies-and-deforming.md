@@ -186,7 +186,10 @@ returns. For native probes intersect each run with a triangle-aligned
 draw range. The source BVH binding uses the same check in its ordinary
 fallback, including inside the native clip wrapper. The wrapper still
 filters all returned hits. Other custom raycasts, unaligned ranges,
-morphs, multi-material meshes and cursor picks keep their original paths. See [picking tests](../sourcePickingBvh.test.mjs).
+morphs, multi-material meshes and cursor picks keep their original paths. The depth ray wants only the
+first hit that no clip plane hides, so it takes the nearest surfaces first and searches nothing beyond the nearest
+such hit. Before, each ray also went through both skull tables, the pial surface and the white matter under intact skin,
+about 3.5 ms a ray in the app (`native-ray-through` restores that). See [picking tests](../sourcePickingBvh.test.mjs).
 
 **Native visibility evidence (A2).** An episode frame reports the instrument of the actual mounted
 mesh even during a descriptor change. It distinguishes a hidden mesh, a tip outside the projected

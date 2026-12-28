@@ -262,8 +262,9 @@ function probeBounds(geometry:THREE.BufferGeometry,position:THREE.BufferAttribut
 type Probe=(mesh:THREE.Mesh,hits:THREE.Intersection[])=>void;
 const activeProbe=new WeakMap<THREE.Raycaster,Probe>();
 /** `Ray.intersectsBox` on the run box at boxes[b..b+5] grown by 1e-5 (`Box3.expandByScalar`), in the same operations,
- * in locals: the Box3 and the call returning a point boxed a number per test (A12). */
-export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number,pad=1e-5){
+ * in locals: the Box3 and the call returning a point boxed a number per test (A12). A box that the ray enters only
+ * beyond `most` is left out. */
+export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number,pad=1e-5,most=Infinity){
   const minX=boxes[b]+(-pad),minY=boxes[b+1]+(-pad),minZ=boxes[b+2]+(-pad);
   const maxX=boxes[b+3]+pad,maxY=boxes[b+4]+pad,maxZ=boxes[b+5]+pad;
   const {origin,direction}=ray;
@@ -281,10 +282,14 @@ export function rayMeetsBox(ray:THREE.Ray,boxes:Float32Array,b:number,pad=1e-5){
   if((tmin>tzmax)||(tzmin>tmax))return false;
   if(tzmin>tmin||tmin!==tmin)tmin=tzmin;
   if(tzmax<tmax||tmax!==tmax)tmax=tzmax;
-  return !(tmax<0);
+  return !(tmax<0)&&!(tmin>most);
 }
-export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[]){
-  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),sphere=new THREE.Sphere();
+/** All hits of the ray on the displayed triangles, nearest first. With `accept` the caller wants only the first hit it accepts: what lies
+ * farther than the nearest accepted one so far is not searched, so later hits may be missing. That first one is the same,
+ * among equal distances too. */
+export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D[],accept?:(hit:THREE.Intersection)=>boolean){
+  const hits:THREE.Intersection[]=[],local=new THREE.Ray(),inverse=new THREE.Matrix4(),sphere=new THREE.Sphere(),along=new THREE.Vector3();
+  const far=raycaster.far;
   const probe:Probe=(mesh,out)=>{
     const geometry=mesh.geometry,position=geometry.getAttribute('position');
     const count=geometry.index?.count??position?.count??0;
@@ -297,19 +302,24 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
     }
     // Same broad phase as Mesh.raycast, before reading hundreds of
     // triangle runs on an off-axis vessel or fixed piece of skull.
-    if(geometry.boundingSphere&&!raycaster.ray.intersectsSphere(sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld)))return;
+    if(geometry.boundingSphere){
+      if(!raycaster.ray.intersectsSphere(sphere.copy(geometry.boundingSphere).applyMatrix4(mesh.matrixWorld)))return;
+      if(raycaster.ray.origin.distanceTo(sphere.center)-sphere.radius>raycaster.far+probeSlackMm)return;
+    }
     const held=restBounds.get(geometry);
     const fixed=held?.index===geometry.index&&held.version===position.version+(geometry.userData.nativePoseVersion??0);
     const boxes=fixed?held.boxes:probeBounds(geometry,position,count);
     const margin=fixed?held.margin:0;
     local.copy(raycaster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
+    // A step along the local ray is this long in the world, where hits and limits are measured.
+    const most=(raycaster.far+probeSlackMm)/along.copy(local.direction).applyMatrix3(linear.setFromMatrix4(mesh.matrixWorld)).length();
     let first=-1;
     // As in cursor picking, restrict the synchronous query only. Restore the original draw range
     // before rendering, including when a raycast throws.
     try{
       for(let b=0,i=0;b<=boxes.length;b+=6,i+=probeRun){
         if(b<boxes.length){
-          if(rayMeetsBox(local,boxes,b,(typeof margin==='number'?margin:margin[b/6])+1e-5)){if(first<0)first=i;continue;}
+          if(rayMeetsBox(local,boxes,b,(typeof margin==='number'?margin:margin[b/6])+1e-5,most)){if(first<0)first=i;continue;}
         }
         if(first<0)continue;
         const lo=Math.max(first,start),hi=Math.min(i,count,start+limit);
@@ -321,17 +331,34 @@ export function nativeProbeHits(raycaster:THREE.Raycaster,targets:THREE.Object3D
       }
     }finally{geometry.setDrawRange(start,limit);}
   };
-  const previous=activeProbe.get(raycaster);
+  const previous=activeProbe.get(raycaster),order=new Map<THREE.Intersection,number>();
+  // The nearest surfaces first: most often one of them hides the rest.
+  const turns=targets.map((object,place)=>({object,place,near:accept?nearest(raycaster,object,sphere):0}));
+  if(accept)turns.sort((a,b)=>a.near-b.near||a.place-b.place);
   activeProbe.set(raycaster,probe);
   try{
-    for(const object of targets){
+    for(const {object,place} of turns){
       if(!object.layers.test(raycaster.layers))continue;
+      const start=hits.length;
       if(object instanceof THREE.Mesh&&object.raycast===ordinaryRaycast)probe(object,hits);
       else object.raycast(raycaster,hits);
+      if(accept)for(let i=start;i<hits.length;i++){
+        order.set(hits[i],place);
+        if(hits[i].distance<raycaster.far&&accept(hits[i]))raycaster.far=hits[i].distance;
+      }
     }
   }finally{
+    raycaster.far=far;
     if(previous)activeProbe.set(raycaster,previous);
     else activeProbe.delete(raycaster);
   }
-  return hits.sort((a,b)=>a.distance-b.distance);
+  return hits.sort((a,b)=>a.distance-b.distance||(accept?order.get(a)!-order.get(b)!:0));
+}
+const linear=new THREE.Matrix3(),probeSlackMm=1e-3;
+/** A lower bound of the distance at which the ray can meet the object; 0 when nothing is known of it. */
+function nearest(raycaster:THREE.Raycaster,object:THREE.Object3D,sphere:THREE.Sphere){
+  const bound=(object as THREE.Mesh).geometry?.boundingSphere;
+  if(!bound)return 0;
+  sphere.copy(bound).applyMatrix4(object.matrixWorld);
+  return Math.max(0,raycaster.ray.origin.distanceTo(sphere.center)-sphere.radius);
 }

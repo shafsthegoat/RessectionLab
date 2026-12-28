@@ -4007,10 +4007,12 @@ export class VolumeRenderer {
     // wall is still building. Accelerate the ray on the *displayed* meshes
     // then too, without using the pending geometry for the answer.
     const native=view?.nativeWorldV1?view:this.pendingCorticalState?.interaction.view??this.modelStage?.interaction?.view;
-    const hits=native?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets()):this.pickRay.intersectObjects(this.pickTargets(), false);
+    const shown=(item:THREE.Intersection)=>item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0);
+    const whole=useReference('native-ray-through');
+    const hits=native?.nativeWorldV1?nativeProbeHits(this.pickRay,this.pickTargets(),whole?undefined:shown):this.pickRay.intersectObjects(this.pickTargets(), false);
     if(native?.nativeWorldV1)measureEpisodeField('native-surface-ray',started,
       {episodeId:native.episodeDisplay?.episodeId,revision:native.episodeDisplay?.revision,rows:hits.length});
-    return hits.find(item => item.object !== this.sourcePlane && planes.every(plane => plane.distanceToPoint(item.point) >= 0)) ?? null;
+    return hits.find(shown) ?? null;
   }
   /** A click on displayed source MRI/surfaces updates the same RAS cursor. */
   pick(clientX: number, clientY: number, onLayer?: (name: string | null) => void): Point3 | null {
