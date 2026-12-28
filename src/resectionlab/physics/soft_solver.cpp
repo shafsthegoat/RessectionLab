@@ -865,7 +865,20 @@ struct Solver::Impl {
     std::vector<std::pair<int, M3>> fineBase;
     std::vector<std::pair<int, Mat24>> coarseBase;
 
-    void ranks0(bool reuse) {
+    // A rank touches eight fine block rows. Two pieces may share nodes, so
+    // partition by destination node, never by piece. Append in input order
+    // to preserve every addition even with overlapping constraints.
+    static constexpr std::size_t RANK_BINS = 16;
+    struct RankRow { const Rank* rank; int corner; };
+    std::array<std::vector<RankRow>, RANK_BINS> fineRows;
+    std::array<std::vector<const Rank*>, RANK_BINS> coarseRows;
+
+    bool parallel_ranks(const Pool& pool) const {
+        return pool.workers() > 1 && values.ranks->size() >= 96
+               && !values.serialRanks && !values.scalarKernels && !values.reference;
+    }
+
+    void ranks0(bool reuse, Pool& pool) {
         Level& L = levels[0];
         if (reuse)
             for (const auto& [slot, block] : fineBase)
@@ -883,22 +896,34 @@ struct Solver::Impl {
                 std::copy_n(L.val.data() + 9 * slot, 9, block.second.data());
             }
         }
+        const auto scatter = [&](const Rank& rk, int a) {
+            const auto p = static_cast<std::size_t>(rk.piece);
+            for (int b = 0; b < 8; ++b) {
+                const double s = rk.k * rk.w[a] * rk.w[b];
+                double blk[9] = {};
+                if (rk.directional) {
+                    for (int i = 0; i < 3; ++i)
+                        for (int j = 0; j < 3; ++j) blk[3 * i + j] = s * rk.n[i] * rk.n[j];
+                } else {
+                    blk[0] = blk[4] = blk[8] = s;
+                }
+                add_block(L, p, a, b, blk);
+            }
+        };
+        if (!parallel_ranks(pool)) {
+            for (const auto& rk : *values.ranks)
+                if (rk.piece >= 0) for (int a = 0; a < 8; ++a) scatter(rk, a);
+            return;
+        }
+        for (auto& bin : fineRows) bin.clear();
         for (const auto& rk : *values.ranks) {
             if (rk.piece < 0) continue;
-            const auto p = static_cast<std::size_t>(rk.piece);
             for (int a = 0; a < 8; ++a)
-                for (int b = 0; b < 8; ++b) {
-                    const double s = rk.k * rk.w[a] * rk.w[b];
-                    double blk[9] = {};
-                    if (rk.directional) {
-                        for (int i = 0; i < 3; ++i)
-                            for (int j = 0; j < 3; ++j) blk[3 * i + j] = s * rk.n[i] * rk.n[j];
-                    } else {
-                        blk[0] = blk[4] = blk[8] = s;
-                    }
-                    add_block(L, p, a, b, blk);
-                }
+                fineRows[L.pieces[rk.piece][a] % RANK_BINS].push_back({&rk, a});
         }
+        pool.run(RANK_BINS, [&](std::size_t t) {
+            for (const auto& row : fineRows[t]) scatter(*row.rank, row.corner);
+        });
     }
 
     // Level 1 from level 0: reference projections of the unrotated tangents rotated by the first child's rotation,
@@ -983,7 +1008,7 @@ struct Solver::Impl {
         });
     }
 
-    void ranks1() {
+    void ranks1(Pool& pool) {
         Level& F = levels[0];
         Level& C = levels[1];
         const auto& fixed = *values.fixed;
@@ -994,10 +1019,29 @@ struct Solver::Impl {
             if (!saved[q]) coarseBase.emplace_back(q, C.A[q]);
             saved[q] = 1;
         }
-        for (const auto& rk : *values.ranks) {
-            if (rk.piece < 0) continue;
+        // Each coarse piece owns a separate matrix, including where
+        // neighbouring pieces share fine nodes. Group by that matrix.
+        const auto scatter = [&](const Rank& rk) {
             const auto p = static_cast<std::size_t>(rk.piece);
             auto& Q = C.A[static_cast<std::size_t>(F.pieceC[p])];
+            if (rk.directional && !pieceFixed[p] && !values.serialRanks && !values.scalarKernels && !values.reference) {
+                // With all degrees of freedom free, projection is identical
+                // along all axes. Keep the multiply order of each entry.
+                double g[24], normal[24];
+                for (int c = 0; c < 8; ++c) {
+                    double sum = 0.;
+                    for (int a = 0; a < 8; ++a) sum += rk.w[a] * F.W[p][8 * a + c];
+                    for (int i = 0; i < 3; ++i) {
+                        g[3 * c + i] = sum;
+                        normal[3 * c + i] = rk.n[i];
+                    }
+                }
+                for (int i = 0; i < 24; ++i) {
+                    const double left = rk.k * g[i] * normal[i];
+                    for (int j = 0; j < 24; ++j) Q[24 * i + j] += left * g[j] * normal[j];
+                }
+                return;
+            }
             double g[3][8] = {};
             for (int i = 0; i < 3; ++i)
                 for (int c = 0; c < 8; ++c) {
@@ -1015,7 +1059,17 @@ struct Solver::Impl {
                                                             : (i == j ? rk.k * g[i][c] * g[j][d] : 0.);
                             Q[static_cast<std::size_t>(24 * (3 * c + i) + 3 * d + j)] += v;
                         }
+        };
+        if (!parallel_ranks(pool)) {
+            for (const auto& rk : *values.ranks) if (rk.piece >= 0) scatter(rk);
+            return;
         }
+        for (auto& bin : coarseRows) bin.clear();
+        for (const auto& rk : *values.ranks)
+            if (rk.piece >= 0) coarseRows[F.pieceC[rk.piece] % RANK_BINS].push_back(&rk);
+        pool.run(RANK_BINS, [&](std::size_t t) {
+            for (const auto* rk : coarseRows[t]) scatter(*rk);
+        });
     }
 
     // Level l + 1 from explicit level-l matrices: exact Galerkin products.
@@ -1414,11 +1468,11 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
     if (patch) {
         // The base operator for local equilibrium includes bilateral springs.
         const bool holds = !values.ranks->empty();
-        if (holds) I.ranks0(false);
+        if (holds) I.ranks0(false, pool);
         patch->nodes = project_patches(L0, *patch, fixed);
         patch->assemble();
-        I.ranks0(holds);
-    } else I.ranks0(ranksOnly);
+        I.ranks0(holds, pool);
+    } else I.ranks0(ranksOnly, pool);
     if (!values.schedule) I.factor=nullptr;
     else if (values.advance)
         I.factor=values.schedule->advance(MatrixView{L0.pos,L0.ptr,L0.col,L0.comp,L0.val,fixed},*values.stats);
@@ -1432,7 +1486,7 @@ void Solver::setup(const Values& values, Pool& pool, bool ranksOnly, PatchInput*
     for (std::size_t l = 1; l < I.levels.size(); ++l) {
         if (l == 1) {
             if (!ranksOnly) I.galerkin1(pool);
-            I.ranks1();
+            I.ranks1(pool);
         } else I.galerkin(l - 1, pool);
         I.assemble_explicit(I.levels[l], pool);
         I.jacobi(I.levels[l], false, pool);
