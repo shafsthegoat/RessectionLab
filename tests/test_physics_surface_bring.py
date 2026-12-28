@@ -75,6 +75,9 @@ class AnalyticGrid:
                 if names is not None and self.material_classes[self.material_class(cell)] not in names:
                     continue   # the native grid answers for the asked classes only
                 cells.append(cell)
+    def mask(self, cells):
+        return np.where(self.geometry.labels.ravel()[np.asarray(cells, np.int64)] > 0, np.uint64(2 ** 64 - 1), np.uint64(0))
+
                 masks.append(int(sum(1 << int(s) for s in np.flatnonzero(inside))))
         return np.array(cells, dtype=np.int64), np.array(masks, dtype=np.uint64)
 
@@ -165,8 +168,53 @@ def test_bone_and_dura_are_named_by_their_regions():
     assert _choose(scene, bone, world, [0., 0., .2])[0]['surface'] == 'Skull cortical bone'
     # a one-voxel dura over cortex: the label of the nearest sample names it
     layers = Lattice(lambda p: np.where(p[:, 2] <= -1.2, 7, np.where(p[:, 2] <= 0., 6, 0)))
+
+
+class FoldedFlap:
+    """The scalp of ``_covered_bone`` with the part over x < 0 folded back about the line x = 0: what the soft solve reports of it."""
+    regions = ['scalp']
+
+    def __init__(self, folded):
+        self.folded = folded
+
+    def region_input(self, name):
+        return {'labels': [1]}
+
+    def displacement_at(self, name, rest):
+        return self.deformed(name, rest) - np.asarray(rest, float)
+
+    def deformed(self, name, rest):
+        rest = np.asarray(rest, float).reshape(-1, 3)
+        turned = rest * [-1., 1., -1.] + [0., 0., 13.]
+        return np.where(self.folded & (rest[:, :1] < -.5), turned, rest)
+
+
+def _covered_bone():
+    """Bone below z = 0 under 6 mm of scalp."""
+    return Lattice(lambda p: np.where(p[:, 2] <= 0., 4, np.where(p[:, 2] <= 6., 1, 0)))
     scene, world = _world(layers)
     chosen, _, why = _choose(scene, layers, world, [0., 0., .2])
+def test_bone_uncovered_by_a_folded_flap_is_a_surface_and_bone_still_covered_is_not(monkeypatch):
+    geometry = _covered_bone()
+    scene, world = _world(geometry)
+    place, covered = [-14., 0., .4], [14., 0., .4]
+
+    def answer(folded, point):
+        world.soft = FoldedFlap(folded)
+        chosen, _, why = _choose(scene, geometry, world, point)
+        return chosen['surface'] if chosen else why.code
+
+    assert answer(False, place) == 'NO_SURFACE' and answer(False, covered) == 'NO_SURFACE'   # whole scalp lies on it
+    assert answer(True, place) == 'Skull cortical bone'
+    assert answer(True, covered) != 'Skull cortical bone'
+    # The flap itself is a surface where it now lies, its underside up.
+    now = pc.standing_world(world, geometry, [14., 0., 13.])
+    turned = pc.surface_at(geometry, now, 'right', [14., 0., 13.2], [], UP)
+    assert turned['label'] == 'Scalp skin' and np.allclose(turned['normal'], UP, atol=.1)
+    monkeypatch.setattr(pc.reference_paths, 'REFERENCE_PATHS', frozenset({'bring-tissue-at-rest'}))
+    assert answer(True, place) == 'NO_SURFACE'
+
+
     assert why is None and chosen['surface'] == 'Dura (assumed)' and chosen['tiltDeg'] < 15.
 
 
