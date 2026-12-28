@@ -6,6 +6,35 @@ const CELL_MM = 1, REACH_MM = 3;
 export interface Facing {vertex: Int32Array; piece?: Uint16Array; keys?: string[]}
 interface Wall {key: string; at: ArrayLike<number>; to: ArrayLike<number>; mate: Int32Array; of: (Wall | null)[]; far: Float32Array; lo: number[]; hi: number[]; cells: number[]}
 interface Run {wall: Wall; vertices: number[]; box: number[]}
+interface Box {lo: number[]; hi: number[]}
+
+/** The vertices of a wall by place and normal; of two that are the same the last. */
+class Places {
+  private readonly slots: Int32Array;
+  private readonly wall: Wall;
+  constructor(wall: Wall) {
+    const count = wall.mate.length;
+    this.wall = wall;
+    this.slots = new Int32Array(1 << Math.ceil(Math.log2(2 * count + 2))).fill(-1);
+    for (let v = 0; v < count; v++) this.slots[this.slot(wall, v)] = v;
+  }
+  private slot(w: Wall, v: number) {
+    const {at, to} = this.wall, {slots} = this, mask = slots.length - 1;
+    let h = 17;
+    for (let a = 0; a < 6; a++) {
+      word[0] = (a < 3 ? w.at[3 * v + a] : w.to[3 * v + a - 3]) + 0;   // one zero
+      h = Math.imul(h ^ words[0], 0x9e3779b1); h = Math.imul(h ^ (h >>> 15) ^ words[1], 0x85ebca6b);
+    }
+    for (let i = (h ^ (h >>> 13)) & mask;; i = (i + 1) & mask) {
+      const q = slots[i];
+      if (q < 0 || at[3 * q] === w.at[3 * v] && at[3 * q + 1] === w.at[3 * v + 1] && at[3 * q + 2] === w.at[3 * v + 2] &&
+        to[3 * q] === w.to[3 * v] && to[3 * q + 1] === w.to[3 * v + 1] && to[3 * q + 2] === w.to[3 * v + 2]) return i;
+    }
+  }
+  /** The vertex that is the same as v of `wall` (-1: none). */
+  find(wall: Wall, v: number) { return this.slots[this.slot(wall, v)]; }
+}
+const word = new Float64Array(1), words = new Int32Array(word.buffer);
 
 /** The walls of the cuts of one tissue in pieces, with what every vertex faces. A piece that changes costs the vertices near what changed in it.
  * Normals point out of the tissue; `mm` is the length of one position unit. */
@@ -20,12 +49,19 @@ export class FacingWalls {
   }
   /** Replace (or with null drop) pieces. Answers with the pieces whose vertices face something else than before. */
   set(delta: ReadonlyMap<string, {positions: ArrayLike<number>; normals: ArrayLike<number>} | null>): Map<string, Facing> {
-    const touched = new Set<Wall>(), renumbered = new Map<Wall, {wall: Wall | null; to: Int32Array}>(), changed: {lo: number[]; hi: number[]}[] = [];
+    const touched = new Set<Wall>(), renumbered = new Map<Wall, {wall: Wall | null; to: Int32Array}>(), changed: (Box & {parts: Box[]})[] = [];
     const fresh: Wall[] = [], search = new Map<Wall, number[]>();
     for (const [key, part] of delta) {
-      const old = this.walls.get(key), box = {lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity]};
-      const grow = (b: {lo: number[]; hi: number[]}, p: ArrayLike<number>, v: number) => {
+      const old = this.walls.get(key), box = {lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity]}, boxes = new Map<number, Box>();
+      const grow = (b: Box, p: ArrayLike<number>, v: number) => {
         for (let a = 0; a < 3; a++) { b.lo[a] = Math.min(b.lo[a], p[3 * v + a]); b.hi[a] = Math.max(b.hi[a], p[3 * v + a]); }
+      };
+      // What changed, as one box and in cells: only the vertices near a changed cell look again.
+      const change = (p: ArrayLike<number>, v: number) => {
+        const c = this.cell(p[3 * v], p[3 * v + 1], p[3 * v + 2]);
+        let part = boxes.get(c);
+        if (!part) boxes.set(c, part = {lo: [Infinity, Infinity, Infinity], hi: [-Infinity, -Infinity, -Infinity]});
+        grow(part, p, v); grow(box, p, v);
       };
       if (old) {
         this.walls.delete(key);
@@ -58,28 +94,25 @@ export class FacingWalls {
       }
       // The vertices that are the same in both keep what they face; only round the others anything can face otherwise.
       if (old) {
-        const to = new Int32Array(old.mate.length).fill(-1), name = (w: Wall, v: number) =>
-          `${w.at[3 * v]},${w.at[3 * v + 1]},${w.at[3 * v + 2]},${w.to[3 * v]},${w.to[3 * v + 1]},${w.to[3 * v + 2]}`;
-        const named = new Map<string, number>(), ask: number[] = [];
-        for (let v = 0; v < to.length; v++) named.set(name(old, v), v);
+        const to = new Int32Array(old.mate.length).fill(-1), named = new Places(old), ask: number[] = [];
         if (wall) for (let v = 0; v < wall.mate.length; v++) {
-          const n = name(wall, v), was = named.get(n);
-          if (was === undefined) { grow(box, wall.at, v); ask.push(v); continue; }
+          const was = named.find(wall, v);
+          if (was < 0) { change(wall.at, v); ask.push(v); continue; }
           if (to[was] < 0) to[was] = v;
           wall.mate[v] = old.mate[was]; wall.of[v] = old.of[was]; wall.far[v] = old.far[was];
         }
         // A second vertex of the same place stands for the first.
         for (let v = 0; v < to.length; v++) if (to[v] < 0) {
-          const first = to[named.get(name(old, v))!];
-          if (first >= 0) to[v] = first; else grow(box, old.at, v);
+          const first = to[named.find(old, v)];
+          if (first >= 0) to[v] = first; else change(old.at, v);
         }
         renumbered.set(old, {wall, to});
         if (wall) search.set(wall, ask);
       } else if (wall) {
-        for (let a = 0; a < 3; a++) { box.lo[a] = wall.lo[a]; box.hi[a] = wall.hi[a]; }
+        for (let v = 0; v < wall.mate.length; v++) change(wall.at, v);
         search.set(wall, Array.from(wall.mate, (_, v) => v));
       }
-      if (box.lo[0] <= box.hi[0]) changed.push(box);
+      if (box.lo[0] <= box.hi[0]) changed.push({...box, parts: [...boxes.values()]});
     }
     const apart = (p: number, lo: number, hi: number) => p < lo ? lo - p : p > hi ? p - hi : 0, reach = REACH_MM / this.mm;
     for (const wall of this.walls.values()) {
@@ -97,10 +130,11 @@ export class FacingWalls {
           wall.mate[v] = w; wall.of[v] = moved.wall;
         }
         const d2 = (wall.far[v] / this.mm) ** 2 * (1 + 1e-6);
-        for (const b of near) {
+        const within = (b: Box) => {
           const x = apart(wall.at[3 * v], b.lo[0], b.hi[0]), y = apart(wall.at[3 * v + 1], b.lo[1], b.hi[1]), z = apart(wall.at[3 * v + 2], b.lo[2], b.hi[2]);
-          if (x * x + y * y + z * z <= d2) { ask.add(v); break; }
-        }
+          return x * x + y * y + z * z <= d2;
+        };
+        for (const b of near) if (within(b) && b.parts.some(within)) { ask.add(v); break; }
       }
       if (ask.size) this.search(wall, ask, touched);
     }

@@ -152,7 +152,7 @@ class TiledCut {
       const box = [Infinity,Infinity,Infinity,-1,-1,-1];
       for (let i=i0;i<i0+n;i++) for (let j=j0;j<j0+n;j++) {
         const at = i*stride[x]+j*stride[y];
-        let gone = 0;
+        let gone = 0, from0 = 0, to0 = nz;
         if (before) {
           // The lattice may have been laid out anew: the column as it was, on its own one (untouched beyond it).
           const bi = i+(field.low[x]-before.low[x])*n, bj = j+(field.low[y]-before.low[y])*n, shift = (field.low[z]-before.low[z])*n, bz = before.lattice.size[z];
@@ -161,13 +161,15 @@ class TiledCut {
             const q = from+(k+shift)*before.stride[z], on = inside && k+shift>=0 && k+shift<bz;
             oldUncut[k] = on ? before.uncut[q] : field.half; oldPia[k] = on ? before.pia[q] : -1; oldSampled[k] = on ? before.sampled[q] : 0;
           }
+          // A lattice that reaches deeper than the one before holds nothing new where nothing is taken.
+          if (inside) { from0 = Math.max(0,-shift); to0 = Math.min(nz,bz-shift); }
           gone = inside ? before.removed[bi*before.lattice.size[y]+bj] : 0;
         } else oldUncut.fill(field.half), oldPia.fill(-1), oldSampled.fill(0);
         field.column(i,j,this.rows);
         let k0 = nz, k1 = -1;
         for (let k=0;k<nz;k++) {
           const q = at+k*stride[z];
-          if (uncut[q]!==oldUncut[k] || pia[q]!==oldPia[k] || sampled[q]!==oldSampled[k]) { if (k<k0) k0 = k; k1 = k; }
+          if (uncut[q]!==oldUncut[k] || k>=from0 && k<to0 && (pia[q]!==oldPia[k] || sampled[q]!==oldSampled[k])) { if (k<k0) k0 = k; k1 = k; }
         }
         if (k1<0 && removed[i*ny+j]===gone) continue;
         for (const u of [i-3,i+2]) for (const v of [j-3,j+2])
