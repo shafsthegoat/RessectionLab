@@ -116,6 +116,9 @@ Both are the drawn skull carried out to the border between the labels, so they n
 Their shape is worked out once, for the whole head, before the first cut; the tissue that comes under the solver and the membrane that is lost change
 only which triangles are drawn. A piece is known by its place and its samples, not by the world's number for it, so vertices are bound anew only where
 pieces changed. `native-soft-bind` restores the search that asked every piece for every sample.
+The registered skin sheet leaves out a triangle whose corners are on pieces that have parted (an edge longer than 1.6 times its rest length plus
+0.4 mm), as the cut's own pieces do, and draws it again when they meet; the triangles that a cut hides stay hidden. Without this a skin triangle
+that no cut had hidden was drawn as a strap from the turned flap to the head.
 `native-cell-pose` restores the drawing from `deformation`. Tests: [`softField`](../softField.test.mjs), [`scalpBed`](../scalpBed.test.mjs).
 
 The head sheets are posed on the CPU for every unit that changes `deformation`, including units where only displacement

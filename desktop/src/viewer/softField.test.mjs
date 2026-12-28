@@ -64,6 +64,34 @@ test('a point goes back to its place with its tissue, and to another piece when 
   assert.equal(poseSoftGeometry(g, field, REGION, make), 0);
 });
 
+test('skin whose sides have parted is left out until they meet again, and what a cut hides stays hidden', () => {
+  // two triangles across the slit and one on its left; the second is hidden by a cut
+  const points = [...lips, [.4, 1.2, 1.6], [.8, 1.2, 1.6], [0, .5, 1.6]], index = Uint32Array.from([0, 1, 2, 1, 3, 2, 4, 0, 2]);
+  const field = new SoftField(), g = sheet(points), bound = new THREE.BufferAttribute(index, 1);
+  g.setIndex(bound);
+  const seen = () => [0, 3, 6].map(t => new Set(g.index.array.slice(t, t + 3)).size === 3);
+  // the cut's owner collapses its triangles in an index of its own, as the scene does
+  const own = index.slice(); own.fill(own[3], 3, 6);
+  g.setIndex(new THREE.BufferAttribute(own, 1));
+  const cut = {whole: index, hidden: new Set([1]), cut: 1}, pose = sheet => poseSoftGeometry(g, field, REGION, make, {parts: true, sheet});
+  field.update(pieces(slit), nodes(every(LEFT, [-3, 0, .5])), IDENTITY);
+  pose(cut);
+  assert.deepEqual(seen(), [false, false, true]);
+  field.update(pieces(slit), nodes(every(LEFT, [0, 0, 0])), IDENTITY);
+  pose(cut);
+  assert.deepEqual(seen(), [true, false, true]);
+  field.update(pieces(slit), nodes(every(LEFT, [-3, 0, .5])), IDENTITY);
+  pose(cut);
+  // the cut ends while nothing moves: its owner gives the sheet its first index back, and what has parted is still left out
+  g.setIndex(bound);
+  pose({whole: index, hidden: new Set(), cut: 2});
+  assert.deepEqual(seen(), [false, false, true]);
+  field.update(pieces([piece(0, LEFT, () => true)]), nodes(every(LEFT, [-3, 0, .5])), IDENTITY);
+  pose({whole: index, hidden: new Set(), cut: 2});
+  assert.deepEqual(seen(), [true, true, true]);
+  assert.deepEqual([...index], [0, 1, 2, 1, 3, 2, 4, 0, 2]);
+});
+
 test('the light on a turned flap turns with it, evenly over the elements', () => {
   // two elements in a row along x; the nodes of both turn by 60 degrees about y
   const angle = Math.PI / 3, second = [4, 5, 6, 7, 8, 9, 10, 11];

@@ -1043,6 +1043,18 @@ export class OperativeSourceScene {
       gap.needsUpdate = true;
     }
   }
+  /** What a cut hides of a registered sheet, for the pose that leaves out triangles between tissue that has parted. */
+  private sheetCut(geometry: THREE.BufferGeometry) {
+    let held = this.sheetCuts.get(geometry);
+    const own = this.headPatches.filter(p => p.geometry === geometry), whole = (own[0]?.original ?? held?.original ?? geometry.index!) as THREE.BufferAttribute;
+    if (!held || held.original !== whole || held.patches.length !== own.length || own.some((p, i) => p.patch !== held!.patches[i])) {
+      const hidden = new Set<number>();
+      for (const p of own) for (const t of p.hidden) hidden.add(t);
+      this.sheetCuts.set(geometry, held = {original: whole, patches: own.map(p => p.patch), whole: whole.array as Uint32Array, hidden, cut: (held?.cut ?? 0) + 1});
+    }
+    return held;
+  }
+  private readonly sheetCuts = new WeakMap<THREE.BufferGeometry, {original: THREE.BufferAttribute; patches: THREE.Mesh[]; whole: Uint32Array; hidden: Set<number>; cut: number}>();
   nativePoseStats = {posedVertices: 0, deformedCells: 0, poseMs: 0};
   private poseNativeHead(view?: SurgicalView) {
     view ??= this.nativePoseView;
@@ -1092,7 +1104,7 @@ export class OperativeSourceScene {
       if (!rules.has(kind)) rules.set(kind, tissue(kind));
       const make = (array: Float32Array) => new THREE.BufferAttribute(array, 3);
       const n = soft && kind === 'scalp' ? poseSoftGeometry(mesh.geometry, soft, SOFT_REGION.scalp, make,
-        sheets.includes(mesh) ? undefined : {parts: true, held: this.pericranium.near})
+        sheets.includes(mesh) ? {parts: true, sheet: this.sheetCut(mesh.geometry)} : {parts: true, held: this.pericranium.near})
         : poseNativeGeometry(mesh.geometry, pose, make, rules.get(kind));
       moved += n;
       if (n) mesh.frustumCulled = false;
@@ -2448,7 +2460,7 @@ export class OperativeSourceScene {
       for (const {sheet,hidden,patch:part} of patches) {
         const mesh = this.headPiece(sheet)?.mesh;
         const held=this.headPatches.find(p=>p.mesh===mesh);
-        const original=held?.original??retiring.find(r=>r.mesh===mesh)?.original??mesh?.geometry.index;
+        const original=held?.original??retiring.find(r=>r.mesh===mesh)?.original??(mesh&&this.sheetCuts.get(mesh.geometry)?.original)??mesh?.geometry.index;
         if (!mesh || !original) continue;
         const triangles = original.array as Uint32Array;
         const patch = new THREE.Mesh(posePialPatch({patch:part},{geometry:mesh.geometry,triangles}),mesh.material);
