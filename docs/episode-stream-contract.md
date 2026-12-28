@@ -1110,6 +1110,14 @@ frame without consuming its events. Once it reports a pause, a reader
 can record the frame serial and wait for the next control frame after
 Reset without mistaking the pause frame for the reset reply.
 
+When a native checkpoint is restored, the first soft mesh scan also checks
+for edits made since that restore. Removing bone under a tied scalp or
+dura layer (`peelRevision: 2`) can wake it even when every piece of soft
+tissue is still present. This check uses the restored grid's edit journal
+and adds no archived fields. `RESECTIONLAB_REFERENCE_PATHS=soft-restore-scan-only`
+selects the earlier scan for comparison. Exercise both layers with
+`pytest tests/test_physics_gravity.py -k first_bone_edit_after_restore`.
+
 **`pauseEpisode`** (no arguments; reply `{episodeId, accepted, inputSeq}`). The writer takes it at a tick boundary, in
 mailbox order:
 
