@@ -478,6 +478,14 @@ test('hands: only what the two-hands contract has gets to the page', () => {
     [{source: 'A', slot: 'left', seq: [1, 1], count: 1, status: 'anchored', position: [1], quaternion: [2]}, {source: 'A', slot: 'right', seq: [1, 1], count: 1, status: 'steered'}, {source: 'A', slot: 'left', seq: [2, 3], count: 2, status: 'steered'}]);
 });
 
+test('hands: only a take can select jaw motion and malformed files fail before playback', () => {
+  for (const jawMotionRevision of [1, 2])
+    assert.equal(handRows([take('left', 1, {jawMotionRevision})])[0].jawMotionRevision, jawMotionRevision);
+  for (const jawMotionRevision of [null, true, '2', 0, 1.5, 3])
+    assert.throws(() => handRows([take('right'), take('left', 1, {jawMotionRevision})]), /Row 2.*jawMotionRevision/);
+  assert.throws(() => handRows([take('right'), sample('right', 2, {jawMotionRevision: 1})]), /Row 2.*no "jawMotionRevision"/);
+});
+
 test('hands: a file is played on the page clock, and its end, a refusal, a halt and a cancel all end both hands', async () => {
   await withBridge({}, async ({app, dir, tell, ask, answer}) => {
     const ends = () => app.rows.filter(r => r.kind === 'end').map(r => r.slot).sort();

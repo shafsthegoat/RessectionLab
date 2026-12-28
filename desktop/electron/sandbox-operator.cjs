@@ -667,7 +667,7 @@ if (!isMainThread && workerData?.pictures) parentPort.on('message', ({id, bits, 
 // ---- two hands from a file ---------------------------------------------------------------------------------------------------------
 const HAND_FIELDS = {end: ['v', 'source', 'slot', 'seq', 'tMs', 'kind']};
 HAND_FIELDS.sample = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'action'];
-HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond'];
+HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision'];
 /** The rows of a two-hands file (v1, sandbox-hand-stream.cjs), or a refusal: whatever is not in that contract does not get to the page, so a file cannot
  * place a hand, change a tool or press anything else. `used`: the last seq of each source and hand, which the page does not take twice. */
 function handRows(rows, used = new Map()) {
@@ -686,6 +686,7 @@ function handRows(rows, used = new Map()) {
     if (!last.has(key) && r.kind !== 'take') wrong(i, `${key} begins with a take`);
     last.set(key, r.seq);
     if (r.kind === 'end') return;
+    if (r.jawMotionRevision !== undefined && ![1, 2].includes(r.jawMotionRevision)) wrong(i, 'jawMotionRevision is 1 or 2');
     if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
     if (!(r.kind === 'take' && r.position === undefined && r.quaternion === undefined) && !(list(r.position, 3) && list(r.quaternion, 4) && Math.abs(Math.hypot(...r.quaternion) - 1) < .001)) wrong(i, 'position is [x, y, z] in mm, quaternion a unit [x, y, z, w]');
     if (r.action !== undefined && (r.active || !['take', 'release', 'extract'].includes(r.action))) wrong(i, 'action is take, release or extract, with active false');

@@ -1387,6 +1387,9 @@ effects and supersession, then POSE and completed frames for motion. See
 
 With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
 hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
+The operator's `hands` command checks the entire file before starting playback. Only a take may
+select `jawMotionRevision`. Omit it or give the number 1 or 2. A wrong value or field location
+refuses the file and names the row.
 A fresh origin is shared by both hands. File playback runs in the renderer. Alternatively use
 `--hand-trial free|contact|stress|loaded|aperture --seed N`. The aperture trial backs away with both tools, keeps the tips stationary, requests three forceps openings and separately cycles the right tool on and off. Use at least 110 seconds of headroom for
 preparation and the loaded run. The generator uses only the starting drawn poses. Read the hand
