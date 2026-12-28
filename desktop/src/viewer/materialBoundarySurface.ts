@@ -145,10 +145,13 @@ export function boundedRimWalk(m:number,k:number,distance2:(i:number,j:number)=>
   if((m+1)*width>4_000_000)return null;
   const previous=new Uint8Array((m+1)*width);
   const cost=new Float64Array(width).fill(Infinity);
+  // Only what the row before reached, and what follows on from it, can be reached: a long rim costs its length times a narrow band.
+  let first=0,last=0;
   for(let i=0;i<=m;i++){
     let reachable=false;
-    for(let j=0;j<=k;j++){
+    for(let j=first,until=last;j<=k;j++){
       const above=cost[j],left=j?cost[j-1]:Infinity;
+      if(j>until&&left===Infinity)break;
       const best=i||j?Math.min(above,left):0;
       cost[j]=Infinity;
       if(!Number.isFinite(best))continue;
@@ -156,6 +159,8 @@ export function boundedRimWalk(m:number,k:number,distance2:(i:number,j:number)=>
       if(!(d<=limit2))continue;
       cost[j]=best+d;
       previous[i*width+j]=above<left?1:0;
+      if(!reachable)first=j;
+      last=j;
       reachable=true;
     }
     if(!reachable)return null;
@@ -461,15 +466,18 @@ export class NativeCrossings {
       this.invalid.fill(value,row+Math.max(0,z0-2),row+Math.min(nz,z1+3));
     }
   }
+  /** The smoothed gradient by node, for as long as no edit comes within its two samples. */
+  readonly gradients=new Map<number,Float32Array>();
   /** Nothing of the last build is of use to the next. */
-  forget(){this.prior.clear();}
+  forget(){this.prior.clear();this.gradients.clear();}
   begin(L:BandLattice){
     const {uncut,pia,lattice:{size:[nx,ny,nz]}}=L;
     if(L.nativeEdits){
-      if(this.invalid.length!==uncut.length){this.invalid=new Uint8Array(uncut.length);this.prior.clear();}
+      if(this.invalid.length!==uncut.length){this.invalid=new Uint8Array(uncut.length);this.prior.clear();this.gradients.clear();}
       else this.mark(this.marked,L.lattice.size,0);
       this.mark(L.nativeEdits,L.lattice.size,1);
       this.marked=L.nativeEdits;
+      for(const node of this.gradients.keys())if(this.invalid[node])this.gradients.delete(node);
       this.next.clear();this.count=0;
       return;
     }
@@ -1311,7 +1319,7 @@ function* bandSurfaceSteps(input: BandInput, L: BandLattice, t0: number, t1: num
   // row, removed whole, unlabelled) make it a step there, whose central difference is locked to a lattice axis: the
   // node gradient is the central difference averaged over the node's 3x3x3 neighbours with 1-2-1 weights per axis
   // (Sobel), the gradient of the same field at the scale of one lattice cube. Normals only: no position moves.
-  const smoothed = !input.law || input.law === 'pia-clipped-v1' ? null : new Map<number, Float32Array>();
+  const smoothed = !input.law || input.law === 'pia-clipped-v1' ? null : block && L.nativeEdits ? block.gradients : new Map<number, Float32Array>();
   const centrals = new Map<number, Float32Array>(), gc = [0, 0, 0];
   const heldCentral = (j: number) => {
     let c = centrals.get(j);
