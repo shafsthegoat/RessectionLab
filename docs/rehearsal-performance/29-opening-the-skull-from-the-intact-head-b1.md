@@ -230,6 +230,13 @@ shaft from the last stiff tissue probe. An absent index is −1. The two indices
 and clear on restore. The `winning_solid` regression checks a blunt shoe on the table and an
 absent left instrument.
 
+On an apply with no chip, the declared shoe or burr can report which solid met bone
+when its sweep was held. The [hand card](../../desktop/src/sandbox.ts) names the guard foot,
+guard post, flute or burr when the contact probe identifies one. This is a local contact.
+A residual bridge elsewhere cannot be inferred from it. A stroke with no new chip can
+also be an empty sweep. See `router_reports` and the
+[Sandbox tray tests](../../desktop/tests/sandbox-tray.test.mjs).
+
 The `rotary_contact_loads` and `router_shoe` checks in [the bone tests](../../tests/test_physics_bone.py)
 use a 4 mm plate directly on a 1 mm layer. The supported layer can deflect under the shoe as the bone above it
 is cut. This test verifies intact tissue and through-cut columns, not irreversible peeling or a mobile vessel.

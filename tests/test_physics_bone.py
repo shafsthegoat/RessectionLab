@@ -1020,6 +1020,21 @@ def test_contact_keeps_the_winning_solid_for_this_tick_only(monkeypatch):
     assert w.contact.tissue_solids('right') == (2, -1)
 
 
+@pytest.mark.parametrize('x,shoe', [(15., 2), (6., 2), (15., 1)])
+def test_router_reports_a_bone_contact_only_where_the_shoe_meets_it(monkeypatch, x, shoe):
+    from test_physics_grasp import goal
+
+    w = _shoe_above_table(monkeypatch, x, shoe)
+    result, = goal(w, 'apply')['outcomes']
+    assert result['removedSubSamples'] == 0
+    if x == 15. and shoe == 2:
+        assert result['effectReason'] == 'ROUTER_FOOT_ON_BONE'
+    else:
+        assert not result['effectReason'].startswith('ROUTER_')
+        if x == 6.:
+            assert result['effectReason'] == 'NO_CUTTER_FEED'
+
+
 @pytest.mark.parametrize('contact,strength', [(1, 7.), (2, 7.), (2, 1.e-6)])
 def test_rotary_contact_loads_a_compliant_floor_before_puncture(monkeypatch, contact, strength):
     from test_physics_grasp import goal

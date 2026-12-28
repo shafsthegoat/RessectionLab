@@ -48,6 +48,35 @@ bool translating_edge(const ToolPart& part, const InstrumentEntry* entry) {
            !(part.form == Form::ScissorEdge && guarded_scissors(entry));
 }
 
+// A sub-sample that held the guard can leave the spinning flute with no
+// chip to take. Name the solid from Contact's own tip/shaft probe. Neither
+// contact nor an empty cutting sweep establishes a bridge or a minimum load.
+const char* rotary_contact_note(const Scene& scene, const ToolShape& shape, const HandContact& hand) {
+    if (!hand.stiff || hand.tool || !hand.stop.held) return nullptr;
+    const bool router = shape.flatTube && !shape.flatTube->openBore;
+    const char* note = nullptr;
+    for (const auto& met : hand.stop.tissue) {
+        if (met.solid < 0) continue;
+        const auto& labels = scene.label_table();
+        const auto label = std::find_if(labels.begin(), labels.end(), [&](const auto& l) { return l.label == met.label; });
+        if (label == labels.end() || label->material != "bone") return nullptr;
+        // tool_solids skips working capsules in favour of an exact tube
+        // at the end. Limit this interpretation to the closed side flute.
+        int index = met.solid;
+        Form form = Form::Count;
+        for (const auto& part : shape.parts) {
+            if (shape.flatTube && part.role == Role::Working) continue;
+            if (index-- == 0) { form = part.form; break; }
+        }
+        if (form == Form::FlutedBurr) note = "BURR_ON_BONE";
+        if (!router) continue;
+        if (form == Form::GuardFoot) note = "ROUTER_FOOT_ON_BONE";
+        else if (!note && form == Form::GuardPost) note = "ROUTER_POST_ON_BONE";
+        else if (!note && index == 0) note = "ROUTER_FLUTE_ON_BONE";
+    }
+    return note;
+}
+
 bool has(const NumericMap& map, const char* key) {
     for (const auto& [k, v] : map)
         if (k == key) return true;
@@ -1819,6 +1848,12 @@ void Cutting::after_families(World& world, double dt) {
                         it->effectReason = !it->movedMm && !h.rotary.feed ? "NO_CUTTER_FEED" : NO_TISSUE_IN_CUTTING_REGION;
                     else if (entry->effect == "retract")
                         it->effectReason = touching ? "NO_RETRACTION_MOVEMENT" : "NO_TISSUE_WITHIN_REACH";
+                }
+                if (!h.removedSubSamples && it->effect.empty() &&
+                    (number(entry->numbers, "routerShoeRevision", 1.) == 2. ||
+                     (!entry->shape.flatTube && number(entry->numbers, "rotaryContactRevision", 1.) == 2.))) {
+                    if (const auto* note = rotary_contact_note(*scene_, world.tool_shape(slot), contact->hand(slot)))
+                        it->effectReason = note;
                 }
                 double radius = number(entry->numbers, "readoutRadiusMm", 0.);
                 if (radius <= 0.) break;

@@ -537,8 +537,12 @@ export function inputBehind(lagS: number, started: unknown) {
 const appliedWords: Record<string, string> = {remove: 'Removed tissue', coagulate: 'Coagulated tissue', suction: 'Aspirated', irrigate: 'Irrigated',
   incise: 'Cut tissue', transect: 'Cut tissue', sheet_cut: 'Cut membrane', dissect: 'Dissected', elevate: 'Elevated', retract: 'Retracted', grasp: 'Grasped',
   probe: 'Stimulated', kerf: 'Cut bone', burr: 'Drilled bone', apply_clip: 'Applied a clip', place_dressing: 'Placed a dressing'};
+const rotaryContact: Record<string,string> = {
+  ROUTER_FOOT_ON_BONE: 'guard foot against bone', ROUTER_POST_ON_BONE: 'guard post against bone',
+  ROUTER_FLUTE_ON_BONE: 'flute against bone', BURR_ON_BONE: 'burr against bone',
+};
 /** The last effect of a hand's engine effect row in plain words, or null when the row says nothing worth showing (a plain move). */
-export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'>): Note | null {
+export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool, 'effect'> & Partial<Pick<SurgicalTool, 'id'>>): Note | null {
   if (effect.status === 'superseded' || effect.status === 'cancelled') return null;
   // A driven tool can move while its working end achieves nothing.
   // In that case the native row keeps the reason alongside the motion.
@@ -557,11 +561,16 @@ export function effectNote(effect: EpisodeInputEffect, tool?: Pick<SurgicalTool,
   // Cutting v10 (O1): a blade drawn with its flat across the cut is told so on a steer too (not only an apply).
   if (effect.noRemovalReason === 'BLADE_FLAT_ACROSS_CUT') return {text: sentence('Nothing cut: ' + plainReason('BLADE_FLAT_ACROSS_CUT')), tone: 'none',
     nothing: plainReason('BLADE_FLAT_ACROSS_CUT')};
+  const part = effect.noRemovalReason && rotaryContact[effect.noRemovalReason];
+  if (part) return {text: sentence('Stopped with the ' + part), tone: 'effect', stop: true};
   if (effect.contactStop) return {text: 'Stopped at contact.', tone: 'effect', stop: true};
   if (effect.operation === 'apply' || effect.operation === 'activate') {
     // A suction tool's own state ("Suction on · nothing gripped", "Holding tissue") is the card's hold line; "Activated" adds nothing.
     if (effect.operation === 'activate' && tool?.effect === 'suction' && !reason) return null;
     if (reason && quietReasons.has(reason)) return null;
+    // An empty rotary sweep alone cannot identify a shortage of load.
+    if (reason === 'BELOW_CUTTING_LOAD' && (tool?.effect === 'kerf' || tool?.effect === 'burr' || tool?.id === 'cranial_drill'))
+      return {text: 'No new chip at the cutting edge.', tone: 'none', nothing: 'no new chip at the cutting edge', idle: true};
     if (reason) return {text: sentence('Nothing happened: ' + plainReason(reason)), tone: 'none', nothing: plainReason(reason), idle: true,
       pastIt: reason === 'NO_TISSUE_IN_CUTTING_REGION'};
     if (effect.toolStateChanged || effect.materialChanged || effect.liquidChanged)
