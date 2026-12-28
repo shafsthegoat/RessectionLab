@@ -211,6 +211,12 @@ a whole element by indentation. Independent tensile failure still acts.
 The fracture cost has no explicit dependence on prestress. The opening
 remains quantised by the sample pitch.
 
+`RESECTIONLAB_NATIVE_EDGE_BALANCE=2` (`edgeBalanceRevision` 2) finds the balance of the hand against all points of the edge
+directly. Revision 1 approaches it in up to 400 sweeps, and on bone what is left over lets a held blade creep, 64 steps a tick,
+about 14 ms. The strokes of one recorded session, computed natively with each: 27 and 43 ms a tick at p50 and p95 with 1, 19 and
+32 with 2 (indicative). Both sever the whole of a straight 24 mm line in one pass. Check:
+`tests/test_physics_bone_surface.py -k balance`.
+
 Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
 with the native extension built. The original strip and a thin blade
 on the revised support each use nine positions per tissue. The checks
