@@ -1681,3 +1681,17 @@ def test_flat_burr_exposes_the_floor_but_can_leave_a_shelf_at_an_angle(monkeypat
     for _ in range(10):
         w.tick()
     assert w.grid.removed_by_label()[2] > 0
+
+
+def test_flat_burr_front_measures_depth_from_the_paid_plane():
+    bit = _face_bit(True)
+    w = start(specimen(bit, [(6., SYNTH)]), [0., 0., 2.])
+    rows = advance(w, (0., 0., -4.), 25)
+    # The two cell centres nearest the axis straddle the paid plane at 2.5 mm.
+    cells = np.ravel_multi_index(([10, 10], [10, 10], [4, 5]), (20, 20, 12))
+    _, raw = w.grid.wall_rows(cells)
+    q = w.grid.uncut_quantum
+    front = raw[:, 19:].copy().view(np.int8).reshape(2, 16, 4) * q
+    depth = 2. + (np.arange(8).reshape(2, 1, 4) + .5) / 8
+    expected = np.clip(depth - (2. - rows[-1]['z']), -127*q, 127*q)
+    assert np.abs(front - expected).max() <= q
