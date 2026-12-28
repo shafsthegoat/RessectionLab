@@ -97,6 +97,8 @@ struct HandView {
     std::int64_t removedSubSamples = 0, removedCells = 0;
     std::string cutLaw, cutReason;
     double cutEdgeMm = 0.;
+    // Current rotary solve, before publication. These values are transient, like cutEdgeMm.
+    double thrustN = 0., feedMmPerSecond = 0.;
 };
 
 HandView view_of(const World& world, int slot);

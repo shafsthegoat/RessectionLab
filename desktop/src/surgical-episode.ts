@@ -347,6 +347,8 @@ interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean
 type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
 export interface EpisodeInputEffect {
   acceptedHand?:EpisodeFrameSlot;
+  /** Last positive rotary feed, per tick. Independent of the contact reaction in POSE. */
+  thrustN?:number;feedMmPerSecond?:number;
   electricalJ?:number;
   inputSeq:number;slot:EpisodeSlot;revision:number|null;status:'accepted'|'partial'|'refused'|'rejected'|'superseded'|'cancelled';
   operation?:string;outcomeClass?:string|null;noEffectReason?:string|null;noRemovalReason?:string|null;contactStop?:string|null;
@@ -369,7 +371,7 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
       !Array.isArray(hand.position)||hand.position.length!==3||!hand.position.every(Number.isFinite)||
       !Array.isArray(hand.quaternion)||hand.quaternion.length!==4||!hand.quaternion.every(Number.isFinite)))
       throw Error('EPISODE_INVALID: accepted hand');
-    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3','irrigatedMm3','electricalJ']){
+    for(const key of ['movedMm','removedSubSamples','removedCells','aspiratedMm3','irrigatedMm3','electricalJ','thrustN','feedMmPerSecond']){
       const value=effect[key];
       if(value!==undefined&&(!Number.isFinite(value)||value<0||
         (key==='removedSubSamples'||key==='removedCells')&&!Number.isSafeInteger(value)))

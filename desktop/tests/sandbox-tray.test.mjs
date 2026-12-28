@@ -483,3 +483,45 @@ test('the punch uses Apply alone and reports overload separately from a bite',()
   assert.equal(effectNote({...outcome,noRemovalReason:'PUNCH_OVER_CAPACITY'},tool).nothing,'bite exceeds jaw force');
   assert.match(effectNote({...outcome,removedSubSamples:1},tool).text,/Took a bite/);
 });
+
+test('a light cut and a slowing feed are reported together, without inferring an exit', async()=>{
+  const {decodeEpisodeInputEffects}=await import('../src/surgical-episode.ts');
+  const notes=new HandNotes();
+  notes.press('right',true,0);
+  const cut={operation:'apply',inputSeq:5,status:'accepted',slot:'right',removedSubSamples:12,thrustN:.484,feedMmPerSecond:.211};
+  const decode=e=>decodeEpisodeInputEffects({revision:15,effects:[e]})[0];
+  const say=(effect,t)=>{
+    const e=decode(effect);
+    notes.takeEffect('right',e,effectNote(e,{effect:'burr'}),t,1/64);
+    return notes.get('right',t).text;
+  };
+  assert.match(say(cut,10),/Last feed · 0.48 N thrust · 0.21 mm\/s/);
+  const idle={operation:'apply',inputSeq:6,status:'accepted',slot:'right',noRemovalReason:'BELOW_CUTTING_LOAD'};
+  assert.match(say(idle,35),/Last feed · 0.48 N thrust · 0.21 mm\/s/);
+  assert.doesNotMatch(say(idle,60),/breakthrough|through|dura|safe/i);
+  assert.match(say({...cut,feedMmPerSecond:4},85),/4.00 mm\/s/);
+  notes.press('right',false,100);
+  notes.press('right',true,200);
+  assert.doesNotMatch(say(idle,225),/thrust|feed/);
+  assert.throws(()=>decode({...cut,feedMmPerSecond:-1}),/input effect value/);
+  assert.throws(()=>decode({...cut,thrustN:NaN}),/input effect value/);
+});
+
+test('moving through the bed updates feed even on a tick with no new chip',()=>{
+  const notes=new HandNotes(),tool={effect:'burr'},moving={operation:'apply',status:'accepted'};
+  notes.press('right',true,0);
+  const say=(e,t)=>{
+    notes.takeEffect('right',e,effectNote(e,tool),t,1/64);
+    return notes.get('right',t).text;
+  };
+  say({...moving,removedSubSamples:416,thrustN:7.44,feedMmPerSecond:3.18},25);
+  const bed={...moving,thrustN:.12,feedMmPerSecond:6,noRemovalReason:'BELOW_CUTTING_LOAD'};
+  const result=say(bed,100);
+  assert.match(result,/Last feed · 0.12 N thrust · 6.00 mm\/s/);
+  assert.match(result,/6.5 mm³/);
+  notes.press('right',false,120);
+  notes.press('right',true,180);
+  assert.match(say(bed,210),/Last feed · 0.12 N thrust · 6.00 mm\/s/);
+  notes.press('right',false,230);
+  assert.match(notes.get('right',240).text,/0.12 N thrust/);
+});

@@ -1062,6 +1062,50 @@ def _face_bit(flat):
     return bit
 
 
+def test_rotary_readout_sends_the_thrust_of_an_advance_without_a_chip():
+    import threading
+    from types import SimpleNamespace
+    from resectionlab.physics_episode import _Publication
+
+    pub = _Publication.__new__(_Publication)
+    pub.owner = SimpleNamespace(episode_id='e', _measure_latency=False, _lock=threading.Lock(),
+                                _pending_cancels={}, _seqmap={})
+    pub.sampled = set()
+    events = []
+    pub.emit = events.append
+    hand = dict(slot='right', inserted=True, instrument='cutter', position=[1., 2., 3.], quaternion=cut.DOWN,
+                thrustN=.12, feedMmPerSecond=6.)
+    outcome = dict(slot='right', operation='apply', status='accepted', inputSeq=2, reasonCode=None,
+                   effectReason='BELOW_CUTTING_LOAD', movedMm=.15, removedSubSamples=0)
+    frame = dict(hands=[hand], outcomes=[outcome], control=False, revision=5, goalEvents=[], lastAppliedInputSeq=2)
+    pub._report(frame)
+    row, = events[-1]['effects']
+    assert (row['thrustN'], row['feedMmPerSecond']) == (.12, 6.)
+    assert not row['removedSubSamples']
+    hand['feedMmPerSecond'] = 0.
+    pub._report(frame)
+    row, = events[-1]['effects']
+    assert 'thrustN' not in row and 'feedMmPerSecond' not in row
+
+
+@pytest.mark.parametrize('on', [False, True])
+def test_last_chip_feed_and_thrust_come_from_the_same_solve(on):
+    w = start(specimen(_face_bit(True), [(6., SYNTH)]), [0, 0, 2.], on=on)
+    cut.steer(w, 'right', (0., 0., -4.))
+    chips = 0
+    for _ in range(20):
+        w.tick()
+        hand, row = w.hands()[1], w.cutting.hand('right')
+        assert hand['thrustN'] == row['thrustN']
+        assert hand['feedMmPerSecond'] == row['feedMmPerSecond']
+        if row['removedSubSamples']:
+            chips += 1
+            assert hand['thrustN'] > 0. and hand['feedMmPerSecond'] > 0.
+        elif not on:
+            assert hand['thrustN'] == hand['feedMmPerSecond'] == 0.
+    assert (chips > 0) == on
+
+
 @pytest.mark.parametrize('flat,on', [(False, True), (True, False), (True, True)])
 def test_flat_burr_cuts_the_cylinder_and_pays_for_the_face(flat, on):
     bit = _face_bit(flat)

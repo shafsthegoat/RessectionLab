@@ -337,6 +337,8 @@ py::dict hand_dict(const HandView& v) {
     d["cutLaw"] = v.cutLaw.empty() ? py::object(py::none()) : py::object(py::str(v.cutLaw));
     d["cutReason"] = v.cutReason.empty() ? py::object(py::none()) : py::object(py::str(v.cutReason));
     d["cutEdgeMm"] = v.cutEdgeMm;
+    d["thrustN"] = v.thrustN;
+    d["feedMmPerSecond"] = v.feedMmPerSecond;
     return d;
 }
 

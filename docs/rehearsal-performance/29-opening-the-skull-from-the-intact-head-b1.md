@@ -217,7 +217,14 @@ scene digest and runner cache key. Recordings without the declarations use their
   live, deforming samples with the section-pressure and puncture laws for the contact solve. The existing
   pressure and tear rules can still injure them. Stiff labels have no added compliance. The drill can meet
   an estimated vessel before motor thrust falls. A sudden gain in travel, falling resistance or new tissue
-  load is a reason to release power and inspect the hole. The hand card reports contact, not spindle thrust.
+  load is a reason to release power and inspect the hole. The contact line reports hand load.
+  On a powered press the **Last feed** line pairs the rotary solve's thrust in N with feed in
+  mm/s on the latest reported advance, even on a tick with no new chip. Its numbers stay
+  with that press's total. A release of resistance can come after an exit has formed.
+  A lighter push with slower feed can still be cutting solid material. Low thrust alone
+  does not establish breakthrough. The values are transient input effects, outside POSE
+  and the saved world. See `test_last_chip_feed_and_thrust_come_from_the_same_solve` and
+  [the tray regression](../../desktop/tests/sandbox-tray.test.mjs).
 - `RESECTIONLAB_NATIVE_BURR_FACE=2` records `burrFaceRevision=2` on the operative drill and
   selects rotary 3, unload 2 and contact 2. This is a development end-cutting cylinder. The diameter
   and length both equal the old ball diameter (4 mm). The planar face stays at the ball's distal

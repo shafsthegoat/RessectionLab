@@ -148,6 +148,8 @@ HandView view_of(const World& world, int slot) {
         v.cutLaw = c.law;
         v.cutReason = c.reason;
         v.cutEdgeMm = c.edgeLengthMm;
+        v.thrustN = c.rotary.thrust;
+        v.feedMmPerSecond = c.rotary.feed;
     }
     v.inserted = hand.inserted;
     v.active = hand.active;

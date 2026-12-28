@@ -1690,6 +1690,11 @@ class _Publication:
                 row['irrigatedMm3'] = float(outcome.get('irrigatedMm3') or 0.)
                 row['liquidChanged'] = True
             hand = next(h for h in frame['hands'] if h['slot'] == outcome['slot'])
+            if (revision is not None and status in ('accepted', 'partial') and
+                    hand.get('feedMmPerSecond', 0.) > 0. and outcome.get('effect') in (None, 'rotaryCutter')):
+                # The rotary solve can advance without crossing a sample centre on this tick.
+                # Use the paired readings, never the pose spacing or total contact reaction.
+                row.update(thrustN=hand['thrustN'], feedMmPerSecond=hand['feedMmPerSecond'])
             if owner._measure_latency and revision is not None and status in ('accepted', 'partial'):
                 # Independent of a later command's pose. The meter can verify that this exact
                 # hand survived a skipped POSE or a cancel arriving before the first fence.
