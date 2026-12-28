@@ -112,6 +112,8 @@ gradient averaged at the nodes. Two lips of a cut are different pieces, so they 
 false creases of a displacement averaged over whole cells are gone. In a cut wall, in a clipped edge and in the
 underside a triangle whose corners have come apart is left out. [`scalpBed.ts`](../scalpBed.ts) adds, once the
 scalp is cut, what a raised flap shows: its underside, and the pericranium that stays on the bone until its cells are gone.
+A blade's slit is narrower than a cell: where it went through the pericranium the sheet ends at the edge of the recorded cut (`CutSamples`, the
+rows the walls are drawn from), so that the bone shows in an opened cut that is through, and only there.
 Both are the drawn skull carried out to the border between the labels, so they need a skull registered to the world's bone.
 Their shape is worked out once, for the whole head, before the first cut; the tissue that comes under the solver and the membrane that is lost change
 only which triangles are drawn. A piece is known by its place and its samples, not by the world's number for it, so vertices are bound anew only where

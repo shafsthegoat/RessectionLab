@@ -1645,7 +1645,7 @@ export function heldWhat(view: Pick<SurgicalView, 'operativeExposureV1' | 'holds
 
 // --- the compact hand card (G2) ------------------------------------------------------------------------------------------------------
 export interface HandCardInput {slot: string; tool: string; inserted: boolean; active: boolean; holding: string | null; progress: string | null; stopped: string | null;
-  depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`), and whether it can be asked for now. */
+  depth: string | null; /** What stopped the tip last, once it has gone on (`lastStopText`). */ felt?: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`), and whether it can be asked for now. */
   space?: string | null; spaceAsk?: boolean;
   /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
   /** Positive contact on this hand. Show it above the pose lines even on the other card. */ directInjury?: string | null;
@@ -1659,7 +1659,7 @@ export interface HandCardModel {
   state: string;
   /** The lines below the header, in order: what the hand holds, its progress or why it stopped, the last effect, the depth cue, the working space there. */
   /** `again`: the working space said can be asked for anew. */
-  lines: Array<{kind: 'holding' | 'touching' | 'progress' | 'stopped' | 'line' | 'depth' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
+  lines: Array<{kind: 'holding' | 'touching' | 'progress' | 'stopped' | 'line' | 'depth' | 'felt' | 'space' | 'spaceAsk' | 'injury' | 'effect'; text: string; tone?: NoteTone; again?: boolean}>;
 }
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
@@ -1674,6 +1674,7 @@ export function handCardModel(input: HandCardInput): HandCardModel {
   if (!input.progress && !input.stopped && input.effect && !input.effect.admissionRefused) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   if (input.selected && input.line) lines.push({kind: 'line', text: input.line});
   if (input.selected && input.depth) lines.push({kind: 'depth', text: input.depth});
+  if (input.selected && input.felt) lines.push({kind: 'felt', text: input.felt});
   if (input.selected && !input.progress) {
     if (input.space) lines.push({kind: 'space', text: input.space, ...(input.spaceAsk ? {again: true} : {})});
     else if (input.spaceAsk) lines.push({kind: 'spaceAsk', text: 'Measure working space'});

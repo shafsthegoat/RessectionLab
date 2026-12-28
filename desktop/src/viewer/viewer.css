@@ -583,3 +583,8 @@
 .operative-depth-key i { width:9px; height:9px; border-radius:2px; }
 .operative-depth-key small { color:#a9b8ae; font-variant-numeric:tabular-nums; }
 .operative-depth-note { display:block; margin-top:4px; color:#a9b8ae; font-size:9px; }
+.inspect-marks { position:absolute; inset:0; z-index:4; overflow:hidden; pointer-events:none; color:#f7f1df; font-size:11px; font-variant-numeric:tabular-nums; line-height:1; text-shadow:0 0 3px #000,0 0 3px #000; }
+.inspect-scale { position:absolute; left:50%; bottom:14px; box-sizing:border-box; padding-bottom:4px; border:solid currentColor; border-width:0 1.5px 1.5px; text-align:center; white-space:nowrap; filter:drop-shadow(0 0 1px #000); }
+.inspect-depth { position:absolute; left:0; top:0; }
+/* A survey of the cut that no glance gives. */
+.rl-viewer[data-field-display="unassisted"] .inspect-depth { display:none; }

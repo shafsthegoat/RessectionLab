@@ -6,7 +6,8 @@ import type {ContactLatch,DepthCue} from './sandbox';
 import {depthRayBackMm,surfaceAlong,surfaceUnder} from './sandbox-probe';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose,AcceptedSlotPose} from './surgical-state-stream';
-import {wordedKey} from './sandbox-touch';
+import {lastStop,lastStopText,wordedKey} from './sandbox-touch';
+import type {LastStop} from './sandbox-touch';
 const fieldElement=()=>typeof document==='undefined'?null:document.querySelector<HTMLElement>('[data-accepted-tools][data-steer-projection]');
 
 type Reading={cue:DepthCue;tip:[number,number]|null;engine?:{id:string;revision:number;inputSeq:number};of?:string};
@@ -63,8 +64,9 @@ export function useDepthCue(c:SurgicalController,slot:string,running:boolean,ins
 }
 
 type DrawnTool={instrument?:string;visible?:boolean;inView?:boolean};
-export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number}
-const nothingDrawn:DrawnHands={slots:{},tools:{},depth:noReading};
+export interface DrawnHands {slots:Record<string,AcceptedSlotPose>;tools:Record<string,DrawnTool>;depth:Reading;blade?:string|null;revision?:number;
+  /** What stopped each hand's tip last (`lastStop`). */ stops:Record<string,LastStop|undefined>}
+const nothingDrawn:DrawnHands={slots:{},tools:{},depth:noReading,stops:{}};
 const posesKept=512;
 /** Resolve all current physical readings against the same submitted frame. An unmatched revision clears the
  * readings, including any grip. Accepted poses alone can update control availability but cannot move a marker. */
@@ -97,9 +99,11 @@ export function useDrawnHands(nativeId:string|undefined,slot:string,redraw:()=>v
       if(tools[name]?.visible===false&&depth!==noReading)depth.tip=null;
       const blade=pose&&hand?.inserted&&hand.instrument==='scalpel'?
         previous.revision===pose.quantum&&previous.depth.of===name?previous.blade:bladeMotion(previous.slots[name],hand):null;
-      const key=wordedKey(slots)+JSON.stringify([tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
+      const stops=previous.revision===pose?.quantum||!pose?previous.stops:
+        Object.fromEntries([...new Set([...Object.keys(previous.stops),...Object.keys(slots)])].map(hand=>[hand,lastStop(previous.stops[hand],slots[hand])]));
+      const key=wordedKey(slots)+JSON.stringify([Object.values(stops).map(stop=>lastStopText(stop)),tools,depth.of,depth.cue.text,depth.cue.state,depth.tip?.map(Math.round),blade]);
       const changed=key!==held.current.key;
-      held.current={episode:nativeId,shown:{slots,tools,depth,blade,revision:pose?.quantum},key};
+      held.current={episode:nativeId,shown:{slots,tools,depth,blade,stops,revision:pose?.quantum??previous.revision},key};
       if(changed)queueMicrotask(()=>flushSync(redraw));
     };
     document.addEventListener('surgical-accepted-pose',accepted);

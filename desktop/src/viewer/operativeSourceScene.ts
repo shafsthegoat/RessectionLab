@@ -43,7 +43,7 @@ import {FieldClipVolume, FieldWallGeometry, type ChunkVertices} from './fieldWal
 import {type CoreResult, type FieldCoreInit} from './fieldWallCore.ts';
 import {nativeResetBands, nativeBandEdits, hasBandRows, materialBoundaryOf, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {SOFT_REGION, SoftField, poseSoftGeometry} from './softField.ts';
-import {ScalpBed} from './scalpBed.ts';
+import {CutSamples, ScalpBed} from './scalpBed.ts';
 import {headKind, type HeadSheet, type HeadCut, type HeadSource} from './nativeHeadBand.ts';
 import {LateHeadCuts, mergeHeadDelta} from './lateHeadCuts.ts';
 import {NativeDisplacement,syncNativeTile} from './nativeDisplacement.ts';
@@ -1009,6 +1009,7 @@ export class OperativeSourceScene {
   private nativePoseKey: unknown[] = [];
   private softField?: SoftField;
   private scalpBed?: ScalpBed;
+  private readonly cutSamples = new CutSamples();
   /** The cells of the membrane that stays on the bone when the scalp is peeled off it; `still`: with those of the bone, where a cut through
    * the scalp ends (its lowest edge is drawn on the skull's own sheet). */
   private pericranium = {owner: undefined as Uint16Array | undefined, regions: undefined as unknown, labels: new Set<number>(), still: new Set<number>(),
@@ -1023,19 +1024,20 @@ export class OperativeSourceScene {
     const {labels} = this.pericranium;
     if (!this.scalpBed) {
       this.scalpBed = new ScalpBed();
-      for (const mesh of [this.scalpBed.under, this.scalpBed.bed]) { placeInSourceFrame(mesh, this.affine); this.group.add(mesh); }
+      for (const mesh of this.scalpBed.meshes) { placeInSourceFrame(mesh, this.affine); this.group.add(mesh); }
     }
     const gone = new Set<number>();
     for (const cell of absent) if (labels.has(owner[cell])) gone.add(cell);
     const kinds = new Map(view.scene.regions.map(r => [r.id, headKind(r)]));
-    const source = {skull: skull.geometry, shape: this.shape, mm: this.voxelMm(), key: gone.size, rules: owner,
+    const cut = {samples: this.cutSamples, changed: this.cutSamples.update((view as {materialBoundaryV1?: MaterialBoundaryView}).materialBoundaryV1, label => kinds.get(label) === 'scalp')};
+    const source = {skull: skull.geometry, cut, shape: this.shape, mm: this.voxelMm(), key: gone.size, rules: owner,
       bed: (cell: number) => labels.has(owner[cell]), absent: (cell: number) => gone.has(cell),
       scalp: (cell: number) => kinds.get(owner[cell]) === 'scalp' && !labels.has(owner[cell])};
     // The sheets are worked out while nothing is cut yet, so that the first cut does not wait for them.
     this.scalpBed.prepare(source, soft, SOFT_REGION.scalp);
     if (![...this.headWalls.values()].some(w => w.kind === 'scalp')) { this.scalpBed.clear(); return; }
     this.scalpBed.update(source, soft, SOFT_REGION.scalp);
-    for (const mesh of [this.scalpBed.under, this.scalpBed.bed]) mesh.visible = !!this.visibility(layer!);
+    for (const mesh of this.scalpBed.meshes) mesh.visible = !!this.visibility(layer!);
   }
   /** How far each cut stands open along its walls, wherever a wall or one it faces has moved or changed. */
   private measureHeadGaps() {
@@ -2283,7 +2285,17 @@ export class OperativeSourceScene {
     const g=mb.patch.geometry,result=mb.drawn.result;
     this.displacement.readPatch(g,mb.wall.mesh.geometry,(current,field)=>posePialPatch(result,pial,g,current,field));
   }
-  inspectionGeometry(preferBone = false) {
+  private nearestVertex(meshes: THREE.Mesh[], to: Point3) {
+    const p = new THREE.Vector3(), near = new THREE.Vector3(...to);
+    let best = Infinity;
+    for (const mesh of meshes) {
+      mesh.updateWorldMatrix(true, false);
+      const at = mesh.geometry.getAttribute('position');
+      for (let v = 0; v < at.count; v++) best = Math.min(best, p.fromBufferAttribute(at, v).applyMatrix4(mesh.matrixWorld).distanceToSquared(near));
+    }
+    return Math.sqrt(best);
+  }
+  inspectionGeometry(preferBone = false, near: Point3 | null = null) {
     this.readNativePatch();
     const mb = this.materialBand, wall = mb?.wall?.mesh;
     const surface = (mesh: THREE.Mesh, posed: boolean): InspectionSurface => {
@@ -2296,16 +2308,25 @@ export class OperativeSourceScene {
       };
       return {matrix: mesh.matrixWorld.elements, index: g.index?.array ?? null, position: attribute('position'),
         normal: posed ? attribute('normal') : undefined, motion: posed ? attribute(CUT_WALL_MOTION) : undefined,
-        posedNormal: posed ? attribute(CUT_WALL_NORMAL) : undefined};
+        posedNormal: posed ? attribute(CUT_WALL_NORMAL) : undefined, depth: attribute('cutDepth'), total: attribute('cutTotal')};
     };
     // The cortical band can have an empty wall throughout drilling. Use
     // the installed cut meshes and the current, clipped indices of their
     // covers. Include the loose plate if it is still over the opening.
     const cortical = !!wall?.geometry.index?.count ||
       Array.from(mb?.tiles?.values() ?? []).some(t => !!t.piece.mesh.geometry.index?.count);
+    const head = Array.from(this.headWalls.values()).filter(w => w.piece.mesh.visible && w.piece.mesh.geometry.index?.count);
+    const bone = head.filter(w => w.kind === 'bone'), scalp = head.filter(w => w.kind === 'scalp').map(w => w.piece.mesh);
+    const tiles = Array.from(mb?.tiles?.values() ?? [], t => t.piece.mesh), deeper = [...bone.map(w => w.piece.mesh), ...cortical ? [wall!, ...tiles] : []];
+    // A tool that does not open bone looks at the cut in the scalp, unless a deeper one is clearly the nearer: a blade scratches the bone it was drawn along.
+    if (!preferBone && scalp.length && (!deeper.length || near && this.nearestVertex(scalp, near) <= this.nearestVertex(deeper, near) + 3)) {
+      const skin = this.headPiece('skin')?.mesh;
+      const covers = [skin, ...this.headPatches.filter(p => p.mesh.visible && p.mesh === skin).map(p => p.patch),
+        ...Array.from(this.freeBodies.drawn.values()).flatMap(body => body.meshes)].filter((m): m is THREE.Mesh => !!m?.visible);
+      return {outward: this.outwardRas.toArray() as Point3, others: covers.map(m => surface(m, false)), boundedSearch: true, line: true,
+        walls: scalp.map(mesh => surface(mesh, true))};
+    }
     if (preferBone || !cortical) {
-      const head = Array.from(this.headWalls.values()).filter(w => w.piece.mesh.visible && w.piece.mesh.geometry.index?.count);
-      const bone = head.filter(w => w.kind === 'bone');
       if (bone.length) {
         const sheets = (['skin','skullOuter','skullInner'] as const).map(name => this.headPiece(name)?.mesh);
         const covers = [...sheets,...this.headPatches.filter(p => p.mesh.visible && sheets.includes(p.mesh)).map(p => p.patch),

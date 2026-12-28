@@ -4,7 +4,7 @@ import {sourceCenter} from './exposureAnatomy.ts';
 import type {OperativeExposure} from '../operative-exposure-types';
 import type {SurgicalSlot,SurgicalView} from '../surgical-types';
 import type {ViewerVolume} from './contracts';
-import type {CutSite} from './cutInspection.ts';
+import type {CutLine,CutSite} from './cutInspection.ts';
 import type {MicroscopeSettings,ViewerCameraState,ViewerWorkspaceSettings} from './workspaceSettings';
 
 /** Optical controls use RAS mm only; they never enter a surgical request. */
@@ -18,6 +18,11 @@ export function microscopeCamera(s:MicroscopeSettings):ViewerCameraState {
   const target=new THREE.Vector3(...s.target).addScaledVector(outward,s.focusOffsetMm);
   const up=reference.clone().addScaledVector(direction,-reference.dot(direction)).normalize();
   return {target:target.toArray() as Point3,position:target.clone().addScaledVector(direction,s.workingDistanceMm).toArray() as Point3,up:up.toArray() as Point3};
+}
+/** The same camera with the way up of another view: what lay to the right there still does. */
+export function withUp(camera:ViewerCameraState,up:Point3):ViewerCameraState {
+  const kept=new THREE.Vector3(...up).projectOnPlane(new THREE.Vector3(...camera.target).sub(new THREE.Vector3(...camera.position)).normalize());
+  return kept.length()>.1?{...camera,up:kept.normalize().toArray() as Point3}:camera;
 }
 export function microscopeFov(s:Pick<MicroscopeSettings,'workingDistanceMm'|'fieldMm'>):number {
   return THREE.MathUtils.radToDeg(2*Math.atan(s.fieldMm/(2*s.workingDistanceMm)));
@@ -126,7 +131,7 @@ function openingMicroscope(view:SurgicalView,exposure:OperativeExposure,outward:
  * (wall, pial patch and pia, and the drawn instruments, as `site.blocked` reads them), nearest the current
  * view among equals. The current camera direction is `from`; `floorVisible` says whether any sampled sight line reaches the
  * floor at all (a narrow bore can hide it from every near-axis view: the view is then the least obstructed one). */
-export function inspectCutMicroscope(site:CutSite,base:MicroscopeSettings,from:Point3):{settings:MicroscopeSettings;floorVisible:number;sampled:number}{
+export function inspectCutMicroscope(site:CutSite,base:MicroscopeSettings,from:Point3):{settings:MicroscopeSettings;floorVisible:number;sampled:number;line?:CutLine}{
   const outward=new THREE.Vector3(...site.axis).normalize();
   const reference=Math.abs(outward.z)>.95?new THREE.Vector3(0,1,0):new THREE.Vector3(0,0,1);
   const right=new THREE.Vector3().crossVectors(reference,outward).normalize();
@@ -138,29 +143,33 @@ export function inspectCutMicroscope(site:CutSite,base:MicroscopeSettings,from:P
   const points=site.floor.length?site.floor:[site.mouth];
   const angles=[0,3,6,9,12,16,20,25,30], turns=Array.from({length:16},(_,k)=>k*22.5);
   let best=-Infinity,side=right.clone(),angleDeg=0,bestClear=0;
+  const look=(angle:number,offset:THREE.Vector3)=>{
+    const eye=outward.clone().addScaledVector(offset,Math.tan(THREE.MathUtils.degToRad(angle))).normalize();
+    const camera=target.clone().addScaledVector(eye,distance);
+    let clear=0;
+    for(const point of points){
+      if(!site.blocked(point,eye.toArray() as Point3,camera.distanceTo(new THREE.Vector3(...point))))clear++;
+    }
+    const score=4*clear/points.length-.03*angle-.004*THREE.MathUtils.radToDeg(eye.angleTo(current));
+    if(score>best){best=score;side=offset;angleDeg=angle;bestClear=clear;}
+  };
+  if(site.line){
+    // The lips of a narrow cut leave a few degrees across it: first the views square to the line, a degree apart.
+    const across=new THREE.Vector3().crossVectors(outward,new THREE.Vector3(...site.line.along)).normalize();
+    if(across.lengthSq()>.5)for(let angle=0;angle<=15;angle++)for(const sign of angle?[1,-1]:[1])look(angle,across.clone().multiplyScalar(sign));
+  }
   for(const angle of angles){
     // Even a completely clear view with zero turn penalty cannot improve
     // the current score. The reference would keep the first equal score.
     if(site.boundedSearch && 4-.03*angle<=best)break;
-    const slope=Math.tan(THREE.MathUtils.degToRad(angle));
-    for(const turn of angle?turns:[0]){
-      const offset=right.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn));
-      const eye=outward.clone().addScaledVector(offset,slope).normalize();
-      const camera=target.clone().addScaledVector(eye,distance);
-      let clear=0;
-      for(const point of points){
-        if(!site.blocked(point,eye.toArray() as Point3,camera.distanceTo(new THREE.Vector3(...point))))clear++;
-      }
-      const fraction=clear/points.length;
-      const score=4*fraction-.03*angle-.004*THREE.MathUtils.radToDeg(eye.angleTo(current));
-      if(score>best){best=score;side=offset;angleDeg=angle;bestClear=clear;}
-    }
+    for(const turn of angle?turns:[0])look(angle,right.clone().applyAxisAngle(outward,THREE.MathUtils.degToRad(turn)));
   }
   const tilt=new THREE.Vector3().crossVectors(outward,side).normalize();
   const azimuth=Math.atan2(outward.dot(new THREE.Vector3().crossVectors(right,tilt)),right.dot(tilt));
-  const field=Math.min(30,Math.max(12,2.2*(site.radiusMm+site.depthMm*Math.tan(THREE.MathUtils.degToRad(angleDeg)))+8));
+  // A long cut is shown from end to end.
+  const field=site.line?Math.min(60,Math.max(12,2*site.radiusMm+8)):Math.min(30,Math.max(12,2.2*(site.radiusMm+site.depthMm*Math.tan(THREE.MathUtils.degToRad(angleDeg)))+8));
   return {settings:{...base,target:target.toArray() as Point3,outward:outward.toArray() as Point3,angleDeg,azimuthDeg:angleDeg?THREE.MathUtils.radToDeg(azimuth):0,
-    workingDistanceMm:distance,fieldMm:field,focusOffsetMm:0},floorVisible:bestClear,sampled:points.length};
+    workingDistanceMm:distance,fieldMm:field,focusOffsetMm:0},floorVisible:bestClear,sampled:points.length,line:site.line};
 }
 
 /** Frame the aperture from outside the retained skin. */

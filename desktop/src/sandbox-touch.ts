@@ -83,9 +83,11 @@ export function stopNote(hand: TouchFields | null | undefined, layers: ReadonlyA
 }
 /** The sentence of what is touched: a stop where the stiff things push with a load (or their push is UNKNOWN while the hand
  * pushes past the tissue), else a touch, then their own force. `resting`: a placed instrument, which is not a stopped hand. */
+const stops = (h: {softReactionN?: number; stopForceN?: number}, force: number | null | undefined) =>
+  force === null ? namesStop(h) : force !== undefined && force >= PLACED_LOAD_THRESHOLD_N;
 export function touchText(h: {softReactionN?: number; stopForceN?: number}, touch: Touch, resting = false, loadName = ''): string {
   const force = touch.forceN;
-  const stop = !resting && (force === null ? namesStop(h) : force !== undefined && force >= PLACED_LOAD_THRESHOLD_N);
+  const stop = !resting && stops(h, force);
   if (!touch.on) return limitText;
   // A free piece's push is not part of the stiff things' force and no other field gives it.
   const said = force === undefined || force === null ? 'force unknown' : force === 0 ? 'no load' : loadName + forceWords(force) + (touch.together ? ' together' : '');
@@ -131,6 +133,31 @@ export function feltBy(forces: TouchedHand | undefined, found: {on: string | nul
   const contact = touch ? touchText(forces!, touch, placedHere(forces!), loadName) : null;
   const said = [contact, forces && marginWords(forces)].filter(Boolean).join(' · ') || null;
   return {said, on: null, stiff: !!touch && touch.forceN !== undefined, stopped: !!said?.startsWith('stopped')};
+}
+/** The last stiff body a hand's tip was stopped on, kept after the tool has gone on: where that was and where the tool last touched anything, world mm. */
+export interface LastStop {body: StopBody; instrument?: string; at: readonly number[]; left: readonly number[]; touching: boolean; clear: number}
+const CLEAR_FRAMES = 20;
+/** What the hand met, and no more: a tip the card calls stopped renews it, going on in contact moves `left` along, and a new touch after the tool stood
+ * clear, or another instrument, forgets it. Distances are taken across the shaft: drawing a tool out along itself is not going on. */
+export function lastStop(kept: LastStop | undefined, hand: (TouchedHand & Pick<AcceptedSlotPose, 'position' | 'quaternion' | 'contact' | 'inserted'>) | undefined): LastStop | undefined {
+  if (!hand || kept && kept.instrument !== hand.instrument) return hand ? lastStop(undefined, hand) : kept;
+  const body = hand.stopTip, touching = hand.inserted && (hand.contact || (hand.softReactionN ?? 0) > 0);
+  if (hand.inserted && body && body !== 'contactLimit' && body !== 'looseBody' && stops(hand, hand.stiffForceN))
+    return {body, instrument: hand.instrument, at: [...hand.position], left: [...hand.position], touching: true, clear: 0};
+  if (!kept) return undefined;
+  if (!touching) return {...kept, touching: false, clear: kept.clear + 1};
+  if (kept.clear > CLEAR_FRAMES) return undefined;
+  const [x, y, z, w] = hand.quaternion, shaft = [2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)];
+  const gone = hand.position.map((v, i) => v - kept.left[i]), along = gone.reduce((sum, v, i) => sum + v * shaft[i], 0);
+  return {...kept, left: kept.left.map((v, i) => v + gone[i] - along * shaft[i]), touching: true, clear: 0};
+}
+/** The line it makes on the card; null while the tool still stands on it. */
+export function lastStopText(stop: LastStop | undefined, layers: ReadonlyArray<Layer> = []): string | null {
+  const name = stop && bodyName(stop.body, layers);
+  if (!name) return null;
+  const mm = Math.round(Math.hypot(...stop.at.map((v, i) => v - stop.left[i])));
+  if (stop.touching) return mm < 1 ? null : `Last stopped by ${name} ${mm} mm back`;
+  return mm < 1 ? `Stopped by ${name} until it left the tissue` : `Last stopped by ${name} ${mm} mm before it left the tissue`;
 }
 /** The depth words beside a sentence that already says what is touched: "Touching" and where at the side are not said twice. */
 export function besideTouch(words: string | null): string | null {

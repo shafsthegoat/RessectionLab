@@ -6,7 +6,10 @@ import {incisionProgress,lineCaptured,lineCardText,lineSteering} from './sandbox
 import {adjacentTool,handCardModel,handKeys,heldWhat,holdingText,noteForBodyHold,placedHoldText,handForceText,depthTag,depthWords,depthCue,sandboxHotkey,toolChangeText,toolGroups} from './sandbox';
 import {DepthChip,useDepthCue,useDrawnHands} from './SandboxDepth';
 import {surfaceUnder} from './sandbox-probe';
-import {feltBy,jawHoldText,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
+import {useUnassisted} from './field-display';
+import {cutLineText} from './viewer/cutInspection';
+import type {CutLine} from './viewer/cutInspection';
+import {feltBy,jawHoldText,lastStopText,stillDrawn,touchDepthText,touchingLine,touchTag} from './sandbox-touch';
 import {pressCapture,pressStamp} from './press-stamp';
 import type {SurgicalController} from './use-surgical';
 import type {AcceptedPose} from './surgical-state-stream';
@@ -221,15 +224,16 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
   const onScreen=useDrawnHands(nativeId,c.slot,()=>setTick(t=>t+1));
   const depth=nativeId?onScreen.depth:legacyDepth;
   const drawnHand=(slot:string,instrument:string|null|undefined)=>{const hand=onScreen.slots[slot];return hand&&(instrument==null||hand.instrument===instrument)?hand:undefined;};
-  const [boreView,setBoreView]=useState<string|null>(null);
+  const [boreView,setBoreView]=useState<string|null>(null),[cutLine,setCutLine]=useState<CutLine|null>(null),labelled=!useUnassisted();
   const [inspecting,setInspecting]=useState(false),[inspectHidden,setInspectHidden]=useState<'hidden'|'none'|null>(null);
   const [askingWorld,setAskingWorld]=useState<SandboxWorldId|null>(null);
   const asking=confirming||askingWorld!==null;
   useEffect(()=>{
     const listener=(event:Event)=>{
-      const {state,bed}=(event as CustomEvent).detail??{};
+      const {state,bed,line}=(event as CustomEvent).detail??{};
       if(state==='bone-view'){setBoreView(bed);return;}
       setBoreView(null);
+      setCutLine(line??null);
       setInspecting(state==='inspecting');
       setInspectHidden(state==='hidden'||state==='none'?state:null);
     };
@@ -282,6 +286,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       <button type="button" aria-label="Confirm reset" onClick={()=>{setConfirming(false);void sandbox.reset();}}>Reset</button>
       <button type="button" autoFocus onClick={()=>setConfirming(false)}>Keep working</button></p>}
     <div className="surgical-slots sandbox-hands">
+    {inspecting&&cutLine&&<p role="status" className="surgical-note sandbox-cut-line" aria-label="Cut in view">{cutLineText(cutLine,labelled)}</p>}
     {inspectHidden&&<p role="status" className="surgical-note" aria-label="Inspect cut">{inspectHidden==='none'?'No cut to inspect yet.':'The cut\'s floor is hidden by the narrow opening from every near-axis view. Look from another side.'}</p>}
     {slots.map(slot=>{
       const hand=view.slots[slot],tool=view.catalog.find(t=>t.id===hand.instrument),drawn=view.episodeDisplay?.hands[slot];
@@ -315,7 +320,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
       const touching=unknown?'Contact and hold unknown':touchingLine([forceText,limited?'held at the contact limit':null].filter(Boolean).join(' · ')||null);
       const depthText=unknown?'Depth, contact and hold unknown':touchDepthText(words,own,forceText);
       const model=handCardModel({slot,touching,line:c.slot===slot?lineText:null,tool:name??shown.instrument,inserted:shown.inserted,active:!!shown.active||sandbox.applying(slot),holding,progress:change?.stage?toolChangeText[change.stage]:sandbox.strokeProgress?.(slot as EpisodeSlot)??null,
-        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depthText:null,
+        stopped:!change?.stage&&change?.message?change.message:null,depth:c.slot===slot?depthText:null,felt:nativeId?lastStopText(onScreen.stops[slot],sandbox.layers):null,
         space:space?.text??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
         spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
@@ -354,6 +359,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           :line.kind==='line'?<small key="line" className="sandbox-line" role="status" aria-label={`${handName(slot)} planned incision`} data-on-line={onLine?'on':'off'}>{line.text}</small>
           :line.kind==='depth'?<small key="depth" className="sandbox-depth" data-engine={depth.engine?.id}
             data-revision={depth.engine?.revision} data-sequence={depth.engine?.inputSeq} role="status" aria-label={`${handName(slot)} depth`} data-depth-state={felt.said?'touching':cue.state}>{line.text}</small>
+          :line.kind==='felt'?<small key="felt" className="sandbox-felt" role="status" aria-label={`${handName(slot)} last stop`}>{line.text}</small>
           :line.kind==='spaceAsk'?<button key="spaceAsk" type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`}
             title="How far this tool can be angled about its tip here; takes about a second" onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>{line.text}</button>
           :line.kind==='space'?<small key="space" className="sandbox-space"><span role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</span>

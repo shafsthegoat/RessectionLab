@@ -1,6 +1,6 @@
 import {inspectionSite,visibleBoneBed} from './cutInspection';
 import {endsInspectionKey,HAND_INPUT_EVENT} from './inspectionExit';
-import {inspectCutMicroscope,microscopeCamera,microscopeFov} from './microscope';
+import {inspectCutMicroscope,microscopeCamera,microscopeFov,withUp} from './microscope';
 import {surgicalFieldAmounts} from '../full-case-presentation';
 import {PracticeHud} from './PracticeHud';
 import {ScenarioReadout} from './ScenarioReadout';
@@ -304,6 +304,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
   const inspectReturn=useRef<{camera:import('./workspaceSettings').ViewerCameraState;microscope:import('./workspaceSettings').MicroscopeSettings}|null>(null);
   const latestSurgicalView=useRef(surgicalView);latestSurgicalView.current=surgicalView;
   const displayPending=useRef(false);displayPending.current=modelDisplayPending;
+  const drawnEpisode=useRef<string|undefined>(undefined);
+  drawnEpisode.current=committedSurgical?.identity===rendererIdentity?committedSurgical.interaction?.view?.episodeDisplay?.episodeId:undefined;
   useEffect(()=>{
     const report=(state:string,extra:Record<string,unknown>={})=>document.dispatchEvent(new CustomEvent('operative-inspect-state',{detail:{state,...extra}}));
     let worker:Worker|undefined, generation=0, disposed=false;
@@ -316,6 +318,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       inspectReturn.current=null;
       renderer.flyCamera(previous.camera,microscopeFov(previous.microscope),600,()=>changeSettings({...latestSettings.current,microscope:previous.microscope,camera:previous.camera}));
       renderer.setInstrumentsHidden(false);
+      renderer.setCutInView(null);
       report('returned',{by});
     };
     // R2: any hand input ends an inspection, a user who moves a hand sees the tool
@@ -333,7 +336,8 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
       if(!renderer||!current.microscope||current.operativeView!=='surgeon'||!view){report('skipped',{renderer:!!renderer,microscope:!!current.microscope,view:current.operativeView,surgical:!!view});return;}
       const previous=inspectReturn.current;
       if(previous){returnToWork(renderer,'request');return;}
-      // The view flies only over a settled display: while the accepted state is still being prepared the near-axis frame is blank.
+      // The view flies only over a drawn display: until the first accepted state is drawn the near-axis frame is blank. A running
+      // episode has its last state on the screen and always another on its way (held tissue is solved in every tick).
       const episode=view.nativeWorldV1&&view.episodeDisplay?.episodeId;
       const valid=()=>!disposed&&renderer===engine.current&&(!episode||id===generation&&
         episode===latestSurgicalView.current?.episodeDisplay?.episodeId&&latestSettings.current.operativeView==='surgeon');
@@ -343,14 +347,15 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         const cutter=inserted.find(slot=>slot.instrument==='cranial_drill'||slot.instrument==='craniotome');
         const tool=inserted.find(slot=>slot.active)??cutter??inserted[0];
         const near=tool?[...tool.position] as Point3:null;
-        const geometry=renderer.inspectionGeometry(tool?.instrument==='cranial_drill'||tool?.instrument==='craniotome');
+        const geometry=renderer.inspectionGeometry(tool?.instrument==='cranial_drill'||tool?.instrument==='craniotome',near);
         if(!geometry){report('none');return;}
         const here=renderer.getCameraState(),from=here.position.map((v,i)=>v-here.target[i]) as Point3;
         const fly=(found:ReturnType<typeof inspectCutMicroscope>|null)=>{
           if(!found){report('none');return;}
-          const camera=microscopeCamera(found.settings);
-          if(!found.floorVisible){report('hidden');return;}   // the narrow bore hides the floor from every near-axis view: the view stays where it is
+          const line=found.line,camera=line?withUp(microscopeCamera(found.settings),here.up):microscopeCamera(found.settings);
+          if(!found.floorVisible&&!line){report('hidden');return;}   // the narrow bore hides the floor from every near-axis view: the view stays where it is
           renderer.setInstrumentsHidden(true);
+          if(line)renderer.setCutInView(line);
           inspectReturn.current=inspectReturn.current??{camera:here,microscope};
           renderer.flyCamera(camera,microscopeFov(found.settings),700,()=>{
             changeSettings({...latestSettings.current,microscope:found.settings,camera});
@@ -359,7 +364,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               report('bone-view',{bed});
             }
           });
-          report('inspecting',{floorVisible:found.floorVisible,sampled:found.sampled,angleDeg:found.settings.angleDeg,searchMs:Math.round(performance.now()-started)});
+          report('inspecting',{floorVisible:found.floorVisible,sampled:found.sampled,angleDeg:found.settings.angleDeg,...(line?{line}:{}),searchMs:Math.round(performance.now()-started)});
         };
         if(!episode){
           const site=inspectionSite(geometry,near);
@@ -375,7 +380,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         worker.onerror=()=>{worker?.terminate();worker=undefined;report('busy');};
         worker.postMessage({id,geometry,near,microscope,from});
       };
-      if(!displayPending.current){enter();return;}
+      if(!displayPending.current||episode&&drawnEpisode.current===episode){enter();return;}
       const waited=performance.now(),timer=setInterval(()=>{
         if(displayPending.current&&performance.now()-waited<15000)return;
         clearInterval(timer);if(displayPending.current)report('busy');else enter();

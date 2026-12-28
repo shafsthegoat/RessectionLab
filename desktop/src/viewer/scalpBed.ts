@@ -4,8 +4,10 @@
  * (`nativeHeadBand.ts`) has no surface there. Both sheets are the skull's own outer sheet carried out to the border between the
  * scalp the world solves and what stays (the pericranium's cells, or the bone where a head has none). The underside follows the solved pieces
  * (`softField.ts`), the bed stays. Their shape is worked out once for the whole head, before the first cut; what grows with the solved tissue,
- * and is taken off the bed with the membrane, is only the list of triangles that are drawn. */
+ * and is taken off the bed with the membrane, is only the list of triangles that are drawn. A blade takes less than a cell: where it has
+ * gone through the membrane the bed ends at the edge of the cut (`CutSamples`), and the bone lies open between the edges. */
 import * as THREE from 'three';
+import {decodeBase64, labelBoundaryRow, nativeBandEdits, type MaterialBoundaryRow, type MaterialBoundaryView} from './materialBoundarySurface.ts';
 import {REST_NORMAL, REST_POSITION} from './nativeWorld.ts';
 import {poseSoftGeometry, replaceSoftTriangles, type SoftField} from './softField.ts';
 
@@ -13,6 +15,45 @@ const SPAN = 2, PLACES = 2 ** 30;
 const REACH_MM = 6, STEP_MM = .125;      // how far out from the bone the border is looked for
 const APART_MM = .06;                    // between the two sheets, so that neither shows through the other
 const MARGIN = 3;                        // elements around the solved tissue that are shown at once
+const PARTS = 4, BELOW_MM = .3;          // a cut triangle is drawn in PARTS x PARTS; the membrane is looked for this far below its surface
+const RETAINED = 32;                     // half a sub-sample, in steps of the recorded front (0.5 mm is 127)
+
+/** How far each sub-sample lies from what has been cut away (below 0: gone), by cell, from the rows of the band that the walls are drawn from. */
+export class CutSamples {
+  private readonly cells = new Map<number, Int8Array>();
+  private digest: string | undefined;
+  /** Follow the band: the cells whose samples changed, or null when all have to be looked at again. */
+  update(field: MaterialBoundaryView | null | undefined, mine: (label: number) => boolean): number[] | null {
+    if (field?.bandDigest === this.digest) return [];
+    const edit = field && nativeBandEdits.get(field), follows = !!edit && edit.base === this.digest, changed: number[] = [];
+    this.digest = field?.bandDigest;
+    if (!follows) this.cells.clear();
+    for (const cell of follows ? edit.drop : []) if (this.cells.delete(cell)) changed.push(cell);
+    for (const row of follows ? edit.set : field?.rows ?? []) if (this.take(row, mine)) changed.push(row[0]);
+    return follows ? changed : null;
+  }
+  private take(row: MaterialBoundaryRow, mine: (label: number) => boolean) {
+    if (row[0] < 0 || labelBoundaryRow(row) || !mine(row[1])) return false;
+    const front = row[4], mask = row[2];
+    if (front) this.cells.set(row[0], decodeBase64(front));
+    else if (Array.isArray(mask)) this.cells.set(row[0], Int8Array.from({length: 64}, (_, s) => mask[s >>> 5] & 1 << (s & 31) ? RETAINED : -RETAINED));
+    else return this.cells.delete(row[0]);
+    return true;
+  }
+  get empty() { return !this.cells.size; }
+  /** Between the eight samples round a place (cells), of the tissue `of` names; a cell that is `absent` need not have a row. */
+  at(x: number, y: number, z: number, shape: readonly number[], of: (cell: number) => boolean, absent: (cell: number) => boolean) {
+    const gx = 4 * x + 1.5, gy = 4 * y + 1.5, gz = 4 * z + 1.5, i = Math.floor(gx), j = Math.floor(gy), k = Math.floor(gz);
+    let sum = 0, weight = 0;
+    for (let c = 0; c < 8; c++) {
+      const a = i + (c >> 2), b = j + (c >> 1 & 1), d = k + (c & 1);
+      const w = (1 - Math.abs(gx - a)) * (1 - Math.abs(gy - b)) * (1 - Math.abs(gz - d)), cell = ((a >> 2) * shape[1] + (b >> 2)) * shape[2] + (d >> 2);
+      if (w <= 0 || !of(cell)) continue;
+      sum += w * (this.cells.get(cell)?.[(a & 3) * 16 + (b & 3) * 4 + (d & 3)] ?? (absent(cell) ? -RETAINED : RETAINED)); weight += w;
+    }
+    return weight ? sum / weight : RETAINED;
+  }
+}
 
 export interface ScalpBedSource {
   /** The skull's outer sheet, its normals pointing out of the head (cells). */
@@ -26,6 +67,8 @@ export interface ScalpBedSource {
   mm: number;
   /** Changes when `absent` does. */
   key: unknown;
+  /** What a blade took of cells that are still there, and the cells where that changed (null: look at all). */
+  cut?: {samples: CutSamples; changed: readonly number[] | null};
   /** Changes when any other rule above does. */
   rules?: unknown;
 }
@@ -69,16 +112,26 @@ export class ScalpBed {
   /** Vertices near solved tissue, and those whose membrane is gone. */
   private shown = new Uint8Array(0);
   private lost = new Uint8Array(0);
+  /** Triangles by the element of their first corner on the bone, and by that of the same corner on the bed, where a cut reaches them; those a cut goes through, with what is left of each, are drawn apart from the bed. */
+  private facesOf = new Map<number, number[]>();
+  private facesAt = new Map<number, number[]>();
+  private cutFace = new Uint8Array(0);
+  private parts = new Map<number, number[]>();
   private made = new Set<number>();
   private seen = new Set<number>();
   private key: unknown;
   private version = -1;
 
+  /** The rest of the bed's triangles along a cut: up to its edge. */
+  readonly edge = new THREE.Mesh(new THREE.BufferGeometry(), this.bed.material);
+
   constructor() {
     this.under.name = 'source-scalp-underside';
     this.bed.name = 'source-scalp-bed';
-    for (const mesh of [this.under, this.bed]) { mesh.castShadow = false; mesh.receiveShadow = true; mesh.visible = false; mesh.frustumCulled = false; }
+    this.edge.name = 'source-scalp-bed-edge';
+    for (const mesh of this.meshes) { mesh.castShadow = false; mesh.receiveShadow = true; mesh.visible = false; mesh.frustumCulled = false; }
   }
+  get meshes() { return [this.under, this.bed, this.edge]; }
   /** Bring both sheets to what the world has; `mm` is the length of a cell. */
   update(source: ScalpBedSource, field: SoftField, region: number) {
     this.prepare(source, field, region);
@@ -90,10 +143,9 @@ export class ScalpBed {
     }
     const gone = this.key !== source.key;
     this.key = source.key;
-    if (gone || added.length) {
-      for (const place of gone ? this.made : added) for (const v of this.home.get(place)!) this.lost[v] = this.bare(v, source) ? 1 : 0;
-      this.show(added.length > 0);
-    }
+    if (gone || added.length) for (const place of gone ? this.made : added) for (const v of this.home.get(place)!) this.lost[v] = this.bare(v, source) ? 1 : 0;
+    const split = this.split(source, added);
+    if (gone || added.length || split) this.show(added.length > 0);
     if (this.under.geometry.index?.count) this.pose(field, region);
   }
   /** Work the two sheets out for the whole head: nothing is shown yet. Once for a skull and its tissue. */
@@ -111,14 +163,15 @@ export class ScalpBed {
     this.shown.fill(0); this.lost.fill(0);
     this.version = -1;
     this.key = undefined;
-    for (const mesh of [this.under, this.bed]) { if (mesh.geometry.index?.count) triangles(mesh.geometry, []); mesh.visible = false; }
+    this.cutFace.fill(0); this.parts.clear();
+    for (const mesh of this.meshes) { if (mesh.geometry.index?.count) triangles(mesh.geometry, []); mesh.visible = false; }
   }
   dispose() { this.drop(); this.under.material.dispose(); this.bed.material.dispose(); }
 
   private drop() {
     this.clear();
     this.skull = undefined;
-    for (const mesh of [this.under, this.bed]) { mesh.geometry.dispose(); mesh.geometry = new THREE.BufferGeometry(); }
+    for (const mesh of this.meshes) { mesh.geometry.dispose(); mesh.geometry = new THREE.BufferGeometry(); }
   }
   private pose(field: SoftField, region: number) {
     poseSoftGeometry(this.under.geometry, field, region, array => new THREE.BufferAttribute(array, 3), {parts: true});
@@ -151,10 +204,83 @@ export class ScalpBed {
       const a = faces[t], b = faces[t + 1], c = faces[t + 2];
       if (!(shown[a] && shown[b] && shown[c])) continue;
       under?.push(a, c, b);    // the underside faces the skull
-      if (lost[a] + lost[b] + lost[c] < 2) bed.push(a, b, c);
+      if (lost[a] + lost[b] + lost[c] < 2 && !this.cutFace[t / 3]) bed.push(a, b, c);
     }
     if (under) triangles(this.under.geometry, under);
     triangles(this.bed.geometry, bed);
+  }
+  private element(x: number, y: number, z: number) {
+    const [i, j, k] = [x, y, z].map(v => Math.max(0, Math.floor((v + .5) / SPAN)));
+    return this.region * PLACES + i + 1024 * j + 1048576 * k;
+  }
+  /** The triangles a cut goes through, cut along its edge. `added`: elements shown for the first time. Says whether a triangle of the bed
+   * has become one of these, or whole again. */
+  private split(source: ScalpBedSource, added: readonly number[]) {
+    const {cut, shape} = source;
+    if (!cut || cut.samples.empty && !this.parts.size) return false;
+    const places = new Set<number>(), near = new Set<number>();
+    for (const place of cut.changed ? added : this.made) for (const t of this.facesOf.get(place) ?? []) near.add(t);
+    for (const cell of cut.changed ?? []) {
+      const at = [Math.floor(cell / (shape[1] * shape[2])), Math.floor(cell / shape[2]) % shape[1], cell % shape[2]];
+      for (let c = 0; c < 27; c++) places.add(this.element(at[0] + c % 3 * 2 - 2, at[1] + Math.floor(c / 3) % 3 * 2 - 2, at[2] + Math.floor(c / 9) * 2 - 2));
+    }
+    for (const place of places) for (const t of this.facesAt.get(place) ?? []) if (this.shown[this.faces[t]] && this.shown[this.faces[t + 1]] && this.shown[this.faces[t + 2]]) near.add(t);
+    let turned = false, redraw = false;
+    for (const t of near) {
+      const left = this.leftOf(t, source, cut.samples), was = this.cutFace[t / 3];
+      this.cutFace[t / 3] = left ? 1 : 0;
+      if (!left !== !was) turned = true;
+      if (left) { this.parts.set(t, left); redraw = true; } else if (this.parts.delete(t)) redraw = true;
+    }
+    if (redraw) this.drawParts();
+    return turned;
+  }
+  /** What the cut has left of a triangle (places, normals and tones of the corners of its parts), or undefined where it is whole. */
+  private leftOf(t: number, {cut, bed, scalp, absent, shape, mm}: ScalpBedSource, samples: CutSamples = cut!.samples) {
+    const corners = [this.faces[t], this.faces[t + 1], this.faces[t + 2]], g = this.bed.geometry;
+    const arrays = [g.getAttribute('position').array, g.getAttribute('normal').array, g.getAttribute('color').array], down = BELOW_MM / mm;
+    const tissue = (cell: number) => bed(cell) || scalp(cell), points: {at: number[]; f: number}[] = [];
+    let least = Infinity;
+    for (let i = 0; i <= PARTS; i++) for (let j = 0; j <= PARTS - i; j++) {
+      const w = [1 - (i + j) / PARTS, i / PARTS, j / PARTS], at: number[] = [];
+      for (const a of arrays) for (let r = 0; r < 3; r++) at.push(w[0] * a[3 * corners[0] + r] + w[1] * a[3 * corners[1] + r] + w[2] * a[3 * corners[2] + r]);
+      const f = samples.at(at[0] - down * at[3], at[1] - down * at[4], at[2] - down * at[5], shape, tissue, absent);
+      points.push({at, f}); least = Math.min(least, f);
+    }
+    if (least > 0) return;
+    const place = (i: number, j: number) => i * (PARTS + 1) - i * (i - 1) / 2 + j, out: number[] = [];
+    const part = (...three: number[]) => {
+      const kept: number[][] = [];
+      for (let k = 0; k < 3; k++) {
+        const p = points[three[k]], q = points[three[(k + 1) % 3]];
+        if (p.f > 0) kept.push(p.at);
+        if (p.f > 0 !== q.f > 0) { const s = p.f / (p.f - q.f); kept.push(p.at.map((v, r) => v + s * (q.at[r] - v))); }
+      }
+      for (let k = 2; k < kept.length; k++) out.push(...kept[0], ...kept[k - 1], ...kept[k]);
+    };
+    for (let i = 0; i < PARTS; i++) for (let j = 0; j < PARTS - i; j++) {
+      part(place(i, j), place(i + 1, j), place(i, j + 1));
+      if (i + j < PARTS - 1) part(place(i + 1, j), place(i + 1, j + 1), place(i, j + 1));
+    }
+    return out;
+  }
+  private drawParts() {
+    const g = this.edge.geometry;
+    let count = 0;
+    for (const p of this.parts.values()) count += p.length / 9;
+    if ((g.getAttribute('position')?.count ?? 0) < count) {
+      g.dispose();
+      for (const name of ['position', 'normal', 'color']) g.setAttribute(name, new THREE.BufferAttribute(new Float32Array(3 * Math.ceil(1.5 * count)), 3).setUsage(THREE.DynamicDrawUsage));
+    }
+    g.setDrawRange(0, count);
+    this.edge.visible = this.bed.visible && count > 0;
+    if (!count) return;
+    let v = 0;
+    const [p, n, c] = ['position', 'normal', 'color'].map(name => g.getAttribute(name) as THREE.BufferAttribute);
+    for (const part of this.parts.values()) for (let i = 0; i < part.length; i += 9, v += 3) {
+      for (let r = 0; r < 3; r++) { p.array[v + r] = part[i + r]; n.array[v + r] = part[i + 3 + r]; c.array[v + r] = part[i + 6 + r]; }
+    }
+    for (const a of [p, n, c]) { a.clearUpdateRanges(); a.addUpdateRange(0, v); a.needsUpdate = true; }
   }
   private build(source: ScalpBedSource) {
     const {skull, mm} = source, triangles = this.sourceTriangles(skull), [R, N] = this.rest(skull), count = R.length / 3;
@@ -165,11 +291,18 @@ export class ScalpBed {
       const place = this.region * PLACES + x + 1024 * y + 1048576 * z, list = this.home.get(place);
       if (list) list.push(v); else this.home.set(place, [v]);
     }
+    const placeOf = new Float64Array(count).fill(-1);
     let heights = borderHeights(R, N, source);
     const kept: number[] = [];
     for (let t = 0; t < triangles.length; t += 3)
       if (heights[triangles[t]] + heights[triangles[t + 1]] + heights[triangles[t + 2]] >= 0) kept.push(triangles[t], triangles[t + 1], triangles[t + 2]);
     const faces = this.faces = Uint32Array.from(kept);
+    this.cutFace = new Uint8Array(faces.length / 3); this.parts.clear(); this.facesOf = new Map(); this.facesAt = new Map();
+    for (const [place, list] of this.home) for (const v of list) placeOf[v] = place;
+    for (let t = 0; t < faces.length; t += 3) {
+      const list = this.facesOf.get(placeOf[faces[t]]);
+      if (list) list.push(t); else this.facesOf.set(placeOf[faces[t]], [t]);
+    }
     // The border is known to a cell; the sheet between two smooth ones is smooth.
     for (let pass = 0; pass < 12; pass++) {
       const sum = new Float64Array(count), n = new Uint16Array(count), next = new Float32Array(count);
@@ -202,6 +335,10 @@ export class ScalpBed {
       return g;
     };
     this.under.geometry.dispose(); this.bed.geometry.dispose();
+    for (let t = 0; t < this.faces.length; t += 3) {
+      const v = 3 * this.faces[t], place = this.element(lower[v], lower[v + 1], lower[v + 2]), list = this.facesAt.get(place);
+      if (list) list.push(t); else this.facesAt.set(place, [t]);
+    }
     this.under.geometry = geometry(upper, down);
     this.bed.geometry = geometry(lower, up);
   }

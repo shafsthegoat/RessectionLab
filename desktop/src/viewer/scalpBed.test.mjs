@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import {ScalpBed} from './scalpBed.ts';
+import {CutSamples, ScalpBed} from './scalpBed.ts';
+import {nativeBandEdits} from './materialBoundarySurface.ts';
 import {SOFT_REGION, SoftField} from './softField.ts';
 
 // Bone below the cells at 8, a membrane one cell thick at 8, scalp at 9 to 11; the drawn skull is flat at 7.5.
@@ -72,4 +73,70 @@ test('the membrane is not drawn where it has been taken off the bone, and nothin
   field.update({keys: new Int32Array(), rows: new Uint32Array(), width: 25}, undefined, IDENTITY);
   sheets.update(source(new Set(), sheet), field, REGION);
   assert.equal(sheets.under.geometry.index?.count ?? 0, 0);
+});
+
+// A blade's slit half a cell wide (the two middle sub-samples), along y, down to `floor` sub-samples above the bottom of the membrane.
+const slit = (from, to, floor = 0, bottom = 8) => {
+  const rows = [];
+  for (let j = from; j < to; j++) for (let z = bottom; z < 12; z++) {
+    const mask = [~0, ~0];
+    for (const x of [1, 2]) for (let y = 0; y < 4; y++) for (let k = z === bottom ? floor : 0; k < 4; k++) { const s = 16 * x + 4 * y + k; mask[s >> 5] &= ~(1 << (s & 31)); }
+    rows.push([(11 * N + j) * N + z, 1, mask, null, null]);
+  }
+  return rows;
+};
+/** The area of the bed that is drawn, and whether any of it lies in the box. */
+const drawn = (sheets, box) => {
+  let area = 0, inside = 0;
+  const add = (p, index) => { const a = index.map(i => [p[3 * i], p[3 * i + 1]]), s = Math.abs((a[1][0] - a[0][0]) * (a[2][1] - a[0][1]) - (a[2][0] - a[0][0]) * (a[1][1] - a[0][1])) / 2;
+    const c = [0, 1].map(r => (a[0][r] + a[1][r] + a[2][r]) / 3); area += s; if (c[0] > box[0] && c[0] < box[1] && c[1] > box[2] && c[1] < box[3]) inside += s; };
+  const t = sheets.bed.geometry.index.array, p = sheets.bed.geometry.getAttribute('position').array, e = sheets.edge.geometry;
+  for (let i = 0; i < t.length; i += 3) add(p, [t[i], t[i + 1], t[i + 2]]);
+  for (let i = 0; i < (e.getAttribute('position') ? e.drawRange.count : 0); i += 3) add(e.getAttribute('position').array, [i, i + 1, i + 2]);
+  return {area, inside};
+};
+
+test('where a blade narrower than a cell went through the membrane the bone lies open, as wide and as long as the cut', () => {
+  const sheet = skull(), field = new SoftField(), whole = (N - 1) ** 2, mine = () => true;
+  field.update(...world(null), IDENTITY);
+  const sheets = new ScalpBed(), samples = new CutSamples(), band = (digest, rows) => ({bandDigest: digest, rows});
+  const update = changed => sheets.update({...source(new Set(), sheet), cut: {samples, changed}}, field, REGION);
+  update(samples.update(band('a', []), mine));
+  assert.ok(Math.abs(drawn(sheets, [0, 0, 0, 0]).area - whole) < 1e-3, 'whole while nothing is cut');
+  update(samples.update(band('b', slit(5, 15)), mine));
+  const cut = drawn(sheets, [10.8, 11.2, 5, 14]);
+  assert.equal(cut.inside, 0, 'nothing is drawn in the slit');
+  assert.ok(Math.abs(whole - cut.area - 5) < .6, `the slit is half a cell wide and ten long: ${whole - cut.area}`);
+  // The next edit follows from the rows it changes, and gives what a fresh look at all rows does.
+  const next = band('c', []), set = slit(15, 18);
+  nativeBandEdits.set(next, {base: 'b', rows: 52, set, drop: []});
+  const changed = samples.update(next, mine);
+  assert.deepEqual(changed, set.map(r => r[0]));
+  update(changed);
+  const fresh = new ScalpBed(), all = new CutSamples();
+  fresh.update({...source(new Set(), sheet), cut: {samples: all, changed: all.update(band('c', slit(5, 18)), mine)}}, field, REGION);
+  assert.ok(Math.abs(drawn(sheets, [0, 0, 0, 0]).area - drawn(fresh, [0, 0, 0, 0]).area) < 1e-3);
+  assert.ok(Math.abs(whole - drawn(fresh, [0, 0, 0, 0]).area - 6.5) < .7);
+  sheets.clear();
+  assert.ok(!sheets.edge.visible && !sheets.bed.visible);
+});
+
+test('a cut that ends above the membrane leaves its surface whole', () => {
+  const sheet = skull(), field = new SoftField(), samples = new CutSamples(), sheets = new ScalpBed();
+  field.update(...world(null), IDENTITY);
+  const changed = samples.update({bandDigest: 'a', rows: slit(5, 15, 4)}, () => true);
+  sheets.update({...source(new Set(), sheet), cut: {samples, changed}}, field, REGION);
+  assert.ok(Math.abs(drawn(sheets, [0, 0, 0, 0]).area - (N - 1) ** 2) < 1e-3);
+});
+
+test('a cut in a thick membrane is followed as it is made, far above the bone it is drawn out from', () => {
+  const sheet = skull(), field = new SoftField(), mine = () => true, thick = {scalp: c => layer(c) === 11, bed: c => layer(c) > 7 && layer(c) < 11};
+  field.update(...world(null), IDENTITY);
+  const sheets = new ScalpBed(), samples = new CutSamples();
+  const first = {bandDigest: 'a', rows: []};
+  sheets.update({...source(new Set(), sheet), ...thick, cut: {samples, changed: samples.update(first, mine)}}, field, REGION);
+  const whole = drawn(sheets, [0, 0, 0, 0]).area, set = slit(5, 15, 0, 10), next = {bandDigest: 'b', rows: []};   // only the upper third of the membrane
+  nativeBandEdits.set(next, {base: 'a', rows: set.length, set, drop: []});
+  sheets.update({...source(new Set(), sheet), ...thick, cut: {samples, changed: samples.update(next, mine)}}, field, REGION);
+  assert.ok(whole - drawn(sheets, [0, 0, 0, 0]).area > 4);
 });

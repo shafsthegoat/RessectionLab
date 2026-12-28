@@ -63,6 +63,8 @@ import {advectScoreWallLighting,displaySurfaceNormals,scoreWallLighting} from '.
 import {applyCtaVesselFinish,ctaDisplayKind,applyVesselDepthMaterial,setVesselDepthAppearance,createVesselInspectionFocus,setVesselInspectionFocus,
   vesselInspectionContains,vesselWallFinish,type VesselInspectionFocus} from './anatomySurfaceMaterial';
 import {microscopeFov} from './microscope';
+import {cutLampUniform} from './sourceCutFace';
+import type {CutLine} from './cutInspection';
 import {applyOperativeSurface,ARACHNOID_OPACITY,neutralLesionAppearance,SourcePalette} from './operativeMaterial';
 /** The wet coat follows cavity floors of up to this many displayed triangles (a large debulking cavity). */
 /** Floor triangles the wet coat copies at most: a removal-field wall (sub-sample lattice) of a stage-4 cavity has
@@ -1949,6 +1951,7 @@ export class VolumeRenderer {
 
   private nativeLamp=false;
   private updateOperativeLight():void {
+    this.placeCutMarks();
     if(!this.operativeLight)return;
     this.operativeLight.position.copy(this.camera.position);
     // A small optical lighting offset reveals true descending walls. Shadow
@@ -1963,6 +1966,12 @@ export class VolumeRenderer {
         // A fixed 6.6-degree lamp baseline. Offset perpendicular to
         // a side-entering shaft as well. Zoom does not move the light.
         const distance=this.camera.position.distanceTo(this.controls.target);
+        if(this.cutInView){
+          const along=new THREE.Vector3(...this.cutInView.along).projectOnPlane(direction).normalize();
+          this.operativeLight.position.addScaledVector(along,distance*.115);
+          this.operativeLight.target.position.copy(this.controls.target);
+          return;
+        }
         this.operativeLight.position.addScaledVector(right,-distance*.095);
         this.operativeLight.position.addScaledVector(right.crossVectors(direction,right),distance*.065);
       }else this.operativeLight.position.addScaledVector(right,field*.05);
@@ -3962,7 +3971,7 @@ export class VolumeRenderer {
   }
   private surfaceAlongHeld?: {key: string; revision: number; hit: {distance: number; material: string | null; object: string} | null};
   /** Sandbox, read-only: the latest cut as drawn (rim, floor samples, ray test against the drawn surfaces), or null. */
-  inspectionGeometry(preferBone = false) { return this.sourceScene?.inspectionGeometry(preferBone) ?? null; }
+  inspectionGeometry(preferBone = false, near: Point3 | null = null) { return this.sourceScene?.inspectionGeometry(preferBone, near) ?? null; }
   /** The inspection view looks at the tissue: the drawn instruments (and their effect marks) are not drawn while it is on (a handpiece on the bore's axis fills the
    * view and hides the cut); they are drawn again on return. Only their drawing changes; poses, contact and the engine are untouched. */
   setInstrumentsHidden(hidden: boolean): void {
@@ -3971,6 +3980,44 @@ export class VolumeRenderer {
     this.requestRender(false);
   }
   private instrumentsHidden = false;
+  /** Inspect cut looks along this cut (null: no longer): the lamp stands off the view along the cut and not across it, where one lip would shade
+   * the other and the floor. A length of 5 mm is shown at the depth looked at. In the assisted display
+   * (viewer.css) its depth stands beside the cut at even steps. */
+  setCutInView(line: CutLine | null): void {
+    this.cutInView = line;
+    cutLampUniform.value = line ? 1 : 0;
+    this.cutMarks?.remove(); this.cutMarks = undefined;
+    if (line) {
+      const marks = this.cutMarks = document.createElement('div'), add = (name: string, text: string) => {
+        const mark = document.createElement('div'); mark.className = name; mark.textContent = text; marks.append(mark); return mark;
+      };
+      marks.className = 'inspect-marks';
+      add('inspect-scale', '5 mm').setAttribute('aria-label', 'Scale: 5 mm');
+      for (const {depthMm} of line.probes) add('inspect-depth', depthMm.toFixed(1)).setAttribute('aria-label', `Depth ${depthMm.toFixed(1)} mm`);
+      this.panes.anatomy.append(marks);
+    }
+    this.updateOperativeLight();
+    this.requestRender(false);
+  }
+  private cutInView: CutLine | null = null;
+  private cutMarks?: HTMLElement;
+  private placeCutMarks(): void {
+    const line = this.cutInView;
+    if (!line || !this.cutMarks) return;
+    const {clientWidth: width, clientHeight: height} = this.panes.anatomy, point = new THREE.Vector3();
+    const heightMm = 2 * this.camera.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
+    const [scale, ...depths] = Array.from(this.cutMarks.children) as HTMLElement[];
+    scale.style.width = `${(5 * height / heightMm).toFixed(1)}px`;
+    this.camera.updateMatrixWorld();
+    const at = line.probes.map(probe => { point.set(...probe.at).project(this.camera); return [(point.x + 1) * width / 2, (1 - point.y) * height / 2]; });
+    depths.forEach((mark, i) => {
+      // Off the line, on the side that is upper in the picture.
+      const from = at[Math.max(0, i - 1)], to = at[Math.min(at.length - 1, i + 1)], long = Math.hypot(to[0] - from[0], to[1] - from[1]) || 1;
+      const side = to[0] < from[0] ? -1 : 1, x = at[i][0] + 18 * side * (to[1] - from[1]) / long, y = at[i][1] - 18 * side * (to[0] - from[0]) / long;
+      mark.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) translate(-50%,-50%)`;
+      mark.style.visibility = x > 0 && x < width && y > 0 && y < height ? '' : 'hidden';
+    });
+  }
   /** A flight past an instrument's body draws the instruments again as soon as none of them fills the view, at the latest when it ends. */
   private showInstruments(): void {
     if (!this.surgicalGroup) return;
@@ -4552,6 +4599,7 @@ export class VolumeRenderer {
     this.resultInspection?.dispose();
     this.picking?.dispose();
     if (this.disposed) return;
+    if (this.cutInView) { cutLampUniform.value = 0; this.cutMarks?.remove(); }
     this.surgicalFieldResources?.dispose();this.fieldOptics=null;this.surgicalWetting?.update(null,false);
     this.vesselInspectionFocus?.path.dispose();
     this.vesselSlabContext?.dispose();

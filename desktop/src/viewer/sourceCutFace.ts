@@ -14,6 +14,9 @@ import {operativeColors} from './operativeMaterial.ts';
 import type {CutFaceKind} from './cutFaceBands.ts';
 export {cutFaceBands, type CutFaceKind} from './cutFaceBands.ts';
 
+/** 1 while Inspect cut looks down a cut: the light then comes along the cut's own walls, so its depth is not in their shade. */
+export const cutLampUniform = {value: 0};
+
 const FINISH = `
 float cutHash(vec3 q){q=fract(q*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
 float cutNoise(vec3 p){vec3 c=floor(p),f=fract(p);f=f*f*(3.-2.*f);
@@ -51,11 +54,12 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
   material.onBeforeCompile = (shader, renderer) => {
     previous.call(material, shader, renderer);
     colours.forEach((c, i) => (shader.uniforms[`uCut${i}`] = {value: c}));
+    if (kind === 'scalp') shader.uniforms.uCutLamp = cutLampUniform;
     shader.vertexShader = (gape ? 'attribute float cutGap;varying float vCutGap;\n' : '') +
       'attribute float cutDepth;attribute float cutTotal;varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;\n' +
       shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n' + (gape ? 'vCutGap=cutGap;' : '') + 'vCutDepth=cutDepth;vCutTotal=cutTotal;vCutRest=position;');
     if (kind==='bone') shader.uniforms.uOuterBone = {value:new THREE.Color(operativeColors.bone)};
-    const uniforms = (kind==='bone' ? 'uniform vec3 uOuterBone;' : '') + colours.map((_, i) => `uniform vec3 uCut${i};`).join('');
+    const uniforms = (kind==='bone' ? 'uniform vec3 uOuterBone;' : kind==='scalp' ? 'uniform float uCutLamp;' : '') + colours.map((_, i) => `uniform vec3 uCut${i};`).join('');
     let body: string;
     if (kind === 'bone') body = `
       float d=vCutDepth,t=max(vCutTotal,.01);
@@ -84,9 +88,9 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
       c=mix(c,uCut3,smoothstep(deep-w,deep+w,d));
       c=mix(c,uCut4,smoothstep(galea-w,galea+w,d));
       // Its edge keeps the skin's own colour. Light reaches a point of the wall through the mouth of the cut: a closed cut is a dark
-      // line below its lips, and the layers show as the lips are drawn apart (cutGap.ts).
+      // line below its lips, and the layers show as the lips are drawn apart (cutGap.ts) or are lit straight down (Inspect cut).
       float open=${gape ? 'vCutGap/(vCutGap+d+.01)' : light === 'open' ? '1.' : '0.'};
-      c=mix(c,vec3(.16,.035,.035),(1.-smoothstep(.04,.3,open))*${gape ? '.85' : '.6'}*smoothstep(.25,1.1,d));
+      c=mix(c,vec3(.16,.035,.035),(1.-smoothstep(.04,.3,open))*${gape ? '.85' : '.6'}*smoothstep(.25,1.1,d)*(1.-uCutLamp));
       diffuseColor.rgb=${preserveSurface ? 'mix(diffuseColor.rgb,c,smoothstep(0.,.15,d))' : 'c'};`;
     else body = `
       diffuseColor.rgb=uCut0*(.96+.06*cutNoise(vCutRest*4.));`;

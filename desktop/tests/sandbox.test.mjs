@@ -668,3 +668,30 @@ test('the Unassisted intact start does not even read the authored plan',()=>{
   const ir={stage:'intact_opening_planned',get openingPlan(){throw Error('read hidden plan');}};
   assert.equal(sandboxStartInfo({integrated_rehearsal:ir},false).label,'Intact head');
 });
+
+test('the card keeps what stopped the tip last, how far back that was, and says no more than the hand met', async()=>{
+  const {lastStop,lastStopText}=await import('../src/sandbox-touch.ts');
+  const layers=[{kind:'bone',provenance:'estimated'}];
+  const down=[1,0,0,0];   // the shaft along -z
+  const at=(x,z,patch={})=>({instrument:'scalpel',inserted:true,position:[x,0,z],quaternion:down,contact:true,softReactionN:1,stiffForceN:0,stopTip:null,...patch});
+  const onBone={stopTip:'bone',stiffForceN:5};
+  let kept=lastStop(undefined,at(0,0));
+  assert.equal(lastStopText(kept,layers),null,'nothing stiff was met');
+  kept=lastStop(kept,at(3,0,onBone));
+  assert.equal(lastStopText(kept,layers),null,'the tool stands on it: the depth line says so');
+  kept=lastStop(kept,at(7,0));kept=lastStop(kept,at(13,0,{stopTip:'bone',stiffForceN:0}));
+  assert.equal(lastStopText(kept,layers),'Last stopped by estimated bone 10 mm back','touching without load is no stop');
+  kept=lastStop(kept,at(13,8));
+  assert.equal(lastStopText(kept,layers),'Last stopped by estimated bone 10 mm back','drawn out along the shaft it has gone no further');
+  for(let i=0;i<40;i++)kept=lastStop(kept,at(13,30,{contact:false,softReactionN:0}));
+  assert.equal(lastStopText(kept,layers),'Last stopped by estimated bone 10 mm before it left the tissue');
+  assert.equal(lastStopText(lastStop(kept,undefined),layers),lastStopText(kept,layers),'a frame without the hand forgets nothing');
+  assert.equal(lastStop(kept,at(40,0)),undefined,'a new place is a new start');
+  assert.equal(lastStop(kept,at(13,0,{instrument:'elevator'})),undefined);
+  // A blade drawn along bone: the engine does not divide what the bone and the cut push, and the card calls it stopped all the same.
+  const drawn={stopTip:'bone',stiffForceN:null,softReactionN:1,stopForceN:4};
+  assert.equal(lastStopText(lastStop(lastStop(undefined,at(3,0,drawn)),at(9,0)),layers),'Last stopped by estimated bone 6 mm back');
+  assert.equal(lastStop(undefined,at(3,0,{...drawn,stopForceN:1})),undefined,'all of the push is the tissue\'s');
+  let end=lastStop(undefined,at(3,0,onBone));end=lastStop(end,at(3,20,{contact:false,softReactionN:0}));
+  assert.equal(lastStopText(end,layers),'Stopped by estimated bone until it left the tissue');
+});

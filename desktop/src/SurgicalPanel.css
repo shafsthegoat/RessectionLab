@@ -248,6 +248,7 @@
 .sandbox-line{font-size:10px;line-height:1.35;color:#9fd4a4}
 .sandbox-line[data-on-line="on"]{color:#b8f0b0;font-weight:600}
 .sandbox-depth,.sandbox-touching{font-size:10px;line-height:1.35;color:#c6e4df}
+.sandbox-felt,.surgical-note.sandbox-cut-line{font-size:11px;line-height:1.35;color:#f0d9aa}
 .sandbox-depth[data-depth-state="touching"]{color:#e6c488}
 .sandbox-depth[data-depth-state="inside"]{color:#f2b3a0}
 .sandbox-depth-chip{position:fixed;z-index:20;pointer-events:none;font-size:11px;line-height:1.3;padding:2px 7px;border-radius:5px;background:rgba(10,24,30,.82);
