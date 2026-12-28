@@ -165,9 +165,11 @@ movie and trace. Use a fresh evidence output directory.
 The verifier checks decoded presentation timestamps, gaps, adjacent full-frame
 hashes and a separate near-duplicate threshold. The nominal container frame rate
 is advisory. Gaps over one second, decode errors and disagreement with recorded
-wall time beyond the stated tolerance fail verification. When per-frame capture
-epochs are unavailable, a wall duration comparison cannot establish local 1×
-timing. Supply `--anchors` with an `anchors` array of measured `filmS` and `epochS`
+wall time beyond the stated tolerance fail verification, wherever
+in the film they are. When per-frame capture times place the app session in the film,
+the report also states its interval and lists the gaps before, in and after it. When
+per-frame capture epochs are unavailable, a wall duration comparison cannot establish
+local 1× timing. Supply `--anchors` with an `anchors` array of measured `filmS` and `epochS`
 pairs, or match a film HUD reading `appS` against the session trace. The first
 capture request is a timing proxy in older takes. The simulated clock can stall
 or reset, so the trace is used to label app time and wall time is used to check speed.

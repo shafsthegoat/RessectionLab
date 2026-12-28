@@ -82,6 +82,33 @@ def test_exact_and_near_duplicates_are_distinguished(tmp_path):
     assert result["uniqueConsecutiveFrames"] == 2
 
 
+@pytest.mark.parametrize("bounds, inside, before", [
+    ((3000, 3800), 0, 1),     # the still window before the session
+    ((2900, 3800), 1, 0),     # the gap reaches into the session
+    ((100, 3800), 1, 0),      # the gap is inside the session
+    (None, None, None),       # no session in the receipt
+])
+def test_a_long_gap_fails_wherever_it_is_and_the_report_says_where(tmp_path, bounds, inside, before):
+    # Matroska: the MP4 muxer marks the last frame after a retimed gap as discarded.
+    film = make_film(tmp_path / "gap.mkv", r"setpts=PTS+2/TB*gte(N\,10)")
+    epochs = [1_000_000 + i * 100 + (2000 if i >= 10 else 0) for i in range(20)]
+    live = live_receipt(tmp_path / "live.json", epochs)
+    if bounds:
+        receipt = json.loads(live.read_text())
+        receipt["sandboxSession"] |= {"startedAt": bounds[0], "end": {
+            "at": bounds[1], "wallS": (bounds[1] - bounds[0]) / 1000}}
+        live.write_text(json.dumps(receipt))
+    code, result = verify(film, "--live", live)
+    assert code == 1 and result["failures"] == ["decoded presentation gap exceeds 1 s"]
+    assert result["worstGap"] == {"fromS": .9, "ms": 2100}
+    if bounds:
+        held = result["sessionGaps"]
+        assert (held["startFilmS"], held["endFilmS"]) == pytest.approx([ms / 1000 for ms in bounds])
+        assert (len(held["over250Ms"]), len(held["beforeOver250Ms"])) == (inside, before)
+    else:
+        assert result["sessionGaps"] is None
+
+
 def test_two_second_gap_fails_and_sheets_report_missing_coverage(tmp_path):
     film = make_film(tmp_path / "gap.mp4", r"setpts=PTS+2/TB*gte(N\,10)")
     code, result = verify(film)

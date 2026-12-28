@@ -311,6 +311,29 @@ class TakeClock:
         return sync
 
 
+def session_gaps(clock, pts, first, gaps):
+    """Gaps split at the app session's bounds, or None when per-frame capture times do not place them.
+
+    For the reader only: the verdict is on the worst gap of the whole film. A gap that touches
+    the session at all counts as inside it.
+    """
+    session = clock.get("session") or {}
+    start, end = session.get("startFilmS"), session.get("endFilmS")
+    if (clock["originSource"] != "capture epoch" or clock["status"] != "checked at recorded samples"
+            or start is None or end is None or not start < end):
+        return None
+    split = {"startFilmS": start, "endFilmS": end, "worstGap": None,
+             "over250Ms": [], "beforeOver250Ms": [], "afterOver250Ms": []}
+    for i, ms in enumerate(gaps):
+        row = {"fromS": round(pts[i] - first, 6), "toS": round(pts[i + 1] - first, 6), "ms": ms}
+        where = "beforeOver250Ms" if row["toS"] <= start else "afterOver250Ms" if row["fromS"] >= end else "over250Ms"
+        if ms > 250:
+            split[where].append(row)
+        if where == "over250Ms" and (split["worstGap"] is None or ms > split["worstGap"]["ms"]):
+            split["worstGap"] = {"fromS": row["fromS"], "ms": ms}
+    return split
+
+
 def verify(args):
     stream, frames, pts, first, duration, probe_error = inspect_stream(args.film)
     changes, decode_error = decode_changes(args.film) if stream else ([], "no video stream")
@@ -363,6 +386,7 @@ def verify(args):
     with args.film.open("rb") as stream_in:
         output["sha256"] = hashlib.file_digest(stream_in, "sha256").hexdigest()
     output["clock"] = TakeClock(args.film, args.live, args.anchors).check(pts if usable_pts else [], duration, failures)
+    output["sessionGaps"] = session_gaps(output["clock"], pts, first, gaps)
     output["failures"] = failures
     output["status"] = "FAIL" if failures else "PASS"
     receipt = json.dumps(output, indent=2, allow_nan=False) + "\n"
@@ -381,7 +405,10 @@ def verification_table(output):
     def fmt(value):
         return "UNKNOWN" if value is None else f"{value:.3f}"
 
-    worst = output["worstGap"]
+    def gap(value):
+        return f'{value["ms"]:.1f} ms at {value["fromS"]:.3f} s' if value else "UNKNOWN"
+
+    worst, held = output["worstGap"], output["sessionGaps"]
     rows = [
         ("Result", output["status"]),
         ("Resolution", " × ".join(map(str, output["resolution"]))),
@@ -392,8 +419,13 @@ def verification_table(output):
                                             f'{fmt(output["containerAverageFps"])}'),
         ("Decoded / exact-unique / excluding near fps", " / ".join(
             fmt(output[key]) for key in ("decodedFps", "uniqueFps", "fpsExcludingExactAndNear"))),
-        ("Worst gap", f'{worst["ms"]:.1f} ms at {worst["fromS"]:.3f} s' if worst else "UNKNOWN"),
-        ("Gaps >250 ms / decode errors", f'{len(output["gapsOver250Ms"])} / {len(output["decodeErrors"])}'),
+        ("Worst gap, whole film (judged)", gap(worst)),
+        ("App session in the film", f'{held["startFilmS"]:.3f} to {held["endFilmS"]:.3f} s' if held else "UNKNOWN"),
+        ("Worst gap in the app session (not judged apart)", gap(held["worstGap"]) if held else "UNKNOWN"),
+        ("Gaps >250 ms, whole film / decode errors",
+         f'{len(output["gapsOver250Ms"])} / {len(output["decodeErrors"])}'),
+        ("Gaps >250 ms before / in / after session", " / ".join(
+            str(len(held[key])) for key in ("beforeOver250Ms", "over250Ms", "afterOver250Ms")) if held else "UNKNOWN"),
         ("1× clock", output["clock"]["status"]),
         ("SHA-256", output["sha256"]),
     ]
