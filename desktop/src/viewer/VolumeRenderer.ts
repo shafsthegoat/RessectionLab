@@ -4322,7 +4322,7 @@ export class VolumeRenderer {
           slabContext,!!(renderedView?.nativeWorldV1&&renderedView.episodeDisplay),
           renderedView?.nativeWorldV1&&renderedView.episodeDisplay&&!this.surgicalInteraction?.preview&&
           !this.scenarios?.hasArterialPulse&&!surgicalAnimationActive&&!this.deferredPending&&!episodeWaiting&&
-          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.microscopeRevision(renderedView):undefined,()=>this.sourceScene?.headWallSamples());
+          !this.interacting&&!this.requestedSourceMotion&&!this.modelStage&&!useReference('native-full-redraw')?this.microscopeRevision(renderedView):undefined,()=>this.sourceScene?.headWallSamples(),this.sourceScene?.nativeAtlas);
       else if ((this.replayActive&&!this.scanVolume.carvedCells) || this.passiveActive||(!this.scanVolume.active&&!cranialSurfaces))
         surfaceQuality=this.surfaceInteraction.render(this.renderer,this.scene,this.camera,main.w,main.h,reducedResolution,this.budget.longEdge,()=>{viewport(this.panes.anatomy);},slabContext);
       else scanQuality=this.scanVolume.render(this.scene,this.camera,main.w,main.h,reducedResolution,()=>{viewport(this.panes.anatomy);},

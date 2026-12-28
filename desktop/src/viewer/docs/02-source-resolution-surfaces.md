@@ -219,6 +219,18 @@ unit still runs the optics composite and takes its own fence. Select
 redraw on every unit or pose. Select `native-full-redraw` to turn off
 both microscope and slice reuse. See [the pixel checks](../../../../docs/rehearsal-performance/30-first-drawn-contact-a14.md#first-drawn-contact-a14-december-20).
 
+When the microscope and lamp stay still, [draw indices](../nativeDrawRanges.ts)
+can exclude groups of 96 consecutive source triangles outside both frusta.
+The test includes whole boxes, displacement in each voxel axis and an
+extra voxel of slack. A small orbit drift can retain the list only
+when every clipping plane stays within a quarter voxel of the plane
+used for that list over the entire displaced sheet. This covers fixed
+scalp and skull, the registered pia and the underlying white matter.
+The original geometry remains available for picks, edits and the first
+draw after a topology change or a move outside these bounds. In the live microscope, select `native-all-indices` to submit
+the full meshes. [Coverage](../anatomyWorkspace.test.mjs) includes a
+hidden caster inside the lamp frustum.
+
 The A13 reference path (`RESECTIONLAB_REFERENCE_PATHS=native-worker-first`)
 retains the installation credit through a second worker reply ([NativeBandPose](../nativeBandPose.ts)). It keeps
 the ordered rest blocks, continues the V5 field into the opening and applies the coupled
