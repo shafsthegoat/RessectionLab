@@ -69,3 +69,38 @@ test('a short depth bias on the bone wall receives tool shadows without changing
     assert.ok(s.fragmentShader.includes('#include <lights_fragment_begin>'));
   }
 });
+
+test('a bone floor modulates colour only in operative view and owns its local texture',async()=>{
+  const {installBoneTransmission}=await import('./thinBone.ts');
+  const m=new THREE.MeshStandardMaterial(),mesh=new THREE.Mesh(new THREE.BufferGeometry(),m);
+  const samples={size:[3,4,5],values:new Uint8Array(60),origin:[3,2,1],n:4,spacingMm:1,outward:[0,0,1]};
+  mesh.renderOrder=7;
+  cutFaceFinish(m,'bone');
+  installBoneTransmission(mesh,samples);
+  assert.equal(mesh.renderOrder,7);
+  const s={...THREE.ShaderLib.standard,uniforms:{}};
+  m.onBeforeCompile(s,{});
+  const {uBoneSamples,uBoneTransmission,uBoneScale}=s.uniforms;
+  assert.equal(uBoneScale.value,.5);
+  assert.equal(uBoneSamples.value.image.width,5);
+  assert.equal(uBoneSamples.value.image.depth,3);
+  assert.equal(uBoneSamples.value.image.data,samples.values);
+  assert.equal(m.depthTest,true);assert.equal(m.depthWrite,true);assert.equal(m.transparent,false);
+  assert.match(s.fragmentShader,/texelFetch\(uBoneSamples/);
+  for(const [style,on] of [['operative',true],['labels',false]]) {
+    applyOperativeSurface(m,'diploe',{operativeView:'surgeon',microscope:{tissueStyle:style}});
+    assert.equal(uBoneTransmission.value,on);
+    const now={...THREE.ShaderLib.standard,uniforms:{}};
+    m.onBeforeCompile(now,{});
+    assert.equal(now.fragmentShader.includes('boneTransmission()'),on);
+    if(!on)assert.equal(m.blending,THREE.NormalBlending);
+  }
+  for (const mode of ['inspectionTransparency','inspectionCutaway']) {
+    applyOperativeSurface(m,'diploe',{operativeView:'surgeon',microscope:{[mode]:true}});
+    assert.equal(uBoneTransmission.value,false);
+  }
+  let disposed=0;
+  uBoneSamples.value.addEventListener('dispose',()=>disposed++);
+  m.dispose();
+  assert.equal(disposed,1);
+});

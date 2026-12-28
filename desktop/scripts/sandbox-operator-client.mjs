@@ -31,6 +31,8 @@ act '{"events":[...]}'  a timeline of inputs, up to 5 s ("maxS" up to 15). Event
     {"wheel":2,"at":[x,y]}          notches, + away from you (over the field: tool forward in Operate, zoom in Navigate; over the panel: scroll)
     {"click":"Brain retractor"}     click a tool, card or button by its printed words, or [x,y]. One that is out of sight is looked for with the wheel over the panel.
                                     On a hand card say which: "Withdraw right hand", "Let go left hand", "Bring right hand".
+    Scan panes ("screen.scan"): {"click":[x,y]} in one puts the crosshair there; {"wheel":1,"at":[x,y]} over one, or {"click":"Next Axial slice"} ("Previous ...", Coronal, Sagittal), steps it.
+                                    No tool moves and a held key stays held. The navigation pointer takes the panes to the position it reports, while it touches or on Space.
     {"set":"Jaw opening · mm","value":5}   type a number (open "Tool settings" first)
     {"wait":500}
   Both hands: '{"events":[{"down":"W"},{"key":"tab"},{"key":"left","ms":900},{"up":"W"}]}': a key stays with the hand that was selected when it went down.
@@ -56,7 +58,7 @@ Keys: left right up down (tip across the picture), W S (in, out), Q E (roll), sh
 G (take or release a hold; a suction holds only while G is down), X (extract), F (bring to the pointer), L (let go of the tool), I (inspect the cut), M (Operate / Navigate), P (pivot), [ ] (tray), alt (steer free of the marked line), escape (stop both hands).
 Any command may carry "why":{"cue":"...","decision":"...","expect":"...","abort":"..."}: your own words, kept in the record.
 Keys are let go at the end of a command unless "keep":["space"] names them; a kept key is let go "keepMs" (3000, at most 10000) after it unless another command that acts names it in "keep" again. Looking does not renew it.
-Refused in a take: Reset, Pause, the World switch, Save, other tabs, display layers and scan panes, the tissue-label display, anything outside the window.`;
+Refused in a take: Reset, Pause, the World switch, Save, other tabs, display layers, the layout of the panes, the tissue-label display, anything outside the window.`;
 
 const say = (code, message) => { console.error(message); process.exit(code); };
 const argv = process.argv.slice(2), take = name => { const i = argv.indexOf(name); return i < 0 ? undefined : argv.splice(i, 2)[1]; };

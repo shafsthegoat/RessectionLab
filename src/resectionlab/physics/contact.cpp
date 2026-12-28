@@ -891,7 +891,9 @@ double Contact::admit_aperture(World& world, int slot, double start, double targ
     const auto deep = [&](const Probe& p) { return p.depth > std::max(params_.stiffToleranceMm,prior.depth); };
     const auto crossed = [&](const Probe& p) { return p.toolGap < std::min(0.,prior.toolGap)-1e-12; };
     const double opened = std::max(c.unloadedAperture,start);
-    const auto load = target < start && !yields ? grasp->closing_load(world,slot,opened) : std::function<double(double)>{};
+    const auto& goal = world.hands().hand[slot].goal;
+    const bool layered = goal && goal->spec.finger_target() && grasp->layered();
+    const auto load = target < start && !yields && !layered ? grasp->closing_load(world,slot,opened) : std::function<double(double)>{};
     const int steps = std::max(1,int(std::ceil(travel/step)));
     double admitted = start;
     for (int i=1; i<=steps; ++i) {
@@ -1281,12 +1283,50 @@ static void pressure_rows(const Soft& soft, int region, std::vector<ContactRow>&
     sources.swap(origin);
 }
 
+// Distance along a material face normal to the advancing side of a
+// capsule. In the plane of the normal and the shaft the cross section
+// is a stadium. Maximise its height along the segment, including both
+// spherical caps. There is no projection outside the actual footprint.
+static bool face_gap(const ToolSolid& s, Vec3 p, Vec3 normal, double& gap) {
+    const Vec3 d = s.b - s.a, q = p - s.a;
+    const double rise = dot(normal, d), height = dot(normal, q);
+    const Vec3 run = d - rise * normal;
+    const double span = norm(run);
+    if (span < 1e-12) return false;
+    const double x = dot(q, run) / span;
+    const Vec3 across = q - height * normal - (x / span) * run;
+    const double radius2 = s.radius * s.radius - dot(across, across);
+    if (radius2 <= 0.) return false;
+    const double station = std::clamp(x + std::sqrt(radius2) * rise / norm(d), 0., span);
+    const double disc = radius2 - (x - station) * (x - station);
+    if (disc < 0.) return false;
+    gap = height - rise * station / span - std::sqrt(disc);
+    return true;
+}
+
 void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactRow>& rows,
                         std::vector<RowSource>& sources, HandContact& c, const std::vector<ToolSolid>& solids,
                         PlaneSet* planes, std::uint64_t ownerKey) const {
-    const auto surfaceRevision = params_.lawRevision == 4 ? params_.surfaceRevision : params_.lawRevision;
     const auto& grid = *world.find<MaterialGrid>();
     const auto& soft = *world.find<Soft>();
+    // At the admitted pose the second leg of motion is an aperture sweep.
+    // Reconstruct its start from Grasp's before_hands sample, including
+    // stationary fingers. Placed tools do not inherit their owner's goal.
+    std::vector<ToolSolid> prior;
+    const auto& hand = world.hands().hand[slot];
+    const auto& shape = world.tool_shape(slot);
+    const bool finger = ownerKey == static_cast<std::uint64_t>(slot) && shape.maxAperture > 0. &&
+                        !shape.flatTube && !shape.suctionMouth && number(hand.parameters, "jawMotionRevision", 0.) == 2.;
+    const auto surfaceRevision = finger ? 3u : params_.lawRevision == 4 ? params_.surfaceRevision : params_.lawRevision;
+    if (finger && hand.goal && hand.goal->spec.finger_target()) {
+        if (const auto* grip = world.find<Grasp>()) {
+            const double end = hand.aperture(shape), start = grip->prior_opening(slot, shape, end);
+            if (start != end) prior = tool_solids(shape, c.actual, start);
+        }
+    }
+    double sweptMm = 0.;
+    for (std::size_t i = 0; i < prior.size(); ++i)
+        sweptMm = std::max({sweptMm, norm(solids[i].a-prior[i].a), norm(solids[i].b-prior[i].b)});
     const auto equal = [](const ToolSolid& x, const ToolSolid& y) {
         return x.tube == y.tube && x.a.x == y.a.x && x.a.y == y.a.y && x.a.z == y.a.z && x.b.x == y.b.x &&
                x.b.y == y.b.y && x.b.z == y.b.z && x.radius == y.radius && x.inner == y.inner;
@@ -1297,10 +1337,10 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
     // S5: the last rows of this owner, when nothing they depend on changed and they were a fixed point.
     const std::vector<double> parameters{params_.rowMarginMm, params_.searchMarginMm, params_.penaltyCoefficient,
                                          double(p2aRows_ ? 1024 : params_.rowBudget), params_.planeToleranceMm,
-                                         planes ? 1. : 0.};
+                                         planes ? 1. : 0., finger ? 1. : 0.};
     auto& cache = rowCache_[{ownerKey, static_cast<std::int32_t>(region)}];
     const auto& field = soft.field(region);
-    if (cache.valid && cache.gridRevision == grid.revision() && same_solids(cache.solids) &&
+    if (prior.empty() && cache.valid && cache.gridRevision == grid.revision() && same_solids(cache.solids) &&
         cache.gids == activeGids_[static_cast<std::size_t>(region)] && cache.parameters == parameters && cache.field == field) {
         for (auto w : cache.where) {
             w.slot = slot;
@@ -1403,6 +1443,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                 same_solids(scan.solids) && scan.gids == gids;
     }
     if (mobile && !coherent) reuse = false;
+    if (surfaceRevision >= 2 && scan.faces.size() != scan.cells.size()) reuse = false;
     if (!coherent && reuse && scan.gridRevision != grid.revision()) {
         const auto since = grid.changes_since(scan.gridRevision);
         if (since.overflow) reuse = false;
@@ -1653,6 +1694,47 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                     if (disc < 0.) continue;
                     cl = dot(deformed[n] - s.b, nn) - (s.tube ? 0. : std::sqrt(disc));
                 } else cl = clearance(s, deformed[n], &nn);
+                if (!prior.empty() && !s.tube && cl < sweptMm) {
+                    const auto& old = prior[&s - solids.data()];
+                    const Vec3 a = s.a - old.a, b = s.b - old.b;
+                    if (any_nonzero(a) || any_nonzero(b)) {
+                        // A segment's closest point moves affinely at a
+                        // fixed station. Find the entry side before the jaw
+                        // can cross a retained sample, then advance that
+                        // plane through the rest of this tick's stroke.
+                        const double step = std::min(.25 * s.radius, .5 * ds);
+                        const int count = std::max(1, int(std::ceil(sweptMm / step)));
+                        for (int j = 0; j < count; ++j) {
+                            const double f = double(j) / count;
+                            ToolSolid at = old;
+                            at.a = old.a + f*a;
+                            at.b = old.b + f*b;
+                            Vec3 before;
+                            const double gap = clearance(at, deformed[n], &before);
+                            if (gap > (1.-f)*sweptMm) break;
+                            if (gap > step) continue;
+                            const Vec3 axis = at.b - at.a;
+                            const double t = std::clamp(dot(deformed[n] - at.a, axis) /
+                                                         std::max(1e-20, dot(axis, axis)), 0., 1.);
+                            const double advance = (1.-f) * dot(before, (1.-t)*a + t*b);
+                            if (advance > 0. && gap < advance) {
+                                nn = before;
+                                cl = gap - advance;
+                                break;
+                            }
+                        }
+                    }
+                }
+                // For a spreading jaw, the bearing face is the exposed
+                // material surface. A radial row at the end of a rounded
+                // jaw can instead drag the lip tangentially round the tip.
+                // Preserve the swept side and keep the same quadrature
+                // on subsequent ticks while the instrument rests there.
+                if (finger && !inner[n] && cl < params_.rowMarginMm && dot(nn, inward[n]) > 0.) {
+                    const auto& part = shape.parts[&s - solids.data()];
+                    if (dot(rotate(c.actual.quaternion, part.a1 + part.b1), inward[n]) > 0. &&
+                        face_gap(s, deformed[n], inward[n], cl)) nn = inward[n];
+                }
                 if (cl < best) {
                     best = cl;
                     normal = nn;
@@ -1762,7 +1844,7 @@ void Contact::soft_rows(World& world, int slot, int region, std::vector<ContactR
                                        return x.cell == y.cell && x.sub == y.sub && x.normal.x == y.normal.x &&
                                               x.normal.y == y.normal.y && x.normal.z == y.normal.z && x.offset == y.offset;
                                    }));
-    if (fixed) {
+    if (fixed && prior.empty()) {
         cache.valid = true;
         cache.solids = solids;
         cache.gids = activeGids_[static_cast<std::size_t>(region)];
@@ -2018,8 +2100,9 @@ void Contact::after_hands(World& world, double dt) {
         if (!c.tracking) continue;
         const auto& shape = world.tool_shape(slot);
         entering[slot] = h.aperture(shape);
-        if (grasp && (grasp->layered() ? grasp->sweeps(slot) :
-                      apertureLaw_ && number(scene_->instrument(h.instrument)->numbers,"apertureRevision",1.) == 2.)) {
+        if (grasp && ((h.goal && h.goal->spec.finger_target()) ||
+                      (grasp->layered() ? grasp->sweeps(slot) :
+                      apertureLaw_ && number(scene_->instrument(h.instrument)->numbers,"apertureRevision",1.) == 2.))) {
             const auto start = grasp->prior_opening(slot,shape,entering[slot]);
             entering[slot] = std::clamp(start,shape.minAperture,shape.maxAperture);
         }
@@ -2390,6 +2473,19 @@ void Contact::after_families(World& world, double) {
             c.limited = false;
         }
         c.lastPosition = c.actual.position;
+        // End an in-place finger request when contact has arrested it.
+        // Do not retry it forever or stop an independent pose/press stroke.
+        auto& h = world.hands().hand[slot];
+        if (grasp && h.goal && h.goal->status == GoalStatus::Active && h.goal->spec.kind == GoalKind::Move &&
+            h.goal->spec.finger_target() && !h.goal->spec.apply && (c.limited || grasp->hand(slot).holding())) {
+            const auto& spec = h.goal->spec;
+            const auto& shape = world.tool_shape(slot);
+            const double end = h.aperture(shape), start = grasp->prior_opening(slot, shape, end);
+            if (std::abs(end - start) < 1e-9 && std::abs(number(spec.parameters, "jawOpeningMm", end) - end) > 1e-9 &&
+                norm(spec.pose.position - h.position) <= STEER_POSITION_EPS_MM &&
+                turn_toward(h.quaternion, spec.pose.quaternion, 0.).angle <= STEER_ANGLE_EPS_RAD)
+                h.goal->finish(GoalStatus::Partial, CONTACT_FORCE_LIMIT);
+        }
         // What the stiff contacts push with, together. Contact is a motion constraint without a force of its own: a tool that got where
         // hand and tissue balance is pushed by nothing else, and one held short of it AND still carries the rest of the balance on
         // them. In every other case (moving along, the tissue's push still changing, a free piece's, an edge's, jaws', a placing

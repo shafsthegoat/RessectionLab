@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {decodePose,POSE_SPLIT,POSE_STOP,POSE_INSTRUMENT,acceptedEventSlots} from '../src/surgical-state-stream.ts';
 import {feltBy,marginWords,wordedKey} from '../src/sandbox-touch.ts';
-import {handOverload,overloadNotice,handCardModel,handForceText} from '../src/sandbox.ts';
+import {handRotaryInjury,handOverload,overloadNotice,handCardModel,handForceText} from '../src/sandbox.ts';
 import {EpisodeRun} from '../src/surgical-episode-run.ts';
 
 test('a foot report and a measured zero angle stay with the correct instrument',()=>{
@@ -80,4 +80,32 @@ test('a soft foot reading does not obscure what the stiff load measures',()=>{
   assert.match(words({stopTip:'bone',stopShaft:null}),/at the tip · tip load 4.1 N/);
   assert.match(words({footLoadN:0,softContactN:0}),/against the shaft · 4.1 N/);
   assert.doesNotMatch(words({stiffForceN:null}),/shaft load/);
+});
+
+test('rotary removal leads the card even through exchange, a simultaneous overload and a no-chip message',async()=>{
+  let finish,event;
+  const injuries=[],api={
+    surgicalEpisode:()=>new Promise(resolve=>{finish=resolve;}),
+    episodeInput:async()=>{queueMicrotask(()=>finish({status:'stopped',stateId:'s1'}));return {accepted:true};},
+    onEvent:cb=>{event=cb;return ()=>{};},onStream:()=>()=>{}
+  };
+  const base={stateId:'s0',removed:[],slots:{left:{instrument:'suction'},right:{instrument:'craniotome'}}};
+  const run=new EpisodeRun({id:'e',api,base,onPose:()=>{},onView:()=>{},onGoal:()=>{},onRotaryInjury:e=>injuries.push(e)});
+  const done=run.run('case','s0','branch');
+  const send=(live,id='e')=>event({id,event:'live',live});
+  send({kind:'started',engine:'native'});
+  const source={revision:21,slot:'left',instrument:'cranial_drill',surface:'burr'};
+  const row={kind:'rotaryInjury',...source};
+  send(row,'expired');send({...row,slot:'invalid'});send({...row,surface:null});send({...row,revision:NaN});
+  assert.deepEqual(injuries,[]);
+  send(row);
+  assert.deepEqual(injuries,[source]);
+  const {slot,instrument,surface}=injuries[0];
+  const text=handRotaryInjury(slot,instrument,surface);
+  assert.equal(text,'left cranial drill · soft tissue removed under the burr');
+  assert.equal(handRotaryInjury('right','craniotome','flute'),'right craniotome · soft tissue removed under the flute');
+  const card=handCardModel({slot,selected:false,inserted:true,tool:'Suction',rotaryInjury:text,
+    directInjury:'Another overload',effect:{text:'No new chip',tone:'none'}});
+  assert.deepEqual(card.lines.slice(0,2),[{kind:'injury',text},{kind:'injury',text:'Another overload'}]);
+  run.stop('End test');await done;
 });

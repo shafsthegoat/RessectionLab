@@ -338,6 +338,8 @@ py::dict hand_dict(const HandView& v) {
     if (v.underMm > 0.) d["underEdgeMm"] = v.underMm;
     if (v.footAgainst) d["footAgainstBone"] = true;
     if (v.tableAngle >= 0.) d["tableAngleDeg"] = v.tableAngle;
+    if (v.rotaryLoss != HandView::RotaryLoss::None)
+        d["rotaryLoss"] = v.rotaryLoss == HandView::RotaryLoss::Burr ? "burr" : "flute";
     if (v.overloadCount) {
         d["overloadCount"] = v.overloadCount;
         d["overloadTool"] = v.overloadTool;
@@ -432,6 +434,13 @@ py::object frame_dict(const std::shared_ptr<const Frame>& f) {
     d["serial"] = f->serial;
     d["control"] = f->control;
     d["worldTicks"] = f->worldTicks;
+    if (!f->rotaryInjuries.empty()) {
+        py::list rows;
+        for (const auto& r : f->rotaryInjuries)
+            rows.append(py::dict("revision"_a=r.revision, "slot"_a=r.slot, "instrument"_a=r.instrument,
+                                 "surface"_a=(r.surface == HandView::RotaryLoss::Burr ? "burr" : "flute")));
+        d["rotaryInjuries"] = rows;
+    }
     d["simSeconds"] = f->simSeconds;
     py::list hands;
     for (const auto& h : f->hands) hands.append(hand_dict(h));

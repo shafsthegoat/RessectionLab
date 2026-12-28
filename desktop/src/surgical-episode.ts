@@ -17,6 +17,7 @@
 import {announceHandInput,endsInspectionCommand} from './viewer/inspectionExit.ts';
 import {applyRecord, decodePose, parseRecord, FIELD_BODY_CELLS, FIELD_MATERIAL_WALL, FIELD_RIGID_BODIES, RECORD_FULL, RECORD_KEYED, RECORD_RANGES, STREAM_FIELD, type AcceptedPose, type AcceptedSlotPose, type FieldBuffer,
   type FieldRecord, type StreamFrame} from './surgical-state-stream.ts';
+import {pointerReading,type PointerReading} from './pointer-reading.ts';
 import type {SurgicalTool} from './surgical-types';
 import {nativeBandEdits,type MaterialBoundaryRow,type MaterialBoundaryView} from './viewer/materialBoundarySurface.ts';
 import {VectorRows,fluidRecord,vectorRows} from './viewer/nativeFieldRows.ts';
@@ -358,6 +359,8 @@ export interface EpisodeInputEffect {
   liquidChanged?:boolean|null;materialChanged?:boolean|null;setSeq?:number|null;
   /** `removedSubSamples` by the name of the scene region each was taken from (native episodes; absent when nothing was removed). */
   removedByLabel?:Record<string,number>;
+  /** What the navigation system says of its pointer on this input (native episodes; the row's own `readout` is not kept). */
+  pointer?:PointerReading;
 }
 const inputEffectStatuses=new Set(['accepted','partial','refused','rejected','superseded','cancelled']);
 export function decodeEpisodeInputEffects(message:Record<string,unknown>):EpisodeInputEffect[]{
@@ -390,7 +393,10 @@ export function decodeEpisodeInputEffects(message:Record<string,unknown>):Episod
       if(effect[key]!==undefined&&effect[key]!==null&&typeof effect[key]!=='boolean')
         throw Error('EPISODE_INVALID: input effect flag');
     }
-    return {...effect,revision};
+    const pointer=pointerReading(effect.readout);
+    if(!pointer)return {...effect,revision};
+    const {readout:_readout,...rest}=effect;
+    return {...rest,revision,pointer};
   });
 }
 const cutsMaterial=(effect:EpisodeInputEffect)=>!!(effect.removedSubSamples||effect.removedCells);

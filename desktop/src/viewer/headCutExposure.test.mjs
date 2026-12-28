@@ -272,3 +272,22 @@ for(const Cuts of [NativeHeadCuts,TiledHeadCuts])test(Cuts.name+' / no uncovered
     assert.equal(uncovered(wall[0],[]),wall[0][0].distanceTo(wall[0][1]));
   }
 });
+
+test('bone transmission receives exact retained bits including a lip, independently of the drawn distance',()=>{
+  const {cuts,retained,base}=fixture(NativeHeadCuts,false,true);
+  const [{boneSamples:s}]=cuts;
+  const [,,nz]=base.shape;
+  let solid=0,air=0;
+  for (const [cell,mask] of retained) {
+    const i=Math.floor(cell/(base.shape[1]*nz)),j=Math.floor(cell/nz)%base.shape[1],k=cell%nz;
+    for (let bit=0;bit<64;bit++) {
+      const x=4*i+(bit>>4)-s.origin[0],y=4*j+(bit>>2&3)-s.origin[1],z=4*k+(bit&3)-s.origin[2];
+      const present=!!(mask[bit>>>5]&(1<<(bit&31)));
+      assert.equal(s.values[(x*s.size[1]+y)*s.size[2]+z],present?2:1);
+      if(present)solid++;else air++;
+    }
+  }
+  assert.ok(solid>0&&air>0);
+  assert.equal(s.spacingMm,1);assert.equal(s.n,4);
+  assert.equal(fixture(NativeHeadCuts,true).cuts[0].boneSamples,undefined);
+});

@@ -65,6 +65,8 @@ export class SourcePalette {
 export function applyOperativeSurface(material:THREE.MeshStandardMaterial,kind:string|undefined,settings:ViewerWorkspaceSettings,acceptedRegisteredPia=false,palette?:SourcePalette){
   if(kind==='tumor')setLesionFinish(material,unassisted()||neutralLesionAppearance(kind,settings));
   if(unassisted()&&parenchyma.has(kind??''))kind='grayMatter';
+  material.userData.setBoneTransmission?.(settings.operativeView==='surgeon' && settings.microscope?.tissueStyle!=='labels' &&
+    !settings.microscope?.inspectionCutaway && !settings.microscope?.inspectionTransparency && !material.transparent && material.opacity===1);
   const active=material.userData.tissueFinish;
   if(active)active.value=settings.microscope?.tissueStyle!=='labels'&&(settings.operativeView==='surgeon'||settings.layerOpacity&&Object.values(settings.layerOpacity).every(o=>o===1));
   const pia=material.userData.illustrativePialFinish as {value:boolean}|undefined;

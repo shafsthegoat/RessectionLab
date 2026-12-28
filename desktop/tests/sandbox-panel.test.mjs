@@ -773,3 +773,15 @@ test('the tray stays available to replace a Bring, but not during withdrawal or 
     assert.equal(find(trayOf(c),'button','Bipolar forceps').props.disabled,blocked,stage);
   }
 });
+
+test('a navigation reading: the card says the reported position and its error, and the panel never the region there or the way to the plan',async()=>{
+  const {decodeEpisodeInputEffects}=await server.ssrLoadModule('/src/surgical-episode.ts');
+  const effect=decodeEpisodeInputEffects({revision:3,effects:[{inputSeq:4,slot:'right',status:'accepted',operation:'steer',readout:{kind:'navigation',reportedImageRasMm:[12.34,-7.06,81.5],tipRasMm:[11.111,-6.666,80.888],contact:true,
+    imageRegion:{regionId:7,name:'PRIVATE REGION',material:'soft_tissue'},distanceToPlannedTumourMm:4.321,nearestPlannedTumourImageRasMm:[1.111,2.222,3.333],registration:{declaredTargetErrorRmsMm:2,evidenceClass:'assumed-research'}}}]})[0];
+  const c=controller({pointerReading:{...effect.pointer,slot:'right',index:1}},{right:{instrument:'navigation_pointer',inserted:true}});
+  c.view.catalog.push({id:'navigation_pointer',name:'Navigation pointer',category:'Navigation',effect:'navigate',materials:[],radiusMm:1});
+  const said=tree=>nodes(tree).filter(n=>n.props['aria-label']==='Right hand navigation').map(text),whole=JSON.stringify(controls(c),(key,value)=>key==='c'||key==='_owner'?undefined:value);
+  assert.deepEqual(said(controls(c)),['Navigation · RAS 12.3 / -7.1 / 81.5 mm · declared registration RMS 2.0 mm · uncompensated for shift']);
+  for(const word of ['PRIVATE','4.3','1.1','2.2','11.1','umour','umor to'])assert.ok(!text(controls(c)).includes(word)&&!whole.includes('PRIVATE'),word);
+  c.view.slots.right.instrument='cusa';assert.deepEqual(said(controls(c)),[],'another tool in the hand: the reading is gone from its card');
+});

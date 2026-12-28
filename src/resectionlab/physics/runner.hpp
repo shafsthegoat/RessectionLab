@@ -95,6 +95,8 @@ struct HandView {
     // Observations at the accepted pose. Negative means no measurement.
     double underMm = -1., tableAngle = -1., footLoad = -1., softLoad = -1.;
     bool footAgainst = false;
+    // Current tick only. The surface belongs to the instrument that removed material.
+    enum class RotaryLoss { None, Burr, Flute } rotaryLoss = RotaryLoss::None;
     std::uint64_t overloadCount = 0;
     StopBody overloadBody = StopBody::None;
     std::string overloadTool;
@@ -124,6 +126,12 @@ struct Frame {
     double simSeconds = 0.;
     std::array<HandView, 2> hands;
     std::vector<PlacedView> placed;
+    struct RotaryInjury {
+        std::uint64_t revision;
+        std::string slot, instrument;
+        HandView::RotaryLoss surface;
+    };
+    std::vector<RotaryInjury> rotaryInjuries;
     std::vector<Outcome> outcomes;
     std::vector<GoalEvent> events;
     std::vector<HoldEnd> holdEnds;

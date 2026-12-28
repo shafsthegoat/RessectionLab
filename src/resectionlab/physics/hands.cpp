@@ -88,13 +88,18 @@ bool stroke_kind(GoalKind k) { return k == GoalKind::Hold || k == GoalKind::Gras
 
 // A stationary aperture edit is still an ordinary move, without a powered stroke.
 // Earlier recordings with tray settings on their pose targets keep their no-op.
-static bool jaw_motion(const NumericMap& parameters) {
+static bool jaw_motion(const NumericMap& parameters, double revision) {
     bool edit = false, opening = false;
     for (const auto& [key, value] : parameters) {
-        if (key == "jawMotionRevision" && value == 1.) edit = true;
+        if (key == "jawMotionRevision" && value == revision) edit = true;
         if (key == "jawOpeningMm") opening = true;
     }
     return edit && opening;
+}
+
+bool GoalSpec::finger_target() const {
+    return (kind == GoalKind::Move || kind == GoalKind::Steer || kind == GoalKind::Grasp || kind == GoalKind::Apply)
+        && jaw_motion(parameters, 2.);
 }
 
 bool GoalSpec::steering() const {
@@ -268,13 +273,33 @@ bool Goal::yields() const {
     return sampled && (pose_target(k) || one_tick(k) || (k == GoalKind::Apply && !spec.hasSeconds));
 }
 
-std::optional<Control> Goal::control(const Hand& hand, double rate) {
+std::optional<Control> Goal::control(const Hand& hand, double rate, const ToolShape& shape) {
     noEffectReason.clear();
     const double tick = 1. / rate;
     const auto kind = spec.kind;
     Control control;
     control.operation = kind_name(kind);
     control.parameters = spec.parameters;
+    // ASSUMED: 20 mm/s centre-to-centre (as for ordinary grip closure),
+    // i.e. 10 mm/s per symmetric tip even at a stationary pose.
+    // The target lives in the recorded goal. Only this tick's request
+    // goes to the hand, from the last aperture admitted by contact.
+    bool fingers = false;
+    if (spec.finger_target()) {
+        const double start = hand.aperture(shape);
+        double step = 20. * tick;
+        for (const auto& [key, value] : spec.parameters)
+            if (key == "jawSpeedMmPerSecond" && value > 0.) step = std::min(step, value * tick);
+        for (const auto& part : shape.parts) {
+            const double scale = std::max(norm(part.a1), norm(part.b1));
+            if (scale > 0.) step = std::min(step, tick * STEER_MAX_SPEED_MM_PER_S / scale);
+        }
+        for (auto& [key, value] : control.parameters) if (key == "jawOpeningMm") {
+            const double target = std::clamp(value, shape.minAperture, shape.maxAperture);
+            fingers = !ticks || std::abs(target - start) > 1e-9;
+            value = std::clamp(target, start - step, start + step);
+        }
+    }
     if ((one_tick(kind) && !spec.hasPose) || kind == GoalKind::Place) {
         if (ticks) {
             finish(GoalStatus::Done);
@@ -315,7 +340,7 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
     if (kind == GoalKind::Steer) {
         // A press (contact.cpp PRESS) holds the tool on the tissue with no velocity of its own.
         const bool pressing = [&] { for (const auto& [key, x] : spec.parameters) if (key == "pressN" && x > 0.) return true; return false; }();
-        if (!any_nonzero(spec.velocity) && !spec.apply && !pressing) {
+        if (!any_nonzero(spec.velocity) && !spec.apply && !pressing && !fingers) {
             noEffectReason = "ZERO_STEERING_VELOCITY";
             return std::nullopt;
         }
@@ -348,7 +373,11 @@ std::optional<Control> Goal::control(const Hand& hand, double rate) {
         return control;
     }
     if (!steered.moved) {
-        if (!ticks && !spec.apply && jaw_motion(spec.parameters)) return control;
+        if (fingers) {
+            if (spec.apply) control.operation = "apply";
+            return control;
+        }
+        if (!ticks && !spec.apply && jaw_motion(spec.parameters, 1.)) return control;
         noEffectReason = "TARGET_ALREADY_REACHED";
         finish(GoalStatus::Done);
         return std::nullopt;
@@ -582,7 +611,7 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
         Goal* goal = promote(slot, world, out);
         while (goal) {
             goal->sampled += 1;
-            auto control = goal->control(h, rate);
+            auto control = goal->control(h, rate, world.tool_shape(slot));
             if (!control) {
                 Outcome o;
                 o.slot = slot_name(slot);
@@ -637,7 +666,8 @@ void Hands::tick(double rate, World& world, HandsOutput& out) {
             control.parameters.emplace_back("jawOpeningMm", opening);
         }
         Outcome o;
-        if (control.operation == "move" && jaw_motion(control.parameters) && shape.maxAperture <= 0.) {
+        if (control.operation == "move" && shape.maxAperture <= 0. &&
+            (jaw_motion(control.parameters, 1.) || jaw_motion(control.parameters, 2.))) {
             o.slot = slot_name(slot);
             o.operation = control.operation;
             o.status = "refused";

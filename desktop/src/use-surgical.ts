@@ -3,7 +3,7 @@ import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts
 import type {OpeningPlan} from './sandbox-line.ts';
 import {inputBehind} from './sandbox.ts';
 import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,handRotaryInjury,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -35,6 +35,7 @@ import {namedNow,stopNote} from './sandbox-touch.ts';
 import type {EpisodeApi,EpisodeControlEvent,EpisodeGoalEvent,EpisodeSummary} from './surgical-episode-run';
 import {episodeGeometryPending,episodeOutcomeText,goalOfAction,goalOfIntent,suctionGripTransition} from './surgical-episode.ts';
 import type {EpisodeGoal,EpisodeSlot} from './surgical-episode';
+import {PointerFollower,type LinkedPointerReading} from './pointer-reading.ts';
 import {SurgicalReplayPrefetch} from './surgical-replay-prefetch.ts';
 import type {SurgicalReplaySelection} from './surgical-replay-prefetch';
 import {checkedSurgicalPlayback,checkedSurgicalPlaybackWire,nextSurgicalPlaybackFrame,surgicalCursorCommand,updatesEditableSurgicalCursor} from './surgical-playback.ts';
@@ -167,6 +168,9 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   // Sandbox: what each hand last did (fades), the tool changes in progress, and the session clock (the engine's cumulative
   // simulated clock minus its value at the prepared start, so it survives an episode restart and only a reset zeroes it).
   const handNotes=useRef(new HandNotes());
+  const [linkedPointer,setLinkedPointer]=useState<LinkedPointerReading|null>(null),pointerFollower=useRef<PointerFollower|null>(null);
+  pointerFollower.current??=new PointerFollower(setLinkedPointer);
+  const forgetPointer=()=>{pointerFollower.current!.clear();setLinkedPointer(null);};
   const contactAsked=useRef<Record<string,{at:number;pos:number[];axis:number[]}>>({});   // when and where each hand's contact was last asked (once per stop: `contactAskNeeded`)
   // what each hand was last found stopped on (`on`: in a few words)
   const contactNames=useRef<Record<string,{text:string;on:string|null;at:number;pos:number[];axis:number[];stiff:boolean;tool:boolean}>>({});
@@ -223,7 +227,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
   function stopPlayback(){replayOwner.current=null;replayLane.current!.stop();}
   const desired=useRef({result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome});desired.current={result:desiredResult,preview:desiredPreview,previewOutcome:desiredPreviewOutcome};
   const requestQueue=useRef<SurgicalRequestQueue<{command:string;extra:Record<string,unknown>;caseHash:string;source:ViewerVolume;generation:number;practiceStep?:PracticeStepRequest}>|null>(null);
-  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();forgetContacts();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();placedLeft.current={};handJaws.current.reset();strokes.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
+  useEffect(()=>{baseline.current=null;sandboxIntent.current='run';lastEnd.current=null;restarts.current=[];setSandboxMode('operate');setPausing(false);setResetting(false);setEnding(false);setFault(null);installing.current?.settle(false);installing.current=null;lifecycle.current=null;handNotes.current.clear();forgetPointer();forgetContacts();sessionClock.current.reset();setClockS(null);setToolChanges({});toolBusy.current.clear();placedLeft.current={};handJaws.current.reset();strokes.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:{left:[],right:[]},admitted:{left:null,right:null}};stopPlayback();if(live.current)stopLive(live.current,'Source changed');retiredLiveView.current=null;replayPendingLease.current=null;setReplayPending(false);timelineStream.current.clear();viewDeltas.current.clear();comparisonContext.current.clear();pauseFullCase();generation.current++;requestQueue.current?.invalidate();busy.current=false;backendResult.current=null;current.current.result=null;/* the run this source opens must not be checked against the old source's receipt */acceptedResponseSource.current=null;displayAdmission.current.invalidate();pendingPoseView.current=null;setPlanningOverlay(null);setApproachPreview(null);setResult(null);setDesiredResult(null);setDesiredPreview(null);setDesiredPreviewOutcome(null);setDisplayFailed(false);setPreview(null);setPreviewOutcome(null);setPath([]);setLivePose(null);setMode('navigate');setSlot('left');setPending(false);setError(null);},[source]);
   function leaveEpisode(reason:string){
     episode.current?.endpoint?.settle(false);
     for(const name of [...brings.current.keys()])cancelBring(name,performance.now(),'interrupted');
@@ -231,7 +235,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     episode.current?.goalWaits.forEach(cancel=>cancel());
   }
   useEffect(()=>{leaveEpisode('Source changed.');},[source]);
-  useEffect(()=>()=>{leaveEpisode('Practice closed.');stopPlayback();if(live.current)stopLive(live.current,'Practice closed');fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
+  useEffect(()=>()=>{pointerFollower.current?.clear();leaveEpisode('Practice closed.');stopPlayback();if(live.current)stopLive(live.current,'Practice closed');fullCaseComputation.current.pause();generation.current++;requestQueue.current?.invalidate();},[]);
   useEffect(()=>{if(!enabled&&live.current)stopLive(live.current,'Practice closed');if(!enabled)leaveEpisode('Practice closed.');},[enabled]);
   useEffect(()=>{
     const endpoint=episode.current?.endpoint;
@@ -738,6 +742,11 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     overloadsTold.current=Math.max(overloadsTold.current,overloadCells(r.view.injuryV1));
     owner.run=new EpisodeRun({api,base:r.view,measure,sandbox:c.sandbox!==false,
       onHandGoal:()=>{if(Object.keys(spaces.current).length){spaces.current={};setNotesVersion(n=>n+1);}},
+      onRotaryInjury:({slot,instrument,surface})=>{
+        if(!ownsEpisode(owner)||current.current.sandbox===false)return;
+        const text=handRotaryInjury(slot,instrument,surface);
+        if(handNotes.current.take('rotary-'+slot,{text,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
+      },
       onOverload:({slot,instrument,body,count})=>{
         if(!ownsEpisode(owner)||current.current.sandbox===false)return;
         attributedOverloads+=count;
@@ -775,6 +784,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         let changed=false;
         for(const effect of effects){
           const hand=owner.run.poses.newest?.slots[effect.slot],tool=current.current.result?.view.catalog.find(t=>t.id===hand?.instrument);
+          if(effect.pointer)pointerFollower.current!.take(effect.slot,effect.pointer,effect.operation==='apply'?handNotes.current.pressOf(effect.slot):null);
           let note=effectNote(effect,tool);
           // The generic stop says what the tool is on: the tick's own names, else what the engine was asked (below, at most every 1.5 s), which
           // stays while the hand keeps the pose it was found stopped in (within 0.8 mm and 5 degrees).
@@ -1056,7 +1066,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       if(!ok)throw Error('The reset state could not be displayed.');
       setPath([]);setSlot('right');
       // A reset is the one thing that zeroes the clock and clears the notes of the hands.
-      sessionClock.current.reset();setClockS(0);handNotes.current.clear();forgetContacts();setToolChanges({});toolBusy.current.clear();placedLeft.current={};handJaws.current.reset();strokes.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
+      sessionClock.current.reset();setClockS(0);handNotes.current.clear();forgetPointer();forgetContacts();setToolChanges({});toolBusy.current.clear();placedLeft.current={};handJaws.current.reset();strokes.current={};handMemory.current={last:{left:null,right:null},site:null,anchor:{left:null,right:null},refused:handMemory.current.refused,admitted:handMemory.current.admitted};setNotesVersion(n=>n+1);
       return true;
     }finally{if(token===generation.current)busy.current=false;}
   }
@@ -1685,7 +1695,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       /** The law a drawn scalpel follows in this session (`stroke` of a goal), or null: it asks for none. */
       strokeLaw:(episode.current?.run.log.started as {nativeWorld?:{strokeRevision?:number}}|undefined)?.nativeWorld?.strokeRevision??null,get incisionLine(){return unassisted()?null:planIncisionLine;},get openingPlan(){return shownPlan();},active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
-      chooseTool,bring:bringHand,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
+      chooseTool,bring:bringHand,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,pointerReading:linkedPointer,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},
     pausePlayback:()=>{
       const active=replayLane.current!.active;
@@ -1706,7 +1716,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     clearPreview,setPlanningOverlay,
     create:(mapping?:SurgicalRegion[])=>{const issue=mapping?validateMapping(mapping):null;if(issue){setError(issue);return Promise.resolve(false);}return run('create',mapping?{mapping}:{});},
     cancel:()=>{clearPreview();setPath([]);const t=result?.view.slots[slot];if(t){setRawPose({position:t.position,quaternion:t.quaternion});setParameters({...t.parameters});}},
-    interaction:{materialSection,requireSettledGeometry:!!desiredView&&(episode.current?.endpoint?.response.view===desiredView||
+    interaction:{materialSection,pointerReading:linkedPointer,requireSettledGeometry:!!desiredView&&(episode.current?.endpoint?.response.view===desiredView||
         !!episode.current?.run.awaitingDisplay(desiredView)),
       practiceHud:!recordingOnly&&desiredResult?.practiceEpisode&&!activePreview?{episodeId:desiredResult.practiceEpisode.episodeId,...desiredResult.practiceMetrics}:undefined,planningOverlay:planningOverlayForView(planningOverlay,result,desiredView)??recordedOverlay,playbackDisplay:!activePreview&&desiredResult?.playback?{...playbackDisplay,playing:playbackDisplay.playing&&replayLane.current!.active,startSeconds:desiredResult.playback.frames[Math.max(0,desiredResult.playback.frameIndex-1)].observedTimeSeconds,endSeconds:desiredResult.playback.observedTimeSeconds}:undefined,view:desiredView,preview:activePreview,recordedFrame:!activePreview&&desiredResult?.playback?{branchId:desiredResult.playback.branchId,position:desiredResult.playback.position,frameIndex:desiredResult.playback.frameIndex}:undefined,flowDisplay:!activePreview&&showFlowTransfers?desiredResult?.playback?.flowDisplay:undefined,outcome:activePreview?desiredPreviewOutcome:desiredResult?.outcome??null,readOnly,effectiveActivation:desiredResult?.playback?.effectiveActivation,pose:viewportMode==='steer'?livePose!:pose,path,parameters,selectedSlot:slot,mode:viewportMode,onPose:setPose,onStroke,onDisplayReady,onDisplayError,...(episode.current?.run.orderedUnits?{onUnitInstalled,bindMotion}:{})} as SurgicalInteraction};
 }

@@ -45,6 +45,7 @@ const {app, BrowserWindow, dialog, ipcMain, Menu} = require('electron');
 const {alignRendererClock, findCompletion, installPerformanceEvidence, observeSidecar} = require('./practice-performance-evidence.cjs');
 const liveRender = require('./live-render-metrics.cjs');
 const {startCompositorFilm} = require('./compositor-film.cjs');
+const {readFootprints} = require('./session-footprint.cjs');
 
 const wall = () => performance.timeOrigin + performance.now();
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -1451,12 +1452,10 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
       };
       await sampleCounters();
       // Physical footprint of the sidecar (what macOS charges the process: dirty plus compressed pages), beside its RSS.
-      const sampleFootprint = () => Promise.all(sidecar.pids().map(pid => new Promise(resolve =>
-        execFile('/usr/bin/footprint', ['-p', String(pid), '-f', 'bytes'], {timeout: 5000}, (error, stdout) =>
-          resolve(error ? null : Number(/Footprint:\s*(\d+)\s*B/.exec(stdout)?.[1] ?? NaN)))))).then(rows => {
-        const valid = rows.filter(Number.isFinite);
-        if (valid.length) memory.push({at: wall(), sidecarFootprint: Math.round(valid.reduce((a, b) => a + b, 0) / 1048576 * 100) / 100});
-      });
+      const sampleFootprint = async () => {
+        const values = await readFootprints(sidecar.pids());
+        if (values.length && !values.includes(null)) memory.push({at: wall(), sidecarFootprint: Math.round(values.reduce((a, v) => a + v, 0) * 100) / 100});
+      };
       let footprintBusy = false;
       const memoryTimer = setInterval(() => {
         memory.push(liveRender.sampleMemory(app, sidecar.pids())); void sampleCounters();

@@ -52,6 +52,9 @@ const EXPOSED = [
   ['screen.settings.[].label', 'the word printed beside a tool or microscope setting in sight'],
   ['screen.settings.[].value', 'the number printed in it'],
   ['screen.settings.[].at.[]', 'where it is'],
+  ['screen.scan.ras', 'the position of the crosshair of the scan panes, as the bottom line of the window prints it'],
+  ['screen.scan.panes.*.slice', 'the slice printed at the head of that scan pane, and how many there are'],
+  ['screen.scan.panes.*.at.[]', 'the edges of its image on the screen (left, top, right, bottom)'],
   ['screen.pane.[]', 'the edges of the operative field on the screen (left, top, right, bottom)'],
   ['drawn.*.tip.[]', 'the window pixel of the tip of a tool, projected from the frame that is drawn; given only when the viewer finds no drawn surface, tool or label in front of it at that pixel, before and after the picture was taken, else the tool is null. The tip of a tool with jaws is the point between their ends: while one end of a grasping tool is in sight it is given though what they hold covers it, and with the other end buried it can lie under tissue'],
 ];
@@ -187,6 +190,7 @@ function forbidden(control) {
   if (type === 'radio' && region !== 'other' || /^(assisted|unassisted|tissue labels)$/i.test(label)) return 'The display of tissue labels is not changed in a take.';
   if (region === 'world') return 'The World switch discards this session: not in a take.';
   if (region === 'tray' || region === 'card' && CARD.test(label)) return null;
+  if (region === 'scan') return tag === 'button' ? null : 'Step a scan pane with its arrows ("Next Axial slice", "Previous Axial slice") or the wheel over it.';
   if (region === 'sandbox') {
     if (/^(reset|confirm reset)$/i.test(label)) return 'Reset discards everything done: not in a take.';
     if (/^pause$/i.test(label)) return 'The world keeps running at 1x during a take: no Pause.';
@@ -196,7 +200,7 @@ function forbidden(control) {
   if (region === 'toolSettings' && (tag === 'summary' || tag === 'input' && type === 'number')) return null;
   if (region === 'microscope') return tag !== 'input' && /^(surgeon \/ microscope|external scalp overview|microscope settings and inspection)$/i.test(label) || tag === 'input' && type === 'range' ? null
     : 'That control shows what the tissue in front hides, or aims by scan coordinates: not in a take.';
-  return 'That control is outside the operation (saving, other tabs, display layers and scan panes are not used in a take).';
+  return 'That control is outside the operation (saving, other tabs, display layers and the layout of the panes are not used in a take).';
 }
 /** What a control changes that the operator has to look at before anything else: an exchange, a Bring, a Withdraw, a Let go. */
 const changesTool = control => control?.region === 'tray' ? 'A tool of the tray' : control?.region === 'card' ? /^(bring|withdraw|let go)/i.exec(control.label)?.[0] ?? null : null;
@@ -288,6 +292,7 @@ function changedSince(then, now) {
   if (then.mode && now.mode && then.mode !== now.mode) changes.push(`${now.mode} is on`);
   if (then.tag && now.tag && contactOf(now) !== contactOf(then)) changes.push(`beside the tip: ${now.tag}`);
   if (viewShift(then.view, now.view) > 3) changes.push('the view has moved');
+  if (then.scan && now.scan && then.scan !== now.scan) changes.push('the scan panes show another place');
   for (const [slot, tip] of Object.entries(now.tips ?? {})) { const old = then.tips?.[slot]; if (tip && old && Math.hypot(tip[0] - old[0], tip[1] - old[1]) > 6) changes.push(`the ${slot} tool has moved`); }
   return changes;
 }
@@ -401,6 +406,7 @@ function installEyes() {
     if (node.closest('.sandbox-hand')) return 'card';
     if (node.matches('.sandbox-tool')) return 'tray';
     if (root()?.contains(node)) return 'sandbox';
+    if (node.closest('.rl-slice-scrubber')) return 'scan';
     if (node.closest('details.sandbox-tool-settings')) return 'toolSettings';
     return node.closest('.surgeon-view') ? 'microscope' : 'other';
   };
@@ -414,7 +420,7 @@ function installEyes() {
   };
   const cards = () => [...root()?.querySelectorAll('.sandbox-hand') ?? []], lit = list => list.find(b => b.getAttribute('aria-pressed') === 'true');
   const kinds = {'sandbox-holding': 'holding', 'sandbox-touching': 'touching', 'sandbox-progress': 'progress', 'sandbox-injury': 'injury', 'sandbox-reason': 'reason', 'sandbox-line': 'line',
-    'sandbox-depth': 'depth', 'sandbox-space': 'space', 'sandbox-effect': 'effect'};
+    'sandbox-depth': 'depth', 'sandbox-navigation': 'navigation', 'sandbox-space': 'space', 'sandbox-effect': 'effect'};
   const card = node => {
     const lines = [...node.querySelectorAll('small')].flatMap(line => {
       const text = printed(line), tone = ['effect', 'none', 'refused'].find(name => line.classList.contains('is-' + name));
@@ -428,6 +434,17 @@ function installEyes() {
   };
   const hands = () => Object.fromEntries(cards().map(node => [node.dataset.hand, card(node)]).filter(([, row]) => row));
   const litIn = list => { const b = lit([...list ?? []]); return b && printed(b) ? b : null; };
+  /** The scan panes as they print themselves: where the crosshair is and which slices are up. No name of a pane's image is read (its accessible name says more than it prints). */
+  const scan = () => {
+    const panes = Object.fromEntries(['axial', 'coronal', 'sagittal'].flatMap(plane => {
+      const node = document.querySelector('.rl-viewer-' + plane), image = node?.querySelector('.rl-viewer-slice-image'), slice = printed(node?.querySelector('.rl-viewer-slice-position')).replace(/\s/g, '');
+      if (!slice || !inSight(image)) return [];
+      const b = image.getBoundingClientRect();
+      return [[plane, {slice, at: [b.left, b.top, b.right, b.bottom].map(Math.round)}]];
+    }));
+    const ras = /RAS\s+(-?[\d.]+(?:\s*\/\s*-?[\d.]+){2}) mm/.exec(printed(document.querySelector('.status-frame')))?.[1].replace(/\s+/g, ' ') ?? null;
+    return Object.keys(panes).length || ras ? {ras, panes} : null;
+  };
   const tag = () => printed(document.querySelector('.sandbox-depth-chip')) || null;
   const display = () => document.querySelector('.rl-viewer')?.dataset.fieldDisplay ?? null;
   const status = () => flat(root()?.querySelector('.sandbox-status')?.textContent ?? '');
@@ -593,7 +610,7 @@ function installEyes() {
   window.__operatorEyes = {
     /** What a running command goes by: the cards in sight, the label beside the tip, and the tips in sight. */
     look: () => ({hands: hands(), tag: tag(), mode: printed(litIn(root()?.querySelectorAll('[aria-label="Input mode"] button'))) || null,
-      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
+      selected: litIn(root()?.querySelectorAll('.sandbox-hand-pick'))?.closest('.sandbox-hand').dataset.hand ?? null, tips: tips(), view: pane()?.dataset.steerProjection ?? null, works: works(), moved: moved(), scan: (s => s && [s.ras, ...Object.values(s.panes).map(p => p.slice)].join())(scan()), where: Object.fromEntries(Object.entries(window.__episodeHarness?.lastDrawnFrame?.slots ?? {}).map(([slot, p]) => [slot, p?.position ?? []]))}),
     display, tips, serial: () => window.__episodeHarness?.lastDrawnFrame?.serial ?? null,
     sinceNew: () => fresh.at === null ? null : performance.now() - fresh.at,
     /** For the record only: the clock of the status line, in sight or not. */
@@ -619,10 +636,11 @@ function installEyes() {
           tray: {title: printed(tray?.querySelector('.sandbox-tray-head strong')) || null, tools: read.filter(row => row.d.region === 'tray').map(({b, label, does}) => { const {pressed, ...m} = mark(b); return {label, ...(does ? {does} : {}), ...m, ...(pressed ? {current: true} : {})}; })},
           settings: [...document.querySelectorAll('details.sandbox-tool-settings input[type="number"],.surgeon-view input[type="range"]')].filter(inSight)
             .map(n => ({n, label: [...n.labels ?? []].map(printed).join(' ')})).filter(row => row.label).map(({n, label}) => ({label, ...(n.type === 'number' ? {value: n.value} : {}), at: middle(n)})),
+          ...(s => s ? {scan: s} : {})(scan()),
           pane: box ? [box.left, box.top, box.right, box.bottom].map(Math.round) : null}};
     },
     /** What is under a window pixel. */
-    at: (x, y) => { const el = document.elementFromPoint(x, y); return {place: !el ? 'outside' : pane()?.contains(el) ? 'field' : el.closest('.surgical-panel') || el.querySelector?.('.surgical-panel') ? 'panel' : 'other', control: describe(controlAt(el))}; },
+    at: (x, y) => { const el = document.elementFromPoint(x, y); return {place: !el ? 'outside' : pane()?.contains(el) ? 'field' : el.closest('.rl-viewer-slice-image') ? 'scan' : el.closest('.surgical-panel') || el.querySelector?.('.surgical-panel') ? 'panel' : 'other', control: describe(controlAt(el))}; },
     /** Where the keyboard is. */
     keyboard: () => { const el = document.activeElement; return {place: !el || el === document.body ? 'nowhere' : el === pane() || el.getAttribute('role') === 'application' ? 'field' : 'control', control: describe(controlAt(el))}; },
     /** The controls that print a label, where they are, and the next turn of the wheel that brings one that is out of sight into it. */
@@ -667,7 +685,7 @@ if (!isMainThread && workerData?.pictures) parentPort.on('message', ({id, bits, 
 // ---- two hands from a file ---------------------------------------------------------------------------------------------------------
 const HAND_FIELDS = {end: ['v', 'source', 'slot', 'seq', 'tMs', 'kind']};
 HAND_FIELDS.sample = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'action'];
-HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond'];
+HAND_FIELDS.take = [...HAND_FIELDS.end, 'position', 'quaternion', 'jawOpeningMm', 'active', 'mapping', 'speedMmPerSecond', 'jawMotionRevision'];
 /** The rows of a two-hands file (v1, sandbox-hand-stream.cjs), or a refusal: whatever is not in that contract does not get to the page, so a file cannot
  * place a hand, change a tool or press anything else. `used`: the last seq of each source and hand, which the page does not take twice. */
 function handRows(rows, used = new Map()) {
@@ -686,6 +704,7 @@ function handRows(rows, used = new Map()) {
     if (!last.has(key) && r.kind !== 'take') wrong(i, `${key} begins with a take`);
     last.set(key, r.seq);
     if (r.kind === 'end') return;
+    if (r.jawMotionRevision !== undefined && ![1, 2].includes(r.jawMotionRevision)) wrong(i, 'jawMotionRevision is 1 or 2');
     if (r.kind === 'take' ? r.active !== false || r.jawOpeningMm !== null : typeof r.active !== 'boolean' || !(r.jawOpeningMm === null || r.jawOpeningMm >= 0)) wrong(i, r.kind === 'take' ? 'a take is neutral: active false, jawOpeningMm null' : 'active is true or false, jawOpeningMm a number or null');
     if (!(r.kind === 'take' && r.position === undefined && r.quaternion === undefined) && !(list(r.position, 3) && list(r.quaternion, 4) && Math.abs(Math.hypot(...r.quaternion) - 1) < .001)) wrong(i, 'position is [x, y, z] in mm, quaternion a unit [x, y, z, w]');
     if (r.action !== undefined && (r.active || !['take', 'release', 'extract'].includes(r.action))) wrong(i, 'action is take, release or extract, with active false');
@@ -882,7 +901,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     within([x, y]);
     const {place, control} = await eyes(`at(${x},${y})`);
     judge(control);
-    if (!control && place !== 'field' && place !== 'panel') throw new Refused(`[${x}, ${y}] is neither the operative field nor the Sandbox panel`);
+    if (!control && !['field', 'panel', 'scan'].includes(place)) throw new Refused(`[${x}, ${y}] is neither the operative field, a scan pane nor the Sandbox panel`);
     return {place, control};
   };
   /** A drag that starts on the field stays on it, all the way. */
@@ -972,7 +991,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
       if (op.to) within(op.to);
       for (const p of op.points ?? []) within(p);
       let control = null;
-      if (op.op === 'click' && Array.isArray(op.target) || op.op === 'press' || op.op === 'wheel') { const spot = await judgePoint(op.target ?? op.to); if (op.op === 'press') onField = spot.place === 'field'; if (op.op === 'click') control = spot.control; }
+      if (op.op === 'click' && Array.isArray(op.target) || op.op === 'press' || op.op === 'wheel') { const spot = await judgePoint(op.target ?? op.to); if (op.op === 'press') { onField = spot.place === 'field'; if (spot.place === 'scan') throw new Refused('A scan pane takes a click for its crosshair, and the wheel: no drag'); } if (op.op === 'click') control = spot.control; }
       if (op.op === 'path' && onField) await judgePath(op.points);
       if (op.op === 'click' && typeof op.target === 'string') control = await named(op.target, opened);
       if (op.op === 'set') judgeNumber(await named(op.label, opened));

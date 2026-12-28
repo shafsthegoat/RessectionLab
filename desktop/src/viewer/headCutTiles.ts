@@ -11,6 +11,8 @@ import {FacingWalls, type Facing} from './cutGap.ts';
 import type {CutFaceKind} from './cutFaceBands.ts';
 
 export const HEAD_TILE = 8;
+/** Cells beside a tile whose bone samples go with it (`thinBone.ts`). */
+const BESIDE = 4;
 const RIM_REACH = 5; // samples: a cube at a sheet, the gradient of its corners and one to spare
 const REACH = 4;   // cells between two cuts that are built apart, as in the whole build
 type Patch = HeadCut['patches'][number];
@@ -435,6 +437,8 @@ export class TiledHeadCuts {
       }
     }
     if (!parts.length) return null;
+    // A ray through the bone of a tile goes on into its neighbours'.
+    const boneSamples = kind==='bone' ? cuts.find(c => c.tiles.has(tile) && c.field)!.field!.boneSamples([from[0]-BESIDE,from[1]-BESIDE],[HEAD_TILE+2*BESIDE,HEAD_TILE+2*BESIDE]) : undefined;
     const vertices = parts.reduce((sum,p) => sum+p.owners.length,0), join = <T extends Float32Array | Int32Array>(out: T, of: (p: Part) => T, width: number) => {
       let at = 0;
       for (const p of parts) { out.set(of(p),at); at += width*p.owners.length; }
@@ -456,7 +460,7 @@ export class TiledHeadCuts {
       return {sheet, hidden: Uint32Array.from(new Set(own.flatMap(p => Array.from(p.hidden)))),
         patch: {triangles: Uint32Array.from(triangles), face: Int32Array.from(face), bary: Float32Array.from(bary), sourceFaces: Uint32Array.from(sourceFaces)}};
     });
-    return {kind, ...rims, opening: {axis: headAxis(this.base.outward), from, size: [side,side], n, removed}, patches,
+    return {kind, ...rims, ...(boneSamples ? {boneSamples} : {}), opening: {axis: headAxis(this.base.outward), from, size: [side,side], n, removed}, patches,
       wall: {positions: join(new Float32Array(3*vertices),p => p.positions,3), normals: join(new Float32Array(3*vertices),p => p.normals,3), wall,
         owners: join(new Int32Array(vertices),p => p.owners,1)},
       depth: join(new Float32Array(vertices),p => p.depth,1), total: join(new Float32Array(vertices),p => p.total,1)};

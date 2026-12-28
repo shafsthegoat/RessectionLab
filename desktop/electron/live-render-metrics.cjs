@@ -280,7 +280,7 @@ function sampleMemory(app, sidecarPids) {
   }
   let sidecar = 0;
   for (const pid of sidecarPids) {
-    try { sidecar += Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], {encoding: 'utf8'}).trim()) / 1024; } catch { /* exited */ }
+    try { sidecar += Number(execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], {encoding: 'utf8', timeout: 2000}).trim()) / 1024; } catch { /* exited */ }
   }
   return {at: performance.timeOrigin + performance.now(), ...Object.fromEntries(Object.entries(byType).map(([k, v]) => [k, round(v)])), sidecar: round(sidecar)};
 }

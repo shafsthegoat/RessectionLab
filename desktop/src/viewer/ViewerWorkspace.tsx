@@ -23,6 +23,8 @@ import {tractColor,tractPreview,TractSliceIndex} from './tractDisplay';
 import {approachCamera,approachClipBox} from './approachView';
 import type {SurgicalInteraction} from '../surgical-types';
 import {SliceScrollAccumulator} from './interactionBudget';
+import {handsSteer,keepHands} from './paneHands';
+import {SliceScrubber} from './SliceScrubber';
 import {patientSliceCursor,patientSliceNavigation} from './sliceNavigation';
 import {followSourceSection,restoreSourceSection,sourceDepthSlabAtCursor,sourceSectionAtCursor,sourceSectionSnapshot} from './sourceSection';
 import type {SourceSectionSnapshot} from './sourceSection';
@@ -44,8 +46,6 @@ import {
   Maximize2,
   Minimize2,
   Ellipsis,
-  ChevronUp,
-  ChevronDown,
 } from "lucide-react";
 import type { KeyboardEvent, PointerEvent } from "react";
 import { VolumeRenderer } from "./VolumeRenderer";
@@ -1070,6 +1070,13 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
     const point=navigationReading.reading.reportedImageRasMm;
     onCursorChange(geometry?clampCursor(point,geometry.bounds):point);
   },[navigationKey]);
+  // The live episode publishes its readings with the inputs they answer, not in the accepted view.
+  const pointer=props.surgicalInteraction?.pointerReading,lastPointer=useRef(pointer);
+  useEffect(()=>{
+    if(!pointer||pointer===lastPointer.current)return;
+    lastPointer.current=pointer;
+    onCursorChange(geometry?clampCursor(pointer.reportedImageRasMm,geometry.bounds):pointer.reportedImageRasMm);
+  },[pointer]);
   const operativeMeasurements=surgicalView&&<>
             {auditControl}
             {!teachingAudit&&!unassisted&&<span>Residual volume and patient functional response UNKNOWN</span>}
@@ -1583,6 +1590,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
         return (
           <div
             key={plane}
+            onMouseDown={keepHands}
             className={`rl-viewer-pane rl-viewer-slice rl-viewer-${plane}${expanded === plane ? " is-expanded" : ""}`}
           >
             <div className="rl-viewer-heading">
@@ -1619,7 +1627,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
               onPointerDown={(event) => {
                 if (event.button === 0) {
                   engine.current?.beginInteraction();
-                  event.currentTarget.focus({ preventScroll: true });
+                  if (!handsSteer()) event.currentTarget.focus({ preventScroll: true });
                   event.currentTarget.setPointerCapture(event.pointerId);
                   moveCursor(event, plane, 'start');
                 }
@@ -1673,11 +1681,7 @@ export function ViewerWorkspace(props: ViewerWorkspaceProps) {
                 </span>
               </div>
             </div>
-            <div className="rl-slice-scrubber" role="group" aria-label={`${TITLES[plane]} slice navigation`}>
-              <button aria-label={`Next ${TITLES[plane]} slice`} title="Next slice" disabled={!navigation||navigation.value>=navigation.max-1e-6} onClick={()=>navigation&&changeSlice(plane,navigation.value+navigation.step)}><ChevronUp size={15}/></button>
-              <input type="range" className="rl-slice-range" aria-label={`${TITLES[plane]} slice position`} aria-orientation="vertical" aria-valuetext={planeDescription} title={planeDescription} min={navigation?.min??0} max={navigation?.max??1} step="any" value={navigation?.value??0} disabled={!navigation||navigation.max-navigation.min<1e-6} onChange={event=>changeSlice(plane,Number(event.target.value))} onKeyDown={event=>keySlice(event,plane)}/>
-              <button aria-label={`Previous ${TITLES[plane]} slice`} title="Previous slice" disabled={!navigation||navigation.value<=navigation.min+1e-6} onClick={()=>navigation&&changeSlice(plane,navigation.value-navigation.step)}><ChevronDown size={15}/></button>
-            </div>
+            <SliceScrubber title={TITLES[plane]} description={planeDescription} navigation={navigation} onChange={value=>changeSlice(plane,value)} onKeyDown={event=>keySlice(event,plane)}/>
           </div>
         );
       })}

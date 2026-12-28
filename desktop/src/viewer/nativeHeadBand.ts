@@ -11,7 +11,13 @@ import {terminateThroughColumn} from './headCutTermination.ts';
 export type HeadSheet = 'skin' | 'skullOuter' | 'skullInner' | 'dura';
 export type Sheet = NonNullable<BandBase['pial']>;
 export type HeadSource = {exactBoneFaces?:boolean; sheets: Partial<Record<HeadSheet, Sheet>>; duraThicknessMm: number; baseline: readonly number[]};
+/** Packed in the same x,y,z order as the material grid. No backing label travels with it. */
+export interface BoneSamples {
+  values: Uint8Array; size: readonly [number,number,number]; origin: readonly number[];
+  n: number; spacingMm: number; outward: readonly number[];
+}
 export interface HeadCut {
+  boneSamples?: BoneSamples;
   kind: CutFaceKind;
   wall: Pick<BandSurface, 'positions' | 'normals' | 'wall' | 'owners'>;
   depth: Float32Array; total: Float32Array;
@@ -238,6 +244,9 @@ export class HeadField {
   readonly half: number;
   readonly uncut: Float32Array; readonly pia: Float32Array; readonly known: Uint8Array; readonly nodeOwner: Int32Array; readonly sampled: Uint8Array;
   readonly removed: Uint8Array;
+  /** Where both tables are drawn, the physical samples, apart from the smoothed distance: 0 outside, 1 removed bone, 2 retained bone, 3 a
+   * non-bone backing cell. */
+  readonly bone?: Uint8Array;
   /** Per column where the tissue begins and ends (voxels along the outward axis). */
   readonly roof: Float32Array; readonly floor?: Float32Array;
   readonly height: Float32Array;
@@ -263,6 +272,7 @@ export class HeadField {
     this.uncut = new Float32Array(count).fill(this.half); this.pia = new Float32Array(count).fill(-1);
     this.known = new Uint8Array(count).fill(1); this.nodeOwner = new Int32Array(count).fill(-1); this.sampled = new Uint8Array(count);
     this.removed = new Uint8Array(size[x]*size[y]); this.column_ = new Int32Array(nz);
+    if (this.both && gapRows) this.bone = new Uint8Array(count);
     this.stride = [size[1]*size[2], size[2], 1];
     this.roof = top.height.slice(); this.floor = bottom?.height.slice();
     this.height = new Float32Array(nz);
@@ -271,13 +281,13 @@ export class HeadField {
   /** Work the column at samples (i, j) out from the rows. */
   column(i: number, j: number, {masks, fronts, gaps}: HeadRows) {
     const {base, source, kind, labels, quantumMm, gapRows} = this.args, {shape, n, spacingMm} = base, [, sy, sz] = shape;
-    const {uncut, pia, nodeOwner, sampled, height, half, stride, low, top, bottom, column_: column} = this, [x,y,z] = this.axes, sign = this.sign;
+    const {uncut, pia, nodeOwner, sampled, bone, height, half, stride, low, top, bottom, column_: column} = this, [x,y,z] = this.axes, sign = this.sign;
     const ny = this.lattice.size[y], nz = this.lattice.size[z], cellStride = [sy*sz,sz,1], bitStride = [n*n,n,1];
     const a = low[x]+Math.floor(i/n), b = low[y]+Math.floor(j/n), ij = i*ny+j;
     if (a<0 || b<0 || a>=shape[x] || b>=shape[y]) return;
     const start = i*stride[x]+j*stride[y], offset = a*cellStride[x]+b*cellStride[y];
     const bit = (i%n)*bitStride[x]+(j%n)*bitStride[y];
-    for (let k=0;k<nz;k++) { const q = start+k*stride[z]; uncut[q] = half; pia[q] = -1; nodeOwner[q] = -1; sampled[q] = 0; }
+    for (let k=0;k<nz;k++) { const q = start+k*stride[z]; uncut[q] = half; pia[q] = -1; nodeOwner[q] = -1; sampled[q] = 0; if (bone) bone[q] = 0; }
     this.removed[ij] = 0; this.roof[ij] = top.height[ij];
     if (this.floor) this.floor[ij] = bottom!.height[ij];
     let first = -1, last = -1, maskLoss = false, retained = false;
@@ -285,6 +295,7 @@ export class HeadField {
       const c = low[z]+k/n, cell = offset+c*cellStride[z];
       if (c<0 || c>=shape[z]) continue;
       const physical=labels.has(base.labels[cell]);
+      if (!physical && bone && base.labels[cell]) for (let l=0;l<n;l++) bone[start+(k+l)*stride[z]] = 3;
       if (!physical && !gaps.has(cell)) continue;
       const mask = masks.get(cell), front = fronts.get(cell);
       for (let l=0;l<n;l++) {
@@ -292,6 +303,7 @@ export class HeadField {
         if(front)sampled[q]=1;
         if(physical)nodeOwner[q] = cell;
         const lost = mask && !(mask[s>>>5] & (1 << (s&31)));
+        if (bone && physical) bone[q] = lost ? 1 : 2;
         if (lost) this.carvedSamples++;
         else if (physical) retained = true;
         uncut[q] = front ? front[s]*quantumMm : lost ? -half : half;
@@ -369,6 +381,21 @@ export class HeadField {
     }
     const atRoof = Math.round((sign*roof+.5)*n-.5-this.lattice.g0[z]);
     if (atRoof>=0 && atRoof<nz && uncut[start+atRoof*stride[z]]<0) this.removed[ij] = 1;
+  }
+  /** The samples of the columns from cell `from` over `cells` (both across; none given: all). */
+  boneSamples(from?: readonly [number, number], cells?: readonly [number, number]): BoneSamples | undefined {
+    const {bone, lattice, axes: [x,y], low, args: {base: {n, spacingMm, outward}}} = this;
+    if (!bone) return;
+    const lo = [0,0,0], size = [...lattice.size] as [number,number,number];
+    if (from && cells) [x,y].forEach((axis,k) => {
+      lo[axis] = Math.max(0,(from[k]-low[axis])*n); size[axis] = Math.max(0,Math.min(lattice.size[axis],(from[k]+cells[k]-low[axis])*n)-lo[axis]);
+    });
+    const values = new Uint8Array(size[0]*size[1]*size[2]);
+    for (let i=0,q=0;i<size[0];i++) for (let j=0;j<size[1];j++,q+=size[2]) {
+      const at = (i+lo[0])*this.stride[0]+(j+lo[1])*this.stride[1]+lo[2];
+      values.set(bone.subarray(at,at+size[2]),q);
+    }
+    return {values, size, origin: lattice.g0.map((g,k) => g+lo[k]), n, spacingMm, outward};
   }
   /** Where the tissue of the column at samples (i, j) begins and ends, whatever has been cut there (null: it has none). */
   private ends(i: number, j: number): [number, number] | null {
@@ -465,11 +492,12 @@ export function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, 
   const {lattice, top, both: twin, pial, uncut, pia, known, nodeOwner, sampled, half, removed} = field, both = twin ? field.bottom : undefined;
   const nx = lattice.size[x], ny = lattice.size[y], count = uncut.length;
   for (let i=0;i<nx;i++) for (let j=0;j<ny;j++) field.column(i,j,held);
+  const boneSamples = field.boneSamples(), bone = boneSamples ? {boneSamples} : {};
   if (both && gapRows && fronts.size && [...held.masks].some(([cell,mask])=>cutEndsAtFace(base,labels,cell,mask,z,-sign,fronts))) {
     const {crown,...part}=retainedBone(base,held.masks,labels,z,sign,low[z],hi[z]+margin[z]+1,top,both,source.exactBoneFaces,{i:low[x]*n,j:low[y]*n,ny});
     const {depth,total}=field.depths(part.wall.positions,strata);
     for(const v of crown)depth[v]=0;
-    return {kind,opening:{axis:z,from:[low[x],low[y]],size:[nx,ny],n,removed},...part,depth,total};
+    return {kind,opening:{axis:z,from:[low[x],low[y]],size:[nx,ny],n,removed},...part,depth,total,...bone};
   }
   const shade = cache && fronts.size ? uncut : uncut.slice();
   // Legacy masks use the fraction estimate. Continuous cuts use their
@@ -514,7 +542,7 @@ export function cutLayer(base: BandBase, source: HeadSource, kind: CutFaceKind, 
   add(outer[kind],top.faces,0);
   if (both) add('skullInner',both.faces,top.faces.length);
   const opening = {axis:z, from:[low[x],low[y]], size:[nx,ny], n, removed};
-  return {kind, opening, wall:{positions,normals,wall,owners}, depth,total,
+  return {kind, opening, ...bone, wall:{positions,normals,wall,owners}, depth,total,
     facing:kind==='scalp'?{vertex:facingVertices(positions,normals,spacingMm)}:undefined, patches, rims:result.stats.pialLoops, welded:result.stats.weldedLoops,
     rimVertices:result.stats.rimVertices??0,rimFallbacks:result.stats.rimFallbacks??0};
 }

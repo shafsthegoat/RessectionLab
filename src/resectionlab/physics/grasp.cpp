@@ -398,6 +398,10 @@ std::string Grasp::close(World& world, int slot, double previous, bool bodiesOnl
         const double gap = whole ? std::max(radius, .5*norm((1.-t)*(br-ar)+t*(b-a))) : half;
         const Vec3 x = whole ? l-(root+t*run) : l-mid;
         const double d = dot(x, axis);
+        // A closing pair may retain what lies between its inner faces.
+        // A sample bearing on the outside of one jaw at reversal is not
+        // a candidate for carrying inwards across an empty gap.
+        if (whole && h.goal && h.goal->spec.finger_target() && std::fabs(d) > gap - radius) return false;
         return std::fabs(d) <= gap && norm(x-d*axis) <= radius;
     };
     Grip g;
@@ -1091,7 +1095,8 @@ bool Grasp::seat_jaws(World& world, int slot) {
     if (!whole_jaw() && !world.find<Soft>()->free_soft()) return false;
     const auto* o = control(world,slot);
     auto& h = world.hands().hand[slot];
-    if (!o || !h.inserted || (o->operation != "grasp" && o->operation != "apply")) return false;
+    const bool finger = h.goal && h.goal->spec.finger_target();
+    if (!o || !h.inserted || (o->operation != "grasp" && o->operation != "apply" && !finger)) return false;
     const auto* entry = scene_.instrument(h.instrument);
     if (o->operation == "apply" && (!entry || entry->effect != "grasp")) return false;
     const auto opening = h.aperture(world.tool_shape(slot));
@@ -1353,13 +1358,15 @@ void Grasp::prepare_contact(World& world, double dt) {
         // tissue rows see them.
         auto& g = grips_[slot];
         const double asked = asked_[slot] = h.aperture(world.tool_shape(slot));
-        const bool closes = whole_jaw() && !g.holding() && !reaching_[slot] && o && (o->operation == "grasp" || o->operation == "apply") &&
+        const bool finger = h.goal && h.goal->spec.finger_target();
+        const bool closes = whole_jaw() && !g.holding() && !reaching_[slot] && o && (o->operation == "grasp" || o->operation == "apply" || finger) &&
                             asked < previous_[slot] && faces_of(world.tool_shape(slot)).radius > 0.;
         if (!closes) opened_[slot] = 0., g.beside.resize(g.holding() ? g.beside.size() : 0);
         else if (!(opened_[slot] > 0.)) opened_[slot] = previous_[slot];
         const double next = previous_[slot]-dt*(closes || g.holding() ? closing_speed(h.instrument) : 0.);
-        closing_[slot] = closes && asked < next;
-        if (closing_[slot]) set_aperture(h, next);
+        closing_[slot] = closes && (asked < next || (finger &&
+            number(h.goal->spec.parameters, "jawOpeningMm", asked) < asked));
+        if (closing_[slot] && asked < next) set_aperture(h, next);
         if (pinches(g) && g.instrument == h.instrument && asked <= g.thickness) {
             if (asked < g.thickness) g.asked = asked;
             press(world, slot, g, stacked(world, slot, g) ? std::max(g.asked, g.thickness-dt*closing_speed(g.instrument)) : g.asked);
@@ -1919,7 +1926,7 @@ void Grasp::after_hands(World& world, double dt) {
                 continue;
             }
             if (grasp && !reason.empty()) {
-                if (opened_[slot] > 0.) set_aperture(h, opened_[slot]);
+                if (opened_[slot] > 0. && !h.goal->spec.finger_target()) set_aperture(h, opened_[slot]);
                 const auto& spec = h.goal->spec;
                 if (reason == "NO_MATERIAL_BETWEEN_JAWS" && spec.stroke() && o->reasonCode.empty() &&
                     norm(spec.pose.position-h.position) > STEER_POSITION_EPS_MM && o->movedMm > 0.) continue;
