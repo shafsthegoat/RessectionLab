@@ -260,6 +260,16 @@ under failure revision 8, which scalp law 2 declares (each wall of a corner of t
 cost (over 25 ms a tick), two hooks and a dural flap are NOT QUALIFIED.
 [Native checks](../../tests/test_physics_grasp.py): `-k "stay or strip or bite or arm_gives or line_peels or tissue_is_found or tool_nearby"`.
 
+Set `RESECTIONLAB_NATIVE_FAILURE=9` on a new world to keep revision 8's supporting faces under the unloaded
+elastic scalp after a tool leaves. The state records `failureRevision`. A point sliding between two adjacent samples
+on a flat bed can otherwise alternate between two radial contact normals after a cut. A common face removes
+that switch. A rigid corner can carry distinct reactions on different axes. The rule excludes a region with a
+moving partner or mobile fragments. It retains the original rest criteria and makes no guarantee at a curved
+edge. The default is unchanged. [Native checks](../../tests/test_physics_gravity.py) run with
+`-k "unheld_scalp or held_corner"`. To compare the declared laws on a copy of a recording, run
+[`native_tick_trace.py`](../../scripts/native_tick_trace.py) with `--replay --law-override atomic-8` and
+`--replay --law-override atomic-9`. Each override keeps a separate expectation. Revision 9 is experimental.
+
 `RESECTIONLAB_NATIVE_SCALP_LAW=2` gives the scalp the initial modulus of measured human scalp, 4.4 MPa, in place of
 22.5 MPa, the steep end of the same tension curve. A flap is bent, not stretched, so it works at the soft start of that
 curve. Scenes without either option keep their bytes.

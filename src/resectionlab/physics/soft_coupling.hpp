@@ -484,8 +484,11 @@
         };
         // Every piece reads the entering state only. The tasks' rows are joined in piece order.
         using Found = std::pair<std::vector<ContactRow>, std::vector<std::pair<std::int64_t, Region::Face>>>;
+        // Revision 9 keeps both supporting walls of the scalp bed after the last tool or hold leaves.
+        // Returning to a single radial contact here can alternate the supporting face every tick.
+        const bool scalpBed = params.failureRevision >= 9 && R.in->name == "scalp";
         const bool supportCorners = params.failureRevision >= 8 && !moving.partner && R.mobile.empty() &&
-                                    R.ratios.empty() && !R.in->ogden() && (held_layer(R) || !R.contacts.empty());
+                                    R.ratios.empty() && !R.in->ogden() && (scalpBed || held_layer(R) || !R.contacts.empty());
         const bool fast = !directAnatomy && !fullAnatomySearch && !anatomyRings && !moving.partner;
         const auto rows_of = [&](const Piece& piece, Found& out, std::vector<ContactRow>* extra, Neighbours* cache) {
             if (R.free_piece(piece)) return;

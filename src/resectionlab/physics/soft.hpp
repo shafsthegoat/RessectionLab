@@ -76,7 +76,10 @@
 // Failure 3 cleared the same held reaction. No rejected trial force is used.
 // A divergence stop of the first attempt was tried and dropped: in B1 attempts above relative residual 1e6 still
 // converge with no retry, and under revision 3 such a stop cannot be exact (the retry is decided on the final iterate).
-// A new world takes the scene's soft ``failureRevision`` (1 to 8; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
+// Failure 9 extends revision 8's scalp bed to the unloaded elastic scalp. A tangent to the closest sample
+// can turn back and forth across a seam between two samples of the same plane, even without a change of cover.
+// Use the box face on that plane and retain support on the other axes of a rigid corner.
+// A new world takes the scene's soft ``failureRevision`` (1 to 9; absent: 7) or RESECTIONLAB_NATIVE_FAILURE on creation.
 //
 // FREE SOFT 2 (Soft archive 16). RESECTIONLAB_NATIVE_FREE_SOFT=2 on a new linear solver-1/contact-1 world.
 // A resolved free component stays in this region with the same elements and Prony state. Its (gid,anchor)

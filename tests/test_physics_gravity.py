@@ -2174,7 +2174,7 @@ def test_held_corner_has_two_reactions_sleeps_reopens_and_wakes():
     def displacement():
         return w.soft.displacement_at('layer', tip[None])[0]
 
-    for revision in (7, 8):
+    for revision in (7, 8, 9):
         w, tip = _held_corner(revision)
         for _ in range(16):
             w.tick()
@@ -2192,7 +2192,7 @@ def test_held_corner_has_two_reactions_sleeps_reopens_and_wakes():
         end = w.digest()
         w.restore(saved)
         w.tick()
-        assert w.digest() == end and w.soft.parameters['failureRevision'] == 8
+        assert w.digest() == end and w.soft.parameters['failureRevision'] == revision
         assert w.soft.report('layer')['rounds'] == 0
         w.soft.set_contacts('layer', tip[None], np.array([[0., 0., -1.]]), [-.1], [1.])
         w.tick()
@@ -2209,3 +2209,56 @@ def test_held_corner_does_not_invent_a_missing_wall():
         w.tick()
     x, y, _ = w.soft.displacement_at('layer', tip[None])[0]
     assert -.05 < x < 0. and y < -.1
+
+
+@pytest.mark.parametrize('axis, sign', [(0, 1), (1, -1)])
+@pytest.mark.parametrize('bed', [True, False])
+def test_unheld_scalp_across_adjacent_bed_samples(axis, sign, bed, monkeypatch):
+    """Slide a 2 × 2 × 1 mm block across two adjoining 0.25 mm samples and let gravity act alone."""
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_FAILURE', raising=False)
+    labels = np.zeros((8, 8, 8), np.uint16)
+    labels[3:5, 3:5, 4] = 1
+    if bed:
+        labels[:, :, 3] = 2
+    table = [dict(id=1, material='soft_tissue', densityKgPerM3=RHO), dict(id=2, material='bone')]
+    regions = [dict(name='scalp', labels=[1], youngPa=[4.4e6], poissonRatio=.45, cellsPerElement=1)]
+    centre, half = [3.5, 3.5, 4.], [1.5] * 3
+    for revision in (8, 9):
+        soft = dict(regions=regions, failureRevision=revision)
+        world = native.World(native.Scene(labels, np.eye(4), table, [], MATERIAL, soft, [0., 0., -G]))
+        world.soft.declare('scalp', centre, half)
+        for slide in (0., .115, .125, .135, .125, .125):
+            d = np.array([0., 0., -.01])
+            d[axis] = sign * slide
+            world.soft.set_dirichlet('scalp', 1, centre, half, d)
+            world.tick()
+            r = world.soft.report('scalp')
+            assert r['converged'] and not r['fallback']
+            if not bed:
+                assert r['anatomyForceN'] == 0.
+            elif revision == 9 or slide == 0.:
+                assert r['anatomyActive'] == 16
+                assert r['anatomyPenetrationMm'] == pytest.approx(.01)
+                assert r['anatomyForceN'] == pytest.approx(16 * .01 * 25 * .25 * 4.4)
+            elif slide > .115:
+                assert r['anatomyForceN'] == 0.  # Old radial tangents lose the entire bed reaction.
+        if revision == 8 or not bed:
+            continue
+        world.soft.remove('scalp', 1)
+        for _ in range(16):
+            world.tick()
+            r = world.soft.report('scalp')
+            assert r['converged'] and not r['fallback']
+        assert r['rounds'] == 0 and r['anatomyActive'] == 16
+        assert r['anatomyForceN'] == pytest.approx(4e-9 * RHO * G, rel=.01)
+        saved = world.snapshot()
+        world.tick()
+        end = world.snapshot()
+        world.soft.set_parameters({'failureRevision': 8})
+        world.restore(saved)
+        assert world.soft.parameters['failureRevision'] == 9
+        world.tick()
+        assert world.snapshot() == end
+        world.soft.set_contacts('scalp', np.array([centre]), np.array([[0., 0., -1.]]), [-.02], [1.])
+        world.tick()
+        assert world.soft.report('scalp')['rounds'] > 0
