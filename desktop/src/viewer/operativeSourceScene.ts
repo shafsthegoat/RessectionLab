@@ -4172,6 +4172,9 @@ export class OperativeSourceScene {
     this.syncLumenBatches();
   }
 
+  /** The brain's own surface is drawn here, so no parenchymal label needs a surface to be seen. */
+  get drawsBrain(){return !!this.pialMesh;}
+
   get sharedPia(){return this.pialMesh?.userData.sharedPialBoundary===true;}
 
   private shown({layer, layers}: Piece) { return layers?.length ? layers.some(this.visibility) : this.visibility(layer); }
@@ -4185,7 +4188,8 @@ export class OperativeSourceScene {
       for (const f of display.flaps) state.set(f.piece.mesh, display.displaced);
       display.lines.visible = !!this.visibility(display.intact[0]?.layer ?? '');
     }
-    for (const piece of this.pieces) piece.mesh.visible = (state.get(piece.mesh) ?? true) && this.shown(piece);
+    for (const piece of this.pieces) piece.mesh.visible = (state.get(piece.mesh) ?? true) && this.shown(piece) &&
+      !(piece.mesh.userData.underPia && this.pialMesh && unassisted());   // the lesion's own sheet: the assisted display's, also beside a cut
     this.lumenBatches?.invalidate();
     // In the ordinary opaque microscope the outer surface of the generated tumour is drawn only beside
     // removed tissue (behind a cut): elsewhere its coarse mesh pokes through the pia as pale rings.

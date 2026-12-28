@@ -237,7 +237,20 @@ equal colour whatever the label. The colours at the dark, grey and bright ends a
 On a contrast T1 scan a dark place may be tumour, cortex, oedema or fluid, and the colour does not say which.
 The slice shader returns the scan before any overlay is composed (`uSourceOnly`). Run
 `node_modules/.bin/electron tests/unassisted-pixels.cjs [OUTPUT under testcases/]` from `desktop/` for the
-hidden GPU comparison of both displays.
+hidden GPU comparison of both displays. It draws its own slice pane and wall patches with the production shaders,
+so it proves the colour rule only: it opens no field and cannot see which surfaces the window draws.
+
+**No surface of the lesion.** Where the prepared surfaces include the pia, the unassisted display draws neither
+the lesion's own sheet nor, in a start without one, the label surface the viewer would draw in its place. Drawn in
+the brain's colour it still showed through the pia where the label reaches it, and so told where the label is. The
+pia and the cut walls carry every parenchymal cell. Without a prepared pia the label surfaces would be the brain
+itself, and the lesion would show whether drawn or left out: the field is then covered, the window says why, and
+it reports its display as `withheld`, for which an operator session gives no picture. The picture itself is the test:
+[`scripts/unassisted_label_check.py`](../../../../scripts/unassisted_label_check.py) opens one start with its own
+lesion mask, again to leave out what changes by itself, with no lesion and with a moved one, and requires equal
+fields pixel for pixel, except for the corner readout with the running clock. The engine keeps the true labels, so nothing but the drawing can differ. Run it for the intact field, the opened dura and
+a cut face, through the machine lock. It does not cover what a start's builder did with the label: a pia raised
+over labelled lesion is the same in every run.
 
 **Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) keeps the tissue colours from
 the local label weights. Under a coaxial lamp a round bore and a ball have much the same diffuse

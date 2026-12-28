@@ -154,3 +154,16 @@ test('the operative clock advances while anatomy stays committed and ignores a d
   assert.match(read('previous'),/>29:16</);
   assert.equal(view.episodeDisplay.elapsedSeconds,1756);
 });
+
+test('a labelled lesion without a prepared brain surface: the unassisted field is withheld, and the record does not call it unassisted',()=>{
+  const brain={kind:'soft_tissue',displayKind:'grayMatter'},lesion={kind:'tumor',displayKind:'tumor'};
+  assert.equal(mode.unassistedWithheld([brain,lesion],false),true);
+  assert.equal(mode.unassistedWithheld([brain,lesion],true),false,'with the pia the lesion layer is simply not drawn');
+  assert.equal(mode.unassistedWithheld([brain],false),false,'nothing to give away');
+  const now=()=>globalThis.__rlFieldDisplay.display;
+  mode.chooseFieldDisplay('unassisted');mode.showSandboxField(true);assert.equal(now(),'unassisted');
+  mode.withholdUnassisted(true);assert.equal(now(),'withheld');assert.equal(mode.unassisted(),true,'no label comes back while it is withheld');
+  mode.chooseFieldDisplay('assisted');assert.equal(now(),'assisted');
+  mode.chooseFieldDisplay('unassisted');mode.withholdUnassisted(false);assert.equal(now(),'unassisted');
+  mode.showSandboxField(false);
+});

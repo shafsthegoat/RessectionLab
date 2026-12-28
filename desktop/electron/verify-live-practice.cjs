@@ -147,6 +147,16 @@ const operatorDir = option('--operator');
 const handStream = option('--hand-stream'), handTrial = option('--hand-trial');
 // --field-display unassisted|assisted: whether the Sandbox shows the reconstruction's tissue labels (desktop/src/field-display.ts). A live operator
 // works unassisted unless told otherwise; the scripted drivers look for label colours and the Layers control, so they keep the assisted display.
+// --lesion-mask emptied|shifted: the window gets another lesion mask than the engine works with (tests/lesion-relabel), so a difference against the
+// same run without it was drawn from the label. For `scripts/unassisted_label_check.py`.
+const lesionMask = option('--lesion-mask');
+if (lesionMask !== undefined) {
+  if (!['emptied', 'shifted'].includes(lesionMask)) throw Error('--lesion-mask emptied|shifted');
+  const engine = require('./python.cjs');
+  engine.sourcePath = [path.resolve(__dirname, '../tests/lesion-relabel'), engine.sourcePath].join(path.delimiter);
+  process.env.RESECTIONLAB_TEST_LESION_MASK = lesionMask;
+  process.env.RESECTIONLAB_TEST_LESION_MASK_RECEIPT = path.join(output, 'lesion-mask.json');
+}
 const fieldDisplay = option('--field-display') ?? (operatorDir ? 'unassisted' : 'assisted');
 if (!['unassisted', 'assisted'].includes(fieldDisplay)) throw Error('--field-display unassisted|assisted');
 const sessionSteps = option('--steps') === undefined ? null : option('--steps').split(',').map(x => x.trim()).filter(Boolean);
@@ -571,7 +581,9 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
     const chooseFieldDisplay = async () => {
       await until(`!!document.querySelector('input[name="field-display"]')`);
       await js(`(()=>{const r=document.querySelector('input[name="field-display"][value="${fieldDisplay}"]');if(!r.checked)r.click();})()`);
-      await until(`document.querySelector('.rl-viewer')?.dataset.fieldDisplay==='${fieldDisplay}'`);
+      await until(`['${fieldDisplay}','withheld'].includes(document.querySelector('.rl-viewer')?.dataset.fieldDisplay)`);
+      // The window covers an unassisted field it cannot give (field-display.ts). A take is not begun on it.
+      if (operatorDir && await js(`document.querySelector('.rl-viewer').dataset.fieldDisplay==='withheld'`)) throw Error('This start has no prepared brain surface, so there is no unassisted field to operate on');
       await readFieldDisplay();
     };
     const byName = name => `[...document.querySelectorAll('button,summary,input,select')].find(e=>
@@ -1895,8 +1907,11 @@ app.once('browser-window-created', (_, win) => {   // the app's own; the recorde
           const fieldImage = await wc.capturePage({x: Math.ceil(pane.x), y: Math.ceil(pane.y), width: Math.floor(pane.width), height: Math.floor(pane.height)}, {stayHidden: true, stayAwake: true});
           fs.mkdirSync(path.join(output, 'stills'), {recursive: true});
           const app = `stills/${name}-app-${suffix}.png`, field = `stills/${name}-field-${suffix}.png`;
-          fs.writeFileSync(path.join(output, app), appImage.toPNG()); fs.writeFileSync(path.join(output, field), fieldImage.toPNG());
-          return {name, app, field, controls: await js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
+          const fieldPng = fieldImage.toPNG(); fs.writeFileSync(path.join(output, app), appImage.toPNG()); fs.writeFileSync(path.join(output, field), fieldPng);
+          // Where the readout with the running clock stands, in pixels of the field image: a comparison of two runs leaves it out.
+          const scale = fieldPng.readUInt32BE(16) / Math.floor(pane.width);   // the picture's own width: a hidden window reports a pixel ratio of 1 and is captured at 2
+          const readout = await js(`(()=>{const r=document.querySelector('.practice-hud > summary')?.getBoundingClientRect();return r?[r.left,r.top,r.right,r.bottom]:null})()`);
+          return {name, app, field, readout: readout?.map((v, i) => Math.round((v - Math.ceil(i % 2 ? pane.y : pane.x)) * scale)) ?? null, controls: await js(`(()=>{const s=document.querySelector('[aria-label="Sandbox controls"]');return s?{run:s.dataset.sandboxRun,mode:s.dataset.sandboxMode,
             text:s.querySelector('.sandbox-status')?.textContent}:null})()`), removal: await js('window.__episodeHarness.lastDrawnFrame?.removal??null')};
         };
         const hand = async slot => {
