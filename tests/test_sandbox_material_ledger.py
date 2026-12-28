@@ -198,6 +198,82 @@ def test_tally_keeps_both_labels_and_checks_archive_schema(scene):
         families(archive[:-7])
 
 
+@pytest.mark.parametrize("floor, expected", [
+    ("skin", [EXTRACTED, EXTRACTED]),
+    ("bone", [LOOSE, LOOSE]),
+    ("wound", [LOOSE, LOOSE]),
+    ("straddling", [UNRESOLVED, LOOSE]),
+    ("enclosed", [LOOSE, LOOSE]),
+    ("missing skin", [LOOSE, LOOSE]),
+    ("missing bone", [LOOSE, LOOSE]),
+    ("supplied mask", [LOOSE, LOOSE]),
+])
+def test_inside_rule_requires_exterior_air_over_retained_skin_and_bone(floor, expected):
+    from sandbox_material_ledger import Body
+
+    # The original four-cell closing fills the narrow open slot. The two
+    # sample centres sit above its floor in air, except the straddling one.
+    labels = np.zeros((17, 17, 17), np.uint8)
+    labels[:, :, :8] = 4
+    labels[:, :, 8:11] = 3
+    labels[7:10, 7:10, 8:11] = 0
+    if floor != "bone":
+        labels[7:10, 7:10, 7] = 7 if floor == "wound" else 3
+    if floor == "enclosed":
+        labels[7:10, 7:10, 10] = 3
+    if floor == "straddling":
+        labels[8, 8, 8] = 7
+    affine = np.array([[0., -1., 0., 10.], [1., 0., 0., -5.], [0., 0., .9, 3.], [0., 0., 0., 1.]])
+    row = 7 if floor == "straddling" else 8
+    points = np.array([[row+.125, 8.125, 7.625], [row+.625, 8.125, 7.625]])
+    body = Body(None, None, points @ affine[:3, :3].T)
+    state = {"position": affine[:3, 3], "quaternion": [0., 0., 0., 1.], "asleep": True}
+
+    class Grid:
+        def mask(self, cells):
+            bits = np.full(len(cells), 2**64-1, np.uint64)
+            if floor == "missing skin":
+                bits[labels.ravel()[cells] == 3] = 0
+            return bits
+
+        def owner(self, c):
+            return int(floor == "missing bone" and labels.flat[c] == 4)
+
+    old = Geometry(labels, affine, [4])
+    assert body.classify(state, old, Grid(), False)[0].tolist() == [LOOSE, LOOSE]
+    supplied = old.head if floor == "supplied mask" else None
+    new = Geometry(labels, affine, [4], supplied, inside_rule=2, skin_labels=[3])
+    for recount in (False, True):
+        assert body.classify(state, new, Grid(), False, recount)[0].tolist() == expected
+    assert body.classify(state, new, Grid(), True)[0].tolist() == [TRANSIT, TRANSIT]
+    moving = body.classify(dict(state, asleep=False), new, Grid(), False)[0]
+    assert EXTRACTED not in moving
+
+
+@pytest.mark.parametrize("side", [7.125, 7.375])
+def test_skin_beside_a_wound_is_not_skin_over_bone(side):
+    from sandbox_material_ledger import Body
+
+    labels = np.zeros((17, 17, 17), np.uint8)
+    labels[:, :, :7] = 4
+    labels[:, :, 7:11] = 3
+    labels[7:10, 7:10, 7] = 7
+    labels[7:10, 7:10, 8:11] = 0
+
+    class Grid:
+        def mask(self, cells):
+            return np.full(len(cells), 2**64-1, np.uint64)
+
+        def owner(self, cell):
+            return 0
+
+    # The side wall is skin. The vertical path to bone crosses the wound.
+    body = Body(None, None, np.array([[side, 8.125, 8.375]]))
+    g = Geometry(labels, np.eye(4), [4], inside_rule=2, skin_labels=[3])
+    state = {"position": [0., 0., 0.], "quaternion": [0., 0., 0., 1.], "asleep": True}
+    assert body.classify(state, g, Grid(), False)[0].tolist() == [LOOSE]
+
+
 def test_plan_files_declare_ras_geometry(tmp_path):
     import nibabel as nib
 

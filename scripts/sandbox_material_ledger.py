@@ -176,17 +176,22 @@ def totals(labels, amounts, size):
 
 
 class Geometry:
-    def __init__(self, labels, affine, bone_labels, head=None):
+    def __init__(self, labels, affine, bone_labels, head=None, *, inside_rule=1, skin_labels=()):
         self.labels = labels
         self.affine = affine
         self.inverse = np.linalg.inv(affine)
         self.bone = np.isin(labels, bone_labels)
+        self.skin = frozenset(skin_labels)
+        self.filled_air = None
         if head is None:
             occupied = labels != 0
             # Preserve the supplied cells and close only small gaps in the prepared
             # outer envelope. Padding keeps border anatomy in the closed mask.
             closed = ndimage.binary_closing(np.pad(occupied, 4), iterations=4)[4:-4, 4:-4, 4:-4]
             head = Volume(ndimage.binary_fill_holes(occupied | closed), affine)
+            if inside_rule == 2 and self.skin:
+                exterior = ~ndimage.binary_fill_holes(occupied)
+                self.filled_air = Volume(head.mask & exterior, affine)
         self.head = head
 
     def index(self, points):
@@ -210,6 +215,91 @@ class Geometry:
             fixed = (grid.mask(unique) != 0) & np.array([grid.owner(int(c)) == 0 for c in unique])
             out[out] = fixed[inverse]
         return out
+
+    def _skin_first(self, start, end, masks):
+        """Visit each crossed retained subcell in order, using the full inverse affine."""
+        a, b = ((np.array([start, end]) @ self.inverse[:3, :3].T + self.inverse[:3, 3]) + .5) * 4
+        cuts = [0., 1.]
+        for x, y in zip(a, b):
+            if abs(x-y) < 1.e-12:
+                if abs(x-round(x)) < 1.e-10:  # ambiguous path along a subcell face
+                    return False
+                continue
+            planes = np.arange(np.floor(min(x, y))+1, np.ceil(max(x, y)))
+            cuts.extend((planes-x)/(y-x))
+        cuts = np.sort(cuts)
+        mid = ((cuts[1:]+cuts[:-1])*.5)[np.diff(cuts) > 1.e-11]
+        ijk = np.floor(a + mid[:, None]*(b-a)).astype(np.int64)
+        cells = np.ravel_multi_index((ijk//4).T, self.labels.shape)
+        subs = np.ravel_multi_index((ijk % 4).T, (4, 4, 4))
+        for cell, sub in zip(cells, subs):
+            if masks.get(cell, 0) & (1 << int(sub)):
+                return self.labels.flat[cell] in self.skin
+        return False
+
+    def _above_skin(self, points, grid):
+        """Only stationary material can establish the skin and underlying vault.
+
+        A missing witness leaves the original score intact. Bound the search
+        in RAS mm, then include every cell that can contain a candidate.
+        """
+        from scipy.spatial import cKDTree
+
+        reach = 16.
+        ijk = points @ self.inverse[:3, :3].T + self.inverse[:3, 3]
+        margin = reach*np.linalg.norm(self.inverse[:3, :3], axis=1) + .5
+        lo = np.maximum(0, np.floor(ijk.min(0)-margin).astype(int))
+        hi = np.minimum(self.labels.shape, np.ceil(ijk.max(0)+margin).astype(int)+1)
+        local = self.labels[tuple(map(slice, lo, hi))]
+        cells = np.ravel_multi_index((np.argwhere(local)+lo).T, self.labels.shape)
+        bits = grid.mask(cells)
+        fixed = np.fromiter((grid.owner(int(c)) == 0 for c in cells), bool, len(cells))
+        keep = fixed & (bits != 0)
+        cells, bits = cells[keep], bits[keep]
+        masks = dict(zip(cells, map(int, bits)))
+        is_bone = self.bone.ravel()[cells]
+        if not is_bone.any() or not np.isin(self.labels.ravel()[cells], list(self.skin)).any():
+            return np.zeros(len(points), bool)
+
+        # A retained sample is at most one cell radius from its centre.
+        # Expand subcells only where they can beat the nearest occupied
+        # cell, separately for bone and for all stationary material.
+        cell_centres = self.ras(cells)
+        diameter = np.linalg.norm(self.affine[:3, :3], axis=0).sum()
+        expand = np.zeros(len(cells), bool)
+        for indices in (np.arange(len(cells)), np.flatnonzero(is_bone)):
+            tree = cKDTree(cell_centres[indices])
+            dist, _ = tree.query(points)
+            for point, limit in zip(points, dist):
+                expand[indices[tree.query_ball_point(point, limit+diameter)]] = True
+        row, sub = np.nonzero(bits[expand, None] & BITS)
+        source = cells[expand][row]
+        centres = self.ras(source, sub)
+        labels = self.labels.ravel()[source]
+        vault = centres[self.bone.ravel()[source]]
+        tissue, bone = cKDTree(centres), cKDTree(vault)
+        d, _ = tissue.query(points)
+        b, _ = bone.query(points)
+        # Require agreement at tied distances, independent of tree order.
+        return np.array([
+            db < reach and
+            all(labels[i] in self.skin for i in tissue.query_ball_point(p, dt+1.e-9)) and
+            all(self._skin_first(p, vault[i], masks) for i in bone.query_ball_point(p, db+1.e-9))
+            for p, dt, db in zip(points, d, b)
+        ], dtype=bool)
+
+    def rigid_inside(self, points, grid, bone):
+        inside = self.head.contains(points) | bone
+        if self.filled_air is not None:
+            candidates = np.flatnonzero(inside & ~bone & self.filled_air.contains(points))
+            if len(candidates):
+                # Process spatial neighbours together even for a large fragment.
+                blocks = np.floor(points[candidates]/8)
+                _, group = np.unique(blocks, axis=0, return_inverse=True)
+                for key in np.unique(group):
+                    rows = candidates[group.ravel() == key]
+                    inside[rows] = ~self._above_skin(points[rows], grid)
+        return inside
 
 
 class Volume:
@@ -274,7 +364,7 @@ class Body:
             points = Rotation.from_quat(state["quaternion"]).apply(self.points)
         points += state["position"]
         bone = geometry.overlap(points, grid)
-        inside = geometry.head.contains(points) | bone
+        inside = geometry.rigid_inside(points, grid, bone)
         if held:
             place = np.full(len(points), TRANSIT, dtype=np.uint8)
         elif state["asleep"] and not inside.any():
@@ -846,8 +936,10 @@ def run(args):
     for entry in table:
         if entry["id"] < len(density):
             density[entry["id"]] = entry.get("densityKgPerM3") or 0
+    skin = sorted(e["id"] for e in table if str(e.get("name", "")).casefold() == "scalp skin"
+                  and e["material"] == "soft_tissue")
     geometry = Geometry(labels, affine, [e["id"] for e in table if e["material"] == "bone"],
-                        Volume.load(args.head) if args.head else None)
+                        Volume.load(args.head) if args.head else None, inside_rule=args.inside_rule, skin_labels=skin)
     regions = {name: Volume.load(path) if path else None for name, path in
                (("target", args.target), ("predeclared-residual", args.residual))}
     ledger = Ledger(world, geometry, density, regions)
@@ -869,6 +961,8 @@ def run(args):
             "RESECTIONLAB_NATIVE_GRIP", "RESECTIONLAB_NATIVE_SEPARATION", "RESECTIONLAB_NATIVE_SUPPORT",
             "RESECTIONLAB_REFERENCE_PATHS", "RESECTIONLAB_PHYSICS_STALE_SOURCES")},
         "workers": args.workers, "rateHz": rate, "affine": affine, "sampleMm3": volume,
+        "insideRuleRevision": args.inside_rule,
+        "exteriorSkinLabels": skin if geometry.filled_air is not None else [],
         "headRule": str(args.head) if args.head else "Frozen scene label envelope, six-neighbour closing by four grid cells and filling enclosed voids.",
         "geometries": {name: {"file": str(path), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} if path else None
                        for name, path in (("target", args.target), ("predeclared-residual", args.residual), ("head", args.head))},
@@ -990,6 +1084,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--phase", action="append", default=[], metavar="NAME=TICK")
     parser.add_argument("--every-tick", action="store_true")
+    parser.add_argument("--inside-rule", type=int, choices=(1, 2), default=1,
+                        help="1: frozen envelope (default). 2: also test exterior air over retained scalp skin.")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--lesion-label", action="append", type=int)
     for name in ("head", "target", "residual"):
