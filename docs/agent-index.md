@@ -77,6 +77,7 @@ it through. Dated run and audit records describe the revision and inputs they ex
 - [Rehearsal performance](rehearsal-performance.md), [surgeon rehearsal](surgeon-rehearsal.md), [operative demonstration](operative-demonstration.md)
 - Sandbox (December 13): [open a prepared patient and operate](desktop-workflow.md#sandbox-open-a-prepared-patient-and-operate), [gates and limits](current-status/01-sandbox.md#sandbox), [pause, resume and reset](episode-stream-contract.md#pause-resume-and-reset)
 - Sandbox evidence: [post-take material ledger and residual maps](desktop-workflow.md#score-material-after-a-native-take)
+- Sandbox scores: [simulator measures of a recorded take](desktop-workflow.md#score-a-take-with-simulator-measures), `scripts/sandbox_take_scores.py`
 - [Two independent hand streams in Operate](episode-stream-contract.md#hand-samples-in-operate) and [page tests](../desktop/tests/sandbox-device.test.mjs)
 - [Timed two-hand trials and per-sample measurements](episode-stream-contract.md#hidden-hand-trials)
 - Persistent episode in the app (December 12): [stream completed and desktop controls](rehearsal-performance/06-scenario-mode-of-the-hidden-harness.md#the-episode-stream-completed-and-the-episode-in-the-desktop-controls-december-12), [episode stream contract](episode-stream-contract.md)
