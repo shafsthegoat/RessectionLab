@@ -57,6 +57,10 @@ cancel                  let go of everything held by hand now, also while a comm
 end                     finish the take.
 history [N]             your last N commands and results (default 20).
 
+A tool parked with G (the card: "Holding tissue") holds without a hand: the brain retractor, and a scalp hook or a stay suture where the tray has one. Withdraw takes it off what it holds
+and brings it out, and moving that hand takes it off too: what it held falls back. To leave it holding, choose another tool from the tray for that hand. Forceps are not parked: they hold
+only in the hand, and the tray refuses a change until G has let go. A clip that was applied stays by itself.
+
 Keys: left right up down (tip across the picture), W S (in, out), Q E (roll), shift + arrows (tilt), space or enter (apply), tab (other hand),
 G (take or release a hold; a suction holds only while G is down), X (extract), F (bring to the pointer), L (let go of the tool), I (inspect the cut), M (Operate / Navigate), P (pivot), [ ] (tray), alt (steer free of the marked line), escape (stop both hands).
 Any command may carry "why":{"cue":"...","decision":"...","expect":"...","abort":"..."}: your own words, kept in the record.
