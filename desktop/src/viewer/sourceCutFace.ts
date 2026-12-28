@@ -93,8 +93,21 @@ export function cutFaceFinish(material: THREE.MeshStandardMaterial, kind: CutFac
     const condition = preserveSurface ? 'if (vCutDepth > 0.0)' : '';
     shader.fragmentShader = 'varying float vCutDepth;varying float vCutTotal;varying vec3 vCutRest;' + uniforms + '\n' + FINISH + '\n' +
       shader.fragmentShader.replace('#include <color_fragment>', '#include <color_fragment>\n' + condition + '{' + body + '}');
+    if (kind === 'bone') {
+      // A little diffuse fill from the microscope side of the cavity.
+      // Use the normal of the lit face in view space, not a screen-space
+      // gradient. Light falls off from the outer to the inner table.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+        {
+          float depthRatio = clamp(vCutDepth/max(vCutTotal,.01),0.,1.);
+          float wallLight = .5+.5*dot(normal,normalize(vec3(-.55,.76,.36)));
+          float fill = mix(.36,.075,depthRatio)*(.42+.58*wallLight);
+          outgoingLight = outgoingLight*mix(1.,.68,depthRatio)+diffuseColor.rgb*fill;
+        }
+        #include <opaque_fragment>`);
+    }
   };
-  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '');
+  material.customProgramCacheKey = () => key + '/cut-face-v' + (kind === 'scalp' ? 3 : 2) + '-' + kind + (preserveSurface ? '/incision' : '') + (kind === 'bone' ? '/wall-light' : '');
   material.needsUpdate = true;
 }
 
@@ -196,20 +209,17 @@ export class NativeHeatFinish {
           vec3 uvw = (vHeatRest-uHeatOrigin+.5)/vec3(textureSize(uHeat,0));
           float tone = texture(uHeat,uvw).${bone ? 'g' : 'r'};
           ${bone ? `
-          // The table can lie just outside its labelled cells. Sample the retained side
-          // without choosing a voxel by nearest owner or assuming a winding.
-          vec3 face = cross(dFdx(vHeatRest),dFdy(vHeatRest));
-          vec3 stepUv = .65*face/max(length(face),1.e-10)/vec3(textureSize(uHeat,0));
-          tone = max(tone,.9*max(texture(uHeat,uvw+stepUv).g,texture(uHeat,uvw-stepUv).g));
-          vec3 brown = outgoingLight*vec3(.45,.22,.105);
-          outgoingLight = mix(outgoingLight, brown, smoothstep(0.,.5,tone));
-          outgoingLight = mix(outgoingLight, brown*vec3(.08,.14,.22), smoothstep(.5,1.,tone));` : `
+          // The trilinear sample already spans the neighbouring cells.
+          // Keep the rim tied to the local dose, without a second dilation
+          // along each triangle normal. Preserve the texture and illumination.
+          float stain = tone*tone;
+          outgoingLight *= mix(vec3(1.),vec3(.69,.56,.46),stain);` : `
           float grey = dot(outgoingLight,vec3(.2126,.7152,.0722));
           outgoingLight = mix(outgoingLight,vec3(grey),.65*tone)*(1.-.76*tone);`}
         }
         #include <opaque_fragment>`);
     };
-    material.customProgramCacheKey = () => key+'/native-heat/'+coordinate+'/'+bone;
+    material.customProgramCacheKey = () => key+'/native-heat-local/'+coordinate+'/'+bone;
     material.needsUpdate = true;
   }
 }
