@@ -171,6 +171,13 @@ def _instrument_input(engine, name, tool):
         entry.update(CLOSURE_DEVICES.get(tool['effect'], {}))
         if tool['effect'] in ('dissect', 'elevate'):
             entry['bluntSeparation'] = 1.
+            plane = os.environ.get('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1')
+            if plane not in ('1', '2'):
+                raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE must be 1 or 2')
+            if plane == '2':
+                if os.environ.get('RESECTIONLAB_NATIVE_PEEL') not in ('2', '3'):
+                    raise ValueError('RESECTIONLAB_NATIVE_EPIDURAL_PLANE=2 needs PEEL=2 or 3')
+                entry.update(bondReleaseRevision=2, bondReleaseClass=1 + INTERFACE_CLASSES.index('dura'))
         if tool['effect'] in ('probe', 'navigate'):
             entry['readoutRadiusMm'] = params['radiusMm']
             entry['mappingReadout'] = float(tool['effect'] == 'probe')
@@ -220,21 +227,31 @@ def _instrument_input(engine, name, tool):
                 shape['flatTube'] = dict(start=burr['a0'], end=burr['b0'], outerRadius=r,
                                          innerRadius=.1, openBore=False)
                 entry.update(rotaryRevision=3, rotaryUnloadRevision=2, rotaryContactRevision=2, burrFaceRevision=2)
+        shoe = os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD', '1')
+        if shoe not in ('1', '2'):
+            raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD must be 1 or 2')
+        if shoe == '2' and os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') != '2':
+            raise ValueError('RESECTIONLAB_NATIVE_SHOE_LEAD=2 needs ROUTER_SHOE=2')
         if os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE') == '2':
             flute = next((p for p in shape['parts'] if p['form'] == 'side-cutter'), None)
             if flute:
                 # Assumed dimensions in mm. The closed cylinder replaces only the working
                 # capsule for contact. The blunt shoe is tangent to its distal face and
-                # its nose is flush with the leading edge. The post trails along +X.
+                # its original nose is flush with the leading edge. The post trails along +X.
                 entry.update(rotaryRevision=3, rotaryUnloadRevision=2, routerShoeRevision=2)
                 shape['flatTube'] = dict(start=flute['a0'], end=flute['b0'], outerRadius=flute['radius'],
                                          innerRadius=.1, openBore=False)
-                r, x = .27, 1.15
+                r, x, lead = .27, 1.15, 0.
+                if shoe == '2':
+                    # Rotatable duraguard US4071030A describes forward projection.
+                    # No scale. Dimension assumed as one sample of the 1 mm fixture.
+                    lead = .25
+                    entry.update(shoeLeadRevision=2, assumedShoeLeadMm=lead, assumedShoeThicknessMm=2. * r)
                 for part in shape['parts']:
                     if part['form'] == 'guard-post':
                         part.update(a0=(x, 0., flute['a0'][2]), b0=(x, 0., r), radius=r)
                     elif part['form'] == 'guard-foot':
-                        part.update(a0=(x, 0., r), b0=(r - flute['radius'], 0., r), radius=r)
+                        part.update(a0=(x, 0., r), b0=(r - flute['radius'] - lead, 0., r), radius=r)
         if entry.get('rotaryRevision') == 3 and os.environ.get('RESECTIONLAB_NATIVE_ROTARY_PUNCTURE') == '2':
             entry['rotaryPunctureRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
@@ -254,8 +271,13 @@ def bone_punch_input():
     # not a strength rating or a measured maximum bone thickness.
     from .surgical_tools import BONE_PUNCH
     from .surgical_tool_profiles import bone_punch_assembly
-    return dict(BONE_PUNCH, toolShape=bone_punch_assembly(), biteRevision=1,
-                biteThicknessMm=1.5, biteForceN=80., biteShearRatio=.4)
+    entry = dict(BONE_PUNCH, toolShape=bone_punch_assembly(), biteRevision=1,
+                 biteThicknessMm=1.5, biteForceN=80., biteShearRatio=.4)
+    if os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD') == '2':
+        entry.update(punchDimensionsRevision=2, fk948bCatalogueWidthMm=1., fk948bCatalogueOpeningMm=8.,
+                     assumedFootThicknessMm=1., assumedFootReachMm=1.35, assumedPostRadiusMm=.35,
+                     assumedRamAxisOffsetMm=.85, otherDimensionsAssumed=1)
+    return entry
 
 
 def scene_from_engine(engine, *, material=True, cache=None, soft=True):
@@ -788,12 +810,21 @@ def layer_regions(engine, brain=()):
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
                     'provenanceJson': json.dumps(provenance, sort_keys=True)})
         peel = os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1')
-        if peel not in ('1', '2'):
-            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1 or 2')
-        if bone and peel == '2':
+        if peel not in ('1', '2', '3'):
+            raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1, 2 or 3')
+        if bone and peel in ('2', '3'):
             energy, provenance['peelEnergyNPerMm'] = INTERFACE_ENERGY_N_PER_MM[name, 'bone']
             provenance['peelStiffnessNPerMm3'] = ASSUMED + ': linear spring, 1 mm separation at failure'
-            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=2. * energy,
+            stiffness = 2. * energy
+            if peel == '3' and name == 'dura':
+                # Parameter revision of the same cohesive spring. The native scene
+                # archives both its numeric stiffness and this provenance.
+                opening = .125
+                stiffness = 2. * energy / opening ** 2
+                provenance.update(peelOpeningRevision=3, peelOpeningMm=opening,
+                                  peelStiffnessNPerMm3=ASSUMED + ': RMS failure opening of half a 0.25 mm sample. '
+                                  'PMID 484154 reports adhesion force per width, no critical stretch.')
+            out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=stiffness,
                            provenanceJson=json.dumps(provenance, sort_keys=True))
     return out
 

@@ -335,6 +335,10 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         }
     }
     for (const auto& entry : scene_->instruments()) {
+        const double bond = number(entry.numbers, "bondReleaseRevision", 1.);
+        const double group = number(entry.numbers, "bondReleaseClass", 0.);
+        if (bond != 1. && (bond != 2. || !(group > 0. && group <= 65535. && group == std::floor(group))))
+            invalid("bondReleaseRevision of " + entry.id);
         const double puncture = number(entry.numbers, "rotaryPunctureRevision", 1.);
         if (puncture != 1. && (puncture != 2. || number(entry.numbers, "rotaryRevision", 0.) != 3. ||
             std::none_of(entry.shape.parts.begin(), entry.shape.parts.end(),
@@ -825,6 +829,95 @@ std::vector<EdgeRow> edge_rows(const std::vector<Capsule>& caps, const std::vect
 // interface. Integrate its resistance over the projected lattice pitch, splitting
 // the stroke where a face starts or finishes. A completed bond opens one sample
 // on the compliant side through the same grid journal as a sharp kerf.
+namespace {
+// A bonded cell shares one release bit with the soft solver and support
+// flood. Use only pairs of surviving facing sub-squares, as in Soft::bonds.
+struct ReleasePlane {
+    const Scene& scene;
+    const MaterialGrid& grid;
+    Soft* soft;
+    std::vector<std::uint16_t> layers;
+    static constexpr int step[3] = {GRID_N * GRID_N, GRID_N, 1};
+
+    ReleasePlane(const Scene& s, const MaterialGrid& g, Soft* family, const InstrumentEntry& tool)
+        : scene(s), grid(g), soft(family) {
+        if (number(tool.numbers, "bondReleaseRevision", 1.) != 2.) return;
+        const double group = number(tool.numbers, "bondReleaseClass", 0.);
+        for (const auto& row : scene.label_table())
+            if (number(row.properties, "interfaceClass", 0.) == group) layers.push_back(row.label);
+    }
+
+    bool applies(std::int64_t cell) const {
+        return !layers.empty() && std::find(layers.begin(), layers.end(), grid.label(cell)) != layers.end();
+    }
+
+    int region(std::int64_t cell) const {
+        if (soft) for (int r = 0; r < int(soft->region_count()); ++r) {
+            const auto& in = soft->region_input(r);
+            if (in.peelRevision == 2 && std::binary_search(in.labels.begin(), in.labels.end(), grid.label(cell)))
+                return r;
+        }
+        return -1;
+    }
+
+    std::int64_t adjacent(std::int64_t cell, int a, int d) const {
+        auto q = grid.index(cell);
+        q[a] += d;
+        return q[a] < 0 || q[a] >= scene.shape()[a] ? -1 : grid.cell_of(q[0], q[1], q[2]);
+    }
+
+    bool exposed(int r, std::int64_t cell, int sub, int a, int side, Vec3 tangent, const Vec3* axes) const {
+        if (soft->tie_released(r, cell)) return false;
+        // A path starts beside an uncovered square or follows an already
+        // released square, never in the middle of an intact interface.
+        for (int b = 0; b < 3; ++b) {
+            if (a == b || std::abs(dot(tangent, axes[b])) < 1e-8) continue;
+            const int d = dot(tangent, axes[b]) > 0. ? -1 : 1;
+            const int j = sub / step[b] % GRID_N + d;
+            const bool wrap = j < 0 || j >= GRID_N;
+            const auto back = wrap ? adjacent(cell, b, d) : cell;
+            if (back < 0) continue;
+            const auto cover = adjacent(back, a, side);
+            if (cover < 0) continue;
+            const int at = sub + step[b] * (wrap ? -d * (GRID_N - 1) : d);
+            const int across = at - side * (GRID_N - 1) * step[a];
+            if (!(grid.mask(cover) >> across & 1u) ||
+                (region(back) == r && soft->tie_released(r, back))) return true;
+        }
+        return false;
+    }
+
+    double area(int r, std::int64_t cell, const double* pitch) const {
+        double sum = 0.;
+        const auto& tied = soft->region_input(r).tiedLabels;
+        const auto mask = grid.mask(cell);
+        for (int a = 0; a < 3; ++a) for (int side : {-1, 1}) {
+            const auto other = adjacent(cell, a, side);
+            if (other < 0 || grid.owner(other) ||
+                !std::binary_search(tied.begin(), tied.end(), grid.label(other))) continue;
+            const int b = (a + 1) % 3, c = (a + 2) % 3;
+            for (int u = 0; u < GRID_N; ++u) for (int v = 0; v < GRID_N; ++v) {
+                int sub = step[b] * u + step[c] * v;
+                if (side > 0) sub += step[a] * (GRID_N - 1);
+                const int across = sub - side * step[a] * (GRID_N - 1);
+                if ((mask >> sub & 1u) && (grid.mask(other) >> across & 1u)) sum += pitch[b] * pitch[c];
+            }
+        }
+        return sum;
+    }
+
+    void release(int r, std::int64_t cell) const {
+        const auto q = grid.index(cell);
+        OrientedBox box;
+        box.centre = scene.to_ras({double(q[0]), double(q[1]), double(q[2])});
+        const auto sp = scene.spacing();
+        const double eps = .1 * std::min({sp.x, sp.y, sp.z});
+        box.half = {eps, eps, eps};
+        soft->release_ties(r, box);
+    }
+};
+}
+
 void Cutting::blunt_edges(World& world, int slot) {
     const auto& hand = world.hands().hand[slot];
     auto* contact = world.find<Contact>();
@@ -868,7 +961,9 @@ void Cutting::blunt_edges(World& world, int slot) {
     const Vec3 origin = scene_->to_ras({});
     const Vec3 axis[] = {unit(scene_->to_ras({1,0,0}) - origin), unit(scene_->to_ras({0,1,0}) - origin),
                          unit(scene_->to_ras({0,0,1}) - origin)};
-    struct Strip { std::int64_t key; double begin, end, width, cost, length; };
+    struct Strip { std::int64_t key; double begin, end, width, cost, length; int region = -1; };
+    const ReleasePlane plane(*scene_, grid, world.find<Soft>(), *entry);
+    std::map<std::int64_t, Strip> releases;
     std::vector<Strip> strips;
     std::vector<double> stops{0., travel};
     const int stride[] = {GRID_N * GRID_N, GRID_N, 1};
@@ -920,11 +1015,32 @@ void Cutting::blunt_edges(World& world, int slot) {
                 begin = std::min(begin, std::max(0., at - .5 * length));
             }
             if (begin >= travel) continue;
+            if (plane.applies(p.cell)) {
+                const int region = plane.region(p.cell);
+                if (region < 0 || !plane.exposed(region, p.cell, p.sub, a, sign, tangent, axis)) continue;
+                // One irreversible unit in Soft is the source cell. The leading
+                // strip pays for every surviving bond before that unit is freed.
+                const auto id = p.cell * GRID_SAMPLES * 6;
+                auto it = releases.find(id);
+                if (it != releases.end() && it->second.begin <= begin) continue;
+                const double area = plane.area(region, p.cell, pitch);
+                if (!(area > 0.)) continue;
+                const auto priorWork = peeled_.find(id);
+                const double remaining = priorWork == peeled_.end() ? 1. : 1. - priorWork->second;
+                releases[id] = {id, begin, begin + remaining * length, area / length,
+                                plane.soft->region_input(region).peelEnergyNPerMm, length, region};
+                continue;
+            }
             const double end = begin + (1. - paid) * length;
             strips.push_back({key, begin, end, pitch[b] * pitch[d] / length, match->second, length});
             stops.push_back(begin);
             stops.push_back(std::min(end, travel));
         }
+    }
+    for (const auto& [key, strip] : releases) {
+        strips.push_back(strip);
+        stops.push_back(strip.begin);
+        stops.push_back(std::min(strip.end, travel));
     }
     if (strips.empty()) return;
     std::sort(stops.begin(), stops.end());
@@ -946,13 +1062,17 @@ void Cutting::blunt_edges(World& world, int slot) {
         if (advance < stop - 1e-12) break;
     }
     std::vector<std::pair<std::int64_t, int>> taken;
+    bool released = false;
     for (const auto& f : strips) {
         const double swept = std::min(f.end, advance) - f.begin;
         if (swept <= 0.) continue;
         h.areaMm2 += f.width * swept;
         h.workNmm += f.cost * f.width * swept;
         if (advance >= f.end - 1e-12) {
-            taken.emplace_back(f.key / 6 / GRID_SAMPLES, f.key / 6 % GRID_SAMPLES);
+            if (f.region >= 0) {
+                plane.release(f.region, f.key / 6 / GRID_SAMPLES);
+                released = true;
+            } else taken.emplace_back(f.key / 6 / GRID_SAMPLES, f.key / 6 % GRID_SAMPLES);
             peeled_.erase(f.key);
         } else peeled_[f.key] += swept / f.length;
     }
@@ -964,7 +1084,8 @@ void Cutting::blunt_edges(World& world, int slot) {
     h.frontValid = true;
     h.frontInstrument = hand.instrument;
     contact->set_target(slot, h.front);
-    if (taken.empty()) h.reason = "BELOW_SEPARATION_WORK";
+    if (released && taken.empty()) h.law = "bondRelease";
+    else if (taken.empty()) h.reason = "BELOW_SEPARATION_WORK";
     else {
         h.law = "bluntSeparation";
         book(world, slot, edits_of(std::move(taken)), CAUSE_SEPARATION, static_cast<int>(ToolFlag::Blunt));

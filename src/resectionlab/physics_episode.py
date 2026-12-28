@@ -1079,6 +1079,7 @@ class NativeEpisodeRunner:
         vessel_ties = (engine.scene.properties.get('surfaceEstimateV1') or {}).get('vesselTies') if support == '6' else None
         starts = session.__dict__.setdefault('native_sandbox_starts', {})
         start_key = (identity, state_id, rate, os.environ.get('RESECTIONLAB_NATIVE_START_EDITS', '[]'), bool(record),
+                     os.environ.get('RESECTIONLAB_NATIVE_EPIDURAL_PLANE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_PEEL', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1'),
                      os.environ.get(physics_world.BRAIN_LAW_ENV, 'linear-corotational'), _body_soft_revision(), _grip_revision(),
@@ -1094,6 +1095,7 @@ class NativeEpisodeRunner:
                      os.environ.get('RESECTIONLAB_NATIVE_BURR_FACE', '1'),
                      os.environ.get('RESECTIONLAB_NATIVE_BONE_PUNCH', '0'),
                      os.environ.get('RESECTIONLAB_NATIVE_ROUTER_SHOE', '1'),
+                     os.environ.get('RESECTIONLAB_NATIVE_SHOE_LEAD', '1'),
                      support, json.dumps(vessel_ties, sort_keys=True) if vessel_ties else None,
                      os.environ.get('RESECTIONLAB_NATIVE_PROJECTION', '4'), os.environ.get('RESECTIONLAB_NATIVE_FAILURE', ''),
                      os.environ.get(MOVED_BODIES_ENV, '3'))

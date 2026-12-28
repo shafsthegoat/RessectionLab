@@ -251,6 +251,43 @@ scene digest and runner cache key. Recordings without the declarations use their
   checking the opening. A new chip, clear sweep outside tissue or new press clears this
   reminder. It does not establish what lies beyond the point of contact.
 
+**Projecting shoe and bonded margin.** Three independent declarations for development starts
+are exercised in the [bone tests](../../tests/test_physics_bone.py). Earlier recordings keep
+their parameters. These are simulator settings. A through-window at one edge is insufficient
+evidence of space along the rest of the cut.
+
+- With `RESECTIONLAB_NATIVE_ROUTER_SHOE=2`, set `RESECTIONLAB_NATIVE_SHOE_LEAD=2` to project
+  the nose 0.25 mm ahead of the cutter. The world saves `shoeLeadRevision=2`, the assumed
+  dimensions and the longer guard capsule. Its thickness remains 0.54 mm. The view draws
+  that capsule from the same assembly. The [rotatable guard patent](https://patents.google.com/patent/US4071030A/en)
+  describes forward projection. [Figure 2](https://pmc.ncbi.nlm.nih.gov/articles/PMC8184105/#fig2)
+  shows a guard. Neither provides a scale for this shape. The projection is the smallest
+  tested positive lead, one sample in the 1 mm fixture. Leaving the selector unset retains
+  the flush shoe. The punch declaration under this selector marks its catalogue dimensions
+  and the assumptions separately.
+- `RESECTIONLAB_NATIVE_PEEL=3` selects a dura failure opening of 0.125 mm RMS in tension and
+  shear, recorded as `peelOpeningRevision=3` in region provenance alongside the numeric
+  spring values. Scalp retains the settings of `PEEL=2`. The spring solver stays at
+  `peelRevision=2`. A still-backed square contributes until release. A cell loses its
+  remaining ties when the sum of their opening energies reaches 0.05 N/mm times attached
+  area. Compression contributes no fracture work. The **assumed** opening, half a sample
+  on the fixture, gives 6.4 N/mm³ by twice energy per area divided by opening squared.
+  [PMID 484154](https://pubmed.ncbi.nlm.nih.gov/484154/) reports separation force per
+  width with wide variation. Critical opening was unavailable. Both opening and energy
+  are assumptions, with no fitted adhesion or failure value for this head.
+- With `PEEL=2` or `3`, `RESECTIONLAB_NATIVE_EPIDURAL_PLANE=2` records
+  `bondReleaseRevision=2` and a material interface class on the blunt separating tools.
+  A tangential advance from an exposed or released edge works against the area still
+  attached. Partial progress survives save and restore. Paying the whole cell releases
+  its ties without losing samples. The membrane still needs to displace under load.
+  A foot can also separate the loaded interface by strain. There is no required order.
+  In the straight-edge tests the projecting shoe still causes pressure overload after a
+  short pass. Wider elevation by hand lowers load without overload. Separate 2 × 7 and
+  4 × 7 mm release-only controls set the initial bonds directly. No space was added.
+  Excess loading can injure the membrane. The existing blunt overload ledger records
+  pressure or spared tensile failure even when no material is removed. The deeper
+  elevator test also retains the separate tear case.
+
 **Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
 the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,
 the assembly and the capacity parameters. Its fixed foot projects along local +X. Q/E roll
