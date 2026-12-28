@@ -119,8 +119,9 @@ pieces changed. `native-soft-bind` restores the search that asked every piece fo
 The piece is looked for half a millimetre behind the drawn point, along its normal: across a slit narrower than that the nearest samples can be
 the other lip's, and its wall then went with the flap as loose crumbs (`native-soft-nearest` restores the search from the point itself). The
 lowest edge of a scalp cut lies in the bone's own cells and stays with the membrane.
-After a pose the registered skin is gone through only where it moved: its bounding sphere holds every rest point and the moved ones, and the depth
-ray boxes again only the triangles that moved or were hidden, with the same hits (`native-soft-bounds` goes through the whole sheet each time).
+After a pose no surface of the scalp is gone through where it did not move: its bounding sphere holds every rest point and the moved ones, and the
+depth ray boxes again only the triangles of the skin that moved or were hidden, with the same hits (`native-soft-bounds` goes through the whole
+surface each time).
 The registered skin sheet leaves out a triangle whose corners are on pieces that have parted (an edge longer than 1.6 times its rest length plus
 0.4 mm), as the cut's own pieces do, and draws it again when they meet; the triangles that a cut hides stay hidden. Without this a skin triangle
 that no cut had hidden was drawn as a strap from the turned flap to the head.

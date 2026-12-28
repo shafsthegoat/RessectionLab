@@ -48,6 +48,16 @@ test('each lip of a cut follows its own piece, where one displacement a cell joi
   assert.ok(vertex(old, 1)[0] < lips[1][0] - .1 && vertex(old, 0)[0] > -.4, 'the lips were drawn into the slit');
 });
 
+test('the bounds of a small piece hold it wherever its tissue goes, and after it is back', () => {
+  const field = new SoftField(), g = sheet(lips), all = pieces(slit), {position} = g.attributes, at = new THREE.Vector3();
+  for (const x of [40, -7, 0]) {
+    field.update(all, x ? nodes({...every(LEFT, [x, 0, 0]), ...every(RIGHT, [0, 0, 2 * x])}) : undefined, IDENTITY);
+    poseSoftGeometry(g, field, REGION, make);
+    for (let v = 0; v < position.count; v++) assert.ok(g.boundingSphere.containsPoint(at.fromBufferAttribute(position, v)), `vertex ${v} at ${x} mm`);
+  }
+  assert.ok(g.boundingSphere.radius < 1);
+});
+
 test('a point goes back to its place with its tissue, and to another piece when the tissue under it is parted', () => {
   const field = new SoftField(), g = sheet(lips), whole = [piece(0, LEFT, () => true)];
   field.update(pieces(whole), nodes(every(LEFT, [0, 0, 1])), IDENTITY);

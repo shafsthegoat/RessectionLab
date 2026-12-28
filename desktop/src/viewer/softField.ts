@@ -47,8 +47,9 @@ export class SoftField {
   stamp = 0;
   /** The elements a moving piece can carry a drawn point of: its own and those beside it. */
   private readonly live = new Set<number>();
-  /** Whether a drawn point whose rest place is in this element can have moved. */
+  /** Whether a drawn point whose rest place is in this element can have moved, and every such element. */
   moves(place: number) { return this.live.has(place); }
+  moving(): ReadonlySet<number> { return this.live; }
   /** Elements whose pieces changed at each version (null: every one). */
   private readonly changes = new Map<number, Set<number> | null>();
   private pieces?: NativeRows;
@@ -61,7 +62,7 @@ export class SoftField {
   private rowOf = new Int32Array(0);
   /** Per piece row, its nodes in the arrays below. */
   private corner = new Int32Array(0);
-  private moving = new Uint8Array(0);
+  private displaced = new Uint8Array(0);
   private u = new Float64Array(0);
   private grad = new Float64Array(0);
   private share = new Float64Array(0);
@@ -112,7 +113,7 @@ export class SoftField {
     for (let r = 0; r < 4; r++) this.nodeBase[r + 1] = this.nodeBase[r] + ends[r];
     this.rowOf = new Int32Array(this.nextId).fill(-1);
     this.corner = new Int32Array(8 * count);
-    this.moving = new Uint8Array(count);
+    this.displaced = new Uint8Array(count);
     const n = this.nodeBase[4];
     this.u = new Float64Array(3 * n); this.grad = new Float64Array(9 * n); this.share = new Float64Array(n);
     for (let r = 0; r < count; r++) {
@@ -126,7 +127,7 @@ export class SoftField {
     }
   }
   private motion(nodes: NativeRows | undefined, li: readonly number[]) {
-    const {u, grad, corner, moving, share} = this;
+    const {u, grad, corner, displaced, share} = this;
     u.fill(0); grad.fill(0);
     this.live.clear();
     const moved = new Set<number>();
@@ -139,13 +140,13 @@ export class SoftField {
       }
     }
     // The gradient at a node is the mean of its pieces', so that the light turns smoothly over a bent flap.
-    for (let p = 0; p < moving.length; p++) {
+    for (let p = 0; p < displaced.length; p++) {
       let any = false;
       for (let c = 0; c < 8 && !any; c++) {
         const n = 3 * corner[8 * p + c];
         any = u[n] !== 0 || u[n + 1] !== 0 || u[n + 2] !== 0;
       }
-      moving[p] = any ? 1 : 0;
+      displaced[p] = any ? 1 : 0;
       if (!any) continue;
       moved.add((this.pieces!.keys[p] >>> 24) * PLACES + (this.pieces!.rows[WORDS * p] as number));
       for (let c = 0; c < 8; c++) {
@@ -172,7 +173,7 @@ export class SoftField {
     return all;
   }
   private readonly bySample = useReference('native-soft-bind');
-  /** Go through every point of a sheet for its bounds after each pose (`native-soft-bounds`). */
+  /** Go through every point of a surface for its bounds after each pose (`native-soft-bounds`). */
   readonly wholeBounds = useReference('native-soft-bounds');
   /** How far behind a drawn point its tissue is looked for (cells). */
   readonly inside = useReference('native-soft-nearest') ? 0 : INSIDE;
@@ -225,16 +226,16 @@ export class SoftField {
     if (!this.besideAny) return -1;
     const least = this.apart(bx & 7, by & 7, bz & 7);
     if (least > REACH * REACH) return -1;
-    let best = Infinity, found = 0;
+    let best = Infinity, near = Infinity, found = 0;   // the least distance squared, and itself
     for (let o = firstAt[least]; o < offsets.length; o += 4) {
-      if (offsets[o] - .87 > best) break;
+      if (offsets[o] - .87 > near) break;
       const i = bx + offsets[o + 1], j = by + offsets[o + 2], k = bz + offsets[o + 3];
       const held = beside[9 * ((i >> 3) - ex + 1) + 3 * ((j >> 3) - ey + 1) + (k >> 3) - ez + 1];
       if (!held) continue;
       const holder = held.slots[((i & 7) * SAMPLES + (j & 7)) * SAMPLES + (k & 7)];
       if (!holder) continue;
-      const d = Math.hypot(i + .5 - sx, j + .5 - sy, k + .5 - sz);
-      if (d < best) { best = d; found = holder; }
+      const d = (i + .5 - sx) ** 2 + (j + .5 - sy) ** 2 + (k + .5 - sz) ** 2;
+      if (d < best) { best = d; near = Math.sqrt(d); found = holder; }
     }
     return found - 1;
   }
@@ -260,7 +261,7 @@ export class SoftField {
   /** Move a rest point and its normal (cells) with the piece; false when the piece is in its place. */
   pose(slot: number, x: ArrayLike<number>, n: ArrayLike<number>, i: number, out: number[], outN: number[]) {
     const p = this.rowOf[slot];
-    if (p === undefined || p < 0 || !this.moving[p]) return false;
+    if (p === undefined || p < 0 || !this.displaced[p]) return false;
     const place = this.pieces!.rows[WORDS * p] as number, {u, grad, corner} = this;
     const tx = (x[i] + .5) / SPAN - (place & 1023), ty = (x[i + 1] + .5) / SPAN - ((place >>> 10) & 1023), tz = (x[i + 2] + .5) / SPAN - (place >>> 20);
     let dx = 0, dy = 0, dz = 0, a = 1, b = 0, c = 0, d = 0, e = 1, f = 0, g = 0, h = 0, k = 1;
@@ -301,7 +302,7 @@ interface Bindings {
   between: Set<number>;
   beside?: {from: Uint32Array; triangles: Uint32Array};
   cut?: number;
-  /** Of a large sheet: a sphere around all its rest points. */
+  /** A sphere around all rest points. */
   around?: Sphere;
   /** Triangles whose drawing changed since the last pose. */
   redrawn?: number[];
@@ -376,9 +377,9 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     return held.count;
   }
   const {home, slot, moved} = held;
-  // A large sheet is gone through only where it moves: its sphere holds every rest point and the moved ones, and the depth ray boxes only the
-  // triangles that were written.
-  const local = !!sheet && !field.wholeBounds && P.length / 3 > LARGE / 2, was = local ? probeState(geometry) : undefined, written: number[] = [];
+  // What does not move is not gone through: the sphere holds every rest point and the moved ones, and of a large sheet the depth ray boxes only
+  // the triangles that were written.
+  const quick = !field.wholeBounds, local = !!sheet && quick && P.length / 3 > LARGE / 2, was = local ? probeState(geometry) : undefined, written: number[] = [];
   held.redrawn = local ? [] : undefined;
   if (held.version !== field.version) {
     const changed = held.version < 0 ? null : field.changedSince(held.version), places = new Set<number>();
@@ -391,13 +392,13 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
     held.version = field.version;
     if (held.whole && (places.size || !changed)) sortTriangles(geometry, held, changed ? [...places].flatMap(place => home.get(place)!) : undefined, sheet);
   }
-  if (local && !held.around) held.around = restSphere(R);
+  if (quick && !held.around) held.around = restSphere(R);
   const c = held.around?.center;
   let far = held.around ? held.around.radius ** 2 : 0;
   const out = [0, 0, 0], outN = [0, 0, 0];
   let count = 0, lo = P.length, hi = 0;
   const live = new Set<number>();
-  for (const [place, list] of home) if (field.moves(place) || held.live.has(place)) for (const i of list) {
+  const visit = (place: number, list: readonly number[]) => { for (const i of list) {
     const v = i / 3;
     const m = slot[v] >= 0 && field.pose(slot[v], R, RN, i, out, outN);
     if (!m && !moved[v]) continue;
@@ -410,15 +411,18 @@ export function poseSoftGeometry(geometry: BufferGeometry, field: SoftField, reg
       if (i < lo) lo = i;
       if (i + 3 > hi) hi = i + 3;
     }
-    if (local) {
-      written.push(v);
-      far = Math.max(far, (P[i] - c!.x) ** 2 + (P[i + 1] - c!.y) ** 2 + (P[i + 2] - c!.z) ** 2);
-    }
-  }
+    if (c) far = Math.max(far, (P[i] - c.x) ** 2 + (P[i + 1] - c.y) ** 2 + (P[i + 2] - c.z) ** 2);
+    if (local) written.push(v);
+  } };
+  const now = field.moving(), before = held.live;
+  if (now.size + before.size < home.size) {
+    for (const place of now) { const list = home.get(place); if (list) visit(place, list); }
+    for (const place of before) if (!now.has(place)) visit(place, home.get(place)!);
+  } else for (const [place, list] of home) if (now.has(place) || before.has(place)) visit(place, list);
   held.live = live; held.stamp = field.stamp; held.count = count;
   if (hi > lo) {
-    markWritten(geometry, [position, normal], lo, hi, !local);
-    if (local) (geometry.boundingSphere ??= new Sphere()).set(c!, Math.sqrt(far) + 1e-3);
+    markWritten(geometry, [position, normal], lo, hi, !quick);
+    if (c) (geometry.boundingSphere ??= new Sphere()).set(c, Math.sqrt(far) + 1e-3);
   }
   if (held.whole && (hi > lo || sheet && held.cut !== sheet.cut)) partTriangles(geometry, held, P, sheet);
   if (local && hi > lo) {
@@ -494,7 +498,7 @@ function besides(whole: ArrayLike<number>, vertices: number) {
 function partTriangles(geometry: BufferGeometry, held: Bindings, P: Float32Array, sheet?: SoftPoseOptions['sheet']) {
   const {between, rest} = held, whole = held.whole!, touched: number[] = [];
   held.cut = sheet?.cut;
-  const edge = (X: Float32Array, a: number, b: number) => Math.hypot(X[3 * a] - X[3 * b], X[3 * a + 1] - X[3 * b + 1], X[3 * a + 2] - X[3 * b + 2]);
+  const edge = (X: Float32Array, a: number, b: number) => Math.sqrt((X[3 * a] - X[3 * b]) ** 2 + (X[3 * a + 1] - X[3 * b + 1]) ** 2 + (X[3 * a + 2] - X[3 * b + 2]) ** 2);
   for (const t of between) {
     const a = whole[t], b = whole[t + 1], c = whole[t + 2];
     // Tissue that is all at its place has not parted.

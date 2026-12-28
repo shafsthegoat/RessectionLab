@@ -217,8 +217,8 @@ export function gapsOf(positions: ArrayLike<number>, facing: Int32Array | Facing
   const vertex = 'vertex' in facing ? facing.vertex : facing, piece = 'vertex' in facing ? facing.piece : undefined;
   for (let v = 0; v < vertex.length; v++) {
     const w = vertex[v], at = piece && pieces ? pieces[piece[v]] : positions;
-    gap[v] = w < 0 || !at ? 100 : mm * Math.hypot(at[3 * w] - positions[3 * v], at[3 * w + 1] - positions[3 * v + 1],
-      at[3 * w + 2] - positions[3 * v + 2]);
+    gap[v] = w < 0 || !at ? 100 : mm * Math.sqrt((at[3 * w] - positions[3 * v]) ** 2 + (at[3 * w + 1] - positions[3 * v + 1]) ** 2 +
+      (at[3 * w + 2] - positions[3 * v + 2]) ** 2);
   }
   return gap;
 }
