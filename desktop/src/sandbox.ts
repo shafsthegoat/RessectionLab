@@ -622,7 +622,7 @@ export class HandNotes {
   private readonly notes = new Map<string, HandNote>();
   /** What each hand's present press of a tool has removed, aspirated and irrigated so far. The engine reports a press tick by tick (a row's volume is
    * one tick's), and the ticks after the cutter has passed what it took say that nothing was cut: the card says what the whole press did. */
-  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; aspiratedMm3: number; irrigatedMm3: number}>();
+  private readonly presses = new Map<string, {closedAt: number | null; removed: boolean; subSamples: number; byLabel: Record<string, number>; cutMm?: number; aspiratedMm3: number; irrigatedMm3: number}>();
   /** Whether the hand's tool is being applied now: an open press. The press is checked and powered tick by tick, so the engine's latched
    * `active` flag stays off through it. */
   applying(slot: string) { return this.presses.get(slot)?.closedAt === null; }
@@ -640,14 +640,16 @@ export class HandNotes {
     if (note?.pending) this.notes.set(slot, {...note, pending: false, text: sentence('Nothing happened: ' + note.nothing)});
     return true;
   }
-  /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known; `regionName`: how the card names a region of `removedByLabel`. */
-  takeEffect(slot: string, effect: EpisodeInputEffect, note: Note | null, now: number, subSampleMm3?: number, regionName: (label: string) => string = label => label) {
+  /** An effect row's note (`effectNote`), said of the press it belongs to. `subSampleMm3`: the volume of one removal sub-sample, when known; `regionName`: how the card names a region of `removedByLabel`; null (the unassisted display) says the volume alone.
+   * `blade`: a press of the scalpel is said by how far its edge travelled while the engine reported it cutting, measured from the accepted moves and compared with no planned length. */
+  takeEffect(slot: string, effect: EpisodeInputEffect, note: Note | null, now: number, subSampleMm3?: number, regionName: ((label: string) => string) | null = label => label, blade = false) {
     const press = this.presses.get(slot), applied = effect.operation === 'apply' || effect.operation === 'activate';
     const live = !!press && (press.closedAt === null || applied && now - press.closedAt < HandNotes.tailMs);
     if (!live) return this.take(slot, note, now);
     if ((effect.removedSubSamples ?? 0) > 0 || (effect.removedCells ?? 0) > 0) {
       press.removed = true;
       press.subSamples += effect.removedSubSamples ?? 0;
+      press.cutMm = (press.cutMm ?? 0) + (effect.movedMm ?? 0);
       for (const [label, n] of Object.entries(effect.removedByLabel ?? {})) press.byLabel[label] = (press.byLabel[label] ?? 0) + n;
     }
     const own = !!(effect.aspiratedMm3 || effect.irrigatedMm3);
@@ -667,9 +669,10 @@ export class HandNotes {
     const mm3 = subSampleMm3 ? press.subSamples * subSampleMm3 : 0;
     const volume = (v: number) => v < .1 ? 'under 0.1' : v < 10 ? v.toFixed(1) : String(Math.round(v));
     // What the press took by region, largest first; nothing is listed on a stream that does not say (no `removedByLabel`) or for a total under 0.1 mm³.
-    const regions = mm3 < .1 ? '' : Object.entries(press.byLabel).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([label, n]) => `${volume(n * subSampleMm3!)} ${regionName(label)}`).join(', ');
+    const regions = mm3 < .1 || !regionName ? '' : Object.entries(press.byLabel).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).map(([label, n]) => `${volume(n * subSampleMm3!)} ${regionName(label)}`).join(', ');
     const removed = !press.removed ? '' : mm3 ? `Removed ${mm3 < .1 ? '' : 'about '}${volume(mm3)} mm³${regions ? `: ${regions}` : ' of tissue'}.` : 'Removed tissue.';
-    const done = [removed, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
+    const cut = blade && (press.cutMm ?? 0) >= .5 ? `Cut along ${Math.round(press.cutMm!) || 1} mm.` : removed;
+    const done = [cut, !own && liquid ? sentence(liquid) : ''].filter(Boolean).join(' ');
     const rest = (note.nothing ?? note.also ?? note.text).replace(/\.$/, '');
     const then = note.pastIt ? 'The cutter is now past it.' : !rest ? ''
       : own && !effect.electricalJ ? `${rest.charAt(0).toUpperCase()}${rest.slice(1)}.` : `Then ${rest.charAt(0).toLowerCase()}${rest.slice(1)}.`;

@@ -39,6 +39,7 @@ import {FullCaseRehearsalPanel} from './FullCaseRehearsalPanel';
 import {PlanarBladeManeuverPanel} from './PlanarBladeManeuverPanel';
 import {SurgicalOutcomeSummary,amount} from './SurgicalOutcomeSummary';
 import {legacySteppingLabel,summarizeSurgicalEvents} from './surgical-types.ts';
+import {SandboxField,chooseFieldDisplay,unassistedStart,useFieldDisplay} from './field-display.ts';
 import {latestOperatorReading,mappingText,observedSeconds,observedSlots,scenarioReadout,type MappingObservation} from './operative-scenarios.ts';
 const materials=['unknown','bone','soft_tissue','tumor','membrane','vessel','fluid','functional_region'];
 /** Closed native details still mount their children. Defer large read-only
@@ -53,6 +54,17 @@ function Numeric({value,onChange,label,min,max,step=.1}:{value:number;onChange:(
   return <input aria-label={label} type="number" min={min} max={max} step={step} value={draft} onFocus={()=>{focused.current=true;}} onChange={e=>{setDraft(e.target.value);const n=e.target.valueAsNumber;if(Number.isFinite(n)&&(min===undefined||n>=min)&&(max===undefined||n<=max))onChange(n);}} onBlur={()=>{focused.current=false;}}/>;
 }
 const parameterSpecs:Record<string,{label:string;min:number;max:number;default:number}>={rpm:{label:'Drill speed · rpm',min:0,max:80000,default:40000},forceN:{label:'Contact force · N',min:0,max:20,default:1},duty:{label:'Drill duty fraction',min:0,max:1,default:1},amplitudeMa:{label:'Stimulus amplitude · mA',min:0,max:20,default:1},frequencyHz:{label:'Frequency · Hz',min:0,max:500,default:60},pulseWidthUs:{label:'Pulse width · µs',min:0,max:1000,default:100},radiusMm:{label:'Tip radius · mm',min:.1,max:12,default:2},depthMm:{label:'Working depth · mm',min:.1,max:20,default:2},flowMm3PerSecond:{label:'Flow · mm³/s',min:0,max:1000,default:20},power:{label:'Power · model units',min:0,max:10,default:1},jawOpeningMm:{label:'Jaw opening · mm',min:0,max:12,default:2}};
+
+/** The Sandbox's one choice of what the display says about tissue labels (field-display.ts). */
+export function FieldDisplayChoice(){
+  const display=useFieldDisplay();
+  return <fieldset className="field-display-choice"><legend>Tissue labels</legend>
+    <label><input type="radio" name="field-display" value="unassisted" checked={display==='unassisted'} onChange={()=>chooseFieldDisplay('unassisted')}/>Unassisted</label>
+    <label><input type="radio" name="field-display" value="assisted" checked={display==='assisted'} onChange={()=>chooseFieldDisplay('assisted')}/>Assisted</label>
+    <p className="surgical-note">{display==='unassisted'?'As in surgery: tissue is coloured from the scan, the slices are the scan alone, and neither a label nor a planned opening is shown.'
+      :'Model labels colour the tissue and the slices. Not what a surgeon would see.'}</p>
+  </fieldset>;
+}
 
 function ActionResult({outcome,title,onWithdraw,teaching=false}:{outcome:Pick<SurgicalOutcome,'reason'|'events'>&{status:string;completedFraction?:number};title:string;onWithdraw?:()=>void;teaching?:boolean}){
   const summaries=summarizeSurgicalEvents(outcome.events??[]);
@@ -311,6 +323,8 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
   const playbackClock=useRef(new SurgicalPlaybackClock());
   useEffect(()=>{c.setPlaybackDisplay({playing,speed:playbackSpeed});},[playing,playbackSpeed]);
   useEffect(()=>()=>c.stopPlayback(),[]);
+  // While this panel is a Sandbox, the window follows its display choice; every other workspace keeps the labelled display.
+  const fieldDisplay=useFieldDisplay(),assisted=!sandbox||fieldDisplay==='assisted';
   const v=c.view,selected=v?.slots[c.slot],tool=v?.catalog.find(t=>t.id===selected?.instrument),r=c.result;
   const practice=!studyRecording&&!!r?.practiceEpisode&&r.practiceEpisode.episodeId===r.branchId;
   const startIssue=practiceStartIssue(r,studyRecording,!!c.preview);
@@ -386,7 +400,8 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
     // The Sandbox: the same hook, episode, steering and viewer; a short panel (docs/desktop-workflow.md, "Sandbox").
     const view=v;
     return <section className="surgical-panel sandbox-panel" aria-label="Surgical instrument toolbox" data-state-id={displayed?.stateId} data-recorded-position={r?.position}
-      data-practice-active={practice} data-sandbox="">
+      data-practice-active={practice} data-sandbox="" data-field-display={fieldDisplay}>
+      <SandboxField/>
       {!view||!practice?<>
         <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
         {c.sandbox.fault?<SandboxFault c={c} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine}/>:<p role="status">Opening the prepared field…</p>}
@@ -394,18 +409,23 @@ export function SurgicalPanel({c,preparedEntry=false,sandbox=false,studyRecordin
         {r?.preparedViewOnlyReason?<>
           <header className="rehearsal-heading"><h2>Sandbox</h2><span className="surgical-note">Research model · uncalibrated</span></header>
           <p role="status" className="surgical-warning" aria-label="View-only opening"><strong>View only.</strong> {cusaAccessMessage(r.preparedViewOnlyReason)} Choose another corridor in Plan to use instruments.</p>
-        </>:<SandboxControls c={c} params={params} world={world} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
-        {displayed?.operativeExposureV1&&<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry start={start}/>}
+        </>:<SandboxControls c={c} params={params} world={!assisted&&world?.start?{...world,start:unassistedStart(world.start)}:world} onLeave={onLeaveSandbox} onRestartEngine={onRestartSandboxEngine} blocked={position<steps||c.pending||readOnly||!!c.preview||!!view.planarBladeManeuver}/>}
+        {/* The body list of an intact head counts and locates the planned opening. */}
+        {displayed?.operativeExposureV1&&(!assisted&&start?.kind==='intact'?<section className="exposure-controls" aria-label="Operative exposure">
+            <header><h3>Operative exposure</h3><span>{unassistedStart(start).label}</span></header><p className="surgical-note">{unassistedStart(start).planLine}</p></section>
+          :<ExposureControls exposure={displayed.operativeExposureV1} preparedEntry start={start}/>)}
         <details className="sandbox-tool-settings"><summary>Tool settings</summary>
           <fieldset disabled={c.pending||readOnly} className="surgical-controls">
-            <p className="surgical-note">{tool?.name}{tool?.materials.length?` · compatible: ${tool.materials.join(', ')}`:''}</p>
+            <p className="surgical-note">{tool?.name}{assisted&&tool?.materials.length?` · compatible: ${tool.materials.join(', ')}`:''}</p>
             {keys.map(k=><label key={k}>{specs[k].label}<Numeric label={specs[k].label} min={specs[k].min} max={specs[k].max} value={params[k]} onChange={n=>c.setParameters({...params,[k]:n})}/></label>)}
           </fieldset></details>
         {microscopeControls}
-        <details className="rehearsal-anatomy"><summary>Field and anatomy display</summary>{onFrameField&&<button onClick={onFrameField}>Frame operative field</button>}{fieldDisplayControls}{anatomyControls}</details>
+        <details className="rehearsal-anatomy"><summary>Field and anatomy display</summary><FieldDisplayChoice/>
+          {assisted&&onFrameField&&<button onClick={onFrameField}>Frame operative field</button>}{fieldDisplayControls}{assisted&&anatomyControls}</details>
         <details><summary>Source and model details</summary>
           <p className="surgical-note">The prepared exposure is assumed from the reconstruction, not recorded surgery. Volumes use the engine source grid. Missing anatomy, vessels, tracts and function stay UNKNOWN, never zero risk. Uncalibrated research model; not a medical device.</p>
-          <RecordedDetails summary="Source provenance and research assumptions">{()=><SceneResearchDetails view={displayed??view} preview={false}/>}</RecordedDetails>
+          {assisted?<RecordedDetails summary="Source provenance and research assumptions">{()=><SceneResearchDetails view={displayed??view} preview={false}/>}</RecordedDetails>
+            :<p className="surgical-note">The list of modelled tissues is shown in the assisted display.</p>}
         </details>
       </>}
     </section>;

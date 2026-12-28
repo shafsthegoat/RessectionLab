@@ -230,6 +230,15 @@ from `desktop/` with the project Python environment. For a hidden app comparison
 [Sandbox session](../../../../docs/agent-index.md#build-and-test) with a prepared start, recording separately
 from the timed run.
 
+**Unassisted tissue colour.** In the Sandbox's [unassisted display](../../field-display.ts) the wall finish,
+the cortical shader and the pieces take their colour from [`scanTissue.ts`](../scanTissue.ts): the registered
+scan's brightness at the rest position of the tissue, so it moves with the tissue and equal brightness gives
+equal colour whatever the label. The colours at the dark, grey and bright ends are declared material choices.
+On a contrast T1 scan a dark place may be tumour, cortex, oedema or fluid, and the colour does not say which.
+The slice shader returns the scan before any overlay is composed (`uSourceOnly`). Run
+`node_modules/.bin/electron tests/unassisted-pixels.cjs [OUTPUT under testcases/]` from `desktop/` for the
+hidden GPU comparison of both displays.
+
 **Native aperture lighting.** The [wall finish](../cavityWallFinish.ts) keeps the tissue colours from
 the local label weights. Under a coaxial lamp a round bore and a ball have much the same diffuse
 shading. Light falls rapidly at the lip and more slowly down the corridor, with a higher share of

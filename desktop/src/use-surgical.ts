@@ -2,6 +2,7 @@ import {checkPracticeReceipt,matchesPracticeParent,matchesResumedState,practiceS
 import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts';
 import type {OpeningPlan} from './sandbox-line.ts';
 import {inputBehind} from './sandbox.ts';
+import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
 import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,pressOffer,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,gripGoals,gripNear,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotes,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,GripTarget,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
@@ -74,6 +75,11 @@ export interface ToolChangeStatus {stage:ToolChangeStage|null;to:string;message:
 export type SandboxHook=false|'visible'|'away';
 const liveDetail=(name:string,detail:Record<string,unknown>)=>{if(typeof document!=='undefined')document.dispatchEvent(new CustomEvent(name,{detail}));};
 
+/** An engine sentence as the Sandbox's cards say it in the display that is up. */
+function cardWords(layers:ViewerVolume['compartments']|undefined){
+  const said=estimatedWords(layers);
+  return unassisted()?<T extends string|null|undefined>(text:T):T=>unassistedWords(layers)(said(text)):said;
+}
 export function validateMapping(regions:SurgicalRegion[]):string|null {
   if(!regions.length)return 'Map at least one source region.';
   if(new Set(regions.map(r=>r.id)).size!==regions.length||new Set(regions.map(r=>r.name)).size!==regions.length)return 'Region IDs and names must be unique.';
@@ -753,7 +759,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
           if(effect.contactStop&&note?.text==='Stopped at contact.'){const text=stopNote(hand,source?.compartments??[],kept);if(text!==note.text)note={text,tone:'effect',stop:true};}
           if(answersAppliedTool(effect,note)&&!toolBusy.current.has(effect.slot))setToolChange(effect.slot,null);
           const mm=current.current.result?.view.scene.resolutionMm;
-          if(handNotes.current.takeEffect(effect.slot,effect,note,receivedAt,mm&&mm[0]*mm[1]*mm[2]/64,regionWords(source?.compartments)))changed=true;
+          if(handNotes.current.takeEffect(effect.slot,effect,note,receivedAt,mm&&mm[0]*mm[1]*mm[2]/64,unassisted()?null:regionWords(source?.compartments),unassisted()&&tool?.id==='scalpel'))changed=true;
           // "Release and retry": a refused motion is dead. A key or drag still held for it must not ask it again, powered, with the next key.
           const newest=owner.run.sender.lastGoal(effect.slot);
           if(note?.admissionRefused&&newest&&newest.seq!==null&&effect.inputSeq>=newest.seq&&[...owner.gestures.values()].some(g=>g.slot===effect.slot))
@@ -807,7 +813,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(!ownsEpisode(owner))return;
         liveDetail('surgical-episode-stroke',{slot,answer,at:performance.now()});
         const message=strokeCard(answer,toolBusy.current.has(slot));
-        if(message!==undefined)setToolChange(slot,message===null?null:{stage:null,to:'',message:estimatedWords(source.compartments)(message)});
+        if(message!==undefined)setToolChange(slot,message===null?null:{stage:null,to:'',message:cardWords(source.compartments)(message)});
       },
       onGoal:event=>{
         if(!ownsEpisode(owner))return;
@@ -1125,8 +1131,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       contactName:slot=>touchingText(owner,slot)};
   }
   /** Whether the lifecycle has moved (pause, reset, end) since a sequence began: it then stops where it is. */
+  /** The unassisted display carries no authored plan: neither the opening's targets nor the prepared site is a place to go, so F needs one pointed at
+   * unless a tool has already worked somewhere. */
+  function shownPlan(){return unassisted()?null:current.current.plan;}
+  function authoredSite(){return unassisted()?null:handMemory.current.site;}
   /** An intact start's planned opening on the displayed scalp: the working point of F while no pointer, tip or other hand defines one. */
-  function plannedSite(){return plannedOpeningSite(current.current.plan,current.current.result?.view?.operativeExposureV1?.exteriorNormalRas,surfaceAhead);}
+  function plannedSite(){return plannedOpeningSite(shownPlan(),current.current.result?.view?.operativeExposureV1?.exteriorNormalRas,surfaceAhead);}
   /** Where the engine says a tool can work: the registered pial site nearest the working point (the pointer's surface point, the hand's last tip, the other
    * hand's tip at least `siteSeparationMm` away), approached parallel to the corridor's own outward axis. Null where the start answers a refusal (the intact
    * head before the dura is open), so the rules of `planBring` apply there. */
@@ -1134,7 +1144,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const ask=current.current.api?.sandboxWorkingSite;
     if(!ask)return null;
     const mate=handNow(owner,mateOf(slot)),mine=handNow(owner,slot);
-    const target=workingPoint({pointer,last,other:mate?{inserted:mate.inserted,position:mate.position}:null,site:handMemory.current.site});
+    const target=workingPoint({pointer,last,other:mate?{inserted:mate.inserted,position:mate.position}:null,site:authoredSite()});
     if(!target)return null;
     // On the native world the choice of site is the world's own (physics_clearance): the nearest site from which this hand's tool has a clear approach
     // given every other tool in the field now, so no fixed separation from the other tip is asked. The Python engine keeps its rule.
@@ -1145,8 +1155,12 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     if(failure!==null){liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,error:failure,at:performance.now()});return siteFailure(slot,failure);}
     if(reply?.status==='touching')return null;
     liveDetail('surgical-episode-working-site',{slot,from:target.source,target:target.point,mate:mate?.inserted?[...mate.position]:null,answer:reply?reply.status==='site'?{distanceMm:reply.distanceFromPointMm,veins:reply.veinEstimateVoxels,site:reply.siteRasMm,approach:reply.approachRasUnit,surface:reply.surface??null,rule:reply.rule??null,yielding:reply.yielding??null,snappedMm:reply.snappedMm??null,clearance:reply.clearance??null}:{code:reply.code,reason:reply.reason}:null,at:performance.now()});
+    if(reply?.status==='site'&&unassisted()){
+      const layers=owner.source.compartments;
+      reply={...reply,surface:unassistedWords(layers)(reply.surface),yielding:reply.yielding&&unassistedNames(reply.yielding,layers)};
+    }
     const outcome=siteOutcome(slot,reply,roll,owner.run.log.started?.engine==='native');
-    return outcome&&'refused' in outcome?{refused:estimatedWords(owner.source.compartments)(outcome.refused)}:outcome;
+    return outcome&&'refused' in outcome?{refused:cardWords(owner.source.compartments)(outcome.refused)}:outcome;
   }
   /** Ask the engine what the hand is touching, and with `space` (the user's request) the working space about its axis at its tip; what it names is kept under the pose asked in. */
   async function askTouching(owner:EpisodeOwner,slot:string,space=false){
@@ -1156,13 +1170,15 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     let reply:Awaited<ReturnType<typeof ask>>;
     try{reply=await ask({caseHash:owner.source.caseHash,pointRasMm:[...pos],slot,touching:space?{freedomAxis:[...axis]}:true});}catch{return null;}
     if(reply?.status!=='touching')return null;
+    const met=reply.contacts;   // the engine's own names, for the harness's record
+    if(unassisted())reply={...reply,contacts:unassistedContacts(reply.contacts,owner.source.compartments)};
     const said=estimatedWords(owner.source.compartments),text=said(contactText(reply.contacts)),tool=reply.contacts.some(c=>c.kind==='tool'),other=handNow(owner,mate);
     // An answer that was still on its way when the other tool left can name it: that name is not kept (a tool left holding tissue is still there).
     const gone=tool&&mateWasIn&&!other?.inserted&&!other?.placed&&!placedLeft.current[mate]&&!placedLeft.current[slot];
     // Kept for the card only where the tick does not name contacts; a working-space answer is returned to its own asker.
     if(text&&!gone&&handNow(owner,slot)?.inserted&&handNow(owner,slot)?.stiffForceN===undefined)contactNames.current[slot]={text,on:said(stoppedOnWords(reply.contacts)),at:performance.now(),pos,axis,stiff:reply.contacts.some(c=>c.kind!=='soft'),tool};
     else delete contactNames.current[slot];
-    return {reply,text};
+    return {reply,text,met};
   }
   /** What the hand is touching now, as the card words it; null when the engine names nothing. */
   async function touchingText(owner:EpisodeOwner,slot:string):Promise<string|null>{
@@ -1187,8 +1203,8 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     contactAsked.current[slot]={at:now,pos:[...held.position],axis:shaftAxis(held)};
     const found=await askTouching(owner,slot);
     if(!found)return;
-    const {reply,text}=found;
-    liveDetail('surgical-episode-contact',{slot,contacts:reply.contacts,text,restoreMs:reply.clearance?.restoreMs??null,queryMs:reply.clearance?.queryMs??null,askedMs:performance.now()-now,at:performance.now()});
+    const {reply,text,met}=found;
+    liveDetail('surgical-episode-contact',{slot,contacts:met,text,restoreMs:reply.clearance?.restoreMs??null,queryMs:reply.clearance?.queryMs??null,askedMs:performance.now()-now,at:performance.now()});
     const note=resting?estimatedWords(owner.source.compartments)(restContactNote(reply.contacts)):text;
     if(note&&handNotes.current.take(slot,{text:note,tone:'effect',stop:true},performance.now()))setNotesVersion(n=>n+1);
     else if(resting&&text)setNotesVersion(n=>n+1);   // the name alone: the depth line reads it
@@ -1208,7 +1224,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     const asking:(typeof spaces.current)[string]={state:'measuring',text:measuringText,pos:[...hand.position],axis:shaftAxis(hand)};
     spaces.current[slot]=asking;setNotesVersion(n=>n+1);
     const asked=performance.now(),found=await askTouching(owner,slot,true),hard=found?.reply.freedom;
-    const line=estimatedWords(owner.source.compartments)(workingSpaceText(hard,found?.reply.freedomTouchFree));
+    const line=cardWords(owner.source.compartments)(workingSpaceText(hard,found?.reply.freedomTouchFree));
     liveDetail('surgical-episode-working-space',{slot,text:line,spaceMs:found?.reply.clearance?.spaceMs??null,askedMs:performance.now()-asked,at:performance.now()});
     if(spaces.current[slot]!==asking||episode.current!==owner)return;
     spaces.current[slot]={...asking,state:hard&&!('notMeasured' in hard)?'measured':'notMeasured',text:line??notMeasuredText+'.'};
@@ -1244,7 +1260,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const tool=mine?.instrument;
       // The planned targets (incision start, burr port, kerf course, seam, grips) are where F goes with no pointer over the field; with one, the pointed place is
       // the working point whatever surface it is on (the engine's answer, `engineSitePlan`), not the nearest point of an authored line.
-      const aimed=!grip&&!pointer?openingTarget(current.current.plan,tool,pointer):null;
+      const aimed=!grip&&!pointer?openingTarget(shownPlan(),tool,pointer):null;
       // A Bring the user did not point (F with the pointer off the field: the last tip, the other hand's tip) never takes a way through soft tissue; a pointed one may end at the first touch.
       const sited=grip||aimed?null:await engineSitePlan(owner,slot,pointer,lastWorked(slot),pointer===null);
       if(sited&&'refused' in sited){setToolChange(slot,{stage:null,to:'',message:sited.refused});return false;}
@@ -1253,7 +1269,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       const retry:Array<()=>BringPlan>=sited&&'plan' in sited&&owner.run.log.started?.engine==='native'&&mine?.inserted?[()=>sited.plan]:[];
       const planned=aimed?{ok:true as const,plan:targetBringPlan(aimed),alternatives:[] as Array<()=>BringPlan>}:sited?{ok:true as const,plan:sited.plan,alternatives:retry}:planBring(slot,{pointer,grip,last:lastWorked(slot),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
         otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[slot],admitted:handMemory.current.admitted[slot],inserted:!!mine?.inserted,
-        site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
+        site:authoredSite(),planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
       if(!planned.ok){setToolChange(slot,{stage:null,to:'',message:planned.message});return false;}
       liveDetail('surgical-bring-plan',{slot,pointer,hand:mine?{position:mine.position,inserted:mine.inserted,instrument:mine.instrument}:null,mate:mate?{position:mate.position,inserted:mate.inserted,instrument:mate.instrument,placed:!!mate.placed}:null,
         source:planned.plan.source,point:planned.plan.point,standoff:planned.plan.standoff,surface:planned.plan.surface??null,alternatives:planned.alternatives.length,at:performance.now()});
@@ -1322,7 +1338,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
         if(!sited&&options?.noPress&&owner.run.log.started?.engine==='native')return {ok:false,message:`The engine could not say where the ${name} tool can work, so it stays withdrawn. Point at the place and press F.`};
         const planned=sited?{ok:true as const,plan:sited.plan,alternatives:[] as Array<()=>BringPlan>}:planBring(name,{pointer:null,last:working??lastWorked(name),other:mate?{inserted:mate.inserted,position:mate.position}:null,view:fieldView(),
           otherAxis:mate?.inserted?shaftAxis(mate):null,avoid:handMemory.current.refused[name],admitted:handMemory.current.admitted[name],
-          site:handMemory.current.site,planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
+          site:authoredSite(),planned:plannedSite(),baseline:handMemory.current.site,outward:view?.operativeExposureV1?.exteriorNormalRas??null,surface:surfaceAhead});
         if(!planned.ok)return {ok:false,message:planned.message};
         const brought=await bringWithApproaches(bringPort(owner,stale,inputAt),name,[planned.plan,...planned.alternatives],progress,()=>{const m=handNow(owner,mateOf(name));return m?{inserted:m.inserted,holding:m.held||m.grip}:undefined;});
         for(const p of brought.refused)(handMemory.current.refused[name]??=[]).push({axis:shaftAxis(p.standoff),point:p.point});
@@ -1599,7 +1615,7 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
     playbackVersion,startPlayback,runPlayback,stopPlayback,showFlowTransfers,setShowFlowTransfers,setPlaybackDisplay,
     runLiveLoop,liveInput,setLivePose,liveLoopAvailable:!!api?.surgicalLiveLoop&&!!api.liveInput&&!!api.onEvent,
     episodeAvailable:!!episodeApi(api),episode:episodeStatus,episodeHand,stopEpisode,runEpisodeControl,
-    sandbox:{strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),jawParameters,strokePending:(slot:EpisodeSlot)=>strokes.current[slot]?.kind??null,stopStrokes,native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',incisionLine:planIncisionLine,openingPlan:plan,active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
+    sandbox:{strokeDone:(slot:EpisodeSlot)=>!!episode.current?.run.strokeDone(slot),jawParameters,strokePending:(slot:EpisodeSlot)=>strokes.current[slot]?.kind??null,stopStrokes,native:sandbox!==false&&episode.current?.run.log.started?.engine==='native',get incisionLine(){return unassisted()?null:planIncisionLine;},get openingPlan(){return shownPlan();},active:sandbox!==false,practiceResumed,begin:beginSandbox,mode:sandboxMode,setMode:setSandboxInputMode,exchange:exchangeSandbox,baselineRetained:!!baseline.current,intent:sandboxIntent.current,pausing,resetting,ending,
       status:sandboxStatus({episode:episodeStatus,started:episode.current?.run.log.started,intent:sandboxIntent.current,pausing,resetting,ending,clockS,fault:!!fault}),fault,retry:retrySandbox,
       chooseTool,bring:bringHand,graspAtGrip,measureSpace,workingSpaceAt,spaceAskable,handState:(slot:string)=>{const owner=episode.current;return owner?handNow(owner,slot):null;},placedInstrument:(slot:string)=>placedLeft.current[slot]?.instrument??null,layers:source?.compartments,toolChanges,clockS,handNote:(slot:string)=>handNotes.current.get(slot,performance.now()),nextNoteFadeMs:()=>handNotes.current.nextFade(performance.now()),applying:(slot:string)=>handNotes.current.applying(slot),stoppedOn,
       startIdle:startIdleEpisode,pause:pauseSandbox,leave:leaveSandbox,resume:resumeSandbox,reset:resetSandbox,end:endSandbox},

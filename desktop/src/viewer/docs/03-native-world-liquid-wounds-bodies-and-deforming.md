@@ -504,7 +504,8 @@ of the bone and dural flap footprints, interior holes closed, outer face
 split by the dura body's footprint outline and folds with the engine's per-cell
 transforms like the scalp flap. It is drawn 0.2 mm outward to clear the
 cortical vessels on the pia; any gap under 40 mm in perimeter (older assets)
-is closed for display. The skin covers the whole head the T1 shows, so the
+is closed for display, unless the asset holds its dura to the engine's cells
+(surface revision 2, `heldByCellsMm`): those holes are true and stay open. The skin covers the whole head the T1 shows, so the
 external overview is a complete head; only vertices inside the working grid
 are bound to engine cells. Tract streamlines show only with source-label colours or
 inspection transparency; the large static sheets (skin, skull, white matter)

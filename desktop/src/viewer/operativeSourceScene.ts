@@ -28,6 +28,7 @@ import {WallLining} from './wallLining.ts';
 import {bleedingFilms, cavityDepths, cavityMouthTop, cavityWallFinish, type OozeSite} from './cavityWallFinish.ts';
 import {TissueClassField, wallTissueAttributes, wallTissueOf} from './cavityTissue.ts';
 import {ScalpIncision} from './scalpIncision.ts';
+import {UNASSISTED_VEIN, unassisted} from '../field-display.ts';
 import {alignChain, contourChains, orientTriangles, smoothContour, triangulatePolygon, zipper} from './boneCutMesh.ts';
 import type {VesselLumenSegment} from './operativeVesselLumen';
 import {NativeVesselBatches} from './nativeVesselBatches.ts';
@@ -97,6 +98,8 @@ export type SourceMaterialFactory = (layer: string, kind: string, role: SourceRo
  * keeps the label UNKNOWN but is drawn in a muted red-violet, distinct from
  * classified arteries (red) and veins (blue), so the cortical vessels stay visible. */
 export const SOURCE_VESSEL_COLORS = {artery: '#b33a2e', vein: '#3f4f86', unknown: '#8a4560'} as const;
+/** The assisted display's veins are atlas blue. Unassisted they are the dusky purple of a full cortical vein (a material prior, not evidence of flow). */
+const vesselColor = (kind: keyof typeof SOURCE_VESSEL_COLORS) => kind === 'vein' && unassisted() ? UNASSISTED_VEIN : SOURCE_VESSEL_COLORS[kind];
 const SEAM_COLORS: Record<SourceBodyName, string> = {scalp: '#5d2420', bone: '#5e5040', dura: '#6e3a36'};
 const PLANNED_COLOR = '#4b2f78';
 // Brain sheets other than the registered pia: they take the cut walls' displacement (`NativeDisplacement.follow`).
@@ -389,7 +392,7 @@ export class OperativeSourceScene {
         const piece = this.piece(geometryOf(positions, normals, original), layer, kind === 'unknown' ? 'vessel' : kind, 'vessel', v.wallCells, 'vessel');
         piece.mesh.name = 'source-vessels:' + kind;
         piece.mesh.userData.vesselKind = kind;
-        (piece.mesh.material as THREE.MeshStandardMaterial).color.set(SOURCE_VESSEL_COLORS[kind]);
+        (piece.mesh.material as THREE.MeshStandardMaterial).color.set(vesselColor(kind));
         this.sourceVesselPieces.push({piece,indices:original});
       }
       for (let s = 0; s < segments; s++) {
@@ -1563,7 +1566,7 @@ export class OperativeSourceScene {
       }
       wall.mesh.userData.vesselKind=kind;
       wall.mesh.userData.openRimTriangles=rimTriangles;
-      (wall.mesh.material as THREE.MeshStandardMaterial).color.set(SOURCE_VESSEL_COLORS[kind]);
+      (wall.mesh.material as THREE.MeshStandardMaterial).color.set(vesselColor(kind));
       this.lumenPieces.set(index,{piece:wall,geometryKey:geometryKeys.get(index)!});
     }
     const displayed=[...this.lumenPieces.values()].filter(({piece})=>(piece.mesh.geometry.index?.count??0)>0);
@@ -1612,7 +1615,7 @@ export class OperativeSourceScene {
     const above = name === 'scalp' ? null : name === 'bone' ? exposure.bodies.scalp : exposure.bodies.bone;
     const exposed = !above || bodyIsDisplaced(above, view.scene.shape, view.scene.affine);
     const key = JSON.stringify([!!view.nativeWorldV1, display.displaced, exposed, body.cutCount, body.seamEdges.length, body.seamEdges[0], body.seamEdges.at(-1),
-      name==='scalp'?this.scalpCut?.revision:0]);
+      name==='scalp'?this.scalpCut?.revision:0,unassisted()]);
     if (key === display.lineKey) return;
     display.lineKey = key;
     for (const child of [...display.lines.children]) {
@@ -1635,7 +1638,7 @@ export class OperativeSourceScene {
     // The bone's cut is drawn as the kerf itself (the engine's removed bone), not a seam line on the plan.
     if (name !== 'bone') for (const run of runs(marked)) display.lines.add(Object.assign(tube(run.map(point), name === 'scalp' ? 0.22 : 0.3, SEAM_COLORS[name], false), {name: `source-seam:${name}`}));
     // Native free operation has no prescribed incision. Keep the actual seam.
-    if (view.nativeWorldV1) return;
+    if (view.nativeWorldV1 || unassisted()) return;
     if (planned.every(Boolean)) display.lines.add(Object.assign(tube([...Array(cut.length).keys()].map(point), 0.3, PLANNED_COLOR, true), {name: `source-planned:${name}`}));
     else for (const run of runs(planned)) display.lines.add(Object.assign(tube(run.map(point), 0.25, PLANNED_COLOR, false), {name: `source-planned:${name}`}));
   }
@@ -4123,7 +4126,7 @@ export class OperativeSourceScene {
       const material = piece.mesh.material as THREE.MeshStandardMaterial;
       const kind = piece.mesh.userData.vesselKind as keyof typeof SOURCE_VESSEL_COLORS | undefined;
       if (kind) {
-        const color=SOURCE_VESSEL_COLORS[kind];
+        const color=vesselColor(kind);
         material.color.set(palette?.resolve(color)??color);
       }
       if (material.clippingPlanes?.length !== planes.length) material.needsUpdate = true;

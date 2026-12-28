@@ -6,6 +6,7 @@ import {useSurgical} from "./use-surgical";
 import {isSandboxStart,retryAfterEngineExit,sandboxEntryWorld,sandboxStartInfo,sandboxWorld,sandboxWorldOptions} from "./sandbox";
 import type {SandboxWorldId} from "./sandbox";
 import {scalpOverviewSettings} from "./SurgeonViewControls";
+import {chosenFieldDisplay,scanCentre} from "./field-display";
 import {caseImageEvidence,caseLayerEvidence,conditionalRehearsalNotice} from './data-case-evidence';
 import {SurgicalPanel} from "./SurgicalPanel";
 import {EnvironmentPreparationPanel} from './EnvironmentPreparationPanel';
@@ -842,7 +843,7 @@ export default function App() {
     if(surgical.view&&presentedScene.current!==surgical.view.scene.sceneId){
       presentedScene.current=surgical.view.scene.sceneId;
       const view=surgical.view;
-      setPrimaryViewer(settings=>defaultSurgeonView(view,initialRehearsalPresentation(view.scene.regions,settings),imaging.selected?null:annotationCenterMm));
+      setPrimaryViewer(settings=>defaultSurgeonView(view,initialRehearsalPresentation(view.scene.regions,settings),imaging.selected?null:annotationCenterMm,sandbox&&chosenFieldDisplay()==='unassisted'));
     }
   },[surgical.view?.scene.sceneId]);
   const rehearsal = useRehearsal(!native.binding && !imaging.selected ? viewerCase : null,
@@ -1710,18 +1711,29 @@ export default function App() {
     api.sandboxWorlds({caseHash:hash}).then(info=>{if(live)setWorldInfo(info?{caseHash:hash,...info}:null);}).catch(()=>{if(live)setWorldInfo(null);});
     return()=>{live=false;};
   },[payload?.caseHash,api]);
-  // The first view of an intact head is from outside, on the planned opening and both parked instruments: the existing
-  // "External scalp overview" preset, once per world.
+  // The first view of an intact head is from outside: the existing "External scalp overview" preset, once per world, on the planned
+  // opening and both parked instruments; in the unassisted display on the whole head.
   useEffect(()=>{
     const view=surgical.view,hash=payload?.caseHash;
     if(startInfo?.kind!=='intact'){introViewFor.current=null;return;}
     if(!sandbox||workbenchTab!=='rehearsal'||!view?.operativeExposureV1||!hash||introViewFor.current===hash||!displayedCase)return;
-    const next=scalpOverviewSettings(view,viewerSettings,surgical.previewVolume??surgical.volume??displayedCase);
+    const neutral=chosenFieldDisplay()==='unassisted';
+    const next=scalpOverviewSettings(view,viewerSettings,surgical.previewVolume??surgical.volume??displayedCase,neutral);
     if(!next)return;
     introViewFor.current=hash;
-    setViewerSettings(next.settings);
+    // A microscope framed when the scene opened may look at the planned opening: unassisted, it is framed anew when it is asked for.
+    setViewerSettings(neutral?{...next.settings,microscope:undefined}:next.settings);
     if(next.fit){setCameraMode('anatomy');setCameraFitRequest(request=>request+1);}
   });
+  // A loaded case opens its slices at the centre of the supplied target annotation. The unassisted Sandbox opens them at the centre of the scan.
+  const scanCentredFor=useRef<string|null>(null);
+  useEffect(()=>{
+    const hash=payload?.caseHash;
+    if(!sandbox){scanCentredFor.current=null;return;}
+    if(!hash||!displayedCase||chosenFieldDisplay()!=='unassisted'||scanCentredFor.current===hash)return;
+    scanCentredFor.current=hash;
+    setCursor(scanCentre(displayedCase));
+  },[sandbox,payload?.caseHash,!!displayedCase]);
   const sandboxWorldState = sandbox ? sandboxWorld({hasCase:!!payload,viewingPrepared,studyBound:!!study.binding,opening:openingPrepared,notCached:preparedMissing,openFailed:preparedOpenError,
     savedPackage:!!payload?.artifacts?.surgical_toolbox&&(hasSavedFullCaseBranch(payload.artifacts)||!!savedPracticeEpisode(payload.artifacts))}) : null;
   const sandboxBlocked = sandboxWorldState !== null && sandboxWorldState.kind !== 'ready';
