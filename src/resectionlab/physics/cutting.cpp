@@ -299,6 +299,8 @@ Cutting::Cutting(std::shared_ptr<const Scene> scene) : scene_(std::move(scene)) 
         if (closing != 1. && closing != 2. && closing != 3.) invalid("closingEdgeRevision of " + entry.id);
         const double balanced = number(entry.numbers, "edgeBalanceRevision", 1.);
         if (balanced != 1. && balanced != 2.) invalid("edgeBalanceRevision of " + entry.id);
+        const double knife = number(entry.numbers, "bladeRevision", 1.);
+        if (knife != 1. && knife != 2.) invalid("bladeRevision of " + entry.id);
         if (!(edge_radius(&entry) > 0.)) invalid("edgeRadiusMm of " + entry.id);
         const double angle = number(entry.numbers, "edgeIncludedAngleDeg", DEFAULT_INCLUDED_ANGLE_DEG);
         if (!(angle > 0. && angle < 180.)) invalid("edgeIncludedAngleDeg of " + entry.id);
@@ -432,6 +434,9 @@ void Cutting::publish(World&, Publication& out, std::uint64_t revision, bool ful
 std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std::pair<Vec3, Vec3>>& segments,
                                             double reach) const {
     const auto& grid = *world.find<MaterialGrid>();
+    const auto* contact = world.find<Contact>();
+    const auto* smooth = contact ? contact->bone(grid) : nullptr;
+    if (smooth) reach += .75;   // a sample beside a step of the bone is met up to that far from its place
     auto* soft = world.find<Soft>();
     const auto& shape = scene_->shape();
     const auto& sp = scene_->spacing();
@@ -517,6 +522,8 @@ std::vector<Cutting::Point> Cutting::gather(World& world, const std::vector<std:
         const auto deformed = soft->deformed(static_cast<int>(r), softRest[r]);
         for (std::size_t i = 0; i < softIndex[r].size(); ++i) out[softIndex[r][i]].p = deformed[i];
     }
+    if (smooth)
+        for (auto& p : out) p.p = p.p + smooth->shift(grid, p.cell, p.sub);
     return out;
 }
 
@@ -1129,6 +1136,7 @@ void Cutting::sharp_edges(World& world, int slot) {
     if (sharp.empty()) return;
     const Coupling k = coupling_of(entry);
     const double tol = contact->parameters().stiffToleranceMm;
+    const auto* smooth = contact->bone(grid);
     const auto& sp = scene_->spacing();
     const double hs = std::min({sp.x, sp.y, sp.z}) / GRID_N;
     const double rho = edge_radius(entry);
@@ -1159,6 +1167,10 @@ void Cutting::sharp_edges(World& world, int slot) {
     h.frontValid = false;
     const G3 M{k.stiffness, k.stiffness, k.rotStiffness};
     const bool exact = entry && number(entry->numbers, "edgeBalanceRevision", 1.) == 2.;
+    // ``bladeRevision`` 2: the rows look along the blade's own plane, so a sample standing beside that plane can lie in the
+    // way of its body with no row to pay for it, and would hold the whole hand. It is cut for its own share of the edge (its
+    // width of edge at the label's cost) out of what the hand has left over the rows, and booked like any other cut.
+    const bool beside = entry && number(entry->numbers, "bladeRevision", 1.) == 2.;
     auto drive = [&](const Pose& at) {
         const Vec3 D = command.position - at.position;
         const Vec3 W = rotation_vector(at.quaternion, command.quaternion);
@@ -1193,6 +1205,10 @@ void Cutting::sharp_edges(World& world, int slot) {
         if (!probe.locate(q, cell, sub)) return 0;
         if (cleared.count(static_cast<std::uint64_t>(cell) * GRID_SAMPLES + static_cast<std::uint64_t>(sub))) return 0;
         if (probe.softCells.count(cell)) onSoft = true;
+        // The corner of a cube outside the smooth skull is not there for the edge either, and an edge that rests on the
+        // skull rubs on it: contact lets it in by its tolerance, and a row looks half a sample beyond the edge.
+        if (smooth && smooth->hard(grid.label(cell)))
+            if (const auto high = smooth->height(grid, q); high && *high > -(hs + tol)) return 0;
         return grid.label(cell);
     };
     auto flank = [&](Vec3 q) {
@@ -1282,6 +1298,7 @@ void Cutting::sharp_edges(World& world, int slot) {
         moved += most + 1e-12;
         // The kerf: retained cuttable samples the sharp capsules at the trial pose hold deeper than the contact
         // tolerance (the samples that would stop the tool short of it; a shallower one the tool may rest on).
+        double spare = beside ? std::hypot(R[0], R[1]) : 0.;
         const double bound = travelled + turned * radiusMax;
         if (sorted < order.size() && bound > MAX_ADVANCE_MM) {
             std::sort(order.begin() + static_cast<std::ptrdiff_t>(sorted), order.end());
@@ -1301,8 +1318,14 @@ void Cutting::sharp_edges(World& world, int slot) {
                 continue;
             }
             auto& volume = paid[grid.label(points[n].cell)];
-            if (volume < sample) continue;
-            volume -= sample;
+            if (volume < sample) {
+                const auto& m = materials_[grid.label(points[n].cell)];
+                const double width = 2. * radiusMax, cost = m.toughness + m.wedgeMPa * width;
+                if (!beside || !(cost * hs <= spare)) continue;
+                spare -= cost * hs;
+                area += sample / width;
+                work += cost * sample / width;
+            } else volume -= sample;
             done[n] = 1;
             cleared.insert(static_cast<std::uint64_t>(points[n].cell) * GRID_SAMPLES +
                            static_cast<std::uint64_t>(points[n].sub));
@@ -1591,7 +1614,9 @@ void Cutting::failure(World& world) {
     const auto& shape = scene_->shape();
     // What a hand's tool may clear by failure on a label with a ``bluntRevision``: a sharp edge, a dissecting tip, or
     // (revision 2) a turning burr.
-    std::array<bool, 2> sharp{}, dissects{}, turning{};
+    // ``bladeRevision`` 2: a blade parts tissue with its edge alone (sharp_edges). Pressure on its flanks and tension beside it
+    // clear nothing; they took a band of samples on either side of a thin cut.
+    std::array<bool, 2> sharp{}, dissects{}, turning{}, edgeOnly{};
     std::array<std::vector<Capsule>, 2> drivenParts;
     for (int slot : {LEFT, RIGHT}) {
         const auto* entry = scene_->instrument(world.hands().hand[slot].instrument);
@@ -1604,6 +1629,7 @@ void Cutting::failure(World& world) {
             driven |= o.slot == slot_name(slot) && o.operation == "apply" && o.status != "refused";
         turning[slot] = turning[slot] && driven;
         dissects[slot] = entry && number(entry->numbers, "bluntSeparation", 0.);
+        edgeOnly[slot] = entry && number(entry->numbers, "bladeRevision", 1.) == 2.;
         if (turning[slot] && entry && number(entry->numbers, "rotaryRevision", 0.) == 3.) {
             const auto& tool = world.tool_shape(slot);
             drivenParts[slot] = posed(tool, world.tool_pose(slot), world.hands().hand[slot].aperture(tool));
@@ -1673,6 +1699,7 @@ void Cutting::failure(World& world) {
                 const auto& src = sources[i];
                 const auto& m = materials_[grid.label(src.cell)];
                 if (!m.punctures || !(forces[i] / (src.area > 0. ? src.area : area) > m.punctureMPa)) continue;
+                if (!src.placedId && edgeOnly[src.slot]) continue;
                 if (revision_ >= 7 && !src.placedId && dissects[src.slot])
                     continue;  // no point puncture; bulk failure still uses tensile tear below
                 if (m.overloads && (src.placedId || !(sharp[src.slot] || (m.sectionPressure && cuttingSurface(src.slot, src.world))))) {
@@ -1739,7 +1766,7 @@ void Cutting::failure(World& world) {
             const bool spinning = !src.placedId && cuttingSurface(src.slot, src.world);
             pressed |= src.placedId || !(sharp[src.slot] || dissects[src.slot] || spinning);
             if (src.placedId) continue;
-            if (sharp[src.slot] || dissects[src.slot]) cleared.insert(element(src.cell));
+            if ((sharp[src.slot] && !edgeOnly[src.slot]) || dissects[src.slot]) cleared.insert(element(src.cell));
             if (spinning) burred.insert(element(src.cell));
         }
         const auto* holds = world.find<Grasp>();

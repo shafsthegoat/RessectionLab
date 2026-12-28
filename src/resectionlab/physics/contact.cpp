@@ -21,6 +21,7 @@ namespace {
 constexpr double INF = std::numeric_limits<double>::infinity();
 constexpr double SWEEP_CHUNK_MM = 1.;   // travel of the farthest tool point per gathered chunk of the sweep
 constexpr double CULL_EPS_MM = 1e-6;    // S7: roundoff allowance of the sweep's exact culling bound
+constexpr double FACE_MM = .3;   // half the width of the face a bone surface sample stands for (its lattice leaves gaps of .18)
 // Sub-sample bit masks (s = (a*4 + b)*4 + c): b == 0, b == 3, c == 0, c == 3.
 constexpr std::uint64_t B0 = 0x000F000F000F000Full, B3 = B0 << 12;
 constexpr std::uint64_t C0 = 0x1111111111111111ull, C3 = C0 << 3;
@@ -625,6 +626,13 @@ std::vector<std::int64_t> Contact::cells_near(const std::vector<std::pair<Vec3, 
     return out;
 }
 
+const BoneSurface* Contact::bone(const MaterialGrid& grid) const {
+    std::call_once(boneOnce_, [&] {
+        if (BoneSurface::declared(*scene_)) bone_ = std::make_unique<BoneSurface>(scene_, grid);
+    });
+    return bone_.get();
+}
+
 std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vector<ToolSolid>& solids,
                                                     double travel, SweepCover* cover) const {
     // Long slides can visit essentially the same cells for all 64 chunks. Within one hand's
@@ -660,7 +668,7 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
             }
             std::vector<Sample> out;
             out.reserve(cover->candidates.size());
-            const double margin = travel + params_.stiffToleranceMm + .25;
+            const double margin = travel + params_.stiffToleranceMm + .25 + (bone_ ? FACE_MM : 0.);
             for (const auto& candidate : cover->candidates) {
                 std::uint32_t mask = 0;
                 for (auto bits = candidate.solids; bits; bits &= bits - 1) {
@@ -668,20 +676,24 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
                     const auto& s = solids[i];
                     if (point_segment(candidate.p, s.a, s.b - s.a) <= s.radius + margin) mask |= 1u << i;
                 }
-                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met});   // ``moved`` stays unset here, as recorded worlds have it
+                if (mask) out.push_back({candidate.p, candidate.cls, mask, false, candidate.met, candidate.face});   // ``moved`` stays unset here, as recorded worlds have it
             }
             return out;
         }
     }
     const auto& grid = *world.find<MaterialGrid>();
     const auto* soft = world.find<Soft>();
-    const double margin = travel + params_.stiffToleranceMm + .25;
+    const auto* smooth = bone(grid);
+    const double margin = travel + params_.stiffToleranceMm + .25 + (smooth ? FACE_MM : 0.);
     std::vector<std::pair<Vec3, Vec3>> segments;
     std::vector<double> radii;
     for (const auto& s : solids) {
         segments.emplace_back(s.a, s.b);
         radii.push_back(s.radius + margin);
     }
+    // A bone sample may stand up to a step's height from the place of its cube.
+    std::vector<double> wide = radii;
+    if (smooth) for (auto& r : wide) r += 1.;
     std::vector<Sample> out;
     const auto gather = [&](std::int64_t cell, const Vec3* posed) {
         const auto bits = grid.mask(cell);
@@ -689,12 +701,16 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
         const auto label = grid.label(cell);
         for (int sub = 0; sub < GRID_SAMPLES; ++sub) {
             if (!(bits >> sub & 1u)) continue;
-            const Vec3 p = posed ? grid.posed_sample(cell, sub, *posed) : grid.sample_centre(cell, sub);
+            Vec3 p = posed ? grid.posed_sample(cell, sub, *posed) : grid.sample_centre(cell, sub), face;
+            if (smooth && !posed && smooth->placed(label)) {
+                p = p + smooth->shift(grid, cell, sub, &face);
+                p = p + smooth->half() * face;   // the face itself, not the middle of its sample
+            }
             std::uint32_t mask = 0;
             for (std::size_t i = 0; i < solids.size(); ++i)
                 if (i >= 32 || point_segment(p, segments[i].first, segments[i].second - segments[i].first) <= radii[i])
                     mask |= i >= 32 ? ~0u : 1u << i;
-            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}});
+            if (mask) out.push_back({p, cls, mask, posed != nullptr, {label, posed ? Met::Moved : Met::Still}, face});
         }
     };
     // The station boxes can contain far more material than the sweep. A rest sample is at
@@ -702,14 +718,14 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
     // even a skewed cell outside every expanded capsule cannot contribute a sample.
     const auto& spacing = scene_->spacing();
     const double bound = (.5 - .5 / GRID_N) * (spacing.x + spacing.y + spacing.z) + CULL_EPS_MM;
-    for (const auto cell : cells_near(segments, radii, nullptr)) {
+    for (const auto cell : cells_near(segments, wide, nullptr)) {
         if (!allCellSamples_ && solids.size() <= 32) {
             const auto q = grid.index(cell);
             const Vec3 centre = scene_->to_ras({double(q[0]), double(q[1]), double(q[2])});
             bool near = false;
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 const auto& s = solids[i];
-                if (point_segment(centre, s.a, s.b-s.a) <= radii[i] + bound) { near = true; break; }
+                if (point_segment(centre, s.a, s.b-s.a) <= wide[i] + bound) { near = true; break; }
             }
             if (!near) continue;
         }
@@ -717,6 +733,39 @@ std::vector<Contact::Sample> Contact::stiff_samples(World& world, const std::vec
     }
     for (const auto& m : moved_near(segments, radii)) gather(m.cell, &m.centre);
     return out;
+}
+
+// The clearance of a sample from the solid. One that makes the smooth bone surface is an upright post under a flat face
+// FACE_MM in radius, wide enough that neighbouring posts leave no gap; its distance function is 1-Lipschitz like the others.
+double Contact::gap(const ToolSolid& solid, const Sample& s, Vec3* normal) {
+    if (solid.tube || !(dot(s.face, s.face) > 0.)) return clearance(solid, s.p, normal);
+    const Vec3 a = solid.a - s.p, d = solid.b - solid.a;
+    const double az = dot(a, s.face), dz = dot(d, s.face);
+    const Vec3 al = a - az * s.face, dl = d - dz * s.face;
+    const double A = dot(dl, dl), B = dot(al, dl), C = dot(al, al) - FACE_MM * FACE_MM, dd = dot(d, d);
+    // The function is convex along the axis: its least value is at an end, abreast of the sample, or where the axis passes the face's rim.
+    double t[5] = {0., 1., dd > 0. ? std::clamp(-dot(a, d) / dd, 0., 1.) : 0., 0., 0.};
+    int count = 3;
+    if (A > 1e-12 && B * B > A * C) {
+        const double root = std::sqrt(B * B - A * C);
+        t[3] = std::clamp((-B - root) / A, 0., 1.);
+        t[4] = std::clamp((-B + root) / A, 0., 1.);
+        count = 5;
+    }
+    double best = INF;
+    for (int i = 0; i < count; ++i) {
+        const double z = az + t[i] * dz;
+        const Vec3 l = al + t[i] * dl;
+        const double r = norm(l), side = r - FACE_MM;
+        const double at = side > 0. && z > 0. ? std::hypot(side, z) : std::max(side, z);
+        if (!(at < best)) continue;
+        best = at;
+        if (!normal) continue;
+        const Vec3 out = r > 1e-12 ? l * (1. / r) : perpendicular(s.face);
+        const Vec3 n = side > 0. && z > 0. ? (side * out + z * s.face) * (1. / at) : side > z ? out : s.face;
+        *normal = -1. * n;   // from the solid toward the sample
+    }
+    return best - solid.radius;
 }
 
 Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,
@@ -733,7 +782,7 @@ Contact::Probe Contact::probe(const std::vector<ToolSolid>& solids, const std::v
             if (i < 32 && !(s.solids >> i & 1u)) continue;
             const auto& solid = solids[i];
             Vec3 n;
-            const double c = clearance(solid, s.p, &n);
+            const double c = gap(solid, s, &n);
             if (c < best) {
                 best = c;
                 normal = n;
@@ -775,7 +824,7 @@ bool Contact::admissible(const std::vector<ToolSolid>& solids, const std::vector
     for (const auto& s : stiff)
         for (std::size_t i = 0; i < solids.size(); ++i) {
             if (i < 32 && !(s.solids >> i & 1u)) continue;
-            if (clearance(solids[i], s.p, nullptr) < -allowed) return false;
+            if (gap(solids[i], s, nullptr) < -allowed) return false;
         }
     if (other)
         for (const auto& a : solids)
@@ -869,7 +918,7 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
             double best = INF;
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 if (i < 32 && !(s.solids >> i & 1u)) continue;
-                best = std::min(best, clearance(solids[i], s.p, nullptr));
+                best = std::min(best, gap(solids[i], s, nullptr));
             }
             cull.slack[n] = best + allowed;
             cull.dist[n] = norm(s.p - pose.position);
@@ -893,7 +942,7 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
             const auto& s = stiff[n];
             for (std::size_t i = 0; i < solids.size(); ++i) {
                 if (i < 32 && !(s.solids >> i & 1u)) continue;
-                if (clearance(solids[i], s.p, nullptr) < -allowed) return false;
+                if (gap(solids[i], s, nullptr) < -allowed) return false;
             }
         }
         if (other)
@@ -962,6 +1011,39 @@ Pose Contact::sweep(const ToolShape& shape, double aperture, const Pose& from, c
                     }
                 }
             }
+        }
+        if (bone_ && pr.toolGap >= allowedTool - 1e-12 && pr.depth > allowed) {
+            // Two faces at once, the bone under a blade and the lip beside it: the averaged normal above lies along neither,
+            // and sliding by it stops where the corner itself is open. The nearest motion every touching face allows
+            // (Hildreth's method, a few rounds as new faces are met), never against the step asked for.
+            const Vec3 delta = cand.position - cur.position;
+            std::vector<std::pair<Vec3, double>> faces;   // freeing direction, how far the step must go that way
+            Pose along{cand.position, cand.quaternion};
+            bool slid = false;
+            for (int round = 0; round < 6 && !slid; ++round) {
+                const auto placed = tool_solids(shape, along, aperture);
+                for (const auto& s : stiff)
+                    for (std::size_t i = 0; i < placed.size(); ++i) {
+                        if (i < 32 && !(s.solids >> i & 1u)) continue;
+                        Vec3 n;
+                        const double g = gap(placed[i], s, &n);
+                        if (g < -allowed) faces.emplace_back(-1. * n, -allowed - g + 1e-4 - dot(along.position - cand.position, n));
+                    }
+                if (faces.size() > 256) break;
+                std::vector<double> load(faces.size(), 0.);
+                Vec3 x;
+                for (int sweep = 0; sweep < 60; ++sweep)
+                    for (std::size_t j = 0; j < faces.size(); ++j) {
+                        const double next = std::max(0., load[j] + faces[j].second - dot(x, faces[j].first));
+                        x = x + (next - load[j]) * faces[j].first;
+                        load[j] = next;
+                    }
+                along.position = cand.position + x;
+                const Vec3 step_ = delta + x;
+                if (!(dot(step_, delta) > 0.) || norm(step_) > norm(delta) * (1. + 1e-9) + .1 * params_.stiffToleranceMm) break;
+                slid = fits(along);
+            }
+            if (slid) { cur = along; continue; }
         }
         if (params_.projectionRevision >= 3 && other && pr.toolGap < allowedTool - 1e-12 && pr.depth <= allowed) {
             // Along the other hand's tool the same slide: a cutter goes on down a retractor's blade, a blade leaves past a shaft.

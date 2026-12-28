@@ -42,10 +42,12 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "bone_surface.hpp"
 #include "grid.hpp"
 #include "hands.hpp"
 #include "world.hpp"
@@ -229,6 +231,9 @@ public:
     };
     std::size_t plane_count() const;
 
+public:
+    const BoneSurface* bone(const MaterialGrid& grid) const;
+
 private:
     struct Sample {
         Vec3 p;
@@ -236,7 +241,9 @@ private:
         std::uint32_t solids = 0;     // bit per tool solid whose swept cover holds the sample
         bool moved = false;           // of an exposure body moved off rest
         Met met;
+        Vec3 face;                    // of a sample that makes the smooth bone surface: its outward normal, else zero
     };
+    static double gap(const ToolSolid& solid, const Sample& s, Vec3* normal);
     struct Probe {
         double depth = 0.;            // deepest stiff penetration (mm, >= 0)
         double nearest = std::numeric_limits<double>::infinity();   // smallest stiff clearance
@@ -265,6 +272,9 @@ private:
     bool longCover_ = false;   // reference (S6): the sweep cover only while more than a chunk of travel remains
     bool repeatedCoverCells_ = false;  // reference: read every station box in the cell cover
     bool allCellSamples_ = false;      // reference: expand even cells beyond every sweep radius
+    // The smooth skull the tools slide on, null unless the scene declares it (bone_surface.hpp).
+    mutable std::once_flag boneOnce_;
+    mutable std::unique_ptr<BoneSurface> bone_;
     std::vector<Sample> stiff_samples(World& world, const std::vector<ToolSolid>& solids, double travel,
                                       SweepCover* cover = nullptr) const;
     Probe probe(const std::vector<ToolSolid>& solids, const std::vector<Sample>& stiff,

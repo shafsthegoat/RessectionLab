@@ -121,6 +121,7 @@ def tool_shape_input(index, assembly=2, default_aperture=2.):
 
 # The declared wedge of a sharp-edged instrument (cutting.hpp, law 1): edge radius and included angle. Measured blades
 # are 1-12 um at the edge and about 25 deg (manifest amendment ``cuttingModeEvidenceDec14``, bladeGeometry).
+ASSUMED_BLADE = 'assumed-research'
 BLADE_WEDGE = {
     'edgeRadiusMm': (.01, 'assumed-research: 10 um, the B2 fixture edge radius; measured blades 1 um (Swann-Morton No. 16, '
                                     'McCarthy 2010) to 12 um (No. 11 tip, thesis abstract); No. 10 and 15 NOT MEASURED'),
@@ -128,6 +129,16 @@ BLADE_WEDGE = {
                                   '2010), the measured blade nearest the scalpel profile'),
 }
 SHARP_FORMS = ('blade-heel', 'blade-point', 'scissor-edge')
+BLADE_FORMS = ('blade-heel', 'blade-point')
+# Blade revision 2 (opt-in, ``RESECTIONLAB_NATIVE_BLADE=2``): the scalpel's blade as thin as a blade. The profile's bevels are
+# .42 and .48 mm in radius, a slab almost 1 mm thick, and what an edge severs is as wide as the edge's own body.
+BLADE_2 = {
+    'radiusMm': (.19, ASSUMED_BLADE + ': half of .38 mm, the usual thickness of a surgical blade blank; the maker\'s drawing of a '
+                      'No. 10 or No. 22 blade NOT READ'),
+    'couplingStiffnessNPerMm': (4., ASSUMED_BLADE + ': a firm grip on a knife; the general instrument has 2 N/mm. NOT MEASURED'),
+    'couplingForceCapN': (20., ASSUMED_BLADE + ' (range 10-40 N): the most a hand puts on a scalpel before it gives way; the '
+                               'general instrument has 10 N. No measured force of a scalp incision was found (2026-12-27)'),
+}
 # F6c: the closing force of a scissor's jaws (cutting.hpp, closing jaws: a step is taken while its cost is at most the
 # grip times the edges' travel). Declared on every instrument with scissor edges; without it the law takes 1 N.
 SHARP_CAPACITY = {
@@ -159,6 +170,14 @@ for _form in ROTARY_DRIVES:
         'pointAngleDeg': (0., 'geometry: round (ball) end, the force follows the envelope normal; no conical point'),
         'pointAreaMm2': (0., 'geometry: a burr has no chisel edge, so no indentation thrust at its apex'),
     })
+
+
+def revision_of(name):
+    """1 (nothing declared) or 2: the environment's choice of an opt-in law ``RESECTIONLAB_NATIVE_<name>``."""
+    value = os.environ.get('RESECTIONLAB_NATIVE_' + name, '1')
+    if value not in ('1', '2'):
+        raise ValueError(f'RESECTIONLAB_NATIVE_{name} must be 1 or 2')
+    return int(value)
 
 
 def _instrument_input(engine, name, tool):
@@ -206,13 +225,18 @@ def _instrument_input(engine, name, tool):
                     entry['rotaryUnloadRevision'] = 2
         if 'flatTube' in shape:
             entry.update(ultrasonic_numbers(engine))
+        if revision_of('BONE_SURFACE') == 2:
+            entry['boneSurfaceRevision'] = 2
         if any(part['form'] in SHARP_FORMS for part in shape['parts']):
             entry.update({key: value for key, (value, _) in BLADE_WEDGE.items()})
-            balance = os.environ.get('RESECTIONLAB_NATIVE_EDGE_BALANCE', '1')
-            if balance not in ('1', '2'):
-                raise ValueError('RESECTIONLAB_NATIVE_EDGE_BALANCE must be 1 or 2')
-            if balance != '1':
-                entry['edgeBalanceRevision'] = int(balance)
+            if revision_of('BLADE') == 2 and any(part['form'] in BLADE_FORMS for part in shape['parts']):
+                entry['bladeRevision'] = 2
+                for part in shape['parts']:
+                    if part['form'] in BLADE_FORMS:
+                        part['radius'] = BLADE_2['radiusMm'][0]
+                entry.update({key: value for key, (value, _) in BLADE_2.items() if key != 'radiusMm'})
+            if revision_of('EDGE_BALANCE') == 2:
+                entry['edgeBalanceRevision'] = 2
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):
             entry.update({key: value for key, (value, _) in SHARP_CAPACITY.items()})
             closing = os.environ.get('RESECTIONLAB_NATIVE_CLOSING_EDGE', '1')
@@ -277,6 +301,38 @@ INTERFACE_ENERGY_N_PER_MM = {
     ('tumour', 'brain'): (.001, ASSUMED + ': label interface only'),
 }
 INTERFACE_CLASSES = ('scalp', 'bone', 'dura', 'membrane', 'brain', 'tumour')
+# Scalp law revision 2 (opt-in, ``RESECTIONLAB_NATIVE_SCALP_LAW=2``). Its three parts:
+# * 22.5 MPa is the steep end of a tension curve that starts soft; bent, as a reflected flap is, the layer works at its soft
+#   start. One linear modulus still stands for that curve.
+# * Skin is tough, the fat and galea under it are less so.
+# * Where the start names them, the two inner layers are told apart: pericranium is held to the bone and stays on it, and the
+#   loose areolar tissue between it and the galea is where a scalp flap comes away. The names are read, never guessed.
+SCALP_LAYERS = (('areolar', 'loose areolar tissue'), ('pericranium', 'pericranium'))
+SCALP_LAW_2 = {
+    'youngPa': (4.4e6, 'derived: initial modulus 3 mu of the Ogden fit to human scalp in tension at 15-100 /s, mu 1.48 MPa, '
+                       'alpha 8.1 (Trotta and Ni Annaidh 2019, J Mech Behav Biomed Mater 100:103381, Table 6); slower loading '
+                       'is softer still, NOT MEASURED for human scalp there; ASSUMED for this patient'),
+    'tensileTearStrain': (.26, 'verified-from-source: stretch at failure of human scalp 1.22 to 1.37, median 1.26 (the same '
+                               'paper, Table 2)'),
+    'tiedLabels': ('bone', ASSUMED + ': tied to the pericranium where the start names it and to bone elsewhere'),
+}
+SCALP_LAW_2_TOUGHNESS = {
+    'subcutaneous': (.94, ASSUMED + ': by thickness, .5 mm of galea at the skin value 2.79 and 3.5 mm of fat at .24 of it, the '
+                                    'ratio of adipose tissue to dermis in tearing, 4.1 to 17 kJ/m^2 (Comley and Fleck 2010, '
+                                    'porcine); no blade measurement of either'),
+    'areolar': (.67, ASSUMED + ': the fat value above'),
+    'pericranium': (2.79, ASSUMED + ': the skin value; NOT MEASURED'),
+}
+AREOLAR_PEEL_N_PER_MM = (.03, ASSUMED + ' (range .01-.1): loose areolar tissue parts under a finger; NOT MEASURED')
+
+
+def scalp_layer(region):
+    """The scalp layer a region's own name declares under scalp law 2, or None."""
+    name = str(region.get('name', '')).lower()
+    if revision_of('SCALP_LAW') != 2:
+        return None
+    return next((layer for layer, word in SCALP_LAYERS if name.startswith(word)),
+                'subcutaneous' if name.startswith('subcutaneous') else None)
 # The edge law's numbers per class (cutting.hpp, law 1): Gc in N/mm (= kJ/m^2) matched to the mode of the measurement
 # (blade or wire cutting, not tearing), and H, the indentation hardness of the wedge term H x t (MPa). For soft tissue the
 # opening of a cut is elastic and recoverable, so no plastic work is done on the flanks: H is 0 by declaration. Owner
@@ -497,6 +553,15 @@ def cutting_properties(engine):
             if value is None and key == 'wedgeResistanceMPa':
                 value = float(law['youngsModulusPa'][v4.tissue_class(region)] * law['modulusScale']) * 1e-6
             numbers[key] = float(value)
+        layer = scalp_layer(region) if cls == 'scalp' else None
+        if layer:
+            numbers['cuttingToughnessNPerMm'] = SCALP_LAW_2_TOUGHNESS[layer][0]
+        if layer == 'pericranium':
+            # The support a flap comes away from, and thin cover of the bone for whatever slides on it.
+            numbers.update(interfaceClass=float(1 + len(INTERFACE_CLASSES)), boneCover=1.)
+            numbers.pop('clipPurchase', None)
+        elif cls == 'scalp' and revision_of('SCALP_LAW') == 2:
+            numbers[f'peelNPerMm{1 + len(INTERFACE_CLASSES)}'] = AREOLAR_PEEL_N_PER_MM[0]
         if profile is not None:
             kind = cusa._region_kind(profile, region)
             if kind is not None:
@@ -715,15 +780,19 @@ def layer_regions(engine, brain=()):
     out = []
     for name, classes in (('scalp', ('scalp',)), ('dura', ('dura',))):
         labels = sorted(label for cls in classes for label in by_class.get(cls, []))
+        table, tied = LAYER_PARAMETERS[name], bone
+        if name == 'scalp' and revision_of('SCALP_LAW') == 2:
+            table = {**table, **SCALP_LAW_2}
+            held = {int(region['id']) for region in scene.regions if scalp_layer(region) == 'pericranium'}
+            labels, tied = [label for label in labels if label not in held], sorted({*bone, *held})
         if not labels:
             continue
-        table = LAYER_PARAMETERS[name]
         provenance = {key: text for key, (_, text) in {**table, **LAYER_COMMON}.items()}
         out.append({'name': name, 'labels': labels, 'youngPa': [float(table['youngPa'][0])] * len(labels),
                     'poissonRatio': float(table['poissonRatio'][0]), 'prony': list(table['prony'][0]),
                     'robinCoefficient': LAYER_COMMON['robinCoefficient'][0],
                     'slidingPenaltyRatio': LAYER_COMMON['slidingPenaltyRatio'][0], 'slidingLabels': [],
-                    'tiedPenaltyRatio': LAYER_COMMON['tiedPenaltyRatio'][0], 'tiedLabels': bone,
+                    'tiedPenaltyRatio': LAYER_COMMON['tiedPenaltyRatio'][0], 'tiedLabels': tied,
                     'cellsPerElement': int(table['cellsPerElement'][0]),
                     'contusionStrain': LAYER_COMMON['contusionStrain'][0], 'contusionDoseStrainSeconds': 1.,
                     'tensileTearStrain': float(table['tensileTearStrain'][0]), 'immersionDensityKgPerM3': 0.,
@@ -732,7 +801,8 @@ def layer_regions(engine, brain=()):
         if peel not in ('1', '2'):
             raise ValueError('RESECTIONLAB_NATIVE_PEEL must be 1 or 2')
         if bone and peel == '2':
-            energy, provenance['peelEnergyNPerMm'] = INTERFACE_ENERGY_N_PER_MM[name, 'bone']
+            energy, provenance['peelEnergyNPerMm'] = (
+                AREOLAR_PEEL_N_PER_MM if tied != bone else INTERFACE_ENERGY_N_PER_MM[name, 'bone'])
             provenance['peelStiffnessNPerMm3'] = ASSUMED + ': linear spring, 1 mm separation at failure'
             out[-1].update(peelRevision=2, peelEnergyNPerMm=energy, peelStiffnessNPerMm3=2. * energy,
                            provenanceJson=json.dumps(provenance, sort_keys=True))
