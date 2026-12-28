@@ -586,7 +586,7 @@ test('unassisted, no Bring sentence names a parenchymal label or a vessel that i
   const hidden=rows.filter(row=>unassistedWords(rows)(row.name)!==row.name);
   assert.ok(hidden.length>=7&&hidden.some(row=>row.kind==='tumor')&&hidden.some(row=>row.role==='cortex')&&hidden.every(row=>row.kind!=='vessel'),JSON.stringify(hidden));
   const spaced=word=>word.replace(/_/g,' ').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase();
-  const names=new Set(hidden.flatMap(row=>[row.name.toLowerCase(),spaced(row.role),spaced(row.displayKind)]));
+  const names=new Set(hidden.flatMap(row=>[row.name.toLowerCase(),spaced(row.role),spaced(row.displayKind)]).filter(word=>word!=='tissue'));   // `tissue` alone names no region
   const leaks=text=>[...names].filter(name=>text.toLowerCase().includes(name)).concat(/vessel|voxel|registered|prepared|planned/i.exec(text)?.[0]??[]);
   const site={status:'site',siteRasMm:[1,2,3],outwardRasUnit:[0,0,1],approachRasUnit:[0,0,1],distanceFromPointMm:.4,veinEstimateVoxels:45};
   const plan=siteOutcome('right',site,null,true,false).plan;
@@ -607,4 +607,21 @@ test('unassisted, no Bring sentence names a parenchymal label or a vessel that i
     assert.deepEqual(leaks(refusal(false)),[],refusal(false));
     assert.match(refusal(true),/\(the dura is closed: the cortex is not exposed\)/);
   }
+  // A blocked way: the engine names every blocker of the scene, in view or not. Unassisted says how near the best way gets and names none of them.
+  const all=rows.map(row=>row.name);
+  const reason=`no clear approach for the suction to ${all[0]} within 60 degrees of its surface normal; the way that gets nearest (20 degrees) is stopped by ${all.at(-1)} 12 mm behind the stand-off; in the way: ${all.join(', ')}`;
+  for(const code of ['SURFACE_BLOCKED','NO_CLEAR_APPROACH','NO_FACING_WAY','NO_SURFACE','OWN_INSTRUMENT','A_CODE_OF_LATER']){
+    const refusal=labels=>siteOutcome('right',{status:'refused',code,reason,straightStopMm:12.4},null,true,labels).refused,plain=refusal(false);
+    assert.deepEqual(all.filter(name=>plain.toLowerCase().includes(name.toLowerCase())),[],plain);
+    assert.deepEqual(leaks(plain),[],plain);
+    assert.ok(refusal(true).includes(reason),'assisted keeps the engine sentence');
+  }
+  const blocked=more=>siteOutcome('right',{status:'refused',code:'SURFACE_BLOCKED',reason,...more},null,true,false).refused.split('. ')[0];
+  assert.equal(blocked({straightStopMm:12.4}),'There is no clear way to the working point: something is in the way; straight in, the tool would stop 12 mm short of the stand-off');
+  assert.equal(blocked({straightStopMm:0}),'There is no clear way to the working point: something is in the way; straight in, the tool would stop just short of the stand-off');
+  assert.equal(blocked({}),'There is no clear way to the working point: something is in the way');
+  // Another instrument is the operator's own doing: it is named, and said to be all that is in the way only where it is.
+  const name='left instrument (brain retractor)';
+  assert.match(blocked({instrumentInTheWay:{name,everyWay:true}}),/: the left instrument \(brain retractor\) is in the way$/);
+  assert.match(blocked({instrumentInTheWay:{name,everyWay:false}}),/: something is in the way, in some directions the left instrument \(brain retractor\)$/);
 });

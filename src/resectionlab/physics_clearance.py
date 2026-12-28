@@ -1060,11 +1060,13 @@ def _tool_surface(point, names):
 
 class Refusal(str):
     """A refusal sentence that carries its ``code`` (what the desktop switches its wording on): ``NO_SURFACE`` (nothing solid at the pointed place, or it is buried
-    deeper than the probe reaches), ``OWN_INSTRUMENT``, ``NO_FACING_WAY`` (no direction faces the surface), ``SURFACE_BLOCKED`` (every way meets something named)."""
+    deeper than the probe reaches), ``OWN_INSTRUMENT``, ``NO_FACING_WAY`` (no direction faces the surface), ``SURFACE_BLOCKED`` (every way meets something named).
+    ``told``: what a display that may not repeat the names of anatomy says instead (``blocked_ways``)."""
 
-    def __new__(cls, text, code):
+    def __new__(cls, text, code, told=None):
         self = super().__new__(cls, text)
         self.code = code
+        self.told = told or {}
         return self
 
 
@@ -1394,6 +1396,23 @@ def surface_clearance(scene, geometry, world, instrument, standoff_pose, axis, o
     return result
 
 
+def blocked_ways(tried, point, axis, roll_quaternion, native):
+    """What can be said of blocked ways without naming anatomy. ``straightStopMm``: how far short of the stand-off the tool is stopped as it comes in along ``axis``,
+    the first way tried, by one more native sweep (none: not told). The ``at`` of a tried way is another place: the blocked pose nearest the stand-off.
+    ``instrumentInTheWay``: another instrument that blocks ways, and whether it blocks all of them."""
+    told, blocked = {}, [t for t in tried if t.get('blocker')]
+    if native is not None:
+        pose = {'position': (np.asarray(point, float) - axis * STANDOFF_MM).tolist(), 'quaternion': quaternion_about(axis, roll_quaternion).tolist()}
+        native.budget = max(native.budget, 1)
+        answer = native.sweep(pose, axis, SWEEP_BACK_MM)
+        if answer is not None and not answer['clear']:
+            told['straightStopMm'] = float(SWEEP_BACK_MM - answer['blockedAtMm'])
+    names = [t['blocker'] for t in blocked if t['blockerClass'] == 'tool']
+    if names:
+        told['instrumentInTheWay'] = {'name': max(dict.fromkeys(names), key=names.count), 'everyWay': len(names) == len(blocked)}
+    return told
+
+
 def surface_axes(normal, outward=None, previous=None):
     """The approach axes (toward the tissue) for a surface with outward unit ``normal``, as ``(axis, degrees from the normal axis, base)``, cheapest first:
     the normal axis and cones of ``TILTS_DEG`` about it, then the corridor's own axis (``-outward``, when it is not the normal's) and cones about it. Only
@@ -1605,7 +1624,8 @@ def choose_surface(scene, geometry, world, slot, point, outward=None, roll_quate
     nearest = max((t for t in tried if t.get('blocker')), key=lambda t: (t['at'] if t['at'] is not None else -1., -t['tiltDeg']), default=None)
     closest = f'the way that gets nearest ({nearest["tiltDeg"]:.0f} degrees) is stopped by {nearest["blocker"]} {nearest["at"]:.0f} mm behind the stand-off; ' if nearest else ''
     return None, tried, Refusal(f'no clear approach for the {_words(instrument)} to {surface["label"]} within {reach:.0f} degrees of its surface normal; '
-                                f'{closest}in the way: {named or "something"}', 'SURFACE_BLOCKED')
+                                f'{closest}in the way: {named or "something"}', 'SURFACE_BLOCKED',
+                                blocked_ways(tried, point, axes[0][0], roll_quaternion, native_way))
 
 
 # A held advance is 5 mm/s. Look ahead through one working stroke, including the stand-off.

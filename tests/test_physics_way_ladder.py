@@ -1,7 +1,7 @@
 """W3: the Bring's ladder proposes on the undeformed grid and the native way query (``physics_clearance.NativeWay``) decides on the tissue as it is now. Fake native answers."""
 import numpy as np
 
-from test_physics_surface_bring import UP, Q0, _choose, _flat, _slot_world, _world
+from test_physics_surface_bring import UP, Q0, Lattice, _choose, _flat, _slot_world, _world
 from resectionlab import physics_clearance as pc
 
 
@@ -53,6 +53,21 @@ def test_the_native_sweeps_of_a_question_are_bounded_and_a_failed_sweep_leaves_t
     broken = pc.NativeWay(lambda *a: (_ for _ in ()).throw(RuntimeError('runner stopping')))
     chosen2, tried2, why2 = pc.choose_surface(scene, geometry, world, 'right', np.array([0., 0., 0.]), UP, Q0, native_way=broken)
     assert chosen2 is not None and not any(t.get('deformed') for t in tried2)
+
+
+def test_a_blocked_bring_tells_where_the_tool_would_stop_coming_in_not_where_the_obstacle_ends():
+    # a 6 mm bone cap just above the stand-off: the grid search meets it at the stand-off itself, the tool coming in 6 mm earlier
+    cap = Lattice(lambda p: np.where((p[:, 2] <= -10.) & (p[:, 2] > -10.5), 6, np.where((p[:, 2] <= 0.) & (p[:, 2] > -6.), 4, 0)))
+    scene, world = _world(cap)
+    asked = []
+
+    def coming_in(start, axis, quaternion, length, yields):
+        asked.append((np.asarray(start), np.asarray(axis)))
+        return answer(False, 'stiff', label=4, at=length - 6.)
+    chosen, tried, why = pc.choose_surface(scene, cap, world, 'right', np.array([0., 0., -10.2]), UP, Q0, native_way=pc.NativeWay(coming_in, budget=0))
+    assert chosen is None and why.code == 'SURFACE_BLOCKED' and tried[0]['at'] == 0. and why.told == {'straightStopMm': 6.}
+    start, axis = asked[-1]
+    assert np.allclose(axis, [0., 0., -1.]) and np.allclose(start + axis * pc.SWEEP_BACK_MM, np.array(tried[0]['site']) - axis * pc.STANDOFF_MM)
 
 
 def test_prefer_a_surface_approach_clear_of_stiff_tissue_then_the_smallest_tilt(monkeypatch):
