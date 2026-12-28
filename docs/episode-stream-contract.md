@@ -130,6 +130,25 @@ the magnitude of the grip reaction, independent of contact and the closing force
 free space. The hand card follows the drawn revision, omitting material labels and body identifiers. The slot
 size and all previous fields stay unchanged.
 
+**POSE layout revision 7 for the working end.** Under `POSE_INSTRUMENT`, bits 16–17 and
+18–19 of the header flag word describe the first two hands in wire order. In each pair the
+low bit declares four little-endian half floats at slot offsets 40, 42, 44 and 46. They
+carry `softContactN`, `footLoadN`, `underEdgeMm` and `tableAngleDeg`. A negative value
+means absent. Zero degrees is a measurement. The high bit means the guard foot itself met
+stationary bone. An ID needing 24 or more UTF-8 bytes takes priority and neither bit is
+set. The terminator for shorter IDs precedes the readings. Slots remain 112 bytes. A
+record without the flag pair retains the old interpretation.
+
+A separate live `overload` event carries `slot`, `instrument`, `body`, `count` and `revision`
+for cause 256. The publication thread tracks how many new cells each hand directly loaded
+past the limit. When revisions are skipped, count is the increment and the named tool and
+body are those of the last attributed contact. The event stays on that hand through a tool
+exchange. A placed tool, an indirect strain or multiple hands on a strained cell leave the
+global warning unassigned. A pressure event names the source of the first row to exceed
+the limit there. The ledger records the cause once per cell. These observations reset on
+restore and add no state fields. See the [native and framing tests](../tests/test_margin_readings.py)
+and [desktop stream and hand tests](../desktop/tests/margin-readings.test.mjs).
+
 | Code | Name | | Code | Name |
 | --- | --- | --- | --- | --- |
 | 0 | nothing | | 7 | `otherInstrument` |

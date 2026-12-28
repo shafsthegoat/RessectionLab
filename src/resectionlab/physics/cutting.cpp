@@ -456,6 +456,7 @@ void Cutting::load(Reader& r, std::uint32_t version) {
 }
 
 void Cutting::restored(World&) {
+    overloads_ = {};
     bridgeRevision_ = ~std::uint64_t(0);
     published_ = false;
     changed_.clear();
@@ -1769,6 +1770,27 @@ void Cutting::failure(World& world) {
         // Puncture uses the area represented by the row, one sub-sample face for the legacy law.
         const auto& sources = contact->row_sources(region);
         const auto& forces = report.contactForces;
+        // Pressure has a measured source. For tensile failure require unique
+        // positive contact on the very same cell. A placed tool, a remote
+        // strain or ambiguous contact gets the existing unassigned warning.
+        const auto overload = [&](std::int64_t cell, int slot = -1) {
+            const auto prior = lacerated_.find(cell);
+            if (prior != lacerated_.end() && prior->second & CAUSE_OVERLOAD) return;
+            book_injury(cell, CAUSE_OVERLOAD);
+            if (slot == -1 && sources.size() == forces.size()) {
+                for (std::size_t k=0; k<sources.size(); ++k) {
+                    const auto& row = sources[k];
+                    if (row.cell != cell || !(forces[k] > 0.)) continue;
+                    if (row.placedId || (slot >= 0 && row.slot != slot)) return;
+                    slot = row.slot;
+                }
+            }
+            if (slot < 0) return;
+            auto& out = overloads_[slot];
+            ++out.count;
+            out.label = grid.label(cell);
+            out.instrument = world.hands().hand[slot].instrument;
+        };
         std::array<std::vector<std::pair<std::int64_t, int>>, 2> punctured;
         if (forces.size() == sources.size()) {
             std::array<std::vector<ToolSolid>, 2> solids;
@@ -1814,7 +1836,7 @@ void Cutting::failure(World& world) {
                     // Blunt pressure injures, it does not clear.
                     const auto known = lacerated_.find(src.cell);
                     if (known != lacerated_.end() && known->second & CAUSE_OVERLOAD) continue;
-                    if (!m.sectionPressure || section_pressure(i) > m.punctureMPa) book_injury(src.cell, CAUSE_OVERLOAD);
+                    if (!m.sectionPressure || section_pressure(i) > m.punctureMPa) overload(src.cell, src.placedId ? -2 : src.slot);
                     continue;
                 }
                 // The samples of the row's cell along the tool's face: within one sub-sample of the tool solids.
@@ -1901,7 +1923,7 @@ void Cutting::failure(World& world) {
                 const bool spared = overloads(t.first, element(t.first)) &&
                     (!materials_[grid.label(t.first)].sectionPressure || pressed ||
                      (known != lacerated_.end() && known->second & CAUSE_OVERLOAD));
-                if (spared) book_injury(t.first, CAUSE_OVERLOAD);
+                if (spared) overload(t.first);
                 return spared || parts(element(t.first));
             }), torn.end());
             if (!torn.empty()) {
@@ -1990,7 +2012,7 @@ void Cutting::failure(World& world) {
                             continue;
                         const auto bits = grid.mask(cell);
                         if (overloads(cell, e.gid)) {
-                            if (bits) book_injury(cell, CAUSE_OVERLOAD);
+                            if (bits) overload(cell);
                             continue;
                         }
                         if (parts(e.gid)) continue;

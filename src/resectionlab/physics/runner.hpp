@@ -92,6 +92,12 @@ struct HandView {
     // POSE revision 4 (contact.hpp Stops): what the stiff contacts push with together (N; NaN: UNKNOWN), and the anatomy met at the tip
     // and along the shaft, then the other instrument met there.
     double stiffForce = 0.;
+    // Observations at the accepted pose. Negative means no measurement.
+    double underMm = -1., tableAngle = -1., footLoad = -1., softLoad = -1.;
+    bool footAgainst = false;
+    std::uint64_t overloadCount = 0;
+    StopBody overloadBody = StopBody::None;
+    std::string overloadTool;
     std::array<StopBody, 4> stop{};
     // Cutting (unit P2b): what the tool removed this tick, the law that acted (or why a driven law removed nothing) and
     // the engaged edge length of a sharp part.

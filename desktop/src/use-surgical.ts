@@ -3,7 +3,7 @@ import {openingTarget,parseIncisionLine,targetBringPlan} from './sandbox-line.ts
 import type {OpeningPlan} from './sandbox-line.ts';
 import {inputBehind} from './sandbox.ts';
 import {unassisted,unassistedContacts,unassistedNames,unassistedWords} from './field-display.ts';
-import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
+import {strokeCard,answersAppliedTool,arrivalText,contactAskNeeded,spaceOffered,restedMs,contactList,contactText,stoppedOnWords,estimatedWords,regionWords,workingSpaceText,measuringText,notMeasuredText,forgetWorking,markPointed,siteFailure,bringLimits,bringWithApproaches,siteOutcome,siteQuestion,changeTool,effectNote,goalNote,HandJaws,HandNotes,heldWhat,holdEndText,keepEngineFault,matchesResetBaseline,restContactNote,overloadCells,overloadNotice,handOverload,planBring,plainReason,plannedOpeningSite,workingPoint,sandboxAutoStart,sandboxBaselineOf,sandboxEngineStopped,SandboxLifecycle,sandboxWaits,SessionClock,sandboxStatus,shaftAxis,toolMoved,withinMs} from './sandbox.ts';
 import type {BringPlan,BringPort,GoalResult,HandNow,HandPose,SandboxBaseline,SandboxFault,SandboxInputMode,SandboxPort,ToolChangePort,ToolChangeStage} from './sandbox.ts';
 import {fieldView,surfaceAhead} from './sandbox-probe.ts';
 import {cranialRecordedOverlay} from './cranial-recorded-geometry.ts';
@@ -734,15 +734,24 @@ export function useSurgical(source:ViewerVolume|null,api:Partial<SurgicalApi>|nu
       }
     };
     let clockAt=0;
+    let attributedOverloads=0;
     overloadsTold.current=Math.max(overloadsTold.current,overloadCells(r.view.injuryV1));
     owner.run=new EpisodeRun({api,base:r.view,measure,sandbox:c.sandbox!==false,
       onHandGoal:()=>{if(Object.keys(spaces.current).length){spaces.current={};setNotesVersion(n=>n+1);}},
+      onOverload:({slot,instrument,body,count})=>{
+        if(!ownsEpisode(owner)||current.current.sandbox===false)return;
+        attributedOverloads+=count;
+        const text=handOverload(slot,instrument,body);
+        if(handNotes.current.take('injury-'+slot,{text,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);
+      },
       onView:(view,_pose,motionOnly)=>{
         showEpisodeView(owner,view,undefined,motionOnly);
         // The ledger covers the whole field, including simultaneous tool effects.
         if(!ownsEpisode(owner)||current.current.sandbox===false)return;
         if(!view.injuryV1)return;   // a view from before the stream's injury rows says nothing about them
-        const count=overloadCells(view.injuryV1),more=count>overloadsTold.current;
+        const count=overloadCells(view.injuryV1),added=Math.max(0,count-overloadsTold.current);
+        const more=added>attributedOverloads;
+        attributedOverloads=Math.max(0,attributedOverloads-added);
         overloadsTold.current=count;
         if(!more)return;
         if(handNotes.current.take('injury',{text:overloadNotice,tone:'refused'},performance.now()))setNotesVersion(n=>n+1);

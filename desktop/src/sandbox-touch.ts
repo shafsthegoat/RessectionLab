@@ -3,14 +3,14 @@
 // said while the tick names it. A stream without the fields is worded from the late contact query instead (sandbox.ts).
 import {cardDepthText,forceWords,namesStop,PLACED_LOAD_THRESHOLD_N} from './sandbox.ts';
 import type {DepthCue} from './sandbox';
-import type {AcceptedSlotPose,StopBody} from './surgical-state-stream';
+import type {AcceptedSlotPose,StopBody,MarginReadings} from './surgical-state-stream';
 import {surfaceKind} from './viewer/surfacePolicy.ts';
 
 const limitText = 'held at the contact limit';
 
 export interface TouchFields {stiffForceN?: number | null; stopTip?: StopBody | null; stopShaft?: StopBody | null; instrumentTip?: StopBody | null; instrumentShaft?: StopBody | null}
 /** The fields of a hand's accepted pose the words are made of. */
-export type TouchedHand = TouchFields & Pick<AcceptedSlotPose,'gripContents'|'gripReactionN'> & {softReactionN?: number; stopForceN?: number; held?: boolean; grip?: boolean; instrument?: string};
+export type TouchedHand = TouchFields & MarginReadings & Pick<AcceptedSlotPose,'gripContents'|'gripReactionN'> & {softReactionN?: number; stopForceN?: number; held?: boolean; grip?: boolean; instrument?: string};
 export function jawHoldText(hand?: TouchedHand): string {
   if (!hand?.gripContents) return 'Jaws gripping';
   const what = {attached: 'Attached tissue', free: 'Free piece', mixed: 'Attached tissue and free piece'}[hand.gripContents];
@@ -83,12 +83,12 @@ export function stopNote(hand: TouchFields | null | undefined, layers: ReadonlyA
 }
 /** The sentence of what is touched: a stop where the stiff things push with a load (or their push is UNKNOWN while the hand
  * pushes past the tissue), else a touch, then their own force. `resting`: a placed instrument, which is not a stopped hand. */
-export function touchText(h: {softReactionN?: number; stopForceN?: number}, touch: Touch, resting = false): string {
+export function touchText(h: {softReactionN?: number; stopForceN?: number}, touch: Touch, resting = false, loadName = ''): string {
   const force = touch.forceN;
   const stop = !resting && (force === null ? namesStop(h) : force !== undefined && force >= PLACED_LOAD_THRESHOLD_N);
   if (!touch.on) return limitText;
   // A free piece's push is not part of the stiff things' force and no other field gives it.
-  const said = force === undefined || force === null ? 'force unknown' : force === 0 ? 'no load' : forceWords(force) + (touch.together ? ' together' : '');
+  const said = force === undefined || force === null ? 'force unknown' : force === 0 ? 'no load' : loadName + forceWords(force) + (touch.together ? ' together' : '');
   return [`${stop ? 'stopped on' : 'touching'} ${touch.on}`, said, vesselText(touch, stop)].filter(Boolean).join(' · ');
 }
 /** A vessel that is pressed on: no injury by a blunt load is modelled and no published limit is known, so the sentence that names it
@@ -100,20 +100,36 @@ function vesselText({vessels, forceN, together}: Touch, stop: boolean): string |
   return `${vessels} ${together || forceN == null ? 'may be loaded' : 'loaded'} · tolerance UNKNOWN`;
 }
 
+export function marginWords(h: MarginReadings): string {
+  const parts: string[] = [];
+  if (h.underEdgeMm !== undefined && h.underEdgeMm > 0) parts.push(`foot under edge ${h.underEdgeMm.toFixed(2)} mm`);
+  else if (h.footAgainstBone) parts.push('foot against bone');
+  if (h.footLoadN !== undefined && h.footLoadN > 0) parts.push(`soft contact on foot ${forceWords(h.footLoadN)}`);
+  else if (h.softContactN !== undefined && h.softContactN > 0) parts.push(`soft contact ${forceWords(h.softContactN)}`);
+  if (h.tableAngleDeg !== undefined) parts.push(`about ${Math.round(h.tableAngleDeg)}° from local perpendicular`);
+  return parts.join(' · ');
+}
+
 /** Everything the card and the tag can say of each hand's pose, as they would word it: any change of it redraws them at once.
  * A force is told apart from zero however small it is, and by the thresholds the words turn on. */
 export function wordedKey(slots: Record<string, TouchedHand & {instrument?: string; inserted?: boolean; placed?: boolean; active?: boolean; contact?: boolean; contactLimited?: boolean; reactionN?: number; placedReactionN?: number}>): string {
   const force = (n: number | null | undefined) => n === undefined ? '' : n === null ? '?' : n === 0 ? '0' : `${forceWords(n)}${n >= PLACED_LOAD_THRESHOLD_N ? '!' : ''}`;
   return Object.entries(slots).map(([name, h]) => [name, h.instrument, h.inserted, h.contact, h.contactLimited, h.held, h.grip, h.gripContents, force(h.gripReactionN), h.active, h.placed,
     force(h.reactionN), force(h.softReactionN), force(h.stopForceN), force(h.placedReactionN), force(h.stiffForceN), namesStop(h),
-    String(h.stopTip), String(h.stopShaft), String(h.instrumentTip), String(h.instrumentShaft)].join(':')).join('|');
+    marginWords(h), String(h.stopTip), String(h.stopShaft), String(h.instrumentTip), String(h.instrumentShaft)].join(':')).join('|');
 }
 /** What the card and the tag know of a hand. With the tick's fields (`said` is a sentence, or null when nothing is named) nothing the late
  * query found is used. Without them `said` is undefined and `found`, the query's answer, words it as before. */
 export function feltBy(forces: TouchedHand | undefined, found: {on: string | null; stiff: boolean} | null, layers?: ReadonlyArray<Layer>) {
   const touch = touchOf(forces, layers);
   if (touch === undefined) return {said: undefined, on: found?.on ?? null, stiff: !!found?.stiff, stopped: !!forces && namesStop(forces)};
-  const said = touch ? touchText(forces!, touch, placedHere(forces!)) : null;
+  // The stiff reading is shared when both ends touch. Keep it distinct from the soft load on the foot.
+  const tip = forces?.stopTip || forces?.instrumentTip, shaft = forces?.stopShaft || forces?.instrumentShaft;
+  const loadName = forces?.footLoadN || forces?.softContactN
+    ? tip && shaft ? 'combined stiff load ' : shaft ? 'shaft load ' : tip ? 'tip load ' : 'stiff load '
+    : '';
+  const contact = touch ? touchText(forces!, touch, placedHere(forces!), loadName) : null;
+  const said = [contact, forces && marginWords(forces)].filter(Boolean).join(' · ') || null;
   return {said, on: null, stiff: !!touch && touch.forceN !== undefined, stopped: !!said?.startsWith('stopped')};
 }
 /** The depth words beside a sentence that already says what is touched: "Touching" and where at the side are not said twice. */

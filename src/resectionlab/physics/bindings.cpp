@@ -331,6 +331,16 @@ py::dict hand_dict(const HandView& v) {
     d["tissueReactionN"] = v.tissueReaction;
     d["softReactionN"] = v.softReaction;
     d["stopForceN"] = v.stopForce;
+    if (v.softLoad > 0.) d["softContactN"] = v.softLoad;
+    if (v.footLoad > 0.) d["footLoadN"] = v.footLoad;
+    if (v.underMm > 0.) d["underEdgeMm"] = v.underMm;
+    if (v.footAgainst) d["footAgainstBone"] = true;
+    if (v.tableAngle >= 0.) d["tableAngleDeg"] = v.tableAngle;
+    if (v.overloadCount) {
+        d["overloadCount"] = v.overloadCount;
+        d["overloadTool"] = v.overloadTool;
+        d["overloadBody"] = int(v.overloadBody);
+    }
     d["stiffForceN"] = v.stiffForce;
     d["stopBodies"] = py::make_tuple(int(v.stop[0]), int(v.stop[1]), int(v.stop[2]), int(v.stop[3]));
     d["removedSubSamples"] = v.removedSubSamples;

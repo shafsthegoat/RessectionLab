@@ -1579,6 +1579,10 @@ export function overloadCells(rows: {rows: ArrayLike<number>; width: number} | n
   for (let i = 0; rows && i < rows.rows.length; i += rows.width) if (rows.rows[i] & 256) count++;
   return count;
 }
+export function handOverload(slot: string, instrument: string, body: string): string {
+  const tissue = ['bone', 'scalp', 'dura', 'vein', 'artery', 'vessel'].includes(body) ? body : 'tissue';
+  return `${slot} ${instrument.replaceAll('_', ' ')} · ${tissue} overloaded under the tool`;
+}
 /** The injury ledger is global. It records neither the responsible tool nor whether a different
  * mechanism removed material during the same action. */
 export const overloadNotice = 'New simulated overload · pressure or strain exceeded the model limit. Tool and site unknown.';
@@ -1617,6 +1621,7 @@ export interface HandCardInput {slot: string; tool: string; inserted: boolean; a
   depth: string | null; depthState?: string; /** The working space at the resting tip (`workingSpaceText`), and whether it can be asked for now. */
   space?: string | null; spaceAsk?: boolean;
   /** Tissue loaded past what it bears, newly recorded by the engine. */ injury?: string | null;
+  /** Positive contact on this hand. Show it above the pose lines even on the other card. */ directInjury?: string | null;
   /** What the tool of a hand that is not selected touches and what pushes back on it, from the engine's tick. */ touching?: string | null;
   /** The planned line under the tip and how much of it the engine says is cut. */ line?: string | null; effect: Note | null; selected: boolean}
 export interface HandCardModel {
@@ -1632,6 +1637,7 @@ export interface HandCardModel {
 /** The card of a hand keeps its name, tool, state, cue and last effect, each as short as it can be said (docs/desktop-workflow.md, Sandbox). */
 export function handCardModel(input: HandCardInput): HandCardModel {
   const lines: HandCardModel['lines'] = [];
+  if (input.directInjury) lines.push({kind: 'injury', text: input.directInjury});
   if (input.effect?.admissionRefused) lines.push({kind: 'effect', text: input.effect.text, tone: input.effect.tone});
   if (input.holding) lines.push({kind: 'holding', text: input.holding});
   if (!input.selected && input.touching) lines.push({kind: 'touching', text: input.touching});
@@ -1696,10 +1702,12 @@ export function depthTag(cue: DepthCue, text: string | null, h: {softReactionN?:
  * never that it is stopped on it. A revision 2 stream (no split) says its one reaction. Null when the tool touches nothing.
  * `said`: the sentence of what is touched from the engine's own tick (POSE revision 4, sandbox-touch.ts), null when it names
  * nothing; it stands for the stop words above. */
-export function handForceText(h: {reactionN?: number; softReactionN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null,
+export function handForceText(h: {reactionN?: number; softReactionN?: number; softContactN?: number; footLoadN?: number; stopForceN?: number; contact: boolean; contactLimited?: boolean}, stoppedOn: string | null,
   said?: string | null): string | null {
   if (h.softReactionN === undefined) return tissueText(h.reactionN, h.contact);
-  const soft = h.softReactionN, tissue = soft > 0 ? `tissue ${forceWords(soft)}` : null;
+  // A foot can carry only part of the total. Preserve both when they differ.
+  const soft = h.softReactionN, reported = h.footLoadN || h.softContactN;
+  const tissue = soft > 0 && !(said && soft === reported) ? `tissue ${forceWords(soft)}` : null;
   const what = said !== undefined ? said : namesStop(h) ? stopText(h.stopForceN!, stoppedOn) : h.contactLimited && stoppedOn ? `in contact with ${stoppedOn}` : null;
   return [what, tissue].filter(Boolean).join(' · ') || null;
 }

@@ -31,6 +31,12 @@ export const POSE_STOP=1024;
 export const POSE_INSTRUMENT=2048;
 // POSE revision 6. Native jaw holds use two flag bits per slot and a separate reaction on the jaws.
 const GRIP_SHIFT=12,GRIP_CONTENTS=[undefined,'attached','free','mixed'] as const;
+// POSE 7. Two bits per hand. The first enables four half floats at 40..47,
+// the second reports that the stiff contact was on the guard foot.
+const CONTACT_SHIFT=16;
+export interface MarginReadings {
+  softContactN?:number;footLoadN?:number;underEdgeMm?:number;tableAngleDeg?:number;footAgainstBone?:boolean;
+}
 const LEFT_BYTES=36;
 /** What stops a tool. 'vessel': whether a vein or an artery is UNKNOWN; 'tissue': stiff anatomy without a class of its own (brain outside the computed region,
  * falx); 'placedInstrument': one that holds tissue (a retractor under G or left in the field). 'contactLimit' and 'looseBody' come as the tip's and have no place. */
@@ -48,7 +54,7 @@ const PIAL='sourcePialBoundaryV1',PIAL_FIELD='positionsByVertexLE';
 
 /** A frame as the main process forwards it (desktop/electron/sidecar.cjs StreamFrameReader). */
 export interface StreamFrame {loopId:string;kind:'pose'|'field'|'end'|'unit';seq:number;quantum:number;inputSeq:number;bytes:Uint8Array;mainReceivedEpochMs?:number;publishedEpochMs?:number}
-export interface AcceptedSlotPose {instrument:string;position:[number,number,number];quaternion:[number,number,number,number];
+export interface AcceptedSlotPose extends MarginReadings {instrument:string;position:[number,number,number];quaternion:[number,number,number,number];
   active:boolean;inserted:boolean;grip:boolean;held:boolean;
   /** Native episodes: an instrument of this hand was left in the field (a placed hold survives the hand changing tool). */
   placed?:boolean;
@@ -76,6 +82,11 @@ export function acceptedEventSlots(slots:Record<string,EventSlot>){
     // The forces POSE revision 3 carries, and what stops the tool (revision 4): the card says what pushes back from these.
     stiffForceN:slot.stiffForceN,stopTip:slot.stopTip,stopShaft:slot.stopShaft,instrumentTip:slot.instrumentTip,instrumentShaft:slot.instrumentShaft,
     reactionN:slot.reactionN,softReactionN:slot.softReactionN,stopForceN:slot.stopForceN,placedReactionN:slot.placedReactionN,
+    ...(slot.footAgainstBone?{footAgainstBone:true}:{}),
+    ...(slot.softContactN!==undefined?{softContactN:slot.softContactN}:{}),
+    ...(slot.footLoadN!==undefined?{footLoadN:slot.footLoadN}:{}),
+    ...(slot.underEdgeMm!==undefined?{underEdgeMm:slot.underEdgeMm}:{}),
+    ...(slot.tableAngleDeg!==undefined?{tableAngleDeg:slot.tableAngleDeg}:{}),
     gripContents:slot.gripContents,gripReactionN:slot.gripReactionN,
     // What the drawing follows (revision 5): the jaws' opening and whether the engine drives the tool.
     jawOpeningMm:slot.jawOpeningMm,driven:slot.driven}]));
@@ -154,7 +165,16 @@ export function decodePose(frame:StreamFrame,episode=false):AcceptedPose {
   for(let i=0;i<count;i++){
     const o=POSE_BYTES+i*SLOT_BYTES,f=(k:number)=>view.getFloat64(o+48+8*k,true),bits=p[o+104];
     const grip=carries&&i<2&&(bits&4)?GRIP_CONTENTS[(flags>>>(GRIP_SHIFT+2*i))&3]:undefined;
-    slots[cstr(p.subarray(o,o+16))]={instrument:cstr(p.subarray(o+16,o+48)),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
+    const measured=carries&&i<2?(flags>>>(CONTACT_SHIFT+2*i))&3:0;
+    const margin:MarginReadings={};
+    if(measured&1){
+      if(measured&2)margin.footAgainstBone=true;
+      (['softContactN','footLoadN','underEdgeMm','tableAngleDeg'] as const).forEach((key,j)=>{
+        const value=half(view.getUint16(o+40+j*2,true));
+        if(value>=0&&Number.isFinite(value))margin[key]=value;
+      });
+    }
+    slots[cstr(p.subarray(o,o+16))]={...margin,instrument:cstr(p.subarray(o+16,o+(measured&1?40:48))),position:[f(0),f(1),f(2)],quaternion:[f(3),f(4),f(5),f(6)],
       active:!!(bits&1),inserted:!!(bits&2),grip:!!(bits&4),held:!!(bits&8),
       contact:episode?!!(bits&16):contact,
       ...(episode?{contactLimited:!!(bits&32),placed:!!(bits&64),outcomeClass:p[o+105]===255?null:OUTCOME_CLASSES[p[o+105]]??null}:{}),

@@ -319,6 +319,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
         space:space?.text??null,
         // Asked for by the user only, of a tool at rest with nothing being changed or brought and nothing switched on.
         spaceAsk:sandbox.spaceAskable(slot)&&!shown.active&&!Object.values(sandbox.toolChanges).some(t=>t.stage),
+        directInjury:sandbox.handNote('injury-'+slot)?.text,
         injury:c.slot===slot?sandbox.handNote('injury')?.text??null:null,effect:note,selected:c.slot===slot});
       const old=stillDrawn(onScreen.tools[slot],card?.instrument),oldName=old&&(view.catalog.find(t=>t.id===old)?.name??old);
       return <div key={slot} data-hand={slot} data-engine={card?nativeId:undefined} data-instrument={card?.instrument}
@@ -358,7 +359,7 @@ export function SandboxControls({c,blocked,params,onLeave,onRestartEngine,world=
           :line.kind==='space'?<small key="space" className="sandbox-space"><span role="status" aria-label={`${handName(slot)} working space`} title={line.text}>{line.text}</span>
             {line.again&&<> <button type="button" className="sandbox-space-ask" aria-label={`${handName(slot)} measure working space`} title="Measure it again"
               onClick={()=>{void sandbox.measureSpace(slot);focusPad();}}>Again</button></>}</small>
-          :line.kind==='injury'?<small key="injury" className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
+          :line.kind==='injury'?<small key={line.text} className="sandbox-reason sandbox-injury" role="status" aria-label={`${handName(slot)} injury`}>{line.text}</small>
           :<small key="effect" className={'sandbox-effect is-'+line.tone} role="status" aria-label={`${handName(slot)} last effect`} title={/mm³: /.test(line.text)?`${line.text} Region names are the model's labels of the tissue.`:line.text}>{line.text}</small>)}
       </div>;
     })}</div>

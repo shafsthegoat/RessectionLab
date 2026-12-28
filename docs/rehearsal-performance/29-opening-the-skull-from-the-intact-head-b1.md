@@ -288,6 +288,33 @@ evidence of space along the rest of the cut.
   pressure or spared tensile failure even when no material is removed. The deeper
   elevator test also retains the separate tear case.
 
+**Reading the working end in Sandbox.** The [hand card](../episode-stream-contract.md#4-per-hand-outcomes-in-pose)
+follows the drawn pose of that instrument. A stopped drill can show its angle from the
+local perpendicular. Zero means square to the surrounding table. The estimate uses
+first hits on uncut bone within a 3.6 mm radius, sampled along the shaft at 49 places.
+It needs at least 12 hits, centroid within 1 mm, a well-conditioned fit and at most
+0.6 mm RMS residual. Without enough surrounding bone the angle disappears. An empty
+sweep and a missing reading each leave breakthrough unknown.
+
+A rigid stop on the guard reads *foot against bone*. *Foot under edge* gives the longest
+continuous overlap above the round nose beyond the cutter or post, along its centre
+line. The test samples the retained grid in steps of at most half the smallest material
+sample. With a step below 0.01 mm readings are unavailable. Overlap is omitted if
+the search would exceed 256 steps along the foot or 4,096 up the throat. Bone must lie within two steps of the roof, with room beneath and no other
+material detected up the throat. A competing tool stop suppresses the measurement.
+It establishes neither clearance across the whole width nor the state of the tissues
+below. A punch touching just the edge can still read *foot against bone*.
+
+*Soft contact on foot* gives the resultant of positive soft contact rows nearest the
+foot of this hand's tool. The card reports the stiff stop separately. In the straight
+edge fixture the unpowered shoe peaked at 4.40 N on the intact margin and 0.67 N
+after a wider elevator pass. These are simulated loads, with no safety threshold
+inferred from either. The intact pass injured two dura cells without removing them.
+The hand read *right craniotome · dura overloaded under the tool*. A warning without
+a named hand remains possible where the measured contact cannot identify one.
+[Tests](../../tests/test_margin_readings.py) cover contact, air, signed tilts, both hands
+and restore. All readings are observations. No action is conditioned on them.
+
 **Bone punch in Sandbox.** With `RESECTIONLAB_NATIVE_BONE_PUNCH=1` a new native scene adds
 the Kerrison punch to the Bone tray. The saved instrument carries `biteRevision=1`,
 the assembly and the capacity parameters. Its fixed foot projects along local +X. Q/E roll

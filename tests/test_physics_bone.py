@@ -1889,7 +1889,7 @@ def test_original_blunt_edge_keeps_the_sample_opening(monkeypatch):
     assert w.grid.removed_by_label().get(2, 0) > 0
 
 
-def _margin_pass(monkeypatch, tool, preparation):
+def _margin_pass(monkeypatch, tool, preparation, observe=None):
     """Native pose commands in a straight, initially gapless edge fixture. X increases under the plate."""
     import json
     from test_physics_grasp import goal
@@ -1964,6 +1964,8 @@ def _margin_pass(monkeypatch, tool, preparation):
     assert not w.grid.removed_by_label()
     injuries = w.cutting.ledger()['lacerated']
     assert all(labels.flat[cell] == 2 and cause == 256 for cell, cause in injuries.items())
+    if observe:
+        observe(w)
     return rows[:, 2].max(), under, len(injuries), rows[-1, 5] - rows[0, 5]
 
 

@@ -168,6 +168,14 @@ public:
     const Thermal& thermal() const { return thermal_; }
 
     // Ledgers.
+    // View only. Keep the most recent directly observed overload and a count so
+    // the publication lane can skip frames. Reset on restore, never an input.
+    struct Overload {
+        std::uint64_t count = 0;
+        std::uint16_t label = 0;
+        std::string instrument;
+    };
+    const Overload& overload(int slot) const { return overloads_.at(slot); }
     const std::map<std::int64_t, std::uint32_t>& lacerated() const { return lacerated_; }
     // An external cut between ticks (a scripted fixture): clears the retained samples of ``edits`` and books them as
     // injury by ``cause`` (cut vessel cells included), as the laws of this family do.
@@ -237,6 +245,7 @@ private:
     std::shared_ptr<const Scene> scene_;
     std::vector<CutMaterial> materials_;   // index = label
     std::array<HandCut, 2> hands_;
+    std::array<Overload,2> overloads_{};
     std::map<std::int64_t, std::uint32_t> lacerated_;
     std::vector<std::int64_t> vesselCut_;
     std::map<std::uint16_t, std::uint64_t> byLabel_;

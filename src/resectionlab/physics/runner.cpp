@@ -5,6 +5,7 @@
 #include "grid.hpp"
 #include "rigid.hpp"
 #include "soft.hpp"
+#include "tools.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -96,6 +97,160 @@ static StopBody stop_body(const Scene& scene, const Met& met) {
          : layer == 3. ? moved ? StopBody::FoldedDura : StopBody::Dura : StopBody::Tissue;
 }
 
+namespace {
+// Tick observations only. No edit, collision decision, route or remembered surface.
+struct LocalTable {
+    const Scene& scene;
+    const MaterialGrid& grid;
+
+    // 0 air, 1 stationary bone, -1 any other or unknown material.
+    int sample(Vec3 p, bool pristine = false) const {
+        const auto v = scene.to_voxel(p);
+        const auto& shape = scene.shape();
+        const double a[] = {v.x, v.y, v.z};
+        int q[3], bit = 0;
+        for (int i = 0; i < 3; ++i) {
+            if (!(a[i] >= -.5 && a[i] < shape[i] - .5)) return 0;
+            const auto k = int(std::floor((a[i] + .5) * GRID_N));
+            q[i] = k / GRID_N;
+            bit = bit * GRID_N + k % GRID_N;
+        }
+        const auto cell = grid.cell_of(q[0], q[1], q[2]);
+        const auto mask = grid.mask(cell);
+        if (pristine && mask != grid.rest_mask(cell)) return -1;
+        if (!(mask >> bit & 1u)) return 0;
+        if (grid.owner(cell)) return -1;
+        return stop_body(scene, {grid.label(cell), Met::Still}) == StopBody::Bone ? 1 : -1;
+    }
+
+    // Fit height above the shaft-normal plane at uncut first hits surrounding
+    // this contact. Reject a one-sided or ill-conditioned patch and high relief.
+    double angle(const Pose& p, double step) const {
+        const auto x = rotate(p.quaternion, {1.,0.,0.}), y = rotate(p.quaternion, {0.,1.,0.});
+        const auto z = rotate(p.quaternion, {0.,0.,1.});
+        double n=0., sx=0., sy=0., sz=0., xx=0., yy=0., xy=0., xz=0., yz=0., zz=0.;
+        for (int i=-4; i<=4; ++i) for (int j=-4; j<=4; ++j) {
+            if (i*i+j*j > 16) continue;
+            const double u=.9*i, v=.9*j;
+            const auto ray = p.position + x*u + y*v;
+            for (double h=-6.; h<=6.; h+=step) {
+                const int hit = sample(ray+z*h,true);
+                if (!hit) continue;
+                // A ray starting in bone has not observed a surface.
+                if (hit > 0 && h > -6.) {
+                    ++n; sx+=u; sy+=v; sz+=h;
+                    xx+=u*u; yy+=v*v; zz+=h*h; xy+=u*v; xz+=u*h; yz+=v*h;
+                }
+                break;
+            }
+        }
+        if (n < 12 || std::hypot(sx,sy) > n) return -1.;
+        xx-=sx*sx/n; yy-=sy*sy/n; zz-=sz*sz/n;
+        xy-=sx*sy/n; xz-=sx*sz/n; yz-=sy*sz/n;
+        const double det=xx*yy-xy*xy;
+        if (det < n*n) return -1.;
+        const double a=(xz*yy-yz*xy)/det, b=(yz*xx-xz*xy)/det;
+        if (zz-a*xz-b*yz > n*.6*.6) return -1.;
+        return std::atan(std::hypot(a,b))*180./M_PI;
+    }
+
+    // Only count material actually crossing above the nose, beyond the post or
+    // cutter. Require room for the round bottom and an unobstructed throat.
+    double overlap(const Capsule& foot, const Capsule& stop, Vec3 axis, double height, double step) const {
+        const Vec3 forward = unit(foot.b-foot.a);
+        const double reach = dot(foot.b-stop.b,forward)+foot.radius-stop.radius;
+        if (reach < step || height < step || reach > 256.*step || height > 4096.*step) return 0.;
+        const int count = int(std::ceil(reach/step));
+        const double width = reach/count;
+        double longest=0., run=0.;
+        for (int i=0;i<count;++i) {
+            const double u=foot.radius-width*(i+.5);
+            const double thick=std::sqrt(std::max(0.,foot.radius*foot.radius-std::max(0.,u)*std::max(0.,u)));
+            const auto centre=foot.b+forward*u;
+            const auto roof=centre-axis*thick;
+            bool covered=false;
+            if (sample(centre+axis*thick)!=1 && sample(centre)!=1) {
+                // Only the first sub-sample of clearance can establish contact.
+                for (double d=0.; d<height; d+=step) {
+                    const int hit=sample(roof-axis*d);
+                    if (hit<0) { covered=false; break; }
+                    if (hit>0) covered=true;
+                    if (d>=2.*step && !covered) break;
+                }
+            }
+            run = covered ? run+width : 0.;
+            longest = std::max(longest,run);
+        }
+        return longest;
+    }
+};
+
+void margin_reading(const World& world, int slot, const Pose& pose, const HandContact& hand, HandView& v) {
+    const auto& shape = world.tool_shape(slot);
+    const auto& scene = world.scene();
+    const auto* grid = world.find<MaterialGrid>();
+    if (!grid || !hand.contact || shape.parts.empty()) return;
+    const auto sp = scene.spacing();
+    const double step = .5*std::min({sp.x,sp.y,sp.z})/GRID_N;
+    // Keep observations bounded for arbitrarily fine input spacing.
+    if (!(step >= .01)) return;
+    const auto table = LocalTable{scene,*grid};
+    int index=0, shoe=-1, foot=-1, post=-1, cutter=-1;
+    bool burr=false;
+    for (int i=0; i<int(shape.parts.size()); ++i) {
+        const auto& part=shape.parts[i];
+        if (part.form==Form::GuardFoot) { foot=i; shoe=index; }
+        if (part.form==Form::GuardPost) post=i;
+        if (part.form==Form::SideCutter) cutter=i;
+        if (part.form==Form::FlutedBurr) burr=true;
+        if (!((shape.flatTube || shape.suctionMouth) && part.role==Role::Working)) ++index;
+    }
+    if (foot<0 && !burr) return;
+    v.softLoad = norm(hand.softForce);
+    bool bone=false;
+    for (const auto& m : hand.stop.tissue) if (m.kind==Met::Still && stop_body(scene,m)==StopBody::Bone) {
+        bone=true;
+        if (shoe>=0 && m.solid==shoe) v.footAgainst=true;
+    }
+    if (burr && bone) v.tableAngle=table.angle(pose,step);
+    if (foot<0 || post<0) return;
+    const auto caps=posed(shape,pose,v.aperture);
+    const auto& f=caps[foot];
+    // A force on the shaft is not a force under the foot. Attribute only
+    // positive current rows whose closest posed solid is the guard foot.
+    if (v.softLoad>0.) {
+        const auto* contact=world.find<Contact>();
+        const auto* soft=world.find<Soft>();
+        const auto solids=tool_solids(shape,pose,v.aperture);
+        Vec3 load{};
+        if (soft && contact) for (int r=0; r<int(soft->region_count()); ++r) {
+            const auto& report=soft->report(r);
+            const auto& rows=contact->row_sources(r);
+            if (!report.solved || rows.size()!=report.contactForces.size()) continue;
+            for (std::size_t k=0; k<rows.size(); ++k) {
+                const auto& row=rows[k];
+                const double force=report.contactForces[k];
+                if (row.slot!=slot || row.placedId || !(force>0.)) continue;
+                int nearest=-1;
+                double best=std::numeric_limits<double>::infinity();
+                for (int i=0;i<int(solids.size());++i) {
+                    const double gap=clearance(solids[i],row.world,nullptr);
+                    if (gap<best) { best=gap; nearest=i; }
+                }
+                if (nearest==shoe) load=load-row.normal*force;
+            }
+        }
+        v.footLoad=norm(load);
+    }
+    if (!bone || hand.tool) return;
+    const auto axis=rotate(pose.quaternion,{0.,0.,1.});
+    const auto& stop=caps[cutter<0 ? post : cutter];
+    const double height=cutter<0 ? v.aperture : norm(stop.b-stop.a);
+    const double overlap=table.overlap(f,stop,axis,height,step);
+    if (overlap>=step) v.underMm=overlap;
+}
+}  // namespace
+
 HandView view_of(const World& world, int slot) {
     const auto& hand = world.hands().hand.at(slot);
     const auto& shape = world.tool_shape(slot);
@@ -139,6 +294,7 @@ HandView view_of(const World& world, int slot) {
             v.tissueReaction = !c.contact ? 0. : (c.stiff || c.tool) ? norm(c.force) : norm(c.softForce + c.rigidReaction);
             v.softReaction = c.contact ? norm(c.softForce + c.rigidReaction) : 0.;
             v.stopForce = c.contact && (c.stiff || c.tool) ? norm(c.force) : 0.;
+            margin_reading(world, slot, tool, c, v);
             v.stiffForce = c.stop.forceN;
             for (std::size_t end = 0; end < 2; ++end) {
                 v.stop[end] = stop_body(world.scene(), c.stop.tissue[end]);
@@ -149,6 +305,12 @@ HandView view_of(const World& world, int slot) {
     if (const auto* cutting = world.find<Cutting>()) {
         const auto& c = cutting->hand(slot);
         v.removedSubSamples = c.removedSubSamples;
+        const auto& event = cutting->overload(slot);
+        if (event.count) {
+            v.overloadCount = event.count;
+            v.overloadBody = stop_body(world.scene(), {event.label, Met::Still});
+            v.overloadTool = event.instrument;
+        }
         v.removedCells = c.emptiedCells;
         v.cutLaw = c.law;
         v.cutReason = c.reason;

@@ -1313,6 +1313,7 @@ class _Publication:
         self.emit, self.emit_binary, self.view_pool = emit, emit_binary, view_pool
         self.state_id, self.start_actions, self.rate = state_id, start_actions, rate
         self.publisher = FieldPublisher(coalesce=emit_binary is not None, moved=False)
+        self.reported_overloads = {}
         self.fence_cuts = getattr(owner, 'wall', None) is not None
         self.view_fields = EpisodeViewFields(owner.episode_id)
         self.static_views = {}
@@ -1494,6 +1495,7 @@ class _Publication:
                                  'tickQueue': int(self.runner.revision > revision)})
         if not frame['control']:
             owner.contact_stop(frame['hands'])
+        self._overloads(frame, revision)
         fields_changed = self._take_fields(revision) if rows is None else self.ingest(rows, revision)
         if owner._measure_latency:
             self.timings[-1]['fieldChanged'] = fields_changed
@@ -1566,6 +1568,21 @@ class _Publication:
         if self.owner._measure_latency:
             self.timings[-1].update(fieldPublishedEpochMs=published, unitBytes=len(data))
 
+    def _overloads(self, frame, revision):
+        # A cumulative count and latest source survive skipped view samples.
+        # The ledger remains authoritative when there is no attributable hand.
+        for hand in frame['hands']:
+            count = hand.get('overloadCount', 0)
+            if not count:
+                continue
+            slot = hand['slot']
+            prior = self.reported_overloads.get(slot, 0)
+            if count > prior:
+                self.emit({'schema': EPISODE_STREAM, 'episodeId': self.owner.episode_id, 'kind': 'overload',
+                           'slot': slot, 'revision': revision, 'count': count - prior,
+                           'instrument': hand['overloadTool'], 'body': stream.STOP_BODIES[hand['overloadBody']]})
+            self.reported_overloads[slot] = count
+
     def _pauses(self, frame):
         owner = self.owner
         with owner._lock:
@@ -1606,6 +1623,9 @@ class _Publication:
                 slots[hand['slot']].update(softReactionN=float(hand['softReactionN']), stopForceN=float(hand['stopForceN']))
             if 'stopBodies' in hand:
                 slots[hand['slot']].update(stiffForceN=float(hand['stiffForceN']), stopBodies=hand['stopBodies'])   # revision 4
+            for key in ('footAgainstBone', 'softContactN', 'footLoadN', 'underEdgeMm', 'tableAngleDeg'):
+                if key in hand:
+                    slots[hand['slot']][key] = hand[key]
             if 'jawOpeningMm' in hand:
                 # Revision 5: the jaws' opening, and whether the world drove the tool this tick, by the rule of its own families
                 # (fluid_instruments.hpp and cutting.cpp, driven): the latched switch, or an apply that was not refused.
