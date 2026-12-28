@@ -2000,6 +2000,10 @@ PYBIND11_MODULE(_physics_cpp, m) {
                     throw py::value_error("use World.set_contact_revision to change the mesh contact law");
                 c.set_parameters(p);
             })
+            .def("tissue_solids", [](const Contact& c, const std::string& slot) {
+                const auto& tissue = c.hand(parse_slot(slot)).stop.tissue;
+                return py::make_tuple(tissue[0].solid, tissue[1].solid);
+            }, py::arg("slot"), "Last stiff tissue probe's solid indices at tip and shaft, -1 if absent.")
             .def("hand", [vec_tuple](const Contact& c, const std::string& slot) {
                 const auto& h = c.hand(parse_slot(slot));
                 py::dict d;

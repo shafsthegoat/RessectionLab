@@ -995,6 +995,31 @@ def _backed_table(monkeypatch, tool_id, *, compliant=True, strength=7., contact=
     return w, labels, bit
 
 
+def _shoe_above_table(monkeypatch, x=15., shoe=2):
+    from test_physics_grasp import goal
+    w, _, _ = _backed_table(monkeypatch, 'craniotome', shoe=shoe)
+    q = Rotation.from_matrix(np.diag([-1., 1., -1.])).as_quat()
+    goal(w, 'place', pose=cut.pose([x, 10.5, 16.], q))
+    cut.move(w, 'right', [x, 10.5, 12.], speed=5., q=q)
+    for _ in range(44):
+        w.tick()
+    return w
+
+
+def test_contact_keeps_the_winning_solid_for_this_tick_only(monkeypatch):
+    # The exact flute replaces the working capsule. The contact solids
+    # begin with shaft, guard post and foot, in that order.
+    w = _shoe_above_table(monkeypatch)
+    assert w.contact.tissue_solids('right') == (2, -1)
+    assert w.contact.tissue_solids('left') == (-1, -1)
+    snapshot, digest = w.snapshot(), w.digest()
+    w.restore(snapshot)
+    assert w.contact.tissue_solids('right') == (-1, -1)
+    assert w.digest() == digest
+    w.tick()
+    assert w.contact.tissue_solids('right') == (2, -1)
+
+
 @pytest.mark.parametrize('contact,strength', [(1, 7.), (2, 7.), (2, 1.e-6)])
 def test_rotary_contact_loads_a_compliant_floor_before_puncture(monkeypatch, contact, strength):
     from test_physics_grasp import goal

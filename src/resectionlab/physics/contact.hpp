@@ -112,6 +112,7 @@ struct Met {
     enum Kind : std::uint8_t { None, Still, Moved, Tool, PlacedTool, Loose, Limit };
     std::uint16_t label = 0;
     Kind kind = None;
+    int solid = -1;                  // index in tool_solids for this tick's tissue probe, never archived
 };
 using Ends = std::array<Met, 2>;      // at the tip, along the shaft
 constexpr double STOP_TIP_MM = 3.;    // met by the tip: within this of it along the shaft (physics_clearance.TIP_MM)

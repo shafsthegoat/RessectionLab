@@ -225,6 +225,11 @@ scene digest and runner cache key. Recordings without the declarations use their
   assembly at rest and under power. Enter with power off, roll with Q/E so the post trails and draw in short
   strokes. A shallow pass can leave a bridge. Back out along the slot if the foot stops.
 
+The contact diagnostic `tissue_solids(slot)` reports the winning solid indices for the tip and
+shaft from the last stiff tissue probe. An absent index is −1. The two indices are transient
+and clear on restore. The `winning_solid` regression checks a blunt shoe on the table and an
+absent left instrument.
+
 The `rotary_contact_loads` and `router_shoe` checks in [the bone tests](../../tests/test_physics_bone.py)
 use a 4 mm plate directly on a 1 mm layer. The supported layer can deflect under the shoe as the bone above it
 is cut. This test verifies intact tissue and through-cut columns, not irreversible peeling or a mobile vessel.
