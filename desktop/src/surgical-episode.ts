@@ -342,6 +342,8 @@ interface MeterFrame {contentRevision?:number|null;contentLiquidPending?:boolean
  * transport and liquid of one revision, also while a newer unit already waits), else the settled state's. */
 const drawnField=(f:MeterFrame)=>f.contentRevision??f.fieldRevision;
 interface EpisodeFrameSlot {position:number[];quaternion:number[];active:boolean;inserted:boolean;instrument?:string;visible?:boolean;hidden?:string;
+  /** Published by the pose stream for a tool with jaws, and drawn at that opening. */
+  jawOpeningMm?:number;
   /** Some vertex of the drawn tool mesh lies inside the view (A4: the tip may be off screen while the shaft is drawn). */
   inView?:boolean}
 type MeterGoal={inputSeq:number|null;setSeq:number|null;revision:number;status:string;reason?:string|null;reasonCode?:string|null};
@@ -397,8 +399,10 @@ const movesTool=(effect:EpisodeInputEffect)=>(effect.movedMm??0)>.001||!!effect.
 const physicalEffect=(effect:EpisodeInputEffect)=>cutsMaterial(effect)||movesTool(effect)||
   !!(effect.toolStateChanged||effect.materialChanged||(effect.liquidChanged??effect.aspiratedMm3));
 type PhysicalEffect='move'|'instrument'|'removal'|'liquid'|'heat';
+/** Both openings are known and differ. */
+const jawMoved=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>a.jawOpeningMm!==undefined&&b.jawOpeningMm!==undefined&&Math.abs(a.jawOpeningMm-b.jawOpeningMm)>1e-6;
 const sameHand=(a:EpisodeFrameSlot,b:EpisodeFrameSlot)=>a.instrument===b.instrument&&a.active===b.active&&a.inserted===b.inserted&&
-  a.position.every((v,i)=>v===b.position[i])&&a.quaternion.every((v,i)=>v===b.quaternion[i]);
+  a.position.every((v,i)=>v===b.position[i])&&a.quaternion.every((v,i)=>v===b.quaternion[i])&&!jawMoved(a,b);
 type StreamTiming={publishedEpochMs?:number;mainReceivedEpochMs?:number;rendererAt:number};
 type InputTiming={revision:number;mailboxEpochMs:number;tickStartEpochMs:number;tickEndEpochMs:number;owedTicks:number|null};
 type ResponseMatch={episodeId:string|undefined;inputAt:number;slot:EpisodeSlot;seq:number;kind:string;effect:PhysicalEffect;
@@ -635,6 +639,9 @@ export class EpisodeResponseMeter {
           if(kind==='place')return hand.inserted&&(!before.inserted||toolMoved(hand,before));
           if(s.goal?.pose){
             const target=s.goal.pose;
+            // An opening asked for with the pose is a change of its own: the jaws are nearer to it, whether or not the tip moved.
+            const jaw=s.goal.parameters?.jawOpeningMm;
+            if(jaw!==undefined&&jawMoved(hand,before)&&Math.abs(jaw-hand.jawOpeningMm!)<Math.abs(jaw-before.jawOpeningMm!))return true;
             const distance=(p:EpisodeFrameSlot)=>Math.hypot(...target.position.map((v,j)=>v-p.position[j]));
             return distance(before)-distance(hand)>.001||rotated(hand,before)&&
               Math.abs(hand.quaternion.reduce((sum,v,j)=>sum+v*target.quaternion[j],0))>
@@ -657,7 +664,7 @@ export class EpisodeResponseMeter {
               const persisted=insertion||pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
                 (exchange||engineEffects.some(e=>e.acceptedHand&&e.revision!=null&&e.revision<=f.poseRevision&&sameHand(e.acceptedHand,sample)));
               if(!persisted&&!inWindow(pose))return false;
-              if(toolMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
+              if(toolMoved(hand,sample)||jawMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted)return false;
               const prior=i>0?fenced[i-1].slots?.[slot]:undefined;
               if(!seen(hand)&&!(seen(prior)&&!!prior&&(toolMoved(prior,hand)||prior.instrument!==hand.instrument||prior.inserted!==hand.inserted||prior.active!==hand.active)))return false;
               if(kind==='withdraw')return !hand.inserted&&before.inserted||toolMoved(hand,before);
@@ -682,7 +689,7 @@ export class EpisodeResponseMeter {
             const persisted=this.native&&pose.loopId===episodeId&&pose.inputSeq>=seq&&pose.inputSeq<(until??Infinity)&&
               (exchange||engineEffects.some(e=>e.acceptedHand&&e.revision!=null&&e.revision<=f.poseRevision&&sameHand(e.acceptedHand,sample)));
             if(!persisted&&!inWindow(pose))return false;
-            if(toolMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted){
+            if(toolMoved(hand,sample)||jawMoved(hand,sample)||hand.instrument!==sample.instrument||hand.active!==sample.active||hand.inserted!==sample.inserted){
               miss='installed hand differs from accepted POSE';
               return false;
             }

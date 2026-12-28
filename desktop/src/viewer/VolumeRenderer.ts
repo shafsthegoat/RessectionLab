@@ -3075,7 +3075,7 @@ export class VolumeRenderer {
     this.displayWork.acceptedPoseUpdates++;
     const slots:Record<string,DrawnSlot>={};
     for(const [name,{group,instrument}] of this.surgicalSlots){const slot=view.slots[name],effective=interaction.effectiveActivation?.[name];
-      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:view.nativeWorldV1?instrument??slot.instrument:slot.instrument,visible:group.visible};}
+      slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,instrument:view.nativeWorldV1?instrument??slot.instrument:slot.instrument,visible:group.visible,jawOpeningMm:slot.jawOpeningMm};}
     for(const [name,slot] of Object.entries(view.slots))slots[name]??={position:slot.position,quaternion:slot.quaternion,active:!!slot.active,inserted:!!slot.inserted,instrument:slot.instrument,visible:false};
     this.engineTrace.setPoses(view.stateId,slots,this.posePacket?.quantum??null);
     this.extendContinuous();
@@ -3090,7 +3090,7 @@ export class VolumeRenderer {
       const effective=interaction.effectiveActivation?.[name];
       slots[name]={position:slot.position,quaternion:slot.quaternion,active:typeof effective==='boolean'?effective:!!slot.active,inserted:!!slot.inserted,
         instrument:view.nativeWorldV1?this.surgicalSlots.get(name)?.instrument??slot.instrument:slot.instrument,
-        visible:this.surgicalSlots.get(name)?.group.visible??false};
+        visible:this.surgicalSlots.get(name)?.group.visible??false,jawOpeningMm:slot.jawOpeningMm};
     }
     const field=(view as {cusaV4?:{removalFieldV1?:{removedSubSamples?:number}}}).cusaV4?.removalFieldV1;
     // An episode view (surgical-episode.ts episodeView) names the POSE revision of its hands.

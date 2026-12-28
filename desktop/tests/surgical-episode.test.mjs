@@ -951,6 +951,22 @@ test('R2: a bipolar apply that moved only passively answers the engine-response 
   assert.deepEqual(quiet.meter.summary().engineResponse,[]);
 });
 
+test('jaws that open or close at a standing tip are timed to the first frame that draws them so',()=>{
+  const answer=({drawn=1.5,changed=true}={})=>{
+    const pose={position:[0,0,0],quaternion:[0,0,0,1]},{meter,effect,draw}=nativeMeter('move',{pose,parameters:{jawOpeningMm:1.5}});
+    const hand={instrument:'cusa',position:[0,0,0],quaternion:[0,0,0,1],active:false,inserted:true};
+    meter.startSlots.right={...hand,jawOpeningMm:2};
+    effect({movedMm:0,acceptedHand:{...hand,jawOpeningMm:1.5},...(changed?{toolStateChanged:true}:{noEffectReason:'NO_POSE_CHANGE'})});
+    draw(1,1,{inserted:true,jawOpeningMm:1.5},{visible:true,inView:true,jawOpeningMm:2});      // the pose is there, the drawn jaws are not yet
+    draw(2,1,{inserted:true,jawOpeningMm:1.5},{visible:true,inView:true,jawOpeningMm:drawn});
+    return meter.summary();
+  };
+  const seen=answer();
+  assert.deepEqual(seen.commandEvidence.map(e=>e.classificationEvidence.classification),['applied']);
+  assert.deepEqual(seen.firstVisible.map(m=>[m.seq,m.ms,m.frameSerial]),[[1,60,2]],'not the frame before, which has the pose and the old opening');
+  assert.equal(answer({drawn:2}).commandEvidence[0].classificationEvidence.classification,'unexplained','jaws never drawn at the new opening are a display miss');
+});
+
 test('a move of a tool already at its target answers with that reason, and one that did approach stays a display miss',()=>{
   const outcome=(z,rest={},target=.001)=>{
     const {meter,effect,draw}=nativeMeter('move',{pose:{position:[0,0,target],quaternion:[0,0,0,1]}});

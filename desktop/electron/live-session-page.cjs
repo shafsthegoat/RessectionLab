@@ -199,7 +199,7 @@ function installSessionRecorder(latency = false, summarize = summarizeEpisode) {
       slots: both(d.slots, h => ({jawOpeningMm: h.jawOpeningMm ?? null, grip: h.grip ?? null, held: h.held ?? null, softReactionN: h.softReactionN ?? null, stopForceN: h.stopForceN ?? null, reactionN: h.reactionN ?? null}))}));
     document.addEventListener('anatomy-frame', ({detail: d}) => {
       const e = d.engineFrame;
-      if (e?.poseStateId?.startsWith('episode:') && e.poseRevision != null) waiting.set(d.serial, {serial: d.serial, startedAt: d.at, submittedAt: d.submittedAt, loop: loopIndex(e.poseStateId.split(':')[1]), revision: e.poseRevision, slots: both(e.slots, h => ({visible: !!h.visible}))});
+      if (e?.poseStateId?.startsWith('episode:') && e.poseRevision != null) waiting.set(d.serial, {serial: d.serial, startedAt: d.at, submittedAt: d.submittedAt, loop: loopIndex(e.poseStateId.split(':')[1]), revision: e.poseRevision, slots: both(e.slots, h => ({visible: !!h.visible, jawOpeningMm: h.jawOpeningMm ?? null}))});
     });
     document.addEventListener('anatomy-gpu', ({detail: d}) => {
       const frame = waiting.get(d.serial);

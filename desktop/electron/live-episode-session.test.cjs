@@ -66,8 +66,8 @@ test('both hands are recorded when asked for: every engine pose, and the pose ea
     const forces = h => [h.grip, h.held, h.softReactionN, h.stopForceN, h.reactionN];
     assert.deepEqual([forces(s.handPoses[0].slots.right), forces(s.handPoses[0].slots.left)], [[true, true, 0, null, .4], [null, null, null, null, null]], 'no force is not a force of zero');
     assert.deepEqual(s.handFrames, [{serial: 2, startedAt: 2, submittedAt: 2.5, completedAt: 12, loop: 0, revision: 2, slots: {
-      left: {instrument: 'scalpel', position: [1, 0, 0], quaternion: [0, 0, 0, 1], active: false, inserted: true, visible: false},
-      right: {instrument: 'scalpel', position: [3, 0, 0], quaternion: [0, 0, 0, 1], active: true, inserted: true, visible: true}}}]);
+      left: {instrument: 'scalpel', position: [1, 0, 0], quaternion: [0, 0, 0, 1], active: false, inserted: true, visible: false, jawOpeningMm: null},
+      right: {instrument: 'scalpel', position: [3, 0, 0], quaternion: [0, 0, 0, 1], active: true, inserted: true, visible: true, jawOpeningMm: 4}}}]);
   } finally { Object.assign(globalThis, saved); }
 });
 
