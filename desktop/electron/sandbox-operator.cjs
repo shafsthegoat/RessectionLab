@@ -32,7 +32,7 @@ const EXPOSED = [
   ['screen.selected', 'which hand card is lit, when it is in sight'],
   ['screen.hands.*.tool', 'the tool printed on the hand card'],
   ['screen.hands.*.state', 'the state printed on the hand card'],
-  ['screen.hands.*.lines.[].text', 'the other lines of the hand card in sight: holding, touching, progress, refusals, last effect, depth'],
+  ['screen.hands.*.lines.[].text', 'the other lines of the hand card in sight: holding, touching, progress, refusals, last effect, inspection, depth'],
   ['screen.hands.*.lines.[].kind', 'which of those lines it is (its place and colour on the card)'],
   ['screen.hands.*.lines.[].refused', 'the line is printed in the colour of a refusal'],
   ['screen.tag', 'the label printed beside the tip of the selected tool'],
@@ -202,7 +202,12 @@ const linesOf = (hand, ...kinds) => (hand?.lines ?? []).filter(l => kinds.includ
 const refusals = hand => (hand?.lines ?? []).filter(l => l.refused || l.kind === 'reason').map(l => l.text);
 const behind = words => Object.values(words?.hands ?? {}).some(hand => refusals(hand).some(text => /^simulation behind/i.test(text)));
 const holds = hand => linesOf(hand, 'holding').some(text => !/nothing|requested|^jaws gripping/i.test(text));
-const TOOK = /\b(?:removed|cut|divided|punctured|torn?|tore)\b/i;
+/** What a hand's "last effect" line says it did to tissue, or null. The row and its tone come first (`installEyes`): an inspection is another element, and why
+ * nothing was cut has the tone of nothing done, whatever words are in it. In the row of an effect a stop or a hold stands as well as a removal, so its head is
+ * read, the only place where the card says one (HandNotes.takeEffect, appliedWords in desktop/src/sandbox.ts); what follows it is not what was done. */
+const REMOVAL = /^(?:Delivered [^·]+ · )?(Removed (?:tissue|(?:under |about )?[\d.]+ mm³)|Cut (?:along [\d.]+ mm|tissue|membrane|bone)\b|Took a bite)/, TORN = 'Hold ended · the held tissue tore';
+const tookOf = line => line.kind !== 'effect' ? null : line.tone === 'effect' ? REMOVAL.exec(line.text)?.[1] ?? null : line.tone === 'none' && line.text.startsWith(TORN) ? TORN : null;
+const took = hand => (hand?.lines ?? []).filter(tookOf);
 /** Whether a line was on the card before. The end of a long one goes out of sight and comes back as the card fills up ("…"): that is no new line. */
 const among = (lines, text) => lines.some(old => { const [a, b] = [old, text].map(t => t.replace(/\s*…$/, '')); return old === text || (a !== old && text.startsWith(a)) || (b !== text && old.startsWith(b)); });
 /** What has gone wrong between two readings of the cards, for any command: a refusal, the simulation behind, a hold lost, a tool that is no longer the one
@@ -217,8 +222,8 @@ function trouble(before, now, ours = {}) {
     if (!ours.hold && holds(old) && hand.state && !holds(hand)) return `the ${slot} hand no longer holds`;
     const hurt = linesOf(hand, 'injury').find(text => !among(linesOf(old, 'injury'), text));
     if (hurt) return `${slot} hand: ${hurt}`;
-    const took = !ours.power && linesOf(hand, 'effect').find(text => TOOK.test(text) && !among(linesOf(old, 'effect'), text));
-    if (took) return `tissue was changed with no power on (${slot} hand): ${took}`;
+    const change = !ours.power && took(hand).find(line => !took(old).some(then => tookOf(then) === tookOf(line)) && !among(linesOf(old, 'effect'), line.text));
+    if (change) return `tissue was changed with no power on (${slot} hand): ${change.text}`;
   }
   return null;
 }
@@ -382,8 +387,11 @@ function installEyes() {
     'sandbox-depth': 'depth', 'sandbox-space': 'space', 'sandbox-effect': 'effect'};
   const card = node => {
     const lines = [...node.querySelectorAll('small')].flatMap(line => {
-      const kind = Object.entries(kinds).find(([name]) => line.classList.contains(name))?.[1], text = kind && printed(line);
-      return text ? [{kind, text, ...(line.classList.contains('is-refused') ? {refused: true} : {})}] : [];
+      const text = printed(line), tone = ['effect', 'none', 'refused'].find(name => line.classList.contains('is-' + name));
+      // What a hand did last carries its tone. The line of an inspection has the same look and none: it says what is seen.
+      let kind = Object.entries(kinds).find(([name]) => line.classList.contains(name))?.[1];
+      if (kind === 'effect' && !tone) kind = 'inspection';
+      return kind && text ? [{kind, text, ...(kind === 'effect' ? {tone} : {}), ...(line.classList.contains('is-refused') ? {refused: true} : {})}] : [];
     });
     const row = {tool: printed(node.querySelector('.sandbox-hand-pick span')) || null, state: printed(node.querySelector('.sandbox-hand-state')) || null, lines};
     return row.tool || row.state || lines.length ? row : null;

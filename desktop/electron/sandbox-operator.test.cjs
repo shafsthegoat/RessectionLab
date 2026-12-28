@@ -80,8 +80,8 @@ test('what goes wrong with either hand ends any command', () => {
   for (const lost of [[], [line('holding', 'Suction on · nothing gripped')]]) assert.match(trouble(was, now(card('Brain retractor', 'Inserted · inactive', ...lost))), /no longer holds/);
   assert.equal(trouble(was, now(card('Brain retractor', 'Inserted · inactive')), {hold: true}), null);
   assert.match(trouble(was, now(null, card('Scalpel', 'Inserted · inactive', line('injury', 'Simulated tissue overload')))), /overload/);
-  assert.match(trouble(was, now(null, card('Scalpel', 'Inserted · inactive', line('effect', 'Removed about 0.4 mm³')))), /no power on/);
-  assert.equal(trouble(was, now(null, card('Scalpel', 'Inserted · active', line('effect', 'Removed about 0.4 mm³'))), {power: true}), null);
+  assert.match(trouble(was, now(null, card('Scalpel', 'Inserted · inactive', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'})))), /no power on/);
+  assert.equal(trouble(was, now(null, card('Scalpel', 'Inserted · active', line('effect', 'Removed about 0.4 mm³', {tone: 'effect'}))), {power: true}), null);
 });
 test('a line that was cut off and is whole again is no new refusal, and a stop that was asked for is none', () => {
   const hands = (text, slot = 'right') => ({hands: {[slot]: card('Dissector', 'Inserted · inactive', line('effect', text, {refused: true}))}}), whole = 'Bring cancelled by input. Last reported right tip position: 6.5 mm from the pointed place.', cut = 'Bring cancelled by input. Last reported right …';
@@ -517,7 +517,7 @@ function windowChecks() {
     .practice-hud{position:absolute;right:10px;bottom:10px;background:#111}</style>
     <div class="side"><h2 style="height:46px;margin:0">Sandbox</h2><section class="surgical-panel sandbox-panel"><section class="sandbox-controls" aria-label="Sandbox controls">
       <div class="sandbox-top"><p class="sandbox-status" role="status">Running <span style="display:none">SECRET</span></p><div class="sandbox-actions"><button>Pause</button><button>Reset</button></div></div>
-      <div class="sandbox-hands">${hand('left', 'Frazier suction', '<small class="sandbox-effect" title="SECRET">Hold taken.</small>')}${hand('right', 'A tool with a name far longer than the card is wide SECRET', '<small class="sandbox-depth">Surface 2.0 mm ahead</small><div style="height:400px"></div><small class="sandbox-injury">SECRET</small>')}</div>
+      <div class="sandbox-hands">${hand('left', 'Frazier suction', '<small class="sandbox-effect is-effect" title="SECRET">Hold taken.</small>')}${hand('right', 'A tool with a name far longer than the card is wide SECRET', '<small class="sandbox-depth">Surface 2.0 mm ahead</small><div style="height:400px"></div><small class="sandbox-injury">SECRET</small>')}</div>
       <div aria-label="Input mode" class="practice-mode sandbox-mode"><button aria-pressed="true">Operate</button><button>Navigate</button></div>
       <div class="sandbox-tray"><p class="sandbox-tray-head"><strong>Right hand tools</strong></p><div class="sandbox-tray-scroll">${['Bone', 'Cut', 'Hold', 'Close'].map((g, i) => `<div class="sandbox-tray-group"><span class="sandbox-tray-label">${g}</span><span class="sandbox-tray-tools">${
         [0, 1, 2, 3, 4, 5].map(k => `<button class="sandbox-tool" aria-label="Long name ${i}${k} SECRET" title="SECRET"><span>Tool ${i}${k}</span><small>does ${k}</small></button>`).join('')}</span></div>`).join('')}</div></div>
@@ -558,6 +558,15 @@ function windowChecks() {
     const answer = async name => { for (let i = 0; i < 2000; i++) { if (fs.existsSync(dir + '/out/' + name)) return last = JSON.parse(fs.readFileSync(dir + '/out/' + name, 'utf8')); await wait(10); } throw Error('no answer ' + name); }, tell = (...a) => answer(ask(...a));
     const said = o => { const {app, field, id, t, ...rest} = o.observation; return {...rest, clock: t.app}; };
     out.first = said(await tell('observe'));
+    // The page's own markup of an inspection (SandboxControls.tsx) and of a removal, each put on the card while a command runs.
+    out.lines = [];
+    for (const [name, html] of [['inspection', '<small role="status" class="sandbox-effect">At inspection · Cut bone visible</small>'], ['too soft', '<small class="sandbox-effect is-none">Nothing happened: the tool did not press hard enough to cut this tissue.</small>'],
+      ['cut', '<small role="status" class="sandbox-effect">At inspection · Cut bone visible</small><small class="sandbox-effect is-effect">Cut tissue.</small>']]) {
+      await js(`setTimeout(() => { q('.sandbox-hand[data-hand=left] .sandbox-effect').outerHTML = '<span class="put">${html}</span>'; }, 200)`);
+      const {status, ended, observation} = await tell('act', {events: [{key: 'q'}, {wait: 700}]});
+      out.lines.push([name, status, ended, observation.screen.hands.left.lines]);
+      await js(`q('.put').outerHTML = '<small class="sandbox-effect is-effect" title="SECRET">Hold taken.</small>'`); await tell('observe');
+    }
     out.tips = {};
     for (const cover of [.2, .8, 1.1, 5]) { await js(`cover = ${cover}`); out.tips[cover] = (await tell('observe')).observation.drawn; }
     await js('cover = null');
@@ -610,7 +619,10 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   const out = JSON.parse(/^RESULT (.*)$/m.exec(printed)[1]);
   assert.ok(!JSON.stringify(out).includes('SECRET'), 'nothing hidden, collapsed, cut off, scrolled out, in a title or in an accessibility label');
   const {screen, clock, drawn} = out.first;
-  assert.equal(clock, '16:57'); assert.match(screen.hands.right.tool, /^A tool .*…$/); assert.equal(screen.hands.left.lines[0].text, 'Hold taken.');
+  assert.equal(clock, '16:57'); assert.match(screen.hands.right.tool, /^A tool .*…$/); assert.deepEqual(screen.hands.left.lines, [{kind: 'effect', text: 'Hold taken.'}]);
+  const [inspection, soft, cut] = out.lines;
+  assert.deepEqual(inspection, ['inspection', 'done', 'done', [{kind: 'inspection', text: 'At inspection · Cut bone visible'}]]); assert.deepEqual(soft.slice(0, 3), ['too soft', 'done', 'done']);
+  assert.equal(cut[1], 'stopped'); assert.match(cut[2], /no power on \(left hand\): Cut tissue/);
   assert.equal(screen.selected, 'right'); assert.equal(screen.status, 'Running');
   assert.ok(screen.buttons.some(b => b.label === 'Withdraw left hand') && !screen.buttons.some(b => /pause|reset/i.test(b.label)));
   assert.ok(screen.tray.tools.length > 3 && screen.tray.tools.every(t => /^Tool \d\d$/.test(t.label) && /^does \d$/.test(t.does)));
