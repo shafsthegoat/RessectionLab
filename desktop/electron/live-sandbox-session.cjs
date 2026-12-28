@@ -3190,6 +3190,12 @@ async function sandboxSession(ctx) {
           if (out.operator) record('p', out.operator.finished);   // ended by the operator, not by silence or the clock
           break;
         }
+        if (ctx.handStream) {
+          await run('m', () => phase('move','m',async () => {
+            out.handStream = await require('./sandbox-hand-stream.cjs').runHands({js,bringAt,releaseAll,takeHand,holdKey,trayExchange,advanceToTouching,card},ctx.handStream);
+          }));
+          break;
+        }
         await resets();
         await run('a', () => stepA(spec));
         if (extraction) { await run('x', () => phase('extraction', 'x', stepExtraction)); break; }

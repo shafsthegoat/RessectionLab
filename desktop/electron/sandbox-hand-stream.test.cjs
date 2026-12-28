@@ -1,0 +1,81 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {play}=require('./sandbox-hand-stream.cjs');
+const {trial}=require('./hand-trials.cjs');
+
+const initial={left:{position:[-1,0,4],quaternion:[1,0,0,0]},right:{position:[1,0,4],quaternion:[0,0,0,1]}};
+test('repeatable two-hand trials include independent twists, reversals and acquisition gaps',()=>{
+  const rows=trial('free',41,initial);
+  assert.equal(rows.filter(r=>r.kind==='take').length,36);
+  assert.equal(rows.filter(r=>r.kind==='end').length,36);
+  assert.equal(rows[8].position[2],7);
+  assert.equal(rows[9].position[2],1);
+  assert.deepEqual(trial('stress',1,initial),trial('stress',1,initial));
+  assert.notDeepEqual(trial('stress',1,initial),trial('stress',2,initial));
+  for(const kind of ['free','contact','loaded','stress']){
+    const rows=trial(kind,1,initial);
+    for(const [i,r] of rows.entries()){
+      assert.ok(!i || rows[i-1].tMs<=r.tMs);
+      if(r.quaternion)assert.ok(Math.abs(Math.hypot(...r.quaternion)-1)<1e-8);
+    }
+  }
+});
+
+const file=(end=500)=>['left','right'].map(slot=>({source:'A',slot,seq:1,tMs:0,kind:'take'}))
+  .concat([{source:'A',slot:'left',seq:2,tMs:100,kind:'sample'},{source:'A',slot:'right',seq:2,tMs:end,kind:'sample'}]);
+async function run(rows,verb,refuse=false) {
+  global.window=Object.assign(new EventTarget(),{__sandboxSession:{recordHands(){}}});
+  window.addEventListener('sandbox-hand-sample',({detail:r})=>{
+    const status=r.kind==='take'?'anchored':r.kind==='end'?'ended':refuse?'gap':'steered';
+    window.dispatchEvent(new CustomEvent('sandbox-hand-receipt',{detail:{...r,status}}));
+  });
+  try {
+    const pending=play(rows);
+    await verb?.();
+    const result=await pending;
+    assert.equal(window.__sandboxHandPlayer,undefined);
+    assert.equal(result.dispatched.filter(r=>r.automatic).length,2);
+    assert.equal(result.receipts.filter(r=>r.kind==='end').length,2);
+    return result;
+  } finally {delete global.window;}
+}
+test('open hands end on normal completion',async()=>assert.equal((await run(file(125))).stopped,null));
+test('operator stops on the first refusing receipt',async()=>{
+  const result=await run(file(),null,true);
+  assert.equal(result.stopped.reason,'gap');
+  assert.equal(result.dispatched.filter(r=>!r.automatic).length,3);
+});
+test('bridge cancellation ends both hands without a later sample',async()=>{
+  const result=await run(file(900),async()=>{
+    await new Promise(resolve=>setTimeout(resolve,250));
+    window.__sandboxHandPlayer.stop('cancel');
+  });
+  assert.equal(result.stopped.reason,'cancel');
+  assert.equal(result.dispatched.filter(r=>!r.automatic).length,3);
+});
+test('lost live operator lease interrupts the play even when the page remains healthy',async()=>{
+  const result=await run(file(2000));
+  assert.equal(result.stopped.reason,'lease');
+  assert.equal(result.dispatched.filter(r=>!r.automatic).length,3);
+});
+
+test('samples join by slot and acquisition, with the last completed picture at that instant',async()=>{
+  const {report}=await import('../scripts/summarize-hand-stream.mjs');
+  const id={slot:'left',source:'test'}, p=initial.left;
+  const input=[{...id,kind:'take',tMs:0,seq:1,...p},{...id,kind:'sample',seq:2,tMs:20,...p,position:[1,0,4],active:false}];
+  const record={origin:100,dispatched:input.map(r=>({...r,dispatchedAt:r.tMs+106})),
+    receipts:[{...id,seq:1,status:'anchored',...p},{...id,seq:2,status:'steered'}]};
+  const slots={left:{...p,visible:true}};
+  const data={handPoses:[{at:95,slots},{at:117,slots:{left:{...p,position:[0,0,4]}}}],
+    handFrames:[{completedAt:104,slots,serial:1},{completedAt:121,slots,serial:2}],
+    latency:{episodes:[{commands:[{slot:'right',seq:11,inputAt:120},{slot:'left',seq:12,inputAt:120,first:{status:'accepted'}}]}]}};
+  const {summary,samples}=report(input,record,data);
+  assert.equal(samples[1].serial,1);
+  assert.equal(samples[1].lateMs,6);
+  assert.equal(samples[1].commands.length,1);
+  assert.equal(samples[1].commands[0].seq,12);
+  assert.equal(summary.left.displayedMm.p50,2);
+  assert.equal(summary.left.publishedMm.p50,1);
+  assert.equal(summary.right.visibleLagMs.p50,null);
+});

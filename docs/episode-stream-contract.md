@@ -1313,3 +1313,21 @@ anchor. Motion remains leashed to the latest reported pose. Comparison takes can
 The `sandbox-hand-receipt` event reports page handling. Use the engine command record for admission,
 effects and supersession, then POSE and completed frames for motion. See
 [the page tests](../desktop/tests/sandbox-device.test.mjs).
+
+### Hidden hand trials
+
+With the hand pose recorder installed, add `--session --steps m --hand-stream FILE` to the
+hidden Sandbox harness. Supply ordered JSON Lines in the format above, omitting inputAt.
+A fresh origin is shared by both hands. File playback runs in the renderer. Alternatively use
+`--hand-trial free|contact|stress|loaded --seed N`. Use at least 110 seconds of headroom for
+preparation and the loaded run. The generator uses only the starting drawn poses. Read the hand
+cards and trace to confirm that contact or a hold actually occurred. A trial name does not prove it.
+The bridge calls `play(rows)` with a 1.5 s operator lease and stops both streams on the first
+refusing receipt. Synthetic trials use `play(rows,false)` to exercise isolated interruptions.
+
+Keep hand-input.jsonl and hand-stream.json with the private session trace. Run
+`node desktop/scripts/summarize-hand-stream.mjs OUT` for hand-samples.jsonl and hand-summary.json.
+Position and rotation error compare the request with the most recent POSE or completed visible
+frame at acquisition. Lag uses only linked session meter rows. Unavailable observations stay null.
+A command or a dispatch is insufficient evidence of movement or activation. The flags for
+unexpected power and removal inspect the first recorded hand effect only.

@@ -142,6 +142,8 @@ const sessionRecord = argv.includes('--record');
 const recordSource = option('--record-source') ?? (option('--record-ms') ? 'capture-page' : 'compositor'), recordScale = Number(option('--record-scale') ?? 2);
 // --steps p --operator DIR [--operator-idle-s N]: a live operator drives the session through the spool directory DIR (sandbox-operator.cjs).
 const operatorDir = option('--operator');
+// --steps m --hand-stream FILE plays two timed device streams through Operate.
+const handStream = option('--hand-stream'), handTrial = option('--hand-trial');
 // --field-display unassisted|assisted: whether the Sandbox shows the reconstruction's tissue labels (desktop/src/field-display.ts). A live operator
 // works unassisted unless told otherwise; the scripted drivers look for label colours and the Layers control, so they keep the assisted display.
 const fieldDisplay = option('--field-display') ?? (operatorDir ? 'unassisted' : 'assisted');
@@ -183,6 +185,8 @@ assert(!sessionMode || (Number.isFinite(scenarioSeconds) && scenarioSeconds >= 3
 assert(!mixedSession || (sessionMode && !sessionSteps && !(Number(option('--reset-cycles') ?? 0) > 0)), '--mixed-session requires the full Sandbox session');
 assert(!sessionRecord || sessionMode, '--record is a --sandbox --session option');
 assert(['compositor', 'capture-page'].includes(recordSource) && [1, 2].includes(recordScale), 'Choose --record-source compositor or capture-page and --record-scale 1 or 2');
+assert(!handTrial || (!handStream && ['free','contact','loaded','stress'].includes(handTrial)), 'Choose one named hand trial or a file');
+assert(!(handStream || handTrial) || (sessionMode && sessionSteps?.join() === 'm'), '--hand-stream FILE requires --session --steps m');
 assert(!sessionSteps || sessionSteps.every(id => 'abcdefghijxmop'.includes(id)), 'Use --steps with letters a to j, x (grasp and extract), m (free moves, a development aid), o (the skull opening on the intact head, --opening SPEC.json) or p (a live operator, --operator DIR)');
 assert(!!operatorDir === (sessionSteps?.join() === 'p') && !(operatorDir && fs.existsSync(path.join(operatorDir, 'in'))), '--operator DIR (a fresh directory) goes with --steps p alone');
 assert(!sandboxMode || (stepping === 'r3-40' && !episodeMode && !scenario && !plan && !gripPlan && !trials && !loopMode), '--sandbox needs --stepping r3-40 and no other session');
@@ -2006,6 +2010,7 @@ app.on('browser-window-created', (_, win) => {
             ipcRows: () => report.ipc, log: (...a) => console.log(...a), appMetrics: () => liveRender.sampleMemory(app, sidecar.pids()),
             durationS: scenarioSeconds, seed: trialSeed, size: [width, height], steps: sessionSteps, record: sessionRecord, mixed: mixedSession, traceDirectory: output, relay,
             capture: () => wc.capturePage(undefined, {stayHidden: true, stayAwake: true}), mouse: event => wc.sendInputEvent(event),
+            handStream: (handStream || handTrial) && {file:handStream && path.resolve(handStream),output,kind:handTrial,seed:trialSeed},
             operator: {dir: operatorDir && path.resolve(operatorDir), record: path.join(output, 'operator-record'), idleS: Number(option('--operator-idle-s') ?? 900), display: fieldDisplay},
             opening: option('--opening') ? JSON.parse(fs.readFileSync(option('--opening'), 'utf8')) : null,
             // The bleeding step's vessel candidates from the scene (read only, before the session clock starts).
