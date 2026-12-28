@@ -147,6 +147,16 @@ FIRM_BLADE_HOLD = {
     'couplingStiffnessNPerMm': (56., ASSUMED_BLADE + ': the 8 to 15 N of the recorded scalp strokes over less than .35 mm. Stiffer than a '
                                 'relaxed grip: it stands for a surgeon who watches the tool and corrects the hand. NOT MEASURED'),
 }
+def blade_stroke():
+    """The law a drawn scalpel follows (opt-in, ``RESECTIONLAB_NATIVE_BLADE_STROKE=3``; default 2, physics/hands.hpp STROKE). Under 3 a blade
+    more than 20 degrees across the line asked for is first rolled to it at 240 degrees a second. Both numbers are ASSUMED, not measured on a
+    surgeon's fingers. The bridge writes the law into each goal as it is given, so a recording keeps the one it was made with."""
+    value = os.environ.get('RESECTIONLAB_NATIVE_BLADE_STROKE', '2')
+    if value not in ('2', '3'):
+        raise ValueError('RESECTIONLAB_NATIVE_BLADE_STROKE must be 2 or 3')
+    return int(value)
+
+
 # F6c: the closing force of a scissor's jaws (cutting.hpp, closing jaws: a step is taken while its cost is at most the
 # grip times the edges' travel). Declared on every instrument with scissor edges; without it the law takes 1 N.
 SHARP_CAPACITY = {
@@ -286,6 +296,7 @@ def _instrument_input(engine, name, tool):
                 entry.update({key: value for key, (value, _) in BLADE_2.items() if key != 'radiusMm'})
             if revision_of('EDGE_BALANCE') == 2:
                 entry['edgeBalanceRevision'] = 2
+            blade_stroke()    # a wrong declaration is refused here, not at the first stroke
             if 'bladeRevision' in entry and revision_of('BLADE_HOLD') == 2:
                 entry.update({key: value for key, (value, _) in FIRM_BLADE_HOLD.items()})
         if any(part['form'] == 'scissor-edge' for part in shape['parts']):

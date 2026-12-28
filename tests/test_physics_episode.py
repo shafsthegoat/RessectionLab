@@ -1233,6 +1233,18 @@ def test_a_hand_holding_with_a_placed_or_suction_grip_has_the_held_bit_and_a_lef
                                               [{**tool, 'attached': True, 'reactionN': (0., .6, .8)}])['left']
 
 
+def test_a_drawn_blade_takes_the_stroke_law_the_session_declares(monkeypatch):
+    from resectionlab.physics_episode import _native_goal
+    law = lambda stroke: _native_goal({'kind': 'steer', 'slot': 'right', 'parameters': {'stroke': stroke}})['parameters']['stroke']
+    monkeypatch.delenv('RESECTIONLAB_NATIVE_BLADE_STROKE', raising=False)
+    assert law(2) == 2
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '3')
+    assert law(2) == 3 and law(1) == 1          # a blunt tool's stroke is left alone
+    monkeypatch.setenv('RESECTIONLAB_NATIVE_BLADE_STROKE', '4')
+    with pytest.raises(ValueError, match='BLADE_STROKE'):
+        law(2)
+
+
 def test_a_live_goal_names_the_irrigators_flow_and_the_release_of_a_lean():
     from resectionlab.physics_episode import _native_goal
     goal = {'kind': 'apply', 'slot': 'right', 'parameters': {'depthMm': 2., 'flowMm3PerSecond': 20.}}

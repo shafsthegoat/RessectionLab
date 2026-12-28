@@ -227,8 +227,8 @@ instrument keeps the 2 N/mm assumed for all of them, half a millimetre behind th
 them. Check: `tests/test_physics_bone_surface.py -k firm`.
 
 A stroke asked for square to the last one began late under either hold: the blade stood 81 degrees across it, moved only
-in its own plane and turned at 60 degrees/s. Stroke law 3 ([stream contract](../episode-stream-contract.md)) rolls it to the line
-first. The same recorded stroke covers 0.25 mm after 8 ticks instead of 17, and 1.9 mm in its 0.6 s instead of 0.5. Check: `-k across`.
+in its own plane and turned at 60 degrees/s. Stroke law 3 (`RESECTIONLAB_NATIVE_BLADE_STROKE=3`,
+[stream contract](../episode-stream-contract.md)) rolls it to the line first when it is more than 20 degrees off, at 240 degrees/s, both ASSUMED. The same recorded stroke covers 0.25 mm after 8 ticks instead of 17, and 1.9 mm in its 0.6 s instead of 0.5. Check: `-k across`.
 
 Run `.venv/bin/python -m pytest tests/test_physics_cutting.py -k 'blade_3 or fresh_cut' -q`
 with the native extension built. The original strip and a thin blade
