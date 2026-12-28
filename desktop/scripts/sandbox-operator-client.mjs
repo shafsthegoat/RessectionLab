@@ -18,9 +18,11 @@ Points are [x, y] in window pixels = pixels of the app PNG. From a pixel (a, b) 
 Look at the picture, then decide. A command that acts names the observation you decided on: --on ID. It is sent only if that is the newest one, not older than "staleS"
 (30, at most 120), and the field and both hands still look like it; otherwise nothing is sent and you get STALE with a new picture.
 status: done (exit 0) · stopped: it ended early, all of it that was held is let go and the rest was not sent (exit 3) · REFUSED: nothing was sent (exit 3) · STALE (exit 4) · cancelled (exit 5) · error (exit 1).
-Any command ends at the first refusal, "Simulation behind", hold lost, tool that is not the one you had, injury, or tissue changed with no power on.
+Any command ends at the first refusal, hold lost, tool that is not the one you had, injury, or tissue changed with no power on.
 A scalpel, scissors, a dissector, an elevator or a grasping forceps works without power: what it does to tissue in the hand you are moving ends nothing. In the other hand, or in one at rest, it does.
-After "Simulation behind" the result says how far the command got: observe until the card no longer says it, then go on from where the tool is.
+"Simulation behind · 0.3 s" on a hand card is a warning and ends nothing: the engine does what you send, that much late, and the picture is as late. Stop if you want to see first.
+"Simulation behind. Motion not started." is a refusal (more than a second behind) and ends the command: the result says how far it got. Withdraw, and drawing back from what the tool
+leans on, still go through. Observe until the warning is gone, then go on from where the tool is.
 
 observe                 look. '{"pointer":[600,400]}' first moves the pointer there.
 act '{"events":[...]}'  a timeline of inputs, up to 5 s ("maxS" up to 15). Events follow one another; "t" (ms from the start) lets them overlap:

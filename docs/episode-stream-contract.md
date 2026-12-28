@@ -1069,7 +1069,8 @@ before the next tick and reset the pacing anchor on resume. No solver or snapsho
 
 The live native mailbox samples debt even during an unfinished tick. Revision 2 declares `inputAdmission.warnTicks`
 (4) and `refuseTicks` (40) with the revision in the start, summary and recording. Below 4 ticks the hand takes
-input normally. At 4 through 39 the hand card says **Simulation behind**. At 40 or more a new motion or activation
+input normally. From 4 the hand card warns how far behind it is
+(**Simulation behind · 0.3 s**); up to 39 every motion is still taken. At 40 or more a new motion or activation
 gets a `SIMULATION_BEHIND` refusal with its own sequence, input effect and goal end. The card says
 **Simulation behind. Motion not started. Release and retry.** New work stays blocked until debt falls below 4.
 Cancellation, deactivation, release, letting go and Stop bypass the block. The thresholds are 100 ms and 1 s at 40 Hz.
