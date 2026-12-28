@@ -89,6 +89,7 @@ const SETTLE_MS = 4000;
 const WITHDRAW_MS = 10000;
 const LIMITS = {actS: 5, hardS: 15, handsS: 60, moveS: 4, maxPx: 250, hardPx: 600, feedMm: 15, hardMm: 40, keepMs: 3000, hardKeepMs: 10000, staleS: 30, hardStaleS: 120, pointerPxPerS: 1500, strokePxPerS: 25,
   steerMmPerS: 5,   // the app's own steering speed (docs/desktop-workflow.md)
+  driveS: 30,   // how long a file of the take may wait for the drive
   sinceLook: .03};   // the part of the field that may look different from the picture a command was decided on: a tool that has moved, a view, blood
 
 const number = (value, name, min, max) => {
@@ -715,15 +716,26 @@ const REACHED = /^(done|reached|contact: |already )/;
 
 /** Serve one operator until `end`, the session's time or `idleS` without a command. `h`: {js, send, mouse, capture, size: [w, h], over: () => boolean}:
  * `send` a trusted key or wheel event, `mouse` one of Electron's own mouse events, which keep the field's pointer capture as a hand's do. */
-async function serve(h, {dir, record = dir + '-record', idleS = 900, display = null, play = null}) {
+async function serve(h, {dir, record = dir + '-record', idleS = 900, display = null, play = null, driveS = LIMITS.driveS}) {
   const {js, send, mouse, capture, size: [width, height], over} = h, q = JSON.stringify, now = () => performance.now();
   for (const name of ['in', 'out', 'obs']) fs.mkdirSync(path.join(dir, name), {recursive: true});
   fs.mkdirSync(record, {recursive: true});
   // This process also carries every pose and command of the app, and the drive can take hundreds of ms: files are written beside it, one after the other in the order asked.
-  let writing = Promise.resolve();
-  const later = job => { const done = writing.then(job); writing = done.catch(error => { report.faults.push({fault: 'write', error: String(error?.stack ?? error).slice(0, 1200)}); }); return done; };
+  // Little waits in memory, since a command is over only when its answer is written. A take whose files are lost, or that the drive leaves waiting, ends and says so.
+  let writing = Promise.resolve(), broken; const lost = new Promise(resolve => { broken = resolve; });
+  const unwritten = (why, error) => {
+    if (report.unwritten) return;
+    report.faults.push({fault: 'write', error: String(error?.stack ?? error).slice(0, 1200)});
+    report.unwritten = report.ended = why; report.finished = false; halt(why); broken();
+  };
+  const later = job => {
+    const slow = setTimeout(() => unwritten(`The drive left a file of this take waiting for ${driveS} s`, 'no answer from the drive'), driveS * 1000);
+    const done = writing.then(job).finally(() => clearTimeout(slow));
+    writing = done.catch(error => unwritten('A file of this take could not be written', error));
+    return Promise.race([writing, lost]);
+  };
   const file = (...parts) => path.join(dir, ...parts), put = (target, value) => { const body = JSON.stringify(value) + '\n'; return later(async () => { await fs.promises.writeFile(target + '.part', body); await fs.promises.rename(target + '.part', target); }); };
-  const append = (target, row) => { const body = JSON.stringify(row) + '\n'; later(() => fs.promises.appendFile(target, body)).catch(() => {}); };
+  const append = (target, row) => { const body = JSON.stringify(row) + '\n'; void later(() => fs.promises.appendFile(target, body)); };
   const note = row => append(path.join(record, 'operator-log.jsonl'), row);   // everything, for a reviewer
   const tell = row => append(file('operator-log.jsonl'), row);                // what the operator did and was shown
   /** An answer, or an error when none comes: a window that hangs must not hold a command, and with it a key, for ever. */
@@ -1257,7 +1269,7 @@ async function serve(h, {dir, record = dir + '-record', idleS = 900, display = n
     const box = paneBox(raw.screen.pane, w, tall), bits = image.toBitmap(), key = ++paints, grid = cells(bits, w, box);
     const done = new Promise((resolve, reject) => painting.set(key, {resolve, reject}));
     painter.postMessage({id: key, bits, stride: w, files: [{name: names.app, box: [0, 0, w, tall], shrink: w / width}, {name: names.field, box}]});
-    const t3 = now(), {encodeMs, writeMs, sha256} = await done;
+    const t3 = now(), {encodeMs, writeMs, sha256} = await answered(done, driveS * 1000, 'the picture files');
     // A tip is given only where the frame before the picture and the one after it agree.
     const drawn = Object.fromEntries(Object.entries(raw.look.tips).map(([slot, at]) => [slot, at && tips[slot] && px(at, tips[slot]) <= 3 ? {tip: at} : null]));
     const buttons = raw.controls.filter(c => !forbidden(c.judged)).map(({label, at, pressed, off}) => ({label, at, ...(pressed ? {pressed} : {}), ...(off ? {off} : {})}));

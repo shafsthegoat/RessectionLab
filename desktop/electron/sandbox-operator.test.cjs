@@ -888,6 +888,26 @@ test('in a real hidden window: only words in sight, only tips in sight, a drag t
   assert.equal(out.hung.status, 'stopped'); assert.match(out.hung.ended, /let go of everything/); assert.deepEqual(out.hung.down, []);
 });
 
+test('files wait beside the app: a slow drive holds no key, and one that fails or falls behind ends the take and says so', async () => {
+  const {appendFile} = fs.promises;
+  try {
+    fs.promises.appendFile = async (...a) => { await wait(500); return appendFile(...a); };
+    await withBridge({}, async ({app, dir, tell}) => {
+      await tell('observe'); await tell('act', {events: [{key: 'left', ms: 200}]});
+      const [on, off] = ['keyDown', 'keyUp'].map(type => app.sent.find(e => e.type === type && e.code === 'ArrowLeft').at);
+      assert.ok(Math.abs(off - on - 200) < 80, String(off - on));
+      const rows = fs.readFileSync(path.join(dir, 'operator-log.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l).seq);
+      assert.deepEqual(rows, [1, 2], 'the rows of a command are on the drive before its answer is');
+    });
+    fs.promises.appendFile = async () => { throw Error('ENOSPC'); };
+    const full = await withBridge({idleS: 5}, async ({ask}) => { ask('observe'); await wait(1500); });
+    assert.match(full.ended, /could not be written/); assert.equal(full.finished, false); assert.match(full.faults[0].error, /ENOSPC/);
+    fs.promises.appendFile = () => new Promise(() => {});
+    const from = Date.now(), stuck = await withBridge({idleS: 20, driveS: 1}, async ({ask}) => { ask('observe'); await wait(1500); });
+    assert.match(stuck.ended, /waiting for 1 s/); assert.equal(stuck.finished, false); assert.ok(Date.now() - from < 5000, 'and it does not hang with it');
+  } finally { fs.promises.appendFile = appendFile; }
+});
+
 test('a picture keeps its colours, cropped and at one pixel per window pixel', () => {
   // 4 x 4 BGRA, each 2 x 2 block one colour.
   const colours = [[10, 20, 30], [200, 0, 5], [0, 255, 0], [7, 7, 7]], bits = Buffer.alloc(64);

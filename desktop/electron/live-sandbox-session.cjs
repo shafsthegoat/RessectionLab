@@ -3130,7 +3130,9 @@ async function sandboxSession(ctx) {
       const {SessionTrace} = require('./sandbox-session-trace.cjs');
       pages = new SessionTrace(ctx.traceDirectory, js, ctx.relay);
       // A failed background page rejects the ordered chain. Harvest awaits it.
-      pageTimer = setInterval(() => pages.write().catch(() => {}), 2000);
+      // While a page still waits for the drive no other is asked for: the next one takes all there is.
+      let paging = false;
+      pageTimer = setInterval(() => { if (!paging) { paging = true; pages.write().catch(() => {}).finally(() => { paging = false; }); } }, 2000);
     }
     await wait(() => js('document.querySelector(".rl-viewer")?.dataset.surfacesPending==="0"&&!document.querySelector(".viewer-loading")&&window.__episodeHarness.frames>3'), 'viewer settled', 180000);
     await delay_(1500);
