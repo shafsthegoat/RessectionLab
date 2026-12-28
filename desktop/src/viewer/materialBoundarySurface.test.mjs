@@ -767,6 +767,28 @@ test('staged edits and stopped surfaces build the reference band of the newest r
   }
 });
 
+test('edits that arrive during a surface built in one step are built together next, and every edit is in one result', async () => {
+  const {MaterialBandScheduler} = await import('./materialBandScheduler.ts');
+  // Messages wait in the worker's port while it builds: four in the first build, two in the second, one in the third.
+  const port = [2, 3, 4, 5], during = [[6, 7], [8], []], posts = [], staged = [];
+  const apply = seq => scheduler.apply(seq, {digest: 'd' + seq, set: [], drop: []});
+  const core = {atOnce: true, lastBuild: null, stage: e => staged.push(e.digest),
+    *surfaceSteps(digest) { port.push(...during.shift() ?? []); return {digest, edits: staged.splice(0)}; }};
+  const scheduler = new MaterialBandScheduler({core, post: m => posts.push(m), fail: (seq, cause) => { throw cause; },
+    yieldTask: async () => { for (const seq of port.splice(0)) apply(seq); }});
+  apply(1);
+  for (let k = 0; k < 20; k++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posts.map(p => [p.seq, p.edits, p.result.digest]), [[5, 5, 'd5'], [7, 2, 'd7'], [8, 1, 'd8']]);
+  assert.deepEqual(posts.flatMap(p => p.result.edits), [1, 2, 3, 4, 5, 6, 7, 8].map(n => 'd' + n));
+  // a whole request while the edits are awaited drops them
+  let whole = false;
+  core.build = () => ({digest: 'whole'});
+  scheduler.options.yieldTask = async () => { if (!whole) { whole = true; scheduler.build(10, {}); } };
+  apply(9);
+  for (let k = 0; k < 20; k++) await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(posts.slice(3).map(p => p.seq), [10]);
+});
+
 // The carved field changes only inside the region the incremental build reports (the cavity texture uploads that box).
 test('the carved samples outside the reported region equal those of the previous surface', () => {
   const steps = [

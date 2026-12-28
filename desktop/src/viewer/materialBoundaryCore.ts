@@ -164,6 +164,8 @@ export class MaterialBandCore {
     this.builder.stage(edit);
   }
   private get isNative() { return this.headOnly||!!this.native; }
+  /** The surface is built in one step: no message is received while it runs. */
+  get atOnce() { return this.isNative; }
   get hasStaged() { return this.isNative?this.stagedNative:!!this.builder?.hasStaged; }
   /** The surface of the staged edits as phase steps (see `MaterialBandBuilder.surfaceSteps`), for `digest`. */
   *surfaceSteps(digest: string): Generator<void, MaterialBandResult> {
